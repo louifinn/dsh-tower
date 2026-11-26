@@ -321,6 +321,24 @@ export const Config = Schema.object({
   })
     .default({})
     .description('Bounded append-only activity log (activity.jsonl) rotation. Segments are read by status/detail; rotation never drops a line that was already written.'),
+  lockHolds: Schema.object({
+    maxBytes: Schema.natural()
+      .min(0)
+      .max(1024 * 1024 * 1024)
+      .default(DEFAULT_ACTIVITY_MAX_BYTES)
+      .description(
+        'Maximum size, in UTF-8 bytes, of the live lock-hold telemetry log before it is rotated at the next lock release (default 4 MiB, 0 disables rotation and keeps the single unbounded file). Segments use the same `<file>.<index>` naming as the activity log, so one helper reads both.',
+      ),
+    retention: Schema.natural()
+      .min(1)
+      .max(100)
+      .default(DEFAULT_ACTIVITY_RETENTION)
+      .description(
+        'Number of rotated lock-hold segments to keep (default 5); at least 1 must be kept. Older segments are removed oldest first, so the newest telemetry always survives.',
+      ),
+  })
+    .default({})
+    .description('Bounded lock-hold telemetry log (lock-holds.jsonl) rotation. Doctor reads only a bounded tail of the live file plus its segment totals.'),
   leases: Schema.object({
     ttlMs: Schema.natural().min(1000).max(86400000).default(900000).description('Default advisory lease lifetime; expiry never auto-releases.'),
   })
@@ -556,6 +574,7 @@ export function resolveTowerConfig(rawConfig) {
     docs: clone(parsed.docs ?? {}),
     archive: clone(parsed.archive ?? {}),
     activity: clone(parsed.activity ?? {}),
+    lockHolds: clone(parsed.lockHolds ?? {}),
     leases: clone(parsed.leases ?? {}),
     dev: clone(parsed.dev ?? {}),
   }

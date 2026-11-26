@@ -152,6 +152,29 @@ test('resolution is a fixed point and review.mode semantics are unchanged', () =
   )
 })
 
+test('lock-holds rotation keys mirror the activity log and reject an unrotatable window', () => {
+  // #224: lock-holds.jsonl grows exactly like activity.jsonl, so it shares the
+  // policy defaults rather than inventing a second, divergent pair.
+  const activity = resolveTowerConfig({}).activity
+  assert.deepEqual(resolveTowerConfig({}).lockHolds, activity)
+  // 0 is the documented "keep the single unbounded file" switch, not an error:
+  // an operator must be able to turn the bound off deliberately.
+  assert.equal(resolveTowerConfig({ lockHolds: { maxBytes: 0 } }).lockHolds.maxBytes, 0)
+  // 0 retained segments would rotate the live file away and delete it, so the
+  // schema refuses it and the message names the minimum the operator must meet.
+  assert.throws(
+    () => resolveTowerConfig({ lockHolds: { retention: 0 } }),
+    (error) => {
+      assert.equal(error.code, 'config-invalid')
+      assert.match(error.message, /\$\.lockHolds\.retention/)
+      assert.match(error.message, />= 1/)
+      return true
+    },
+  )
+  assert.throws(() => resolveTowerConfig({ lockHolds: { maxBytes: -1 } }), /lockHolds\.maxBytes/)
+  assert.throws(() => resolveTowerConfig({ lockHolds: { retention: 101 } }), /lockHolds\.retention/)
+})
+
 test('removed keys still carry their upgrade note', () => {
   assert.throws(() => resolveTowerConfig({ docs: { board: {} } }), /tower-board component row/)
   assert.throws(() => resolveTowerConfig({ archive: { enabled: true } }), /tower-archive component row/)

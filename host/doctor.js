@@ -5,7 +5,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fsp, freeSpace } from '../adapters/store-fs.js'
 import { git } from '../adapters/git.js'
-import { inspectActivityLog, readStateLock, readStateCommitLock, readGitLock, gitLockView } from '../adapters/store.js'
+import { inspectActivityLog, lockHoldsPath, readStateLock, readStateCommitLock, readGitLock, gitLockView, readTextTail } from '../adapters/store.js'
+import { parseJsonlText } from '../adapters/persistence.js'
 import { inspectArchive } from '../adapters/archive.js'
 import { inspectStateVersion } from '../domain/state.js'
 import { SCHEMA_VERSION } from '../domain/mission.js'
@@ -36,6 +37,9 @@ import { ralphStanceDoctorFact } from './ralph-stance.js'
 
 const execFileAsync = promisify(execFile)
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+// #224: how much of the lock-holds log a doctor run may read. Bounded, and small
+// enough that the row costs the same on a 5 MB file as on an empty one.
+const LOCK_HOLDS_SAMPLE_BYTES = 64 * 1024
 
 /** Read the committed concept-budget baseline read-only; null when absent. */
 async function readSurfaceBaseline() {
@@ -657,38 +661,29 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
     )
   }
 
-  try {
-    const text = await fsp.readFile(path.join(tower.paths.dir, 'lock-holds.jsonl'), 'utf8')
-    // These percentiles are about the state lock. Git-mutex holds are logged
-    // too (kind: 'git' / the pre-#93 phase: 'git' form) and can legitimately
-    // span a merge, so they must not be counted as slow state mutations.
-    const samples = text
-      .split('\n')
-      .filter(Boolean)
-      .slice(-200)
-      .map((line) => JSON.parse(line))
-      .filter((hold) => hold.kind !== 'git' && hold.phase !== 'git')
-      .map((hold) => hold.ms)
-      .filter((ms) => Number.isFinite(ms))
-      .sort((a, b) => a - b)
-    if (samples.length === 0) {
-      checks.push(check('lock-holds', 'pass', 'no lock-hold samples yet'))
-    } else {
-      const p = (q) => samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]
-      const p50 = p(0.5)
-      const p95 = p(0.95)
-      checks.push(
-        check(
-          'lock-holds',
-          p95 > 1000 ? 'warn' : 'pass',
-          `${samples.length} sample(s): p50 ${p50}ms, p95 ${p95}ms`,
-          p95 > 1000 ? 'a mutation is holding the state lock across slow work; inspect the activity/lock-holds log' : undefined,
-        ),
-      )
-    }
-  } catch {
-    checks.push(check('lock-holds', 'pass', 'no lock-hold samples yet'))
-  }
+  // #224: lock-holds.jsonl grew without bound and this check readFile'd all of it
+  // for the last 200 timings. Sample a bounded tail; the totals come from the
+  // segment inventory, so the row costs the same on a 5 MB log as on an empty one.
+  const lockHoldsFile = lockHoldsPath(tower.paths)
+  const readTail = tower.deps?.store?.readTextTail ?? readTextTail
+  const log = await inspectActivityLog(lockHoldsFile, config.lockHolds ?? {}).catch(() => null)
+  const tail = await readTail(lockHoldsFile, LOCK_HOLDS_SAMPLE_BYTES).catch(() => ({ text: '', bytes: 0, size: 0, truncatedStart: false }))
+  // Percentiles are about the state lock: git holds may span a merge (#93).
+  const samples = /** @type {any[]} */ (parseJsonlText(tail.text, { truncatedStart: tail.truncatedStart, limit: 200 }))
+    .filter((hold) => hold && hold.kind !== 'git' && hold.phase !== 'git')
+    .map((hold) => hold.ms)
+    .filter((ms) => Number.isFinite(ms))
+    .sort((a, b) => a - b)
+  const liveBytes = log?.liveBytes ?? tail.size
+  const window = `sampled last ${tail.bytes} of ${liveBytes} B live + ${log?.rotatedBytes ?? 0} B in ${log?.segments?.length ?? 0} rotated segment(s)`
+  const p = (q) => samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]
+  const [p50, p95] = samples.length === 0 ? [null, null] : [p(0.5), p(0.95)]
+  const problems = []
+  if (log !== null && !log.rotationEnabled) problems.push('rotation is disabled (lockHolds.maxBytes is 0)')
+  else if (log !== null && liveBytes > log.maxBytes * 2) problems.push(`${liveBytes} B live is past twice the ${log.maxBytes} B cap, so rotation is failing`)
+  if (p95 !== null && p95 > 1000) problems.push(`${p95}ms p95: a mutation is holding the state lock across slow work`)
+  const remedy = problems.length === 0 ? undefined : 'repair or raise lockHolds.maxBytes in the profile or repository configuration, or prune the log by hand; the write path itself is unaffected'
+  checks.push(check('lock-holds', problems.length === 0 ? 'pass' : 'warn', `${p50 === null ? 'no state-lock samples' : `${samples.length} state sample(s): p50 ${p50}ms, p95 ${p95}ms`} in ${window}${problems.length ? ` — ${problems.join('; ')}` : ''}`, remedy))
 
   // Archive inventory (#73): size, count and the configured trigger policy.
   // A missing directory is a healthy empty archive; a corrupt file is a warn.
