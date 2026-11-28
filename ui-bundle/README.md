@@ -84,7 +84,7 @@ localized tone word, or the neutral `card.detail` label — and an `ioText`
 value), marks error values with `data-error`, and `client.toolview.js` puts an
 `ioDivider` between adjacent sections. The surface tokens are:
 
-| Element | Native rule (CSS-in-JS form in `client.styles.js`) |
+| Element | Native rule (inline `client.styles.js` table, or the injected `dsh-tower-ui/tool-card.css`) |
 | --- | --- |
 | `bodyWrap` | `display:flex; flex-direction:column` |
 | `bodyScroll` | `max-height:260px; overflow-y:auto` (the host `bodyScroll` cap: the open body scrolls, it never truncates) |
@@ -94,8 +94,8 @@ value), marks error values with `data-error`, and `client.toolview.js` puts an
 | `ioText` | `white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; min-width:0; color:var(--dsw-alias-label-secondary)` |
 | `ioText[data-error]` | `color:var(--dsw-alias-state-error-primary)` |
 | `ioDivider` | `background:var(--dsw-alias-border-l2); flex:none; height:.5px` |
-| `fileLink` | `font:inherit; color:inherit; padding:0; border:none; background:none; text-align:left; text-decoration:underline dotted; text-underline-offset:2px; cursor:pointer; min-width:0; overflow-wrap:anywhere` |
-| `inspectButton` | `align-self:flex-start; display:inline-flex; align-items:center; gap:4px; margin:4px 0 2px 4px; padding:2px 8px; border:.5px solid var(--dsw-alias-border-l3); border-radius:999px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-secondary); cursor:pointer; font:inherit; line-height:16px` |
+| `fileLink` (#255) | injected stylesheet, scoped to `[data-tower-toolview] [data-tower-file]`: `padding:0; border:none; background:none; font:inherit; text-align:left; color:var(--dsw-alias-label-secondary); cursor:pointer; min-width:0; white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; text-decoration:underline dotted; text-decoration-color:currentColor; text-decoration-thickness:1px; text-underline-offset:3px`; `@media (hover:hover)` hover colour `--dsw-alias-label-primary` + solid underline; `:focus-visible` native focus ring at `outline-offset:3px` |
+| `inspectButton` (#254) | injected stylesheet, scoped to `[data-tower-toolview] [data-tower-inspect]`: `display:inline-flex; align-self:flex-start; align-items:center; gap:4px; margin:4px 0 2px 4px; padding:2px 8px; border:0.5px solid var(--dsw-alias-border-l3); border-radius:999px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-secondary); font-size:11px; line-height:16px; cursor:pointer; opacity:0; transition:opacity 100ms ease`; revealed by `:focus-visible`, by `[data-tower-toolview]:hover`, and permanently under `@media (hover:none)` |
 | `image` / `imageMeta` | `max-width:100%; max-height:240px; display:block; object-fit:contain` / `color:var(--dsw-alias-label-tertiary); overflow-wrap:anywhere` |
 
 Client chrome must never invent a px font size or a hex/rgb colour. The
@@ -105,17 +105,21 @@ diverge from every native row exactly when the user changes those settings (and
 would be the same bug the expanded card fixes). The dock pill therefore uses the
 native anchor's `calc(var(--dsh-content-font-size-secondary, 13px) - 1px)` /
 `calc(20px + var(--dsh-content-font-delta-secondary, 0px))` type expressions,
-not a pinned 12 px. The one literal font size is the notification surface's
-`14px`/`22px`, copied verbatim from the native `Toast.module.css` (the toast is
-fixed type in the shell, not appearance-scaled); it is documented here so it is
-not mistaken for a local choice. The theme-token guard in
-`tests/ui-bundle.test.mjs` allows the `--dsw-alias-*` family plus the native
-non-alias tokens those host surfaces use (`--dsw-radius-lg`, `--dsw-radius-sm`,
-`--dsw-shadow-lv3`, `--dsw-font-markdown-code-block-small`). A dedicated
-expanded-surface test renders the open card and asserts the exact rule set, the
-per-row `ioSection`/`ioLabel`/`ioText` structure, `data-error` on error rows, an
+not a pinned 12 px. The two literal type scales are copied verbatim from native
+shell surfaces, not chosen here: the notification surface's `14px`/`22px`
+(`Toast.module.css`, fixed type in the shell) and the inspect pill's
+`11px`/`16px` (`ToolRow.module.css` `.inspectButton`, also fixed). The
+theme-token guard in `tests/ui-bundle.test.mjs` allows the `--dsw-alias-*`
+family plus the native non-alias tokens those host surfaces use
+(`--dsw-radius-lg`, `--dsw-radius-sm`, `--dsw-shadow-lv3`,
+`--dsw-font-markdown-code-block-small`, `--dsw-focus-ring-width`,
+`--dsw-focus-ring-color`). A dedicated expanded-surface test renders the open
+card and asserts the exact inline rule set, the per-row
+`ioSection`/`ioLabel`/`ioText` structure, `data-error` on error rows, an
 `ioDivider` between adjacent sections, and that the collapsed row renders no
-card at all.
+card at all. The two interactive rule sets are asserted separately against the
+injected stylesheet text (#254/#255, below), because their declarations are not
+inline.
 
 ### Owner props and the native affordances (#195)
 
@@ -138,6 +142,37 @@ Values wrap with `overflow-wrap:anywhere`, so an unbroken path cannot widen the
 card. The inspect pill and the image block are additions to the native io-card
 surface, not a new local chrome layer; each degrades to localized text when the
 owner does not provide its prop.
+
+### Interactive control stylesheet (#254/#255)
+
+The file-target button and the inspect pill carry interaction states —
+`:hover`, `:focus-visible`, `@media (hover: hover)`, `@media (hover: none)` —
+which an inline `style` object cannot express. That is the one layer split in
+this bundle: the expanded row/body geometry stays in the inline `ST` table (the
+native rule is itself inline), while the two controls' rule sets live in a
+second injected module stylesheet, `dsh-tower-ui/tool-card.css`, created by the
+same `client.styles.js` factory helper as the #196 motion stylesheet. The
+selectors are scoped to data attributes the rendered tree already owns —
+`[data-tower-toolview] [data-tower-inspect]` and
+`[data-tower-toolview] [data-tower-file]` — so no `className` plumbing or
+lookalike class was added, and a rendered node without the attribute cannot be
+reached (the tests pin the selector and the rendered attribute together).
+
+The pill reproduces `ToolRow.module.css` `.inspectButton`: the native 11 px/16 px
+type, pill geometry/border/token fill, `opacity:0` with the 100 ms opacity
+transition, `:focus-visible` reveal, `[data-tower-toolview]:hover` reveal, and
+the permanent `@media (hover: none)` fallback. The file target reproduces the
+native `.fileLink`/`.path` affordances: dotted `currentColor` underline at
+`text-decoration-thickness:1px` and the corrected `text-underline-offset:3px`
+(the previous inline value had drifted to 2 px), a hover colour step, and the
+native `:focus-visible` ring at `outline-offset:3px`. Both are injected as
+`<style data-plugin="dsh-tower-ui" data-plugin-css="dsh-tower-ui/tool-card.css">`;
+the helper returns early without a `document` (SSR/tests), is idempotent by
+`data-plugin-css`, and both tags are owned by the bundle for unload cleanup.
+Only the stylesheet defines the control declarations, so the tests read the
+shipped CSS text with comments stripped and assert each clause; mutated-chunk
+proofs rename the hover selector, slow the 100 ms transition and revert the
+underline offset to 2 px, and each reddens the named assertion.
 
 The mode-aware denied rows are part of the same contract. A denial result
 renders the primitives `DisclosureRow`, not a local card: the leading icon is
@@ -179,14 +214,15 @@ forwards` exit. Under `prefers-reduced-motion: reduce` the entry and its
 translate are dropped and only the opacity fade remains — the native
 `Toast.module.css` rule; the strip is not interactive, so nothing depends on the
 motion. The stylesheet is injected from the `client.styles.js` factory as a
-`<style data-plugin="dsh-tower-ui" data-plugin-css="dsh-tower-ui/status-strip.css">`,
-guarded by `typeof document !== 'undefined'` and idempotent by
-`data-plugin-css`. This is the same static-bundle convention the shell's own
-chunks use (the Module Loader has no `styles` service for factory bundles; that
-closure is only passed to dynamic Cordis packages). Without a `document`
-(SSR/tests) the class is inert: the inline layout still renders and there is no
-motion to reduce. The overlay layer's own z-index is the stacking decision; no
-local level is needed or recorded.
+`<style data-plugin="dsh-tower-ui" data-plugin-css="dsh-tower-ui/status-strip.css">`
+through the same `injectStyle` helper that adds the #254/#255 control sheet.
+The helper returns early when `typeof document === 'undefined'` and is
+idempotent by `data-plugin-css`. This is the same static-bundle convention the
+shell's own chunks use (the Module Loader has no `styles` service for factory
+bundles; that closure is only passed to dynamic Cordis packages). Without a
+`document` (SSR/tests) both sheets are inert: the inline layout still renders
+and no motion or control state is applied. The overlay layer's own z-index is
+the stacking decision; no local level is needed or recorded.
 
 ## Composer dock pill (#197)
 
@@ -217,8 +253,9 @@ and the split-size ratchet measures client **logic** — the sum of
 `ui-bundle/*.js` excluding the translation catalogue `client.locales.js` —
 against the pre-split 1,980-line `client.js` (#71): the 1,782-line floor and the
 400-line per-file target are unchanged, while ADR 0011's 2026-11-19 #195
-amendment raises the ceiling from 2,178 to 2,420 (today 2,407 lines, so 13
-remain before the next deliberate budget decision). The catalogue is data, not logic:
+amendment raised the ceiling from 2,178 to 2,420; the 2026-11-28 #254/#255
+amendment records the stylesheet extraction (today 2,398 lines, so 22 remain
+before the next deliberate budget decision). The catalogue is data, not logic:
 `tests/ui-bundle.test.mjs` guards it with en/zh key-set parity, a 133-key floor
 and 260-key ceiling, non-empty string values of at most 240 characters, and a
 no-executable-construct check on the catalogue region. See
@@ -314,7 +351,7 @@ mounted are recorded in [COMPATIBILITY.md](../COMPATIBILITY.md) rather than repe
 - Locale: `ctx.locale.register(ns, { en, zh })`, dictionaries are flat `key → template` maps with `{param}` interpolation; a slot declaration's `locale` option supplies the bound `t` seat.
 - The bundle's `dsh.client.inject` orders activation after `ui-conversation` and `ui-tool`, the two packages that declare the slots it targets, and `dsh.client.external` names the primitives static-table word. `ctx.slots.inject` only installs a registration while its owner declaration exists; each injection is guarded and reported in diagnostics instead of crashing the whole Client half.
 
-Automated offline coverage: `tests/ui-bundle.test.mjs` loads `client.js` through a fake `window.__ModuleLoader__` (and each split chunk through the same loader when the entry calls `require.async`), seeds a fake primitives namespace whose `DisclosureRow` renders `open && children` like the host's, asserts the 9 `TOOL_NAMES` keys / dock id / overlay id, en–zh dictionary parity, theme-token discipline, every file's loader format and the split-size budget, and renders every card plus the dock/overlay components with fake hooks. The #196/#197 contract tests pin the native notification surface (top-center at 40 px, toast tokens, 14 px/22 px type, the lv3 shadow, no local z-index), the injected 160 ms entry / hold-then-fade stylesheet with its reduced-motion branch and single-injection guard, the native `StatsPills` dock pill (hint, mode chip, latest summary, narrow-width single line), and four mutated-chunk negative proofs that redden the named assertion when a token, the radius, the motion or the no-z-index rule is reverted. The tool-card tests drive the host `useDisclosure()` seat: a collapsed card asserts `open: false` with no curated body, clicking the row routes through the supplied toggle, an expanded card renders the curated rows, and the expanded surface test pins the native io-card rule set, the per-row `ioSection`/`ioLabel`/`ioText` structure, `data-error` on error rows, an `ioDivider` between adjacent sections, and no card while collapsed. Every card keeps its `data-tower-*` attributes, and a shell without the primitives word registers no toolviews at all. The denied-row tests drive the same seat: collapsed they assert the native row (no card node), the warn summary and the friendly localized names for every default denied tool (no wire id, no raw Host sentence in visible copy); expanded they assert one io-card with exactly two reason/next-step ioSections and an ioDivider between them; running and ordinary-result/error fallbacks render the same native row, and an unknown tool keeps its own name. It also drives fake chat history through the dock to assert the off hint, the on chip (including refresh re-derivation), `tower_mode`/command updates, dynamic registration for default and configured deny lists, disposal on mode off, `update_goal`, and locale parity — no browser required. The #195 tests pin the four affordances and their absence: all 13 curated rows of a 12-file preflight inside the 260 px `bodyScroll`; file links only with `openFile` (native argument shape and click isolation); the inspect pill only with `inspect` (including a rows-free result); image preview through `loadImage` (peek first paint, pending loading text, missing-loader warning, and no loader call for a non-image result); and a mutated-chunk negative proof that deletes each wiring in turn and requires the named assertion to redden.
+Automated offline coverage: `tests/ui-bundle.test.mjs` loads `client.js` through a fake `window.__ModuleLoader__` (and each split chunk through the same loader when the entry calls `require.async`), seeds a fake primitives namespace whose `DisclosureRow` renders `open && children` like the host's, asserts the 9 `TOOL_NAMES` keys / dock id / overlay id, en–zh dictionary parity, theme-token discipline, every file's loader format and the split-size budget, and renders every card plus the dock/overlay components with fake hooks. The #196/#197/#254/#255 contract tests pin the native notification surface (top-center at 40 px, toast tokens, 14 px/22 px type, the lv3 shadow, no local z-index), the two injected module stylesheets (the 160 ms entry / hold-then-fade motion with its reduced-motion branch, and the tool-card controls) with a single two-tag injection guard, the #254 inspect pill's native 11 px/16 px hover/focus/hover:none rule set and the #255 file target's dotted 1 px/3 px underline/focus-ring declarations (comments stripped, so a comment cannot satisfy a clause), the native `StatsPills` dock pill (hint, mode chip, latest summary, narrow-width single line), and seven mutated-chunk negative proofs that redden the named assertion when a token, the radius, the motion, the no-z-index rule, a control selector, the 100 ms reveal transition or the 3 px underline offset is reverted. The tool-card tests drive the host `useDisclosure()` seat: a collapsed card asserts `open: false` with no curated body, clicking the row routes through the supplied toggle, an expanded card renders the curated rows, and the expanded surface test pins the native io-card rule set, the per-row `ioSection`/`ioLabel`/`ioText` structure, `data-error` on error rows, an `ioDivider` between adjacent sections, and no card while collapsed. Every card keeps its `data-tower-*` attributes, and a shell without the primitives word registers no toolviews at all. The denied-row tests drive the same seat: collapsed they assert the native row (no card node), the warn summary and the friendly localized names for every default denied tool (no wire id, no raw Host sentence in visible copy); expanded they assert one io-card with exactly two reason/next-step ioSections and an ioDivider between them; running and ordinary-result/error fallbacks render the same native row, and an unknown tool keeps its own name. It also drives fake chat history through the dock to assert the off hint, the on chip (including refresh re-derivation), `tower_mode`/command updates, dynamic registration for default and configured deny lists, disposal on mode off, `update_goal`, and locale parity — no browser required. The #195 tests pin the four affordances and their absence: all 13 curated rows of a 12-file preflight inside the 260 px `bodyScroll`; file links only with `openFile` (native argument shape and click isolation); the inspect pill only with `inspect` (including a rows-free result); image preview through `loadImage` (peek first paint, pending loading text, missing-loader warning, and no loader call for a non-image result); and a mutated-chunk negative proof that deletes each wiring in turn and requires the named assertion to redden.
 
 Live/browser verification is **opt-in** (`tests/live/ui-slots.cjs`) because it needs an isolated profile with the bundle installed. From a teammate/subagent session the Client `Slots` inspect query times out by design (the page answers only the agent whose session it displays), so this phase did not run a live inspection; the source-level contract above is the evidence. When the script runs against an installed profile it binds a session with a bare `/tower` command and asserts, through the read-only `window.__TOWER_UI_DIAG__` report, that apply() ran without errors, that all 9 `TOOL_NAMES` toolview keys and the dock/overlay entries registered, that the dock outlet is visible, and — since the bind command turns the Host mode on — that the history-derived `Tower · on` chip rendered (#11). The chip can be inspected visually in the same run (`data-tower-ui="dock-mode"`).
 

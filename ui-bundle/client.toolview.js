@@ -186,7 +186,6 @@ window.__ModuleLoader__.load({
                 'data-tower-inspect': 'true',
                 title: translate(t, 'card.inspectPayload'),
                 'aria-label': translate(t, 'card.inspectPayload'),
-                style: ST.inspectButton,
                 onClick: inspect,
               },
               inspectChildren,
