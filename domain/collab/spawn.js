@@ -9,7 +9,8 @@ import { TowerToolError } from '../errors.js'
 import { ROSTER_INACTIVE, countLiveWorkers, workerEntries } from '../roster.js'
 import { isReviewerRole, isWorkerRole } from '../roles.js'
 import { shapeFor } from '../shapes/index.js'
-import { clearStale } from './roster.js'
+import { ROSTER_STATE } from '../vocabulary.js'
+import { clearStale, setRosterState } from './roster.js'
 
 /** @typedef {import('../../types/index.js').Mission} Mission */
 /** @typedef {import('../../types/index.js').RosterEntry} RosterEntry */
@@ -66,13 +67,15 @@ export function isStalledReservation(entry) {
  */
 export function applySpawnOutcome(entry, input, now) {
   const outcome = input.detail ? String(input.detail).slice(0, 1000) : null
-  entry.state = input.state ?? 'failed'
+  // Validate before mutating: an out-of-vocabulary outcome leaves the row as it
+  // was instead of storing a state no reader understands (#241).
+  setRosterState(entry, input.state ?? ROSTER_STATE.failed, 'applySpawnOutcome')
   entry.outcome = outcome
   entry.outcomeAt = now
   // #210: a dead subagent must leave a diagnostic behind even when a later
   // replacement overwrites `outcome` with "replaced by ...". A non-failed
   // outcome clears the field so a reused row never reports a stale failure.
-  if (entry.state === 'failed') entry.failureReason = outcome ?? entry.failureReason ?? null
+  if (entry.state === ROSTER_STATE.failed) entry.failureReason = outcome ?? entry.failureReason ?? null
   else delete entry.failureReason
   clearStale(entry)
   return entry
@@ -86,7 +89,7 @@ export function applySpawnOutcome(entry, input, now) {
  * @returns {RosterEntry}
  */
 export function applyInterrupt(entry, input, now) {
-  entry.state = 'interrupted'
+  setRosterState(entry, ROSTER_STATE.interrupted, 'applyInterrupt')
   entry.outcome = String(input.reason ?? 'interrupted by tower').slice(0, 1000)
   entry.outcomeAt = now
   clearStale(entry)
@@ -122,7 +125,7 @@ function reviewEvidence(input, options = {}) {
  */
 export function reservedRosterEntry(input, now) {
   const evidence = reviewEvidence(input, { requireReviewCommit: true })
-  return {
+  const entry = {
     name: input.name,
     role: input.role,
     agentId: null,
@@ -138,10 +141,11 @@ export function reservedRosterEntry(input, now) {
     // never a same-named row that a newer dispatch created after the reap (F64).
     ...reservationToken(input),
     spawnTip: null,
-    state: 'reserved',
+    state: ROSTER_STATE.reserved,
     reservedAt: now,
     spawnedAt: now,
   }
+  return setRosterState(entry, ROSTER_STATE.reserved, 'reservedRosterEntry')
 }
 
 /**
@@ -201,9 +205,10 @@ export function recordSpawnEntry({ roster, missions = [], mission, input, spawnT
     ...(evidence.reviewCheckout ? { reviewCheckout: evidence.reviewCheckout } : {}),
     ...reservationToken(input),
     spawnTip,
-    state: 'active',
+    state: ROSTER_STATE.active,
     spawnedAt: now,
   }
+  setRosterState(entry, ROSTER_STATE.active, 'recordSpawnEntry')
   if (isWorkerRole(input.role)) {
     const snapshot = /** @type {any} */ ({ roster, missions })
     const previous = workerEntries(snapshot, mission.id)
@@ -222,7 +227,7 @@ export function recordSpawnEntry({ roster, missions = [], mission, input, spawnT
       // stopped, so preserve it (and keep failureReason untouched) before the
       // replacement stamps "replaced by ...".
       old.previousOutcome = old.outcome ?? null
-      old.state = 'retired'
+      setRosterState(old, ROSTER_STATE.retired, 'recordSpawnEntry (retire previous worker)')
       old.outcome = `replaced by ${input.name}${input.takeover ? ' (takeover)' : ''}`
       old.outcomeAt = now
       clearStale(old)

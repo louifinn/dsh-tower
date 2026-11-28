@@ -2,19 +2,17 @@
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { SendInput } from '../domain/contracts/tool-inputs/index.js'
-import { ROLE, ROSTER_ACTIVITY, isBroadcast, isRunningActivity, isTowerRecipient, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
-
-// Stable code for "wake:true could not start a turn".
-const AGENT_NOT_RESUMABLE = 'agent-not-resumable'
-
-// Three-state activity: an unreadable or empty catalog is absence of evidence (#F73), never "stopped".
-const ACTIVITY = Object.freeze({ running: 'running', stopped: 'stopped', unknown: 'unknown' })
-
-/** @param {any} error */
-function isNotResumable(error) {
-  if (error?.code === 'NOT_RESUMABLE' || error?.code === 'subagent/not-resumable') return true
-  return /not resumable|no supported continuation state/i.test(String(error?.message ?? error))
-}
+import { ROLE, ROSTER_INACTIVE_STATES, isBroadcast, isTowerRecipient, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
+import {
+  ACTIVITY,
+  activityUnknownReason,
+  classifyActivity,
+  collectActivity,
+  isNotResumable,
+  notResumableFailure,
+  recordTurnInterrupt,
+  reconcileWokenTurnOrFail,
+} from '../app/spawn.js'
 
 /** @param {any} ctx @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, checkSendRate: any }} deps */
 export function registerSendTool(ctx, deps) {
@@ -22,7 +20,7 @@ export function registerSendTool(ctx, deps) {
   define(ctx, {
     name: 'tower_send',
     description:
-      'Send a durable inbox message to a tower participant: a roster agent name, "tower", or "all" (broadcast). A running roster agent is steered into its current turn; a stopped one keeps the message queued unless wake:true starts a new turn. Returns delivery results.',
+      'Message any roster name, "tower", or "all". A running agent is steered; a stopped one queues unless wake:true starts a turn and repairs its terminal row. interrupt:true (tower only) stops the turn but keeps the row live; only tower_interrupt records interrupted.',
     parameters: SendInput,
     aliases: { consentRef: ['consent_ref'] },
     output: output(SCHEMAS.send),
@@ -54,37 +52,14 @@ export function registerSendTool(ctx, deps) {
       const results = []
       /** Targets whose persisted message cannot start a turn. */
       const notResumable = []
-      const fail = (target, reason, interrupted = false) => ({ target, pushed: false, interrupted, woke: false, reason })
+      const fail = (target, reason, interrupted = false, pushed = false) => ({ target, pushed, interrupted, woke: false, reason })
       if (!subagents) {
         results.push(fail('*', 'subagents service unavailable; the message is persisted, but nothing can deliver or start a turn for it'))
       } else {
         const roster = view.roster
-        const parents = [...new Set(roster.map((entry) => entry.parentSessionId).filter(Boolean))]
-        const activity = new Map()
-        const catalogs = new Map()
-        for (const parent of parents) {
-          try {
-            const rows = await subagents.listDescendants(parent)
-            for (const row of rows) activity.set(String(row.id), row.activity ?? ROSTER_ACTIVITY.unknown)
-            // #F73: a reachable catalog that returns no rows is absence of evidence, not proof of stopped.
-            catalogs.set(parent, { readable: true, rows: rows.length, error: null })
-          } catch (error) {
-            catalogs.set(parent, { readable: false, rows: 0, error: String(error?.message ?? error) })
-          }
-        }
-        // Only an observed, non-running catalog row proves stopped; a missing row is absence of evidence (#F73).
-        const classify = (entry) => {
-          const observed = activity.get(String(entry.agentId))
-          if (observed === undefined || observed === ROSTER_ACTIVITY.unknown) return ACTIVITY.unknown
-          return isRunningActivity(observed) ? ACTIVITY.running : ACTIVITY.stopped
-        }
-        const unknownDetail = (entry) => {
-          const catalog = entry.parentSessionId ? catalogs.get(entry.parentSessionId) : undefined
-          if (!catalog) return 'no parent session is recorded for this agent'
-          if (!catalog.readable) return `activity catalog unavailable (${catalog.error})`
-          return catalog.rows === 0 ? 'the activity catalog returned no descendants' : 'the agent is not in the live catalog'
-        }
-        const unknownReason = (entry) => `activity is unknown: ${unknownDetail(entry)}; cannot verify the recipient is stopped`
+        const { activity, catalogs } = await collectActivity(subagents, roster)
+        const classify = (entry) => classifyActivity(entry, activity)
+        const unknownReason = (entry) => `activity is unknown: ${activityUnknownReason(entry, catalogs)}; cannot verify the recipient is stopped`
         const targets = isBroadcast(args.to) ? roster.map((entry) => entry.name) : [args.to]
         for (const targetName of targets) {
           if (isTowerRecipient(targetName)) {
@@ -112,7 +87,8 @@ export function registerSendTool(ctx, deps) {
               subagents.interrupt(entry.agentId, { kind: 'ancestor', agent: exec.agent })
               interrupted = true
               const reason = `tower_send${message?.id ? ` ${message.id}` : ''}: ${args.subject.trim().slice(0, 120)}`
-              await tower.recordInterrupt({ agentId: entry.agentId, reason })
+              // #244: stamp the turn stop on the live row; only tower_interrupt terminates.
+              await recordTurnInterrupt(tower, { agentId: entry.agentId, reason })
               if (state === ACTIVITY.unknown) notes.push('interrupt:true was requested explicitly and was applied')
             } catch (error) {
               const detail = String(error?.message ?? error)
@@ -120,6 +96,23 @@ export function registerSendTool(ctx, deps) {
               results.push(fail(targetName, `interrupt failed: ${detail}; ${note}the message is persisted but not delivered`))
               continue
             }
+          }
+          // #243 R224: a wake is only safe when the catalog proved the recipient
+          // stopped, because only then can the started turn be recorded on the
+          // row. A non-live row plus an unobservable catalog is the combination
+          // that used to deliver and leave the row terminal, hiding a running
+          // child from prechecks, the watchdog and tower_inspect: refuse it
+          // before sendMessage so no invisible turn can start. An explicit
+          // interrupt above is already a reason to deliver (#244), so that
+          // deliberate behaviour keeps reaching an unknown recipient.
+          if (!interrupted && wake && state === ACTIVITY.unknown && ROSTER_INACTIVE_STATES.includes(entry.state)) {
+            results.push(
+              fail(
+                targetName,
+                `${unknownReason(entry)}; the message is persisted in its inbox, but wake:true was refused because the catalog cannot observe this agent, so a turn started for this row could not be recorded; run tower_inspect view:"roster" to check the row, and retry wake:true once the catalog answers`,
+              ),
+            )
+            continue
           }
           // Known running => steer; known stopped => only an explicit wake; unknown => only
           // when wake/interrupt was explicit (never claim a wake the catalog cannot prove).
@@ -137,6 +130,7 @@ export function registerSendTool(ctx, deps) {
             results.push(fail(targetName, reason))
             continue
           }
+          let delivered = false
           try {
             await subagents.sendMessage(
               exec.agent,
@@ -144,14 +138,7 @@ export function registerSendTool(ctx, deps) {
               [{ type: 'text', text: `[tower inbox ${message.id}] ${message.subject}\n\n${message.body}` }],
               { signal: exec.signal },
             )
-            results.push({
-              target: targetName,
-              pushed: true,
-              interrupted,
-              // Only a known-stopped recipient can be said to have been woken.
-              woke: state === ACTIVITY.stopped && wake,
-              ...(notes.length > 0 ? { reason: notes.join('; ') } : {}),
-            })
+            delivered = true
           } catch (error) {
             const detail = String(error?.message ?? error)
             const unresumable = wake && state === ACTIVITY.stopped && isNotResumable(error)
@@ -168,21 +155,37 @@ export function registerSendTool(ctx, deps) {
                     ? 'wake:true was requested but could not start a turn; the message is persisted in its inbox and will not be read until the agent runs again or is resumed'
                     : "the message is persisted in its inbox for the agent's next turn — pass wake:true to start a turn now"
             results.push(fail(targetName, `${detail}; ${tail}`, interrupted))
+            continue
           }
+          // #243: repair the row only after the turn started, so a failed wake leaves it untouched.
+          const woke = state === ACTIVITY.stopped && wake
+          if (delivered && woke) {
+            try {
+              await reconcileWokenTurnOrFail(tower, { agentId: entry.agentId, target: targetName, messageId: message.id })
+            } catch (error) {
+              // #243 R224 (N224.2): one target's failed repair must not throw out
+              // of the loop, or a broadcast loses the receipts of every target
+              // already delivered before recordDelivery runs. The message did
+              // reach the agent, but no durable wake can be claimed while the
+              // roster does not record the turn.
+              const detail = String(error?.message ?? error)
+              const nextStep = String(error?.nextAction ?? 'inspect the target row with tower_inspect view:"roster"')
+              results.push(fail(targetName, `${detail}; ${nextStep}`, interrupted, true))
+              continue
+            }
+          }
+          results.push({
+            target: targetName,
+            pushed: true,
+            interrupted,
+            woke,
+            ...(notes.length > 0 ? { reason: notes.join('; ') } : {}),
+          })
         }
       }
       if (results.length > 0) await tower.recordDelivery(message.id, results)
-      if (notResumable.length > 0) {
-        throw new TowerToolError(
-          AGENT_NOT_RESUMABLE,
-          `${notResumable.join(', ')} cannot be resumed, so wake:true cannot start a turn for the persisted message`,
-          {
-            details: { targets: notResumable, messageId: message.id },
-            nextAction:
-              'the message is persisted in the target\'s inbox but will not be read until that agent can be resumed; choose a running agent or a resumable direct child (tower_inspect view:"roster")',
-          },
-        )
-      }
+      const notResumableError = notResumableFailure(notResumable, message.id)
+      if (notResumableError) throw notResumableError
       return {
         message: { id: message.id, from, to: message.to, subject: message.subject },
         deliveries: results,
