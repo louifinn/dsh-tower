@@ -5,6 +5,7 @@
 // blocker only when `gates.requireFreshSurvey` is true.
 // @ts-check
 import { shapeFor } from '../domain/shapes/index.js'
+import { resolveBaseTip } from './landing.js'
 
 /**
  * @typedef {import('../types/index.js').Mission} Mission
@@ -51,7 +52,9 @@ export async function surveyStaleWarnings(tower, { mission, state, missions, arc
   let base = baseCommit ?? /** @type {any} */ (mission).baseCommit ?? null
   if (typeof base !== 'string' || base.length === 0) {
     try {
-      base = await tower.revParse(tower.root, state.base)
+      // #249: a stale-survey warning must keep working after the recorded base
+      // branch is deleted; the shared resolver falls back to the anchor.
+      base = (await resolveBaseTip(tower, state)).commit
     } catch {
       return []
     }

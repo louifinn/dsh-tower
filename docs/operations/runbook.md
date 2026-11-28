@@ -17,6 +17,30 @@
 4. Never reset or rewrite the base branch by hand while Tower state exists; use Tower tools so state and
    Git stay aligned.
 
+## Recover when the recorded base ref was deleted
+
+`state.base` is the human-facing name of the base branch, not the only copy of it. `tower_init` also
+records `state.baseCommit` (the commit the name pointed at, 40-hex) and, when the base has an annotated
+tag of the same name, `state.baseTag`. Release cleanup that deletes `release/<version>` after tagging
+therefore does not break the gate, merge or provision reads: they resolve the base tip in one place, in
+this order:
+
+1. `refs/heads/<base>` — while the branch exists it is authoritative (the base moves as merges land).
+2. `state.baseCommit` — the anchor recorded by init/reanchor; the deleted-branch case.
+3. `refs/tags/<state.baseTag>` — the annotated tag recorded alongside the anchor.
+4. `refs/remotes/origin/<base>` — a fresh clone may only have the branch on origin.
+
+The first step that answers is reported as `baseSource` on a gate or already-merged result, so a fallback
+is visible rather than silent. Resolving a base is a read: it never writes the anchor, and a legacy state
+without one still resolves through step 1. Backfill (or move) the anchor with
+`tower_init({ base: "<branch>", reanchor: true })` — it refuses while non-terminal missions exist, exactly
+as before; a same-name reanchor is enough to record a missing anchor.
+
+If every step fails, the error names the base name, `baseCommit`, `baseTag`, the origin ref and the one
+remedy: fetch the base (`git fetch origin <base>`) or re-run `tower_init({ base: "<ref>", reanchor: true })`
+with a ref that still exists (for example the release tag). There is no bare
+`ambiguous argument ... unknown revision` failure for this path.
+
 ## Recover from a stale branch
 
 `tower_rebase` first. If the branch is already contained in the base it returns `alreadyMerged` and

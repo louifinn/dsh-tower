@@ -66,8 +66,12 @@ function instrumentGitCalls(tower, onTryGit) {
   return calls
 }
 
+function blockerFor(result, code) {
+  return (result.blockers ?? []).find((blocker) => blocker.code === code) ?? null
+}
+
 /** Build a repository with one completed, clean-reviewed mission ready to merge. */
-async function reviewedMission(prefix) {
+async function reviewedMission(prefix, { base = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
   const repo = path.join(root, 'repo')
   fs.mkdirSync(repo)
@@ -79,9 +83,11 @@ async function reviewedMission(prefix) {
   fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n')
   git(repo, ['add', '-A'])
   git(repo, ['commit', '-m', 'seed'])
+  // #249 fixtures record a release branch as the base, then delete it.
+  if (base) git(repo, ['checkout', '-b', base])
 
   const tower = await Tower.open(repo)
-  await tower.init({})
+  await tower.init(base ? { base } : {})
   await tower.plan({
     missions: [{ title: 'Merge two phase', scope: ['src/**'], tasks: ['write file', 'commit'] }],
   })
@@ -397,5 +403,190 @@ test('a state bump during reconciliation makes the prepare retry without losing 
     assert.equal(git(ctx.repo, ['rev-parse', 'HEAD']), manualTip, 'retry must not create a second merge commit')
   } finally {
     removeTemp(ctx.root)
+  }
+})
+
+// #249 — release cleanup deletes the branch `state.base` names after tagging.
+// Before the fix every base read did `git rev-parse <state.base>` and the merge
+// died with:
+//   branch-missing: git rev-parse release/2.9.10 failed: fatal: ambiguous
+//   argument 'release/2.9.10': unknown revision or path not in the working tree.
+// The recorded baseCommit anchor is the durable answer; the branch stays first
+// in the resolution order because while it exists it is the moving base tip.
+
+/** Seed a repository on its default branch, before the release branch exists. */
+function seedRepo(prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  git(repo, ['init'])
+  git(repo, ['config', 'core.autocrlf', 'false'])
+  git(repo, ['config', 'user.email', 'tower@test'])
+  git(repo, ['config', 'user.name', 'Tower Test'])
+  fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n')
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-m', 'seed'])
+  return { root, repo }
+}
+
+test('#249: a deleted base branch resolves through the recorded anchor instead of branch-missing', async () => {
+  const ctx = await reviewedMission('dsh-tower-merge-two-phase-deleted-base-', { base: 'release/2.9.10' })
+  try {
+    const state = readState(ctx.tower)
+    const anchor = state.baseCommit
+    assert.match(anchor, /^[0-9a-f]{40}$/, 'tower_init records a 40-hex baseCommit')
+    assert.equal(anchor, git(ctx.repo, ['rev-parse', 'refs/heads/release/2.9.10']))
+
+    // Release cleanup: the tag survives, the branch and its checkout go away.
+    git(ctx.repo, ['branch', 'next'])
+    git(ctx.repo, ['symbolic-ref', 'HEAD', 'refs/heads/next'])
+    git(ctx.repo, ['update-ref', '-d', 'refs/heads/release/2.9.10'])
+
+    const gate = await ctx.tower.evaluateGate({ missionId: 'M1', action: 'merge' })
+    assert.equal(blockerFor(gate, 'branch-missing'), null, 'the anchor keeps the gate reading the base')
+    assert.equal(gate.baseTip, anchor)
+    assert.deepEqual(gate.baseSource, {
+      commit: anchor,
+      source: 'baseCommit',
+      ref: anchor,
+      base: 'release/2.9.10',
+    })
+    // The fallback answers the base read; it does not pretend the checkout is
+    // on the right branch, so the ordinary wrong-branch blocker still applies.
+    assert.equal(blockerFor(gate, 'base-wrong-branch').code, 'base-wrong-branch')
+
+    const after = readState(ctx.tower)
+    assert.equal(after.base, 'release/2.9.10')
+    assert.equal(after.baseCommit, anchor, 'resolving the base is a read and must not rewrite the anchor')
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+test('#249: tower_merge still records the merged commit after the base branch is deleted', async () => {
+  const ctx = await reviewedMission('dsh-tower-merge-two-phase-deleted-base-merged-', { base: 'release/2.9.10' })
+  try {
+    const merged = await ctx.tower.merge({ missionId: 'M1', activity: {} })
+    assert.equal(merged.ok, true, JSON.stringify(merged))
+    const anchor = readState(ctx.tower).baseCommit
+
+    git(ctx.repo, ['branch', 'next'])
+    git(ctx.repo, ['symbolic-ref', 'HEAD', 'refs/heads/next'])
+    git(ctx.repo, ['update-ref', '-d', 'refs/heads/release/2.9.10'])
+
+    const again = await ctx.tower.merge({ missionId: 'M1', activity: {} })
+    assert.equal(again.ok, true, JSON.stringify(again))
+    assert.equal(again.alreadyMerged, true)
+    assert.equal(again.mergedCommit, merged.mergedCommit)
+    assert.equal(again.baseTip, anchor)
+    assert.equal(again.baseSource.source, 'baseCommit')
+
+    const state = readState(ctx.tower)
+    assert.equal(state.missions[0].mergedCommit, merged.mergedCommit)
+    assert.equal(state.baseCommit, anchor, 'the merge answer is a read and must not rewrite the anchor')
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+test('#249: a legacy state without an anchor resolves through base and reanchor backfills it', async () => {
+  const { root, repo } = seedRepo('dsh-tower-merge-two-phase-anchor-backfill-')
+  git(repo, ['checkout', '-b', 'release/2.9.10'])
+  const tower = await Tower.open(repo)
+  try {
+    // tower_init is the only writer of the anchor; simulate a state written
+    // before #249 by deleting both fields.
+    await tower.init({ base: 'release/2.9.10' })
+    const tip = git(repo, ['rev-parse', 'refs/heads/release/2.9.10'])
+    const legacy = readState(tower)
+    delete legacy.baseCommit
+    delete legacy.baseTag
+    fs.writeFileSync(tower.paths.state, `${JSON.stringify(legacy, null, 2)}\n`)
+
+    await tower.plan({ missions: [{ title: 'Legacy base read', scope: ['src/**'], tasks: ['provision'] }] })
+    const provisioned = await tower.provision({ missionId: 'M1', includeDirtyBase: false })
+    assert.equal(provisioned.worktree.baseCommit, tip, 'the base branch still answers for a legacy state')
+    assert.equal(readState(tower).baseCommit, undefined, 'provisioning reads the base, it never writes the anchor')
+
+    await tower.mission({ id: 'M1', status: 'abandoned', note: 'legacy state fixture cleanup' })
+    const reanchored = await tower.init({ base: 'release/2.9.10', reanchor: true })
+    assert.equal(reanchored.reanchored, true, 'same-name reanchor backfills a missing anchor')
+    const state = readState(tower)
+    assert.equal(state.base, 'release/2.9.10')
+    assert.equal(state.baseCommit, tip)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#249: a missing branch and missing anchor produce one remedy error, not ambiguous-argument prose', async () => {
+  const { root, repo } = seedRepo('dsh-tower-merge-two-phase-anchor-gone-')
+  git(repo, ['checkout', '-b', 'release/2.9.10'])
+  const tower = await Tower.open(repo)
+  try {
+    await tower.init({ base: 'release/2.9.10' })
+    await tower.plan({ missions: [{ title: 'Anchor gone', scope: ['src/**'], tasks: ['provision'] }] })
+    const lost = 'f'.repeat(40)
+    const state = readState(tower)
+    state.baseCommit = lost
+    delete state.baseTag
+    fs.writeFileSync(tower.paths.state, `${JSON.stringify(state, null, 2)}\n`)
+    git(repo, ['update-ref', '-d', 'refs/heads/release/2.9.10'])
+
+    await assert.rejects(
+      () => tower.provision({ missionId: 'M1', includeDirtyBase: false }),
+      (error) => {
+        assert.equal(error.code, 'git-failed')
+        assert.match(error.message, /base "release\/2\.9\.10" cannot be resolved/)
+        assert.match(error.message, new RegExp(`recorded baseCommit ${lost}`))
+        assert.match(error.message, /recorded baseTag \(none\)/)
+        assert.match(error.message, /re-run tower_init\(\{ base: "release\/2\.9\.10", reanchor: true \}\)/)
+        assert.doesNotMatch(error.message, /ambiguous argument/)
+        return true
+      },
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#249: reanchor moves the base and its anchor and clears a stale tag', async () => {
+  const { root, repo } = seedRepo('dsh-tower-merge-two-phase-reanchor-anchor-')
+  git(repo, ['checkout', '-b', 'release/2.9.10'])
+  // An annotated tag of the same name is the second durable name the anchor
+  // records; a lightweight tag is not (it is just another name for the commit).
+  git(repo, ['tag', '-a', 'release/2.9.10', '-m', 'release 2.9.10'])
+  const tower = await Tower.open(repo)
+  try {
+    await tower.init({ base: 'release/2.9.10' })
+    const releaseTip = git(repo, ['rev-parse', 'refs/heads/release/2.9.10'])
+    let state = readState(tower)
+    assert.equal(state.baseCommit, releaseTip)
+    assert.equal(state.baseTag, 'release/2.9.10')
+
+    // Reanchor to a branch with no tag: the anchor commit and the name move
+    // together and the stale tag is cleared instead of kept.
+    git(repo, ['branch', 'second', 'refs/heads/release/2.9.10'])
+    const moved = await tower.init({ base: 'second', reanchor: true })
+    assert.equal(moved.reanchored, true)
+    const secondTip = git(repo, ['rev-parse', 'refs/heads/second'])
+    state = readState(tower)
+    assert.equal(state.base, 'second')
+    assert.equal(state.baseCommit, secondTip)
+    assert.equal(state.baseTag, undefined)
+
+    // Moving the branch and reanchoring again refreshes baseCommit.
+    git(repo, ['checkout', 'second'])
+    fs.writeFileSync(path.join(repo, 'second.txt'), 'second\n')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-m', 'advance second'])
+    const advanced = await tower.init({ base: 'second', reanchor: true })
+    assert.equal(advanced.reanchored, true)
+    state = readState(tower)
+    assert.equal(state.base, 'second')
+    assert.equal(state.baseCommit, git(repo, ['rev-parse', 'refs/heads/second']))
+    assert.equal(state.baseTag, undefined)
+  } finally {
+    removeTemp(root)
   }
 })

@@ -9,7 +9,7 @@
 import { validateState } from '../domain/state.js'
 import { TowerToolError } from '../domain/errors.js'
 import { shapeFor } from '../domain/shapes/index.js'
-import { landedMissionIds } from './landing.js'
+import { landedMissionIds, recordBaseAnchor } from './landing.js'
 import {
   SNAPSHOT_REF_PREFIX,
   caseProbeActivityText,
@@ -87,8 +87,13 @@ async function prepareInit(tower, input) {
     const known = state.caseInsensitive === true || state.caseInsensitive === false
     const caseInsensitive = known ? null : await detectCaseMode(tower)
     let reanchorBase = null
+    let reanchorAnchor = null
     if (input.reanchor === true) {
       reanchorBase = await resolveBase()
+      // #249: record the tip the name points at now. The anchor is refreshed on
+      // every reanchor, and a state that predates it is backfilled by the same
+      // write; reads never write the anchor.
+      reanchorAnchor = await recordBaseAnchor(tower, reanchorBase)
       // #248: a completed mission whose work already reached the target base
       // does not block the reanchor. The expensive answer is only computed for
       // a reanchor that is refused on paper, so the common path stays one
@@ -101,16 +106,34 @@ async function prepareInit(tower, input) {
       }
     }
     const claim = claimCaller(owner, caller) !== null
-    const reanchor = shouldReanchor({ reanchor: input.reanchor, reanchorBase, currentBase: state.base })
+    const reanchor = shouldReanchor({
+      reanchor: input.reanchor,
+      reanchorBase,
+      currentBase: state.base,
+      reanchorCommit: reanchorAnchor ? reanchorAnchor.baseCommit : null,
+      reanchorTag: reanchorAnchor ? reanchorAnchor.baseTag : null,
+      currentCommit: typeof state.baseCommit === 'string' ? state.baseCommit : null,
+      currentTag: typeof state.baseTag === 'string' ? state.baseTag : null,
+    })
     if (!claim && !reanchor && caseInsensitive === null) {
       return { early: existingInitResult({ state, statePath: tower.paths.state, dirty }) }
     }
-    return { stateRevision: state.revision, claim, reanchor, base: reanchorBase, dirty, caseInsensitive }
+    return {
+      stateRevision: state.revision,
+      claim,
+      reanchor,
+      base: reanchorBase,
+      anchor: reanchorAnchor,
+      dirty,
+      caseInsensitive,
+    }
   }
 
+  const base = await resolveBase()
   return {
     create: true,
-    base: await resolveBase(),
+    base,
+    baseAnchor: await recordBaseAnchor(tower, base),
     snapshot: shouldSnapshot({ snapshotDirty: input.snapshotDirty, dirty }),
     dirty,
     caseInsensitive: await detectCaseMode(tower),
@@ -181,6 +204,7 @@ async function commitInitCreate(tower, prepared, acted, input) {
       throw new TowerToolError('stale-base', 'tower state appeared while init was being prepared; retry')
     }
     const now = Date.now()
+    const anchor = prepared.baseAnchor ?? { baseCommit: null, baseTag: null }
     const state = initialState({
       repoRoot: tower.root,
       commonDir: tower.commonDir,
@@ -190,6 +214,8 @@ async function commitInitCreate(tower, prepared, acted, input) {
       snapshotCommit: acted.snapshotCommit,
       snapshotRef: acted.snapshotRef,
       caseInsensitive: prepared.caseInsensitive,
+      baseCommit: anchor.baseCommit,
+      baseTag: anchor.baseTag,
       now,
     })
     validateState(state, tower.paths.state)
@@ -213,6 +239,8 @@ async function commitInitCreate(tower, prepared, acted, input) {
       snapshotCommit: acted.snapshotCommit,
       snapshotRef: acted.snapshotRef,
       caseInsensitive: prepared.caseInsensitive,
+      baseCommit: anchor.baseCommit,
+      baseTag: anchor.baseTag,
     })
   })
 }
@@ -262,17 +290,38 @@ async function commitInitExisting(tower, prepared, input) {
         text: caseProbeActivityText(prepared.caseInsensitive),
       })
     }
-    if (prepared.reanchor && state.base !== prepared.base) {
-      state.base = prepared.base
-      state.baseChangedAt = now
-      delete state.snapshotCommit
-      delete state.snapshotRef
-      reanchored = true
-      state.revision += 1
-      state.updatedAt = now
-      validateState(state, tower.paths.state)
-      await tower.writeState(state, held)
-      await tower.appendActivity({ at: now, type: 'init', text: reanchorActivityText(prepared.base) })
+    if (prepared.reanchor) {
+      // #249: a reanchor writes the durable anchor even when the base name did
+      // not change (legacy-state backfill or a branch that moved). Only a name
+      // change invalidates the snapshot baseline; an anchor-only write leaves
+      // it alone.
+      const anchor = prepared.anchor ?? { baseCommit: null, baseTag: null }
+      const nameChanged = state.base !== prepared.base
+      const anchorChanged =
+        (typeof state.baseCommit === 'string' ? state.baseCommit : null) !== anchor.baseCommit ||
+        (typeof state.baseTag === 'string' ? state.baseTag : null) !== anchor.baseTag
+      if (nameChanged || anchorChanged) {
+        if (nameChanged) {
+          state.base = prepared.base
+          state.baseChangedAt = now
+          delete state.snapshotCommit
+          delete state.snapshotRef
+        }
+        if (anchor.baseCommit) state.baseCommit = anchor.baseCommit
+        else delete state.baseCommit
+        if (anchor.baseTag) state.baseTag = anchor.baseTag
+        else delete state.baseTag
+        reanchored = true
+        state.revision += 1
+        state.updatedAt = now
+        validateState(state, tower.paths.state)
+        await tower.writeState(state, held)
+        await tower.appendActivity({
+          at: now,
+          type: 'init',
+          text: reanchorActivityText(prepared.base, anchor.baseCommit),
+        })
+      }
     }
     return existingInitWriteResult({ state, statePath: tower.paths.state, dirty: prepared.dirty, reanchored })
   })

@@ -21,6 +21,7 @@ import { TowerToolError } from '../domain/errors.js'
 import { validateState } from '../domain/state.js'
 import { assertActionSupported } from '../domain/shapes/index.js'
 import { markBlocked } from '../domain/missions/lifecycle.js'
+import { resolveBaseTip } from './landing.js'
 import {
   alreadyMergedResult,
   applyLandedMerge,
@@ -133,7 +134,9 @@ async function observeLandedMerge(tower, state, mission) {
   let baseTip
   let branchTip
   try {
-    baseTip = await tower.revParse(tower.root, state.base)
+    // #249: the base may outlive its branch name; the resolver records which
+    // fallback answered and this observation stays read-only.
+    baseTip = (await resolveBaseTip(tower, state)).commit
     branchTip = await tower.branchTip(mission)
   } catch {
     return null
@@ -276,7 +279,17 @@ async function prepareFromState(tower, input, deps) {
   }
 
   if (mission.status === 'merged') {
-    return { result: alreadyMergedResult(mission, await tower.revParse(tower.root, state.base)) }
+    // #249: this answer must survive release cleanup deleting the branch; the
+    // mission record already holds the merge commit. Resolving through the
+    // anchor is a read, so it never rewrites state, and the answer says which
+    // step answered when the branch itself is gone.
+    const baseResolution = await resolveBaseTip(tower, state)
+    return {
+      result: {
+        ...alreadyMergedResult(mission, baseResolution.commit),
+        ...(baseResolution.source !== 'base' ? { baseSource: baseResolution } : {}),
+      },
+    }
   }
 
   // The one documented way to record a merge whose review cannot be
@@ -345,9 +358,26 @@ async function prepareFromState(tower, input, deps) {
     branchTip,
     gateTip: gate.branchTip ?? branchTip,
     changedFiles: gate.changedFiles ?? [],
+    ...(gate.baseSource ? { baseSource: gate.baseSource } : {}),
     timeoutMs: mergeTimeoutMs(input.timeoutMs, tower.config),
     maxBuffer: tower.config.merge.maxBufferBytes || MERGE_MAX_BUFFER,
   }
+}
+
+/**
+ * The success-path note that says the base commit came from a fallback rather
+ * than the recorded branch name (#249). The merge still succeeded; the note is
+ * the "which step answered" evidence and names the write that makes the record
+ * whole again.
+ * @param {{ base: string, source: string, commit: string }} resolution
+ * @returns {string}
+ */
+function baseFallbackWarning(resolution) {
+  return (
+    `base "${resolution.base}" was resolved from ${resolution.source} (${resolution.commit.slice(0, 12)}) ` +
+    `because the recorded ref no longer names a local branch; re-run tower_init({ base: "${resolution.base}", ` +
+    `reanchor: true }) when no mission is in flight to re-anchor it`
+  )
 }
 
 /**
@@ -590,13 +620,19 @@ async function commitMerge(tower, plan, recorded, outcome) {
         `the merge commit ${outcome.newTip.slice(0, 12)} landed and the mission record is committed; only this merge's activity line could not be appended, so tower_activity will not show it`,
       )
       tower.emitEvents(applied.events, { revision: state.revision, at: now })
+      // `outcome.warnings` are merge-cleanup notes (strings); the base note is
+      // added only when prepare had to fall back to the recorded anchor (#249).
+      const warnings = [
+        ...outcome.warnings,
+        ...(plan.baseSource ? [baseFallbackWarning(plan.baseSource)] : []),
+      ]
       return {
         ok: true,
         mergedCommit: outcome.newTip,
         baseTip: recorded.intent.baseTip,
         branchTip: recorded.intent.branchTip,
         parents: outcome.parents,
-        ...(outcome.warnings.length > 0 ? { warnings: outcome.warnings, recoveredFromFailure: true } : {}),
+        ...(warnings.length > 0 ? { warnings, ...(outcome.warnings.length > 0 ? { recoveredFromFailure: true } : {}) } : {}),
       }
     }
 

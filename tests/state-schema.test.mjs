@@ -371,3 +371,40 @@ test('a newer schemaVersion is version-unsupported, not corrupt, and carries a n
   assert.equal(error.nextAction === null, false)
   assert.match(error.message, /newer/)
 })
+
+test('#249: baseCommit/baseTag are optional anchor fields with no schema-version bump', () => {
+  // #249 is additive: no migration step and no SCHEMA_VERSION bump. A state
+  // written before the anchor existed validates unchanged, a new state is
+  // forward compatible (unknown top-level fields are tolerated), and `null` is
+  // the same as absent because the writer deletes the fields instead.
+  assert.equal(SCHEMA_VERSION, 5)
+
+  const legacy = validState()
+  assert.equal('baseCommit' in legacy, false)
+  assert.equal('baseTag' in legacy, false)
+  assert.equal(stateShapeError(legacy), null)
+
+  const anchored = validState()
+  anchored.baseCommit = 'a'.repeat(40)
+  anchored.baseTag = 'release/2.9.10'
+  assert.equal(stateShapeError(anchored), null)
+  assert.equal(validateState(anchored, 'state.json'), anchored)
+
+  const nulled = validState()
+  nulled.baseCommit = null
+  nulled.baseTag = null
+  assert.equal(stateShapeError(nulled), null)
+  assert.equal(validateState(nulled, 'state.json'), nulled)
+
+  const badCommit = validState()
+  badCommit.baseCommit = 'main'
+  const commitError = stateError(badCommit)
+  assert.equal(commitError.code, 'state-corrupt')
+  assert.match(commitError.message, /^\[tower:state-corrupt\] tower state baseCommit is not a 40-hex commit at state\.json/)
+
+  const badTag = validState()
+  badTag.baseTag = '   '
+  const tagError = stateError(badTag)
+  assert.equal(tagError.code, 'state-corrupt')
+  assert.match(tagError.message, /^\[tower:state-corrupt\] tower state baseTag is not a non-empty string at state\.json/)
+})
