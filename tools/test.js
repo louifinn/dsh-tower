@@ -1,5 +1,6 @@
 // tower_test: run declared worktree test discovery.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
+import { withoutUndefined } from '../domain/evidence.js'
 import { TowerToolError } from '../domain/errors.js'
 import { TestInput } from '../domain/contracts/tool-inputs/index.js'
 import { isReviewerRole, isWorkerRole } from '../domain/vocabulary.js'
@@ -48,15 +49,32 @@ export function registerTestTool(ctx, deps) {
       const receipt = discovery.receipt
       // #149 W4: the receipt is returned as recorded; there is no derived
       // `checks` copy. Completion/batch read it through domain/evidence.js.
-      return {
-        ok: receipt.ok === true,
+      //
+      // #236: the tool layer owns losslessness. The DSH Host snapshots every
+      // successful tool value before validating its declared schema, and a key
+      // holding `undefined` is not a JSON value, so the whole call fails with
+      // `tool "tower_test" returned invalid output: value is not lossless JSON`
+      // even after `recordTestRun` recorded the receipt. (Schema validation does
+      // not catch it: it skips a declared property whose value is `undefined`.)
+      // Build the payload as JSON data — an absent optional field is omitted —
+      // and project the recorded receipt through the same normaliser so no
+      // nested field can cross the boundary either. The receipt on disk keeps
+      // its recorded shape: a passing receipt's `error: null` is evidence, and
+      // `withoutUndefined` preserves recorded nulls.
+      const recorded = withoutUndefined(receipt, 'receipt')
+      /** @type {Record<string, any>} */
+      const result = {
+        ok: recorded.ok === true,
         configured: true,
-        treeTip: receipt.treeTip ?? null,
-        tests: receipt.tests ?? [],
-        commands: receipt.commands ?? [],
-        error: receipt.error ?? undefined,
-        receipt,
+        treeTip: recorded.treeTip ?? null,
+        tests: recorded.tests ?? [],
+        commands: recorded.commands ?? [],
+        receipt: recorded,
       }
+      // A failed receipt carries its reason; a passing one has nothing to report,
+      // so the optional top-level key is absent — never `undefined`, never `null`.
+      if (recorded.error !== undefined && recorded.error !== null) result.error = recorded.error
+      return result
     },
   })
 }
