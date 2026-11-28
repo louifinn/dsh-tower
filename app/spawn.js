@@ -10,7 +10,7 @@ import {
 } from '../domain/collab/spawn.js'
 import { validateState } from '../domain/state.js'
 import { shapeFor } from '../domain/shapes/index.js'
-import { ROSTER_STATE } from '../domain/vocabulary.js'
+import { ROSTER_ACTIVITY, ROSTER_STATE, isRunningActivity } from '../domain/vocabulary.js'
 import { setRosterState } from '../domain/collab/roster.js'
 
 function fail(message, code = 'invalid-argument') {
@@ -236,6 +236,97 @@ export async function reconcileWokenTurnOrFail(tower, input) {
       },
     )
   }
+}
+
+// The observed-activity three-state: an unreadable or empty catalog is absence
+// of evidence (#F73), never "stopped". `ROSTER_ACTIVITY` is what the catalog
+// reports; ACTIVITY is what tower_send can prove about a row.
+export const ACTIVITY = Object.freeze({ running: 'running', stopped: 'stopped', unknown: 'unknown' })
+
+/**
+ * Read every parent's descendant catalog once per tower_send call. A parent
+ * whose catalog throws is recorded as unreadable instead of failing the call:
+ * one broken subtree must not hide the other recipients (#F73).
+ * @param {any} subagents
+ * @param {any[]} roster
+ * @returns {Promise<{ activity: Map<string, string>, catalogs: Map<string, { readable: boolean, rows: number, error: string | null }> }>}
+ */
+export async function collectActivity(subagents, roster) {
+  const parents = [...new Set(roster.map((entry) => entry.parentSessionId).filter(Boolean))]
+  const activity = new Map()
+  const catalogs = new Map()
+  for (const parent of parents) {
+    try {
+      const rows = await subagents.listDescendants(parent)
+      for (const row of rows) activity.set(String(row.id), row.activity ?? ROSTER_ACTIVITY.unknown)
+      // #F73: a reachable catalog that returns no rows is absence of evidence, not proof of stopped.
+      catalogs.set(parent, { readable: true, rows: rows.length, error: null })
+    } catch (error) {
+      catalogs.set(parent, { readable: false, rows: 0, error: String(error?.message ?? error) })
+    }
+  }
+  return { activity, catalogs }
+}
+
+/**
+ * Only an observed, non-running catalog row proves stopped; a missing row is
+ * absence of evidence (#F73).
+ * @param {any} entry
+ * @param {Map<string, string>} activity
+ * @returns {string}
+ */
+export function classifyActivity(entry, activity) {
+  const observed = activity.get(String(entry.agentId))
+  if (observed === undefined || observed === ROSTER_ACTIVITY.unknown) return ACTIVITY.unknown
+  return isRunningActivity(observed) ? ACTIVITY.running : ACTIVITY.stopped
+}
+
+/**
+ * Why the catalog could not tell us this row's activity, in one sentence.
+ * @param {any} entry
+ * @param {Map<string, { readable: boolean, rows: number, error: string | null }>} catalogs
+ * @returns {string}
+ */
+export function activityUnknownReason(entry, catalogs) {
+  const catalog = entry.parentSessionId ? catalogs.get(entry.parentSessionId) : undefined
+  if (!catalog) return 'no parent session is recorded for this agent'
+  if (!catalog.readable) return `activity catalog unavailable (${catalog.error})`
+  return catalog.rows === 0 ? 'the activity catalog returned no descendants' : 'the agent is not in the live catalog'
+}
+
+/**
+ * #244: `wake:true` cannot start a turn for a child the host reports as not
+ * resumable; the caller is told the message is persisted instead of pretending
+ * it will be read.
+ * @param {any} error
+ */
+export function isNotResumable(error) {
+  if (error?.code === 'NOT_RESUMABLE' || error?.code === 'subagent/not-resumable') return true
+  return /not resumable|no supported continuation state/i.test(String(error?.message ?? error))
+}
+
+/** Stable code for "wake:true could not start a turn" (#244). */
+const AGENT_NOT_RESUMABLE = 'agent-not-resumable'
+
+/**
+ * #244: after the per-target receipts are recorded, an unresumable wake becomes
+ * the catalogued agent-not-resumable refusal, naming every target that failed
+ * and the persisted message id.
+ * @param {string[]} targets
+ * @param {string} messageId
+ * @returns {TowerToolError | null}
+ */
+export function notResumableFailure(targets, messageId) {
+  if (targets.length === 0) return null
+  return new TowerToolError(
+    AGENT_NOT_RESUMABLE,
+    `${targets.join(', ')} cannot be resumed, so wake:true cannot start a turn for the persisted message`,
+    {
+      details: { targets, messageId },
+      nextAction:
+        'the message is persisted in the target\'s inbox but will not be read until that agent can be resumed; choose a running agent or a resumable direct child (tower_inspect view:"roster")',
+    },
+  )
 }
 
 /**

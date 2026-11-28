@@ -167,6 +167,34 @@ async function rosterWorker(repo, tools, { name = 'worker-m1', agentId = 'agent-
   return { name, childId: agentId }
 }
 
+/**
+ * Persist one roster row's lifecycle state the way a lifecycle writer would.
+ * R224 needs a row that reached `inactive` before the send starts; this writes
+ * it through the real state lock and the token-checked state write.
+ */
+async function setRowState(tower, agentId, state) {
+  await tower.withStateLock(async (_paths, held) => {
+    const loaded = await tower.load()
+    const row = loaded.roster.find((entry) => entry.agentId === agentId)
+    assert.ok(row, `roster row for ${agentId}`)
+    row.state = state
+    loaded.revision += 1
+    loaded.updatedAt = Date.now()
+    await tower.writeState(loaded, held)
+  })
+}
+
+/** Drop one roster row after the send classified it, so the wake reconcile fails. */
+async function deleteRosterRow(tower, agentId) {
+  await tower.withStateLock(async (_paths, held) => {
+    const loaded = await tower.load()
+    loaded.roster = loaded.roster.filter((entry) => entry.agentId !== agentId)
+    loaded.revision += 1
+    loaded.updatedAt = Date.now()
+    await tower.writeState(loaded, held)
+  })
+}
+
 test('tower_interrupt: interrupts the running child, records the roster and is idempotent', async () => {
   const { root, repo } = seedRepo()
   const { tools, subagents } = makeCtx()
@@ -550,6 +578,234 @@ test('tower_send wake:true refusal leaves a terminal row terminal (#243)', async
   }
 })
 
+test('tower_send wake:true refuses an interrupted row when the catalog cannot observe it (#243 R224)', async () => {
+  const { root, repo } = seedRepo('dsh-tower-wake-unknown-interrupted-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    const tower = await Tower.open(repo)
+    await tower.recordInterrupt({ agentId: childId, reason: 'terminal for good' })
+    subagents.listDescendants = async () => {
+      throw new Error('catalog offline')
+    }
+
+    const sent = await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: name,
+      subject: 'wake an unobservable terminal row',
+      body: 'no invisible turn may start',
+      wake: true,
+    })
+    assert.equal(sent.deliveries.length, 1)
+    const [delivery] = sent.deliveries
+    assert.equal(subagents.sends.length, 0, 'sendMessage was not called for the refused target')
+    assert.equal(delivery.pushed, false, 'a refused wake must not deliver into an unobservable agent')
+    assert.equal(delivery.woke, false, 'a refused wake never claims a started turn')
+    assert.match(delivery.reason, /activity catalog unavailable \(catalog offline\)/)
+    assert.match(delivery.reason, /the message is persisted in its inbox/)
+    assert.match(delivery.reason, /wake:true was refused/)
+    assert.match(delivery.reason, /could not be recorded/)
+    assert.match(delivery.reason, /tower_inspect view:"roster"/)
+    assert.match(delivery.reason, /retry wake:true once the catalog answers/)
+
+    const row = (await tower.load()).roster.find((candidate) => candidate.agentId === childId)
+    assert.equal(row.state, 'interrupted', 'the refused wake leaves the terminal row terminal')
+    assert.equal(row.wokeAt, undefined, 'the refused wake records no wake on the row')
+    assert.equal(row.outcome, 'terminal for good')
+
+    const inbox = await call(tools, 'tower_inbox', { repoRoot: repo }, childId)
+    assert.ok(
+      inbox.messages.some((message) => message.id === sent.message.id),
+      'the message is persisted in the target inbox even though the wake was refused',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('tower_send wake:true refuses a retired row when the catalog returns no rows (#243 R224)', async () => {
+  const { root, repo } = seedRepo('dsh-tower-wake-unknown-retired-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    const tower = await Tower.open(repo)
+    await tower.markRetired([childId])
+    subagents.listDescendants = async () => []
+
+    const sent = await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: name,
+      subject: 'wake an unobservable retired row',
+      body: 'the catalog is empty',
+      wake: true,
+    })
+    const [delivery] = sent.deliveries
+    assert.equal(subagents.sends.length, 0, 'sendMessage was not called for the refused target')
+    assert.equal(delivery.pushed, false, 'a refused wake must not deliver into an unobservable agent')
+    assert.equal(delivery.woke, false, 'a refused wake never claims a started turn')
+    assert.match(delivery.reason, /the activity catalog returned no descendants/)
+    assert.match(delivery.reason, /the message is persisted in its inbox/)
+    assert.match(delivery.reason, /wake:true was refused/)
+    assert.match(delivery.reason, /could not be recorded/)
+
+    const row = (await tower.load()).roster.find((candidate) => candidate.agentId === childId)
+    assert.equal(row.state, 'retired')
+    assert.equal(typeof row.retiredAt, 'number', 'the retirement timestamp survives the refused wake')
+    assert.equal(row.wokeAt, undefined)
+
+    const inbox = await call(tools, 'tower_inbox', { repoRoot: repo }, childId)
+    assert.ok(inbox.messages.some((message) => message.id === sent.message.id))
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('tower_send wake:true refuses an inactive row when the catalog cannot observe it (#243 R224)', async () => {
+  const { root, repo } = seedRepo('dsh-tower-wake-unknown-inactive-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    const tower = await Tower.open(repo)
+    await setRowState(tower, childId, 'inactive')
+    subagents.listDescendants = async () => {
+      throw new Error('catalog offline')
+    }
+
+    const sent = await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: name,
+      subject: 'wake an unobservable inactive row',
+      body: 'the catalog cannot see it',
+      wake: true,
+    })
+    const [delivery] = sent.deliveries
+    assert.equal(subagents.sends.length, 0, 'sendMessage was not called for the refused target')
+    assert.equal(delivery.pushed, false, 'a refused wake must not deliver into an unobservable agent')
+    assert.match(delivery.reason, /wake:true was refused/)
+
+    const row = (await tower.load()).roster.find((candidate) => candidate.agentId === childId)
+    assert.equal(row.state, 'inactive', 'the refused wake leaves the inactive row untouched')
+    assert.equal(row.wokeAt, undefined)
+
+    const inbox = await call(tools, 'tower_inbox', { repoRoot: repo }, childId)
+    assert.ok(inbox.messages.some((message) => message.id === sent.message.id))
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('tower_send broadcast delivers the live target and refuses the terminal one, keeping both receipts (#243 R224)', async () => {
+  const { root, repo } = seedRepo('dsh-tower-wake-broadcast-refuse-')
+  const { tools, subagents } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [
+        { title: 'Live case', scope: ['src/**'], tasks: ['work'] },
+        { title: 'Refused case', scope: ['lib/**'], tasks: ['work'] },
+      ],
+    })
+    const tower = await Tower.open(repo)
+    await tower.recordSpawn({
+      missionId: 'M1', name: 'worker-live', role: 'worker', agentId: 'agent-live',
+      parentSessionId: 'tower-agent', cwd: null, branch: null,
+    })
+    await tower.recordSpawn({
+      missionId: 'M2', name: 'worker-terminal', role: 'worker', agentId: 'agent-terminal',
+      parentSessionId: 'tower-agent', cwd: null, branch: null,
+    })
+    await tower.recordInterrupt({ agentId: 'agent-terminal', reason: 'terminal for good' })
+    subagents.listDescendants = async () => {
+      throw new Error('catalog offline')
+    }
+
+    const sent = await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: 'all',
+      subject: 'broadcast through an unobservable catalog',
+      body: 'one live recipient, one terminal',
+      wake: true,
+    })
+    assert.equal(sent.deliveries.length, 2)
+    const live = sent.deliveries.find((delivery) => delivery.target === 'worker-live')
+    const refused = sent.deliveries.find((delivery) => delivery.target === 'worker-terminal')
+    assert.ok(live && refused)
+    assert.equal(live.pushed, true, 'the live row still receives a plain wake delivery')
+    assert.equal(live.woke, false, 'an unobservable catalog still never claims a wake for a live row')
+    assert.equal(refused.pushed, false)
+    assert.match(refused.reason, /wake:true was refused/)
+    assert.deepEqual(subagents.sends.map((args) => args[1]), ['agent-live'], 'only the live target is delivered to')
+
+    const message = (await tower.load()).messages.find((entry) => entry.id === sent.message.id)
+    assert.equal(message.delivery.length, 2, 'recordDelivery recorded both targets')
+    assert.deepEqual(message.delivery.map((delivery) => delivery.target).sort(), ['worker-live', 'worker-terminal'])
+    assert.equal(message.delivery.filter((delivery) => delivery.pushed).length, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('tower_send broadcast keeps its receipts when a per-target wake reconcile fails (#243 R224)', async () => {
+  const { root, repo } = seedRepo('dsh-tower-wake-reconcile-receipt-')
+  const { tools, subagents } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [
+        { title: 'Repaired case', scope: ['src/**'], tasks: ['work'] },
+        { title: 'Lost case', scope: ['lib/**'], tasks: ['work'] },
+      ],
+    })
+    const tower = await Tower.open(repo)
+    await tower.recordSpawn({
+      missionId: 'M1', name: 'worker-repaired', role: 'worker', agentId: 'agent-repaired',
+      parentSessionId: 'tower-agent', cwd: null, branch: null,
+    })
+    await tower.recordSpawn({
+      missionId: 'M2', name: 'worker-lost', role: 'worker', agentId: 'agent-lost',
+      parentSessionId: 'tower-agent', cwd: null, branch: null,
+    })
+    await setRowState(tower, 'agent-repaired', 'inactive')
+    await setRowState(tower, 'agent-lost', 'inactive')
+    subagents.known.add('agent-repaired')
+    subagents.known.add('agent-lost')
+    const deliver = subagents.sendMessage.bind(subagents)
+    subagents.sendMessage = async (...args) => {
+      // The recipient vanishes between the observed-stop classification and the
+      // reconcile write, so the repair for this target fails.
+      if (args[1] === 'agent-lost') await deleteRosterRow(tower, 'agent-lost')
+      return deliver(...args)
+    }
+
+    const sent = await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: 'all',
+      subject: 'wake both stopped rows',
+      body: 'one reconcile will fail',
+      wake: true,
+    })
+    assert.equal(sent.deliveries.length, 2, 'a reconcile failure must not throw out of the target loop')
+    const repaired = sent.deliveries.find((delivery) => delivery.target === 'worker-repaired')
+    const lost = sent.deliveries.find((delivery) => delivery.target === 'worker-lost')
+    assert.ok(repaired && lost)
+    assert.equal(repaired.pushed, true)
+    assert.equal(repaired.woke, true)
+    assert.equal(lost.pushed, true, 'the message did reach the second agent')
+    assert.equal(lost.woke, false, 'no durable wake is claimed when the roster could not record it')
+    assert.match(lost.reason, /could not be reconciled/)
+    assert.match(lost.reason, /tower_inspect view:"roster"/)
+
+    const rows = (await tower.load()).roster
+    assert.equal(rows.find((row) => row.agentId === 'agent-repaired').state, 'active')
+    const message = (await tower.load()).messages.find((entry) => entry.id === sent.message.id)
+    assert.equal(message.delivery.length, 2, 'recordDelivery recorded both targets')
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('tower_send without wake keeps a stopped agent\'s message queued for its next turn', async () => {
   const { root, repo } = seedRepo('dsh-tower-send-queue-')
   const { tools, subagents } = makeCtx()
@@ -620,7 +876,10 @@ test('tower_send wake:true never claims a wake when the activity catalog is unre
   const { root, repo } = seedRepo('dsh-tower-send-catalog-error-')
   const { tools, subagents } = makeCtx()
   try {
-    const { name } = await spawnWorker(repo, tools)
+    // An explicitly active row: an unreadable catalog is absence of evidence
+    // (#F73), but a plain wake delivery still reaches a live recipient. A
+    // non-live row is the #243 R224 refusal case, covered separately.
+    const { name } = await rosterWorker(repo, tools)
     subagents.listDescendants = async () => {
       throw new Error('catalog offline')
     }
@@ -649,7 +908,8 @@ test('tower_send treats an empty activity catalog as unknown, never as stopped',
   const { root, repo } = seedRepo('dsh-tower-send-catalog-empty-wake-')
   const { tools, subagents } = makeCtx()
   try {
-    const { name } = await spawnWorker(repo, tools)
+    // An explicitly active row (see the unreadable-catalog case above).
+    const { name } = await rosterWorker(repo, tools)
     subagents.listDescendants = async () => []
 
     const sent = await call(tools, 'tower_send', {
