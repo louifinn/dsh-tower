@@ -9,7 +9,7 @@
 import { validateState } from '../domain/state.js'
 import { TowerToolError } from '../domain/errors.js'
 import { shapeFor } from '../domain/shapes/index.js'
-import { landedMissionIds, recordBaseAnchor } from './landing.js'
+import { landedMissionIds, recreateBaseSteps, recordBaseAnchor } from './landing.js'
 import {
   SNAPSHOT_REF_PREFIX,
   caseProbeActivityText,
@@ -94,6 +94,23 @@ async function prepareInit(tower, input) {
       // every reanchor, and a state that predates it is backfilled by the same
       // write; reads never write the anchor.
       reanchorAnchor = await recordBaseAnchor(tower, reanchorBase)
+      // #249 review p2-3: a reanchor without an explicit base reads the current
+      // `tower.branch`. If release cleanup deleted that branch and no tag or
+      // origin ref survives, recordBaseAnchor answers nulls; writing that answer
+      // would delete the one durable name the state has left. Refuse instead and
+      // print the same runnable recovery as the resolver.
+      if (reanchorAnchor.baseCommit === null) {
+        fail(
+          `base "${reanchorBase}" does not resolve to a local branch or annotated tag, so tower_init cannot ` +
+            `record an anchor for it; the recorded anchor is unchanged. Recreate the branch, then re-record the base:\n` +
+            recreateBaseSteps({
+              base: reanchorBase,
+              baseCommit: typeof state.baseCommit === 'string' ? state.baseCommit : null,
+              baseTag: typeof state.baseTag === 'string' ? state.baseTag : null,
+            }),
+          'git-failed',
+        )
+      }
       // #248: a completed mission whose work already reached the target base
       // does not block the reanchor. The expensive answer is only computed for
       // a reanchor that is refused on paper, so the common path stays one
@@ -300,7 +317,20 @@ async function commitInitExisting(tower, prepared, input) {
       const anchorChanged =
         (typeof state.baseCommit === 'string' ? state.baseCommit : null) !== anchor.baseCommit ||
         (typeof state.baseTag === 'string' ? state.baseTag : null) !== anchor.baseTag
-      if (nameChanged || anchorChanged) {
+      if ((nameChanged || anchorChanged) && !anchor.baseCommit) {
+        // #249 review p2-3: never let a write drop the last durable anchor. A
+        // name change without a resolved commit would point state.base at a
+        // branch that is not there; prepareInit already refuses that, so this is
+        // the fail-closed backstop. An anchor-only "change" to null is ignored:
+        // the existing baseCommit/baseTag stay as they are.
+        if (nameChanged) {
+          fail(
+            `base "${prepared.base}" does not resolve to a commit, so the recorded anchor is unchanged; ` +
+              `recreate the branch first and then run tower_init({ base: "${prepared.base}", reanchor: true })`,
+            'git-failed',
+          )
+        }
+      } else if (nameChanged || anchorChanged) {
         if (nameChanged) {
           state.base = prepared.base
           state.baseChangedAt = now
@@ -308,7 +338,6 @@ async function commitInitExisting(tower, prepared, input) {
           delete state.snapshotRef
         }
         if (anchor.baseCommit) state.baseCommit = anchor.baseCommit
-        else delete state.baseCommit
         if (anchor.baseTag) state.baseTag = anchor.baseTag
         else delete state.baseTag
         reanchored = true

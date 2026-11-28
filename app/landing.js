@@ -90,6 +90,33 @@ async function resolveObject(tower, ref) {
 }
 
 /**
+ * The only steps that can recreate `refs/heads/<base>` after every resolver
+ * step failed, in the order an operator should try them. Each line is a command
+ * that actually runs in this state: `tower_init` is printed last because it
+ * refuses an explicit base that is not already a local branch, and the origin
+ * fetch uses an explicit refspec because `git fetch origin <branch>` does not
+ * create `refs/remotes/origin/<branch>` on its own. Pure and exported so
+ * app/init.js prints the same route when a reanchor cannot record an anchor.
+ * @param {{ base: string, baseCommit?: string | null, baseTag?: string | null }} input
+ * @returns {string}
+ */
+export function recreateBaseSteps({ base, baseCommit = null, baseTag = null }) {
+  const name = String(base)
+  const steps = []
+  if (typeof baseCommit === 'string' && baseCommit.length > 0) {
+    steps.push(`  - from a clone that still has the recorded commit ${baseCommit}: git branch ${name} ${baseCommit}`)
+  }
+  if (typeof baseTag === 'string' && baseTag.length > 0) {
+    steps.push(`  - from a clone that still has the recorded tag ${baseTag}: git branch ${name} refs/tags/${baseTag}`)
+  }
+  steps.push(
+    `  - from origin: git fetch origin +${name}:refs/remotes/origin/${name} && git branch ${name} refs/remotes/origin/${name}`,
+  )
+  steps.push(`  - then re-record the base: tower_init({ base: "${name}", reanchor: true })`)
+  return steps.join('\n')
+}
+
+/**
  * Resolve the recorded base to a commit. Read-only; never writes the anchor.
  * @param {any} tower
  * @param {any} state
@@ -122,13 +149,16 @@ export async function resolveBaseTip(tower, state) {
   if (origin) return { commit: origin, source: 'origin', ref: `refs/remotes/origin/${base}`, base }
 
   // One error for the whole chain, naming every input the operator can check
-  // and the one remedy that records a new truth (never a bare git
-  // "ambiguous argument" text, which names neither the anchor nor what to do).
+  // and only the commands that can actually recreate the branch here (never a
+  // bare git "ambiguous argument" text, which names neither the anchor nor what
+  // to do, and never `tower_init({ base })` as a first step — app/init.js
+  // requires refs/heads/<base> to exist before it will reanchor).
   throw new TowerToolError(
     'git-failed',
     `base "${base}" cannot be resolved: none of refs/heads/${base}, recorded baseCommit ${anchor || '(none)'}, ` +
-      `recorded baseTag ${tag || '(none)'}, or refs/remotes/origin/${base} resolves; fetch the base ` +
-      `(git fetch origin ${base}) or re-run tower_init({ base: "${base}", reanchor: true }) to record a new base`,
+      `recorded baseTag ${tag || '(none)'}, or refs/remotes/origin/${base} resolves; recreate the local branch, ` +
+      `then re-record the base:\n` +
+      recreateBaseSteps({ base, baseCommit: anchor || null, baseTag: tag || null }),
   )
 }
 

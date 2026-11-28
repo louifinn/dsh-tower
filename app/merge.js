@@ -382,8 +382,9 @@ async function prepareFromState(tower, input, deps) {
 function baseFallbackWarning(resolution) {
   return (
     `base "${resolution.base}" was resolved from ${resolution.source} (${resolution.commit.slice(0, 12)}) ` +
-    `because the recorded ref no longer names a local branch; re-run tower_init({ base: "${resolution.base}", ` +
-    `reanchor: true }) when no mission is in flight to re-anchor it`
+    `because the recorded ref no longer names a local branch; the merge is still valid. Recreate the branch ` +
+    `with git branch ${resolution.base} ${resolution.commit}, then run tower_init({ base: "${resolution.base}", ` +
+    `reanchor: true }) when no mission is in flight to record the anchor again`
   )
 }
 

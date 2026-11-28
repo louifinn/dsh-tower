@@ -519,7 +519,7 @@ test('#249: a legacy state without an anchor resolves through base and reanchor 
   }
 })
 
-test('#249: a missing branch and missing anchor produce one remedy error, not ambiguous-argument prose', async () => {
+test('#249: a missing branch and missing anchor print only runnable recovery steps', async () => {
   const { root, repo } = seedRepo('dsh-tower-merge-two-phase-anchor-gone-')
   git(repo, ['checkout', '-b', 'release/2.9.10'])
   const tower = await Tower.open(repo)
@@ -540,11 +540,61 @@ test('#249: a missing branch and missing anchor produce one remedy error, not am
         assert.match(error.message, /base "release\/2\.9\.10" cannot be resolved/)
         assert.match(error.message, new RegExp(`recorded baseCommit ${lost}`))
         assert.match(error.message, /recorded baseTag \(none\)/)
-        assert.match(error.message, /re-run tower_init\(\{ base: "release\/2\.9\.10", reanchor: true \}\)/)
+        // #249 review p2-1: the printed route must recreate refs/heads/<base>
+        // first. `tower_init` alone cannot run here — app/init.js refuses an
+        // explicit base that is not a local branch — so it must never be the
+        // first (or alternative) step after the whole chain failed.
+        assert.match(error.message, new RegExp(`git branch release/2\\.9\\.10 ${lost}`))
+        assert.match(error.message, /git fetch origin \+release\/2\.9\.10:refs\/remotes\/origin\/release\/2\.9\.10/)
+        assert.match(error.message, /git branch release\/2\.9\.10 refs\/remotes\/origin\/release\/2\.9\.10/)
+        assert.match(error.message, /then re-record the base: tower_init\(\{ base: "release\/2\.9\.10", reanchor: true \}\)/)
+        assert.doesNotMatch(error.message, /or re-run tower_init/)
+        assert.doesNotMatch(error.message, /git fetch origin release\/2\.9\.10\)/)
+        // The reanchor advice comes after the steps that make it runnable.
+        assert.ok(
+          error.message.indexOf('tower_init(') > error.message.indexOf('git branch release/2.9.10'),
+          'tower_init is only printed after a step that recreates the branch',
+        )
         assert.doesNotMatch(error.message, /ambiguous argument/)
         return true
       },
     )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #249 review p2-3: with no explicit base a reanchor reads `tower.branch`; if
+// that name stopped resolving, recordBaseAnchor returned nulls and the write
+// path deleted a valid durable anchor. The refusal keeps the anchor.
+test('#249: a reanchor without an explicit base never nulls a valid anchor', async () => {
+  const { root, repo } = seedRepo('dsh-tower-merge-two-phase-reanchor-null-')
+  git(repo, ['checkout', '-b', 'release/2.9.10'])
+  const tower = await Tower.open(repo)
+  try {
+    await tower.init({ base: 'release/2.9.10' })
+    const anchor = readState(tower).baseCommit
+    assert.match(anchor, /^[0-9a-f]{40}$/)
+    // Release cleanup deletes the branch; no tag and no origin ref survive, so
+    // the only durable name left is the anchor itself.
+    git(repo, ['update-ref', '-d', 'refs/heads/release/2.9.10'])
+
+    await assert.rejects(
+      () => tower.init({ reanchor: true }),
+      (error) => {
+        assert.equal(error.code, 'git-failed')
+        assert.match(error.message, /base "release\/2\.9\.10" does not resolve to a local branch or annotated tag/)
+        assert.match(error.message, /recorded anchor is unchanged/)
+        assert.match(error.message, new RegExp(`git branch release/2\\.9\\.10 ${anchor}`))
+        assert.match(error.message, /tower_init\(\{ base: "release\/2\.9\.10", reanchor: true \}\)/)
+        return true
+      },
+    )
+
+    const state = readState(tower)
+    assert.equal(state.base, 'release/2.9.10')
+    assert.equal(state.baseCommit, anchor, 'a refused reanchor never drops the durable anchor')
+    assert.equal(state.baseTag, undefined)
   } finally {
     removeTemp(root)
   }

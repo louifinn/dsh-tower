@@ -15,19 +15,23 @@ import { resolveBaseTip } from './landing.js'
 /**
  * One stable, self-describing freshness warning. The same shape is promoted to a
  * blocker (with `detail` carrying the message) when the gate asks for it.
- * @param {{ missionId: string, dep: { id: string }, readCommit: string, baseCommit: string }} input
+ * `baseSource` is only set when the base came from a fallback step rather than
+ * `refs/heads/<base>`; the step is named inside the message so the documented
+ * six-key warning shape stays stable (#249 review p2-2).
+ * @param {{ missionId: string, dep: { id: string }, readCommit: string, baseCommit: string, baseSource?: { source?: string } | null }} input
  * @returns {{ code: 'survey-stale', missionId: string, depId: string, readCommit: string, baseCommit: string, message: string }}
  */
-export function surveyStaleWarning({ missionId, dep, readCommit, baseCommit }) {
+export function surveyStaleWarning({ missionId, dep, readCommit, baseCommit, baseSource = null }) {
   const read = String(readCommit).slice(0, 12)
   const base = String(baseCommit).slice(0, 12)
+  const source = baseSource && baseSource.source && baseSource.source !== 'base' ? ` (base from ${baseSource.source})` : ''
   return {
     code: 'survey-stale',
     missionId,
     depId: dep.id,
     readCommit,
     baseCommit,
-    message: `survey ${dep.id} read ${read}, which is not an ancestor of ${missionId}'s base ${base}; the survey evidence may not describe the code this mission starts from — re-plan the survey against the current base, or record why the read is still valid`,
+    message: `survey ${dep.id} read ${read}, which is not an ancestor of ${missionId}'s base ${base}${source}; the survey evidence may not describe the code this mission starts from — re-plan the survey against the current base, or record why the read is still valid`,
   }
 }
 
@@ -43,18 +47,26 @@ export function surveyStaleWarning({ missionId, dep, readCommit, baseCommit }) {
  * @param {Mission[]} [input.missions]
  * @param {Map<string, { id?: string, status: string, kind?: string, readCommit?: string }>} [input.archived]
  * @param {string | null} [input.baseCommit] already-resolved build base
+ * @param {{ source?: string } | null} [input.baseSource] how the caller resolved that base, when it was a fallback
  * @returns {Promise<Array<ReturnType<typeof surveyStaleWarning>>>}
  */
-export async function surveyStaleWarnings(tower, { mission, state, missions, archived = new Map(), baseCommit = null }) {
+export async function surveyStaleWarnings(
+  tower,
+  { mission, state, missions, archived = new Map(), baseCommit = null, baseSource = null },
+) {
   if (!shapeFor(mission.kind).fields.worktree) return []
   const deps = mission.deps ?? []
   if (deps.length === 0) return []
   let base = baseCommit ?? /** @type {any} */ (mission).baseCommit ?? null
+  let source = typeof base === 'string' && base.length > 0 ? baseSource : null
   if (typeof base !== 'string' || base.length === 0) {
     try {
       // #249: a stale-survey warning must keep working after the recorded base
-      // branch is deleted; the shared resolver falls back to the anchor.
-      base = (await resolveBaseTip(tower, state)).commit
+      // branch is deleted; the shared resolver falls back to the anchor. Keep
+      // which step answered so the warning can name it (review p2-2).
+      const resolution = await resolveBaseTip(tower, state)
+      base = resolution.commit
+      source = resolution.source === 'base' ? null : resolution
     } catch {
       return []
     }
@@ -74,7 +86,15 @@ export async function surveyStaleWarnings(tower, { mission, state, missions, arc
       fresh = false
     }
     if (fresh) continue
-    warnings.push(surveyStaleWarning({ missionId: mission.id, dep: /** @type {{ id: string }} */ (dep), readCommit, baseCommit: base }))
+    warnings.push(
+      surveyStaleWarning({
+        missionId: mission.id,
+        dep: /** @type {{ id: string }} */ (dep),
+        readCommit,
+        baseCommit: base,
+        baseSource: source,
+      }),
+    )
   }
   return warnings
 }

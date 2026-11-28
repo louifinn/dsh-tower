@@ -328,6 +328,27 @@ function planNeedsRead(missions) {
 }
 
 /**
+ * #249 review p2-2: whether a planned mission depends on anything whose shape
+ * records a survey read (live or archived). A build-only plan reads no facts,
+ * but the survey-freshness warning still compares against the base, so this is
+ * the cheap predicate that decides whether the base must be resolved anyway.
+ * @param {any} mission
+ * @param {any[]} known
+ * @returns {boolean}
+ */
+function hasSurveyDependency(mission, known) {
+  return (mission?.deps ?? []).some((depId) => {
+    const dep = known.find((entry) => entry.id === depId)
+    if (!dep) return false
+    try {
+      return shapeFor(dep.kind).fields.readCommit === true
+    } catch {
+      return false
+    }
+  })
+}
+
+/**
  * @param {any} tower
  * @param {any} input already expanded by `inspectPlanInput` in app/tower.js
  * @param {{ dryRun?: boolean, scopeProblems?: Array<Record<string, any>> }} [options]
@@ -357,9 +378,9 @@ export async function plan(tower, input = {}, options = {}) {
     // #249: the recorded base may outlive its branch name. Resolve through the
     // same chain as the gate/merge/provision readers, and report the fallback
     // step with the plan so a planned read commit is traceable to its anchor.
-    const baseResolution = needsRead ? await resolveBaseTip(tower, state) : null
+    let baseResolution = needsRead ? await resolveBaseTip(tower, state) : null
     const read = baseResolution ? await readFacts(tower, baseResolution.commit) : {}
-    const baseSource = baseResolution && baseResolution.source !== 'base' ? baseResolution : null
+    let baseSource = baseResolution && baseResolution.source !== 'base' ? baseResolution : null
 
     /** @type {Map<number, any>} */
     const prepared = new Map()
@@ -450,6 +471,18 @@ export async function plan(tower, input = {}, options = {}) {
     const archivedMissions = new Map(
       (archive.ok ? archive.missions : []).map((entry) => [entry.id, entry]),
     )
+    // #249 review p2-2: a build-only plan reads no facts, so `needsRead` never
+    // resolved a base. A legacy survey dependency still needs one for the
+    // freshness comparison; resolve it here so the warning below and the
+    // reported `baseSource` name the same fallback step.
+    if (!baseResolution && created.some((mission) => hasSurveyDependency(mission, known))) {
+      try {
+        baseResolution = await resolveBaseTip(tower, state)
+      } catch {
+        baseResolution = null
+      }
+      if (baseResolution && baseResolution.source !== 'base') baseSource = baseResolution
+    }
     const warnings = []
     for (const mission of created) {
       warnings.push(
@@ -458,6 +491,8 @@ export async function plan(tower, input = {}, options = {}) {
           state,
           missions: state.missions,
           archived: archivedMissions,
+          baseCommit: baseResolution ? baseResolution.commit : null,
+          baseSource,
         })),
       )
     }
