@@ -57,7 +57,9 @@ export function registerSendTool(ctx, deps) {
         results.push(fail('*', 'subagents service unavailable; the message is persisted, but nothing can deliver or start a turn for it'))
       } else {
         const roster = view.roster
-        const { activity, catalogs } = await collectActivity(subagents, roster)
+        // #239: read only the rows this send decides about (all rows on a broadcast).
+        const recipients = isBroadcast(args.to) ? roster : roster.filter((entry) => entry.name === args.to && !isTowerRecipient(entry.name))
+        const { activity, catalogs } = await collectActivity(subagents, recipients)
         const classify = (entry) => classifyActivity(entry, activity)
         const unknownReason = (entry) => `activity is unknown: ${activityUnknownReason(entry, catalogs)}; cannot verify the recipient is stopped`
         const targets = isBroadcast(args.to) ? roster.map((entry) => entry.name) : [args.to]

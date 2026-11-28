@@ -40,7 +40,14 @@ export const DEFAULT_ACTIVITY_RETENTION = 5
 // configured `spawn.preflightTimeoutMs` retunes the one deadline as soon as the
 // repository config resolves; keeping the number here means the schema default
 // and the tool fallback cannot drift apart.
-export const DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS = 30000
+// #239: raised from 30000 to 180000 after measuring the read this bound must
+// survive. A spawn now observes only the parents of its own mission's live rows,
+// so a fresh spawn reads nothing and the remaining catalog cost is one parent
+// read (takeover/merge/rebase/send). On the reported Host one parent read
+// validates against a 42.85 MB session log and takes tens of seconds; the
+// measured two-parent spawn did not finish inside 30 s and completed at 180 s.
+// 180000 is the smallest round bound that covered that measurement with margin.
+export const DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS = 180000
 
 // #133/#135/#149/#M66: a removed key keeps failing as an unknown key — with an
 // upgrade note naming what replaced it. `docs.board` and `archive.enabled`
@@ -220,9 +227,9 @@ export const Config = Schema.object({
     preflightTimeoutMs: Schema.natural()
       .min(1000)
       .max(600000)
-      .default(30000)
+      .default(DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS)
       .description(
-        'One deadline for the whole tower_spawn pre-flight — queueing plus every read and write it performs up to the roster reservation — not a separate deadline per await (0 is not allowed; use 600000 for the loosest bound). When it expires the call fails with spawn-unavailable and details {phase, elapsedMs, rollback}: no worker is started, and every write the pre-flight had already made (reservation, worktree, sandbox) is released before the failure is returned, or named in details.rollback as kept when it could not be.',
+        'One deadline for the whole tower_spawn pre-flight — queueing plus every read and write it performs up to the roster reservation — not a separate deadline per await (0 is not allowed; use 600000 for the loosest bound). When it expires the call fails with spawn-unavailable and details {phase, elapsedMs, rollback}: no worker is started, and every write the pre-flight had already made (reservation, worktree, sandbox) is released before the failure is returned, or named in details.rollback as kept when it could not be. The default (180000) is sized for the one catalog read the pre-flight can still make: since #239 a fresh spawn reads no catalog at all, while a takeover reads one parent session catalog, which the Host validates against that parent\'s whole session log — measured at tens of seconds on a 42.85 MB log, and a two-parent pre-flight here did not finish inside 30 s and completed at 180 s.',
       ),
     requireLease: Schema.string().description('Optional lease name tower_spawn must hold before starting a worker.'),
   })

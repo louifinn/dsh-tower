@@ -10,10 +10,19 @@ import {
   ROSTER_ACTIVITY,
   isRunningActivity,
 } from '../domain/vocabulary.js'
+import { ROSTER_INACTIVE_STATES } from '../domain/roster.js'
 import { readOwnership } from './ownership.js'
 import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapters/tests.js'
 import { fsp } from '../adapters/store-fs.js'
 import { componentEnabled, disabledReason } from './capability-registry.js'
+
+// #239: how many parent catalogs observeActivity reads at once. One parent read
+// validates against its whole session log (seconds to tens of seconds on a
+// large Host), so overlapping a few bounds the wall clock of a multi-parent
+// observation without fanning out against the subagent service. A code
+// constant, not a config key: it is a property of the reader, not an operator
+// tuning knob.
+const OBSERVATION_CONCURRENCY = 4
 
 export async function verifyBatchReceiptFiles(root, batch, args) {
   const problems = []
@@ -132,7 +141,7 @@ export async function ownershipView(_ctx, tower, exec) {
 }
 
 /**
- * Observe catalog activity for every roster parent; read-only.
+ * Observe catalog activity for the roster rows a caller decides about; read-only.
  *
  * #F73: reaching the catalog and receiving an empty descendant list is not
  * evidence that a roster child stopped: a just-spawned child, a catalog race,
@@ -142,14 +151,29 @@ export async function ownershipView(_ctx, tower, exec) {
  * not in the live catalog" (both refusals). `parentAuthoritative` carries the
  * actual evidence bit: true only when the parent answered with at least one
  * descendant, so the watchdog can require it before trusting an absence.
+ *
+ * #239: reading one parent validates it against its whole session log, so a
+ * bulk observation of a large roster is the dominant cost of the tools that
+ * make it. Two reductions keep that cost proportional to the decision:
+ *   - `options.missions` names the missions in play. Only their rows (and only
+ *     the non-terminal ones — a row in an `ROSTER_INACTIVE_STATES` state can
+ *     never be live again) contribute parents, so a decision about a mission
+ *     with no live row reads no catalog at all. Omitted, every roster row is
+ *     used exactly as before, which is what the bulk callers (status,
+ *     preflight, tasks, watchdog, interrupt) need: a terminal row can still
+ *     have a running child, and interrupt must see it.
+ *   - parents are read with a small concurrency cap, not one at a time, so a
+ *     roster with several live parents pays one round of latency rather than
+ *     the sum of every parent. The cap is a code constant on purpose: it is a
+ *     property of the reader, not an operator tuning knob.
  * @param {any} ctx
  * @param {any} tower
- * @param {{ signal?: AbortSignal | undefined }} [options]
- *   #237: forwarded to every `listDescendants` read, so a bounded caller (the
- *   tower_spawn pre-flight) can cancel the remaining parents instead of waiting
- *   for a host that never answers. A cancelled or failed read keeps its
- *   "unavailable" status and is never reported as an empty catalog: absence of
- *   evidence stays absence of evidence.
+ * @param {{ signal?: AbortSignal | undefined, missions?: string[] | undefined }} [options]
+ *   #237: `signal` is forwarded to every `listDescendants` read, so a bounded
+ *   caller (the tower_spawn pre-flight) can cancel the remaining parents
+ *   instead of waiting for a host that never answers. A cancelled or failed
+ *   read keeps its "unavailable" status and is never reported as an empty
+ *   catalog: absence of evidence stays absence of evidence.
  * @returns {Promise<{ activity: Record<string, string>, parentStatus: Record<string, string>, parentAuthoritative: Record<string, boolean> }>}
  */
 export async function observeActivity(ctx, tower, options = {}) {
@@ -163,25 +187,45 @@ export async function observeActivity(ctx, tower, options = {}) {
   /** @type {Record<string, boolean>} */
   const parentAuthoritative = {}
   if (!subagents) return { activity, parentStatus, parentAuthoritative }
-  const parents = [...new Set(view.roster.map((entry) => entry.parentSessionId).filter(Boolean))]
-  for (const parent of parents) {
+  const inPlay = options?.missions
+  const rows = Array.isArray(inPlay)
+    ? view.roster.filter(
+        (entry) =>
+          inPlay.includes(String(entry.missionId)) && !ROSTER_INACTIVE_STATES.includes(entry.state),
+      )
+    : view.roster
+  const parents = [...new Set(rows.map((entry) => entry.parentSessionId).filter(Boolean))]
+  // Each read can take tens of seconds on a large session log; four in flight is
+  // enough to overlap the host's per-parent validation without turning a roster
+  // read into an unbounded fan-out against the subagent service (#239).
+  const concurrency = Math.min(OBSERVATION_CONCURRENCY, parents.length)
+  let cursor = 0
+  const readParent = async (parent) => {
     if (signal?.aborted) {
       // Cancelled before this parent was read: it stays unknown, not empty.
       parentStatus[parent] = 'unavailable: observation cancelled'
       parentAuthoritative[parent] = false
-      continue
+      return
     }
     try {
-      const rows = await subagents.listDescendants(parent, signal)
-      for (const row of rows) activity[String(row.id)] = row.activity ?? ROSTER_ACTIVITY.unknown
+      const descendants = await subagents.listDescendants(parent, signal)
+      for (const row of descendants) activity[String(row.id)] = row.activity ?? ROSTER_ACTIVITY.unknown
       parentStatus[parent] = PARENT_STATUS_OK
       // An empty list is absence of evidence, not evidence of absence (#F73):
       // a live child whose catalog row is not visible yet must never be swept.
-      parentAuthoritative[parent] = rows.length > 0
+      parentAuthoritative[parent] = descendants.length > 0
     } catch (error) {
       parentStatus[parent] = `unavailable: ${String(error?.message ?? error)}`
       parentAuthoritative[parent] = false
     }
   }
+  const worker = async () => {
+    while (cursor < parents.length) {
+      const parent = parents[cursor]
+      cursor += 1
+      await readParent(parent)
+    }
+  }
+  await Promise.all(Array.from({ length: concurrency }, () => worker()))
   return { activity, parentStatus, parentAuthoritative }
 }

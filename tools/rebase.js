@@ -32,7 +32,9 @@ export function registerRebaseTool(ctx, deps) {
       const tower = await deps.openTower(args.repoRoot)
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'rebase missions')
-      const { activity } = await observeActivity(ctx, tower)
+      // #239: rebase decides about this one mission; only its live rows (if
+      // any) contribute a parent to read.
+      const { activity } = await observeActivity(ctx, tower, { missions: [args.missionId] })
       return tower.rebase({ missionId: args.missionId, activity })
     },
   })

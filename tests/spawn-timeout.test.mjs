@@ -239,6 +239,14 @@ test('#237: a pre-flight that never settles fails within the deadline instead of
     // never answered" from "the queue never freed".
     assert.equal(error.details?.phase, 'observe')
     assert.ok(Number.isFinite(error.details?.elapsedMs), 'the failure carries how long it burned')
+    // #239: the observe-phase deadline must not borrow the service-unavailable
+    // remedy ("enable the subagents service") — the service answered; its read
+    // is the expensive part. It names the slow read and what the caller can do.
+    assert.match(String(error.message), /phase observe/)
+    assert.match(String(error.message), /subagents\.listDescendants/)
+    assert.match(String(error.message), /retry the spawn/)
+    assert.match(String(error.message), /raise spawn\.preflightTimeoutMs/)
+    assert.doesNotMatch(String(error.message), /enable the DSH subagents service/)
     // Nothing was written: no reservation, no second roster row, same status.
     // (The seeded live row already moved M1 to `active`; what the bound must not
     // do is move it further, or leave a reservation behind.)
@@ -246,6 +254,92 @@ test('#237: a pre-flight that never settles fails within the deadline instead of
     assert.deepEqual(after.roster.map((row) => row.name), before.roster.map((row) => row.name), 'the stuck pre-flight writes no roster row')
     assert.equal(after.missions[0].status, before.missions[0].status, 'the stuck pre-flight does not change the mission status')
     assert.equal(after.roster[0].reservedAt ?? null, null, 'the stuck pre-flight leaves no reservation behind')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// #239: the pre-flight decides about exactly one mission, so it must not read
+// the catalog of an unrelated parent — and a takeover must reuse the one
+// observation the spawn already made instead of reading the same parent twice.
+// ---------------------------------------------------------------------------
+
+/** A catalog wrapper that records every parent the pre-flight reads. */
+function countingSubagents(options = {}) {
+  const inner = stuckSubagents(options)
+  /** @type {string[]} */
+  const reads = []
+  return {
+    ...inner,
+    reads,
+    async listDescendants(parent, signal) {
+      reads.push(parent)
+      return inner.listDescendants(parent, signal)
+    },
+  }
+}
+
+/** Write the state document directly, the way a crashed writer would. */
+function editState(tower, mutate) {
+  const state = JSON.parse(fs.readFileSync(tower.paths.state, 'utf8'))
+  mutate(state)
+  state.revision += 1
+  state.updatedAt = Date.now()
+  fs.writeFileSync(tower.paths.state, `${JSON.stringify(state, null, 2)}\n`)
+}
+
+test('#239: a fresh spawn reads no catalog when no row of its mission can be live', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-catalog-scope-')
+  try {
+    const harness = makeHarness()
+    await callTool(harness.tools, 'tower_init', { repoRoot: repo })
+    await callTool(harness.tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [
+        { title: 'Mission one', scope: ['README.md'], tasks: ['do the thing'] },
+        { title: 'Bystander', scope: ['README.md'], tasks: ['do the other thing'] },
+      ],
+    })
+    const { Tower } = await import('../host/tower.js')
+    const tower = await Tower.open(repo)
+    editState(tower, (state) => {
+      if (!Array.isArray(state.roster)) state.roster = []
+      state.roster.push({
+        name: 'worker-old',
+        role: 'worker',
+        agentId: 'child-old',
+        missionId: 'M2',
+        parentSessionId: 'tower-parent',
+        state: 'retired',
+        spawnedAt: Date.now() - 60_000,
+        updatedAt: Date.now() - 60_000,
+      })
+    })
+
+    const subagents = countingSubagents()
+    const report = await spawn(makeHarness({ subagents }), { repoRoot: repo, missionId: 'M1', role: 'worker' })
+    assert.equal(report.name, 'worker-m1')
+    assert.deepEqual(subagents.reads, [], 'no catalog parent is read for a mission with no live row')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#239: a takeover reuses the spawn observation instead of reading twice', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-takeover-observation-')
+  try {
+    await initPlanAndSeedLiveRow(repo)
+    writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 5000 } })
+    const subagents = countingSubagents({ descendants: [{ id: 'child-live', activity: 'stopped' }] })
+    const successor = await spawn(makeHarness({ subagents }), {
+      repoRoot: repo,
+      missionId: 'M1',
+      role: 'worker',
+      op: 'takeover',
+    })
+    assert.notEqual(successor.name, 'worker-live')
+    assert.deepEqual(subagents.reads, ['tower-agent'], 'the takeover reuses the one observation the spawn made')
   } finally {
     removeTemp(root)
   }

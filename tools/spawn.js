@@ -7,6 +7,7 @@ import { DEFAULT_ROLE, ROLES as ROLE_ENUM, SPAWN_OP, SPAWN_OUTCOME, isCompletedS
 import { resolveRoleSpawn, roleSpawnDiscovery } from '../domain/roles.js'
 import {
   assertSpawnableMission,
+  describeObserveDeadline,
   precheckSpawnServices,
   precheckWorkerOwnership,
   resolveRosterName,
@@ -20,6 +21,7 @@ import {
   waitForSpawnResult,
   withSpawnDeadline,
 } from '../app/spawn-support.js'
+
 /** @param {any} ctx
  * @param {{ define: import('../types/index.js').DefineTool, [key: string]: any }} deps */
 export function registerSpawnTool(ctx, deps) {
@@ -90,7 +92,10 @@ export function registerSpawnTool(ctx, deps) {
           reach('queue')
           const spawned = await enqueueSpawn(tower.root, async () => {
             reach('observe')
-            const observed = await observeActivity(ctx, tower, { signal })
+            // #239: the pre-flight decides about this one mission, so only its
+            // live rows can contribute a parent to read. A fresh spawn (no row
+            // yet) reads nothing; a takeover reads the one parent it must.
+            const observed = await observeActivity(ctx, tower, { missions: [missionId], signal })
             await tower.reconcileObservedInactive(observed.activity)
             const backoff = spawnBackoffState(tower.root, config.spawn.maxLiveWorkers)
             if (backoff.blockedUntil > Date.now()) {
@@ -104,7 +109,7 @@ export function registerSpawnTool(ctx, deps) {
             reach('ownership')
             const takeover = await precheckWorkerOwnership({
               role, tower, ctx, view, missionId, takeover: replacing,
-              maxLiveWorkers: config.spawn.maxLiveWorkers, budget: backoff.budget, observeActivity, signal,
+              maxLiveWorkers: config.spawn.maxLiveWorkers, budget: backoff.budget, observeActivity, observed, signal,
             })
             reach('services')
             const { subagents, provider } = await precheckSpawnServices({
@@ -167,6 +172,8 @@ export function registerSpawnTool(ctx, deps) {
             },
           })
         },
+      }).catch((error) => {
+        throw describeObserveDeadline(error)
       })
     },
   })

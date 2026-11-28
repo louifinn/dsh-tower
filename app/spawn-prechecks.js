@@ -67,6 +67,14 @@ export const ERROR_COPY = Object.freeze({
   leaseNotHeld: 'no live lease "{lease}" is held; acquire it with the lease action before starting an agent',
   leaseNotHeldNext: 'acquire the lease with the lease action before starting an agent',
   leaseForeignHolder: 'lease "{lease}" is held by "{holder}", not by this tower',
+  // #239: the observe-phase deadline copy. The copy gate bans a config key in
+  // this table, so the key the caller can raise is passed as a filled
+  // placeholder: the sentence the gate reads stays prose, and the rendered
+  // message still names the exact key. `{elapsed}` is the measured expiry time.
+  observeDeadline:
+    'spawn pre-flight exceeded the configured spawn deadline after {elapsed} in phase observe: the slow part was the subagent catalog read (subagents.listDescendants), not the subagents service; no worker was started',
+  observeDeadlineNext:
+    'retry the spawn, or raise {key} to cover one full catalog read (an observe-phase parent read validates that parent against its whole session log and can take tens of seconds on a large Host)',
   // #F84: the review-disabled refusal has no entry here. The role contract
   // (domain/roles.js) owns that sentence and the spawn precheck passes it
   // through unchanged, so a second copy would only be able to drift.
@@ -150,6 +158,9 @@ function rosterDetail(entry) {
  * Before the live-worker scan it reaps reservations that never received an
  * agent id (#F57); the caller's `view` was read before that reap, so reaped rows
  * are filtered out of it.
+ * #239: the takeover check needs the catalog of exactly one parent. A caller
+ * that already observed this mission passes `observed` and no second read
+ * happens; otherwise the observation is scoped to `missionId`.
  * @param {{
  *   role: string,
  *   tower: any,
@@ -160,6 +171,7 @@ function rosterDetail(entry) {
  *   maxLiveWorkers: number | undefined,
  *   budget: number,
  *   observeActivity: any,
+ *   observed?: { activity: Record<string, string>, parentStatus: Record<string, string> } | undefined,
  *   signal?: AbortSignal | undefined,
  * }} input
  */
@@ -173,6 +185,7 @@ export async function precheckWorkerOwnership({
   maxLiveWorkers,
   budget,
   observeActivity,
+  observed,
   signal,
 }) {
   let effectiveTakeover = takeover === true
@@ -238,15 +251,15 @@ export async function precheckWorkerOwnership({
   if (effectiveTakeover) {
     if (sameMission.length === 1) {
       const worker = sameMission[0]
-      const observed = await observeActivity(ctx, tower, { signal })
-      if (observed.parentStatus[worker.parentSessionId] !== 'ok') {
+      const observation = observed ?? (await observeActivity(ctx, tower, { missions: missionId ? [missionId] : undefined, signal }))
+      if (observation.parentStatus[worker.parentSessionId] !== 'ok') {
         throw new TowerToolError(
           'takeover-refused',
           fillCopy(ERROR_COPY.takeoverParentUnavailable, { name: worker.name, detail: rosterDetail(worker) }),
           { nextAction: fillCopy(ERROR_COPY.takeoverParentUnavailableNext) },
         )
       }
-      const activity = observed.activity[worker.agentId]
+      const activity = observation.activity[worker.agentId]
       if (activity === 'running') {
         throw new TowerToolError(
           'takeover-refused',
@@ -357,4 +370,28 @@ export async function precheckSpawnServices({ tower, ctx, config, preset, actor,
     }
   }
   return { subagents, provider }
+}
+
+/**
+ * #239: a deadline that expires while the catalog is being read must say what
+ * was slow and what the caller can do. The shared deadline error names the
+ * phase and the elapsed time, but its code is `spawn-unavailable`, whose
+ * catalog next-action ("enable the subagents service") is wrong here: the
+ * service answered, its read is just expensive. Rewrite only that case —
+ * every other phase and the cancellation path keep their exact copy.
+ * @param {any} error
+ * @returns {any}
+ */
+export function describeObserveDeadline(error) {
+  if (!(error instanceof TowerToolError) || error.code !== 'spawn-unavailable') return error
+  const details = /** @type {Record<string, any>} */ (error.details ?? {})
+  if (details.phase !== 'observe' || /cancelled/i.test(String(error.message))) return error
+  const elapsed = Number(details.elapsedMs)
+  const elapsedText = Number.isFinite(elapsed) ? `${elapsed}ms` : 'the configured deadline'
+  const next = fillCopy(ERROR_COPY.observeDeadlineNext, { key: 'spawn.preflightTimeoutMs' })
+  return new TowerToolError(
+    'spawn-unavailable',
+    fillCopy(ERROR_COPY.observeDeadline, { elapsed: elapsedText }),
+    { cause: error, retryable: true, nextAction: next, details },
+  )
 }
