@@ -4,6 +4,7 @@ import { isReviewerRole } from '../domain/roles.js'
 import { assertActionSupported } from '../domain/shapes/index.js'
 import { diffView, missionDetailView, statusView } from '../domain/read/views.js'
 import { archiveView, archivedSummary } from './archive.js'
+import { resolveBaseTip } from './landing.js'
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
@@ -128,7 +129,11 @@ export async function diff(tower, input = {}) {
   await tower.assertWorktree(mission.worktree)
   const binding = await reviewerBinding(tower, state, mission, input.actor)
   const cwd = binding?.cwd ?? mission.worktree.path
-  const baseTip = await tower.revParse(tower.root, state.base)
+  // #249: the recorded base may outlive its branch name; the resolver is the one
+  // read that knows the fallback chain. A fallback answer is reported below so a
+  // reviewer can tell a live base from a recovered anchor.
+  const baseResolution = await resolveBaseTip(tower, state)
+  const baseTip = baseResolution.commit
   const branchTip = binding?.commit ?? (await tower.branchTip(mission))
   const mergeBase = (await tower.git(cwd, ['merge-base', baseTip, branchTip])).trim()
   const files = (await tower.git(cwd, ['diff', '--name-status', `${mergeBase}..${branchTip}`]))
@@ -138,15 +143,21 @@ export async function diff(tower, input = {}) {
     .split('\n')
     .filter(Boolean)
   const fullPatch = await tower.git(cwd, ['diff', `${mergeBase}..${branchTip}`])
-  return diffView({
-    mission,
-    baseTip,
-    branchTip,
-    reviewedCommit: binding?.commit ?? null,
-    mergeBase,
-    files,
-    commits,
-    fullPatch,
-    maxBytes: input.maxBytes,
-  })
+  return {
+    ...diffView({
+      mission,
+      baseTip,
+      branchTip,
+      reviewedCommit: binding?.commit ?? null,
+      mergeBase,
+      files,
+      commits,
+      fullPatch,
+      maxBytes: input.maxBytes,
+    }),
+    // #249: name the fallback step that answered when the branch itself did
+    // not resolve; absent when refs/heads/<base> answered, so the ordinary
+    // shape is unchanged.
+    ...(baseResolution.source !== 'base' ? { baseSource: baseResolution } : {}),
+  }
 }

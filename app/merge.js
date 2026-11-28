@@ -307,7 +307,14 @@ async function prepareFromState(tower, input, deps) {
         facts,
       })
       if ('blocker' in decision) {
-        return { result: { ok: false, missionId: mission.id, blockers: [decision.blocker] } }
+        return {
+          result: {
+            ok: false,
+            missionId: mission.id,
+            blockers: [decision.blocker],
+            ...(facts.baseSource ? { baseSource: facts.baseSource } : {}),
+          },
+        }
       }
       if ('measured' in decision) {
         const applied = await applyLandedRecordWrite(tower, state.revision, mission.id, decision.measured)

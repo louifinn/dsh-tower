@@ -22,16 +22,18 @@
 `state.base` is the human-facing name of the base branch, not the only copy of it. `tower_init` also
 records `state.baseCommit` (the commit the name pointed at, 40-hex) and, when the base has an annotated
 tag of the same name, `state.baseTag`. Release cleanup that deletes `release/<version>` after tagging
-therefore does not break the gate, merge or provision reads: they resolve the base tip in one place, in
-this order:
+therefore does not break the gate, merge, provision, rebase, diff, plan, landed-record, completion or
+legacy-survey reads: they resolve the base tip in one place, in this order:
 
 1. `refs/heads/<base>` — while the branch exists it is authoritative (the base moves as merges land).
 2. `state.baseCommit` — the anchor recorded by init/reanchor; the deleted-branch case.
 3. `refs/tags/<state.baseTag>` — the annotated tag recorded alongside the anchor.
 4. `refs/remotes/origin/<base>` — a fresh clone may only have the branch on origin.
 
-The first step that answers is reported as `baseSource` on a gate or already-merged result, so a fallback
-is visible rather than silent. Resolving a base is a read: it never writes the anchor, and a legacy state
+The first step that answers is reported as `baseSource` on gate, merge, rebase, diff, plan, landed-record
+and completion results (and inside the completion footprint), with a `(base from <source>)` suffix on the
+rebase and provision activity lines, so a fallback is visible rather than silent. Resolving a base
+is a read: it never writes the anchor, and a legacy state
 without one still resolves through step 1. Backfill (or move) the anchor with
 `tower_init({ base: "<branch>", reanchor: true })` — it refuses while non-terminal missions exist, exactly
 as before; a same-name reanchor is enough to record a missing anchor.

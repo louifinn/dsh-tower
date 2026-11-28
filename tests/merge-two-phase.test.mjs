@@ -590,3 +590,226 @@ test('#249: reanchor moves the base and its anchor and clears a stale tag', asyn
     removeTemp(root)
   }
 })
+
+/**
+ * A build mission whose branch and base both moved after provisioning: neither
+ * tip contains the other, so `tower_rebase` has real work to plan.
+ */
+async function divergedMission(prefix) {
+  const { root, repo } = seedRepo(prefix)
+  git(repo, ['checkout', '-b', 'release/2.9.10'])
+  const tower = await Tower.open(repo)
+  await tower.init({ base: 'release/2.9.10' })
+  const anchor = readState(tower).baseCommit
+  await tower.plan({
+    missions: [{ title: 'Rebase after cleanup', scope: ['src/**'], tasks: ['write file'] }],
+  })
+  const provisioned = await tower.provision({ missionId: 'M1' })
+  const wt = provisioned.worktree.path
+  const branch = provisioned.worktree.branch
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(wt, 'src', 'a.txt'), 'a\n')
+  git(wt, ['add', '-A'])
+  git(wt, ['commit', '-m', 'M1 a'])
+  // Advance the base after the fork so a rebase cannot be a fast-forward.
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n')
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-m', 'advance release'])
+  await tower.mission({ id: 'M1', status: 'active' })
+  return { root, repo, tower, wt, branch, anchor }
+}
+
+/** Delete the release branch after detaching HEAD at the same commit. */
+function deleteReleaseBranch(repo, branch = 'release/2.9.10') {
+  git(repo, ['branch', 'next'])
+  git(repo, ['symbolic-ref', 'HEAD', 'refs/heads/next'])
+  git(repo, ['update-ref', '-d', `refs/heads/${branch}`])
+}
+
+/**
+ * A completed mission whose P2 review no longer covers its moved tip, whose
+ * branch was hand-landed into the release branch, and whose anchor was moved to
+ * the landed tip by a reanchor — then release cleanup deletes the branch. This
+ * is the record/unrecorded shape of #249: the durable anchor is the only base
+ * that still answers, and it contains the branch.
+ */
+async function recordableMission(prefix) {
+  const { root, repo } = seedRepo(prefix)
+  // Review is what makes the record path apply: an exempt mission reconciles
+  // automatically, which would hide the #249 observation entirely.
+  const configDir = path.join(repo, '.git', 'dsh-tower')
+  fs.mkdirSync(configDir, { recursive: true })
+  fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ review: { mode: 'required' } }))
+  git(repo, ['checkout', '-b', 'release/2.9.10'])
+  const tower = await Tower.open(repo)
+  await tower.init({ base: 'release/2.9.10', towerAgentId: 'tower-agent' })
+  await tower.plan({
+    missions: [{ title: 'Landed record after cleanup', scope: ['src/**'], tasks: ['write file', 'commit'] }],
+  })
+  const provisioned = await tower.provision({ missionId: 'M1' })
+  const wt = provisioned.worktree.path
+  const branch = provisioned.worktree.branch
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(wt, 'src', 'a.txt'), 'a\n')
+  git(wt, ['add', '-A'])
+  git(wt, ['commit', '-m', 'M1 a'])
+  await tower.mission({ id: 'M1', status: 'active' })
+  await tower.mission({ id: 'M1', task_done: 'write file' })
+  await tower.mission({ id: 'M1', task_done: 'commit' })
+  const agentId = 'agent-merge-two-phase'
+  await tower.recordSpawn({
+    missionId: 'M1',
+    name: 'worker-merge-two-phase',
+    role: 'worker',
+    agentId,
+    parentSessionId: 'session-two-phase',
+    cwd: wt,
+    branch,
+  })
+  await tower.complete({ missionId: 'M1', agentId, report: 'done' })
+  await tower.recordSpawn({
+    missionId: 'M1',
+    name: 'reviewer-merge-two-phase',
+    role: 'reviewer',
+    agentId: 'reviewer-merge-two-phase',
+    parentSessionId: 'session-two-phase',
+    cwd: wt,
+    branch,
+    reviewCommit: git(wt, ['rev-parse', 'HEAD']),
+  })
+  await tower.submitReview({
+    missionId: 'M1',
+    agentId: 'reviewer-merge-two-phase',
+    status: 'p2-1items',
+    merge: 'fix-then-merge',
+    findings: 'src/a.txt:1 wording',
+    decision: 'fix then merge',
+  })
+  // The tower resolves the finding itself: the reviewed tip falls behind.
+  fs.writeFileSync(path.join(wt, 'src', 'a.txt'), 'fixed\n')
+  git(wt, ['add', '-A'])
+  git(wt, ['commit', '-m', 'M1 a: resolve the P2'])
+  await tower.mission({ id: 'M1', status: 'completed', note: 'tower resolved the P2 by hand' })
+  const tip = git(wt, ['rev-parse', 'HEAD'])
+  // Hand-land the branch, then reanchor at the landed tip so the durable anchor
+  // names the base after the merge before the branch name disappears.
+  git(repo, ['merge', '--no-ff', '-m', 'land M1 by hand', branch])
+  const landing = git(repo, ['rev-parse', 'HEAD'])
+  await tower.init({ base: 'release/2.9.10', reanchor: true })
+  assert.equal(readState(tower).baseCommit, landing)
+  deleteReleaseBranch(repo)
+  return { root, repo, tower, wt, branch, tip, landing }
+}
+
+// #249 — `tower_rebase` prepared with `git rev-parse <state.base>`; after
+// release cleanup the call died with the ambiguous-argument text. The recorded
+// anchor answers instead and the early result names the fallback step.
+test('#249: tower_rebase resolves a deleted base branch through the recorded anchor', async () => {
+  const ctx = await divergedMission('dsh-tower-rebase-deleted-base-')
+  try {
+    const anchor = readState(ctx.tower).baseCommit
+    assert.equal(anchor, ctx.anchor)
+    deleteReleaseBranch(ctx.repo)
+    const result = await ctx.tower.rebase({ missionId: 'M1', activity: {} })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(result.alreadyUpToDate, true)
+    assert.equal(result.baseTip, anchor)
+    assert.deepEqual(result.baseSource, {
+      commit: anchor,
+      source: 'baseCommit',
+      ref: anchor,
+      base: 'release/2.9.10',
+    })
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+// #249 — the branch can also disappear between prepare and act. Phase 2 used to
+// re-read `prepared.base` with `git rev-parse`; that failure is now the ordinary
+// stale-base diagnosis (the anchor no longer matches the prepared tip) rather
+// than git's ambiguous-argument prose.
+test('#249: a base branch deleted between rebase phases is reported as stale-base, not branch-missing', async () => {
+  const ctx = await divergedMission('dsh-tower-rebase-deleted-between-')
+  try {
+    const realRevParse = ctx.tower.revParse.bind(ctx.tower)
+    let deleted = false
+    ctx.tower.revParse = async (cwd, ref) => {
+      if (!deleted && ref === `refs/heads/${ctx.branch}`) {
+        if (readState(ctx.tower).rebaseIntent) {
+          deleteReleaseBranch(ctx.repo)
+          deleted = true
+        }
+      }
+      return realRevParse(cwd, ref)
+    }
+    await assert.rejects(
+      () => ctx.tower.rebase({ missionId: 'M1', activity: {} }),
+      (error) => {
+        assert.equal(error.code, 'stale-base', String(error?.message))
+        assert.match(error.message, /tips moved after preparation/)
+        assert.doesNotMatch(error.message, /ambiguous argument/)
+        return true
+      },
+    )
+    assert.equal(deleted, true, 'the fixture must delete the branch in phase 2')
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+// #249 — the "work shipped, record did not" diagnosis resolved the base with a
+// bare `git rev-parse` inside a catch, so a deleted branch silently turned the
+// diagnosis off. It must resolve through the anchor and name the fallback.
+test('#249: an unrecorded landing is still diagnosed after the base branch is deleted', async () => {
+  const ctx = await recordableMission('dsh-tower-merge-two-phase-unrecorded-deleted-')
+  try {
+    const anchor = readState(ctx.tower).baseCommit
+    assert.equal(anchor, ctx.landing)
+    const diagnosed = await ctx.tower.merge({ missionId: 'M1', activity: {} })
+    assert.equal(diagnosed.ok, false)
+    const blocker = blockerFor(diagnosed, 'landed-unrecorded')
+    assert.ok(blocker, JSON.stringify(diagnosed))
+    assert.match(blocker.detail, /the work shipped/i)
+    assert.deepEqual(diagnosed.baseSource, {
+      commit: ctx.landing,
+      source: 'baseCommit',
+      ref: ctx.landing,
+      base: 'release/2.9.10',
+    })
+    assert.equal(readState(ctx.tower).missions[0].status, 'completed')
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+// #249 — `record` observed the base with a bare `git rev-parse` inside a catch;
+// with the branch gone the observation was null and the record was skipped.
+test('#249: tower_merge records a landed merge after the base branch is deleted', async () => {
+  const ctx = await recordableMission('dsh-tower-merge-two-phase-record-deleted-')
+  try {
+    const recorded = await ctx.tower.merge({
+      missionId: 'M1',
+      activity: {},
+      record: {
+        reason: 'release cleanup deleted the branch after the hand merge',
+        commits: [ctx.tip],
+      },
+    })
+    assert.equal(recorded.ok, true, JSON.stringify(recorded))
+    assert.equal(recorded.recorded, true)
+    assert.equal(recorded.mergedCommit, ctx.landing)
+    assert.deepEqual(recorded.baseSource, {
+      commit: ctx.landing,
+      source: 'baseCommit',
+      ref: ctx.landing,
+      base: 'release/2.9.10',
+    })
+    const state = readState(ctx.tower)
+    assert.equal(state.missions[0].status, 'merged')
+    assert.equal(state.missions[0].mergedCommit, ctx.landing)
+    assert.equal(state.baseCommit, ctx.landing, 'recording reads the anchor and never rewrites it')
+  } finally {
+    removeTemp(ctx.root)
+  }
+})

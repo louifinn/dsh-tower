@@ -21,6 +21,7 @@ import { fullMission } from '../domain/summary.js'
 import { sweepArchive } from './archive.js'
 import { surveyStaleWarnings } from './freshness.js'
 import { readFacts } from './sharedCheckout.js'
+import { resolveBaseTip } from './landing.js'
 
 /** @typedef {{ kind: string, index?: number, message: string, nextAction?: string, entry?: string, closestPrefix?: string, candidates?: string[] }} PlanProblem */
 
@@ -352,7 +353,13 @@ export async function plan(tower, input = {}, options = {}) {
     problems.push(...(await componentProblems(tower, input.missions, broken)))
     // A survey records the commit it reads and the tracked-status fingerprint at
     // plan time; a build plan reads nothing extra.
-    const read = planNeedsRead(input.missions) ? await readFacts(tower, state.base) : {}
+    const needsRead = planNeedsRead(input.missions)
+    // #249: the recorded base may outlive its branch name. Resolve through the
+    // same chain as the gate/merge/provision readers, and report the fallback
+    // step with the plan so a planned read commit is traceable to its anchor.
+    const baseResolution = needsRead ? await resolveBaseTip(tower, state) : null
+    const read = baseResolution ? await readFacts(tower, baseResolution.commit) : {}
+    const baseSource = baseResolution && baseResolution.source !== 'base' ? baseResolution : null
 
     /** @type {Map<number, any>} */
     const prepared = new Map()
@@ -420,6 +427,7 @@ export async function plan(tower, input = {}, options = {}) {
         revision: state.revision,
         missions: report,
         problems,
+        ...(baseSource ? { baseSource } : {}),
       }
     }
     if (dryRun) {
@@ -429,6 +437,7 @@ export async function plan(tower, input = {}, options = {}) {
         revision: state.revision,
         missions: report,
         problems: [],
+        ...(baseSource ? { baseSource } : {}),
       }
     }
 
@@ -473,6 +482,7 @@ export async function plan(tower, input = {}, options = {}) {
       ...(warnings.length > 0 ? { warnings } : {}),
       ...(swept.archived.length > 0 ? { archived: swept.archived } : {}),
       ...(swept.error ? { archiveError: swept.error } : {}),
+      ...(baseSource ? { baseSource } : {}),
     }
   })
 }

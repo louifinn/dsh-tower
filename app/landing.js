@@ -60,6 +60,17 @@ import { TowerToolError } from '../domain/errors.js'
  * @returns {Promise<string | null>}
  */
 async function resolveCommit(tower, ref) {
+  if (typeof tower.tryGit !== 'function') {
+    // The state migration loader accepts a minimal read-only store that only
+    // exposes `revParse` (tests/shape-migration.test.mjs); probe the same ref
+    // there and treat a thrown missing ref as the same quiet null answer.
+    try {
+      const commit = String(await tower.revParse(tower.root, ref)).trim()
+      return commit.length > 0 ? commit : null
+    } catch {
+      return null
+    }
+  }
   const out = await tower.tryGit(tower.root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
   const commit = typeof out === 'string' ? out.trim() : ''
   return commit.length > 0 ? commit : null

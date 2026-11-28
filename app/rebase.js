@@ -34,6 +34,7 @@ import {
   STALE_PREPARE,
   workerBusyResult,
 } from '../domain/integration/rebase.js'
+import { resolveBaseTip } from './landing.js'
 
 const RECONCILE_ATTEMPTS = 5
 
@@ -53,6 +54,21 @@ function findMission(state, missionId) {
  * Phase 1 (#51): every read needed to decide the rebase — roster liveness,
  * worktree ownership, cleanliness, and both tips — happens without any lock.
  * Returns the snapshot the intent and the commit revalidate against.
+ * @returns {Promise<
+ *   | { early: object }
+ *   | {
+ *       stateRevision: number,
+ *       missionId: string,
+ *       worktree: { path: string, branch: string },
+ *       base: string,
+ *       baseAnchor: { baseCommit: string | null, baseTag: string | null },
+ *       baseSource: { commit: string, source: 'base' | 'baseCommit' | 'baseTag' | 'origin', ref: string, base: string } | null,
+ *       oldTip: string,
+ *       baseTip: string,
+ *       commits: number | null,
+ *       early: null,
+ *     }
+ * >}
  */
 async function prepareRebase(tower, input) {
   const state = await tower.load()
@@ -70,15 +86,29 @@ async function prepareRebase(tower, input) {
     return { early: dirtyWorktreeResult(mission.worktree.path) }
   }
   const oldTip = await tower.branchTip(mission)
-  const baseTip = await tower.revParse(tower.root, state.base)
+  // #249: the recorded base is a branch name that release cleanup may delete;
+  // the resolver falls back to the init anchor and reports which step answered.
+  // When refs/heads/<base> exists the answer is identical to the old direct
+  // `git rev-parse <base>`, so branch-present behaviour is unchanged.
+  const baseResolution = await resolveBaseTip(tower, state)
+  const baseTip = baseResolution.commit
+  /** @type {{ commit: string, source: 'base' | 'baseCommit' | 'baseTag' | 'origin', ref: string, base: string } | null} */
+  const baseSource = baseResolution.source !== 'base' ? baseResolution : null
   if (await tower.isAncestor(tower.root, oldTip, baseTip)) {
     // The branch is already contained in the base (manual merge, crashed
     // merge, earlier fast-forward). Rewriting the branch tip to the base
     // would destroy the reviewed tip and the ability to record the merge.
-    return { early: alreadyMergedRebaseResult({ oldTip, baseTip, base: state.base }) }
+    return {
+      early: {
+        ...alreadyMergedRebaseResult({ oldTip, baseTip, base: state.base }),
+        ...(baseSource ? { baseSource } : {}),
+      },
+    }
   }
   if (await tower.isAncestor(tower.root, baseTip, oldTip)) {
-    return { early: alreadyUpToDateResult({ oldTip, baseTip }) }
+    return {
+      early: { ...alreadyUpToDateResult({ oldTip, baseTip }), ...(baseSource ? { baseSource } : {}) },
+    }
   }
   // Count the commits a successful rebase will replay. The count is recorded
   // with the intent so reconciliation can prove a crashed rebase finished
@@ -95,6 +125,13 @@ async function prepareRebase(tower, input) {
     missionId: mission.id,
     worktree: { path: mission.worktree.path, branch: mission.worktree.branch },
     base: state.base,
+    // The anchor rides with the snapshot so phase 2 re-resolves the same
+    // fallback chain without reading state under the git lock.
+    baseAnchor: {
+      baseCommit: typeof state.baseCommit === 'string' ? state.baseCommit : null,
+      baseTag: typeof state.baseTag === 'string' ? state.baseTag : null,
+    },
+    baseSource,
     oldTip,
     baseTip,
     commits,
@@ -194,7 +231,9 @@ async function reconcileRebaseIntent(tower) {
 export async function rebase(tower, input) {
   await reconcileRebaseIntent(tower)
   const prepared = await prepareRebase(tower, input)
-  if (prepared.early) return prepared.early
+  // The early shape is the only one without `stateRevision`; the `in` test is
+  // what narrows the union for every snapshot read below.
+  if (!('stateRevision' in prepared)) return prepared.early
   const worktree = /** @type {{ path: string, branch: string }} */ (prepared.worktree)
 
   // Record the intent before touching Git: a crash between the rebase and the
@@ -226,7 +265,12 @@ export async function rebase(tower, input) {
   // the state lock. Re-verify the snapshot right before rewriting the branch.
   const outcome = await tower.deps.store.withGitLock(tower.paths, async () => {
     const currentTip = await tower.revParse(tower.root, `refs/heads/${worktree.branch}`)
-    const currentBase = await tower.revParse(tower.root, prepared.base)
+    // #249: re-resolve the same fallback chain the prepare step used. The base
+    // branch may have been deleted between the two phases; the anchor decides,
+    // and a genuinely moved base is still reported as stale.
+    const currentBase = (
+      await resolveBaseTip(tower, { base: prepared.base, ...prepared.baseAnchor })
+    ).commit
     if (rebaseTipsMoved({ oldTip: prepared.oldTip, baseTip: prepared.baseTip, currentTip, currentBase })) {
       return {
         phase: 'stale',
@@ -295,8 +339,14 @@ export async function rebase(tower, input) {
       at: now,
       type: 'rebase',
       missionId: mission.id,
-      text: rebaseActivityText({ oldTip: prepared.oldTip, newTip, baseTip: prepared.baseTip }),
+      // #249: name the fallback step when the base branch was gone.
+      text:
+        rebaseActivityText({ oldTip: prepared.oldTip, newTip, baseTip: prepared.baseTip }) +
+        (prepared.baseSource ? ` (base from ${prepared.baseSource.source})` : ''),
     })
-    return rebaseSuccessResult({ oldTip: prepared.oldTip, newTip, baseTip: prepared.baseTip })
+    return {
+      ...rebaseSuccessResult({ oldTip: prepared.oldTip, newTip, baseTip: prepared.baseTip }),
+      ...(prepared.baseSource ? { baseSource: prepared.baseSource } : {}),
+    }
   })
 }

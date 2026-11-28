@@ -2,6 +2,12 @@
 // and app/enrichedMissions.js (P3b).
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { removeTemp } from './helpers/cleanup.mjs'
+import { Tower } from '../host/tower.js'
 import { missionContextView } from '../domain/read/missionContext.js'
 import {
   enrichedMissionView,
@@ -240,4 +246,65 @@ test('diff projection applies the byte limit and truncation flag', () => {
   assert.equal(limited.patch.length, 5)
   const full = diffView({ ...base, fullPatch: 'short' })
   assert.equal(full.truncated, false)
+})
+
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+}
+
+// #249 — `tower_diff` read the recorded base with a bare `git rev-parse <base>`
+// and died after release cleanup deleted the release branch:
+//   git rev-parse release/2.9.10 failed: fatal: ambiguous argument
+//   'release/2.9.10': unknown revision or path not in the working tree.
+// The diff must resolve through the durable anchor and say which step answered.
+test('#249: tower.diff resolves the base through the recorded anchor after the branch is deleted', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-domain-read-base-'))
+  const repo = path.join(root, 'repo')
+  try {
+    fs.mkdirSync(repo)
+    git(repo, ['init'])
+    git(repo, ['config', 'core.autocrlf', 'false'])
+    git(repo, ['config', 'user.email', 'tower@test'])
+    git(repo, ['config', 'user.name', 'Tower Test'])
+    fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-m', 'seed'])
+    git(repo, ['checkout', '-b', 'release/2.9.10'])
+
+    const tower = await Tower.open(repo)
+    await tower.init({ base: 'release/2.9.10' })
+    await tower.plan({
+      missions: [{ title: 'Diff after cleanup', scope: ['src/**'], tasks: ['write file'] }],
+    })
+    const provisioned = await tower.provision({ missionId: 'M1' })
+    const wt = provisioned.worktree.path
+    fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(wt, 'src', 'a.txt'), 'a\n')
+    git(wt, ['add', '-A'])
+    git(wt, ['commit', '-m', 'M1 a'])
+
+    const anchor = JSON.parse(fs.readFileSync(tower.paths.state, 'utf8')).baseCommit
+    assert.match(anchor, /^[0-9a-f]{40}$/, 'tower_init records a 40-hex baseCommit')
+    assert.equal(anchor, git(repo, ['rev-parse', 'refs/heads/release/2.9.10']))
+
+    // Release cleanup: the branch and its checkout go away, the anchor stays.
+    git(repo, ['branch', 'next'])
+    git(repo, ['symbolic-ref', 'HEAD', 'refs/heads/next'])
+    git(repo, ['update-ref', '-d', 'refs/heads/release/2.9.10'])
+
+    const view = await tower.diff({ missionId: 'M1' })
+    assert.equal(view.baseTip, anchor)
+    assert.deepEqual(view.baseSource, {
+      commit: anchor,
+      source: 'baseCommit',
+      ref: anchor,
+      base: 'release/2.9.10',
+    })
+    assert.ok(
+      view.files.some((line) => line.includes('src/a.txt')),
+      JSON.stringify(view.files),
+    )
+  } finally {
+    removeTemp(root)
+  }
 })
