@@ -1,6 +1,7 @@
-// dsh-tower-ui 0.2.2 — the inline style table.
+// dsh-tower-ui 0.2.2 — the inline body styles plus the injected control CSS.
 //
-// Theme references are restricted to `--dsw-alias-*` tokens. Chunk (#71).
+// Theme references are restricted to `--dsw-alias-*` tokens plus the native
+// surface/focus tokens the host itself uses. Chunk (#71).
 window.__ModuleLoader__.load({
   id: 'dsh-tower-ui',
   chunk: 'client.styles.js',
@@ -104,38 +105,6 @@ window.__ModuleLoader__.load({
       // `bodyScroll` cap) instead of a fixed row count, so a card with more
       // curated rows than fit is still complete.
       bodyScroll: { maxHeight: '260px', overflowY: 'auto' },
-      // #195: a repository path in a row value is a real affordance — the native
-      // `fileLink` dotted underline, no local chrome, and the io-card type scale.
-      fileLink: {
-        font: 'inherit',
-        color: 'inherit',
-        padding: 0,
-        border: 'none',
-        background: 'none',
-        textAlign: 'left',
-        textDecoration: 'underline dotted',
-        textUnderlineOffset: '2px',
-        cursor: 'pointer',
-        minWidth: 0,
-        overflowWrap: 'anywhere',
-      },
-      // #195: the native inspect pill (`row.inspect`), rendered only while open
-      // and only when the owner supplied `inspect`.
-      inspectButton: {
-        alignSelf: 'flex-start',
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '4px',
-        margin: '4px 0 2px 4px',
-        padding: '2px 8px',
-        border: '.5px solid var(--dsw-alias-border-l3)',
-        borderRadius: '999px',
-        background: 'var(--dsw-alias-bg-base)',
-        color: 'var(--dsw-alias-label-secondary)',
-        cursor: 'pointer',
-        font: 'inherit',
-        lineHeight: '16px',
-      },
       // #195: an image result keeps the native image block sizing; the loader is
       // only consulted for a result that actually declares image content.
       imageBody: { display: 'flex', flexDirection: 'column', gap: '8px', padding: '12px 16px', minWidth: 0 },
@@ -213,14 +182,23 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // #196: the native bundles inject their module CSS from the chunk factory —
-    // a tagged <style> created at materialization, idempotent by
+    // #196/#254/#255: the native bundles inject their module CSS from the chunk
+    // factory — a tagged <style> created at materialization, idempotent by
     // `data-plugin-css` and owned by the loader's style registry. The Module
     // Loader has no `styles` service for factory bundles (that closure is only
     // passed to dynamic cordis packages), so the factory is the native
-    // injection point. Without a document (SSR/tests) the class is inert: the
-    // inline layout still renders and the motion is an enhancement, not a
-    // requirement.
+    // injection point. Without a document (SSR/tests) both stylesheets are
+    // inert: the inline layout still renders and the motion and control states
+    // are enhancements, not requirements.
+    function injectStyle(id, css) {
+      if (typeof document === 'undefined') return
+      if (document.querySelector('style[data-plugin-css=' + JSON.stringify(id) + ']') !== null) return
+      const tag = document.createElement('style')
+      tag.dataset.plugin = 'dsh-tower-ui'
+      tag.dataset.pluginCss = id
+      tag.textContent = css
+      document.head.appendChild(tag)
+    }
     const STRIP_CLASS = 'dsh-tower-status-strip'
     const STRIP_CSS_ID = 'dsh-tower-ui/status-strip.css'
     // Native toast motion: a 160ms rise, then the hold-then-fade exit. Under
@@ -232,17 +210,32 @@ window.__ModuleLoader__.load({
       '@keyframes dsh-tower-strip-fade{to{opacity:0;visibility:hidden}}',
       '@media (prefers-reduced-motion: reduce){.' + STRIP_CLASS + '{animation:dsh-tower-strip-fade 1s ease var(--dsh-toast-hold, 3s) forwards}}',
     ].join('\n')
-    if (
-      typeof document !== 'undefined' &&
-      document.querySelector('style[data-plugin-css=' + JSON.stringify(STRIP_CSS_ID) + ']') === null
-    ) {
-      const tag = document.createElement('style')
-      tag.dataset.plugin = 'dsh-tower-ui'
-      tag.dataset.pluginCss = STRIP_CSS_ID
-      tag.textContent = STRIP_CSS
-      document.head.appendChild(tag)
-    }
+    // #254/#255: the expanded card's interactive controls are the one place the
+    // inline table cannot reach — hover, :focus-visible and the hover:none
+    // media query are states, not declarations. The selectors are scoped to the
+    // wrapper the toolview already renders (`data-tower-toolview`) and to the
+    // data attributes the two controls already carry, so the reveal cannot
+    // drift from the rendered tree (a test pins both sides). The pill copies
+    // the native `ToolRow.module.css` `.inspectButton` rules; the file target
+    // copies the native `.fileLink`/`.path` affordances, correcting the two
+    // drifted metrics (thickness 1px, offset 3px).
+    const TOOL_CARD_CSS_ID = 'dsh-tower-ui/tool-card.css'
+    const TOOL_CARD_INSPECT = '[data-tower-toolview] [data-tower-inspect]'
+    const TOOL_CARD_HOVER = '[data-tower-toolview]:hover [data-tower-inspect]'
+    const TOOL_CARD_FILE = '[data-tower-toolview] [data-tower-file]'
+    const TOOL_CARD_CSS = [
+      TOOL_CARD_INSPECT + '{display:inline-flex;align-self:flex-start;align-items:center;gap:4px;margin:4px 0 2px 4px;padding:2px 8px;border:0.5px solid var(--dsw-alias-border-l3);border-radius:999px;corner-shape:round;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;cursor:pointer;opacity:0;transition:opacity 100ms ease}',
+      TOOL_CARD_INSPECT + ':focus-visible{opacity:1}',
+      '@media (hover: hover){' + TOOL_CARD_HOVER + '{opacity:1}}',
+      '@media (hover: hover){' + TOOL_CARD_INSPECT + ':hover{background:var(--dsw-alias-interactive-bg-hover-solid);color:var(--dsw-alias-label-primary)}}',
+      '@media (hover: none){' + TOOL_CARD_INSPECT + '{opacity:1}}',
+      TOOL_CARD_FILE + '{padding:0;border:none;background:none;font:inherit;text-align:left;color:var(--dsw-alias-label-secondary);cursor:pointer;min-width:0;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;text-decoration:underline dotted;text-decoration-color:currentColor;text-decoration-thickness:1px;text-underline-offset:3px}',
+      '@media (hover: hover){' + TOOL_CARD_FILE + ':hover{color:var(--dsw-alias-label-primary);text-decoration:underline}}',
+      TOOL_CARD_FILE + ':focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));outline-offset:3px}',
+    ].join('\n')
+    injectStyle(STRIP_CSS_ID, STRIP_CSS)
+    injectStyle(TOOL_CARD_CSS_ID, TOOL_CARD_CSS)
 
-    return { TONE, ST, dotStyle, STRIP_CLASS, STRIP_CSS, STRIP_CSS_ID }
+    return { TONE, ST, dotStyle, STRIP_CLASS, STRIP_CSS, STRIP_CSS_ID, TOOL_CARD_CSS, TOOL_CARD_CSS_ID }
   },
 })

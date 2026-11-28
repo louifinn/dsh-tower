@@ -97,6 +97,50 @@ so the next logic change is again a deliberate budget decision (an amendment or
 a split), which is the ratchet working as intended. The binding per-file
 constraint stays `client.cards.js` (399 lines).
 
+## Amendment 2026-11-28 (#254/#255): interactive control styles move out of the inline table
+
+**Context.** #254 and #255 restore the native interaction states of the expanded
+card's two controls: the inspect pill must be revealed on hover/focus (and
+not at all under `hover: none`) at the native 11 px/16 px type, and a
+file-target button must carry the native dotted 1 px underline at the corrected
+3 px offset, a hover colour step and the native focus ring. Inline `style`
+objects cannot express `:hover`, `:focus-visible` or `@media`, which is why the
+previous inline rule sets were always visible, inherited the wrong type scale
+and had drifted to a 2 px underline offset. The fix moves both rule sets into
+the existing injected module stylesheet mechanism (#196/#197) as a second
+tagged `<style>` (`dsh-tower-ui/tool-card.css`), scoped by the
+`data-tower-toolview` and `data-tower-inspect`/`data-tower-file` attributes the
+rendered tree already carries; the row/body geometry stays inline because the
+native `ioCard` rule it copies is itself inline.
+
+**Decision.** The layer split is explicit: inline `ST` owns the static row/body
+surface (`bodyWrap`, `bodyScroll`, `ioCard`, `ioSection`, `ioLabel`, `ioText`,
+`ioDivider`, image block); the injected stylesheet owns the interactive
+declarations (pill surface + reveal states, file-target underline/hover/focus).
+The factory helper is shared by both module stylesheets, idempotent by
+`data-plugin-css`, inert without a `document`, and the chunk list stays at the
+nine pinned names. No ceiling move: the extracted declarations outweigh the CSS
+and helper, so the logic total is 2,398 of the 2,420 ceiling (22 lines of
+headroom) — down 9 from the 2,407 recorded on 2026-11-19. The 1,782 floor, the
+400-line per-file cap, the data exclusion and the catalogue guards are
+unchanged.
+
+**Consequences.** The interaction layer is now testable as shipped CSS text
+(comments stripped): the #254 test asserts the native pill geometry, 11 px/16 px
+type, `opacity:0`, the 100 ms transition, the `:focus-visible` and root-hover
+reveals and the `hover:none` fallback; the #255 test asserts the dotted
+underline, thickness 1 px, offset 3 px, hover colour and focus ring. Selector
+drift is caught by mutated-chunk proofs (renamed hover selector, slowed
+transition, reverted 2 px offset). The binding per-file constraint stays
+`client.cards.js` (399 lines); `client.styles.js` is 242.
+
+**Rejected alternatives.** Keeping the rules inline (cannot express the states;
+that was the bug); adding a fifth affordance chunk or a new chunk name (the
+chunk list is pinned and a new loader edge buys nothing); styling via a new
+`className` (adds plumbing and a second source of truth for selectors already
+present as data attributes); leaving the drifted 2 px offset (a native
+regression the issue names explicitly).
+
 ## Consequences
 
 - A new user-facing string no longer has to pay for itself by deleting code or

@@ -384,6 +384,10 @@ test('client logic stays within the #71 budget and every file at most 400 lines'
   // preview, scroll region instead of a 6-row slice) is logic, so ADR 0011's
   // 2026-11-19 amendment moves the ceiling from 2,178 to 2,420; the 1,782
   // floor and the 400-line per-file target are unchanged.
+  // #254/#255: the two interactive rule sets moved out of the inline table into
+  // the injected tool-card stylesheet. That is a net extraction (the removed
+  // declarations outweigh the CSS and helper), so the 2,420 ceiling stands; the
+  // 2026-11-28 amendment records the measured total (2,398) and the layer split.
   const FLOOR = 1782
   const CEILING = 2420
   const CATALOGUE = 'client.locales.js'
@@ -541,12 +545,16 @@ test('locale metadata is present in en/zh', () => {
 // The expanded io-card reproduces the host `ToolRow.module.css` verbatim, and
 // that native surface uses non-alias design tokens for the card's corner
 // radius and type scale. #196/#197 add the native toast radius/shadow and the
-// native StatsPills pill radius; everything else stays on --dsw-alias-*.
+// native StatsPills pill radius; #254/#255 add the native focus-ring pair. The
+// focus tokens are shell-wide surface tokens, not aliases — the same values the
+// native `.path:focus-visible` rule consumes.
 const NATIVE_NON_ALIAS_TOKENS = new Set([
   '--dsw-radius-lg',
   '--dsw-radius-sm',
   '--dsw-font-markdown-code-block-small',
   '--dsw-shadow-lv3',
+  '--dsw-focus-ring-width',
+  '--dsw-focus-ring-color',
 ])
 
 test('theme references are limited to --dsw-alias-* plus the native io-card radius/font tokens', () => {
@@ -565,10 +573,14 @@ test('client code touches the DOM only through the sanctioned style-tag injectio
   // cannot carry. The native static bundles inject their module CSS from the
   // chunk factory as a tagged <style> at materialization; this is the only
   // DOM write in the client half, and it never reads or mutates app markup.
-  assert.match(ALL_SOURCE, /typeof document !== 'undefined'/, 'the style-tag injection must be document-guarded')
+  assert.match(
+    ALL_SOURCE,
+    /typeof document (?:===|!==) 'undefined'/,
+    'the style-tag injection must be document-guarded',
+  )
   assert.match(ALL_SOURCE, /document\.head\.appendChild\(tag\)/, 'the injected stylesheet must be the tagged <style>')
   const withoutStyleTag = ALL_SOURCE.replace(
-    /if \(\s*typeof document !== 'undefined' &&[\s\S]*?document\.head\.appendChild\(tag\)\s*\}/,
+    /function injectStyle\(id, css\) \{[\s\S]*?\n    \}/,
     '',
   )
   assert.doesNotMatch(withoutStyleTag, /\bdocument\./, 'no DOM access outside the sanctioned style-tag injection')
@@ -1041,37 +1053,118 @@ function isIoDivider(node) {
   return Boolean(node.props && node.props.style && node.props.style.height === '.5px')
 }
 
-// #195: the native ToolRow affordances. A file value is the native fileLink
-// (dotted underline, inherited type, no local chrome); inspect is the native
-// pill; an image is the native image block. These are the token sets the
-// expanded body must use instead of dead text.
-const NATIVE_FILE_LINK = {
-  font: 'inherit',
-  color: 'inherit',
-  padding: 0,
-  border: 'none',
-  background: 'none',
-  textAlign: 'left',
-  textDecoration: 'underline dotted',
-  textUnderlineOffset: '2px',
-  cursor: 'pointer',
-  minWidth: 0,
-  overflowWrap: 'anywhere',
+// #195/#254/#255: the native ToolRow affordances. A file value is the native
+// fileLink (dotted underline, inherited type, no local chrome); inspect is the
+// native pill; an image is the native image block. The interactive declarations
+// live in the injected tool-card stylesheet because hover/:focus-visible/media
+// queries cannot be expressed inline; these helpers read the shipped CSS text
+// (comments stripped) so a comment cannot satisfy a clause.
+const TOOL_CARD_INSPECT_SELECTOR = '[data-tower-toolview] [data-tower-inspect]'
+const TOOL_CARD_HOVER_SELECTOR = '[data-tower-toolview]:hover [data-tower-inspect]'
+const TOOL_CARD_FILE_SELECTOR = '[data-tower-toolview] [data-tower-file]'
+
+function stripCssComments(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '')
 }
-const NATIVE_INSPECT = {
-  alignSelf: 'flex-start',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '4px',
-  margin: '4px 0 2px 4px',
-  padding: '2px 8px',
-  border: '.5px solid var(--dsw-alias-border-l3)',
-  borderRadius: '999px',
-  background: 'var(--dsw-alias-bg-base)',
-  color: 'var(--dsw-alias-label-secondary)',
-  cursor: 'pointer',
-  font: 'inherit',
-  lineHeight: '16px',
+
+function ruleBody(css, selector) {
+  const start = css.indexOf(selector + '{')
+  assert.ok(start >= 0, `the injected tool-card stylesheet declares ${selector}`)
+  const end = css.indexOf('}', start)
+  assert.ok(end > start, `the ${selector} rule is closed`)
+  return css.slice(start + selector.length + 1, end)
+}
+
+function assertDeclarations(rule, who, declarations) {
+  for (const declaration of declarations) {
+    assert.ok(rule.includes(declaration), `${who} must declare ${declaration}`)
+  }
+}
+
+function assertInspectRuleSet(css) {
+  const text = stripCssComments(css)
+  const base = ruleBody(text, TOOL_CARD_INSPECT_SELECTOR)
+  assertDeclarations(base, 'the inspect pill', [
+    'display:inline-flex',
+    'align-self:flex-start',
+    'align-items:center',
+    'gap:4px',
+    'margin:4px 0 2px 4px',
+    'padding:2px 8px',
+    'border:0.5px solid var(--dsw-alias-border-l3)',
+    'border-radius:999px',
+    'background:var(--dsw-alias-bg-base)',
+    'color:var(--dsw-alias-label-secondary)',
+    'font-size:11px',
+    'line-height:16px',
+    'cursor:pointer',
+    'opacity:0',
+    'transition:opacity 100ms ease',
+  ])
+  assert.ok(
+    text.includes(`${TOOL_CARD_INSPECT_SELECTOR}:focus-visible{opacity:1}`),
+    'the inspect pill has a focus-visible reveal',
+  )
+  assert.ok(
+    text.includes(`@media (hover: hover){${TOOL_CARD_HOVER_SELECTOR}{opacity:1}}`),
+    'the inspect pill has a root-scoped hover reveal',
+  )
+  assert.ok(
+    text.includes(`@media (hover: none){${TOOL_CARD_INSPECT_SELECTOR}{opacity:1}}`),
+    'the inspect pill is permanently visible when the pointer cannot hover',
+  )
+  assert.ok(
+    text.includes(
+      `@media (hover: hover){${TOOL_CARD_INSPECT_SELECTOR}:hover{background:var(--dsw-alias-interactive-bg-hover-solid);color:var(--dsw-alias-label-primary)}}`,
+    ),
+    'the inspect pill has the native hover fill',
+  )
+  assert.ok(
+    !/(^|\n)\s*\[data-tower-inspect\]\{/.test(text),
+    'the pill base rule is scoped to the tool view, never global',
+  )
+}
+
+function assertFileTargetRuleSet(css) {
+  const text = stripCssComments(css)
+  const base = ruleBody(text, TOOL_CARD_FILE_SELECTOR)
+  assertDeclarations(base, 'the file target', [
+    'padding:0',
+    'border:none',
+    'background:none',
+    'font:inherit',
+    'text-align:left',
+    'color:var(--dsw-alias-label-secondary)',
+    'cursor:pointer',
+    'min-width:0',
+    'white-space:pre-wrap',
+    'overflow-wrap:anywhere',
+    'text-decoration:underline dotted',
+    'text-decoration-color:currentColor',
+    'text-decoration-thickness:1px',
+  ])
+  assert.ok(
+    base.includes('text-underline-offset:3px'),
+    'the file target keeps the 3px underline offset (the drifted 2px is a regression)',
+  )
+  assert.ok(!base.includes('text-underline-offset:2px'), 'the drifted 2px underline offset is corrected')
+  assert.ok(
+    text.includes(
+      `@media (hover: hover){${TOOL_CARD_FILE_SELECTOR}:hover{color:var(--dsw-alias-label-primary);text-decoration:underline}}`,
+    ),
+    'the file target has a hover colour change and underline',
+  )
+  assert.ok(
+    text.includes(
+      `${TOOL_CARD_FILE_SELECTOR}:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));outline-offset:3px}`,
+    ),
+    'the file target keeps the native focus ring',
+  )
+  assert.ok(text.includes('outline-offset:3px'), 'the file target keeps the 3px focus offset')
+  assert.ok(
+    !/(^|\n)\s*\[data-tower-file\]\{/.test(text),
+    'the file base rule is scoped to the tool view, never global',
+  )
 }
 const NATIVE_IMAGE = { maxWidth: '100%', maxHeight: '240px', display: 'block', objectFit: 'contain' }
 const NATIVE_IMAGE_META = { color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' }
@@ -1117,10 +1210,10 @@ function assertFileLinks(open, expected) {
   assert.equal(buttons.length, expected.length, 'every path with an owner openFile is a native file button')
   buttons.forEach((button, index) => {
     assert.equal(button.props.type, 'button', 'a file link is a button, not a span with an onClick')
-    assert.deepEqual(
+    assert.equal(
       button.props.style,
-      Object.assign({}, NATIVE_IO.text, NATIVE_FILE_LINK),
-      'a file link takes the native fileLink tokens on top of ioText',
+      undefined,
+      'the interactive file-target declarations come from the injected stylesheet, not inline',
     )
     assert.equal(button.props['data-tower-file'], expected[index].path, 'the button names the repo-relative path')
     assert.equal(button.props.title, expected[index].path, 'the native title is the path')
@@ -1134,7 +1227,11 @@ function assertInspectAccessory(open) {
   assert.equal(button.props.type, 'button')
   assert.equal(button.props['aria-label'], 'card.inspectPayload', 'the inspect button has a localized accessible name')
   assert.equal(button.props.title, 'card.inspectPayload', 'the inspect button has a localized tooltip')
-  assert.deepEqual(button.props.style, NATIVE_INSPECT, 'inspect is the native pill, not local chrome')
+  assert.equal(
+    button.props.style,
+    undefined,
+    'the interactive inspect pill declarations come from the injected stylesheet, not inline',
+  )
   assert.match(textOf(button), /tool\.inspect/, 'the visible label is the localized Inspect word')
 }
 function assertImagePreview(open, name) {
@@ -1413,6 +1510,58 @@ test('the native inspect accessory is reachable only through the owner callback 
   assertInspectAccessory(inspectOnly)
   assert.equal(findAll(inspectOnly, isIoCard).length, 0, 'inspect alone does not fabricate an ioCard')
   assert.equal(findAll(inspectOnly, isIoSection).length, 0)
+})
+
+test('the #254 inspect pill is the native hover/focus-revealed rule set, injected not inline', async () => {
+  const bundle = await components()
+  const styles = bundle.materialized.get('client.styles.js')
+  assertInspectRuleSet(styles.TOOL_CARD_CSS)
+  assert.equal(styles.ST.inspectButton, undefined, 'the inline table no longer carries the pill')
+  const open = render(
+    bundle.react,
+    bundle.toolviews.get('tower_inspect'),
+    resultProps(
+      'tower_inspect',
+      { view: 'status', counts: { total: 1, active: 0 }, openTasks: 1 },
+      { inspect: () => {} },
+    ),
+  )
+  assertInspectAccessory(open)
+  const wrapper = findNode(
+    open,
+    (node) => Boolean(node.props && node.props['data-tower-toolview'] === 'tower_inspect'),
+  )
+  assert.ok(wrapper, 'the rendered card root carries the attribute the stylesheet scopes the reveal to')
+  const button = findNode(open, isInspectButton)
+  assert.equal(
+    button.props.style,
+    undefined,
+    'the pill is styled by the injected rule set, so hover/:focus-visible/media can win',
+  )
+})
+
+test('the #255 file target carries the native dotted link with the corrected 1px/3px metrics', async () => {
+  const bundle = await components()
+  const styles = bundle.materialized.get('client.styles.js')
+  assertFileTargetRuleSet(styles.TOOL_CARD_CSS)
+  assert.equal(styles.ST.fileLink, undefined, 'the inline table no longer carries the file link')
+  const open = render(
+    bundle.react,
+    bundle.toolviews.get('tower_inspect'),
+    resultProps(
+      'tower_inspect',
+      { view: 'preflight', ok: true, changedFiles: ['src/a.js:12'] },
+      { openFile: () => {} },
+    ),
+  )
+  const button = findNode(open, isFileButton)
+  assert.ok(button, 'the path renders as the native file button')
+  assert.equal(
+    button.props.style,
+    undefined,
+    'CSS owns the interactive declarations; the plain ioText metrics are for non-interactive values',
+  )
+  assert.equal(button.props['data-tower-file'], 'src/a.js', 'the button names the parsed repo-relative path')
 })
 
 test('image results preview through the owner loadImage and degrade to text (#195)', async () => {
@@ -2023,7 +2172,7 @@ test('the strip stylesheet carries the native 160ms entry, fade and reduced-moti
   assert.ok(styles.STRIP_CSS.includes('.' + styles.STRIP_CLASS + '{'), 'the rendered class is the animated class')
 })
 
-test('the strip stylesheet is injected once and only once per page (#196)', async () => {
+test('both module stylesheets are injected once and only once per page (#196/#254/#255)', async () => {
   const appended = []
   const tags = []
   globalThis.document = {
@@ -2043,14 +2192,21 @@ test('the strip stylesheet is injected once and only once per page (#196)', asyn
   }
   try {
     const first = await components()
-    assert.equal(appended.length, 1, 'the factory injects exactly one style tag')
-    const tag = appended[0]
-    assert.equal(tag.dataset.plugin, 'dsh-tower-ui', 'the tag is owned by this bundle for unload cleanup')
-    assert.equal(tag.dataset.pluginCss, 'dsh-tower-ui/status-strip.css')
-    assert.equal(tag.textContent, first.materialized.get('client.styles.js').STRIP_CSS)
-    assertStripMotion(tag.textContent)
+    const styles = first.materialized.get('client.styles.js')
+    assert.equal(appended.length, 2, 'the factory injects exactly one tag per module stylesheet')
+    const stripTag = appended[0]
+    const cardTag = appended[1]
+    assert.equal(stripTag.dataset.plugin, 'dsh-tower-ui', 'the tag is owned by this bundle for unload cleanup')
+    assert.equal(stripTag.dataset.pluginCss, 'dsh-tower-ui/status-strip.css')
+    assert.equal(stripTag.textContent, styles.STRIP_CSS)
+    assertStripMotion(stripTag.textContent)
+    assert.equal(cardTag.dataset.plugin, 'dsh-tower-ui')
+    assert.equal(cardTag.dataset.pluginCss, styles.TOOL_CARD_CSS_ID)
+    assert.equal(cardTag.textContent, styles.TOOL_CARD_CSS)
+    assertInspectRuleSet(cardTag.textContent)
+    assertFileTargetRuleSet(cardTag.textContent)
     await components()
-    assert.equal(appended.length, 1, 'the injection is idempotent by data-plugin-css')
+    assert.equal(appended.length, 2, 'the injection is idempotent by data-plugin-css')
   } finally {
     delete globalThis.document
   }
@@ -2124,7 +2280,7 @@ test('a narrow composer width keeps the dock row on one line (#197)', async () =
   assert.equal(findAll(summary, (node) => node.tag === 'br').length, 0, 'no line break is rendered')
 })
 
-test('the #196/#197 native-chrome contract is load-bearing (mutated-chunk negative proof)', async () => {
+test('the #196/#197/#254/#255 native-chrome contract is load-bearing (mutated-chunk negative proof)', async () => {
   const mutations = [
     {
       label: 'toast background token reverted',
@@ -2157,6 +2313,27 @@ test('the #196/#197 native-chrome contract is load-bearing (mutated-chunk negati
       to: '{animation:dsh-tower-strip-in .2s ease-out,',
       failure: /native 160ms entry/,
       check: (strip, bundle) => assertStripMotion(bundle.materialized.get('client.styles.js').STRIP_CSS),
+    },
+    {
+      label: 'inspect hover reveal selector renamed',
+      from: "const TOOL_CARD_HOVER = '[data-tower-toolview]:hover [data-tower-inspect]'",
+      to: "const TOOL_CARD_HOVER = '[data-tower-toolview-x]:hover [data-tower-inspect]'",
+      failure: /root-scoped hover reveal/,
+      check: (strip, bundle) => assertInspectRuleSet(bundle.materialized.get('client.styles.js').TOOL_CARD_CSS),
+    },
+    {
+      label: 'inspect reveal transition slowed',
+      from: 'transition:opacity 100ms ease',
+      to: 'transition:opacity 250ms ease',
+      failure: /transition:opacity 100ms ease/,
+      check: (strip, bundle) => assertInspectRuleSet(bundle.materialized.get('client.styles.js').TOOL_CARD_CSS),
+    },
+    {
+      label: 'file underline offset reverted to the drifted 2px',
+      from: 'text-underline-offset:3px',
+      to: 'text-underline-offset:2px',
+      failure: /3px underline offset/,
+      check: (strip, bundle) => assertFileTargetRuleSet(bundle.materialized.get('client.styles.js').TOOL_CARD_CSS),
     },
   ]
   const source = fs.readFileSync(path.join(CLIENT_DIR, 'client.styles.js'), 'utf8')
