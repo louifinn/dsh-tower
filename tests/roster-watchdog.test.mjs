@@ -656,6 +656,123 @@ test('F73: a sweep that wins the lock before the commit is absorbed, not refused
   }
 })
 
+// ---------------------------------------------------------------------------
+// #239: an observation must cost only the parents of the rows a caller decides
+// about, and must overlap the reads it does make instead of walking the whole
+// roster one parent at a time. The catalog read is the expensive part (the Host
+// validates each parent against its whole session log), so the count is the
+// property under test — not a timing bound.
+// ---------------------------------------------------------------------------
+
+/** The only method observeActivity calls on the tower. */
+function observationTower(roster) {
+  return { rosterView: async () => ({ roster }) }
+}
+
+/** A ctx whose catalog records every parent it was asked about. */
+function countingObservationCtx(read) {
+  /** @type {string[]} */
+  const reads = []
+  return {
+    reads,
+    get(name) {
+      if (name !== 'subagents') return undefined
+      return {
+        async listDescendants(parent, signal) {
+          reads.push(parent)
+          return read(parent, signal)
+        },
+      }
+    },
+  }
+}
+
+/** One ambient row per mission in the fixture below. */
+function ambientRow(id, missionId, state = 'active') {
+  return {
+    name: `worker-${id}`,
+    missionId,
+    parentSessionId: `parent-${id}`,
+    state,
+    agentId: `agent-${id}`,
+  }
+}
+
+test('#239: observeActivity reads only the parents of the missions in play', async () => {
+  const roster = [ambientRow('a', 'M1'), ambientRow('b', 'M2')]
+  const ctx = countingObservationCtx(async () => [{ id: 'agent-a', activity: 'running' }])
+  const observed = await observeActivity(ctx, observationTower(roster), { missions: ['M1'] })
+
+  assert.deepEqual(ctx.reads, ['parent-a'], 'only the parent of the mission in play is read')
+  assert.deepEqual(observed.parentStatus, { 'parent-a': PARENT_STATUS_OK })
+  assert.deepEqual(observed.activity, { 'agent-a': 'running' })
+  assert.equal(observed.parentAuthoritative['parent-a'], true)
+})
+
+test('#239: a mission whose rows are all terminal reads no catalog at all', async () => {
+  const roster = [ambientRow('a', 'M1', 'retired'), ambientRow('b', 'M2')]
+  const ctx = countingObservationCtx(async () => [])
+  const observed = await observeActivity(ctx, observationTower(roster), { missions: ['M1'] })
+
+  assert.deepEqual(ctx.reads, [], 'a terminal row can no longer be live, so its catalog is not read')
+  assert.deepEqual(observed.parentStatus, {}, 'the same empty shape as a roster with no parent')
+  assert.deepEqual(observed.parentAuthoritative, {})
+  assert.deepEqual(observed.activity, {})
+})
+
+test('#239: observeActivity overlaps parent reads with a small cap and keeps per-parent facts', async () => {
+  const roster = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => ambientRow(id, `M-${id}`))
+  let inFlight = 0
+  let maxInFlight = 0
+  /** @type {Array<(value?: any) => void>} */
+  const gate = []
+  const ctx = countingObservationCtx(async (parent) => {
+    inFlight += 1
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    await new Promise((resolve) => gate.push(resolve))
+    inFlight -= 1
+    if (parent === 'parent-c') throw new Error('catalog crashed')
+    return [{ id: `agent-${parent.slice(-1)}`, activity: 'running' }]
+  })
+  const pending = observeActivity(ctx, observationTower(roster))
+  // Resolve the reads in waves: each wave shows how many the implementation
+  // keeps in flight, without assuming how long a fake read takes.
+  const releaseWaves = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    while (gate.length > 0) {
+      assert.ok(gate.length <= 4, `at most four reads overlap (saw ${gate.length})`)
+      gate.splice(0).forEach((resolve) => resolve())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
+  await releaseWaves()
+  const observed = await pending
+
+  assert.equal(ctx.reads.length, 6, 'every in-play parent is read exactly once')
+  assert.ok(maxInFlight <= 4, `at most four reads overlap (saw ${maxInFlight})`)
+  assert.ok(maxInFlight > 1, 'reads overlap instead of running strictly one after another')
+  assert.equal(observed.parentStatus['parent-a'], PARENT_STATUS_OK)
+  assert.equal(observed.parentStatus['parent-c'], 'unavailable: catalog crashed')
+  assert.equal(observed.parentAuthoritative['parent-a'], true)
+  assert.equal(observed.parentAuthoritative['parent-c'], false)
+  assert.equal(observed.activity['agent-a'], 'running')
+  assert.equal(observed.activity['agent-c'], undefined, 'a failed read contributes no activity')
+})
+
+test('#239: a pre-cancelled observation reads nothing and stays unavailable', async () => {
+  const roster = [ambientRow('a', 'M1'), ambientRow('b', 'M2')]
+  const controller = new AbortController()
+  controller.abort()
+  const ctx = countingObservationCtx(async () => [])
+  const observed = await observeActivity(ctx, observationTower(roster), { signal: controller.signal })
+
+  assert.deepEqual(ctx.reads, [], 'a cancelled pre-flight starts no catalog read')
+  for (const parent of ['parent-a', 'parent-b']) {
+    assert.equal(observed.parentStatus[parent], 'unavailable: observation cancelled')
+    assert.equal(observed.parentAuthoritative[parent], false)
+  }
+})
+
 // --- tool-surface fixture for the self-report case -------------------------
 
 afterEach(() => {

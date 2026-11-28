@@ -18,6 +18,7 @@ import {
 } from '../domain/integration/merge.js'
 import { latestReview, reviewsForBranch } from '../domain/integration/review.js'
 import { appendActivityAfterGit } from './merge-write.js'
+import { resolveBaseTip } from './landing.js'
 
 /**
  * `rev-list --parents -n 1` through the Tower git port (never under the state lock).
@@ -89,8 +90,14 @@ export async function observeRecordFacts(tower, state, mission, record) {
   const candidate = landedMergeCandidate(mission, state.reviews, tower.config)
   let baseTip
   let branchTip
+  /** @type {{ commit: string, source: 'base' | 'baseCommit' | 'baseTag' | 'origin', ref: string, base: string } | null} */
+  let baseSource = null
   try {
-    baseTip = await tower.revParse(tower.root, state.base)
+    // #249: the recorded base outlives its branch name; the fallback step that
+    // answered is carried into the record and unrecorded results.
+    const resolution = await resolveBaseTip(tower, state)
+    baseTip = resolution.commit
+    if (resolution.source !== 'base') baseSource = resolution
     branchTip = await tower.branchTip(mission)
   } catch {
     return null
@@ -108,7 +115,18 @@ export async function observeRecordFacts(tower, state, mission, record) {
   const tips = new Set([branchTip, reviewedTip].filter(Boolean))
   const found = branchLanded ? await findLandedMerge(tower, baseTip, tips) : null
   if (!branchLanded && commits.length === 0) return null
-  return { candidate, base: state.base, baseTip, branchTip, reviewedTip, branchLanded, reviewedLanded, commits, found }
+  return {
+    candidate,
+    base: state.base,
+    baseTip,
+    branchTip,
+    reviewedTip,
+    branchLanded,
+    reviewedLanded,
+    commits,
+    found,
+    ...(baseSource ? { baseSource } : {}),
+  }
 }
 
 /**
@@ -182,8 +200,13 @@ export async function observeUnrecordedLanding(tower, state, mission) {
   if (!mission.worktree) return null
   let baseTip
   let branchTip
+  /** @type {{ commit: string, source: 'base' | 'baseCommit' | 'baseTag' | 'origin', ref: string, base: string } | null} */
+  let baseSource = null
   try {
-    baseTip = await tower.revParse(tower.root, state.base)
+    // #249: diagnosis must survive the release branch being deleted too.
+    const resolution = await resolveBaseTip(tower, state)
+    baseTip = resolution.commit
+    if (resolution.source !== 'base') baseSource = resolution
     branchTip = await tower.branchTip(mission)
   } catch {
     return null
@@ -203,6 +226,7 @@ export async function observeUnrecordedLanding(tower, state, mission) {
       reviewedTip,
       latest,
       basis: 'review-superseded',
+      ...(baseSource ? { baseSource } : {}),
     })
   }
   // Not an ancestor. A cherry-pick landing shows up as patch equivalence for
@@ -227,6 +251,7 @@ export async function observeUnrecordedLanding(tower, state, mission) {
     latest,
     basis: 'content-equivalent',
     commits: equivalent,
+    ...(baseSource ? { baseSource } : {}),
   })
 }
 

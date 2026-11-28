@@ -713,3 +713,77 @@ test('#230: the session-tool seam restates the live tower_mode registration', as
   assert.equal(typeof undeclaredExec?.access, 'string', 'absent arguments keep the pre-#230 behavior')
 })
 
+/**
+ * #236: the DSH Host snapshots every successful tool value with
+ * `snapshotJsonValue` before validating its declared schema. An own key holding
+ * `undefined` is not JSON, so the whole call fails with `tool "<name>" returned
+ * invalid output: value is not lossless JSON` — and schema validation skips a
+ * declared property whose value is `undefined`, so it cannot catch this class.
+ * The Host boundary is: no undefined-valued key anywhere, then a clean round trip.
+ */
+function assertLosslessJson(name, value) {
+  assert.notEqual(value, undefined, `${name}: a tool result must be a defined value`)
+  const bad = []
+  const visit = (node, at) => {
+    if (Array.isArray(node)) {
+      node.forEach((entry, index) => (entry === undefined ? bad.push(`${at}[${index}]`) : visit(entry, `${at}[${index}]`)))
+    } else if (node !== null && typeof node === 'object') {
+      for (const [key, entry] of Object.entries(node)) entry === undefined ? bad.push(`${at}.${key}`) : visit(entry, `${at}.${key}`)
+    }
+  }
+  visit(value, 'value')
+  assert.deepEqual(bad, [], `${name}: a tool result may not carry an undefined-valued key (${bad.join(', ')}); the Host rejects the whole value with \`tool "${name}" returned invalid output: value is not lossless JSON\``)
+  assert.deepEqual(JSON.parse(JSON.stringify(value)), value, `${name}: the tool result must survive a JSON round trip unchanged`)
+}
+
+// #236: `tower_test` returned `error: receipt.error ?? undefined`, so a passing
+// discovery — whose recorded receipt carries `error: null` (#149 W4) — handed the
+// Host an own key holding `undefined`, and the call failed with
+//   tool "tower_test" returned invalid output: value is not lossless JSON
+// after the receipt had already been recorded. A tool result is JSON data: an
+// absent optional field is omitted, never materialised as `undefined`.
+test('#236: a tower_test payload is lossless JSON and a passing receipt keeps error: null', async () => {
+  const { root, repo } = makeRepo()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  const towerExec = { agent: { id: 'tower-agent' } }
+  const writeDiscovery = (worktree, command, message) => {
+    fs.writeFileSync(path.join(worktree, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', tower: { testDiscovery: { version: 1, commands: [{ id: 'smoke', command, format: 'node-tap' }] } } }))
+    git(worktree, ['add', '-A'])
+    git(worktree, ['commit', '-m', message])
+  }
+  try {
+    await tools.get('tower_init').execute({ repoRoot: repo }, towerExec)
+    const planned = await tools.get('tower_plan').execute(
+      { repoRoot: repo, missions: [{ title: 'Lossless discovery', scope: ['src/**'], tasks: ['run discovery'], kind: 'build' }] },
+      towerExec,
+    )
+    const missionId = planned.missions[0].id
+    const spawned = await tools.get('tower_spawn').execute({ repoRoot: repo, missionId, role: 'worker' }, towerExec)
+    const worktree = spawned.worktree.path
+    fs.mkdirSync(path.join(worktree, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(worktree, 'src', 'a.txt'), 'a\n')
+    writeDiscovery(worktree, "node -e \"console.log('ok 1 - pass'); console.log('1..1')\"", 'passing discovery')
+
+    const tested = await tools.get('tower_test').execute({ repoRoot: repo, missionId }, towerExec)
+    assert.equal(tested.ok, true, String(tested.error))
+    assertLosslessJson('tower_test', tested)
+    // The recorded null is evidence, so it stays inside the receipt; the payload
+    // itself has no top-level error to report, so the optional key is omitted.
+    assert.equal(Object.hasOwn(tested, 'error'), false, 'a passing receipt has no error to report: the optional key is omitted')
+    assert.equal(tested.receipt.error, null, 'the returned receipt keeps the recorded null')
+    const stored = (await (await Tower.open(repo)).load()).missions.find((mission) => mission.id === missionId).testRuns.at(-1)
+    assert.equal(stored.error, null, 'the on-disk receipt keeps its #149 shape: null is recorded evidence')
+    assert.equal(stored.ok, true)
+
+    // The other side of the same rule: a real failure still reports its string.
+    writeDiscovery(worktree, 'node -e "process.exit(3)"', 'failing discovery')
+    const failed = await tools.get('tower_test').execute({ repoRoot: repo, missionId }, towerExec)
+    assert.equal(failed.ok, false)
+    assert.equal(typeof failed.error, 'string', 'a failing receipt reports its error string')
+    assertLosslessJson('tower_test', failed)
+  } finally {
+    removeTemp(root)
+  }
+})
+

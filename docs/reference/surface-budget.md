@@ -351,6 +351,19 @@ size accounting. No
 capability row or tool appears or disappears, so neither the component nor the
 tool count moves.
 
+#224 recovers the lock-holds half of that same decision from the abandoned 2.9.9
+mission branch and applies it to `lock-holds.jsonl`: config keys 60 → 62,
+sections 16 → 17, while the visible component count stays 13, the tool count
+stays 23 and every profile byte ladder is unchanged. The two keys,
+`lockHolds.maxBytes` (default 4 MiB, `0` disables) and `lockHolds.retention`
+(default 5 segments), are adapter policy in exactly the `activity.*` sense,
+recorded in the same [ADR 0007](../adr/0007-bounded-activity-log-rotation.md):
+the live file is renamed to a numbered segment rather than truncated, the
+release path never fails because rotation failed, and the lock-holds doctor row
+reads at most one bounded 64 KiB sample, newest files first (the live tail, then
+the newest segments), instead of parsing the whole log. No capability row or
+tool appears or disappears, so neither the component nor the tool count moves.
+
 ## Config keys
 
 | Key | Class | Note |
@@ -412,6 +425,8 @@ tool count moves.
 | `archive.maxMissions` | tuning | Hot terminal-mission cap. |
 | `activity.maxBytes` | tuning | Rotates `activity.jsonl` at this size; `0` disables rotation. Enforced by the store adapter, not a capability switch. |
 | `activity.retention` | tuning | Number of rotated activity segments kept; the newest history survives. |
+| `lockHolds.maxBytes` | tuning | Rotates `lock-holds.jsonl` at this size; `0` keeps one unbounded file. Enforced by the store adapter, not a capability switch (#224). |
+| `lockHolds.retention` | tuning | Number of rotated lock-holds segments kept; the newest history survives (#224). |
 | `leases.ttlMs` | tuning | Default advisory lease lifetime. |
 | `dev.reloadDelayMs` | tuning | Delay so a tool result is delivered before reload. |
 | `dev.reloadRequiredIds` | niche | Loader ids added for one linked-profile development setup. Removal note: derive the required ids from the bundle manifest in the next minor. |

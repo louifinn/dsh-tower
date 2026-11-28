@@ -9,7 +9,7 @@ It returns:
   "ok": true,
   "checks": [
     { "id": "git", "status": "pass", "detail": "git version 2.55.0" },
-    { "id": "surface", "status": "pass", "detail": "config keys: 60 · sections: 16 · tools: 23 (baseline 2026-11-12)" },
+    { "id": "surface", "status": "pass", "detail": "config keys: 62 · sections: 17 · tools: 23 (baseline 2026-11-12)" },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" },
     { "id": "state-schema", "status": "pass", "detail": "schemaVersion 5 is current" },
     { "id": "activity-log", "status": "pass", "detail": "activity.jsonl 1024 B live + 2 rotated segment(s) 8192 B (cap 4194304 B, retention 5)" },
@@ -19,11 +19,11 @@ It returns:
     { "id": "case-mode", "status": "pass", "detail": "caseInsensitive: true; scope matching uses case-insensitive comparison" }
   ],
   "surface": {
-    "configKeys": 59,
-    "sections": 16,
+    "configKeys": 62,
+    "sections": 17,
     "tools": 23,
     "baselineDate": "2026-11-12",
-    "line": "config keys: 60 · sections: 16 · tools: 23"
+    "line": "config keys: 62 · sections: 17 · tools: 23"
   },
   "stateLock": {
     "held": true,
@@ -175,6 +175,15 @@ byte-identical and the `state-schema` check is a `warn` (the next locked write a
 and keeps a `state.json.v<N>.bak` backup). A file written by a newer plugin reports `newer` and a
 `fail`: this build refuses to downgrade it. A state-load failure is reported as a failed check rather
 than thrown so doctor remains useful on a broken repository.
+
+`base` (the `base` check, #249) reports the recorded base anchor separately from the base branch. When
+`state.base` still resolves as a local branch the row is a `pass` naming the commit. When the branch is
+gone but the recorded `state.baseCommit` (or tag/origin ref) still resolves, the row is a `warn` that
+names the missing `refs/heads/<base>`, the surviving anchor commit and the runnable remedy:
+`git branch <base> <commit>` followed by `tower_init({ base: "<base>", reanchor: true })`. It never
+fails a repository that can still merge on the anchor: a deleted release branch is not a dead
+repository. When neither anchor resolves no `base` row is added, because the merge/provision gate
+already stops with the same recreate steps — doctor does not duplicate that failure.
 
 `stateLock` (and the `state-lock` check) reports the held lock's age (`ageMs`, from the record's
 `since`) and heartbeat freshness (`heartbeatAgeMs`, from its last `at`) against the stale window

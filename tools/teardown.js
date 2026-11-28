@@ -6,6 +6,9 @@
 // Side effects: removes worktrees/branches, persists activity.
 // Failure modes: dirty without force, branch delete failure.
 // Pure eligibility decisions live in domain/integration.
+// #242: the activity map is not liveness evidence on its own — an unreadable or
+// missing catalog keeps a roster row in a live state, so hand teardown every
+// observation map and let domain/integration/liveness.js decide.
 // See docs/reference/tools.generated.md for the public shape.
 // tower_teardown: remove eligible mission worktrees.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
@@ -29,13 +32,24 @@ export function registerTeardownTool(ctx, deps) {
       const tower = await deps.openTower(args.repoRoot)
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'tear down worktrees')
-      const { activity } = await observeActivity(ctx, tower)
+      // #239: teardown only acts on (or reasons about) missions that still own
+      // an artifact — a recorded worktree the removal has not stamped, or a
+      // sandbox. Liveness evidence for any other mission can never change a
+      // decision (`teardownPrecheck` skips it before asking), so its parent
+      // catalog is not read. This is exactly the predicate app/teardown.js uses.
+      const state = await tower.load()
+      const inPlay = state.missions
+        .filter((mission) => (mission?.worktree && !mission.worktreeRemovedAt) || mission?.sandbox)
+        .map((mission) => mission.id)
+      const { activity, parentStatus, parentAuthoritative } = await observeActivity(ctx, tower, { missions: inPlay })
       return tower.teardown({
         force: args.force === true,
         exclude: args.exclude,
         orphans: args.orphans === true,
         dryRun: args.dry_run === true,
         activity,
+        parentStatus,
+        parentAuthoritative,
       })
     },
   })

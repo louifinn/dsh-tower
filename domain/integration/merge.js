@@ -334,15 +334,33 @@ export function reviewStaleResult({ missionId, base, branchTip, reviewedTip }) {
  * @param {Review | null} input.latest
  * @param {'review-superseded' | 'content-equivalent'} input.basis
  * @param {string[]} [input.commits] cherry-picks that reproduced the branch
- * @returns {{ ok: false, missionId: string, blockers: Array<{ code: string, detail: string }> }}
+ * @param {{ commit: string, source: string, ref: string, base: string } | null} [input.baseSource]
+ *   the fallback step that answered when the base branch no longer exists (#249)
+ * @returns {{ ok: false, missionId: string, blockers: Array<{ code: string, detail: string }>, baseSource?: object }}
  */
-export function landedUnrecordedResult({ missionId, base, branchTip, reviewedTip, latest, basis, commits = [] }) {
+export function landedUnrecordedResult({
+  missionId,
+  base,
+  branchTip,
+  reviewedTip,
+  latest,
+  basis,
+  commits = [],
+  baseSource = null,
+}) {
   const remedy = `state who resolved what and retry: tower_merge({ missionId, record: { reason, commits } })`
   const detail =
     basis === 'content-equivalent'
       ? `the branch's work is already in ${base} (every commit's patch is present by equivalence${commits.length > 0 ? `: ${commits.map((entry) => entry.slice(0, 7)).join(', ')}` : ''}), but branch tip ${branchTip.slice(0, 7)} is not an ancestor; ${remedy}`
       : `review round ${latest?.round ?? '?'} is "${latest?.status ?? 'unknown'}" at ${String(reviewedTip ?? '').slice(0, 7)}${reviewedTip === branchTip ? '' : `, and ${branchTip.slice(0, 7)} came after it`}; the branch is contained in ${base} so the work shipped, but no review covers the tip; ${remedy}`
-  return { ok: false, missionId, blockers: [{ code: 'landed-unrecorded', detail }] }
+  return {
+    ok: false,
+    missionId,
+    blockers: [{ code: 'landed-unrecorded', detail }],
+    // #249: name the fallback step when the recorded base branch was deleted;
+    // absent when refs/heads/<base> answered.
+    ...(baseSource ? { baseSource } : {}),
+  }
 }
 
 /**
@@ -357,6 +375,8 @@ export function landedUnrecordedResult({ missionId, base, branchTip, reviewedTip
  *   `record.commits`, each answered by `git merge-base --is-ancestor`
  * @property {{ commit: string, parents: string[] } | null} [found] the merge
  *   commit that integrated the branch, when `git rev-list --merges` found one
+ * @property {{ commit: string, source: 'base' | 'baseCommit' | 'baseTag' | 'origin', ref: string, base: string } | null} [baseSource]
+ *   the fallback step that answered when the recorded base branch was deleted (#249)
  */
 
 /**
@@ -429,6 +449,8 @@ export function landedRecordDecision({ mission, reviews, config = {}, record, fa
       commits: facts.commits.map((entry) => entry.commit),
       mergedCommit,
       found: facts.found ?? null,
+      // #249: a deleted base branch is reported with the step that replaced it.
+      ...(facts.baseSource ? { baseSource: facts.baseSource } : {}),
     },
   }
 }
@@ -474,6 +496,9 @@ export function recordedMergeResult(observed) {
     baseTip: observed.baseTip,
     branchTip: observed.branchTip,
     parents: observed.found ? observed.found.parents : null,
+    // #249: record results carry the fallback source so the caller reading the
+    // payload can tell a live base from the init anchor.
+    ...(observed.baseSource ? { baseSource: observed.baseSource } : {}),
     review: observed.latest
       ? {
           round: observed.latest.round,

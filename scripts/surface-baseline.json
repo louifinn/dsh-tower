@@ -4,7 +4,7 @@
   "surfaces": {
     "configKeys": {
       "seed": 64,
-      "value": 60,
+      "value": 62,
       "decisions": [
         {
           "from": 64,
@@ -88,12 +88,19 @@
           "date": "2026-11-27",
           "adr": "docs/adr/0004-surface-budget.md",
           "note": "#237: spawn.preflightTimeoutMs (natural, 1000..600000, default 30000) adds one tuning key: it is the single deadline for a tower_spawn pre-flight — queueing plus every read before the roster reservation — so a spawn that cannot make progress fails as spawn-unavailable naming the phase it reached instead of hanging with nothing recorded. No tool, section or component moves; the key only decides how long a spawn may spend before it is refused."
+        },
+        {
+          "from": 60,
+          "to": 62,
+          "date": "2026-11-28",
+          "adr": "docs/adr/0007-bounded-activity-log-rotation.md",
+          "note": "#224 recovers the lock-holds rotation the 2.9.9 wave left stranded: lockHolds.maxBytes (default 4 MiB, 0 disables) and lockHolds.retention (default 5) are adapter-enforced tuning keys that apply the same bounded-rotation rule as #M76's activity.* pair to lock-holds.jsonl. They are not a component row: rotation is on by default and no capability disappears when it is tuned, so the only surface growth is the two keys and their section. Recovered from the abandoned 2.9.9 mission branch rather than rewritten; the bound, the segment naming and the read window are the 76cddb1 implementation."
         }
       ]
     },
     "sections": {
       "seed": 15,
-      "value": 16,
+      "value": 17,
       "decisions": [
         {
           "from": 15,
@@ -122,6 +129,13 @@
           "date": "2026-11-12",
           "adr": "docs/adr/0007-bounded-activity-log-rotation.md",
           "note": "#M76 (W5-B) adds the activity section for its two tuning keys (activity.maxBytes, activity.retention). The section exists only to hold them; rotation is adapter behavior with no component row and no capability switch."
+        },
+        {
+          "from": 16,
+          "to": 17,
+          "date": "2026-11-28",
+          "adr": "docs/adr/0007-bounded-activity-log-rotation.md",
+          "note": "#224 adds the lockHolds section for its two recovered tuning keys (lockHolds.maxBytes, lockHolds.retention). Like the activity section, it exists only to hold adapter tuning: the store adapter rotates lock-holds.jsonl and the doctor row reads a bounded window, with no component row and no capability switch."
         }
       ]
     },

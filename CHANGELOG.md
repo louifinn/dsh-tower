@@ -4,6 +4,72 @@
 
 ## 未发布（Unreleased）
 
+## 2.9.10（2026-11-29）
+
+### 新增
+
+- **一次调用把"内容已落地"的合并记录成 `merged`（#248，P0）**：分支内容已经在 base 里、但最新评审不是
+  clean@tip 时（评审后 tower 手改、tip 前移、cherry-pick 落地），此前 `tower_merge` 永远拒绝：
+  `not-clean` / `tip-moved` / `stale-base` 三条 blocker 互锁，`tower_rebase` 又回答"已经包含，去调
+  tower_merge"，而 `merged` 只允许 `tower_merge` 写——一个已经发布的分支会永久停在 `completed`，连带
+  reanchor、新 mission 的规划与 teardown 全部被挡。现在 `tower_merge` 接受 `{record: {reason, commits?}}`：
+  仅当 tip 的内容确实已在 base（祖先，或 `git cherry` 证明补丁等价）时生效，写下 `mergedCommit`（整合
+  提交）、`landedBasis`（`review-superseded` / `content-equivalent`）与一条 activity；此前的拦截改为第
+  37 个 blocker `landed-unrecorded`，其 detail 直接给出 record 调用。`tower_init({reanchor:true})` 与
+  `tower_teardown` 用同一套落地判断：reanchor 不再被"已落地但仍 completed"的 mission 挡住，teardown 也
+  不会删除尚未记录的落地分支的工作树（reason 写明先 record）。
+- **`lockHolds` 让 lock-holds 日志有界（#224）**：`dsh-tower/lock-holds.jsonl` 此前只追加，几百次工具调用
+  后到 MB 级，而 `tower_inspect` 的 doctor 行会 `readFile` 整个文件取 200 个样本。新增
+  `lockHolds.maxBytes`（默认 4 MiB，0 关闭轮转）与 `lockHolds.retention`（默认 5，1–100），按
+  `activity.*` 的形状轮转，把最新 N 份留在 `lock-holds.jsonl.1..N`；doctor 行改为跨新旧文件共用 **64 KiB**
+  总预算、从最新文件往前采样，并同时报出采样窗口与各分段字节总数，所以轮转刚发生时 p50/p95 描述的是最新
+  样本，而不是一个几乎空的 live 文件。
+- **记录的 base 不再只靠分支名（#249）**：`state.base` 原本只是一个分支名，发布后删掉 release 分支，所有
+  读取点（merge / gate / freshness / provision / plan / rebase / diff / completion footprint）都会
+  `git rev-parse` 失败。现在 `tower_init` 同时记下 `baseCommit`（40 位）与可选的 `baseTag`，解析顺序为
+  `refs/heads/<base>` → `baseCommit` → `refs/tags/<baseTag>` → `refs/remotes/origin/<base>`，并把来源
+  （`base` / `baseCommit` / `baseTag` / `origin`）一路带进 blocker、activity 与 completion footprint；
+  分支消失而锚点还在时，报错给出可执行的三步恢复（`git branch <base> <commit>`、从 tag 建、或
+  `git fetch origin +<base>:refs/remotes/origin/<base>` 后再 `tower_init({base, reanchor:true})`）。
+  doctor 增加一行：分支能解析为 pass，只剩锚点则 warn 并附恢复命令。
+
+### 变更
+
+- **目录读只为真正的决策付费（#239）**：`observeActivity` 接受 `missions`，只从这些 mission 的**非终态**
+  roster 行为 parent 推导，因此"一个 mission 没有存活行"就是零次目录读。`tower_spawn`（全新 spawn 0 次、
+  takeover 1 次且复用 pre-flight 的观测）、`tower_merge` / `tower_rebase`、`tower_send`（单目标只看目标行）、
+  `tower_teardown`（只看仍持有工作树或 sandbox 的 mission）都改为按需读取；多个 parent 用 4 路并发。不传
+  `missions` 的批量调用（status / preflight / tasks / watchdog / interrupt）行为逐字不变——终态行仍然可能
+  有正在运行的子代理。`#F73` 的证据语义不变：空列表仍是"证据缺失"，读取失败或被取消仍是
+  `parentAuthoritative=false`。
+- **`spawn.preflightTimeoutMs` 默认 30000 → 180000（#239）**：一次 parent 读要把该 parent 对整个会话日志的
+  投影读完，本仓库实测单次数十秒（会话日志 42.85 MB、574 个会话目录），30 s 的默认值会让 takeover 在正常
+  机器上也超时。新默认覆盖一次完整读取；`observe` 阶段超时的文案不再建议"启用 subagents 服务"，而是说明
+  慢在 `subagents.listDescendants`、给出耗时，并提示重试或调高预算。`phase activate`（Host 建立子会话）的
+  耗时不属于目录读，已作为证据补在 #239 与 #245/#246 的输入里。
+- **`tower_send` 的打断与唤醒说实话（#244 / #243 / #241）**：`interrupt:true` 只标记"本轮已被打断"
+  （`turnInterruptedAt` / `turnInterruptReason` + activity + revision），不再写终态 `interrupted`——此前
+  一次打断会让被重定向的 worker 永远无法 `tower_complete`，还会让同一 mission 能再 spawn 一个 worker；
+  `tower_interrupt` 仍是 dispatch 级停止。被唤醒的停止态代理会把行修回 `active` 并清掉终态/缺席标记。
+  目录不可观测时，`wake:true` 现在要么明确拒绝并给出去处，要么如实回报收据，绝不声称"已唤醒"。
+- **`tower_teardown` 只信手里有的证据（#242 / #227）**：目录读失败或没读到存活行时，处于
+  `reserved` / `active` 的签出一律保留，reason 写明"行状态 + 目录不可读"；孤儿清扫只把"空目录或只含依赖
+  链接"的残留视为可删，链接只解链不跟随，真实文件与仓库外链接一律保留并点名。
+- **工具卡片与阻断行改用原生控件（#254 / #255）**：文件目标改为原生点线链接（带
+  `openFile(path, {line})`），inspect 药丸改为注入样式表实现的原始几何（11px/16px、999px 圆角、
+  `opacity` 过渡、`hover` / `:focus-visible` / `(hover:none)` 三态），不再手写内联样式。
+
+### 修复
+
+- **`tower_test` 的成功载荷不再带 `undefined` 键（#236，P1）**：`error: receipt.error ?? undefined` 会让
+  Host 的 lossless-JSON 校验拒绝一个**已经跑完并落盘**的套件，调用方只看到
+  `value is not lossless JSON`。现在返回前深拷贝并丢弃自有 `undefined` 键（保留 `null/false/0/''`，稀疏
+  数组直接报错），并有 `assertLosslessJson()` 守卫扫描全部工具输出。
+- **lock-holds 轮转补回主线（#224）**：实现此前只存在于 `tower/m182-...` 分支，main 上没有 `lockHolds` 键；
+  本次按原提交 cherry-pick 回来，冲突只落在生成文件与文档。
+- **`tests/doctor-ownership.test.mjs` 的 5 MiB 种子不再恰好等于上限（F135）**：记录长度整除 5 MiB 时会生成
+  正好 5 MiB 的日志，`size > 5 MiB` 断言会随进程 pid 宽度间歇失败；现在多种一条记录。
+
 ## 2.9.9（2026-11-27）
 
 ### 新增

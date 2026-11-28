@@ -77,10 +77,15 @@ agent；需要中断时请显式传 `interrupt:true`。生成页中的其他值�
 `spawn.preflightTimeoutMs` 用同一个截止时间约束整个 `tower_spawn` 预检（#237）：仓库的队列等待，
 加上 roster 预约提交之前 spawn 执行的每一次读取与写入——子代理目录、roster、所有权检查、preset 列表、
 准备工作树与测试准入。它不是每个 await 各自的超时，所以一百次快速读取和一个慢读取共享同一份预算；
-默认值为 30000，下限（`1000`）与上限（`600000`）会拒绝无法真正保护调用的取值。截止时间到期时，
-调用以 `[tower:spawn-unavailable]` 失败，并带有 `details: {phase, elapsedMs, rollback}`，其中 `phase`
-是 `SPAWN_PREFLIGHT_PHASES` 中冻结的名字之一（`queue`、`open`、`resolve`、`observe`、`roster`、
-`ownership`、`services`、`provision`、`discovery`、`reserve`、`activate`、`record`）。截止时间会真正
+默认值为 180000，下限（`1000`）与上限（`600000`）会拒绝无法真正保护调用的取值。该默认值以预检仍可能
+执行的那一次目录读取为尺度：自 #239 起 observe 阶段只读取本 mission 非终态 roster 行所属的父会话，
+因此全新 spawn 完全不读目录；takeover 仍须读取那一个父会话目录，而 Host 会针对该父会话的完整会话日志
+校验这次读取——在 42.85 MB 的日志上实测需要数十秒，本机一次双父读取的预检在 30 秒内未完成、到 180 秒
+才完成。截止时间到期时，调用以 `[tower:spawn-unavailable]` 失败，并带有
+`details: {phase, elapsedMs, rollback}`，其中 `phase` 是 `SPAWN_PREFLIGHT_PHASES` 中冻结的名字之一
+（`queue`、`open`、`resolve`、`observe`、`roster`、`ownership`、`services`、`provision`、
+`discovery`、`reserve`、`activate`、`record`）。在 `observe` 阶段到期时，错误会明确说明该阶段、已耗时
+间以及慢在目录读取，并提示调用方重试或提高此键——不会建议去启用一个已经应答的子代理服务。截止时间会真正
 中止预检，而不只是提前返回：预检已经完成的写入会在失败返回之前被释放——它写入的 roster 预约、它创建的
 worktree、分离的 sandbox——`details.rollback` 会逐项报告 released、removed、`none`，或无法撤销时的
 `kept` 以及路径与原因。调用前就属于该 mission 的 worktree 不会被删除；已经启动的子代理也不会被报告为
@@ -97,6 +102,14 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 结果，所以 `pending` 意味着应当去读日志，而不是假定那些写入仍然存在。第一次写入之前的阶段
 （`pending`、`queue`、`open`、`resolve`、`observe`、`roster`、`ownership`、`services`）完全不携带
 `rollback` 键，因为那时还没有任何写入。
+
+`lockHolds.maxBytes` 与 `lockHolds.retention` 以与 `activity.*` 完全相同的方式约束
+`<git-common-dir>/dsh-tower/lock-holds.jsonl` 这份锁持有遥测日志（#224）：默认 4 MiB 上限、保留 5 个分段，
+设为 `0` 则关闭轮转、保留单个无界文件。两份日志共用 `<file>.<index>` 分段命名，因此一个读取器即可覆盖两者。
+轮转发生在下一次锁释放时，位于「锁已释放之后」的那次遥测追加中：轮转失败绝不会阻塞或使释放失败，而是向
+`activity.jsonl` 报告一次，并由后续每次释放重试。`tower_inspect({view:"doctor"})` 只采样有界的一个窗口（合计最多
+64 KiB：先取当前文件尾部，再按从新到旧读取轮转分段），不再读取整个文件，并在详情中同时给出采样窗口与总大小；
+当当前文件超过上限的两倍时会给出警告——这正是轮转失效的表现。
 
 ## 示例
 

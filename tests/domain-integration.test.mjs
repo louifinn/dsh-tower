@@ -447,6 +447,12 @@ test('provision base commit, branch, and path decisions are pure', () => {
   assert.deepEqual(existingWorktreeResult({ id: 'M1' }, record).created, false)
   assert.deepEqual(createdWorktreeResult({ id: 'M1' }, record).created, true)
   assert.equal(provisionActivityText('b', '/wt'), 'b at /wt')
+  // #249: a fallback base says which step answered in the activity line; the
+  // branch-resolved default above stays byte-compatible.
+  assert.equal(provisionActivityText('b', '/wt', 'baseCommit'), 'b at /wt (base from baseCommit)')
+  assert.equal(provisionActivityText('b', '/wt', 'baseTag'), 'b at /wt (base from baseTag)')
+  assert.equal(provisionActivityText('b', '/wt', 'origin'), 'b at /wt (base from origin)')
+  assert.equal(provisionActivityText('b', '/wt', 'base'), 'b at /wt')
 })
 
 test('preflight blockers are computed from snapshots without repository I/O', () => {

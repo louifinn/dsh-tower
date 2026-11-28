@@ -18,6 +18,7 @@ import {
   staleBaseBlocker,
 } from '../domain/integration/gate.js'
 import { surveyStaleWarnings } from './freshness.js'
+import { resolveBaseTip } from './landing.js'
 
 /**
  * @typedef {{ status: string, path: string, origPath: string | null }} GitPathChange
@@ -120,6 +121,8 @@ export async function evaluateGate(tower, input) {
     let branchTip = null
     let baseTip = null
     let changedFiles = []
+    /** @type {{ commit: string, source: 'base' | 'baseCommit' | 'baseTag' | 'origin', ref: string, base: string } | null} */
+    let baseResolution = null
     if (!worktree) {
       const blocker = noWorktreeBlocker(mission.id)
       push(blocker.code, blocker.detail)
@@ -127,7 +130,10 @@ export async function evaluateGate(tower, input) {
       try {
         await tower.assertWorktree(worktree)
         branchTip = await tower.branchTip(mission)
-        baseTip = await tower.revParse(tower.root, state.base)
+        // #249: one resolver for every base read; the result says which step
+        // answered when the recorded name no longer resolves.
+        baseResolution = await resolveBaseTip(tower, state)
+        baseTip = baseResolution.commit
         const mergeBase = (await tower.git(worktree.path, ['merge-base', baseTip, branchTip])).trim()
         changedFiles = await changedPaths(tower, worktree.path, `${mergeBase}..${branchTip}`)
         if (!(await tower.isAncestor(tower.root, baseTip, branchTip))) {
@@ -206,6 +212,10 @@ export async function evaluateGate(tower, input) {
         review: latest,
         blockers,
       }),
+      // #249: name the fallback step that answered, so a caller can tell a
+      // branch-resolved base from an anchor/origin-resolved one without
+      // re-deriving it. Absent when the recorded name itself resolved.
+      ...(baseResolution && baseResolution.source !== 'base' ? { baseSource: baseResolution } : {}),
       warnings: [
         ...sandboxWarnings,
         ...unverifiedCheckWarnings(mission),

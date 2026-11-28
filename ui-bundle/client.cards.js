@@ -50,7 +50,6 @@ window.__ModuleLoader__.load({
                   'data-tower-file': target.path,
                   title: target.path,
                   'aria-label': translate(t, 'card.openFile', { path: target.path }),
-                  style: Object.assign({}, base, ST.fileLink),
                   onClick: function (event) {
                     if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
                     openFile(target.path, target.line === null ? undefined : { line: target.line })

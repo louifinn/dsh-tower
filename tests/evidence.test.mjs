@@ -15,6 +15,7 @@ import {
   hasCheckEvidence,
   normalizeEvidence,
   passingDiscovery,
+  withoutUndefined,
 } from '../domain/evidence.js'
 import { buildShape, EVIDENCE as BUILD_EVIDENCE } from '../domain/shapes/build.js'
 import { surveyShape, EVIDENCE as SURVEY_EVIDENCE } from '../domain/shapes/survey.js'
@@ -227,4 +228,48 @@ test('an unverified check claim warns and names the runId remedy', () => {
   // No completion report (or no claims) means nothing to warn about.
   assert.deepEqual(unverifiedCheckWarnings({ id: 'M2' }), [])
   assert.deepEqual(unverifiedCheckWarnings({ id: 'M3', completionReport: { checks: [] } }), [])
+})
+
+// #236: the tool layer's one normaliser for the lossless-JSON boundary. A
+// tool result is JSON data handed to the DSH Host, which snapshots it before
+// validation; an own key holding `undefined` fails the entire call. Absent
+// fields are therefore omitted, while every recorded JSON value — including a
+// passing receipt's `error: null` — keeps its meaning.
+test('withoutUndefined omits absent fields and keeps every meaningful JSON value', () => {
+  const receipt = {
+    ok: true,
+    error: null,
+    treeTip: null,
+    exitCode: 0,
+    truncated: false,
+    summary: '',
+    commands: [{ id: 'smoke', error: null, absent: undefined }],
+    tests: [{ name: 'works', ok: true, directive: undefined }],
+  }
+  const value = withoutUndefined(receipt)
+  assert.deepEqual(value, {
+    ok: true,
+    error: null,
+    treeTip: null,
+    exitCode: 0,
+    truncated: false,
+    summary: '',
+    commands: [{ id: 'smoke', error: null }],
+    tests: [{ name: 'works', ok: true }],
+  })
+  assert.equal(Object.hasOwn(value, 'error'), true, 'a recorded null is meaningful evidence and is preserved')
+  assert.deepEqual(JSON.parse(JSON.stringify(value)), value)
+  // The normaliser copies; the receipt that is recorded on disk is never reshaped.
+  assert.equal(Object.hasOwn(receipt.commands[0], 'absent'), true)
+  // Scalars and non-JSON objects pass through untouched: the Host, not the
+  // helper, rejects a value that is not JSON (silently emptying it would lie).
+  const stamp = new Date(0)
+  assert.equal(withoutUndefined('text'), 'text')
+  assert.equal(withoutUndefined(null), null)
+  assert.equal(withoutUndefined({ at: stamp }).at, stamp)
+  // A JSON array must stay dense; an undefined element is an authoring bug.
+  assert.throws(
+    () => withoutUndefined({ tests: [{ ok: true }, undefined] }, 'receipt'),
+    /receipt\.tests\[1\] is undefined; a lossless JSON array must stay dense/,
+  )
 })

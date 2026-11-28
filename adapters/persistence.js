@@ -371,12 +371,52 @@ function serializedAppend(file, task) {
 }
 
 /**
+ * Shared append body for every bounded JSONL log. Rotation is an atomic rename
+ * chain: the live file is moved to segment `.1` and only then is the new line
+ * appended to a fresh live file. A rotation failure never drops the line and
+ * never deletes the live file; the caller falls back to appending to the live
+ * file and a later append retries rotation.
+ * The failure is returned rather than thrown so that an audit writer can keep
+ * today's best-effort silence while a telemetry writer reports it once.
+ * @param {string} file
+ * @param {string} line
+ * @param {{ maxBytes: number, retention: number, enabled: boolean }} policy
+ * @param {string} phase
+ * @param {() => Promise<void>} append
+ * @returns {Promise<{ rotationError: unknown | null }>}
+ */
+async function appendWithRotation(file, line, policy, phase, append) {
+  let rotationError = null
+  if (!policy.enabled) {
+    await append()
+    return { rotationError }
+  }
+  await serializedAppend(file, async () => {
+    const lineBytes = Buffer.byteLength(line, 'utf8')
+    let liveBytes = 0
+    try {
+      liveBytes = (await fsp.stat(file)).size
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw translateStateIo(error, { path: file, phase, action: 'inspect' })
+    }
+    if (shouldRotateActivity(liveBytes, lineBytes, policy.maxBytes)) {
+      try {
+        await rotateActivityFile(file, policy.retention)
+      } catch (error) {
+        // Best effort: keep the live file and the line. The next append retries
+        // rotation; an unbounded log is preferable to losing an audit record.
+        rotationError = error
+      }
+    }
+    await append()
+  })
+  return { rotationError }
+}
+
+/**
  * Append one complete JSONL line, rotating the live file first when the line
- * would push it past `maxBytes`. Rotation is an atomic rename chain: the live
- * file is moved to segment `.1` and only then is the new line appended to a
- * fresh live file. A rotation failure never drops the line and never deletes
- * the live file; the adapter falls back to appending to the live file and a
- * later append retries rotation.
+ * would push it past `maxBytes`. A rotation failure stays silent here: the line
+ * is still appended to the live file and a later append retries rotation.
  * @param {string} file
  * @param {unknown} value
  * @param {{ maxBytes?: number, retention?: number, phase?: string }} [options]
@@ -395,26 +435,155 @@ export async function appendJsonl(file, value, options = {}) {
       throw translateStateIo(error, { path: file, phase, action: 'append to' })
     }
   }
-  if (!policy.enabled) {
-    await append()
-    return
-  }
-  await serializedAppend(file, async () => {
-    const lineBytes = Buffer.byteLength(line, 'utf8')
-    let liveBytes = 0
+  await appendWithRotation(file, line, policy, phase, append)
+}
+
+/**
+ * Append one JSONL line to a telemetry log that uses the same bounded rotation
+ * as the activity log, but hands the rotation failure back to the caller instead
+ * of swallowing it. Lock-hold telemetry must never fail a lock release, yet an
+ * operator still has to learn that rotation stopped working, so the release path
+ * reports the returned failure once and keeps going. The line itself is always
+ * written: an unbounded telemetry log is preferable to losing the record.
+ * @param {string} file
+ * @param {unknown} value
+ * @param {{ maxBytes?: number, retention?: number, phase?: string }} [options]
+ * @returns {Promise<{ rotationError: unknown | null, rotated: boolean }>}
+ */
+export async function appendTelemetryJsonl(file, value, options = {}) {
+  const line = `${JSON.stringify(value)}\n`
+  const policy = activityPolicy(options)
+  const phase = options.phase ?? 'activity-append'
+  const append = async () => {
     try {
-      liveBytes = (await fsp.stat(file)).size
+      await fsp.appendFile(file, line, 'utf8')
     } catch (error) {
-      if (error?.code !== 'ENOENT') throw translateStateIo(error, { path: file, phase, action: 'inspect' })
+      throw translateStateIo(error, { path: file, phase, action: 'append to' })
     }
-    if (shouldRotateActivity(liveBytes, lineBytes, policy.maxBytes)) {
-      try {
-        await rotateActivityFile(file, policy.retention)
-      } catch {
-        // Best effort: keep the live file and the line. The next append retries
-        // rotation; an unbounded log is preferable to losing an audit record.
-      }
+  }
+  const { rotationError } = await appendWithRotation(file, line, policy, phase, append)
+  return { rotationError, rotated: policy.enabled }
+}
+
+/**
+ * Parse the JSONL lines a bounded reader handed back. This is deliberately the
+ * same tolerance the whole-file reader had — a truncated first line (the reader
+ * started mid-record) and a corrupt line are skipped, never thrown — so the
+ * doctor's sample percentiles cannot be broken by one bad byte in 5 MB of log.
+ * The leading partial line is only dropped when the window started past byte 0.
+ * @param {string} text
+ * @param {{ truncatedStart?: boolean, limit?: number }} [options]
+ * @returns {unknown[]}
+ */
+export function parseJsonlText(text, options = {}) {
+  const lines = String(text ?? '')
+    .split('\n')
+    .filter(Boolean)
+  if (options.truncatedStart && lines.length > 0) lines.shift()
+  const rows = []
+  for (const line of lines) {
+    try {
+      rows.push(JSON.parse(line))
+    } catch {
+      // Tolerate a half-written tail record; the next release appends a fresh line.
     }
-    await append()
-  })
+  }
+  const limit = Number(options.limit)
+  return Number.isSafeInteger(limit) && limit > 0 ? rows.slice(-limit) : rows
+}
+
+/**
+ * #224/R229: read one bounded JSONL sample across a rotated log's newest files.
+ * `readTail` is the adapter's bounded reader (`readTextTail` in ./store.js); the
+ * whole `budget` is spent newest-file-first — the live file, then `.1`, `.2`,
+ * ... — so a recent rotation cannot hide the newest rows behind a nearly empty
+ * live file. Segments past `retention` are never opened, no file is read whole,
+ * and a failed read of one file never hides the others. Rows come back in
+ * chronological order, so the caller keeps the last `limit` of them as newest.
+ * @param {(file: string, maxBytes: number) => Promise<{ text: string, bytes: number, size: number, truncatedStart: boolean }>} readTail
+ * @param {string} file
+ * @param {{ segments?: Array<{ index: number }>, retention?: number } | null} [log]
+ * @param {number} [budget]
+ * @returns {Promise<{ rows: unknown[], live: { bytes: number, size: number } | null, segmentBytes: number, segmentsRead: number }>}
+ */
+export async function readJsonlSample(readTail, file, log = null, budget = 64 * 1024) {
+  const raw = Number(budget)
+  let left = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 64 * 1024
+  const groups = []
+  const read = async (target) => {
+    if (left <= 0) return null
+    const tail = await readTail(target, left).catch(() => null)
+    if (!tail || tail.bytes <= 0) return null
+    left -= tail.bytes
+    groups.push(parseJsonlText(tail.text, { truncatedStart: tail.truncatedStart }))
+    return tail
+  }
+  const live = await read(file)
+  const segments = (log?.segments ?? [])
+    .filter((segment) => segment.index <= (log?.retention ?? 0))
+    .sort((a, b) => a.index - b.index)
+  const tails = []
+  for (const segment of segments) {
+    const tail = await read(activitySegmentPath(file, segment.index))
+    if (tail !== null) tails.push(tail)
+  }
+  // Newest file first, so reversing restores the chronological order a reader
+  // that concatenated live + `.1` + `.2` would have seen.
+  return {
+    rows: groups.reverse().flat(),
+    live,
+    segmentBytes: tails.reduce((sum, tail) => sum + tail.bytes, 0),
+    segmentsRead: tails.length,
+  }
+}
+
+// Same ceiling host/config.js enforces on the repository config document; above
+// it the file is not a Tower config and reading it would reintroduce the very
+// unbounded read #224 removes.
+const REPO_CONFIG_MAX_BYTES = 1024 * 1024
+
+// Resolved policy per (group, repository config file), refreshed only when the
+// file's mtime/size signature moves. A lock release therefore costs one stat,
+// not a parse, and a settings write is visible to the very next release. The
+// group is part of the key: one document holds several groups (`activity`,
+// `lockHolds`, ...) and each resolves to its own policy.
+const REPO_LOG_POLICIES = new Map()
+
+/**
+ * Resolve one rotation policy group (`activity`, `lockHolds`, ...) from the
+ * repository layer `<git-common-dir>/dsh-tower/config.json`.
+ *
+ * The lock-release path only ever receives lock options, so the store adapter
+ * reads the repository layer itself instead of threading a policy through every
+ * app caller (#224). A missing, oversized, or invalid document falls back to the
+ * documented bounded default rather than failing: telemetry must never be able
+ * to break a lock release. Values are clamped by `activityPolicy`, so an
+ * out-of-range document value cannot disable the bound by accident.
+ * @param {string} dir the `<git-common-dir>/dsh-tower` directory
+ * @param {string} group
+ * @returns {Promise<{ maxBytes: number, retention: number, enabled: boolean }>}
+ */
+export async function repoLogPolicy(dir, group) {
+  const file = path.join(dir, 'config.json')
+  const key = `${group}\u0000${file}`
+  let signature = 'absent'
+  try {
+    const stat = await fsp.stat(file)
+    signature = `${stat.mtimeMs}:${stat.size}`
+    if (stat.size > REPO_CONFIG_MAX_BYTES) return activityPolicy({})
+  } catch {
+    // No repository layer, or one that cannot be inspected: use the defaults.
+  }
+  const cached = REPO_LOG_POLICIES.get(key)
+  if (cached && cached.signature === signature) return cached.policy
+  let policy = activityPolicy({})
+  try {
+    const parsed = JSON.parse(await fsp.readFile(file, 'utf8'))
+    const group_ = parsed?.[group]
+    if (group_ && typeof group_ === 'object') policy = activityPolicy(group_)
+  } catch {
+    // A malformed repository config is the doctor's finding, not ours.
+  }
+  REPO_LOG_POLICIES.set(key, { signature, policy })
+  return policy
 }

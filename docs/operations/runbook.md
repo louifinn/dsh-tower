@@ -17,6 +17,54 @@
 4. Never reset or rewrite the base branch by hand while Tower state exists; use Tower tools so state and
    Git stay aligned.
 
+## Recover when the recorded base ref was deleted
+
+`state.base` is the human-facing name of the base branch, not the only copy of it. `tower_init` also
+records `state.baseCommit` (the commit the name pointed at, 40-hex) and, when the base has an annotated
+tag of the same name, `state.baseTag`. Release cleanup that deletes `release/<version>` after tagging
+therefore does not break the gate, merge, provision, rebase, diff, landed-record, completion or
+legacy-survey reads: they resolve the base tip in one place, in this order:
+
+1. `refs/heads/<base>` — while the branch exists it is authoritative (the base moves as merges land).
+2. `state.baseCommit` — the anchor recorded by init/reanchor; the deleted-branch case.
+3. `refs/tags/<state.baseTag>` — the annotated tag recorded alongside the anchor.
+4. `refs/remotes/origin/<base>` — a fresh clone may only have the branch on origin.
+
+Only `tower_init` writes the anchor. A merge, preflight, rebase, diff, landed-record, completion or
+survey-freshness read keeps working from whatever the anchor already records and never moves it. A base
+that moved after the last init and was then deleted therefore resolves to the older recorded tip, not the
+tip it had at deletion. Reanchor at the landing while the branch still exists
+(`tower_init({ base: "<branch>", reanchor: true })`) so the final tip is captured; a reanchor is refused
+while non-terminal missions exist, exactly as before.
+
+Planning is the exception: the public `tower_plan` refuses before it reaches the resolver when `HEAD` is
+not the base branch (app/tower.js:499-507 → app/mission.js:150-161 `assertBaseCheckout`), so planning
+from a deleted base can fail as a base mismatch. That guard is tracked separately as F130 and is not
+changed here; reanchor while the branch exists, or check the base branch out at the anchor before
+planning.
+
+The first step that answers is reported as `baseSource` on gate, merge, rebase, diff, landed-record and
+completion results (and inside the completion footprint), with a `(base from <source>)` suffix on the
+rebase and provision activity lines and on a `survey-stale` warning that needed a fallback, so a fallback
+is visible rather than silent. Resolving a base is a read: it never writes the anchor, and a legacy state
+without one still resolves through step 1. Backfill (or move) the anchor with
+`tower_init({ base: "<branch>", reanchor: true })`; a same-name reanchor is enough to record a missing
+anchor. `tower_init` always requires `refs/heads/<base>` to exist — it will not accept the recorded commit
+or tag name alone.
+
+If every step fails, the error names the base name, `baseCommit`, `baseTag` and the origin ref, then
+prints only commands that can recreate the branch. Run one of the first three, then the reanchor:
+
+```text
+  - from a clone that still has the recorded commit <sha>: git branch <base> <sha>
+  - from a clone that still has the recorded tag <tag>: git branch <base> refs/tags/<tag>
+  - from origin: git fetch origin +<base>:refs/remotes/origin/<base> && git branch <base> refs/remotes/origin/<base>
+  - then re-record the base: tower_init({ base: "<base>", reanchor: true })
+```
+
+`git fetch origin <base>` on its own does not create `refs/remotes/origin/<base>`; the explicit refspec in
+the origin line does. There is no bare `ambiguous argument ... unknown revision` failure for this path.
+
 ## Recover from a stale branch
 
 `tower_rebase` first. If the branch is already contained in the base it returns `alreadyMerged` and
@@ -47,7 +95,7 @@ A `tower_spawn` call used to be able to hang before it wrote anything: the queue
 or one of its pre-flight reads (the descendant catalog, the roster, the preset list, provisioning)
 could never settle, so no roster row, worktree or `reserve` entry appeared and the mission stayed
 `planned` with no trace of why. The pre-flight is now bounded by `spawn.preflightTimeoutMs`
-(default 30000), so the same situation ends the call instead of holding it. The same bound also
+(default 180000), so the same situation ends the call instead of holding it. The same bound also
 stops the pre-flight *between* its writes, so an expiry is a clean stop rather than a race the caller
 loses to steps that keep going.
 
@@ -55,11 +103,16 @@ loses to steps that keep going.
   `details: {phase, elapsedMs, rollback}`. `phase` names the step that stalled — `queue` for a wait
   behind another spawn, `observe`/`roster`/`ownership`/`services` for the catalog and roster reads,
   `provision` for the worktree, `discovery` for test admission, `reserve`/`activate`/`record` for the
-  writes. `rollback` is absent for the phases before the first write, because nothing had been
+  writes. An expiry in `observe` names the phase, the elapsed time and the parent catalog read
+  (`subagents.listDescendants`) as the slow part, and tells you to retry or raise
+  `spawn.preflightTimeoutMs` — it never suggests enabling a subagents service that answered. `rollback`
+  is absent for the phases before the first write, because nothing had been
   written yet. A cancelled caller gets the same error code with a `cancelled` message. While the call is
   in flight the tower's activity log narrates it, so a hung spawn is legible from the log alone: each
   phase transition appends `pre-flight <phase> after <n>ms`, and a call that had to wait behind
-  another appends `pre-flight queued <n>ms behind <n> other spawn(s)` when it starts running.
+  another appends `pre-flight queued <n>ms behind <n> other spawn(s)` when it starts running. Since
+  #239 a fresh spawn reads no catalog at all; only a takeover observes one parent, and it reuses that
+  observation instead of reading the same parent twice.
 - **What `tower_inspect({view:"status"})` shows.** `spawn.depth` is how many spawns hold or wait for
   the repository's spawn slot and `spawn.oldestWaitMs` is the oldest wait; both are read-only
   snapshots, so a wedged queue is visible from another session while the first call is still stuck.
@@ -87,8 +140,10 @@ loses to steps that keep going.
   bug, not a cleanup step — record it rather than re-provisioning the checkout.
 - **When retrying is safe.** A timeout is not a provider cooldown: it does not count toward
   `spawn.backoff`, so one retry after the service settles is the intended recovery. Raise
-  `spawn.preflightTimeoutMs` only for a legitimately slow provisioning step, not to paper over a
-  catalog that never answers.
+  `spawn.preflightTimeoutMs` only when the slow part is legitimately expensive — one parent catalog
+  read on a very large session log (what the `observe` phase measures), or a slow provisioning step.
+  Raising it does not make a catalog that never answers succeed; a fresh spawn no longer reads one
+  (#239).
 
 ## A worker died mid-mission
 
@@ -173,6 +228,19 @@ auditable. Never delete `state.lock` by hand while an agent may still be running
 kept, and a dirty worktree requires `force: true`. Use `dry_run: true` to preview decisions. A missing
 worktree can be re-added from its branch with `git worktree add`, but do not do this while the mission
 is active without updating the roster.
+
+Teardown can only conclude that a worker stopped from evidence it actually has. The activity map alone
+is not proof: when the subagent catalog could not be read (it threw, the read was cancelled, or it
+answered with no rows), a roster row still in a live state (`reserved`/`active`) keeps its worktree and
+the decision reason names the catalog failure — inspect that row, retry once the catalog answers, or
+use `tower_interrupt`/`tower_send` to settle it first. An authoritative catalog read that shows no
+running row still allows removal, and a direct `tower.teardown({activity})` call that passes no catalog
+maps keeps the old activity-only meaning. The landed check resolves the recorded base through
+`refs/heads/<base>`, then the recorded `baseCommit` anchor, then `baseTag`, then
+`refs/remotes/origin/<base>`: if the base branch name was deleted but an anchor survives, a completed
+mission whose branch content is already in that anchor is reported `record it first` rather than as a
+missing branch; only a base that none of those refs resolves raises `git-failed` with the recovery
+steps.
 
 Orphan cleanup is opt-in: `tower_teardown({orphans: true})` also removes clean checkouts that git
 registers but no mission or roster row owns, and leftover directories directly under the worktree

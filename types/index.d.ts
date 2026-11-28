@@ -412,6 +412,10 @@ export interface TowerState {
   towerAgentId?: string | null
   snapshotCommit?: string | null
   snapshotRef?: string | null
+  /** #249: commit the configured base name pointed at at the last init/reanchor. */
+  baseCommit?: string | null
+  /** #249: annotated tag name carrying the same base commit, when one exists. */
+  baseTag?: string | null
   roster?: RosterEntry[]
   reviews?: Review[]
   findings?: Finding[]

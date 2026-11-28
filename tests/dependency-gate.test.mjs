@@ -283,3 +283,91 @@ test('preflight accepts an archived completed survey dependency', async () => {
     removeTemp(root)
   }
 })
+
+function readState(tower) {
+  return JSON.parse(fs.readFileSync(tower.paths.state, 'utf8'))
+}
+
+// #249 — completion's footprint diff read the base with a bare
+// `git rev-parse <state.base>` inside a catch, so a deleted release branch
+// silently dropped the footprint. The diff must resolve through the anchor, the
+// completion must not even attempt the failing read, and the recorded footprint
+// must name the fallback step.
+test('#249: completion records a footprint from the anchor after the base branch is deleted', async () => {
+  const { root, repo } = seedRepo('dsh-tower-completion-deleted-base-')
+  try {
+    git(repo, ['checkout', '-b', 'release/2.9.10'])
+    const tower = await Tower.open(repo)
+    await tower.init({ base: 'release/2.9.10' })
+    const anchor = readState(tower).baseCommit
+    assert.match(anchor, /^[0-9a-f]{40}$/)
+
+    await tower.plan({
+      missions: [{ title: 'Complete after cleanup', scope: ['src/**'], tasks: ['write file', 'commit'] }],
+    })
+    const provisioned = await tower.provision({ missionId: 'M1' })
+    const wt = provisioned.worktree.path
+    fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(wt, 'src', 'a.txt'), 'a\n')
+    git(wt, ['add', '-A'])
+    git(wt, ['commit', '-m', 'M1 a'])
+    await tower.mission({ id: 'M1', status: 'active' })
+    await tower.mission({ id: 'M1', task_done: 'write file' })
+    await tower.mission({ id: 'M1', task_done: 'commit' })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-merge-two-phase',
+      role: 'worker',
+      agentId: 'agent-merge-two-phase',
+      parentSessionId: 'session-two-phase',
+      cwd: wt,
+      branch: provisioned.worktree.branch,
+    })
+
+    deleteReleaseBranch(repo)
+
+    // Completion never refuses because git could not answer, so the removed
+    // read is invisible in the result; capture every git failure the port sees.
+    const failures = []
+    const realGit = tower.git.bind(tower)
+    tower.git = async (cwd, args, options) => {
+      try {
+        return await realGit(cwd, args, options)
+      } catch (error) {
+        failures.push({ args: [...args], message: String(error.message) })
+        throw error
+      }
+    }
+
+    await tower.complete({ missionId: 'M1', agentId: 'agent-merge-two-phase', report: 'done' })
+
+    for (const failure of failures) {
+      assert.doesNotMatch(failure.message, /ambiguous argument|unknown revision/i)
+    }
+    const state = readState(tower)
+    const mission = state.missions.find((entry) => entry.id === 'M1')
+    assert.equal(mission.status, 'completed')
+    const footprint = mission.completionReport?.footprint
+    assert.ok(
+      footprint,
+      `a footprint is recorded while the base resolves through the anchor; git failures seen: ${JSON.stringify(failures)}`,
+    )
+    assert.deepEqual(footprint.baseSource, {
+      commit: anchor,
+      source: 'baseCommit',
+      ref: anchor,
+      base: 'release/2.9.10',
+    })
+    assert.ok(footprint.insideScope.includes('src/a.txt'), JSON.stringify(footprint))
+    assert.equal(state.baseCommit, anchor, 'completion reads the anchor and never rewrites it')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+/** Delete the release branch after detaching HEAD at the same commit. */
+function deleteReleaseBranch(repo, branch = 'release/2.9.10') {
+  git(repo, ['branch', 'next'])
+  git(repo, ['symbolic-ref', 'HEAD', 'refs/heads/next'])
+  git(repo, ['update-ref', '-d', `refs/heads/${branch}`])
+}

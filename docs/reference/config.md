@@ -92,11 +92,19 @@ worker that must install its own dependencies should keep `none`.
 queue for the repository plus every read and write the spawn performs up to the roster reservation
 committing — the descendant catalog, the roster, the ownership check, the preset list, provisioning
 and test admission. It is not a per-await timeout, so a hundred fast reads share the same budget as
-one slow one; the default is 30000 and both a floor (`1000`) and a ceiling (`600000`) refuse a bound
-that cannot protect a call. When the deadline expires the call fails with
+one slow one; the default is 180000 and both a floor (`1000`) and a ceiling (`600000`) refuse a bound
+that cannot protect a call. The default is sized for the one catalog read a pre-flight can still
+make: since #239 the observe phase reads only the parents of the mission's own non-terminal roster
+rows, so a fresh spawn reads no catalog at all, while a takeover reads the one parent session
+catalog it must, and the Host validates that read against the parent's whole session log — measured
+at tens of seconds for a 42.85 MB log, with a two-parent pre-flight here not finishing inside 30 s
+and completing at 180 s. When the deadline expires the call fails with
 `[tower:spawn-unavailable]` and `details: {phase, elapsedMs, rollback}`, where `phase` is one of the
 frozen names in `SPAWN_PREFLIGHT_PHASES` (`queue`, `open`, `resolve`, `observe`, `roster`,
-`ownership`, `services`, `provision`, `discovery`, `reserve`, `activate`, `record`). The deadline
+`ownership`, `services`, `provision`, `discovery`, `reserve`, `activate`, `record`). An expiry in
+`observe` says so explicitly: it names the phase, the elapsed time and the catalog read as the slow
+part, and tells the caller to retry or raise this key — it does not suggest enabling a subagents
+service that answered. The deadline
 stops the pre-flight rather than just returning early: the writes it had already made are released
 before the failure is returned — the roster reservation it wrote, the worktree it created, a detached
 sandbox — and `details.rollback` reports each as released, removed, `none` or, when a step could not
@@ -117,6 +125,17 @@ log records what was released once it finishes, so a `pending` rollback is a rea
 not a reason to assume the writes survived. Phases before the first write (`pending`, `queue`,
 `open`, `resolve`, `observe`, `roster`, `ownership`, `services`) carry no `rollback` key at all,
 because nothing had been written yet.
+
+`lockHolds.maxBytes` and `lockHolds.retention` bound the lock-hold telemetry log at
+`<git-common-dir>/dsh-tower/lock-holds.jsonl` exactly like the `activity.*` pair bounds `activity.jsonl`
+(#224): a 4 MiB cap and 5 kept segments by default, `0` disables rotation and leaves the single
+unbounded file. Both logs share the `<file>.<index>` segment naming, so one reader covers them.
+Rotation happens at the next lock release, inside the telemetry append that already runs after the lock
+is released: a rotation failure never blocks or fails the release, it is reported once to
+`activity.jsonl`, and every later release retries it. `tower_inspect({view:"doctor"})` samples one bounded
+window (at most 64 KiB in total: the live file's tail first, then the newest rotated segments) instead of
+reading the whole log, names that sample window beside the total size, and warns once the live file is
+past twice the cap — that is what a failing rotation looks like.
 
 ## Example
 

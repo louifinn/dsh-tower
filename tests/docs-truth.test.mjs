@@ -656,18 +656,18 @@ test('#223: every verb-first inflection the closing section names is actually re
 })
 
 // P2-2's hazard: a mounted count the baseline does not record cannot hide in a
-// history block. 17 is the #201 value; the baseline ladders profile and build
-// totals only, so it is not a recorded figure and must fail there.
+// history block. 30 is not recorded anywhere (the baseline records few values and
+// build totals, and #224 moved the live section count to 17), so it must fail there.
 test('#223: a historical mounted count the baseline does not record is refused', (t) => {
   const copy = copyRepo(t)
   const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
   fs.writeFileSync(
     page,
-    '# Surface notes\n\n<!-- tower-surface-history 2026-11-21: #201 added `tower_wait` -->\n\nThe shipped profile mounted 17 at that point.\n',
+    '# Surface notes\n\n<!-- tower-surface-history 2026-11-21: #201 added `tower_wait` -->\n\nThe shipped profile mounted 30 at that point.\n',
   )
   const problems = surfaceFigureProblems(copy)
   assert.ok(
-    problems.some((problem) => /^docs\/reference\/surface-notes\.md:5: mounted 17 is neither a live surface figure nor recorded in scripts\/surface-baseline\.json; a history marker cannot protect an invented value/.test(problem)),
+    problems.some((problem) => /^docs\/reference\/surface-notes\.md:5: mounted 30 is neither a live surface figure nor recorded in scripts\/surface-baseline\.json; a history marker cannot protect an invented value/.test(problem)),
     problems.join('\n'),
   )
 })
@@ -732,7 +732,9 @@ test('#229: a run-local count in the newest evidence block is refused', (t) => {
   const copy = copyRepo(t)
   const page = path.join(copy, 'tests', 'README.md')
   const lines = fs.readFileSync(page, 'utf8').split('\n')
-  const index = lines.findIndex((line) => line.startsWith('### 2.9.8 release evidence'))
+  // Find the newest block by shape, not by version: the guard is about the live block, so
+  // hard-coding a release number here would rot at exactly the wrong moment — on the next release.
+  const index = lines.findIndex((line) => /^### \d+\.\d+\.\d+ release evidence \(/.test(line))
   assert.ok(index >= 0, 'the shipped tree must carry the newest evidence block')
   lines.splice(index + 2, 0, 'This block once restated 1,481 declarations and a 74.2 s mount.')
   fs.writeFileSync(page, lines.join('\n'))

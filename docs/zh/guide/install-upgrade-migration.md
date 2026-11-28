@@ -32,6 +32,31 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.9.9 → 2.9.10 —— 修补版，无需迁移**：state schema 仍为 v5，配置表面恰好增加两个调优键
+  （`lockHolds.maxBytes`、`lockHolds.retention`），由 60 个键变为同样 17 个 section 下的 62 个键，
+  宿主下限仍是 `0.2.2-rc.5`，不需要任何迁移步骤。base 锚点（`baseCommit` 与可选的 `baseTag`）由下一次
+  `tower_init` 写入；同名 reanchor 会为既有 state 回填，操作者配置的内容都不需要改。
+  - **`spawn.preflightTimeoutMs` 默认值由 30000 改为 180000。** 一次目录读要把该 parent 对整个会话日志的
+    投影读完，大 Host 上是数十秒级，旧默认值会让 takeover 在健康机器上也超时；全新 spawn 不读任何目录。
+    observe 阶段超时现在会说明慢在读目录，并提示"重试或调高预算"，不再建议去启用 subagents 服务。
+  - **`tower_merge` 可以记录已经发生的落地。** `{record: {reason, commits?}}` 只在分支 tip 的内容已在
+    base 里时成功（祖先，或 `git cherry` 证明补丁等价），并写下 `mergedCommit`、`landedBasis` 与一条
+    activity。手工合并、cherry-pick、评审后 tip 前移的情况都用它；新 blocker `landed-unrecorded` 会点名。
+    `tower_init({reanchor:true})` 与 `tower_teardown` 用同一套落地判断，已落地但未记录的 mission 不再挡住
+    reanchor，其工作树也会保留到记录完成。
+  - **`tower_send({interrupt:true})` 变成本轮级。** 它只标记本轮（`turnInterruptedAt`、
+    `turnInterruptReason`），roster 行保持存活，被重定向的 worker 仍然能 `tower_complete`；只有
+    `tower_interrupt` 会写终态 `interrupted`。停止态代理接受唤醒后行会被修回 `active`；目录读不出来时
+    `wake:true` 会明确拒绝并说明原因，而不是谎称已唤醒。
+  - **`tower_teardown` 会保留更多，这是有意的。** 目录读不出来时，行仍为 `reserved`/`active` 的签出一律
+    保留，并在 reason 里写明行状态与读取失败；孤儿清扫只删空目录或"只含依赖链接"的目录，且从不跟随链接
+    走出工作树根。
+  - **`lockHolds` 给 `dsh-tower/lock-holds.jsonl` 加上界。** 默认每份 4 MiB、保留 5 份；设
+    `lockHolds.maxBytes: 0` 可保持此前无界的行为。doctor 行在 64 KiB 预算内采样最新文件，同时仍报出各分段
+    的字节总数。
+  - **删掉 release 分支不再破坏记录的 base。** 解析顺序为 `refs/heads/<base>` → 记录的 `baseCommit` →
+    `refs/tags/<baseTag>` → `refs/remotes/origin/<base>`，来源会写进 blocker 与 footprint；名字解析不出来时
+    `tower_init` 会拒绝该次 reanchor（而不是丢掉锚点）。建议在落地提交处、分支还在时就 reanchor。
 - **2.9.7 → 2.9.8 —— 修补版，无需迁移**：state schema 仍为 v5，配置表面恰好增加一个调优键
   （`spawn.nodeModules`），由 58 个键变为同样 16 个 section 下的 59 个键，宿主下限仍是
   `0.2.2-rc.5`，不需要任何迁移步骤。既有 mission 记录与 roster 行保持有效：新字段

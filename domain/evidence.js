@@ -62,6 +62,52 @@ function isPlainObject(value) {
 }
 
 /**
+ * Project a recorded value onto the lossless-JSON boundary the DSH Host
+ * enforces for every successful tool result (#236). The Host snapshots the
+ * returned value with `snapshotJsonValue` before it validates the declared
+ * schema; an own key whose value is `undefined` is not a JSON value, so the
+ * whole call fails with
+ * `tool "<name>" returned invalid output: value is not lossless JSON`.
+ * Schema validation alone does not catch it: it skips a declared property
+ * whose value is `undefined`.
+ *
+ * The single rule this helper makes explicit: the tool layer owns
+ * losslessness. A tool payload must be JSON data when it leaves the handler,
+ * so an absent optional field is omitted rather than written as `undefined`.
+ * This is a deep copy, so the recorded value is never reshaped. `null`
+ * (recorded evidence, e.g. a passing receipt's `error`), `false`, `0` and `''`
+ * are meaningful and survive untouched. Only plain objects are recursed into;
+ * any other object (Date, Map, class instance) is returned as-is so the Host
+ * rejects it loudly instead of silently receiving `{}`. Arrays must stay
+ * dense: an `undefined` element throws, because a sparse JSON array cannot be
+ * represented losslessly.
+ *
+ * @param {unknown} value
+ * @param {string} [path] name used in thrown messages
+ * @returns {any}
+ */
+export function withoutUndefined(value, path = 'value') {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    return value.map((entry, index) => {
+      if (entry === undefined) {
+        throw new TypeError(`${path}[${index}] is undefined; a lossless JSON array must stay dense`)
+      }
+      return withoutUndefined(entry, `${path}[${index}]`)
+    })
+  }
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) return value
+  /** @type {Record<string, any>} */
+  const copy = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) continue
+    copy[key] = withoutUndefined(entry, `${path}.${key}`)
+  }
+  return copy
+}
+
+/**
  * @param {Record<string, any>} entry
  * @returns {boolean}
  */

@@ -3,10 +3,40 @@
 // app/roster.js owns the state lock, load, persistence, and activity log; the
 // transitions below mutate only the in-memory roster rows they are given.
 // @ts-check
+import { TowerToolError } from '../errors.js'
 import { ROSTER_INACTIVE } from '../roster.js'
-import { ROSTER_GONE_STATES } from '../vocabulary.js'
+import { ROSTER_GONE_STATES, ROSTER_STATE, ROSTER_STATES, isRosterState } from '../vocabulary.js'
 
 /** @typedef {import('../../types/index.js').RosterEntry} RosterEntry */
+
+/**
+ * The one place a roster row's `state` is written.
+ *
+ * #244/#241/#243 all stored states outside the vocabulary (`unknown` from a
+ * spawn wait timeout, and terminal rows rewritten without repairing them).
+ * Every transition in `domain/collab/*` now goes through this guard, so a state
+ * that is not a `ROSTER_STATES` member is refused with an actionable
+ * `invalid-argument` before it can reach the row or `state.json`.
+ * @template {{ name?: string, state?: string }} T
+ * @param {T} entry
+ * @param {unknown} state
+ * @param {string} [context]
+ * @returns {T}
+ */
+export function setRosterState(entry, state, context = 'roster') {
+  if (!isRosterState(state)) {
+    throw new TowerToolError(
+      'invalid-argument',
+      `refusing to write roster state "${String(state)}" for ${entry?.name ?? 'a roster row'} (${context}); legal states are ${ROSTER_STATES.join(', ')}`,
+      {
+        nextAction:
+          'use a ROSTER_STATES value from domain/vocabulary.js; the write was refused so the previous state is unchanged',
+      },
+    )
+  }
+  entry.state = state
+  return entry
+}
 
 /**
  * The one spawn.staleMs staleness rule (#160): a roster row is stale when the
@@ -127,7 +157,7 @@ export function reviveSelfReportedEntry(roster, { missionId, agentId, now }) {
   const entry = selfReportedEntry(roster, missionId, agentId)
   if (!entry || entry.state !== 'stale') return { revived: false }
   const remark = entry.stale === true
-  entry.state = 'active'
+  setRosterState(entry, ROSTER_STATE.active, 'reviveSelfReportedEntry')
   clearStale(entry)
   // The absence evidence described the old mis-marked state; a revived row
   // starts observing again from scratch.
@@ -160,7 +190,7 @@ export function settleSelfReportedCompletion(roster, { missionId, agentId, now }
   if (!entry) return { marked: false }
   if (entry.state !== 'active' && entry.state !== 'stale') return { marked: false }
   const remark = entry.state === 'stale' || entry.stale === true
-  entry.state = 'inactive'
+  setRosterState(entry, ROSTER_STATE.inactive, 'settleSelfReportedCompletion')
   entry.outcome = 'completed (self-report)'
   entry.outcomeAt = now
   clearStale(entry)
@@ -184,7 +214,7 @@ export function reconcileObservedInactive(roster, activity = {}, now) {
     if (entry.state === 'reserved' || ROSTER_INACTIVE.has(entry.state)) continue
     const agentId = /** @type {string} */ (entry.agentId)
     if (activity[agentId] !== 'inactive') continue
-    entry.state = 'inactive'
+    setRosterState(entry, ROSTER_STATE.inactive, 'reconcileObservedInactive')
     entry.outcome = 'catalog reported inactive'
     entry.outcomeAt = now
     clearStale(entry)
@@ -206,7 +236,7 @@ export function retireEntries(roster, agentIds, now) {
   const retired = []
   for (const entry of roster) {
     if (entry.state !== 'retired' && agentIds.includes(entry.agentId)) {
-      entry.state = 'retired'
+      setRosterState(entry, ROSTER_STATE.retired, 'retireEntries')
       entry.retiredAt = now
       clearStale(entry)
       retired.push(/** @type {string} */ (entry.agentId))
@@ -228,7 +258,7 @@ export function markMissingEntries(roster, agentIds, now) {
   const missing = []
   for (const entry of roster) {
     if (!ROSTER_INACTIVE.has(entry.state) && agentIds.includes(entry.agentId)) {
-      entry.state = 'missing'
+      setRosterState(entry, ROSTER_STATE.missing, 'markMissingEntries')
       entry.missingSince = now
       clearStale(entry)
       missing.push(/** @type {string} */ (entry.agentId))
@@ -337,7 +367,7 @@ export function sweepRosterState(roster, input = {}, now) {
     if (ROSTER_INACTIVE.has(entry.state)) continue
     const observed = activity[/** @type {string} */ (entry.agentId)]
     if (observed === 'inactive') {
-      entry.state = 'inactive'
+      setRosterState(entry, ROSTER_STATE.inactive, 'sweepRosterState (catalog inactive)')
       entry.outcome = entry.outcome ?? 'idle (catalog)'
       entry.outcomeAt = now
       idled.push(entry.name)
@@ -346,7 +376,7 @@ export function sweepRosterState(roster, input = {}, now) {
     if (observed === 'running') continue
     if (observed !== undefined) continue
     if (rosterEntryStale(entry, { parentKnown: true, staleMs, now })) {
-      entry.state = 'stale'
+      setRosterState(entry, ROSTER_STATE.stale, 'sweepRosterState (stale)')
       entry.stale = true
       entry.staleAt = now
       // The supplied record carries the probed git facts; the sweep's own clock
