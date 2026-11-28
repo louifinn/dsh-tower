@@ -32,7 +32,9 @@ export function registerMergeTool(ctx, deps) {
       const tower = await deps.openTower(args.repoRoot)
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'merge missions')
-      const { activity, parentStatus } = await observeActivity(ctx, tower)
+      // #239: the gate decides about this one mission; only its live rows (if
+      // any) contribute a parent to read.
+      const { activity, parentStatus } = await observeActivity(ctx, tower, { missions: [args.missionId] })
       return tower.merge({
         missionId: args.missionId,
         activity,

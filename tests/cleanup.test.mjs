@@ -1201,6 +1201,132 @@ test('#242: a bare activity map keeps the legacy meaning, an explicit observatio
   }
 })
 
+// ---------------------------------------------------------------------------
+// #239: the tools that decide about one mission must not pay for a catalog read
+// of an unrelated mission's parent. The read is the expensive part, so the
+// count of `listDescendants` calls is the property under test.
+// ---------------------------------------------------------------------------
+
+/** A tool ctx whose fake catalog records every parent it is asked about. */
+function countingToolCtx() {
+  /** @type {string[]} */
+  const reads = []
+  const { ctx, tools } = makeToolCtx({
+    listDescendants: async (parent) => {
+      reads.push(parent)
+      return []
+    },
+  })
+  registerTowerTools(ctx)
+  return { reads, ctx, tools }
+}
+
+/** A second, planned mission with a terminal roster row whose parent is readable. */
+async function seedBystanderTerminalRow(tower, missionId) {
+  editState(tower, (state) => {
+    state.roster = [
+      {
+        name: 'worker-old',
+        role: 'worker',
+        agentId: 'agent-old',
+        missionId,
+        parentSessionId: 'tower-parent',
+        state: 'retired',
+        spawnedAt: Date.now() - 60_000,
+        updatedAt: Date.now() - 60_000,
+      },
+    ]
+  })
+}
+
+test('#239: teardown of a merged mission reads no catalog for a terminal bystander', async () => {
+  const { root, repo, tower } = await setupToolRepo('dsh-tower-teardown-catalog-scope-')
+  try {
+    const { mission } = await mergedMission(tower)
+    const bystander = await tower.plan({ missions: [{ title: 'Bystander', scope: ['src/**'] }] })
+    await seedBystanderTerminalRow(tower, bystander.missions[0].id)
+
+    const { reads, ctx, tools } = countingToolCtx()
+    const result = await tools
+      .get('tower_teardown')
+      .execute({ repoRoot: repo, dry_run: true }, { agent: { id: 'tower-agent' } })
+
+    assert.deepEqual(reads, [], 'a terminal row of a mission teardown cannot act on is never read')
+    const decision = result.decisions.find((entry) => entry.missionId === mission.id)
+    assert.equal(decision.action, 'remove', 'the merged mission is still removable')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#239: the merge gate reads no catalog when its mission has no roster row', async () => {
+  const { root, repo, tower } = await setupToolRepo('dsh-tower-merge-catalog-scope-')
+  try {
+    const planned = await tower.plan({
+      missions: [
+        { title: 'Gate target', scope: ['src/**'] },
+        { title: 'Bystander', scope: ['src/**'] },
+      ],
+    })
+    const target = planned.missions[0]
+    await seedBystanderTerminalRow(tower, planned.missions[1].id)
+
+    const { reads, ctx, tools } = countingToolCtx()
+    const result = await tools
+      .get('tower_merge')
+      .execute({ repoRoot: repo, missionId: target.id }, { agent: { id: 'tower-agent' } })
+
+    assert.deepEqual(reads, [], 'the gate of a mission with no roster row reads nothing')
+    assert.equal(result.ok, false, 'a planned mission is still refused')
+    assert.ok(Array.isArray(result.blockers) && result.blockers.length > 0)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#239: send to one target reads only that target parent', async () => {
+  const { root, repo, tower } = await setupToolRepo('dsh-tower-send-catalog-scope-')
+  try {
+    await tower.plan({
+      missions: [
+        { title: 'Recipient mission', scope: ['src/**'] },
+        { title: 'Bystander mission', scope: ['src/**'] },
+      ],
+    })
+    editState(tower, (state) => {
+      state.roster = [
+        {
+          name: 'worker-a',
+          role: 'worker',
+          agentId: 'agent-a',
+          missionId: 'M1',
+          parentSessionId: 'tower-parent-a',
+          state: 'active',
+        },
+        {
+          name: 'worker-b',
+          role: 'worker',
+          agentId: 'agent-b',
+          missionId: 'M2',
+          parentSessionId: 'tower-parent-b',
+          state: 'active',
+        },
+      ]
+    })
+
+    const { reads, ctx, tools } = countingToolCtx()
+    const result = await tools
+      .get('tower_send')
+      .execute({ repoRoot: repo, to: 'worker-a', subject: 'hello', body: 'read me' }, { agent: { id: 'tower-agent' } })
+
+    assert.deepEqual(reads, ['tower-parent-a'], 'only the target parent is read')
+    assert.equal(result.deliveries.length, 1)
+    assert.equal(result.deliveries[0].target, 'worker-a')
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('#249: a deleted base branch still resolves the recorded anchor for landed work', async () => {
   const { root, repo, tower } = await setupRepo('dsh-tower-teardown-base-anchor-')
   try {

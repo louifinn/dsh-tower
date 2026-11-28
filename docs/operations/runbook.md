@@ -95,7 +95,7 @@ A `tower_spawn` call used to be able to hang before it wrote anything: the queue
 or one of its pre-flight reads (the descendant catalog, the roster, the preset list, provisioning)
 could never settle, so no roster row, worktree or `reserve` entry appeared and the mission stayed
 `planned` with no trace of why. The pre-flight is now bounded by `spawn.preflightTimeoutMs`
-(default 30000), so the same situation ends the call instead of holding it. The same bound also
+(default 180000), so the same situation ends the call instead of holding it. The same bound also
 stops the pre-flight *between* its writes, so an expiry is a clean stop rather than a race the caller
 loses to steps that keep going.
 
@@ -103,11 +103,16 @@ loses to steps that keep going.
   `details: {phase, elapsedMs, rollback}`. `phase` names the step that stalled — `queue` for a wait
   behind another spawn, `observe`/`roster`/`ownership`/`services` for the catalog and roster reads,
   `provision` for the worktree, `discovery` for test admission, `reserve`/`activate`/`record` for the
-  writes. `rollback` is absent for the phases before the first write, because nothing had been
+  writes. An expiry in `observe` names the phase, the elapsed time and the parent catalog read
+  (`subagents.listDescendants`) as the slow part, and tells you to retry or raise
+  `spawn.preflightTimeoutMs` — it never suggests enabling a subagents service that answered. `rollback`
+  is absent for the phases before the first write, because nothing had been
   written yet. A cancelled caller gets the same error code with a `cancelled` message. While the call is
   in flight the tower's activity log narrates it, so a hung spawn is legible from the log alone: each
   phase transition appends `pre-flight <phase> after <n>ms`, and a call that had to wait behind
-  another appends `pre-flight queued <n>ms behind <n> other spawn(s)` when it starts running.
+  another appends `pre-flight queued <n>ms behind <n> other spawn(s)` when it starts running. Since
+  #239 a fresh spawn reads no catalog at all; only a takeover observes one parent, and it reuses that
+  observation instead of reading the same parent twice.
 - **What `tower_inspect({view:"status"})` shows.** `spawn.depth` is how many spawns hold or wait for
   the repository's spawn slot and `spawn.oldestWaitMs` is the oldest wait; both are read-only
   snapshots, so a wedged queue is visible from another session while the first call is still stuck.
@@ -135,8 +140,10 @@ loses to steps that keep going.
   bug, not a cleanup step — record it rather than re-provisioning the checkout.
 - **When retrying is safe.** A timeout is not a provider cooldown: it does not count toward
   `spawn.backoff`, so one retry after the service settles is the intended recovery. Raise
-  `spawn.preflightTimeoutMs` only for a legitimately slow provisioning step, not to paper over a
-  catalog that never answers.
+  `spawn.preflightTimeoutMs` only when the slow part is legitimately expensive — one parent catalog
+  read on a very large session log (what the `observe` phase measures), or a slow provisioning step.
+  Raising it does not make a catalog that never answers succeed; a fresh spawn no longer reads one
+  (#239).
 
 ## A worker died mid-mission
 
