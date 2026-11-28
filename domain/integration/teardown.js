@@ -2,7 +2,7 @@
 // prepared candidate. Worktree ownership checks and git removals stay in
 // app/teardown.js.
 // @ts-check
-import { hasLiveAgent } from './liveness.js'
+import { liveAgentEvidence } from './liveness.js'
 
 /** @typedef {import('../../types/index.js').Mission} Mission */
 /** @typedef {import('../../types/index.js').TowerState} TowerState */
@@ -31,14 +31,20 @@ export function replaceDecision(decision, value) {
  * @param {object} input
  * @param {boolean} [input.excluded]
  * @param {boolean} [input.hasLiveAgent]
+ * @param {string | null} [input.liveAgentReason] operator-facing liveness reason (see liveness.js)
  * @param {boolean} [input.landed] the branch's work is already in the base (#248)
  * @returns {{ skip: true } | { decision: Decision } | { proceed: true }}
  */
-export function teardownPrecheck(mission, { excluded = false, hasLiveAgent = false, landed = false } = {}) {
+export function teardownPrecheck(
+  mission,
+  { excluded = false, hasLiveAgent = false, liveAgentReason = null, landed = false } = {},
+) {
   const record = /** @type {Record<string, any>} */ (mission)
   if (!record.worktree || record.worktreeRemovedAt) return { skip: true }
   if (excluded) return { decision: { missionId: mission.id, action: 'keep', reason: 'excluded' } }
-  if (hasLiveAgent) return { decision: { missionId: mission.id, action: 'keep', reason: 'live agent' } }
+  if (hasLiveAgent) {
+    return { decision: { missionId: mission.id, action: 'keep', reason: liveAgentReason ?? 'live agent' } }
+  }
   if (!['merged', 'abandoned'].includes(mission.status)) {
     // #248: a completed mission whose branch content already reached the base
     // cannot be retired yet — the worktree is the evidence `tower_merge`'s
@@ -95,10 +101,10 @@ export function teardownRemoveDecision(dirty) {
  * the git lock and again after re-reading state inside it.
  * @param {TowerState} state
  * @param {{ missionId: string, worktree: { path: string } }} candidate
- * @param {Record<string, string | undefined>} [activity]
+ * @param {import('./liveness.js').CatalogObservation | Record<string, string | undefined>} [observation]
  * @returns {{ ok: true, mission: Mission } | { ok: false, reason: string }}
  */
-export function revalidateTeardownCandidate(state, candidate, activity = {}) {
+export function revalidateTeardownCandidate(state, candidate, observation = {}) {
   const mission = state.missions.find((entry) => entry.id === candidate.missionId)
   const record = mission ? /** @type {Record<string, any>} */ (mission) : null
   if (!record || !record.worktree || record.worktreeRemovedAt) return { ok: false, reason: 'worktree is already gone' }
@@ -106,7 +112,10 @@ export function revalidateTeardownCandidate(state, candidate, activity = {}) {
     return { ok: false, reason: 'worktree path changed during teardown' }
   }
   if (!['merged', 'abandoned'].includes(record.status)) return { ok: false, reason: `mission is ${record.status}` }
-  if (hasLiveAgent(state, record.id, activity)) return { ok: false, reason: 'live agent' }
+  // #242: the same evidence rule as the precheck — an unreadable or missing
+  // catalog read keeps a live-looking roster row's checkout.
+  const live = liveAgentEvidence(state, record.id, observation)
+  if (live) return { ok: false, reason: live.reason }
   return { ok: true, mission: /** @type {Mission} */ (mission) }
 }
 

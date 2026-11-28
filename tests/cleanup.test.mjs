@@ -16,7 +16,7 @@
 // (the main checkout, state-recorded paths, paths outside the worktree root)
 // are pinned here; the doctor report over the same inventory lives in
 // tests/doctor-ownership.test.mjs.
-import test from 'node:test'
+import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -25,6 +25,8 @@ import path from 'node:path'
 
 import { CLEANUP_ATTEMPTS, TRANSIENT_CLEANUP_ERRORS, assertTempPath, removeOnce, removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
+import { registerTowerTools } from '../host/tool-registry.js'
+import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { inventoryOrphanWorktrees, teardownWorktreeRoot } from '../app/teardown.js'
 import { DIRECTORY_SCAN_UNSUPPORTED, removeReviewCheckout } from '../app/reviewCheckout.js'
 import { createDefaultDeps } from '../adapters/default.js'
@@ -1032,4 +1034,211 @@ test('teardown: residual entries are settled without recursion — empty dirs re
     removeTemp(root)
   }
 })
+
+// ---------------------------------------------------------------------------
+// #242: teardown trusts only evidence it actually has. The `activity` map alone
+// cannot prove a roster row stopped: an unreadable or non-authoritative catalog
+// read keeps the checkout, while an authoritative read with no live row still
+// removes it.
+// #249: the recorded base anchor resolves already-landed work after the branch
+// is gone, so a completed mission is told to record the merge instead of being
+// reported as merely incomplete.
+// ---------------------------------------------------------------------------
+
+afterEach(() => {
+  __testResetComponentRegistry()
+})
+
+/** Open a repo owned by `tower-agent` so the registered tool authorizes (#242). */
+async function setupToolRepo(prefix) {
+  const { root, repo } = seedRepo(prefix)
+  const tower = await Tower.open(repo)
+  await tower.init({ towerAgentId: 'tower-agent' })
+  return { root, repo, tower }
+}
+
+/**
+ * Minimal host context for exercising the registered `tower_teardown` tool.
+ * `listDescendants` is the fake catalog read: return rows, return none, or throw.
+ */
+function makeToolCtx({ listDescendants = async () => [] } = {}) {
+  const tools = new Map()
+  const subagents = {
+    list: () => ['spawn'],
+    startActivation: async () => ({
+      childId: 'child-1',
+      result: Promise.resolve({ stopReason: 'completed', output: [] }),
+    }),
+    sendMessage: async () => {},
+    listDescendants,
+  }
+  const agentPresets = { list: async () => [{ id: 'tower-worker' }, { id: 'tower-reviewer' }] }
+  const ctx = {
+    effect(fn) {
+      const dispose = fn()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    get(name) {
+      if (name === 'subagents') return subagents
+      if (name === 'agentPresets') return agentPresets
+      return undefined
+    },
+    emit() {},
+    tools: {
+      register: (definition) => (tools.set(definition.name, definition), () => {}),
+      guard: () => () => {},
+      restrict() {},
+    },
+    systemPrompt: { section() {} },
+    inject(_deps, callback) {
+      callback(ctx)
+    },
+  }
+  return { ctx, tools }
+}
+
+/** A merged mission whose roster still carries a live-looking worker row (#242). */
+async function mergedMissionWithLiveRow(tower) {
+  const { mission, worktree } = await mergedMission(tower)
+  editState(tower, (state) => {
+    state.roster = [
+      {
+        name: 'worker-m1',
+        role: 'worker',
+        agentId: 'agent-live',
+        missionId: mission.id,
+        parentSessionId: 'tower-agent',
+        state: 'active',
+        cwd: worktree.path,
+      },
+    ]
+  })
+  return { mission, worktree }
+}
+
+test('#242: a throwing catalog keeps a live-looking checkout and names the cause', async () => {
+  const { root, repo, tower } = await setupToolRepo('dsh-tower-teardown-catalog-throw-')
+  try {
+    const { mission, worktree } = await mergedMissionWithLiveRow(tower)
+    const { ctx, tools } = makeToolCtx({
+      listDescendants: async () => {
+        throw new Error('catalog crashed')
+      },
+    })
+    registerTowerTools(ctx)
+
+    const result = await tools.get('tower_teardown').execute({ repoRoot: repo, dry_run: true }, { agent: { id: 'tower-agent' } })
+    const decision = result.decisions.find((entry) => entry.missionId === mission.id)
+    assert.equal(decision.action, 'keep', JSON.stringify(decision))
+    assert.match(decision.reason, /the roster row is active/)
+    assert.match(decision.reason, /subagent catalog could not be read/)
+    assert.match(decision.reason, /catalog crashed/, 'the operator sees the actual catalog failure')
+    assert.equal(fs.existsSync(worktree.path), true, 'the checkout stays put')
+    assert.equal(result.removed.includes(mission.id), false)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#242: an empty catalog read is absence of evidence, not proof the agent stopped', async () => {
+  const { root, repo, tower } = await setupToolRepo('dsh-tower-teardown-catalog-empty-')
+  try {
+    const { mission, worktree } = await mergedMissionWithLiveRow(tower)
+    const { ctx, tools } = makeToolCtx({ listDescendants: async () => [] })
+    registerTowerTools(ctx)
+
+    const result = await tools.get('tower_teardown').execute({ repoRoot: repo, dry_run: true }, { agent: { id: 'tower-agent' } })
+    const decision = result.decisions.find((entry) => entry.missionId === mission.id)
+    assert.equal(decision.action, 'keep', JSON.stringify(decision))
+    assert.match(decision.reason, /the roster row is active/)
+    assert.match(decision.reason, /did not observe a live row/)
+    assert.equal(fs.existsSync(worktree.path), true)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#242: an authoritative catalog read with no live row still allows removal', async () => {
+  const { root, repo, tower } = await setupToolRepo('dsh-tower-teardown-catalog-authoritative-')
+  try {
+    const { mission, worktree } = await mergedMissionWithLiveRow(tower)
+    // The parent answered: the catalog is readable, but agent-live is not running.
+    const { ctx, tools } = makeToolCtx({ listDescendants: async () => [{ id: 'agent-other', activity: 'inactive' }] })
+    registerTowerTools(ctx)
+
+    const result = await tools.get('tower_teardown').execute({ repoRoot: repo, dry_run: true }, { agent: { id: 'tower-agent' } })
+    const decision = result.decisions.find((entry) => entry.missionId === mission.id)
+    assert.equal(decision.action, 'remove', JSON.stringify(decision))
+    assert.equal(fs.existsSync(worktree.path), true, 'a dry run removes nothing')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#242: a bare activity map keeps the legacy meaning, an explicit observation keeps the row', async () => {
+  const { root, tower } = await setupRepo('dsh-tower-teardown-legacy-activity-')
+  try {
+    const { mission } = await mergedMissionWithLiveRow(tower)
+
+    // Direct callers that only pass `activity` keep the pre-#242 meaning: no
+    // running entry means nothing protects the checkout.
+    const legacy = await tower.teardown({ dryRun: true, activity: {} })
+    const legacyDecision = legacy.decisions.find((entry) => entry.missionId === mission.id)
+    assert.equal(legacyDecision.action, 'remove')
+
+    // An observation that could not read the catalog keeps it.
+    const unknown = await tower.teardown({
+      dryRun: true,
+      activity: {},
+      parentStatus: { 'tower-agent': 'unavailable: catalog unavailable' },
+      parentAuthoritative: { 'tower-agent': false },
+    })
+    const unknownDecision = unknown.decisions.find((entry) => entry.missionId === mission.id)
+    assert.equal(unknownDecision.action, 'keep')
+    assert.match(unknownDecision.reason, /subagent catalog could not be read/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#249: a deleted base branch still resolves the recorded anchor for landed work', async () => {
+  const { root, repo, tower } = await setupRepo('dsh-tower-teardown-base-anchor-')
+  try {
+    const { mission, worktree } = await activeMission(tower, 'Landed completed mission')
+    fs.mkdirSync(path.join(worktree.path, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(worktree.path, 'src', 'landed.txt'), 'landed\n')
+    git(worktree.path, ['add', '-A'])
+    git(worktree.path, ['commit', '-m', 'landed'])
+    const before = await tower.load()
+    const record = before.missions.find((entry) => entry.id === mission.id)
+    const base = before.base
+
+    // The mission branch's content reaches the base without the merge record;
+    // a later base commit keeps the branch tip distinct from the base tip.
+    git(repo, ['merge', '--ff-only', record.worktree.branch])
+    fs.writeFileSync(path.join(repo, 'after-merge.txt'), 'after\n')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-m', 'after the landed branch'])
+    editState(tower, (state) => {
+      const row = state.missions.find((entry) => entry.id === mission.id)
+      row.status = 'completed'
+      row.updatedAt = Date.now()
+    })
+    // Reanchor while the branch still exists, so the recorded anchor is the
+    // landed tip; then delete the branch the name used to resolve.
+    await tower.init({ reanchor: true, base })
+    git(repo, ['checkout', '--detach'])
+    git(repo, ['branch', '-D', base])
+
+    const result = await tower.teardown({ dryRun: true })
+
+    const decision = result.decisions.find((entry) => entry.missionId === mission.id)
+    assert.equal(decision.action, 'keep', JSON.stringify(decision))
+    assert.match(decision.reason, /already in the base — record it first/)
+    assert.equal(fs.existsSync(worktree.path), true)
+  } finally {
+    removeTemp(root)
+  }
+})
+
 

@@ -6,6 +6,9 @@
 // Side effects: removes worktrees/branches, persists activity.
 // Failure modes: dirty without force, branch delete failure.
 // Pure eligibility decisions live in domain/integration.
+// #242: the activity map is not liveness evidence on its own — an unreadable or
+// missing catalog keeps a roster row in a live state, so hand teardown every
+// observation map and let domain/integration/liveness.js decide.
 // See docs/reference/tools.generated.md for the public shape.
 // tower_teardown: remove eligible mission worktrees.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
@@ -29,13 +32,15 @@ export function registerTeardownTool(ctx, deps) {
       const tower = await deps.openTower(args.repoRoot)
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'tear down worktrees')
-      const { activity } = await observeActivity(ctx, tower)
+      const { activity, parentStatus, parentAuthoritative } = await observeActivity(ctx, tower)
       return tower.teardown({
         force: args.force === true,
         exclude: args.exclude,
         orphans: args.orphans === true,
         dryRun: args.dry_run === true,
         activity,
+        parentStatus,
+        parentAuthoritative,
       })
     },
   })

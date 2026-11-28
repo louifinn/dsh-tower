@@ -222,6 +222,19 @@ kept, and a dirty worktree requires `force: true`. Use `dry_run: true` to previe
 worktree can be re-added from its branch with `git worktree add`, but do not do this while the mission
 is active without updating the roster.
 
+Teardown can only conclude that a worker stopped from evidence it actually has. The activity map alone
+is not proof: when the subagent catalog could not be read (it threw, the read was cancelled, or it
+answered with no rows), a roster row still in a live state (`reserved`/`active`) keeps its worktree and
+the decision reason names the catalog failure — inspect that row, retry once the catalog answers, or
+use `tower_interrupt`/`tower_send` to settle it first. An authoritative catalog read that shows no
+running row still allows removal, and a direct `tower.teardown({activity})` call that passes no catalog
+maps keeps the old activity-only meaning. The landed check resolves the recorded base through
+`refs/heads/<base>`, then the recorded `baseCommit` anchor, then `baseTag`, then
+`refs/remotes/origin/<base>`: if the base branch name was deleted but an anchor survives, a completed
+mission whose branch content is already in that anchor is reported `record it first` rather than as a
+missing branch; only a base that none of those refs resolves raises `git-failed` with the recovery
+steps.
+
 Orphan cleanup is opt-in: `tower_teardown({orphans: true})` also removes clean checkouts that git
 registers but no mission or roster row owns, and leftover directories directly under the worktree
 root that are empty **or hold nothing but dependency links**. Those shells are usually the remains of a
