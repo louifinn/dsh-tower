@@ -2017,7 +2017,10 @@ test('doctor samples a bounded lock-hold window instead of reading the whole log
     fs.mkdirSync(path.dirname(configFile), { recursive: true })
     fs.writeFileSync(configFile, JSON.stringify({ lockHolds: { maxBytes: 4096, retention: 2 } }), 'utf8')
     const record = `${JSON.stringify({ at: Date.now(), ms: 12, pid: process.pid })}\n`
-    const live = record.repeat(Math.ceil((5 * 1024 * 1024) / Buffer.byteLength(record, 'utf8')))
+    // One record past the ceiling on purpose (#F135): when the record length
+    // divides 5 MiB exactly, `repeat()` produced a log of *exactly* 5 MiB and the
+    // `size > 5 MiB` assertion below flaked with the test process's pid width.
+    const live = record.repeat(Math.ceil((5 * 1024 * 1024) / Buffer.byteLength(record, 'utf8')) + 1)
     fs.writeFileSync(holdsFile, live, 'utf8')
     // A directory in the rotation window makes the rename chain fail, so the log
     // stays unbounded: exactly the state the warn exists to name.
