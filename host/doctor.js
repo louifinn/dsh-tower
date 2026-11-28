@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { fsp, freeSpace } from '../adapters/store-fs.js'
 import { git } from '../adapters/git.js'
 import { inspectActivityLog, lockHoldsPath, readStateLock, readStateCommitLock, readGitLock, gitLockView, readTextTail } from '../adapters/store.js'
-import { parseJsonlText } from '../adapters/persistence.js'
+import { readJsonlSample } from '../adapters/persistence.js'
 import { inspectArchive } from '../adapters/archive.js'
 import { inspectStateVersion } from '../domain/state.js'
 import { SCHEMA_VERSION } from '../domain/mission.js'
@@ -199,8 +199,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   }
 
   checks.push(check('repository', 'pass', `${tower.root} (common ${tower.commonDir})`))
-  // The repo-scoped git mutex can legally be held for a whole merge (15 min by
-  // default). Report the holder so a stalled tower has a visible cause (#93).
+  // The git mutex can legally be held for a whole merge (15 min default); report the holder so a stall has a cause (#93).
   const gitLock = gitLockView(await readGitLock(tower.paths))
   checks.push(
     gitLock.held
@@ -625,8 +624,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
       ),
     )
 
-    // Completion reports are the largest model-supplied strings in state.json;
-    // report the biggest one so growth is visible before it becomes a problem.
+    // Completion reports are the largest model-supplied strings in state.json: report the biggest so growth is visible.
     const reportSizes = (state.missions ?? [])
       .map((mission) => ({ missionId: mission.id, bytes: completionReportBytes(mission.completionReport) }))
       .filter((entry) => entry.bytes !== null)
@@ -666,21 +664,23 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
     )
   }
 
-  // #224: lock-holds.jsonl grew without bound and this check readFile'd all of it
-  // for the last 200 timings. Sample a bounded tail; the totals come from the
-  // segment inventory, so the row costs the same on a 5 MB log as on an empty one.
+  // #224/R229: lock-holds.jsonl is unbounded, so the row samples one 64 KiB
+  // window newest-file-first (live, then .1, .2, ...): a rotation cannot hide
+  // the percentiles behind a nearly empty live file, and the totals still come
+  // from the segment inventory, so the cost is the same on a 5 MB log.
   const lockHoldsFile = lockHoldsPath(tower.paths)
   const readTail = tower.deps?.store?.readTextTail ?? readTextTail
   const log = await inspectActivityLog(lockHoldsFile, config.lockHolds ?? {}).catch(() => null)
-  const tail = await readTail(lockHoldsFile, LOCK_HOLDS_SAMPLE_BYTES).catch(() => ({ text: '', bytes: 0, size: 0, truncatedStart: false }))
-  // Percentiles are about the state lock: git holds may span a merge (#93).
-  const samples = /** @type {any[]} */ (parseJsonlText(tail.text, { truncatedStart: tail.truncatedStart, limit: 200 }))
+  const sample = await readJsonlSample(readTail, lockHoldsFile, log, LOCK_HOLDS_SAMPLE_BYTES)
+  // Chronological rows, so the last 200 are the newest holds; percentiles are
+  // about the state lock because git holds may span a merge (#93).
+  const samples = /** @type {any[]} */ (sample.rows.slice(-200))
     .filter((hold) => hold && hold.kind !== 'git' && hold.phase !== 'git')
     .map((hold) => hold.ms)
     .filter((ms) => Number.isFinite(ms))
     .sort((a, b) => a - b)
-  const liveBytes = log?.liveBytes ?? tail.size
-  const window = `sampled last ${tail.bytes} of ${liveBytes} B live + ${log?.rotatedBytes ?? 0} B in ${log?.segments?.length ?? 0} rotated segment(s)`
+  const liveBytes = log?.liveBytes ?? sample.live?.size ?? 0
+  const window = `sampled last ${sample.live?.bytes ?? 0} of ${liveBytes} B live + ${sample.segmentBytes} B from ${sample.segmentsRead} of ${log?.segments?.length ?? 0} rotated segment(s) (${log?.rotatedBytes ?? 0} B)`
   const p = (q) => samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]
   const [p50, p95] = samples.length === 0 ? [null, null] : [p(0.5), p(0.95)]
   const problems = []

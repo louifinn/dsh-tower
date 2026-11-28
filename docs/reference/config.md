@@ -124,10 +124,10 @@ because nothing had been written yet.
 unbounded file. Both logs share the `<file>.<index>` segment naming, so one reader covers them.
 Rotation happens at the next lock release, inside the telemetry append that already runs after the lock
 is released: a rotation failure never blocks or fails the release, it is reported once to
-`activity.jsonl`, and every later release retries it. `tower_inspect({view:"doctor"})` samples a bounded
-tail (the newest segments plus at most 64 KiB of the live file) instead of reading the whole log, names
-that sample window beside the total size, and warns once the live file is past twice the cap — that is
-what a failing rotation looks like.
+`activity.jsonl`, and every later release retries it. `tower_inspect({view:"doctor"})` samples one bounded
+window (at most 64 KiB in total: the live file's tail first, then the newest rotated segments) instead of
+reading the whole log, names that sample window beside the total size, and warns once the live file is
+past twice the cap — that is what a failing rotation looks like.
 
 ## Example
 

@@ -360,9 +360,9 @@ stays 23 and every profile byte ladder is unchanged. The two keys,
 recorded in the same [ADR 0007](../adr/0007-bounded-activity-log-rotation.md):
 the live file is renamed to a numbered segment rather than truncated, the
 release path never fails because rotation failed, and the lock-holds doctor row
-reads at most a bounded sample of the live file plus its segments instead of
-parsing the whole log. No capability row or tool appears or disappears, so
-neither the component nor the tool count moves.
+reads at most one bounded 64 KiB sample, newest files first (the live tail, then
+the newest segments), instead of parsing the whole log. No capability row or
+tool appears or disappears, so neither the component nor the tool count moves.
 
 ## Config keys
 

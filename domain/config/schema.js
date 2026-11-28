@@ -338,7 +338,7 @@ export const Config = Schema.object({
       ),
   })
     .default({})
-    .description('Bounded lock-hold telemetry log (lock-holds.jsonl) rotation. Doctor reads only a bounded tail of the live file plus its segment totals.'),
+    .description('Bounded lock-hold telemetry log (lock-holds.jsonl) rotation. Doctor reads one bounded sample from the live tail and the newest segments, never the whole log.'),
   leases: Schema.object({
     ttlMs: Schema.natural().min(1000).max(86400000).default(900000).description('Default advisory lease lifetime; expiry never auto-releases.'),
   })

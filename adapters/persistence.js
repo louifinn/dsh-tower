@@ -492,6 +492,51 @@ export function parseJsonlText(text, options = {}) {
   return Number.isSafeInteger(limit) && limit > 0 ? rows.slice(-limit) : rows
 }
 
+/**
+ * #224/R229: read one bounded JSONL sample across a rotated log's newest files.
+ * `readTail` is the adapter's bounded reader (`readTextTail` in ./store.js); the
+ * whole `budget` is spent newest-file-first — the live file, then `.1`, `.2`,
+ * ... — so a recent rotation cannot hide the newest rows behind a nearly empty
+ * live file. Segments past `retention` are never opened, no file is read whole,
+ * and a failed read of one file never hides the others. Rows come back in
+ * chronological order, so the caller keeps the last `limit` of them as newest.
+ * @param {(file: string, maxBytes: number) => Promise<{ text: string, bytes: number, size: number, truncatedStart: boolean }>} readTail
+ * @param {string} file
+ * @param {{ segments?: Array<{ index: number }>, retention?: number } | null} [log]
+ * @param {number} [budget]
+ * @returns {Promise<{ rows: unknown[], live: { bytes: number, size: number } | null, segmentBytes: number, segmentsRead: number }>}
+ */
+export async function readJsonlSample(readTail, file, log = null, budget = 64 * 1024) {
+  const raw = Number(budget)
+  let left = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 64 * 1024
+  const groups = []
+  const read = async (target) => {
+    if (left <= 0) return null
+    const tail = await readTail(target, left).catch(() => null)
+    if (!tail || tail.bytes <= 0) return null
+    left -= tail.bytes
+    groups.push(parseJsonlText(tail.text, { truncatedStart: tail.truncatedStart }))
+    return tail
+  }
+  const live = await read(file)
+  const segments = (log?.segments ?? [])
+    .filter((segment) => segment.index <= (log?.retention ?? 0))
+    .sort((a, b) => a.index - b.index)
+  const tails = []
+  for (const segment of segments) {
+    const tail = await read(activitySegmentPath(file, segment.index))
+    if (tail !== null) tails.push(tail)
+  }
+  // Newest file first, so reversing restores the chronological order a reader
+  // that concatenated live + `.1` + `.2` would have seen.
+  return {
+    rows: groups.reverse().flat(),
+    live,
+    segmentBytes: tails.reduce((sum, tail) => sum + tail.bytes, 0),
+    segmentsRead: tails.length,
+  }
+}
+
 // Same ceiling host/config.js enforces on the repository config document; above
 // it the file is not a Tower config and reading it would reintroduce the very
 // unbounded read #224 removes.

@@ -2073,6 +2073,93 @@ test('doctor reads at most the configured lock-hold sample count (#224)', async 
   }
 })
 
+// R229: immediately after a rotation the live file can hold only a handful of
+// holds while the newest segment carries the real history. The row must sample
+// across files, newest first, inside one 64 KiB budget; a segment outside the
+// configured retention must not be opened, and no file may be read whole.
+test('doctor samples the newest rotated lock-hold segment instead of only the live tail (#224/R229)', async () => {
+  const { root, repo } = seedRepo()
+  const reads = { tails: [], whole: [] }
+  const isLockHolds = (file) => /lock-holds\.jsonl(\.\d+)?$/.test(file)
+  const { tools } = makeCtx({ deps: instrumentedLockHoldDeps(isLockHolds, reads) })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo }, OWNER)
+    const tower = await Tower.open(repo)
+    const holdsFile = lockHoldsPath(tower.paths)
+    const configFile = path.join(tower.commonDir, 'dsh-tower', 'config.json')
+    fs.mkdirSync(path.dirname(configFile), { recursive: true })
+    fs.writeFileSync(configFile, JSON.stringify({ lockHolds: { maxBytes: 4096, retention: 1 } }), 'utf8')
+    const hold = (ms) => `${JSON.stringify({ at: Date.now(), ms, pid: process.pid })}\n`
+    fs.writeFileSync(holdsFile, hold(5) + hold(5) + hold(5), 'utf8')
+    // `.1` is the newest retained segment: 300 holds, the newest 50 at 900 ms.
+    const segment = [...Array.from({ length: 250 }, () => hold(10)), ...Array.from({ length: 50 }, () => hold(900))].join('')
+    fs.writeFileSync(`${holdsFile}.1`, segment, 'utf8')
+    // `.2` is older than the configured retention: its 9999 ms holds must not
+    // reach the percentiles, and the file must not be opened at all.
+    fs.writeFileSync(`${holdsFile}.2`, hold(9999).repeat(300), 'utf8')
+
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const row = doctor.checks.find((entry) => entry.id === 'lock-holds')
+    // The 200 newest holds are 3 live + 197 from `.1`: p50 10 ms, p95 900 ms.
+    // Reading only the live tail would report 3 samples with p50 5 ms.
+    assert.match(row.detail, /^200 state sample\(s\): p50 10ms, p95 900ms in /)
+    // The window names both files and says only the retained segment was read.
+    const segmentBytes = Buffer.byteLength(segment, 'utf8')
+    assert.match(row.detail, new RegExp(`\\+ ${segmentBytes} B from 1 of 2 rotated segment\\(s\\)`))
+    assert.equal(row.status, 'pass')
+    // Every read is a bounded tail of a lock-holds file; `.2` is never opened.
+    assert.deepEqual(reads.whole, [], 'no lock-holds file may be read whole')
+    assert.deepEqual(
+      reads.tails.map((request) => path.basename(request.file)),
+      ['lock-holds.jsonl', 'lock-holds.jsonl.1'],
+    )
+    // The two files share ONE 64 KiB budget: the segment request asks only for
+    // what the live tail left, and the bytes actually read sum inside the budget.
+    const sampled = row.detail.match(/sampled last (\d+) of \d+ B live \+ (\d+) B from/)
+    assert.ok(sampled, 'the window reports the live and segment bytes it read')
+    assert.ok(Number(sampled[1]) + Number(sampled[2]) <= 64 * 1024, 'the whole sample stays inside one 64 KiB budget')
+    assert.equal(reads.tails[1].maxBytes, 64 * 1024 - Number(sampled[1]))
+    for (const request of reads.tails) assert.ok(request.maxBytes <= 64 * 1024)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('doctor spends the whole sample budget on the live lock-hold tail and skips its segment (#224/R229)', async () => {
+  const { root, repo } = seedRepo()
+  const reads = { tails: [], whole: [] }
+  const isLockHolds = (file) => /lock-holds\.jsonl(\.\d+)?$/.test(file)
+  const { tools } = makeCtx({ deps: instrumentedLockHoldDeps(isLockHolds, reads) })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo }, OWNER)
+    const tower = await Tower.open(repo)
+    const holdsFile = lockHoldsPath(tower.paths)
+    const configFile = path.join(tower.commonDir, 'dsh-tower', 'config.json')
+    fs.mkdirSync(path.dirname(configFile), { recursive: true })
+    fs.writeFileSync(configFile, JSON.stringify({ lockHolds: { maxBytes: 4096, retention: 2 } }), 'utf8')
+    const hold = (ms) => `${JSON.stringify({ at: Date.now(), ms, pid: process.pid })}\n`
+    // The live tail alone spends the 64 KiB budget; `.1` may hold different
+    // timings but must not be opened, because no budget is left for it.
+    const live = hold(7).repeat(2500)
+    assert.ok(Buffer.byteLength(live, 'utf8') > 64 * 1024, 'the live fixture fills the sample budget')
+    fs.writeFileSync(holdsFile, live, 'utf8')
+    fs.writeFileSync(`${holdsFile}.1`, hold(9999).repeat(3), 'utf8')
+
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const row = doctor.checks.find((entry) => entry.id === 'lock-holds')
+    // The percentiles cover the 200 newest rows of the live tail only; 9999 ms
+    // values exist solely in `.1`, so their absence proves the segment was skipped.
+    assert.match(row.detail, /^200 state sample\(s\): p50 7ms, p95 7ms in /)
+    assert.match(row.detail, /\+ 0 B from 0 of 1 rotated segment\(s\)/)
+    assert.deepEqual(reads.whole, [], 'no lock-holds file may be read whole')
+    assert.equal(reads.tails.length, 1, 'only the live file is sampled once the budget is spent')
+    assert.equal(path.basename(reads.tails[0].file), 'lock-holds.jsonl')
+    assert.equal(reads.tails[0].maxBytes, 64 * 1024)
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('doctor reports a healthy rotated lock-hold log without warning (#224)', async () => {
   const { root, repo } = seedRepo()
   const { tools } = makeCtx()
