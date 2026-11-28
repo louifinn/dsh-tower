@@ -6,7 +6,7 @@
 import path from 'node:path'
 import { validateState } from '../domain/state.js'
 import { TowerToolError } from '../domain/errors.js'
-import { hasLiveAgent } from '../domain/integration/liveness.js'
+import { liveAgentEvidence, observationFrom } from '../domain/integration/liveness.js'
 import { worktreeRoot } from '../domain/integration/provision.js'
 import {
   ownershipUnverifiedDecision,
@@ -20,7 +20,7 @@ import {
   teardownRemovedDecision,
 } from '../domain/integration/teardown.js'
 import { previewArchive, sweepArchive } from './archive.js'
-import { observeMissionLanding } from './landing.js'
+import { resolveBaseTip, observeMissionLanding } from './landing.js'
 import { cleanupSandbox } from './sandbox.js'
 import { unmatchedExclusions } from './teardown-exclude.js'
 import {
@@ -261,7 +261,7 @@ async function teardownReviewCheckouts(tower, input) {
  */
 async function teardownSandboxes(tower, input) {
   const state = await tower.load()
-  const activity = input.activity ?? {}
+  const observation = observationFrom(input)
   const exclude = new Set(input.exclude ?? [])
   const decisions = []
   const removed = []
@@ -272,8 +272,9 @@ async function teardownSandboxes(tower, input) {
       decisions.push({ missionId: mission.id, action: 'keep', sandbox, reason: 'excluded' })
       continue
     }
-    if (hasLiveAgent(state, mission.id, activity)) {
-      decisions.push({ missionId: mission.id, action: 'keep', sandbox, reason: 'live agent' })
+    const live = liveAgentEvidence(state, mission.id, observation)
+    if (live) {
+      decisions.push({ missionId: mission.id, action: 'keep', sandbox, reason: live.reason })
       continue
     }
     if (!['completed', 'abandoned'].includes(mission.status)) {
@@ -308,11 +309,17 @@ async function teardownSandboxes(tower, input) {
  */
 async function prepareTeardown(tower, input) {
   const state = await tower.load()
-  const activity = input.activity ?? {}
+  const observation = observationFrom(input)
   const exclude = new Set(input.exclude ?? [])
   const dryRun = input.dryRun === true
   const decisions = []
   const candidates = []
+  // #249: resolve the recorded base to a commit once (branch → recorded anchor
+  // → tag → origin) instead of reading `state.base` as a raw rev; a deleted
+  // branch with a recorded anchor still identifies landed work, and an
+  // unresolvable base surfaces `git-failed` like every other landing caller.
+  /** @type {{ commit: string } | null} */
+  let baseTip = null
 
   for (const mission of state.missions) {
     // #248: a mission whose branch is neither merged nor abandoned may still be
@@ -321,11 +328,14 @@ async function prepareTeardown(tower, input) {
     // keeps the cheap snapshot decision.
     let landed = false
     if (mission?.worktree?.branch && !['merged', 'abandoned'].includes(mission.status)) {
-      landed = (await observeMissionLanding(tower, state.base, mission)).landed
+      if (!baseTip) baseTip = await resolveBaseTip(tower, state)
+      landed = (await observeMissionLanding(tower, baseTip.commit, mission)).landed
     }
+    const live = liveAgentEvidence(state, mission.id, observation)
     const precheck = teardownPrecheck(mission, {
       excluded: exclude.has(mission.id),
-      hasLiveAgent: hasLiveAgent(state, mission.id, activity),
+      hasLiveAgent: live !== null,
+      liveAgentReason: live?.reason ?? null,
       landed,
     })
     if ('skip' in precheck) continue
@@ -379,13 +389,13 @@ async function prepareTeardown(tower, input) {
 
 /** Short state lock: reject a stale decision before any git mutation. */
 async function claimRemoval(tower, candidate, expectedRevision, input) {
-  const activity = input.activity ?? {}
+  const observation = observationFrom(input)
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     if (state.revision !== expectedRevision) {
       throw new TowerToolError('stale-base', `${STALE}. No worktree was removed.`)
     }
-    return revalidateTeardownCandidate(state, candidate, activity)
+    return revalidateTeardownCandidate(state, candidate, observation)
   })
 }
 
@@ -589,7 +599,7 @@ export async function teardown(tower, input) {
       if (fresh.revision !== expectedRevision) {
         return { phase: 'stale', detail: `state revision changed from ${expectedRevision} to ${fresh.revision} before the removal` }
       }
-      const current = revalidateTeardownCandidate(fresh, candidate, input.activity ?? {})
+      const current = revalidateTeardownCandidate(fresh, candidate, observationFrom(input))
       if (!current.ok) return { phase: 'skip', reason: current.reason }
       const mission = current.mission
       const worktree = mission.worktree
