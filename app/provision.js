@@ -17,6 +17,7 @@ import { TowerToolError } from '../domain/errors.js'
 import { provisioningFor } from '../domain/shapes/index.js'
 import { releaseRosterReservation } from './spawn.js'
 import { cleanupSandbox } from './sandbox.js'
+import { resolveBaseTip } from './landing.js'
 import {
   baseCommitChoice,
   createdWorktreeResult,
@@ -122,7 +123,12 @@ async function prepareProvision(tower, input) {
     snapshotCommit: state.snapshotCommit,
     snapshotCommitValid,
   })
-  const baseCommit = 'commit' in choice ? choice.commit : await tower.revParse(tower.root, state.base)
+  /** @type {{ commit: string, source: string, ref: string, base: string } | null} */
+  let baseSource = null
+  const baseCommit =
+    'commit' in choice
+      ? choice.commit
+      : (baseSource = await resolveBaseTip(tower, state)).commit
   const branch = worktreeBranch(mission)
   const root = resolveCheckoutRoot(tower, input)
   await tower.deps.store.ensureDir(root)
@@ -131,7 +137,14 @@ async function prepareProvision(tower, input) {
   if ((await tower.tryGit(tower.root, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])) !== null) {
     fail(`branch already exists: ${branch}`)
   }
-  return { stateRevision: state.revision, missionId: mission.id, baseCommit, branch, wtPath }
+  return {
+    stateRevision: state.revision,
+    missionId: mission.id,
+    baseCommit,
+    branch,
+    wtPath,
+    ...(baseSource ? { baseSource } : {}),
+  }
 }
 
 /** Phase 2 of `Tower.provision` (#51): no state lock, git work under the mutex. */
@@ -250,7 +263,7 @@ async function commitProvision(tower, prepared, acted) {
       at: now,
       type: 'worktree',
       missionId: prepared.missionId,
-      text: provisionActivityText(prepared.branch, prepared.wtPath),
+      text: provisionActivityText(prepared.branch, prepared.wtPath, prepared.baseSource ? prepared.baseSource.source : null),
     }).catch(() => {})
     return { phase: 'committed', mission, worktree: acted.worktree }
   })

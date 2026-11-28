@@ -152,6 +152,19 @@ export function assertStateSemantics(state, where) {
   if (record.revision !== undefined && (!Number.isInteger(record.revision) || record.revision < 0)) {
     fail(`tower state revision is not a non-negative integer${where}`)
   }
+  // #249: when the durable base anchor is present it must stay a fact-shaped
+  // value; `null` is the same as absent (the field is only ever written with a
+  // resolved commit or an annotated tag name).
+  if (record.baseCommit !== undefined && record.baseCommit !== null) {
+    if (typeof record.baseCommit !== 'string' || !/^[0-9a-f]{40}$/.test(record.baseCommit)) {
+      fail(`tower state baseCommit is not a 40-hex commit${where}`)
+    }
+  }
+  if (record.baseTag !== undefined && record.baseTag !== null) {
+    if (typeof record.baseTag !== 'string' || record.baseTag.trim().length === 0) {
+      fail(`tower state baseTag is not a non-empty string${where}`)
+    }
+  }
   const missionIds = new Set()
   for (const mission of record.missions) {
     if (missionIds.has(mission.id)) fail(`duplicate mission id ${mission.id}${where}`)

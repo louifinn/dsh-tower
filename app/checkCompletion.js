@@ -18,6 +18,7 @@ import { changedPaths, changePaths } from './gate.js'
 import { sweepArchive } from './archive.js'
 import { cleanupSandbox } from './sandbox.js'
 import { trackedFingerprint } from './sharedCheckout.js'
+import { resolveBaseTip } from './landing.js'
 
 export { normalizeChecks }
 
@@ -154,12 +155,21 @@ export async function checkCompletion(tower, input, options = {}) {
  */
 async function completionFootprintFor(tower, mission, input, state) {
   const declared = normalizeDeclaredFiles(input.files)
-  const changed = await footprintDiff(tower, mission, state)
-  if (changed === null) return null
+  const diff = await footprintDiff(tower, mission, state)
+  if (diff === null) return null
   const widenAt = await widenRecordedAt(tower, mission)
   // R211: the checkout's comparison mode is a state fact, and the footprint must
   // split scope exactly like the merge gate (app/gate.js:136) does.
-  return completionFootprint({ mission, declared, changed, widenAt, caseInsensitive: state.caseInsensitive === true })
+  const footprint = completionFootprint({
+    mission,
+    declared,
+    changed: diff.changed,
+    widenAt,
+    caseInsensitive: state.caseInsensitive === true,
+  })
+  // #249: when release cleanup deleted the base branch, the diff was taken
+  // against the durable anchor; record which step answered with the footprint.
+  return diff.baseSource ? { ...footprint, baseSource: diff.baseSource } : footprint
 }
 
 /**
@@ -181,7 +191,7 @@ async function completionFootprintFor(tower, mission, input, state) {
  * @param {any} tower
  * @param {any} mission
  * @param {any} state
- * @returns {Promise<string[] | null>}
+ * @returns {Promise<{ changed: string[], baseSource?: object } | null>}
  */
 async function footprintDiff(tower, mission, state) {
   try {
@@ -195,7 +205,7 @@ async function footprintDiff(tower, mission, state) {
       // one. Returning [] here would record a footprint claiming nothing
       // changed, while docs/reference/tools.md promises it is omitted then.
       if (!sandboxTip || !sandboxBase) return null
-      return await changedPaths(tower, sandbox, `${sandboxBase}..${sandboxTip}`)
+      return { changed: await changedPaths(tower, sandbox, `${sandboxBase}..${sandboxTip}`) }
     }
     const tip = await tower.branchTip(mission)
     const baseRef = typeof state?.base === 'string' ? state.base : ''
@@ -203,10 +213,16 @@ async function footprintDiff(tower, mission, state) {
     // any other unreadable base rather than diffing from zero or from the stale
     // provisioning commit.
     if (!tip || !baseRef) return null
-    const baseTip = await tower.revParse(tower.root, baseRef)
-    const mergeBase = (await tower.git(worktree.path, ['merge-base', baseTip, tip])).trim()
+    // #249: a release branch may be deleted after this mission forked. Resolve
+    // through the recorded anchor; the diff itself is still merge-base against
+    // that commit, exactly as when the branch existed.
+    const resolution = await resolveBaseTip(tower, state)
+    const mergeBase = (await tower.git(worktree.path, ['merge-base', resolution.commit, tip])).trim()
     if (!mergeBase) return null
-    return await changedPaths(tower, worktree.path, `${mergeBase}..${tip}`)
+    return {
+      changed: await changedPaths(tower, worktree.path, `${mergeBase}..${tip}`),
+      ...(resolution.source !== 'base' ? { baseSource: resolution } : {}),
+    }
   } catch {
     // Undeliverable diffs are recorded as "no footprint", never as a refusal:
     // a completion that passes its shape invariants must still succeed.

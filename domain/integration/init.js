@@ -89,14 +89,42 @@ export function reanchorBlockedMessage(missions, landed = new Set()) {
 }
 
 /**
+ * A reanchor is needed when the base name changes, and also when the durable
+ * anchor for the (possibly unchanged) name has to be recorded, refreshed or
+ * cleared (#249). The second group is what lets `tower_init({ reanchor: true })`
+ * backfill a legacy state that predates `baseCommit`/`baseTag`: reads never
+ * write the anchor, so init is the only writer.
  * @param {object} input
  * @param {boolean} input.reanchor
  * @param {string | null} input.reanchorBase
  * @param {string} input.currentBase
+ * @param {string | null} [input.reanchorCommit] anchor of the requested base
+ * @param {string | null} [input.reanchorTag] annotated tag of the requested base
+ * @param {string | null} [input.currentCommit] anchor already recorded
+ * @param {string | null} [input.currentTag] tag already recorded
  * @returns {boolean}
  */
-export function shouldReanchor({ reanchor, reanchorBase, currentBase }) {
-  return reanchor === true && reanchorBase !== currentBase
+export function shouldReanchor({
+  reanchor,
+  reanchorBase,
+  currentBase,
+  reanchorCommit = null,
+  reanchorTag = null,
+  currentCommit = null,
+  currentTag = null,
+}) {
+  if (reanchor !== true) return false
+  if (reanchorBase !== currentBase) return true
+  // Same name, missing/updated anchor: record (or refresh) the commit. A base
+  // that moved since the last init must refresh the anchor even though the name
+  // did not change, otherwise a future branch deletion would resurrect the old
+  // tip.
+  if (reanchorCommit !== null && reanchorCommit !== currentCommit) return true
+  // An anchor the operator cleared or a tag that is gone must be cleared too,
+  // not left as stale evidence.
+  if (reanchorCommit === null && currentCommit !== null) return true
+  if (reanchorTag !== currentTag) return true
+  return false
 }
 
 /**
@@ -142,6 +170,8 @@ export function existingInitResult({ state, statePath, dirty }) {
  * @param {string | null} [input.snapshotCommit]
  * @param {string | null} [input.snapshotRef]
  * @param {boolean | null} [input.caseInsensitive]
+ * @param {string | null} [input.baseCommit]
+ * @param {string | null} [input.baseTag]
  * @param {number} input.now
  * @returns {TowerState}
  */
@@ -154,6 +184,8 @@ export function initialState({
   snapshotCommit = null,
   snapshotRef = null,
   caseInsensitive = null,
+  baseCommit = null,
+  baseTag = null,
   now,
 }) {
   return {
@@ -168,6 +200,8 @@ export function initialState({
     caseInsensitive,
     ...(towerAgentId ? { towerAgentId: String(towerAgentId) } : {}),
     ...(snapshotCommit ? { snapshotCommit, snapshotRef } : {}),
+    ...(baseCommit ? { baseCommit } : {}),
+    ...(baseTag ? { baseTag } : {}),
     missions: [],
   }
 }
@@ -179,9 +213,11 @@ export function initialState({
  * @param {string} input.statePath
  * @param {string} input.base
  * @param {boolean} input.dirty
- * @param {string | null} input.snapshotCommit
- * @param {string | null} input.snapshotRef
+ * @param {string | null} [input.snapshotCommit]
+ * @param {string | null} [input.snapshotRef]
  * @param {boolean | null} [input.caseInsensitive]
+ * @param {string | null} [input.baseCommit]
+ * @param {string | null} [input.baseTag]
  * @returns {object}
  */
 export function createdInitResult({
@@ -193,6 +229,8 @@ export function createdInitResult({
   snapshotCommit,
   snapshotRef,
   caseInsensitive = null,
+  baseCommit = null,
+  baseTag = null,
 }) {
   return {
     created: true,
@@ -207,6 +245,8 @@ export function createdInitResult({
     snapshotCommit,
     snapshotRef,
     caseInsensitive,
+    baseCommit,
+    baseTag,
   }
 }
 
@@ -231,6 +271,8 @@ export function existingInitWriteResult({ state, statePath, dirty, reanchored })
     dirty,
     snapshotCommit: state.snapshotCommit ?? null,
     caseInsensitive: state.caseInsensitive ?? null,
+    baseCommit: typeof state.baseCommit === 'string' ? state.baseCommit : null,
+    baseTag: typeof state.baseTag === 'string' ? state.baseTag : null,
   }
 }
 
@@ -277,9 +319,14 @@ export function takeoverActivityText({ from, to, reason, authorization }) {
 }
 
 /**
+ * Activity line for a successful reanchor. The anchor suffix says which commit
+ * the base was pinned to (#249) so an operator can see that a legacy state was
+ * backfilled, not only that the name changed.
  * @param {string} base
+ * @param {string | null} [anchor]
  * @returns {string}
  */
-export function reanchorActivityText(base) {
-  return `base reanchored to ${base}`
+export function reanchorActivityText(base, anchor = null) {
+  const sha = typeof anchor === 'string' ? anchor.slice(0, 12) : ''
+  return sha ? `base reanchored to ${base} (anchor ${sha})` : `base reanchored to ${base}`
 }

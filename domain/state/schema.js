@@ -177,6 +177,12 @@ export const StateSchema = Type.Object(
     towerAgentId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     snapshotCommit: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     snapshotRef: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // #249: durable base anchor. `base` stays the human name; these keep what it
+    // pointed at when init/reanchor last resolved it. Optional and null-tolerant:
+    // legacy documents stay valid without a migration and new documents stay
+    // readable by older builds (the object schema is forward compatible).
+    baseCommit: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    baseTag: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     missions: Type.Array(MissionSchema),
     roster: Type.Optional(Type.Array(RosterEntrySchema)),
     reviews: Type.Optional(Type.Array(ReviewSchema)),
@@ -292,6 +298,16 @@ function firstShapeMessage(state, where) {
   for (const key of ['towerAgentId', 'snapshotCommit', 'snapshotRef']) {
     if (state[key] !== undefined && state[key] !== null && typeof state[key] !== 'string') {
       return `tower state ${key} is not a string or null${where}`
+    }
+  }
+  if (state.baseCommit !== undefined && state.baseCommit !== null) {
+    if (typeof state.baseCommit !== 'string' || !/^[0-9a-f]{40}$/.test(state.baseCommit)) {
+      return `tower state baseCommit is not a 40-hex commit${where}`
+    }
+  }
+  if (state.baseTag !== undefined && state.baseTag !== null) {
+    if (typeof state.baseTag !== 'string' || state.baseTag.trim().length === 0) {
+      return `tower state baseTag is not a non-empty string${where}`
     }
   }
   if (state.revision !== undefined && typeof state.revision !== 'number') {

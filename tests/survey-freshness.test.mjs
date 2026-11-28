@@ -12,6 +12,7 @@ import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 import { Tower } from '../host/tower.js'
+import { plan as planDocument } from '../app/plan.js'
 import { isAncestor } from '../adapters/git.js'
 
 function git(cwd, args) {
@@ -231,6 +232,70 @@ test('survey-stale warns by default at plan and preflight and blocks only when r
     assert.equal(blocker.depId, survey.id)
     assert.equal(blocker.detail, blocker.message)
     assert.match(blocker.message, /re-plan the survey against the current base/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #249 review p2-2: a build-only plan never calls readFacts, so the base used
+// to compare a legacy survey's read is resolved only by the warning path. That
+// resolution used to be invisible: the warning named the commit but not which
+// fallback step answered, and `plan.baseSource` stayed unset. Skip the public
+// tower.plan wrapper because it refuses to plan while HEAD is detached from the
+// base branch (app/mission.js assertBaseCheckout), which is exactly how a
+// released and deleted base looks.
+test('a build-only plan names the fallback step that resolved a deleted base', async () => {
+  const { root, repo } = seedRepo('dsh-tower-freshness-deleted-base-')
+  git(repo, ['checkout', '-b', 'release/2.9.10'])
+  const tower = await Tower.open(repo)
+  try {
+    await tower.init({ base: 'release/2.9.10' })
+    const anchor = (await tower.load()).baseCommit
+    assert.match(anchor, /^[0-9a-f]{40}$/)
+    const oldBase = git(repo, ['rev-parse', 'HEAD'])
+
+    // The survey reads a newer commit; the build is planned after the base was
+    // rewound and the release branch was deleted. The anchor is now the only
+    // remaining name for the build base.
+    fs.writeFileSync(path.join(repo, 'newer.txt'), 'newer\n')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-m', 'newer base'])
+    const survey = await completeSurvey(tower, repo)
+    const surveyRead = (await tower.load()).missions.find((entry) => entry.id === survey.id).readCommit
+    assert.equal(surveyRead, git(repo, ['rev-parse', 'HEAD']))
+
+    git(repo, ['reset', '--hard', oldBase])
+    git(repo, ['checkout', '--detach', anchor])
+    git(repo, ['update-ref', '-d', 'refs/heads/release/2.9.10'])
+
+    const planned = await planDocument(tower, {
+      missions: [{ title: 'Build on the legacy survey', scope: ['src/**'], deps: [survey.id] }],
+    })
+    const build = planned.missions[0]
+    assert.equal(build.kind, 'build')
+    assert.equal(build.readCommit, undefined, 'a build plan reads no facts')
+
+    const stale = planned.warnings?.find((warning) => warning.code === 'survey-stale')
+    assert.ok(stale, 'the build-only plan still warns about the stale survey')
+    assert.equal(stale.baseCommit, anchor)
+    assert.match(stale.message, /\(base from baseCommit\)/, 'the warning names the anchor fallback')
+
+    // The plan reports the same fallback it used for the warning, so an operator
+    // reading plan.baseSource learns the branch was gone before merging.
+    assert.deepEqual(planned.baseSource, {
+      commit: anchor,
+      source: 'baseCommit',
+      ref: anchor,
+      base: 'release/2.9.10',
+    })
+
+    // Preflight resolves the same deleted base on its own; the warning must name
+    // the same step there instead of silently reporting only the commit.
+    const gate = await tower.evaluateGate({ missionId: build.id, activity: {} })
+    const gateWarning = gate.warnings.find((entry) => entry.code === 'survey-stale')
+    assert.ok(gateWarning, 'preflight warns about the stale survey')
+    assert.equal(gateWarning.baseCommit, anchor)
+    assert.match(gateWarning.message, /\(base from baseCommit\)/)
   } finally {
     removeTemp(root)
   }

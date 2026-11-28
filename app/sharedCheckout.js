@@ -7,6 +7,7 @@
 // @ts-check
 
 import { TowerToolError } from '../domain/errors.js'
+import { resolveBaseTip } from './landing.js'
 
 /**
  * @param {string} porcelain `git status --porcelain` output
@@ -65,16 +66,21 @@ export async function readFacts(tower, ref) {
  *
  * Returns null when the document records no base ref at all; the migration then
  * fails with its own clear message instead of inventing a commit.
- * @param {{ revParse(cwd: string, ref: string): Promise<string>, git(cwd: string, args: string[]): Promise<string>, root: string }} tower
+ *
+ * #249: the base ref may name a release branch that was deleted after the
+ * survey was planned. Resolve through the same chain as every other reader so a
+ * durable `baseCommit`/`baseTag` anchor still answers; when a fallback step
+ * answers, `baseSource` names it.
+ * @param {{ tryGit?: (cwd: string, args: string[]) => Promise<string | null>, revParse?: (cwd: string, ref: string) => Promise<string>, git(cwd: string, args: string[]): Promise<string>, root: string }} tower
  * @param {Record<string, any>} rawState
- * @returns {Promise<{ readCommit: string, readDirty: string[] } | null>}
+ * @returns {Promise<{ readCommit: string, readDirty: string[], baseSource?: object } | null>}
  */
 export async function resolveLegacySurveyRead(tower, rawState) {
   const base = rawState?.base
   if (typeof base !== 'string' || base.length === 0) return null
-  let readCommit
+  let resolution
   try {
-    readCommit = await tower.revParse(tower.root, base)
+    resolution = await resolveBaseTip(tower, rawState)
   } catch (error) {
     throw new TowerToolError(
       'state-migration-failed',
@@ -86,5 +92,9 @@ export async function resolveLegacySurveyRead(tower, rawState) {
     )
   }
   const porcelain = await tower.git(tower.root, ['status', '--porcelain'])
-  return { readCommit, readDirty: trackedFingerprint(porcelain) }
+  return {
+    readCommit: resolution.commit,
+    readDirty: trackedFingerprint(porcelain),
+    ...(resolution.source !== 'base' ? { baseSource: resolution } : {}),
+  }
 }

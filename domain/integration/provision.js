@@ -166,10 +166,17 @@ export function sandboxActivityText(sandbox, readCommit) {
 }
 
 /**
+ * Activity line for a created worktree. A fallback base resolution (#249) says
+ * which step answered (`baseCommit`, `baseTag` or `origin`) instead of claiming
+ * the recorded branch name resolved the commit.
  * @param {string} branch
  * @param {string} wtPath
+ * @param {string | null} [baseSource]
  * @returns {string}
  */
-export function provisionActivityText(branch, wtPath) {
-  return `${branch} at ${wtPath}`
+export function provisionActivityText(branch, wtPath, baseSource = null) {
+  const detail = typeof baseSource === 'string' && baseSource.length > 0 && baseSource !== 'base'
+    ? ` (base from ${baseSource})`
+    : ''
+  return `${branch} at ${wtPath}${detail}`
 }

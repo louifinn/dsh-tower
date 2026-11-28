@@ -17,6 +17,54 @@
 4. Never reset or rewrite the base branch by hand while Tower state exists; use Tower tools so state and
    Git stay aligned.
 
+## Recover when the recorded base ref was deleted
+
+`state.base` is the human-facing name of the base branch, not the only copy of it. `tower_init` also
+records `state.baseCommit` (the commit the name pointed at, 40-hex) and, when the base has an annotated
+tag of the same name, `state.baseTag`. Release cleanup that deletes `release/<version>` after tagging
+therefore does not break the gate, merge, provision, rebase, diff, landed-record, completion or
+legacy-survey reads: they resolve the base tip in one place, in this order:
+
+1. `refs/heads/<base>` — while the branch exists it is authoritative (the base moves as merges land).
+2. `state.baseCommit` — the anchor recorded by init/reanchor; the deleted-branch case.
+3. `refs/tags/<state.baseTag>` — the annotated tag recorded alongside the anchor.
+4. `refs/remotes/origin/<base>` — a fresh clone may only have the branch on origin.
+
+Only `tower_init` writes the anchor. A merge, preflight, rebase, diff, landed-record, completion or
+survey-freshness read keeps working from whatever the anchor already records and never moves it. A base
+that moved after the last init and was then deleted therefore resolves to the older recorded tip, not the
+tip it had at deletion. Reanchor at the landing while the branch still exists
+(`tower_init({ base: "<branch>", reanchor: true })`) so the final tip is captured; a reanchor is refused
+while non-terminal missions exist, exactly as before.
+
+Planning is the exception: the public `tower_plan` refuses before it reaches the resolver when `HEAD` is
+not the base branch (app/tower.js:499-507 → app/mission.js:150-161 `assertBaseCheckout`), so planning
+from a deleted base can fail as a base mismatch. That guard is tracked separately as F130 and is not
+changed here; reanchor while the branch exists, or check the base branch out at the anchor before
+planning.
+
+The first step that answers is reported as `baseSource` on gate, merge, rebase, diff, landed-record and
+completion results (and inside the completion footprint), with a `(base from <source>)` suffix on the
+rebase and provision activity lines and on a `survey-stale` warning that needed a fallback, so a fallback
+is visible rather than silent. Resolving a base is a read: it never writes the anchor, and a legacy state
+without one still resolves through step 1. Backfill (or move) the anchor with
+`tower_init({ base: "<branch>", reanchor: true })`; a same-name reanchor is enough to record a missing
+anchor. `tower_init` always requires `refs/heads/<base>` to exist — it will not accept the recorded commit
+or tag name alone.
+
+If every step fails, the error names the base name, `baseCommit`, `baseTag` and the origin ref, then
+prints only commands that can recreate the branch. Run one of the first three, then the reanchor:
+
+```text
+  - from a clone that still has the recorded commit <sha>: git branch <base> <sha>
+  - from a clone that still has the recorded tag <tag>: git branch <base> refs/tags/<tag>
+  - from origin: git fetch origin +<base>:refs/remotes/origin/<base> && git branch <base> refs/remotes/origin/<base>
+  - then re-record the base: tower_init({ base: "<base>", reanchor: true })
+```
+
+`git fetch origin <base>` on its own does not create `refs/remotes/origin/<base>`; the explicit refspec in
+the origin line does. There is no bare `ambiguous argument ... unknown revision` failure for this path.
+
 ## Recover from a stale branch
 
 `tower_rebase` first. If the branch is already contained in the base it returns `alreadyMerged` and
