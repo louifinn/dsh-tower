@@ -121,10 +121,11 @@ function deleteReleaseBranch(repo, branch = 'release/2.9.10') {
 // read commit must come from the durable anchor, and the plan must say which
 // fallback step answered.
 //
-// `Tower.plan` refuses a checkout whose HEAD label is not `state.base` before it
-// reads anything, so this exercises the planning half directly: the base read
-// site under test is reachable exactly when the checkout is parked at the
-// recorded tip with the branch ref already gone.
+// `Tower.plan` refuses before it reads anything when the live HEAD is not
+// `state.base`; a deleted branch can never be the checked-out label, and a
+// detached HEAD reads as a sha, so the public entry point cannot reach the base
+// read at all. Drive the planning half directly, parked at the recorded tip
+// with the branch ref gone, to pin the converted read.
 test('#249: planning a survey after the base branch is deleted reads the recorded anchor', async () => {
   const { root, repo } = seedReleaseRepo('dsh-tower-plan-mode-deleted-base-')
   try {
