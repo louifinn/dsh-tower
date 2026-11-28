@@ -153,6 +153,16 @@ export const ROSTER_STATE = Object.freeze({
   stale: 'stale',
 })
 export const ROSTER_STATES = Object.freeze([...ROSTER_INACTIVE_STATES, ROSTER_STATE.reserved, ROSTER_STATE.active])
+/**
+ * True only for a state in `ROSTER_STATES`. Every roster write goes through
+ * `setRosterState` (domain/collab/roster.js), which asks this function before it
+ * stores anything, so a state vocabulary drift cannot reach `state.json`.
+ * @param {unknown} state
+ * @returns {state is string}
+ */
+export function isRosterState(state) {
+  return typeof state === 'string' && ROSTER_STATES.includes(state)
+}
 /** States treated as gone by roster reporting, excluding "inactive". */
 export const ROSTER_GONE_STATES = Object.freeze([
   ROSTER_STATE.retired,

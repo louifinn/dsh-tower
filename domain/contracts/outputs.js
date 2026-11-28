@@ -176,6 +176,9 @@ const SCHEMAS = {
       rosterEntry: S.obj(),
       stopReason: S.any,
       timedOut: S.bool,
+      // #241: the bounded wait that expired, so a caller can tell a short
+      // configured wait from an internal stop. Declared instead of tolerated.
+      timeoutMs: S.int,
       output: S.any,
       diagnostic: S.any,
     },

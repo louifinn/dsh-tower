@@ -68,7 +68,12 @@ function fakeSubagents(options = {}) {
       state.activations.push({ ...input, childId })
       return {
         childId,
-        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
+        // A pending activation keeps the roster row exactly as the spawn wrote
+        // it, so a test can prove what one later write changes.
+        result:
+          options.pending === true
+            ? new Promise(() => {})
+            : Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
       }
     },
     async sendMessage(...args) {
@@ -217,6 +222,24 @@ test('tower_send: the shipped default delivers without interrupting the running 
       assert.equal(subagents.interrupts.length, 0, 'the shipped default must not interrupt a running recipient')
       assert.deepEqual(subagents.order, ['send'], 'the message is delivered without an interrupt call')
       assert.deepEqual(sent.deliveries, [{ target: name, pushed: true, interrupted: false, woke: false }])
+
+      // #244 negative: a plain tower_send writes no roster state. Let the
+      // spawn's own outcome settle first so the comparison is not a race.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const tower = await Tower.open(repo)
+      const before = await tower.load()
+      const beforeRow = before.roster.find((row) => row.agentId === childId)
+      await call(tools, 'tower_send', {
+        repoRoot: repo,
+        to: name,
+        subject: 'another note',
+        body: 'still no interrupt',
+      })
+      const after = await tower.load()
+      const afterRow = after.roster.find((row) => row.agentId === childId)
+      assert.deepEqual(afterRow, beforeRow, 'a plain send leaves the roster row untouched')
+      assert.equal(afterRow.turnInterruptedAt, undefined)
+      assert.equal(afterRow.turnInterruptReason, undefined)
     } finally {
       configureRuntime({})
     }
@@ -243,12 +266,17 @@ test('tower_send advertises the wake contract without undeclared parameters', ()
   assert.match(send.description, /wake:true/)
 })
 
-test('tower_send interrupt:true interrupts the running recipient before delivering', async () => {
+test('tower_send interrupt:true stops the running turn and keeps the roster row live (#244)', async () => {
   const { root, repo } = seedRepo('dsh-tower-interrupt-send-')
-  const { tools, subagents } = makeCtx()
+  const { tools, subagents } = makeCtx({ subagents: fakeSubagents({ pending: true }) })
   try {
     const { name, childId } = await spawnWorker(repo, tools)
     subagents.running.add(childId)
+    const tower = await Tower.open(repo)
+    const before = await tower.load()
+    const beforeRow = before.roster.find((row) => row.agentId === childId)
+    const beforeMission = before.missions.find((mission) => mission.id === 'M1')
+    assert.equal(beforeRow.state, 'active', 'a live turn starts from an active row')
 
     const sent = await call(tools, 'tower_send', {
       repoRoot: repo,
@@ -264,18 +292,45 @@ test('tower_send interrupt:true interrupts the running recipient before deliveri
     assert.match(deliveredText, /\[tower inbox msg-1\] stop current work/)
     assert.match(deliveredText, /please switch tasks/)
     assert.deepEqual(sent.deliveries, [{ target: name, pushed: true, interrupted: true, woke: false }])
+
+    const after = await tower.load()
+    const row = after.roster.find((candidate) => candidate.agentId === childId)
+    const mission = after.missions.find((candidate) => candidate.id === 'M1')
+    // #244: interrupting a turn must never terminate ownership. Only
+    // tower_interrupt records `interrupted`; this row stays live and owned.
+    assert.equal(row.state, 'active', 'the roster row stays live after the turn interrupt')
+    assert.notEqual(row.state, 'interrupted')
+    assert.equal(row.outcome, undefined, 'a turn interrupt is not a roster outcome')
+    assert.equal(typeof row.turnInterruptedAt, 'number', 'the turn stop is recorded on the row')
+    assert.equal(row.turnInterruptReason, 'tower_send msg-1: stop current work')
+    assert.ok(row.revision > beforeRow.revision, 'the turn interrupt write stamped a new row revision')
+    assert.equal(mission.owner, beforeMission.owner, 'the mission owner is unchanged')
+    assert.equal(mission.ownerGeneration, beforeMission.ownerGeneration, 'the ownership generation is unchanged')
+
+    // The timestamp is where tower_inspect shows it: the roster table and the
+    // bounded per-agent activity tail both carry the turn stop.
     const rosterAfterSend = await call(tools, 'tower_inspect', { view: 'roster', repoRoot: repo })
-    const interruptedEntry = rosterAfterSend.roster.find((row) => row.agentId === childId)
-    assert.equal(interruptedEntry.state, 'interrupted', 'tower_send records the interrupt in the roster')
-    assert.match(interruptedEntry.outcome, /tower_send msg-1: stop current work/)
+    const visible = rosterAfterSend.roster.find((entry) => entry.agentId === childId)
+    assert.equal(visible.state, 'active')
+    assert.equal(visible.turnInterruptedAt, row.turnInterruptedAt)
+    const detail = await call(tools, 'tower_inspect', { view: 'roster', repoRoot: repo, agent: name })
+    assert.ok(detail.activity.some((line) => /turn interrupted: tower_send msg-1: stop current work/.test(line.text ?? '')), 'the activity log names the interrupted turn')
 
     // Without interrupt the message is delivered without stopping the turn.
     subagents.running.add(childId)
     await call(tools, 'tower_send', { repoRoot: repo, to: name, subject: 'queued', body: 'next step' })
     assert.deepEqual(subagents.order, ['interrupt', 'send', 'send'])
     assert.equal(subagents.interrupts.length, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
 
-    // send.interruptDefault:true makes interrupt the default when omitted...
+test('tower_send interruptDefault:true interrupts by default and an explicit interrupt:false wins', async () => {
+  const { root, repo } = seedRepo('dsh-tower-interrupt-default-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await spawnWorker(repo, tools)
     configureRuntime({ send: { interruptDefault: true } })
     try {
       subagents.running.add(childId)
@@ -285,11 +340,10 @@ test('tower_send interrupt:true interrupts the running recipient before deliveri
         subject: 'default interrupt',
         body: 'stop first',
       })
-      assert.deepEqual(subagents.order, ['interrupt', 'send', 'send', 'interrupt', 'send'])
-      assert.equal(subagents.interrupts.length, 2)
+      assert.deepEqual(subagents.order, ['interrupt', 'send'])
+      assert.equal(subagents.interrupts.length, 1)
       assert.deepEqual(defaulted.deliveries, [{ target: name, pushed: true, interrupted: true, woke: false }])
 
-      // ...and an explicit interrupt:false still wins over the config default.
       subagents.running.add(childId)
       const explicit = await call(tools, 'tower_send', {
         repoRoot: repo,
@@ -299,10 +353,50 @@ test('tower_send interrupt:true interrupts the running recipient before deliveri
         interrupt: false,
       })
       assert.equal(explicit.deliveries[0].interrupted, false)
-      assert.equal(subagents.interrupts.length, 2)
+      assert.equal(subagents.interrupts.length, 1, 'an explicit interrupt:false still wins over the config default')
     } finally {
       configureRuntime({})
     }
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('tower_send interrupt:true leaves the interrupted worker able to report completion (#244)', async () => {
+  const { root, repo } = seedRepo('dsh-tower-interrupt-complete-')
+  const { tools, subagents } = makeCtx({ subagents: fakeSubagents({ pending: true }) })
+  try {
+    const { spawned, name, childId } = await spawnWorker(repo, tools)
+    subagents.running.add(childId)
+    await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: name,
+      subject: 'take the new path',
+      body: 'switch tasks',
+      interrupt: true,
+    })
+    assert.equal(subagents.interrupts.length, 1)
+
+    // The redirected worker is still the owner: read the delivered message,
+    // commit, and report completion on the same mission.
+    const inbox = await call(tools, 'tower_inbox', { repoRoot: repo }, childId)
+    assert.equal(inbox.unreadRemaining, 0)
+    const worktree = spawned.worktree.path
+    fs.mkdirSync(path.join(worktree, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(worktree, 'src', 'after-interrupt.txt'), 'done\n')
+    git(worktree, ['add', '-A'])
+    git(worktree, ['commit', '-m', 'finish after the interrupt'])
+    await call(tools, 'tower_mission', { repoRoot: repo, missionId: 'M1', task_done: 'work' }, childId)
+    const completed = await call(
+      tools,
+      'tower_complete',
+      { repoRoot: repo, missionId: 'M1', report: 'finished after tower_send interrupt:true' },
+      childId,
+    )
+    assert.equal(completed.mission.status, 'completed')
+    const tower = await Tower.open(repo)
+    const row = (await tower.load()).roster.find((candidate) => candidate.agentId === childId)
+    assert.notEqual(row.state, 'interrupted', 'completion must not be refused because of a turn interrupt')
   } finally {
     removeTemp(root)
   }
@@ -314,6 +408,8 @@ test('tower_send wake:true starts a turn for a stopped agent and reports it', as
   try {
     const { name, childId } = await spawnWorker(repo, tools)
     assert.equal(subagents.running.size, 0, 'the spawned child starts idle for this test')
+    const tower = await Tower.open(repo)
+    const beforeRow = (await tower.load()).roster.find((row) => row.agentId === childId)
 
     const sent = await call(tools, 'tower_send', {
       repoRoot: repo,
@@ -326,6 +422,129 @@ test('tower_send wake:true starts a turn for a stopped agent and reports it', as
     assert.equal(subagents.sends.length, 1)
     assert.equal(subagents.sends[0][1], childId)
     assert.deepEqual(sent.deliveries, [{ target: name, pushed: true, interrupted: false, woke: true }])
+
+    // #243: a turn that was actually started is visible to liveness checks.
+    const after = await tower.load()
+    const row = after.roster.find((candidate) => candidate.agentId === childId)
+    assert.equal(row.state, 'active', 'the woken row is reconciled to active')
+    assert.equal(typeof row.wokeAt, 'number', 'the wake is stamped on the row')
+    assert.ok(row.revision > beforeRow.revision, 'the reconcile write stamped a new row revision')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('tower_send wake:true reconciles an interrupted roster row so the new turn is visible (#243)', async () => {
+  const { root, repo } = seedRepo('dsh-tower-wake-repair-interrupted-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    subagents.known.add(childId)
+    const tower = await Tower.open(repo)
+    await tower.recordInterrupt({ agentId: childId, reason: 'stale debugger' })
+    const before = (await tower.load()).roster.find((row) => row.agentId === childId)
+    assert.equal(before.state, 'interrupted')
+
+    const sent = await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: name,
+      subject: 'resume the mission',
+      body: 'continue with the repaired plan',
+      wake: true,
+    })
+    assert.deepEqual(sent.deliveries, [{ target: name, pushed: true, interrupted: false, woke: true }])
+    assert.deepEqual(subagents.order, ['send'])
+
+    const after = await tower.load()
+    const row = after.roster.find((candidate) => candidate.agentId === childId)
+    assert.equal(row.state, 'active', 'the woken row is reconciled to active')
+    assert.equal(row.wokeFrom, 'interrupted', 'the repair records the state it replaced')
+    assert.equal(typeof row.wokeAt, 'number')
+    assert.equal(row.outcome, undefined, 'the old interrupted outcome is cleared')
+    assert.ok(row.revision > before.revision, 'the reconcile write stamped a new row revision')
+    const view = await call(tools, 'tower_inspect', { view: 'roster', repoRoot: repo })
+    assert.equal(view.roster.find((entry) => entry.agentId === childId).state, 'active')
+
+    // The repaired row now counts as a live worker for spawn ownership checks
+    // once the catalog also reports the started turn as running.
+    subagents.running.add(childId)
+    await assert.rejects(
+      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker' }),
+      (error) => {
+        assert.equal(error.code, 'invalid-transition', error.message)
+        return true
+      },
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('tower_send wake:true reconciles a retired roster row so the new turn is visible (#243)', async () => {
+  const { root, repo } = seedRepo('dsh-tower-wake-repair-retired-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    subagents.known.add(childId)
+    const tower = await Tower.open(repo)
+    await tower.markRetired([childId])
+    const before = (await tower.load()).roster.find((row) => row.agentId === childId)
+    assert.equal(before.state, 'retired')
+    assert.equal(typeof before.retiredAt, 'number')
+
+    await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: name,
+      subject: 'one more job',
+      body: 'start a new turn on the retired row',
+      wake: true,
+    })
+
+    const row = (await tower.load()).roster.find((candidate) => candidate.agentId === childId)
+    assert.equal(row.state, 'active')
+    assert.equal(row.wokeFrom, 'retired')
+    assert.equal(row.retiredAt, undefined, 'the terminal retirement timestamp is cleared')
+    assert.equal(row.outcome, undefined)
+    assert.equal(typeof row.wokeAt, 'number')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('tower_send wake:true refusal leaves a terminal row terminal (#243)', async () => {
+  const { root, repo } = seedRepo('dsh-tower-wake-refuse-terminal-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    subagents.known.add(childId)
+    const tower = await Tower.open(repo)
+    await tower.recordInterrupt({ agentId: childId, reason: 'terminal for good' })
+    subagents.sendMessage = async () => {
+      throw Object.assign(
+        new Error('subagent "agent-interrupt-worker" has no supported continuation state and cannot be resumed'),
+        { code: 'NOT_RESUMABLE' },
+      )
+    }
+
+    await assert.rejects(
+      () =>
+        call(tools, 'tower_send', {
+          repoRoot: repo,
+          to: name,
+          subject: 'wake a terminal row',
+          body: 'this must not start an untracked turn',
+          wake: true,
+        }),
+      (error) => {
+        assert.equal(error.code, 'agent-not-resumable', error.message)
+        return true
+      },
+    )
+
+    const row = (await tower.load()).roster.find((candidate) => candidate.agentId === childId)
+    assert.equal(row.state, 'interrupted', 'a refused wake does not repair the row')
+    assert.equal(row.wokeAt, undefined, 'a refused wake is not recorded as a started turn')
+    assert.equal(row.outcome, 'terminal for good')
   } finally {
     removeTemp(root)
   }

@@ -3,6 +3,7 @@ import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { SendInput } from '../domain/contracts/tool-inputs/index.js'
 import { ROLE, ROSTER_ACTIVITY, isBroadcast, isRunningActivity, isTowerRecipient, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
+import { recordTurnInterrupt, reconcileWokenTurnOrFail } from '../app/spawn.js'
 
 // Stable code for "wake:true could not start a turn".
 const AGENT_NOT_RESUMABLE = 'agent-not-resumable'
@@ -22,7 +23,7 @@ export function registerSendTool(ctx, deps) {
   define(ctx, {
     name: 'tower_send',
     description:
-      'Send a durable inbox message to a tower participant: a roster agent name, "tower", or "all" (broadcast). A running roster agent is steered into its current turn; a stopped one keeps the message queued unless wake:true starts a new turn. Returns delivery results.',
+      'Message any roster name, "tower", or "all". A running agent is steered; a stopped one queues unless wake:true starts a turn and repairs its terminal row. interrupt:true (tower only) stops the turn but keeps the row live; only tower_interrupt records interrupted.',
     parameters: SendInput,
     aliases: { consentRef: ['consent_ref'] },
     output: output(SCHEMAS.send),
@@ -112,7 +113,8 @@ export function registerSendTool(ctx, deps) {
               subagents.interrupt(entry.agentId, { kind: 'ancestor', agent: exec.agent })
               interrupted = true
               const reason = `tower_send${message?.id ? ` ${message.id}` : ''}: ${args.subject.trim().slice(0, 120)}`
-              await tower.recordInterrupt({ agentId: entry.agentId, reason })
+              // #244: stamp the turn stop on the live row; only tower_interrupt terminates.
+              await recordTurnInterrupt(tower, { agentId: entry.agentId, reason })
               if (state === ACTIVITY.unknown) notes.push('interrupt:true was requested explicitly and was applied')
             } catch (error) {
               const detail = String(error?.message ?? error)
@@ -137,6 +139,7 @@ export function registerSendTool(ctx, deps) {
             results.push(fail(targetName, reason))
             continue
           }
+          let delivered = false
           try {
             await subagents.sendMessage(
               exec.agent,
@@ -144,14 +147,7 @@ export function registerSendTool(ctx, deps) {
               [{ type: 'text', text: `[tower inbox ${message.id}] ${message.subject}\n\n${message.body}` }],
               { signal: exec.signal },
             )
-            results.push({
-              target: targetName,
-              pushed: true,
-              interrupted,
-              // Only a known-stopped recipient can be said to have been woken.
-              woke: state === ACTIVITY.stopped && wake,
-              ...(notes.length > 0 ? { reason: notes.join('; ') } : {}),
-            })
+            delivered = true
           } catch (error) {
             const detail = String(error?.message ?? error)
             const unresumable = wake && state === ACTIVITY.stopped && isNotResumable(error)
@@ -168,7 +164,18 @@ export function registerSendTool(ctx, deps) {
                     ? 'wake:true was requested but could not start a turn; the message is persisted in its inbox and will not be read until the agent runs again or is resumed'
                     : "the message is persisted in its inbox for the agent's next turn — pass wake:true to start a turn now"
             results.push(fail(targetName, `${detail}; ${tail}`, interrupted))
+            continue
           }
+          // #243: repair the row only after the turn started, so a failed wake leaves it untouched.
+          const woke = state === ACTIVITY.stopped && wake
+          if (delivered && woke) await reconcileWokenTurnOrFail(tower, { agentId: entry.agentId, target: targetName, messageId: message.id })
+          results.push({
+            target: targetName,
+            pushed: true,
+            interrupted,
+            woke,
+            ...(notes.length > 0 ? { reason: notes.join('; ') } : {}),
+          })
         }
       }
       if (results.length > 0) await tower.recordDelivery(message.id, results)

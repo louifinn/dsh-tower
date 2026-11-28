@@ -505,9 +505,18 @@ export function buildSpawnBriefing({ role, towerRoot, context, worktree, review 
  *   maxWaitMs: number | undefined,
  *   requestedWaitMs: number | undefined,
  *   textOf: any,
+ *   onTimeout?: (waitMs: number) => Promise<any> | any,
  * }} input
  */
-export async function waitForSpawnResult({ activation, report, recordOutcome, maxWaitMs, requestedWaitMs, textOf }) {
+export async function waitForSpawnResult({
+  activation,
+  report,
+  recordOutcome,
+  maxWaitMs,
+  requestedWaitMs,
+  textOf,
+  onTimeout,
+}) {
   const waitMs = Math.max(1000, Math.min(maxWaitMs ?? 90000, requestedWaitMs ?? 180000))
   let timer
   const timeout = new Promise((resolve) => {
@@ -525,8 +534,13 @@ export async function waitForSpawnResult({ activation, report, recordOutcome, ma
     clearTimeout(timer)
   }
   if (result && result.__timeout) {
+    // #241: an expired wait is not a roster outcome. The child may still be
+    // running, so the row keeps the state the spawn already wrote; the timeout
+    // is reported in the result and recorded in the activity log instead of
+    // writing a state that is not in ROSTER_STATES.
     report.timedOut = true
-    recordOutcome('unknown', 'spawn wait timed out; check tower_inspect with view: roster')
+    report.timeoutMs = waitMs
+    if (typeof onTimeout === 'function') await onTimeout(waitMs)
   } else {
     report.stopReason = result?.stopReason ?? null
     report.output = textOf(result?.output)

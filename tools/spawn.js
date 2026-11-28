@@ -27,7 +27,7 @@ export function registerSpawnTool(ctx, deps) {
   define(ctx, {
     name: 'tower_spawn',
     description:
-      'Spawn a worker, survey, or reviewer for a mission (op: spawn, default), or replace a stale live worker entry (op: takeover). Returns when the agent is recorded; wait=true waits for the result. Details: docs/reference/tools.md.', parameters: SpawnInput,
+      'Spawn a worker, survey, or reviewer (op: spawn, default) or replace a stale live entry (op: takeover). Returns when the agent is recorded; wait=true waits, and its timeout reports timedOut:true without changing the roster row.', parameters: SpawnInput,
     aliases: { missionId: ['id'] },
     requiresMissionId: true,
     board: true,
@@ -148,6 +148,23 @@ export function registerSpawnTool(ctx, deps) {
             maxWaitMs: config.spawn.maxWaitMs ?? 90000,
             requestedWaitMs: undefined,
             textOf,
+            // #241: an expired wait is reported, never stored as a roster state.
+            // The child may still be running, so the row keeps the state the
+            // spawn wrote; the timeout goes to the activity log where the caller
+            // and `tower_inspect` can see it.
+            onTimeout: async (waitMs) => {
+              try {
+                await tower.appendActivity({
+                  at: Date.now(),
+                  type: 'spawn',
+                  missionId: report.missionId,
+                  text: `${report.name} spawn wait timed out after ${waitMs}ms; the child may still be running and the roster row is unchanged`,
+                })
+              } catch {
+                // The report already carries `timedOut`; failing to append the
+                // activity line must not turn a successful spawn into an error.
+              }
+            },
           })
         },
       })

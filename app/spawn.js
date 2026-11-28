@@ -10,6 +10,8 @@ import {
 } from '../domain/collab/spawn.js'
 import { validateState } from '../domain/state.js'
 import { shapeFor } from '../domain/shapes/index.js'
+import { ROSTER_STATE } from '../domain/vocabulary.js'
+import { setRosterState } from '../domain/collab/roster.js'
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
@@ -115,6 +117,125 @@ export async function recordInterrupt(tower, input) {
     })
     return entry
   })
+}
+
+/**
+ * Record that `tower_send({interrupt:true})` stopped a running turn (#244).
+ *
+ * Interrupting a turn is not terminating ownership: the agent may still be
+ * alive, keep its place in the roster, and call `tower_complete` afterwards, so
+ * the row's lifecycle state is deliberately left alone. Only `tower_interrupt`
+ * records the terminal `interrupted` state; this writer leaves a timestamp and
+ * an activity line where the caller and `tower_inspect` can see the turn stop.
+ * @param {any} tower
+ * @param {{ agentId?: string, name?: string, reason?: string }} input
+ * @returns {Promise<any>}
+ */
+export async function recordTurnInterrupt(tower, input) {
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const entry = (state.roster ?? []).find(
+      (row) =>
+        (input.agentId !== undefined && row.agentId === input.agentId) ||
+        (input.name !== undefined && row.name === input.name),
+    )
+    if (!entry) fail(`unknown roster agent "${input.name ?? input.agentId}"`)
+    const now = Date.now()
+    entry.turnInterruptedAt = now
+    entry.turnInterruptReason = String(input.reason ?? 'interrupted by tower').slice(0, 1000)
+    state.revision += 1
+    entry.revision = state.revision
+    state.updatedAt = now
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    await tower.appendActivity({
+      at: now,
+      type: 'roster',
+      missionId: entry.missionId,
+      text: `${entry.name} turn interrupted: ${entry.turnInterruptReason}`,
+    })
+    return entry
+  })
+}
+
+/**
+ * Make a roster row that `tower_send({wake:true})` just started a turn for
+ * visible to every liveness check (#243).
+ *
+ * A terminal row (interrupted/retired/failed/missing) that starts a new turn is
+ * live again: its state must be `active`, not the terminal label of the turn
+ * before, or prechecks and the watchdog keep treating the new turn as dead.
+ * Terminal outcome fields are cleared, the turn gets a fresh `spawnedAt` (the
+ * staleness clock), and `wokeAt`/`wokeFrom` preserve what was repaired. The
+ * reservation token is dropped: this is a new turn, so a delayed outcome from
+ * the original dispatch must not overwrite it.
+ * @param {any} tower
+ * @param {{ agentId?: string, name?: string }} input
+ * @returns {Promise<any>}
+ */
+export async function reconcileWokenTurn(tower, input) {
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const entry = (state.roster ?? []).find(
+      (row) =>
+        (input.agentId !== undefined && row.agentId === input.agentId) ||
+        (input.name !== undefined && row.name === input.name),
+    )
+    if (!entry) fail(`unknown roster agent "${input.name ?? input.agentId}"`)
+    const now = Date.now()
+    const previousState = entry.state
+    setRosterState(entry, ROSTER_STATE.active, 'tower_send wake:true')
+    delete entry.outcome
+    delete entry.outcomeAt
+    delete entry.failureReason
+    delete entry.retiredAt
+    delete entry.missingSince
+    delete entry.absentObservations
+    delete entry.absentSince
+    delete entry.stale
+    delete entry.staleAt
+    delete entry.residue
+    delete entry.reservationId
+    entry.spawnedAt = now
+    entry.wokeAt = now
+    entry.wokeFrom = previousState
+    state.revision += 1
+    entry.revision = state.revision
+    state.updatedAt = now
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    await tower.appendActivity({
+      at: now,
+      type: 'roster',
+      missionId: entry.missionId,
+      text: `${entry.name} woke: roster row ${previousState} -> ${ROSTER_STATE.active}`,
+    })
+    return entry
+  })
+}
+
+/**
+ * Reconcile a woken row, mapping write failures to the catalogued refusal so the
+ * caller is told the turn started but the roster could not record it (#243).
+ * @param {any} tower
+ * @param {{ agentId?: string, name?: string, target?: string, messageId?: string }} input
+ * @returns {Promise<any>}
+ */
+export async function reconcileWokenTurnOrFail(tower, input) {
+  try {
+    return await reconcileWokenTurn(tower, input)
+  } catch (error) {
+    const detail = String(error?.message ?? error)
+    throw new TowerToolError(
+      'invalid-transition',
+      `the message was delivered and a turn was started, but the roster row could not be reconciled: ${detail}`,
+      {
+        details: { target: input.target, messageId: input.messageId },
+        nextAction:
+          'inspect the target row with tower_inspect view:"roster"; the turn is running but the roster does not record it as active, so do not treat the row as a stopped worker',
+      },
+    )
+  }
 }
 
 /**
