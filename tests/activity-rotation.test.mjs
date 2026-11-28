@@ -366,3 +366,49 @@ test('readTextTail bounds the window and parseJsonlText drops the partial first 
   assert.deepEqual(parseJsonlText('{"a":1}\nnot-json\n{"a":2}\n'), [{ a: 1 }, { a: 2 }])
   assert.deepEqual(parseJsonlText(`junk\n${record}`, { truncatedStart: false, limit: 1 }), [{ at: 1, ms: 2, pid: 3 }])
 })
+
+// #224: a lock-holds log that sits exactly at the size cap and already owns the
+// whole retention window must rotate by renaming, never by truncating: the live
+// file becomes `.1` byte for byte, the surviving segments shift up one, and the
+// oldest segment (index == retention) is the one that goes. A truncate-in-place
+// or a rotation skipped at the boundary reddens here.
+test('a lock-hold file at the retention cap is rotated, not truncated, and the oldest segment goes', async (t) => {
+  const MAX_BYTES = 512
+  const RETENTION = 2
+  const { paths, file } = tempTower(t, { lockHolds: { maxBytes: MAX_BYTES, retention: RETENTION } })
+  const record = `${JSON.stringify({ at: 0, ms: 1, pid: 1 })}\n`
+  const recordBytes = Buffer.byteLength(record, 'utf8')
+  // A live file at the cap: the next line crosses it, which is exactly when the
+  // old implementation would have had to truncate to stay inside the bound.
+  const liveAtCap = record.repeat(Math.floor(MAX_BYTES / recordBytes))
+  assert.ok(Buffer.byteLength(liveAtCap, 'utf8') <= MAX_BYTES && Buffer.byteLength(liveAtCap, 'utf8') > MAX_BYTES / 2)
+  fs.writeFileSync(file, liveAtCap, 'utf8')
+  // The retention window is already full: `.1` is the newest segment, `.2` the
+  // oldest one and therefore the one this rotation must drop.
+  const newestSegment = `${JSON.stringify({ at: -1, ms: 2, pid: 2 })}\n`
+  const oldestSegment = `${JSON.stringify({ at: -2, ms: 3, pid: 3 })}\n`
+  fs.writeFileSync(activitySegmentPath(file, 1), newestSegment, 'utf8')
+  fs.writeFileSync(activitySegmentPath(file, 2), oldestSegment, 'utf8')
+
+  assert.equal(await withLock(paths, async () => 'mutation-applied'), 'mutation-applied')
+
+  // The old live file was renamed whole — byte for byte — rather than truncated
+  // or emptied in place.
+  assert.equal(fs.readFileSync(activitySegmentPath(file, 1), 'utf8'), liveAtCap)
+  // `.1` shifted to `.2` and the oldest segment is gone, not re-read as history.
+  assert.equal(fs.readFileSync(activitySegmentPath(file, 2), 'utf8'), newestSegment)
+  assert.deepEqual(activitySegmentIndices(file, fs.readdirSync(paths.dir)), [1, 2])
+  assert.notEqual(fs.readFileSync(activitySegmentPath(file, 2), 'utf8'), oldestSegment)
+  // The release appended to a fresh live file: the log stayed bounded instead of
+  // growing past the cap, and the new line is the only record in it.
+  const fresh = holdRecords(file)
+  assert.equal(fresh.length, 1)
+  assert.equal(fresh[0].pid, process.pid)
+  // The live file is the new line only: a truncate-in-place would have left the
+  // old records in it, and a skipped rotation would have kept growing it.
+  assert.ok(fs.statSync(file).size < Buffer.byteLength(liveAtCap, 'utf8'))
+  const log = await inspectActivityLog(file, { maxBytes: MAX_BYTES, retention: RETENTION })
+  assert.equal(log.rotationEnabled, true)
+  assert.deepEqual(log.segments.map((segment) => segment.index), [1, 2])
+  assert.equal(log.segments.find((segment) => segment.index === 1).bytes, Buffer.byteLength(liveAtCap, 'utf8'))
+})

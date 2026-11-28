@@ -34,11 +34,11 @@ import {
   stateLockFacts,
 } from './doctor-acceptance.js'
 import { ralphStanceDoctorFact } from './ralph-stance.js'
+import { resolveBaseTip } from '../app/landing.js'
 
 const execFileAsync = promisify(execFile)
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-// #224: how much of the lock-holds log a doctor run may read. Bounded, and small
-// enough that the row costs the same on a 5 MB file as on an empty one.
+// #224: the bounded lock-holds window; the row costs the same on a 5 MB log as on an empty one.
 const LOCK_HOLDS_SAMPLE_BYTES = 64 * 1024
 
 /** Read the committed concept-budget baseline read-only; null when absent. */
@@ -173,8 +173,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   const version = await gitVersion()
   checks.push(version ? check('git', 'pass', version) : check('git', 'fail', 'git is not available', 'install Git and retry'))
 
-  // #F65: an empty host version is absent; an install inside app.asar is unreadable
-  // by ordinary fs. Resolve with provenance, then let diagnoseHostVersion judge it.
+  // #F65: an empty host version is absent and an install inside app.asar is unreadable by ordinary fs; resolve with provenance, then let diagnoseHostVersion judge it.
   const callerHostVersion = typeof hostVersion === 'string' && hostVersion.trim() ? hostVersion.trim() : null
   const hostReport = callerHostVersion
     ? { version: callerHostVersion, source: 'caller', authoritative: true, detail: `${callerHostVersion} was supplied to doctor by the caller`, probes: [], asar: null }
@@ -222,8 +221,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   try {
     state = await tower.load()
     checks.push(check('state', 'pass', `${tower.paths.state} revision ${state.revision}`))
-    // One read of the same facts feeds the tower-owner and workspace-lock checks:
-    // doctor describes the lock/roster a takeover would see, without a second rule.
+    // One read of the same facts feeds the tower-owner and workspace-lock checks: doctor describes the lock/roster a takeover would see, without a second rule.
     try {
       ownershipFacts = await readOwnership(tower, { caller: null, state })
     } catch (error) {
@@ -271,6 +269,14 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   }
   const schemaReport = stateSchemaReport(schemaInfo)
   checks.push(schemaReport.check)
+  // #249: a deleted base branch is not a dead repository while the recorded anchor still resolves; warn with the runnable recreate route, never fail.
+  if (state) try {
+    const anchor = await resolveBaseTip(tower, state)
+    const short = anchor.commit.slice(0, 12)
+    checks.push(anchor.source === 'base'
+      ? check('base', 'pass', `base "${anchor.base}" resolves to ${short}`)
+      : check('base', 'warn', `base "${anchor.base}" has no local refs/heads/${anchor.base}; the recorded ${anchor.ref} still resolves at ${short}. To recreate it: git branch ${anchor.base} ${anchor.commit} then tower_init({ base: "${anchor.base}", reanchor: true })`))
+  } catch { /* both anchors gone: the merge gate already fails with the runnable steps */ }
 
   // Scope matching is only as good as the detected filesystem mode (#90).
   // Doctor never probes: a read-only call must not create files. A legacy state
@@ -345,8 +351,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
       ),
     )
   }
-  // #228: every durable Tower write lands beside state.json, so one free-space
-  // reading over that directory covers state, activity, archive and locks.
+  // #228: one free-space reading of the state directory covers state, activity, archive and locks.
   checks.push(diskSpaceCheck(await freeSpace(tower.paths.dir ?? tower.commonDir)))
   // #M39: the resolved review mode is its own diagnostic fact. `off` is a
   // supported, intentional posture (not a degradation), so it is a pass whose

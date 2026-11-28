@@ -2044,6 +2044,35 @@ test('doctor samples a bounded lock-hold window instead of reading the whole log
   }
 })
 
+test('doctor reads at most the configured lock-hold sample count (#224)', async () => {
+  const { root, repo } = seedRepo()
+  const reads = { tails: [], whole: [] }
+  const { tools } = makeCtx({ deps: instrumentedLockHoldDeps((file) => file.endsWith('lock-holds.jsonl'), reads) })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo }, OWNER)
+    const tower = await Tower.open(repo)
+    const holdsFile = lockHoldsPath(tower.paths)
+    // 500 non-git holds fit inside the 64 KiB window, so the only thing that can
+    // keep the row cheap here is the sample count: 200, not the file size.
+    const holds = Array.from({ length: 500 }, (_, index) => JSON.stringify({ at: Date.now(), ms: index % 7, pid: process.pid }))
+    fs.writeFileSync(holdsFile, `${holds.join('\n')}\n`, 'utf8')
+    assert.ok(fs.statSync(holdsFile).size < 64 * 1024, 'the fixture stays inside one sample window')
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const row = doctor.checks.find((entry) => entry.id === 'lock-holds')
+    // The row reports exactly the 200 parsed samples, so the percentiles cannot
+    // quietly be taken over the whole log.
+    assert.match(row.detail, /^200 state sample\(s\):/)
+    assert.match(row.detail, /sampled last \d+ of \d+ B live/)
+    // The window itself is the documented 64 KiB request: never bigger, and the
+    // log is never read whole.
+    assert.deepEqual(reads.whole, [], 'the log must never be read whole')
+    assert.ok(reads.tails.length > 0, 'the doctor must sample through readTextTail')
+    for (const request of reads.tails) assert.equal(request.maxBytes, 64 * 1024)
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('doctor reports a healthy rotated lock-hold log without warning (#224)', async () => {
   const { root, repo } = seedRepo()
   const { tools } = makeCtx()
@@ -2078,6 +2107,56 @@ test('doctor reports lock-holds rotation as disabled, not failing, when maxBytes
     assert.equal(row.status, 'warn')
     assert.match(row.detail, /rotation is disabled \(lockHolds\.maxBytes is 0\)/)
     assert.doesNotMatch(row.detail, /rotation is failing/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #249: the recorded base may outlive its branch (a release branch is deleted
+// after the cut). While the anchor commit survives, the doctor warns with the
+// runnable recreate route; it must never fail a repository that can still merge.
+test('#249: doctor warns when the recorded base branch is gone but its anchor commit survives', async () => {
+  const { root, repo } = seedRepo()
+  const { tools } = makeCtx()
+  try {
+    const branch = 'release-2.9.10'
+    git(repo, ['branch', branch, git(repo, ['rev-parse', 'HEAD'])])
+    await call(tools, 'tower_init', { repoRoot: repo, base: branch }, OWNER)
+    const tower = await Tower.open(repo)
+    const state = await tower.load()
+    assert.equal(state.base, branch)
+    assert.ok(state.baseCommit, 'tower_init records the base anchor commit')
+    // Cut the release branch and delete it: the anchor is all that is left.
+    git(repo, ['checkout', '-b', 'release-line'])
+    git(repo, ['branch', '-D', branch])
+    assert.throws(() => git(repo, ['rev-parse', '--verify', `refs/heads/${branch}`]))
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const row = doctor.checks.find((entry) => entry.id === 'base')
+    assert.equal(row.status, 'warn')
+    // The detail names the missing ref, the surviving anchor commit and the
+    // remedy, so the operator can run it without reading the source.
+    assert.match(row.detail, new RegExp(`refs/heads/${branch}`))
+    assert.ok(row.detail.includes(state.baseCommit), 'the surviving anchor commit is named')
+    assert.ok(row.detail.includes(`git branch ${branch} ${state.baseCommit}`))
+    assert.match(row.detail, /tower_init\(\{ base: "release-2\.9\.10", reanchor: true \}\)/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#249: doctor passes a healthy repository whose base branch still resolves', async () => {
+  const { root, repo } = seedRepo()
+  const { tools } = makeCtx()
+  try {
+    const branch = 'release-2.9.10'
+    const head = git(repo, ['rev-parse', 'HEAD'])
+    git(repo, ['branch', branch, head])
+    await call(tools, 'tower_init', { repoRoot: repo, base: branch }, OWNER)
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const row = doctor.checks.find((entry) => entry.id === 'base')
+    assert.equal(row.status, 'pass')
+    assert.equal(row.action, undefined)
+    assert.match(row.detail, new RegExp(`base "${branch}" resolves to ${head.slice(0, 12)}`))
   } finally {
     removeTemp(root)
   }
