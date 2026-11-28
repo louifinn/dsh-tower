@@ -30,6 +30,40 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Migration notes
 
+- **2.9.9 → 2.9.10 — patch release, no migration required**: the state schema stays v5, the config
+  surface gains exactly two tuning keys (`lockHolds.maxBytes`, `lockHolds.retention`), 60 → 62 keys
+  in 16 → 17 sections, the host floor stays `0.2.2-rc.5`, and there is no migration step. The base
+  anchor (`baseCommit`, optional `baseTag`) is written by the next `tower_init`; a same-name
+  reanchor backfills it for an existing state, so nothing an operator configured has to move.
+  - **`spawn.preflightTimeoutMs` now defaults to 180000 (was 30000).** One catalog read validates a
+    parent against its whole session log, which takes tens of seconds on a large Host, so the old
+    default made a takeover time out on a healthy machine. A fresh spawn reads no catalog at all. An
+    observe-phase timeout now says the read was the slow part and offers "retry or raise the budget"
+    instead of suggesting the subagents service be enabled.
+  - **`tower_merge` can record a landing that already happened.** `{record: {reason, commits?}}`
+    succeeds only when the branch tip's content is in the base already (an ancestor, or an equivalent
+    patch per `git cherry`), and writes `mergedCommit`, `landedBasis` and an activity line. Use it
+    when work was merged by hand, cherry-picked, or reviewed before the tip moved; the new
+    `landed-unrecorded` blocker names it. `tower_init({reanchor:true})` and `tower_teardown` use the
+    same landing test, so a landed-but-unrecorded mission no longer blocks reanchor and its worktree
+    is kept until the landing is recorded.
+  - **`tower_send({interrupt:true})` is turn-level now.** It marks the turn (`turnInterruptedAt`,
+    `turnInterruptReason`) and leaves the roster row live, so a redirected worker can still
+    `tower_complete`; only `tower_interrupt` writes the terminal `interrupted` state. A stopped agent
+    that accepts a wake has its row reconciled back to `active`, and an unreadable catalog makes
+    `wake:true` refuse with a reason instead of claiming a wake that may not have happened.
+  - **`tower_teardown` keeps more, on purpose.** When the subagent catalog cannot be read, a checkout
+    whose row is still `reserved`/`active` is kept with a reason naming the row state and the failed
+    read; leftover sweep removes only empty directories or those holding nothing but dependency
+    links, and never follows a link out of the worktree root.
+  - **`lockHolds` bounds `dsh-tower/lock-holds.jsonl`.** Rotation defaults to 4 MiB per file with 5
+    kept segments; set `lockHolds.maxBytes: 0` to keep the previous unbounded behaviour. The doctor
+    row samples the newest files within a 64 KiB budget and still reports the segment byte totals.
+  - **A deleted release branch no longer breaks the recorded base.** Resolution order is
+    `refs/heads/<base>` → the recorded `baseCommit` → `refs/tags/<baseTag>` →
+    `refs/remotes/origin/<base>`, the source is reported in blockers and footprints, and `tower_init`
+    refuses a reanchor that cannot resolve the name (rather than dropping the anchor). Prefer
+    reanchoring at the landing commit while the branch still exists.
 - **2.9.7 → 2.9.8 — patch release, no migration required**: the state schema stays v5, the config
   surface grows by exactly one tuning key (`spawn.nodeModules`), 58 → 59 keys in the same 16
   sections, the host floor stays `0.2.2-rc.5`, and there is no migration step. Existing mission

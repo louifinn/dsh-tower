@@ -158,6 +158,35 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.9.10 release evidence (2026-11-29)
+
+2.9.10 closes nine issues about what the tool surface says when it cannot see: a landing that
+already happened can be recorded instead of wedging `reanchor`/`plan`/`teardown` (#248), the
+recorded base survives the release branch being deleted (#249), teardown keeps a checkout when the
+subagent catalog cannot be read (#242), `tower_send` marks a turn instead of killing a worker's
+roster row (#244) and stops inventing wakes it cannot observe (#243), a spawn timeout no longer
+writes an activity word into a roster state (#241), `tower_test` no longer fails a suite that
+succeeded (#236), `lock-holds.jsonl` is bounded and sampled newest-first (#224), and a tool only
+reads the catalogs its decision needs (#239, first half).
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (in the six sequential
+batches of `npm run test:shards`, the constrained-Windows path) and every
+`tests/property/*.prop.mjs` file for the property tier. The focused files, the failing-case list
+and the mount-smoke checks live in the CI job log; the measured totals for this release are in the
+newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
+Two integration defects this wave found only when the branches met, both fixed before the release:
+the config-surface property pinned the section table at sixteen entries after `lockHolds` made it
+seventeen (`config-resolution.prop.mjs` now names the new section in the same change that adds it),
+and the 5 MiB seed in `doctor-ownership.test.mjs` could land exactly on the ceiling and flake the
+`size > 5 MiB` assertion (F135).
+
+The single skip is still the POSIX-only `TMPDIR` guard in
+[`tests/live-harness.test.mjs`](live-harness.test.mjs). The cases that prove each 2.9.10 item run
+inside the files named in the block's first paragraph; the tool-card work from 2.9.9 is unchanged
+and keeps the record it wrote below.
+
 This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
 [`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
 release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the

@@ -732,7 +732,9 @@ test('#229: a run-local count in the newest evidence block is refused', (t) => {
   const copy = copyRepo(t)
   const page = path.join(copy, 'tests', 'README.md')
   const lines = fs.readFileSync(page, 'utf8').split('\n')
-  const index = lines.findIndex((line) => line.startsWith('### 2.9.8 release evidence'))
+  // Find the newest block by shape, not by version: the guard is about the live block, so
+  // hard-coding a release number here would rot at exactly the wrong moment — on the next release.
+  const index = lines.findIndex((line) => /^### \d+\.\d+\.\d+ release evidence \(/.test(line))
   assert.ok(index >= 0, 'the shipped tree must carry the newest evidence block')
   lines.splice(index + 2, 0, 'This block once restated 1,481 declarations and a 74.2 s mount.')
   fs.writeFileSync(page, lines.join('\n'))
