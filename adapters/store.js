@@ -18,6 +18,9 @@ import {
   activityPolicy,
   activitySegmentIndices,
   activitySegmentPath,
+  appendJsonl,
+  appendTelemetryJsonl,
+  repoLogPolicy,
   translateStateIo,
   writeJsonAtomic,
 } from './persistence.js'
@@ -43,6 +46,14 @@ export function pathsFor(commonDir) {
     gitLock: path.join(dir, 'git.lock'),
     activity: path.join(dir, 'activity.jsonl'),
   }
+}
+
+// #224: lock-hold telemetry has grown without bound since 2.9.0 — every state
+// and git lock release appends a line and nothing ever rotated it. The file is
+// NOT part of `pathsFor` (the memory port's contract compares that key set
+// exactly), so it stays a derived sibling of state.json and the activity log.
+export function lockHoldsPath(paths) {
+  return path.join(paths.dir, 'lock-holds.jsonl')
 }
 
 export async function exists(file) {
@@ -154,6 +165,37 @@ export async function inspectActivityLog(file, options = {}) {
 
 export async function readStateLock(paths, options = {}) {
   return readLock(paths.lock, options)
+}
+
+/**
+ * Read at most `maxBytes` from the END of a file (#224: the doctor used to
+ * readFile a whole 5 MB lock-hold log to take 200 samples). `truncatedStart`
+ * says the window begins mid-file, so the caller drops the partial first line.
+ * A missing file is an empty window, not an error.
+ * @param {string} file
+ * @param {number} [maxBytes]
+ * @returns {Promise<{ text: string, bytes: number, size: number, truncatedStart: boolean }>}
+ */
+export async function readTextTail(file, maxBytes = 64 * 1024) {
+  const raw = Number(maxBytes)
+  const bound = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 64 * 1024
+  let handle
+  try {
+    handle = await fsp.open(file, 'r')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { text: '', bytes: 0, size: 0, truncatedStart: false }
+    throw error
+  }
+  try {
+    const { size } = await handle.stat()
+    const length = Math.min(bound, size)
+    const start = Math.max(0, size - length)
+    const buffer = Buffer.allocUnsafe(Math.max(1, length))
+    const { bytesRead } = await handle.read(buffer, 0, length, start)
+    return { text: buffer.subarray(0, bytesRead).toString('utf8'), bytes: bytesRead, size, truncatedStart: start > 0 }
+  } finally {
+    await handle.close().catch(() => {})
+  }
 }
 
 /** Read the repo-scoped git mutex; a missing/free lock is not an error. */
@@ -527,6 +569,43 @@ function stateLockFacts(owner, options = {}) {
 
 const STATE_LOCK_RECOVERY = 'tower_recover clear-stale-lock with confirm:"CLEAR_STALE_LOCK"'
 
+// One failure per file is reported, not one per release: a broken rotation
+// (e.g. a segment path that became a directory) fails on every append.
+const REPORTED_LOCK_HOLD_FAILURES = new Set()
+
+async function reportLockHoldFailure(paths, file, problem, phase) {
+  if (REPORTED_LOCK_HOLD_FAILURES.has(file)) return
+  REPORTED_LOCK_HOLD_FAILURES.add(file)
+  await appendJsonl(paths.activity, { at: Date.now(), type: 'lock-holds', text: problem }, { phase }).catch(() => {})
+}
+
+/**
+ * Append one lock-hold telemetry line, rotating the log when needed.
+ *
+ * This runs inside a `finally`, after the lock is already released, so it must
+ * never throw and must never block a release on a filesystem problem: a lost
+ * audit line does not justify turning a completed mutation into a failure. The
+ * policy is resolved from the repository layer here because the release callers
+ * only ever pass lock options (#224); a rotation failure is the one fact an
+ * operator must learn about, since otherwise the log silently grows forever, so
+ * it is reported once to the activity log and retried by every later append.
+ * @param {object} paths
+ * @param {object} record
+ */
+export async function appendLockHold(paths, record) {
+  const file = lockHoldsPath(paths)
+  const describe = (error) => String((error instanceof Error ? error.message : error) ?? 'unknown failure')
+  try {
+    const policy = await repoLogPolicy(paths.dir, 'lockHolds')
+    const { rotationError } = await appendTelemetryJsonl(file, record, { ...policy, phase: 'lock-hold-append' })
+    if (rotationError) {
+      await reportLockHoldFailure(paths, file, `lock-holds rotation failed: ${describe(rotationError)}`, 'lock-hold-rotation-report')
+    }
+  } catch (error) {
+    await reportLockHoldFailure(paths, file, `lock-holds append failed: ${describe(error)}`, 'lock-hold-append-report')
+  }
+}
+
 /**
  * Hold the repo-wide tower lock for one mutation. A lock whose recorded PID is
  * provably dead is reclaimed atomically; a live lock is reported, never
@@ -592,9 +671,7 @@ export async function withLock(paths, fn, options = {}) {
       () => null,
       (error) => error ?? new Error('the state lock release failed'),
     )
-    await fsp
-      .appendFile(path.join(paths.dir, 'lock-holds.jsonl'), `${JSON.stringify({ at: Date.now(), ms: Date.now() - startedAt, pid: process.pid })}\n`, 'utf8')
-      .catch(() => {})
+    await appendLockHold(paths, { at: Date.now(), ms: Date.now() - startedAt, pid: process.pid })
     if (releaseError !== null && failure === null) {
       throw translateStateIo(releaseError, {
         path: paths.lock,
@@ -682,13 +759,15 @@ export async function withGitLock(paths, fn, options = {}) {
       () => null,
       (error) => error ?? new Error('the git mutation lock release failed'),
     )
-    await fsp
-      .appendFile(
-        path.join(paths.dir, 'lock-holds.jsonl'),
-        `${JSON.stringify({ at: Date.now(), ms: Date.now() - startedAt, pid: process.pid, kind: 'git', phase, budgetMs: timeoutMs, waitedMs })}\n`,
-        'utf8',
-      )
-      .catch(() => {})
+    await appendLockHold(paths, {
+      at: Date.now(),
+      ms: Date.now() - startedAt,
+      pid: process.pid,
+      kind: 'git',
+      phase,
+      budgetMs: timeoutMs,
+      waitedMs,
+    })
     if (releaseError !== null && failure === null) {
       throw translateStateIo(releaseError, {
         path: lock,

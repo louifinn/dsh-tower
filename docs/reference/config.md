@@ -118,6 +118,17 @@ not a reason to assume the writes survived. Phases before the first write (`pend
 `open`, `resolve`, `observe`, `roster`, `ownership`, `services`) carry no `rollback` key at all,
 because nothing had been written yet.
 
+`lockHolds.maxBytes` and `lockHolds.retention` bound the lock-hold telemetry log at
+`<git-common-dir>/dsh-tower/lock-holds.jsonl` exactly like the `activity.*` pair bounds `activity.jsonl`
+(#224): a 4 MiB cap and 5 kept segments by default, `0` disables rotation and leaves the single
+unbounded file. Both logs share the `<file>.<index>` segment naming, so one reader covers them.
+Rotation happens at the next lock release, inside the telemetry append that already runs after the lock
+is released: a rotation failure never blocks or fails the release, it is reported once to
+`activity.jsonl`, and every later release retries it. `tower_inspect({view:"doctor"})` samples one bounded
+window (at most 64 KiB in total: the live file's tail first, then the newest rotated segments) instead of
+reading the whole log, names that sample window beside the total size, and warns once the live file is
+past twice the cap — that is what a failing rotation looks like.
+
 ## Example
 
 ```yaml

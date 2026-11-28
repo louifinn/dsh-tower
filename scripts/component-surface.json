@@ -446,6 +446,16 @@
       "note": "Number of rotated activity segments kept by the store adapter (#M76); not a capability switch."
     },
     {
+      "name": "lockHolds.maxBytes",
+      "class": "optional-config",
+      "note": "Bounded lock-holds-log rotation threshold enforced by the store adapter (#224); 0 keeps one unbounded file, not a capability switch."
+    },
+    {
+      "name": "lockHolds.retention",
+      "class": "optional-config",
+      "note": "Number of rotated lock-holds segments kept by the store adapter (#224); not a capability switch."
+    },
+    {
       "name": "leases.ttlMs",
       "class": "optional-config",
       "note": "Tuning inside the optional tower-leases component."

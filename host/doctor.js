@@ -5,7 +5,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fsp, freeSpace } from '../adapters/store-fs.js'
 import { git } from '../adapters/git.js'
-import { inspectActivityLog, readStateLock, readStateCommitLock, readGitLock, gitLockView } from '../adapters/store.js'
+import { inspectActivityLog, lockHoldsPath, readStateLock, readStateCommitLock, readGitLock, gitLockView, readTextTail } from '../adapters/store.js'
+import { readJsonlSample } from '../adapters/persistence.js'
 import { inspectArchive } from '../adapters/archive.js'
 import { inspectStateVersion } from '../domain/state.js'
 import { SCHEMA_VERSION } from '../domain/mission.js'
@@ -33,9 +34,12 @@ import {
   stateLockFacts,
 } from './doctor-acceptance.js'
 import { ralphStanceDoctorFact } from './ralph-stance.js'
+import { resolveBaseTip } from '../app/landing.js'
 
 const execFileAsync = promisify(execFile)
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+// #224: the bounded lock-holds window; the row costs the same on a 5 MB log as on an empty one.
+const LOCK_HOLDS_SAMPLE_BYTES = 64 * 1024
 
 /** Read the committed concept-budget baseline read-only; null when absent. */
 async function readSurfaceBaseline() {
@@ -169,8 +173,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   const version = await gitVersion()
   checks.push(version ? check('git', 'pass', version) : check('git', 'fail', 'git is not available', 'install Git and retry'))
 
-  // #F65: an empty host version is absent; an install inside app.asar is unreadable
-  // by ordinary fs. Resolve with provenance, then let diagnoseHostVersion judge it.
+  // #F65: an empty host version is absent and an install inside app.asar is unreadable by ordinary fs; resolve with provenance, then let diagnoseHostVersion judge it.
   const callerHostVersion = typeof hostVersion === 'string' && hostVersion.trim() ? hostVersion.trim() : null
   const hostReport = callerHostVersion
     ? { version: callerHostVersion, source: 'caller', authoritative: true, detail: `${callerHostVersion} was supplied to doctor by the caller`, probes: [], asar: null }
@@ -196,8 +199,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   }
 
   checks.push(check('repository', 'pass', `${tower.root} (common ${tower.commonDir})`))
-  // The repo-scoped git mutex can legally be held for a whole merge (15 min by
-  // default). Report the holder so a stalled tower has a visible cause (#93).
+  // The git mutex can legally be held for a whole merge (15 min default); report the holder so a stall has a cause (#93).
   const gitLock = gitLockView(await readGitLock(tower.paths))
   checks.push(
     gitLock.held
@@ -218,8 +220,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   try {
     state = await tower.load()
     checks.push(check('state', 'pass', `${tower.paths.state} revision ${state.revision}`))
-    // One read of the same facts feeds the tower-owner and workspace-lock checks:
-    // doctor describes the lock/roster a takeover would see, without a second rule.
+    // One read of the same facts feeds the tower-owner and workspace-lock checks: doctor describes the lock/roster a takeover would see, without a second rule.
     try {
       ownershipFacts = await readOwnership(tower, { caller: null, state })
     } catch (error) {
@@ -267,6 +268,14 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   }
   const schemaReport = stateSchemaReport(schemaInfo)
   checks.push(schemaReport.check)
+  // #249: a deleted base branch is not a dead repository while the recorded anchor still resolves; warn with the runnable recreate route, never fail.
+  if (state) try {
+    const anchor = await resolveBaseTip(tower, state)
+    const short = anchor.commit.slice(0, 12)
+    checks.push(anchor.source === 'base'
+      ? check('base', 'pass', `base "${anchor.base}" resolves to ${short}`)
+      : check('base', 'warn', `base "${anchor.base}" has no local refs/heads/${anchor.base}; the recorded ${anchor.ref} still resolves at ${short}. To recreate it: git branch ${anchor.base} ${anchor.commit} then tower_init({ base: "${anchor.base}", reanchor: true })`))
+  } catch { /* both anchors gone: the merge gate already fails with the runnable steps */ }
 
   // Scope matching is only as good as the detected filesystem mode (#90).
   // Doctor never probes: a read-only call must not create files. A legacy state
@@ -341,8 +350,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
       ),
     )
   }
-  // #228: every durable Tower write lands beside state.json, so one free-space
-  // reading over that directory covers state, activity, archive and locks.
+  // #228: one free-space reading of the state directory covers state, activity, archive and locks.
   checks.push(diskSpaceCheck(await freeSpace(tower.paths.dir ?? tower.commonDir)))
   // #M39: the resolved review mode is its own diagnostic fact. `off` is a
   // supported, intentional posture (not a degradation), so it is a pass whose
@@ -616,8 +624,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
       ),
     )
 
-    // Completion reports are the largest model-supplied strings in state.json;
-    // report the biggest one so growth is visible before it becomes a problem.
+    // Completion reports are the largest model-supplied strings in state.json: report the biggest so growth is visible.
     const reportSizes = (state.missions ?? [])
       .map((mission) => ({ missionId: mission.id, bytes: completionReportBytes(mission.completionReport) }))
       .filter((entry) => entry.bytes !== null)
@@ -657,38 +664,31 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
     )
   }
 
-  try {
-    const text = await fsp.readFile(path.join(tower.paths.dir, 'lock-holds.jsonl'), 'utf8')
-    // These percentiles are about the state lock. Git-mutex holds are logged
-    // too (kind: 'git' / the pre-#93 phase: 'git' form) and can legitimately
-    // span a merge, so they must not be counted as slow state mutations.
-    const samples = text
-      .split('\n')
-      .filter(Boolean)
-      .slice(-200)
-      .map((line) => JSON.parse(line))
-      .filter((hold) => hold.kind !== 'git' && hold.phase !== 'git')
-      .map((hold) => hold.ms)
-      .filter((ms) => Number.isFinite(ms))
-      .sort((a, b) => a - b)
-    if (samples.length === 0) {
-      checks.push(check('lock-holds', 'pass', 'no lock-hold samples yet'))
-    } else {
-      const p = (q) => samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]
-      const p50 = p(0.5)
-      const p95 = p(0.95)
-      checks.push(
-        check(
-          'lock-holds',
-          p95 > 1000 ? 'warn' : 'pass',
-          `${samples.length} sample(s): p50 ${p50}ms, p95 ${p95}ms`,
-          p95 > 1000 ? 'a mutation is holding the state lock across slow work; inspect the activity/lock-holds log' : undefined,
-        ),
-      )
-    }
-  } catch {
-    checks.push(check('lock-holds', 'pass', 'no lock-hold samples yet'))
-  }
+  // #224/R229: lock-holds.jsonl is unbounded, so the row samples one 64 KiB
+  // window newest-file-first (live, then .1, .2, ...): a rotation cannot hide
+  // the percentiles behind a nearly empty live file, and the totals still come
+  // from the segment inventory, so the cost is the same on a 5 MB log.
+  const lockHoldsFile = lockHoldsPath(tower.paths)
+  const readTail = tower.deps?.store?.readTextTail ?? readTextTail
+  const log = await inspectActivityLog(lockHoldsFile, config.lockHolds ?? {}).catch(() => null)
+  const sample = await readJsonlSample(readTail, lockHoldsFile, log, LOCK_HOLDS_SAMPLE_BYTES)
+  // Chronological rows, so the last 200 are the newest holds; percentiles are
+  // about the state lock because git holds may span a merge (#93).
+  const samples = /** @type {any[]} */ (sample.rows.slice(-200))
+    .filter((hold) => hold && hold.kind !== 'git' && hold.phase !== 'git')
+    .map((hold) => hold.ms)
+    .filter((ms) => Number.isFinite(ms))
+    .sort((a, b) => a - b)
+  const liveBytes = log?.liveBytes ?? sample.live?.size ?? 0
+  const window = `sampled last ${sample.live?.bytes ?? 0} of ${liveBytes} B live + ${sample.segmentBytes} B from ${sample.segmentsRead} of ${log?.segments?.length ?? 0} rotated segment(s) (${log?.rotatedBytes ?? 0} B)`
+  const p = (q) => samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]
+  const [p50, p95] = samples.length === 0 ? [null, null] : [p(0.5), p(0.95)]
+  const problems = []
+  if (log !== null && !log.rotationEnabled) problems.push('rotation is disabled (lockHolds.maxBytes is 0)')
+  else if (log !== null && liveBytes > log.maxBytes * 2) problems.push(`${liveBytes} B live is past twice the ${log.maxBytes} B cap, so rotation is failing`)
+  if (p95 !== null && p95 > 1000) problems.push(`${p95}ms p95: a mutation is holding the state lock across slow work`)
+  const remedy = problems.length === 0 ? undefined : 'repair or raise lockHolds.maxBytes in the profile or repository configuration, or prune the log by hand; the write path itself is unaffected'
+  checks.push(check('lock-holds', problems.length === 0 ? 'pass' : 'warn', `${p50 === null ? 'no state-lock samples' : `${samples.length} state sample(s): p50 ${p50}ms, p95 ${p95}ms`} in ${window}${problems.length ? ` — ${problems.join('; ')}` : ''}`, remedy))
 
   // Archive inventory (#73): size, count and the configured trigger policy.
   // A missing directory is a healthy empty archive; a corrupt file is a warn.

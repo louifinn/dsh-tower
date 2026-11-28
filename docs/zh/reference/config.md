@@ -98,6 +98,14 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 （`pending`、`queue`、`open`、`resolve`、`observe`、`roster`、`ownership`、`services`）完全不携带
 `rollback` 键，因为那时还没有任何写入。
 
+`lockHolds.maxBytes` 与 `lockHolds.retention` 以与 `activity.*` 完全相同的方式约束
+`<git-common-dir>/dsh-tower/lock-holds.jsonl` 这份锁持有遥测日志（#224）：默认 4 MiB 上限、保留 5 个分段，
+设为 `0` 则关闭轮转、保留单个无界文件。两份日志共用 `<file>.<index>` 分段命名，因此一个读取器即可覆盖两者。
+轮转发生在下一次锁释放时，位于「锁已释放之后」的那次遥测追加中：轮转失败绝不会阻塞或使释放失败，而是向
+`activity.jsonl` 报告一次，并由后续每次释放重试。`tower_inspect({view:"doctor"})` 只采样有界的一个窗口（合计最多
+64 KiB：先取当前文件尾部，再按从新到旧读取轮转分段），不再读取整个文件，并在详情中同时给出采样窗口与总大小；
+当当前文件超过上限的两倍时会给出警告——这正是轮转失效的表现。
+
 ## 示例
 
 ```yaml

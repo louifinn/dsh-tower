@@ -84,6 +84,13 @@ PID 存活并不等于写者存活：停止心跳的持有者会报告 `stale: t
 `tower_recover clear-stale-lock force:true` 且提供 `confirm:"CLEAR_STALE_LOCK"`；该操作会把锁记录
 移到备份，而不是删除它。这样无需手工读取 `state.lock` 就能诊断 PID 被复用的情况。
 
+`base`（以及 `base` 检查，#249）单独报告记录下来的 base 锚点与 base 分支。`state.base` 仍能解析成本地分支时
+为 `pass`，并给出该提交。分支已删除、但记录的 `state.baseCommit`（或 tag/origin 引用）仍能解析时为 `warn`，
+详情会指出缺失的 `refs/heads/<base>`、幸存下来的锚点提交，以及可直接执行的补救命令：
+`git branch <base> <commit>`，然后 `tower_init({ base: "<base>", reanchor: true })`。对于仍能基于锚点完成
+merge 的仓库，它绝不会判为 `fail`：发布分支被删除并不等于仓库已死。两者都无法解析时不添加 `base` 行，
+因为 merge/provision 闸门已经会用同样的重建步骤阻止操作——doctor 不重复报告同一个失败。
+
 `ownership`（以及 `tower-owner`/`workspace-lock` 检查）与 `tower_inspect` 的 `view: "status"` 视图 返回同一个只读所有权快照；
 state 或所有权事实无法读取时为 `null`。字段包括 `owner`、`caller`、`sameOwner`、`ownerMode`、
 `modeStoreStatus`、`modeStoreFile`、`modeStoreError`、`ownerLock`、`foreignLock`、`liveRoster`、
