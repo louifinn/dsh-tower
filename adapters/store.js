@@ -621,7 +621,7 @@ export async function appendLockHold(paths, record) {
 export async function withLock(paths, fn, options = {}) {
   const ambient = callContext()
   // #245 R234 P2-3: cleanup marks the context so its own lock can be released.
-  const inherited = callSignal(ambient)
+  const inherited = paths?.cancellationSuppressed === true ? undefined : callSignal(ambient)
   const timeoutMs = options.timeoutMs ?? 5000
   const pollMs = options.pollMs ?? 25
   const token = crypto.randomUUID()
@@ -705,7 +705,7 @@ function formatSeconds(ms) {
  */
 export async function withGitLock(paths, fn, options = {}) {
   const ambient = callContext()
-  const inherited = callSignal(ambient)
+  const inherited = paths?.cancellationSuppressed === true ? undefined : callSignal(ambient)
   const timeoutMs = options.timeoutMs ?? 60000
   const pollMs = options.pollMs ?? 25
   const phase = options.phase ?? 'git'

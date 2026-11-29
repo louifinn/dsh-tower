@@ -283,7 +283,7 @@ export async function provisionRefusalSafe(tower, input) {
     // a worktree checkout, or a detached survey sandbox (which has no worktree at
     // all). Gating on `worktree.path` would make the sandbox arm unreachable.
     if (!refusal || !placement) throw error
-    tower.deps?.cancellation?.suppressForRest?.()
+    suppressCancellationForCleanup(tower)
     const missionIdOf = placement.mission?.id ?? missionId
     const rollback = await rollbackSpawnWrites(tower, { missionId: missionIdOf, name, placement })
     refundRollbackFacts(refusal, rollback)
@@ -303,6 +303,7 @@ export async function provisionRefusalSafe(tower, input) {
         })
         .catch(() => {})
     }
+    releaseCancellationForCleanup(tower)
     throw refusal
   }
 }
@@ -406,7 +407,7 @@ export async function activateAndRecordSpawn(input) {
     // record (F57), and the facts say the artifacts were kept rather than
     // pretending the pre-flight wrote nothing.
     const refusal = refusalFromSignal(signal)
-    if (refusal) tower.deps?.cancellation?.suppressForRest?.()
+    if (refusal) suppressCancellationForCleanup(tower)
     if (refusal && agentId) {
       // #237 R4 P2: the sandbox fact is a bare path string for a detached
       // survey, so the shape test below reported `none` for a sandbox the worker
@@ -428,6 +429,7 @@ export async function activateAndRecordSpawn(input) {
       if (review) {
         await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
       }
+      releaseCancellationForCleanup(tower)
       throw refusal
     }
     if (refusal) {
@@ -441,6 +443,7 @@ export async function activateAndRecordSpawn(input) {
       // #237 R3 P1: the rollback released the reservation, so a row-based
       // cleanup would find nothing and leak the checkout.
       await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
+      releaseCancellationForCleanup(tower)
       throw refusal
     }
     await tower
@@ -574,4 +577,25 @@ export async function waitForSpawnResult({
     await recordOutcome(state, report.diagnostic ?? null)
   }
   return report
+}
+
+/**
+ * #245 R234 P2-3: the rollback must release locks the caller already abandoned,
+ * so cancellation is disarmed for the rest of *this* call. The flag rides the
+ * Tower paths record because the lock waits read it without a port hop, and the
+ * tool boundary deletes it before every call, so it can never outlive its call.
+ * @param {any} tower
+ */
+/**
+ * Release the disarm installed by {@link suppressCancellationForCleanup}: the
+ * rollback tail is the only thing that needs it, so every refusal exit clears it
+ * and the next call starts with cancellation armed again.
+ * @param {any} tower
+ */
+function releaseCancellationForCleanup(tower) {
+  if (tower?.paths && typeof tower.paths === 'object') delete tower.paths.cancellationSuppressed
+}
+
+function suppressCancellationForCleanup(tower) {
+  if (tower?.paths && typeof tower.paths === 'object') tower.paths.cancellationSuppressed = true
 }

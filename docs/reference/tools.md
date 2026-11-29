@@ -634,7 +634,7 @@ than silently surviving the host deadline.
 | `tower_merge` | the git-mutex wait behind a merge holder (one 1800000 ms window + two 60000 ms state-lock waits + the 60000 ms margin) + its own two windows + two state-lock waits | 3960000 |
 | `tower_spawn` | one 1800000 ms discovery run + the 600000 ms pre-flight cap | 2460000 |
 | `tower_complete` | the 1800000 ms discovery run + the receipt and completion state-lock waits (2 × 60000 ms) | 1980000 |
-| `tower_test` | the 1800000 ms discovery run + its receipt state-lock wait | 1980000 |
+| `tower_test` | the 1800000 ms discovery run + its receipt state-lock wait | 1920000 |
 | `tower_wait` | its 600000 ms cap | 660000 |
 | `tower_verify` | at most 10 checks × (600000 ms cap + 60000 ms state-lock receipt) | 6660000 |
 | `tower_init` | two git-mutex waits behind a merge holder (its act and restore sections; each is one 1800000 ms window + two 60000 ms state-lock waits + the 60000 ms margin) + its commit state-lock wait | 4080000 |
