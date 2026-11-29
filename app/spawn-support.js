@@ -28,9 +28,7 @@ export { SPAWN_PHASE_PENDING, SPAWN_PREFLIGHT_PHASES, SPAWN_REFUSAL_GRACE_MS, is
  * refused the spawn; the primary pre-flight keeps the signal.
  * @param {any} tower
  */
-function suppressCancellationForCleanup(tower) {
-  if (tower?.paths && typeof tower.paths === 'object') tower.paths.cancellationSuppressed = true
-}
+
 
 /**
  * #237: the pre-flight bookkeeping one `tower_spawn` call owns — how far a
@@ -285,7 +283,7 @@ export async function provisionRefusalSafe(tower, input) {
     // a worktree checkout, or a detached survey sandbox (which has no worktree at
     // all). Gating on `worktree.path` would make the sandbox arm unreachable.
     if (!refusal || !placement) throw error
-    suppressCancellationForCleanup(tower)
+    tower.deps?.cancellation?.suppressForRest?.()
     const missionIdOf = placement.mission?.id ?? missionId
     const rollback = await rollbackSpawnWrites(tower, { missionId: missionIdOf, name, placement })
     refundRollbackFacts(refusal, rollback)
@@ -408,7 +406,7 @@ export async function activateAndRecordSpawn(input) {
     // record (F57), and the facts say the artifacts were kept rather than
     // pretending the pre-flight wrote nothing.
     const refusal = refusalFromSignal(signal)
-    if (refusal) suppressCancellationForCleanup(tower)
+    if (refusal) tower.deps?.cancellation?.suppressForRest?.()
     if (refusal && agentId) {
       // #237 R4 P2: the sandbox fact is a bare path string for a detached
       // survey, so the shape test below reported `none` for a sandbox the worker

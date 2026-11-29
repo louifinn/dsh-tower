@@ -12,6 +12,7 @@ import * as config from '../host/config.js'
 import { loadStateFile } from './stateFile.js'
 import * as ownership from './worktreeOwnership.js'
 import { createStorePort } from './store-fs.js'
+import { suppressCancellationForRest } from './store.js'
 import { createVcsPort } from './vcs-git.js'
 import { NOOP_EVENT_PORT } from '../ports/events.js'
 
@@ -40,6 +41,9 @@ export function createDefaultDeps(overrides = {}) {
       canonicalPath: ownership.canonicalPath,
     },
     caseSensitivity: { detect: caseSensitivity.detectCaseSensitivity },
+    // #245 R234 P2-3: a spawn rollback must be able to release its lock after the
+    // caller aborted; the suppression is scoped to the current call by the store.
+    cancellation: { suppressForRest: suppressCancellationForRest },
     clock: { now: () => Date.now() },
     ids: { uuid: () => crypto.randomUUID(), shortHash: store.shortHash },
     // The host entry replaces this with the Cordis emitter; default deps (and

@@ -292,6 +292,7 @@ async function recordUnverifiedPlanScope(tower, input, result) {
 }
 
 export class Tower {
+
   /**
    * @param {{ root: string, commonDir: string, branch?: string | null }} repo
    * @param {import('../types/index.js').TowerConfig} [config]

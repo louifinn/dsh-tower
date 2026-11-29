@@ -25,17 +25,11 @@ import {
   writeJsonAtomic,
 } from './persistence.js'
 import path from 'node:path'
+import { callContext, callSignal } from './call-context.js'
 import crypto from 'node:crypto'
-import { AsyncLocalStorage } from 'node:async_hooks'
 
-// #245 R234 P2-3: the caller's signal and tool name are ambient for one tool
-// call, so every lock wait is cancellable even where no signal is threaded.
-const CALL_CONTEXT = new AsyncLocalStorage()
-
-/** @param {{ signal?: any, tool?: string }} context @param {() => any} fn */
-export function withCallContext(context, fn) {
-  return CALL_CONTEXT.run(context ?? {}, fn)
-}
+// #245 R234 P2-3: the call-scoped cancellation facts live in their own module.
+export { withCallContext, suppressCancellationForRest } from './call-context.js'
 
 export {
   readJson,
@@ -625,9 +619,9 @@ export async function appendLockHold(paths, record) {
  * `heartbeatMs`/`heartbeatStaleMs`/`now` are injectable for tests (defaults otherwise).
  */
 export async function withLock(paths, fn, options = {}) {
-  const ambient = CALL_CONTEXT.getStore() ?? null
+  const ambient = callContext()
   // #245 R234 P2-3: cleanup marks the context so its own lock can be released.
-  const inherited = paths?.cancellationSuppressed === true || ambient?.cancellationSuppressed === true ? undefined : ambient?.signal
+  const inherited = callSignal(ambient)
   const timeoutMs = options.timeoutMs ?? 5000
   const pollMs = options.pollMs ?? 25
   const token = crypto.randomUUID()
@@ -710,8 +704,8 @@ function formatSeconds(ms) {
  * provision), so a waiter and the read-only diagnostics can name the holder.
  */
 export async function withGitLock(paths, fn, options = {}) {
-  const ambient = CALL_CONTEXT.getStore() ?? null
-  const inherited = paths?.cancellationSuppressed === true || ambient?.cancellationSuppressed === true ? undefined : ambient?.signal
+  const ambient = callContext()
+  const inherited = callSignal(ambient)
   const timeoutMs = options.timeoutMs ?? 60000
   const pollMs = options.pollMs ?? 25
   const phase = options.phase ?? 'git'

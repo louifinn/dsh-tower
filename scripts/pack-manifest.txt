@@ -8,6 +8,7 @@ README.en.md
 README.md
 SECURITY.md
 adapters/archive.js
+adapters/call-context.js
 adapters/caseSensitivity.js
 adapters/commitLock.js
 adapters/default.js

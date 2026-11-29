@@ -24,7 +24,7 @@ after(() => removeTemp(home))
 
 const { enqueueSpawn, spawnQueueView } = await import('../host/tool-runtime.js')
 const { interruptRosterAgent, runMissionDiscovery } = await import('../host/tool-observers.js')
-const { withCallContext, withLock, withGitLock, pathsFor, ensureDir } = await import('../adapters/store.js')
+const { withCallContext, withLock, withGitLock, suppressCancellationForRest, pathsFor, ensureDir } = await import('../adapters/store.js')
 const { acquireLock } = await import('../adapters/lock.js')
 const {
   DEADLINE_CEILING_CONFIG,
@@ -909,6 +909,39 @@ test('#245 R233 F4: the spawn pre-flight gives discovery its signal and records 
     assert.deepEqual(receipts, [], 'a cancelled spawn records no test receipt')
   } finally {
     __testResetComponentRegistry()
+    removeTemp(root)
+  }
+})
+
+test('#245 R234 P2-3: a rollback disarms cancellation for its own call only, never the process', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-cancellation-scope-'))
+  const paths = pathsFor(path.join(root, '.git'))
+  await ensureDir(paths.dir)
+  try {
+    // The call that just refused a spawn: its lock waits must survive an abort.
+    const first = new AbortController()
+    const suppressed = await withCallContext({ signal: first.signal, tool: 'tower_spawn' }, async () => {
+      suppressCancellationForRest()
+      first.abort(new Error('the caller left while the rollback was running'))
+      return withLock(paths, async () => 'released', { timeoutMs: 2000, pollMs: 10 })
+    })
+    assert.equal(suppressed, 'released', 'the rollback still released its lock after the caller aborted')
+
+    // The next call in the same process must inherit cancellation again.
+    const second = new AbortController()
+    second.abort(new Error('this call was cancelled too'))
+    const inherited = await withCallContext({ signal: second.signal, tool: 'tower_merge' }, async () => {
+      try {
+        await withLock(paths, async () => 'ran', { timeoutMs: 2000, pollMs: 10 })
+        return null
+      } catch (error) {
+        return error
+      }
+    })
+    assert.ok(inherited instanceof Error, 'a cancelled call refuses instead of waiting for the lock')
+    assert.equal(inherited.code, 'cancelled', `the refusal is catalogued (saw ${inherited.code})`)
+    assert.equal(inherited.details?.tool, 'tower_merge', 'the refusal names the new call, not the old one')
+  } finally {
     removeTemp(root)
   }
 })
