@@ -227,6 +227,7 @@ host/ralph-stance.js
 host/session-tools.js
 host/tasks-command.js
 host/tool-capabilities.js
+host/tool-deadline.js
 host/tool-observers.js
 host/tool-profiles.js
 host/tool-registry.js

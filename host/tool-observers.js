@@ -15,6 +15,7 @@ import { readOwnership } from './ownership.js'
 import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapters/tests.js'
 import { fsp } from '../adapters/store-fs.js'
 import { componentEnabled, disabledReason } from './capability-registry.js'
+import { assertNotCancelled } from './tool-deadline.js'
 
 // #239: how many parent catalogs observeActivity reads at once. One parent read
 // validates against its whole session log (seconds to tens of seconds on a
@@ -56,6 +57,7 @@ export async function verifyBatchReceiptFiles(root, batch, args) {
 }
 
 export async function interruptRosterAgent(ctx, tower, exec, input) {
+  const startedAt = Date.now()
   const subagents = ctx.get('subagents')
   if (!subagents || typeof subagents.interrupt !== 'function') {
     throw new TowerToolError('spawn-unavailable', 'subagents service is unavailable; cannot interrupt')
@@ -67,7 +69,11 @@ export async function interruptRosterAgent(ctx, tower, exec, input) {
       (input.to !== undefined && row.name === input.to),
   )
   if (!entry) throw new TowerToolError('invalid-argument', `unknown roster agent "${input.to ?? input.agentId}"`)
-  const { activity } = await observeActivity(ctx, tower)
+  // #245: the catalog read is a blocking phase. The caller's signal decides how
+  // long it may run; a stale read must not be followed by an interrupt write.
+  const cancelled = { tool: 'tower_interrupt', phase: 'catalog', startedAt }
+  const { activity } = await observeActivity(ctx, tower, { signal: exec?.signal })
+  assertNotCancelled(exec?.signal, cancelled)
   const previousActivity = activity[entry.agentId] ?? ROSTER_ACTIVITY.unknown
   if (!isRunningActivity(previousActivity)) {
     return { interrupted: false, reason: `agent is ${previousActivity}, not running`, entry }
@@ -82,8 +88,13 @@ export async function interruptRosterAgent(ctx, tower, exec, input) {
 }
 
 /** Read `package.json tower.testDiscovery` and run it for one mission worktree.
- * Returns `{configured:false}` when the repository has no discovery block. */
-export async function runMissionDiscovery(tower, mission) {
+ * Returns `{configured:false}` when the repository has no discovery block.
+ * #245: `options.signal` bounds the child process and a cancelled discovery
+ * records no receipt — a cancelled run must never look like `passed`. */
+export async function runMissionDiscovery(tower, mission, options = {}) {
+  const startedAt = Date.now()
+  const signal = options?.signal
+  const cancelled = { tool: options?.tool ?? 'tower_test', phase: 'discovery', startedAt }
   // #121: test discovery is the tower-tests component. With the row off there is
   // no tower_test tool and no receipt; never execute repository code silently
   // because a config key still says admission complete/spawn.
@@ -122,7 +133,11 @@ export async function runMissionDiscovery(tower, mission) {
     maxBytes: Number(testsConfig.maxBytes) || 16 * 1024 * 1024,
     missionId: mission.id,
     diagnosticsDir: path.join(tower.paths.dir, 'test-runs', `${mission.id}-${Date.now()}`),
+    signal,
   })
+  // The adapter rejects on abort after killing the child; this also covers a
+  // duck-typed `{ aborted }` signal that no listener can observe.
+  assertNotCancelled(signal, cancelled)
   const stored = await tower.recordTestRun({ missionId: mission.id, receipt })
   // #149 W4: the recorded receipt is the only evidence shape. Consumers read it
   // through domain/evidence.js; there is no separate `check` projection.

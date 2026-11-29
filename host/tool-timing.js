@@ -53,8 +53,12 @@ export function __testResetTiming() {
  */
 export function timingEnvelope(requestedAt, completedAt = Date.now()) {
   const start = Number.isFinite(requestedAt) ? Math.trunc(requestedAt) : Date.now()
-  const end = Number.isFinite(completedAt) ? Math.trunc(completedAt) : Date.now()
-  return { requestedAt: start, completedAt: end, durationMs: Math.max(0, end - start) }
+  const raw = Number.isFinite(completedAt) ? Math.trunc(completedAt) : Date.now()
+  // #N232.2: a clock that steps backwards must not make `durationMs` disagree
+  // with the two timestamps. The envelope promises `completedAt >= requestedAt`
+  // and `durationMs === completedAt - requestedAt`, so clamp the completion.
+  const end = Math.max(start, raw)
+  return { requestedAt: start, completedAt: end, durationMs: end - start }
 }
 
 /**

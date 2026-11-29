@@ -33,14 +33,19 @@ export function registerMergeTool(ctx, deps) {
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'merge missions')
       // #239: the gate decides about this one mission; only its live rows (if
-      // any) contribute a parent to read.
-      const { activity, parentStatus } = await observeActivity(ctx, tower, { missions: [args.missionId] })
+      // any) contribute a parent to read. #245: the catalog read and the merge
+      // below both stop when the caller's signal aborts.
+      const { activity, parentStatus } = await observeActivity(ctx, tower, {
+        missions: [args.missionId],
+        signal: exec?.signal,
+      })
       return tower.merge({
         missionId: args.missionId,
         activity,
         parentStatus,
         timeoutMs: args.timeoutMs,
         record: args.record,
+        signal: exec?.signal,
       })
     },
   })

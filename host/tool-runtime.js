@@ -20,6 +20,7 @@ import { isTowerRole } from '../domain/vocabulary.js'
 import { resolveToolRepoRoot } from './tool-repo.js'
 import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool-profiles.js'
 import { timedTool } from './tool-timing.js'
+import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
 import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
 import { createDefaultDeps } from '../adapters/default.js'
 import path from 'node:path'
@@ -379,6 +380,7 @@ export function watchedRepos() {
  * @param {() => Promise<any>} operation
  * @param {{
  *   timeoutMs?: number | undefined,
+ *   signal?: any,
  *   onQueue?: ((wait: { waitedMs: number, depth: number }) => void) | undefined,
  *   onWait?: ((wait: { depth: number, queuedAt: number }) => void) | undefined,
  * }} [options]
@@ -401,9 +403,24 @@ export function enqueueSpawn(key, operation, options = {}) {
   // to report `phase: 'queue'` with the wait it burned, and a caller watching
   // the repository learns a second spawn is behind the first.
   if (ahead > 0) options.onWait?.({ depth, queuedAt })
+  // #245: one refusal path for both bounds. The deadline and the caller's abort
+  // mean the same thing to the queue — this caller neither waits nor holds a
+  // chain slot any more — so the snapshot must stop counting it exactly once.
+  let timer
+  /**
+   * @returns {number} the wait that was actually burned
+   */
+  const abandonQueueWait = () => {
+    wait.abandoned = true
+    const index = entry.waiters.indexOf(wait)
+    if (index >= 0) entry.waiters.splice(index, 1)
+    entry.active -= 1
+    const waitedMs = Math.max(0, Date.now() - wait.queuedAt)
+    options.onQueue?.({ waitedMs, depth })
+    return waitedMs
+  }
   /** @type {Promise<never>} */
   let deadline = /** @type {any} */ (new Promise(() => {}))
-  let timer
   if (ahead > 0) {
     deadline = new Promise((_resolve, reject) => {
       timer = setTimeout(() => {
@@ -412,14 +429,7 @@ export function enqueueSpawn(key, operation, options = {}) {
         // guards, and the pre-flight it would then run describes a state the
         // caller has already given up on.
         if (wait.abandoned) return
-        wait.abandoned = true
-        // The caller is gone: it neither waits nor holds a chain slot any more,
-        // so the snapshot must stop counting it (the blocker stays visible).
-        const index = entry.waiters.indexOf(wait)
-        if (index >= 0) entry.waiters.splice(index, 1)
-        entry.active -= 1
-        const waitedMs = Math.max(0, Date.now() - wait.queuedAt)
-        options.onQueue?.({ waitedMs, depth })
+        const waitedMs = abandonQueueWait()
         reject(
           new TowerToolError(
             'spawn-unavailable',
@@ -432,6 +442,40 @@ export function enqueueSpawn(key, operation, options = {}) {
     // The chain still has to move for the spawns behind a refused caller, so
     // the abandoned turn resolves immediately when it is reached.
     deadline.catch(() => {})
+  }
+  // #245: the caller can also be cancelled while it waits behind another spawn.
+  // This is the same refusal as the deadline — the queue forgets it — but the
+  // outcome is the catalogued `cancelled`, naming the phase the caller was in.
+  /** @type {Promise<never>} */
+  let cancellation = /** @type {any} */ (new Promise(() => {}))
+  /** @type {(() => void) | null} */
+  let removeAbort = null
+  if (ahead > 0 && isListenable(options.signal)) {
+    cancellation = new Promise((_resolve, reject) => {
+      const onAbort = () => {
+        if (wait.abandoned) return
+        clearTimeout(timer)
+        const signal = options.signal
+        const waitedMs = abandonQueueWait()
+        reject(
+          cancelledError({
+            tool: 'tower_spawn',
+            phase: 'queue',
+            startedAt: queuedAt,
+            details: { waitedMs, depth },
+            reason: signal?.reason,
+          }),
+        )
+      }
+      if (isCancelled(options.signal)) {
+        onAbort()
+        return
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true })
+      removeAbort = () => options.signal.removeEventListener('abort', onAbort)
+    })
+    // A raced-away rejection must not surface as an unhandled rejection.
+    cancellation.catch(() => removeAbort?.())
   }
   const previous = entry.tail
   const turn = previous.catch(() => {}).then(async () => {
@@ -449,13 +493,14 @@ export function enqueueSpawn(key, operation, options = {}) {
   entry.tail = settled
   settled.finally(() => {
     clearTimeout(timer)
+    removeAbort?.()
     // A refused waiter already left the count when its deadline fired.
     if (!wait.abandoned) entry.active -= 1
     const leftover = entry.waiters.indexOf(wait)
     if (leftover >= 0) entry.waiters.splice(leftover, 1)
     if (entry.tail === settled && entry.waiters.length === 0 && entry.active <= 0) SPAWN_QUEUES.delete(id)
   })
-  return ahead > 0 ? Promise.race([turn, deadline]) : turn
+  return ahead > 0 ? Promise.race([turn, deadline, cancellation]) : turn
 }
 
 /** @param {string} key */
@@ -581,6 +626,11 @@ export function define(ctx, definition) {
   // tool decides whether it is registered at all (#121): the component row is
   // the switch, so `define()` no longer consults a `tools.expose*` boolean.
   recordToolRegistration(rest.name)
+  // #246: the declared ToolDefinition.timeoutMs. It is derived from the budget
+  // the tool already owns (`host/tool-deadline.js`), so the Host's timeout
+  // policy can never cut a call short before its own window closes, and the
+  // surface walk fails on any registered tool that has no declaration.
+  const declared = declareToolDeadline(rest)
   // #164: when the host entry installed the exposure gate, every registration
   // carries the step-time condition, composed with the #163 role contract. The
   // set that built request N is the set that validates calls in N (the host
@@ -589,7 +639,7 @@ export function define(ctx, definition) {
   // unconditional registration.
   ctx.effect(() =>
     ctx.tools.register(timedTool({
-      ...rest,
+      ...declared,
       parameters: plainSchema(rest.parameters),
       async execute(args, exec) {
         const normalized = normalizeToolArgs(args, aliases)

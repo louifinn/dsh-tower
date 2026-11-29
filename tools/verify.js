@@ -20,6 +20,7 @@ import {
   VERIFY_MIN_TIMEOUT_MS,
   VerifyInput,
 } from '../domain/contracts/tool-inputs/verify.js'
+import { assertNotCancelled } from '../host/tool-deadline.js'
 
 const WHITELIST =
   'tower_verify only runs the fixed read-only whitelist: {kind:"tests", files:["tests/<name>.test.mjs"]}, {kind:"tsc"}, or {kind:"shards", batch:1}'
@@ -107,7 +108,14 @@ export function registerVerifyTool(ctx, deps) {
       // reject the call, not run the other checks first.
       const checks = args.checks.map((raw, index) => normalizeCheck(raw, index, worktree.path))
       await tower.assertWorktree(worktree)
-      const results = await runVerification({ worktreePath: worktree.path, checks, timeoutMs })
+      // #245: the checks are child processes; a cancelled caller kills the one
+      // running and records nothing, so a cancelled call never looks like a pass.
+      const startedAt = Date.now()
+      const cancelled = { tool: 'tower_verify', phase: 'verify', startedAt }
+      assertNotCancelled(exec?.signal, cancelled)
+      const results = await runVerification({ worktreePath: worktree.path, checks, timeoutMs, signal: exec?.signal })
+      assertNotCancelled(exec?.signal, cancelled)
+      if (results.some((result) => result.status === 'cancelled')) throw new TowerToolError('cancelled', 'tower_verify was cancelled while a check was running; no receipt was recorded', { details: { cancelled: true, tool: 'tower_verify', phase: 'verify', elapsedMs: Date.now() - startedAt, checks: results.map((result) => result.check) } })
       const checksOut = []
       for (const result of results) {
         const stored = await tower.recordTestRun({

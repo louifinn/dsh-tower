@@ -41,6 +41,7 @@ import { registerTasksCommand } from './host/tasks-command.js'
 import { runTowerControl, runTowerMode } from './host/session-tools.js'
 import { isRoleOwnedTool, roleAllowsTool, roleDenialHint } from './host/tool-profiles.js'
 import { configureTiming, timedGuard, timedTool } from './host/tool-timing.js'
+import { declareToolDeadline } from './host/tool-deadline.js'
 import { TowerToolError } from './domain/errors.js'
 import { timingEnvelopeSchema } from './domain/contracts/outputs.js'
 import {
@@ -315,7 +316,7 @@ export function apply(ctx, rawConfig) {
   // (host/authorization.js); the post-authorization body lives in
   // host/session-tools.js.
   ctx.effect(() =>
-    ctx.tools.register(timedTool({
+    ctx.tools.register(timedTool(declareToolDeadline({
       name: 'tower_mode',
       description:
         'Read the calling session\'s Tower mode (omit active), or enter (active true), leave (active false), or take over repository ownership (active "takeover", needs authorization). Writes require mode.allowAgentControl. Details: docs/reference/tools.md.',
@@ -384,7 +385,7 @@ export function apply(ctx, rawConfig) {
         }
         return runTowerControl(ctx, args, exec, { config })
       },
-    })),
+    }))),
   )
 
   registerTowerCommand(ctx, { config, allowAgentControl })

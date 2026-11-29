@@ -89,7 +89,12 @@ agent；需要中断时请显式传 `interrupt:true`。生成页中的其他值�
 中止预检，而不只是提前返回：预检已经完成的写入会在失败返回之前被释放——它写入的 roster 预约、它创建的
 worktree、分离的 sandbox——`details.rollback` 会逐项报告 released、removed、`none`，或无法撤销时的
 `kept` 以及路径与原因。调用前就属于该 mission 的 worktree 不会被删除；已经启动的子代理也不会被报告为
-未启动。reviewer 是看起来反常但正确的情况：它只为简报借用被评审 mission 已完成的 branch worktree，
+未启动。自 #245 起，调用方中止调用信号时同一预检也会停止：失败是目录中的 `cancelled` code（而不是
+`spawn-unavailable`），消息会说明 worker 是否已经启动，已启动时带有 `details.agent:{name, agentId}`。
+`tower_spawn` 声明的外层 `ToolDefinition.timeoutMs` 等于该键加上 60000 毫秒的激活余量（#246），因此 Host
+超时策略与内部预算一致；其他每个工具以同样方式推导上界（见
+[tools.md](tools.md#取消与已声明的预算245246)）。reviewer 是看起来反常但正确的情况：它只为简报借用被评审
+mission 已完成的 branch worktree，
 自己创建的只是分离的 review checkout，因此 `details.rollback.worktree` 报告 `kept`，而它真正创建的
 checkout 会按路径单独清理。调用方取消自己的 signal 时会得到同一个错误（消息为 `cancelled`），而不必等到
 截止时间。同一个键也

@@ -738,8 +738,10 @@ export async function merge(tower, input, deps) {
       const outcome = await runMergeGit(tower, plan, recorded.intent, deps)
       return { recorded, outcome }
     },
-    // The merge itself may hold the mutex for plan.timeoutMs (#93).
-    tower.gitMutexOptions({ phase: 'merge', mergeTimeoutMs: plan.timeoutMs }),
+    // The merge itself may hold the mutex for plan.timeoutMs (#93). #245: a
+    // cancelled caller leaves the wait as `cancelled` instead of waiting out
+    // the whole budget for a result it will never read.
+    tower.gitMutexOptions({ phase: 'merge', mergeTimeoutMs: plan.timeoutMs, signal: input.signal, tool: 'tower_merge' }),
   )
   if (acted.result) return acted.result
 

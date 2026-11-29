@@ -48,7 +48,7 @@ export function registerCompleteTool(ctx, deps) {
       // #136: the `tower-tests` component row is the only switch; admission
       // decides when discovery runs, not whether it may run.
       if (isCompleteAdmission(testsConfig.admission)) {
-        const discovery = await runMissionDiscovery(tower, { id: missionId, worktree: context.mission.worktree })
+        const discovery = await runMissionDiscovery(tower, { id: missionId, worktree: context.mission.worktree }, { signal: exec?.signal, tool: 'tower_complete' })
         if (discovery.configured && discovery.receipt.ok !== true) {
           throw new TowerToolError('tests-failed', `test discovery failed for ${missionId}: ${discovery.receipt.error}`)
         }

@@ -678,7 +678,7 @@ export async function teardown(tower, input) {
         ...(nodeModulesLink ? { nodeModulesLink } : {}),
         ...(residuals.length > 0 ? { residuals } : {}),
       }
-    }, tower.gitMutexOptions({ phase: 'teardown' }))
+    }, tower.gitMutexOptions({ phase: 'teardown', signal: input.signal, tool: 'tower_teardown' }))
 
     if (outcome.phase === 'stale') {
       throw new TowerToolError('stale-base', `${STALE}: ${outcome.detail}. No worktree was removed.`)

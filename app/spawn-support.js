@@ -178,7 +178,10 @@ export function refusalFromSignal(signal) {
   if (!signal?.aborted) return null
   const reason = signal.reason
   if (!(reason instanceof TowerToolError)) return null
-  if (reason.code !== 'spawn-unavailable') return null
+  // #245: a caller-cancelled pre-flight now ends in the catalogued `cancelled`;
+  // the deadline keeps `spawn-unavailable`. Both carry the phase and must be
+  // rolled back the same way.
+  if (reason.code !== 'spawn-unavailable' && reason.code !== 'cancelled') return null
   const details = /** @type {any} */ (reason.details)
   if (!details || typeof details.phase !== 'string') return null
   return reason
@@ -303,6 +306,7 @@ export async function provisionRefusalSafe(tower, input) {
  *   takeover: any, worktree: any, sandbox: any, provisioning: any, created: any,
  *   placement?: any, signal?: any,
  *   reach: (phase: string) => void, assertLive: (phase: string) => void,
+ *   markStarted?: (agent: { name: string, agentId: string }) => void,
  *   recordSpawnSuccess: (root: string, maxLiveWorkers: any) => void,
  *   recordSpawnThrottle: (root: string, maxLiveWorkers: any) => void,
  * }} input
@@ -312,7 +316,7 @@ export async function activateAndRecordSpawn(input) {
     tower, subagents, provider, preset, name, exec, briefing, cwd, branch, review,
     mission, role, config, agentOptions, takeover, worktree, sandbox,
     provisioning, created, reach, assertLive, signal, placement,
-    recordSpawnSuccess, recordSpawnThrottle,
+    markStarted, recordSpawnSuccess, recordSpawnThrottle,
   } = input
   const maxLiveWorkers = config.spawn.maxLiveWorkers
   const maxDepth = config.spawn.maxDepth ?? 1
@@ -349,6 +353,9 @@ export async function activateAndRecordSpawn(input) {
       signal: activationSignalFor(exec, signal),
     }))
     agentId = String(activation.childId)
+    // #245/F134: the deadline may now fire in `record`; from this point the
+    // refusal must report the started child, by name and id.
+    markStarted?.({ name, agentId })
     assertLive('record')
     entry = await tower.recordSpawn({
       missionId: mission.id,

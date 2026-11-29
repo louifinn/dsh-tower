@@ -584,6 +584,37 @@ the key off the same call returns and refuses with byte-identical output and no 
 key at all. A tool payload that already carries its own `timing` field is a contract bug;
 the wrapper raises a `TypeError` naming #271 rather than replacing it.
 
+### Cancellation and declared budgets (#245, #246)
+
+The Host can abort a started call by aborting the `exec.signal` it passed to the tool. Tower
+honours that signal in the blocking phases that can outlive a turn: the spawn queue wait, the
+catalog read (`tower_interrupt` and spawn pre-flight), the state-lock and git-mutex waits, test
+discovery and `tower_verify` child processes, and the `tower_wait` poll loop. A cancelled call
+stops at that phase and fails with the catalogued `cancelled` code:
+`details:{cancelled:true, tool, phase, elapsedMs}` names where it stopped, and `tower_spawn`
+adds `details.rollback` (or, after activation, `details.agent:{name, agentId}` and
+`details.started:true`). It writes nothing after the phase and is safe to retry from a live turn;
+if a spawn reports that the worker WAS started, inspect the roster first and do not reuse the
+name. A duck-typed `{aborted:true}` stub is tolerated for the host test doubles.
+
+Every shipped tool also declares an outer `ToolDefinition.timeoutMs` above the internal budget it
+wraps, so a Host timeout policy can stop a call that outlives the turn and report
+`TOOL_TIMEOUT`. The declared bound never adds a second knob: it is derived from the documented
+budget plus a 60 s slack.
+
+| Tool | Wrapped budget | Declared `timeoutMs` |
+|---|---|---|
+| `tower_merge` | `merge.timeoutMs` (default 900000) and the git-mutex budget | 2 × `merge.timeoutMs` + 60000 |
+| `tower_spawn` | `spawn.preflightTimeoutMs` (default 180000) | budget + 60000 |
+| `tower_test`, `tower_complete` | `tests.timeoutMs` (default 60000) | budget + 60000 |
+| `tower_wait` | its 600000 ms cap | 660000 |
+| `tower_verify` | up to 10 checks × 600000 ms | 6060000 |
+| `tower_init`, `tower_rebase`, `tower_review`, `tower_teardown` | `merge.timeoutMs` + git-lock margin | budget + 60000 |
+| every other tool | the 60000 ms state-lock ceiling | 120000 |
+
+The table is generated from `host/tool-deadline.js`; adding a tool without a declaration fails
+`tests/cancellation.test.mjs` because the walk covers the whole registered surface.
+
 ## Failure results
 
 Gate tools return `{ok:false, blockers:[{code, detail}]}`; the code list is in

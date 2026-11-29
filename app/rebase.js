@@ -290,7 +290,7 @@ export async function rebase(tower, input) {
     }
     const newTip = await tower.revParse(tower.root, `refs/heads/${worktree.branch}`)
     return { phase: 'done', newTip }
-  }, tower.gitMutexOptions({ phase: 'rebase' }))
+  }, tower.gitMutexOptions({ phase: 'rebase', signal: input.signal, tool: 'tower_rebase' }))
 
   // Phase 3 (#51): re-read state and revalidate the revision computed by the
   // intent write; the lock only holds the state mutation, never a subprocess.

@@ -18,7 +18,7 @@ test.after(() => removeTemp(home))
 
 const { apply } = await import('../index.js')
 const { registerTowerTools } = await import('../host/tool-registry.js')
-const { configureTiming, __testResetTiming } = await import('../host/tool-timing.js')
+const { configureTiming, timingEnvelope, withTiming, __testResetTiming } = await import('../host/tool-timing.js')
 const { SCHEMAS, timingEnvelopeSchema } = await import('../domain/contracts/outputs.js')
 const { DEFAULT_DENY_TOOLS } = await import('../domain/deny-owners.js')
 const { validateJsonSchema } = await import('./schema-validator.mjs')
@@ -250,6 +250,43 @@ test('a guard denial is timed and the disabled reason is byte-identical', async 
   const plain = guard({ agent, name: denied, arguments: {} })
   assert.equal(plain, match[1], 'disabled guard reason is unchanged to the byte')
   assert.equal(guard({ agent, name: 'tower_plan', arguments: {} }), undefined, 'an allowed call stays undefined')
+})
+
+test('#232 N232.2: a backwards clock never makes the envelope go negative', () => {
+  // `durationMs` is documented (docs/reference/config.md) and asserted above
+  // (`assertEnvelope`) as exactly `completedAt - requestedAt`. A clock that
+  // steps backwards between the two reads used to clamp only `durationMs`,
+  // leaving `completedAt < requestedAt` and breaking that identity. Clamp the
+  // endpoint instead, so the documented difference is the only shape emitted.
+  const backwards = timingEnvelope(1000, 400)
+  assert.deepEqual(backwards, { requestedAt: 1000, completedAt: 1000, durationMs: 0 }, 'the endpoint clamps up to requestedAt')
+  const forwards = timingEnvelope(1000, 1750)
+  assert.deepEqual(forwards, { requestedAt: 1000, completedAt: 1750, durationMs: 750 }, 'a normal clock keeps its exact difference')
+  assertEnvelope(backwards, 'backwards clock')
+  assertEnvelope(forwards, 'forwards clock')
+})
+
+test('#232 N232.3: diagnostics.timing refuses a non-object tool result', async () => {
+  // The two documented `TypeError` refusals are contract bugs, not cases to
+  // absorb: a timing envelope must never silently disappear or overwrite data.
+  await assert.rejects(
+    withTiming(true, () => 'a string result'),
+    /#271: diagnostics\.timing needs an object tool result; this tool returned a non-object value/,
+  )
+  await assert.rejects(
+    withTiming(true, () => [1, 2, 3]),
+    /#271: diagnostics\.timing needs an object tool result/,
+  )
+})
+
+test('#232 N232.3: diagnostics.timing refuses to replace an existing timing field', async () => {
+  await assert.rejects(
+    withTiming(true, () => ({ ok: true, timing: { requestedAt: 1, completedAt: 2, durationMs: 1 } })),
+    /#271: tool result already carries a "timing" field; diagnostics\.timing refuses to replace it/,
+  )
+  // Disabled stays an exact pass-through of the same object, refusals included.
+  const payload = { ok: true, timing: { requestedAt: 1, completedAt: 2, durationMs: 1 } }
+  assert.equal(await withTiming(false, () => payload), payload, 'disabled returns the same object untouched')
 })
 
 test('a timed call persists nothing: state bytes and activity lines stay equal', async () => {

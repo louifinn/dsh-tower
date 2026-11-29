@@ -52,4 +52,5 @@ single recovery step appended to the message as ` — next: …` (with ` (retrya
 | `batch-invalid` | The batch request or its close evidence is invalid. | no | fix the batch request or the receipt hashes, then retry |
 | `legacy-invalid` | The legacy snapshot or mapping is invalid. | no | check the legacy snapshot path, schema and mapping, then retry |
 | `state-io-failed` | A Tower state, activity, lock, commit-mutex or mode document could not be read or written because the host filesystem refused the operation; the previous document is left in place. | no | free space on the volume named in the message (or close the open file handles), confirm the directory is writable, remove any lock record named in the message, then retry the same tool call |
+| `cancelled` | The call was cancelled by the Host before it finished; it stopped at the named phase and details reports the phase, the tool and anything it had already written. | yes | retry the same call from a live turn; if details.rollback or details.agent is present, inspect what the cancelled call left behind first |
 | `tool-internal` | An unexpected failure; read the message and the activity log. | no | — |

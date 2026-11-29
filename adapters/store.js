@@ -1,4 +1,4 @@
-import { TowerToolError } from '../domain/errors.js'
+import { TowerToolError, cancelledWaitError, isCancellationError } from '../domain/errors.js'
 // Durable repo-scoped store: exclusive lock + atomic JSON + append-only activity.
 // The atomic/JSON helpers are shared with the mode store (#56 P2b); the lock
 // protocol is the single kernel in ./lock.js (#167).
@@ -620,11 +620,15 @@ export async function withLock(paths, fn, options = {}) {
   const pollMs = options.pollMs ?? 25
   const token = crypto.randomUUID()
   const record = lockRecord(token, { startedAt: PROCESS_STARTED_AT }, options)
+  const cancelled = { tool: options.tool ?? 'tower', phase: options.phase ?? 'state-lock', startedAt: Date.now() }
   // #228: the lock record is a durable write too. The kernel stays raw on
   // purpose (its contract rethrows a create failure unchanged), so the
   // translation lives here, above it: a full disk while creating the writer
   // lock is one catalogued `state-io-failed`, not a bare errno.
+  // #245: a cancelled waiter never takes the lock; it stops as `cancelled`
+  // instead of `state-locked`, so the caller can tell the two apart.
   const held = await acquireLock(paths.lock, { ...options, token, record, timeoutMs, pollMs }).catch((error) => {
+    if (isCancellationError(error)) throw cancelledWaitError(error, cancelled)
     throw translateStateIo(error, { path: paths.lock, phase: 'lock-create', action: 'create the Tower state lock' })
   })
   if (!held) {
@@ -704,6 +708,7 @@ export async function withGitLock(paths, fn, options = {}) {
   const clock = typeof options.now === 'function' ? options.now : Date.now
   const waitStartedAt = clock()
   const startedAt = Date.now()
+  const cancelled = { tool: options.tool ?? 'tower', phase: options.phase ?? 'git-mutex', startedAt }
   // The heartbeat matters here too: a legitimate pre-merge hook can hold this
   // lock for minutes, and a stale-heartbeat reclaim must not mistake that for
   // a crash (#92, #93).
@@ -714,6 +719,7 @@ export async function withGitLock(paths, fn, options = {}) {
     timeoutMs,
     pollMs,
   }).catch((error) => {
+    if (isCancellationError(error)) throw cancelledWaitError(error, cancelled)
     // #228: same translation as the state lock, named by phase so a failed
     // merge reports which record could not be created.
     throw translateStateIo(error, { path: lock, phase: `${phase}-lock`, action: 'create the git mutation lock' })

@@ -109,7 +109,13 @@ stops the pre-flight rather than just returning early: the writes it had already
 before the failure is returned — the roster reservation it wrote, the worktree it created, a detached
 sandbox — and `details.rollback` reports each as released, removed, `none` or, when a step could not
 be undone, `kept` with the path and the reason. A worktree the mission already owned before the call
-is never removed; a child that was already started is never reported as unstarted. A reviewer is the
+is never removed; a child that was already started is never reported as unstarted. Since #245 the
+same pre-flight also stops when the caller aborts the call signal: the failure is the catalogued
+`cancelled` code (not `spawn-unavailable`) and the message says whether a worker was started, with
+`details.agent:{name, agentId}` when one was. The declared outer `ToolDefinition.timeoutMs` for
+`tower_spawn` is this key plus 60000 ms of activation slack (#246), so a Host timeout policy and the
+internal budget agree; every other tool derives its bound the same way (see
+[tools.md](tools.md#cancellation-and-declared-budgets-245-246)). A reviewer is the
 case that reads oddly but is correct: it borrows the reviewed mission's completed branch worktree for
 its briefing and creates only the detached review checkout, so `details.rollback.worktree` says
 `kept` and the checkout it did create is disposed of by path. A caller that

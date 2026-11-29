@@ -335,6 +335,19 @@ export const ERROR_CODES = {
     nextAction:
       'free space on the volume named in the message (or close the open file handles), confirm the directory is writable, remove any lock record named in the message, then retry the same tool call',
   },
+  // #245: one cancellation contract for every tool. The Host may abort a call
+  // that outlives its turn; the call must stop at a phase boundary and report
+  // which phase it reached, never a generic failure and never a half-written
+  // result. `details` is `{ cancelled: true, tool, phase, elapsedMs, ... }`.
+  cancelled: {
+    description:
+      'The call was cancelled by the Host before it finished; it stopped at the named phase and details reports the phase, the tool and anything it had already written.',
+    trigger:
+      'the Host aborted the call signal while the tool waited in a blocking phase (catalog read, spawn queue, state or git lock, discovery, verify, wait)',
+    retryable: true,
+    nextAction:
+      'retry the same call from a live turn; if details.rollback or details.agent is present, inspect what the cancelled call left behind first',
+  },
   'tool-internal': {
     description: 'An unexpected failure; read the message and the activity log.',
     trigger: 'a bug; read the message and the activity log',
@@ -407,6 +420,46 @@ export class TowerToolError extends Error {
     this.nextAction = nextAction
     this.details = options.details ?? null
   }
+}
+
+/**
+ * #245: the value a cancelled lock wait rejects with. A catalogued cancellation
+ * carried by the signal is rethrown untouched so its tool and phase survive;
+ * anything else (a plain AbortController) becomes a standard AbortError.
+ * @param {any} signal
+ */
+export function lockAbortReason(signal) {
+  const reason = signal?.reason
+  if (reason instanceof TowerToolError) return reason
+  const error = new Error(reason instanceof Error ? reason.message : 'lock wait was cancelled')
+  error.name = 'AbortError'
+  error.cause = reason
+  return error
+}
+
+/**
+ * #245: the two shapes a cancelled wait can throw. The kernel rethrows the
+ * signal's reason, so a caller-driven cancel arrives as an AbortError, while a
+ * tool that aborts with the catalogued error arrives as `cancelled`.
+ * @param {any} error
+ */
+export function isCancellationError(error) {
+  return error?.name === 'AbortError' || (error instanceof TowerToolError && error.code === 'cancelled')
+}
+
+/**
+ * #245: a cancelled lock wait is one catalogued `cancelled`, never
+ * `state-locked` (the lock was never held) and never a bare AbortError.
+ * @param {any} error
+ * @param {{ tool: string, phase: string, startedAt: number }} facts
+ */
+export function cancelledWaitError(error, { tool, phase, startedAt }) {
+  if (error instanceof TowerToolError) return error
+  return new TowerToolError(
+    'cancelled',
+    `${tool} was cancelled while waiting for the ${phase}; it took no lock and wrote nothing`,
+    { cause: error, details: { cancelled: true, tool, phase, elapsedMs: Math.max(0, Date.now() - startedAt) } },
+  )
 }
 
 /** @param {any} error */

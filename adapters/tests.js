@@ -332,7 +332,7 @@ function closeStreams(streams) {
  * `{ exitCode, signal, timedOut, overflow, spawnError, durationMs }`.
  * Tests may inject their own `runner` with the same input/result shape.
  */
-function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPath, shell }) {
+function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPath, shell, signal }) {
   const started = Date.now()
   const stdout = createWriteStream(stdoutPath, { flags: 'w' })
   const stderr = createWriteStream(stderrPath, { flags: 'w' })
@@ -347,19 +347,25 @@ function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPat
     let stderrBytes = 0
     let overflow = false
     let timedOut = false
+    let aborted = false
     let spawnError = null
     let lastCode = null
     let lastSignal = null
 
-    const result = () => ({ exitCode: lastCode, signal: lastSignal, timedOut, overflow, spawnError, durationMs: Date.now() - started })
-    const settle = () => {
+    const result = () => ({ exitCode: lastCode, signal: lastSignal, timedOut, overflow, aborted, spawnError, durationMs: Date.now() - started })
+    const finish = () => {
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
+      if (onAbort) signal?.removeEventListener?.('abort', onAbort)
       closeStreams([stdout, stderr]).then(() => resolve(result()))
     }
+    const settle = () => finish()
+    /** @type {(() => void) | null} */
+    let onAbort = null
     const stop = (reason) => {
       if (reason === 'timeout') timedOut = true
+      else if (reason === 'abort') aborted = true
       else overflow = true
       // F105: the shared helper runs taskkill /T while the pid is still openable
       // and only then falls back to a direct kill, so the discovery shell's
@@ -416,7 +422,32 @@ function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPat
       settle()
     })
     timer = setTimeout(() => stop('timeout'), timeoutMs)
+    // #245: the caller's signal kills the discovery command like a timeout does;
+    // the receipt stays an abort, never a bogus `passed`.
+    if (signal && typeof signal.addEventListener === 'function' && !signal.aborted) {
+      onAbort = () => {
+        if (settled || aborted) return
+        stop('abort')
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    } else if (signal?.aborted) {
+      stop('abort')
+    }
   })
+}
+
+/**
+ * The reason a cancelled run rejects with: the caller's own reason when it is an
+ * Error (a catalogued `cancelled` survives), otherwise a plain AbortError.
+ * @param {any} signal
+ * @returns {Error}
+ */
+function abortFailure(signal) {
+  const reason = signal?.reason
+  if (reason instanceof Error) return reason
+  const error = new Error('test discovery was cancelled')
+  error.name = 'AbortError'
+  return error
 }
 
 async function readFileOrEmpty(file) {
@@ -494,6 +525,8 @@ function normalizeDiscoveryInput(config) {
  * - `runner` replaces the default shell runner (same input/result shape);
  *   used by tests and by callers that already own process execution.
  * - `missionId` only labels the fallback diagnostics path.
+ * - `signal` aborts the running command (the child is killed) and rejects with
+ *   the abort reason; a cancelled discovery never produces a receipt.
  *
  * Invalid call arguments and invalid discovery configurations throw; test
  * failures never throw and are reported in the receipt.
@@ -507,6 +540,7 @@ export async function runDiscovery(options = {}) {
     runner,
     diagnosticsDir,
     missionId,
+    signal,
   } = options
   const startedAt = new Date().toISOString()
 
@@ -550,6 +584,7 @@ export async function runDiscovery(options = {}) {
   const shell = shellSpec()
 
   for (const [index, command] of normalized.commands.entries()) {
+    if (signal?.aborted) throw abortFailure(signal)
     const base = `${String(index + 1).padStart(2, '0')}-${safeSegment(command.id)}`
     const stdoutPath = path.join(dir, `${base}.stdout.log`)
     const stderrPath = path.join(dir, `${base}.stderr.log`)
@@ -565,6 +600,7 @@ export async function runDiscovery(options = {}) {
         stdoutPath,
         stderrPath,
         shell,
+        signal,
       }
       if (runner) {
         result = await runner(payload)
@@ -575,8 +611,12 @@ export async function runDiscovery(options = {}) {
         }
       }
     } catch (error) {
-      result = { exitCode: null, signal: null, timedOut: false, overflow: false, spawnError: error, durationMs: Date.now() - runStarted }
+      result = { exitCode: null, signal: null, timedOut: false, overflow: false, aborted: false, spawnError: error, durationMs: Date.now() - runStarted }
     }
+    // An aborted command has no verdict: the caller was cancelled, so the
+    // receipt must not claim the tests failed (or passed). The reason is
+    // rethrown so a catalogued `cancelled` survives the adapter.
+    if (result.aborted || signal?.aborted) throw abortFailure(signal)
 
     const stdout = await readFileOrEmpty(stdoutPath)
     const stderr = await readFileOrEmpty(stderrPath)
