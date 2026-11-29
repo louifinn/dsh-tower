@@ -587,33 +587,45 @@ the wrapper raises a `TypeError` naming #271 rather than replacing it.
 ### Cancellation and declared budgets (#245, #246)
 
 The Host can abort a started call by aborting the `exec.signal` it passed to the tool. Tower
-honours that signal in the blocking phases that can outlive a turn: the spawn queue wait, the
+honours that signal in every blocking phase that can outlive a turn: the spawn queue wait, the
 catalog read (`tower_interrupt` and spawn pre-flight), the state-lock and git-mutex waits, test
-discovery and `tower_verify` child processes, and the `tower_wait` poll loop. A cancelled call
-stops at that phase and fails with the catalogued `cancelled` code:
+discovery and `tower_verify` child processes, the `tower_wait` poll loop, and a running git
+child (the `tower_merge` merge command and its `pre-merge` hook, whose process tree is killed).
+A cancelled call stops at that phase and fails with the catalogued `cancelled` code:
 `details:{cancelled:true, tool, phase, elapsedMs}` names where it stopped, and `tower_spawn`
 adds `details.rollback` (or, after activation, `details.agent:{name, agentId}` and
-`details.started:true`). It writes nothing after the phase and is safe to retry from a live turn;
-if a spawn reports that the worker WAS started, inspect the roster first and do not reuse the
-name. A duck-typed `{aborted:true}` stub is tolerated for the host test doubles.
+`details.started:true`). A cancelled `tower_merge` adds `details.mergeLanded` and the tip facts:
+when the merge commit already exists the refusal is not a merge failure — running the call again
+reconciles and records it instead of merging twice; when nothing landed the intent is retained
+and the call is safe to retry. Cancellation is never reported as `tool-internal` or as a
+timeout. It writes nothing after the phase and is safe to retry from a live turn; if a spawn
+reports that the worker WAS started, inspect the roster first and do not reuse the name. A
+duck-typed `{aborted:true}` stub is tolerated for the host test doubles.
 
 Every shipped tool also declares an outer `ToolDefinition.timeoutMs` above the internal budget it
 wraps, so a Host timeout policy can stop a call that outlives the turn and report
-`TOOL_TIMEOUT`. The declared bound never adds a second knob: it is derived from the documented
-budget plus a 60 s slack.
+`TOOL_TIMEOUT`. The declared bound never adds a second knob: because the declaration is fixed at
+registration while the repo config and the per-call argument are not, it is a ceiling over every
+accepted value, derived from the documented maximum budget plus a 60 s slack. The per-tower
+config still answers `deadlineFor(name, config)`, and `tower_merge` clamps its effective window
+to the 1800000 ms `mergeWindowMs` ceiling, so a larger `merge.timeoutMs` or `timeoutMs` argument
+is bounded rather than silently surviving the host deadline.
 
-| Tool | Wrapped budget | Declared `timeoutMs` |
+| Tool | Wrapped budget (at its ceiling) | Declared `timeoutMs` |
 |---|---|---|
-| `tower_merge` | `merge.timeoutMs` (default 900000) and the git-mutex budget | 2 × `merge.timeoutMs` + 60000 |
-| `tower_spawn` | `spawn.preflightTimeoutMs` (default 180000) | budget + 60000 |
-| `tower_test`, `tower_complete` | `tests.timeoutMs` (default 60000) | budget + 60000 |
+| `tower_merge` | two 1800000 ms merge windows + the 60000 ms git-lock margin | 3720000 |
+| `tower_spawn` | `spawn.preflightTimeoutMs`, capped at 600000 ms | 660000 |
+| `tower_test`, `tower_complete` | `tests.timeoutMs`, capped at 1800000 ms | 1860000 |
 | `tower_wait` | its 600000 ms cap | 660000 |
-| `tower_verify` | up to 10 checks × 600000 ms | 6060000 |
-| `tower_init`, `tower_rebase`, `tower_review`, `tower_teardown` | `merge.timeoutMs` + git-lock margin | budget + 60000 |
+| `tower_verify` | at most 10 checks × (600000 ms cap + 60000 ms state-lock receipt) | 6660000 |
+| `tower_init`, `tower_rebase`, `tower_review`, `tower_teardown` | the 1800000 ms merge window + the 60000 ms git-lock margin | 1920000 |
 | every other tool | the 60000 ms state-lock ceiling | 120000 |
 
 The table is generated from `host/tool-deadline.js`; adding a tool without a declaration fails
-`tests/cancellation.test.mjs` because the walk covers the whole registered surface.
+`tests/cancellation.test.mjs` because the walk covers the whole registered surface. A non-default
+config changes the config-sensitive answer (the R233 regression pins `merge.timeoutMs: 60000` to
+`240000` — two 60000 ms windows plus the git-lock margin plus the slack), and the declaration
+itself is the ceiling the default walk sees.
 
 ## Failure results
 

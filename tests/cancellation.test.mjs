@@ -11,6 +11,7 @@
 // Assertions match substrings only: messages are `[tower:<code>] ` prefixed.
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -22,15 +23,24 @@ process.env.DSH_HOME = home
 after(() => removeTemp(home))
 
 const { enqueueSpawn, spawnQueueView } = await import('../host/tool-runtime.js')
-const { interruptRosterAgent } = await import('../host/tool-observers.js')
+const { interruptRosterAgent, runMissionDiscovery } = await import('../host/tool-observers.js')
 const { withLock, withGitLock, pathsFor, ensureDir } = await import('../adapters/store.js')
 const { acquireLock } = await import('../adapters/lock.js')
 const {
+  DEADLINE_CEILING_CONFIG,
   TOOL_DEADLINE_RULES,
   deadlineFor,
   declareToolDeadline,
 } = await import('../host/tool-deadline.js')
 const { loadShippedToolSurface } = await import('../scripts/lib/tool-surface.mjs')
+const { registerComponent, __testResetComponentRegistry } = await import('../host/capability-registry.js')
+const { Tower } = await import('../host/tower.js')
+const { TowerToolError } = await import('../domain/errors.js')
+const { registerMergeTool } = await import('../tools/merge.js')
+const { provisionRefusalSafe } = await import('../app/spawn-support.js')
+const { shapeFor } = await import('../domain/shapes/index.js')
+const { MERGE_WINDOW_CEILING_MS } = await import('../app/merge.js')
+const { git: towerGit } = await import('../adapters/git.js')
 
 /** Sleep for a few milliseconds so a poll loop gets a chance to run. */
 function sleep(ms) {
@@ -75,7 +85,8 @@ function assertEveryToolDeclaresDeadline(definitions, names) {
   for (const name of names) {
     const definition = definitions.get(name)
     assert.ok(definition, `${name}: the tool is registered`)
-    const rule = deadlineFor(name, {})
+    // No config means the declaration: the ceiling over every accepted value.
+    const rule = deadlineFor(name)
     assert.ok(rule, `${name}: the deadline table covers the tool`)
     assert.equal(typeof definition.timeoutMs, 'number', `${name}: the ToolDefinition declares timeoutMs`)
     assert.ok(
@@ -183,7 +194,77 @@ test('#246: a declared deadline surfaces TOOL_TIMEOUT instead of outliving the t
   })
 })
 
+test('#246 R233 F5: a declaration is a ceiling over every accepted config and per-call value', () => {
+  // The declaration is computed, not re-documented: a lower repository config
+  // produces a smaller budget, while the registered value stays the ceiling
+  // because the Host snapshots it before any repository is resolved.
+  const lowMerge = deadlineFor('tower_merge', { merge: { timeoutMs: 60000 } })
+  const highMerge = deadlineFor('tower_merge', { merge: { timeoutMs: 1800000 } })
+  assert.equal(lowMerge.budgetMs, 2 * 60000 + 60000, 'config changes the budget (2 x merge.timeoutMs + git-lock margin)')
+  assert.equal(highMerge.budgetMs, 2 * 1800000 + 60000)
+  assert.ok(lowMerge.timeoutMs < highMerge.timeoutMs, 'a non-default config changes the declared value')
+
+  // The registered declaration covers every value a repository or caller may
+  // use: spawn/tests have schema maxima, merge is clamped to the documented cap.
+  const surface = loadShippedToolSurface()
+  try {
+    assert.equal(DEADLINE_CEILING_CONFIG.merge.timeoutMs, MERGE_WINDOW_CEILING_MS, 'the ceiling and the merge clamp agree')
+    assert.equal(surface.definitions.get('tower_spawn').timeoutMs, 600000 + 60000)
+    assert.equal(surface.definitions.get('tower_test').timeoutMs, 1800000 + 60000)
+    assert.equal(surface.definitions.get('tower_complete').timeoutMs, 1800000 + 60000)
+    assert.equal(
+      surface.definitions.get('tower_merge').timeoutMs,
+      2 * 1800000 + 60000 + 60000,
+      'the merge declaration outlasts two maximum windows and the slack',
+    )
+    assert.equal(
+      surface.definitions.get('tower_verify').timeoutMs,
+      10 * (600000 + 60000) + 60000,
+      'each check budget includes its receipt write under the state lock (N233.2)',
+    )
+    for (const [name, definition] of surface.definitions) {
+      const ceiling = deadlineFor(name)
+      assert.equal(definition.timeoutMs, ceiling.timeoutMs, `${name}: registered value is the ceiling`)
+      // The largest accepted config can never outrun its declaration.
+      assert.ok(ceiling.budgetMs + 60000 === definition.timeoutMs)
+      for (const facts of [
+        deadlineFor(name, { spawn: { preflightTimeoutMs: 600000 }, tests: { timeoutMs: 1800000 }, merge: { timeoutMs: 1800000 } }),
+        deadlineFor(name, { spawn: { preflightTimeoutMs: 1000 }, tests: { timeoutMs: 1000 }, merge: { timeoutMs: 1000 } }),
+      ]) {
+        if (!facts) continue
+        assert.ok(facts.timeoutMs <= definition.timeoutMs + 1, `${name}: every accepted config fits the declaration`)
+      }
+    }
+  } finally {
+    surface.dispose()
+  }
+})
+
 // --- #245: cancellation -------------------------------------------------------
+
+test('#245 R233 F1: aborting one git command kills the child and reports cancelled, not timedOut', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-git-cancel-'))
+  git(root, ['init', '-q'])
+  try {
+    const controller = new AbortController()
+    const started = Date.now()
+    // A git alias that sleeps 30s: the abort must kill the child tree instead
+    // of waiting out the 60000ms budget.
+    const pending = towerGit(root, ['-c', 'alias.tower-sleep=!sleep 30', 'tower-sleep'], {
+      timeoutMs: 60000,
+      signal: controller.signal,
+    }).catch((caught) => caught)
+    setTimeout(() => controller.abort(new Error('the caller left while git slept')), 150)
+    const error = await bounded(pending, 8000, 'the aborted git child')
+    assert.ok(error instanceof Error, 'an aborted git command rejects instead of hanging')
+    assert.equal(error.name, 'GitError')
+    assert.equal(error.cancelled, true, 'the error is a cancellation, not a failure')
+    assert.equal(error.timedOut, false, 'a cancelled child is never reported as a timeout')
+    assert.ok(Date.now() - started < 8000, 'the abort settles promptly, not at the 60000ms budget')
+  } finally {
+    removeTemp(root)
+  }
+})
 
 test('#245: a spawn queue wait rejects as cancelled and leaves the queue clean', async () => {
   const key = 'dsh-tower-cancellation-queue'
@@ -301,6 +382,349 @@ test('#245: a cancelled git-mutex wait reports the tool and the git phase', asyn
     assert.equal(ran, false, 'the git mutation never ran')
   } finally {
     await holder.release()
+    removeTemp(root)
+  }
+})
+
+// --- R233 F1: a running git child is cancellable ------------------------------
+
+/** Synchronous git for the merge fixtures. */
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+}
+
+function readState(tower) {
+  return JSON.parse(fs.readFileSync(tower.paths.state, 'utf8'))
+}
+
+/**
+ * Build a repository with one completed, clean-reviewed mission ready to merge.
+ * Mirrors tests/merge-two-phase.test.mjs so the cancellation tests exercise the
+ * real merge use case (state locks, intent, the git child) instead of a stub.
+ */
+async function reviewedMission(prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  git(repo, ['init'])
+  git(repo, ['config', 'core.autocrlf', 'false'])
+  git(repo, ['config', 'user.email', 'tower@test'])
+  git(repo, ['config', 'user.name', 'Tower Test'])
+  fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n')
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-m', 'seed'])
+  const tower = await Tower.open(repo)
+  await tower.init({})
+  await tower.plan({ missions: [{ title: 'Cancellable merge', scope: ['src/**'], tasks: ['write file', 'commit'] }] })
+  const provisioned = await tower.provision({ missionId: 'M1' })
+  const wt = provisioned.worktree.path
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(wt, 'src', 'a.txt'), 'a\n')
+  git(wt, ['add', '-A'])
+  git(wt, ['commit', '-m', 'M1 a'])
+  await tower.mission({ id: 'M1', status: 'active' })
+  await tower.mission({ id: 'M1', task_done: 'write file' })
+  await tower.mission({ id: 'M1', task_done: 'commit' })
+  await tower.recordSpawn({
+    missionId: 'M1',
+    name: 'worker-cancel-merge',
+    role: 'worker',
+    agentId: 'agent-cancel-merge',
+    parentSessionId: 'session-cancel-merge',
+    cwd: wt,
+    branch: provisioned.worktree.branch,
+  })
+  await tower.complete({ missionId: 'M1', agentId: 'agent-cancel-merge', report: 'done' })
+  await tower.submitReview({
+    missionId: 'M1',
+    agentId: 'reviewer-not-in-roster',
+    status: 'clean',
+    merge: 'merge',
+    findings: 'none',
+    decision: 'single in-scope file',
+    actor: { name: 'tower', role: 'tower' },
+    breakGlassReason: 'the cancellation fixture has no independent reviewer',
+  })
+  return { root, repo, tower, wt }
+}
+
+test('#245 R233 F1: an aborted merge child settles as cancelled with mergeLanded:false', async () => {
+  const ctx = await reviewedMission('dsh-tower-merge-cancel-child-')
+  try {
+    const controller = new AbortController()
+    const observedSignals = []
+    const stateLockOptions = []
+    const realGit = ctx.tower.git.bind(ctx.tower)
+    const realStateLock = ctx.tower.withStateLock.bind(ctx.tower)
+    let rejectedByAbort = false
+    ctx.tower.withStateLock = async (fn, options = {}) => {
+      stateLockOptions.push(options)
+      return realStateLock(fn, options)
+    }
+    ctx.tower.git = async (cwd, args, options = {}) => {
+      if (args[0] === 'merge' && args[1] === '--no-ff') {
+        observedSignals.push(options.signal)
+        return await new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            rejectedByAbort = true
+            const error = new Error('git merge was cancelled')
+            error.name = 'GitError'
+            error.cancelled = true
+            reject(error)
+          }
+          if (options.signal?.aborted) {
+            onAbort()
+            return
+          }
+          options.signal?.addEventListener('abort', onAbort, { once: true })
+          // Abort only once the merge child is really running: the fixture's
+          // prepare phase takes longer than a fixed pre-lock timer, and an abort
+          // before the git lock is the lock test, not the child test.
+          setTimeout(() => controller.abort(new Error('the caller left during the merge hook')), 80)
+        })
+      }
+      return realGit(cwd, args, options)
+    }
+
+    const baseTip = git(ctx.repo, ['rev-parse', 'HEAD'])
+    const pending = ctx.tower.merge({ missionId: 'M1', activity: {}, signal: controller.signal })
+    const result = await bounded(pending, 8000, 'the aborted merge child')
+
+    assert.equal(observedSignals[0], controller.signal, 'the caller signal reaches the git child')
+    assert.equal(rejectedByAbort, true, 'the fake child observed the abort')
+    assert.equal(result.cancelled, true, 'the app reports a cancellation marker, not a merge failure')
+    assert.equal(result.phase, 'git')
+    assert.equal(result.mergeLanded, false, 'HEAD is still the base tip')
+    assert.equal(git(ctx.repo, ['rev-parse', 'HEAD']), baseTip, 'no merge commit landed')
+    assert.equal(fs.existsSync(path.join(ctx.repo, '.git', 'MERGE_HEAD')), false, 'the checkout is safe to retry')
+    const state = readState(ctx.tower)
+    assert.equal(state.missions[0].status, 'completed', 'the mission was not marked merged')
+    assert.equal(state.mergeIntent.missionId, 'M1', 'the intent is retained for the retry to reconcile')
+    assert.ok(stateLockOptions.length > 0, 'the merge wrote its intent under the state lock')
+    for (const options of stateLockOptions) {
+      assert.equal(options.signal, controller.signal, 'the state-lock wait carries the caller signal')
+      assert.equal(options.tool, 'tower_merge')
+      assert.equal(options.phase, 'state-lock')
+    }
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+test('#245 R233 F1: a cancel after the merge commit landed reports mergeLanded:true and retry reconciles', async () => {
+  const ctx = await reviewedMission('dsh-tower-merge-cancel-landed-')
+  try {
+    const controller = new AbortController()
+    const realGit = ctx.tower.git.bind(ctx.tower)
+    ctx.tower.git = async (cwd, args, options = {}) => {
+      if (args[0] === 'merge' && args[1] === '--no-ff') {
+        // The merge child creates the commit, then the abort lands before the
+        // adapter can report the child's success.
+        await realGit(cwd, args, options)
+        controller.abort(new Error('the caller left just after the merge commit landed'))
+        const error = new Error('git merge was cancelled after the commit')
+        error.name = 'GitError'
+        error.cancelled = true
+        throw error
+      }
+      return realGit(cwd, args, options)
+    }
+
+    const result = await bounded(
+      ctx.tower.merge({ missionId: 'M1', activity: {}, signal: controller.signal }),
+      8000,
+      'the merge cancelled after landing',
+    )
+    assert.equal(result.cancelled, true)
+    assert.equal(result.mergeLanded, true, 'the merge commit exists')
+    const landed = result.newTip
+    assert.deepEqual(git(ctx.repo, ['rev-list', '--parents', '-n', '1', landed]).split(' ').slice(1).length, 2, 'the landed commit is a merge')
+    let state = readState(ctx.tower)
+    assert.equal(state.missions[0].status, 'completed', 'the cancelled call did not record the merge')
+    assert.equal(state.mergeIntent.missionId, 'M1', 'the intent is retained, so the next call reconciles rather than merging twice')
+
+    const retried = await ctx.tower.merge({ missionId: 'M1', activity: {} })
+    assert.equal(retried.ok, true, JSON.stringify(retried))
+    assert.equal(retried.reconciled, true)
+    assert.equal(git(ctx.repo, ['rev-parse', 'HEAD']), landed, 'the retry must not create a second merge commit')
+    state = readState(ctx.tower)
+    assert.equal(state.missions[0].status, 'merged')
+    assert.equal(state.missions[0].mergedCommit, landed)
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+test('#245 R233 F1: the merge tool surfaces the cancelled child with a mergeLanded nextAction', async () => {
+  let definition
+  const fakeTower = {
+    merge: async () => ({
+      cancelled: true,
+      phase: 'git',
+      mergeLanded: true,
+      newTip: 'a'.repeat(40),
+      branchTip: 'b'.repeat(40),
+      baseTip: 'c'.repeat(40),
+      cleanup: 'none',
+    }),
+  }
+  registerMergeTool({}, {
+    define: (_ctx, value) => {
+      definition = value
+    },
+    openTower: async () => fakeTower,
+    actorFor: async () => ({ name: 'tower', role: 'tower' }),
+    requireTowerActor: () => {},
+    observeActivity: async () => ({ activity: {}, parentStatus: {} }),
+  })
+  const exec = { signal: new AbortController().signal }
+  await assert.rejects(definition.execute({ missionId: 'M1' }, exec), (error) => {
+    assert.equal(error.code, 'cancelled')
+    assert.equal(error.details.cancelled, true)
+    assert.equal(error.details.tool, 'tower_merge')
+    assert.equal(error.details.phase, 'git')
+    assert.equal(error.details.mergeLanded, true)
+    assert.equal(error.details.newTip, 'a'.repeat(40))
+    assert.match(String(error.nextAction), /reconcil/i)
+    assert.match(String(error.nextAction), /do not treat this as a failed merge/)
+    return true
+  })
+
+  fakeTower.merge = async () => ({ cancelled: true, phase: 'git', mergeLanded: false, newTip: 'c'.repeat(40), branchTip: 'b'.repeat(40), baseTip: 'c'.repeat(40), cleanup: 'aborted' })
+  await assert.rejects(definition.execute({ missionId: 'M1' }, exec), (error) => {
+    assert.equal(error.code, 'cancelled')
+    assert.equal(error.details.mergeLanded, false)
+    assert.match(String(error.nextAction), /nothing landed/)
+    return true
+  })
+})
+
+// --- R233 F2/F4: discovery cancellation is catalogued and writes no receipt ---
+
+/** A package.json whose discovery command stays alive until it is killed. */
+function hangDiscoveryPackage() {
+  const command = `"${process.execPath}" -e "setTimeout(() => {}, 30000)"`
+  return JSON.stringify({
+    tower: { testDiscovery: { version: 1, commands: [{ id: 'hang', command, format: 'node-tap', minCount: 0 }] } },
+  })
+}
+
+function discoveryWorktree(prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const wt = path.join(root, 'wt')
+  fs.mkdirSync(wt)
+  fs.writeFileSync(path.join(wt, 'package.json'), hangDiscoveryPackage())
+  return { root, wt }
+}
+
+function fakeDiscoveryTower(root, receipts) {
+  return {
+    config: { tests: { admission: 'spawn', timeoutMs: 60000, maxBytes: 16 * 1024 * 1024 } },
+    paths: { dir: path.join(root, 'diag') },
+    async recordTestRun(input) {
+      receipts.push(input)
+      return { id: `run-${receipts.length}`, ...input }
+    },
+  }
+}
+
+test('#245 R233 F2: an aborted discovery is cancelled, never tool-internal, and records no receipt', async () => {
+  const { root, wt } = discoveryWorktree('dsh-tower-discovery-cancel-')
+  const receipts = []
+  registerComponent('tower-tests')
+  try {
+    const tower = fakeDiscoveryTower(root, receipts)
+    const controller = new AbortController()
+    const pending = runMissionDiscovery(tower, { id: 'M1', worktree: { path: wt } }, {
+      signal: controller.signal,
+      tool: 'tower_test',
+    })
+    setTimeout(() => controller.abort(new Error('the Host left during discovery')), 300)
+    const error = await bounded(pending.catch((caught) => caught), 10000, 'the cancelled discovery')
+    assert.ok(error instanceof Error, 'a cancelled discovery rejects instead of hanging')
+    assert.equal(error.code, 'cancelled', `the refusal is the catalogue code (saw ${error.code}: ${error.message})`)
+    assert.notEqual(error.code, 'tool-internal')
+    assert.equal(error.details?.cancelled, true)
+    assert.equal(error.details?.tool, 'tower_test')
+    assert.equal(error.details?.phase, 'discovery')
+    assert.deepEqual(receipts, [], 'a cancelled discovery records no test receipt')
+  } finally {
+    __testResetComponentRegistry()
+    removeTemp(root)
+  }
+})
+
+test('#245 R233 F4: the spawn pre-flight gives discovery its signal and records no receipt', async () => {
+  const { root, wt } = discoveryWorktree('dsh-tower-spawn-discovery-cancel-')
+  const receipts = []
+  registerComponent('tower-tests')
+  try {
+    const tower = fakeDiscoveryTower(root, receipts)
+    Object.assign(tower, {
+      root,
+      async provision() {
+        return {
+          mission: { id: 'M1', kind: 'build', title: 'cancelled spawn', scope: [], tasks: [], status: 'active', worktree: { path: wt, branch: 'cancel/merge' } },
+          worktree: { path: wt, branch: 'cancel/merge', baseCommit: null },
+          cwd: wt,
+          created: false,
+          provisioning: 'shared',
+        }
+      },
+      async withStateLock(fn) {
+        return fn({}, { token: 'test-lock' })
+      },
+      async load() {
+        return { roster: [], revision: 1 }
+      },
+      async writeState() {},
+      async appendActivity() {},
+      async recordSpawnOutcome() {},
+    })
+    const controller = new AbortController()
+    const observed = []
+    const input = {
+      name: 'worker-cancel-spawn',
+      missionId: 'M1',
+      context: {
+        mission: { id: 'M1', kind: 'build', title: 'cancelled spawn', scope: [], tasks: [], status: 'active' },
+        deps: [],
+        reviews: [],
+        findings: [],
+      },
+      role: 'worker',
+      args: {},
+      model: null,
+      shape: shapeFor('build'),
+      signal: controller.signal,
+      assertLive() {},
+      reach() {},
+      buildAgentOptions: () => ({}),
+      isSpawnAdmission: (admission) => admission === 'spawn',
+      runMissionDiscovery: async (handle, mission, options) => {
+        observed.push(options)
+        return runMissionDiscovery(handle, mission, options)
+      },
+    }
+    const pending = provisionRefusalSafe(tower, input)
+    setTimeout(() => {
+      // The pre-flight's own cancellation: withSpawnDeadline aborts it with the
+      // exact catalogued error the caller sees, so refusalFromSignal recognizes
+      // this run as refused (not a real discovery failure).
+      controller.abort(new TowerToolError('cancelled', 'tower_spawn was cancelled during pre-flight in phase discovery', {
+        details: { cancelled: true, tool: 'tower_spawn', phase: 'discovery', elapsedMs: 1 },
+      }))
+    }, 400)
+    const error = await bounded(pending.catch((caught) => caught), 12000, 'the cancelled spawn pre-flight')
+    assert.equal(observed.length, 1, 'the pre-flight ran discovery exactly once')
+    assert.equal(observed[0].signal, controller.signal, 'the pre-flight forwards its own signal to discovery')
+    assert.equal(observed[0].tool, 'tower_spawn')
+    assert.equal(error.code, 'cancelled', `the refusal is catalogued (saw ${error.code}: ${error.message})`)
+    assert.equal(error.details?.phase, 'discovery')
+    assert.ok(error.details?.rollback, 'the refusal reports what the pre-flight released')
+    assert.deepEqual(receipts, [], 'a cancelled spawn records no test receipt')
+  } finally {
+    __testResetComponentRegistry()
     removeTemp(root)
   }
 })

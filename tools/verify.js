@@ -20,7 +20,7 @@ import {
   VERIFY_MIN_TIMEOUT_MS,
   VerifyInput,
 } from '../domain/contracts/tool-inputs/verify.js'
-import { assertNotCancelled } from '../host/tool-deadline.js'
+import { asCancelled, assertNotCancelled, cancelledError } from '../host/tool-deadline.js'
 
 const WHITELIST =
   'tower_verify only runs the fixed read-only whitelist: {kind:"tests", files:["tests/<name>.test.mjs"]}, {kind:"tsc"}, or {kind:"shards", batch:1}'
@@ -113,9 +113,22 @@ export function registerVerifyTool(ctx, deps) {
       const startedAt = Date.now()
       const cancelled = { tool: 'tower_verify', phase: 'verify', startedAt }
       assertNotCancelled(exec?.signal, cancelled)
-      const results = await runVerification({ worktreePath: worktree.path, checks, timeoutMs, signal: exec?.signal })
+      let results
+      try {
+        results = await runVerification({ worktreePath: worktree.path, checks, timeoutMs, signal: exec?.signal })
+      } catch (error) {
+        // #245 R233 F2: a child that aborted and escaped its own status array
+        // must still surface as `cancelled`, never as an unexpected failure.
+        throw asCancelled(error, cancelled)
+      }
       assertNotCancelled(exec?.signal, cancelled)
-      if (results.some((result) => result.status === 'cancelled')) throw new TowerToolError('cancelled', 'tower_verify was cancelled while a check was running; no receipt was recorded', { details: { cancelled: true, tool: 'tower_verify', phase: 'verify', elapsedMs: Date.now() - startedAt, checks: results.map((result) => result.check) } })
+      if (results.some((result) => result.status === 'cancelled')) {
+        throw cancelledError({
+          ...cancelled,
+          details: { checks: results.map((result) => result.check) },
+          message: 'tower_verify was cancelled while a check was running; no receipt was recorded',
+        })
+      }
       const checksOut = []
       for (const result of results) {
         const stored = await tower.recordTestRun({

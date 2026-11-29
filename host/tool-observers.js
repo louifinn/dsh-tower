@@ -15,7 +15,7 @@ import { readOwnership } from './ownership.js'
 import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapters/tests.js'
 import { fsp } from '../adapters/store-fs.js'
 import { componentEnabled, disabledReason } from './capability-registry.js'
-import { assertNotCancelled } from './tool-deadline.js'
+import { asCancelled, assertNotCancelled, cancelledError, isCancelled } from './tool-deadline.js'
 
 // #239: how many parent catalogs observeActivity reads at once. One parent read
 // validates against its whole session log (seconds to tens of seconds on a
@@ -72,7 +72,14 @@ export async function interruptRosterAgent(ctx, tower, exec, input) {
   // #245: the catalog read is a blocking phase. The caller's signal decides how
   // long it may run; a stale read must not be followed by an interrupt write.
   const cancelled = { tool: 'tower_interrupt', phase: 'catalog', startedAt }
-  const { activity } = await observeActivity(ctx, tower, { signal: exec?.signal })
+  let observed
+  try {
+    observed = await observeActivity(ctx, tower, { signal: exec?.signal })
+  } catch (error) {
+    if (isCancelled(exec?.signal)) throw cancelledError({ ...cancelled, reason: error })
+    throw asCancelled(error, cancelled)
+  }
+  const { activity } = observed
   assertNotCancelled(exec?.signal, cancelled)
   const previousActivity = activity[entry.agentId] ?? ROSTER_ACTIVITY.unknown
   if (!isRunningActivity(previousActivity)) {
@@ -126,17 +133,28 @@ export async function runMissionDiscovery(tower, mission, options = {}) {
   if (!normalized.ok) {
     throw new TowerToolError('invalid-argument', `invalid tower.testDiscovery: ${normalized.error}`)
   }
-  const receipt = await runDiscovery({
-    worktreePath,
-    config: read.config,
-    timeoutMs: Number(testsConfig.timeoutMs) || 60000,
-    maxBytes: Number(testsConfig.maxBytes) || 16 * 1024 * 1024,
-    missionId: mission.id,
-    diagnosticsDir: path.join(tower.paths.dir, 'test-runs', `${mission.id}-${Date.now()}`),
-    signal,
-  })
-  // The adapter rejects on abort after killing the child; this also covers a
-  // duck-typed `{ aborted }` signal that no listener can observe.
+  let receipt
+  try {
+    receipt = await runDiscovery({
+      worktreePath,
+      config: read.config,
+      timeoutMs: Number(testsConfig.timeoutMs) || 60000,
+      maxBytes: Number(testsConfig.maxBytes) || 16 * 1024 * 1024,
+      missionId: mission.id,
+      diagnosticsDir: path.join(tower.paths.dir, 'test-runs', `${mission.id}-${Date.now()}`),
+      signal,
+    })
+  } catch (error) {
+    // #245 R233 F2: the adapter kills the child and rethrows the abort reason
+    // (which may be a plain Host Error). The phase is known here, so the caller
+    // gets the catalogued `cancelled` instead of `tool-internal`. A duck-typed
+    // `{ aborted }` stub that raised something else still classifies through
+    // the aborted fact.
+    if (isCancelled(signal)) throw cancelledError({ ...cancelled, reason: error })
+    throw asCancelled(error, cancelled)
+  }
+  // A listenable signal is asserted too: the child may have closed without the
+  // adapter observing the abort, and a receipt must never follow a cancellation.
   assertNotCancelled(signal, cancelled)
   const stored = await tower.recordTestRun({ missionId: mission.id, receipt })
   // #149 W4: the recorded receipt is the only evidence shape. Consumers read it

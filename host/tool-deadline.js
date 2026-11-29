@@ -26,7 +26,6 @@ import { GIT_LOCK_MARGIN_MS, DEFAULT_MERGE_TIMEOUT_MS } from '../domain/lockBudg
 import { DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS } from '../domain/config/schema.js'
 import { VERIFY_MAX_CHECKS, VERIFY_MAX_TIMEOUT_MS } from '../domain/contracts/tool-inputs/verify.js'
 import { WAIT_MAX_TIMEOUT_MS } from '../domain/contracts/tool-inputs/wait.js'
-import { runtimeConfig } from './config.js'
 
 /**
  * Headroom over the wrapped internal budget. A tool that legitimately spends
@@ -38,27 +37,69 @@ import { runtimeConfig } from './config.js'
 export const TOOL_DEADLINE_SLACK_MS = 60000
 
 /** The state lock's schema ceiling (`mode.lockTimeoutMs` max is 60000). */
-const STATE_LOCK_BUDGET_MS = 60000
+export const STATE_LOCK_BUDGET_MS = 60000
 
-/** #237: the spawn pre-flight's own default; a repo may raise it. */
+/**
+ * The largest value every accepted config key / per-call argument can name.
+ * These are the schema maxima (`domain/config/schema.js`) plus the documented
+ * per-call merge cap (`docs/faq.md`): `merge.timeoutMs` itself has no schema
+ * maximum, so the cap is the number the tool documents.
+ *
+ * Why maxima and not the resolved config: `ToolDefinition.timeoutMs` is fixed
+ * once at registration, while the repository config is resolved per call. A
+ * declaration derived from the profile-only config would be cut short by a
+ * repository that raised one of these keys, so the declared value is the
+ * ceiling over every value a call can legitimately use. `app/merge.js` clamps
+ * the effective merge window to `mergeWindowMs` for the same reason.
+ * @type {Readonly<{ stateLockMs: number, spawnPreflightMs: number, testsTimeoutMs: number, mergeWindowMs: number }>}
+ */
+export const TOOL_DEADLINE_MAXIMUMS = Object.freeze({
+  stateLockMs: STATE_LOCK_BUDGET_MS,
+  spawnPreflightMs: 600000,
+  testsTimeoutMs: 1800000,
+  mergeWindowMs: 1800000,
+})
+
+/**
+ * The config whose budgets define a declaration: every key at its accepted
+ * maximum. `deadlineFor(name)` with no argument uses it, so registration and
+ * the docs table are the ceiling; an explicit config answers the budget a
+ * particular repository would actually spend.
+ */
+export const DEADLINE_CEILING_CONFIG = Object.freeze({
+  mode: { lockTimeoutMs: TOOL_DEADLINE_MAXIMUMS.stateLockMs },
+  spawn: { preflightTimeoutMs: TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs },
+  tests: { timeoutMs: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs },
+  merge: { timeoutMs: TOOL_DEADLINE_MAXIMUMS.mergeWindowMs },
+})
+
+/** #237: the spawn pre-flight's own budget; a repo may raise it to the cap. */
 const spawnBudget = (config) =>
-  positive(config?.spawn?.preflightTimeoutMs, DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS)
+  Math.min(
+    positive(config?.spawn?.preflightTimeoutMs, DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS),
+    TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs,
+  )
 
 /** Test discovery's per-command budget (`tests.timeoutMs`, max 1800000). */
-const testsBudget = (config) => positive(config?.tests?.timeoutMs, 60000)
+const testsBudget = (config) =>
+  Math.min(positive(config?.tests?.timeoutMs, 60000), TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs)
+
+/** One merge window: config, clamped to the documented per-call cap. */
+const mergeWindow = (config) =>
+  Math.min(positive(config?.merge?.timeoutMs, DEFAULT_MERGE_TIMEOUT_MS), TOOL_DEADLINE_MAXIMUMS.mergeWindowMs)
 
 /** A merge may wait for the git mutex and then run the merge itself. */
-const mergeBudget = (config) => {
-  const merge = positive(config?.merge?.timeoutMs, DEFAULT_MERGE_TIMEOUT_MS)
-  return merge * 2 + GIT_LOCK_MARGIN_MS
-}
+const mergeBudget = (config) => mergeWindow(config) * 2 + GIT_LOCK_MARGIN_MS
 
 /** Any tool that takes the git mutex can wait for a whole merge window. */
-const gitMutexBudget = (config) =>
-  positive(config?.merge?.timeoutMs, DEFAULT_MERGE_TIMEOUT_MS) + GIT_LOCK_MARGIN_MS
+const gitMutexBudget = (config) => mergeWindow(config) + GIT_LOCK_MARGIN_MS
 
-/** `tower_verify` runs at most `VERIFY_MAX_CHECKS` checks at the per-check cap. */
-const verifyBudget = () => VERIFY_MAX_CHECKS * VERIFY_MAX_TIMEOUT_MS
+/**
+ * `tower_verify` runs at most `VERIFY_MAX_CHECKS` checks at the per-check cap,
+ * and records each receipt under the state lock before starting the next one
+ * (N233.2): the write is part of the sequential budget, not slack.
+ */
+const verifyBudget = () => VERIFY_MAX_CHECKS * (VERIFY_MAX_TIMEOUT_MS + STATE_LOCK_BUDGET_MS)
 
 /**
  * One rule per registered tool. `budget` is the longest legitimate internal
@@ -72,28 +113,28 @@ export const TOOL_DEADLINE_RULES = Object.freeze({
   tower_batch: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_complete: {
     budget: (config) => Math.max(testsBudget(config), STATE_LOCK_BUDGET_MS),
-    source: 'tests.timeoutMs (discovery admission) plus the state lock',
+    source: 'tests.timeoutMs at its 1800000ms ceiling (discovery admission) plus the state lock',
   },
   tower_finding: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_import: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_inbox: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state read plus the inbox scan' },
-  tower_init: { budget: gitMutexBudget, source: 'git mutex wait over a merge window (merge.timeoutMs + 60000ms)' },
+  tower_init: { budget: gitMutexBudget, source: 'git mutex wait over the maximum merge window (1800000ms + 60000ms)' },
   tower_inspect: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state read plus one catalog observation' },
   tower_interrupt: { budget: () => STATE_LOCK_BUDGET_MS, source: 'catalog read plus the state lock' },
-  tower_merge: { budget: mergeBudget, source: 'two merge.timeoutMs windows (git mutex wait + the merge child)' },
+  tower_merge: { budget: mergeBudget, source: 'two maximum merge windows (git mutex wait + the merge child)' },
   tower_mission: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_mode: { budget: () => STATE_LOCK_BUDGET_MS, source: 'mode store plus ownership read' },
   tower_plan: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
-  tower_rebase: { budget: gitMutexBudget, source: 'git mutex wait over a merge window (merge.timeoutMs + 60000ms)' },
+  tower_rebase: { budget: gitMutexBudget, source: 'git mutex wait over the maximum merge window (1800000ms + 60000ms)' },
   tower_recover: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state and workspace lock recovery' },
   tower_reload: { budget: () => STATE_LOCK_BUDGET_MS, source: 'HMR reconcile' },
   tower_resource: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_review: { budget: gitMutexBudget, source: 'review checkout under the git mutex' },
   tower_send: { budget: () => STATE_LOCK_BUDGET_MS, source: 'subagent delivery plus the state lock' },
-  tower_spawn: { budget: spawnBudget, source: 'spawn.preflightTimeoutMs (the whole pre-flight)' },
-  tower_teardown: { budget: gitMutexBudget, source: 'git mutex wait over a merge window (merge.timeoutMs + 60000ms)' },
-  tower_test: { budget: testsBudget, source: 'tests.timeoutMs (one discovery command)' },
-  tower_verify: { budget: verifyBudget, source: `${VERIFY_MAX_CHECKS} checks x ${VERIFY_MAX_TIMEOUT_MS}ms per-check cap` },
+  tower_spawn: { budget: spawnBudget, source: 'spawn.preflightTimeoutMs at its 600000ms ceiling (the whole pre-flight)' },
+  tower_teardown: { budget: gitMutexBudget, source: 'git mutex wait over the maximum merge window (1800000ms + 60000ms)' },
+  tower_test: { budget: testsBudget, source: 'tests.timeoutMs at its 1800000ms ceiling (one discovery command)' },
+  tower_verify: { budget: verifyBudget, source: `${VERIFY_MAX_CHECKS} checks x (${VERIFY_MAX_TIMEOUT_MS}ms cap + the state-lock receipt)` },
   tower_wait: { budget: () => WAIT_MAX_TIMEOUT_MS, source: 'WAIT_MAX_TIMEOUT_MS (600000ms) plus the poll tail' },
 })
 
@@ -105,11 +146,16 @@ function positive(value, fallback) {
 
 /**
  * The declared deadline for one tool, derived from its wrapped budget.
+ *
+ * No config means "the declaration": the ceiling config, so the registered
+ * `ToolDefinition.timeoutMs` outlasts every repository and per-call value. Pass
+ * an explicit config to ask what one repository would actually spend — that is
+ * what the F5 regression test does.
  * @param {string} name
- * @param {any} [config]
+ * @param {any} [config] defaults to {@link DEADLINE_CEILING_CONFIG}
  * @returns {{ name: string, budgetMs: number, timeoutMs: number, source: string } | null}
  */
-export function deadlineFor(name, config = runtimeConfig()) {
+export function deadlineFor(name, config = DEADLINE_CEILING_CONFIG) {
   const rule = TOOL_DEADLINE_RULES[name]
   if (!rule) return null
   const budgetMs = Math.max(1, Math.ceil(rule.budget(config)))
@@ -126,7 +172,7 @@ export function deadlineFor(name, config = runtimeConfig()) {
  * @param {any} [config]
  * @returns {T}
  */
-export function declareToolDeadline(definition, config = runtimeConfig()) {
+export function declareToolDeadline(definition, config = DEADLINE_CEILING_CONFIG) {
   const name = definition && typeof definition.name === 'string' ? definition.name : ''
   const facts = deadlineFor(name, config)
   return facts ? { ...definition, timeoutMs: facts.timeoutMs } : definition
@@ -138,7 +184,7 @@ export function declareToolDeadline(definition, config = runtimeConfig()) {
  * @param {any} [config]
  * @returns {Record<string, { budgetMs: number, timeoutMs: number, source: string }>}
  */
-export function toolDeadlineTable(config = runtimeConfig()) {
+export function toolDeadlineTable(config = DEADLINE_CEILING_CONFIG) {
   /** @type {Record<string, any>} */
   const table = {}
   for (const name of Object.keys(TOOL_DEADLINE_RULES)) {
@@ -181,10 +227,11 @@ export function isListenable(signal) {
  *   details?: Record<string, unknown> | null,
  *   reason?: unknown,
  *   message?: string,
+ *   nextAction?: string,
  * }} facts
  * @returns {TowerToolError}
  */
-export function cancelledError({ tool, phase, startedAt, details, reason, message }) {
+export function cancelledError({ tool, phase, startedAt, details, reason, message, nextAction }) {
   const start = typeof startedAt === 'number' && Number.isFinite(startedAt) ? startedAt : Date.now()
   const elapsedMs = Math.max(0, Date.now() - start)
   const bag = { cancelled: true, tool, phase, elapsedMs, ...(details ?? {}) }
@@ -193,7 +240,7 @@ export function cancelledError({ tool, phase, startedAt, details, reason, messag
     typeof message === 'string' && message.length > 0
       ? message
       : `${tool} was cancelled in phase ${phase} after ${elapsedMs}ms; it stopped there, changed nothing further, and details.rollback reports anything it had already written`,
-    { cause: reason, details: bag },
+    { cause: reason, details: bag, ...(typeof nextAction === 'string' && nextAction.length > 0 ? { nextAction } : {}) },
   )
 }
 
@@ -207,6 +254,28 @@ export function assertNotCancelled(signal, facts) {
     const reason = signal?.reason
     throw cancelledError({ ...facts, reason })
   }
+}
+
+/**
+ * The one classifier for an error that came out of a cancellable child process
+ * or a host await (#245 R233 F2): a raw `AbortError`, an aborted child, or a
+ * `cancelled` value becomes the catalogued `cancelled` with the tool and phase
+ * that were running; anything else is returned untouched so its own
+ * classification survives.
+ *
+ * This exists because the hope that no abort would escape the phase boundary
+ * was wrong: `adapters/tests.js` rethrows the signal's reason, and the Host may
+ * abort with a plain Error, which used to reach the model as `tool-internal`.
+ * @param {any} error
+ * @param {{ tool: string, phase: string, startedAt?: number, details?: Record<string, unknown> | null }} facts
+ * @returns {any}
+ */
+export function asCancelled(error, facts) {
+  if (error instanceof TowerToolError) return error
+  if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || error?.cancelled === true) {
+    return cancelledError({ ...facts, reason: error, details: error?.details ?? null })
+  }
+  return error
 }
 
 /**

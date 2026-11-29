@@ -437,16 +437,22 @@ function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPat
 }
 
 /**
- * The reason a cancelled run rejects with: the caller's own reason when it is an
- * Error (a catalogued `cancelled` survives), otherwise a plain AbortError.
+ * The reason a cancelled run rejects with: a catalogued cancellation survives
+ * with its tool/phase facts, and anything else becomes an AbortError.
+ *
+ * #245 R233 F2: the old version returned *any* Error reason, so a Host that
+ * aborts with a plain Error reached classification as `tool-internal`. Only a
+ * `TowerToolError` carries information worth preserving; the abort fact itself
+ * must keep its own shape.
  * @param {any} signal
  * @returns {Error}
  */
 function abortFailure(signal) {
   const reason = signal?.reason
-  if (reason instanceof Error) return reason
+  if (reason instanceof TowerToolError) return reason
   const error = new Error('test discovery was cancelled')
   error.name = 'AbortError'
+  if (reason !== undefined) error.cause = reason
   return error
 }
 

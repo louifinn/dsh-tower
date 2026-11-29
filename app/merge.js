@@ -60,11 +60,11 @@ import { changedPaths, dirtyPaths } from './gate.js'
 // reports the same retryable stale-base the previous revision policy produced.
 const PREPARE_ATTEMPTS = 3
 
-
-
-
-
-
+// #246 F5: the largest merge window a call may use. Neither `merge.timeoutMs`
+// nor `tower_merge.timeoutMs` has a schema maximum, so the declared Host
+// deadline is a ceiling over this documented per-call cap and the effective
+// window is clamped to it here (a larger window would be cut mid-merge).
+export const MERGE_WINDOW_CEILING_MS = 1800000
 
 /**
  * Unlocked observation half of `reconcileMergeIntent`: decide from Git whether
@@ -366,7 +366,7 @@ async function prepareFromState(tower, input, deps) {
     gateTip: gate.branchTip ?? branchTip,
     changedFiles: gate.changedFiles ?? [],
     ...(gate.baseSource ? { baseSource: gate.baseSource } : {}),
-    timeoutMs: mergeTimeoutMs(input.timeoutMs, tower.config),
+    timeoutMs: Math.min(mergeTimeoutMs(input.timeoutMs, tower.config), MERGE_WINDOW_CEILING_MS),
     maxBuffer: tower.config.merge.maxBufferBytes || MERGE_MAX_BUFFER,
   }
 }
@@ -393,7 +393,9 @@ function baseFallbackWarning(resolution) {
  * A crash between the merge commit and the outcome write is reconciled by the
  * next tower_merge/preflight instead of leaving an unexplained base tip.
  */
-async function recordMergeIntent(tower, plan) {
+async function recordMergeIntent(tower, plan, signal) {
+  // #245 F3: the intent write is a state-lock wait like any other; the caller's
+  // signal ends it as `cancelled` instead of after mode.lockTimeoutMs.
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     // State revision policy: the plan was built from `plan.stateRevision`; a
@@ -430,14 +432,19 @@ async function recordMergeIntent(tower, plan) {
     state.updatedAt = now
     await tower.writeState(state, held)
     return { intent: state.mergeIntent, intentRevision: state.revision }
-  })
+  }, { signal, tool: 'tower_merge', phase: 'state-lock' })
 }
 
 /**
  * Phase 2: run the exact captured merge and its failure cleanup. No state lock
  * is held here; `withGitLock` serializes this against other Tower git mutations.
+ *
+ * #245 R233 F1: `signal` reaches the git child, and its adapter kills the child
+ * tree (the merge *and* a running pre-merge hook). An aborted child is not a
+ * merge failure: HEAD and its parents are still read and the outcome says
+ * whether it landed; `mergeLanded:false` runs the abort/restore cleanup.
  */
-async function runMergeGit(tower, plan, intent, deps) {
+async function runMergeGit(tower, plan, intent, deps, signal) {
   const { describeGitFailure, commitParents, removeStaleGitLocks } = deps
   // Snapshot local work before Git runs. Anything dirty now is the operator's
   // and must survive; only paths that were clean and then changed by a failed
@@ -450,7 +457,7 @@ async function runMergeGit(tower, plan, intent, deps) {
     await tower.git(
       tower.root,
       ['merge', '--no-ff', intent.branchTip, '-m', `tower: merge ${plan.missionId} — ${plan.missionTitle}`],
-      { timeoutMs: plan.timeoutMs, maxBuffer: plan.maxBuffer },
+      { timeoutMs: plan.timeoutMs, maxBuffer: plan.maxBuffer, signal },
     )
   } catch (error) {
     failure = error
@@ -460,6 +467,17 @@ async function runMergeGit(tower, plan, intent, deps) {
   const parents = await commitParents(tower, tower.root, newTip)
   const expectedShape = isExpectedMergeShape(parents, intent.baseTip, intent.branchTip)
   const warnings = []
+  const cancelled =
+    failure !== null && (failure.cancelled === true || failure.name === 'AbortError' || failure.code === 'ABORT_ERR')
+
+  // The merge commit already exists, so killing the child changed nothing about
+  // the result; report the cancel and leave the commit for the next call.
+  if (cancelled && expectedShape) {
+    return {
+      kind: 'cancelled', mergeLanded: true, newTip, parents, cleanup: 'none', warnings,
+      detail: describeGitFailure(failure).slice(0, 2000),
+    }
+  }
 
   if (failure && expectedShape) {
     warnings.push(
@@ -558,6 +576,15 @@ async function runMergeGit(tower, plan, intent, deps) {
         if (cleanup === 'none') cleanup = 'manual-required'
       }
     }
+    // A cancelled merge that created no commit: the cleanup above aborted the
+    // in-progress merge and restored only merge-owned paths, so the recorded
+    // intent can be safely retried. Report that nothing landed.
+    if (cancelled) {
+      return {
+        kind: 'cancelled', mergeLanded: false, newTip, parents, cleanup, warnings,
+        detail: describeGitFailure(failure).slice(0, 2000),
+      }
+    }
     return {
       kind: mergeFailureKind(conflict),
       detail: describeGitFailure(failure).slice(0, 2000),
@@ -574,7 +601,7 @@ async function runMergeGit(tower, plan, intent, deps) {
 }
 
 /** Phase 3: apply the observed outcome under a short state lock. */
-async function commitMerge(tower, plan, recorded, outcome) {
+async function commitMerge(tower, plan, recorded, outcome, signal) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const mission = state.missions.find((entry) => entry.id === plan.missionId)
@@ -706,7 +733,7 @@ async function commitMerge(tower, plan, recorded, outcome) {
       cleanup: outcome.cleanup,
       warnings: outcome.warnings,
     })
-  })
+  }, { signal, tool: 'tower_merge', phase: 'state-lock' })
 }
 
 export async function merge(tower, input, deps) {
@@ -733,9 +760,9 @@ export async function merge(tower, input, deps) {
       if (overwritten.length > 0) {
         return { result: dirtyCheckoutResult(plan.missionId, overwritten, tower.root) }
       }
-      const recorded = await recordMergeIntent(tower, plan)
+      const recorded = await recordMergeIntent(tower, plan, input.signal)
       if (recorded.result) return recorded
-      const outcome = await runMergeGit(tower, plan, recorded.intent, deps)
+      const outcome = await runMergeGit(tower, plan, recorded.intent, deps, input.signal)
       return { recorded, outcome }
     },
     // The merge itself may hold the mutex for plan.timeoutMs (#93). #245: a
@@ -745,5 +772,18 @@ export async function merge(tower, input, deps) {
   )
   if (acted.result) return acted.result
 
-  return commitMerge(tower, plan, acted.recorded, acted.outcome)
+  // #245 R233 F1: the merge child was aborted. No mission state is written and
+  // the intent recorded in phase 2 stays for the next tower_merge to reconcile.
+  // The marker is translated into the catalogued `cancelled` at the tool
+  // boundary, where the nextAction can branch on whether the commit exists.
+  if (acted.outcome.kind === 'cancelled') {
+    return {
+      cancelled: true, phase: 'git', mergeLanded: acted.outcome.mergeLanded === true,
+      newTip: acted.outcome.newTip, baseTip: acted.recorded.intent.baseTip,
+      branchTip: acted.recorded.intent.branchTip, cleanup: acted.outcome.cleanup,
+      detail: acted.outcome.detail, warnings: acted.outcome.warnings ?? [], intentRetained: true,
+    }
+  }
+
+  return commitMerge(tower, plan, acted.recorded, acted.outcome, input.signal)
 }

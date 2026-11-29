@@ -232,7 +232,7 @@ async function disposeReviewCheckout(tower, review, { name, missionId }) {
  *   assertLive: (phase: string) => void, reach: (phase: string) => void,
  *   buildAgentOptions: (model: any) => Record<string, unknown>,
  *   isSpawnAdmission: (admission: any) => boolean,
- *   runMissionDiscovery: (tower: any, mission: any) => Promise<any>,
+ *   runMissionDiscovery: (tower: any, mission: any, options?: any) => Promise<any>,
  * }} input
  */
 export async function provisionRefusalSafe(tower, input) {
@@ -253,7 +253,13 @@ export async function provisionRefusalSafe(tower, input) {
     const agentOptions = input.buildAgentOptions(model)
     reach('discovery')
     if (roleSpawnDiscovery(role, shape) && input.isSpawnAdmission(tower.config.tests?.admission)) {
-      const discovery = await input.runMissionDiscovery(tower, placement.mission)
+      // #245 R233 F4: discovery runs under the pre-flight signal. Without it a
+      // cancelled spawn returned while the discovery child kept running and then
+      // recorded a test receipt — a state write after the call was cancelled.
+      const discovery = await input.runMissionDiscovery(tower, placement.mission, {
+        signal,
+        tool: 'tower_spawn',
+      })
       if (discovery.configured && discovery.receipt.ok !== true) {
         throw new TowerToolError(
           'tests-failed',

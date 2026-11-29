@@ -488,28 +488,37 @@ fold 出来的任务文本上限 200 字符，被截断时以 `…` 标记，长
 
 ### 取消与已声明的预算（#245、#246）
 
-Host 可以通过中止传给工具的 `exec.signal` 来取消一次已开始的调用。Tower 会在可能超出单回合的阻塞阶段
-响应该信号：spawn 队列等待、catalog 读取（`tower_interrupt` 与 spawn 预检）、state 锁与 git 互斥锁等待、
-测试发现与 `tower_verify` 子进程，以及 `tower_wait` 轮询循环。被取消的调用停在该 phase，并以目录中的
-`cancelled` code 失败：`details:{cancelled:true, tool, phase, elapsedMs}` 指出停在哪里；`tower_spawn` 还会
-带上 `details.rollback`（激活之后则是 `details.agent:{name, agentId}` 与 `details.started:true`）。它在该
-phase 之后不再写入，可以从存活的回合重试；若 spawn 报告 worker 已经启动，先查看 roster，并且不要复用同一
-名字。为宿主测试替身保留了鸭子类型 `{aborted:true}` 的容忍。
+Host 可以通过中止传给工具的 `exec.signal` 来取消一次已开始的调用。Tower 会在所有可能超出单回合的阻塞
+阶段响应该信号：spawn 队列等待、catalog 读取（`tower_interrupt` 与 spawn 预检）、state 锁与 git 互斥锁
+等待、测试发现与 `tower_verify` 子进程、`tower_wait` 轮询循环，以及正在运行的 git 子进程
+（`tower_merge` 的 merge 命令及其 `pre-merge` hook，进程树会被杀掉）。被取消的调用停在该 phase，并以目录中
+的 `cancelled` code 失败：`details:{cancelled:true, tool, phase, elapsedMs}` 指出停在哪里；`tower_spawn`
+还会带上 `details.rollback`（激活之后则是 `details.agent:{name, agentId}` 与 `details.started:true`）。
+被取消的 `tower_merge` 还会带上 `details.mergeLanded` 与末端事实：若合并提交已经存在，该拒绝不是合并失败
+——再次运行调用会对账并记录它，而不是再合并一次；若什么都没有落地，intent 会保留，调用可以安全重试。
+取消绝不会被报告为 `tool-internal` 或超时。它在该 phase 之后不再写入，可以从存活的回合重试；若 spawn 报告
+worker 已经启动，先查看 roster，并且不要复用同一名字。为宿主测试替身保留了鸭子类型 `{aborted:true}` 的
+容忍。
 
 每个随包工具还声明了高于其包装内部预算的外层 `ToolDefinition.timeoutMs`，使 Host 超时策略能够停止超出
-回合的调用并报告 `TOOL_TIMEOUT`。已声明的上界不会引入第二个旋钮：它由文档化的预算加 60 秒余量推导。
+回合的调用并报告 `TOOL_TIMEOUT`。已声明的上界不会引入第二个旋钮：声明在注册时固定，而仓库配置与每次调用
+的参数不是，因此它是对所有可接受取值的上界，由文档化的最大预算加 60 秒余量推导。按仓库的配置仍可通过
+`deadlineFor(name, config)` 得到相应答案；`tower_merge` 会把实际窗口收敛到 1800000 毫秒的
+`mergeWindowMs` 上限，因此更大的 `merge.timeoutMs` 或 `timeoutMs` 参数会被约束，而不是悄悄超出宿主期限。
 
-| 工具 | 包装的预算 | 声明的 `timeoutMs` |
+| 工具 | 包装的预算（取其上界） | 声明的 `timeoutMs` |
 |---|---|---|
-| `tower_merge` | `merge.timeoutMs`（默认 900000）与 git 互斥锁预算 | 2 × `merge.timeoutMs` + 60000 |
-| `tower_spawn` | `spawn.preflightTimeoutMs`（默认 180000） | 预算 + 60000 |
-| `tower_test`、`tower_complete` | `tests.timeoutMs`（默认 60000） | 预算 + 60000 |
+| `tower_merge` | 两个 1800000 毫秒 merge 窗口 + 60000 毫秒 git 锁余量 | 3720000 |
+| `tower_spawn` | `spawn.preflightTimeoutMs`，上限 600000 毫秒 | 660000 |
+| `tower_test`、`tower_complete` | `tests.timeoutMs`，上限 1800000 毫秒 | 1860000 |
 | `tower_wait` | 其 600000 毫秒上限 | 660000 |
-| `tower_verify` | 最多 10 项检查 × 600000 毫秒 | 6060000 |
-| `tower_init`、`tower_rebase`、`tower_review`、`tower_teardown` | `merge.timeoutMs` + git 锁余量 | 预算 + 60000 |
+| `tower_verify` | 最多 10 项检查 ×（600000 毫秒上限 + 60000 毫秒 state 锁回执） | 6660000 |
+| `tower_init`、`tower_rebase`、`tower_review`、`tower_teardown` | 1800000 毫秒 merge 窗口 + 60000 毫秒 git 锁余量 | 1920000 |
 | 其他所有工具 | 60000 毫秒的 state 锁上限 | 120000 |
 
 该表由 `host/tool-deadline.js` 生成；新增工具若没有声明，`tests/cancellation.test.mjs` 的全表面遍历会失败。
+非默认配置会改变配置敏感的答案（R233 回归把 `merge.timeoutMs: 60000` 固定为 `240000`——两个 60000 毫秒
+窗口加上 git 锁余量与 slack），而声明本身是默认遍历看到的上界。
 
 ## 失败结果
 

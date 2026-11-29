@@ -28,7 +28,7 @@ export class GitError extends Error {
    * @param {string[]} args
    * @param {string} detail
    * @param {number | undefined} code the child-process errno, not a Tower code
-   * @param {{ timedOut?: boolean, bufferOverflow?: boolean, stdout?: string }} [meta]
+   * @param {{ timedOut?: boolean, bufferOverflow?: boolean, cancelled?: boolean, stdout?: string }} [meta]
    */
   constructor(args, detail, code, meta = {}) {
     super(`git ${args.join(' ')} failed: ${detail}`)
@@ -36,6 +36,9 @@ export class GitError extends Error {
     this.code = code
     this.timedOut = meta.timedOut === true
     this.bufferOverflow = meta.bufferOverflow === true
+    // #245: the caller aborted the child; it stopped where it was, and a caller
+    // that only sees `git-failed` would retry work that was deliberately ended.
+    this.cancelled = meta.cancelled === true
     this.stdout = meta.stdout ?? ''
   }
 }
@@ -343,7 +346,7 @@ export const ERROR_CODES = {
     description:
       'The call was cancelled by the Host before it finished; it stopped at the named phase and details reports the phase, the tool and anything it had already written.',
     trigger:
-      'the Host aborted the call signal while the tool waited in a blocking phase (catalog read, spawn queue, state or git lock, discovery, verify, wait)',
+      'the Host aborted the call signal while the tool waited in a blocking phase (catalog read, spawn queue, state or git lock, discovery, verify, wait) or while a git child ran (the merge or its pre-merge hook)',
     retryable: true,
     nextAction:
       'retry the same call from a live turn; if details.rollback or details.agent is present, inspect what the cancelled call left behind first',
@@ -473,6 +476,16 @@ function originalMessage(error) {
  */
 export function classifyError(error) {
   if (error instanceof TowerToolError) return error
+  // #245: a cancellation that escaped a phase as a raw AbortError (or an
+  // aborted git child) must stay the catalogued `cancelled`, never become
+  // `tool-internal`. The phase-specific callers add the tool and phase; this is
+  // the fallback that keeps the code and the retryability right.
+  if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || error?.cancelled === true) {
+    return new TowerToolError('cancelled', originalMessage(error), {
+      cause: error,
+      details: error?.details ?? { cancelled: true },
+    })
+  }
   if (error && typeof error.code === 'string' && ERROR_CODES[error.code]) {
     return new TowerToolError(error.code, originalMessage(error), {
       cause: error,

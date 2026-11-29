@@ -736,14 +736,13 @@ export function acquireLockSync(lockPath, options = {}) {
   const deadline = clock() + Math.max(0, timeoutMs)
   let reclaimed = false
   for (;;) {
+    // #245: a sync acquisition cannot subscribe; check before the loop and after each sleep.
+    if (options.signal?.aborted) throw lockAbortReason(options.signal)
     try {
       // Synchronous callers (the mode store) hold the lock for a short, fixed
       // critical section and cannot run a timer; the record's `at` is its only
       // heartbeat and a stale one is diagnostic only.
-      createLockFileSync(lockPath, JSON.stringify(record), {
-        createSync: options.createSync,
-        sleepSync: options.createSleepSync,
-      })
+      createLockFileSync(lockPath, JSON.stringify(record), { createSync: options.createSync, sleepSync: options.createSleepSync })
       const held = syncHandleFor(lockPath, token, record)
       held.reclaimed = reclaimed
       return held
@@ -755,6 +754,7 @@ export function acquireLockSync(lockPath, options = {}) {
       }
       if (clock() > deadline) return null
       sleepSync(pollMs)
+      if (options.signal?.aborted) throw lockAbortReason(options.signal)
     }
   }
 }
