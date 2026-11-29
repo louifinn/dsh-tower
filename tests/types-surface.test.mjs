@@ -109,7 +109,8 @@ test('types coverage: every root entry point and host module is in the shipped r
   // channel), host/capability-artifact.js and host/doctor-acceptance.js (the
   // artifact-acceptance doctor check kept out of the doctor's size ceiling).
   // #218: host/doctor-links.js (the worktree node_modules link audit).
-  assert.equal(hostModules.length, 39)
+  // #271: host/tool-timing.js (the opt-in per-call timing envelope).
+  assert.equal(hostModules.length, 40)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 

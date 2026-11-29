@@ -143,6 +143,7 @@ All keys from `domain/config/schema.js`, classified on the component axis.
 | `dev.reloadDelayMs` | `optional-config` | Delay so a tool result is delivered before a scheduled reload inside the optional tower-hmr component. |
 | `dev.reloadRequiredIds` | `optional-config` | Loader ids passed to reconcileProfile as required by the tower-hmr component. |
 | `spawn.nodeModules` | `optional-config` | Dependency visibility for a spawned worktree: none leaves it without node_modules, link creates a recorded junction to the baseline checkout installed dependencies. |
+| `diagnostics.timing` | `optional-config` | Opt-in per-call timing envelope. Off is the default and adds no field; on adds exactly { requestedAt, completedAt, durationMs } to existing tool results and refusals and persists nothing. Tuning exemption: Tuning, not capability: the key only turns diagnostic timing fields on existing tool results on or off; no tool, row, state or activity record is added or removed. (2026-11-29 · #271 · [0005-component-surface.md](../adr/0005-component-surface.md)) |
 
 ## Behaviour knobs
 

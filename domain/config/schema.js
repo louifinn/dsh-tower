@@ -359,6 +359,15 @@ export const Config = Schema.object({
   })
     .default({})
     .description('Development and hot-reload behavior.'),
+  diagnostics: Schema.object({
+    timing: Schema.boolean()
+      .default(false)
+      .description(
+        'Add { requestedAt, completedAt, durationMs } (epoch milliseconds) to every Tower tool result, and to the error a refused Tower call throws. Off by default; it changes no other output, state or activity.',
+      ),
+  })
+    .default({})
+    .description('Opt-in per-call diagnostics. Nothing in this section is persisted.'),
 }).description('DSH Tower configuration')
 
 // #121: the `tools` group is gone. Every capability that used to be a
@@ -584,5 +593,6 @@ export function resolveTowerConfig(rawConfig) {
     lockHolds: clone(parsed.lockHolds ?? {}),
     leases: clone(parsed.leases ?? {}),
     dev: clone(parsed.dev ?? {}),
+    diagnostics: clone(parsed.diagnostics ?? {}),
   }
 }

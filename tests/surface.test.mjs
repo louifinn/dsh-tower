@@ -250,8 +250,9 @@ test('the tower_inspect doctor view prints the surface counts plus the baseline 
     // #162: the Ralph-stance policy adds the 58th config key; #218 adds
     // spawn.nodeModules as the 59th; #237 adds spawn.preflightTimeoutMs as the
     // 60th; #224 adds lockHolds.maxBytes and lockHolds.retention as the 61st and
-    // 62nd, and the lockHolds section as the 17th.
-    assert.equal(report.surface.line, surfaceLine({ configKeys: 62, sections: 17, tools: 23 }))
+    // 62nd, and the lockHolds section as the 17th; #271 adds diagnostics.timing
+    // as the 63rd key and the diagnostics section as the 18th.
+    assert.equal(report.surface.line, surfaceLine({ configKeys: 63, sections: 18, tools: 23 }))
     assert.equal(current.tools, 23)
     assert.equal(current.tools, documentedToolNames().length)
     const generatedTools = fs.readFileSync(path.join(root, 'docs', 'reference', 'tools.generated.md'), 'utf8')

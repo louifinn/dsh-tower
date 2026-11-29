@@ -470,6 +470,22 @@ fold 出来的任务文本上限 200 字符，被截断时以 `…` 标记，长
 者执行 `/tower off` 或锁超过 `mode.workspaceStaleMs`。`mode.workspaceLockScope:"mutations"` 会跳过
 只读工具的锁。代码默认关闭；随包 patch 开启，以提供与 Kimi 兼容的“单活跃控制塔”行为。
 
+### 每次调用的计时信封（#271）
+
+`diagnostics.timing:true`（默认关闭）让每次 Tower 工具调用报告自身耗时，而不改变其他任何字段。成功结果
+只增加一个可选键 `timing:{requestedAt, completedAt, durationMs}`（epoch 毫秒）：`completedAt` 绝不早于
+`requestedAt`，`durationMs` 正是两者之差。信封由注册包装器在工具主体返回之后添加，因此 `ctx.emit` 与看板
+刷新看到的仍是不带信封的返回值。
+
+被拒绝的调用把 `timing` 挂在抛出的 `TowerToolError` 上（失败调用唯一可编程的通道）；其消息与
+`[tower:<code>]` 前缀与关闭时逐字节相同。两个 Tower mode guard 只能返回原因字符串，因此开启时的拒绝会
+原样保留拒绝原因，并在其后追加 ` [timing: {"requestedAt":…,"completedAt":…,"durationMs":…}]`——排队/guard
+阶段的拒绝与处理器失败一样被计时。
+
+它不会被持久化：没有 state 字段、没有 activity 行、没有 review 或 evidence 记录。关闭该键时，同一次调用
+的返回结果与拒绝结果都与之前逐字节相同，且完全不存在 `timing` 键。若某个工具返回值本来就带有 `timing`
+字段，那属于契约缺陷；包装器会抛出指明 #271 的 `TypeError`，而不是替换它。
+
 ## 失败结果
 
 门禁类工具返回 `{ok:false, blockers:[{code, detail}]}`；code 列表见 [blockers.md](blockers.md)。

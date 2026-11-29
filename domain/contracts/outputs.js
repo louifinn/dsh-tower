@@ -445,6 +445,24 @@ SCHEMAS.initAdopt = S.obj({ ...SCHEMAS.init.properties, ...SCHEMAS.adopt.propert
 SCHEMAS.findingOps = S.obj({ ...SCHEMAS.finding.properties, ...SCHEMAS.findings.properties }, [])
 SCHEMAS.importOps = S.obj({ ...SCHEMAS.importLegacy.properties, ...SCHEMAS.legacyMap.properties }, [])
 
+// #271: the opt-in per-call timing envelope, declared once here and referenced
+// by every tool contract (and by tower_mode's inline schema in index.js)
+// instead of leaning on `additionalProperties`. It is optional everywhere:
+// `diagnostics.timing` defaults to false, and when it is on the tool's own
+// fields are untouched — only this one key is added. A tool result that already
+// has a `timing` key of its own is a contract bug, not a field to replace.
+const timingEnvelopeSchema = S.obj(
+  {
+    requestedAt: S.int,
+    completedAt: S.int,
+    durationMs: S.int,
+  },
+  ['requestedAt', 'completedAt', 'durationMs'],
+)
+for (const schema of Object.values(SCHEMAS)) {
+  schema.properties.timing = timingEnvelopeSchema
+}
+
 /**
  * @param {any} _args
  * @param {any} value
@@ -458,4 +476,4 @@ function output(schema) {
   return { schema, render: renderValue }
 }
 
-export { S, SCHEMAS, output }
+export { S, SCHEMAS, output, timingEnvelopeSchema }

@@ -111,6 +111,16 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 64 KiB：先取当前文件尾部，再按从新到旧读取轮转分段），不再读取整个文件，并在详情中同时给出采样窗口与总大小；
 当当前文件超过上限的两倍时会给出警告——这正是轮转失效的表现。
 
+`diagnostics.timing`（布尔，默认 `false`）是按需开启的逐调用计时信封（#271）。开启后，每个 Tower 工具结果都会
+携带且仅携带 `{requestedAt, completedAt, durationMs}`（epoch 毫秒）；被拒绝的 Tower 调用会把同一个对象挂在
+抛出的错误上，而消息与 `[tower:<code>]` 前缀保持逐字节不变。两个 mode guard 只能返回原因字符串，因此开启时的
+拒绝会在原样保留的拒绝原因之后追加 ` [timing: {"requestedAt":…,"completedAt":…,"durationMs":…}]`。三个值围绕
+处理器测量，所以 `completedAt` 绝不早于 `requestedAt`，`durationMs` 正是两者之差；信封在工具自身返回值之后
+添加，因此 `ctx.emit` 与看板刷新看到的仍是不带信封的结果。它不会被持久化：没有 state 字段、没有 activity 行、
+没有 review/evidence 记录。关闭该键（默认）时，同一次调用返回与之前完全相同的字节，连 `timing` 键都不存在。
+若某个工具结果本身就带有 `timing` 字段，那属于契约缺陷而不是可覆盖的字段，包装器会抛出指明 #271 的
+`TypeError`，而不是替换它。
+
 ## 示例
 
 ```yaml

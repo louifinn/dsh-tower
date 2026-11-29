@@ -137,6 +137,21 @@ window (at most 64 KiB in total: the live file's tail first, then the newest rot
 reading the whole log, names that sample window beside the total size, and warns once the live file is
 past twice the cap — that is what a failing rotation looks like.
 
+`diagnostics.timing` (boolean, default `false`) is the opt-in per-call timing envelope
+(#271). When it is on, every Tower tool result carries exactly
+`{requestedAt, completedAt, durationMs}` in epoch milliseconds, and a refused Tower call
+carries the same object on the thrown error while its message and `[tower:<code>]` prefix
+stay unchanged. The two mode guards can only return their reason string, so an enabled
+denial appends ` [timing: {"requestedAt":…,"completedAt":…,"durationMs":…}]` after the
+otherwise unchanged reason. The three values are measured around the handler, so
+`completedAt` is never before `requestedAt` and `durationMs` is the exact difference; the
+envelope is added after the tool's own value, so `ctx.emit` and the board refresh still
+see the untimed result. Nothing is persisted: no state field, no activity line, no
+review or evidence row. With the key off (the default) the same call returns the same
+bytes as before, with no `timing` key at all. A tool result that already has its own
+`timing` field is a contract bug, not something to overwrite, so the wrapper raises a
+`TypeError` naming #271 instead of replacing it.
+
 ## Example
 
 ```yaml

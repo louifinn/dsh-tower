@@ -364,6 +364,17 @@ reads at most one bounded 64 KiB sample, newest files first (the live tail, then
 the newest segments), instead of parsing the whole log. No capability row or
 tool appears or disappears, so neither the component nor the tool count moves.
 
+#271 grows the surface by exactly one tuning key and the section that holds it:
+config keys 62 → 63, sections 17 → 18, while the visible component count stays
+13, the tool count stays 23 and every profile ladder is unchanged. The key,
+`diagnostics.timing` (boolean, default `false`), is the opt-in per-call timing
+envelope: when it is on, every Tower tool result and every refused Tower call
+carries `{ requestedAt, completedAt, durationMs }` in epoch milliseconds, and
+the two mode guards name the same envelope in their denial reason. It adds no
+tool, row, state field or activity record and is off by default, so the only
+surface cost is the key and the section. Recorded as a growth decision in
+[ADR 0004](../adr/0004-surface-budget.md).
+
 ## Config keys
 
 | Key | Class | Note |
@@ -430,6 +441,7 @@ tool appears or disappears, so neither the component nor the tool count moves.
 | `leases.ttlMs` | tuning | Default advisory lease lifetime. |
 | `dev.reloadDelayMs` | tuning | Delay so a tool result is delivered before reload. |
 | `dev.reloadRequiredIds` | niche | Loader ids added for one linked-profile development setup. Removal note: derive the required ids from the bundle manifest in the next minor. |
+| `diagnostics.timing` | tuning | Opt-in per-call timing envelope: when on, tool results, refusals and guard denials carry `{ requestedAt, completedAt, durationMs }`. Off adds no field and nothing is persisted (#271). |
 
 ## Tools
 
