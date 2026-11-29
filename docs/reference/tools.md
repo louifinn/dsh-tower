@@ -563,6 +563,27 @@ from a Tower-mode session acquires `<git-common-dir>/dsh-tower/tower.lock`; anot
 `mode.workspaceStaleMs`. `mode.workspaceLockScope:"mutations"` skips the lock for read-only tools.
 Code default is off; the shipped patch is on for Kimi-compatible single-active-tower behavior.
 
+### Per-call timing envelope (#271)
+
+`diagnostics.timing:true` (default off) makes every Tower tool call report its own
+duration without changing any other field. A successful result gains exactly one optional
+key, `timing:{requestedAt, completedAt, durationMs}` in epoch milliseconds: `completedAt`
+is never before `requestedAt`, and `durationMs` is the exact difference. The envelope is
+added by the registration wrapper after the tool body returns, so `ctx.emit` and the board
+refresh still see the untimed value.
+
+A refused call carries `timing` on the thrown `TowerToolError` (the only programmatic
+channel failure has); its message and `[tower:<code>]` prefix are byte-identical to the
+disabled run. The two Tower-mode guards can only return a reason string, so an enabled
+denial keeps that reason verbatim and appends
+` [timing: {"requestedAt":…,"completedAt":…,"durationMs":…}]` — a queue/guard refusal is
+timed for the same reason a handler failure is.
+
+Nothing is persisted: no state field, no activity line, no review or evidence row. With
+the key off the same call returns and refuses with byte-identical output and no `timing`
+key at all. A tool payload that already carries its own `timing` field is a contract bug;
+the wrapper raises a `TypeError` naming #271 rather than replacing it.
+
 ## Failure results
 
 Gate tools return `{ok:false, blockers:[{code, detail}]}`; the code list is in

@@ -474,6 +474,17 @@
       "name": "spawn.nodeModules",
       "class": "optional-config",
       "note": "Dependency visibility for a spawned worktree: none leaves it without node_modules, link creates a recorded junction to the baseline checkout installed dependencies."
+    },
+    {
+      "name": "diagnostics.timing",
+      "class": "optional-config",
+      "note": "Opt-in per-call timing envelope. Off is the default and adds no field; on adds exactly { requestedAt, completedAt, durationMs } to existing tool results and refusals and persists nothing.",
+      "exemption": {
+        "date": "2026-11-29",
+        "ref": "docs/adr/0005-component-surface.md",
+        "issue": "#271",
+        "reason": "Tuning, not capability: the key only turns diagnostic timing fields on existing tool results on or off; no tool, row, state or activity record is added or removed."
+      }
     }
   ],
   "forbidden": [

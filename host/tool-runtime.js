@@ -19,6 +19,7 @@ import {
 import { isTowerRole } from '../domain/vocabulary.js'
 import { resolveToolRepoRoot } from './tool-repo.js'
 import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool-profiles.js'
+import { timedTool } from './tool-timing.js'
 import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
 import { createDefaultDeps } from '../adapters/default.js'
 import path from 'node:path'
@@ -587,7 +588,7 @@ export function define(ctx, definition) {
   // UNKNOWN_TOOL. No gate installed (tests, embedders) keeps the
   // unconditional registration.
   ctx.effect(() =>
-    ctx.tools.register({
+    ctx.tools.register(timedTool({
       ...rest,
       parameters: plainSchema(rest.parameters),
       async execute(args, exec) {
@@ -662,7 +663,7 @@ export function define(ctx, definition) {
           resetExposureMemo()
         }
       },
-    }, admissionFor(rest.name, roles) ?? {}),
+    }), admissionFor(rest.name, roles) ?? {}),
   )
 }
 

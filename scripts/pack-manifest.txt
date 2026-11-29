@@ -232,6 +232,7 @@ host/tool-profiles.js
 host/tool-registry.js
 host/tool-repo.js
 host/tool-runtime.js
+host/tool-timing.js
 host/tower.js
 icon.svg
 index.js

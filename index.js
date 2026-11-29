@@ -40,7 +40,9 @@ import { registerTowerCommand } from './host/mode-command.js'
 import { registerTasksCommand } from './host/tasks-command.js'
 import { runTowerControl, runTowerMode } from './host/session-tools.js'
 import { isRoleOwnedTool, roleAllowsTool, roleDenialHint } from './host/tool-profiles.js'
+import { configureTiming, timedGuard, timedTool } from './host/tool-timing.js'
 import { TowerToolError } from './domain/errors.js'
+import { timingEnvelopeSchema } from './domain/contracts/outputs.js'
 import {
   inspectWorkspaceLockSync,
   touchWorkspaceLock,
@@ -78,6 +80,9 @@ function readPluginVersion() {
 
 export function apply(ctx, rawConfig) {
   const config = configureRuntime(rawConfig)
+  // #271: one process-local switch for every registration path in this apply —
+  // the define() tools, the two guards below and tower_mode's direct register.
+  configureTiming(config)
   const allowAgentControl = config.mode.allowAgentControl === true
   const reminder = configSection(config, allowAgentControl)
   const loadedModes = loadModes(config)
@@ -211,7 +216,7 @@ export function apply(ctx, rawConfig) {
   // and tower_doctor's environment fact.
   ctx.effect(() => observeRalphStance(ctx))
   ctx.effect(() =>
-    ctx.tools.guard((execution) => {
+    ctx.tools.guard(timedGuard((execution) => {
       if (!isDeniedTool(execution.name)) return undefined
       const key = agentKey(execution.agent)
       if (key && modeOn(key)) {
@@ -224,17 +229,17 @@ export function apply(ctx, rawConfig) {
         return `tower mode: ${execution.name} is disabled because this repository is under Tower mode (${who}); run /tower off in that session first, or /tower takeover <reason> here once it is gone`
       }
       return undefined
-    }),
+    })),
   )
 
   // #163 Phase 5: a role-owned tool called from the wrong profile is a role
   // error with a concrete next step, never a bare unknown-tool failure.
   ctx.effect(() =>
-    ctx.tools.guard((execution) => {
+    ctx.tools.guard(timedGuard((execution) => {
       if (!isRoleOwnedTool(execution.name)) return undefined
       if (roleAllowsTool(execution.agent, execution.name)) return undefined
       return roleDenialHint(execution.name)
-    }),
+    })),
   )
 
   // Plan mode and Tower mode are mutually exclusive. Clearing at entry covers
@@ -310,7 +315,7 @@ export function apply(ctx, rawConfig) {
   // (host/authorization.js); the post-authorization body lives in
   // host/session-tools.js.
   ctx.effect(() =>
-    ctx.tools.register({
+    ctx.tools.register(timedTool({
       name: 'tower_mode',
       description:
         'Read the calling session\'s Tower mode (omit active), or enter (active true), leave (active false), or take over repository ownership (active "takeover", needs authorization). Writes require mode.allowAgentControl. Details: docs/reference/tools.md.',
@@ -362,6 +367,7 @@ export function apply(ctx, rawConfig) {
             teamNote: {},
             ralphReleased: {},
             error: { type: 'string' },
+            timing: timingEnvelopeSchema,
           },
           required: ['mode'],
           additionalProperties: true,
@@ -378,7 +384,7 @@ export function apply(ctx, rawConfig) {
         }
         return runTowerControl(ctx, args, exec, { config })
       },
-    }),
+    })),
   )
 
   registerTowerCommand(ctx, { config, allowAgentControl })
