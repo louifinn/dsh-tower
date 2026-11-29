@@ -383,7 +383,7 @@
     {
       "name": "tests.timeoutMs",
       "class": "optional-config",
-      "note": "Per-command discovery timeout."
+      "note": "Per-run discovery budget shared by every command in one discovery run."
     },
     {
       "name": "tests.maxBytes",

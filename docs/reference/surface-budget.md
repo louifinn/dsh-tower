@@ -423,7 +423,7 @@ surface cost is the key and the section. Recorded as a growth decision in
 | `send.maxPerMinute` | tuning | Process-local advisory message rate limit; zero disables it. |
 | `send.interruptDefault` | tuning | Default for the interrupt-before-deliver flag. |
 | `tests.admission` | core | Chooses when repository code is executed. |
-| `tests.timeoutMs` | tuning | Per-command discovery timeout. |
+| `tests.timeoutMs` | tuning | Per-run discovery budget shared by every command in one discovery run. |
 | `tests.maxBytes` | tuning | Captured discovery output cap. |
 | `tests.allowPackageDiscovery` | core | Allows repository code to execute; a security contract. |
 | `gates.requireChecks` | core | Requires completion evidence before merge. |
