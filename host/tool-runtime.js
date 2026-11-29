@@ -22,6 +22,7 @@ import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool
 import { timedTool } from './tool-timing.js'
 import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
 import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
+import { withCallContext } from '../adapters/store.js'
 import { createDefaultDeps } from '../adapters/default.js'
 import path from 'node:path'
 import { fs, fsp } from '../adapters/store-fs.js'
@@ -642,6 +643,9 @@ export function define(ctx, definition) {
       ...declared,
       parameters: plainSchema(rest.parameters),
       async execute(args, exec) {
+        // #245 R234 P2-3: a call that begins after its turn was aborted must
+        // not do work; the cleanup paths inside a live call are not affected.
+        if (isCancelled(exec?.signal)) throw cancelledError({ tool: rest.name, phase: 'entry', startedAt: Date.now() })
         const normalized = normalizeToolArgs(args, aliases)
         if (requiresMissionId) {
           const id = normalized.missionId
@@ -680,7 +684,12 @@ export function define(ctx, definition) {
             if (!degraded && runtimeState.workspaceHook && typeof normalized.repoRoot === 'string' && rest.name !== 'tower_init') { // F48: only a degraded config-diagnostic open skips the lock
               await runtimeState.workspaceHook.ensure(normalized.repoRoot, exec, rest.name)
             }
-            value = await execute(normalized, exec, actor)
+            // #245 R234 P2-3: one choke point for the whole call. Every lock the
+            // handler waits on (the state lock, the git mutex) reads this ambient
+            // signal, so tools that never thread `signal` by hand are cancellable
+            // too. The context ends with this call: concurrent calls each get
+            // their own AsyncLocalStorage frame.
+            value = await withCallContext({ signal: exec?.signal, tool: rest.name }, () => execute(normalized, exec, actor))
           } catch (error) {
             throw classifyError(error)
           }

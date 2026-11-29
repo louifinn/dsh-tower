@@ -17,6 +17,7 @@
 // from. A writer that slipped in between observation and write makes the
 // prepare stale, so the whole prepare is retried, never partially applied.
 import path from 'node:path'
+import { GIT_LOCK_MARGIN_MS } from '../domain/lockBudget.js'
 import { TowerToolError } from '../domain/errors.js'
 import { validateState } from '../domain/state.js'
 import { assertActionSupported } from '../domain/shapes/index.js'
@@ -739,6 +740,11 @@ async function commitMerge(tower, plan, recorded, outcome, signal) {
 export async function merge(tower, input, deps) {
   const plan = await prepareMerge(tower, input, deps)
   if (plan.result) return plan.result
+  // #246 R234 P2-2: the waiter behind this mutex must outlast the holder's
+  // whole section — its merge window plus the two state-lock waits it can take
+  // while holding it — not just the merge window plus the margin.
+  const lockWaitsMs = 2 * Math.max(0, Number(tower.config?.mode?.lockTimeoutMs) || 5000)
+  const mutexTimeoutMs = plan.timeoutMs + lockWaitsMs + GIT_LOCK_MARGIN_MS
 
   const acted = await tower.deps.store.withGitLock(
     tower.paths,
@@ -768,7 +774,7 @@ export async function merge(tower, input, deps) {
     // The merge itself may hold the mutex for plan.timeoutMs (#93). #245: a
     // cancelled caller leaves the wait as `cancelled` instead of waiting out
     // the whole budget for a result it will never read.
-    tower.gitMutexOptions({ phase: 'merge', mergeTimeoutMs: plan.timeoutMs, signal: input.signal, tool: 'tower_merge' }),
+    tower.gitMutexOptions({ phase: 'merge', mergeTimeoutMs: plan.timeoutMs, timeoutMs: mutexTimeoutMs, signal: input.signal, tool: 'tower_merge' }),
   )
   if (acted.result) return acted.result
 

@@ -80,7 +80,7 @@ const spawnBudget = (config) =>
     TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs,
   )
 
-/** Test discovery's per-command budget (`tests.timeoutMs`, max 1800000). */
+/** Test discovery's run budget (`tests.timeoutMs`, max 1800000). */
 const testsBudget = (config) =>
   Math.min(positive(config?.tests?.timeoutMs, 60000), TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs)
 
@@ -88,11 +88,24 @@ const testsBudget = (config) =>
 const mergeWindow = (config) =>
   Math.min(positive(config?.merge?.timeoutMs, DEFAULT_MERGE_TIMEOUT_MS), TOOL_DEADLINE_MAXIMUMS.mergeWindowMs)
 
-/** A merge may wait for the git mutex and then run the merge itself. */
-const mergeBudget = (config) => mergeWindow(config) * 2 + GIT_LOCK_MARGIN_MS
+/**
+ * #246 R234 P2-2: a merge tool waits on the state lock twice (record the merge
+ * intent, then commit the outcome) and the merge holder can spend both waits
+ * while it owns the git mutex. A declaration that ignores those waits is
+ * shorter than the path it bounds, so every rule below adds its own lock waits
+ * and the git-mutex budget covers the holder's.
+ */
+const MERGE_STATE_LOCKS = 2
 
-/** Any tool that takes the git mutex can wait for a whole merge window. */
-const gitMutexBudget = (config) => mergeWindow(config) + GIT_LOCK_MARGIN_MS
+/** A merge holds the git mutex for its window plus its state-lock writes. */
+const mergeHolderBudget = (config) => mergeWindow(config) + MERGE_STATE_LOCKS * STATE_LOCK_BUDGET_MS
+
+/** Any tool that takes the git mutex can wait behind one whole merge holder. */
+const gitMutexBudget = (config) => mergeHolderBudget(config) + GIT_LOCK_MARGIN_MS
+
+/** A merge may wait behind another merge, then run its own window and locks. */
+const mergeBudget = (config) =>
+  gitMutexBudget(config) + mergeWindow(config) + MERGE_STATE_LOCKS * STATE_LOCK_BUDGET_MS
 
 /**
  * `tower_verify` runs at most `VERIFY_MAX_CHECKS` checks at the per-check cap,
@@ -112,28 +125,40 @@ const verifyBudget = () => VERIFY_MAX_CHECKS * (VERIFY_MAX_TIMEOUT_MS + STATE_LO
 export const TOOL_DEADLINE_RULES = Object.freeze({
   tower_batch: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_complete: {
-    budget: (config) => Math.max(testsBudget(config), STATE_LOCK_BUDGET_MS),
-    source: 'tests.timeoutMs at its 1800000ms ceiling (discovery admission) plus the state lock',
+    budget: (config) => testsBudget(config) + 2 * STATE_LOCK_BUDGET_MS,
+    source: 'a full discovery run (tests.timeoutMs 1800000ms) plus the receipt and completion state-lock waits',
   },
   tower_finding: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_import: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_inbox: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state read plus the inbox scan' },
-  tower_init: { budget: gitMutexBudget, source: 'git mutex wait over the maximum merge window (1800000ms + 60000ms)' },
+  tower_init: {
+    budget: (config) => 2 * gitMutexBudget(config) + STATE_LOCK_BUDGET_MS,
+    source: 'two git-mutex waits over a merge holder (the act section and the restore section) plus the commit state-lock wait',
+  },
   tower_inspect: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state read plus one catalog observation' },
   tower_interrupt: { budget: () => STATE_LOCK_BUDGET_MS, source: 'catalog read plus the state lock' },
-  tower_merge: { budget: mergeBudget, source: 'two maximum merge windows (git mutex wait + the merge child)' },
+  tower_merge: {
+    budget: mergeBudget,
+    source: 'git-mutex wait behind a merge holder, two maximum merge windows, four state-lock waits and the git-lock margin',
+  },
   tower_mission: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_mode: { budget: () => STATE_LOCK_BUDGET_MS, source: 'mode store plus ownership read' },
   tower_plan: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
-  tower_rebase: { budget: gitMutexBudget, source: 'git mutex wait over the maximum merge window (1800000ms + 60000ms)' },
+  tower_rebase: { budget: (config) => gitMutexBudget(config) + 3 * STATE_LOCK_BUDGET_MS, source: 'git mutex wait over a merge holder plus three state-lock waits' },
   tower_recover: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state and workspace lock recovery' },
   tower_reload: { budget: () => STATE_LOCK_BUDGET_MS, source: 'HMR reconcile' },
   tower_resource: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
-  tower_review: { budget: gitMutexBudget, source: 'review checkout under the git mutex' },
+  tower_review: {
+    budget: (config) => 2 * gitMutexBudget(config) + 2 * STATE_LOCK_BUDGET_MS,
+    source: 'two git-mutex waits over a merge holder (the checkout and the record section) plus two state-lock waits',
+  },
   tower_send: { budget: () => STATE_LOCK_BUDGET_MS, source: 'subagent delivery plus the state lock' },
-  tower_spawn: { budget: spawnBudget, source: 'spawn.preflightTimeoutMs at its 600000ms ceiling (the whole pre-flight)' },
-  tower_teardown: { budget: gitMutexBudget, source: 'git mutex wait over the maximum merge window (1800000ms + 60000ms)' },
-  tower_test: { budget: testsBudget, source: 'tests.timeoutMs at its 1800000ms ceiling (one discovery command)' },
+  tower_spawn: { budget: (config) => testsBudget(config) + spawnBudget(config), source: 'a full discovery run (tests.timeoutMs 1800000ms) plus the whole spawn pre-flight (spawn.preflightTimeoutMs 600000ms)' },
+  tower_teardown: {
+    budget: (config) => 2 * gitMutexBudget(config) + 3 * STATE_LOCK_BUDGET_MS,
+    source: 'two git-mutex waits over a merge holder (the checkout removals) plus three state-lock waits',
+  },
+  tower_test: { budget: (config) => testsBudget(config) + STATE_LOCK_BUDGET_MS, source: 'a full discovery run (tests.timeoutMs 1800000ms) plus the receipt state lock' },
   tower_verify: { budget: verifyBudget, source: `${VERIFY_MAX_CHECKS} checks x (${VERIFY_MAX_TIMEOUT_MS}ms cap + the state-lock receipt)` },
   tower_wait: { budget: () => WAIT_MAX_TIMEOUT_MS, source: 'WAIT_MAX_TIMEOUT_MS (600000ms) plus the poll tail' },
 })

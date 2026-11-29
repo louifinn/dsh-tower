@@ -19,7 +19,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { authorizeSessionCall, registerCoreTowerTools, recordToolRegistration } from './host/tool-registry.js'
 import { createDefaultDeps } from './adapters/default.js'
-import { exists } from './adapters/store.js'
+import { exists, withCallContext } from './adapters/store.js'
 import { installExposureGate } from './host/exposure.js'
 import { Config as ConfigSchema, configureRuntime } from './host/config.js'
 import {
@@ -41,7 +41,7 @@ import { registerTasksCommand } from './host/tasks-command.js'
 import { runTowerControl, runTowerMode } from './host/session-tools.js'
 import { isRoleOwnedTool, roleAllowsTool, roleDenialHint } from './host/tool-profiles.js'
 import { configureTiming, timedGuard, timedTool } from './host/tool-timing.js'
-import { declareToolDeadline } from './host/tool-deadline.js'
+import { cancelledError, declareToolDeadline, isCancelled } from './host/tool-deadline.js'
 import { TowerToolError } from './domain/errors.js'
 import { timingEnvelopeSchema } from './domain/contracts/outputs.js'
 import {
@@ -377,13 +377,16 @@ export function apply(ctx, rawConfig) {
       },
       async execute(args = {}, exec) {
         await authorizeSessionCall('tower_mode', exec, agentCwd(exec.agent))
-        if (args.active === undefined) {
-          return runTowerMode(ctx, exec, { config, allowAgentControl, workspace, pluginVersion: readPluginVersion() })
-        }
-        if (!allowAgentControl) {
-          throw new TowerToolError('not-authorized', 'tower_mode writes are disabled: mode.allowAgentControl is false')
-        }
-        return runTowerControl(ctx, args, exec, { config })
+        if (isCancelled(exec?.signal)) throw cancelledError({ tool: 'tower_mode', phase: 'entry', startedAt: Date.now() })
+        return withCallContext({ signal: exec?.signal, tool: 'tower_mode' }, async () => {
+          if (args.active === undefined) {
+            return runTowerMode(ctx, exec, { config, allowAgentControl, workspace, pluginVersion: readPluginVersion() })
+          }
+          if (!allowAgentControl) {
+            throw new TowerToolError('not-authorized', 'tower_mode writes are disabled: mode.allowAgentControl is false')
+          }
+          return runTowerControl(ctx, args, exec, { config })
+        })
       },
     }))),
   )

@@ -49,7 +49,7 @@
 | `send.interruptDefault` | `false` | Default value of tower_send.interrupt when the caller omits it. |
 | `survey.sandbox` | `"none"` | Where a survey reads. none = the shared checkout with a read-only preset (writes and shell commands are impossible); detached = a disposable detached git worktree created at the recorded commit, with a sandbox preset that may write and run commands inside it. A detached sandbox is removed when the survey completes or is abandoned; it has no branch, never participates in merge/stale-base, and cannot commit its evidence. |
 | `tests.admission` | `"off"` | Run discovery before spawning a worker, when completing, or only on explicit tower_test (default off: repository code runs only on an explicit tower_test). |
-| `tests.timeoutMs` | `60000` | Per discovery command timeout. |
+| `tests.timeoutMs` | `60000` | Budget for one test discovery run, shared by every configured command: each command gets the smaller of this value and the time remaining, and later commands are recorded as not started once it is spent. |
 | `tests.maxBytes` | `16777216` | Maximum captured stdout bytes per command. |
 | `tests.allowPackageDiscovery` | `true` | Allow package.json tower.testDiscovery commands from the mission worktree (executes repository code; see security docs). |
 | `gates.requireChecks` | `false` | Require at least one recorded check (tower_complete.checks) or test-discovery receipt before a mission can merge. |

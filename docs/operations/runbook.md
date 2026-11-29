@@ -161,7 +161,8 @@ live turn is safe.
   written and nothing was started. After activation the message says the worker WAS started, and
   `details.agent:{name, agentId}` names the roster entry and child; do **not** retry the same name.
   `tower_inspect({view:"status"})` shows the roster row, and `tower_interrupt` stops the child.
-  `details.rollback` reports what the cancellation released.
+  The rollback runs with cancellation suppressed for the rest of the call, so it still releases
+  the reservation it wrote; `details.rollback` reports what the cancellation released.
 - **A cancelled merge.** The merge child is killed, but the commit may already exist. The refusal
   carries `details.mergeLanded` (with `newTip`, `branchTip`, `baseTip`): `false` means the intent
   was retained and nothing landed, so re-running `tower_merge` is the recovery; `true` means the
@@ -171,16 +172,23 @@ live turn is safe.
 - **A cancelled lock wait.** The lock was never taken, so no `state-locked` recovery is needed.
   Check `tower_inspect({view:"doctor"})` only if a `kept` rollback is reported.
 - **A cancelled discovery or verify.** No test receipt was recorded; a partially written
-  diagnostics directory is harmless and the next run rewrites it.
+  diagnostics directory is harmless and the next run rewrites it. One discovery run shares
+  `tests.timeoutMs` across its commands: commands that were never started say the run budget was
+  spent, and raising the key gives the whole run more time, not just each command.
 
 Separately, each tool declares an outer `ToolDefinition.timeoutMs` above the internal budget it
 wraps (#246). Because the declaration is fixed at registration while the repo config and the
 per-call argument are not, the declared value is a ceiling over every accepted config and
 per-call value — the merge window is clamped to its 1800000 ms ceiling, and the spawn/test
-budgets are clamped to their schema maxima. A Host that mounts a timeout policy stops a call past
-that bound with the Host's `TOOL_TIMEOUT`, which is a platform failure rather than a `[tower:*]`
-code; the Tower support bundles in this repository do not mount that policy, so the declared
-values exist for the Host build that does. The per-tool values are listed in
+budgets are clamped to their schema maxima. The budget counts every state-lock and git-mutex wait
+the path can enter — including a merge holder's own in-window lock waits, each separate git-mutex
+section (`tower_init`'s act and restore, `tower_review`'s two checkout sections, `tower_teardown`'s
+two removal sections), and the per-run discovery budget — so a call that waits on several locks
+cannot exhaust its declaration while still healthy.
+A Host that mounts a timeout policy stops a call past that bound with the Host's `TOOL_TIMEOUT`,
+which is a platform failure rather than a `[tower:*]` code; the Tower support bundles in this
+repository do not mount that policy, so the declared values exist for the Host build that does.
+The per-tool values are listed in
 [tools.md](../reference/tools.md#cancellation-and-declared-budgets-245-246).
 
 ## A worker died mid-mission

@@ -589,11 +589,47 @@ export async function runDiscovery(options = {}) {
   const failures = []
   const shell = shellSpec()
 
+  // #246 R234 P2-1: `tests.timeoutMs` bounds one discovery *run*, not one
+  // command. MAX_COMMANDS commands at the per-command ceiling used to spend up
+  // to 20x the declared budget, so the Host wrapper fired TOOL_TIMEOUT on a run
+  // Tower considered healthy. The budget starts with the first command (so the
+  // first command still receives the configured value verbatim) and every
+  // later command gets `min(configured, remaining)`; once it is spent the
+  // remaining commands are recorded as not started and the receipt reports it.
+  let budgetStartedAt = null
+
   for (const [index, command] of normalized.commands.entries()) {
     if (signal?.aborted) throw abortFailure(signal)
     const base = `${String(index + 1).padStart(2, '0')}-${safeSegment(command.id)}`
     const stdoutPath = path.join(dir, `${base}.stdout.log`)
     const stderrPath = path.join(dir, `${base}.stderr.log`)
+    const remainingMs =
+      budgetStartedAt === null ? effectiveTimeout : effectiveTimeout - (Date.now() - budgetStartedAt)
+    if (remainingMs <= 0) {
+      const spentError = `not started: the ${effectiveTimeout}ms test discovery run budget was spent`
+      const empty = Buffer.alloc(0)
+      await fsp.writeFile(stdoutPath, empty)
+      await fsp.writeFile(stderrPath, empty)
+      commands.push({
+        id: command.id,
+        format: command.format,
+        command: command.command,
+        exitCode: null,
+        stdoutPath,
+        stderrPath,
+        stdoutSha256: sha256(empty),
+        stderrSha256: sha256(empty),
+        count: 0,
+        requiredMissing: [],
+        error: spentError,
+        ok: false,
+        durationMs: 0,
+      })
+      failures.push(`${command.id}: ${spentError}`)
+      continue
+    }
+    const commandTimeout = Math.min(effectiveTimeout, remainingMs)
+    if (budgetStartedAt === null) budgetStartedAt = Date.now()
     const runStarted = Date.now()
 
     let result
@@ -601,7 +637,7 @@ export async function runDiscovery(options = {}) {
       const payload = {
         command: command.command,
         cwd: worktreePath,
-        timeoutMs: effectiveTimeout,
+        timeoutMs: commandTimeout,
         maxBytes: effectiveMaxBytes,
         stdoutPath,
         stderrPath,
@@ -633,7 +669,13 @@ export async function runDiscovery(options = {}) {
     if (result.spawnError) {
       error = `spawn failed: ${result.spawnError.message}`
     } else if (result.timedOut) {
-      error = `timed out after ${effectiveTimeout}ms`
+      // Keep the historic exact sentence when this command had the whole run
+      // budget; a command shortened by an earlier command says so, because the
+      // configured per-command value would otherwise be a lie.
+      error =
+        commandTimeout === effectiveTimeout
+          ? `timed out after ${effectiveTimeout}ms`
+          : `timed out after ${commandTimeout}ms (the ${effectiveTimeout}ms test discovery run budget was spent)`
     } else if (result.overflow) {
       error = `output exceeded ${effectiveMaxBytes} bytes`
     } else if (result.exitCode !== 0) {

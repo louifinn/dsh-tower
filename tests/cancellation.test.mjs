@@ -24,14 +24,19 @@ after(() => removeTemp(home))
 
 const { enqueueSpawn, spawnQueueView } = await import('../host/tool-runtime.js')
 const { interruptRosterAgent, runMissionDiscovery } = await import('../host/tool-observers.js')
-const { withLock, withGitLock, pathsFor, ensureDir } = await import('../adapters/store.js')
+const { withCallContext, withLock, withGitLock, pathsFor, ensureDir } = await import('../adapters/store.js')
 const { acquireLock } = await import('../adapters/lock.js')
 const {
   DEADLINE_CEILING_CONFIG,
+  STATE_LOCK_BUDGET_MS,
+  TOOL_DEADLINE_MAXIMUMS,
   TOOL_DEADLINE_RULES,
+  TOOL_DEADLINE_SLACK_MS,
   deadlineFor,
   declareToolDeadline,
 } = await import('../host/tool-deadline.js')
+const { GIT_LOCK_MARGIN_MS } = await import('../domain/lockBudget.js')
+const { readDiscoveryConfig, runDiscovery } = await import('../adapters/tests.js')
 const { loadShippedToolSurface } = await import('../scripts/lib/tool-surface.mjs')
 const { registerComponent, __testResetComponentRegistry } = await import('../host/capability-registry.js')
 const { Tower } = await import('../host/tower.js')
@@ -198,35 +203,56 @@ test('#246 R233 F5: a declaration is a ceiling over every accepted config and pe
   // The declaration is computed, not re-documented: a lower repository config
   // produces a smaller budget, while the registered value stays the ceiling
   // because the Host snapshots it before any repository is resolved.
+  // #246 R234 P2-2: a merge budget is the wait behind a holder (one window plus
+  // the holder's two state-lock waits and the git-lock margin), then this
+  // merge's own two windows and its two state-lock waits.
+  const stateLock = STATE_LOCK_BUDGET_MS
+  const slack = TOOL_DEADLINE_SLACK_MS
   const lowMerge = deadlineFor('tower_merge', { merge: { timeoutMs: 60000 } })
   const highMerge = deadlineFor('tower_merge', { merge: { timeoutMs: 1800000 } })
-  assert.equal(lowMerge.budgetMs, 2 * 60000 + 60000, 'config changes the budget (2 x merge.timeoutMs + git-lock margin)')
-  assert.equal(highMerge.budgetMs, 2 * 1800000 + 60000)
+  assert.equal(lowMerge.budgetMs, 2 * 60000 + 4 * stateLock + GIT_LOCK_MARGIN_MS, 'config changes the budget')
+  assert.equal(highMerge.budgetMs, 2 * 1800000 + 4 * stateLock + GIT_LOCK_MARGIN_MS)
+  assert.equal(highMerge.timeoutMs, highMerge.budgetMs + slack, 'the outer timeout is the budget plus the slack')
   assert.ok(lowMerge.timeoutMs < highMerge.timeoutMs, 'a non-default config changes the declared value')
 
   // The registered declaration covers every value a repository or caller may
   // use: spawn/tests have schema maxima, merge is clamped to the documented cap.
+  const testsCeiling = TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs
+  const preflightCeiling = TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs
+  const mergeWindow = TOOL_DEADLINE_MAXIMUMS.mergeWindowMs
   const surface = loadShippedToolSurface()
   try {
     assert.equal(DEADLINE_CEILING_CONFIG.merge.timeoutMs, MERGE_WINDOW_CEILING_MS, 'the ceiling and the merge clamp agree')
-    assert.equal(surface.definitions.get('tower_spawn').timeoutMs, 600000 + 60000)
-    assert.equal(surface.definitions.get('tower_test').timeoutMs, 1800000 + 60000)
-    assert.equal(surface.definitions.get('tower_complete').timeoutMs, 1800000 + 60000)
+    assert.equal(
+      surface.definitions.get('tower_spawn').timeoutMs,
+      testsCeiling + preflightCeiling + slack,
+      'a spawn covers a full discovery run plus its pre-flight window',
+    )
+    assert.equal(
+      surface.definitions.get('tower_test').timeoutMs,
+      testsCeiling + stateLock + slack,
+      'a test run covers discovery plus the receipt write under the state lock',
+    )
+    assert.equal(
+      surface.definitions.get('tower_complete').timeoutMs,
+      testsCeiling + 2 * stateLock + slack,
+      'a completion covers discovery plus the receipt and completion state-lock waits',
+    )
     assert.equal(
       surface.definitions.get('tower_merge').timeoutMs,
-      2 * 1800000 + 60000 + 60000,
-      'the merge declaration outlasts two maximum windows and the slack',
+      2 * mergeWindow + 4 * stateLock + GIT_LOCK_MARGIN_MS + slack,
+      'the merge declaration outlasts the mutex wait, two maximum windows and four lock waits',
     )
     assert.equal(
       surface.definitions.get('tower_verify').timeoutMs,
-      10 * (600000 + 60000) + 60000,
+      10 * (600000 + 60000) + slack,
       'each check budget includes its receipt write under the state lock (N233.2)',
     )
     for (const [name, definition] of surface.definitions) {
       const ceiling = deadlineFor(name)
       assert.equal(definition.timeoutMs, ceiling.timeoutMs, `${name}: registered value is the ceiling`)
       // The largest accepted config can never outrun its declaration.
-      assert.ok(ceiling.budgetMs + 60000 === definition.timeoutMs)
+      assert.ok(ceiling.budgetMs + slack === definition.timeoutMs)
       for (const facts of [
         deadlineFor(name, { spawn: { preflightTimeoutMs: 600000 }, tests: { timeoutMs: 1800000 }, merge: { timeoutMs: 1800000 } }),
         deadlineFor(name, { spawn: { preflightTimeoutMs: 1000 }, tests: { timeoutMs: 1000 }, merge: { timeoutMs: 1000 } }),
@@ -237,6 +263,80 @@ test('#246 R233 F5: a declaration is a ceiling over every accepted config and pe
     }
   } finally {
     surface.dispose()
+  }
+})
+
+test('#246 R234 P2-2: every declaration counts the lock waits its path can enter', () => {
+  // Each part is named here from the same exported constants the table uses;
+  // no declaration total is typed twice. A path may wait behind another lock
+  // holder while it already holds one, so the holder's own in-mutex waits are
+  // part of the waiter's budget.
+  const S = STATE_LOCK_BUDGET_MS
+  const W = TOOL_DEADLINE_MAXIMUMS.mergeWindowMs
+  const holder = W + 2 * S + GIT_LOCK_MARGIN_MS
+  const parts = {
+    tower_complete: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs + 2 * S,
+    tower_test: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs + S,
+    tower_spawn: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs + TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs,
+    tower_init: 2 * holder + S,
+    tower_rebase: holder + 3 * S,
+    tower_review: 2 * holder + 2 * S,
+    tower_teardown: 2 * holder + 3 * S,
+    tower_merge: holder + W + 2 * S,
+  }
+  for (const [name, sum] of Object.entries(parts)) {
+    const facts = deadlineFor(name)
+    assert.ok(facts.budgetMs >= sum, `${name}: the budget ${facts.budgetMs}ms covers its lock waits (${sum}ms)`)
+    assert.equal(facts.timeoutMs, facts.budgetMs + TOOL_DEADLINE_SLACK_MS, `${name}: the slack is on top`)
+  }
+  // A path may enter the git mutex more than once, and each entry can wait
+  // behind a merge holder that itself waits for two state locks.
+  assert.ok(deadlineFor('tower_init').budgetMs >= 2 * holder, 'init covers its act and restore mutex sections')
+  assert.ok(deadlineFor('tower_teardown').budgetMs >= 2 * holder, 'teardown covers both checkout-removal sections')
+  assert.ok(deadlineFor('tower_merge').budgetMs >= holder + W, 'a merge outlasts a holder plus its own window')
+})
+
+test('#246 R234 P2-1: one discovery run shares tests.timeoutMs across its commands', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-discovery-budget-'))
+  const worktreePath = path.join(root, 'worktree')
+  fs.mkdirSync(worktreePath)
+  const config = readDiscoveryConfig(
+    JSON.stringify({
+      tower: {
+        testDiscovery: {
+          version: 1,
+          commands: [
+            { id: 'first', command: 'ignored', format: 'node-tap', minCount: 0 },
+            { id: 'second', command: 'ignored', format: 'node-tap', minCount: 0 },
+          ],
+        },
+      },
+    }),
+  )
+  const seen = []
+  try {
+    const receipt = await runDiscovery({
+      worktreePath,
+      diagnosticsDir: path.join(root, 'diagnostics'),
+      timeoutMs: 150,
+      maxBytes: 4096,
+      config,
+      runner: async (payload) => {
+        seen.push(payload.timeoutMs)
+        fs.writeFileSync(payload.stdoutPath, 'TAP version 13\nok 1 - a\n1..1\n')
+        fs.writeFileSync(payload.stderrPath, '')
+        // Spend more than the whole run budget in the first command.
+        await sleep(400)
+        return { exitCode: 0, signal: null, timedOut: false, overflow: false, spawnError: null, durationMs: 400 }
+      },
+    })
+    assert.deepEqual(seen, [150], 'the first command receives the configured run budget verbatim')
+    assert.equal(receipt.commands.length, 2, 'the later command is recorded, not silently skipped')
+    assert.equal(receipt.commands[1].ok, false)
+    assert.match(receipt.commands[1].error, /run budget was spent/, 'the receipt names the spent run budget')
+    assert.equal(receipt.ok, false, 'a run with unstarted commands never passes admission')
+  } finally {
+    removeTemp(root)
   }
 })
 
@@ -261,6 +361,82 @@ test('#245 R233 F1: aborting one git command kills the child and reports cancell
     assert.equal(error.cancelled, true, 'the error is a cancellation, not a failure')
     assert.equal(error.timedOut, false, 'a cancelled child is never reported as a timeout')
     assert.ok(Date.now() - started < 8000, 'the abort settles promptly, not at the 60000ms budget')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#245 R234 P2-3: a tool blocked on a lock is cancelled through the ambient call signal', async () => {
+  // The signal is threaded once, by the tool wrapper, not by every app call
+  // site: tower_init takes its git mutex with no signal in its own handler.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-init-cancel-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  git(repo, ['init', '-q'])
+  git(repo, ['config', 'user.email', 'tower@test'])
+  git(repo, ['config', 'user.name', 'Tower Test'])
+  fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n')
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-q', '-m', 'seed'])
+  const opened = await Tower.open(repo)
+  /** @type {any} */
+  let holder = null
+  const surface = loadShippedToolSurface()
+  try {
+    fs.mkdirSync(path.dirname(opened.paths.gitLock), { recursive: true })
+    holder = await acquireLock(opened.paths.gitLock, { timeoutMs: 1000, pollMs: 10 })
+    assert.ok(holder, 'the test holds the git mutex the tool will wait for')
+    const definition = surface.definitions.get('tower_init')
+    assert.ok(definition, 'tower_init is registered')
+    const controller = new AbortController()
+    const pending = definition.execute({ repoRoot: repo }, { signal: controller.signal, agent: { id: 'tower-agent' } })
+    setTimeout(() => controller.abort(new Error('the caller left while init waited for the git mutex')), 50)
+    const error = await bounded(pending.catch((caught) => caught), 5000, 'the cancelled tower_init')
+    assert.ok(error instanceof Error, 'the abort rejects the tool call instead of leaving it queued')
+    assert.equal(error.code, 'cancelled', `the wait is the catalogue code (saw ${error.code}: ${error.message})`)
+    assert.equal(error.details?.cancelled, true)
+    assert.equal(error.details?.tool, 'tower_init')
+    assert.equal(error.details?.phase, 'init', 'the phase names where the call stopped')
+    assert.equal(fs.existsSync(opened.paths.state), false, 'the cancelled init took no lock and wrote no state')
+  } finally {
+    surface.dispose()
+    if (holder) await holder.release()
+    removeTemp(root)
+  }
+})
+
+test('#245 R234 P2-3: a call that begins after the abort is refused before it writes', async () => {
+  const surface = loadShippedToolSurface()
+  try {
+    const definition = surface.definitions.get('tower_batch')
+    assert.ok(definition, 'tower_batch is registered')
+    const controller = new AbortController()
+    controller.abort(new Error('the turn ended before the call started'))
+    const error = await definition.execute({}, { signal: controller.signal, agent: { id: 'tower-agent' } }).catch((caught) => caught)
+    assert.equal(error.code, 'cancelled', `the entry refusal is the catalogue code (saw ${error.code})`)
+    assert.equal(error.details?.tool, 'tower_batch')
+    assert.equal(error.details?.phase, 'entry', 'the phase names the entry, before any lock or write')
+  } finally {
+    surface.dispose()
+  }
+})
+
+test('#245 R234 P2-3: a rollback can take the state lock after the caller aborted', async () => {
+  // A cancelled call still has to release what it wrote before the abort. Its
+  // cleanup marks the call context, so that rollback's own lock wait is not
+  // cancelled; every other wait in the call keeps the signal.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-cleanup-lock-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  git(repo, ['init', '-q'])
+  const opened = await Tower.open(repo)
+  fs.mkdirSync(path.dirname(opened.paths.lock), { recursive: true })
+  const controller = new AbortController()
+  controller.abort(new Error('the caller left'))
+  try {
+    const ran = await withCallContext({ signal: controller.signal, cancellationSuppressed: true }, () =>
+      withLock(opened.paths, async () => 'released', { timeoutMs: 1000, pollMs: 10 }))
+    assert.equal(ran, 'released', 'the cleanup path acquired the lock and ran')
   } finally {
     removeTemp(root)
   }
@@ -603,7 +779,14 @@ test('#245 R233 F1: the merge tool surfaces the cancelled child with a mergeLand
 
 /** A package.json whose discovery command stays alive until it is killed. */
 function hangDiscoveryPackage() {
-  const command = `"${process.execPath}" -e "setTimeout(() => {}, 30000)"`
+  // A standalone script avoids shell quoting: PowerShell rejects the arrow
+  // inside a `-e` argument and exits before the abort lands, so the test would
+  // race a parser error instead of the cancellation it is asserting. PowerShell
+  // also needs its call operator to run a quoted executable path.
+  const command =
+    process.platform === 'win32'
+      ? `& "${process.execPath}" hang-discovery.mjs`
+      : `"${process.execPath}" hang-discovery.mjs`
   return JSON.stringify({
     tower: { testDiscovery: { version: 1, commands: [{ id: 'hang', command, format: 'node-tap', minCount: 0 }] } },
   })
@@ -614,6 +797,7 @@ function discoveryWorktree(prefix) {
   const wt = path.join(root, 'wt')
   fs.mkdirSync(wt)
   fs.writeFileSync(path.join(wt, 'package.json'), hangDiscoveryPackage())
+  fs.writeFileSync(path.join(wt, 'hang-discovery.mjs'), 'setTimeout(() => {}, 30000)\n')
   return { root, wt }
 }
 
