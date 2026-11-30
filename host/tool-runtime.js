@@ -22,7 +22,7 @@ import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool
 import { timedTool } from './tool-timing.js'
 import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
 import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
-import { withCallContext } from '../adapters/store.js'
+import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } from './tool-observers.js'
 import { createDefaultDeps } from '../adapters/default.js'
 import path from 'node:path'
 import { fs, fsp } from '../adapters/store-fs.js'
@@ -101,9 +101,14 @@ export function towerDeps() {
   return runtimeState.deps
 }
 
-/** Compose the app Tower with the injected ports (never a bare adapter import). */
+/**
+ * Compose the app Tower with the injected ports (never a bare adapter import).
+ * #240: inside one tool call every step (authorization, the workspace lock, the
+ * handler) reuses the same Tower instance, so the repository is resolved once
+ * and the state document is parsed once.
+ */
 export function openTower(repoRoot) {
-  return Tower.open(repoRoot, towerDeps())
+  return openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot)
 }
 
 /** Build a Tower with an explicit config for the read-only doctor path. */
@@ -664,32 +669,38 @@ export function define(ctx, definition) {
         // tool's own migration message (e.g. tower_spawn's retired keys) is more
         // specific than the generic refusal.
         refuseUndeclaredToolArgs(rest.name, rest.parameters, normalized, aliases)
+        // #240: one ambient frame for this call. Repository resolution,
+        // authorization, the workspace lock and the handler share one Tower and
+        // one repository resolution instead of resolving the same facts twice.
+        const callFrame = createCallFrame(rest.name)
         try {
           let value
           try {
-            // #163: resolve the repository here, once, before authorization, so the
-            // kernel, the workspace lock, the handler and the board all share one
-            // value and no tool schema has to advertise `repoRoot` again.
-            const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec)
-            if (typeof repoRoot === 'string') normalized.repoRoot = repoRoot
-            else delete normalized.repoRoot
-            // Default-deny authorization runs before any side effect: a denied
-            // call must not take the workspace lock, write state, or spawn.
-            const { actor, degraded } = await authorizeCall(rest.name, normalized, exec)
-            // #163 Phase 5: a role-owned tool reached from the wrong profile gets
-            // the replacement path, not a bare unknown-tool or access denial.
-            if (Array.isArray(roles) && !roles.includes(actor?.role) && !(allowTowerExecution === true && isTowerRole(actor?.role))) {
-              throw new TowerToolError('not-authorized', roleDenialHint(rest.name, actor?.role))
-            }
-            if (!degraded && runtimeState.workspaceHook && typeof normalized.repoRoot === 'string' && rest.name !== 'tower_init') { // F48: only a degraded config-diagnostic open skips the lock
-              await runtimeState.workspaceHook.ensure(normalized.repoRoot, exec, rest.name)
-            }
-            // #245 R234 P2-3: one choke point for the whole call. Every lock the
-            // handler waits on (the state lock, the git mutex) reads this ambient
-            // signal, so tools that never thread `signal` by hand are cancellable
-            // too. The context ends with this call: concurrent calls each get
-            // their own AsyncLocalStorage frame.
-            value = await withCallContext({ signal: exec?.signal, tool: rest.name }, () => execute(normalized, exec, actor))
+            value = await withToolFrame(callFrame, async () => {
+              // #163: resolve the repository here, once, before authorization, so the
+              // kernel, the workspace lock, the handler and the board all share one
+              // value and no tool schema has to advertise `repoRoot` again.
+              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec)
+              if (typeof repoRoot === 'string') normalized.repoRoot = repoRoot
+              else delete normalized.repoRoot
+              // Default-deny authorization runs before any side effect: a denied
+              // call must not take the workspace lock, write state, or spawn.
+              const { actor, degraded } = await authorizeCall(rest.name, normalized, exec)
+              // #163 Phase 5: a role-owned tool reached from the wrong profile gets
+              // the replacement path, not a bare unknown-tool or access denial.
+              if (Array.isArray(roles) && !roles.includes(actor?.role) && !(allowTowerExecution === true && isTowerRole(actor?.role))) {
+                throw new TowerToolError('not-authorized', roleDenialHint(rest.name, actor?.role))
+              }
+              if (!degraded && runtimeState.workspaceHook && typeof normalized.repoRoot === 'string' && rest.name !== 'tower_init') { // F48: only a degraded config-diagnostic open skips the lock
+                await runtimeState.workspaceHook.ensure(normalized.repoRoot, exec, rest.name)
+              }
+              // #245 R234 P2-3: one choke point for the whole call. Every lock the
+              // handler waits on (the state lock, the git mutex) reads this ambient
+              // signal, so tools that never thread `signal` by hand are cancellable
+              // too. The context ends with this call: concurrent calls each get
+              // their own AsyncLocalStorage frame.
+              return withHandlerFrame(callFrame, exec, () => execute(normalized, exec, actor))
+            })
           } catch (error) {
             throw classifyError(error)
           }
@@ -708,7 +719,9 @@ export function define(ctx, definition) {
           }
           if (board === true && typeof normalized.repoRoot === 'string') {
             try {
-              const opened = await openTower(normalized.repoRoot)
+              // #240: board output belongs to this call, so it reuses the frame's
+              // Tower; the handler's write dropped the state memo, so it is fresh.
+              const opened = await withToolFrame(callFrame, () => openTower(normalized.repoRoot))
               await opened.writeBoard()
             } catch {
               // board output is best effort
