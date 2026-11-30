@@ -4,6 +4,15 @@
 
 ## 未发布（Unreleased）
 
+### 变更
+
+- **移除 Tower Codex 旧版导入（#270）**：`adapters/legacy.js` 只保留 DSH 旧版 state 导入；`T####`
+  命名空间、`retired` → `abandoned` 状态重映射与 `baseBranch` 格式探测全部删除。旧格式 payload 现在
+  以 `invalid-argument` 拒绝，错误消息说明该导入已在 2.9.11 移除、最后一个支持版本是 2.9.10，并且不写
+  快照、不改变 state。已经记录过旧快照的 state 文档仍可正常加载（`legacySnapshots`/`legacyMaps` 是
+  `Type.Unknown()`，无迁移、无 schema 版本变化）。产品文案与文档改称“旧版 DSH 状态文件”；
+  `scripts/check-docs.mjs` 新增守卫，除 CHANGELOG、ADR 与升级迁移说明外不允许该名称重现。
+
 ## 2.9.10（2026-11-29）
 
 ### 新增

@@ -138,7 +138,7 @@ test('the W4 fitness rules fail on a seeded fixture', () => {
     [
       'const checks = mission.completionReport?.checks ?? []',
       'const runs = mission.testRuns',
-      "if (snapshot.format === 'tower-codex') return",
+      'const paused = snapshot.pausedIds',
       'for (const id of snapshot.pausedIds) ids.add(id)',
       'const out = mission.scope.some((glob) => fileInScope(glob, file))',
       'const canReview = isReviewerRole(role) && shape.canMerge',
@@ -166,7 +166,7 @@ test('the W4 owner modules are exempt and every other layer is not', () => {
   const exempt = fixtureRepo()
   try {
     exempt.write('domain/evidence.js', 'export const runs = (mission) => mission.testRuns\n')
-    exempt.write('adapters/legacy.js', "export const format = 'tower-codex'\nexport const paused = (snapshot) => snapshot.pausedIds\n")
+    exempt.write('adapters/legacy.js', 'export const paused = (snapshot) => snapshot.pausedIds\n')
     exempt.write('domain/scope.js', 'export const fence = (mission, file) => fileInScope(mission.scope, file)\n')
     exempt.write('domain/roles.js', 'export const canReview = (role, shape) => isReviewerRole(role) && shape.canMerge\n')
     exempt.write('app/recording.js', 'export const record = (mission, receipt) => mission.testRuns.push(receipt)\n')
@@ -181,7 +181,7 @@ test('the W4 owner modules are exempt and every other layer is not', () => {
   const violating = fixtureRepo()
   try {
     violating.write('app/checks.js', 'export const checks = (mission) => mission.testRuns\n')
-    violating.write('app/import.js', "export const format = 'tower-codex'\n")
+    violating.write('app/import.js', 'export const paused = (snapshot) => snapshot.pausedIds\n')
     violating.write('app/fence.js', 'export const owns = (mission) => mission.ownsScope\n')
     violating.write('app/spawn.js', 'export const canReview = (role, shape) => isReviewerRole(role) && shape.canMerge\n')
     const result = evaluator(violating.dir)

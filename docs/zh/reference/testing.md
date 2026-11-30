@@ -15,7 +15,7 @@ lock 根 engines、mount-smoke host pin、live CI 矩阵或 [COMPATIBILITY.md](.
 
 ## 配置
 
-`package.json`（与 Tower Codex 兼容）：
+`package.json`（testDiscovery 第 1 版）：
 
 ```json
 {

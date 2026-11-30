@@ -21,7 +21,7 @@
     },
     "tower-import": {
       "title": "旧版导入",
-      "summary": "读取旧版 Tower Codex 状态文件（Tower 早期的状态格式），并显示每个旧快照对应哪一条任务线。",
+      "summary": "读取旧版 DSH 状态文件（dsh-tower 早期的状态格式），并显示每个旧快照对应哪一条任务线。",
       "disables": "导入工具不可用；当前状态与其他能力继续工作。"
     },
     "tower-leases": {
