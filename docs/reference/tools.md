@@ -119,7 +119,9 @@ exists and now lists the blocking mission ids.
 Tower mode and a Ralph loop (`@deepseek-ai/dsh-tool-ralph`, the community `dsh-ralph`, or any other
 implementation of the same stance) are mutually exclusive per repository: the loop's `/ralph` command
 is shadowed while Tower mode is active (commands are not tools, so the command-owner table covers
-them), its tool names are denied by #161's owner-derived `mode.denyTools` default, entering Tower mode
+them), its tool names are denied by #161's owner-derived `mode.denyTools` default — that list applies
+in full to a session in Tower mode, while a session blocked only by another session's workspace lock
+keeps its session-local tools (see [Workspace lock](#workspace-lock)) — entering Tower mode
 with a live loop either stops and records it or refuses the entry (`mode.ralphPolicy`, default
 `stop`), and round agents are refused while the repository is under Tower mode — which is why a
 renamed entry point cannot restart a loop under a live tower. `tower_inspect({ view: "doctor" })`
@@ -562,6 +564,16 @@ from a Tower-mode session acquires `<git-common-dir>/dsh-tower/tower.lock`; anot
 `[tower:workspace-busy]` until the holder runs `/tower off` or the lock exceeds
 `mode.workspaceStaleMs`. `mode.workspaceLockScope:"mutations"` skips the lock for read-only tools.
 Code default is off; the shipped patch is on for Kimi-compatible single-active-tower behavior.
+
+The lock does not transfer the whole deny list to the blocked session (#238). A session blocked only
+by a foreign lock keeps the session-local tools (`todo_write`, `create_goal`, `get_goal`,
+`update_goal`) and is denied only the orchestration rows; the refusal names the holding session and,
+when the holder is a live Tower-mode entry in this process, its recorded branch and root, plus the two
+remedies (`/tower off` in the holding session, or wait for staleness and take over). A session that is
+itself in Tower mode keeps the full list. An unreadable or corrupt lock fails closed: orchestration
+stays denied and the holder reads as `another Tower session`. `mode.denyTools` still configures the
+full list; the narrower foreign-lock scope is derived from the owner inventory, not a config key.
+See [deny.md](deny.md#scope-tower-mode-versus-a-foreign-workspace-lock-238).
 
 ### Per-call timing envelope (#271)
 

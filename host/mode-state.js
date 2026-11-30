@@ -11,8 +11,9 @@ import path from 'node:path'
 import { loadModesDetailed, saveModesDetailed, storePath } from './modeStore.js'
 import { ModeState } from './modeState.js'
 import { DEFAULT_DENY_TOOLS, runtimeConfig } from './config.js'
+import { workspaceDenyTools } from '../domain/deny-owners.js'
 import { TowerToolError } from '../domain/errors.js'
-import { resolveRepo } from '../adapters/git.js'
+import { currentBranch, resolveRepo } from '../adapters/git.js'
 import { fsp } from '../adapters/store-fs.js'
 import { Tower } from './tower.js'
 import { createDefaultDeps } from '../adapters/default.js'
@@ -33,6 +34,9 @@ export const modeState = new ModeState()
 /** @type {{ status: 'missing'|'ok'|'corrupt', file: string|null, error: string|null }} */
 export let modeStoreLoad = { status: 'missing', file: null, error: null }
 let denyTools = new Set(DEFAULT_DENY_TOOLS)
+// #238: the foreign-workspace-lock scope is derived from the same deny set and
+// owner inventory, not a second list. See domain/deny-owners.js.
+let workspaceDeny = new Set(workspaceDenyTools(DEFAULT_DENY_TOOLS))
 
 /** The mode-store view reported by tower_mode (read-only copy for callers). */
 export function modeStoreView() {
@@ -41,14 +45,26 @@ export function modeStoreView() {
 
 export function setDenyTools(names) {
   denyTools = new Set(names)
+  workspaceDeny = new Set(workspaceDenyTools(names))
 }
 
 export function deniedToolNames() {
   return [...denyTools]
 }
 
+/** The full Tower-mode scope: every foreign-orchestration tool. */
 export function isDeniedTool(name) {
   return denyTools.has(name)
+}
+
+/**
+ * #238: the narrower predicate for a session blocked only by another session's
+ * workspace lock. Orchestration tools stay denied; the session-local goal and
+ * todo tools (`create_goal`, `get_goal`, `update_goal`, `todo_write`) do not,
+ * because they cannot corrupt the repository or Tower's state.
+ */
+export function isWorkspaceDeniedTool(name) {
+  return workspaceDeny.has(name)
 }
 
 const READ_ONLY_TOOL_NAMES = new Set([
@@ -354,12 +370,17 @@ export async function enterMode(ctx, key, agent, by, reason, options = {}) {
     if (team.attempted && team.note) teamNote = teamNote ? `${teamNote}; ${team.note}` : team.note
   }
   const now = Date.now()
+  // #238: record the branch this session entered on. A refusal for another
+  // session blocked by this one's workspace lock names it. Best effort: a
+  // non-git working directory has no branch, and a detached HEAD has none.
+  const detectedBranch = typeof workspace === 'string' && workspace.length > 0 ? await currentBranch(workspace) : null
   modeState.set(key, {
     on: true,
     pausedGoal,
     releasedTeam,
     lock: previous?.lock ?? null,
     baseBranch: previous?.baseBranch ?? null,
+    branch: detectedBranch ?? previous?.branch ?? null,
     planModeCleared: plan.cleared,
     workspace,
     ralphReleased,
@@ -537,6 +558,34 @@ export function releaseOwnedLocks() {
 }
 
 /**
+ * #238: name the session that holds the workspace lock, with the branch and
+ * root it is active on and since when — so a refusal says who must act. The
+ * branch is available while the holding session's mode entry lives in this
+ * process; the root falls back to the locked repository.
+ *
+ * @param {object | null | undefined} holder the parsed `tower.lock` record
+ * @param {{ repoRoot?: string | null, unreadable?: boolean }} [options]
+ * @returns {string}
+ */
+export function describeWorkspaceLockHolder(holder, options = {}) {
+  if (options.unreadable === true) return 'another Tower session (the workspace lock could not be read)'
+  const id = String(holder?.sessionId ?? holder?.agentId ?? '').trim()
+  if (id === '') return 'another Tower session'
+  const entry = modeState.get(id)
+  const branch = typeof entry?.branch === 'string' && entry.branch.trim() ? entry.branch.trim() : null
+  const entryRoot = typeof entry?.workspace === 'string' && entry.workspace.trim() ? entry.workspace.trim() : null
+  const fallbackRoot = typeof options.repoRoot === 'string' && options.repoRoot.trim() ? options.repoRoot.trim() : null
+  const root = entryRoot ?? fallbackRoot
+  const at = Number(holder?.at)
+  const facts = [
+    branch ? `branch ${branch}` : null,
+    root ? `root ${root}` : null,
+    Number.isFinite(at) && at > 0 ? `since ${new Date(at).toISOString()}` : null,
+  ].filter(Boolean)
+  return `session ${id.slice(0, 12)}${facts.length > 0 ? ` (${facts.join(', ')})` : ''}`
+}
+
+/**
  * The workspace adapter the tool layer receives. It is the same object shape the
  * host entry built before the split: ensure/status/basePreference/modeInfo.
  */
@@ -566,11 +615,7 @@ export function createWorkspaceHook() {
       })
       if (!result.acquired) {
         const holder = result.holder
-          ? `session ${String(result.holder.sessionId).slice(0, 12)} (since ${
-              Number.isFinite(Number(result.holder.at))
-                ? new Date(Number(result.holder.at)).toISOString()
-                : 'unknown'
-            })`
+          ? describeWorkspaceLockHolder(result.holder, { repoRoot: repo.root })
           : 'an unreadable lock'
         throw new TowerToolError(
           'workspace-busy',
