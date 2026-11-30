@@ -94,7 +94,7 @@ Coverage is a diagnostic, not a gate; the meaningful signal is that the offline 
 
 The offline suite above is example-based; `tests/property/*.prop.mjs` adds generated inputs on top of it, using [fast-check](https://fast-check.dev/) v4 with `node:test` as the only runner. The generators live in `tests/property/arbitraries/` (mission, status, review, finding, config, state, path/scope, commit sha, merge-gate evidence) and produce **schema-shaped values only** — they never read the filesystem, a git repository, a subprocess or the network. The shared harness is `tests/property/helpers/harness.mjs`.
 
-Twelve files carry **124 property cases** (the PR tier therefore generates 124 × 3 seeds × 100 runs = **37,200 inputs** per run; the long tier 124 × 2000 = 248,000):
+Twelve files carry **128 property cases** (the PR tier therefore generates 128 × 3 seeds × 100 runs = **38,400 inputs** per run; the long tier 128 × 2000 = 256,000):
 
 - `smoke.prop.mjs` — the first smoke set: state shape/semantics, config resolution, relative scope entries, absolute/`..` scope rejection, commit-sha shape.
 - `transition-graph.prop.mjs` — the transition table, terminal statuses and edge reachability checked against an independently written model, plus terminal absorption (every status/blocker patch rejected byte-identically, note-only updates accepted).
@@ -161,6 +161,43 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.9.11 release evidence (2026-11-30)
+
+2.9.11 closes seven issues and two base findings about the shape of a call: every tool result can carry an optional timing
+envelope (#271), the blocking phases consume the caller's signal so a cancelled call fails with the
+catalogued `cancelled` code instead of `tool-internal` or `spawn-unavailable` (#245/#246), a foreign
+workspace lock denies only the orchestration rows (#238), one read path per call replaces the repeated
+resolves and parses (#240), teardown removes worktrees through a bounded pool and commits the state
+once per batch (#261), the retired legacy snapshot importer is gone (#270), and two base failures found
+on the way are fixed here: the shapes generator still promised a removed status remap (F149) and the
+property surface table pinned one section short once `diagnostics.timing` landed (F150).
+`tests.timeoutMs` is now one budget for a discovery run, not a budget per command.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (in the six sequential batches
+of `npm run test:shards`, the constrained-Windows path) and every `tests/property/*.prop.mjs` file for
+the property tier. The focused files, the failing-case list and the mount-smoke checks live in the CI
+job log; the measured totals for this release are in the newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md).
+
+The one integration defect this wave found when the branches met is F150: `diagnostics.timing` made
+the property's surface table one section short, and the fix names the new section in the same change
+that adds it rather than relaxing the property. The single skip is still the POSIX-only `TMPDIR` guard
+in [`tests/live-harness.test.mjs`](live-harness.test.mjs). The cases that prove each 2.9.11 item run
+inside the files named in the block's first paragraph; the 2.9.10 record below keeps its release
+narrative.
+
+This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
+[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
+release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
+GitHub anchor that form produces (`#298-release-evidence-2026-11-22`) is how a note cites that
+block, so a heading is stable and never renamed. The newest block is machine-checked by
+`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
+gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe one
+run on one machine and cannot be recomputed from the tree — record them in the CI job log instead.
+Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
+are re-measured by the same docs check. Older blocks are frozen records of their release's run.
+
 ### 2.9.10 release evidence (2026-11-29)
 
 2.9.10 closes nine issues about what the tool surface says when it cannot see: a landing that
@@ -189,17 +226,6 @@ The single skip is still the POSIX-only `TMPDIR` guard in
 [`tests/live-harness.test.mjs`](live-harness.test.mjs). The cases that prove each 2.9.10 item run
 inside the files named in the block's first paragraph; the tool-card work from 2.9.9 is unchanged
 and keeps the record it wrote below.
-
-This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
-[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
-release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
-GitHub anchor that form produces (`#298-release-evidence-2026-11-22`) is how a note cites that
-block, so a heading is stable and never renamed. The newest block is machine-checked by
-`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
-gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe one
-run on one machine and cannot be recomputed from the tree — record them in the CI job log instead.
-Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
-are re-measured by the same docs check. Older blocks are frozen records of their release's run.
 
 ### 2.9.8 release evidence (2026-11-22)
 
