@@ -41,8 +41,7 @@ cap and your OS/CI scheduler for those.
 
 ## Legacy import and mapping
 
-`tower_import({op:"snapshot", sourcePath})` accepts a Tower Codex `schemaVersion:1` state file or a
-DSH legacy state. It:
+`tower_import({op:"snapshot", sourcePath})` accepts a legacy DSH `state.json`. It:
 
 - requires an absolute source path outside `<git-common-dir>/dsh-tower`;
 - validates the schema (16 MiB cap), stores the raw payload byte-for-byte under

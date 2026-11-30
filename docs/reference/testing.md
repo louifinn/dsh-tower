@@ -14,7 +14,7 @@ offline suite is plain `node --test`; jobs that boot the pinned host run Node 24
 
 ## Configuration
 
-`package.json` (Tower Codex-compatible):
+`package.json` (testDiscovery version 1):
 
 ```json
 {

@@ -1,7 +1,11 @@
 // Read-only legacy snapshot support.
 //
-// Validates, and stores an immutable copy of, a Tower Codex (schemaVersion: 1)
-// or DSH `state.json` payload under `<common>/dsh-tower/legacy/<sha256>.json`.
+// Validates, and stores an immutable copy of, a DSH `state.json` payload under
+// `<common>/dsh-tower/legacy/<sha256>.json`. The earlier Tower Codex
+// (schemaVersion: 1) import format was removed in 2.9.11: a payload in that
+// shape is refused as `invalid-argument` with an actionable message and nothing
+// is written (see `REMOVED_IMPORT_REASON`).
+//
 // Loading a snapshot never activates, adopts, or resumes anything: `paused`
 // missions stay paused, no mission/worktree/state identity is created, and this
 // module never writes `state.json` — the caller records the returned snapshot
@@ -17,34 +21,30 @@ import { isShapeKind } from '../domain/shapes/index.js'
 const SCHEMA_VERSION = 1
 const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
 const DSH_STATUSES = ['planned', 'active', 'completed', 'blocked', 'paused', 'merged', 'abandoned']
-// Tower Codex also retires missions; `retired` is accepted input vocabulary and
-// is remapped below. It is never a DSH mission status.
-const CODEX_STATUSES = [...DSH_STATUSES, 'retired']
 const DSH_ID_RE = /^M\d+$/
-const CODEX_ID_RE = /^T\d{4,}$/
 const SHA256_RE = /^[a-f0-9]{64}$/
 
+// #270 removed the Tower Codex legacy import. These release numbers are
+// deliberately hard-coded rather than derived from package.json: the boundary is
+// historical ("the last release that still shipped the importer"), so a later
+// version bump must not silently move it. The refusal names both releases so an
+// operator holding such a snapshot knows exactly which version to run.
+const REMOVED_IMPORT_RELEASE = '2.9.11'
+const REMOVED_IMPORT_LAST_SUPPORTING = '2.9.10'
+const REMOVED_IMPORT_REASON =
+  `Tower Codex import was removed in ${REMOVED_IMPORT_RELEASE}; import it with the last supporting ` +
+  `release (<= ${REMOVED_IMPORT_LAST_SUPPORTING}). dsh-tower's own legacy DSH state import remains.`
+
 // The strict adapter contract (#149 W4). One payload is exactly one legacy
-// format; every status and field alias this module accepts is declared here.
-// Missions are normalised to the shape registry's DSH vocabulary: a status
-// remap is applied and reported in `remapped`, never silently invented, and a
+// format: DSH. Every status and field alias this module accepts is declared
+// here; missions are normalised to the shape registry's DSH vocabulary, and a
 // value the adapter cannot carry is reported in `unresolved`/`dropped`.
 export const LEGACY_FORMATS = Object.freeze({
-  'tower-codex': Object.freeze({
-    idPattern: CODEX_ID_RE,
-    idHint: 'T####',
-    statuses: CODEX_STATUSES,
-    statusRemap: Object.freeze({ retired: 'abandoned' }),
-    baseBranchField: 'baseBranch',
-    requiresBaseBranch: true,
-  }),
   dsh: Object.freeze({
     idPattern: DSH_ID_RE,
     idHint: 'M#',
     statuses: DSH_STATUSES,
-    statusRemap: Object.freeze({}),
     baseBranchField: 'base',
-    requiresBaseBranch: false,
   }),
 })
 
@@ -107,11 +107,13 @@ async function realpathOrResolve(target) {
 
 /**
  * @param {string} error
- * @param {'tower-codex'|'dsh'|null} [format]
+ * @param {'dsh'|null} [format]
+ * @param {'legacy-invalid'|'invalid-argument'} [code]
  */
-function invalidResult(error, format = null) {
+function invalidResult(error, format = null, code = 'legacy-invalid') {
   return {
     ok: false,
+    code,
     format,
     schemaVersion: null,
     missions: [],
@@ -176,54 +178,48 @@ function validateReviews(reviews, id) {
 }
 
 /**
- * Detect one legacy format per payload. A declared `format` is authoritative;
- * otherwise every mission id must belong to exactly one namespace. Empty
- * mission lists use the top-level shape (a Tower Codex snapshot has a
- * baseBranch; DSH state uses `base`).
+ * Detect the one supported legacy format: DSH. A declared `format` is
+ * authoritative and must be `dsh`; every mission id must be in the `M#`
+ * namespace. The removed Tower Codex shape (T#### ids, a top-level
+ * `baseBranch`) is refused with the versioned removal note rather than
+ * silently misread.
  * @param {any} payload
- * @returns {{ format: 'tower-codex'|'dsh'|null, error: string|null }}
+ * @returns {{ format: 'dsh'|null, error: string|null }}
  */
 function detectFormat(payload) {
-  if (payload.format !== undefined) {
-    if (typeof payload.format !== 'string' || !Object.prototype.hasOwnProperty.call(LEGACY_FORMATS, payload.format)) {
-      return { format: null, error: `unsupported legacy format ${JSON.stringify(payload.format)} (expected tower-codex or dsh)` }
+  if (payload.format !== undefined && payload.format !== 'dsh') {
+    return {
+      format: null,
+      error: `unsupported legacy format ${JSON.stringify(payload.format)} (expected dsh). ${REMOVED_IMPORT_REASON}`,
     }
-    return { format: payload.format, error: null }
   }
-  if (payload.missions.length === 0) {
-    return { format: isNonEmptyString(payload.baseBranch) ? 'tower-codex' : 'dsh', error: null }
+  if (payload.format === undefined && payload.baseBranch !== undefined) {
+    return {
+      format: null,
+      error: `unsupported legacy snapshot layout (baseBranch is not a DSH state field). ${REMOVED_IMPORT_REASON}`,
+    }
   }
-  let codex = 0
-  let dsh = 0
   for (const mission of payload.missions) {
-    const id = mission?.id
-    if (typeof id === 'string' && CODEX_ID_RE.test(id)) codex += 1
-    else if (typeof id === 'string' && DSH_ID_RE.test(id)) dsh += 1
-  }
-  if (codex === payload.missions.length) return { format: 'tower-codex', error: null }
-  if (dsh === payload.missions.length) return { format: 'dsh', error: null }
-  for (const mission of payload.missions) {
-    const id = mission?.id
-    if (typeof id !== 'string' || (!CODEX_ID_RE.test(id) && !DSH_ID_RE.test(id))) {
+    if (!isPlainObject(mission)) continue
+    if (typeof mission.id !== 'string' || !DSH_ID_RE.test(mission.id)) {
       return {
         format: null,
-        error: `unsupported legacy mission id ${JSON.stringify(id)} (expected T#### for Tower Codex or M# for DSH)`,
+        error: `unsupported legacy mission id ${JSON.stringify(mission.id)} (expected M#). ${REMOVED_IMPORT_REASON}`,
       }
     }
   }
-  return { format: null, error: 'legacy snapshot mixes mission id namespaces (T#### and M#); one snapshot is one format' }
+  return { format: 'dsh', error: null }
 }
 
 /**
  * @param {any} payload
- * @param {'tower-codex'|'dsh'} format
- * @param {{ idPattern: RegExp, idHint: string, statuses: string[], statusRemap: Record<string, string>, baseBranchField: string, requiresBaseBranch: boolean }} spec
+ * @param {{ idPattern: RegExp, idHint: string, statuses: string[], baseBranchField: string }} spec
  * @returns {{error:string|null, missions:Array<{id:string,status:string,kind:string}>, missionIds:string[], paused:string[],
  *   unresolved:Array<{missionId:string, field:string, reason:string}>,
  *   dropped:Array<{field:string, reason:string}>,
  *   remapped:Array<{missionId:string, field:string, from:string, to:string}>}}
  */
-function validateMissions(payload, format, spec) {
+function validateMissions(payload, spec) {
   const missions = []
   const missionIds = []
   const paused = []
@@ -242,14 +238,7 @@ function validateMissions(payload, format, spec) {
     if (typeof mission.status !== 'string' || !spec.statuses.includes(mission.status)) {
       return { error: `mission ${mission.id} has unknown status ${JSON.stringify(mission.status)}`, missions: [], missionIds: [], paused: [], unresolved: [], dropped: [], remapped: [] }
     }
-    const mappedStatus = spec.statusRemap[mission.status]
-    if (mappedStatus !== undefined) {
-      remapped.push({ missionId: mission.id, field: 'status', from: mission.status, to: mappedStatus })
-    }
-    const status = mappedStatus ?? mission.status
-    if (!DSH_STATUSES.includes(status)) {
-      return { error: `legacy status ${JSON.stringify(mission.status)} has no declared DSH mapping`, missions: [], missionIds: [], paused: [], unresolved: [], dropped: [], remapped: [] }
-    }
+    const status = mission.status
     let kind = 'build'
     if (mission.kind !== undefined) {
       if (!isShapeKind(mission.kind)) {
@@ -287,11 +276,12 @@ function validateMissions(payload, format, spec) {
 
 /**
  * Validate a legacy payload without touching the filesystem or the Tower state.
- * Supports a Tower Codex `schemaVersion: 1` state (repoRoot/baseBranch/
- * missions/events/legacySnapshots with T#### missions) and a DSH `state.json`
- * (repoRoot/missions with M# missions).
+ * The only accepted payload is a DSH `state.json` (repoRoot, `base`, missions
+ * with `M#` ids). A removed Tower Codex payload is reported with
+ * `code: 'invalid-argument'` and an actionable removal note so the caller can
+ * surface it as-is.
  *
- * @returns {{ok:boolean, format:'tower-codex'|'dsh'|null, schemaVersion:number|null,
+ * @returns {{ok:boolean, code:'legacy-invalid'|'invalid-argument'|null, format:'dsh'|null, schemaVersion:number|null,
  *   missions:Array<{id:string,status:string,kind:string}>, missionIds:string[],
  *   missionCount:number, paused:string[],
  *   unresolved:Array<{missionId:string, field:string, reason:string}>,
@@ -313,20 +303,21 @@ export function validateLegacySnapshot(payload) {
 
   const detected = detectFormat(payload)
   if (detected.error || !detected.format) {
-    return invalidResult(detected.error ?? 'legacy snapshot format could not be determined')
+    return invalidResult(detected.error ?? 'legacy snapshot format could not be determined', null, 'invalid-argument')
   }
   const format = detected.format
   const spec = LEGACY_FORMATS[format]
 
-  const rejected = (error) => invalidResult(error, format)
-  const validated = validateMissions(payload, format, spec)
+  /**
+   * @param {string} error
+   * @param {'legacy-invalid'|'invalid-argument'} [code]
+   */
+  const rejected = (error, code = 'legacy-invalid') => invalidResult(error, format, code)
+  const validated = validateMissions(payload, spec)
   if (validated.error) return rejected(validated.error)
 
   if (isNonEmptyString(payload.repoRoot) === false) {
     return rejected(`legacy ${format} snapshot has no repoRoot string`)
-  }
-  if (spec.requiresBaseBranch && isNonEmptyString(payload[spec.baseBranchField]) === false) {
-    return rejected(`legacy ${format} snapshot has no baseBranch string`)
   }
   const baseBranchValue = payload[spec.baseBranchField]
   if (baseBranchValue !== undefined && baseBranchValue !== null && !isNonEmptyString(baseBranchValue)) {
@@ -344,6 +335,7 @@ export function validateLegacySnapshot(payload) {
 
   return {
     ok: true,
+    code: null,
     format,
     schemaVersion: SCHEMA_VERSION,
     missions: validated.missions,
@@ -415,7 +407,10 @@ export async function importLegacySnapshot(input = {}) {
     fail('legacy-invalid', `invalid legacy JSON at ${resolvedSource}: ${error.message}`)
   }
   const validation = validateLegacySnapshot(payload)
-  if (!validation.ok) fail('legacy-invalid', `${resolvedSource}: ${validation.error}`)
+  if (!validation.ok) {
+    const code = validation.code === 'invalid-argument' ? 'invalid-argument' : 'legacy-invalid'
+    fail(code, `${resolvedSource}: ${validation.error}`)
+  }
 
   const sourceHash = sha256(buffer)
   const legacyDir = path.join(stateDir, 'legacy')

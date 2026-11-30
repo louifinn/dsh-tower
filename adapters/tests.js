@@ -86,7 +86,7 @@ export function readDiscoveryConfig(pkgJsonText) {
 }
 
 /**
- * Validate and normalize a `tower.testDiscovery` value (Tower Codex version 1):
+ * Validate and normalize a `tower.testDiscovery` value (testDiscovery version 1):
  * `{ version: 1, commands: [{ id, command, format, minCount?, required? }] }`.
  * Returns `{ version, ok, commands, error }`; never throws.
  * Defaults: `minCount: 1` (zero discovery is rejected unless explicitly relaxed),

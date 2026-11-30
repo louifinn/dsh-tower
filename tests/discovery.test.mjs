@@ -130,7 +130,7 @@ test('normalizeDiscovery: applies defaults and is idempotent', () => {
   assert.deepEqual(again.commands, normalized.commands)
 })
 
-test('normalizeDiscovery: invalid Tower Codex configs return a stable error', () => {
+test('normalizeDiscovery: invalid testDiscovery configs return a stable error', () => {
   const good = { version: 1, commands: [{ id: 'unit', command: 'node --test', format: 'node-tap' }] }
   const tooMany = {
     version: 1,

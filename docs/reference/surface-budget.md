@@ -215,7 +215,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**36,010 B / 23 tools**, and that figure is a build-surface statement, never a
+**36,004 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 
 Entering Tower mode and creating state are the only two transitions, so a
@@ -241,7 +241,7 @@ verdict or gates a merge) and `tower_mission` an optional `fold_notes` boolean
 ladder above: `tower` 15 tools / 21,473 B, `worker` 6 / 13,986 B, `reviewer` 6 /
 7,601 B, `host:active` 26,281 B, `preset:worker` 15,942 B, `preset:reviewer`
 9,543 B, `preset:survey` and `preset:survey-sandbox` 14,757 B each, and the
-all-on build surface 36,010 B. No tool count, config key, section or component
+all-on build surface 36,004 B. No tool count, config key, section or component
 moves, and the reviewer preset is the one rung that pays for the review schema
 without mounting `tower_mission`, so it takes the 341-byte increment alone.
 
@@ -497,7 +497,7 @@ live default-profile and all-rows-on counts.
 
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`36,010 B`, `21,473 input bytes`,
+separator, then `B`, `input bytes` or `bytes` (`36,004 B`, `21,473 input bytes`,
 `7,601 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /

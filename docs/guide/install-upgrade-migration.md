@@ -30,6 +30,24 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Migration notes
 
+- **2.9.10 → 2.9.11 — patch release, no migration required**: the state schema stays v5, the config surface gains one
+  section: diagnostics.timing (62 → 63 keys in 17 → 18 sections; default off), the host floor stays `0.2.2-rc.5`, and there is no
+  migration step.
+  - **The Tower Codex import format is gone.** `tower_import` now accepts only dsh-tower's own
+    legacy DSH state file; a Tower Codex snapshot is refused with `invalid-argument` naming the last
+    release that could still read it (`<= 2.9.10`), and nothing is written: no snapshot, no
+    `legacy/` directory, no state change. Import such a snapshot before upgrading, or run `2.9.10`
+    once to migrate it. A state document that already recorded a Tower Codex snapshot still loads —
+    `legacySnapshots`/`legacyMaps` stay opaque and no schema version moved.
+  - **Every Tower call now declares a timeout and honours cancellation.** `ToolDefinition.timeoutMs`
+    is declared per tool, budgets are derived from your configured `merge`/`tests`/`spawn` windows
+    plus the locks the path takes, and aborting a call returns the catalogued `cancelled` error
+    (retryable) with the phase that was running. `tower_merge` in a git-window wait is cancellable
+    too: if the merge had already landed it says so instead of leaving you to guess.
+  - **`tower_test` discovery has one run budget.** `tests.timeoutMs` is now the budget for the whole
+    discovery run (not per command); commands the budget did not reach are reported as not started
+    rather than silently skipped.
+
 - **2.9.9 → 2.9.10 — patch release, no migration required**: the state schema stays v5, the config
   surface gains exactly two tuning keys (`lockHolds.maxBytes`, `lockHolds.retention`), 60 → 62 keys
   in 16 → 17 sections, the host floor stays `0.2.2-rc.5`, and there is no migration step. The base
