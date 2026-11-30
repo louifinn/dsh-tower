@@ -182,10 +182,9 @@ job log; the measured totals for this release are in the newest row of
 
 The one integration defect this wave found when the branches met is F150: `diagnostics.timing` made
 the property's surface table one section short, and the fix names the new section in the same change
-that adds it rather than relaxing the property. The single skip is still the POSIX-only `TMPDIR` guard
-in [`tests/live-harness.test.mjs`](live-harness.test.mjs). The cases that prove each 2.9.11 item run
-inside the files named in the block's first paragraph; the 2.9.10 record below keeps its release
-narrative.
+that adds it rather than relaxing the property. The cases that prove each 2.9.11 item run inside the
+`tests/*.test.mjs` and `tests/property/*.prop.mjs` files named in the paragraph above; the 2.9.10
+record below keeps its release narrative.
 
 This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
 [`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each

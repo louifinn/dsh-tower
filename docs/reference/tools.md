@@ -620,12 +620,15 @@ the signal. A cancelled call stops at that phase and fails with the
 catalogued `cancelled` code: `details:{cancelled:true, tool, phase, elapsedMs}` names where it
 stopped, and `tower_spawn` adds `details.rollback` (or, after activation,
 `details.agent:{name, agentId}` and `details.started:true`). A cancelled `tower_merge` adds
-`details.mergeLanded` and the tip facts: when the merge commit already exists the refusal is not
-a merge failure — running the call again reconciles and records it instead of merging twice;
-when nothing landed the intent is retained and the call is safe to retry. Cancellation is never
-reported as `tool-internal` or as a timeout. It writes nothing after the phase and is safe to
-retry from a live turn; if a spawn reports that the worker WAS started, inspect the roster first
-and do not reuse the name. A duck-typed `{aborted:true}` stub is tolerated for the host test
+`details.mergeLanded` and the tip facts only when its merge child process was killed (`phase:'git'`);
+a cancel while it waits for the git mutex or a state lock reports the phase alone. When the merge
+commit already exists the refusal is not a merge failure — running the call again reconciles and
+records it instead of merging twice; when nothing landed the intent is retained and the call is safe
+to retry. Cancellation is never reported as `tool-internal` or as a timeout. An abort observed at a
+phase boundary writes nothing after that phase; one that lands between acquiring a lock and the
+critical-section callback still runs the callback (F154 item 3). It is safe to retry from a live
+turn; if a spawn reports that the worker WAS started, inspect the roster first and do not reuse the
+name. A duck-typed `{aborted:true}` stub is tolerated for the host test
 doubles.
 
 One discovery run is bounded cumulatively by `tests.timeoutMs`, not once per command: the first

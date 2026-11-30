@@ -42,8 +42,11 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
   - **Every Tower call now declares a timeout and honours cancellation.** `ToolDefinition.timeoutMs`
     is declared per tool, budgets are derived from your configured `merge`/`tests`/`spawn` windows
     plus the locks the path takes, and aborting a call returns the catalogued `cancelled` error
-    (retryable) with the phase that was running. `tower_merge` in a git-window wait is cancellable
-    too: if the merge had already landed it says so instead of leaving you to guess.
+    (retryable) with the phase that was running. A cancelled `tower_merge` carries the merge facts
+    (`mergeLanded` and the tip) only when its merge child process was killed; a cancel while it waits
+    for the git mutex or a state lock reports the phase alone. A cancel observed at a phase boundary
+    writes nothing; one that lands between acquiring a lock and the critical-section callback still
+    runs the callback (F154 item 3).
   - **The outer ceilings are declared per tool.** Each value is the internal budget of the longest
     path through that tool plus a 60 s slack; you do not tune it. The config windows above still set
     the real budget, and the declaration only bounds a Host timeout policy — a call stopped by it is

@@ -58,7 +58,7 @@
 | `batch-invalid` | batch 请求或其 close 证据无效。 | 未知成员、重复 id、不安全的回执路径、缺少回执哈希 |
 | `legacy-invalid` | 旧版快照或映射无效。 | 未知 schema、源路径位于 Tower state 目录内、映射重写 |
 | `state-io-failed` | 宿主文件系统拒绝读写 Tower 文档（state、activity、锁记录、合并记录或模式存储）；磁盘上原有文档保持不变。 | 写 `state.json`、activity 日志、锁记录、合并记录或模式存储时遇到 ENOSPC/EMFILE/ENFILE/EIO |
-| `cancelled` | 调用在完成前被 Host 取消；它在所述 phase 停下，`details` 报告 phase、工具以及已经写入的内容。被取消的合并还会报告 `details.mergeLanded`。 | Host 在阻塞阶段（catalog 读取、spawn 队列、state/git 锁、discovery、verify、wait）中止调用信号，或在 git 子进程（merge 或其 pre-merge hook）运行时中止 |
+| `cancelled` | 调用在完成前被 Host 取消；它在所述 phase 停下，`details` 报告 phase、工具以及已经写入的内容。被取消的合并只在合并子进程被杀时报告 `details.mergeLanded`。 | Host 在阻塞阶段（catalog 读取、spawn 队列、state/git 锁、discovery、verify、wait）中止调用信号，或在 git 子进程（merge 或其 pre-merge hook）运行时中止 |
 | `tool-internal` | 意外失败。 | bug；阅读消息与 activity 日志 |
 
 ## 为什么抛出？
