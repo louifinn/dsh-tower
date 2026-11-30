@@ -14,8 +14,89 @@ import { ROSTER_INACTIVE_STATES } from '../domain/roster.js'
 import { readOwnership } from './ownership.js'
 import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapters/tests.js'
 import { fsp } from '../adapters/store-fs.js'
+import { callContext, withCallContext } from '../adapters/call-context.js'
 import { componentEnabled, disabledReason } from './capability-registry.js'
 import { asCancelled, assertNotCancelled, cancelledError, isCancelled } from './tool-deadline.js'
+
+// #240: the per-call facts every step of one tool call would otherwise resolve
+// again. The frame is ambient (AsyncLocalStorage) because the layers that resolve
+// a repository (`adapters/git.js`) and open a Tower (`host/tool-runtime.js`) are
+// not all on the handler's call stack: authorization runs before the handler and
+// its workspace-lock hook resolves the repository again. One frame per call lets
+// both steps share the resolution, the Tower instance and the parsed state,
+// without every layer threading a context argument through its public shape.
+// These helpers live here, not in tool-runtime.js, because that file is close to
+// the 800-line aggregate ceiling (scripts/architecture.mjs).
+//
+// The frame never carries `signal`: the pre-handler steps run in a frame without
+// it, exactly as before #240, so the #245 cancellation phases are unchanged. The
+// handler runs in a derived frame that adds the signal.
+
+/** @param {string} tool */
+export function createCallFrame(tool) {
+  return { tool, towers: new Map(), repoResolutions: new Map() }
+}
+
+/**
+ * Run the pre-handler part of one call (repository resolution, authorization,
+ * workspace lock) in the frame.
+ * @param {any} frame
+ * @param {() => Promise<any>} fn
+ */
+export function withToolFrame(frame, fn) {
+  return withCallContext(frame, fn)
+}
+
+/**
+ * Run the handler in a derived frame that keeps the shared maps and adds the
+ * ambient cancellation signal (#245).
+ * @param {any} frame
+ * @param {any} exec
+ * @param {() => Promise<any>} fn
+ */
+export function withHandlerFrame(frame, exec, fn) {
+  return withCallContext({ ...frame, signal: exec?.signal }, fn)
+}
+
+/**
+ * Open (or reuse) the Tower for one repository within the current call. The
+ * promise is memoised before it settles so concurrent steps share one open, and
+ * a rejected open is dropped: a degraded authorization open must not turn the
+ * handler's own attempt into a cached failure.
+ * @param {(repoRoot: string) => Promise<any>} open
+ * @param {string} repoRoot
+ */
+export function openTowerInCall(open, repoRoot) {
+  const frame = callContext()
+  const memo = frame?.towers instanceof Map ? frame.towers : null
+  const key = memo && typeof repoRoot === 'string' && repoRoot.length > 0 ? path.resolve(repoRoot) : null
+  if (key !== null) {
+    const pending = memo.get(key)
+    if (pending !== undefined) return pending
+  }
+  // #240: share one parsed state document only for the read-only inspector. A
+  // two-phase write prepares against a revision and revalidates it after its git
+  // work; letting another step on the same instance mutate that document in
+  // place would erase the mismatch the guard exists to catch, so every other
+  // tool keeps a fresh document per load.
+  const readOnly = frame?.tool === 'tower_inspect'
+  const opened = open(repoRoot).then((tower) => {
+    if (tower !== null && typeof tower === 'object') tower.stateMemo = readOnly
+    return tower
+  })
+  if (key === null) return opened
+  memo.set(key, opened)
+  opened.then(
+    (tower) => {
+      const root = typeof tower?.root === 'string' ? path.resolve(tower.root) : null
+      if (root !== null && memo.get(key) === opened && !memo.has(root)) memo.set(root, opened)
+    },
+    () => {
+      if (memo.get(key) === opened) memo.delete(key)
+    },
+  )
+  return opened
+}
 
 // #239: how many parent catalogs observeActivity reads at once. One parent read
 // validates against its whole session log (seconds to tens of seconds on a

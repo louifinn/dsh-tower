@@ -191,6 +191,47 @@ repository do not mount that policy, so the declared values exist for the Host b
 The per-tool values are listed in
 [tools.md](../reference/tools.md#cancellation-and-declared-budgets-245-246).
 
+## One read path, one copy of each fact (#240)
+
+A read call used to pay for the same fact several times: `tower_inspect({view:"status"})` resolved the
+repository twice (authorization opened one Tower, the handler opened another), parsed the state document
+six times (the status view's diagnostics load, the dashboard load, the ownership snapshot, the roster, the
+dashboard page and the status projection itself), and spawned a git process per needs instead of per call. The
+call now resolves the repository once, parses the document once, and spawns only the git reads the payload
+needs. The split is counted in [`tests/perf-latency.test.mjs`](../../tests/perf-latency.test.mjs); the
+before/after table lives in the issue (#240), not here, so a future change cannot cite a stale number.
+
+What that means when you operate a repository:
+
+- **One Tower instance per call.** The call frame carries both the repository memo (keyed by the resolved
+  path) and the opened Tower, so authorization, the workspace lock, the handler and every view in that
+  call share one instance. This is per call, not process-wide: the next call resolves again, and a failed
+  resolution is never memoised (`tower_init`'s `autoGitInit` retry must see the real failure).
+- **The state memo is a stat signature, never a timer.** Repeated `tower.load()` calls on the same Tower
+  reuse the parse only while the state file's `mtimeMs` and size are unchanged before and after the read.
+  A write from another Tower (a second session, the watchdog, the next `tower_wait` poll) changes that
+  signature, so the next load reads the file again — `tower_wait` and the roster watchdog keep observing
+  writes. The instance's own `writeState` drops the memo eagerly, and `load({persist:true})` always goes
+  through the loader because the migrated document must be written, not reused. **Only `tower_inspect`
+  enables the memo** (its contract forbids writes); every mutation call keeps one fresh document per
+  load, because a two-phase write prepares against a revision and would no longer notice a same-instance
+  writer if a shared object were mutated in place under it.
+- **One HEAD read and one `for-each-ref` for the visible page.** The dashboard and the per-mission status
+  both report HEAD; the instance reads it once. The branch tips the page needs (one per reviewed mission
+  with an existing worktree) come from a single tolerant `for-each-ref`; a missing ref falls back to the
+  mission's own `rev-parse`, so same errors and same `tipMoved` results as before.
+- **The diff range reads overlap.** After `merge-base`, the name-status list, the commit list and the
+  patch are independent, and are awaited together. Each child keeps its configured `git.timeoutMs` and
+  the same buffer bound; the payload is byte-identical to the serial version.
+- **No new config key.** The bounds are the existing git timeout and the per-tool budgets; there is no
+  read-path knob to raise, because the counts are facts about the call graph, not a budget. If a future
+  payload genuinely needs more git work, it must say which read and why in the same change.
+
+The counters assert counts, never wall clock, and one test disables the state memo's stat signature to
+show the old six parses returning — a regression in either memo makes that file fail instead of quietly
+costing time on a large repository. The `#271` `diagnostics.timing` envelope is enabled beside those
+counters when you need the per-call split, and it stays opt-in.
+
 ## A worker died mid-mission
 
 A worker that exits without calling `tower_complete` leaves its mission `active` with a roster row the

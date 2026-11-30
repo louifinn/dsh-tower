@@ -35,6 +35,7 @@ import { TowerToolError } from '../domain/errors.js'
 //      setting, so a checkout Tower creates is valid for every reader.
 import { execFile } from './vcs-git.js'
 import { killProcessTree } from './process-tree.js'
+import { callContext } from './call-context.js'
 import path from 'node:path'
 // node:fs reaches this adapter only through the single fs boundary (#50).
 import { fs } from './store-fs.js'
@@ -394,15 +395,52 @@ export async function diffChanges(cwd, range, options) {
 /**
  * Resolve an absolute caller path to the repository root, its common git dir
  * (shared by all worktrees), and the current branch of that checkout.
+ *
+ * #240: the resolution costs three Git processes, and one tool call resolves the
+ * same repository in several steps (authorization, the workspace lock, the
+ * handler). Inside a tool call the result is memoised on the ambient call frame
+ * (see `host/tool-runtime.js`), keyed by the resolved input path and aliased by
+ * the resolved root, so the second step returns the first step's facts. A failed
+ * resolution is dropped again: `ensureRepository` intentionally retries after
+ * `git init`, and that retry must observe a real failure, not a cached one.
+ * Outside a tool call (tests, embedders, direct adapter use) there is no frame
+ * and every call resolves as before.
  * @param {string} repoRoot
  * @returns {Promise<{ root: string, commonDir: string, branch: string | null }>}
  */
-export async function resolveRepo(repoRoot) {  if (typeof repoRoot !== 'string' || repoRoot.trim().length === 0) {
+export async function resolveRepo(repoRoot) {
+  if (typeof repoRoot !== 'string' || repoRoot.trim().length === 0) {
     throw new TowerToolError('repo-invalid', 'repoRoot is required')
   }
   if (!path.isAbsolute(repoRoot)) {
     throw new TowerToolError('repo-invalid', `repoRoot must be an absolute path: ${repoRoot}`)
   }
+  const frame = callContext()
+  const memo = frame?.repoResolutions instanceof Map ? frame.repoResolutions : null
+  const key = memo ? path.resolve(repoRoot) : null
+  const pending = key === null ? undefined : memo.get(key)
+  if (pending !== undefined) return pending
+  const resolving = resolveRepoUncached(repoRoot).then(
+    (repo) => {
+      if (memo && memo.get(key) === resolving) {
+        const root = path.resolve(repo.root)
+        // A worktree path and the main checkout are the same repository: alias
+        // both keys onto the one resolution.
+        if (!memo.has(root)) memo.set(root, resolving)
+      }
+      return repo
+    },
+    (error) => {
+      if (memo && memo.get(key) === resolving) memo.delete(key)
+      throw error
+    },
+  )
+  if (memo) memo.set(key, resolving)
+  return resolving
+}
+
+/** @param {string} repoRoot */
+async function resolveRepoUncached(repoRoot) {
   let top
   try {
     top = await git(repoRoot, ['rev-parse', '--show-toplevel'])
