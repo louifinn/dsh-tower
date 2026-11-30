@@ -41,10 +41,36 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     `legacySnapshots`/`legacyMaps` 保持不透明，schema 版本未变。
   - **每次 Tower 调用都会声明超时并响应取消。** 每个工具声明 `ToolDefinition.timeoutMs`，预算由你
     配置的 `merge`/`tests`/`spawn` 窗口加上该路径实际持有的锁推导；中止调用会返回目录化的
-    `cancelled`（可重试），并给出当时所处的相位。`tower_merge` 在等 git 窗口时同样可取消：如果合并
-    已经落地，它会直接告诉你，而不是让你猜。
+    `cancelled`（可重试），并给出当时所处的相位。被取消的 `tower_merge` 只在合并子进程被杀时附带
+    落地事实（`mergeLanded` 与 tip）；在 git 互斥锁或 state 锁等待中被取消只报告相位。在相位边界
+    观察到的中止不写入任何东西；若中止落在取锁之后、临界区回调之前，回调仍会执行（F154 条目 3）。
+  - **外层天花板按工具逐个声明。** 每个值是该工具最长路径的内部预算再加 60 秒余量，不是第二个旋钮；
+    真正的预算仍由上面的配置窗口决定，声明只约束 Host 的超时策略——因此被停止的调用由 Host 报
+    `TOOL_TIMEOUT`，不会留下写了一半的结果。
+
+  | 工具 | 声明的 `timeoutMs` |
+  |---|---|
+  | `tower_merge` | 3960000 |
+  | `tower_spawn` | 2460000 |
+  | `tower_complete` | 1980000 |
+  | `tower_test` | 1920000 |
+  | `tower_wait` | 660000 |
+  | `tower_verify` | 6660000 |
+  | `tower_init` | 4080000 |
+  | `tower_review` | 4140000 |
+  | `tower_rebase` | 2220000 |
+  | `tower_teardown` | 4200000 |
+  | 其他所有工具 | 120000 |
+
+  - **外部 workspace 锁只拒绝编排面。** 仅因另一会话持有 workspace 锁而被阻塞的会话，保留不会破坏
+    Tower 状态的会话本地工具（`todo_write`、`create_goal`、`get_goal`、`update_goal`），只失去编排
+    行。拒绝信息指出持有会话、其 root 与持锁开始时间（记录的 `since`；没有该字段的旧记录显示最后心跳
+    并标为 `last active`，绝不当作开始时间），且只有当持有者的模式条目仍在本进程内时才打印 branch。
+    出路按字面可执行：在持有会话执行 `/tower off`，或仅在记录的 PID 被证明已死、或撕裂记录已过宽限期
+    时用 `tower_recover`（`action:"clear-workspace-lock"`、`confirm:"CLEAR_WORKSPACE_LOCK"`）移开
+    记录后重试。活着的其他会话持有者绝不会被原地接管，不可读的锁仍失败关闭。
   - **`tower_test` 的发现阶段只有一份运行预算。** `tests.timeoutMs` 现在是整轮发现的预算（不是每条
-    命令）；预算没轮到的命令会明确报"未启动"，而不是静默跳过。
+    命令）；预算没轮到的命令会明确报“未启动”，而不是静默跳过。
 
 - **2.9.9 → 2.9.10 —— 修补版，无需迁移**：state schema 仍为 v5，配置表面恰好增加两个调优键
   （`lockHolds.maxBytes`、`lockHolds.retention`），由 60 个键变为同样 17 个 section 下的 62 个键，

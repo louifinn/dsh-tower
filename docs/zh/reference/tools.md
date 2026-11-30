@@ -514,9 +514,11 @@ Host 可以通过中止传给工具的 `exec.signal` 来取消一次已开始的
 其余主阶段仍会响应该信号。被取消的调用停在该 phase，并以目录中的 `cancelled` code 失败：
 `details:{cancelled:true, tool, phase, elapsedMs}` 指出停在哪里；`tower_spawn`
 还会带上 `details.rollback`（激活之后则是 `details.agent:{name, agentId}` 与 `details.started:true`）。
-被取消的 `tower_merge` 还会带上 `details.mergeLanded` 与末端事实：若合并提交已经存在，该拒绝不是合并失败
-——再次运行调用会对账并记录它，而不是再合并一次；若什么都没有落地，intent 会保留，调用可以安全重试。
-取消绝不会被报告为 `tool-internal` 或超时。它在该 phase 之后不再写入，可以从存活的回合重试；若 spawn 报告
+被取消的 `tower_merge` 只在合并子进程被杀（`phase:'git'`）时才带上 `details.mergeLanded` 与末端事实；
+在 git 互斥锁或 state 锁等待中被取消只报告相位。若合并提交已经存在，该拒绝不是合并失败——再次运行调用
+会对账并记录它，而不是再合并一次；若什么都没有落地，intent 会保留，调用可以安全重试。
+取消绝不会被报告为 `tool-internal` 或超时。在相位边界观察到的中止在该 phase 之后不再写入；若中止落在
+取锁之后、临界区回调之前，回调仍会执行（F154 条目 3）。它可以从存活的回合重试；若 spawn 报告
 worker 已经启动，先查看 roster，并且不要复用同一名字。为宿主测试替身保留了鸭子类型 `{aborted:true}` 的
 容忍。
 
