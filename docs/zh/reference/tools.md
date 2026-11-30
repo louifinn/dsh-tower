@@ -469,13 +469,19 @@ fold 出来的任务文本上限 200 字符，被截断时以 `…` 标记，长
 
 当 `mode.workspaceLock:true` 时（随包 patch 开启），Tower 模式会话的第一次仓库级 Tower 工具调用会
 获取 `<git-common-dir>/dsh-tower/tower.lock`；另一个会话会得到 `[tower:workspace-busy]`，直到持有
-者执行 `/tower off` 或锁超过 `mode.workspaceStaleMs`。`mode.workspaceLockScope:"mutations"` 会跳过
-只读工具的锁。代码默认关闭；随包 patch 开启，以提供与 Kimi 兼容的“单活跃控制塔”行为。
+者执行 `/tower off`，或记录的 PID 被证明已死亡、撕裂记录已超过宽限期后由 `tower_recover`
+（`action:"clear-workspace-lock"`、`confirm:"CLEAR_WORKSPACE_LOCK"`）清除。`mode.workspaceStaleMs`
+只是诊断用的过期窗口：活着的其他会话持有者绝不会因为心跳变旧而被接管。
+`mode.workspaceLockScope:"mutations"` 会跳过只读工具的锁。代码默认关闭；随包 patch 开启，以提供与
+Kimi 兼容的“单活跃控制塔”行为。
 
 这把锁不会把完整拒绝清单转嫁给被阻塞的会话（#238）。仅因外部锁而被阻塞的会话保留会话本地工具
 （`todo_write`、`create_goal`、`get_goal`、`update_goal`），只被拒绝编排类工具；拒绝信息会指出持有
-会话，当持有者是本进程内活跃的 Tower 模式条目时还会指出其记录的 branch 与 root，并给出两条出路
-（在持有会话中执行 `/tower off`，或等待过期后接管）。自身处于 Tower 模式的会话仍使用完整清单。
+会话、其 root 与持锁开始时间（记录中的 `since`；缺少该字段的旧记录用最后心跳显示为 `last active`），
+并且只有在持有者是本进程内活跃的 Tower 模式条目时才指出其 branch——跨进程的持有者不打印 branch
+（F147）。出路同样按字面可执行：在持有会话中执行 `/tower off`，或仅在持有者被证明已消失后，用
+`tower_recover`（`action:"clear-workspace-lock"`、`confirm:"CLEAR_WORKSPACE_LOCK"`）清除记录并重试；
+活着的其他会话持有者绝不会被原地接管。自身处于 Tower 模式的会话仍使用完整清单。
 无法读取或损坏的锁保持失败关闭：编排继续被拒绝，持有者显示为 `another Tower session`。
 `mode.denyTools` 仍配置完整清单；较窄的外部锁范围由 owner 清单派生，不是配置键。
 见 [deny.md](deny.md#适用范围tower-模式与外部-workspace-锁238)。

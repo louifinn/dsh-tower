@@ -561,18 +561,25 @@ visibly instead of silently.
 
 With `mode.workspaceLock:true` (the bundled patch enables it), the first repo-scoped Tower tool call
 from a Tower-mode session acquires `<git-common-dir>/dsh-tower/tower.lock`; another session gets
-`[tower:workspace-busy]` until the holder runs `/tower off` or the lock exceeds
-`mode.workspaceStaleMs`. `mode.workspaceLockScope:"mutations"` skips the lock for read-only tools.
-Code default is off; the shipped patch is on for Kimi-compatible single-active-tower behavior.
+`[tower:workspace-busy]` until the holder runs `/tower off` or the record is cleared with
+`tower_recover` (`action:"clear-workspace-lock"`, `confirm:"CLEAR_WORKSPACE_LOCK"`) once its PID is
+provably dead or a torn record has aged past its grace window. `mode.workspaceStaleMs` is the
+diagnostic staleness window only: a live foreign holder is never taken over because its heartbeat is
+old. `mode.workspaceLockScope:"mutations"` skips the lock for read-only tools. Code default is off;
+the shipped patch is on for Kimi-compatible single-active-tower behavior.
 
 The lock does not transfer the whole deny list to the blocked session (#238). A session blocked only
 by a foreign lock keeps the session-local tools (`todo_write`, `create_goal`, `get_goal`,
-`update_goal`) and is denied only the orchestration rows; the refusal names the holding session and,
-when the holder is a live Tower-mode entry in this process, its recorded branch and root, plus the two
-remedies (`/tower off` in the holding session, or wait for staleness and take over). A session that is
-itself in Tower mode keeps the full list. An unreadable or corrupt lock fails closed: orchestration
-stays denied and the holder reads as `another Tower session`. `mode.denyTools` still configures the
-full list; the narrower foreign-lock scope is derived from the owner inventory, not a config key.
+`update_goal`) and is denied only the orchestration rows; the refusal names the holding session, its
+root and when the hold started (the record's `since`, or `last active` from the heartbeat for a legacy
+record without one), and names the holder's branch only when that holder is a live Tower-mode entry in
+this process — a cross-process holder prints none (F147). Its remedies are executable as stated: run
+`/tower off` in the holding session, or, only after the holder is provably gone, clear the record with
+`tower_recover` (`action:"clear-workspace-lock"`, `confirm:"CLEAR_WORKSPACE_LOCK"`) and retry; a live
+foreign lock is never taken over in place. A session that is itself in Tower mode keeps the full list.
+An unreadable or corrupt lock fails closed: orchestration stays denied and the holder reads as
+`another Tower session`. `mode.denyTools` still configures the full list; the narrower foreign-lock
+scope is derived from the owner inventory, not a config key.
 See [deny.md](deny.md#scope-tower-mode-versus-a-foreign-workspace-lock-238).
 
 ### Per-call timing envelope (#271)

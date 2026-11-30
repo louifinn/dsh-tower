@@ -59,9 +59,16 @@ full list. The list is applied per session with two scopes:
   the session-local tools that cannot corrupt Tower's state — `todo_write`,
   `create_goal`, `get_goal` and `update_goal` — and stays denied every
   orchestration row in the table. The refusal names the holding session, its
-  root and since when, plus the branch it entered on while that holder's mode
-  entry is live in this process, and the two remedies (`/tower off` in the
-  holding session, or wait until the lock goes stale and take over).
+  root and when the hold started: the record's `since` when it is present, and
+  for a legacy record without one, the last heartbeat labelled `last active`
+  — never as a start. It names the holder's branch only while that holder's
+  mode entry is live in this process; a cross-process holder prints no branch,
+  and that gap is F147. The remedies are executable as stated: run `/tower off`
+  in the holding session, or — only when the record's PID is provably dead, or
+  a torn record has aged past its grace window — move the record aside with
+  `tower_recover` (`action:"clear-workspace-lock"`,
+  `confirm:"CLEAR_WORKSPACE_LOCK"`), then retry. A live foreign holder is never
+  taken over in place; a quiet heartbeat is diagnostic, not a takeover licence.
 
 The split keeps the refusal fail-closed: when the lock record cannot be read, the
 orchestration list stays denied and the holder is reported as an unknown

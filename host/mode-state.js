@@ -559,9 +559,14 @@ export function releaseOwnedLocks() {
 
 /**
  * #238: name the session that holds the workspace lock, with the branch and
- * root it is active on and since when — so a refusal says who must act. The
- * branch is available while the holding session's mode entry lives in this
- * process; the root falls back to the locked repository.
+ * root it is active on and when the hold started — so a refusal says who must
+ * act. The branch is available while the holding session's mode entry lives in
+ * this process; the root falls back to the locked repository.
+ *
+ * #238 N240.1: a record carries both `since` (when the holder started) and `at`
+ * (the last heartbeat, which `touchLock` alone moves). Print `since` as the
+ * start; a legacy record without it reports `at` under `last active`, so a
+ * heartbeat is never shown as a start.
  *
  * @param {object | null | undefined} holder the parsed `tower.lock` record
  * @param {{ repoRoot?: string | null, unreadable?: boolean }} [options]
@@ -576,11 +581,18 @@ export function describeWorkspaceLockHolder(holder, options = {}) {
   const entryRoot = typeof entry?.workspace === 'string' && entry.workspace.trim() ? entry.workspace.trim() : null
   const fallbackRoot = typeof options.repoRoot === 'string' && options.repoRoot.trim() ? options.repoRoot.trim() : null
   const root = entryRoot ?? fallbackRoot
+  const since = Number(holder?.since)
   const at = Number(holder?.at)
+  const started = Number.isFinite(since) && since > 0 ? since : null
+  const heartbeat = Number.isFinite(at) && at > 0 ? at : null
   const facts = [
     branch ? `branch ${branch}` : null,
     root ? `root ${root}` : null,
-    Number.isFinite(at) && at > 0 ? `since ${new Date(at).toISOString()}` : null,
+    started !== null
+      ? `since ${new Date(started).toISOString()}`
+      : heartbeat !== null
+        ? `last active ${new Date(heartbeat).toISOString()}`
+        : null,
   ].filter(Boolean)
   return `session ${id.slice(0, 12)}${facts.length > 0 ? ` (${facts.join(', ')})` : ''}`
 }
