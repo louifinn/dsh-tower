@@ -32,7 +32,7 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
-- **2.9.10 → 2.9.11 — 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面保持 63 个键 / 17 个 section，
+- **2.9.10 → 2.9.11 — 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面新增一个 section：diagnostics.timing（62 → 63 个键 / 17 → 18 个 section；默认关闭），
   Host 下限仍为 `0.2.2-rc.5`，没有迁移步骤。
   - **Tower Codex 导入格式已移除。** `tower_import` 只接受 dsh-tower 自己的旧版 DSH 状态文件；
     Tower Codex 快照会以 `invalid-argument` 拒绝，并在错误里点名最后一个仍支持它的版本

@@ -30,8 +30,8 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Migration notes
 
-- **2.9.10 → 2.9.11 — patch release, no migration required**: the state schema stays v5, the config
-  surface keeps its 63 keys in 17 sections, the host floor stays `0.2.2-rc.5`, and there is no
+- **2.9.10 → 2.9.11 — patch release, no migration required**: the state schema stays v5, the config surface gains one
+  section: diagnostics.timing (62 → 63 keys in 17 → 18 sections; default off), the host floor stays `0.2.2-rc.5`, and there is no
   migration step.
   - **The Tower Codex import format is gone.** `tower_import` now accepts only dsh-tower's own
     legacy DSH state file; a Tower Codex snapshot is refused with `invalid-argument` naming the last
