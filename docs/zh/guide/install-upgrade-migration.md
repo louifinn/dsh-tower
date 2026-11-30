@@ -32,6 +32,20 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.9.10 → 2.9.11 — 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面保持 63 个键 / 17 个 section，
+  Host 下限仍为 `0.2.2-rc.5`，没有迁移步骤。
+  - **Tower Codex 导入格式已移除。** `tower_import` 只接受 dsh-tower 自己的旧版 DSH 状态文件；
+    Tower Codex 快照会以 `invalid-argument` 拒绝，并在错误里点名最后一个仍支持它的版本
+    （`<= 2.9.10`），且不写任何东西：不生成快照、不创建 `legacy/` 目录、不改状态。请在升级前先导入，
+    或先用 `2.9.10` 迁移一次。已经记录过 Tower Codex 快照的状态文档仍可加载——
+    `legacySnapshots`/`legacyMaps` 保持不透明，schema 版本未变。
+  - **每次 Tower 调用都会声明超时并响应取消。** 每个工具声明 `ToolDefinition.timeoutMs`，预算由你
+    配置的 `merge`/`tests`/`spawn` 窗口加上该路径实际持有的锁推导；中止调用会返回目录化的
+    `cancelled`（可重试），并给出当时所处的相位。`tower_merge` 在等 git 窗口时同样可取消：如果合并
+    已经落地，它会直接告诉你，而不是让你猜。
+  - **`tower_test` 的发现阶段只有一份运行预算。** `tests.timeoutMs` 现在是整轮发现的预算（不是每条
+    命令）；预算没轮到的命令会明确报"未启动"，而不是静默跳过。
+
 - **2.9.9 → 2.9.10 —— 修补版，无需迁移**：state schema 仍为 v5，配置表面恰好增加两个调优键
   （`lockHolds.maxBytes`、`lockHolds.retention`），由 60 个键变为同样 17 个 section 下的 62 个键，
   宿主下限仍是 `0.2.2-rc.5`，不需要任何迁移步骤。base 锚点（`baseCommit` 与可选的 `baseTag`）由下一次
