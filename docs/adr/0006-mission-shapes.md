@@ -3,6 +3,9 @@
 - Status: accepted
 - Date: 2026-11-10
 - Ref: #148, #149
+- Update (2026-11-30): #270 removed the Tower Codex import path described in the
+  legacy-import bullet below in 2.9.11; `adapters/legacy.js` now declares only
+  `dsh`. This record stays as the decision history.
 
 ## Context
 

@@ -243,7 +243,7 @@ test('2.1 leases: acquire/status/release, conflict, and spawn.requireLease', asy
   }
 })
 
-test('2.1 legacy: import a Codex-shaped snapshot and audit-map it to a mission', async () => {
+test('2.1 legacy: import a DSH-shaped snapshot and audit-map it to a mission', async () => {
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
@@ -253,11 +253,10 @@ test('2.1 legacy: import a Codex-shaped snapshot and audit-map it to a mission',
     fs.writeFileSync(legacyFile, JSON.stringify({
       schemaVersion: 1,
       repoRoot: repo,
-      baseBranch: 'main',
+      base: 'main',
       revision: 3,
-      nextMissionId: 2,
       missions: [{
-        id: 'T0001',
+        id: 'M7',
         title: 'Legacy mission',
         kind: 'build',
         status: 'paused',
@@ -282,11 +281,11 @@ test('2.1 legacy: import a Codex-shaped snapshot and audit-map it to a mission',
       repoRoot: repo,
       action: 'map',
       sourceHash: imported.summary.sourceHash,
-      oldId: 'T0001',
+      oldId: 'M7',
       newMissionId: planned.missions[0].id,
     })
     assert.equal(mapped.ok, true)
-    assert.equal(mapped.map.oldId, 'T0001')
+    assert.equal(mapped.map.oldId, 'M7')
     const listed = await call(tools, 'tower_import', { repoRoot: repo, action: 'status' })
     assert.equal(listed.maps.length, 1)
   } finally {

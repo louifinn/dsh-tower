@@ -89,7 +89,13 @@ agent；需要中断时请显式传 `interrupt:true`。生成页中的其他值�
 中止预检，而不只是提前返回：预检已经完成的写入会在失败返回之前被释放——它写入的 roster 预约、它创建的
 worktree、分离的 sandbox——`details.rollback` 会逐项报告 released、removed、`none`，或无法撤销时的
 `kept` 以及路径与原因。调用前就属于该 mission 的 worktree 不会被删除；已经启动的子代理也不会被报告为
-未启动。reviewer 是看起来反常但正确的情况：它只为简报借用被评审 mission 已完成的 branch worktree，
+未启动。自 #245 起，调用方中止调用信号时同一预检也会停止：失败是目录中的 `cancelled` code（而不是
+`spawn-unavailable`），消息会说明 worker 是否已经启动，已启动时带有 `details.agent:{name, agentId}`。
+`tower_spawn` 声明的外层 `ToolDefinition.timeoutMs` 是该键所有可接受取值加上 60000 毫秒激活余量的上界——
+660000 毫秒，因为声明在注册时固定，而实际配置可以是任意合法值（#246）——因此对每个合法键值，Host 超时策略
+与内部预算都一致；其他每个工具同样由其文档化的最大值推导上界（见
+[tools.md](tools.md#取消与已声明的预算245246)）。reviewer 是看起来反常但正确的情况：它只为简报借用被评审
+mission 已完成的 branch worktree，
 自己创建的只是分离的 review checkout，因此 `details.rollback.worktree` 报告 `kept`，而它真正创建的
 checkout 会按路径单独清理。调用方取消自己的 signal 时会得到同一个错误（消息为 `cancelled`），而不必等到
 截止时间。同一个键也
@@ -110,6 +116,16 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 `activity.jsonl` 报告一次，并由后续每次释放重试。`tower_inspect({view:"doctor"})` 只采样有界的一个窗口（合计最多
 64 KiB：先取当前文件尾部，再按从新到旧读取轮转分段），不再读取整个文件，并在详情中同时给出采样窗口与总大小；
 当当前文件超过上限的两倍时会给出警告——这正是轮转失效的表现。
+
+`diagnostics.timing`（布尔，默认 `false`）是按需开启的逐调用计时信封（#271）。开启后，每个 Tower 工具结果都会
+携带且仅携带 `{requestedAt, completedAt, durationMs}`（epoch 毫秒）；被拒绝的 Tower 调用会把同一个对象挂在
+抛出的错误上，而消息与 `[tower:<code>]` 前缀保持逐字节不变。两个 mode guard 只能返回原因字符串，因此开启时的
+拒绝会在原样保留的拒绝原因之后追加 ` [timing: {"requestedAt":…,"completedAt":…,"durationMs":…}]`。三个值围绕
+处理器测量，所以 `completedAt` 绝不早于 `requestedAt`，`durationMs` 正是两者之差；信封在工具自身返回值之后
+添加，因此 `ctx.emit` 与看板刷新看到的仍是不带信封的结果。它不会被持久化：没有 state 字段、没有 activity 行、
+没有 review/evidence 记录。关闭该键（默认）时，同一次调用返回与之前完全相同的字节，连 `timing` 键都不存在。
+若某个工具结果本身就带有 `timing` 字段，那属于契约缺陷而不是可覆盖的字段，包装器会抛出指明 #271 的
+`TypeError`，而不是替换它。
 
 ## 示例
 

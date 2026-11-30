@@ -215,7 +215,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**36,010 B / 23 tools**, and that figure is a build-surface statement, never a
+**36,004 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 
 Entering Tower mode and creating state are the only two transitions, so a
@@ -241,7 +241,7 @@ verdict or gates a merge) and `tower_mission` an optional `fold_notes` boolean
 ladder above: `tower` 15 tools / 21,473 B, `worker` 6 / 13,986 B, `reviewer` 6 /
 7,601 B, `host:active` 26,281 B, `preset:worker` 15,942 B, `preset:reviewer`
 9,543 B, `preset:survey` and `preset:survey-sandbox` 14,757 B each, and the
-all-on build surface 36,010 B. No tool count, config key, section or component
+all-on build surface 36,004 B. No tool count, config key, section or component
 moves, and the reviewer preset is the one rung that pays for the review schema
 without mounting `tower_mission`, so it takes the 341-byte increment alone.
 
@@ -364,6 +364,17 @@ reads at most one bounded 64 KiB sample, newest files first (the live tail, then
 the newest segments), instead of parsing the whole log. No capability row or
 tool appears or disappears, so neither the component nor the tool count moves.
 
+#271 grows the surface by exactly one tuning key and the section that holds it:
+config keys 62 → 63, sections 17 → 18, while the visible component count stays
+13, the tool count stays 23 and every profile ladder is unchanged. The key,
+`diagnostics.timing` (boolean, default `false`), is the opt-in per-call timing
+envelope: when it is on, every Tower tool result and every refused Tower call
+carries `{ requestedAt, completedAt, durationMs }` in epoch milliseconds, and
+the two mode guards name the same envelope in their denial reason. It adds no
+tool, row, state field or activity record and is off by default, so the only
+surface cost is the key and the section. Recorded as a growth decision in
+[ADR 0004](../adr/0004-surface-budget.md).
+
 ## Config keys
 
 | Key | Class | Note |
@@ -412,7 +423,7 @@ tool appears or disappears, so neither the component nor the tool count moves.
 | `send.maxPerMinute` | tuning | Process-local advisory message rate limit; zero disables it. |
 | `send.interruptDefault` | tuning | Default for the interrupt-before-deliver flag. |
 | `tests.admission` | core | Chooses when repository code is executed. |
-| `tests.timeoutMs` | tuning | Per-command discovery timeout. |
+| `tests.timeoutMs` | tuning | Per-run discovery budget shared by every command in one discovery run. |
 | `tests.maxBytes` | tuning | Captured discovery output cap. |
 | `tests.allowPackageDiscovery` | core | Allows repository code to execute; a security contract. |
 | `gates.requireChecks` | core | Requires completion evidence before merge. |
@@ -430,6 +441,7 @@ tool appears or disappears, so neither the component nor the tool count moves.
 | `leases.ttlMs` | tuning | Default advisory lease lifetime. |
 | `dev.reloadDelayMs` | tuning | Delay so a tool result is delivered before reload. |
 | `dev.reloadRequiredIds` | niche | Loader ids added for one linked-profile development setup. Removal note: derive the required ids from the bundle manifest in the next minor. |
+| `diagnostics.timing` | tuning | Opt-in per-call timing envelope: when on, tool results, refusals and guard denials carry `{ requestedAt, completedAt, durationMs }`. Off adds no field and nothing is persisted (#271). |
 
 ## Tools
 
@@ -485,7 +497,7 @@ live default-profile and all-rows-on counts.
 
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`36,010 B`, `21,473 input bytes`,
+separator, then `B`, `input bytes` or `bytes` (`36,004 B`, `21,473 input bytes`,
 `7,601 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /

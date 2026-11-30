@@ -43,6 +43,29 @@ Tower 模式会关闭它并不拥有的编排面。外部编排工具会从 work
 | `auto-review` | — | warn+allow | `tower_review` 加上 `review.mode` 闸门：reviewer 会阅读分支，但工具调用的自动批准并未被替代 | partial | 被委派的子代理无法使用自动批准；被拒绝的调用失败关闭，只有 review 闸门评判结果 |
 <!-- tower-deny-table:end -->
 
+## 适用范围：Tower 模式与外部 workspace 锁（#238）
+
+上表是完整的 deny surface，`mode.denyTools` 仍然配置这一完整清单。清单按会话分两种范围应用：
+
+- 自身处于 Tower 模式的会话（`/tower on`）得到完整清单：编排归 Tower 所有，因此任何编排工具
+  在该会话中都不可用。
+- 仅因其他会话持有 workspace 锁而被阻塞的会话，保留不会破坏 Tower 状态的会话本地工具——
+  `todo_write`、`create_goal`、`get_goal` 与 `update_goal`——同时上表中每一行编排能力继续被拒绝。
+  拒绝信息会指出持有会话、其 root 与持锁开始时间：记录带 `since` 时报出开始时间，缺少该字段的旧记录
+  则把最后心跳显示为 `last active`，绝不会显示成开始时间。只有在持有者的模式条目仍在本进程内时，拒绝
+  信息才会指出其 branch；跨进程的持有者不打印 branch，这一缺口是 F147。出路只有按字面可执行的这两条：
+  在持有会话中执行 `/tower off`，或——仅在记录的 PID 被证明已死亡、或撕裂记录已超过宽限期时——用
+  `tower_recover`（`action:"clear-workspace-lock"`、`confirm:"CLEAR_WORKSPACE_LOCK"`）把记录移开后
+  重试。活着的其他会话持有者绝不会被原地接管；心跳安静只是诊断信息，不是接管的许可。
+
+这一拆分让拒绝保持失败关闭：锁记录无法读取时，编排清单继续被拒绝，持有者显示为未知的
+`another Tower session`；会话本地范围绝不是绕过无法读取的锁的通道。较窄的清单由 owner 清单派生，
+不是配置键。
+
+因此拒绝信息区分了三类过去被一个清单合并的东西：会话本地工具（任何会话都可用——只有 Tower 模式
+会话会拒绝它们，并用 mission 任务替代）、仓库编排工具（Tower 模式会话与外部锁下都被拒绝，但外部锁
+保留会话本地这一类），以及仅限控制塔的工具——`host/authorization.js` 在任何模式下都按角色拒绝它们。
+
 ## 安全兼容与直接拒绝
 
 只有当 Tower 拥有协议替代方案且能记录工作时，能力才会被拒绝；否则它会被警告并保持可挂载，

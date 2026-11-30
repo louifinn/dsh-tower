@@ -100,6 +100,12 @@ state 或所有权事实无法读取时为 `null`。字段包括 `owner`、`call
 takeover 会 fail closed，而不会把不可读的模式存储误判为属主不活动。doctor 与 status 通过
 这个字段保持一致。
 
+`workspace-lock` 检查报告 `free`、`held by <session-id>`（记录的 heartbeat 较旧时附带 ` (stale)`）、
+`unreadable or corrupt`，或无法检查该锁。活跃持有者绝不会被自动降级：过期锁是 `warn`，修复手段是
+一次记录理由的 takeover。这把锁也不会把完整拒绝清单转嫁给其他会话——仅因它被阻塞的会话保留会话
+本地工具；见 [deny.md](deny.md#适用范围tower-模式与外部-workspace-锁238) 与
+[tools.md](tools.md#workspace-锁)。
+
 `gitLock`（以及 `git-lock` 检查）报告仓库级 git 互斥锁：被 merge/rebase/init/teardown/provision 持有时为
 `{held, pid, phase, heldMs}`，空闲时为 `{held: false}`。merge 可以合法持有到配置的 merge 超时（默认 15 分钟），
 因此“被持有”是 `warn` 而不是失败；持有者的阶段与时长让卡住的控制塔可被诊断。`tower_inspect` 的 `view: "status"` 视图 返回同一个

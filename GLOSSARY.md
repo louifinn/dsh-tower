@@ -39,7 +39,8 @@ off-state sentence.
 
 Brand and product names are not translated: Tower, DSH, Tower Worker, Tower
 Reviewer, Tower UI, MISSIONS.md. On first use in a sentence, gloss an unfamiliar
-one parenthetically — for example "Tower Codex (Tower's earlier state format)".
+one parenthetically — for example "Tower Worker (the agent that executes one
+mission)".
 
 The Web client has its own string catalogue (`ui-bundle/client.locales.js`).
 When its wording disagrees with this table, this table wins and the client copy

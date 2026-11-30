@@ -295,6 +295,52 @@ export function defaultDenyTools() {
 export const DEFAULT_DENY_TOOLS = defaultDenyTools()
 
 /**
+ * The owner rows whose tools are session-local (#238). Tower mode denies them
+ * because Tower owns the session's orchestration, but a session blocked only
+ * because another session holds the workspace lock must keep them: a todo list
+ * and a goal cannot corrupt the repository or Tower's state, and the #238
+ * reporter lost exactly these four tools (`todo_write`, `create_goal`,
+ * `get_goal`, `update_goal`).
+ *
+ * The scope is derived from the same owner inventory as the Tower-mode list,
+ * never a second hand-written list, so an upstream goal/todo addition follows
+ * this definition automatically.
+ *
+ * @type {ReadonlyArray<string>}
+ */
+export const SESSION_LOCAL_OWNERS = Object.freeze(['tool-goal', 'tool-todo'])
+
+/** The tools the session-local owners register (#238). */
+export function sessionLocalTools() {
+  const names = new Set()
+  for (const owner of SESSION_LOCAL_OWNERS) {
+    for (const name of DENY_OWNER_TOOLS[owner] ?? []) names.add(name)
+  }
+  return [...names].sort()
+}
+
+const ORCHESTRATION_TOOL_NAMES = new Set(DEFAULT_DENY_TOOLS)
+const SESSION_LOCAL_TOOL_NAMES = new Set(sessionLocalTools())
+
+/**
+ * The second deny scope (#238): what a session blocked only by another
+ * session's workspace lock loses. It is the configured Tower-mode deny set
+ * intersected with the owner inventory — orchestration tools only — minus the
+ * session-local goal/todo tools. A profile addition that is not a foreign
+ * orchestration registration stays a Tower-mode-only denial.
+ *
+ * @param {Iterable<string>} [denyTools]
+ * @returns {string[]}
+ */
+export function workspaceDenyTools(denyTools = DEFAULT_DENY_TOOLS) {
+  const names = new Set()
+  for (const name of denyTools ?? []) {
+    if (ORCHESTRATION_TOOL_NAMES.has(name) && !SESSION_LOCAL_TOOL_NAMES.has(name)) names.add(name)
+  }
+  return [...names].sort()
+}
+
+/**
  * Owner registrations a deny set does not cover (#161 D2). Shared by the
  * coverage test and its seeded failure so the contract is one function, not a
  * restated assertion: any uncovered `owner:tool` name means Tower mode would

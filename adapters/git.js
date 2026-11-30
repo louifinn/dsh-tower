@@ -34,6 +34,8 @@ import { TowerToolError } from '../domain/errors.js'
 //      must still read as clean; canonical LF bytes are clean under either
 //      setting, so a checkout Tower creates is valid for every reader.
 import { execFile } from './vcs-git.js'
+import { killProcessTree } from './process-tree.js'
+import { callContext } from './call-context.js'
 import path from 'node:path'
 // node:fs reaches this adapter only through the single fs boundary (#50).
 import { fs } from './store-fs.js'
@@ -42,7 +44,7 @@ const GIT_TIMEOUT_MS = 15000
 const MAX_BUFFER = 16 * 1024 * 1024
 let configuredTimeoutMs = GIT_TIMEOUT_MS
 
-/** @typedef {{ timeoutMs?: number, maxBuffer?: number }} GitOptions */
+/** @typedef {{ timeoutMs?: number, maxBuffer?: number, signal?: any }} GitOptions */
 /** @typedef {{ path: string, branch?: string, head?: string }} WorktreeEntry */
 /**
  * One changed path as Git reports it. `path` is the current name; `origPath` is
@@ -154,6 +156,13 @@ function eolNeutralArgs(args) {
  * below: stripping or folding bytes would corrupt path names.
  * Working-tree writers are invoked with EOL conversion off; `args` itself (the
  * caller's view) is what errors report, so failure messages stay stable.
+ *
+ * #245: `options.signal` is the caller's cancellation. Aborting kills the git
+ * child *and its descendants* — a pre-merge hook is a separate process, and
+ * killing only git would leave the hook holding the checkout and the caller
+ * waiting. The child's own "close" still settles the promise, so the directory
+ * is quiescent before the caller reads HEAD; an aborted child is reported as
+ * `cancelled`, never as a timeout, and never with a partial verdict.
  * @param {string} cwd
  * @param {string[]} args
  * @param {GitOptions} [options]
@@ -161,7 +170,21 @@ function eolNeutralArgs(args) {
  */
 function gitRaw(cwd, args, options = {}) {
   return new Promise((resolve, reject) => {
-    execFile(
+    let settled = false
+    let aborted = false
+    /** @type {any} */
+    let child = null
+    /** @type {(() => void) | null} */
+    let onAbort = null
+    const signal = options.signal
+    const finish = (error, stdout) => {
+      if (settled) return
+      settled = true
+      if (onAbort) signal?.removeEventListener?.('abort', onAbort)
+      if (error) reject(error)
+      else resolve(String(stdout))
+    }
+    child = execFile(
       'git',
       eolNeutralArgs(args),
       {
@@ -173,21 +196,43 @@ function gitRaw(cwd, args, options = {}) {
       },
       (error, stdout, stderr) => {
         if (error) {
-          const timedOut = error.killed === true || error.signal === 'SIGTERM' || error.code === 'ETIMEDOUT'
+          const cancelled = aborted || error.name === 'AbortError' || error.code === 'ABORT_ERR'
+          // A cancelled child has no timeout verdict: the caller gave up, and
+          // reporting `timedOut` would invite a retry of work that stopped for
+          // another reason.
+          const timedOut = !cancelled && (error.killed === true || error.signal === 'SIGTERM' || error.code === 'ETIMEDOUT')
           const bufferOverflow = error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-          reject(
+          finish(
             new GitError(
               args,
               String(stderr || error.message || '').trim(),
               typeof error.code === 'number' ? error.code : undefined,
-              { timedOut, bufferOverflow, stdout: String(stdout ?? '').slice(0, 64 * 1024) },
+              {
+                timedOut,
+                bufferOverflow,
+                ...(cancelled ? { cancelled: true } : {}),
+                stdout: String(stdout ?? '').slice(0, 64 * 1024),
+              },
             ),
           )
           return
         }
-        resolve(String(stdout))
+        finish(null, stdout)
       },
     )
+    // Duck-typed `{ aborted }` stubs cannot be subscribed to; an already-aborted
+    // one still kills the child we just spawned instead of waiting out its
+    // budget.
+    if (signal && typeof signal.addEventListener === 'function' && !signal.aborted) {
+      onAbort = () => {
+        aborted = true
+        void killProcessTree(child)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    } else if (signal?.aborted) {
+      aborted = true
+      void killProcessTree(child)
+    }
   })
 }
 
@@ -350,15 +395,52 @@ export async function diffChanges(cwd, range, options) {
 /**
  * Resolve an absolute caller path to the repository root, its common git dir
  * (shared by all worktrees), and the current branch of that checkout.
+ *
+ * #240: the resolution costs three Git processes, and one tool call resolves the
+ * same repository in several steps (authorization, the workspace lock, the
+ * handler). Inside a tool call the result is memoised on the ambient call frame
+ * (see `host/tool-runtime.js`), keyed by the resolved input path and aliased by
+ * the resolved root, so the second step returns the first step's facts. A failed
+ * resolution is dropped again: `ensureRepository` intentionally retries after
+ * `git init`, and that retry must observe a real failure, not a cached one.
+ * Outside a tool call (tests, embedders, direct adapter use) there is no frame
+ * and every call resolves as before.
  * @param {string} repoRoot
  * @returns {Promise<{ root: string, commonDir: string, branch: string | null }>}
  */
-export async function resolveRepo(repoRoot) {  if (typeof repoRoot !== 'string' || repoRoot.trim().length === 0) {
+export async function resolveRepo(repoRoot) {
+  if (typeof repoRoot !== 'string' || repoRoot.trim().length === 0) {
     throw new TowerToolError('repo-invalid', 'repoRoot is required')
   }
   if (!path.isAbsolute(repoRoot)) {
     throw new TowerToolError('repo-invalid', `repoRoot must be an absolute path: ${repoRoot}`)
   }
+  const frame = callContext()
+  const memo = frame?.repoResolutions instanceof Map ? frame.repoResolutions : null
+  const key = memo ? path.resolve(repoRoot) : null
+  const pending = key === null ? undefined : memo.get(key)
+  if (pending !== undefined) return pending
+  const resolving = resolveRepoUncached(repoRoot).then(
+    (repo) => {
+      if (memo && memo.get(key) === resolving) {
+        const root = path.resolve(repo.root)
+        // A worktree path and the main checkout are the same repository: alias
+        // both keys onto the one resolution.
+        if (!memo.has(root)) memo.set(root, resolving)
+      }
+      return repo
+    },
+    (error) => {
+      if (memo && memo.get(key) === resolving) memo.delete(key)
+      throw error
+    },
+  )
+  if (memo) memo.set(key, resolving)
+  return resolving
+}
+
+/** @param {string} repoRoot */
+async function resolveRepoUncached(repoRoot) {
   let top
   try {
     top = await git(repoRoot, ['rev-parse', '--show-toplevel'])

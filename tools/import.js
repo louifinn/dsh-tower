@@ -20,7 +20,7 @@ export function registerImportTool(ctx, deps) {
   define(ctx, {
     name: 'tower_import',
     description:
-      'Import a legacy Tower/DSH state file read-only (op: snapshot, needs sourcePath) or record/serve audit-only legacy mission mappings (op: map, default). Never activates, adopts or resumes paused missions. Tower-only. Details: docs/reference/tools.md.',
+      'Import a legacy DSH state file read-only (op: snapshot, needs sourcePath) or record/serve audit-only legacy mission mappings (op: map, default). Never activates, adopts or resumes paused missions. Tower-only. Details: docs/reference/tools.md.',
     parameters: ImportInput,
     output: output(SCHEMAS.importOps),
     validateArgs(args) {

@@ -139,6 +139,18 @@ const RETIRED_NAME_BLOCKS = Object.freeze([
 /** Markdown the tarball ships that is release history rather than a current page. */
 const HISTORY_PAGES = new Set(['CHANGELOG.md'])
 
+// #270: the Tower Codex legacy import format is gone. The only current-facing
+// places allowed to keep its name are deliberate history/migration records: the
+// CHANGELOG and ADRs are not scanned as current pages, and the install/upgrade
+// migration note documents the removal to users upgrading from <= 2.9.10.
+const REMOVED_IMPORT_NAME = /tower[-\s]+codex/i
+const REMOVED_IMPORT_NAME_EXEMPT = new Set([
+  'docs/guide/install-upgrade-migration.md',
+  'docs/zh/guide/install-upgrade-migration.md',
+])
+const REMOVED_IMPORT_NAME_REASON =
+  'the Tower Codex import was removed in 2.9.11 (last supporting release 2.9.10); describe the legacy DSH state file instead'
+
 /** Match a package.json `files` pattern (`*`, `**`) against a slash path. */
 function filesPatternMatches(pattern, relative) {
   const parts = pattern.split('/')
@@ -644,6 +656,40 @@ export function retiredToolNameProblems(root = packageRoot) {  const problems = 
           `${relative}:${index + 1} mentions the retired tool name "${name}"; use ${LEGACY_TOOL_REPLACEMENTS[name]}`,
         )
       }
+    }
+  }
+  return problems
+}
+
+/**
+ * #270 removal guard: the removed Tower Codex import name must not reappear on
+ * any current-facing page or capability locale string. CHANGELOG.md and ADRs are
+ * history and are not current pages; the install/upgrade migration note is the
+ * one current page that legitimately documents the removal.
+ *
+ * @param {string} root repository root
+ * @returns {string[]} one problem per offending line
+ */
+export function removedImportNameProblems(root = packageRoot) {
+  const problems = []
+  const files = currentDocPages(root).map((page) => path.relative(root, page).split(path.sep).join('/'))
+  const localeDir = path.join(root, 'locale')
+  if (fs.existsSync(localeDir)) {
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) walk(full)
+        else if (entry.name.endsWith('.json')) files.push(path.relative(root, full).split(path.sep).join('/'))
+      }
+    }
+    walk(localeDir)
+  }
+  for (const relative of files.sort()) {
+    if (REMOVED_IMPORT_NAME_EXEMPT.has(relative)) continue
+    const lines = fs.readFileSync(path.join(root, relative), 'utf8').split('\n')
+    for (let index = 0; index < lines.length; index += 1) {
+      if (!REMOVED_IMPORT_NAME.test(lines[index])) continue
+      problems.push(`${relative}:${index + 1} names the removed Tower Codex import; ${REMOVED_IMPORT_NAME_REASON}`)
     }
   }
   return problems
@@ -1347,6 +1393,7 @@ export function checkDocs(root = packageRoot) {
   problems.push(...denyTableProblems(root))
   problems.push(...toolTableRowProblems(root))
   problems.push(...retiredToolNameProblems(root))
+  problems.push(...removedImportNameProblems(root))
   problems.push(...surfaceFigureProblems(root))
   problems.push(...releaseEvidenceProblems(root))
   problems.push(...linkProblems(root))

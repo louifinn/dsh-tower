@@ -9,7 +9,7 @@ It returns:
   "ok": true,
   "checks": [
     { "id": "git", "status": "pass", "detail": "git version 2.55.0" },
-    { "id": "surface", "status": "pass", "detail": "config keys: 62 · sections: 17 · tools: 23 (baseline 2026-11-12)" },
+    { "id": "surface", "status": "pass", "detail": "config keys: 63 · sections: 18 · tools: 23 (baseline 2026-11-12)" },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" },
     { "id": "state-schema", "status": "pass", "detail": "schemaVersion 5 is current" },
     { "id": "activity-log", "status": "pass", "detail": "activity.jsonl 1024 B live + 2 rotated segment(s) 8192 B (cap 4194304 B, retention 5)" },
@@ -19,11 +19,11 @@ It returns:
     { "id": "case-mode", "status": "pass", "detail": "caseInsensitive: true; scope matching uses case-insensitive comparison" }
   ],
   "surface": {
-    "configKeys": 62,
-    "sections": 17,
+    "configKeys": 63,
+    "sections": 18,
     "tools": 23,
     "baselineDate": "2026-11-12",
-    "line": "config keys: 62 · sections: 17 · tools: 23"
+    "line": "config keys: 63 · sections: 18 · tools: 23"
   },
   "stateLock": {
     "held": true,
@@ -225,6 +225,13 @@ closed instead of overwriting the successor's document.
 repair action, and `takeoverAvailable` is `false`: a takeover fails closed instead of transcribing
 an unreadable mode store as an inactive owner. The `ownership` field is how doctor and status stay
 consistent with each other.
+
+The `workspace-lock` check reports `free`, `held by <session-id>` (with ` (stale)` when the recorded
+heartbeat is old), `unreadable or corrupt`, or that the lock could not be inspected. A live holder is
+never demoted automatically: a stale lock is a `warn` whose repair is a recorded takeover. The lock
+does not transfer the whole deny list either — a session blocked only by it keeps its session-local
+tools; see [deny.md](deny.md#scope-tower-mode-versus-a-foreign-workspace-lock-238) and
+[tools.md](tools.md#workspace-lock).
 
 `gitLock` (and the `git-lock` check) reports the repo-scoped git mutex: `{held, pid, phase, heldMs}`
 while a merge/rebase/init/teardown/provision holds it, and `{held: false}` when free. A merge may hold

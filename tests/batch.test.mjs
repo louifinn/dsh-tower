@@ -49,7 +49,7 @@ function makeState() {
     legacySnapshots: [
       {
         sourceHash: 'legacy-hash-1',
-        format: 'tower-codex',
+        format: 'dsh',
         missionIds: ['L-paused', 'L-active', 'L-paused-2'],
         pausedMissionIds: ['L-paused', 'L-paused-2'],
       },

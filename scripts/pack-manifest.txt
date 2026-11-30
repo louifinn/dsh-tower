@@ -8,6 +8,7 @@ README.en.md
 README.md
 SECURITY.md
 adapters/archive.js
+adapters/call-context.js
 adapters/caseSensitivity.js
 adapters/commitLock.js
 adapters/default.js
@@ -61,6 +62,7 @@ app/spawn-prechecks.js
 app/spawn-support.js
 app/spawn.js
 app/teardown-exclude.js
+app/teardown-pool.js
 app/teardown.js
 app/tower-paths.js
 app/tower.js
@@ -227,11 +229,13 @@ host/ralph-stance.js
 host/session-tools.js
 host/tasks-command.js
 host/tool-capabilities.js
+host/tool-deadline.js
 host/tool-observers.js
 host/tool-profiles.js
 host/tool-registry.js
 host/tool-repo.js
 host/tool-runtime.js
+host/tool-timing.js
 host/tower.js
 icon.svg
 index.js

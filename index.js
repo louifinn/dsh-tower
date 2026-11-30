@@ -19,7 +19,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { authorizeSessionCall, registerCoreTowerTools, recordToolRegistration } from './host/tool-registry.js'
 import { createDefaultDeps } from './adapters/default.js'
-import { exists } from './adapters/store.js'
+import { exists, withCallContext } from './adapters/store.js'
 import { installExposureGate } from './host/exposure.js'
 import { Config as ConfigSchema, configureRuntime } from './host/config.js'
 import {
@@ -27,7 +27,10 @@ import {
   agentKey,
   configSection,
   createWorkspaceHook,
+  deniedToolNames,
+  describeWorkspaceLockHolder,
   isDeniedTool,
+  isWorkspaceDeniedTool,
   loadModes,
   modeOn,
   modeState,
@@ -40,7 +43,10 @@ import { registerTowerCommand } from './host/mode-command.js'
 import { registerTasksCommand } from './host/tasks-command.js'
 import { runTowerControl, runTowerMode } from './host/session-tools.js'
 import { isRoleOwnedTool, roleAllowsTool, roleDenialHint } from './host/tool-profiles.js'
+import { configureTiming, timedGuard, timedTool } from './host/tool-timing.js'
+import { cancelledError, declareToolDeadline, isCancelled } from './host/tool-deadline.js'
 import { TowerToolError } from './domain/errors.js'
+import { timingEnvelopeSchema } from './domain/contracts/outputs.js'
 import {
   inspectWorkspaceLockSync,
   touchWorkspaceLock,
@@ -78,6 +84,9 @@ function readPluginVersion() {
 
 export function apply(ctx, rawConfig) {
   const config = configureRuntime(rawConfig)
+  // #271: one process-local switch for every registration path in this apply —
+  // the define() tools, the two guards below and tower_mode's direct register.
+  configureTiming(config)
   const allowAgentControl = config.mode.allowAgentControl === true
   const reminder = configSection(config, allowAgentControl)
   const loadedModes = loadModes(config)
@@ -185,12 +194,14 @@ export function apply(ctx, rawConfig) {
   // process still owns; a reloaded plugin restores the entries from modes.json.
   ctx.effect(() => () => releaseOwnedLocks())
 
-  // #161: the deny set is owned, not named — `isDeniedTool` answers from the
-  // component-owner registry (domain/deny-owners.js), so an upstream
-  // orchestration tool is denied the day it ships. Two scopes deny:
-  // the tower's own session, and — D4 — any agent whose repository is under
-  // the workspace lock (a teammate spawned before entry, or a second session
-  // on the same checkout). Every refusal names a runnable next step.
+  // #161/#238: the deny set is owned, not named — the predicates answer from
+  // the component-owner registry (domain/deny-owners.js). Two scopes deny:
+  // a Tower-mode session loses every foreign-orchestration tool, and a session
+  // blocked only by another session's workspace lock (a teammate spawned before
+  // entry, or a second session on the same checkout) loses the orchestration
+  // scope only — its session-local goal and todo tools stay usable (#238). An
+  // unreadable or ambiguous lock fails closed: the orchestration scope stays
+  // denied. Every refusal names the holder and a runnable next step.
   const workspaceTowerHolder = (agent) => {
     try {
       const cwd = agentCwd(agent)
@@ -198,12 +209,23 @@ export function apply(ctx, rawConfig) {
       const commonDir = resolveCommonDirSync(cwd)
       if (!commonDir) return null
       const info = inspectWorkspaceLockSync(commonDir)
-      return info.held ? info : null
+      // The locked root is named when the holding session's mode entry is not
+      // in this process; the entry itself names the holder's worktree.
+      return info.held ? { ...info, root: path.dirname(commonDir) } : null
     } catch {
-      // An unexpected read error must not crash the pipeline; the workspace
-      // lock itself remains enforced where it is acquired (mode-state.js).
-      return null
+      // #238: a lock we cannot read is not a free repository — keep the
+      // orchestration scope denied instead of letting a read error become an
+      // allow (fail closed).
+      return { held: true, corrupt: true, unreadable: true, holder: null }
     }
+  }
+
+  const workspaceRefusal = (toolName, holder) => {
+    // #238: state the scope that stays usable, so the blocked session knows its
+    // todo list and goal are not part of the refusal.
+    const sessionLocal = deniedToolNames().filter((name) => !isWorkspaceDeniedTool(name))
+    const scope = sessionLocal.length > 0 ? `; session-local tools (${sessionLocal.join(', ')}) stay available` : ''
+    return `tower mode: ${toolName} is disabled because this repository is under Tower mode (${describeWorkspaceLockHolder(holder.holder, { repoRoot: holder.root, unreadable: holder.unreadable === true })})${scope}; run /tower off in that session first, or /tower takeover <reason> here once it is gone`
   }
 
   // #162: the Ralph-stance sensor is observe-only (workflow meta, round-agent
@@ -211,30 +233,26 @@ export function apply(ctx, rawConfig) {
   // and tower_doctor's environment fact.
   ctx.effect(() => observeRalphStance(ctx))
   ctx.effect(() =>
-    ctx.tools.guard((execution) => {
-      if (!isDeniedTool(execution.name)) return undefined
+    ctx.tools.guard(timedGuard((execution) => {
       const key = agentKey(execution.agent)
       if (key && modeOn(key)) {
+        if (!isDeniedTool(execution.name)) return undefined
         return `tower mode: ${execution.name} is disabled while Tower mode is active; use the Tower tools or run /tower off`
       }
+      if (!isWorkspaceDeniedTool(execution.name)) return undefined
       const holder = workspaceTowerHolder(execution.agent)
-      if (holder) {
-        const id = String(holder.holder?.sessionId ?? holder.holder?.agentId ?? '').trim()
-        const who = holder.corrupt || id === '' ? 'another Tower session' : `Tower session ${id.slice(0, 12)}`
-        return `tower mode: ${execution.name} is disabled because this repository is under Tower mode (${who}); run /tower off in that session first, or /tower takeover <reason> here once it is gone`
-      }
-      return undefined
-    }),
+      return holder ? workspaceRefusal(execution.name, holder) : undefined
+    })),
   )
 
   // #163 Phase 5: a role-owned tool called from the wrong profile is a role
   // error with a concrete next step, never a bare unknown-tool failure.
   ctx.effect(() =>
-    ctx.tools.guard((execution) => {
+    ctx.tools.guard(timedGuard((execution) => {
       if (!isRoleOwnedTool(execution.name)) return undefined
       if (roleAllowsTool(execution.agent, execution.name)) return undefined
       return roleDenialHint(execution.name)
-    }),
+    })),
   )
 
   // Plan mode and Tower mode are mutually exclusive. Clearing at entry covers
@@ -310,7 +328,7 @@ export function apply(ctx, rawConfig) {
   // (host/authorization.js); the post-authorization body lives in
   // host/session-tools.js.
   ctx.effect(() =>
-    ctx.tools.register({
+    ctx.tools.register(timedTool(declareToolDeadline({
       name: 'tower_mode',
       description:
         'Read the calling session\'s Tower mode (omit active), or enter (active true), leave (active false), or take over repository ownership (active "takeover", needs authorization). Writes require mode.allowAgentControl. Details: docs/reference/tools.md.',
@@ -362,6 +380,7 @@ export function apply(ctx, rawConfig) {
             teamNote: {},
             ralphReleased: {},
             error: { type: 'string' },
+            timing: timingEnvelopeSchema,
           },
           required: ['mode'],
           additionalProperties: true,
@@ -370,15 +389,18 @@ export function apply(ctx, rawConfig) {
       },
       async execute(args = {}, exec) {
         await authorizeSessionCall('tower_mode', exec, agentCwd(exec.agent))
-        if (args.active === undefined) {
-          return runTowerMode(ctx, exec, { config, allowAgentControl, workspace, pluginVersion: readPluginVersion() })
-        }
-        if (!allowAgentControl) {
-          throw new TowerToolError('not-authorized', 'tower_mode writes are disabled: mode.allowAgentControl is false')
-        }
-        return runTowerControl(ctx, args, exec, { config })
+        if (isCancelled(exec?.signal)) throw cancelledError({ tool: 'tower_mode', phase: 'entry', startedAt: Date.now() })
+        return withCallContext({ signal: exec?.signal, tool: 'tower_mode' }, async () => {
+          if (args.active === undefined) {
+            return runTowerMode(ctx, exec, { config, allowAgentControl, workspace, pluginVersion: readPluginVersion() })
+          }
+          if (!allowAgentControl) {
+            throw new TowerToolError('not-authorized', 'tower_mode writes are disabled: mode.allowAgentControl is false')
+          }
+          return runTowerControl(ctx, args, exec, { config })
+        })
       },
-    }),
+    }))),
   )
 
   registerTowerCommand(ctx, { config, allowAgentControl })

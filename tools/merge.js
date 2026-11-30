@@ -11,6 +11,7 @@
 // tower_merge: merge a mission branch into the recorded base.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { MergeInput } from '../domain/contracts/tool-inputs/index.js'
+import { cancelledError } from '../host/tool-deadline.js'
 
 /**
  * @param {any} ctx
@@ -33,15 +34,46 @@ export function registerMergeTool(ctx, deps) {
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'merge missions')
       // #239: the gate decides about this one mission; only its live rows (if
-      // any) contribute a parent to read.
-      const { activity, parentStatus } = await observeActivity(ctx, tower, { missions: [args.missionId] })
-      return tower.merge({
+      // any) contribute a parent to read. #245: the catalog read and the merge
+      // below both stop when the caller's signal aborts.
+      const { activity, parentStatus } = await observeActivity(ctx, tower, {
+        missions: [args.missionId],
+        signal: exec?.signal,
+      })
+      const result = await tower.merge({
         missionId: args.missionId,
         activity,
         parentStatus,
         timeoutMs: args.timeoutMs,
         record: args.record,
+        signal: exec?.signal,
       })
+      // #245 R233 F1: the merge app aborted the git child (the merge or its
+      // pre-merge hook) and observed what Git holds. This is not a merge
+      // failure: the nextAction branches on whether the commit landed, and
+      // neither branch says "retry the merge" when that would create a second
+      // commit.
+      if (result && result.cancelled === true && result.phase === 'git') {
+        const landed = result.mergeLanded === true
+        throw cancelledError({
+          tool: 'tower_merge',
+          phase: 'git',
+          details: {
+            mergeLanded: landed,
+            newTip: result.newTip ?? null,
+            branchTip: result.branchTip ?? null,
+            baseTip: result.baseTip ?? null,
+            ...(result.cleanup ? { cleanup: result.cleanup } : {}),
+          },
+          message: landed
+            ? `tower_merge was cancelled after the merge child had already created commit ${String(result.newTip).slice(0, 7)}; the mission record was not written`
+            : 'tower_merge was cancelled while the git child was running; no merge commit exists and the checkout was restored',
+          nextAction: landed
+            ? 'the merge commit exists in Git: call tower_merge again so it reconciles and records the recorded intent, or verify the commit by hand — do not treat this as a failed merge and do not merge it twice'
+            : 'nothing landed and the intent can be retried: re-run tower_merge from a live turn',
+        })
+      }
+      return result
     },
   })
 }

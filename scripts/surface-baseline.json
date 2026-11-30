@@ -4,7 +4,7 @@
   "surfaces": {
     "configKeys": {
       "seed": 64,
-      "value": 62,
+      "value": 63,
       "decisions": [
         {
           "from": 64,
@@ -95,12 +95,19 @@
           "date": "2026-11-28",
           "adr": "docs/adr/0007-bounded-activity-log-rotation.md",
           "note": "#224 recovers the lock-holds rotation the 2.9.9 wave left stranded: lockHolds.maxBytes (default 4 MiB, 0 disables) and lockHolds.retention (default 5) are adapter-enforced tuning keys that apply the same bounded-rotation rule as #M76's activity.* pair to lock-holds.jsonl. They are not a component row: rotation is on by default and no capability disappears when it is tuned, so the only surface growth is the two keys and their section. Recovered from the abandoned 2.9.9 mission branch rather than rewritten; the bound, the segment naming and the read window are the 76cddb1 implementation."
+        },
+        {
+          "from": 62,
+          "to": 63,
+          "date": "2026-11-29",
+          "adr": "docs/adr/0004-surface-budget.md",
+          "note": "#271 adds one tuning key, diagnostics.timing (boolean, default false): when on, every Tower tool result and every refused Tower call carries { requestedAt, completedAt, durationMs } in epoch milliseconds. It is additive diagnostics on existing results, not a capability row or a new output shape: off adds no field and nothing is persisted, so the only surface growth is the one key (and the section that holds it)."
         }
       ]
     },
     "sections": {
       "seed": 15,
-      "value": 17,
+      "value": 18,
       "decisions": [
         {
           "from": 15,
@@ -136,6 +143,13 @@
           "date": "2026-11-28",
           "adr": "docs/adr/0007-bounded-activity-log-rotation.md",
           "note": "#224 adds the lockHolds section for its two recovered tuning keys (lockHolds.maxBytes, lockHolds.retention). Like the activity section, it exists only to hold adapter tuning: the store adapter rotates lock-holds.jsonl and the doctor row reads a bounded window, with no component row and no capability switch."
+        },
+        {
+          "from": 17,
+          "to": 18,
+          "date": "2026-11-29",
+          "adr": "docs/adr/0004-surface-budget.md",
+          "note": "#271 adds the diagnostics section for its one tuning key, diagnostics.timing. The section exists only to hold the opt-in per-call timing envelope: the switch is read once per apply, adds no tool, row, state or activity record, and is off by default."
         }
       ]
     },

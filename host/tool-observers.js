@@ -14,7 +14,89 @@ import { ROSTER_INACTIVE_STATES } from '../domain/roster.js'
 import { readOwnership } from './ownership.js'
 import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapters/tests.js'
 import { fsp } from '../adapters/store-fs.js'
+import { callContext, withCallContext } from '../adapters/call-context.js'
 import { componentEnabled, disabledReason } from './capability-registry.js'
+import { asCancelled, assertNotCancelled, cancelledError, isCancelled } from './tool-deadline.js'
+
+// #240: the per-call facts every step of one tool call would otherwise resolve
+// again. The frame is ambient (AsyncLocalStorage) because the layers that resolve
+// a repository (`adapters/git.js`) and open a Tower (`host/tool-runtime.js`) are
+// not all on the handler's call stack: authorization runs before the handler and
+// its workspace-lock hook resolves the repository again. One frame per call lets
+// both steps share the resolution, the Tower instance and the parsed state,
+// without every layer threading a context argument through its public shape.
+// These helpers live here, not in tool-runtime.js, because that file is close to
+// the 800-line aggregate ceiling (scripts/architecture.mjs).
+//
+// The frame never carries `signal`: the pre-handler steps run in a frame without
+// it, exactly as before #240, so the #245 cancellation phases are unchanged. The
+// handler runs in a derived frame that adds the signal.
+
+/** @param {string} tool */
+export function createCallFrame(tool) {
+  return { tool, towers: new Map(), repoResolutions: new Map() }
+}
+
+/**
+ * Run the pre-handler part of one call (repository resolution, authorization,
+ * workspace lock) in the frame.
+ * @param {any} frame
+ * @param {() => Promise<any>} fn
+ */
+export function withToolFrame(frame, fn) {
+  return withCallContext(frame, fn)
+}
+
+/**
+ * Run the handler in a derived frame that keeps the shared maps and adds the
+ * ambient cancellation signal (#245).
+ * @param {any} frame
+ * @param {any} exec
+ * @param {() => Promise<any>} fn
+ */
+export function withHandlerFrame(frame, exec, fn) {
+  return withCallContext({ ...frame, signal: exec?.signal }, fn)
+}
+
+/**
+ * Open (or reuse) the Tower for one repository within the current call. The
+ * promise is memoised before it settles so concurrent steps share one open, and
+ * a rejected open is dropped: a degraded authorization open must not turn the
+ * handler's own attempt into a cached failure.
+ * @param {(repoRoot: string) => Promise<any>} open
+ * @param {string} repoRoot
+ */
+export function openTowerInCall(open, repoRoot) {
+  const frame = callContext()
+  const memo = frame?.towers instanceof Map ? frame.towers : null
+  const key = memo && typeof repoRoot === 'string' && repoRoot.length > 0 ? path.resolve(repoRoot) : null
+  if (key !== null) {
+    const pending = memo.get(key)
+    if (pending !== undefined) return pending
+  }
+  // #240: share one parsed state document only for the read-only inspector. A
+  // two-phase write prepares against a revision and revalidates it after its git
+  // work; letting another step on the same instance mutate that document in
+  // place would erase the mismatch the guard exists to catch, so every other
+  // tool keeps a fresh document per load.
+  const readOnly = frame?.tool === 'tower_inspect'
+  const opened = open(repoRoot).then((tower) => {
+    if (tower !== null && typeof tower === 'object') tower.stateMemo = readOnly
+    return tower
+  })
+  if (key === null) return opened
+  memo.set(key, opened)
+  opened.then(
+    (tower) => {
+      const root = typeof tower?.root === 'string' ? path.resolve(tower.root) : null
+      if (root !== null && memo.get(key) === opened && !memo.has(root)) memo.set(root, opened)
+    },
+    () => {
+      if (memo.get(key) === opened) memo.delete(key)
+    },
+  )
+  return opened
+}
 
 // #239: how many parent catalogs observeActivity reads at once. One parent read
 // validates against its whole session log (seconds to tens of seconds on a
@@ -56,6 +138,7 @@ export async function verifyBatchReceiptFiles(root, batch, args) {
 }
 
 export async function interruptRosterAgent(ctx, tower, exec, input) {
+  const startedAt = Date.now()
   const subagents = ctx.get('subagents')
   if (!subagents || typeof subagents.interrupt !== 'function') {
     throw new TowerToolError('spawn-unavailable', 'subagents service is unavailable; cannot interrupt')
@@ -67,7 +150,18 @@ export async function interruptRosterAgent(ctx, tower, exec, input) {
       (input.to !== undefined && row.name === input.to),
   )
   if (!entry) throw new TowerToolError('invalid-argument', `unknown roster agent "${input.to ?? input.agentId}"`)
-  const { activity } = await observeActivity(ctx, tower)
+  // #245: the catalog read is a blocking phase. The caller's signal decides how
+  // long it may run; a stale read must not be followed by an interrupt write.
+  const cancelled = { tool: 'tower_interrupt', phase: 'catalog', startedAt }
+  let observed
+  try {
+    observed = await observeActivity(ctx, tower, { signal: exec?.signal })
+  } catch (error) {
+    if (isCancelled(exec?.signal)) throw cancelledError({ ...cancelled, reason: error })
+    throw asCancelled(error, cancelled)
+  }
+  const { activity } = observed
+  assertNotCancelled(exec?.signal, cancelled)
   const previousActivity = activity[entry.agentId] ?? ROSTER_ACTIVITY.unknown
   if (!isRunningActivity(previousActivity)) {
     return { interrupted: false, reason: `agent is ${previousActivity}, not running`, entry }
@@ -82,8 +176,13 @@ export async function interruptRosterAgent(ctx, tower, exec, input) {
 }
 
 /** Read `package.json tower.testDiscovery` and run it for one mission worktree.
- * Returns `{configured:false}` when the repository has no discovery block. */
-export async function runMissionDiscovery(tower, mission) {
+ * Returns `{configured:false}` when the repository has no discovery block.
+ * #245: `options.signal` bounds the child process and a cancelled discovery
+ * records no receipt — a cancelled run must never look like `passed`. */
+export async function runMissionDiscovery(tower, mission, options = {}) {
+  const startedAt = Date.now()
+  const signal = options?.signal
+  const cancelled = { tool: options?.tool ?? 'tower_test', phase: 'discovery', startedAt }
   // #121: test discovery is the tower-tests component. With the row off there is
   // no tower_test tool and no receipt; never execute repository code silently
   // because a config key still says admission complete/spawn.
@@ -115,14 +214,29 @@ export async function runMissionDiscovery(tower, mission) {
   if (!normalized.ok) {
     throw new TowerToolError('invalid-argument', `invalid tower.testDiscovery: ${normalized.error}`)
   }
-  const receipt = await runDiscovery({
-    worktreePath,
-    config: read.config,
-    timeoutMs: Number(testsConfig.timeoutMs) || 60000,
-    maxBytes: Number(testsConfig.maxBytes) || 16 * 1024 * 1024,
-    missionId: mission.id,
-    diagnosticsDir: path.join(tower.paths.dir, 'test-runs', `${mission.id}-${Date.now()}`),
-  })
+  let receipt
+  try {
+    receipt = await runDiscovery({
+      worktreePath,
+      config: read.config,
+      timeoutMs: Number(testsConfig.timeoutMs) || 60000,
+      maxBytes: Number(testsConfig.maxBytes) || 16 * 1024 * 1024,
+      missionId: mission.id,
+      diagnosticsDir: path.join(tower.paths.dir, 'test-runs', `${mission.id}-${Date.now()}`),
+      signal,
+    })
+  } catch (error) {
+    // #245 R233 F2: the adapter kills the child and rethrows the abort reason
+    // (which may be a plain Host Error). The phase is known here, so the caller
+    // gets the catalogued `cancelled` instead of `tool-internal`. A duck-typed
+    // `{ aborted }` stub that raised something else still classifies through
+    // the aborted fact.
+    if (isCancelled(signal)) throw cancelledError({ ...cancelled, reason: error })
+    throw asCancelled(error, cancelled)
+  }
+  // A listenable signal is asserted too: the child may have closed without the
+  // adapter observing the abort, and a receipt must never follow a cancellation.
+  assertNotCancelled(signal, cancelled)
   const stored = await tower.recordTestRun({ missionId: mission.id, receipt })
   // #149 W4: the recorded receipt is the only evidence shape. Consumers read it
   // through domain/evidence.js; there is no separate `check` projection.

@@ -109,7 +109,15 @@ stops the pre-flight rather than just returning early: the writes it had already
 before the failure is returned — the roster reservation it wrote, the worktree it created, a detached
 sandbox — and `details.rollback` reports each as released, removed, `none` or, when a step could not
 be undone, `kept` with the path and the reason. A worktree the mission already owned before the call
-is never removed; a child that was already started is never reported as unstarted. A reviewer is the
+is never removed; a child that was already started is never reported as unstarted. Since #245 the
+same pre-flight also stops when the caller aborts the call signal: the failure is the catalogued
+`cancelled` code (not `spawn-unavailable`) and the message says whether a worker was started, with
+`details.agent:{name, agentId}` when one was. The declared outer `ToolDefinition.timeoutMs` for
+`tower_spawn` is the ceiling over this key plus 60000 ms of activation slack — 660000 ms, because
+the declaration is fixed at registration while the effective config can be any accepted value
+(#246) — so a Host timeout policy and the internal budget agree for every legal key; the other
+budgets derive their bound the same way from their documented maxima (see
+[tools.md](tools.md#cancellation-and-declared-budgets-245-246)). A reviewer is the
 case that reads oddly but is correct: it borrows the reviewed mission's completed branch worktree for
 its briefing and creates only the detached review checkout, so `details.rollback.worktree` says
 `kept` and the checkout it did create is disposed of by path. A caller that
@@ -136,6 +144,21 @@ is released: a rotation failure never blocks or fails the release, it is reporte
 window (at most 64 KiB in total: the live file's tail first, then the newest rotated segments) instead of
 reading the whole log, names that sample window beside the total size, and warns once the live file is
 past twice the cap — that is what a failing rotation looks like.
+
+`diagnostics.timing` (boolean, default `false`) is the opt-in per-call timing envelope
+(#271). When it is on, every Tower tool result carries exactly
+`{requestedAt, completedAt, durationMs}` in epoch milliseconds, and a refused Tower call
+carries the same object on the thrown error while its message and `[tower:<code>]` prefix
+stay unchanged. The two mode guards can only return their reason string, so an enabled
+denial appends ` [timing: {"requestedAt":…,"completedAt":…,"durationMs":…}]` after the
+otherwise unchanged reason. The three values are measured around the handler, so
+`completedAt` is never before `requestedAt` and `durationMs` is the exact difference; the
+envelope is added after the tool's own value, so `ctx.emit` and the board refresh still
+see the untimed result. Nothing is persisted: no state field, no activity line, no
+review or evidence row. With the key off (the default) the same call returns the same
+bytes as before, with no `timing` key at all. A tool result that already has its own
+`timing` field is a contract bug, not something to overwrite, so the wrapper raises a
+`TypeError` naming #271 instead of replacing it.
 
 ## Example
 

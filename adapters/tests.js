@@ -86,7 +86,7 @@ export function readDiscoveryConfig(pkgJsonText) {
 }
 
 /**
- * Validate and normalize a `tower.testDiscovery` value (Tower Codex version 1):
+ * Validate and normalize a `tower.testDiscovery` value (testDiscovery version 1):
  * `{ version: 1, commands: [{ id, command, format, minCount?, required? }] }`.
  * Returns `{ version, ok, commands, error }`; never throws.
  * Defaults: `minCount: 1` (zero discovery is rejected unless explicitly relaxed),
@@ -332,7 +332,7 @@ function closeStreams(streams) {
  * `{ exitCode, signal, timedOut, overflow, spawnError, durationMs }`.
  * Tests may inject their own `runner` with the same input/result shape.
  */
-function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPath, shell }) {
+function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPath, shell, signal }) {
   const started = Date.now()
   const stdout = createWriteStream(stdoutPath, { flags: 'w' })
   const stderr = createWriteStream(stderrPath, { flags: 'w' })
@@ -347,19 +347,25 @@ function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPat
     let stderrBytes = 0
     let overflow = false
     let timedOut = false
+    let aborted = false
     let spawnError = null
     let lastCode = null
     let lastSignal = null
 
-    const result = () => ({ exitCode: lastCode, signal: lastSignal, timedOut, overflow, spawnError, durationMs: Date.now() - started })
-    const settle = () => {
+    const result = () => ({ exitCode: lastCode, signal: lastSignal, timedOut, overflow, aborted, spawnError, durationMs: Date.now() - started })
+    const finish = () => {
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
+      if (onAbort) signal?.removeEventListener?.('abort', onAbort)
       closeStreams([stdout, stderr]).then(() => resolve(result()))
     }
+    const settle = () => finish()
+    /** @type {(() => void) | null} */
+    let onAbort = null
     const stop = (reason) => {
       if (reason === 'timeout') timedOut = true
+      else if (reason === 'abort') aborted = true
       else overflow = true
       // F105: the shared helper runs taskkill /T while the pid is still openable
       // and only then falls back to a direct kill, so the discovery shell's
@@ -416,7 +422,38 @@ function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPat
       settle()
     })
     timer = setTimeout(() => stop('timeout'), timeoutMs)
+    // #245: the caller's signal kills the discovery command like a timeout does;
+    // the receipt stays an abort, never a bogus `passed`.
+    if (signal && typeof signal.addEventListener === 'function' && !signal.aborted) {
+      onAbort = () => {
+        if (settled || aborted) return
+        stop('abort')
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    } else if (signal?.aborted) {
+      stop('abort')
+    }
   })
+}
+
+/**
+ * The reason a cancelled run rejects with: a catalogued cancellation survives
+ * with its tool/phase facts, and anything else becomes an AbortError.
+ *
+ * #245 R233 F2: the old version returned *any* Error reason, so a Host that
+ * aborts with a plain Error reached classification as `tool-internal`. Only a
+ * `TowerToolError` carries information worth preserving; the abort fact itself
+ * must keep its own shape.
+ * @param {any} signal
+ * @returns {Error}
+ */
+function abortFailure(signal) {
+  const reason = signal?.reason
+  if (reason instanceof TowerToolError) return reason
+  const error = new Error('test discovery was cancelled')
+  error.name = 'AbortError'
+  if (reason !== undefined) error.cause = reason
+  return error
 }
 
 async function readFileOrEmpty(file) {
@@ -494,6 +531,8 @@ function normalizeDiscoveryInput(config) {
  * - `runner` replaces the default shell runner (same input/result shape);
  *   used by tests and by callers that already own process execution.
  * - `missionId` only labels the fallback diagnostics path.
+ * - `signal` aborts the running command (the child is killed) and rejects with
+ *   the abort reason; a cancelled discovery never produces a receipt.
  *
  * Invalid call arguments and invalid discovery configurations throw; test
  * failures never throw and are reported in the receipt.
@@ -507,6 +546,7 @@ export async function runDiscovery(options = {}) {
     runner,
     diagnosticsDir,
     missionId,
+    signal,
   } = options
   const startedAt = new Date().toISOString()
 
@@ -549,10 +589,47 @@ export async function runDiscovery(options = {}) {
   const failures = []
   const shell = shellSpec()
 
+  // #246 R234 P2-1: `tests.timeoutMs` bounds one discovery *run*, not one
+  // command. MAX_COMMANDS commands at the per-command ceiling used to spend up
+  // to 20x the declared budget, so the Host wrapper fired TOOL_TIMEOUT on a run
+  // Tower considered healthy. The budget starts with the first command (so the
+  // first command still receives the configured value verbatim) and every
+  // later command gets `min(configured, remaining)`; once it is spent the
+  // remaining commands are recorded as not started and the receipt reports it.
+  let budgetStartedAt = null
+
   for (const [index, command] of normalized.commands.entries()) {
+    if (signal?.aborted) throw abortFailure(signal)
     const base = `${String(index + 1).padStart(2, '0')}-${safeSegment(command.id)}`
     const stdoutPath = path.join(dir, `${base}.stdout.log`)
     const stderrPath = path.join(dir, `${base}.stderr.log`)
+    const remainingMs =
+      budgetStartedAt === null ? effectiveTimeout : effectiveTimeout - (Date.now() - budgetStartedAt)
+    if (remainingMs <= 0) {
+      const spentError = `not started: the ${effectiveTimeout}ms test discovery run budget was spent`
+      const empty = Buffer.alloc(0)
+      await fsp.writeFile(stdoutPath, empty)
+      await fsp.writeFile(stderrPath, empty)
+      commands.push({
+        id: command.id,
+        format: command.format,
+        command: command.command,
+        exitCode: null,
+        stdoutPath,
+        stderrPath,
+        stdoutSha256: sha256(empty),
+        stderrSha256: sha256(empty),
+        count: 0,
+        requiredMissing: [],
+        error: spentError,
+        ok: false,
+        durationMs: 0,
+      })
+      failures.push(`${command.id}: ${spentError}`)
+      continue
+    }
+    const commandTimeout = Math.min(effectiveTimeout, remainingMs)
+    if (budgetStartedAt === null) budgetStartedAt = Date.now()
     const runStarted = Date.now()
 
     let result
@@ -560,11 +637,12 @@ export async function runDiscovery(options = {}) {
       const payload = {
         command: command.command,
         cwd: worktreePath,
-        timeoutMs: effectiveTimeout,
+        timeoutMs: commandTimeout,
         maxBytes: effectiveMaxBytes,
         stdoutPath,
         stderrPath,
         shell,
+        signal,
       }
       if (runner) {
         result = await runner(payload)
@@ -575,8 +653,12 @@ export async function runDiscovery(options = {}) {
         }
       }
     } catch (error) {
-      result = { exitCode: null, signal: null, timedOut: false, overflow: false, spawnError: error, durationMs: Date.now() - runStarted }
+      result = { exitCode: null, signal: null, timedOut: false, overflow: false, aborted: false, spawnError: error, durationMs: Date.now() - runStarted }
     }
+    // An aborted command has no verdict: the caller was cancelled, so the
+    // receipt must not claim the tests failed (or passed). The reason is
+    // rethrown so a catalogued `cancelled` survives the adapter.
+    if (result.aborted || signal?.aborted) throw abortFailure(signal)
 
     const stdout = await readFileOrEmpty(stdoutPath)
     const stderr = await readFileOrEmpty(stderrPath)
@@ -587,7 +669,13 @@ export async function runDiscovery(options = {}) {
     if (result.spawnError) {
       error = `spawn failed: ${result.spawnError.message}`
     } else if (result.timedOut) {
-      error = `timed out after ${effectiveTimeout}ms`
+      // Keep the historic exact sentence when this command had the whole run
+      // budget; a command shortened by an earlier command says so, because the
+      // configured per-command value would otherwise be a lie.
+      error =
+        commandTimeout === effectiveTimeout
+          ? `timed out after ${effectiveTimeout}ms`
+          : `timed out after ${commandTimeout}ms (the ${effectiveTimeout}ms test discovery run budget was spent)`
     } else if (result.overflow) {
       error = `output exceeded ${effectiveMaxBytes} bytes`
     } else if (result.exitCode !== 0) {

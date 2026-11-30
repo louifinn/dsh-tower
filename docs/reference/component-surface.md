@@ -124,7 +124,7 @@ All keys from `domain/config/schema.js`, classified on the component axis.
 | `send.maxPerMinute` | `optional-config` | Process-local advisory message rate limit; zero disables it. |
 | `send.interruptDefault` | `optional-config` | Default for the interrupt-before-deliver flag. Tuning exemption: Tuning, not capability: the send component always exists and the switch only picks a delivery default. (2026-11-03 · #138 · [0005-component-surface.md](../adr/0005-component-surface.md)) |
 | `tests.admission` | `optional-config` | Chooses when discovery runs inside the optional tests capability. Tuning exemption: Tuning when the admission check runs inside the optional tower-tests row, which still owns whether test tooling exists. (2026-11-03 · #138 · [0005-component-surface.md](../adr/0005-component-surface.md)) |
-| `tests.timeoutMs` | `optional-config` | Per-command discovery timeout. |
+| `tests.timeoutMs` | `optional-config` | Per-run discovery budget shared by every command in one discovery run. |
 | `tests.maxBytes` | `optional-config` | Captured discovery output cap. |
 | `tests.allowPackageDiscovery` | `core` | Allows repository code to execute; a security contract, not a component. |
 | `gates.requireChecks` | `forbidden-to-disable` | Requires completion evidence before merge; a merge gate. |
@@ -143,6 +143,7 @@ All keys from `domain/config/schema.js`, classified on the component axis.
 | `dev.reloadDelayMs` | `optional-config` | Delay so a tool result is delivered before a scheduled reload inside the optional tower-hmr component. |
 | `dev.reloadRequiredIds` | `optional-config` | Loader ids passed to reconcileProfile as required by the tower-hmr component. |
 | `spawn.nodeModules` | `optional-config` | Dependency visibility for a spawned worktree: none leaves it without node_modules, link creates a recorded junction to the baseline checkout installed dependencies. |
+| `diagnostics.timing` | `optional-config` | Opt-in per-call timing envelope. Off is the default and adds no field; on adds exactly { requestedAt, completedAt, durationMs } to existing tool results and refusals and persists nothing. Tuning exemption: Tuning, not capability: the key only turns diagnostic timing fields on existing tool results on or off; no tool, row, state or activity record is added or removed. (2026-11-29 · #271 · [0005-component-surface.md](../adr/0005-component-surface.md)) |
 
 ## Behaviour knobs
 

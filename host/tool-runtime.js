@@ -19,7 +19,10 @@ import {
 import { isTowerRole } from '../domain/vocabulary.js'
 import { resolveToolRepoRoot } from './tool-repo.js'
 import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool-profiles.js'
+import { timedTool } from './tool-timing.js'
+import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
 import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
+import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } from './tool-observers.js'
 import { createDefaultDeps } from '../adapters/default.js'
 import path from 'node:path'
 import { fs, fsp } from '../adapters/store-fs.js'
@@ -98,9 +101,14 @@ export function towerDeps() {
   return runtimeState.deps
 }
 
-/** Compose the app Tower with the injected ports (never a bare adapter import). */
+/**
+ * Compose the app Tower with the injected ports (never a bare adapter import).
+ * #240: inside one tool call every step (authorization, the workspace lock, the
+ * handler) reuses the same Tower instance, so the repository is resolved once
+ * and the state document is parsed once.
+ */
 export function openTower(repoRoot) {
-  return Tower.open(repoRoot, towerDeps())
+  return openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot)
 }
 
 /** Build a Tower with an explicit config for the read-only doctor path. */
@@ -378,6 +386,7 @@ export function watchedRepos() {
  * @param {() => Promise<any>} operation
  * @param {{
  *   timeoutMs?: number | undefined,
+ *   signal?: any,
  *   onQueue?: ((wait: { waitedMs: number, depth: number }) => void) | undefined,
  *   onWait?: ((wait: { depth: number, queuedAt: number }) => void) | undefined,
  * }} [options]
@@ -400,9 +409,24 @@ export function enqueueSpawn(key, operation, options = {}) {
   // to report `phase: 'queue'` with the wait it burned, and a caller watching
   // the repository learns a second spawn is behind the first.
   if (ahead > 0) options.onWait?.({ depth, queuedAt })
+  // #245: one refusal path for both bounds. The deadline and the caller's abort
+  // mean the same thing to the queue — this caller neither waits nor holds a
+  // chain slot any more — so the snapshot must stop counting it exactly once.
+  let timer
+  /**
+   * @returns {number} the wait that was actually burned
+   */
+  const abandonQueueWait = () => {
+    wait.abandoned = true
+    const index = entry.waiters.indexOf(wait)
+    if (index >= 0) entry.waiters.splice(index, 1)
+    entry.active -= 1
+    const waitedMs = Math.max(0, Date.now() - wait.queuedAt)
+    options.onQueue?.({ waitedMs, depth })
+    return waitedMs
+  }
   /** @type {Promise<never>} */
   let deadline = /** @type {any} */ (new Promise(() => {}))
-  let timer
   if (ahead > 0) {
     deadline = new Promise((_resolve, reject) => {
       timer = setTimeout(() => {
@@ -411,14 +435,7 @@ export function enqueueSpawn(key, operation, options = {}) {
         // guards, and the pre-flight it would then run describes a state the
         // caller has already given up on.
         if (wait.abandoned) return
-        wait.abandoned = true
-        // The caller is gone: it neither waits nor holds a chain slot any more,
-        // so the snapshot must stop counting it (the blocker stays visible).
-        const index = entry.waiters.indexOf(wait)
-        if (index >= 0) entry.waiters.splice(index, 1)
-        entry.active -= 1
-        const waitedMs = Math.max(0, Date.now() - wait.queuedAt)
-        options.onQueue?.({ waitedMs, depth })
+        const waitedMs = abandonQueueWait()
         reject(
           new TowerToolError(
             'spawn-unavailable',
@@ -431,6 +448,40 @@ export function enqueueSpawn(key, operation, options = {}) {
     // The chain still has to move for the spawns behind a refused caller, so
     // the abandoned turn resolves immediately when it is reached.
     deadline.catch(() => {})
+  }
+  // #245: the caller can also be cancelled while it waits behind another spawn.
+  // This is the same refusal as the deadline — the queue forgets it — but the
+  // outcome is the catalogued `cancelled`, naming the phase the caller was in.
+  /** @type {Promise<never>} */
+  let cancellation = /** @type {any} */ (new Promise(() => {}))
+  /** @type {(() => void) | null} */
+  let removeAbort = null
+  if (ahead > 0 && isListenable(options.signal)) {
+    cancellation = new Promise((_resolve, reject) => {
+      const onAbort = () => {
+        if (wait.abandoned) return
+        clearTimeout(timer)
+        const signal = options.signal
+        const waitedMs = abandonQueueWait()
+        reject(
+          cancelledError({
+            tool: 'tower_spawn',
+            phase: 'queue',
+            startedAt: queuedAt,
+            details: { waitedMs, depth },
+            reason: signal?.reason,
+          }),
+        )
+      }
+      if (isCancelled(options.signal)) {
+        onAbort()
+        return
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true })
+      removeAbort = () => options.signal.removeEventListener('abort', onAbort)
+    })
+    // A raced-away rejection must not surface as an unhandled rejection.
+    cancellation.catch(() => removeAbort?.())
   }
   const previous = entry.tail
   const turn = previous.catch(() => {}).then(async () => {
@@ -448,13 +499,14 @@ export function enqueueSpawn(key, operation, options = {}) {
   entry.tail = settled
   settled.finally(() => {
     clearTimeout(timer)
+    removeAbort?.()
     // A refused waiter already left the count when its deadline fired.
     if (!wait.abandoned) entry.active -= 1
     const leftover = entry.waiters.indexOf(wait)
     if (leftover >= 0) entry.waiters.splice(leftover, 1)
     if (entry.tail === settled && entry.waiters.length === 0 && entry.active <= 0) SPAWN_QUEUES.delete(id)
   })
-  return ahead > 0 ? Promise.race([turn, deadline]) : turn
+  return ahead > 0 ? Promise.race([turn, deadline, cancellation]) : turn
 }
 
 /** @param {string} key */
@@ -580,6 +632,11 @@ export function define(ctx, definition) {
   // tool decides whether it is registered at all (#121): the component row is
   // the switch, so `define()` no longer consults a `tools.expose*` boolean.
   recordToolRegistration(rest.name)
+  // #246: the declared ToolDefinition.timeoutMs. It is derived from the budget
+  // the tool already owns (`host/tool-deadline.js`), so the Host's timeout
+  // policy can never cut a call short before its own window closes, and the
+  // surface walk fails on any registered tool that has no declaration.
+  const declared = declareToolDeadline(rest)
   // #164: when the host entry installed the exposure gate, every registration
   // carries the step-time condition, composed with the #163 role contract. The
   // set that built request N is the set that validates calls in N (the host
@@ -587,10 +644,13 @@ export function define(ctx, definition) {
   // UNKNOWN_TOOL. No gate installed (tests, embedders) keeps the
   // unconditional registration.
   ctx.effect(() =>
-    ctx.tools.register({
-      ...rest,
+    ctx.tools.register(timedTool({
+      ...declared,
       parameters: plainSchema(rest.parameters),
       async execute(args, exec) {
+        // #245 R234 P2-3: a call that begins after its turn was aborted must
+        // not do work; the cleanup paths inside a live call are not affected.
+        if (isCancelled(exec?.signal)) throw cancelledError({ tool: rest.name, phase: 'entry', startedAt: Date.now() })
         const normalized = normalizeToolArgs(args, aliases)
         if (requiresMissionId) {
           const id = normalized.missionId
@@ -609,27 +669,38 @@ export function define(ctx, definition) {
         // tool's own migration message (e.g. tower_spawn's retired keys) is more
         // specific than the generic refusal.
         refuseUndeclaredToolArgs(rest.name, rest.parameters, normalized, aliases)
+        // #240: one ambient frame for this call. Repository resolution,
+        // authorization, the workspace lock and the handler share one Tower and
+        // one repository resolution instead of resolving the same facts twice.
+        const callFrame = createCallFrame(rest.name)
         try {
           let value
           try {
-            // #163: resolve the repository here, once, before authorization, so the
-            // kernel, the workspace lock, the handler and the board all share one
-            // value and no tool schema has to advertise `repoRoot` again.
-            const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec)
-            if (typeof repoRoot === 'string') normalized.repoRoot = repoRoot
-            else delete normalized.repoRoot
-            // Default-deny authorization runs before any side effect: a denied
-            // call must not take the workspace lock, write state, or spawn.
-            const { actor, degraded } = await authorizeCall(rest.name, normalized, exec)
-            // #163 Phase 5: a role-owned tool reached from the wrong profile gets
-            // the replacement path, not a bare unknown-tool or access denial.
-            if (Array.isArray(roles) && !roles.includes(actor?.role) && !(allowTowerExecution === true && isTowerRole(actor?.role))) {
-              throw new TowerToolError('not-authorized', roleDenialHint(rest.name, actor?.role))
-            }
-            if (!degraded && runtimeState.workspaceHook && typeof normalized.repoRoot === 'string' && rest.name !== 'tower_init') { // F48: only a degraded config-diagnostic open skips the lock
-              await runtimeState.workspaceHook.ensure(normalized.repoRoot, exec, rest.name)
-            }
-            value = await execute(normalized, exec, actor)
+            value = await withToolFrame(callFrame, async () => {
+              // #163: resolve the repository here, once, before authorization, so the
+              // kernel, the workspace lock, the handler and the board all share one
+              // value and no tool schema has to advertise `repoRoot` again.
+              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec)
+              if (typeof repoRoot === 'string') normalized.repoRoot = repoRoot
+              else delete normalized.repoRoot
+              // Default-deny authorization runs before any side effect: a denied
+              // call must not take the workspace lock, write state, or spawn.
+              const { actor, degraded } = await authorizeCall(rest.name, normalized, exec)
+              // #163 Phase 5: a role-owned tool reached from the wrong profile gets
+              // the replacement path, not a bare unknown-tool or access denial.
+              if (Array.isArray(roles) && !roles.includes(actor?.role) && !(allowTowerExecution === true && isTowerRole(actor?.role))) {
+                throw new TowerToolError('not-authorized', roleDenialHint(rest.name, actor?.role))
+              }
+              if (!degraded && runtimeState.workspaceHook && typeof normalized.repoRoot === 'string' && rest.name !== 'tower_init') { // F48: only a degraded config-diagnostic open skips the lock
+                await runtimeState.workspaceHook.ensure(normalized.repoRoot, exec, rest.name)
+              }
+              // #245 R234 P2-3: one choke point for the whole call. Every lock the
+              // handler waits on (the state lock, the git mutex) reads this ambient
+              // signal, so tools that never thread `signal` by hand are cancellable
+              // too. The context ends with this call: concurrent calls each get
+              // their own AsyncLocalStorage frame.
+              return withHandlerFrame(callFrame, exec, () => execute(normalized, exec, actor))
+            })
           } catch (error) {
             throw classifyError(error)
           }
@@ -648,7 +719,9 @@ export function define(ctx, definition) {
           }
           if (board === true && typeof normalized.repoRoot === 'string') {
             try {
-              const opened = await openTower(normalized.repoRoot)
+              // #240: board output belongs to this call, so it reuses the frame's
+              // Tower; the handler's write dropped the state memo, so it is fresh.
+              const opened = await withToolFrame(callFrame, () => openTower(normalized.repoRoot))
               await opened.writeBoard()
             } catch {
               // board output is best effort
@@ -662,7 +735,7 @@ export function define(ctx, definition) {
           resetExposureMemo()
         }
       },
-    }, admissionFor(rest.name, roles) ?? {}),
+    }), admissionFor(rest.name, roles) ?? {}),
   )
 }
 

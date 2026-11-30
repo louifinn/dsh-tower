@@ -281,6 +281,11 @@ test('guard: denied tools while active, allowed again after /tower off', async (
     assert.match(reason, /\/tower off/, `${name} refusal names a runnable next step`)
   }
   assert.match(guard({ agent, name: 'update_goal', arguments: { action: 'pause' } }), /update_goal is disabled/)
+  // #238: a Tower-mode session denies both scopes — the session-local goal and
+  // todo tools included, unlike a session blocked only by a workspace lock.
+  for (const name of ['todo_write', 'create_goal', 'get_goal', 'update_goal']) {
+    assert.match(guard({ agent, name, arguments: {} }), /is disabled while Tower mode is active/)
+  }
   assert.equal(guard({ agent, name: 'tower_plan', arguments: {} }), undefined)
   assert.equal(guard({ agent: makeAgent('someone-else'), name: 'create_goal', arguments: {} }), undefined)
 
@@ -312,12 +317,162 @@ test('guard: the deny scope is the workspace, so a second session on the same ch
   assert.match(reason, /tower-owner-/, 'the holder is named (12-char session prefix)')
   assert.match(reason, /run \/tower off in that session first/)
   assert.match(reason, /\/tower takeover <reason>/)
+  // #238: the lock scope is shorter than the Tower-mode scope — the four
+  // session-local tools the reporter lost stay usable, orchestration does not.
+  for (const name of ['todo_write', 'create_goal', 'get_goal', 'update_goal']) {
+    assert.equal(guard({ agent: teammate, name, arguments: {} }), undefined, `${name} stays usable under a foreign lock`)
+  }
+  assert.match(guard({ agent: teammate, name: 'subagent', arguments: {} }), /subagent is disabled/)
   // A corrupt record fails closed: unknown owner, still under Tower mode.
   fs.writeFileSync(lockFile, '{not json')
   assert.match(guard(teammateTool), /under Tower mode \(another Tower session\)/)
   // Non-orchestration tools stay available to the second session.
   assert.equal(guard({ agent: teammate, name: 'read', arguments: {} }), undefined)
   assert.equal(guard({ agent: teammate, name: 'tower_inspect', arguments: {} }), undefined)
+})
+
+test('#238: a foreign-lock refusal names the holding session, its branch and root', async () => {
+  const real = makeCtx()
+  apply(real.ctx, {})
+  const guard = real.guards[0]
+  assert.ok(guard, 'the guard must be installed')
+  const { modeState } = await import('../host/mode-state.js')
+  const { repo, root } = makeRepo()
+  const teammate = makeAgent('teammate-238-report', repo)
+  const lockFile = workspaceLockPath(path.join(repo, '.git'))
+  try {
+    const at = Date.now() - 5000
+    // The holding session is live in this process, so its entry carries the
+    // branch it entered on; the root falls back to the locked repository.
+    modeState.set('tower-holder-238', {
+      on: true,
+      branch: 'release/2.9.11',
+      workspace: repo,
+      lastChange: { by: 'user', action: 'on', reason: 'fixture', at },
+      at,
+    })
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true })
+    fs.writeFileSync(lockFile, JSON.stringify({
+      token: 't-238',
+      sessionId: 'tower-holder-238',
+      agentId: 'tower-holder-238',
+      pid: process.pid,
+      at,
+    }))
+    const reason = guard({ agent: teammate, name: 'subagent', arguments: {} })
+    assert.equal(typeof reason, 'string')
+    assert.match(reason, /session tower-holder\b/, 'the holder session is named')
+    assert.match(reason, /branch release\/2\.9\.11/, 'the holder branch is named')
+    assert.ok(reason.includes(repo), 'the holder root is named')
+    assert.match(reason, /session-local tools \(/, 'the refusal states the scope that stays usable')
+    assert.match(reason, /session-local tools \([^)]*get_goal[^)]*todo_write[^)]*\) stay available/)
+    assert.match(reason, /run \/tower off in that session first/)
+  } finally {
+    modeState.delete('tower-holder-238')
+    removeTemp(root)
+  }
+})
+
+test('#238: an unreadable workspace lock still denies orchestration (fail closed)', async () => {
+  const real = makeCtx()
+  apply(real.ctx, {})
+  const guard = real.guards[0]
+  assert.ok(guard, 'the guard must be installed')
+  const { repo, root } = makeRepo()
+  const teammate = makeAgent('teammate-238-torn', repo)
+  const lockFile = workspaceLockPath(path.join(repo, '.git'))
+  try {
+    // A directory where the record should be: the bytes cannot be read, so the
+    // owner is unknown. The orchestration scope must stay denied.
+    fs.mkdirSync(lockFile, { recursive: true })
+    const reason = guard({ agent: teammate, name: 'subagent', arguments: {} })
+    assert.equal(typeof reason, 'string', 'an unreadable lock must not become an allow')
+    assert.match(reason, /under Tower mode/)
+    assert.match(reason, /another Tower session/)
+    // The session-local scope is not a bypass of the unreadable-lock check.
+    assert.equal(guard({ agent: teammate, name: 'todo_write', arguments: {} }), undefined)
+    assert.equal(guard({ agent: teammate, name: 'read', arguments: {} }), undefined)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#238 N240.1: the refusal prints the lock start, never the latest heartbeat', async () => {
+  const real = makeCtx()
+  apply(real.ctx, {})
+  const guard = real.guards[0]
+  assert.ok(guard, 'the guard must be installed')
+  const { modeState } = await import('../host/mode-state.js')
+  const { repo, root } = makeRepo()
+  const teammate = makeAgent('teammate-240-since', repo)
+  const lockFile = workspaceLockPath(path.join(repo, '.git'))
+  const started = Date.now() - 60 * 60 * 1000
+  const heartbeat = Date.now() - 1000
+  try {
+    modeState.set('tower-holder-240', {
+      on: true,
+      branch: 'release/2.9.11',
+      workspace: repo,
+      lastChange: { by: 'user', action: 'on', reason: 'fixture', at: started },
+      at: started,
+    })
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true })
+    // A long-held lock: the record's start is an hour old, its heartbeat one
+    // second old. The refusal must print the start under "since".
+    fs.writeFileSync(lockFile, JSON.stringify({
+      token: 't-240',
+      sessionId: 'tower-holder-240',
+      agentId: 'tower-holder-240',
+      pid: process.pid,
+      since: started,
+      at: heartbeat,
+    }))
+    const reason = guard({ agent: teammate, name: 'subagent', arguments: {} })
+    assert.equal(typeof reason, 'string')
+    assert.ok(reason.includes(`since ${new Date(started).toISOString()}`), reason)
+    assert.ok(!reason.includes(`since ${new Date(heartbeat).toISOString()}`), 'the heartbeat must not be labelled as the start')
+    assert.doesNotMatch(reason, /last active/, 'the start is known, so the heartbeat fallback label is not used')
+
+    // A legacy record without `since` can only offer its heartbeat; it must be
+    // labelled as activity, never as the start.
+    fs.writeFileSync(lockFile, JSON.stringify({
+      token: 't-240',
+      sessionId: 'tower-holder-240',
+      agentId: 'tower-holder-240',
+      pid: process.pid,
+      at: heartbeat,
+    }))
+    const legacy = guard({ agent: teammate, name: 'subagent', arguments: {} })
+    assert.ok(legacy.includes(`last active ${new Date(heartbeat).toISOString()}`), legacy)
+    assert.doesNotMatch(legacy, /\bsince\b/, 'a heartbeat is never printed as a start')
+  } finally {
+    modeState.delete('tower-holder-240')
+    removeTemp(root)
+  }
+})
+
+test('#238 N240.3: a workspace read that throws denies orchestration (fail closed)', async () => {
+  const real = makeCtx()
+  apply(real.ctx, {})
+  const guard = real.guards[0]
+  assert.ok(guard, 'the guard must be installed')
+  // inspectWorkspaceLockSync turns a failed lock read into a corrupt record, so
+  // the adapter-level suite owns that shape. The guard's own catch is for a read
+  // that throws before a record can be classified; the nearest injectable seam
+  // from this file is the session cwd access itself.
+  const broken = {
+    id: 'teammate-240-throw',
+    get session() {
+      throw new Error('workspace read failed (N240.3 fixture)')
+    },
+  }
+  const reason = guard({ agent: broken, name: 'subagent', arguments: {} })
+  assert.equal(typeof reason, 'string', 'a throwing read must not become an allow')
+  assert.match(reason, /under Tower mode/)
+  assert.match(reason, /another Tower session \(the workspace lock could not be read\)/)
+  // The session-local scope never consults the lock, so it cannot be used to
+  // reach the orchestration scope either.
+  assert.equal(guard({ agent: broken, name: 'todo_write', arguments: {} }), undefined)
 })
 
 test('prompt section is dynamic per agent and mentions agent control by default', async () => {

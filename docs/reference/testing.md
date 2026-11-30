@@ -14,7 +14,7 @@ offline suite is plain `node --test`; jobs that boot the pinned host run Node 24
 
 ## Configuration
 
-`package.json` (Tower Codex-compatible):
+`package.json` (testDiscovery version 1):
 
 ```json
 {
@@ -88,5 +88,6 @@ still defaults to off; `tower_inspect` with `view:"status"` and a `missionId` sh
 Discovery commands are repository-controlled code. `tests.allowPackageDiscovery:false` disables the
 package block; a CI or policy profile should set it when cloning untrusted repositories. The command
 runs with the same OS permissions as DSH, in the mission worktree, with no network access added by
-Tower. Output is capped at `tests.maxBytes` (16 MiB default) and each command at `tests.timeoutMs`
-(60 s default); over-budget runs fail closed.
+Tower. Output is capped at `tests.maxBytes` (16 MiB default) and one discovery run at
+`tests.timeoutMs` (60 s default, shared by every command in that run); over-budget
+runs fail closed.

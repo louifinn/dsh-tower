@@ -61,7 +61,7 @@ export function registerSpawnTool(ctx, deps) {
         // A caller stuck in the queue is reported as `queue`, with the wait and
         // the depth it saw — not as the phase the previous spawn reached.
         details: preflight.details,
-        run: async ({ signal, reach, assertLive, retune }) => {
+        run: async ({ signal, reach, assertLive, retune, markStarted }) => {
           reach('open')
           tower = await deps.openTower(args.repoRoot)
           preflight.attach(tower)
@@ -129,10 +129,13 @@ export function registerSpawnTool(ctx, deps) {
               mission: placement.mission, role, config, agentOptions, takeover,
               worktree: placement.worktree, sandbox: placement.sandbox,
               provisioning: placement.provisioning, created: placement.created,
-              placement, signal, reach, assertLive, recordSpawnSuccess, recordSpawnThrottle,
+              placement, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
             })
           }, {
             timeoutMs: config.spawn?.preflightTimeoutMs,
+            // #245: a cancellation must leave the queue as promptly as the
+            // deadline does, so the same bound accepts the caller's signal.
+            signal: exec.signal,
             onQueue: preflight.onQueue,
             onWait: preflight.onWait,
           })

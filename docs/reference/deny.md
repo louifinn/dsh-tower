@@ -48,6 +48,41 @@ behaviour Tower offers.
 | `auto-review` | — | warn+allow | `tower_review` plus the `review.mode` gate: a reviewer reads the branch, but approval of tool calls is not replaced | partial | auto approval is unavailable in a delegated child; a denied call fails closed, and only the review gate judges the result |
 <!-- tower-deny-table:end -->
 
+## Scope: Tower mode versus a foreign workspace lock (#238)
+
+The table is the full deny surface, and `mode.denyTools` keeps configuring that
+full list. The list is applied per session with two scopes:
+
+- A session that is itself in Tower mode (`/tower on`) gets the full list: Tower
+  owns the orchestration, so no orchestration tool is usable there.
+- A session blocked only because another session holds the workspace lock keeps
+  the session-local tools that cannot corrupt Tower's state — `todo_write`,
+  `create_goal`, `get_goal` and `update_goal` — and stays denied every
+  orchestration row in the table. The refusal names the holding session, its
+  root and when the hold started: the record's `since` when it is present, and
+  for a legacy record without one, the last heartbeat labelled `last active`
+  — never as a start. It names the holder's branch only while that holder's
+  mode entry is live in this process; a cross-process holder prints no branch,
+  and that gap is F147. The remedies are executable as stated: run `/tower off`
+  in the holding session, or — only when the record's PID is provably dead, or
+  a torn record has aged past its grace window — move the record aside with
+  `tower_recover` (`action:"clear-workspace-lock"`,
+  `confirm:"CLEAR_WORKSPACE_LOCK"`), then retry. A live foreign holder is never
+  taken over in place; a quiet heartbeat is diagnostic, not a takeover licence.
+
+The split keeps the refusal fail-closed: when the lock record cannot be read, the
+orchestration list stays denied and the holder is reported as an unknown
+`another Tower session`; the session-local scope is never a way around an
+unreadable lock. The narrower list is derived from the owner inventory; it is not
+a config key.
+
+The refusal therefore separates three classes that one list used to collapse:
+session-local tools (usable in any session — only a Tower-mode session denies
+them, replacing them with mission tasks), repository orchestration tools (denied
+in a Tower-mode session and under a foreign lock, but the foreign lock keeps the
+session-local class available), and Tower-only tools, which
+`host/authorization.js` refuses by role in every mode.
+
 ## Safe compatibility versus denial
 
 A capability is denied only when Tower has a protocol replacement and can record

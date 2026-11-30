@@ -21,7 +21,7 @@
 // for compatibility, so a reverse import would create a cycle).
 import { fs, fsp } from './store-fs.js'
 import crypto from 'node:crypto'
-import { TowerToolError } from '../domain/errors.js'
+import { TowerToolError, lockAbortReason } from '../domain/errors.js'
 
 export const DEFAULT_LOCK_TIMEOUT_MS = 5000
 export const DEFAULT_LOCK_POLL_MS = 25
@@ -699,8 +699,11 @@ export async function acquireLock(lockPath, options = {}) {
   // stays a timestamp and must not create an endless deadline.
   const clock = typeof options.now === 'function' ? options.now : Date.now
   const deadline = clock() + Math.max(0, timeoutMs)
+  const signal = options.signal
   let reclaimed = false
   for (;;) {
+    // #245: an abandoned waiter must not create a lock record for a caller who has already gone.
+    if (signal?.aborted) throw lockAbortReason(signal)
     try {
       await createLockFile(lockPath, JSON.stringify(record), {
         create: options.create,
@@ -719,6 +722,7 @@ export async function acquireLock(lockPath, options = {}) {
       }
       if (clock() > deadline) return null
       await sleep(pollMs)
+      if (signal?.aborted) throw lockAbortReason(signal)
     }
   }
 }
@@ -732,14 +736,13 @@ export function acquireLockSync(lockPath, options = {}) {
   const deadline = clock() + Math.max(0, timeoutMs)
   let reclaimed = false
   for (;;) {
+    // #245: a sync acquisition cannot subscribe; check before the loop and after each sleep.
+    if (options.signal?.aborted) throw lockAbortReason(options.signal)
     try {
       // Synchronous callers (the mode store) hold the lock for a short, fixed
       // critical section and cannot run a timer; the record's `at` is its only
       // heartbeat and a stale one is diagnostic only.
-      createLockFileSync(lockPath, JSON.stringify(record), {
-        createSync: options.createSync,
-        sleepSync: options.createSleepSync,
-      })
+      createLockFileSync(lockPath, JSON.stringify(record), { createSync: options.createSync, sleepSync: options.createSleepSync })
       const held = syncHandleFor(lockPath, token, record)
       held.reclaimed = reclaimed
       return held
@@ -751,6 +754,7 @@ export function acquireLockSync(lockPath, options = {}) {
       }
       if (clock() > deadline) return null
       sleepSync(pollMs)
+      if (options.signal?.aborted) throw lockAbortReason(options.signal)
     }
   }
 }

@@ -4,6 +4,70 @@
 
 ## 未发布（Unreleased）
 
+## 2.9.11（2026-11-30）
+
+### 新增
+
+- **每次 Tower 调用都可带计时信封（#271）**：`diagnostics.timing`（默认 `false`）给成功结果加上唯一
+  一个可选键 `timing:{requestedAt, completedAt, durationMs}`（epoch 毫秒；`completedAt` 不早于
+  `requestedAt`，`durationMs` 恰为两者之差），并给被拒绝调用抛出的错误附同一信封；两条只能返回字符串
+  的 Tower 模式守卫则把信封以 ` [timing: {...}]` 追加在拒绝原因之后。实现只在 `host/tool-timing.js`
+  一份，由 `define()`、直接注册的 `tower_mode` 与两条 deny 守卫共用；输出契约是全部 `SCHEMAS` 共用
+  一个 `timingEnvelopeSchema`。不写 state、activity 或回执，关闭时输出逐字节不变；配置面 62 → 63 键、
+  17 → 18 个 section。
+- **每个工具声明自己的外层 deadline（#246）**：`ToolDefinition.timeoutMs` 由 `host/tool-deadline.js`
+  按工具声明，取值为它所包裹的内部预算（配置窗口、该路径能进入的每一次 state-lock / git-mutex 等待，
+  以及 60 s 余量）之上的天花板，因此挂载的 Host 超时策略可以在调用越过回合时以 `TOOL_TIMEOUT` 停止
+  它。声明是配置与调用参数的上界，不是第二个旋钮：`tower_merge` 把有效窗口夹到 1800000 ms 的
+  `mergeWindowMs` 上限。逐工具数值表见 `docs/reference/tools.md`。
+
+### 变更
+
+- **阻塞阶段响应调用方的取消（#245/#246）**：`exec.signal` 现在贯穿可能超过回合的阻塞阶段——spawn
+  队列等待、目录读、state/git 锁等待、test discovery 与 `tower_verify` 子进程、`tower_wait` 轮询，
+  以及运行中的 git 子进程。被取消的调用停在相位边界，以目录化的 `cancelled`（可重试，第 46 个错误码）
+  失败，`details:{cancelled, tool, phase, elapsedMs}` 指出停在哪里，绝不伪装成 `tool-internal` 或
+  `spawn-unavailable`；在相位边界观察到的 abort 之后不再取锁、不记回执、不写状态（abort 若落在取锁
+  之后、临界区回调之前，回调仍会执行——F154 条目 3），spawn 回滚在同一调用的剩余时间里抑制取消。
+  spawn 队列等待报告 `waitedMs` 与队列深度。只有合并子进程被杀时，被取消的 `tower_merge` 才附带
+  `mergeLanded` 和 tip 事实——合并已经落地时，重试只会核对并记录它，不会合并第二次；在 git 互斥锁或
+  state 锁等待中被取消则只报告相位，不带落地事实。
+- **外部 workspace 锁只拒绝编排面（#238）**：Tower 模式会话仍保留完整 owner 派生 deny 清单，但仅因
+  另一会话持有 workspace 锁而被阻塞的会话保留不会破坏 Tower 状态的会话本地工具（`todo_write`、
+  `create_goal`、`get_goal`、`update_goal`），只失去编排行。拒绝信息指出持有会话、其 root 与持锁开始
+  时间（记录的 `since`；没有该字段的旧记录把最后心跳标为 `last active`，绝不冒充开始时间），且只有当
+  持有者的模式条目仍在本进程内时才打印 branch（跨进程缺口记为 F147）。出路按字面可执行：在持有会话
+  执行 `/tower off`，或仅在记录的 PID 被证明已死、或撕裂记录已过宽限期时用 `tower_recover`
+  （`action:"clear-workspace-lock"`、`confirm:"CLEAR_WORKSPACE_LOCK"`）移开记录后重试；活着的其他
+  会话持有者绝不会被原地接管，不可读的锁仍失败关闭。
+- **一次调用只付一次读取成本（#240）**：每次工具调用共享一个调用帧：仓库解析在帧上只做一次，
+  `tower_inspect` status 的 state 文档从六次解析降到一次（以文件 mtime+size 签名作依据，`writeState`
+  丢弃、`persist:true` 绕过、全部变更工具禁用该 memo），整页分支 tip 由一次容错 `for-each-ref` 回答。
+  `tests/perf-latency.test.mjs` 用计数而不是墙钟钉住：dashboard 与单 mission status 均为 1 次仓库
+  解析 / 1 次 state 解析 / 2 个 git 进程，且关闭签名会重现旧的六次解析。
+- **teardown 用有界池移除工作树，每批只提交一次 state（#261）**：移除阶段改为 4 条 lane 的有界池
+  （`app/teardown-pool.js`），同一批所有候选共用一次 `writeState` 和一次 revision 跳变，锁次数从 3N
+  降到 2N+1；一个候选失败只保留它自己、不中止兄弟；批处理中途 revision 被推进则以 `stale-base` 失败
+  关闭，绝不覆盖别人的提交。
+- **`tests.timeoutMs` 是整轮发现的预算（#245/#246）**：第一条 discovery 命令拿到配置值，后续命令拿到
+  `min(配置值, 剩余时间)`，没轮到的命令以“运行预算已花完”记录，而不是静默消失；一轮因此不会花掉
+  `MAX_COMMANDS ×` 配置预算。
+
+### 修复
+
+- **移除 Tower Codex 旧版导入（#270）**：`adapters/legacy.js` 只保留 DSH 旧版 state 导入；`T####`
+  命名空间、`retired` → `abandoned` 状态重映射与 `baseBranch` 格式探测全部删除。旧格式 payload 以
+  `invalid-argument` 拒绝，错误消息说明该导入已在 2.9.11 移除、最后一个支持版本是 2.9.10，并且不写
+  快照、不创建 `legacy/`、不改变 state。已经记录过旧快照的 state 文档仍可正常加载：
+  `legacySnapshots`/`legacyMaps` 为 `Type.Unknown()`，无迁移、无 schema 版本变化。产品文案与文档改称
+  “旧版 DSH 状态文件”；`scripts/check-docs.mjs` 新增守卫，除 CHANGELOG、ADR 与升级迁移说明外不允许
+  该名称重现。
+- **生成文档与 property 总表恢复真话（F149 / F150）**：F149——shapes 参考的生成器源仍承诺一个随旧
+  导入器消失的状态重映射，`docs:check:generated:shapes` 因此为红；修在
+  `scripts/generate-shapes-reference.mjs` 并重新生成，而不是手改生成页。F150——
+  `tests/property/config-resolution.prop.mjs` 手工维护的 surface 总表仍写 17，`diagnostics.timing`
+  使其变成 18；把 `diagnostics` 命名进 `SURFACES` 后，PR 与 long 两层都回到 128/128。
+
 ## 2.9.10（2026-11-29）
 
 ### 新增

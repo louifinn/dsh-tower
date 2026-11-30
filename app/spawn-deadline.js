@@ -84,6 +84,7 @@ export const SPAWN_REFUSAL_GRACE_MS = 2000
  *     reach: (phase: string) => void,
  *     assertLive: (phase: string) => void,
  *     retune: (timeoutMs: unknown) => void,
+ *     markStarted: (agent: { name: string, agentId: string }) => void,
  *   }) => Promise<T>,
  * }} options
  * @returns {Promise<T>}
@@ -102,24 +103,60 @@ export async function withSpawnDeadline({ timeoutMs, signal, phase: initialPhase
   // #237 R3 P2: from `provision` on, the response always carries `rollback` — a
   // placeholder `refundRollbackFacts` overwrites once the bounded unwind lands.
   const WRITES_AT = SPAWN_PREFLIGHT_PHASES.indexOf('provision')
+  /**
+   * #245/F134: once `startActivation` has returned, a child exists and the
+   * failure must say so. The phase name alone cannot express this: the deadline
+   * can fire in `record` after activation, and the old text ("no worker was
+   * started") was false there and invited a duplicate retry under the same name.
+   * `app/spawn-support.js` reports the name and id right after activation.
+   * @type {{ name: string, agentId: string } | null}
+   */
+  let startedAgent = null
+  /** @param {{ name: unknown, agentId: unknown }} agent */
+  const markStarted = (agent) => {
+    startedAgent = { name: String(agent.name), agentId: String(agent.agentId) }
+  }
   const factsFor = (name) => {
     const extra = typeof details === 'function' ? details(name) : null
     /** @type {Record<string, unknown>} */
     const facts = { ...(extra ?? {}), phase: name, elapsedMs: elapsed() }
+    if (startedAgent) {
+      facts.started = true
+      facts.agent = { ...startedAgent }
+    }
     if (SPAWN_PREFLIGHT_PHASES.indexOf(name) >= WRITES_AT) {
       facts.rollback = { status: 'pending', note: `refused in phase ${name}; the unwind was still running when the caller was told, so the activity log records what it released` }
     }
     return facts
   }
+  /**
+   * The one sentence that must be true after activation, and its exact
+   * negation before it. It names the roster entry and the agent id and says
+   * what to do instead of retrying the same name. While the activation request
+   * is still in flight the outcome is genuinely unknown, so neither claim can
+   * be made: the sentence points at the roster instead.
+   */
+  const ACTIVATION_AT = SPAWN_PREFLIGHT_PHASES.indexOf('activate')
+  const startNote = () => {
+    if (startedAgent) {
+      return `the worker ${startedAgent.name} (${startedAgent.agentId}) WAS started, so do not retry the same name; tower_inspect (view: roster) shows its row and tower_interrupt stops it`
+    }
+    if (SPAWN_PREFLIGHT_PHASES.indexOf(phase) >= ACTIVATION_AT) {
+      return 'the activation request was already in flight, so a worker may have been started; check tower_inspect (view: roster) before retrying the same name'
+    }
+    return 'no worker was started'
+  }
   // #237 R2 P1: the message names what the caller can rely on — nothing was
   // activated and whatever the pre-flight had already written is reported in
   // `details.rollback` — instead of the old claim that no cleanup could exist.
-  const cancelledError = () =>
-    new TowerToolError(
-      'spawn-unavailable',
-      'tower_spawn was cancelled during pre-flight; no worker was started and details.rollback reports what the pre-flight released (or that the release is still pending)',
-      { details: factsFor(phase) },
-    )
+  // #245: a cancelled pre-flight reports the catalogued `cancelled`, not the
+  // queue's `spawn-unavailable`; both name the phase and the tool.
+  const cancelledError = () => {
+    const message = `tower_spawn was cancelled during pre-flight in phase ${phase}; ${startNote()} and details.rollback reports what the pre-flight released (or that the release is still pending)`
+    return new TowerToolError('cancelled', message, {
+      details: { cancelled: true, tool: 'tower_spawn', phase, elapsedMs: elapsed(), ...factsFor(phase) },
+    })
+  }
   /** @param {unknown} reason */
   const abort = (reason) => {
     if (!controller.signal.aborted) controller.abort(reason)
@@ -181,7 +218,7 @@ export async function withSpawnDeadline({ timeoutMs, signal, phase: initialPhase
     stop(
       new TowerToolError(
         'spawn-unavailable',
-        `tower_spawn pre-flight exceeded spawn.preflightTimeoutMs (${budgetMs}ms) in phase ${phase}; no worker was started and details.rollback reports what the pre-flight released (or that the release is still pending)`,
+        `tower_spawn pre-flight exceeded spawn.preflightTimeoutMs (${budgetMs}ms) in phase ${phase}; ${startNote()} and details.rollback reports what the pre-flight released (or that the release is still pending)`,
         { details: factsFor(phase) },
       ),
     )
@@ -232,7 +269,7 @@ export async function withSpawnDeadline({ timeoutMs, signal, phase: initialPhase
     // pre-flight would spawn a child the caller has already given up on.
     if (cancelled()) throw cancelledError()
     /** @type {Promise<T>} */
-    const running = run({ signal: controller.signal, reach, assertLive, retune })
+    const running = run({ signal: controller.signal, reach, assertLive, retune, markStarted })
     // A refused run keeps going until it reaches its next `assertLive` (or a
     // read forwards the abort). The caller must not be told the spawn failed
     // while that unwind is still writing: wait a bounded grace for it, then

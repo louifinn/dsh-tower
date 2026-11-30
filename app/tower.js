@@ -28,12 +28,10 @@ import { plan } from './plan.js'
 import { assertBaseCheckout, readHeadView, updateMission, updateMissionBatch } from './mission.js'
 import { checkCompletion, complete } from './checkCompletion.js'
 import { missionContext } from './missionContext.js'
-import { enrichedMissions } from './enrichedMissions.js'
 import { writeBoard, boardFile } from './board.js'
 import { archiveIndex, archivedMission } from './archive.js'
 import { recordSpawnOutcome, recordInterrupt, reserveRoster, recordSpawn, rosterView } from './spawn.js'
 import { recordTestRun, recordLegacySnapshot, recordLegacyMap } from './recording.js'
-import { resolveLegacySurveyRead } from './sharedCheckout.js'
 import { removeStaleGitLocks } from './git-locks.js'
 import { MERGE_MAX_BUFFER, commitParents, describeGitFailure, mergeTimeoutMs } from './merge-support.js'
 import { assertOutside as assertOutsidePath, ensureExcluded as ensureExcludedPath } from './tower-paths.js'
@@ -48,7 +46,7 @@ function fail(message, code = 'invalid-argument') {
 }
 
 import { boardMarkdown } from '../domain/report.js'
-import { diff, missionDetail, status } from './read.js'
+import { diff, enrichedMissionsFor, loadState, missionDetail, resolveBranchTip, status } from './read.js'
 import { evaluateGate } from './gate.js'
 import { submitReview } from './review.js'
 import { teardown } from './teardown.js'
@@ -292,6 +290,7 @@ async function recordUnverifiedPlanScope(tower, input, result) {
 }
 
 export class Tower {
+
   /**
    * @param {{ root: string, commonDir: string, branch?: string | null }} repo
    * @param {import('../types/index.js').TowerConfig} [config]
@@ -310,6 +309,9 @@ export class Tower {
     this.config = /** @type {import('../types/index.js').TowerConfig} */ (
       config ?? { ...this.deps.config.runtimeConfig(), configPath: null, repoConfigPresent: false }
     )
+    // #240: only tower_inspect reuses a parsed document; a two-phase write holds
+    // one across awaits and a shared object must not change under it.
+    this.stateMemo = false
   }
 
   /**
@@ -322,6 +324,11 @@ export class Tower {
    * @param {{ token?: string } | undefined} [held]
    */
   async writeState(state, held) {
+    // #240: every state write goes through here, so the instance can drop the
+    // parsed document it memoised without waiting for the file's signature to
+    // move. A failed write also drops it: the next load re-reads the file.
+    this.stateCache = null
+    this.headViewCache = undefined
     const store = this.deps.store
     if (typeof store.writeStateLocked === 'function') {
       await store.writeStateLocked(this.paths, state, held?.token)
@@ -415,15 +422,17 @@ export class Tower {
   /**
    * The commit a mission branch points at, resolved from the branch ref. Never
    * reads a live worktree checkout: a checkout is a view, the ref is the fact
-   * (#149 W3 review evidence and every tip comparison use this).
+   * (#149 W3 review evidence and every tip comparison use this). #240: a
+   * dashboard call prefetches every tip it needs in one Git process; the map is
+   * only live while that enrichment runs.
    * @param {{ id?: string, worktree?: { branch?: string } | null }} mission
    */
   async branchTip(mission) {
-    const branch = mission?.worktree?.branch
-    if (typeof branch !== 'string' || branch.length === 0) {
+    const branch = typeof mission?.worktree?.branch === 'string' ? mission.worktree.branch : ''
+    if (branch.length === 0) {
       fail(`mission ${mission?.id ?? ''} has no branch to resolve`.replace('  ', ' '), 'invalid-argument')
     }
-    return this.revParse(this.root, `refs/heads/${branch}`)
+    return resolveBranchTip(this, branch)
   }
 
   async isClean(cwd) {
@@ -435,29 +444,14 @@ export class Tower {
   }
 
   /**
-   * Read the state document, migrating an older schema in memory and (while the
-   * caller holds the state lock) persisting that migration with one revision
-   * bump and a `state.migrated` activity entry (#72).
+   * Read the state document. #240: within one tool call every view runs on this
+   * instance, so the first load's parse is reused; see `loadState` in
+   * `./read.js` for the stat signature that keeps the memo honest and for the
+   * `persist` opt-out.
    * @param {{ persist?: boolean }} [options]
    */
   async load(options = {}) {
-    if (!(await this.deps.store.exists(this.paths.state))) {
-      fail(`tower is not initialized for ${this.root} — run tower_init first`, 'not-initialized')
-    }
-    const loaded = await this.deps.state.loadStateFile({
-      store: this.deps.store,
-      paths: this.paths,
-      now: this.deps.clock?.now ? this.deps.clock.now() : Date.now(),
-      persist: options.persist,
-      // The adapter owns rotation, but this repository's policy comes from the
-      // resolved config. Passed as data: the app layer imports no adapter.
-      activity: this.config.activity,
-      // A legacy survey planned but never provisioned recorded no base; the
-      // loader resolves it once, from this checkout, before the pure migration.
-      resolveLegacySurvey: (rawState) => resolveLegacySurveyRead(this, rawState),
-    })
-    this.stateLoad = { ...loaded.version, migration: loaded.migration }
-    return loaded.state
+    return loadState(this, options)
   }
 
   /** #51 two-phase init: see the prepare/act/commit helpers in `./tower/init.js`. */
@@ -486,9 +480,16 @@ export class Tower {
     }
   }
 
-  /** #215: live HEAD; see readHeadView in app/mission.js. */
+  /**
+   * #215: live HEAD; see readHeadView in app/mission.js. #240: a status call
+   * projects the same HEAD label into two fields, so one read answers both; the
+   * cache lives with this instance (one per tool call) and writeState drops it.
+   * The mutation guard `assertBaseCheckout` keeps calling readHeadView directly
+   * and therefore never observes a cached checkout.
+   */
   async currentHeadView() {
-    return readHeadView(this)
+    if (this.headViewCache === undefined) this.headViewCache = readHeadView(this)
+    return this.headViewCache
   }
 
   /** #215: refuse a checkout that is not `state.base`; see app/mission.js. */
@@ -764,7 +765,7 @@ export class Tower {
   }
 
   async enrichedMissions(state, onlyIds) {
-    return enrichedMissions(this, state, onlyIds)
+    return enrichedMissionsFor(this, state, onlyIds)
   }
 
   rebaseWaived(mission, review) {

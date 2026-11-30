@@ -15,7 +15,7 @@ lock 根 engines、mount-smoke host pin、live CI 矩阵或 [COMPATIBILITY.md](.
 
 ## 配置
 
-`package.json`（与 Tower Codex 兼容）：
+`package.json`（testDiscovery 第 1 版）：
 
 ```json
 {
@@ -83,5 +83,5 @@ preflight 会把声称的 `command` 或 `exitCode` 没有任何 mission 回执�
 
 发现命令是仓库控制的代码。`tests.allowPackageDiscovery:false` 会禁用 package 块；CI 或策略 profile
 在克隆不受信任仓库时应设置它。命令以与 DSH 相同的 OS 权限、在 mission worktree 中运行，Tower 不会
-为它增加网络访问。输出上限为 `tests.maxBytes`（默认 16 MiB），每条命令受 `tests.timeoutMs`
+为它增加网络访问。输出上限为 `tests.maxBytes`（默认 16 MiB），一整轮 discovery 受 `tests.timeoutMs`
 （默认 60 秒）限制；超出预算的运行 fail closed。

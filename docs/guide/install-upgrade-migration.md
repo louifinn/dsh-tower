@@ -30,6 +30,56 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Migration notes
 
+- **2.9.10 → 2.9.11 — patch release, no migration required**: the state schema stays v5, the config surface gains one
+  section: diagnostics.timing (62 → 63 keys in 17 → 18 sections; default off), the host floor stays `0.2.2-rc.5`, and there is no
+  migration step.
+  - **The Tower Codex import format is gone.** `tower_import` now accepts only dsh-tower's own
+    legacy DSH state file; a Tower Codex snapshot is refused with `invalid-argument` naming the last
+    release that could still read it (`<= 2.9.10`), and nothing is written: no snapshot, no
+    `legacy/` directory, no state change. Import such a snapshot before upgrading, or run `2.9.10`
+    once to migrate it. A state document that already recorded a Tower Codex snapshot still loads —
+    `legacySnapshots`/`legacyMaps` stay opaque and no schema version moved.
+  - **Every Tower call now declares a timeout and honours cancellation.** `ToolDefinition.timeoutMs`
+    is declared per tool, budgets are derived from your configured `merge`/`tests`/`spawn` windows
+    plus the locks the path takes, and aborting a call returns the catalogued `cancelled` error
+    (retryable) with the phase that was running. A cancelled `tower_merge` carries the merge facts
+    (`mergeLanded` and the tip) only when its merge child process was killed; a cancel while it waits
+    for the git mutex or a state lock reports the phase alone. A cancel observed at a phase boundary
+    writes nothing; one that lands between acquiring a lock and the critical-section callback still
+    runs the callback (F154 item 3).
+  - **The outer ceilings are declared per tool.** Each value is the internal budget of the longest
+    path through that tool plus a 60 s slack; you do not tune it. The config windows above still set
+    the real budget, and the declaration only bounds a Host timeout policy — a call stopped by it is
+    reported by the Host as `TOOL_TIMEOUT`, never as a half-written result.
+
+  | Tool | Declared `timeoutMs` |
+  |---|---|
+  | `tower_merge` | 3960000 |
+  | `tower_spawn` | 2460000 |
+  | `tower_complete` | 1980000 |
+  | `tower_test` | 1920000 |
+  | `tower_wait` | 660000 |
+  | `tower_verify` | 6660000 |
+  | `tower_init` | 4080000 |
+  | `tower_review` | 4140000 |
+  | `tower_rebase` | 2220000 |
+  | `tower_teardown` | 4200000 |
+  | every other tool | 120000 |
+
+  - **A foreign workspace lock denies only the orchestration rows.** A session blocked only because
+    another session holds the workspace lock keeps the session-local tools that cannot corrupt Tower
+    state (`todo_write`, `create_goal`, `get_goal`, `update_goal`) and loses only the orchestration
+    rows. The refusal names the holder, its root and its lock start (the recorded `since`; an older
+    record without one shows its last heartbeat labelled `last active`, never as a start time), and
+    prints the branch only while the holder's mode entry is live in this process. The remedy is
+    executable as written: run `/tower off` in the holding session, or clear the record with
+    `tower_recover` (`action: "clear-workspace-lock"`, `confirm: "CLEAR_WORKSPACE_LOCK"`) only when
+    the recorded PID is provably dead or the torn record is past its grace period, then retry. A live
+    foreign holder is never taken over, and an unreadable lock still fails closed.
+  - **`tower_test` discovery has one run budget.** `tests.timeoutMs` is now the budget for the whole
+    discovery run (not per command); commands the budget did not reach are reported as not started
+    rather than silently skipped.
+
 - **2.9.9 → 2.9.10 — patch release, no migration required**: the state schema stays v5, the config
   surface gains exactly two tuning keys (`lockHolds.maxBytes`, `lockHolds.retention`), 60 → 62 keys
   in 16 → 17 sections, the host floor stays `0.2.2-rc.5`, and there is no migration step. The base

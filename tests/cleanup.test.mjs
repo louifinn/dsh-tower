@@ -16,6 +16,10 @@
 // (the main checkout, state-recorded paths, paths outside the worktree root)
 // are pinned here; the doctor report over the same inventory lives in
 // tests/doctor-ownership.test.mjs.
+// #261: the removal batch runs through a bounded four-lane pool
+// (`app/teardown-pool.js`) and commits once; the tests at the end pin serial
+// equality, per-item isolation, the single state write, and fail-closed
+// revision revalidation.
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
@@ -27,7 +31,8 @@ import { CLEANUP_ATTEMPTS, TRANSIENT_CLEANUP_ERRORS, assertTempPath, removeOnce,
 import { Tower } from '../host/tower.js'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
-import { inventoryOrphanWorktrees, teardownWorktreeRoot } from '../app/teardown.js'
+import { inventoryOrphanWorktrees, teardown, teardownWorktreeRoot } from '../app/teardown.js'
+import { TEARDOWN_CONCURRENCY, mapBounded } from '../app/teardown-pool.js'
 import { DIRECTORY_SCAN_UNSUPPORTED, removeReviewCheckout } from '../app/reviewCheckout.js'
 import { createDefaultDeps } from '../adapters/default.js'
 import { worktreePath } from '../domain/integration/provision.js'
@@ -1365,6 +1370,188 @@ test('#249: a deleted base branch still resolves the recorded anchor for landed 
   } finally {
     removeTemp(root)
   }
+})
+
+/**
+ * #261: replace `tower.git` so a `worktree remove` of exactly `targetPath`
+ * fails with `error`; every other call (including other removals) stays real.
+ */
+function failRemoveFor(tower, targetPath, error) {
+  const realGit = tower.git.bind(tower)
+  tower.git = async (cwd, args, options) => {
+    if (args[0] === 'worktree' && args[1] === 'remove' && args.includes(targetPath)) throw error
+    return realGit(cwd, args, options)
+  }
+}
+
+test('#261: the bounded pool produces the same decisions as a serial run', async () => {
+  async function run(concurrency) {
+    const { root, tower } = await setupRepo('dsh-tower-pool-order-')
+    try {
+      const missions = []
+      for (const title of ['Pool one', 'Pool two', 'Pool three']) missions.push(await mergedMission(tower, title))
+      // The middle candidate fails permanently (one attempt), so both paths carry
+      // a keep between two removed decisions.
+      failRemoveFor(tower, missions[1].worktree.path, new Error('synthetic permanent removal failure'))
+      const result = await teardown(tower, {}, { concurrency })
+      return { decisions: result.decisions, removed: result.removed }
+    } finally {
+      removeTemp(root)
+    }
+  }
+
+  const serial = await run(1)
+  const pooled = await run(TEARDOWN_CONCURRENCY)
+  assert.deepEqual(pooled.decisions, serial.decisions)
+  assert.deepEqual(pooled.removed, serial.removed)
+  assert.deepEqual(serial.decisions.map((decision) => decision.action), ['removed', 'keep', 'removed'])
+  assert.equal(serial.decisions[1].attempts, 1)
+  assert.match(serial.decisions[1].reason, /remove failed after 1 attempt\(s\)/)
+})
+
+test('#261: one failing candidate keeps only itself and the batch writes state once', async () => {
+  const { root, tower } = await setupRepo('dsh-tower-pool-isolation-')
+  try {
+    const missions = []
+    for (const title of ['Isolation one', 'Isolation two', 'Isolation three']) missions.push(await mergedMission(tower, title))
+    failRemoveFor(tower, missions[1].worktree.path, new Error('synthetic permanent removal failure'))
+    const realWriteState = tower.writeState.bind(tower)
+    let writes = 0
+    tower.writeState = async (state, held) => {
+      writes += 1
+      return realWriteState(state, held)
+    }
+    const result = await tower.teardown({})
+
+    assert.equal(writes, 1)
+    assert.deepEqual(result.removed, [missions[0].mission.id, missions[2].mission.id])
+    assert.deepEqual(result.decisions.map((decision) => [decision.missionId, decision.action]), [
+      [missions[0].mission.id, 'removed'],
+      [missions[1].mission.id, 'keep'],
+      [missions[2].mission.id, 'removed'],
+    ])
+    assert.match(result.decisions[1].reason, /remove failed after 1 attempt\(s\)/)
+    assert.equal(fs.existsSync(missions[0].worktree.path), false)
+    assert.equal(fs.existsSync(missions[1].worktree.path), true)
+    assert.equal(fs.existsSync(missions[2].worktree.path), false)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#261: four removals are recorded in a single state commit', async () => {
+  const { root, tower } = await setupRepo('dsh-tower-pool-commit-')
+  try {
+    const missions = []
+    for (const title of ['Commit one', 'Commit two', 'Commit three', 'Commit four']) missions.push(await mergedMission(tower, title))
+    const before = JSON.parse(fs.readFileSync(tower.paths.state, 'utf8')).revision
+    const realWriteState = tower.writeState.bind(tower)
+    let writes = 0
+    tower.writeState = async (state, held) => {
+      writes += 1
+      return realWriteState(state, held)
+    }
+    const result = await tower.teardown({})
+
+    assert.equal(writes, 1)
+    assert.equal(result.removed.length, 4)
+    assert.deepEqual(result.decisions.map((decision) => decision.action), ['removed', 'removed', 'removed', 'removed'])
+    assert.deepEqual(result.decisions.map((decision) => decision.missionId), missions.map((entry) => entry.mission.id))
+    const after = JSON.parse(fs.readFileSync(tower.paths.state, 'utf8')).revision
+    assert.equal(after, before + 1)
+    for (const entry of missions) assert.equal(fs.existsSync(entry.worktree.path), false)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#261: a revision landed mid-batch fails closed without clobbering it', async () => {
+  const { root, tower } = await setupRepo('dsh-tower-pool-stale-')
+  try {
+    const first = await mergedMission(tower, 'Stale first')
+    const second = await mergedMission(tower, 'Stale second')
+    const realGit = tower.git.bind(tower)
+    let foreignRevision = null
+    let flipped = false
+    tower.git = async (cwd, args, options) => {
+      const result = await realGit(cwd, args, options)
+      if (!flipped && args[0] === 'worktree' && args[1] === 'remove' && args.includes(first.worktree.path)) {
+        flipped = true
+        // A foreign writer lands between the two candidates: state moves on and
+        // the second mission is no longer removable.
+        editState(tower, (state) => {
+          state.missions.find((entry) => entry.id === second.mission.id).status = 'active'
+        })
+        foreignRevision = JSON.parse(fs.readFileSync(tower.paths.state, 'utf8')).revision
+      }
+      return result
+    }
+    const realWriteState = tower.writeState.bind(tower)
+    let writes = 0
+    tower.writeState = async (state, held) => {
+      writes += 1
+      return realWriteState(state, held)
+    }
+
+    let error = null
+    try {
+      await teardown(tower, {}, { concurrency: 1 })
+    } catch (caught) {
+      error = caught
+    }
+
+    assert.ok(error, 'the batch should fail closed')
+    assert.equal(error.code, 'stale-base')
+    assert.match(error.message, /No state was written/)
+    assert.match(error.message, new RegExp(first.mission.id))
+    assert.equal(writes, 0)
+    const state = JSON.parse(fs.readFileSync(tower.paths.state, 'utf8'))
+    assert.equal(state.revision, foreignRevision)
+    assert.equal(state.missions.find((entry) => entry.id === second.mission.id).status, 'active')
+    assert.equal(fs.existsSync(first.worktree.path), false)
+    assert.equal(fs.existsSync(second.worktree.path), true)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#261: mapBounded never exceeds four lanes and keeps input order', async () => {
+  assert.equal(TEARDOWN_CONCURRENCY, 4)
+  assert.deepEqual(await mapBounded([], 4, async () => 1), [])
+  const items = [0, 1, 2, 3, 4, 5]
+  let running = 0
+  let peak = 0
+  const results = await mapBounded(items, 99, async (item) => {
+    running += 1
+    peak = Math.max(peak, running)
+    await new Promise((resolve) => setTimeout(resolve, (items.length - item) * 5))
+    running -= 1
+    return item * 10
+  })
+  assert.deepEqual(results, [0, 10, 20, 30, 40, 50])
+  assert.equal(peak, TEARDOWN_CONCURRENCY)
+})
+
+test('#261: mapBounded stops starting work after the first rejection', async () => {
+  const started = []
+  const finished = []
+  let error = null
+  try {
+    await mapBounded([0, 1, 2, 3, 4], 2, async (item) => {
+      started.push(item)
+      if (item === 1) throw new Error('lane boom')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      finished.push(item)
+      return item
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert.ok(error)
+  assert.equal(error.message, 'lane boom')
+  // The in-flight sibling finishes and is awaited; nothing new starts afterwards.
+  assert.deepEqual(started, [0, 1])
+  assert.deepEqual(finished, [0])
 })
 
 
