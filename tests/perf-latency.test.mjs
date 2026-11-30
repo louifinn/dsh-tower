@@ -416,6 +416,33 @@ test('#240 the state memo is read-only only: it parses once per read call, drops
   }
 })
 
+test('#240 R241 N241.1 the memo is a read-only marker: a mutation call parses its own copies', async () => {
+  const { root, repo } = seedRepo()
+  const counts = counter()
+  const deps = instrumentedDeps(counts)
+  const { tools } = makeCtx(deps)
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    // tower_inspect is the one tool the host marks read-only, so it may reuse a parse.
+    reset(counts)
+    await call(tools, 'tower_inspect', { repoRoot: repo, view: 'status' })
+    assert.equal(counts.stateLoads, 1, 'tower_inspect reuses one parse')
+    // A mutation tool must never share that parse: it reads, writes and reads back,
+    // so a regression that set the read-only marker for every tool would collapse
+    // these loads to one and redden this assertion (N241.1).
+    // A refused mutation never writes, so nothing drops a memo mid-call: if the
+    // read-only marker leaked to every tool these loads would collapse to one.
+    reset(counts)
+    await assert.rejects(() => call(tools, 'tower_mission', { repoRoot: repo, missionId: 'M404', status: 'abandoned', note: 'probe' }))
+    assert.ok(
+      counts.stateLoads > 1,
+      `a mutation call parses its own copies of the state (saw ${counts.stateLoads}); enabling the read-only memo for every tool would collapse this to one`,
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('#240 the state memo fails closed: an uninitialized repository is never cached', async () => {
   const { root, repo } = seedRepo()
   const counts = counter()
