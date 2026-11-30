@@ -32,6 +32,15 @@ merge-gate capabilities may not be gated by any row or boolean key (the
 `gateableTools` allowlist is empty since #122), and the component count — 8
 visible rows in 2.4.0 — is the fourth baselined surface.
 
+Two cross-cutting contracts cover every tool, so a new tool must satisfy both.
+It declares an outer `ToolDefinition.timeoutMs` above the internal budget it wraps in
+[host/tool-deadline.js](host/tool-deadline.js) — the whole registered surface is walked by
+[tests/cancellation.test.mjs](tests/cancellation.test.mjs), so an omission fails a test rather than a
+Host timeout policy (#246). And every blocking phase accepts the caller's `exec.signal` and fails as
+the catalogued `cancelled` code with `details:{cancelled, tool, phase, elapsedMs}`, because a call
+that can outlive a turn must be stoppable and must never claim nothing happened after it already
+started a child (#245).
+
 ## Landing changes
 
 `main` is protected with `strict` branch protection. Every change lands through a pull request; direct

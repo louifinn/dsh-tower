@@ -23,6 +23,7 @@ import {
   waitReachedDetail,
   waitTimeoutLast,
 } from '../domain/read/views.js'
+import { assertNotCancelled, raceCancellation } from '../host/tool-deadline.js'
 
 /** Maximum time one poll pass sleeps before re-reading state. */
 const WAIT_POLL_MS = 500
@@ -106,6 +107,12 @@ export function registerWaitTool(ctx, deps) {
       const until = args.until ?? 'settled'
       const timeoutMs = args.timeoutMs ?? WAIT_DEFAULT_TIMEOUT_MS
       const startedAt = Date.now()
+      // #245: a wait is the longest blocking phase a tool has. A cancelled
+      // caller leaves at the next poll boundary instead of sleeping out the
+      // rest of the requested window; the wait writes nothing, so there is no
+      // state to release.
+      const cancelled = { tool: 'tower_wait', phase: 'wait', startedAt }
+      assertNotCancelled(exec?.signal, cancelled)
       /** @type {string | null} */
       let baseline = null
       /**
@@ -119,6 +126,7 @@ export function registerWaitTool(ctx, deps) {
       let lastAgentRow = null
 
       for (;;) {
+        assertNotCancelled(exec?.signal, cancelled)
         const { state, reason } = await readState(tower)
         if (!state) {
           return { status: 'unknown', waitedMs: Math.max(0, Date.now() - startedAt), target, reason }
@@ -167,8 +175,9 @@ export function registerWaitTool(ctx, deps) {
           }
         }
         // Bounded sleep; the next round re-reads state once. No lock is held
-        // between reads, so a writer never waits on a waiting caller.
-        await sleep(Math.min(WAIT_POLL_MS, remaining))
+        // between reads, so a writer never waits on a waiting caller. The sleep
+        // is raced against the caller's signal so a cancelled wait returns now.
+        await raceCancellation(sleep(Math.min(WAIT_POLL_MS, remaining)), exec?.signal, cancelled)
       }
     },
   })

@@ -262,7 +262,7 @@ export const Config = Schema.object({
     admission: Schema.union(['spawn', 'complete', 'off'])
       .default('off')
       .description('Run discovery before spawning a worker, when completing, or only on explicit tower_test (default off: repository code runs only on an explicit tower_test).'),
-    timeoutMs: Schema.natural().min(1000).max(1800000).default(60000).description('Per discovery command timeout.'),
+    timeoutMs: Schema.natural().min(1000).max(1800000).default(60000).description('Budget for one test discovery run, shared by every configured command: each command gets the smaller of this value and the time remaining, and later commands are recorded as not started once it is spent.'),
     maxBytes: Schema.natural().min(1024).max(16 * 1024 * 1024).default(16 * 1024 * 1024).description('Maximum captured stdout bytes per command.'),
     allowPackageDiscovery: Schema.boolean()
       .default(true)

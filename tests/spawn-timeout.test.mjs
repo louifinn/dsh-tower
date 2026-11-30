@@ -607,6 +607,11 @@ test('#237 R2 P1: a refusal during activation starts no child and leaves no rese
     const error = await within(() => pending.catch((caught) => caught), 20000)
     assert.ok(error instanceof Error, 'the refused spawn rejects instead of hanging')
     assert.match(String(error.message), /cancelled/)
+    // #245: the same refusal is the catalogued `cancelled` code, and it names
+    // the tool and the phase instead of borrowing `spawn-unavailable`.
+    assert.equal(error.code, 'cancelled', `the refusal is the catalogue code (saw ${error.code})`)
+    assert.equal(error.details?.tool, 'tower_spawn', 'the refusal names the tool')
+    assert.equal(error.details?.cancelled, true, 'details marks the cancellation')
     // The failure names the step the call was in when it was refused...
     assert.equal(error.details?.phase, 'activate', `the refusal names the activation (saw ${error.details?.phase})`)
     // ...and the rollback is a reported fact, not a promise in the prose (#237 R2 P1).
@@ -666,6 +671,7 @@ test('#237 R2 P1: a refusal while the reservation is being written releases the 
       const error = await within(() => pending.catch((caught) => caught), 20000)
       assert.ok(error instanceof Error, 'the refused spawn rejects instead of hanging')
       assert.match(String(error.message), /cancelled/)
+      assert.equal(error.code, 'cancelled', `the refusal is the catalogue code (saw ${error.code})`)
       // The phase named is where the refusal happened, even though the run
       // advanced one step further before it could be stopped: that is the stall.
       assert.equal(error.details?.phase, 'reserve', `the refusal names the reservation (saw ${error.details?.phase})`)
@@ -690,8 +696,66 @@ test('#237 R2 P1: a refusal while the reservation is being written releases the 
   }
 })
 
+test('#245 F134: a refusal after activation says the worker WAS started and names it', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-record-refusal-')
+  try {
+    await initPlan(repo)
+    writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 30000 } })
+    // The child is already started by the time `record` runs. Latching the real
+    // `recordSpawn` keeps the call in that phase while the test refuses it, so
+    // the window M205/F134 is about is a fact rather than a timer guess.
+    const { Tower: InjectedTower } = await import('../app/tower.js')
+    const { Tower } = await import('../host/tower.js')
+    const original = InjectedTower.prototype.recordSpawn
+    const latch = phaseLatch()
+    InjectedTower.prototype.recordSpawn = async function gatedRecord(input) {
+      const entry = await original.call(this, input)
+      latch.seen()
+      await latch.hold
+      return entry
+    }
+    try {
+      const harness = makeHarness({ subagents: stuckSubagents() })
+      const controller = new AbortController()
+      const pending = spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' }, { signal: controller.signal })
+      await within(() => latch.entered, 20000)
+      controller.abort(new Error('the caller gave up while the spawn was recorded'))
+      latch.open()
+      const error = await within(() => pending.catch((caught) => caught), 20000)
+      assert.ok(error instanceof Error, 'the refused spawn rejects instead of hanging')
+      // F134: the started child is reported as a fact, not denied.
+      assert.match(String(error.message), /WAS started/, 'the message says the worker was started')
+      assert.match(String(error.message), /worker-m1 \(child-new\)/, 'the message names the roster entry and agentId')
+      assert.match(String(error.message), /do not retry the same name/, 'the message refuses a duplicate retry')
+      assert.doesNotMatch(String(error.message), /no worker was started/, 'the pre-activation sentence is gone')
+      assert.equal(error.details?.started, true, 'details records that activation already happened')
+      assert.deepEqual(error.details?.agent, { name: 'worker-m1', agentId: 'child-new' }, 'details names the started worker')
+      assert.equal(error.code, 'cancelled', `the refusal is the catalogue code (saw ${error.code})`)
+      assert.equal(error.details?.phase, 'record', `the refusal names the record phase (saw ${error.details?.phase})`)
+
+      // The roster row the message points at exists and carries the same child.
+      const tower = await Tower.open(repo)
+      const deadline = Date.now() + 5000
+      /** @type {any} */
+      let row = null
+      while (!row && Date.now() < deadline) {
+        const state = await tower.load()
+        row = state.roster.find((entry) => entry.name === 'worker-m1') ?? null
+        if (!row) await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      assert.ok(row, 'the roster names the worker that was started')
+      assert.equal(row.agentId, 'child-new', 'the roster row carries the agent id the message names')
+    } finally {
+      InjectedTower.prototype.recordSpawn = original
+    }
+  } finally {
+    removeTemp(root)
+  }
+})
+
 /**
  * A completed mission with a real branch checkout. Only a completed mission can
+
  * be reviewed, so the fixture has to walk the same public path a worker does:
  * plan, provision, work, record, complete.
  * @param {string} repo

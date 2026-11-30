@@ -36,7 +36,7 @@ export function registerTestTool(ctx, deps) {
         throw new TowerToolError('not-authorized', `worker ${actor.name} does not own mission ${args.missionId}`)
       }
       await tower.assertWorktree(context.mission.worktree)
-      const discovery = await runMissionDiscovery(tower, context.mission)
+      const discovery = await runMissionDiscovery(tower, context.mission, { signal: exec?.signal, tool: 'tower_test' })
       if (!discovery.configured) {
         // #136: the `tower-tests` row is the switch. When the row is off, say so
         // and say how to turn it back on; never report the repository as

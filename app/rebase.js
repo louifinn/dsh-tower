@@ -177,7 +177,7 @@ async function inspectRebaseIntent(tower, state, intent) {
  * with the expected commit count) are committed; anything else keeps the
  * marker and refuses rather than guessing.
  */
-async function reconcileRebaseIntent(tower) {
+async function reconcileRebaseIntent(tower, signal) {
   for (let attempt = 0; attempt < RECONCILE_ATTEMPTS; attempt += 1) {
     const snapshot = await tower.load()
     const intent = snapshot.rebaseIntent
@@ -222,14 +222,14 @@ async function reconcileRebaseIntent(tower) {
             : clearedRebaseIntentActivityText(inspection.reason),
       })
       return true
-    })
+    }, { signal, tool: 'tower_rebase', phase: 'state-lock' })
     if (applied) return
   }
   throw stale('tower state kept changing while reconciling a pending rebase intent; retry')
 }
 
 export async function rebase(tower, input) {
-  await reconcileRebaseIntent(tower)
+  await reconcileRebaseIntent(tower, input.signal)
   const prepared = await prepareRebase(tower, input)
   // The early shape is the only one without `stateRevision`; the `in` test is
   // what narrows the union for every snapshot read below.
@@ -259,7 +259,7 @@ export async function rebase(tower, input) {
     state.updatedAt = startedAt
     await tower.writeState(state, held)
     return state.revision
-  })
+  }, { signal: input.signal, tool: 'tower_rebase', phase: 'state-lock' })
 
   // Phase 2 (#51): the long git work runs under the git lock and never under
   // the state lock. Re-verify the snapshot right before rewriting the branch.
@@ -290,7 +290,7 @@ export async function rebase(tower, input) {
     }
     const newTip = await tower.revParse(tower.root, `refs/heads/${worktree.branch}`)
     return { phase: 'done', newTip }
-  }, tower.gitMutexOptions({ phase: 'rebase' }))
+  }, tower.gitMutexOptions({ phase: 'rebase', signal: input.signal, tool: 'tower_rebase' }))
 
   // Phase 3 (#51): re-read state and revalidate the revision computed by the
   // intent write; the lock only holds the state mutation, never a subprocess.
@@ -348,5 +348,5 @@ export async function rebase(tower, input) {
       ...rebaseSuccessResult({ oldTip: prepared.oldTip, newTip, baseTip: prepared.baseTip }),
       ...(prepared.baseSource ? { baseSource: prepared.baseSource } : {}),
     }
-  })
+  }, { signal: input.signal, tool: 'tower_rebase', phase: 'state-lock' })
 }

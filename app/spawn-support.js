@@ -22,6 +22,15 @@ export { refundRollbackFacts, rollbackSpawnWrites }
 export { SPAWN_PHASE_PENDING, SPAWN_PREFLIGHT_PHASES, SPAWN_REFUSAL_GRACE_MS, isSpawnPreflightPhase, withSpawnDeadline } from './spawn-deadline.js'
 
 /**
+ * #245 R234 P2-3: a refusal still has to release the writes it already made.
+ * The tower's paths record is marked for the rest of the call, so the rollback's
+ * own state/git lock waits are not themselves cancelled by the signal that
+ * refused the spawn; the primary pre-flight keeps the signal.
+ * @param {any} tower
+ */
+
+
+/**
  * #237: the pre-flight bookkeeping one `tower_spawn` call owns — how far a
  * stalled call got, and what the repository queue cost it. It is a closure over
  * one call, not module state, so two concurrent spawns never share a trail.
@@ -178,7 +187,10 @@ export function refusalFromSignal(signal) {
   if (!signal?.aborted) return null
   const reason = signal.reason
   if (!(reason instanceof TowerToolError)) return null
-  if (reason.code !== 'spawn-unavailable') return null
+  // #245: a caller-cancelled pre-flight now ends in the catalogued `cancelled`;
+  // the deadline keeps `spawn-unavailable`. Both carry the phase and must be
+  // rolled back the same way.
+  if (reason.code !== 'spawn-unavailable' && reason.code !== 'cancelled') return null
   const details = /** @type {any} */ (reason.details)
   if (!details || typeof details.phase !== 'string') return null
   return reason
@@ -229,7 +241,7 @@ async function disposeReviewCheckout(tower, review, { name, missionId }) {
  *   assertLive: (phase: string) => void, reach: (phase: string) => void,
  *   buildAgentOptions: (model: any) => Record<string, unknown>,
  *   isSpawnAdmission: (admission: any) => boolean,
- *   runMissionDiscovery: (tower: any, mission: any) => Promise<any>,
+ *   runMissionDiscovery: (tower: any, mission: any, options?: any) => Promise<any>,
  * }} input
  */
 export async function provisionRefusalSafe(tower, input) {
@@ -250,7 +262,13 @@ export async function provisionRefusalSafe(tower, input) {
     const agentOptions = input.buildAgentOptions(model)
     reach('discovery')
     if (roleSpawnDiscovery(role, shape) && input.isSpawnAdmission(tower.config.tests?.admission)) {
-      const discovery = await input.runMissionDiscovery(tower, placement.mission)
+      // #245 R233 F4: discovery runs under the pre-flight signal. Without it a
+      // cancelled spawn returned while the discovery child kept running and then
+      // recorded a test receipt — a state write after the call was cancelled.
+      const discovery = await input.runMissionDiscovery(tower, placement.mission, {
+        signal,
+        tool: 'tower_spawn',
+      })
       if (discovery.configured && discovery.receipt.ok !== true) {
         throw new TowerToolError(
           'tests-failed',
@@ -265,6 +283,7 @@ export async function provisionRefusalSafe(tower, input) {
     // a worktree checkout, or a detached survey sandbox (which has no worktree at
     // all). Gating on `worktree.path` would make the sandbox arm unreachable.
     if (!refusal || !placement) throw error
+    suppressCancellationForCleanup(tower)
     const missionIdOf = placement.mission?.id ?? missionId
     const rollback = await rollbackSpawnWrites(tower, { missionId: missionIdOf, name, placement })
     refundRollbackFacts(refusal, rollback)
@@ -284,6 +303,7 @@ export async function provisionRefusalSafe(tower, input) {
         })
         .catch(() => {})
     }
+    releaseCancellationForCleanup(tower)
     throw refusal
   }
 }
@@ -303,6 +323,7 @@ export async function provisionRefusalSafe(tower, input) {
  *   takeover: any, worktree: any, sandbox: any, provisioning: any, created: any,
  *   placement?: any, signal?: any,
  *   reach: (phase: string) => void, assertLive: (phase: string) => void,
+ *   markStarted?: (agent: { name: string, agentId: string }) => void,
  *   recordSpawnSuccess: (root: string, maxLiveWorkers: any) => void,
  *   recordSpawnThrottle: (root: string, maxLiveWorkers: any) => void,
  * }} input
@@ -312,7 +333,7 @@ export async function activateAndRecordSpawn(input) {
     tower, subagents, provider, preset, name, exec, briefing, cwd, branch, review,
     mission, role, config, agentOptions, takeover, worktree, sandbox,
     provisioning, created, reach, assertLive, signal, placement,
-    recordSpawnSuccess, recordSpawnThrottle,
+    markStarted, recordSpawnSuccess, recordSpawnThrottle,
   } = input
   const maxLiveWorkers = config.spawn.maxLiveWorkers
   const maxDepth = config.spawn.maxDepth ?? 1
@@ -349,6 +370,9 @@ export async function activateAndRecordSpawn(input) {
       signal: activationSignalFor(exec, signal),
     }))
     agentId = String(activation.childId)
+    // #245/F134: the deadline may now fire in `record`; from this point the
+    // refusal must report the started child, by name and id.
+    markStarted?.({ name, agentId })
     assertLive('record')
     entry = await tower.recordSpawn({
       missionId: mission.id,
@@ -383,6 +407,7 @@ export async function activateAndRecordSpawn(input) {
     // record (F57), and the facts say the artifacts were kept rather than
     // pretending the pre-flight wrote nothing.
     const refusal = refusalFromSignal(signal)
+    if (refusal) suppressCancellationForCleanup(tower)
     if (refusal && agentId) {
       // #237 R4 P2: the sandbox fact is a bare path string for a detached
       // survey, so the shape test below reported `none` for a sandbox the worker
@@ -404,6 +429,7 @@ export async function activateAndRecordSpawn(input) {
       if (review) {
         await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
       }
+      releaseCancellationForCleanup(tower)
       throw refusal
     }
     if (refusal) {
@@ -417,6 +443,7 @@ export async function activateAndRecordSpawn(input) {
       // #237 R3 P1: the rollback released the reservation, so a row-based
       // cleanup would find nothing and leak the checkout.
       await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
+      releaseCancellationForCleanup(tower)
       throw refusal
     }
     await tower
@@ -550,4 +577,27 @@ export async function waitForSpawnResult({
     await recordOutcome(state, report.diagnostic ?? null)
   }
   return report
+}
+
+/**
+ * #245 R234 P2-3: the rollback must release locks the caller already abandoned,
+ * so cancellation is disarmed for the rest of *this* call. The flag rides the
+ * Tower paths record because the lock waits read it without a port hop; what
+ * contains it is the refusal exits below, which always delete it, plus the
+ * per-call Tower instance (app/tower.js pathsFor returns a fresh record), so a
+ * later call can never inherit the suppression.
+ * @param {any} tower
+ */
+/**
+ * Release the disarm installed by {@link suppressCancellationForCleanup}: the
+ * rollback tail is the only thing that needs it, so every refusal exit clears it
+ * and the next call starts with cancellation armed again.
+ * @param {any} tower
+ */
+function releaseCancellationForCleanup(tower) {
+  if (tower?.paths && typeof tower.paths === 'object') delete tower.paths.cancellationSuppressed
+}
+
+function suppressCancellationForCleanup(tower) {
+  if (tower?.paths && typeof tower.paths === 'object') tower.paths.cancellationSuppressed = true
 }

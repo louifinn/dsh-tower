@@ -1,0 +1,350 @@
+// #245/#246: one cancellation contract and one declared deadline per tool.
+//
+// Two facts live here because both are about the same boundary — what the Host
+// may do to a call that is still running:
+//
+//   * `cancelled` is the single catalogued outcome of an aborted call. The tool
+//     name and the phase it reached are facts (`details.tool`, `details.phase`),
+//     never prose, so a caller can tell "the host cancelled me while I waited in
+//     the spawn queue" from "my merge failed".
+//   * every tool declares one outer `ToolDefinition.timeoutMs`. The declared
+//     value is derived from the internal budget the tool already owns (the
+//     merge window, the discovery window, the wait cap, the verify per-check
+//     budget) plus slack, so the Host's timeout policy is a backstop rather than
+//     a shorter second deadline. Deriving it here — instead of hand-picking a
+//     number per tool — is what makes "no tool declares timeoutMs" (#246)
+//     impossible to regress: `tests/cancellation.test.mjs` walks the registered
+//     surface and fails on an undeclared tool or on a declaration that does not
+//     outlast its budget.
+//
+// This module is deliberately dependency-light: it imports the config/defaults,
+// the catalogue and the shared lock-budget policy, but no tool and no I/O. New
+// blocking phases call `assertNotCancelled`/`raceCancellation`; the deadline
+// table is read by `define()` and by `tower_mode`'s direct registration.
+import { TowerToolError } from '../domain/errors.js'
+import { GIT_LOCK_MARGIN_MS, DEFAULT_MERGE_TIMEOUT_MS } from '../domain/lockBudget.js'
+import { DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS } from '../domain/config/schema.js'
+import { VERIFY_MAX_CHECKS, VERIFY_MAX_TIMEOUT_MS } from '../domain/contracts/tool-inputs/verify.js'
+import { WAIT_MAX_TIMEOUT_MS } from '../domain/contracts/tool-inputs/wait.js'
+
+/**
+ * Headroom over the wrapped internal budget. A tool that legitimately spends
+ * its whole budget must still be allowed to return its own structured outcome
+ * (a merge conflict, a discovery receipt, a wait timeout) before the Host's
+ * deadline fires. 60s is the same margin `domain/lockBudget.js` grants the git
+ * mutex waiter over a merge.
+ */
+export const TOOL_DEADLINE_SLACK_MS = 60000
+
+/** The state lock's schema ceiling (`mode.lockTimeoutMs` max is 60000). */
+export const STATE_LOCK_BUDGET_MS = 60000
+
+/**
+ * The largest value every accepted config key / per-call argument can name.
+ * These are the schema maxima (`domain/config/schema.js`) plus the documented
+ * per-call merge cap (`docs/faq.md`): `merge.timeoutMs` itself has no schema
+ * maximum, so the cap is the number the tool documents.
+ *
+ * Why maxima and not the resolved config: `ToolDefinition.timeoutMs` is fixed
+ * once at registration, while the repository config is resolved per call. A
+ * declaration derived from the profile-only config would be cut short by a
+ * repository that raised one of these keys, so the declared value is the
+ * ceiling over every value a call can legitimately use. `app/merge.js` clamps
+ * the effective merge window to `mergeWindowMs` for the same reason.
+ * @type {Readonly<{ stateLockMs: number, spawnPreflightMs: number, testsTimeoutMs: number, mergeWindowMs: number }>}
+ */
+export const TOOL_DEADLINE_MAXIMUMS = Object.freeze({
+  stateLockMs: STATE_LOCK_BUDGET_MS,
+  spawnPreflightMs: 600000,
+  testsTimeoutMs: 1800000,
+  mergeWindowMs: 1800000,
+})
+
+/**
+ * The config whose budgets define a declaration: every key at its accepted
+ * maximum. `deadlineFor(name)` with no argument uses it, so registration and
+ * the docs table are the ceiling; an explicit config answers the budget a
+ * particular repository would actually spend.
+ */
+export const DEADLINE_CEILING_CONFIG = Object.freeze({
+  mode: { lockTimeoutMs: TOOL_DEADLINE_MAXIMUMS.stateLockMs },
+  spawn: { preflightTimeoutMs: TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs },
+  tests: { timeoutMs: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs },
+  merge: { timeoutMs: TOOL_DEADLINE_MAXIMUMS.mergeWindowMs },
+})
+
+/** #237: the spawn pre-flight's own budget; a repo may raise it to the cap. */
+const spawnBudget = (config) =>
+  Math.min(
+    positive(config?.spawn?.preflightTimeoutMs, DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS),
+    TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs,
+  )
+
+/** Test discovery's run budget (`tests.timeoutMs`, max 1800000). */
+const testsBudget = (config) =>
+  Math.min(positive(config?.tests?.timeoutMs, 60000), TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs)
+
+/** One merge window: config, clamped to the documented per-call cap. */
+const mergeWindow = (config) =>
+  Math.min(positive(config?.merge?.timeoutMs, DEFAULT_MERGE_TIMEOUT_MS), TOOL_DEADLINE_MAXIMUMS.mergeWindowMs)
+
+/**
+ * #246 R234 P2-2: a merge tool waits on the state lock twice (record the merge
+ * intent, then commit the outcome) and the merge holder can spend both waits
+ * while it owns the git mutex. A declaration that ignores those waits is
+ * shorter than the path it bounds, so every rule below adds its own lock waits
+ * and the git-mutex budget covers the holder's.
+ */
+const MERGE_STATE_LOCKS = 2
+
+/** A merge holds the git mutex for its window plus its state-lock writes. */
+const mergeHolderBudget = (config) => mergeWindow(config) + MERGE_STATE_LOCKS * STATE_LOCK_BUDGET_MS
+
+/** Any tool that takes the git mutex can wait behind one whole merge holder. */
+const gitMutexBudget = (config) => mergeHolderBudget(config) + GIT_LOCK_MARGIN_MS
+
+/** A merge may wait behind another merge, then run its own window and locks. */
+const mergeBudget = (config) =>
+  gitMutexBudget(config) + mergeWindow(config) + MERGE_STATE_LOCKS * STATE_LOCK_BUDGET_MS
+
+/**
+ * `tower_verify` runs at most `VERIFY_MAX_CHECKS` checks at the per-check cap,
+ * and records each receipt under the state lock before starting the next one
+ * (N233.2): the write is part of the sequential budget, not slack.
+ */
+const verifyBudget = () => VERIFY_MAX_CHECKS * (VERIFY_MAX_TIMEOUT_MS + STATE_LOCK_BUDGET_MS)
+
+/**
+ * One rule per registered tool. `budget` is the longest legitimate internal
+ * bound the tool already owns; `source` is the sentence the docs and the tests
+ * use, so the declaration can never drift into a magic number.
+ *
+ * @typedef {{ budget: (config: any) => number, source: string }} DeadlineRule
+ * @type {Record<string, DeadlineRule>}
+ */
+export const TOOL_DEADLINE_RULES = Object.freeze({
+  tower_batch: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
+  tower_complete: {
+    budget: (config) => testsBudget(config) + 2 * STATE_LOCK_BUDGET_MS,
+    source: 'a full discovery run (tests.timeoutMs 1800000ms) plus the receipt and completion state-lock waits',
+  },
+  tower_finding: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
+  tower_import: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
+  tower_inbox: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state read plus the inbox scan' },
+  tower_init: {
+    budget: (config) => 2 * gitMutexBudget(config) + STATE_LOCK_BUDGET_MS,
+    source: 'two git-mutex waits over a merge holder (the act section and the restore section) plus the commit state-lock wait',
+  },
+  tower_inspect: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state read plus one catalog observation' },
+  tower_interrupt: { budget: () => STATE_LOCK_BUDGET_MS, source: 'catalog read plus the state lock' },
+  tower_merge: {
+    budget: mergeBudget,
+    source: 'git-mutex wait behind a merge holder, two maximum merge windows, four state-lock waits and the git-lock margin',
+  },
+  tower_mission: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
+  tower_mode: { budget: () => STATE_LOCK_BUDGET_MS, source: 'mode store plus ownership read' },
+  tower_plan: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
+  tower_rebase: { budget: (config) => gitMutexBudget(config) + 3 * STATE_LOCK_BUDGET_MS, source: 'git mutex wait over a merge holder plus three state-lock waits' },
+  tower_recover: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state and workspace lock recovery' },
+  tower_reload: { budget: () => STATE_LOCK_BUDGET_MS, source: 'HMR reconcile' },
+  tower_resource: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
+  tower_review: {
+    budget: (config) => 2 * gitMutexBudget(config) + 2 * STATE_LOCK_BUDGET_MS,
+    source: 'two git-mutex waits over a merge holder (the checkout and the record section) plus two state-lock waits',
+  },
+  tower_send: { budget: () => STATE_LOCK_BUDGET_MS, source: 'subagent delivery plus the state lock' },
+  tower_spawn: { budget: (config) => testsBudget(config) + spawnBudget(config), source: 'a full discovery run (tests.timeoutMs 1800000ms) plus the whole spawn pre-flight (spawn.preflightTimeoutMs 600000ms)' },
+  tower_teardown: {
+    budget: (config) => 2 * gitMutexBudget(config) + 3 * STATE_LOCK_BUDGET_MS,
+    source: 'two git-mutex waits over a merge holder (the checkout removals) plus three state-lock waits',
+  },
+  tower_test: { budget: (config) => testsBudget(config) + STATE_LOCK_BUDGET_MS, source: 'a full discovery run (tests.timeoutMs 1800000ms) plus the receipt state lock' },
+  tower_verify: { budget: verifyBudget, source: `${VERIFY_MAX_CHECKS} checks x (${VERIFY_MAX_TIMEOUT_MS}ms cap + the state-lock receipt)` },
+  tower_wait: { budget: () => WAIT_MAX_TIMEOUT_MS, source: 'WAIT_MAX_TIMEOUT_MS (600000ms) plus the poll tail' },
+})
+
+/** @param {unknown} value @param {number} fallback */
+function positive(value, fallback) {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? number : fallback
+}
+
+/**
+ * The declared deadline for one tool, derived from its wrapped budget.
+ *
+ * No config means "the declaration": the ceiling config, so the registered
+ * `ToolDefinition.timeoutMs` outlasts every repository and per-call value. Pass
+ * an explicit config to ask what one repository would actually spend — that is
+ * what the F5 regression test does.
+ * @param {string} name
+ * @param {any} [config] defaults to {@link DEADLINE_CEILING_CONFIG}
+ * @returns {{ name: string, budgetMs: number, timeoutMs: number, source: string } | null}
+ */
+export function deadlineFor(name, config = DEADLINE_CEILING_CONFIG) {
+  const rule = TOOL_DEADLINE_RULES[name]
+  if (!rule) return null
+  const budgetMs = Math.max(1, Math.ceil(rule.budget(config)))
+  return { name, budgetMs, timeoutMs: budgetMs + TOOL_DEADLINE_SLACK_MS, source: rule.source }
+}
+
+/**
+ * Add the declaration to one registration. An unknown name is returned
+ * unchanged on purpose: fixture tools in the test suite are not part of the
+ * shipped surface, while the surface walk in `tests/cancellation.test.mjs`
+ * fails for any *registered* tool that has no rule.
+ * @template {{ name?: string }} T
+ * @param {T} definition
+ * @param {any} [config]
+ * @returns {T}
+ */
+export function declareToolDeadline(definition, config = DEADLINE_CEILING_CONFIG) {
+  const name = definition && typeof definition.name === 'string' ? definition.name : ''
+  const facts = deadlineFor(name, config)
+  return facts ? { ...definition, timeoutMs: facts.timeoutMs } : definition
+}
+
+/**
+ * The whole declared table for one config — used by the docs table and by the
+ * surface walk.
+ * @param {any} [config]
+ * @returns {Record<string, { budgetMs: number, timeoutMs: number, source: string }>}
+ */
+export function toolDeadlineTable(config = DEADLINE_CEILING_CONFIG) {
+  /** @type {Record<string, any>} */
+  const table = {}
+  for (const name of Object.keys(TOOL_DEADLINE_RULES)) {
+    const facts = deadlineFor(name, config)
+    if (!facts) continue
+    table[name] = { budgetMs: facts.budgetMs, timeoutMs: facts.timeoutMs, source: facts.source }
+  }
+  return table
+}
+
+// ---------------------------------------------------------------------------
+// Cancellation
+// ---------------------------------------------------------------------------
+
+/**
+ * Duck-typed on purpose: the Host passes a real `AbortSignal`, while the test
+ * suite and older mock hosts pass `{ aborted }`. Both mean the same fact.
+ * @param {any} signal
+ * @returns {boolean}
+ */
+export function isCancelled(signal) {
+  return signal !== null && signal !== undefined && signal.aborted === true
+}
+
+/** @param {any} signal */
+export function isListenable(signal) {
+  return signal !== null && signal !== undefined && typeof signal.addEventListener === 'function'
+}
+
+/**
+ * The one cancelled error. `details` always carries the machine facts the
+ * contract promises: `cancelled: true`, the tool, the phase and the elapsed
+ * time; an added `details` bag contributes phase-specific facts (queue depth,
+ * rollback, a started worker) without replacing them.
+ *
+ * @param {{
+ *   tool: string,
+ *   phase: string,
+ *   startedAt?: number,
+ *   details?: Record<string, unknown> | null,
+ *   reason?: unknown,
+ *   message?: string,
+ *   nextAction?: string,
+ * }} facts
+ * @returns {TowerToolError}
+ */
+export function cancelledError({ tool, phase, startedAt, details, reason, message, nextAction }) {
+  const start = typeof startedAt === 'number' && Number.isFinite(startedAt) ? startedAt : Date.now()
+  const elapsedMs = Math.max(0, Date.now() - start)
+  const bag = { cancelled: true, tool, phase, elapsedMs, ...(details ?? {}) }
+  return new TowerToolError(
+    'cancelled',
+    typeof message === 'string' && message.length > 0
+      ? message
+      : `${tool} was cancelled in phase ${phase} after ${elapsedMs}ms; it stopped there, changed nothing further, and details.rollback reports anything it had already written`,
+    { cause: reason, details: bag, ...(typeof nextAction === 'string' && nextAction.length > 0 ? { nextAction } : {}) },
+  )
+}
+
+/**
+ * Refuse before entering a phase when the caller is already gone.
+ * @param {any} signal
+ * @param {{ tool: string, phase: string, startedAt?: number, details?: Record<string, unknown> | null }} facts
+ */
+export function assertNotCancelled(signal, facts) {
+  if (isCancelled(signal)) {
+    const reason = signal?.reason
+    throw cancelledError({ ...facts, reason })
+  }
+}
+
+/**
+ * The one classifier for an error that came out of a cancellable child process
+ * or a host await (#245 R233 F2): a raw `AbortError`, an aborted child, or a
+ * `cancelled` value becomes the catalogued `cancelled` with the tool and phase
+ * that were running; anything else is returned untouched so its own
+ * classification survives.
+ *
+ * This exists because the hope that no abort would escape the phase boundary
+ * was wrong: `adapters/tests.js` rethrows the signal's reason, and the Host may
+ * abort with a plain Error, which used to reach the model as `tool-internal`.
+ * @param {any} error
+ * @param {{ tool: string, phase: string, startedAt?: number, details?: Record<string, unknown> | null }} facts
+ * @returns {any}
+ */
+export function asCancelled(error, facts) {
+  if (error instanceof TowerToolError) return error
+  if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || error?.cancelled === true) {
+    return cancelledError({ ...facts, reason: error, details: error?.details ?? null })
+  }
+  return error
+}
+
+/**
+ * A rejection that lands when `signal` aborts, plus a disposer that removes the
+ * listener. A stub that only implements `{ aborted }` cannot be subscribed to;
+ * callers must check it with `assertNotCancelled` first.
+ * @param {any} signal
+ * @param {{ tool: string, phase: string, startedAt?: number, details?: Record<string, unknown> | null }} facts
+ * @returns {{ promise: Promise<never>, dispose: () => void }}
+ */
+export function abortRace(signal, facts) {
+  /** @type {() => void} */
+  let dispose = () => {}
+  const promise = /** @type {Promise<never>} */ (new Promise((_resolve, reject) => {
+    if (!isListenable(signal)) return
+    if (signal.aborted) {
+      reject(cancelledError({ ...facts, reason: signal.reason }))
+      return
+    }
+    const onAbort = () => reject(cancelledError({ ...facts, reason: signal.reason }))
+    signal.addEventListener('abort', onAbort, { once: true })
+    dispose = () => signal.removeEventListener('abort', onAbort)
+  }))
+  // A race that the value wins must not leave an unhandled rejection behind.
+  promise.catch(() => {})
+  return { promise, dispose }
+}
+
+/**
+ * Await `value`, but reject with the one cancelled error as soon as `signal`
+ * aborts. The listener is always removed; an already-aborted stub signal must be
+ * checked by the caller first (`assertNotCancelled`) because a stub cannot be
+ * subscribed to.
+ * @template T
+ * @param {T | Promise<T>} value
+ * @param {any} signal
+ * @param {{ tool: string, phase: string, startedAt?: number, details?: Record<string, unknown> | null }} facts
+ * @returns {Promise<T>}
+ */
+export async function raceCancellation(value, signal, facts) {
+  const { promise, dispose } = abortRace(signal, facts)
+  try {
+    return await Promise.race([value, promise])
+  } finally {
+    dispose()
+  }
+}

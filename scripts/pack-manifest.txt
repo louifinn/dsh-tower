@@ -8,6 +8,7 @@ README.en.md
 README.md
 SECURITY.md
 adapters/archive.js
+adapters/call-context.js
 adapters/caseSensitivity.js
 adapters/commitLock.js
 adapters/default.js
@@ -227,6 +228,7 @@ host/ralph-stance.js
 host/session-tools.js
 host/tasks-command.js
 host/tool-capabilities.js
+host/tool-deadline.js
 host/tool-observers.js
 host/tool-profiles.js
 host/tool-registry.js

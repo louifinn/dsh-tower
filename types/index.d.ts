@@ -80,6 +80,7 @@ export type ErrorCode =
   | 'batch-invalid'
   | 'legacy-invalid'
   | 'state-io-failed'
+  | 'cancelled'
   | 'tool-internal'
 // generated:vocabulary:end
 

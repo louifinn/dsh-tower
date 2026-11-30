@@ -107,7 +107,9 @@ loses to steps that keep going.
   (`subagents.listDescendants`) as the slow part, and tells you to retry or raise
   `spawn.preflightTimeoutMs` — it never suggests enabling a subagents service that answered. `rollback`
   is absent for the phases before the first write, because nothing had been
-  written yet. A cancelled caller gets the same error code with a `cancelled` message. While the call is
+  written yet. A cancelled caller stops the same way but reports the catalogued `cancelled` code
+  instead of `spawn-unavailable`, and names the tool and phase it stopped in (see
+  [A call that was cancelled](#a-call-that-was-cancelled-245)). While the call is
   in flight the tower's activity log narrates it, so a hung spawn is legible from the log alone: each
   phase transition appends `pre-flight <phase> after <n>ms`, and a call that had to wait behind
   another appends `pre-flight queued <n>ms behind <n> other spawn(s)` when it starts running. Since
@@ -144,6 +146,50 @@ loses to steps that keep going.
   read on a very large session log (what the `observe` phase measures), or a slow provisioning step.
   Raising it does not make a catalog that never answers succeed; a fresh spawn no longer reads one
   (#239).
+
+## A call that was cancelled (#245)
+
+When the Host ends the turn that started a Tower call, it aborts the call's `exec.signal`. Tower
+stops in the blocking phase that is waiting — the spawn queue, the catalog read, a state or
+git-mutex wait, test discovery or a verify child, the `tower_wait` poll loop, or a running git
+child (the `tower_merge` merge command and its `pre-merge` hook, killed by process tree) — and
+fails with `[tower:cancelled]`. `details:{cancelled:true, tool, phase, elapsedMs}` says which one;
+the message names the same facts. The call writes nothing after that phase, so retrying it from a
+live turn is safe.
+
+- **A cancelled spawn.** `details.phase` says where it stopped. Before `activate` nothing was
+  written and nothing was started. After activation the message says the worker WAS started, and
+  `details.agent:{name, agentId}` names the roster entry and child; do **not** retry the same name.
+  `tower_inspect({view:"status"})` shows the roster row, and `tower_interrupt` stops the child.
+  The rollback runs with cancellation suppressed for the rest of the call, so it still releases
+  the reservation it wrote; `details.rollback` reports what the cancellation released.
+- **A cancelled merge.** The merge child is killed, but the commit may already exist. The refusal
+  carries `details.mergeLanded` (with `newTip`, `branchTip`, `baseTip`): `false` means the intent
+  was retained and nothing landed, so re-running `tower_merge` is the recovery; `true` means the
+  merge commit exists and the record was not written — run `tower_merge` again so it reconciles
+  and records the commit, **not** as a retry that merges twice. A cancelled merge is never a
+  `merge-failed` or `hook-failed` diagnosis.
+- **A cancelled lock wait.** The lock was never taken, so no `state-locked` recovery is needed.
+  Check `tower_inspect({view:"doctor"})` only if a `kept` rollback is reported.
+- **A cancelled discovery or verify.** No test receipt was recorded; a partially written
+  diagnostics directory is harmless and the next run rewrites it. One discovery run shares
+  `tests.timeoutMs` across its commands: commands that were never started say the run budget was
+  spent, and raising the key gives the whole run more time, not just each command.
+
+Separately, each tool declares an outer `ToolDefinition.timeoutMs` above the internal budget it
+wraps (#246). Because the declaration is fixed at registration while the repo config and the
+per-call argument are not, the declared value is a ceiling over every accepted config and
+per-call value — the merge window is clamped to its 1800000 ms ceiling, and the spawn/test
+budgets are clamped to their schema maxima. The budget counts every state-lock and git-mutex wait
+the path can enter — including a merge holder's own in-window lock waits, each separate git-mutex
+section (`tower_init`'s act and restore, `tower_review`'s two checkout sections, `tower_teardown`'s
+two removal sections), and the per-run discovery budget — so a call that waits on several locks
+cannot exhaust its declaration while still healthy.
+A Host that mounts a timeout policy stops a call past that bound with the Host's `TOOL_TIMEOUT`,
+which is a platform failure rather than a `[tower:*]` code; the Tower support bundles in this
+repository do not mount that policy, so the declared values exist for the Host build that does.
+The per-tool values are listed in
+[tools.md](../reference/tools.md#cancellation-and-declared-budgets-245-246).
 
 ## A worker died mid-mission
 

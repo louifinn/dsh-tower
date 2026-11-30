@@ -396,7 +396,7 @@ async function claimRemoval(tower, candidate, expectedRevision, input) {
       throw new TowerToolError('stale-base', `${STALE}. No worktree was removed.`)
     }
     return revalidateTeardownCandidate(state, candidate, observation)
-  })
+  }, { signal: input.signal, tool: 'tower_teardown', phase: 'state-lock' })
 }
 
 /**
@@ -410,7 +410,7 @@ async function claimRemoval(tower, candidate, expectedRevision, input) {
  * @param {{ root: string, decisions: any[] }} inventory
  * @returns {Promise<{ decisions: any[], removed: string[], pruned: string[] }>}
  */
-async function sweepOrphanWorktrees(tower, inventory) {
+async function sweepOrphanWorktrees(tower, inventory, options = {}) {
   const decisions = inventory.decisions.map((entry) => ({ ...entry }))
   const targets = decisions.filter((entry) => entry.action === 'remove' || entry.action === 'prune')
   if (targets.length === 0) return { decisions, removed: [], pruned: [] }
@@ -492,7 +492,7 @@ async function sweepOrphanWorktrees(tower, inventory) {
       }
     }
     return { phase: 'done', results }
-  }, tower.gitMutexOptions({ phase: 'teardown' }))
+  }, tower.gitMutexOptions({ phase: 'teardown', signal: options.signal, tool: 'tower_teardown' }))
 
   if (outcome.phase === 'unreadable') {
     for (const entry of targets) {
@@ -678,7 +678,7 @@ export async function teardown(tower, input) {
         ...(nodeModulesLink ? { nodeModulesLink } : {}),
         ...(residuals.length > 0 ? { residuals } : {}),
       }
-    }, tower.gitMutexOptions({ phase: 'teardown' }))
+    }, tower.gitMutexOptions({ phase: 'teardown', signal: input.signal, tool: 'tower_teardown' }))
 
     if (outcome.phase === 'stale') {
       throw new TowerToolError('stale-base', `${STALE}: ${outcome.detail}. No worktree was removed.`)
@@ -722,7 +722,7 @@ export async function teardown(tower, input) {
         text: `${teardownActivityText(outcome.branch, outcome.branchDeleteError)}${outcome.repaired ? ' (checkout was already gone)' : ''}`,
       })
       return { revision: state.revision }
-    })
+    }, { signal: input.signal, tool: 'tower_teardown', phase: 'state-lock' })
     expectedRevision = commit.revision
     removed.push(candidate.missionId)
     setDecision(candidate.decision, {
@@ -739,7 +739,7 @@ export async function teardown(tower, input) {
   // #185: the opt-in orphan sweep runs after the mission loop and before
   // archival. It never touches a mission record: an unrecorded checkout has no
   // mission to stamp, so a successful sweep only reports what it removed.
-  const orphanSweep = orphans ? await sweepOrphanWorktrees(tower, orphans) : null
+  const orphanSweep = orphans ? await sweepOrphanWorktrees(tower, orphans, { signal: input.signal }) : null
   // #214: empty shells have no git registration, so they need their own sweep.
   // It runs under the git lock and never touches a state record.
   const leftoverSweep = orphans ? await sweepEmptyLeftovers(tower, orphans) : null
@@ -755,7 +755,7 @@ export async function teardown(tower, input) {
       await tower.writeState(state, held)
     }
     return swept
-  })
+  }, { signal: input.signal, tool: 'tower_teardown', phase: 'state-lock' })
 
   return {
     ok: true,

@@ -41,7 +41,10 @@ export function registerTeardownTool(ctx, deps) {
       const inPlay = state.missions
         .filter((mission) => (mission?.worktree && !mission.worktreeRemovedAt) || mission?.sandbox)
         .map((mission) => mission.id)
-      const { activity, parentStatus, parentAuthoritative } = await observeActivity(ctx, tower, { missions: inPlay })
+      const { activity, parentStatus, parentAuthoritative } = await observeActivity(ctx, tower, {
+        missions: inPlay,
+        signal: exec?.signal,
+      })
       return tower.teardown({
         force: args.force === true,
         exclude: args.exclude,
@@ -50,6 +53,7 @@ export function registerTeardownTool(ctx, deps) {
         activity,
         parentStatus,
         parentAuthoritative,
+        signal: exec?.signal,
       })
     },
   })

@@ -49,9 +49,9 @@ function summarize({ exitCode, timedOut, spawnError, truncated, timeoutMs, stdou
  * Run one command with no shell, capturing a bounded amount of both streams and
  * killing the whole process tree on timeout.
  *
- * @param {{ file: string, args: string[], cwd: string, timeoutMs: number }} options
+ * @param {{ file: string, args: string[], cwd: string, timeoutMs: number, signal?: any }} options
  */
-function runProcess({ file, args, cwd, timeoutMs }) {
+function runProcess({ file, args, cwd, timeoutMs, signal }) {
   const started = Date.now()
   return new Promise((resolve) => {
     let settled = false
@@ -62,15 +62,19 @@ function runProcess({ file, args, cwd, timeoutMs }) {
     let stderr = ''
     let truncated = false
     let timedOut = false
+    let aborted = false
     let spawnError = null
     let exitCode = null
-    let signal = null
+    let closeSignal = null
+    /** @type {(() => void) | null} */
+    let onAbort = null
 
     const finish = () => {
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
-      resolve({ exitCode, signal, timedOut, spawnError, truncated, stdout, stderr, durationMs: Date.now() - started })
+      if (onAbort) signal?.removeEventListener?.('abort', onAbort)
+      resolve({ exitCode, signal: closeSignal, timedOut, aborted, spawnError, truncated, stdout, stderr, durationMs: Date.now() - started })
     }
     const collect = (kind, chunk) => {
       const used = kind === 'stdout' ? stdout.length : stderr.length
@@ -108,19 +112,35 @@ function runProcess({ file, args, cwd, timeoutMs }) {
     }, timeoutMs)
     timer.unref?.()
 
+    // #245: a cancelled caller kills the child like a timeout does, and the
+    // result says `aborted` so no caller can record a verdict it did not reach.
+    if (signal && typeof signal.addEventListener === 'function' && !signal.aborted) {
+      onAbort = () => {
+        if (settled) return
+        aborted = true
+        clearTimeout(timer)
+        void killProcessTree(child)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    } else if (signal?.aborted) {
+      aborted = true
+      void killProcessTree(child)
+    }
+
     child.stdout?.on('data', (chunk) => collect('stdout', chunk))
     child.stderr?.on('data', (chunk) => collect('stderr', chunk))
     child.on('error', (error) => {
       spawnError = error
       finish()
     })
-    child.on('close', (code, closeSignal) => {
-      // A timed-out run has no meaningful exit status: on POSIX the group signal
-      // reports one, and on Windows TerminateProcess reports 1. Recording either
-      // would look like the command ran to a verdict, so the receipt stays null.
-      if (!timedOut) {
+    child.on('close', (code, sig) => {
+      // A timed-out or cancelled run has no meaningful exit status: on POSIX the
+      // group signal reports one, and on Windows TerminateProcess reports 1.
+      // Recording either would look like the command ran to a verdict, so the
+      // receipt stays null.
+      if (!timedOut && !aborted) {
         exitCode = code
-        signal = closeSignal
+        closeSignal = sig ?? null
       }
       finish()
     })
@@ -157,7 +177,10 @@ function baseResult(check, command, extra) {
   return { check, command, exitCode: null, durationMs: 0, summary: '', truncated: false, ...extra }
 }
 
-async function runTests(check, { worktreePath, timeoutMs }) {
+/** The summary a check reports when the caller cancelled it. */
+const CANCELLED_CHECK_SUMMARY = 'cancelled by the caller before the check finished'
+
+async function runTests(check, { worktreePath, timeoutMs, signal }) {
   const missing = check.files.filter((file) => !fs.existsSync(path.join(worktreePath, file)))
   const command = `node --test ${check.files.join(' ')}`
   if (missing.length > 0) {
@@ -171,18 +194,19 @@ async function runTests(check, { worktreePath, timeoutMs }) {
     args: ['--test', ...check.files],
     cwd: worktreePath,
     timeoutMs,
+    signal,
   })
-  const status = run.timedOut ? 'timeout' : run.spawnError ? 'error' : run.exitCode === 0 ? 'passed' : 'failed'
+  const status = run.aborted ? 'cancelled' : run.timedOut ? 'timeout' : run.spawnError ? 'error' : run.exitCode === 0 ? 'passed' : 'failed'
   return baseResult(check.label, command, {
     status,
     exitCode: run.exitCode,
     durationMs: run.durationMs,
-    summary: summarize({ ...run, timeoutMs }),
+    summary: run.aborted ? CANCELLED_CHECK_SUMMARY : summarize({ ...run, timeoutMs }),
     truncated: run.truncated,
   })
 }
 
-async function runTsc(check, { worktreePath, timeoutMs }) {
+async function runTsc(check, { worktreePath, timeoutMs, signal }) {
   const resolved = tscEntry(worktreePath)
   const command = resolved.bin ? `node ${path.relative(worktreePath, resolved.bin).split(path.sep).join('/')} --noEmit` : 'node <typescript>/bin/tsc --noEmit'
   if (resolved.error || !resolved.bin) {
@@ -196,18 +220,19 @@ async function runTsc(check, { worktreePath, timeoutMs }) {
     args: [resolved.bin, '--noEmit'],
     cwd: worktreePath,
     timeoutMs,
+    signal,
   })
-  const status = run.timedOut ? 'timeout' : run.spawnError ? 'error' : run.exitCode === 0 ? 'passed' : 'failed'
+  const status = run.aborted ? 'cancelled' : run.timedOut ? 'timeout' : run.spawnError ? 'error' : run.exitCode === 0 ? 'passed' : 'failed'
   return baseResult(check.label, command, {
     status,
     exitCode: run.exitCode,
     durationMs: run.durationMs,
-    summary: summarize({ ...run, timeoutMs }),
+    summary: run.aborted ? CANCELLED_CHECK_SUMMARY : summarize({ ...run, timeoutMs }),
     truncated: run.truncated,
   })
 }
 
-async function runShard(check, { worktreePath, timeoutMs }) {
+async function runShard(check, { worktreePath, timeoutMs, signal }) {
   const files = fs.globSync('tests/*.test.mjs', { cwd: worktreePath }).map((file) => file.split(path.sep).join('/')).sort()
   const batches = []
   for (let index = 0; index < files.length; index += SHARD_SIZE) batches.push(files.slice(index, index + SHARD_SIZE))
@@ -229,13 +254,16 @@ async function runShard(check, { worktreePath, timeoutMs }) {
     args: ['--test', ...batchFiles],
     cwd: worktreePath,
     timeoutMs,
+    signal,
   })
-  const status = run.timedOut ? 'timeout' : run.spawnError ? 'error' : run.exitCode === 0 ? 'passed' : 'failed'
+  const status = run.aborted ? 'cancelled' : run.timedOut ? 'timeout' : run.spawnError ? 'error' : run.exitCode === 0 ? 'passed' : 'failed'
   return baseResult(label, command, {
     status,
     exitCode: run.exitCode,
     durationMs: run.durationMs,
-    summary: `shard batch ${batch}/${batches.length} of at most ${SHARD_SIZE} files: ${summarize({ ...run, timeoutMs })}`,
+    summary: run.aborted
+      ? CANCELLED_CHECK_SUMMARY
+      : `shard batch ${batch}/${batches.length} of at most ${SHARD_SIZE} files: ${summarize({ ...run, timeoutMs })}`,
     truncated: run.truncated,
   })
 }
@@ -248,17 +276,22 @@ async function runShard(check, { worktreePath, timeoutMs }) {
  * @param {{
  *   worktreePath: string,
  *   timeoutMs?: number,
+ *   signal?: any,
  *   checks: ({ label: string } & ({ kind: 'tests', files: string[] } | { kind: 'tsc' } | { kind: 'shards', batch?: number }))[],
  * }} options
  */
 export async function runVerification(options) {
   const worktreePath = options.worktreePath
   const timeoutMs = Number.isInteger(options.timeoutMs) ? options.timeoutMs : 120000
+  const signal = options.signal
   const results = []
   for (const check of options.checks ?? []) {
-    if (check.kind === 'tests') results.push({ ...(await runTests(check, { worktreePath, timeoutMs })), kind: 'tests', files: check.files })
-    else if (check.kind === 'tsc') results.push({ ...(await runTsc(check, { worktreePath, timeoutMs })), kind: 'tsc' })
-    else if (check.kind === 'shards') results.push({ ...(await runShard(check, { worktreePath, timeoutMs })), kind: 'shards', batch: check.batch ?? 1 })
+    // A cancelled caller runs no further command; the check that was running
+    // already reported `cancelled`, and the caller reports the catalogued error.
+    if (signal?.aborted) break
+    if (check.kind === 'tests') results.push({ ...(await runTests(check, { worktreePath, timeoutMs, signal })), kind: 'tests', files: check.files })
+    else if (check.kind === 'tsc') results.push({ ...(await runTsc(check, { worktreePath, timeoutMs, signal })), kind: 'tsc' })
+    else if (check.kind === 'shards') results.push({ ...(await runShard(check, { worktreePath, timeoutMs, signal })), kind: 'shards', batch: check.batch ?? 1 })
     // The kind union is closed and validated in tools/verify.js, so this is an
     // invariant break, not a user error: fail loudly instead of recording a
     // result that would read like a normal check. The cast keeps the branch

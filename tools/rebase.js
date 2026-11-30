@@ -33,9 +33,13 @@ export function registerRebaseTool(ctx, deps) {
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'rebase missions')
       // #239: rebase decides about this one mission; only its live rows (if
-      // any) contribute a parent to read.
-      const { activity } = await observeActivity(ctx, tower, { missions: [args.missionId] })
-      return tower.rebase({ missionId: args.missionId, activity })
+      // any) contribute a parent to read. #245: both the read and the git wait
+      // stop when the caller's signal aborts.
+      const { activity } = await observeActivity(ctx, tower, {
+        missions: [args.missionId],
+        signal: exec?.signal,
+      })
+      return tower.rebase({ missionId: args.missionId, activity, signal: exec?.signal })
     },
   })
 }
