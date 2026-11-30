@@ -27,7 +27,10 @@ import {
   agentKey,
   configSection,
   createWorkspaceHook,
+  deniedToolNames,
+  describeWorkspaceLockHolder,
   isDeniedTool,
+  isWorkspaceDeniedTool,
   loadModes,
   modeOn,
   modeState,
@@ -191,12 +194,14 @@ export function apply(ctx, rawConfig) {
   // process still owns; a reloaded plugin restores the entries from modes.json.
   ctx.effect(() => () => releaseOwnedLocks())
 
-  // #161: the deny set is owned, not named — `isDeniedTool` answers from the
-  // component-owner registry (domain/deny-owners.js), so an upstream
-  // orchestration tool is denied the day it ships. Two scopes deny:
-  // the tower's own session, and — D4 — any agent whose repository is under
-  // the workspace lock (a teammate spawned before entry, or a second session
-  // on the same checkout). Every refusal names a runnable next step.
+  // #161/#238: the deny set is owned, not named — the predicates answer from
+  // the component-owner registry (domain/deny-owners.js). Two scopes deny:
+  // a Tower-mode session loses every foreign-orchestration tool, and a session
+  // blocked only by another session's workspace lock (a teammate spawned before
+  // entry, or a second session on the same checkout) loses the orchestration
+  // scope only — its session-local goal and todo tools stay usable (#238). An
+  // unreadable or ambiguous lock fails closed: the orchestration scope stays
+  // denied. Every refusal names the holder and a runnable next step.
   const workspaceTowerHolder = (agent) => {
     try {
       const cwd = agentCwd(agent)
@@ -204,12 +209,23 @@ export function apply(ctx, rawConfig) {
       const commonDir = resolveCommonDirSync(cwd)
       if (!commonDir) return null
       const info = inspectWorkspaceLockSync(commonDir)
-      return info.held ? info : null
+      // The locked root is named when the holding session's mode entry is not
+      // in this process; the entry itself names the holder's worktree.
+      return info.held ? { ...info, root: path.dirname(commonDir) } : null
     } catch {
-      // An unexpected read error must not crash the pipeline; the workspace
-      // lock itself remains enforced where it is acquired (mode-state.js).
-      return null
+      // #238: a lock we cannot read is not a free repository — keep the
+      // orchestration scope denied instead of letting a read error become an
+      // allow (fail closed).
+      return { held: true, corrupt: true, unreadable: true, holder: null }
     }
+  }
+
+  const workspaceRefusal = (toolName, holder) => {
+    // #238: state the scope that stays usable, so the blocked session knows its
+    // todo list and goal are not part of the refusal.
+    const sessionLocal = deniedToolNames().filter((name) => !isWorkspaceDeniedTool(name))
+    const scope = sessionLocal.length > 0 ? `; session-local tools (${sessionLocal.join(', ')}) stay available` : ''
+    return `tower mode: ${toolName} is disabled because this repository is under Tower mode (${describeWorkspaceLockHolder(holder.holder, { repoRoot: holder.root, unreadable: holder.unreadable === true })})${scope}; run /tower off in that session first, or /tower takeover <reason> here once it is gone`
   }
 
   // #162: the Ralph-stance sensor is observe-only (workflow meta, round-agent
@@ -218,18 +234,14 @@ export function apply(ctx, rawConfig) {
   ctx.effect(() => observeRalphStance(ctx))
   ctx.effect(() =>
     ctx.tools.guard(timedGuard((execution) => {
-      if (!isDeniedTool(execution.name)) return undefined
       const key = agentKey(execution.agent)
       if (key && modeOn(key)) {
+        if (!isDeniedTool(execution.name)) return undefined
         return `tower mode: ${execution.name} is disabled while Tower mode is active; use the Tower tools or run /tower off`
       }
+      if (!isWorkspaceDeniedTool(execution.name)) return undefined
       const holder = workspaceTowerHolder(execution.agent)
-      if (holder) {
-        const id = String(holder.holder?.sessionId ?? holder.holder?.agentId ?? '').trim()
-        const who = holder.corrupt || id === '' ? 'another Tower session' : `Tower session ${id.slice(0, 12)}`
-        return `tower mode: ${execution.name} is disabled because this repository is under Tower mode (${who}); run /tower off in that session first, or /tower takeover <reason> here once it is gone`
-      }
-      return undefined
+      return holder ? workspaceRefusal(execution.name, holder) : undefined
     })),
   )
 

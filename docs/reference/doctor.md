@@ -226,6 +226,13 @@ repair action, and `takeoverAvailable` is `false`: a takeover fails closed inste
 an unreadable mode store as an inactive owner. The `ownership` field is how doctor and status stay
 consistent with each other.
 
+The `workspace-lock` check reports `free`, `held by <session-id>` (with ` (stale)` when the recorded
+heartbeat is old), `unreadable or corrupt`, or that the lock could not be inspected. A live holder is
+never demoted automatically: a stale lock is a `warn` whose repair is a recorded takeover. The lock
+does not transfer the whole deny list either — a session blocked only by it keeps its session-local
+tools; see [deny.md](deny.md#scope-tower-mode-versus-a-foreign-workspace-lock-238) and
+[tools.md](tools.md#workspace-lock).
+
 `gitLock` (and the `git-lock` check) reports the repo-scoped git mutex: `{held, pid, phase, heldMs}`
 while a merge/rebase/init/teardown/provision holds it, and `{held: false}` when free. A merge may hold
 it for the configured merge timeout (15 minutes by default), so a held lock is a `warn` rather than a

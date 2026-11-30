@@ -111,7 +111,9 @@ tower_verify({missionId:"M7", checks:[
 
 Tower 模式与 Ralph 循环（`@deepseek-ai/dsh-tool-ralph`、社区版 `dsh-ralph`，或同一姿态的任何其他实现）
 在每个仓库上互斥：Tower 模式激活期间 `/ralph` 命令会被遮蔽（命令不是工具，由命令属主表覆盖）、
-其工具名由 #161 的属主派生 `mode.denyTools` 默认值拒绝、带活跃循环进入 Tower 模式会停止并记录该循环或拒绝进入
+其工具名由 #161 的属主派生 `mode.denyTools` 默认值拒绝——该清单完整应用于处于 Tower 模式的会话，
+而仅因其他会话持有 workspace 锁而被阻塞的会话会保留其会话本地工具（见 [workspace 锁](#workspace-锁)）——
+带活跃循环进入 Tower 模式会停止并记录该循环或拒绝进入
 （`mode.ralphPolicy`，默认 `stop`），且仓库处于 Tower 模式期间 round agent 会被拒绝——因此改名的入口
 无法在活跃控制塔下重启循环。`tower_inspect` 的 `doctor` 视图把活跃循环报告为环境事实。Tower worker **内部**的
 Ralph 循环不是冲突：worker 在自己的隔离 worktree 里拥有一个 mission，并通过 `tower_complete` 汇报。
@@ -469,6 +471,14 @@ fold 出来的任务文本上限 200 字符，被截断时以 `…` 标记，长
 获取 `<git-common-dir>/dsh-tower/tower.lock`；另一个会话会得到 `[tower:workspace-busy]`，直到持有
 者执行 `/tower off` 或锁超过 `mode.workspaceStaleMs`。`mode.workspaceLockScope:"mutations"` 会跳过
 只读工具的锁。代码默认关闭；随包 patch 开启，以提供与 Kimi 兼容的“单活跃控制塔”行为。
+
+这把锁不会把完整拒绝清单转嫁给被阻塞的会话（#238）。仅因外部锁而被阻塞的会话保留会话本地工具
+（`todo_write`、`create_goal`、`get_goal`、`update_goal`），只被拒绝编排类工具；拒绝信息会指出持有
+会话，当持有者是本进程内活跃的 Tower 模式条目时还会指出其记录的 branch 与 root，并给出两条出路
+（在持有会话中执行 `/tower off`，或等待过期后接管）。自身处于 Tower 模式的会话仍使用完整清单。
+无法读取或损坏的锁保持失败关闭：编排继续被拒绝，持有者显示为 `another Tower session`。
+`mode.denyTools` 仍配置完整清单；较窄的外部锁范围由 owner 清单派生，不是配置键。
+见 [deny.md](deny.md#适用范围tower-模式与外部-workspace-锁238)。
 
 ### 每次调用的计时信封（#271）
 
