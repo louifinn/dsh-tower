@@ -1,28 +1,24 @@
 // Worktree teardown use case.
 //
-// #51 two-phase: eligibility diagnostics run outside the state lock; each removal
-// runs under the git lock and commits in its own short state lock, with the
-// revision revalidated before the irreversible mutation.
+// #51 two-phase: eligibility diagnostics run outside the state lock; the
+// irreversible removals run under the git lock after a fresh read, and #261
+// records the whole batch in one short state-lock commit. The bounded pool and
+// the per-candidate removal live in `./teardown-pool.js`.
 import path from 'node:path'
 import { validateState } from '../domain/state.js'
-import { TowerToolError } from '../domain/errors.js'
 import { liveAgentEvidence, observationFrom } from '../domain/integration/liveness.js'
 import { worktreeRoot } from '../domain/integration/provision.js'
 import {
   ownershipUnverifiedDecision,
-  replaceDecision as setDecision,
-  revalidateTeardownCandidate,
-  STALE_TEARDOWN as STALE,
-  teardownActivityText,
   teardownDirtyDecision,
   teardownPrecheck,
   teardownRemoveDecision,
-  teardownRemovedDecision,
 } from '../domain/integration/teardown.js'
 import { previewArchive, sweepArchive } from './archive.js'
 import { resolveBaseTip, observeMissionLanding } from './landing.js'
 import { cleanupSandbox } from './sandbox.js'
 import { unmatchedExclusions } from './teardown-exclude.js'
+import { removeWorktree, runRemovalBatch } from './teardown-pool.js'
 import {
   cleanupReviewCheckout,
   inventoryEmptyLeftovers,
@@ -34,60 +30,6 @@ import {
   settleResidualWorktree,
   sweepEmptyLeftovers,
 } from './reviewCheckout.js'
-
-// #184: retry a transient Windows lock with the bounded pattern used by
-// sandbox/review-checkout cleanup; the attempt count is reported, and a
-// permanent failure keeps the mission record instead of failing the call.
-export const WORKTREE_CLEANUP_ATTEMPTS = 3
-export const WORKTREE_RETRY_DELAY_MS = 50
-
-const TRANSIENT_WORKTREE_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
-// `adapters/git.js` keeps a spawn error's string code only in the message (a
-// numeric exit status becomes `error.code`), so the text is matched as well.
-const TRANSIENT_WORKTREE_MESSAGE =
-  /EPERM|EBUSY|EACCES|permission denied|access is denied|being used by another process|resource busy/i
-
-/** @param {unknown} error */
-export function isTransientWorktreeRemoveError(error) {
-  const code = typeof /** @type {any} */ (error)?.code === 'string' ? /** @type {any} */ (error).code.toUpperCase() : ''
-  if (TRANSIENT_WORKTREE_CODES.has(code)) return true
-  return TRANSIENT_WORKTREE_MESSAGE.test(String(/** @type {any} */ (error)?.message ?? error))
-}
-
-/** @param {number} ms */
-function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-/**
- * Remove one worktree checkout with a bounded retry over transient failures.
- * Runs inside the caller's git-lock section. A checkout that disappears between
- * attempts is reported as removed: the retry loop is what released the handle.
- * @param {any} tower
- * @param {string} worktreePath
- * @param {{ dirty?: boolean, attempts?: number, delayMs?: number }} [options]
- * @returns {Promise<{ ok: boolean, attempts: number, repaired?: boolean, error?: string }>}
- */
-async function removeWorktree(tower, worktreePath, options = {}) {
-  const attempts = Number.isInteger(options.attempts) && /** @type {number} */ (options.attempts) > 0 ? /** @type {number} */ (options.attempts) : WORKTREE_CLEANUP_ATTEMPTS
-  const delayMs = Number.isInteger(options.delayMs) && /** @type {number} */ (options.delayMs) >= 0 ? /** @type {number} */ (options.delayMs) : WORKTREE_RETRY_DELAY_MS
-  const args = ['worktree', 'remove', ...(options.dirty ? ['--force'] : []), worktreePath]
-  let lastError = null
-  let used = 0
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    used = attempt
-    try {
-      await tower.git(tower.root, args)
-      return { ok: true, attempts: used }
-    } catch (error) {
-      lastError = error
-      if (!(await tower.deps.store.exists(worktreePath))) return { ok: true, attempts: used, repaired: true }
-      if (!isTransientWorktreeRemoveError(error)) break
-      if (attempt < attempts) await delay(delayMs)
-    }
-  }
-  return { ok: false, attempts: used, error: String(/** @type {any} */ (lastError)?.message ?? lastError).slice(0, 400) }
-}
 
 // #185: `git worktree list` also reports checkouts Tower never recorded. Only the
 // explicit `orphans: true` sweep sees them; it never removes the main checkout, a
@@ -387,17 +329,18 @@ async function prepareTeardown(tower, input) {
   return { state, stateRevision: state.revision, decisions, candidates, dryRun }
 }
 
-/** Short state lock: reject a stale decision before any git mutation. */
-async function claimRemoval(tower, candidate, expectedRevision, input) {
-  const observation = observationFrom(input)
-  return tower.withStateLock(async (_paths, held) => {
-    const state = await tower.load()
-    if (state.revision !== expectedRevision) {
-      throw new TowerToolError('stale-base', `${STALE}. No worktree was removed.`)
-    }
-    return revalidateTeardownCandidate(state, candidate, observation)
-  }, { signal: input.signal, tool: 'tower_teardown', phase: 'state-lock' })
-}
+/**
+ * #261: the removal candidates are independent, so the batch runs through the
+ * bounded pool in `./teardown-pool.js` (four lanes, never an unbounded
+ * `Promise.all`) and the outcomes keep the prepared order. The batch records
+ * every successful removal in one short state-lock commit whose revision is
+ * revalidated before the write; a candidate that went stale fails the whole
+ * batch closed before any state write.
+ * @param {any} tower
+ * @param {any} input
+ * @param {{ concurrency?: number }} [options] test-only seam; production leaves
+ *   it unset, and the pool clamps it to its four-lane ceiling.
+ */
 
 /**
  * #185: carry out the entries the inventory marked, re-validating them on a
@@ -520,7 +463,7 @@ async function sweepOrphanWorktrees(tower, inventory, options = {}) {
   return { decisions, removed, pruned }
 }
 
-export async function teardown(tower, input) {
+export async function teardown(tower, input, options = {}) {
   // Review-checkout and sandbox cleanup run first: each owns its own short
   // locks and revisions, so the worktree phases below see a stable revision.
   const reviews = await teardownReviewCheckouts(tower, input)
@@ -578,165 +521,16 @@ export async function teardown(tower, input) {
   }
 
   const removed = []
-  let expectedRevision = prepared.stateRevision
+  // #261: the candidates are independent, so the batch runs through the bounded
+  // four-lane pool in `./teardown-pool.js` (never an unbounded `Promise.all`) and
+  // keeps the prepared order. The batch records every removal in one short
+  // state-lock commit whose revision is revalidated before the write.
+  const batch = await runRemovalBatch(tower, prepared.candidates, prepared.stateRevision, input, {
+    concurrency: options?.concurrency,
+  })
+  removed.push(...batch.removed)
 
-  for (const candidate of prepared.candidates) {
-    const claim = await claimRemoval(tower, candidate, expectedRevision, input)
-    if (!claim.ok) {
-      setDecision(candidate.decision, { action: 'keep', reason: claim.reason })
-      continue
-    }
-
-    // Phase 2 (#51): the irreversible git work runs under the git lock, never
-    // under the state lock, after a fresh read proves the candidate is not stale.
-    const outcome = await tower.deps.store.withGitLock(tower.paths, async () => {
-      let fresh
-      try {
-        fresh = await tower.load()
-      } catch (error) {
-        return { phase: 'stale', detail: String(error?.message ?? error) }
-      }
-      if (fresh.revision !== expectedRevision) {
-        return { phase: 'stale', detail: `state revision changed from ${expectedRevision} to ${fresh.revision} before the removal` }
-      }
-      const current = revalidateTeardownCandidate(fresh, candidate, observationFrom(input))
-      if (!current.ok) return { phase: 'skip', reason: current.reason }
-      const mission = current.mission
-      const worktree = mission.worktree
-      if (!worktree) return { phase: 'skip', reason: 'worktree is already gone' }
-      // #F61: converge a terminal mission whose checkout is gone, repeating the
-      // existence check here where it protects the git mutation.
-      let repaired = false
-      let attempts = 0
-      let nodeModulesLink = null
-      let residuals = []
-      if (await tower.deps.store.exists(worktree.path)) {
-        let dirty = true
-        try {
-          dirty = !(await tower.isClean(worktree.path))
-        } catch {
-          dirty = true
-        }
-        const dirtyKeep = teardownDirtyDecision(dirty, input.force)
-        if (dirtyKeep) return { phase: 'skip', reason: dirtyKeep.reason }
-        // #218/F100: unlink the recorded node_modules link before the recursive
-        // git removal; keep the checkout while an unrecorded link could be followed.
-        const linkPlan = await prepareLinkSafeRemoval(tower, worktree)
-        if (linkPlan.blocked) {
-          return {
-            phase: 'link-kept',
-            reason: `no worktree was removed: ${linkPlan.kept.map((kept) => `${kept.name} — ${kept.reason}`).join('; ')}`,
-            links: linkPlan.kept,
-          }
-        }
-        nodeModulesLink = linkPlan.link
-        const removal = await removeWorktree(tower, worktree.path, { dirty })
-        if (!removal.ok) {
-          return {
-            phase: 'remove-failed',
-            attempts: removal.attempts,
-            reason: `remove failed after ${removal.attempts} attempt(s): ${removal.error}`,
-          }
-        }
-        attempts = removal.attempts
-        const residual = await settleResidualWorktree(tower, worktree.path, worktree)
-        residuals = residual.decisions
-        if (removal.repaired) {
-          // The checkout vanished while the retry waited out a Windows handle.
-          repaired = true
-          try {
-            await tower.git(tower.root, ['worktree', 'prune'])
-          } catch {
-            // nothing to remove: the directory is gone
-          }
-        }
-      } else {
-        // Best-effort prune of a stale registration; the checkout is already
-        // gone, so recording the removal is the actual repair.
-        repaired = true
-        try {
-          await tower.git(tower.root, ['worktree', 'remove', '--force', worktree.path])
-        } catch {
-          // nothing to remove: the directory is gone
-        }
-      }
-      let branchDeleteError = null
-      try {
-        // Only delete a branch that still exists; a repaired mission may have
-        // been deleted with its checkout. `-d` keeps unmerged branches.
-        const listed = (await tower.git(tower.root, ['branch', '--list', worktree.branch])).trim()
-        if (listed) await tower.git(tower.root, ['branch', '-d', worktree.branch])
-      } catch (error) {
-        branchDeleteError = String(error?.message ?? error).slice(0, 240)
-      }
-      return {
-        phase: 'removed',
-        branch: worktree.branch,
-        branchDeleteError,
-        repaired,
-        attempts,
-        ...(nodeModulesLink ? { nodeModulesLink } : {}),
-        ...(residuals.length > 0 ? { residuals } : {}),
-      }
-    }, tower.gitMutexOptions({ phase: 'teardown', signal: input.signal, tool: 'tower_teardown' }))
-
-    if (outcome.phase === 'stale') {
-      throw new TowerToolError('stale-base', `${STALE}: ${outcome.detail}. No worktree was removed.`)
-    }
-    if (outcome.phase === 'link-kept') {
-      // #218/F100: keep the whole checkout when it holds a link Tower did not create.
-      setDecision(candidate.decision, { action: 'keep', reason: outcome.reason, links: outcome.links })
-      continue
-    }
-    if (outcome.phase !== 'removed') {
-      setDecision(candidate.decision, {
-        action: 'keep',
-        reason: outcome.reason,
-        ...(Number.isInteger(outcome.attempts) ? { attempts: outcome.attempts } : {}),
-      })
-      continue
-    }
-
-    // Phase 3 (#51): commit this removal alone in a short state lock. The
-    // removal already happened, so if a writer landed while git ran we apply
-    // the removal on the freshly loaded state instead of rejecting it (which
-    // would leave state claiming a worktree that no longer exists). Only this
-    // mission's fields change, so no concurrent update is lost.
-    const commit = await tower.withStateLock(async (_paths, held) => {
-      const state = await tower.load()
-      const mission = state.missions.find((entry) => entry.id === candidate.missionId)
-      if (!mission) return { revision: state.revision }
-      const now = Date.now()
-      mission.worktreeRemovedAt = now
-      mission.updatedAt = now
-      if (outcome.branchDeleteError) mission.branchDeleteError = outcome.branchDeleteError
-      else delete mission.branchDeleteError
-      state.revision += 1
-      state.updatedAt = now
-      validateState(state, tower.paths.state)
-      await tower.writeState(state, held)
-      await tower.appendActivity({
-        at: now,
-        type: 'teardown',
-        missionId: mission.id,
-        text: `${teardownActivityText(outcome.branch, outcome.branchDeleteError)}${outcome.repaired ? ' (checkout was already gone)' : ''}`,
-      })
-      return { revision: state.revision }
-    }, { signal: input.signal, tool: 'tower_teardown', phase: 'state-lock' })
-    expectedRevision = commit.revision
-    removed.push(candidate.missionId)
-    setDecision(candidate.decision, {
-      ...teardownRemovedDecision(outcome),
-      ...(outcome.attempts > 0 ? { attempts: outcome.attempts } : {}),
-      ...(outcome.nodeModulesLink ? { nodeModulesLink: outcome.nodeModulesLink } : {}),
-      ...(outcome.residuals ? { residuals: outcome.residuals } : {}),
-      ...(outcome.repaired
-        ? { repaired: true, reason: 'worktree directory was already gone; the removal was recorded' }
-        : {}),
-    })
-  }
-
-  // #185: the opt-in orphan sweep runs after the mission loop and before
+  // #185: the opt-in orphan sweep runs after the removal batch and before
   // archival. It never touches a mission record: an unrecorded checkout has no
   // mission to stamp, so a successful sweep only reports what it removed.
   const orphanSweep = orphans ? await sweepOrphanWorktrees(tower, orphans, { signal: input.signal }) : null
