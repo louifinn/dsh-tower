@@ -582,8 +582,10 @@ export async function waitForSpawnResult({
 /**
  * #245 R234 P2-3: the rollback must release locks the caller already abandoned,
  * so cancellation is disarmed for the rest of *this* call. The flag rides the
- * Tower paths record because the lock waits read it without a port hop, and the
- * tool boundary deletes it before every call, so it can never outlive its call.
+ * Tower paths record because the lock waits read it without a port hop; what
+ * contains it is the refusal exits below, which always delete it, plus the
+ * per-call Tower instance (app/tower.js pathsFor returns a fresh record), so a
+ * later call can never inherit the suppression.
  * @param {any} tower
  */
 /**

@@ -29,7 +29,7 @@ import { callContext, callSignal } from './call-context.js'
 import crypto from 'node:crypto'
 
 // #245 R234 P2-3: the call-scoped cancellation facts live in their own module.
-export { withCallContext, suppressCancellationForRest } from './call-context.js'
+export { withCallContext } from './call-context.js'
 
 export {
   readJson,

@@ -24,7 +24,7 @@ after(() => removeTemp(home))
 
 const { enqueueSpawn, spawnQueueView } = await import('../host/tool-runtime.js')
 const { interruptRosterAgent, runMissionDiscovery } = await import('../host/tool-observers.js')
-const { withCallContext, withLock, withGitLock, suppressCancellationForRest, pathsFor, ensureDir } = await import('../adapters/store.js')
+const { withCallContext, withLock, withGitLock, pathsFor, ensureDir } = await import('../adapters/store.js')
 const { acquireLock } = await import('../adapters/lock.js')
 const {
   DEADLINE_CEILING_CONFIG,
@@ -433,11 +433,13 @@ test('#245 R234 P2-3: a rollback can take the state lock after the caller aborte
   fs.mkdirSync(path.dirname(opened.paths.lock), { recursive: true })
   const controller = new AbortController()
   controller.abort(new Error('the caller left'))
+  opened.paths.cancellationSuppressed = true
   try {
-    const ran = await withCallContext({ signal: controller.signal, cancellationSuppressed: true }, () =>
+    const ran = await withCallContext({ signal: controller.signal }, () =>
       withLock(opened.paths, async () => 'released', { timeoutMs: 1000, pollMs: 10 }))
     assert.equal(ran, 'released', 'the cleanup path acquired the lock and ran')
   } finally {
+    delete opened.paths.cancellationSuppressed
     removeTemp(root)
   }
 })
@@ -907,30 +909,33 @@ test('#245 R233 F4: the spawn pre-flight gives discovery its signal and records 
     assert.equal(error.details?.phase, 'discovery')
     assert.ok(error.details?.rollback, 'the refusal reports what the pre-flight released')
     assert.deepEqual(receipts, [], 'a cancelled spawn records no test receipt')
+    assert.equal(tower.paths.cancellationSuppressed, undefined, 'the refusal released the rollback disarm')
   } finally {
     __testResetComponentRegistry()
     removeTemp(root)
   }
 })
 
-test('#245 R234 P2-3: a rollback disarms cancellation for its own call only, never the process', async () => {
+test('#245 R236 F1: withLock honours the rollback disarm only while it is on the paths record', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-cancellation-scope-'))
   const paths = pathsFor(path.join(root, '.git'))
   await ensureDir(paths.dir)
   try {
-    // The call that just refused a spawn: its lock waits must survive an abort.
-    const first = new AbortController()
-    const suppressed = await withCallContext({ signal: first.signal, tool: 'tower_spawn' }, async () => {
-      suppressCancellationForRest()
-      first.abort(new Error('the caller left while the rollback was running'))
-      return withLock(paths, async () => 'released', { timeoutMs: 2000, pollMs: 10 })
-    })
-    assert.equal(suppressed, 'released', 'the rollback still released its lock after the caller aborted')
+    // The rollback tail: the record disarms the ambient signal it can no longer obey.
+    paths.cancellationSuppressed = true
+    const aborted = new AbortController()
+    aborted.abort(new Error('the caller left while the rollback was running'))
+    const released = await withCallContext({ signal: aborted.signal, tool: 'tower_spawn' }, async () =>
+      withLock(paths, async () => 'released', { timeoutMs: 2000, pollMs: 10 }),
+    )
+    assert.equal(released, 'released', 'a disarmed record still releases its lock after the caller aborted')
 
-    // The next call in the same process must inherit cancellation again.
-    const second = new AbortController()
-    second.abort(new Error('this call was cancelled too'))
-    const inherited = await withCallContext({ signal: second.signal, tool: 'tower_merge' }, async () => {
+    // app/spawn-support.js deletes the property on every refusal exit; with it gone
+    // the same record must obey the next call's signal again.
+    delete paths.cancellationSuppressed
+    const later = new AbortController()
+    later.abort(new Error('this call was cancelled too'))
+    const inherited = await withCallContext({ signal: later.signal, tool: 'tower_merge' }, async () => {
       try {
         await withLock(paths, async () => 'ran', { timeoutMs: 2000, pollMs: 10 })
         return null
