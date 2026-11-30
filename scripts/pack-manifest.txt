@@ -62,6 +62,7 @@ app/spawn-prechecks.js
 app/spawn-support.js
 app/spawn.js
 app/teardown-exclude.js
+app/teardown-pool.js
 app/teardown.js
 app/tower-paths.js
 app/tower.js

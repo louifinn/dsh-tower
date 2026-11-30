@@ -316,6 +316,15 @@ kept, and a dirty worktree requires `force: true`. Use `dry_run: true` to previe
 worktree can be re-added from its branch with `git worktree add`, but do not do this while the mission
 is active without updating the roster.
 
+Removal candidates are computed up front, but the removals themselves run through a bounded pool of four
+lanes (`TEARDOWN_CONCURRENCY` in `app/teardown-pool.js`) — never an unbounded `Promise.all` — and the
+decisions keep mission order. One candidate failing (a dirty checkout, a failed revalidation, a failed
+`git worktree remove`) keeps only that candidate and the batch continues. Every successful removal is
+recorded in a single commit under one short state lock: the revision is revalidated before the write, so
+N removals bump `state.json` once. If the revision moved while the batch ran, the call fails closed with
+`stale-base` and names the mission ids whose checkouts it already removed; rerun `tower_teardown` to
+record them rather than hand-editing state to claim a checkout is gone.
+
 Teardown can only conclude that a worker stopped from evidence it actually has. The activity map alone
 is not proof: when the subagent catalog could not be read (it threw, the read was cancelled, or it
 answered with no rows), a roster row still in a live state (`reserved`/`active`) keeps its worktree and
