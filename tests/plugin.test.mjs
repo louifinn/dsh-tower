@@ -397,6 +397,84 @@ test('#238: an unreadable workspace lock still denies orchestration (fail closed
   }
 })
 
+test('#238 N240.1: the refusal prints the lock start, never the latest heartbeat', async () => {
+  const real = makeCtx()
+  apply(real.ctx, {})
+  const guard = real.guards[0]
+  assert.ok(guard, 'the guard must be installed')
+  const { modeState } = await import('../host/mode-state.js')
+  const { repo, root } = makeRepo()
+  const teammate = makeAgent('teammate-240-since', repo)
+  const lockFile = workspaceLockPath(path.join(repo, '.git'))
+  const started = Date.now() - 60 * 60 * 1000
+  const heartbeat = Date.now() - 1000
+  try {
+    modeState.set('tower-holder-240', {
+      on: true,
+      branch: 'release/2.9.11',
+      workspace: repo,
+      lastChange: { by: 'user', action: 'on', reason: 'fixture', at: started },
+      at: started,
+    })
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true })
+    // A long-held lock: the record's start is an hour old, its heartbeat one
+    // second old. The refusal must print the start under "since".
+    fs.writeFileSync(lockFile, JSON.stringify({
+      token: 't-240',
+      sessionId: 'tower-holder-240',
+      agentId: 'tower-holder-240',
+      pid: process.pid,
+      since: started,
+      at: heartbeat,
+    }))
+    const reason = guard({ agent: teammate, name: 'subagent', arguments: {} })
+    assert.equal(typeof reason, 'string')
+    assert.ok(reason.includes(`since ${new Date(started).toISOString()}`), reason)
+    assert.ok(!reason.includes(`since ${new Date(heartbeat).toISOString()}`), 'the heartbeat must not be labelled as the start')
+    assert.doesNotMatch(reason, /last active/, 'the start is known, so the heartbeat fallback label is not used')
+
+    // A legacy record without `since` can only offer its heartbeat; it must be
+    // labelled as activity, never as the start.
+    fs.writeFileSync(lockFile, JSON.stringify({
+      token: 't-240',
+      sessionId: 'tower-holder-240',
+      agentId: 'tower-holder-240',
+      pid: process.pid,
+      at: heartbeat,
+    }))
+    const legacy = guard({ agent: teammate, name: 'subagent', arguments: {} })
+    assert.ok(legacy.includes(`last active ${new Date(heartbeat).toISOString()}`), legacy)
+    assert.doesNotMatch(legacy, /\bsince\b/, 'a heartbeat is never printed as a start')
+  } finally {
+    modeState.delete('tower-holder-240')
+    removeTemp(root)
+  }
+})
+
+test('#238 N240.3: a workspace read that throws denies orchestration (fail closed)', async () => {
+  const real = makeCtx()
+  apply(real.ctx, {})
+  const guard = real.guards[0]
+  assert.ok(guard, 'the guard must be installed')
+  // inspectWorkspaceLockSync turns a failed lock read into a corrupt record, so
+  // the adapter-level suite owns that shape. The guard's own catch is for a read
+  // that throws before a record can be classified; the nearest injectable seam
+  // from this file is the session cwd access itself.
+  const broken = {
+    id: 'teammate-240-throw',
+    get session() {
+      throw new Error('workspace read failed (N240.3 fixture)')
+    },
+  }
+  const reason = guard({ agent: broken, name: 'subagent', arguments: {} })
+  assert.equal(typeof reason, 'string', 'a throwing read must not become an allow')
+  assert.match(reason, /under Tower mode/)
+  assert.match(reason, /another Tower session \(the workspace lock could not be read\)/)
+  // The session-local scope never consults the lock, so it cannot be used to
+  // reach the orchestration scope either.
+  assert.equal(guard({ agent: broken, name: 'todo_write', arguments: {} }), undefined)
+})
+
 test('prompt section is dynamic per agent and mentions agent control by default', async () => {
   const plain = makeCtx()
   apply(plain.ctx, {})
