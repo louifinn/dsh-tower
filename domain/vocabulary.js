@@ -258,6 +258,22 @@ export const DEATH_CAUSES = Object.freeze(Object.values(DEATH_CAUSE))
 export const TERMINAL_DEATH_CAUSES = Object.freeze(
   DEATH_CAUSES.filter((cause) => cause !== DEATH_CAUSE.unknown),
 )
+// #287/R248: doctor must not call an ordinary ending a death. Unexpected causes
+// are the ones where the child disappeared without reporting back; stopped
+// causes ended the attempt through a normal stop path.
+/** @type {readonly string[]} */
+export const UNEXPECTED_DEATH_CAUSES = Object.freeze([
+  DEATH_CAUSE.crash,
+  DEATH_CAUSE.timeout,
+  DEATH_CAUSE.quota,
+  DEATH_CAUSE.provider,
+])
+/** @type {readonly string[]} */
+export const STOPPED_DEATH_CAUSES = Object.freeze([
+  DEATH_CAUSE.report,
+  DEATH_CAUSE.cancelled,
+  DEATH_CAUSE.interrupted,
+])
 
 /** @param {unknown} cause */
 export function isDeathCause(cause) {

@@ -211,6 +211,45 @@ async function deleteRosterRow(tower, agentId) {
   })
 }
 
+test('#287/R248 tower_interrupt: quiet delivers the stop without writing the interrupted state', async () => {
+  const { root, repo } = seedRepo()
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    const tower = await Tower.open(repo)
+    const { beginAttempt } = await import('../app/attempts.js')
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: name, agentId: childId })
+    // An empty descendant list is not authoritative (#241/F73): the row is
+    // neither proven running nor proven gone.
+    subagents.listDescendants = async () => []
+
+    const receipt = await call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'quiet stop' })
+    assert.equal(receipt.ok, true)
+    assert.equal(receipt.interrupted, false)
+    assert.equal(receipt.requested, true)
+    assert.equal(receipt.liveness.verdict, 'quiet')
+    assert.match(receipt.note, /could not be confirmed/)
+    // The stop is delivered to the catalog like the send path's turn stop...
+    assert.equal(subagents.interrupts.length, 1)
+    assert.equal(subagents.interrupts[0].id, childId)
+    // ...but a weak read never becomes the terminal state or closes the attempt.
+    const state = await tower.load()
+    const row = state.roster.find((entry) => entry.agentId === childId)
+    assert.equal(row.state, 'active')
+    assert.equal(typeof row.turnInterruptedAt, 'number')
+    assert.equal(row.turnInterruptReason, 'quiet stop')
+    assert.equal(
+      state.attempts.find((entry) => entry.attemptId === attempt.attemptId).state,
+      'started',
+      'the open attempt stays open',
+    )
+    const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
+    assert.ok(activity.some((line) => line.text.includes('turn interrupted (unconfirmed)')))
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('tower_interrupt: interrupts the running child, records the roster and is idempotent', async () => {
   const { root, repo } = seedRepo()
   const { tools, subagents } = makeCtx()

@@ -46,7 +46,7 @@ export const ERROR_COPY = Object.freeze({
   multipleLiveWorkers:
     'mission {missionId} has {count} worker entries that are not proven gone: {workers}; review the roster before starting another agent',
   liveWorkerExists: 'mission {missionId} already has a live worker "{name}" ({detail})',
-  liveWorkerExistsNext: 'stop it with the interrupt action, or pass takeover:true after it is no longer running',
+  liveWorkerExistsNext: 'stop it with the interrupt action, or pass op:"takeover" after it is no longer running',
   liveWorkerExistsQuietNext:
     'pass op:"takeover" after checking the roster, because a quiet agent was not proven stopped and the takeover must be explicit',
   takeoverStillRunning: 'worker {name} is still running (liveness: {detail})',

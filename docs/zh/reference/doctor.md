@@ -143,14 +143,14 @@ test-discovery 策略、完成报告大小、归档健康度、旧版快照、ba
 `mode.ralphPolicy` 的两种结果；循环本身不由 doctor 停止。
 
 检查覆盖：git 可用性、仓库身份、state schema/加载、已探测的大小写模式、仓库配置是否存在、
-worker/reviewer preset 名称、subagents 与 HMR 服务、state 锁年龄/心跳、workspace 锁持有者/是否过期、实时 roster（每行带有四向 `liveness` 判定——`live`、`quiet`、`gone`、`unknown`——因此“在工作但无法观测”的子代理不会被误判为死亡）、
+worker/reviewer preset 名称、subagents 与 HMR 服务、state 锁年龄/心跳、workspace 锁持有者/是否过期、实时 roster（统计存活行数；带四向判定——`live`、`quiet`、`gone`、`unknown`——的 `liveness` 对象由 `roster` 视图与单 agent `status` 视图逐行携带，因此“在工作但无法观测”的子代理在那里不会被误判为死亡）、
 worktree 是否存在/归属/是否脏、test-discovery 策略、旧版快照、batch、租约，以及可编排代理或落地变更的非 Tower 能力姿态。被 `tower_teardown`
 正常清理的 mission worktree 会被跳过（检查中会注明已移除数量），不会被误报为 missing。仍持有 worktree 且没有实时
 roster 行的终态 mission 会得到 `N terminal mission worktree(s) awaiting teardown; run tower_teardown` 提示；
 doctor 不会自动移除 worktree，也没有自动 teardown 策略或配置键。`warn` 是提示；`fail` 表示仓库在 spawn/merge 前需要
 处理。state 加载失败会作为失败的检查报告而不是抛出，因此 doctor 在损坏的仓库上仍然有用。
 
-没有报告就结束的子代理记录在尝试账本（`state.attempts`）里，doctor 以 `dead-attempts` 检查读取它（#265、#287）。最近 24 小时内的终态死亡，如果其 mission 上仍没有替代 roster 行，且 mission 没有移动（仍为 `active`，`updatedAt` 不晚于死亡时间），会得到 `warn`：detail 点名死因、attempt id 与时间，action 给出两种补救——用 `tower_spawn` 生成替代 worker，或用 `tower_mission` 关闭 mission。mission 已移动、同一 mission 上出现更新的 roster 行、或死亡早于窗口时为 `pass`。仍是 `state:"started"` 的尝试意味着结束尚未被分类：死因暂时不可观测（`unknown`），或进程在尝试写入与激活记录之间死亡。doctor 在这里刻意不猜测：它不关闭任何尝试、不写死亡消息，也不把 started 记录当成故障。下一次权威 watchdog 观测（`spawn.staleMs` 背后的目录巡检）会解析它；在那之前，诚实的解读是“尚未记录”，绝不是“没有死亡”。见 [tools.md](tools.md#尝试账本每一次死亡都有死因)。
+没有报告就结束的子代理记录在尝试账本（`state.attempts`）里，doctor 以两个检查读取它（#265、#287/R248）。`dead-attempts` 覆盖意外死亡（`crash`、`timeout`、`quota`、`provider`）：最近 24 小时内的结束，如果其 mission 上仍没有替代 roster 行，且 mission 没有移动（仍为 `active`，`updatedAt` 不晚于结束时间），会得到 `warn`——detail 点名 roster 名称、mission、死因、attempt id 与时间，action 给出补救：用 `tower_spawn` 生成替代 worker，或用 `tower_mission` 关闭 mission。`stopped-attempts` 对普通结束（`report`、`cancelled`、`interrupted`）应用相同的窗口、替代与移动过滤，但说的是该尝试“ended without completing the mission”，而不称其为死亡：一个报告过但没有完成 mission 的子代理仍需要替代者或关闭 mission，但它并没有消失。mission 已移动、同一 mission 上出现更新的 roster 行、或结束早于窗口时为 `pass`。仍是 `state:"started"` 的尝试意味着结束尚未被分类：死因暂时不可观测（`unknown`），或进程在尝试写入与激活记录之间死亡。doctor 在这里刻意不猜测：它不关闭任何尝试、不写死亡消息，也不把 started 记录当成故障。下一次权威 watchdog 观测（`spawn.staleMs` 背后的目录巡检）会解析它；在那之前，诚实的解读是“尚未记录”，绝不是“没有死亡”。见 [tools.md](tools.md#尝试账本每一次死亡都有死因)。
 
 没有任何 state 记录持有的 git 登记由独立的 `worktrees-orphans` 检查报告（#185）：发现时 `warn`
 并给出数量与处置方式（teardown 步骤的 `orphans` 选项），为零时 `pass` 且 detail 为

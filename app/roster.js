@@ -463,7 +463,10 @@ export async function recordRosterObservations(tower, { present = [], absent = [
             activity[String(row.agentId)] === ROSTER_ACTIVITY.running,
         )
         if (replacementLive) continue
-        const detail = `attempt ${item.attempt.attemptId} for ${item.attempt.rosterName} on ${mission.id} ended: ${item.attempt.cause}; spawn a replacement with tower_spawn or close the mission with tower_mission({id:"${mission.id}",status:"abandoned"})`
+        // #287/R248: the advertised remedy must be executable. A recorded
+        // replacement clears this blocker in the same state write (app/spawn.js
+        // recordSpawn); the manual route stays explicit.
+        const detail = `attempt ${item.attempt.attemptId} for ${item.attempt.rosterName} on ${mission.id} ended: ${item.attempt.cause}; spawn a replacement with tower_spawn (the replacement clears this blocker), or clear it with tower_mission({id:"${mission.id}",clear_blockers:true})`
         // The registry entry carries the code; the mission field stays a string
         // like every other persisted blocker row.
         const record = blocker('worker-died', detail)

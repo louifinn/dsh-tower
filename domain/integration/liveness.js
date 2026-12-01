@@ -16,7 +16,9 @@ import {
   PARENT_STATUS_OK,
   ROSTER_ACTIVITY,
   ROSTER_GONE_STATES,
+  STOPPED_DEATH_CAUSES,
   TERMINAL_DEATH_CAUSES,
+  UNEXPECTED_DEATH_CAUSES,
 } from '../vocabulary.js'
 
 /** @typedef {import('../../types/index.js').RosterEntry} RosterEntry */
@@ -469,11 +471,15 @@ export function rosterDoctorFacts(state, now = Date.now()) {
       detail: live.length > 0 ? `${live.length} live roster entr${live.length === 1 ? 'y' : 'ies'}` : 'no live workers',
     },
   ]
-  // #265: a terminal death with no replacement and no mission movement is the
-  // one case where a dead attempt is invisible to both the roster (the row is
-  // already gone) and the mission status (still `active`). Warn for 24 h so the
-  // operator can replace the worker or close the mission.
-  const deadAttempts = (state.attempts ?? []).filter((attempt) => {
+  // #265/#287/R248: a terminal ending with no replacement and no mission
+  // movement is the one case where an attempt is invisible to both the roster
+  // (the row is already gone) and the mission status (still `active`). Doctor
+  // separates the causes: an unexpected death (crash/timeout/quota/provider) is
+  // a death, while an ordinary ending (report/cancelled/interrupted) is only a
+  // stop — it never reported back with a completion, but it did not disappear.
+  // Warn for 24 h in both cases so the operator can replace the worker or close
+  // the mission.
+  const ending = (attempt) => {
     const endedAt = attempt.endedAt
     if (attempt.state !== 'ended' || !TERMINAL_DEATH_CAUSES.includes(/** @type {any} */ (attempt.cause))) return false
     if (typeof endedAt !== 'number' || now - endedAt > DEAD_ATTEMPT_WINDOW_MS) return false
@@ -481,19 +487,35 @@ export function rosterDoctorFacts(state, now = Date.now()) {
     if (!mission || mission.status !== 'active') return false
     if (typeof mission.updatedAt === 'number' && mission.updatedAt > endedAt) return false
     return !rows.some((row) => row.missionId === attempt.missionId && Number(row.spawnedAt ?? 0) > endedAt)
-  })
-  if (deadAttempts.length === 0) {
-    checks.push({ id: 'dead-attempts', status: 'pass', detail: 'no recent terminal deaths without a replacement' })
-  } else {
-    const listed = deadAttempts.slice(0, 5).map(
+  }
+  const unreplaced = (state.attempts ?? []).filter(ending)
+  const listed = (attempts, verb) => {
+    const items = attempts.slice(0, 5).map(
       (attempt) =>
-        `${attempt.rosterName} (${attempt.missionId}) died: ${attempt.cause} (attempt ${attempt.attemptId}) at ${new Date(/** @type {number} */ (attempt.endedAt)).toISOString()}`,
+        `${attempt.rosterName} (${attempt.missionId}) ${verb}: ${attempt.cause} (attempt ${attempt.attemptId}) at ${new Date(/** @type {number} */ (attempt.endedAt)).toISOString()}`,
     )
-    const more = deadAttempts.length > listed.length ? `; and ${deadAttempts.length - listed.length} more` : ''
+    const more = attempts.length > items.length ? `; and ${attempts.length - items.length} more` : ''
+    return `${items.join('; ')}${more}`
+  }
+  const deadAttempts = unreplaced.filter((attempt) => UNEXPECTED_DEATH_CAUSES.includes(/** @type {any} */ (attempt.cause)))
+  if (deadAttempts.length === 0) {
+    checks.push({ id: 'dead-attempts', status: 'pass', detail: 'no recent unexpected deaths without a replacement' })
+  } else {
     checks.push({
       id: 'dead-attempts',
       status: 'warn',
-      detail: `${deadAttempts.length} terminal death(s) in the last 24 h with no replacement and no mission movement: ${listed.join('; ')}${more}`,
+      detail: `${deadAttempts.length} unexpected death(s) in the last 24 h with no replacement and no mission movement: ${listed(deadAttempts, 'died')}`,
+      action: 'spawn a replacement with tower_spawn, or close the mission with tower_mission; the attempt ledger keeps the cause and evidence',
+    })
+  }
+  const stoppedAttempts = unreplaced.filter((attempt) => STOPPED_DEATH_CAUSES.includes(/** @type {any} */ (attempt.cause)))
+  if (stoppedAttempts.length === 0) {
+    checks.push({ id: 'stopped-attempts', status: 'pass', detail: 'no recent stopped attempts without a replacement' })
+  } else {
+    checks.push({
+      id: 'stopped-attempts',
+      status: 'warn',
+      detail: `${stoppedAttempts.length} attempt(s) in the last 24 h ended without completing the mission and with no replacement: ${listed(stoppedAttempts, 'ended without completing the mission')}`,
       action: 'spawn a replacement with tower_spawn, or close the mission with tower_mission; the attempt ledger keeps the cause and evidence',
     })
   }

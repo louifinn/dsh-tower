@@ -8,19 +8,21 @@
 // Roster state policy is pure and lives in domain/collab.
 // See docs/reference/tools.generated.md for the public shape.
 //
-// #287: an interrupt may only assert `inactive` from strong evidence. The
-// catalog verdict decides: `live` keeps the pre-#287 behaviour; `quiet` is
-// accepted but the receipt says the agent may not have answered; `gone` is an
-// idempotent no-op that writes nothing (the catalog is exactly what can be wrong
-// here, so a tower may still ask to stop an agent the catalog calls inactive);
-// only `unknown` refuses, because there is no agent id to act on and no evidence
-// (the #241/F73 lesson: absence of evidence is not evidence of absence).
+// #287/R248: an interrupt may only assert `inactive` from strong evidence. The
+// catalog verdict decides: `live` keeps the pre-#287 behaviour; `quiet` delivers
+// the stop but records only the turn stop, never the terminal `interrupted`
+// state, and says the request could not be confirmed; `gone` is an idempotent
+// no-op that writes nothing (the catalog is exactly what can be wrong here, so a
+// tower may still ask to stop an agent the catalog calls inactive); only
+// `unknown` refuses, because there is no agent id to act on and no evidence (the
+// #241/F73 lesson: absence of evidence is not evidence of absence).
 // tower_interrupt: interrupt one running roster agent.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { InterruptInput } from '../domain/contracts/tool-inputs/index.js'
 import { deriveLiveness } from '../domain/integration/liveness.js'
 import { LIVENESS_VERDICT } from '../domain/vocabulary.js'
+import { recordTurnInterrupt } from '../app/spawn.js'
 import { observeActivity } from '../host/tool-observers.js'
 
 /** @param {{ reason: string }} liveness */
@@ -95,22 +97,42 @@ export function registerInterruptTool(ctx, deps) {
           nextAction: 'no interrupt was needed; spawn a replacement with tower_spawn, or let the mission close',
         }
       }
-      // #287: quiet is accepted, but the observer's re-read cannot prove the
-      // agent is running, so record the interrupt here and say in the receipt
-      // that the child may not have answered.
+      // #287/R248: quiet is accepted, but the catalog read cannot prove the
+      // agent is running. Deliver the stop like the send path does, then stamp
+      // only the turn stop: a weak read must never become the terminal
+      // `interrupted` state or close an open attempt (#241/F73). The receipt says
+      // explicitly that the stop could not be confirmed.
       if (liveness.verdict === LIVENESS_VERDICT.quiet) {
-        const interrupted = await tower.recordInterrupt({
+        const reason = `liveness is quiet: ${liveness.reason}`
+        try {
+          subagents.interrupt(entry.agentId, { kind: 'ancestor', agent: exec.agent })
+        } catch (error) {
+          const detail = String(error?.message ?? error)
+          return {
+            ok: false,
+            interrupted: false,
+            reason,
+            entry,
+            liveness,
+            details: { liveness, error: detail },
+            note: `the stop could not be requested: ${detail}; the roster row and any open attempt were left unchanged`,
+          }
+        }
+        const recorded = await recordTurnInterrupt(tower, {
           agentId: entry.agentId ?? undefined,
           name: entry.name,
           reason: args.reason,
+          unconfirmed: true,
         })
         return {
           ok: true,
-          interrupted: true,
-          previousActivity: entry.activity ?? 'quiet',
-          entry: interrupted,
+          interrupted: false,
+          requested: true,
+          reason,
+          entry: recorded,
           liveness,
-          note: `liveness is quiet: ${liveness.reason}; the agent may not have answered, so do not treat it as stopped`,
+          details: { liveness },
+          note: 'the stop was requested from the catalog, but it could not be confirmed; the roster row and any open attempt were left unchanged',
         }
       }
       const result = await interruptRosterAgent(ctx, tower, exec, { to: args.to, agentId: args.agentId, reason: args.reason })
