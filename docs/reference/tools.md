@@ -331,6 +331,10 @@ resolve it to a concrete cause (a catalog-confirmed disappearance is `crash` —
 row vanished without a report — an inactive row is `report`, a reaped stalled
 reservation is `timeout`). That is the
 #241 rule applied to deaths — an unknown observation never becomes a state fact.
+A `failed` row is bookkeeping, not an observation: the post-activation refusal
+path writes `failed` while the child it started may still be running, so an
+authoritative catalog that still reports that child `running` keeps the attempt
+open until the child stops.
 
 A death is written once, under one state lock, by one writer: the attempt's end,
 the roster transition (`failed`, or `interrupted` for a deliberate stop), exactly

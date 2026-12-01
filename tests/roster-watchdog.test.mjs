@@ -864,9 +864,60 @@ test('#265: unknown stays open and one authoritative sweep resolves it to one me
     await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
     state = await tower.load()
     assert.equal(
-      state.messages.filter((entry) => entry.kind === 'agent-died').length,
+      (state.messages ?? []).filter((entry) => entry.kind === 'agent-died').length,
       1,
       'the death message is deduplicated by attemptId',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #265 F3 follow-up: a `failed` row that Tower wrote itself is bookkeeping, not
+// a death observation. The post-activation refusal leaves the row failed while
+// the child may still be running, so evidence of life has to outrank the
+// tower's own bookkeeping (#287). Without this guard the next authoritative
+// sweep would announce a crash for a live child.
+test('#265 F3: a catalog that still reports the child running keeps the attempt open', async () => {
+  const { attachAttemptChild, beginAttempt, reconcileAttempts } = await import('../app/attempts.js')
+  const { root, tower } = await seeded()
+  try {
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    await writeRoster(tower, (rows, state) => {
+      const entry = rows.find((candidate) => candidate.agentId === 'agent-live')
+      // The shape the refusal path leaves behind: the spawn recorded a failure
+      // for the row even though the child had already started.
+      entry.state = 'failed'
+      entry.outcome = 'failed'
+      attachAttemptChild(state, { missionId: 'M1', rosterName: 'worker-m1', agentId: 'agent-live' })
+    })
+
+    await reconcileAttempts(tower, { authoritative: true, activity: { 'agent-live': 'running' } })
+    let state = await tower.load()
+    let open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'started', 'a running child is not a dead child, even behind a failed row')
+    assert.ok(open.cause === undefined || open.cause === null, 'no cause is invented for a live child')
+    assert.equal(
+      (state.messages ?? []).filter((entry) => entry.kind === 'agent-died').length,
+      0,
+      'no death is announced while the catalog still reports the child running',
+    )
+
+    // A non-authoritative read still proves nothing either.
+    await reconcileAttempts(tower, { authoritative: false, activity: {} })
+    state = await tower.load()
+    open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'started', 'a blind read cannot classify the attempt')
+
+    // Once the same catalog no longer reports it running, the sweep may classify.
+    await reconcileAttempts(tower, { authoritative: true, activity: { 'agent-live': 'inactive' } })
+    state = await tower.load()
+    open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'ended', 'a stopped child resolves the open attempt')
+    assert.equal(
+      (state.messages ?? []).filter((entry) => entry.kind === 'agent-died').length,
+      1,
+      'exactly one death is announced once the child stops',
     )
   } finally {
     removeTemp(root)

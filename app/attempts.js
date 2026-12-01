@@ -12,6 +12,7 @@ import {
   ROSTER_GONE_STATES,
   ROSTER_STATE,
   isDeathCause,
+  isRunningActivity,
   isTerminalDeathCause,
 } from '../domain/vocabulary.js'
 import { clearStale, setRosterState } from '../domain/collab/roster.js'
@@ -413,6 +414,12 @@ export function resolveObservedAttempts(state, input = {}) {
       const age = now - Number(attempt.startedAt ?? now)
       if (age < ATTEMPT_ORPHAN_GRACE_MS) continue
     }
+    // #265 F3 follow-up: a `failed` row that Tower wrote itself is bookkeeping,
+    // not a death observation. The post-activation refusal path leaves the row
+    // failed while the child may still be running, so evidence of life has to
+    // outrank the tower's own bookkeeping (#287).
+    const catalogActivity = attempt.agentId === null ? undefined : input.activity?.[attempt.agentId]
+    if (isRunningActivity(catalogActivity)) continue
     const cause = disappearanceCause(row)
     if (!cause) continue
     const observed = row ? `roster row ${row.state}` : 'no roster row'

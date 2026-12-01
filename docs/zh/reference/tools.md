@@ -283,7 +283,8 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 `interrupted`。`unknown` 永远不是终态：它记录此刻无法观测到死因，并让尝试保持 `started`，下一次
 **权威**观测必须把它解析成具体死因（目录确认消失解析为 `crash`——行在没有报告的情况下消失——行已
 inactive 解析为 `report`，被回收的停滞预留解析为 `timeout`）。这就是把 #241 的规则用到死亡上——未知观测绝不变成
-状态事实。
+状态事实。`failed` 行是记账而非观测：激活后的拒绝路径会写下 `failed`，而它启动的子代理可能仍在运行，
+因此权威目录只要仍报告该子代理 `running`，尝试就保持打开，直到子代理真正停止。
 
 死亡只写一次，且只由一个写入者在同一个 state 锁下完成：尝试结束、roster 状态转换（`failed`；蓄意
 停止为 `interrupted`）、恰好一条发给 `tower`、`kind:"agent-died"` 的 `state.messages`，以及一条
