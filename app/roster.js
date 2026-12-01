@@ -448,6 +448,12 @@ export async function recordRosterObservations(tower, { present = [], absent = [
       for (const item of resolved) {
         const mission = (state.missions ?? []).find((entry) => entry.id === item.attempt.missionId)
         if (!mission || mission.status !== 'active') continue
+        // #287/#244: `report` is the ordinary ending (the child's turn went idle
+        // after reporting back), not a death. The worker may still call
+        // tower_complete on that same mission, so blocking it here would refuse
+        // the report that the ending describes. Only a terminal death with no
+        // replacement moves the mission.
+        if (item.attempt.cause === DEATH_CAUSE.report) continue
         const replacementLive = (state.roster ?? []).some(
           (row) =>
             row.missionId === mission.id &&

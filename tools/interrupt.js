@@ -10,9 +10,11 @@
 //
 // #287: an interrupt may only assert `inactive` from strong evidence. The
 // catalog verdict decides: `live` keeps the pre-#287 behaviour; `quiet` is
-// accepted but the receipt says the agent may not have answered; `gone` and
-// `unknown` refuse with the evidence instead of writing a state the catalog did
-// not prove (the #241/F73 lesson: absence of evidence is not evidence of absence).
+// accepted but the receipt says the agent may not have answered; `gone` is an
+// idempotent no-op that writes nothing (the catalog is exactly what can be wrong
+// here, so a tower may still ask to stop an agent the catalog calls inactive);
+// only `unknown` refuses, because there is no agent id to act on and no evidence
+// (the #241/F73 lesson: absence of evidence is not evidence of absence).
 // tower_interrupt: interrupt one running roster agent.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
@@ -21,11 +23,8 @@ import { deriveLiveness } from '../domain/integration/liveness.js'
 import { LIVENESS_VERDICT } from '../domain/vocabulary.js'
 import { observeActivity } from '../host/tool-observers.js'
 
-/** @param {string} verdict @param {{ reason: string }} liveness */
-function remedyFor(verdict, liveness) {
-  if (verdict === LIVENESS_VERDICT.gone) {
-    return `no interrupt is needed: ${liveness.reason}. Spawn a replacement with tower_spawn or let the mission close`
-  }
+/** @param {{ reason: string }} liveness */
+function unknownRemedy(liveness) {
   return `the catalog could not prove this agent gone (${liveness.reason}); retry after a catalog read succeeds, or inspect the roster with tower_inspect view:"roster"`
 }
 
@@ -71,13 +70,30 @@ export function registerInterruptTool(ctx, deps) {
         now: Date.now(),
         quietAfterMs: Number(tower.config?.spawn?.staleMs) || 0,
       })
-      if (liveness.verdict === LIVENESS_VERDICT.gone || liveness.verdict === LIVENESS_VERDICT.unknown) {
-        const remedy = remedyFor(liveness.verdict, liveness)
+      if (liveness.verdict === LIVENESS_VERDICT.unknown) {
+        const remedy = unknownRemedy(liveness)
         throw new TowerToolError(
           'invalid-argument',
-          `tower_interrupt refuses ${entry.name} because liveness is ${liveness.verdict}: ${liveness.reason}`,
+          `tower_interrupt refuses ${entry.name} because liveness is unknown: ${liveness.reason}`,
           { details: { liveness, remedy }, nextAction: remedy },
         )
+      }
+      // #287 rework: `gone` is an idempotent no-op, not a refusal. The tool's own
+      // contract promises interrupted:false for an agent that is not running,
+      // and the catalog is exactly what can be wrong here: a tower must be able
+      // to ask to stop an agent the catalog already calls inactive. Nothing is
+      // written and no subagent is interrupted; the receipt carries the evidence
+      // and the next action.
+      if (liveness.verdict === LIVENESS_VERDICT.gone) {
+        return {
+          ok: true,
+          interrupted: false,
+          reason: `agent is not running: liveness is gone (${liveness.reason})`,
+          entry,
+          liveness,
+          details: { liveness },
+          nextAction: 'no interrupt was needed; spawn a replacement with tower_spawn, or let the mission close',
+        }
       }
       // #287: quiet is accepted, but the observer's re-read cannot prove the
       // agent is running, so record the interrupt here and say in the receipt
