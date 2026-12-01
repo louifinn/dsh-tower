@@ -264,6 +264,34 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 `residue worker-m1: 3 file(s) changed on tower/m7-… at 4f2a…`。恢复流程见运行手册的
 “A worker died mid-mission”。
 
+### 尝试账本：每一次死亡都有死因
+
+只有 roster 行无法说明子代理为什么停止：重启之后它只是一个没有故事的状态。`state.attempts` 是
+每次 spawn 背后的持久账本（#265）。它是可选的顶层数组——不提升 schema 版本，与 `baseCommit`
+同类——单条记录形如：
+
+```json
+{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null}
+```
+
+`tower_spawn` 在预留 roster 行或调用 `startActivation` **之前**先写入 `started` 记录。这个顺序就是
+保证：若进程在这两个窗口中的任何一个死亡，下一个读者仍有一条 started 尝试可分类，而不是一行没有
+死因、甚至没有行。激活返回后，`recordSpawn` 会把子代理 id 补到记录上。
+
+每一种结束都通过同一个封闭词表分类：`report`（子代理完成或报告）、`crash`、`quota`、`timeout`、
+`cancelled`、`interrupted`、`provider` 或 `unknown`。只有 `tower_interrupt` 可以写入
+`interrupted`。`unknown` 永远不是终态：它记录此刻无法观测到死因，并让尝试保持 `started`，下一次
+**权威**观测必须把它解析成具体死因（目录确认消失解析为 `cancelled`，行已 inactive 解析为
+`report`，被回收的停滞预留解析为 `timeout`）。这就是把 #241 的规则用到死亡上——未知观测绝不变成
+状态事实。
+
+死亡只写一次，且只由一个写入者在同一个 state 锁下完成：尝试结束、roster 状态转换（`failed`；蓄意
+停止为 `interrupted`）、恰好一条发给 `tower`、`kind:"agent-died"` 的 `state.messages`，以及一条
+活动记录。消息携带 `attemptId`、`missionId`、死因（已知时附 `code`/`signal`）、子代理能否恢复，
+以及下一步动作；因此 `tower_inbox` 既是通知也是去重凭据：同一个 `attemptId` 第二次上报是空操作，
+绝不会产生第二条消息。账本上限 500 条，只淘汰最老的 **ended** 尝试——`started` 记录是证据，绝不
+驱逐。
+
 ## 等待单个目标
 
 `tower_wait` 是有界读取的另一半（#201）。调用方不必循环轮询 `tower_inspect`，只需指定一个 mission 或一个

@@ -811,3 +811,96 @@ function makeTools() {
 function call(tools, name, args, exec = { agent: { id: 'tower-agent' } }) {
   return tools.get(name).execute(args, exec)
 }
+
+// #265: `unknown` is a recorded observation, never an ending. The attempt stays
+// open until an authoritative observation proves what happened, and the death it
+// then records is deduplicated by attemptId.
+test('#265: unknown stays open and one authoritative sweep resolves it to one message', async () => {
+  const { root, tower } = await seeded({ ageMs: 10 * MINUTE })
+  try {
+    const { beginAttempt, recordAttemptDeath } = await import('../app/attempts.js')
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    const pending = await recordAttemptDeath(tower, {
+      attemptId: attempt.attemptId,
+      cause: 'unknown',
+      message: 'the catalog read failed while the child was starting',
+      lastEvent: 'catalog unreadable',
+    })
+    assert.equal(pending.recorded, false)
+    assert.equal(pending.pending, true, 'an unknown ending is pending, not terminal')
+
+    let state = await tower.load()
+    let open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'started', 'unknown never closes the attempt')
+    assert.equal(open.cause, null)
+    assert.equal((state.messages ?? []).filter((entry) => entry.kind === 'agent-died').length, 0)
+
+    // A non-authoritative sweep proves nothing and must not classify the record.
+    const blind = await tower.sweepRoster({ staleMs: 1, authoritative: false, activity: {} })
+    assert.deepEqual(blind.marked, [], 'a non-authoritative sweep writes nothing')
+    state = await tower.load()
+    assert.equal(
+      state.attempts.find((entry) => entry.attemptId === attempt.attemptId).state,
+      'started',
+      'unknown stays open across a non-authoritative observation',
+    )
+
+    // The authoritative sweep marks the row stale and resolves the attempt in the
+    // same write, with exactly one classified tower message.
+    const swept = await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
+    assert.ok(swept.resolved.includes(attempt.attemptId), 'the sweep resolves the open attempt')
+    state = await tower.load()
+    open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'ended')
+    assert.equal(open.cause, 'cancelled', 'a catalog-confirmed disappearance resolves to cancelled')
+    assert.equal(typeof open.endedAt, 'number')
+    const deaths = state.messages.filter((entry) => entry.kind === 'agent-died')
+    assert.equal(deaths.length, 1)
+    assert.equal(deaths[0].to, 'tower')
+    assert.equal(deaths[0].attemptId, attempt.attemptId)
+    assert.equal(deaths[0].cause, 'cancelled')
+
+    // Repeating the sweep is a no-op: the attempt is already closed.
+    await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
+    state = await tower.load()
+    assert.equal(
+      state.messages.filter((entry) => entry.kind === 'agent-died').length,
+      1,
+      'the death message is deduplicated by attemptId',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#265: a second death report is a no-op and one message is written', async () => {
+  const { root, tower } = await seeded({ ageMs: 10 * MINUTE })
+  try {
+    const { beginAttempt, recordAttemptDeath } = await import('../app/attempts.js')
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    const first = await recordAttemptDeath(tower, {
+      attemptId: attempt.attemptId,
+      cause: 'crash',
+      code: 'tool-internal',
+      signal: 'SIGKILL',
+      message: 'the child process exited with code 1',
+    })
+    assert.equal(first.recorded, true)
+    assert.equal(first.roster.state, 'failed', 'a live row becomes failed')
+    assert.equal(first.message.kind, 'agent-died')
+
+    const second = await recordAttemptDeath(tower, {
+      attemptId: attempt.attemptId,
+      cause: 'crash',
+      message: 'reported twice',
+    })
+    assert.equal(second.recorded, false)
+    assert.equal(second.duplicate, true, 'idempotent by attemptId')
+
+    const state = await tower.load()
+    assert.equal(state.messages.filter((entry) => entry.kind === 'agent-died').length, 1)
+    assert.equal(state.attempts.find((entry) => entry.attemptId === attempt.attemptId).message, 'the child process exited with code 1')
+  } finally {
+    removeTemp(root)
+  }
+})

@@ -234,15 +234,30 @@ export function registerCoreTowerTools(ctx, options = {}) {
   const watchMs = Math.max(1000, Number(runtimeConfig().mode?.heartbeatMs) || 10000)
   const timer = setInterval(() => {
     void (async () => {
-      try {
-        if (!ctx.get('subagents')) return
-        for (const repoRoot of [...watchedRepos()]) {
+      if (!ctx.get('subagents')) return
+      for (const repoRoot of [...watchedRepos()]) {
+        try {
           const tower = await openTower(repoRoot)
           const result = await watchdogTick(ctx, tower, Number(tower.config.spawn?.staleMs) || 0)
           if (result.skipped === 'no-live-workers') watchedRepos().delete(repoRoot)
+        } catch (error) {
+          // #265: a watchdog failure is not an ending and must never be read as
+          // one. Open attempts stay `started` (the auditable in-flight state)
+          // until the next authoritative tick resolves them; the failure itself
+          // is recorded where the operator reads activity, so a wedged sweep is
+          // no longer invisible.
+          try {
+            const tower = await openTower(repoRoot)
+            await tower.appendActivity({
+              at: Date.now(),
+              type: 'watchdog',
+              text: `watchdog tick failed: ${String(error?.message ?? error).slice(0, 300)}; open attempts stay started until the next authoritative tick`,
+            })
+          } catch {
+            // One repository that cannot record its failure must not stop the
+            // interval for the others; the next tick retries the sweep.
+          }
         }
-      } catch {
-        // watchdog failures are best effort; tools still re-check on demand
       }
     })()
   }, watchMs)

@@ -5,7 +5,8 @@
 import { shapeFor } from '../domain/shapes/index.js'
 import { roleBriefingKind, rolePlacement, roleSpawnDiscovery } from '../domain/roles.js'
 import { TowerToolError, classifyError } from '../domain/errors.js'
-import { SPAWN_OUTCOME } from '../domain/vocabulary.js'
+import { DEATH_CAUSE, SPAWN_OUTCOME } from '../domain/vocabulary.js'
+import { beginAttempt, deathCauseForError, deathCauseForOutcome, recordAttemptDeath } from './attempts.js'
 import { workerBriefing, reviewerBriefing } from './briefing.js'
 import { buildActivationSpec } from './host-contract.js'
 import { cleanupReviewCheckout, removeReviewCheckout } from './reviewCheckout.js'
@@ -309,6 +310,31 @@ export async function provisionRefusalSafe(tower, input) {
 }
 
 /**
+ * #265: end the attempt even when the roster outcome write was skipped or threw.
+ * `recordAttemptDeath` is idempotent by attemptId, so calling it after a
+ * successful outcome is a no-op; calling it after a swallowed failure is the
+ * guarantee that the child's ending still leaves a durable record.
+ * @param {any} tower
+ * @param {any} attempt
+ * @param {string} cause
+ * @param {unknown} message
+ * @param {string} lastEvent
+ * @param {boolean} [resume]
+ */
+async function closeAttempt(tower, attempt, cause, message, lastEvent, resume) {
+  if (!attempt) return
+  const raw = /** @type {any} */ (message)?.message ?? message
+  const detail = String(raw ?? '').slice(0, 1000)
+  await recordAttemptDeath(tower, {
+    attemptId: attempt.attemptId,
+    cause,
+    message: detail.length > 0 ? detail : undefined,
+    lastEvent,
+    resume,
+  }).catch(() => {})
+}
+
+/**
  * #237: the mutation half of a spawn — reserve the roster row, start the child,
  * record it — kept beside the placement it depends on so `tools/spawn.js` stays
  * a registration and not an orchestration. The failure path is part of the
@@ -342,12 +368,22 @@ export async function activateAndRecordSpawn(input) {
   let entry = null
   /** @type {any} */
   let reserved = null
+  /** @type {any} */
+  let attempt = null
   try {
     // #237 R2 P1: the reservation and the activation are writes, so they start
     // by re-checking that the pre-flight is still live. A deadline that expires
     // mid-way now stops the sequence here instead of provisioning and reserving
     // for a caller who was already told the spawn failed.
     assertLive('reserve')
+    // #265: the attempt ledger row is written BEFORE the reservation and the
+    // activation. If this process dies in either window, the next reader has a
+    // started record to classify instead of a row with no cause (or no row).
+    attempt = await beginAttempt(tower, {
+      missionId: mission.id,
+      rosterName: name,
+      lastEvent: 'activation requested',
+    })
     reserved = await tower.reserveRoster({
       missionId: mission.id,
       name,
@@ -423,9 +459,18 @@ export async function activateAndRecordSpawn(input) {
           missionId: mission.id,
           name,
           state: SPAWN_OUTCOME.failed,
+          cause: DEATH_CAUSE.cancelled,
+          attemptId: attempt?.attemptId,
           detail: `spawn failed after activation ${agentId}: ${String(refusal.message ?? refusal).slice(0, 300)}`,
         })
         .catch(() => {})
+      await closeAttempt(
+        tower,
+        attempt,
+        DEATH_CAUSE.cancelled,
+        refusal,
+        'refused after activation',
+      )
       if (review) {
         await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
       }
@@ -440,26 +485,64 @@ export async function activateAndRecordSpawn(input) {
         placement: placement ?? { created, worktree, sandbox, provisioning, worktreeCreated: false, worktreeCreatedAt: null },
       })
       refundRollbackFacts(refusal, rollback)
+      // #265: the writes are rolled back, so there is no roster row to fail —
+      // but the attempt still ended and the tower still gets one message.
+      await closeAttempt(
+        tower,
+        attempt,
+        DEATH_CAUSE.cancelled,
+        refusal,
+        'refused before activation returned',
+        false,
+      )
       // #237 R3 P1: the rollback released the reservation, so a row-based
       // cleanup would find nothing and leak the checkout.
       await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
       releaseCancellationForCleanup(tower)
       throw refusal
     }
+    const cause = deathCauseForError(error)
     await tower
       .recordSpawnOutcome({
         missionId: mission.id,
         name,
         state: SPAWN_OUTCOME.failed,
+        cause,
+        attemptId: attempt?.attemptId,
         detail: `spawn failed${agentId ? ` after activation ${agentId}` : ' before activation'}: ${String(error?.message ?? error).slice(0, 300)}`,
       })
       .catch(() => {})
+    // The outcome write is best effort; the death record is not. When the row
+    // was already gone (or the write above threw) this fallback closes the
+    // attempt under its own lock.
+    await closeAttempt(
+      tower,
+      attempt,
+      cause,
+      error,
+      agentId ? 'activation failed after the child started' : 'activation failed before the child started',
+    )
     // A failed review spawn must not leak its detached evidence checkout.
     await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
     throw error
   }
-  const recordOutcome = (state, detail) =>
-    tower.recordSpawnOutcome({ missionId: mission.id, name, state, detail }).catch(() => {})
+  const recordOutcome = (state, detail) => {
+    const cause = deathCauseForOutcome({ state, detail })
+    return tower
+      .recordSpawnOutcome({
+        missionId: mission.id,
+        name,
+        state,
+        detail,
+        attemptId: attempt?.attemptId,
+        cause,
+      })
+      .catch(async () => {
+        // #265: the delayed outcome is best effort, but the attempt may not end
+        // silently. This fallback is the guarantee the swallowed error lacks.
+        await closeAttempt(tower, attempt, cause, detail, 'outcome write failed')
+      })
+  }
 
   const report = {
     name,

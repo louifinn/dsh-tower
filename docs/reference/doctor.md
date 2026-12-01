@@ -334,6 +334,16 @@ runs the teardown step when the finished mission's checkout can go. A mission wh
 still live is never counted, and a checkout already removed by teardown is reported by the removed
 count instead.
 
+A child that ends without a report is recorded in the attempt ledger (`state.attempts`), not in a
+doctor check (#265). Doctor reads the live roster; the durable ending — attempt id, cause, signal,
+whether the child can be resumed — lives beside it, and the `agent-died` tower message is the
+notification. An attempt still `state:"started"` means its ending has not been classified yet: the
+cause was unobservable (`unknown`) or the process died between the attempt write and the activation
+record. Doctor deliberately does not guess here: it closes no attempt, writes no death message and
+does not treat a started record as a fault. The next authoritative watchdog observation (the catalog
+pass behind `spawn.staleMs`) resolves it; until then the honest reading is "not yet recorded", never
+"no death". See [tools.md](tools.md#the-attempt-ledger-every-death-has-a-cause).
+
 Git registrations that no state record owns are reported separately by the `worktrees-orphans`
 check (#185): a `warn` names the count and the remedy — the teardown step's `orphans` option — while
 zero is a `pass` reading `no unrecorded worktrees`. The check splits clean checkouts (removable),

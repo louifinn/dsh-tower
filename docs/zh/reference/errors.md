@@ -66,3 +66,17 @@
 返回 `{ok:false}` 的形状保留给控制塔能决定的预期策略结果（`tower_merge`/`tower_rebase` 的门禁
 blocker 以及 `tower_inspect` 的 `view: "preflight"` 视图）。任何阻止工具给出决策的问题都会抛出，以免模型把它误当成正常的
 否定结果。
+
+## 死因不是错误码
+
+子代理结束是一条持久事实，不是工具失败，因此不会给上表新增错误码。死因保存在尝试账本
+（`state.attempts`）与 roster 行的 `failureReason` 上，封闭词表为：`report`、`crash`、`quota`、
+`timeout`、`cancelled`、`interrupted`、`provider`、`unknown`（`domain/vocabulary.js` 中的
+`DEATH_CAUSES`）。
+
+只有 `tower_interrupt` 写入 `interrupted`；spawn 拒绝写入 `cancelled`；被回收的停滞预留写入
+`timeout`；provider 或配额失败写入 `provider`/`quota`；子进程自行退出且没有报告写入 `crash`；
+有报告的子代理写入 `report`。`unknown` 是唯一的非终态成员：它记录此刻还无法观测到死因，让尝试
+保持 `started`，必须由下一次权威观测解析。一次尝试结束只写一次，并伴随恰好一条 `agent-died`
+控制塔消息；再次上报同一个 `attemptId` 是去重后的空操作，绝不会产生第二条消息或活动行。见
+[tools.md](tools.md#尝试账本每一次死亡都有死因)。

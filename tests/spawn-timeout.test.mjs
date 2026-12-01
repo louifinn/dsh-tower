@@ -84,6 +84,20 @@ function stuckSubagents(options = {}) {
   }
 }
 
+/**
+ * A subagents service whose activation throws after the roster row is reserved
+ * (#265). The child never exists, so the only evidence that an attempt happened
+ * is the row it left behind — and today that row carries no cause.
+ * @param {Error} error
+ */
+function crashingActivationSubagents(error) {
+  const service = stuckSubagents()
+  service.startActivation = async () => {
+    throw error
+  }
+  return service
+}
+
 /** @param {string[]} ids */
 function fakeAgentPresets(ids = ['tower-worker', 'tower-reviewer']) {
   return { list: async () => ids.map((id) => ({ id })) }
@@ -1028,6 +1042,100 @@ test('#241: a spawn wait that expires reports timedOut and leaves the roster row
     const staleRow = (await tower.load()).roster.find((entry) => entry.agentId === 'child-slow')
     assert.equal(staleRow.state, 'stale')
     assert.ok(ROSTER_STATES.includes(staleRow.state))
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #265: a child that dies while activation is still starting must leave a
+// durable, classified attempt and exactly one tower notification. Today the
+// roster row is written with no cause and a restart cannot tell what happened.
+test('#265: an activation that dies before it returns leaves a classified attempt and one tower message', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-attempt-death-')
+  try {
+    await initPlan(repo)
+    writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 30000 } })
+    const crash = new Error('provider crashed: 503')
+    const harness = makeHarness({ subagents: crashingActivationSubagents(crash) })
+    const error = await within(
+      () => spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' }).then(() => null, (caught) => caught),
+      20000,
+    )
+    assert.ok(error instanceof Error, 'the failed activation rejects the spawn')
+    assert.match(String(error.message), /provider crashed: 503/, 'the caller sees the provider failure')
+
+    const { Tower } = await import('../host/tower.js')
+    const { DEATH_CAUSES } = await import('../domain/vocabulary.js')
+    const tower = await Tower.open(repo)
+    const state = await tower.load()
+    const row = (state.roster ?? []).find((entry) => entry.name === 'worker-m1')
+    assert.ok(row, 'the reserved roster row is written')
+    assert.equal(row.state, 'failed', 'the row is terminal and says it failed')
+    assert.match(String(row.failureReason), /provider crashed: 503/, 'the row says what killed it')
+
+    // The red assertion: a restart used to see a failed row with no record of
+    // which attempt ended, why, and whether the child could be resumed.
+    assert.ok(Array.isArray(state.attempts), 'the state carries an attempt ledger after a restart')
+    const attempt = state.attempts.find((entry) => entry.rosterName === 'worker-m1')
+    assert.ok(attempt, 'the attempt that died is recorded')
+    assert.match(String(attempt.attemptId), /^attempt-/, 'the attempt has a stable id')
+    assert.equal(attempt.missionId, 'M1')
+    assert.equal(attempt.state, 'ended')
+    assert.equal(attempt.cause, 'provider', 'the crash is classified, not left unknown')
+    assert.ok(DEATH_CAUSES.includes(attempt.cause), 'the cause is a death-cause vocabulary member')
+    assert.equal(typeof attempt.startedAt, 'number', 'the attempt records when it started')
+    assert.equal(typeof attempt.endedAt, 'number', 'the attempt records when it ended')
+
+    const deaths = (state.messages ?? []).filter((message) => message.kind === 'agent-died')
+    assert.equal(deaths.length, 1, 'exactly one tower notification for one death')
+    const message = deaths[0]
+    assert.equal(message.to, 'tower', 'the death is addressed to the tower')
+    assert.equal(message.attemptId, attempt.attemptId, 'the message names the attempt it reports')
+    assert.equal(message.missionId, 'M1')
+    assert.equal(message.cause, 'provider')
+    assert.equal(message.resume, true, 'a pre-activation death leaves nothing to resume')
+    assert.ok(String(message.nextAction).length > 0, 'the message says what to do next')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #265: the delayed outcome write is best effort — but the death record is not.
+// When that write throws (a throttled lock, a crashed store), the fallback still
+// closes the attempt and sends exactly one tower notification.
+test('#265: a swallowed outcome error still leaves a terminal attempt and one message', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-attempt-swallowed-')
+  try {
+    await initPlan(repo)
+    writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 30000 } })
+    const harness = makeHarness({ subagents: stuckSubagents() })
+    const { Tower: InjectedTower } = await import('../app/tower.js')
+    const { Tower } = await import('../host/tower.js')
+    const original = InjectedTower.prototype.recordSpawnOutcome
+    InjectedTower.prototype.recordSpawnOutcome = async () => {
+      throw new Error('the state lock expired while recording the outcome')
+    }
+    try {
+      const report = await spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' })
+      const tower = await Tower.open(repo)
+      const deadline = Date.now() + 5000
+      let state = await tower.load()
+      let attempt = (state.attempts ?? []).find((entry) => entry.rosterName === report.name)
+      while ((!attempt || attempt.state !== 'ended') && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        state = await tower.load()
+        attempt = (state.attempts ?? []).find((entry) => entry.rosterName === report.name)
+      }
+      assert.ok(attempt, 'the started attempt survives the swallowed error')
+      assert.equal(attempt.state, 'ended', 'a swallowed outcome error cannot leave the attempt open')
+      assert.equal(attempt.cause, 'report', 'the outcome classification survives the failed write')
+      const deaths = (state.messages ?? []).filter(
+        (message) => message.kind === 'agent-died' && message.attemptId === attempt.attemptId,
+      )
+      assert.equal(deaths.length, 1, 'the tower is told exactly once')
+    } finally {
+      InjectedTower.prototype.recordSpawnOutcome = original
+    }
   } finally {
     removeTemp(root)
   }

@@ -305,6 +305,42 @@ Each death appends one `watchdog` activity line after the usual
 tower/m7-… at 4f2a…`. The recovery procedure is the runbook's
 "A worker died mid-mission".
 
+### The attempt ledger: every death has a cause
+
+A roster row alone cannot say why a child stopped: after a restart it is a state
+with no story. `state.attempts` is the durable ledger behind every spawn (#265).
+It is an optional top-level array — no schema-version bump, like `baseCommit` —
+and one record is:
+
+```json
+{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null}
+```
+
+`tower_spawn` writes the `started` record **before** it reserves the row or calls
+`startActivation`. That ordering is the guarantee: if the process dies in either
+window, the next reader still has a started attempt to classify instead of a row
+with no cause, or no row at all. `recordSpawn` attaches the child id when the
+activation returns.
+
+Every ending is classified through one closed vocabulary: `report` (the child
+finished or reported), `crash`, `quota`, `timeout`, `cancelled`, `interrupted`,
+`provider`, or `unknown`. Only `tower_interrupt` may write `interrupted`.
+`unknown` is never terminal: it records that the cause could not be observed yet
+and leaves the attempt `started`, and the next **authoritative** observation must
+resolve it to a concrete cause (a catalog-confirmed absence is `cancelled`, an
+inactive row is `report`, a reaped stalled reservation is `timeout`). That is the
+#241 rule applied to deaths — an unknown observation never becomes a state fact.
+
+A death is written once, under one state lock, by one writer: the attempt's end,
+the roster transition (`failed`, or `interrupted` for a deliberate stop), exactly
+one `state.messages` entry addressed to `tower` with `kind:"agent-died"` and one
+activity line. The message carries the `attemptId`, `missionId`, `cause` (with
+`code`/`signal` when known), whether the child can be resumed, and the next
+action, so `tower_inbox` is the notification and the deduplication record at
+once: reporting the same `attemptId` a second time is a no-op, never a second
+message. The ledger is capped at 500 records and prunes the oldest **ended**
+attempt only — a `started` record is evidence, so it is never evicted.
+
 ## Waiting on one target
 
 `tower_wait` is the second half of the bounded read story (#201). Instead of

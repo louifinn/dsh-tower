@@ -15,6 +15,8 @@ import {
   countPorcelainPaths,
 } from '../domain/collab/roster.js'
 import { unreadMessages } from '../domain/collab/messages.js'
+import { DEATH_CAUSE } from '../domain/vocabulary.js'
+import { endAttemptInState, resolveObservedAttempts } from './attempts.js'
 
 /**
  * #211: stamp the roster rows a use case changed with the revision it just
@@ -271,7 +273,30 @@ export async function recordRosterObservations(tower, { present = [], absent = [
       }
       if (reaped.length > 0) {
         const at = Date.now()
+        const doomedNames = new Set(reaped.map((entry) => `${entry.missionId ?? ''}\u0000${entry.name}`))
         state.roster = roster.filter((entry) => !doomed.has(entry))
+        // #265: a reaped reservation is a pre-flight timeout that left a
+        // `started` attempt behind. It gets the same classified ending and one
+        // tower message as every other death; the row itself is gone by design
+        // (the reap frees the name for a retry).
+        const endedAttempts = []
+        for (const attempt of Array.isArray(state.attempts) ? state.attempts : []) {
+          if (attempt.state !== 'started') continue
+          if (!doomedNames.has(`${attempt.missionId ?? ''}\u0000${attempt.rosterName}`)) continue
+          endAttemptInState(
+            state,
+            attempt,
+            {
+              cause: DEATH_CAUSE.timeout,
+              message: 'reservation expired before activation was recorded',
+              detail: `reaped the stalled reservation for ${attempt.rosterName}`,
+              lastEvent: 'reservation reaped',
+              resume: true,
+            },
+            at,
+          )
+          endedAttempts.push(attempt.attemptId)
+        }
         state.revision += 1
         state.updatedAt = at
         validateState(state, tower.paths.state)
@@ -281,10 +306,13 @@ export async function recordRosterObservations(tower, { present = [], absent = [
           type: 'roster',
           text: `reaped stalled reservations: ${reaped
             .map((entry) => `${entry.name} (${entry.missionId ?? '-'})`)
-            .join(', ')}${removedCheckouts.length > 0 ? `; removed review checkouts: ${removedCheckouts.join(', ')}` : ''}`,
+            .join(', ')}${removedCheckouts.length > 0 ? `; removed review checkouts: ${removedCheckouts.join(', ')}` : ''}${
+            endedAttempts.length > 0 ? `; attempts ended: ${endedAttempts.join(', ')}` : ''
+          }`,
         })
+        return { reaped, unreaped, attempts: endedAttempts }
       }
-      return { reaped, unreaped }
+      return { reaped, unreaped, attempts: [] }
     })
   }
 
@@ -379,7 +407,7 @@ export async function recordRosterObservations(tower, { present = [], absent = [
    * predecessor did not leave behind (R198). */
   export async function sweepRoster(tower, input = {}) {
     const staleMs = Number(input.staleMs) || 0
-    if (staleMs <= 0 || input.authoritative !== true) return { marked: [], idled: [] }
+    if (staleMs <= 0 || input.authoritative !== true) return { marked: [], idled: [], resolved: [] }
     const activity = input.activity ?? {}
     // Phase 1, outside the lock: find the rows this sweep would mark and probe
     // each one's worktree. The predicate is the shared one (sweepCandidate), so
@@ -401,9 +429,17 @@ export async function recordRosterObservations(tower, { present = [], absent = [
         { activity, staleMs, authoritative: input.authoritative, residue },
         sweptAt,
       )
-      if (marked.length > 0 || idled.length > 0) {
+      // #265: an open attempt is resolved only after the roster states above are
+      // settled, so the cause comes from what the authoritative observation
+      // proved (inactive/terminal/stale), never from a bare catalog miss.
+      const resolved = resolveObservedAttempts(state, {
+        activity,
+        authoritative: input.authoritative,
+        now: sweptAt,
+      })
+      if (marked.length > 0 || idled.length > 0 || resolved.length > 0) {
         state.revision += 1
-        const names = new Set([...marked, ...idled])
+        const names = new Set([...marked, ...idled, ...resolved.map((item) => item.attempt.rosterName)])
         stampRevision(
           state,
           (state.roster ?? []).filter((row) => names.has(row.name)),
@@ -443,8 +479,16 @@ export async function recordRosterObservations(tower, { present = [], absent = [
             text: `residue ${row.name}: ${row.residue.filesChanged} file(s) changed on ${row.residue.branch ?? '-'} at ${String(row.residue.tip ?? '-').slice(0, 12)}`,
           })
         }
+        for (const item of resolved) {
+          await tower.appendActivity({
+            at: sweptAt,
+            type: 'watchdog',
+            missionId: item.attempt.missionId,
+            text: `${item.attempt.rosterName} died: ${item.attempt.cause} (attempt ${item.attempt.attemptId})`,
+          })
+        }
       }
-      return { marked, idled }
+      return { marked, idled, resolved: resolved.map((item) => item.attempt.attemptId) }
     })
   }
 

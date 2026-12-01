@@ -374,6 +374,43 @@ export interface Finding {
   location?: string
 }
 
+/**
+ * #265: every classified child ending. `report` is the ordinary ending;
+ * `interrupted` is written only by a deliberate tower_interrupt; `unknown`
+ * records an observed ending that is not yet classifiable and is never
+ * terminal — the next authoritative observation resolves it.
+ */
+export type DeathCause =
+  | 'report'
+  | 'crash'
+  | 'quota'
+  | 'timeout'
+  | 'cancelled'
+  | 'interrupted'
+  | 'provider'
+  | 'unknown'
+
+/**
+ * #265: one durable record per child attempt. The record is written as
+ * `started` before activation and closed exactly once by a terminal
+ * `DeathCause`; the matching tower message carries the same attemptId.
+ */
+export interface AttemptRecord {
+  attemptId: string
+  missionId: string
+  rosterName: string
+  agentId?: string | null
+  startedAt: number
+  endedAt?: number | null
+  state: 'started' | 'ended'
+  cause?: DeathCause | null
+  code?: string | null
+  signal?: string | null
+  message?: string | null
+  lastEvent?: string | null
+  checkpointId?: string | null
+}
+
 export interface RosterEntry {
   name: string
   role: Role
@@ -421,6 +458,8 @@ export interface TowerState {
   reviews?: Review[]
   findings?: Finding[]
   messages?: Array<Record<string, unknown>>
+  /** #265: durable attempt ledger; optional so legacy documents stay valid. */
+  attempts?: AttemptRecord[]
   batches?: Array<Record<string, unknown>>
   legacySnapshots?: Array<Record<string, unknown>>
   legacyMaps?: Array<Record<string, unknown>>

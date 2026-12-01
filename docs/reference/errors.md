@@ -104,3 +104,19 @@ successful state write adds `details.released: false` and warns that the next wr
 Returned `{ok:false}` shapes are reserved for expected policy outcomes that the tower decides on
 (`tower_merge`/`tower_rebase` gate blockers and `tower_inspect` with `view: "preflight"`). Anything that prevents the tool
 from producing a decision is thrown so the model does not mistake it for a normal negative result.
+
+## Death causes are not error codes
+
+A child ending is a durable fact, not a tool failure, so it does not add a code to the table above.
+The cause is stored on the attempt ledger (`state.attempts`) and on the roster row's
+`failureReason`, and the closed vocabulary is: `report`, `crash`, `quota`, `timeout`, `cancelled`,
+`interrupted`, `provider`, `unknown` (`DEATH_CAUSES` in `domain/vocabulary.js`).
+
+Only `tower_interrupt` writes `interrupted`; a spawn refusal writes `cancelled`; a reaped stalled
+reservation writes `timeout`; a provider or quota failure writes `provider`/`quota`; a process
+that exited on its own without a report writes `crash`; a child that reported writes `report`.
+`unknown` is the one non-terminal member: it records that the cause could not be observed yet,
+leaves the attempt `started`, and must be resolved by the next authoritative observation. An
+attempt ending is written once, together with exactly one `agent-died` tower message; reporting the
+same `attemptId` again is a deduplicated no-op, never a second message or activity line. See
+[tools.md](tools.md#the-attempt-ledger-every-death-has-a-cause).
