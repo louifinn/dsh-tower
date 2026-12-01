@@ -852,13 +852,13 @@ test('#265: unknown stays open and one authoritative sweep resolves it to one me
     state = await tower.load()
     open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
     assert.equal(open.state, 'ended')
-    assert.equal(open.cause, 'cancelled', 'a catalog-confirmed disappearance resolves to cancelled')
+    assert.equal(open.cause, 'crash', 'a catalog-confirmed disappearance is a crash: the row vanished without a report')
     assert.equal(typeof open.endedAt, 'number')
     const deaths = state.messages.filter((entry) => entry.kind === 'agent-died')
     assert.equal(deaths.length, 1)
     assert.equal(deaths[0].to, 'tower')
     assert.equal(deaths[0].attemptId, attempt.attemptId)
-    assert.equal(deaths[0].cause, 'cancelled')
+    assert.equal(deaths[0].cause, 'crash', 'the tower message reports the vanished row as a crash, never cancelled')
 
     // Repeating the sweep is a no-op: the attempt is already closed.
     await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
@@ -870,6 +870,50 @@ test('#265: unknown stays open and one authoritative sweep resolves it to one me
     )
   } finally {
     removeTemp(root)
+  }
+})
+
+// #265 F1: a catalog-confirmed disappearance is the opposite of a cancellation.
+// `cancelled` means the caller cancelled; these rows vanished without a report,
+// so each one must resolve to `crash`. The table is data, not one example: every
+// gone state the catalog can prove has its own case.
+test('#265 F1: every catalog-confirmed disappearance resolves to crash', async () => {
+  const { ATTEMPT_ORPHAN_GRACE_MS, beginAttempt, reconcileAttempts } = await import('../app/attempts.js')
+  const cases = [
+    { label: 'stale', agentId: 'agent-live', rosterName: 'worker-m1', arrive: async (tower) => { await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} }) } },
+    { label: 'missing', agentId: 'agent-live', rosterName: 'worker-m1', arrive: async (tower) => { await tower.markMissing(['agent-live']); await reconcileAttempts(tower, { authoritative: true }) } },
+    { label: 'retired', agentId: 'agent-live', rosterName: 'worker-m1', arrive: async (tower) => { await tower.markRetired(['agent-live']); await reconcileAttempts(tower, { authoritative: true }) } },
+    { label: 'no roster row', agentId: 'agent-orphan', rosterName: 'worker-orphan', arrive: null },
+  ]
+  for (const expectation of cases) {
+    const { root, tower } = await seeded({ ageMs: 10 * MINUTE })
+    try {
+      const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: expectation.rosterName })
+      if (expectation.arrive) {
+        await expectation.arrive(tower)
+      } else {
+        // beginAttempt runs before reserveRoster, so only a record older than the
+        // orphan grace is evidence that no live writer is still between the two.
+        await writeRoster(tower, (_rows, state) => {
+          state.attempts.find((entry) => entry.attemptId === attempt.attemptId).startedAt = Date.now() - ATTEMPT_ORPHAN_GRACE_MS - 1
+        })
+        await reconcileAttempts(tower, { authoritative: true })
+      }
+      const state = await tower.load()
+      const ended = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+      assert.equal(ended.state, 'ended', `${expectation.label}: the open attempt is resolved`)
+      assert.equal(
+        ended.cause,
+        'crash',
+        `${expectation.label}: the row vanished without a report, so the ending is a crash, not a cancellation`,
+      )
+      assert.ok(ended.endedAt >= ended.startedAt, `${expectation.label}: the record says when it ended`)
+      const deaths = state.messages.filter((entry) => entry.kind === 'agent-died')
+      assert.equal(deaths.length, 1, `${expectation.label}: exactly one tower notification`)
+      assert.equal(deaths[0].cause, 'crash', `${expectation.label}: the notification carries the crash cause`)
+    } finally {
+      removeTemp(root)
+    }
   }
 })
 

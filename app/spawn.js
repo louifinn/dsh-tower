@@ -71,6 +71,11 @@ function rememberReservation(tower, input, reservationId) {
  * @returns {any | null}
  */
 function endAttemptForOutcome(state, input, entry, now) {
+  // #265 F3: a spawn that started a child but could not record it leaves the
+  // attempt open on purpose. The child is real and nobody observed it die, so
+  // the next authoritative observation classifies the ending; claiming one here
+  // would say the caller cancelled a child it never saw recorded.
+  if (input.leaveAttemptOpen === true) return null
   const attempt = findAttempt(state, {
     attemptId: input.attemptId,
     missionId: entry.missionId,

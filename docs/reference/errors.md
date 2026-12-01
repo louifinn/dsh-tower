@@ -112,9 +112,12 @@ The cause is stored on the attempt ledger (`state.attempts`) and on the roster r
 `failureReason`, and the closed vocabulary is: `report`, `crash`, `quota`, `timeout`, `cancelled`,
 `interrupted`, `provider`, `unknown` (`DEATH_CAUSES` in `domain/vocabulary.js`).
 
-Only `tower_interrupt` writes `interrupted`; a spawn refusal writes `cancelled`; a reaped stalled
-reservation writes `timeout`; a provider or quota failure writes `provider`/`quota`; a process
-that exited on its own without a report writes `crash`; a child that reported writes `report`.
+Only `tower_interrupt` writes `interrupted`; a refusal before activation returns writes `cancelled`,
+while a refusal after activation leaves the child started and the attempt open as `unknown`; a reaped stalled
+reservation writes `timeout`; a provider or quota failure writes `provider`/`quota`; a disappearance the
+catalog confirms — a retired, missing, stale or absent row — writes `crash`, because the row vanished
+without a report; a process that exited on its own without a report writes `crash`; a child that
+reported writes `report`.
 `unknown` is the one non-terminal member: it records that the cause could not be observed yet,
 leaves the attempt `started`, and must be resolved by the next authoritative observation. An
 attempt ending is written once, together with exactly one `agent-died` tower message; reporting the

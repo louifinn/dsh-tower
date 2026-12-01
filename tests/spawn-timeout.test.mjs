@@ -1140,3 +1140,146 @@ test('#265: a swallowed outcome error still leaves a terminal attempt and one me
     removeTemp(root)
   }
 })
+
+// #265 F2: the death record is the central promise of the attempt ledger, so a
+// failed write must leave a visible trace instead of vanishing into a bare catch.
+// The store here refuses every write after the caller gives up — the same shape as
+// a corrupt state file or a throttled lock — and the caller must still see the
+// cancellation it was owed, plus a pointer at the attempt that could not be closed.
+test('#265 F2: a failed attempt ledger write is visible and never masks the real error', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-ledger-failure-')
+  try {
+    await initPlan(repo)
+    writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 30000 } })
+    const { Tower: InjectedTower } = await import('../app/tower.js')
+    const { Tower } = await import('../host/tower.js')
+    const originalRecordSpawn = InjectedTower.prototype.recordSpawn
+    const originalWriteState = InjectedTower.prototype.writeState
+    const latch = phaseLatch()
+    let refuseWrites = false
+    // The record step parks until the caller gives up; from then on the store
+    // refuses the state write, exactly like a store that cannot be written.
+    InjectedTower.prototype.recordSpawn = async function gatedRecord() {
+      latch.seen()
+      await latch.hold
+      throw new Error('the roster record could not be written')
+    }
+    InjectedTower.prototype.writeState = async function refusingWrite(state, held) {
+      if (refuseWrites) throw new Error('the state write was refused: store is not writable')
+      return originalWriteState.call(this, state, held)
+    }
+    try {
+      const harness = makeHarness({ subagents: stuckSubagents() })
+      const controller = new AbortController()
+      const pending = spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' }, { signal: controller.signal })
+      await within(() => latch.entered, 20000)
+      controller.abort(new Error('the caller gave up while the spawn was recorded'))
+      refuseWrites = true
+      latch.open()
+      const error = await within(() => pending.catch((caught) => caught), 20000)
+      // (a) the real refusal still reaches the caller unchanged: the catalogued
+      // cancellation that names the phase, not a tool-internal ledger failure.
+      assert.equal(error.code, 'cancelled', `the real refusal survives (saw ${error.code})`)
+      assert.match(String(error.message), /tower_spawn was cancelled during pre-flight in phase record/)
+      assert.doesNotMatch(String(error.message), /store is not writable/, 'the ledger failure does not replace the real error')
+      // (c) the ledger failure rides on the refusal as a structured detail.
+      const failure = error.details?.ledgerFailure
+      assert.ok(failure, 'the refused spawn reports details.ledgerFailure')
+      assert.match(String(failure.attemptId), /^attempt-/, 'the ledger failure names the attempt')
+      assert.equal(failure.code, 'tool-internal', 'the ledger failure names the classified write error')
+
+      const tower = await Tower.open(repo)
+      const state = await tower.load()
+      const attempt = (state.attempts ?? []).find((entry) => entry.attemptId === failure.attemptId)
+      assert.ok(attempt, 'the attempt that could not be closed is still in the ledger')
+      assert.equal(attempt.state, 'started', 'the record could not be written, so the attempt stays visibly open')
+      // (b) the failed write leaves a trace the tower can find.
+      const activity = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity, 'utf8') : ''
+      assert.ok(
+        activity.includes(`attempt ledger write failed for ${attempt.attemptId} (worker-m1, unknown)`),
+        'the activity log names the attempt, the roster row and the cause whose write failed',
+      )
+      assert.match(activity, /store is not writable/, 'the activity line records the write failure itself')
+    } finally {
+      InjectedTower.prototype.recordSpawn = originalRecordSpawn
+      InjectedTower.prototype.writeState = originalWriteState
+    }
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #265 F3: a refusal after `startActivation` is not a cancellation. The child was
+// started, the spawn could not record it, and nobody observed it die — so the
+// attempt stays open as an `unknown` observation for the next authoritative sweep,
+// and the caller is told to look at the roster before reusing the name.
+test('#265 F3: a post-activation refusal keeps the attempt open and says the child was not recorded', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-post-activation-')
+  try {
+    await initPlan(repo)
+    writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 30000 } })
+    const { Tower: InjectedTower } = await import('../app/tower.js')
+    const { Tower } = await import('../host/tower.js')
+    const original = InjectedTower.prototype.recordSpawn
+    const latch = phaseLatch()
+    // The child starts, then the record write fails. This is the F3 window: an
+    // activation that outlived its record, refused while the row is still only a
+    // reservation and no roster row names the child.
+    InjectedTower.prototype.recordSpawn = async function failedRecord() {
+      latch.seen()
+      await latch.hold
+      throw new Error('the roster record could not be written')
+    }
+    try {
+      const harness = makeHarness({ subagents: stuckSubagents() })
+      const controller = new AbortController()
+      const pending = spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' }, { signal: controller.signal })
+      await within(() => latch.entered, 20000)
+      controller.abort(new Error('the caller gave up while the spawn was recorded'))
+      latch.open()
+      const error = await within(() => pending.catch((caught) => caught), 20000)
+      assert.ok(error instanceof Error, 'the refused spawn rejects instead of hanging')
+      const message = String(error.message)
+      assert.match(message, /started but not recorded/, 'the message says the child was started but not recorded')
+      assert.match(message, /may still be running/, 'the message says the child may still be running')
+      assert.match(message, /tower_inspect/, 'the message tells the caller to check the roster')
+      assert.match(message, /before spawning a replacement with the same name/, 'the message refuses a blind replacement')
+      assert.equal(error.details?.agent?.agentId, 'child-new', 'the refusal details carry the started agent id')
+      assert.equal(typeof error.details?.attemptId, 'string', 'the refusal details name the open attempt')
+
+      const tower = await Tower.open(repo)
+      let state = await tower.load()
+      const attempt = (state.attempts ?? []).find((entry) => entry.rosterName === 'worker-m1')
+      assert.ok(attempt, 'the started attempt is recorded')
+      assert.equal(attempt.attemptId, error.details.attemptId, 'the refusal points at the attempt it left open')
+      assert.equal(attempt.state, 'started', 'nobody observed the child die, so the attempt stays open')
+      assert.equal(attempt.cause, null, 'the attempt has no terminal cause yet')
+      assert.equal(
+        attempt.message,
+        'spawn failed after activation child-new; the child may still be running',
+        'the open record says what happened without claiming an ending',
+      )
+
+      const row = (state.roster ?? []).find((entry) => entry.name === 'worker-m1')
+      assert.ok(row, 'the reservation row records the failed spawn')
+      assert.equal(row.state, 'failed')
+      assert.match(String(row.failureReason), /spawn failed after activation child-new/)
+
+      // The next authoritative observation is what classifies the open attempt.
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
+      state = await tower.load()
+      const ended = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+      assert.equal(ended.state, 'ended', 'the next authoritative observation resolves the open attempt')
+      assert.equal(ended.cause, 'crash', 'the started-but-unrecorded child ended without a report')
+      const deaths = (state.messages ?? []).filter(
+        (entry) => entry.kind === 'agent-died' && entry.attemptId === attempt.attemptId,
+      )
+      assert.equal(deaths.length, 1, 'exactly one death notification for the resolved attempt')
+    } finally {
+      InjectedTower.prototype.recordSpawn = original
+    }
+  } finally {
+    removeTemp(root)
+  }
+})

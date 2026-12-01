@@ -281,8 +281,8 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 每一种结束都通过同一个封闭词表分类：`report`（子代理完成或报告）、`crash`、`quota`、`timeout`、
 `cancelled`、`interrupted`、`provider` 或 `unknown`。只有 `tower_interrupt` 可以写入
 `interrupted`。`unknown` 永远不是终态：它记录此刻无法观测到死因，并让尝试保持 `started`，下一次
-**权威**观测必须把它解析成具体死因（目录确认消失解析为 `cancelled`，行已 inactive 解析为
-`report`，被回收的停滞预留解析为 `timeout`）。这就是把 #241 的规则用到死亡上——未知观测绝不变成
+**权威**观测必须把它解析成具体死因（目录确认消失解析为 `crash`——行在没有报告的情况下消失——行已
+inactive 解析为 `report`，被回收的停滞预留解析为 `timeout`）。这就是把 #241 的规则用到死亡上——未知观测绝不变成
 状态事实。
 
 死亡只写一次，且只由一个写入者在同一个 state 锁下完成：尝试结束、roster 状态转换（`failed`；蓄意

@@ -436,7 +436,11 @@ export function resolveObservedAttempts(state, input = {}) {
  * @returns {string | null} the cause the roster state proves, if any
  */
 function disappearanceCause(row) {
-  if (!row) return DEATH_CAUSE.cancelled
+  // A catalog-confirmed disappearance is the opposite of a cancellation: the
+  // caller did not cancel, the child vanished without telling anyone. `cancelled`
+  // is therefore reachable only from the cancel/refusal paths
+  // (`deathCauseForError`, `deathCauseForOutcome` detail keywords).
+  if (!row) return DEATH_CAUSE.crash
   switch (row.state) {
     case ROSTER_STATE.inactive:
       return DEATH_CAUSE.report
@@ -444,13 +448,9 @@ function disappearanceCause(row) {
       return DEATH_CAUSE.interrupted
     case ROSTER_STATE.failed:
       return DEATH_CAUSE.crash
-    case ROSTER_STATE.retired:
-    case ROSTER_STATE.missing:
-    case ROSTER_STATE.stale:
-      return DEATH_CAUSE.cancelled
     default:
       // reserved/active rows are still owned: a catalog miss is not yet a death.
-      return ROSTER_GONE_STATES.includes(row.state) ? DEATH_CAUSE.cancelled : null
+      return ROSTER_GONE_STATES.includes(row.state) ? DEATH_CAUSE.crash : null
   }
 }
 

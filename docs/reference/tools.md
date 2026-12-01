@@ -327,8 +327,9 @@ finished or reported), `crash`, `quota`, `timeout`, `cancelled`, `interrupted`,
 `provider`, or `unknown`. Only `tower_interrupt` may write `interrupted`.
 `unknown` is never terminal: it records that the cause could not be observed yet
 and leaves the attempt `started`, and the next **authoritative** observation must
-resolve it to a concrete cause (a catalog-confirmed absence is `cancelled`, an
-inactive row is `report`, a reaped stalled reservation is `timeout`). That is the
+resolve it to a concrete cause (a catalog-confirmed disappearance is `crash` — the
+row vanished without a report — an inactive row is `report`, a reaped stalled
+reservation is `timeout`). That is the
 #241 rule applied to deaths — an unknown observation never becomes a state fact.
 
 A death is written once, under one state lock, by one writer: the attempt's end,

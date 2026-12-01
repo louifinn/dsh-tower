@@ -314,24 +314,93 @@ export async function provisionRefusalSafe(tower, input) {
  * `recordAttemptDeath` is idempotent by attemptId, so calling it after a
  * successful outcome is a no-op; calling it after a swallowed failure is the
  * guarantee that the child's ending still leaves a durable record.
+ *
+ * #265 F2: a failed ledger write must not be silent. This runs inside refusal
+ * paths, so it never throws and never masks the real error; instead it appends
+ * one activity row naming the attempt, the roster row, the cause and the write
+ * failure, and attaches `details.ledgerFailure` to the error the caller is
+ * already throwing (when there is one).
  * @param {any} tower
  * @param {any} attempt
  * @param {string} cause
  * @param {unknown} message
  * @param {string} lastEvent
  * @param {boolean} [resume]
+ * @param {any} [thrown] the error the caller is already throwing, if any
+ * @returns {Promise<null | { attemptId: string, code: string }>}
  */
-async function closeAttempt(tower, attempt, cause, message, lastEvent, resume) {
-  if (!attempt) return
+async function closeAttempt(tower, attempt, cause, message, lastEvent, resume, thrown) {
+  if (!attempt) return null
   const raw = /** @type {any} */ (message)?.message ?? message
   const detail = String(raw ?? '').slice(0, 1000)
-  await recordAttemptDeath(tower, {
-    attemptId: attempt.attemptId,
-    cause,
-    message: detail.length > 0 ? detail : undefined,
-    lastEvent,
-    resume,
-  }).catch(() => {})
+  try {
+    await recordAttemptDeath(tower, {
+      attemptId: attempt.attemptId,
+      cause,
+      message: detail.length > 0 ? detail : undefined,
+      lastEvent,
+      resume,
+    })
+    return null
+  } catch (error) {
+    const code = String(classifyError(error).code ?? 'tool-internal')
+    // The ledger write failed, so the activity log is the only place the
+    // ending survives. The append itself is best effort: a store that cannot
+    // write the state may not be able to append either, and throwing from here
+    // would mask the error the caller is about to throw.
+    await tower
+      .appendActivity({
+        at: Date.now(),
+        type: 'roster',
+        missionId: attempt.missionId,
+        text: `attempt ledger write failed for ${attempt.attemptId} (${attempt.rosterName}, ${cause}): ${String(
+          /** @type {any} */ (error)?.message ?? error,
+        ).slice(0, 300)}`,
+      })
+      .catch(() => {})
+    const failure = { attemptId: String(attempt.attemptId), code }
+    if (thrown !== null && thrown !== undefined && (typeof thrown === 'object' || typeof thrown === 'function')) {
+      const target = /** @type {any} */ (thrown)
+      const current = target.details
+      target.details = {
+        ...(current && typeof current === 'object' ? current : {}),
+        ledgerFailure: failure,
+      }
+    }
+    return failure
+  }
+}
+
+/**
+ * #265 F3: a refusal that lands after `startActivation` must not describe a
+ * cancellation the caller never made. The child is real — it was started — but
+ * the spawn never recorded it, so the message and the recovery action both say
+ * that, and the caller is told to look before reusing the name: a replacement
+ * spawned under the same name would collide with a child that may still run.
+ * @param {any} refusal
+ * @param {any} attempt
+ * @param {string} agentId
+ */
+function describeUnrecordedChild(refusal, attempt, agentId) {
+  const fact = `spawn failed after activation ${agentId}: the child was started but not recorded and may still be running`
+  const nextAction = `${fact}; check the roster with tower_inspect before spawning a replacement with the same name`
+  const message = String(refusal.message ?? refusal)
+  // The constructor rendered the catalogue's default nextAction as a trailing
+  // " — next: …" sentence; the started-but-unrecorded recovery step replaces it.
+  const suffixAt = message.lastIndexOf(' — next: ')
+  const head = suffixAt >= 0 ? message.slice(0, suffixAt) : message
+  refusal.message = `${head}; ${nextAction}`
+  refusal.nextAction = nextAction
+  const previous = refusal.details && typeof refusal.details === 'object' ? refusal.details : {}
+  const agent = previous.agent && typeof previous.agent === 'object'
+    ? { ...previous.agent, agentId }
+    : { name: attempt?.rosterName ?? null, agentId }
+  refusal.details = {
+    ...previous,
+    agent,
+    attemptId: attempt?.attemptId ?? null,
+    nextAction,
+  }
 }
 
 /**
@@ -459,18 +528,27 @@ export async function activateAndRecordSpawn(input) {
           missionId: mission.id,
           name,
           state: SPAWN_OUTCOME.failed,
-          cause: DEATH_CAUSE.cancelled,
-          attemptId: attempt?.attemptId,
-          detail: `spawn failed after activation ${agentId}: ${String(refusal.message ?? refusal).slice(0, 300)}`,
+          // #265 F3: the child was started, so this refusal is not a
+          // cancellation. The roster still records that the spawn failed, but
+          // the attempt stays open: nobody observed the child die, and the next
+          // authoritative observation classifies it (report/crash/interrupted).
+          leaveAttemptOpen: true,
+          detail: `spawn failed after activation ${agentId} and could not be recorded: ${String(
+            refusal.message ?? refusal,
+          ).slice(0, 240)}`,
         })
         .catch(() => {})
+      const startedButUnrecorded = `spawn failed after activation ${agentId}; the child may still be running`
       await closeAttempt(
         tower,
         attempt,
-        DEATH_CAUSE.cancelled,
-        refusal,
+        DEATH_CAUSE.unknown,
+        startedButUnrecorded,
         'refused after activation',
+        true,
+        refusal,
       )
+      describeUnrecordedChild(refusal, attempt, agentId)
       if (review) {
         await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
       }
@@ -494,6 +572,7 @@ export async function activateAndRecordSpawn(input) {
         refusal,
         'refused before activation returned',
         false,
+        refusal,
       )
       // #237 R3 P1: the rollback released the reservation, so a row-based
       // cleanup would find nothing and leak the checkout.
@@ -521,6 +600,8 @@ export async function activateAndRecordSpawn(input) {
       cause,
       error,
       agentId ? 'activation failed after the child started' : 'activation failed before the child started',
+      undefined,
+      error,
     )
     // A failed review spawn must not leak its detached evidence checkout.
     await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
