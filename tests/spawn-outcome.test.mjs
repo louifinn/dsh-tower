@@ -10,6 +10,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { ROSTER_STATES } from '../domain/vocabulary.js'
+import {
+  ATTEMPT_STATES,
+  DEATH_CAUSES,
+  TERMINAL_DEATH_CAUSES,
+  isDeathCause,
+  isTerminalDeathCause,
+} from '../domain/vocabulary.js'
 
 /** A minimal active roster row. */
 function fixture(overrides = {}) {
@@ -108,4 +115,32 @@ test('every roster writer emits only vocabulary states', async () => {
   const swept = fixture({ spawnedAt: 1 })
   roster.sweepRosterState([swept], { activity: {}, staleMs: 1, authoritative: true, residue: {} }, 100)
   assert.ok(ROSTER_STATES.includes(swept.state))
+})
+
+// #265: the death-cause vocabulary is the other closed set. `unknown` is an
+// observation, not an ending: it may be stored on an open attempt but never
+// accepted as a terminal cause.
+test('#265: DEATH_CAUSES is a closed vocabulary and unknown is never terminal', () => {
+  assert.deepEqual(DEATH_CAUSES, [
+    'report',
+    'crash',
+    'quota',
+    'timeout',
+    'cancelled',
+    'interrupted',
+    'provider',
+    'unknown',
+  ])
+  assert.deepEqual(
+    TERMINAL_DEATH_CAUSES,
+    ['report', 'crash', 'quota', 'timeout', 'cancelled', 'interrupted', 'provider'],
+    'unknown is pending, never an ending',
+  )
+  assert.deepEqual(ATTEMPT_STATES, ['started', 'ended'])
+  assert.equal(isDeathCause('provider'), true)
+  assert.equal(isDeathCause('unknown'), true)
+  assert.equal(isDeathCause('paused'), false)
+  assert.equal(isTerminalDeathCause('unknown'), false)
+  assert.equal(isTerminalDeathCause('report'), true)
+  assert.equal(isTerminalDeathCause(undefined), false)
 })

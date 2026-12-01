@@ -27,6 +27,7 @@ adapters/verify.js
 adapters/workspaceLock.js
 adapters/worktreeOwnership.js
 app/archive.js
+app/attempts.js
 app/batch.js
 app/board.js
 app/briefing.js

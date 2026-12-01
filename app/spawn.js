@@ -10,8 +10,14 @@ import {
 } from '../domain/collab/spawn.js'
 import { validateState } from '../domain/state.js'
 import { shapeFor } from '../domain/shapes/index.js'
-import { ROSTER_ACTIVITY, ROSTER_STATE, isRunningActivity } from '../domain/vocabulary.js'
+import { ATTEMPT_STATE, DEATH_CAUSE, ROSTER_ACTIVITY, ROSTER_STATE, isRunningActivity } from '../domain/vocabulary.js'
 import { setRosterState } from '../domain/collab/roster.js'
+import {
+  attachAttemptChild,
+  deathCauseForOutcome,
+  endAttemptInState,
+  findAttempt,
+} from './attempts.js'
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
@@ -53,6 +59,72 @@ function rememberReservation(tower, input, reservationId) {
   tokens.set(reservationKey(input), reservationId)
 }
 
+/**
+ * #265: close the attempt an outcome ends, on the caller's already-loaded state
+ * document. The attempt is looked up by its id when the dispatch pinned one, and
+ * otherwise by the row identity, so a delayed outcome still closes the record it
+ * belongs to. Only an open record is touched: a duplicate outcome is a no-op.
+ * @param {any} state
+ * @param {any} input
+ * @param {any} entry
+ * @param {number} now
+ * @returns {any | null}
+ */
+function endAttemptForOutcome(state, input, entry, now) {
+  // #265 F3: a spawn that started a child but could not record it leaves the
+  // attempt open on purpose. The child is real and nobody observed it die, so
+  // the next authoritative observation classifies the ending; claiming one here
+  // would say the caller cancelled a child it never saw recorded.
+  if (input.leaveAttemptOpen === true) return null
+  const attempt = findAttempt(state, {
+    attemptId: input.attemptId,
+    missionId: entry.missionId,
+    rosterName: entry.name,
+    agentId: entry.agentId,
+  })
+  if (!attempt || attempt.state !== ATTEMPT_STATE.started) return null
+  return endAttemptInState(
+    state,
+    attempt,
+    {
+      cause: input.cause ?? deathCauseForOutcome(input),
+      detail: input.detail,
+      lastEvent: `spawn outcome: ${String(input.state ?? 'failed')}`,
+      resume: input.resume,
+    },
+    now,
+  )
+}
+
+/**
+ * #265: a deliberate tower_interrupt is the only writer allowed to record the
+ * `interrupted` ending, so it closes the open attempt with that cause.
+ * @param {any} state
+ * @param {any} input
+ * @param {any} entry
+ * @param {number} now
+ * @returns {any | null}
+ */
+function endAttemptForInterrupt(state, input, entry, now) {
+  const attempt = findAttempt(state, {
+    missionId: entry.missionId,
+    rosterName: entry.name,
+    agentId: entry.agentId,
+  })
+  if (!attempt || attempt.state !== ATTEMPT_STATE.started) return null
+  return endAttemptInState(
+    state,
+    attempt,
+    {
+      cause: DEATH_CAUSE.interrupted,
+      message: input.reason ?? 'interrupted by tower',
+      detail: entry.outcome,
+      lastEvent: 'tower_interrupt',
+    },
+    now,
+  )
+}
+
 /** Record that a spawned agent failed or went idle, so roster state is truthful. */
 export async function recordSpawnOutcome(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
@@ -75,6 +147,7 @@ export async function recordSpawnOutcome(tower, input) {
       return null
     }
     applySpawnOutcome(entry, input, now)
+    endAttemptForOutcome(state, input, entry, now)
     state.revision += 1
     // #211: a per-row stamp lets tower_inspect status sinceRevision return only
     // rows written after the caller's last read.
@@ -104,6 +177,7 @@ export async function recordInterrupt(tower, input) {
     if (!entry) fail(`unknown roster agent "${input.name ?? input.agentId}"`)
     const now = Date.now()
     applyInterrupt(entry, input, now)
+    endAttemptForInterrupt(state, input, entry, now)
     state.revision += 1
     entry.revision = state.revision
     state.updatedAt = now
@@ -512,6 +586,13 @@ export async function recordSpawn(tower, input) {
       spawnTip,
       maxLiveWorkers: tower.config.spawn.maxLiveWorkers,
       now,
+    })
+    // #265: the same lock attaches the child id to the attempt started before
+    // activation, so the ledger and the row name the same agent.
+    attachAttemptChild(state, {
+      missionId: input.missionId,
+      rosterName: input.name,
+      agentId: String(input.agentId),
     })
     mission.updatedAt = now
     // #231/#232: a successor spawn must carry what the dead predecessor left

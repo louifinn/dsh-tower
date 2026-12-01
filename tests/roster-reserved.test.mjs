@@ -23,7 +23,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
 import { defaultDeps } from '../adapters/default.js'
 import { precheckWorkerOwnership } from '../app/spawn-prechecks.js'
-import { STALLED_RESERVATION_GRACE_MS, reviveStaleSelfReporter } from '../app/roster.js'
+import { STALLED_RESERVATION_GRACE_MS, reapStalledReservations, reviveStaleSelfReporter } from '../app/roster.js'
 import { runAdoptView } from '../tools/views/adopt.js'
 import { runRosterView } from '../tools/views/roster.js'
 import { buildSpawnBriefing } from '../app/spawn-support.js'
@@ -743,6 +743,42 @@ test('#204 adopt degrades one unreadable worktree to unknown without failing', a
     assert.equal(result.missions[0].class, 'unknown')
     assert.equal(result.missions[0].worktreePath, worktreePath)
     assert.match(result.missions[0].suggestedAction, /probe exploded|manually/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #265: a reservation the dispatch abandoned before activation returned is a
+// pre-flight timeout, not a silent disappearance. Reaping it must end the open
+// attempt with cause `timeout` and notify the tower once.
+test('#265: reaping a stalled reservation ends its open attempt as a timeout', async () => {
+  const { root, tower } = await seeded()
+  try {
+    const { beginAttempt } = await import('../app/attempts.js')
+    const attempt = await beginAttempt(tower, {
+      missionId: 'M1',
+      rosterName: 'worker-m1',
+      lastEvent: 'activation requested',
+    })
+    await reserveOrphan(tower)
+    const result = await reapStalledReservations(tower)
+    assert.deepEqual(result.reaped.map((entry) => entry.name), ['worker-m1'], 'the stalled reservation is reaped')
+    assert.deepEqual(result.attempts, [attempt.attemptId], 'the reap reports the attempt it closed')
+
+    const state = await tower.load()
+    const ended = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(ended.state, 'ended')
+    assert.equal(ended.cause, 'timeout', 'a reaped reservation is a timeout, never unknown')
+    const deaths = (state.messages ?? []).filter((message) => message.kind === 'agent-died')
+    assert.equal(deaths.length, 1)
+    assert.equal(deaths[0].to, 'tower')
+    assert.equal(deaths[0].attemptId, attempt.attemptId)
+    assert.equal(deaths[0].cause, 'timeout')
+    assert.equal(
+      (state.roster ?? []).some((entry) => entry.name === 'worker-m1'),
+      false,
+      'the reap still frees the name for a retry',
+    )
   } finally {
     removeTemp(root)
   }

@@ -193,6 +193,46 @@ export function isRunningActivity(activity) {
 export const SPAWN_OUTCOME = Object.freeze({ failed: 'failed', inactive: 'inactive' })
 export const STOP_REASON = Object.freeze({ completed: 'completed' })
 
+// #265: every way an attempt can end. `report` is the ordinary ending (the
+// child reported back, whether or not the work succeeded); `interrupted` is
+// written only by a deliberate tower_interrupt; `unknown` records that an
+// ending was observed without a classifiable cause and is NEVER terminal — the
+// next authoritative observation must resolve it to one of the other members
+// (the #241 lesson: never store a non-state in a state field).
+export const DEATH_CAUSE = Object.freeze({
+  report: 'report',
+  crash: 'crash',
+  quota: 'quota',
+  timeout: 'timeout',
+  cancelled: 'cancelled',
+  interrupted: 'interrupted',
+  provider: 'provider',
+  unknown: 'unknown',
+})
+/** @type {readonly string[]} */
+export const DEATH_CAUSES = Object.freeze(Object.values(DEATH_CAUSE))
+/** Every cause that may close an attempt. `unknown` is deliberately absent. */
+/** @type {readonly string[]} */
+export const TERMINAL_DEATH_CAUSES = Object.freeze(
+  DEATH_CAUSES.filter((cause) => cause !== DEATH_CAUSE.unknown),
+)
+
+/** @param {unknown} cause */
+export function isDeathCause(cause) {
+  return typeof cause === 'string' && DEATH_CAUSES.includes(cause)
+}
+
+/** @param {unknown} cause */
+export function isTerminalDeathCause(cause) {
+  return typeof cause === 'string' && TERMINAL_DEATH_CAUSES.includes(cause)
+}
+
+// Attempt lifecycle (#265): a record stays `started` until a terminal cause
+// closes it. `started` is the durability guarantee written before activation.
+export const ATTEMPT_STATE = Object.freeze({ started: 'started', ended: 'ended' })
+/** @type {readonly string[]} */
+export const ATTEMPT_STATES = Object.freeze(Object.values(ATTEMPT_STATE))
+
 /** @param {string | null | undefined} reason */
 export function isCompletedStopReason(reason) {
   return reason === STOP_REASON.completed

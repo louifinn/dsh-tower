@@ -7,6 +7,7 @@ import { TowerToolError } from '../errors.js'
 import { ROSTER_INACTIVE_STATES } from '../roster.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
 import { isAcceptanceRecord } from '../shapes/artifact.js'
+import { ATTEMPT_STATES, isTerminalDeathCause } from '../vocabulary.js'
 import { WORKTREE_LINK_NUMBER_FIELDS, WORKTREE_LINK_STRING_FIELDS, WORKTREE_NUMBER_FIELDS, WORKTREE_STRING_FIELDS } from './schema.js'
 
 /** @typedef {import('../../types/index.js').TowerState} TowerState */
@@ -231,6 +232,50 @@ export function assertStateSemantics(state, where) {
     for (const message of record.messages) {
       if (ids.has(message.id)) fail(`duplicate message id ${message.id}${where}`)
       ids.add(message.id)
+    }
+  }
+  // #265: the attempt ledger is the durable answer to "what happened to this
+  // child". An open record may not carry a terminal field, and a closed record
+  // may only carry a terminal cause: `unknown` is the pending value and must be
+  // resolved by the next authoritative observation, never stored as an ending.
+  if (record.attempts !== undefined) {
+    const ids = new Set()
+    for (const attempt of record.attempts) {
+      const id = typeof attempt?.attemptId === 'string' ? attempt.attemptId : ''
+      if (id.length === 0) fail(`invalid attempt entry${where}`)
+      if (ids.has(id)) fail(`duplicate attempt id ${id}${where}`)
+      ids.add(id)
+      if (typeof attempt.missionId !== 'string' || attempt.missionId.length === 0) {
+        fail(`attempt ${id} has no missionId${where}`)
+      }
+      if (typeof attempt.rosterName !== 'string' || attempt.rosterName.length === 0) {
+        fail(`attempt ${id} has no rosterName${where}`)
+      }
+      if (typeof attempt.startedAt !== 'number' || !Number.isFinite(attempt.startedAt)) {
+        fail(`attempt ${id} has invalid startedAt${where}`)
+      }
+      if (attempt.agentId !== undefined && attempt.agentId !== null && typeof attempt.agentId !== 'string') {
+        fail(`attempt ${id} has invalid agentId${where}`)
+      }
+      if (!ATTEMPT_STATES.includes(attempt.state)) {
+        fail(`attempt ${id} has unknown state ${String(attempt.state)}${where}`)
+      }
+      if (attempt.state === 'started') {
+        if (attempt.endedAt !== undefined && attempt.endedAt !== null) {
+          fail(`attempt ${id} is started but records endedAt${where}`)
+        }
+        if (attempt.cause !== undefined && attempt.cause !== null) {
+          fail(`attempt ${id} is started but records cause ${attempt.cause}${where}`)
+        }
+        continue
+      }
+      if (typeof attempt.endedAt !== 'number' || !Number.isFinite(attempt.endedAt)) {
+        fail(`attempt ${id} ended without endedAt${where}`)
+      }
+      if (attempt.endedAt < attempt.startedAt) fail(`attempt ${id} ended before it started${where}`)
+      if (!isTerminalDeathCause(attempt.cause)) {
+        fail(`attempt ${id} ended with non-terminal cause ${String(attempt.cause)}${where}`)
+      }
     }
   }
   if (record.findings !== undefined) {
