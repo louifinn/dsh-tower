@@ -141,7 +141,6 @@ export async function beginAttempt(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const attempts = attemptsOf(state)
-    pruneAttempts(attempts)
     const now = Date.now()
     const record = {
       attemptId: `attempt-${globalThis.crypto.randomUUID()}`,
@@ -159,6 +158,10 @@ export async function beginAttempt(tower, input) {
       checkpointId: text(input.checkpointId, FIELD_MAX),
     }
     attempts.push(record)
+    // #265 R246 F2: prune after the push, or the ledger sits at cap + 1
+    // forever. The prune never evicts a `started` record, so the record just
+    // written (and any in-flight one) survives.
+    pruneAttempts(attempts)
     state.revision += 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
@@ -340,6 +343,14 @@ export async function recordAttemptDeath(tower, input = {}) {
     const state = await tower.load()
     const attempt = findAttempt(state, input)
     if (!attempt) return { recorded: false, reason: 'unknown-attempt', attempt: null, message: null }
+    // #265 R246 F1: the refusal after activation knows the child id, but the
+    // failing `recordSpawn` never attached it, so the running-child guard had no
+    // id to look up. Persist it here: it is the difference between "a child we
+    // know about may still be running" and a bare `failed` row.
+    if (!attempt.agentId) {
+      const agentId = text(input.agentId, FIELD_MAX)
+      if (agentId) attempt.agentId = agentId
+    }
     const now = Date.now()
     if (!isOpenAttempt(attempt)) {
       // Idempotency by attemptId: the record is already closed, so no second

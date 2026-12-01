@@ -327,9 +327,10 @@ export async function provisionRefusalSafe(tower, input) {
  * @param {string} lastEvent
  * @param {boolean} [resume]
  * @param {any} [thrown] the error the caller is already throwing, if any
+ * @param {string} [agentId] the child this attempt started, when the caller knows it
  * @returns {Promise<null | { attemptId: string, code: string }>}
  */
-async function closeAttempt(tower, attempt, cause, message, lastEvent, resume, thrown) {
+async function closeAttempt(tower, attempt, cause, message, lastEvent, resume, thrown, agentId) {
   if (!attempt) return null
   const raw = /** @type {any} */ (message)?.message ?? message
   const detail = String(raw ?? '').slice(0, 1000)
@@ -340,6 +341,7 @@ async function closeAttempt(tower, attempt, cause, message, lastEvent, resume, t
       message: detail.length > 0 ? detail : undefined,
       lastEvent,
       resume,
+      agentId,
     })
     return null
   } catch (error) {
@@ -547,6 +549,7 @@ export async function activateAndRecordSpawn(input) {
         'refused after activation',
         true,
         refusal,
+        agentId,
       )
       describeUnrecordedChild(refusal, attempt, agentId)
       if (review) {

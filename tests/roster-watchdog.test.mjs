@@ -924,6 +924,58 @@ test('#265 F3: a catalog that still reports the child running keeps the attempt 
   }
 })
 
+// #265 R246 F2: the cap counts the record just written. Pruning before the push
+// left the ledger at cap + 1 forever, and nothing verified the guarantee that a
+// `started` record (the only evidence of an in-flight attempt) is never evicted.
+test('#265 R246: the ledger caps at 500 after the push and never evicts a started record', async () => {
+  const { ATTEMPT_HISTORY_LIMIT, beginAttempt } = await import('../app/attempts.js')
+  const { root, tower } = await seeded()
+  try {
+    const endedRecord = (index) => ({
+      attemptId: `attempt-old-${index}`,
+      missionId: 'M1',
+      rosterName: 'worker-m1',
+      agentId: null,
+      startedAt: 1000 + index,
+      endedAt: 2000 + index,
+      state: 'ended',
+      cause: 'crash',
+      code: null,
+      signal: null,
+      message: null,
+      lastEvent: 'seeded',
+      checkpointId: null,
+    })
+    // A full ledger, plus one attempt that is still in flight and must survive.
+    await writeRoster(tower, (_rows, state) => {
+      state.attempts = Array.from({ length: ATTEMPT_HISTORY_LIMIT }, (_, index) => endedRecord(index))
+      state.attempts.unshift({
+        ...endedRecord(-1),
+        attemptId: 'attempt-live',
+        startedAt: 1,
+        endedAt: null,
+        state: 'started',
+        cause: null,
+      })
+    })
+    assert.equal((await tower.load()).attempts.length, ATTEMPT_HISTORY_LIMIT + 1, 'the seeded ledger is over the cap')
+
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m2' })
+    const state = await tower.load()
+    assert.equal(state.attempts.length, ATTEMPT_HISTORY_LIMIT, 'the cap holds after the push, not cap + 1')
+    assert.ok(
+      state.attempts.some((entry) => entry.attemptId === attempt.attemptId),
+      'the record just written survives the prune',
+    )
+    assert.ok(
+      state.attempts.some((entry) => entry.attemptId === 'attempt-live'),
+      'a started record is never evicted, however old it is',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
 // #265 F1: a catalog-confirmed disappearance is the opposite of a cancellation.
 // `cancelled` means the caller cancelled; these rows vanished without a report,
 // so each one must resolve to `crash`. The table is data, not one example: every

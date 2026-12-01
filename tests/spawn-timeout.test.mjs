@@ -1253,6 +1253,11 @@ test('#265 F3: a post-activation refusal keeps the attempt open and says the chi
       assert.ok(attempt, 'the started attempt is recorded')
       assert.equal(attempt.attemptId, error.details.attemptId, 'the refusal points at the attempt it left open')
       assert.equal(attempt.state, 'started', 'nobody observed the child die, so the attempt stays open')
+      assert.equal(
+        attempt.agentId,
+        'child-new',
+        'the started child id is persisted, so a child that is still running can be recognised',
+      )
       assert.equal(attempt.cause, null, 'the attempt has no terminal cause yet')
       assert.equal(
         attempt.message,
@@ -1267,6 +1272,21 @@ test('#265 F3: a post-activation refusal keeps the attempt open and says the chi
 
       // The next authoritative observation is what classifies the open attempt.
       await new Promise((resolve) => setTimeout(resolve, 10))
+      // #265 R246 F1: the real refusal shape now carries the child id, so an
+      // authoritative catalog that still reports the child running must keep the
+      // attempt open instead of announcing a crash for a live child.
+      await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: { 'child-new': 'running' } })
+      state = await tower.load()
+      const stillOpen = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+      assert.equal(stillOpen.state, 'started', 'a catalog that still reports the child running keeps it open')
+      assert.equal(stillOpen.cause, null, 'a live child has no cause')
+      assert.equal(
+        (state.messages ?? []).filter((entry) => entry.kind === 'agent-died').length,
+        0,
+        'no death is announced while the child is still running',
+      )
+
+      // Once the catalog no longer reports it running, the attempt settles.
       await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
       state = await tower.load()
       const ended = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
