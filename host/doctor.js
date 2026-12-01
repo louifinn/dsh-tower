@@ -16,6 +16,7 @@ import { isTerminal } from '../domain/shapes/index.js'
 import { hasTestReceipts } from '../domain/evidence.js'
 import { configSurface } from '../domain/config/schema.js'
 import { reviewPolicyView, reviewRequired } from '../domain/integration/review.js'
+import { rosterDoctorFacts } from '../domain/integration/liveness.js'
 import { parseBaseline, surfaceLine, SURFACE_BASELINE_FILE } from '../domain/surface.js'
 import { assessHostVersion, diagnoseHostVersion, readCompatibility, resolveHostVersion } from './compatibility.js'
 import { worktreeLinkIssue, worktreeLinksCheck } from './doctor-links.js'
@@ -530,12 +531,10 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
       )
     }
 
-    const live = (state.roster ?? []).filter((entry) => !['retired', 'failed', 'interrupted', 'missing', 'stale', 'inactive'].includes(entry.state))
-    checks.push(
-      live.length > 0
-        ? check('roster', 'pass', `${live.length} live roster entr${live.length === 1 ? 'y' : 'ies'}`)
-        : check('roster', 'pass', 'no live workers'),
-    )
+    // #265/#287: the roster count and the unhandled-death warning share one
+    // liveness policy, derived in domain/integration/liveness.js.
+    const { live, checks: rosterChecks } = rosterDoctorFacts(state)
+    checks.push(...rosterChecks)
 
     // #182: a terminal mission whose checkout is still on disk and whose agent
     // is gone is waiting for teardown. The roster approximation is deliberate:

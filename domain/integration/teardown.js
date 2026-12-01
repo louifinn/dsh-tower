@@ -2,7 +2,7 @@
 // prepared candidate. Worktree ownership checks and git removals stay in
 // app/teardown.js.
 // @ts-check
-import { liveAgentEvidence } from './liveness.js'
+import { livenessKeepEvidence } from './liveness.js'
 
 /** @typedef {import('../../types/index.js').Mission} Mission */
 /** @typedef {import('../../types/index.js').TowerState} TowerState */
@@ -112,9 +112,9 @@ export function revalidateTeardownCandidate(state, candidate, observation = {}) 
     return { ok: false, reason: 'worktree path changed during teardown' }
   }
   if (!['merged', 'abandoned'].includes(record.status)) return { ok: false, reason: `mission is ${record.status}` }
-  // #242: the same evidence rule as the precheck — an unreadable or missing
-  // catalog read keeps a live-looking roster row's checkout.
-  const live = liveAgentEvidence(state, record.id, observation)
+  // #242/#287: only `gone` authorizes removal. `live`, `quiet` and `unknown`
+  // all keep the checkout, and each keep reason names the verdict.
+  const live = livenessKeepEvidence(state, record.id, observation)
   if (live) return { ok: false, reason: live.reason }
   return { ok: true, mission: /** @type {Mission} */ (mission) }
 }

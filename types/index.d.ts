@@ -425,7 +425,35 @@ export interface RosterEntry {
   /** The disposable detached checkout the reviewer reads, when recorded. */
   reviewCheckout?: string | null
   stale?: boolean
+  /** #287: present on roster/status view rows, never persisted on the state row. */
+  liveness?: LivenessSummary
   [key: string]: unknown
+}
+
+/**
+ * #287: the four-way liveness verdict. `quiet` is a first-class state: a child
+ * that is working but not observable must not read as dead.
+ */
+export type LivenessVerdict = 'live' | 'quiet' | 'gone' | 'unknown'
+
+/** #287: what the catalog read actually established for a row's parent. */
+export type LivenessCatalog = 'present' | 'absent' | 'unreadable' | 'unknown'
+
+/**
+ * #287: one small object attached to each roster/status row. The reason is the
+ * evidence behind the verdict, and the two ages let a reader judge staleness
+ * without re-reading the catalog.
+ */
+export interface LivenessSummary {
+  catalog: LivenessCatalog
+  verdict: LivenessVerdict
+  reason: string
+  /** ms since the catalog last observed this agent; null when never observed. */
+  lastObservedAgoMs: number | null
+  /** ms since the roster row last wrote any timestamp; null in a fresh row. */
+  lastHeardAgoMs: number | null
+  /** The open attempt that keeps a quiet row quiet; null when none is open. */
+  attemptId: string | null
 }
 
 /**

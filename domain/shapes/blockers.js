@@ -252,6 +252,14 @@ const DEFINITIONS = [
     },
   },
   {
+    code: 'worker-died',
+    kinds: ['gate'],
+    summary: {
+      en: 'The mission\'s only worker reached a terminal death while the mission was `active`; the blocker detail names the cause, the attempt id and the two remedies: spawn a replacement or close the mission.',
+      zh: 'mission 的唯一 worker 以终态死亡，而 mission 仍为 `active`；blocker 详情给出死因、attempt id 和两种补救：生成替代 worker，或关闭 mission。',
+    },
+  },
+  {
     code: 'tests-missing',
     kinds: ['gate'],
     summary: {

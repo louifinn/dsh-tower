@@ -15,7 +15,9 @@ import {
   countPorcelainPaths,
 } from '../domain/collab/roster.js'
 import { unreadMessages } from '../domain/collab/messages.js'
-import { DEATH_CAUSE } from '../domain/vocabulary.js'
+import { DEATH_CAUSE, ROSTER_ACTIVITY, ROSTER_INACTIVE_STATES, ROSTER_STATE } from '../domain/vocabulary.js'
+import { blocker } from '../domain/shapes/blockers.js'
+import { markBlocked } from '../domain/missions/lifecycle.js'
 import { endAttemptInState, resolveObservedAttempts } from './attempts.js'
 
 /**
@@ -437,6 +439,31 @@ export async function recordRosterObservations(tower, { present = [], absent = [
         authoritative: input.authoritative,
         now: sweptAt,
       })
+      // #287: an active mission whose last worker died must move in the same
+      // write that records the death. A mission with another live worker is
+      // untouched (it is not blocked); a terminal mission keeps whatever status
+      // it already had.
+      /** @type {Array<{ missionId: string, text: string }>} */
+      const reconciled = []
+      for (const item of resolved) {
+        const mission = (state.missions ?? []).find((entry) => entry.id === item.attempt.missionId)
+        if (!mission || mission.status !== 'active') continue
+        const replacementLive = (state.roster ?? []).some(
+          (row) =>
+            row.missionId === mission.id &&
+            row.name !== item.attempt.rosterName &&
+            !ROSTER_INACTIVE_STATES.includes(row.state) &&
+            row.state !== ROSTER_STATE.reserved &&
+            activity[String(row.agentId)] === ROSTER_ACTIVITY.running,
+        )
+        if (replacementLive) continue
+        const detail = `attempt ${item.attempt.attemptId} for ${item.attempt.rosterName} on ${mission.id} ended: ${item.attempt.cause}; spawn a replacement with tower_spawn or close the mission with tower_mission({id:"${mission.id}",status:"abandoned"})`
+        // The registry entry carries the code; the mission field stays a string
+        // like every other persisted blocker row.
+        const record = blocker('worker-died', detail)
+        markBlocked(mission, `${record.code}: ${record.detail}`, sweptAt)
+        reconciled.push({ missionId: mission.id, text: `${mission.id} blocked: ${record.code} — ${detail}` })
+      }
       if (marked.length > 0 || idled.length > 0 || resolved.length > 0) {
         state.revision += 1
         const names = new Set([...marked, ...idled, ...resolved.map((item) => item.attempt.rosterName)])
@@ -485,6 +512,14 @@ export async function recordRosterObservations(tower, { present = [], absent = [
             type: 'watchdog',
             missionId: item.attempt.missionId,
             text: `${item.attempt.rosterName} died: ${item.attempt.cause} (attempt ${item.attempt.attemptId})`,
+          })
+        }
+        for (const note of reconciled) {
+          await tower.appendActivity({
+            at: sweptAt,
+            type: 'watchdog',
+            missionId: note.missionId,
+            text: note.text,
           })
         }
       }

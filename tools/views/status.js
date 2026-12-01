@@ -14,6 +14,7 @@ import {
   isWorkerRole,
 } from '../../domain/vocabulary.js'
 import { isTerminal } from '../../domain/shapes/index.js'
+import { deriveLiveness } from '../../domain/integration/liveness.js'
 import { agentRowSummary, compactAgentSummary, compactMissionSummary, projectFields, rowChangedSince, selectAgentActivity } from '../../domain/read/views.js'
 import { rosterEntryStale } from '../../domain/collab/roster.js'
 import { archiveView } from '../../app/archive.js'
@@ -204,15 +205,25 @@ async function agentStatusView(ctx, tower, args, state, deps) {
   }
   let observed
   let parentKnown = false
+  let observation = null
   try {
     const observedView = await deps.observeActivity?.(ctx, tower)
+    observation = observedView ?? null
     observed = observedView?.activity?.[String(entry.agentId)]
     parentKnown = observedView?.parentStatus?.[entry.parentSessionId] === PARENT_STATUS_OK
   } catch {
     // Observation is best effort: the persisted row and its log stay reportable.
   }
   const staleMs = Number(tower.config.spawn?.staleMs) || 0
-  const stale = rosterEntryStale(entry, { observed, parentKnown, staleMs, now: Date.now() })
+  const now = Date.now()
+  const stale = rosterEntryStale(entry, { observed, parentKnown, staleMs, now })
+  const liveness = deriveLiveness({
+    row: entry,
+    observation,
+    attempts: state.attempts,
+    now,
+    quietAfterMs: staleMs,
+  })
   const mission = (state.missions ?? []).find((row) => row.id === entry.missionId) ?? null
   const log = await tower.deps.store.readActivityTail(tower.paths.activity, STATUS_ACTIVITY_TAIL)
   const tail = Number.isInteger(Number(args.tail)) && Number(args.tail) > 0
@@ -228,11 +239,16 @@ async function agentStatusView(ctx, tower, args, state, deps) {
     // id/status/kind only — no observation, stale or outcome fields.
     agent: compact
       ? compactAgentSummary(entry)
-      : agentRowSummary(entry, {
-          activity: observed ?? (parentKnown ? ROSTER_ACTIVITY.missing : ROSTER_ACTIVITY.unknown),
-          observed: observed !== undefined,
-          stale,
-        }),
+      : {
+          ...agentRowSummary(entry, {
+            activity: observed ?? (parentKnown ? ROSTER_ACTIVITY.missing : ROSTER_ACTIVITY.unknown),
+            observed: observed !== undefined,
+            stale,
+          }),
+          // #287: the same verdict every dispatch rule reads, with the
+          // attempt ledger and the quiet window that decided it.
+          liveness,
+        },
     mission: mission
       ? compact
         ? compactMissionSummary(mission)

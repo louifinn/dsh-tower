@@ -783,3 +783,76 @@ test('#265: reaping a stalled reservation ends its open attempt as a timeout', a
     removeTemp(root)
   }
 })
+
+// #287: spawn dispatch follows the liveness verdict. `live` is the only hard
+// refusal; `quiet` refuses a plain spawn and needs an explicit takeover (which
+// is recorded); `gone` and `unknown` proceed and record the previous verdict.
+test('#287 spawn: only live refuses, quiet needs a recorded takeover, gone proceeds', async () => {
+  const { root, tower } = await seeded()
+  try {
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      agentId: 'agent-m1',
+      parentSessionId: 'tower-agent',
+      cwd: null,
+      branch: null,
+    })
+    const base = {
+      role: 'worker',
+      tower,
+      ctx: {},
+      view: await tower.rosterView(),
+      missionId: 'M1',
+      maxLiveWorkers: 4,
+      budget: 4,
+    }
+    const quietObservation = async () => ({
+      activity: { 'agent-m1': 'inactive' },
+      parentStatus: { 'tower-agent': 'ok' },
+    })
+    const goneObservation = async () => ({
+      activity: { 'agent-m1': 'inactive' },
+      parentStatus: { 'tower-agent': 'ok' },
+      parentAuthoritative: { 'tower-agent': true },
+    })
+    const liveObservation = async () => ({
+      activity: { 'agent-m1': 'running' },
+      parentStatus: { 'tower-agent': 'ok' },
+      parentAuthoritative: { 'tower-agent': true },
+    })
+
+    // live: the existing refusal, now naming the evidence.
+    await assert.rejects(
+      precheckWorkerOwnership({ ...base, takeover: false, observeActivity: liveObservation }),
+      (error) => {
+        assert.equal(error.code, 'invalid-transition')
+        assert.match(error.message, /already has a live worker "worker-m1"/)
+        assert.match(error.message, /liveness live/)
+        return true
+      },
+    )
+
+    // quiet: a plain spawn must not treat the row as dead.
+    await assert.rejects(
+      precheckWorkerOwnership({ ...base, takeover: false, observeActivity: quietObservation }),
+      (error) => {
+        assert.equal(error.code, 'invalid-transition')
+        assert.match(error.message, /liveness quiet/)
+        assert.match(error.nextAction, /takeover must be explicit/)
+        return true
+      },
+    )
+    const takeover = await precheckWorkerOwnership({ ...base, takeover: true, observeActivity: quietObservation })
+    assert.equal(takeover, true, 'an explicit takeover of a quiet row proceeds')
+    assert.match(activityText(tower), /takeover of worker-m1: liveness was quiet .*may not have answered/)
+
+    // gone: the row is retired so the replacement spawn proceeds without an op.
+    const gone = await precheckWorkerOwnership({ ...base, takeover: false, observeActivity: goneObservation })
+    assert.equal(gone, true, 'a gone row is replaced so recordSpawn accepts the new worker')
+    assert.match(activityText(tower), /previous roster row worker-m1 is gone/)
+  } finally {
+    removeTemp(root)
+  }
+})
