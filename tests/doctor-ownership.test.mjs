@@ -328,6 +328,12 @@ test('doctor projections: checks-only and compact shrink the report without losi
     const compact = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo, compact: true })
     const both = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo, checks: true, compact: true })
 
+    // The observation row reports the live roster-watchdog counter, so two
+    // doctor calls in one process can disagree without either projection losing
+    // a row (#F164). Its content is pinned by tests/observation.test.mjs; here
+    // only id and status have to survive the projection unchanged.
+    const comparable = (rows) => rows.map((row) => (row.id === 'observation' ? { ...row, detail: '<live>' } : row))
+
     // Default report is unchanged: the full diagnostic sections stay.
     assert.equal(full.subsystems.length, 5)
     assert.ok(full.environmentContract)
@@ -335,7 +341,7 @@ test('doctor projections: checks-only and compact shrink the report without losi
 
     // checks:true keeps every check row and drops the other sections.
     assert.deepEqual(Object.keys(checksOnly).sort(), ['checks', 'ok', 'view'])
-    assert.deepEqual(checksOnly.checks, full.checks)
+    assert.deepEqual(comparable(checksOnly.checks), comparable(full.checks))
     assert.equal(checksOnly.ok, full.ok)
 
     // compact:true keeps only the verdict-bearing rows, and is much smaller.
@@ -352,7 +358,10 @@ test('doctor projections: checks-only and compact shrink the report without losi
     const compactBytes = Buffer.byteLength(JSON.stringify(compact))
     assert.ok(compactBytes * 2 < fullBytes, `compact ${compactBytes} B is much smaller than ${fullBytes} B`)
     // compact wins when both projections are requested.
-    assert.deepEqual(both, compact)
+    assert.deepEqual(
+      { ...both, checks: comparable(both.checks) },
+      { ...compact, checks: comparable(compact.checks) },
+    )
   } finally {
     removeTemp(root)
   }
