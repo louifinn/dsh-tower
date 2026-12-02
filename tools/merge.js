@@ -11,6 +11,8 @@
 // tower_merge: merge a mission branch into the recorded base.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { MergeInput } from '../domain/contracts/tool-inputs/index.js'
+import { withFull } from '../domain/contracts/tool-inputs/missions.js'
+import { mergeMissionFacts } from '../domain/summary.js'
 import { cancelledError } from '../host/tool-deadline.js'
 
 /**
@@ -24,7 +26,7 @@ export function registerMergeTool(ctx, deps) {
     name: 'tower_merge',
     description:
       'Merge a mission branch into the base with --no-ff after the gate passes, or reconcile an already-landed merge. Pass record:{reason,commits} when the work shipped but no clean review covers the tip. Tower-only.',
-    parameters: MergeInput,
+    parameters: withFull(MergeInput),
     aliases: {"missionId":["id"],"timeoutMs":["timeout_ms"]},
     requiresMissionId: true,
     board: true,
@@ -73,7 +75,13 @@ export function registerMergeTool(ctx, deps) {
             : 'nothing landed and the intent can be retried: re-run tower_merge from a live turn',
         })
       }
-      return result
+      // #290: the commit facts above are already small, so the default result
+      // stays byte-identical; `full:true` adds the mission summary and the
+      // recorded merge, never the whole mission body.
+      if (args.full !== true) return result
+      const state = await tower.load()
+      const mission = state.missions.find((entry) => entry.id === args.missionId)
+      return mission ? mergeMissionFacts(result, mission) : result
     },
   })
 }

@@ -157,8 +157,8 @@ test('the live surface equals the committed baseline and is fully classified', (
   // #286/#239 re-measured the tower profile on 2026-12-02: InitInput now
   // advertises the adopt operator action (+657 bytes).
   assert.deepEqual(current.profiles, {
-    tower: { tools: 15, inputBytes: 22130 },
-    worker: { tools: 6, inputBytes: 13986 },
+    tower: { tools: 15, inputBytes: 22598 },
+    worker: { tools: 6, inputBytes: 14103 },
     reviewer: { tools: 6, inputBytes: 7601 },
   })
   // #163 Phase 1+2 shrank the advertised schemas and Phase 3 folded the five
@@ -173,7 +173,7 @@ test('the live surface equals the committed baseline and is fully classified', (
   assert.equal(baseline.profiles.tower.tools.value, 15)
   assert.equal(baseline.profiles.worker.tools.value, 6)
   assert.equal(baseline.profiles.reviewer.tools.value, 6)
-  for (const [profile, bytes] of [['tower', 22130], ['worker', 13986], ['reviewer', 7601]]) {
+  for (const [profile, bytes] of [['tower', 22598], ['worker', 14103], ['reviewer', 7601]]) {
     const entry = baseline.profiles[profile].inputBytes
     assert.equal(entry.value, bytes, `${profile} inputBytes value`)
     assert.ok(entry.decisions.length > 0, `${profile} contraction has a dated decision`)

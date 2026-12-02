@@ -401,7 +401,7 @@ test('per-profile byte baseline: measurement is deterministic and the gate catch
   // now names the record channel, which grew the active profile by 550 bytes.
   // #286/#239 re-measured it again on 2026-12-02 with the same 657-byte InitInput
   // growth: the active rung is 26,938 B.
-  assert.deepEqual(first['host:active'], { tools: 15, bytes: 26938 })
+  assert.deepEqual(first['host:active'], { tools: 15, bytes: 27406 })
   const hostNames = hostAdmittedNames(surface)
   assert.equal(hostNames.length, 15)
   assert.equal(hostNames.includes('tower_complete'), false, 'role tools never enter the host ladder')

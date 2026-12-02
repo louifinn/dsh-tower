@@ -528,6 +528,7 @@ test('registered tower_mission appends tasks and refuses them on a terminal miss
       repoRoot: repo,
       missionId: id,
       taskAdd: ['appended one', 'appended two'],
+      full: true,
     })
     assert.equal(appended.revision, before.revision + 1)
     assert.deepEqual(
@@ -1870,3 +1871,244 @@ test('#287/#244: the ordinary report ending never blocks the mission it reports'
     removeTemp(root)
   }
 })
+
+// #290: change-kind tools answer with a compact summary by default; `full:true`
+// restores the body they returned before the split. These four tests pin the
+// rule for tower_mission, tower_spawn, tower_merge and tower_teardown, and the
+// actor-shape test below pins #292 at the app/lifecycle seam where the actor is
+// consumed (the tool contract deliberately does not declare `actor`).
+test('#290 tower_mission defaults to a sub-2 KB summary; full:true returns the 26-task body', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-summary-tool-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  const { tools } = makeCtx({ subagents: fakeSubagents() })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    const tasks = Array.from({ length: 26 }, (_, index) => `task ${index + 1}`)
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [{ title: 'Summary budget', scope: ['src/**'], tasks }],
+    })
+    const spawned = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker' })
+    const wt = spawned.worktree.path
+    fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(wt, 'src', 'out.txt'), 'summary\n')
+    git(wt, ['add', '-A'])
+    git(wt, ['commit', '-m', 'M1 summary body'])
+    for (const task of tasks) {
+      await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', task_done: task })
+    }
+    const report = 'R'.repeat(7000)
+    await call(
+      tools,
+      'tower_complete',
+      { repoRoot: repo, missionId: 'M1', report },
+      { agent: { id: spawned.agentId } },
+    )
+
+    const summary = await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', note: 'after completion' })
+    assert.equal(summary.mission.id, 'M1')
+    assert.deepEqual(summary.changed, ['note'])
+    assert.equal(Object.hasOwn(summary.mission, 'completionReport'), false, 'no report body in the default reply')
+    assert.equal(Array.isArray(summary.mission.tasks), false, 'task entries stay behind full:true')
+    assert.ok(Buffer.byteLength(JSON.stringify(summary)) < 2048, 'the default reply must stay under 2 KB')
+
+    const body = await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', note: 'second note', full: true })
+    assert.equal(body.mission.tasks.length, 26)
+    assert.equal(body.mission.completionReport.report.length, 7000)
+    assert.ok(Buffer.byteLength(JSON.stringify(body)) > 7000, 'full:true carries the body')
+
+    const tower = await Tower.open(repo)
+    const appResult = await tower.mission({ id: 'M1', note: 'app-level note' })
+    assert.deepEqual(Object.keys(body.mission).sort(), Object.keys(appResult.mission).sort())
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#290 tower_teardown returns counts and one-line decisions by default', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-teardown-summary-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  const { tools } = makeCtx({ subagents: fakeSubagents() })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: ['a', 'b', 'c'].map((leaf) => ({ title: `Summary ${leaf}`, scope: [`src/${leaf}/**`], tasks: ['work'] })),
+    })
+    /** @type {string[]} */
+    const worktrees = []
+    for (const id of ['M1', 'M2', 'M3']) {
+      const spawned = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: id, role: 'worker' })
+      worktrees.push(spawned.worktree.path)
+    }
+    await call(tools, 'tower_mission', {
+      repoRoot: repo,
+      ids: ['M1', 'M2', 'M3'],
+      status: 'abandoned',
+      note: 'summary teardown',
+    })
+
+    const summary = await call(tools, 'tower_teardown', { repoRoot: repo, dry_run: true })
+    assert.equal(summary.counts.decisions, 3)
+    assert.equal(summary.decisions.length, 3)
+    for (const line of summary.decisions) {
+      for (const key of Object.keys(line)) {
+        assert.ok(
+          ['missionId', 'action', 'reason', 'branch', 'repaired'].includes(key),
+          `the decision one-liner must not carry ${key}`,
+        )
+      }
+    }
+    const serialized = JSON.stringify(summary)
+    assert.equal(serialized.includes('"path"'), false, 'no checkout path key in the summary')
+    for (const worktree of worktrees) {
+      assert.equal(serialized.includes(JSON.stringify(worktree).slice(1, -1)), false, 'no checkout path value')
+    }
+
+    const full = await call(tools, 'tower_teardown', { repoRoot: repo, dry_run: true, full: true })
+    assert.equal(full.decisions.length, 3)
+    assert.equal(Object.hasOwn(full, 'counts'), false, 'full:true is the raw result, without the summary counts')
+
+    // The sweep's decisions carry their checkout path; the summary drops it and
+    // full:true is the only mode that hands the object back verbatim.
+    const sweep = await call(tools, 'tower_teardown', { repoRoot: repo, dry_run: true, orphans: true })
+    assert.equal(sweep.orphanWorktrees.decisions.length, 4, 'main checkout + three recorded worktrees')
+    assert.equal(JSON.stringify(sweep).includes('"path"'), false, 'the orphan summary also drops paths')
+    const sweepFull = await call(tools, 'tower_teardown', { repoRoot: repo, dry_run: true, orphans: true, full: true })
+    assert.equal(sweepFull.orphanWorktrees.decisions.length, 4)
+    assert.ok(
+      sweepFull.orphanWorktrees.decisions.some((decision) => typeof decision.path === 'string'),
+      'full:true keeps the decision objects',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#290 tower_spawn defaults to the placement summary and full:true adds the report fields', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-spawn-summary-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  const { tools } = makeCtx({ subagents: fakeSubagents() })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [
+        { title: 'Summary one', scope: ['src/one/**'], tasks: ['work'] },
+        { title: 'Summary two', scope: ['src/two/**'], tasks: ['work'] },
+      ],
+    })
+    const summary = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker' })
+    assert.equal(summary.missionId, 'M1')
+    assert.equal(summary.activation.childId, summary.agentId)
+    assert.equal(summary.rosterEntry.name, summary.name)
+    assert.equal(Object.hasOwn(summary, 'maxDepth'), false, 'report-only fields stay behind full:true')
+
+    const full = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M2', role: 'worker', full: true })
+    assert.equal(full.missionId, 'M2')
+    assert.equal(typeof full.maxDepth, 'number')
+    assert.equal(full.activation.childId, full.agentId)
+    assert.equal(full.rosterEntry.name, full.name)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#290 tower_merge keeps its commit facts in both modes and full:true adds the mission record', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-merge-summary-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  const { tools } = makeCtx({ subagents: fakeSubagents() })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [{ title: 'Merge summary', scope: ['src/**'], tasks: ['work'] }],
+    })
+    const worker = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker' })
+    const wt = worker.worktree.path
+    fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(wt, 'src', 'out.txt'), 'merge\n')
+    git(wt, ['add', '-A'])
+    git(wt, ['commit', '-m', 'M1 merge body'])
+    await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', task_done: 'work' })
+    await call(tools, 'tower_complete', { repoRoot: repo, missionId: 'M1', report: 'done' }, { agent: { id: worker.agentId } })
+    const reviewer = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'reviewer' })
+    await call(
+      tools,
+      'tower_review',
+      {
+        repoRoot: repo,
+        missionId: 'M1',
+        status: 'clean',
+        merge: 'merge',
+        findings: 'none',
+        decision: 'summary walk verified',
+      },
+      { agent: { id: reviewer.agentId } },
+    )
+
+    const merged = await call(tools, 'tower_merge', { repoRoot: repo, missionId: 'M1' })
+    assert.equal(merged.ok, true)
+    for (const key of ['mergedCommit', 'baseTip', 'branchTip']) {
+      assert.match(merged[key], /^[0-9a-f]{40}$/, `${key} is a commit SHA in the default reply`)
+    }
+    assert.equal(Object.hasOwn(merged, 'mission'), false, 'the default merge adds no mission body')
+
+    const full = await call(tools, 'tower_merge', { repoRoot: repo, missionId: 'M1', full: true })
+    assert.equal(full.ok, true)
+    assert.equal(full.mission.id, 'M1')
+    assert.equal(full.merged.mergedCommit, merged.mergedCommit)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#292 actor strings normalize at the lifecycle seam; a real mismatch stays not-authorized', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-actor-shape-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  try {
+    const tower = await Tower.open(repo)
+    await tower.init({})
+    await tower.plan({ missions: [{ title: 'Actor shape', scope: ['src/**'], tasks: ['work'] }] })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      agentId: 'agent-m1',
+      parentSessionId: 'tower-parent',
+      cwd: null,
+      branch: null,
+    })
+
+    const byString = await tower.mission({ id: 'M1', note: 'string actor', actor: 'tower' })
+    assert.equal(byString.mission.notes.length, 1)
+    const byObject = await tower.mission({ id: 'M1', note: 'object actor', actor: { name: 'tower', role: 'tower' } })
+    assert.equal(byObject.mission.notes.length, 2)
+    const omitted = await tower.mission({ id: 'M1', note: 'omitted actor' })
+    assert.equal(omitted.mission.notes.length, 3)
+
+    const revision = (await tower.load()).revision
+    await assert.rejects(
+      () => tower.mission({ id: 'M1', note: 'bad actor', actor: 'nope' }),
+      (error) => error.code === 'invalid-argument' && error.message.includes('{name, role}'),
+    )
+    assert.equal((await tower.load()).revision, revision, 'a bad actor shape writes no state')
+    await assert.rejects(
+      () => tower.mission({ id: 'M1', task_add: ['nope'], actor: { name: 'worker-other', role: 'worker' } }),
+      (error) => error.code === 'not-authorized',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
