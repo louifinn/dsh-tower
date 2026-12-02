@@ -37,7 +37,8 @@ import { watchdogTick } from '../host/tool-capabilities.js'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { reviveStaleSelfReporter } from '../app/roster.js'
-import { PARENT_STATUS_OK } from '../domain/vocabulary.js'
+import { deriveLiveness } from '../domain/integration/liveness.js'
+import { LIVENESS_CATALOG, LIVENESS_VERDICT, PARENT_STATUS_OK, ROSTER_STATE } from '../domain/vocabulary.js'
 
 const MINUTE = 60_000
 const STALE_MS = 30_000
@@ -619,6 +620,18 @@ test('F73: a sweep that wins the lock before the commit is absorbed, not refused
     const tower = await Tower.open(repo)
     await writeRoster(tower, (roster) => {
       for (const entry of roster) entry.spawnedAt = Date.now() - 10 * MINUTE
+      // #287: the mission keeps one live worker (a reviewer-side placeholder)
+      // while the stale row is swept, so reconciliation does not block M1 and
+      // this test still exercises the F73 lock race rather than the new rule.
+      roster.push({
+        name: 'worker-m1b',
+        role: 'worker',
+        state: 'active',
+        agentId: 'agent-live-2',
+        missionId: 'M1',
+        parentSessionId: 'tower-agent',
+        spawnedAt: Date.now() - 5 * MINUTE,
+      })
     })
     // Deterministic preemption: the sweep wins the state lock in the window
     // between the two-phase prepare and the commit's own lock — the exact
@@ -630,7 +643,13 @@ test('F73: a sweep that wins the lock before the commit is absorbed, not refused
     tower.checkCompletion = async (input, options) => {
       const prepared = await originalCheck(input, options)
       prepares += 1
-      if (!injected) injected = await tower.sweepRoster({ staleMs: STALE_MS, activity: {}, authoritative: true })
+      if (!injected) {
+        injected = await tower.sweepRoster({
+          staleMs: STALE_MS,
+          activity: { 'agent-live-2': 'running' },
+          authoritative: true,
+        })
+      }
       return prepared
     }
 
@@ -1050,4 +1069,101 @@ test('#265: a second death report is a no-op and one message is written', async 
   } finally {
     removeTemp(root)
   }
+})
+
+// ---------------------------------------------------------------------------
+// #287: one pure derivation behind every dispatch rule. The verdict must be
+// evidence-shaped: `live` only from a running catalog row, `gone` only from an
+// authoritative answer or a terminal row with no open attempt, and `quiet`
+// whenever the catalog could not settle it and the agent may still answer.
+// ---------------------------------------------------------------------------
+
+test('#287 deriveLiveness: the four verdicts and the evidence that names them', () => {
+  const now = Date.now()
+  const PARENT = 'tower-agent'
+  const row = (over = {}) => ({
+    name: 'worker-m1',
+    role: 'worker',
+    missionId: 'M1',
+    agentId: 'agent-live',
+    parentSessionId: PARENT,
+    state: ROSTER_STATE.active,
+    spawnedAt: now - 5 * MINUTE,
+    ...over,
+  })
+  const authoritative = (activity) => ({
+    activity,
+    parentStatus: { [PARENT]: PARENT_STATUS_OK },
+    parentAuthoritative: { [PARENT]: true },
+  })
+  const unreadable = {
+    activity: {},
+    parentStatus: { [PARENT]: PARENT_STATUS_OK },
+    parentAuthoritative: { [PARENT]: false },
+  }
+
+  // A running catalog row beats the row's own terminal state: a failed row can
+  // still have a live child behind it (the M212 lesson).
+  const live = deriveLiveness({ row: row({ state: ROSTER_STATE.failed }), observation: authoritative({ 'agent-live': 'running' }), now })
+  assert.equal(live.catalog, LIVENESS_CATALOG.present)
+  assert.equal(live.verdict, LIVENESS_VERDICT.live)
+  assert.match(live.reason, /reports this agent running/)
+  assert.equal(live.lastObservedAgoMs, null)
+
+  // A non-authoritative read is never gone: a recently written row is quiet.
+  const quiet = deriveLiveness({ row: row({ spawnedAt: now - 1_000 }), observation: unreadable, now })
+  assert.equal(quiet.catalog, LIVENESS_CATALOG.unreadable)
+  assert.equal(quiet.verdict, LIVENESS_VERDICT.quiet)
+  assert.match(quiet.reason, /not authoritative/)
+
+  // Authoritative key present as inactive/missing is gone.
+  const gonePresent = deriveLiveness({ row: row(), observation: authoritative({ 'agent-live': 'inactive' }), now })
+  assert.equal(gonePresent.catalog, LIVENESS_CATALOG.present)
+  assert.equal(gonePresent.verdict, LIVENESS_VERDICT.gone)
+  assert.match(gonePresent.reason, /reports this agent inactive/)
+
+  // Authoritative key absent is gone: the catalog looked and did not find it.
+  const goneAbsent = deriveLiveness({ row: row(), observation: authoritative({}), now })
+  assert.equal(goneAbsent.catalog, LIVENESS_CATALOG.absent)
+  assert.equal(goneAbsent.verdict, LIVENESS_VERDICT.gone)
+  assert.match(goneAbsent.reason, /did not list this agent/)
+
+  // No observation at all: a terminal row with no open attempt is gone.
+  const goneRow = deriveLiveness({ row: row({ state: ROSTER_STATE.failed }), now })
+  assert.equal(goneRow.catalog, LIVENESS_CATALOG.unknown)
+  assert.equal(goneRow.verdict, LIVENESS_VERDICT.gone)
+  assert.match(goneRow.reason, /failed with no open attempt/)
+
+  // No observation, no recent write, no attempt: unknown, not gone.
+  const unknown = deriveLiveness({ row: row({ spawnedAt: now - 5 * MINUTE }), now, quietAfterMs: STALE_MS })
+  assert.equal(unknown.catalog, LIVENESS_CATALOG.unknown)
+  assert.equal(unknown.verdict, LIVENESS_VERDICT.unknown)
+
+  // An open attempt keeps a terminal row quiet even after an unreadable read.
+  const attempt = {
+    attemptId: 'attempt-liveness-1',
+    missionId: 'M1',
+    rosterName: 'worker-m1',
+    agentId: 'agent-live',
+    state: 'started',
+    startedAt: now - 1_000,
+  }
+  const quietAttempt = deriveLiveness({
+    row: row({ state: ROSTER_STATE.failed }),
+    observation: unreadable,
+    attempts: [attempt],
+    now,
+  })
+  assert.equal(quietAttempt.verdict, LIVENESS_VERDICT.quiet)
+  assert.equal(quietAttempt.attemptId, 'attempt-liveness-1')
+  assert.match(quietAttempt.reason, /may still answer/)
+
+  // Age fields come from the row's own stamps, never from the verdict itself.
+  const stamped = deriveLiveness({
+    row: row({ lastObservedAt: now - 1_200 }),
+    observation: authoritative({ 'agent-live': 'running' }),
+    now,
+  })
+  assert.equal(stamped.lastObservedAgoMs, 1_200)
+  assert.equal(stamped.lastHeardAgoMs, 1_200)
 })

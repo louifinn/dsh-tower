@@ -252,6 +252,14 @@ const DEFINITIONS = [
     },
   },
   {
+    code: 'worker-died',
+    kinds: ['gate'],
+    summary: {
+      en: 'The mission\'s only worker reached a terminal death while the mission was `active`; the blocker detail names the cause, the attempt id and the remedies: spawn a replacement (recording it clears this blocker) or clear it manually with `tower_mission({clear_blockers:true})`.',
+      zh: 'mission 的唯一 worker 以终态死亡，而 mission 仍为 `active`；blocker 详情给出死因、attempt id 和补救：生成替代 worker（记录替代者会清除此 blocker），或用 `tower_mission({clear_blockers:true})` 手动清除。',
+    },
+  },
+  {
     code: 'tests-missing',
     kinds: ['gate'],
     summary: {

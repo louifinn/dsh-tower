@@ -5,7 +5,7 @@
 [English](../../reference/blockers.md) | **简体中文**
 
 `tower_inspect` 的 `view: "preflight"` 返回 `{ok:false, blockers:[{code, detail}]}`。`tower_merge` 与 `tower_rebase`
-在操作失败时返回相同结构。code 稳定；detail 面向人。下表共定义 37 个稳定 blocker/failure code。
+在操作失败时返回相同结构。code 稳定；detail 面向人。下表共定义 38 个稳定 blocker/failure code。
 
 `survey-stale` 比较特殊：默认只是 `plan`/`preflight` 的稳定警告；当 `gates.requireFreshSurvey` 为 `true` 时才会
 变成合并 blocker。其警告对象带有 `{code, missionId, depId, readCommit, baseCommit, message}`，调用方无需解析散文即可处理。
@@ -16,7 +16,7 @@
 下列审查 blocker（`no-review`, `review-mission-mismatch`, `not-clean`, `review-hold`, `review-not-approved`, `tip-moved`, `review-exemption-invalid`）只在 `review.mode` 为 `required`
 时产生。`off` 或 `optional` 不会产生审查 blocker；`off` 还会移除 `tower_review` 并拒绝 reviewer spawn。
 
-## 门禁 blocker（29 个）
+## 门禁 blocker（30 个）
 
 | Code | 含义 / 下一步 |
 |---|---|
@@ -45,6 +45,7 @@
 | `base-wrong-branch` | 主检出不在记录的基线分支上。 |
 | `branch-owned-by-closed-missions` | mission 已 merged/abandoned；用新标题重新 plan。 |
 | `worker-stale` | 该 mission 的 roster worker 超过 `spawn.staleMs` 没有目录活动；合并前 adopt（只有确实还在运行时才 interrupt）。 |
+| `worker-died` | mission 的唯一 worker 以终态死亡，而 mission 仍为 `active`；blocker 详情给出死因、attempt id 和补救：生成替代 worker（记录替代者会清除此 blocker），或用 `tower_mission({clear_blockers:true})` 手动清除。 |
 | `tests-missing` | 启用了 `gates.requireTests` 且没有针对当前分支 tip 的通过测试回执；运行 `tower_test` 或 `tower_complete`。 |
 | `tests-failed` | 最新测试发现回执失败，或不满足 minCount/required 检查。修复测试并重跑。 |
 | `review-exemption-invalid` | `review.mode:required` 且 mission 请求 `reviewPolicy:"none"`，但 `gates.allowReviewExemption` 关闭（或缺少理由）。 |
@@ -75,4 +76,4 @@
 分支已包含在基线中时，`tower_rebase` 返回 `alreadyMerged: true`；此时调用 `tower_merge` 记录这次
 已落地的合并。
 
-稳定的 blocker code 共 37 个（29 个门禁 + 6 个合并失败 + 2 个 rebase 专属；`worker-busy` 与门禁共用）。
+稳定的 blocker code 共 38 个（30 个门禁 + 6 个合并失败 + 2 个 rebase 专属；`worker-busy` 与门禁共用）。

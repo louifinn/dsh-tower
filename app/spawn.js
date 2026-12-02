@@ -12,6 +12,8 @@ import { validateState } from '../domain/state.js'
 import { shapeFor } from '../domain/shapes/index.js'
 import { ATTEMPT_STATE, DEATH_CAUSE, ROSTER_ACTIVITY, ROSTER_STATE, isRunningActivity } from '../domain/vocabulary.js'
 import { setRosterState } from '../domain/collab/roster.js'
+import { isWorkerRole } from '../domain/roles.js'
+import { resolveBlockers } from '../domain/missions/lifecycle.js'
 import {
   attachAttemptChild,
   deathCauseForOutcome,
@@ -201,8 +203,11 @@ export async function recordInterrupt(tower, input) {
  * the row's lifecycle state is deliberately left alone. Only `tower_interrupt`
  * records the terminal `interrupted` state; this writer leaves a timestamp and
  * an activity line where the caller and `tower_inspect` can see the turn stop.
+ * `unconfirmed` is the #287/R248 quiet case: the stop was requested from a
+ * non-authoritative catalog read, so the activity line says the request could
+ * not be confirmed. The row and any open attempt are still left alone.
  * @param {any} tower
- * @param {{ agentId?: string, name?: string, reason?: string }} input
+ * @param {{ agentId?: string, name?: string, reason?: string, unconfirmed?: boolean }} input
  * @returns {Promise<any>}
  */
 export async function recordTurnInterrupt(tower, input) {
@@ -222,11 +227,12 @@ export async function recordTurnInterrupt(tower, input) {
     state.updatedAt = now
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
+    const label = input.unconfirmed ? 'turn interrupted (unconfirmed)' : 'turn interrupted'
     await tower.appendActivity({
       at: now,
       type: 'roster',
       missionId: entry.missionId,
-      text: `${entry.name} turn interrupted: ${entry.turnInterruptReason}`,
+      text: `${entry.name} ${label}: ${entry.turnInterruptReason}`,
     })
     return entry
   })
@@ -594,7 +600,14 @@ export async function recordSpawn(tower, input) {
       rosterName: input.name,
       agentId: String(input.agentId),
     })
-    mission.updatedAt = now
+    // #287/R248: spawning a replacement is the advertised remedy for a
+    // worker-died blocker, so clear it in this same state write and name the
+    // replacement in the activity line below. Manual recovery is still
+    // available through tower_mission({id, clear_blockers:true}); resolving the
+    // blocker (not assigning the status) is what returns the mission to active.
+    const clearedWorkerDied = isWorkerRole(input.role)
+      ? resolveBlockers(mission, (blocker) => blocker.startsWith('worker-died:'), now)
+      : false
     // #231/#232: a successor spawn must carry what the dead predecessor left
     // behind. The sweep recorded it on the mission (so the briefing renders it)
     // and this row copies it back onto the minted roster entry, which is what
@@ -616,6 +629,14 @@ export async function recordSpawn(tower, input) {
       missionId: input.missionId,
       text: `${input.role} ${input.name} (${input.agentId})`,
     })
+    if (clearedWorkerDied) {
+      await tower.appendActivity({
+        at: now,
+        type: 'mission',
+        missionId: input.missionId,
+        text: `worker-died cleared: replacement ${input.name} (${input.agentId}) recorded`,
+      })
+    }
     return entry
   })
 }

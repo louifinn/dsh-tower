@@ -224,11 +224,32 @@ test('a live survey worker does not consume the build worker budget (#148)', asy
     // Single-owner and takeover rules are shape-independent and still apply.
     await assert.rejects(
       () => tools.get('tower_spawn').execute({ repoRoot: repo, missionId: 'M1', role: 'worker' }, exec),
-      (error) => error.code === 'invalid-transition' && /already has a live worker/.test(error.message),
+      (error) => {
+        assert.equal(error.code, 'invalid-transition', error.message)
+        assert.match(error.message, /already has a live worker/)
+        // #287: the shared fake catalog returns an empty list, which is not an
+        // authoritative read (#F73), so the row is `quiet` — never the old
+        // "not in the live catalog". The refusal must name the explicit route.
+        assert.match(error.message, /liveness quiet/, 'an unobservable row is quiet, not gone')
+        assert.match(error.nextAction ?? '', /op:"takeover"/, 'the quiet refusal names the explicit takeover')
+        return true
+      },
     )
-    await assert.rejects(
-      () => tools.get('tower_spawn').execute({ repoRoot: repo, missionId: 'M1', role: 'worker', op: 'takeover' }, exec),
-      (error) => error.code === 'takeover-refused' && /not in the live catalog/.test(error.message),
+    // #287/#242: `quiet` may be taken over, but only explicitly. The takeover
+    // carries the evidence instead of refusing a row absence of evidence cannot
+    // prove dead, and retires the quiet predecessor rather than leaving two
+    // owners for the mission.
+    const takeover = await tools.get('tower_spawn').execute(
+      { repoRoot: repo, missionId: 'M1', role: 'worker', op: 'takeover' },
+      exec,
+    )
+    assert.equal(takeover.takeover, true, 'the explicit takeover is recorded on the receipt')
+    assert.equal(takeover.name, 'worker-m1-2', 'the replacement gets a fresh roster name')
+    const afterTakeover = await Tower.open(repo).then((opened) => opened.load())
+    assert.equal(
+      afterTakeover.roster.find((row) => row.name === 'worker-m1').state,
+      'retired',
+      'the quiet predecessor is retired by the takeover',
     )
   } finally {
     removeTemp(root)

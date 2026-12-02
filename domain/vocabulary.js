@@ -179,6 +179,48 @@ export const ROSTER_ACTIVITY = Object.freeze({
 })
 export const PARENT_STATUS_OK = 'ok'
 
+// #287: one verdict language for every dispatch decision. `quiet` exists so a
+// working child whose catalog read was empty is never mistaken for a dead one:
+// the M212 lesson is that evidence of life beats a Tower-written row state, and
+// the #241/F73 lesson is that absence of evidence is not evidence of absence.
+export const LIVENESS_VERDICT = Object.freeze({
+  live: 'live',
+  quiet: 'quiet',
+  gone: 'gone',
+  unknown: 'unknown',
+})
+/** @type {readonly string[]} */
+export const LIVENESS_VERDICTS = Object.freeze(Object.values(LIVENESS_VERDICT))
+/**
+ * What the subagent catalog itself could answer: `present` (listed), `absent`
+ * (an authoritative read that did not list the agent), `unreadable` (the read
+ * was missing, failed or not authoritative), `unknown` (no read was attempted).
+ */
+export const LIVENESS_CATALOG = Object.freeze({
+  present: 'present',
+  absent: 'absent',
+  unreadable: 'unreadable',
+  unknown: 'unknown',
+})
+/** @type {readonly string[]} */
+export const LIVENESS_CATALOGS = Object.freeze(Object.values(LIVENESS_CATALOG))
+
+/**
+ * @param {unknown} verdict
+ * @returns {verdict is string}
+ */
+export function isLivenessVerdict(verdict) {
+  return typeof verdict === 'string' && LIVENESS_VERDICTS.includes(verdict)
+}
+
+/**
+ * @param {unknown} catalog
+ * @returns {catalog is string}
+ */
+export function isLivenessCatalog(catalog) {
+  return typeof catalog === 'string' && LIVENESS_CATALOGS.includes(catalog)
+}
+
 /** @param {string | null | undefined} state */
 export function isReservedState(state) {
   return state === ROSTER_STATE.reserved
@@ -216,6 +258,22 @@ export const DEATH_CAUSES = Object.freeze(Object.values(DEATH_CAUSE))
 export const TERMINAL_DEATH_CAUSES = Object.freeze(
   DEATH_CAUSES.filter((cause) => cause !== DEATH_CAUSE.unknown),
 )
+// #287/R248: doctor must not call an ordinary ending a death. Unexpected causes
+// are the ones where the child disappeared without reporting back; stopped
+// causes ended the attempt through a normal stop path.
+/** @type {readonly string[]} */
+export const UNEXPECTED_DEATH_CAUSES = Object.freeze([
+  DEATH_CAUSE.crash,
+  DEATH_CAUSE.timeout,
+  DEATH_CAUSE.quota,
+  DEATH_CAUSE.provider,
+])
+/** @type {readonly string[]} */
+export const STOPPED_DEATH_CAUSES = Object.freeze([
+  DEATH_CAUSE.report,
+  DEATH_CAUSE.cancelled,
+  DEATH_CAUSE.interrupted,
+])
 
 /** @param {unknown} cause */
 export function isDeathCause(cause) {

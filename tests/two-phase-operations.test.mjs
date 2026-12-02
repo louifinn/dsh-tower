@@ -74,6 +74,23 @@ async function mergedMission(prefix) {
   return ctx
 }
 
+/**
+ * #287/#242: an app-level `teardown` call supplies no catalog read, which
+ * classifies the fixture's still-active worker row `quiet`, and the liveness
+ * gate keeps the checkout before the phase a test is about. This is the
+ * authoritative observation the fixture's catalog would return: the parent
+ * answered and did not list a running child. Teardown still removes only a
+ * `gone` row, so the removal path stays fail-closed.
+ */
+function noLiveAgentObservation(state) {
+  const parents = (state.roster ?? []).map((row) => row.parentSessionId).filter(Boolean)
+  return {
+    activity: {},
+    parentStatus: Object.fromEntries(parents.map((parent) => [parent, 'ok'])),
+    parentAuthoritative: Object.fromEntries(parents.map((parent) => [parent, true])),
+  }
+}
+
 /** Advance the base so the reviewed branch needs a rebase. */
 function advanceBase(repo) {
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true })
@@ -277,8 +294,10 @@ test('teardown removes worktrees under the git lock and commits one revision bum
       return realAssertWorktree(worktree)
     }
 
-    const result = await ctx.tower.teardown({ activity: {} })
-
+    // #287/#242: the fixture's row is still `active`; this authoritative read
+    // (parent answered, child not listed) settles it `gone`, so the test keeps
+    // exercising the two-phase removal rather than the liveness keep.
+    const result = await ctx.tower.teardown(noLiveAgentObservation(await ctx.tower.load()))
     assert.equal(result.ok, true)
     assert.equal(result.dryRun, false)
     assert.deepEqual(result.removed, ['M1'])
@@ -319,8 +338,11 @@ test('teardown rejects a stale decision before removing anything', async () => {
       return value
     }
 
+    // #287/#242: settle liveness `gone` with the authoritative read, so the
+    // stale-revision check this test is about is actually reached.
+    const observation = noLiveAgentObservation(await ctx.tower.load())
     await assert.rejects(
-      () => ctx.tower.teardown({ activity: {} }),
+      () => ctx.tower.teardown(observation),
       (error) => {
         assert.equal(error.code, 'stale-base')
         return true
@@ -343,11 +365,15 @@ test('teardown preserves live-agent, dirty/force and dry-run behaviour', async (
     assert.equal(fs.existsSync(ctx.wt), true)
 
     fs.writeFileSync(path.join(ctx.wt, 'leftover.txt'), 'leftover\n')
-    const dirty = await ctx.tower.teardown({ activity: {} })
+    // #287/#242: the live-agent case above is the liveness assertion; the dirty,
+    // dry-run and force cases are about the removal policy, so they pass the
+    // authoritative `gone` read that lets the dirty check decide.
+    const observation = noLiveAgentObservation(await ctx.tower.load())
+    const dirty = await ctx.tower.teardown(observation)
     assert.deepEqual(dirty.removed, [])
     assert.equal(dirty.decisions.find((entry) => entry.missionId === 'M1').reason, 'uncommitted changes')
 
-    const preview = await ctx.tower.teardown({ activity: {}, force: true, dryRun: true })
+    const preview = await ctx.tower.teardown({ ...observation, force: true, dryRun: true })
     assert.equal(preview.ok, true)
     assert.equal(preview.dryRun, true)
     assert.deepEqual(preview.removed, [])
@@ -356,7 +382,7 @@ test('teardown preserves live-agent, dirty/force and dry-run behaviour', async (
     assert.equal(previewDecision.forced, true)
     assert.equal(fs.existsSync(ctx.wt), true, 'dry run must not touch disk')
 
-    const forced = await ctx.tower.teardown({ activity: {}, force: true })
+    const forced = await ctx.tower.teardown({ ...observation, force: true })
     assert.deepEqual(forced.removed, ['M1'])
     assert.equal(fs.existsSync(ctx.wt), false)
   } finally {
@@ -369,7 +395,9 @@ test('teardown still records a retained branch when branch deletion fails', asyn
   try {
     // An extra commit on the mission branch makes `git branch -d` refuse.
     git(ctx.wt, ['commit', '--allow-empty', '-m', 'extra unmerged commit'])
-    const result = await ctx.tower.teardown({ activity: {} })
+    // #287/#242: the branch fault is the subject; the authoritative read settles
+    // the still-active row `gone` so the removal path runs.
+    const result = await ctx.tower.teardown(noLiveAgentObservation(await ctx.tower.load()))
     assert.deepEqual(result.removed, ['M1'])
     const decision = result.decisions.find((entry) => entry.missionId === 'M1')
     assert.equal(decision.action, 'removed')

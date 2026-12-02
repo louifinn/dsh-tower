@@ -6,7 +6,7 @@
 // the per-candidate removal live in `./teardown-pool.js`.
 import path from 'node:path'
 import { validateState } from '../domain/state.js'
-import { liveAgentEvidence, observationFrom } from '../domain/integration/liveness.js'
+import { livenessKeepEvidence, observationFrom } from '../domain/integration/liveness.js'
 import { worktreeRoot } from '../domain/integration/provision.js'
 import {
   ownershipUnverifiedDecision,
@@ -204,6 +204,7 @@ async function teardownReviewCheckouts(tower, input) {
 async function teardownSandboxes(tower, input) {
   const state = await tower.load()
   const observation = observationFrom(input)
+  const quietAfterMs = Number(tower.config?.spawn?.staleMs) || 0
   const exclude = new Set(input.exclude ?? [])
   const decisions = []
   const removed = []
@@ -214,7 +215,7 @@ async function teardownSandboxes(tower, input) {
       decisions.push({ missionId: mission.id, action: 'keep', sandbox, reason: 'excluded' })
       continue
     }
-    const live = liveAgentEvidence(state, mission.id, observation)
+    const live = livenessKeepEvidence(state, mission.id, observation, { now: Date.now(), quietAfterMs })
     if (live) {
       decisions.push({ missionId: mission.id, action: 'keep', sandbox, reason: live.reason })
       continue
@@ -252,6 +253,7 @@ async function teardownSandboxes(tower, input) {
 async function prepareTeardown(tower, input) {
   const state = await tower.load()
   const observation = observationFrom(input)
+  const quietAfterMs = Number(tower.config?.spawn?.staleMs) || 0
   const exclude = new Set(input.exclude ?? [])
   const dryRun = input.dryRun === true
   const decisions = []
@@ -273,7 +275,7 @@ async function prepareTeardown(tower, input) {
       if (!baseTip) baseTip = await resolveBaseTip(tower, state)
       landed = (await observeMissionLanding(tower, baseTip.commit, mission)).landed
     }
-    const live = liveAgentEvidence(state, mission.id, observation)
+    const live = livenessKeepEvidence(state, mission.id, observation, { now: Date.now(), quietAfterMs })
     const precheck = teardownPrecheck(mission, {
       excluded: exclude.has(mission.id),
       hasLiveAgent: live !== null,

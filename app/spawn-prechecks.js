@@ -8,6 +8,8 @@ import { reapStalledReservations } from './roster.js'
 import { isStalledReservation } from '../domain/collab/spawn.js'
 import { ROSTER_INACTIVE_STATES } from '../domain/roster.js'
 import { reviewUnavailable } from '../domain/integration/review.js'
+import { deriveLiveness } from '../domain/integration/liveness.js'
+import { LIVENESS_VERDICT } from '../domain/vocabulary.js'
 import { shapeFor } from '../domain/shapes/index.js'
 import { roleCountsTowardBudget, roleMissionBlockers, roleTracksMission } from '../domain/roles.js'
 
@@ -42,16 +44,13 @@ export const ERROR_COPY = Object.freeze({
   stalledReservations:
     'stalled spawn reservation(s) hold review checkouts that could not be removed: {reservations}; remove each checkout with "git worktree remove --force <path>", then retry starting an agent, or run the adopt or teardown step to retry the cleanup',
   multipleLiveWorkers:
-    'mission {missionId} has {count} live worker entries: {workers}; review the live roster before starting another agent',
+    'mission {missionId} has {count} worker entries that are not proven gone: {workers}; review the roster before starting another agent',
   liveWorkerExists: 'mission {missionId} already has a live worker "{name}" ({detail})',
-  liveWorkerExistsNext: 'stop it with the interrupt action, or pass takeover:true after it is no longer running',
-  takeoverParentUnavailable:
-    'cannot verify that worker {name} ({detail}) stopped: its parent catalog is unavailable',
-  takeoverParentUnavailableNext: 'retry once the parent session is reachable',
-  takeoverStillRunning: 'worker {name} is still running',
+  liveWorkerExistsNext: 'stop it with the interrupt action, or pass op:"takeover" after it is no longer running',
+  liveWorkerExistsQuietNext:
+    'pass op:"takeover" after checking the roster, because a quiet agent was not proven stopped and the takeover must be explicit',
+  takeoverStillRunning: 'worker {name} is still running (liveness: {detail})',
   takeoverStillRunningNext: 'interrupt it (or wait), then retry the takeover',
-  takeoverNotInCatalog: 'worker {name} (mission {missionId}, {detail}) is not in the live catalog',
-  takeoverNotInCatalogNext: 'run the roster adopt action, then retry the takeover',
   workerLimit: 'live worker limit reached ({max}){live}',
   workerLimitNext: 'stop a worker with the interrupt action or raise the live worker limit in the Tower configuration',
   spawnUnavailable: 'subagents service is unavailable; cannot spawn',
@@ -230,59 +229,88 @@ export async function precheckWorkerOwnership({
   )
   const budgetWorkers = liveWorkers.filter(budgeted)
   const sameMission = liveWorkers.filter((entry) => entry.missionId === missionId)
-  if (sameMission.length > 1) {
+  // #287: one catalog read decides every same-mission row. `observed` is the
+  // spawn's own pre-flight read (#239), so a takeover never reads twice.
+  const judged = []
+  if (sameMission.length > 0) {
+    const observation = observed ?? (await observeActivity(ctx, tower, { missions: missionId ? [missionId] : undefined, signal }))
+    const now = Date.now()
+    const quietAfterMs = Number(tower.config?.spawn?.staleMs) || 0
+    for (const worker of sameMission) {
+      judged.push({ worker, liveness: deriveLiveness({ row: worker, observation, attempts: state.attempts, now, quietAfterMs }) })
+    }
+  }
+  const describe = (item) =>
+    `${item.worker.name} (${rosterDetail(item.worker)}; liveness ${item.liveness.verdict}: ${item.liveness.reason})`
+  // Only the live verdict may claim the worker is running. A takeover of a live
+  // worker keeps its takeover-refused code and copy.
+  const liveRows = judged.filter((item) => item.liveness.verdict === LIVENESS_VERDICT.live)
+  if (liveRows.length > 0) {
+    const item = liveRows[0]
+    if (effectiveTakeover) {
+      throw new TowerToolError(
+        'takeover-refused',
+        fillCopy(ERROR_COPY.takeoverStillRunning, { name: item.worker.name, detail: item.liveness.reason }),
+        { nextAction: fillCopy(ERROR_COPY.takeoverStillRunningNext) },
+      )
+    }
+    throw new TowerToolError(
+      'invalid-transition',
+      fillCopy(ERROR_COPY.liveWorkerExists, { missionId, name: item.worker.name, detail: `liveness live: ${item.liveness.reason}` }),
+      { nextAction: fillCopy(ERROR_COPY.liveWorkerExistsNext) },
+    )
+  }
+  // Only `live` is a hard refusal. `quiet` refuses a plain spawn and needs an
+  // explicit takeover; `gone` and `unknown` proceed with a recorded note,
+  // because a refused spawn on absent evidence is the #241/F73 failure again.
+  const quiet = judged.filter((item) => item.liveness.verdict === LIVENESS_VERDICT.quiet)
+  if (quiet.length > 1) {
     throw new TowerToolError(
       'invalid-transition',
       fillCopy(ERROR_COPY.multipleLiveWorkers, {
         missionId,
-        count: sameMission.length,
-        workers: sameMission.map((entry) => `${entry.name} (${rosterDetail(entry)})`).join('; '),
+        count: quiet.length,
+        workers: quiet.map(describe).join('; '),
       }),
     )
   }
-  if (sameMission.length === 1 && !effectiveTakeover) {
-    const worker = sameMission[0]
-    throw new TowerToolError(
-      'invalid-transition',
-      fillCopy(ERROR_COPY.liveWorkerExists, { missionId, name: worker.name, detail: rosterDetail(worker) }),
-      { nextAction: fillCopy(ERROR_COPY.liveWorkerExistsNext) },
+  /** @type {string[]} */
+  const notes = []
+  if (quiet.length === 1) {
+    const item = quiet[0]
+    if (!effectiveTakeover) {
+      throw new TowerToolError(
+        'invalid-transition',
+        fillCopy(ERROR_COPY.liveWorkerExists, {
+          missionId,
+          name: item.worker.name,
+          detail: `liveness quiet: ${item.liveness.reason}`,
+        }),
+        {
+          nextAction: fillCopy(ERROR_COPY.liveWorkerExistsQuietNext),
+        },
+      )
+    }
+    notes.push(
+      `takeover of ${item.worker.name}: liveness was quiet (${item.liveness.reason}); the agent may not have answered`,
     )
-  }
-  if (effectiveTakeover) {
-    if (sameMission.length === 1) {
-      const worker = sameMission[0]
-      const observation = observed ?? (await observeActivity(ctx, tower, { missions: missionId ? [missionId] : undefined, signal }))
-      if (observation.parentStatus[worker.parentSessionId] !== 'ok') {
-        throw new TowerToolError(
-          'takeover-refused',
-          fillCopy(ERROR_COPY.takeoverParentUnavailable, { name: worker.name, detail: rosterDetail(worker) }),
-          { nextAction: fillCopy(ERROR_COPY.takeoverParentUnavailableNext) },
-        )
-      }
-      const activity = observation.activity[worker.agentId]
-      if (activity === 'running') {
-        throw new TowerToolError(
-          'takeover-refused',
-          fillCopy(ERROR_COPY.takeoverStillRunning, { name: worker.name }),
-          { nextAction: fillCopy(ERROR_COPY.takeoverStillRunningNext) },
-        )
-      }
-      if (activity === undefined) {
-        throw new TowerToolError(
-          'takeover-refused',
-          fillCopy(ERROR_COPY.takeoverNotInCatalog, {
-            name: worker.name,
-            missionId: worker.missionId ?? 'none',
-            detail: rosterDetail(worker),
-          }),
-          { nextAction: fillCopy(ERROR_COPY.takeoverNotInCatalogNext) },
-        )
-      }
-    } else {
-      effectiveTakeover = false
+  } else {
+    for (const item of judged) {
+      notes.push(
+        `previous roster row ${item.worker.name} is ${item.liveness.verdict} (${item.liveness.reason}); this spawn retires the row`,
+      )
     }
   }
-  const replacing = effectiveTakeover ? sameMission : []
+  // A predecessor whose row is still `active` would be treated as a live worker
+  // by recordSpawn; when the verdict is not live, retire it as a takeover rather
+  // than asking the caller for an op the evidence does not require.
+  let dispatchTakeover = effectiveTakeover && sameMission.length > 0
+  if (!effectiveTakeover && sameMission.length > 0) {
+    dispatchTakeover = sameMission.some(
+      (entry) => !ROSTER_INACTIVE_STATES.includes(entry.state) && entry.state !== 'reserved',
+    )
+  }
+  const replacing = dispatchTakeover ? sameMission : []
   const remaining = budgetWorkers.filter((entry) => !replacing.includes(entry))
   const max = Math.min(Number(maxLiveWorkers) || 4, budget)
   // The new mission's shape decides whether this spawn consumes a build slot: a
@@ -297,7 +325,12 @@ export async function precheckWorkerOwnership({
       { nextAction: fillCopy(ERROR_COPY.workerLimitNext) },
     )
   }
-  return effectiveTakeover
+  // Record the dispatch decision only after every refusal above: a note that
+  // says "takeover happened" must never survive a refused spawn.
+  for (const text of notes) {
+    await tower.appendActivity({ at: Date.now(), type: 'spawn', missionId, text })
+  }
+  return dispatchTakeover
 }
 
 /**

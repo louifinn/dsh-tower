@@ -272,16 +272,28 @@ test('#248: a landed mission keeps its worktree until the landing is recorded, t
   try {
     git(repo, ['merge', '--no-ff', '-m', 'land M1 by hand', 'tower/m1-landed-record'])
 
+    // #287/#242: a direct app call carries no catalog read, so the still-active
+    // roster row would read `quiet` and teardown would keep the checkout for the
+    // wrong reason. Pass the authoritative observation the fixture's catalog
+    // would return — both parents answered and neither listed a running child —
+    // so the landing gate is what this test exercises.
+    const recorded = readState(tower)
+    const observation = {
+      activity: {},
+      parentStatus: Object.fromEntries(recorded.roster.map((row) => [row.parentSessionId, 'ok'])),
+      parentAuthoritative: Object.fromEntries(recorded.roster.map((row) => [row.parentSessionId, true])),
+    }
+
     // Before the record, teardown keeps the checkout and names the one call that
     // clears it: the worktree is the evidence `record` needs.
-    const wedged = await tower.teardown({ dryRun: true, force: true })
+    const wedged = await tower.teardown({ dryRun: true, force: true, ...observation })
     const kept = wedged.decisions.find((entry) => entry.missionId === 'M1')
     assert.equal(kept.action, 'keep', JSON.stringify(wedged.decisions))
     assert.match(kept.reason, /record it first/i)
     assert.match(kept.reason, /tower_merge/)
 
     await tower.merge({ missionId: 'M1', activity: {}, record: { reason: 'landed by hand during the wave' } })
-    const sweep = await tower.teardown({ force: true })
+    const sweep = await tower.teardown({ force: true, ...observation })
     const removed = sweep.decisions.find((entry) => entry.missionId === 'M1')
     assert.equal(removed.action, 'removed', JSON.stringify(sweep.decisions))
     assert.equal(fs.existsSync(wt), false)
