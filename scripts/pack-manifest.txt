@@ -323,6 +323,7 @@ scripts/surface-baseline.mjs
 scripts/types-coverage.mjs
 scripts/types-strict-manifest.txt
 scripts/types-strict.mjs
+scripts/upgrade-profile.mjs
 skills.js
 skills/tower-recovery.md
 skills/tower-review.md

@@ -24,9 +24,33 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 ## Upgrade
 
 1. Read [CHANGELOG.md](../../CHANGELOG.md) for behavior changes.
-2. Update the dependency (`dsh plugin --profile web add dsh-tower@latest` or your pinned version).
-3. Restart DSH; check `tower_mode` reports `allowAgentControl` as expected.
-4. Existing mission state stays compatible: the state schema did not change in 1.2/1.3.
+2. From a checkout of the release you are installing, run the profile upgrade. It is a dry run unless
+   you pass `--apply`:
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version>
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
+   ```
+
+   `<profile-dir>` is the directory holding the profile's `package.json`; a DSH profile lives at
+   `<DSH_HOME>/profiles/<name>` (`DSH_HOME` defaults to `~/.dsh`). The dry run prints the five steps
+   and the exact edits without writing a byte. `--apply` copies `package.json` to
+   `package.json.bak-<version>` and `pnpm-workspace.yaml` to `pnpm-workspace.yaml.bak-<version>`, sets
+   the `dsh-tower` dependency to `<version>`, appends `|| <version>` to the `dsh-tower@…` entry under
+   `minimumReleaseAgeExclude`, and runs `pnpm install --prefer-offline` in the profile. The script needs
+   Node.js only (`pnpm` must be on `PATH`); it never reloads the running Host or starts a server. Releases
+   from 2.9.13 on ship the script inside the package, so later upgrades can run
+   `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs` as well.
+3. Restart DSH, then check `tower_mode`: `pluginVersion` reports `<version>` and `allowAgentControl` is
+   what you expect.
+4. Existing mission state stays compatible: this patch does not change the state schema.
+
+Do not upgrade through `plugin_manager`. `remove_bundle dsh-tower` answers `bundle-in-use` because it
+reads the live loader, which still serves the bundle for the `tower-host` row — a row that is not in
+`list_plugins` and is not addressable: `set_plugin tower-host` returns `unknown-plugin`,
+`set_plugin include:tower-host` returns `unaddressable`, and a patch row with `disabled: true` does not
+clear the loader's answer. With the bundle still installed, `install_bundle dsh-tower@<version>` then
+refuses that version as `already-installed`.
 
 ## Migration notes
 

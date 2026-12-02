@@ -303,6 +303,53 @@ profile without HMR. Run `npm run dev:hmr` once to add this checkout to the prof
 (one DSH restart after the profile patch change); see [hot reload](../guide/hot-reload.md). If a reload
 fails, the previous plugin code no longer runs: restart DSH and check the HMR log.
 
+## Post-release profile upgrade
+
+The plugin manager cannot move a profile to a new release in place. `remove_bundle dsh-tower` answers
+`bundle-in-use` from the live loader (the `tower-host` row it means is neither in `list_plugins` nor
+addressable), and `install_bundle` then refuses the target version as `already-installed`. Use
+`scripts/upgrade-profile.mjs` from a checkout of the release being installed — `npm run upgrade:profile
+-- --profile <dir> --version <version>` is the same entry point:
+
+```bash
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version>          # dry run
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
+```
+
+`--profile` is the directory holding the profile's `package.json` (`<DSH_HOME>/profiles/<name>`; the
+desktop profile is `<DSH_HOME>/profiles/desktop`). The dry run prints the five steps, the exact dependency
+and exclusion edits, and the command it would run; it writes nothing and does not call pnpm. `--apply`:
+
+1. copies `package.json` to `package.json.bak-<version>` and `pnpm-workspace.yaml` to
+   `pnpm-workspace.yaml.bak-<version>` (an existing backup is kept, never overwritten);
+2. sets the `dsh-tower` dependency (in `dependencies`, `devDependencies` or `optionalDependencies`) to
+   `<version>`;
+3. appends `|| <version>` to the single `dsh-tower@…` item under `minimumReleaseAgeExclude`;
+4. runs `pnpm install --prefer-offline` in the profile (argv only, `shell: false`);
+5. reads `node_modules/dsh-tower/package.json` and prints the installed version plus the
+   `tower_mode.pluginVersion` the operator should see after the reload.
+
+Refusals happen before any write: a missing `--profile`/`--version`, a directory without `package.json`,
+no `dsh-tower` dependency, no `dsh-tower` exclusion entry, or no `pnpm` on `PATH`. A target that is already
+installed is a no-op with exit 0. A failing `pnpm install` is not rolled back silently: both backups and
+the edits stay, and the output lists exactly what changed, what was not verified, and the retry and
+rollback commands. The operation never reloads the profile and never starts a server; restart DSH (or use
+`/tower reload` when HMR is on) afterwards.
+
+Verification: after the reload, `tower_mode` reports `pluginVersion: "<version>"`; the script's read-back
+of `node_modules/dsh-tower/package.json` is the pre-reload half of the same check.
+
+Rollback: stop DSH, restore both backups in the profile, and reinstall:
+
+```bash
+cp package.json.bak-<version> package.json
+cp pnpm-workspace.yaml.bak-<version> pnpm-workspace.yaml
+pnpm install --prefer-offline
+```
+
+Start DSH and confirm `tower_mode.pluginVersion` reports the previous version. (PowerShell: `Copy-Item`
+instead of `cp`.)
+
 ## State lock
 
 `tower state is locked by another writer` means an operation holds `state.lock`. Wait and retry: a
