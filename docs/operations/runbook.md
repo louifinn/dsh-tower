@@ -77,7 +77,7 @@ A runaway agent: `tower_interrupt({to:"worker-m1",reason:"..."})` interrupts the
 records `state:"interrupted"`. `tower_inspect` with `view: "roster"` shows `stale:true` when an active entry has no catalog
 activity beyond `spawn.staleMs`; `tower_init({op:"adopt"})` retires such entries (`retire_missing:false` marks them
 `missing` instead). After the old owner is interrupted/failed/missing, spawn a replacement with
-`takeover:true`; a still-running owner returns `takeover-refused`.
+`op:"takeover"`; a still-running owner returns `takeover-refused`.
 
 Adopt judges a row only when its parent's catalog is authoritative: the call must return at least one
 descendant. An **empty answer or a failing catalog is not evidence that a child stopped** — a just-spawned
@@ -234,24 +234,34 @@ counters when you need the per-call split, and it stays opt-in.
 
 ## A worker died mid-mission
 
-A worker that exits without calling `tower_complete` leaves its mission `active` with a roster row the
-watchdog marks `stale`. The sweep also records what it left behind — `{at, filesChanged, branch, tip,
-dirty, cause?}` — so you never have to reconstruct the death with `git status` and a hunk-by-hunk read of
-the diff. Do exactly three things:
+A worker that exits without calling `tower_complete` leaves an attempt whose ending the sweep must
+classify first. Read the verdict before touching the mission: the roster row and the mission status
+alone cannot distinguish a quiet child from a dead one (#287).
 
-1. **Read the residue first.** `tower_inspect({view:"roster",agent:"worker-m1"})` returns the dead row's
-   `residue`: how many files changed, on which branch, at which tip, and whether the tree was dirty. That
-   record is counts and shas only, never file contents; the same numbers are in `activity.jsonl`
+1. **Read the evidence, not just the row.** `tower_inspect({view:"roster",agent:"worker-m1"})`
+   returns the row with its `liveness` object (`catalog`, `verdict`, `lastObservedAgoMs`, `attemptId`).
+   The sweep records the ending on the attempt: only an unexpected death (`crash`, `timeout`, `quota`,
+   `provider`) with no replacement and no mission movement marks the mission `blocked` with a
+   `worker-died` blocker naming the cause, the attempt and the remedies; an ordinary `report` ending
+   does not block, because a reported child may still call `tower_complete`; `quiet` and `unknown` are
+   never proof of death, so they keep the row and its checkout. The same sweep records what the worker
+   left behind — `{at, filesChanged, branch, tip, dirty, cause?}` — so you never have to reconstruct
+   the death with `git status` and a hunk-by-hunk read of the diff. That record is counts and shas
+   only, never file contents; the same numbers are in `activity.jsonl`
    (`residue worker-m1: 3 file(s) changed on tower/m1-… at 4f2a…`), and the mission carries it as
    `predecessorResidue` so the next worker's briefing opens with it. Only the most recent worker death
    is carried: a later clean death erases the record, and an accepted completion clears it.
-2. **Spawn a short-lived bookkeeping worker** with `tower_spawn({missionId:"M1",role:"worker"})` — pass
-   `op:"takeover"` once the dead child is no longer running. It inherits the residue sentence, re-runs the
-   gates against the tip, and calls `tower_complete` itself. Its report is the handoff you would have
-   written by hand.
-3. **Let the worker complete the mission.** Never set `status:"completed"` yourself.
+2. **Spawn a replacement** with `tower_spawn({missionId:"M1",role:"worker"})` — pass `op:"takeover"`
+   once the dead child is no longer running (a `quiet` predecessor requires that explicit takeover).
+   The spawn inherits the residue sentence, re-runs the gates against the tip, and calls
+   `tower_complete` itself, so its report is the handoff you would have written by hand. Recording the
+   replacement clears the `worker-died` blocker in the same state write and writes one activity line
+   naming it; the mission returns to `active` without a status assignment.
+3. **Clear the blocker by hand only when there is no replacement.**
+   `tower_mission({id:"M1",clear_blockers:true})` clears it for a mission you are abandoning or one
+   whose work is genuinely finished; it is the manual remedy, not a substitute for a report.
 
-Setting the status by hand is refused on purpose, for two reasons. The refusal itself
+Never set `status:"completed"` yourself. The refusal itself
 (`a stopped worker cannot report completion`) carries a `nextAction` naming the bookkeeping-worker route,
 because the status is not a label — it is the record. A hand-set completion writes no `completionReport`,
 no `checks`, and no `by` attribution, so the mission looks finished while the evidence that justifies

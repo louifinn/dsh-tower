@@ -108,4 +108,204 @@ function countFindings(findings) {
   return counts
 }
 
+/** The stable order of the change tokens `tower_mission` reports by default. */
+const CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes']
+
+/**
+ * #290: name what one `tower_mission` call touched, without returning the
+ * objects it touched. The order is stable so a caller (and a test) can pin it.
+ * @param {any} fields
+ * @returns {string[]}
+ */
+export function changedTokens(fields) {
+  const input = fields && typeof fields === 'object' ? fields : {}
+  const has = (key) => input[key] !== undefined
+  /** @type {Set<string>} */
+  const touched = new Set()
+  if (has('status')) touched.add('status')
+  if (has('note')) touched.add('note')
+  if (has('task_done') || has('task_drop') || has('task_drop_reason') || has('task_add')) touched.add('tasks')
+  if (has('scope') || has('widen') || has('allowMissingScope')) touched.add('scope')
+  if (has('blocker') || has('clear_blockers')) touched.add('blockers')
+  if (has('deferred')) touched.add('deferred')
+  if (has('pause_cause')) touched.add('pause')
+  if (has('authorization')) touched.add('authorization')
+  if (has('accept') || has('accept_note')) touched.add('accept')
+  if (has('fold_notes')) touched.add('folded_notes')
+  return CHANGE_ORDER.filter((token) => touched.has(token))
+}
+
+/**
+ * #290: a task/note change keeps the list it just changed inspectable — a worker
+ * that ticked a task still has to know its index and status — while every other
+ * change returns only the summary. The full body stays behind `full:true`.
+ * @param {any} mission
+ * @param {string[]} changed
+ * @returns {Record<string, any>}
+ */
+function missionChangedDetail(mission, changed) {
+  /** @type {Record<string, any>} */
+  const detail = missionSummary(mission)
+  if (changed.includes('tasks') || changed.includes('folded_notes')) {
+    detail.tasks = (mission.tasks ?? []).map((/** @type {any} */ task) => ({ ...task }))
+  }
+  if (changed.includes('note')) detail.notes = [...(mission.notes ?? [])]
+  // The resume authorization is the evidence for the revision this call just
+  // wrote, so it stays attached to the mission, not only in `changed`.
+  if (mission.authorizationRef) detail.authorizationRef = mission.authorizationRef
+  return detail
+}
+
+/**
+ * #290: the compact single-mission result. `changed` names what was touched and
+ * extra top-level facts (widen, sandboxCleanup, accepted, cancelled) survive so
+ * a caller does not lose the outcome with the body.
+ * @param {any} result
+ * @param {string[]} changed
+ * @returns {Record<string, any>}
+ */
+export function missionUpdateSummary(result, changed) {
+  const summary = { revision: result.revision, mission: missionChangedDetail(result.mission, changed), changed }
+  for (const key of ['accepted', 'cancelled', 'widen', 'sandboxCleanup']) {
+    if (result[key] !== undefined) summary[key] = result[key]
+  }
+  return summary
+}
+
+/**
+ * #290: the compact bulk result. Each success keeps its id and change tokens;
+ * a failure keeps its error and code so the caller can act on it.
+ * @param {any} result
+ * @param {(id: string) => string[]} changedFor
+ * @returns {Record<string, any>}
+ */
+export function missionBatchSummary(result, changedFor) {
+  return {
+    revision: result.revision,
+    atomic: result.atomic === true,
+    missions: (result.missions ?? []).map((mission) => missionChangedDetail(mission, changedFor(mission.id))),
+    results: (result.results ?? []).map((entry) => {
+      if (entry.ok !== true) return entry
+      /** @type {Record<string, any>} */
+      const row = { id: entry.id, ok: true, changed: changedFor(entry.id) }
+      if (entry.sandboxCleanup !== undefined) row.sandboxCleanup = entry.sandboxCleanup
+      return row
+    }),
+  }
+}
+
+/**
+ * #290: `tower_spawn` without the parts a caller rarely reads. The placement
+ * facts, the roster row and the wait outcome stay, so the caller can still act
+ * on the result; the agent options are opt-in, and the briefing size stays
+ * because it is the one number that explains what the spawn cost.
+ * @param {any} report
+ * @param {any} activation
+ * @returns {Record<string, any>}
+ */
+export function spawnSummary(report, activation) {
+  /** @type {Record<string, any>} */
+  const summary = {
+    name: report.name,
+    agentId: report.agentId,
+    role: report.role,
+    missionId: report.missionId,
+    preset: report.preset,
+    provider: report.provider,
+    worktree: report.worktree ?? null,
+    nodeModulesLink: report.nodeModulesLink ?? null,
+    sandbox: report.sandbox ?? null,
+    review: report.review ?? null,
+    provisioning: report.provisioning,
+    created: report.created,
+    briefingChars: report.briefingChars,
+    takeover: report.takeover,
+  }
+  for (const key of ['output', 'stopReason', 'timedOut', 'timeoutMs', 'diagnostic']) {
+    if (report[key] !== undefined) summary[key] = report[key]
+  }
+  summary.rosterEntry = report.rosterEntry
+  summary.activation = { childId: activation?.childId ?? report.agentId }
+  return summary
+}
+
+/**
+ * #290: the default `tower_teardown` decision is a one-liner: what happened and
+ * why, never the checkout path or a nested object.
+ * @param {any} decision
+ * @returns {Record<string, any>}
+ */
+export function teardownDecisionLine(decision) {
+  /** @type {Record<string, any>} */
+  const line = {
+    // #F161: only a mission-shaped decision has a mission id; the orphan sweep
+    // names a branch or a path basename, so it keeps `name` instead of a lie.
+    ...(decision?.missionId ? { missionId: decision.missionId } : { name: decision?.name ?? null }),
+    action: decision?.action ?? null,
+    reason: decision?.reason ?? '',
+  }
+  if (decision?.branch) line.branch = decision.branch
+  if (decision?.repaired !== undefined) line.repaired = decision.repaired
+  return line
+}
+
+/**
+ * #290: counts plus one-liners. The top-level scalars the caller acts on stay;
+ * `full:true` returns the decision objects verbatim instead.
+ * @param {any} result
+ * @returns {Record<string, any>}
+ */
+export function teardownSummary(result) {
+  const decisions = (result.decisions ?? []).map(teardownDecisionLine)
+  /** @type {Record<string, any>} */
+  const summary = {
+    ok: result.ok,
+    dryRun: result.dryRun,
+    removed: result.removed ?? [],
+    counts: {
+      removed: (result.removed ?? []).length,
+      decisions: decisions.length,
+      archived: (result.archived ?? []).length,
+      reviewCheckouts: (result.reviewCheckoutsRemoved ?? []).length,
+      sandboxes: (result.sandboxesRemoved ?? []).length,
+      warnings: (result.warnings ?? []).length,
+    },
+    decisions,
+  }
+  for (const key of ['reviewCheckoutsRemoved', 'sandboxesRemoved', 'unmatchedExclude', 'archived', 'archiveError', 'archivePreview', 'warnings']) {
+    if (result[key] !== undefined) summary[key] = result[key]
+  }
+  if (result.orphanWorktrees) {
+    const orphans = result.orphanWorktrees
+    summary.orphanWorktrees = {
+      decisions: (orphans.decisions ?? []).map(teardownDecisionLine),
+      counts: {
+        decisions: (orphans.decisions ?? []).length,
+        removed: (orphans.removed ?? []).length,
+        pruned: (orphans.pruned ?? []).length,
+        leftovers: (orphans.leftovers ?? []).length,
+      },
+    }
+  }
+  return summary
+}
+
+/**
+ * #290: `full:true` for `tower_merge` adds the mission record without changing
+ * the commit facts the default already returns.
+ * @param {any} result
+ * @param {Mission} mission
+ * @returns {Record<string, any>}
+ */
+export function mergeMissionFacts(result, mission) {
+  return {
+    ...result,
+    mission: missionSummary(mission),
+    merged: {
+      mergedCommit: mission.mergedCommit ?? result.mergedCommit ?? null,
+      mergedAt: mission.mergedAt ?? null,
+    },
+  }
+}
+
 export { taskCounts, fullMission, findingSummary, countFindings }

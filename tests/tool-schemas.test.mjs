@@ -142,7 +142,8 @@ test('every tool output satisfies its declared schema across a full mission', as
     git(worktree, ['add', '-A'])
     git(worktree, ['commit', '-m', 'schema walk'])
 
-    const appended = await call('tower_mission', { repoRoot: repo, missionId, taskAdd: ['schema-added'] })
+    // #290: task bodies are the `full:true` reply; the default is a summary.
+    const appended = await call('tower_mission', { repoRoot: repo, missionId, taskAdd: ['schema-added'], full: true })
     assert.deepEqual(appended.mission.tasks.at(-1), { text: 'schema-added', status: 'open' })
     await call('tower_mission', { repoRoot: repo, missionId, taskDone: 'schema-added' })
     await call('tower_mission', { repoRoot: repo, missionId, taskDone: 'write it' })
@@ -409,7 +410,7 @@ test('tower_teardown admits the opt-in orphan sweep through its registered contr
 
     // Opt-in through the tool surface: the app receives `orphans: true`, sweeps
     // the clean unrecorded checkout and returns the report.
-    const swept = await teardown.execute({ repoRoot: repo, orphans: true }, towerExec)
+    const swept = await teardown.execute({ repoRoot: repo, orphans: true, full: true }, towerExec)
     assert.ok(swept.orphanWorktrees, 'the opt-in reaches app/teardown.js')
     assert.equal(
       path.resolve(swept.orphanWorktrees.root),
@@ -475,10 +476,15 @@ test('tower_mission bulk form is a closed schema, not an unknown-field escape ha
   assert.equal(parameters.properties.ids.type, 'array')
   assert.equal(parameters.properties.ids.items.type, 'string')
   assert.equal(parameters.properties.atomic.type, 'boolean')
-  const singleFields = Object.keys(parameters.properties).filter((key) => !['missions', 'ids', 'atomic'].includes(key))
+  // #290: `full` is a top-level reply mode, not a per-mission field, so the
+  // bulk item contract stays exactly the single-mission fields minus acceptance.
+  const singleFields = Object.keys(parameters.properties).filter(
+    (key) => !['missions', 'ids', 'atomic', 'full'].includes(key),
+  )
   // Human acceptance remains a single-mission action: the bulk item schema
   // carries every other per-mission field and nothing more.
   const expected = singleFields.filter((key) => !['accept', 'accept_note'].includes(key))
+  assert.equal(parameters.properties.missions.items.properties.full, undefined)
   assert.deepEqual(Object.keys(parameters.properties.missions.items.properties).sort(), expected.sort())
 })
 

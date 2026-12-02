@@ -37,6 +37,7 @@ import {
   landedMergeNote,
   landedMergeResult,
   landedRecordDecision,
+  landedStaleBaseResult,
   landedUnrecordedResult,
   mergeBlockedResult,
   mergeConflictNote,
@@ -54,7 +55,7 @@ import {
 import { latestReview, reviewsForBranch } from '../domain/integration/review.js'
 import { appendActivityAfterGit, writeMergeRecord, writeStateAfterGit } from './merge-write.js'
 import { findLandedMerge, observeRecordFacts, observeUnrecordedLanding, applyLandedRecordWrite } from './merge-record.js'
-import { overwrittenPaths } from '../domain/integration/gate.js'
+import { overwrittenPaths, staleBaseBlocker } from '../domain/integration/gate.js'
 import { changedPaths, dirtyPaths } from './gate.js'
 
 // A revision CAS that loses a race is retried this many times before the merge
@@ -342,7 +343,10 @@ async function prepareFromState(tower, input, deps) {
   }
 
   const gate = await tower.evaluateGate(input)
-  if (!gate.ok) return { result: { ok: false, blockers: gate.blockers, missionId: input.missionId } }
+  if (!gate.ok) {
+    const landed = gate.blockers.some((b) => b.code === 'stale-base') && !['completed', 'blocked'].includes(mission.status) && (await tower.isAncestor(tower.root, gate.branchTip, gate.baseTip))
+    return { result: landed ? landedStaleBaseResult(input.missionId, gate.blockers, staleBaseBlocker({ branch: mission.worktree.branch, base: state.base, baseTip: gate.baseTip, landed: true })) : { ok: false, blockers: gate.blockers, missionId: input.missionId } }
+  }
 
   const worktree = mission.worktree
   // Capture the exact commits this merge is allowed to integrate. The merge

@@ -10,8 +10,16 @@ import {
 } from '../domain/collab/spawn.js'
 import { validateState } from '../domain/state.js'
 import { shapeFor } from '../domain/shapes/index.js'
-import { ROSTER_ACTIVITY, ROSTER_STATE, isRunningActivity } from '../domain/vocabulary.js'
+import { ATTEMPT_STATE, DEATH_CAUSE, ROSTER_ACTIVITY, ROSTER_STATE, isRunningActivity } from '../domain/vocabulary.js'
 import { setRosterState } from '../domain/collab/roster.js'
+import { isWorkerRole } from '../domain/roles.js'
+import { resolveBlockers } from '../domain/missions/lifecycle.js'
+import {
+  attachAttemptChild,
+  deathCauseForOutcome,
+  endAttemptInState,
+  findAttempt,
+} from './attempts.js'
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
@@ -53,6 +61,72 @@ function rememberReservation(tower, input, reservationId) {
   tokens.set(reservationKey(input), reservationId)
 }
 
+/**
+ * #265: close the attempt an outcome ends, on the caller's already-loaded state
+ * document. The attempt is looked up by its id when the dispatch pinned one, and
+ * otherwise by the row identity, so a delayed outcome still closes the record it
+ * belongs to. Only an open record is touched: a duplicate outcome is a no-op.
+ * @param {any} state
+ * @param {any} input
+ * @param {any} entry
+ * @param {number} now
+ * @returns {any | null}
+ */
+function endAttemptForOutcome(state, input, entry, now) {
+  // #265 F3: a spawn that started a child but could not record it leaves the
+  // attempt open on purpose. The child is real and nobody observed it die, so
+  // the next authoritative observation classifies the ending; claiming one here
+  // would say the caller cancelled a child it never saw recorded.
+  if (input.leaveAttemptOpen === true) return null
+  const attempt = findAttempt(state, {
+    attemptId: input.attemptId,
+    missionId: entry.missionId,
+    rosterName: entry.name,
+    agentId: entry.agentId,
+  })
+  if (!attempt || attempt.state !== ATTEMPT_STATE.started) return null
+  return endAttemptInState(
+    state,
+    attempt,
+    {
+      cause: input.cause ?? deathCauseForOutcome(input),
+      detail: input.detail,
+      lastEvent: `spawn outcome: ${String(input.state ?? 'failed')}`,
+      resume: input.resume,
+    },
+    now,
+  )
+}
+
+/**
+ * #265: a deliberate tower_interrupt is the only writer allowed to record the
+ * `interrupted` ending, so it closes the open attempt with that cause.
+ * @param {any} state
+ * @param {any} input
+ * @param {any} entry
+ * @param {number} now
+ * @returns {any | null}
+ */
+function endAttemptForInterrupt(state, input, entry, now) {
+  const attempt = findAttempt(state, {
+    missionId: entry.missionId,
+    rosterName: entry.name,
+    agentId: entry.agentId,
+  })
+  if (!attempt || attempt.state !== ATTEMPT_STATE.started) return null
+  return endAttemptInState(
+    state,
+    attempt,
+    {
+      cause: DEATH_CAUSE.interrupted,
+      message: input.reason ?? 'interrupted by tower',
+      detail: entry.outcome,
+      lastEvent: 'tower_interrupt',
+    },
+    now,
+  )
+}
+
 /** Record that a spawned agent failed or went idle, so roster state is truthful. */
 export async function recordSpawnOutcome(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
@@ -75,6 +149,7 @@ export async function recordSpawnOutcome(tower, input) {
       return null
     }
     applySpawnOutcome(entry, input, now)
+    endAttemptForOutcome(state, input, entry, now)
     state.revision += 1
     // #211: a per-row stamp lets tower_inspect status sinceRevision return only
     // rows written after the caller's last read.
@@ -104,6 +179,7 @@ export async function recordInterrupt(tower, input) {
     if (!entry) fail(`unknown roster agent "${input.name ?? input.agentId}"`)
     const now = Date.now()
     applyInterrupt(entry, input, now)
+    endAttemptForInterrupt(state, input, entry, now)
     state.revision += 1
     entry.revision = state.revision
     state.updatedAt = now
@@ -127,8 +203,11 @@ export async function recordInterrupt(tower, input) {
  * the row's lifecycle state is deliberately left alone. Only `tower_interrupt`
  * records the terminal `interrupted` state; this writer leaves a timestamp and
  * an activity line where the caller and `tower_inspect` can see the turn stop.
+ * `unconfirmed` is the #287/R248 quiet case: the stop was requested from a
+ * non-authoritative catalog read, so the activity line says the request could
+ * not be confirmed. The row and any open attempt are still left alone.
  * @param {any} tower
- * @param {{ agentId?: string, name?: string, reason?: string }} input
+ * @param {{ agentId?: string, name?: string, reason?: string, unconfirmed?: boolean }} input
  * @returns {Promise<any>}
  */
 export async function recordTurnInterrupt(tower, input) {
@@ -148,11 +227,12 @@ export async function recordTurnInterrupt(tower, input) {
     state.updatedAt = now
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
+    const label = input.unconfirmed ? 'turn interrupted (unconfirmed)' : 'turn interrupted'
     await tower.appendActivity({
       at: now,
       type: 'roster',
       missionId: entry.missionId,
-      text: `${entry.name} turn interrupted: ${entry.turnInterruptReason}`,
+      text: `${entry.name} ${label}: ${entry.turnInterruptReason}`,
     })
     return entry
   })
@@ -513,7 +593,21 @@ export async function recordSpawn(tower, input) {
       maxLiveWorkers: tower.config.spawn.maxLiveWorkers,
       now,
     })
-    mission.updatedAt = now
+    // #265: the same lock attaches the child id to the attempt started before
+    // activation, so the ledger and the row name the same agent.
+    attachAttemptChild(state, {
+      missionId: input.missionId,
+      rosterName: input.name,
+      agentId: String(input.agentId),
+    })
+    // #287/R248: spawning a replacement is the advertised remedy for a
+    // worker-died blocker, so clear it in this same state write and name the
+    // replacement in the activity line below. Manual recovery is still
+    // available through tower_mission({id, clear_blockers:true}); resolving the
+    // blocker (not assigning the status) is what returns the mission to active.
+    const clearedWorkerDied = isWorkerRole(input.role)
+      ? resolveBlockers(mission, (blocker) => blocker.startsWith('worker-died:'), now)
+      : false
     // #231/#232: a successor spawn must carry what the dead predecessor left
     // behind. The sweep recorded it on the mission (so the briefing renders it)
     // and this row copies it back onto the minted roster entry, which is what
@@ -535,6 +629,14 @@ export async function recordSpawn(tower, input) {
       missionId: input.missionId,
       text: `${input.role} ${input.name} (${input.agentId})`,
     })
+    if (clearedWorkerDied) {
+      await tower.appendActivity({
+        at: now,
+        type: 'mission',
+        missionId: input.missionId,
+        text: `worker-died cleared: replacement ${input.name} (${input.agentId}) recorded`,
+      })
+    }
     return entry
   })
 }

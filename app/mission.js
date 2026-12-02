@@ -1,6 +1,6 @@
 // Mission lifecycle update use case.
 import { TowerToolError } from '../domain/errors.js'
-import { applyMissionUpdate } from '../domain/missions/lifecycle.js'
+import { applyMissionUpdate, normalizeActor } from '../domain/missions/lifecycle.js'
 import { foldReviewNotes } from '../domain/missions/review.js'
 import { baseMismatchMessage, isTowerRole } from '../domain/vocabulary.js'
 import { validateState } from '../domain/state.js'
@@ -42,14 +42,18 @@ export async function updateMission(tower, input = {}) {
   if (foldRequested && (input.missions !== undefined || input.ids !== undefined)) {
     fail('tower_mission fold_notes is only available on the single-mission form')
   }
+  // #292: normalise once, before the fold and the lifecycle patch read it, so
+  // both see the same object shape. An omitted actor keeps today's default.
+  const actor = normalizeActor(input.actor)
   const result = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const mission = state.missions.find((entry) => entry.id === missionId)
     if (!mission) fail(`unknown mission "${missionId}"`, 'mission-not-found')
     const now = Date.now()
-    const fold = foldRequested ? planNoteFold({ mission, state, actor: input.actor, now }) : null
+    const fold = foldRequested ? planNoteFold({ mission, state, actor, now }) : null
     const update = /** @type {any} */ ({ ...input })
     delete update.fold_notes
+    if (actor !== undefined) update.actor = actor
     // A fold-only call is a complete tower_mission action; it must not be
     // refused as "requires at least one change".
     const hasUpdate = Object.keys(update).some((key) => !NON_UPDATE_KEYS.has(key) && update[key] !== undefined)
@@ -200,8 +204,11 @@ async function cleanupAbandonedSandbox(tower, mission) {
  * @param {{ atomic: boolean, items: Array<{ id: string, fields: Record<string, any>, unverified?: any }>, actor?: any }} batch
  */
 export async function updateMissionBatch(tower, batch) {
-  if (batch.atomic) return atomicMissionBatch(tower, batch)
-  return sequentialMissionBatch(tower, batch)
+  // #292: the bulk form carries one actor for every item; normalise it before
+  // either strategy spreads it into the per-item input.
+  const normalized = { ...batch, actor: normalizeActor(batch.actor) }
+  if (normalized.atomic) return atomicMissionBatch(tower, normalized)
+  return sequentialMissionBatch(tower, normalized)
 }
 
 /**

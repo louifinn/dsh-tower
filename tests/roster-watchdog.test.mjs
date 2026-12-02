@@ -37,7 +37,8 @@ import { watchdogTick } from '../host/tool-capabilities.js'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { reviveStaleSelfReporter } from '../app/roster.js'
-import { PARENT_STATUS_OK } from '../domain/vocabulary.js'
+import { deriveLiveness } from '../domain/integration/liveness.js'
+import { LIVENESS_CATALOG, LIVENESS_VERDICT, PARENT_STATUS_OK, ROSTER_STATE } from '../domain/vocabulary.js'
 
 const MINUTE = 60_000
 const STALE_MS = 30_000
@@ -619,6 +620,18 @@ test('F73: a sweep that wins the lock before the commit is absorbed, not refused
     const tower = await Tower.open(repo)
     await writeRoster(tower, (roster) => {
       for (const entry of roster) entry.spawnedAt = Date.now() - 10 * MINUTE
+      // #287: the mission keeps one live worker (a reviewer-side placeholder)
+      // while the stale row is swept, so reconciliation does not block M1 and
+      // this test still exercises the F73 lock race rather than the new rule.
+      roster.push({
+        name: 'worker-m1b',
+        role: 'worker',
+        state: 'active',
+        agentId: 'agent-live-2',
+        missionId: 'M1',
+        parentSessionId: 'tower-agent',
+        spawnedAt: Date.now() - 5 * MINUTE,
+      })
     })
     // Deterministic preemption: the sweep wins the state lock in the window
     // between the two-phase prepare and the commit's own lock — the exact
@@ -630,7 +643,13 @@ test('F73: a sweep that wins the lock before the commit is absorbed, not refused
     tower.checkCompletion = async (input, options) => {
       const prepared = await originalCheck(input, options)
       prepares += 1
-      if (!injected) injected = await tower.sweepRoster({ staleMs: STALE_MS, activity: {}, authoritative: true })
+      if (!injected) {
+        injected = await tower.sweepRoster({
+          staleMs: STALE_MS,
+          activity: { 'agent-live-2': 'running' },
+          authoritative: true,
+        })
+      }
       return prepared
     }
 
@@ -811,3 +830,340 @@ function makeTools() {
 function call(tools, name, args, exec = { agent: { id: 'tower-agent' } }) {
   return tools.get(name).execute(args, exec)
 }
+
+// #265: `unknown` is a recorded observation, never an ending. The attempt stays
+// open until an authoritative observation proves what happened, and the death it
+// then records is deduplicated by attemptId.
+test('#265: unknown stays open and one authoritative sweep resolves it to one message', async () => {
+  const { root, tower } = await seeded({ ageMs: 10 * MINUTE })
+  try {
+    const { beginAttempt, recordAttemptDeath } = await import('../app/attempts.js')
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    const pending = await recordAttemptDeath(tower, {
+      attemptId: attempt.attemptId,
+      cause: 'unknown',
+      message: 'the catalog read failed while the child was starting',
+      lastEvent: 'catalog unreadable',
+    })
+    assert.equal(pending.recorded, false)
+    assert.equal(pending.pending, true, 'an unknown ending is pending, not terminal')
+
+    let state = await tower.load()
+    let open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'started', 'unknown never closes the attempt')
+    assert.equal(open.cause, null)
+    assert.equal((state.messages ?? []).filter((entry) => entry.kind === 'agent-died').length, 0)
+
+    // A non-authoritative sweep proves nothing and must not classify the record.
+    const blind = await tower.sweepRoster({ staleMs: 1, authoritative: false, activity: {} })
+    assert.deepEqual(blind.marked, [], 'a non-authoritative sweep writes nothing')
+    state = await tower.load()
+    assert.equal(
+      state.attempts.find((entry) => entry.attemptId === attempt.attemptId).state,
+      'started',
+      'unknown stays open across a non-authoritative observation',
+    )
+
+    // The authoritative sweep marks the row stale and resolves the attempt in the
+    // same write, with exactly one classified tower message.
+    const swept = await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
+    assert.ok(swept.resolved.includes(attempt.attemptId), 'the sweep resolves the open attempt')
+    state = await tower.load()
+    open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'ended')
+    assert.equal(open.cause, 'crash', 'a catalog-confirmed disappearance is a crash: the row vanished without a report')
+    assert.equal(typeof open.endedAt, 'number')
+    const deaths = state.messages.filter((entry) => entry.kind === 'agent-died')
+    assert.equal(deaths.length, 1)
+    assert.equal(deaths[0].to, 'tower')
+    assert.equal(deaths[0].attemptId, attempt.attemptId)
+    assert.equal(deaths[0].cause, 'crash', 'the tower message reports the vanished row as a crash, never cancelled')
+
+    // Repeating the sweep is a no-op: the attempt is already closed.
+    await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
+    state = await tower.load()
+    assert.equal(
+      (state.messages ?? []).filter((entry) => entry.kind === 'agent-died').length,
+      1,
+      'the death message is deduplicated by attemptId',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #265 F3 follow-up: a `failed` row that Tower wrote itself is bookkeeping, not
+// a death observation. The post-activation refusal leaves the row failed while
+// the child may still be running, so evidence of life has to outrank the
+// tower's own bookkeeping (#287). Without this guard the next authoritative
+// sweep would announce a crash for a live child.
+test('#265 F3: a catalog that still reports the child running keeps the attempt open', async () => {
+  const { attachAttemptChild, beginAttempt, reconcileAttempts } = await import('../app/attempts.js')
+  const { root, tower } = await seeded()
+  try {
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    await writeRoster(tower, (rows, state) => {
+      const entry = rows.find((candidate) => candidate.agentId === 'agent-live')
+      // The shape the refusal path leaves behind: the spawn recorded a failure
+      // for the row even though the child had already started.
+      entry.state = 'failed'
+      entry.outcome = 'failed'
+      attachAttemptChild(state, { missionId: 'M1', rosterName: 'worker-m1', agentId: 'agent-live' })
+    })
+
+    await reconcileAttempts(tower, { authoritative: true, activity: { 'agent-live': 'running' } })
+    let state = await tower.load()
+    let open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'started', 'a running child is not a dead child, even behind a failed row')
+    assert.ok(open.cause === undefined || open.cause === null, 'no cause is invented for a live child')
+    assert.equal(
+      (state.messages ?? []).filter((entry) => entry.kind === 'agent-died').length,
+      0,
+      'no death is announced while the catalog still reports the child running',
+    )
+
+    // A non-authoritative read still proves nothing either.
+    await reconcileAttempts(tower, { authoritative: false, activity: {} })
+    state = await tower.load()
+    open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'started', 'a blind read cannot classify the attempt')
+
+    // Once the same catalog no longer reports it running, the sweep may classify.
+    await reconcileAttempts(tower, { authoritative: true, activity: { 'agent-live': 'inactive' } })
+    state = await tower.load()
+    open = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(open.state, 'ended', 'a stopped child resolves the open attempt')
+    assert.equal(
+      (state.messages ?? []).filter((entry) => entry.kind === 'agent-died').length,
+      1,
+      'exactly one death is announced once the child stops',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #265 R246 F2: the cap counts the record just written. Pruning before the push
+// left the ledger at cap + 1 forever, and nothing verified the guarantee that a
+// `started` record (the only evidence of an in-flight attempt) is never evicted.
+test('#265 R246: the ledger caps at 500 after the push and never evicts a started record', async () => {
+  const { ATTEMPT_HISTORY_LIMIT, beginAttempt } = await import('../app/attempts.js')
+  const { root, tower } = await seeded()
+  try {
+    const endedRecord = (index) => ({
+      attemptId: `attempt-old-${index}`,
+      missionId: 'M1',
+      rosterName: 'worker-m1',
+      agentId: null,
+      startedAt: 1000 + index,
+      endedAt: 2000 + index,
+      state: 'ended',
+      cause: 'crash',
+      code: null,
+      signal: null,
+      message: null,
+      lastEvent: 'seeded',
+      checkpointId: null,
+    })
+    // A full ledger, plus one attempt that is still in flight and must survive.
+    await writeRoster(tower, (_rows, state) => {
+      state.attempts = Array.from({ length: ATTEMPT_HISTORY_LIMIT }, (_, index) => endedRecord(index))
+      state.attempts.unshift({
+        ...endedRecord(-1),
+        attemptId: 'attempt-live',
+        startedAt: 1,
+        endedAt: null,
+        state: 'started',
+        cause: null,
+      })
+    })
+    assert.equal((await tower.load()).attempts.length, ATTEMPT_HISTORY_LIMIT + 1, 'the seeded ledger is over the cap')
+
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m2' })
+    const state = await tower.load()
+    assert.equal(state.attempts.length, ATTEMPT_HISTORY_LIMIT, 'the cap holds after the push, not cap + 1')
+    assert.ok(
+      state.attempts.some((entry) => entry.attemptId === attempt.attemptId),
+      'the record just written survives the prune',
+    )
+    assert.ok(
+      state.attempts.some((entry) => entry.attemptId === 'attempt-live'),
+      'a started record is never evicted, however old it is',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #265 F1: a catalog-confirmed disappearance is the opposite of a cancellation.
+// `cancelled` means the caller cancelled; these rows vanished without a report,
+// so each one must resolve to `crash`. The table is data, not one example: every
+// gone state the catalog can prove has its own case.
+test('#265 F1: every catalog-confirmed disappearance resolves to crash', async () => {
+  const { ATTEMPT_ORPHAN_GRACE_MS, beginAttempt, reconcileAttempts } = await import('../app/attempts.js')
+  const cases = [
+    { label: 'stale', agentId: 'agent-live', rosterName: 'worker-m1', arrive: async (tower) => { await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} }) } },
+    { label: 'missing', agentId: 'agent-live', rosterName: 'worker-m1', arrive: async (tower) => { await tower.markMissing(['agent-live']); await reconcileAttempts(tower, { authoritative: true }) } },
+    { label: 'retired', agentId: 'agent-live', rosterName: 'worker-m1', arrive: async (tower) => { await tower.markRetired(['agent-live']); await reconcileAttempts(tower, { authoritative: true }) } },
+    { label: 'no roster row', agentId: 'agent-orphan', rosterName: 'worker-orphan', arrive: null },
+  ]
+  for (const expectation of cases) {
+    const { root, tower } = await seeded({ ageMs: 10 * MINUTE })
+    try {
+      const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: expectation.rosterName })
+      if (expectation.arrive) {
+        await expectation.arrive(tower)
+      } else {
+        // beginAttempt runs before reserveRoster, so only a record older than the
+        // orphan grace is evidence that no live writer is still between the two.
+        await writeRoster(tower, (_rows, state) => {
+          state.attempts.find((entry) => entry.attemptId === attempt.attemptId).startedAt = Date.now() - ATTEMPT_ORPHAN_GRACE_MS - 1
+        })
+        await reconcileAttempts(tower, { authoritative: true })
+      }
+      const state = await tower.load()
+      const ended = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+      assert.equal(ended.state, 'ended', `${expectation.label}: the open attempt is resolved`)
+      assert.equal(
+        ended.cause,
+        'crash',
+        `${expectation.label}: the row vanished without a report, so the ending is a crash, not a cancellation`,
+      )
+      assert.ok(ended.endedAt >= ended.startedAt, `${expectation.label}: the record says when it ended`)
+      const deaths = state.messages.filter((entry) => entry.kind === 'agent-died')
+      assert.equal(deaths.length, 1, `${expectation.label}: exactly one tower notification`)
+      assert.equal(deaths[0].cause, 'crash', `${expectation.label}: the notification carries the crash cause`)
+    } finally {
+      removeTemp(root)
+    }
+  }
+})
+
+test('#265: a second death report is a no-op and one message is written', async () => {
+  const { root, tower } = await seeded({ ageMs: 10 * MINUTE })
+  try {
+    const { beginAttempt, recordAttemptDeath } = await import('../app/attempts.js')
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    const first = await recordAttemptDeath(tower, {
+      attemptId: attempt.attemptId,
+      cause: 'crash',
+      code: 'tool-internal',
+      signal: 'SIGKILL',
+      message: 'the child process exited with code 1',
+    })
+    assert.equal(first.recorded, true)
+    assert.equal(first.roster.state, 'failed', 'a live row becomes failed')
+    assert.equal(first.message.kind, 'agent-died')
+
+    const second = await recordAttemptDeath(tower, {
+      attemptId: attempt.attemptId,
+      cause: 'crash',
+      message: 'reported twice',
+    })
+    assert.equal(second.recorded, false)
+    assert.equal(second.duplicate, true, 'idempotent by attemptId')
+
+    const state = await tower.load()
+    assert.equal(state.messages.filter((entry) => entry.kind === 'agent-died').length, 1)
+    assert.equal(state.attempts.find((entry) => entry.attemptId === attempt.attemptId).message, 'the child process exited with code 1')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// #287: one pure derivation behind every dispatch rule. The verdict must be
+// evidence-shaped: `live` only from a running catalog row, `gone` only from an
+// authoritative answer or a terminal row with no open attempt, and `quiet`
+// whenever the catalog could not settle it and the agent may still answer.
+// ---------------------------------------------------------------------------
+
+test('#287 deriveLiveness: the four verdicts and the evidence that names them', () => {
+  const now = Date.now()
+  const PARENT = 'tower-agent'
+  const row = (over = {}) => ({
+    name: 'worker-m1',
+    role: 'worker',
+    missionId: 'M1',
+    agentId: 'agent-live',
+    parentSessionId: PARENT,
+    state: ROSTER_STATE.active,
+    spawnedAt: now - 5 * MINUTE,
+    ...over,
+  })
+  const authoritative = (activity) => ({
+    activity,
+    parentStatus: { [PARENT]: PARENT_STATUS_OK },
+    parentAuthoritative: { [PARENT]: true },
+  })
+  const unreadable = {
+    activity: {},
+    parentStatus: { [PARENT]: PARENT_STATUS_OK },
+    parentAuthoritative: { [PARENT]: false },
+  }
+
+  // A running catalog row beats the row's own terminal state: a failed row can
+  // still have a live child behind it (the M212 lesson).
+  const live = deriveLiveness({ row: row({ state: ROSTER_STATE.failed }), observation: authoritative({ 'agent-live': 'running' }), now })
+  assert.equal(live.catalog, LIVENESS_CATALOG.present)
+  assert.equal(live.verdict, LIVENESS_VERDICT.live)
+  assert.match(live.reason, /reports this agent running/)
+  assert.equal(live.lastObservedAgoMs, null)
+
+  // A non-authoritative read is never gone: a recently written row is quiet.
+  const quiet = deriveLiveness({ row: row({ spawnedAt: now - 1_000 }), observation: unreadable, now })
+  assert.equal(quiet.catalog, LIVENESS_CATALOG.unreadable)
+  assert.equal(quiet.verdict, LIVENESS_VERDICT.quiet)
+  assert.match(quiet.reason, /not authoritative/)
+
+  // Authoritative key present as inactive/missing is gone.
+  const gonePresent = deriveLiveness({ row: row(), observation: authoritative({ 'agent-live': 'inactive' }), now })
+  assert.equal(gonePresent.catalog, LIVENESS_CATALOG.present)
+  assert.equal(gonePresent.verdict, LIVENESS_VERDICT.gone)
+  assert.match(gonePresent.reason, /reports this agent inactive/)
+
+  // Authoritative key absent is gone: the catalog looked and did not find it.
+  const goneAbsent = deriveLiveness({ row: row(), observation: authoritative({}), now })
+  assert.equal(goneAbsent.catalog, LIVENESS_CATALOG.absent)
+  assert.equal(goneAbsent.verdict, LIVENESS_VERDICT.gone)
+  assert.match(goneAbsent.reason, /did not list this agent/)
+
+  // No observation at all: a terminal row with no open attempt is gone.
+  const goneRow = deriveLiveness({ row: row({ state: ROSTER_STATE.failed }), now })
+  assert.equal(goneRow.catalog, LIVENESS_CATALOG.unknown)
+  assert.equal(goneRow.verdict, LIVENESS_VERDICT.gone)
+  assert.match(goneRow.reason, /failed with no open attempt/)
+
+  // No observation, no recent write, no attempt: unknown, not gone.
+  const unknown = deriveLiveness({ row: row({ spawnedAt: now - 5 * MINUTE }), now, quietAfterMs: STALE_MS })
+  assert.equal(unknown.catalog, LIVENESS_CATALOG.unknown)
+  assert.equal(unknown.verdict, LIVENESS_VERDICT.unknown)
+
+  // An open attempt keeps a terminal row quiet even after an unreadable read.
+  const attempt = {
+    attemptId: 'attempt-liveness-1',
+    missionId: 'M1',
+    rosterName: 'worker-m1',
+    agentId: 'agent-live',
+    state: 'started',
+    startedAt: now - 1_000,
+  }
+  const quietAttempt = deriveLiveness({
+    row: row({ state: ROSTER_STATE.failed }),
+    observation: unreadable,
+    attempts: [attempt],
+    now,
+  })
+  assert.equal(quietAttempt.verdict, LIVENESS_VERDICT.quiet)
+  assert.equal(quietAttempt.attemptId, 'attempt-liveness-1')
+  assert.match(quietAttempt.reason, /may still answer/)
+
+  // Age fields come from the row's own stamps, never from the verdict itself.
+  const stamped = deriveLiveness({
+    row: row({ lastObservedAt: now - 1_200 }),
+    observation: authoritative({ 'agent-live': 'running' }),
+    now,
+  })
+  assert.equal(stamped.lastObservedAgoMs, 1_200)
+  assert.equal(stamped.lastHeardAgoMs, 1_200)
+})

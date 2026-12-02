@@ -31,10 +31,11 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `workflow-contract.test.mjs` — the CI contract (#M72/W5-D): `scripts/check-workflow.mjs` must find the canonical `npm run check` on the three supported legs, the four required contexts (those three legs plus the `mount` job), no legacy `test` job, least-privilege permissions, per-ref cancellation, SHA-pinned actions, npm caching, bounded artifact retention and the schedule-only nightly failure reporter. Every rule has a tamper case that edits the real workflow text and expects the named problem, so the gate cannot go vacuous. #M79 adds the tag-push rule: the canonical job must force-fetch the pushed tag ref (`git fetch --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"`) before `npm run release:check`, gated by `matrix.release` and `github.ref_type == 'tag'`; tamper cases drop the step, move it after the release check, ungate it, fetch the commit SHA instead of the ref, or drop `--force`.
 - `activity-rotation.test.mjs` — #M76 bounded activity log: the pure policy/segment/plan helpers, append-driven rotation with retention, chronological tail reads across segments (including corrupt/truncated lines), the fallback that keeps appending to the live file when a rename cannot land, and `inspectActivityLog` accounting for doctor/status.
 - `roles.test.mjs` — actor-role matrix with fake `subagents`: workers cannot change status/scope/blockers/pause metadata, workers can update tasks/notes/blockers, reviewers read findings but cannot mutate them, and tower-only tools reject roster workers without side effects.
-- `interrupt.test.mjs` — `tower_interrupt` targets the child session id, records the roster as interrupted, is idempotent for idle agents, and `tower_send interrupt:true` interrupts before delivering. #203 adds the shipped-patch repro (a plain `tower_send` must not interrupt a running recipient), the idle queue/wake contract (`wake:true` starts a turn, `woke` reports it, an unresumable agent fails with `agent-not-resumable`), the three-state activity rule (an unreadable or empty catalog is never "stopped", so wake never claims `woke:true`, an explicit interrupt stays visible, and a failed wake never tells the caller to pass `wake:true` again), and keeps the repository-config `interruptDefault` override path.
+- `interrupt.test.mjs` — `tower_interrupt` targets the child session id, records the roster as interrupted, is idempotent for idle agents, and `tower_send interrupt:true` interrupts before delivering. #203 adds the shipped-patch repro (a plain `tower_send` must not interrupt a running recipient), the idle queue/wake contract (`wake:true` starts a turn, `woke` reports it, an unresumable agent fails with `agent-not-resumable`), the three-state activity rule (an unreadable or empty catalog is never "stopped", so wake never claims `woke:true`, an explicit interrupt stays visible, and a failed wake never tells the caller to pass `wake:true` again), and keeps the repository-config `interruptDefault` override path. #265 adds the deliberate-stop ending: `tower_interrupt` closes the open attempt with cause `interrupted` and exactly one `agent-died` tower message, and a second interrupt adds nothing.
 - `workspace-lock.test.mjs` — the advisory `<git-common-dir>/dsh-tower/tower.lock` (acquire/self reacquire/touch/release/stale takeover/corrupt lock) and the mode-level rule that a second Tower session is refused with `[tower:workspace-busy]` until the first runs `/tower off`.
 - `concurrency.test.mjs` — `spawn.maxLiveWorkers`, `tower_send` per-minute rate limiting, stale roster entries (`spawn.staleMs`), and parallel writers serializing on the state lock with a monotonic revision. Also pins the #148 budget shape: a live survey row does not consume a build slot, a survey spawn is allowed while build slots are full, and a second build is refused with `worker-limit`.
-- `roster-watchdog.test.mjs` — F73 roster truth: an empty descendant catalog is never authoritative; a live row needs consecutive missing observations spanning twice `spawn.staleMs` before it can go stale; a stale-marked row that calls `tower_complete` itself is revived and recorded, because a stopped worker cannot call tools; `staleMs: 0` disables the watchdog without writing state or activity. The race cases are pinned with an injectable seam (`rosterView` parked between the snapshot and the sweep; `checkCompletion` preempted by a sweep): a row revived mid-tick stays active, a completion that races a parked tick closes its row with no `worker-stale` blocker, and a sweep that wins the lock before the commit is re-prepared instead of refused.
+- `roster-watchdog.test.mjs` — F73 roster truth: an empty descendant catalog is never authoritative; a live row needs consecutive missing observations spanning twice `spawn.staleMs` before it can go stale; a stale-marked row that calls `tower_complete` itself is revived and recorded, because a stopped worker cannot call tools; `staleMs: 0` disables the watchdog without writing state or activity. The race cases are pinned with an injectable seam (`rosterView` parked between the snapshot and the sweep; `checkCompletion` preempted by a sweep): a row revived mid-tick stays active, a completion that races a parked tick closes its row with no `worker-stale` blocker, and a sweep that wins the lock before the commit is re-prepared instead of refused. #265 adds the attempt ledger: an `unknown` ending stays open across a non-authoritative sweep and exactly one authoritative sweep resolves it to one classified `agent-died` message, while a second death report for the same attempt is a deduplicated no-op.
+- `observation.test.mjs` — #286 bounded roster observation: a catalog whose `listDescendants` never answers is pinned as the failure it used to be (the adopt step and a spawn pre-flight both hang) and then as the fixed behavior — `observeActivity` reports the parent as `unavailable: observe-timeout` with `parentAuthoritative:false` at its own deadline, the adopt step returns with only the observed rows and `counters.timedOut`, and a spawn pre-flight refuses with `spawn-unavailable`, `details.phase:"observe"`, `details.reason:"observe-timeout"` instead of starting a worker. The operator retirement is pinned too, through the registered `tower_init` tool (so the declared `InitInput` and the runtime's undeclared-argument refusal are part of the property): `retireUnreadable` + `confirm:"RETIRE_UNREADABLE_CATALOG"` retires only the row whose catalog was unreadable in that call, writes `outcome`/`outcomeAt`/`retiredBy` and one activity line, and refuses a missing confirmation and a row the catalog answered for. The watchdog cases pin single-flight (`skipped:"in-flight"`), the per-tick counters, and the doctor `observation` row rendering a timed-out tick as `warn`.
 - `survey-lifecycle.test.mjs` — the survey shape against a real temporary Git repository: planning records `readCommit`/`readDirty` and no worktree/branch/baseCommit, a moved shared checkout refuses planning, provisioning is the shared checkout, completion enforces HEAD and the tracked-status fingerprint with zero commits, merge/rebase/preflight/diff are refused, a completed survey is terminal for archive/reanchor/open work, and the `tower-survey` row off refuses planning with an actionable code.
 - `shape-registry.test.mjs` / `shape-migration.test.mjs` — the shape kernel (per-kind statuses, `isTerminal`/`canTransition` agreement, `dependencySatisfied`, action refusals, `migrateLegacy` fixed point) and the v3 → v4 per-kind schema migration (a branch-shaped survey becomes a read-only record, a build is unchanged, one-way and idempotent).
 - `faults.test.mjs` — corrupt/unsupported state JSON (`state-corrupt`), a held writer lock (`state-locked`), and a vanished worktree reported as `branch-missing` instead of throwing.
@@ -47,7 +48,7 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `init.test.mjs` — `tower_init` policies: `autoGitInit` in a plain directory, `snapshotDirty` mission baselines, `reanchor` preconditions, and dirty-tree reporting.
 - `tools.test.mjs` / `tool-schemas.test.mjs` / `spawn.mock.test.mjs` — tool surface, aliases, stable error prefixes, full output-schema walk, and mock-spawn role/preset/briefing behavior.
 - `timing.test.mjs` — #271 opt-in per-call timing envelope (`diagnostics.timing`): the `{ requestedAt, completedAt, durationMs }` invariants on a `define()` result and the directly registered `tower_mode`, the byte-identical disabled path, a timed guard refusal, the shared output-contract reference, and no persistence (unchanged `state.json` bytes and activity line count). #232 pins the two documented `attachToValue` refusals (non-object result; a result that already owns `timing`), and the backwards-clock case asserts the clamped endpoint instead of a `durationMs` that only looks non-negative.
-- `cancellation.test.mjs` — #245/#246 cancellation and declared deadlines: a spawn queue wait, a catalog read (`tower_interrupt`), a state-lock wait and a git-mutex wait each stop with the catalogued `cancelled` code, name the tool and phase, and write nothing; a cancelled queue waiter releases its slot. #246 walks the real registered surface and fails if any of the 23 tools omits `timeoutMs`, declares `Infinity`, or declares a value at or below its wrapped budget, and a stand-in Host policy proves an overrun surfaces `TOOL_TIMEOUT`. `spawn-timeout.test.mjs` adds the post-activation refusal (#F134): the message says the worker WAS started, names the roster entry and `agentId`, and the row exists.
+- `cancellation.test.mjs` — #245/#246 cancellation and declared deadlines: a spawn queue wait, a catalog read (`tower_interrupt`), a state-lock wait and a git-mutex wait each stop with the catalogued `cancelled` code, name the tool and phase, and write nothing; a cancelled queue waiter releases its slot. #246 walks the real registered surface and fails if any of the 23 tools omits `timeoutMs`, declares `Infinity`, or declares a value at or below its wrapped budget, and a stand-in Host policy proves an overrun surfaces `TOOL_TIMEOUT`. `spawn-timeout.test.mjs` adds the post-activation refusal (#F134): the message says the worker WAS started, names the roster entry and `agentId`, and the row exists. #265 adds the red-first pair: an activation that dies before returning leaves a classified attempt and exactly one `agent-died` message after a restart, and the same record survives when the delayed outcome write is swallowed.
 - `hmr.test.mjs` / `reload.test.mjs` — the HMR bridge (availability, scheduling, error codes, CLI block editing) and the `/tower reload` + `tower_reload` wiring.
 - `regressions.test.mjs` — fixes found in the 2.0 review round: spawn limit must reject before any activation, repo-config `send.interruptDefault`/`init.snapshotDirty`, and classifier coverage for actionable refusals.
 - `discovery.test.mjs` / `batch.test.mjs` — test-discovery config/TAP/json parsing, budgets, receipts, and pure batch create/close validation.
@@ -161,6 +162,40 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.9.12 release evidence (2026-12-02)
+
+2.9.12 turns the roster from a written guess into an evidence record: a dead child gets a classified
+cause and exactly one ledger entry (#265), roster and single-agent status rows carry a liveness verdict
+so a worker that cannot be observed is `quiet` rather than dead (#287), and an active mission whose last
+worker dies carries the new `worker-died` blocker until a replacement is recorded. Catalog reads are
+bounded per parent and per watchdog pass, and adopt gains the explicit `retireUnreadable` operator action
+(#239/#286). Change-kind tools reply with a summary and keep the previous body behind `full:true`
+(#290/#292), an actor string is normalised instead of failing shape checks, and a landed branch behind a
+moved base names the record call instead of sending the caller to a rebase that can only answer
+`alreadyMerged` (#291). The release prep also fixed the two findings from the 2.9.12 reviews: the landed
+fork is stated by the blocker registry, the gate and the resolution plan (F162), and the adopt/watchdog
+copy now matches what the code actually bounds (F163); the Chinese 2.9.10 note carries the real 16 → 17
+section change (#288), and the evidence-block check refuses counts spelled as words (#293).
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (in the six sequential batches
+of `npm run test:shards`, the constrained-Windows path) and every `tests/property/*.prop.mjs` file for
+the property tier, plus `npm run release:prepublish`, the generated-reference checks, `npm run
+support:check`, the type checks and the real mount smoke. The focused files, the failing-case list and
+the mount-smoke checks live in the CI job log; the measured totals for this release are in the newest
+row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
+This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
+[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
+release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
+GitHub anchor that form produces (`#2912-release-evidence-2026-12-02`) is how a note cites that
+block, so a heading is stable and never renamed. The newest block is machine-checked by
+`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
+gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe
+the CI job's output and cannot be recomputed from the tree — record them in the CI job log instead.
+Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
+are re-measured by the same docs check. Older blocks are frozen records of their release's run.
+
 ### 2.9.11 release evidence (2026-11-30)
 
 2.9.11 closes seven issues and two base findings about the shape of a call: every tool result can carry an optional timing
@@ -185,17 +220,6 @@ the property's surface table one section short, and the fix names the new sectio
 that adds it rather than relaxing the property. The cases that prove each 2.9.11 item run inside the
 `tests/*.test.mjs` and `tests/property/*.prop.mjs` files named in the paragraph above; the 2.9.10
 record below keeps its release narrative.
-
-This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
-[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
-release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
-GitHub anchor that form produces (`#298-release-evidence-2026-11-22`) is how a note cites that
-block, so a heading is stable and never renamed. The newest block is machine-checked by
-`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
-gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe one
-run on one machine and cannot be recomputed from the tree — record them in the CI job log instead.
-Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
-are re-measured by the same docs check. Older blocks are frozen records of their release's run.
 
 ### 2.9.10 release evidence (2026-11-29)
 

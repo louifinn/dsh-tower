@@ -5,6 +5,7 @@
 // `agent` the output is unchanged.
 import { TowerToolError } from '../../domain/errors.js'
 import { rosterEntryStale } from '../../domain/collab/roster.js'
+import { deriveLiveness } from '../../domain/integration/liveness.js'
 import { agentRowSummary, compactAgentSummary, selectAgentActivity, selectRosterRows } from '../../domain/read/views.js'
 import { PARENT_STATUS_OK, ROSTER_ACTIVITY } from '../../domain/vocabulary.js'
 
@@ -34,16 +35,28 @@ export async function runRosterView(ctx, args, exec, deps) {
 
   const parents = [...new Set(selected.map((entry) => entry.parentSessionId).filter(Boolean))]
   const activity = new Map()
+  /** @type {Record<string, string>} */
   const parentStatus = {}
+  /** @type {Record<string, boolean>} */
+  const parentAuthoritative = {}
   for (const parent of parents) {
     try {
       const rows = await subagents.listDescendants(parent)
       for (const row of rows) activity.set(String(row.id), row.activity ?? ROSTER_ACTIVITY.unknown)
       parentStatus[parent] = PARENT_STATUS_OK
+      // #F73: an empty descendant list is not evidence of absence.
+      parentAuthoritative[parent] = rows.length > 0
     } catch (error) {
       parentStatus[parent] = `unavailable: ${String(error?.message ?? error)}`
+      parentAuthoritative[parent] = false
     }
   }
+  const observation = {
+    activity: Object.fromEntries(activity),
+    parentStatus,
+    parentAuthoritative,
+  }
+  const state = await tower.load()
 
   const staleMs = Number(tower.config.spawn?.staleMs) || 0
   const now = Date.now()
@@ -58,6 +71,15 @@ export async function runRosterView(ctx, args, exec, deps) {
       activity: observed ?? (known ? ROSTER_ACTIVITY.missing : ROSTER_ACTIVITY.unknown),
       observed: observed !== undefined,
       stale,
+      // #287: one small verdict object per row so every dispatch caller reads
+      // the same evidence instead of re-deriving it from `activity`/`state`.
+      liveness: deriveLiveness({
+        row: entry,
+        observation,
+        attempts: state.attempts,
+        now,
+        quietAfterMs: staleMs,
+      }),
     }
     // #231: the residue a dead worker leaves behind is per-agent diagnostic
     // detail. The table (and the dashboard built from it) keeps exactly the
@@ -82,11 +104,14 @@ export async function runRosterView(ctx, args, exec, deps) {
     const log = await tower.deps.store.readActivityTail(tower.paths.activity, ROSTER_ACTIVITY_TAIL)
     const summary = args.compact === true
       ? compactAgentSummary(target)
-      : agentRowSummary(target, {
-          activity: target.activity,
-          observed: target.observed,
-          stale: target.stale,
-        })
+      : {
+          ...agentRowSummary(target, {
+            activity: target.activity,
+            observed: target.observed,
+            stale: target.stale,
+          }),
+          liveness: target.liveness,
+        }
     return {
       revision: view.revision,
       // #207: `compact` keeps the identity a caller needs to name the agent

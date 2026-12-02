@@ -187,8 +187,14 @@ test('tower protocol: init → plan → complete → review → merge → teardo
     assert.equal(merged.ok, true, JSON.stringify(merged))
     assert.equal(merged.parents.length, 2)
 
-    const torn = await tower.teardown({ activity: {} })
-    assert.deepEqual(torn.removed, [mission.id])
+    // #287: only an authoritative absent reading proves the worker gone; a bare
+    // activity map is not evidence and would keep the checkout (quiet/unknown).
+    const torn = await tower.teardown({
+      activity: {},
+      parentStatus: { 'session-e2e': 'ok' },
+      parentAuthoritative: { 'session-e2e': true },
+    })
+    assert.deepEqual(torn.removed, [mission.id], JSON.stringify(torn))
     assert.equal(fs.existsSync(wt), false)
 
     const status = await tower.status()
@@ -522,6 +528,7 @@ test('registered tower_mission appends tasks and refuses them on a terminal miss
       repoRoot: repo,
       missionId: id,
       taskAdd: ['appended one', 'appended two'],
+      full: true,
     })
     assert.equal(appended.revision, before.revision + 1)
     assert.deepEqual(
@@ -600,6 +607,21 @@ test('registered tower_inspect preflight orders dependency merges before a stale
     const dependency = preflight.blockers.find((blocker) => blocker.code === 'deps-unmerged')
     assert.ok(dependency, JSON.stringify(preflight.blockers))
     assert.deepEqual(dependency.resolution, [{ step: 1, action: 'merge-dependency', missionId: 'M1' }])
+
+    // #291/F162: the landed half of the same fork. Merge the branch into the
+    // base directly and write no Tower record, so the base now contains the
+    // branch tip: preflight must name the record call on the same `stale-base`
+    // code, and the plan must never ask for a rebase that can only answer
+    // `alreadyMerged`.
+    git(repo, ['merge', '--no-ff', second.worktree.branch, '-m', 'landed merge'])
+    const landedPreflight = await call(tools, 'tower_inspect', { repoRoot: repo, view: 'preflight', missionId: 'M2' })
+    const landed = landedPreflight.blockers.find((blocker) => blocker.code === 'stale-base')
+    assert.ok(landed, JSON.stringify(landedPreflight.blockers))
+    assert.deepEqual(landed.details, { landed: true })
+    assert.match(landed.detail, /call tower_merge to record the landed merge/)
+    assert.deepEqual(landed.resolution, [{ step: 1, action: 'record-landed-merge' }])
+    assert.ok(landedPreflight.order.some((step) => step.action === 'record-landed-merge'))
+    assert.ok(!landedPreflight.order.some((step) => step.action === 'rebase'))
   } finally {
     removeTemp(root)
   }
@@ -1587,3 +1609,529 @@ test('#222 a rebased branch records only its own files, anchored like the merge 
     removeTemp(root)
   }
 })
+
+// ---------------------------------------------------------------------------
+// #287: liveness is evidence, not a verdict the dispatch layer may invent. The
+// interrupt tool refuses to write a stopped state from unknown evidence, delivers
+// a quiet stop without terminalising the row, reports gone as an idempotent
+// no-op, and the watchdog reconciliation blocks a mission only when the dead
+// worker was its last live worker.
+// ---------------------------------------------------------------------------
+
+test('#287/R248 interrupt: quiet delivers the stop without terminalising, gone is an idempotent no-op', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-interrupt-liveness-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  let descendants = []
+  const subagents = {
+    list: () => ['spawn'],
+    sendMessage: async () => {},
+    interrupt: async () => {},
+    listDescendants: async () => descendants,
+  }
+  const { tools } = makeCtx({ subagents })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    const tower = await Tower.open(repo)
+    await tower.plan({ missions: [{ title: 'Quiet interrupt', scope: ['src/**'] }, { title: 'Gone interrupt', scope: ['src/**'] }] })
+    await tower.mission({ id: 'M1', status: 'active' })
+    await tower.mission({ id: 'M2', status: 'active' })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-quiet',
+      role: 'worker',
+      agentId: 'agent-quiet',
+      parentSessionId: 'tower-parent',
+      cwd: null,
+      branch: null,
+    })
+    await tower.recordSpawn({
+      missionId: 'M2',
+      name: 'worker-gone',
+      role: 'worker',
+      agentId: 'agent-gone',
+      parentSessionId: 'tower-parent',
+      cwd: null,
+      branch: null,
+    })
+
+    // An empty list is not authoritative (#241/F73): the row is quiet. R248: the
+    // stop is delivered, but a weak read may never write the terminal
+    // `interrupted` state or close the open attempt — the receipt says the stop
+    // could not be confirmed and the row only carries the turn stop.
+    descendants = []
+    const quietAttempt = await (await import('../app/attempts.js')).beginAttempt(tower, {
+      missionId: 'M1',
+      rosterName: 'worker-quiet',
+      agentId: 'agent-quiet',
+    })
+    const quiet = await call(tools, 'tower_interrupt', { repoRoot: repo, agentId: 'agent-quiet' })
+    assert.equal(quiet.ok, true)
+    assert.equal(quiet.interrupted, false)
+    assert.equal(quiet.requested, true)
+    assert.equal(quiet.liveness.verdict, 'quiet')
+    assert.match(quiet.note, /could not be confirmed/)
+    const afterQuiet = await tower.load()
+    const quietRow = afterQuiet.roster.find((row) => row.agentId === 'agent-quiet')
+    assert.equal(quietRow.state, 'active', 'a weak read never terminalises the row')
+    assert.equal(typeof quietRow.turnInterruptedAt, 'number')
+    assert.equal(
+      afterQuiet.attempts.find((attempt) => attempt.attemptId === quietAttempt.attemptId).state,
+      'started',
+      'the open attempt stays open',
+    )
+    const quietActivity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
+    assert.ok(quietActivity.some((entry) => entry.text.includes('turn interrupted (unconfirmed)')))
+
+    // An authoritative inactive reading is gone. The catalog is exactly what can
+    // be wrong here, so asking to stop an agent it already calls inactive is an
+    // idempotent no-op: the tool reports it did nothing, hands back the evidence,
+    // and writes no stopped state it cannot prove.
+    descendants = [{ id: 'agent-gone', activity: 'inactive' }]
+    const gone = await call(tools, 'tower_interrupt', { repoRoot: repo, agentId: 'agent-gone' })
+    assert.equal(gone.ok, true)
+    assert.equal(gone.interrupted, false)
+    assert.equal(gone.entry?.name, 'worker-gone')
+    assert.equal(gone.liveness.verdict, 'gone')
+    assert.equal(gone.details?.liveness?.verdict, 'gone')
+    assert.match(gone.details?.liveness?.reason, /reports this agent inactive/)
+    assert.match(gone.reason, /liveness is gone/)
+    assert.match(gone.nextAction, /no interrupt was needed/)
+    const afterGone = await tower.load()
+    assert.equal(afterGone.roster.find((row) => row.agentId === 'agent-gone').state, 'active', 'no state was written')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#287 reconciliation: a last-worker death blocks the mission, another live worker keeps it', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-reconcile-liveness-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  try {
+    const tower = await Tower.open(repo)
+    await tower.init({})
+    await tower.plan({ missions: [{ title: 'Last worker died', scope: ['src/**'] }, { title: 'Still staffed', scope: ['src/**'] }] })
+    await tower.mission({ id: 'M1', status: 'active' })
+    await tower.mission({ id: 'M2', status: 'active' })
+    await tower.recordSpawn({ missionId: 'M1', name: 'worker-m1', role: 'worker', agentId: 'agent-m1', parentSessionId: 'tower-parent', cwd: null, branch: null })
+    await tower.recordSpawn({ missionId: 'M2', name: 'worker-a', role: 'worker', agentId: 'agent-a', parentSessionId: 'tower-parent', cwd: null, branch: null })
+    const { beginAttempt } = await import('../app/attempts.js')
+    const deadM1 = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1', agentId: 'agent-m1' })
+    await beginAttempt(tower, { missionId: 'M2', rosterName: 'worker-a', agentId: 'agent-a' })
+
+    // A second live worker on M2, aged past `staleMs` like the rest of the row.
+    const aged = await tower.load()
+    const agedAt = Date.now() - 10 * 60_000
+    for (const row of aged.roster) row.spawnedAt = agedAt
+    aged.roster.push({
+      name: 'worker-b',
+      role: 'worker',
+      missionId: 'M2',
+      agentId: 'agent-b',
+      parentSessionId: 'tower-parent',
+      state: 'active',
+      spawnedAt: agedAt,
+    })
+    fs.writeFileSync(tower.paths.state, JSON.stringify(aged, null, 2))
+
+    const swept = await tower.sweepRoster({
+      staleMs: 30_000,
+      authoritative: true,
+      activity: { 'agent-b': 'running' },
+    })
+    assert.ok(swept.resolved.includes(deadM1.attemptId), 'the open attempt is resolved by the sweep')
+
+    const state = await tower.load()
+    const m1 = state.missions.find((mission) => mission.id === 'M1')
+    assert.equal(m1.status, 'blocked', 'the last worker death blocks the mission')
+    assert.equal(m1.blockers.length, 1)
+    const text = m1.blockers[0]
+    assert.match(text, /worker-died/)
+    assert.match(text, new RegExp(deadM1.attemptId), 'the blocker names the attempt')
+    assert.match(text, /crash/, 'the blocker names the cause')
+    assert.match(text, /spawn a replacement/, 'the blocker names the first remedy')
+    assert.match(text, /clear_blockers:true/, 'the blocker names the manual remedy')
+
+    const m2 = state.missions.find((mission) => mission.id === 'M2')
+    assert.equal(m2.status, 'active', 'a mission with another live worker is untouched')
+    assert.deepEqual(m2.blockers ?? [], [])
+
+    // Exactly one watchdog activity row for the mission movement.
+    const rows = fs
+      .readFileSync(tower.paths.activity, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.type === 'watchdog' && entry.missionId === 'M1' && /blocked: worker-died/.test(entry.text))
+    assert.equal(rows.length, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#287/R248: a recorded replacement clears the worker-died blocker and can complete', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-reconcile-replacement-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  const { tools } = makeCtx({ subagents: fakeSubagents() })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    const tower = await Tower.open(repo)
+    await tower.plan({ missions: [{ title: 'Replace the dead worker', scope: ['src/**'], tasks: ['work'] }] })
+    await tower.mission({ id: 'M1', status: 'active' })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      agentId: 'agent-m1',
+      parentSessionId: 'tower-parent',
+      cwd: null,
+      branch: null,
+    })
+    const { beginAttempt } = await import('../app/attempts.js')
+    await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1', agentId: 'agent-m1' })
+
+    // Simulate the watchdog proving the child's turn ended: age the row past
+    // `spawn.staleMs` so an authoritative sweep with no activity marks it stale
+    // and closes the open attempt as a crash.
+    const before = await tower.load()
+    const agedAt = Date.now() - 10 * 60_000
+    for (const row of before.roster) row.spawnedAt = agedAt
+    fs.writeFileSync(tower.paths.state, JSON.stringify(before, null, 2))
+    const swept = await tower.sweepRoster({ staleMs: 30_000, authoritative: true, activity: {} })
+    assert.ok(swept.resolved.length >= 1, 'the sweep resolves the started attempt')
+    const blocked = await tower.load()
+    const blockedMission = blocked.missions.find((mission) => mission.id === 'M1')
+    assert.equal(blockedMission.status, 'blocked')
+    assert.match(blockedMission.blockers[0], /worker-died/)
+
+    // Recording a replacement is the advertised remedy: the same state write
+    // clears the blocker and resolves the status back to `active`.
+    const replacement = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker' })
+    const resumed = await tower.load()
+    const resumedMission = resumed.missions.find((mission) => mission.id === 'M1')
+    assert.equal(resumedMission.status, 'active', 'the replacement clears the blocker')
+    assert.deepEqual(resumedMission.blockers, [])
+    const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
+    assert.ok(
+      activity.some((line) => line.text.includes('worker-died cleared: replacement') && line.text.includes(replacement.name)),
+      'the clear names the replacement',
+    )
+
+    const preflight = await call(tools, 'tower_inspect', { view: 'preflight', repoRoot: repo, missionId: 'M1' })
+    assert.ok(!JSON.stringify(preflight).includes('worker-died'), 'preflight has no worker-died blocker')
+
+    // The replacement can now finish the mission it replaced the worker on.
+    fs.mkdirSync(path.join(replacement.worktree.path, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(replacement.worktree.path, 'src', 'done.txt'), 'done\n')
+    git(replacement.worktree.path, ['add', '-A'])
+    git(replacement.worktree.path, ['commit', '-m', 'M1 replacement work'])
+    await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', task_done: 'work' })
+    const completed = await call(
+      tools,
+      'tower_complete',
+      { repoRoot: repo, missionId: 'M1', report: 'replacement finished' },
+      { agent: { id: replacement.agentId } },
+    )
+    assert.equal(completed.mission.status, 'completed')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#287/#244: the ordinary report ending never blocks the mission it reports', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-reconcile-report-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  try {
+    const tower = await Tower.open(repo)
+    await tower.init({})
+    await tower.plan({ missions: [{ title: 'Reporting worker', scope: ['src/**'] }] })
+    await tower.mission({ id: 'M1', status: 'active' })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      agentId: 'agent-m1',
+      parentSessionId: 'tower-parent',
+      cwd: null,
+      branch: null,
+    })
+    const { beginAttempt } = await import('../app/attempts.js')
+    const started = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1', agentId: 'agent-m1' })
+
+    // The catalog answered and the child's turn has ended: the attempt closes as
+    // `report` (the child reported back), which is bookkeeping, not a death. The
+    // mission must stay active so the worker can still call tower_complete.
+    const swept = await tower.sweepRoster({
+      staleMs: 30_000,
+      authoritative: true,
+      activity: { 'agent-m1': 'inactive' },
+    })
+    assert.deepEqual(swept.idled, ['worker-m1'], 'the idle turn is recorded')
+    assert.ok(swept.resolved.includes(started.attemptId), 'the idle turn closes its attempt')
+    const state = await tower.load()
+    const attempt = state.attempts.find((entry) => entry.attemptId === started.attemptId)
+    assert.equal(attempt.cause, 'report')
+    const m1 = state.missions.find((mission) => mission.id === 'M1')
+    assert.equal(m1.status, 'active', 'a report ending does not block the mission')
+    assert.deepEqual(m1.blockers ?? [], [])
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #290: change-kind tools answer with a compact summary by default; `full:true`
+// restores the body they returned before the split. These four tests pin the
+// rule for tower_mission, tower_spawn, tower_merge and tower_teardown, and the
+// actor-shape test below pins #292 at the app/lifecycle seam where the actor is
+// consumed (the tool contract deliberately does not declare `actor`).
+test('#290 tower_mission defaults to a sub-2 KB summary; full:true returns the 26-task body', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-summary-tool-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  const { tools } = makeCtx({ subagents: fakeSubagents() })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    const tasks = Array.from({ length: 26 }, (_, index) => `task ${index + 1}`)
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [{ title: 'Summary budget', scope: ['src/**'], tasks }],
+    })
+    const spawned = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker' })
+    const wt = spawned.worktree.path
+    fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(wt, 'src', 'out.txt'), 'summary\n')
+    git(wt, ['add', '-A'])
+    git(wt, ['commit', '-m', 'M1 summary body'])
+    for (const task of tasks) {
+      await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', task_done: task })
+    }
+    const report = 'R'.repeat(7000)
+    await call(
+      tools,
+      'tower_complete',
+      { repoRoot: repo, missionId: 'M1', report },
+      { agent: { id: spawned.agentId } },
+    )
+
+    const summary = await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', note: 'after completion' })
+    assert.equal(summary.mission.id, 'M1')
+    assert.deepEqual(summary.changed, ['note'])
+    assert.equal(Object.hasOwn(summary.mission, 'completionReport'), false, 'no report body in the default reply')
+    assert.equal(Array.isArray(summary.mission.tasks), false, 'task entries stay behind full:true')
+    assert.ok(Buffer.byteLength(JSON.stringify(summary)) < 2048, 'the default reply must stay under 2 KB')
+
+    const body = await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', note: 'second note', full: true })
+    assert.equal(body.mission.tasks.length, 26)
+    assert.equal(body.mission.completionReport.report.length, 7000)
+    assert.ok(Buffer.byteLength(JSON.stringify(body)) > 7000, 'full:true carries the body')
+
+    const tower = await Tower.open(repo)
+    const appResult = await tower.mission({ id: 'M1', note: 'app-level note' })
+    assert.deepEqual(Object.keys(body.mission).sort(), Object.keys(appResult.mission).sort())
+
+    // #F161 (N251.4): the note path alone would not catch a status-only
+    // regression that returned the body again, so pin that change kind too.
+    const statusOnly = await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', status: 'active' })
+    assert.deepEqual(statusOnly.changed, ['status'])
+    assert.equal(Object.hasOwn(statusOnly.mission, 'completionReport'), false, 'no report body on a status change')
+    assert.equal(Array.isArray(statusOnly.mission.tasks), false, 'task entries stay behind full:true')
+    assert.ok(Buffer.byteLength(JSON.stringify(statusOnly)) < 2048, 'a status-only reply must stay under 2 KB')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#290 tower_teardown returns counts and one-line decisions by default', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-teardown-summary-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  const { tools } = makeCtx({ subagents: fakeSubagents() })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: ['a', 'b', 'c'].map((leaf) => ({ title: `Summary ${leaf}`, scope: [`src/${leaf}/**`], tasks: ['work'] })),
+    })
+    /** @type {string[]} */
+    const worktrees = []
+    for (const id of ['M1', 'M2', 'M3']) {
+      const spawned = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: id, role: 'worker' })
+      worktrees.push(spawned.worktree.path)
+    }
+    await call(tools, 'tower_mission', {
+      repoRoot: repo,
+      ids: ['M1', 'M2', 'M3'],
+      status: 'abandoned',
+      note: 'summary teardown',
+    })
+
+    const summary = await call(tools, 'tower_teardown', { repoRoot: repo, dry_run: true })
+    assert.equal(summary.counts.decisions, 3)
+    assert.equal(summary.decisions.length, 3)
+    for (const line of summary.decisions) {
+      for (const key of Object.keys(line)) {
+        assert.ok(
+          ['missionId', 'action', 'reason', 'branch', 'repaired'].includes(key),
+          `the decision one-liner must not carry ${key}`,
+        )
+      }
+    }
+    const serialized = JSON.stringify(summary)
+    assert.equal(serialized.includes('"path"'), false, 'no checkout path key in the summary')
+    for (const worktree of worktrees) {
+      assert.equal(serialized.includes(JSON.stringify(worktree).slice(1, -1)), false, 'no checkout path value')
+    }
+
+    const full = await call(tools, 'tower_teardown', { repoRoot: repo, dry_run: true, full: true })
+    assert.equal(full.decisions.length, 3)
+    assert.equal(Object.hasOwn(full, 'counts'), false, 'full:true is the raw result, without the summary counts')
+
+    // The sweep's decisions carry their checkout path; the summary drops it and
+    // full:true is the only mode that hands the object back verbatim.
+    const sweep = await call(tools, 'tower_teardown', { repoRoot: repo, dry_run: true, orphans: true })
+    assert.equal(sweep.orphanWorktrees.decisions.length, 4, 'main checkout + three recorded worktrees')
+    assert.equal(JSON.stringify(sweep).includes('"path"'), false, 'the orphan summary also drops paths')
+    const sweepFull = await call(tools, 'tower_teardown', { repoRoot: repo, dry_run: true, orphans: true, full: true })
+    assert.equal(sweepFull.orphanWorktrees.decisions.length, 4)
+    assert.ok(
+      sweepFull.orphanWorktrees.decisions.some((decision) => typeof decision.path === 'string'),
+      'full:true keeps the decision objects',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#290 tower_spawn defaults to the placement summary and full:true adds the report fields', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-spawn-summary-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  const { tools } = makeCtx({ subagents: fakeSubagents() })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [
+        { title: 'Summary one', scope: ['src/one/**'], tasks: ['work'] },
+        { title: 'Summary two', scope: ['src/two/**'], tasks: ['work'] },
+      ],
+    })
+    const summary = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker' })
+    assert.equal(summary.missionId, 'M1')
+    assert.equal(summary.activation.childId, summary.agentId)
+    assert.equal(summary.rosterEntry.name, summary.name)
+    assert.equal(Object.hasOwn(summary, 'maxDepth'), false, 'report-only fields stay behind full:true')
+
+    const full = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M2', role: 'worker', full: true })
+    assert.equal(full.missionId, 'M2')
+    assert.equal(typeof full.maxDepth, 'number')
+    assert.equal(full.activation.childId, full.agentId)
+    assert.equal(full.rosterEntry.name, full.name)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#290 tower_merge keeps its commit facts in both modes and full:true adds the mission record', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-merge-summary-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  const { tools } = makeCtx({ subagents: fakeSubagents() })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [{ title: 'Merge summary', scope: ['src/**'], tasks: ['work'] }],
+    })
+    const worker = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker' })
+    const wt = worker.worktree.path
+    fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(wt, 'src', 'out.txt'), 'merge\n')
+    git(wt, ['add', '-A'])
+    git(wt, ['commit', '-m', 'M1 merge body'])
+    await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', task_done: 'work' })
+    await call(tools, 'tower_complete', { repoRoot: repo, missionId: 'M1', report: 'done' }, { agent: { id: worker.agentId } })
+    const reviewer = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'reviewer' })
+    await call(
+      tools,
+      'tower_review',
+      {
+        repoRoot: repo,
+        missionId: 'M1',
+        status: 'clean',
+        merge: 'merge',
+        findings: 'none',
+        decision: 'summary walk verified',
+      },
+      { agent: { id: reviewer.agentId } },
+    )
+
+    const merged = await call(tools, 'tower_merge', { repoRoot: repo, missionId: 'M1' })
+    assert.equal(merged.ok, true)
+    for (const key of ['mergedCommit', 'baseTip', 'branchTip']) {
+      assert.match(merged[key], /^[0-9a-f]{40}$/, `${key} is a commit SHA in the default reply`)
+    }
+    assert.equal(Object.hasOwn(merged, 'mission'), false, 'the default merge adds no mission body')
+
+    const full = await call(tools, 'tower_merge', { repoRoot: repo, missionId: 'M1', full: true })
+    assert.equal(full.ok, true)
+    assert.equal(full.mission.id, 'M1')
+    assert.equal(full.merged.mergedCommit, merged.mergedCommit)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#292 actor strings normalize at the lifecycle seam; a real mismatch stays not-authorized', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-actor-shape-'))
+  const repo = path.join(root, 'repo')
+  fs.mkdirSync(repo)
+  initRepo(repo)
+  try {
+    const tower = await Tower.open(repo)
+    await tower.init({})
+    await tower.plan({ missions: [{ title: 'Actor shape', scope: ['src/**'], tasks: ['work'] }] })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      agentId: 'agent-m1',
+      parentSessionId: 'tower-parent',
+      cwd: null,
+      branch: null,
+    })
+
+    const byString = await tower.mission({ id: 'M1', note: 'string actor', actor: 'tower' })
+    assert.equal(byString.mission.notes.length, 1)
+    const byObject = await tower.mission({ id: 'M1', note: 'object actor', actor: { name: 'tower', role: 'tower' } })
+    assert.equal(byObject.mission.notes.length, 2)
+    const omitted = await tower.mission({ id: 'M1', note: 'omitted actor' })
+    assert.equal(omitted.mission.notes.length, 3)
+
+    const revision = (await tower.load()).revision
+    await assert.rejects(
+      () => tower.mission({ id: 'M1', note: 'bad actor', actor: 'nope' }),
+      (error) => error.code === 'invalid-argument' && error.message.includes('{name, role}'),
+    )
+    assert.equal((await tower.load()).revision, revision, 'a bad actor shape writes no state')
+    await assert.rejects(
+      () => tower.mission({ id: 'M1', task_add: ['nope'], actor: { name: 'worker-other', role: 'worker' } }),
+      (error) => error.code === 'not-authorized',
+    )
+  } finally {
+    removeTemp(root)
+  }
+})
+

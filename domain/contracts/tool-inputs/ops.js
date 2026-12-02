@@ -24,6 +24,9 @@ export const InitInput = Type.Object({
   snapshot_dirty: Type.Optional(Type.Boolean({ description: 'Snapshot uncommitted tracked changes into a dangling commit used as the mission baseline (untracked files are not included).' })),
   reanchor: Type.Optional(Type.Boolean({ description: 'Update the recorded base when no mission is active.' })),
   retire_missing: Type.Optional(Type.Boolean({ description: 'adopt: retire provably missing agents (default true); false marks them missing so the tower can inspect them.' })),
+  retireUnreadable: Type.Optional(Type.Union([Type.Boolean(), Type.String()], { description: 'adopt: the explicit operator retirement for a live row whose parent catalog could not be read in this call. true targets every such row; a string targets one roster name. Requires confirm:"RETIRE_UNREADABLE_CATALOG"; a row the catalog answered for is refused.' })),
+  retire_unreadable: Type.Optional(Type.Union([Type.Boolean(), Type.String()], { description: 'Alias of retireUnreadable (both spellings are accepted).' })),
+  confirm: Type.Optional(Type.String({ description: 'Required literal RETIRE_UNREADABLE_CATALOG together with retireUnreadable/retire_unreadable; the call is refused without it.' })),
 }, { additionalProperties: false })
 
 export const DoctorInput = Type.Object({}, { additionalProperties: false })

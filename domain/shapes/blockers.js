@@ -85,8 +85,8 @@ const DEFINITIONS = [
     code: 'stale-base',
     kinds: ['gate'],
     summary: {
-      en: 'The branch does not contain the base tip: run `tower_rebase`.',
-      zh: '分支不包含基线 tip：执行 `tower_rebase`。',
+      en: 'The branch does not contain the base tip: run `tower_rebase`. When the base already contains the branch tip (`details.landed:true`) the work landed and only the record is missing — call `tower_merge({ missionId, record: { reason, commits } })` instead; `tower_rebase` would answer `alreadyMerged`.',
+      zh: '分支不包含基线 tip：执行 `tower_rebase`。若基线已包含分支 tip（`details.landed:true`），工作已落地、只缺记录——改调 `tower_merge({ missionId, record: { reason, commits } })`；`tower_rebase` 只会回答 `alreadyMerged`。',
     },
   },
   {
@@ -223,8 +223,8 @@ const DEFINITIONS = [
     code: 'worker-status-unknown',
     kinds: ['gate'],
     summary: {
-      en: 'The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers or adopt it.',
-      zh: '父目录不可用，无法证明 live roster agent 已停止；等目录恢复后重试，或先 adopt。',
+      en: 'The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers, or retire the row with `tower_init({op:"adopt", retireUnreadable:true, confirm:"RETIRE_UNREADABLE_CATALOG"})` (or `retireUnreadable:"<name>"` for one row) instead of hand-editing state.json.',
+      zh: '父目录不可用，无法证明 live roster agent 已停止；等目录恢复后重试，或用 `tower_init({op:"adopt", retireUnreadable:true, confirm:"RETIRE_UNREADABLE_CATALOG"})`（单行可用 `retireUnreadable:"<name>"`）retire 该行，不要手工修改 state.json。',
     },
   },
   {
@@ -249,6 +249,14 @@ const DEFINITIONS = [
     summary: {
       en: 'A roster worker for this mission has no catalog activity beyond `spawn.staleMs`; adopt it (or interrupt it only if it is actually running) before merge.',
       zh: '该 mission 的 roster worker 超过 `spawn.staleMs` 没有目录活动；合并前 adopt（只有确实还在运行时才 interrupt）。',
+    },
+  },
+  {
+    code: 'worker-died',
+    kinds: ['gate'],
+    summary: {
+      en: 'The mission\'s only worker reached a terminal death while the mission was `active`; the blocker detail names the cause, the attempt id and the remedies: spawn a replacement (recording it clears this blocker) or clear it manually with `tower_mission({clear_blockers:true})`.',
+      zh: 'mission 的唯一 worker 以终态死亡，而 mission 仍为 `active`；blocker 详情给出死因、attempt id 和补救：生成替代 worker（记录替代者会清除此 blocker），或用 `tower_mission({clear_blockers:true})` 手动清除。',
     },
   },
   {

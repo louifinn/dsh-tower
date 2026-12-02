@@ -2,6 +2,7 @@
 // replay/conflict outcomes, and the strings recorded for reconciliation.
 // Git reads/writes and persistence stay in app/rebase.js.
 // @ts-check
+import { LANDED_MERGE_NEXT_CALL } from './gate.js'
 
 /** @typedef {import('../../types/index.js').Mission} Mission */
 /** @typedef {import('../../types/index.js').RosterEntry} RosterEntry */
@@ -35,7 +36,9 @@ export function dirtyWorktreeResult(path) {
 }
 
 /**
- * Rewriting an already-landed branch would destroy the reviewed tip.
+ * Rewriting an already-landed branch would destroy the reviewed tip. The note
+ * names the same next call as the merge's landed `stale-base` blocker (#291),
+ * so `tower_rebase` and `tower_merge` agree instead of pointing at each other.
  * @param {object} input
  * @param {string} input.oldTip
  * @param {string} input.baseTip
@@ -50,7 +53,7 @@ export function alreadyMergedRebaseResult({ oldTip, baseTip, base }) {
     oldTip,
     newTip: oldTip,
     baseTip,
-    note: `${oldTip.slice(0, 7)} is already contained in ${base} ${baseTip.slice(0, 7)}; branch left untouched — call tower_merge to record the landed merge`,
+    note: `${oldTip.slice(0, 7)} is already contained in ${base} ${baseTip.slice(0, 7)}; branch left untouched — ${LANDED_MERGE_NEXT_CALL}`,
   }
 }
 

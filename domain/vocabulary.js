@@ -179,6 +179,48 @@ export const ROSTER_ACTIVITY = Object.freeze({
 })
 export const PARENT_STATUS_OK = 'ok'
 
+// #287: one verdict language for every dispatch decision. `quiet` exists so a
+// working child whose catalog read was empty is never mistaken for a dead one:
+// the M212 lesson is that evidence of life beats a Tower-written row state, and
+// the #241/F73 lesson is that absence of evidence is not evidence of absence.
+export const LIVENESS_VERDICT = Object.freeze({
+  live: 'live',
+  quiet: 'quiet',
+  gone: 'gone',
+  unknown: 'unknown',
+})
+/** @type {readonly string[]} */
+export const LIVENESS_VERDICTS = Object.freeze(Object.values(LIVENESS_VERDICT))
+/**
+ * What the subagent catalog itself could answer: `present` (listed), `absent`
+ * (an authoritative read that did not list the agent), `unreadable` (the read
+ * was missing, failed or not authoritative), `unknown` (no read was attempted).
+ */
+export const LIVENESS_CATALOG = Object.freeze({
+  present: 'present',
+  absent: 'absent',
+  unreadable: 'unreadable',
+  unknown: 'unknown',
+})
+/** @type {readonly string[]} */
+export const LIVENESS_CATALOGS = Object.freeze(Object.values(LIVENESS_CATALOG))
+
+/**
+ * @param {unknown} verdict
+ * @returns {verdict is string}
+ */
+export function isLivenessVerdict(verdict) {
+  return typeof verdict === 'string' && LIVENESS_VERDICTS.includes(verdict)
+}
+
+/**
+ * @param {unknown} catalog
+ * @returns {catalog is string}
+ */
+export function isLivenessCatalog(catalog) {
+  return typeof catalog === 'string' && LIVENESS_CATALOGS.includes(catalog)
+}
+
 /** @param {string | null | undefined} state */
 export function isReservedState(state) {
   return state === ROSTER_STATE.reserved
@@ -192,6 +234,62 @@ export function isRunningActivity(activity) {
 // Spawn completion outcomes recorded in the roster.
 export const SPAWN_OUTCOME = Object.freeze({ failed: 'failed', inactive: 'inactive' })
 export const STOP_REASON = Object.freeze({ completed: 'completed' })
+
+// #265: every way an attempt can end. `report` is the ordinary ending (the
+// child reported back, whether or not the work succeeded); `interrupted` is
+// written only by a deliberate tower_interrupt; `unknown` records that an
+// ending was observed without a classifiable cause and is NEVER terminal — the
+// next authoritative observation must resolve it to one of the other members
+// (the #241 lesson: never store a non-state in a state field).
+export const DEATH_CAUSE = Object.freeze({
+  report: 'report',
+  crash: 'crash',
+  quota: 'quota',
+  timeout: 'timeout',
+  cancelled: 'cancelled',
+  interrupted: 'interrupted',
+  provider: 'provider',
+  unknown: 'unknown',
+})
+/** @type {readonly string[]} */
+export const DEATH_CAUSES = Object.freeze(Object.values(DEATH_CAUSE))
+/** Every cause that may close an attempt. `unknown` is deliberately absent. */
+/** @type {readonly string[]} */
+export const TERMINAL_DEATH_CAUSES = Object.freeze(
+  DEATH_CAUSES.filter((cause) => cause !== DEATH_CAUSE.unknown),
+)
+// #287/R248: doctor must not call an ordinary ending a death. Unexpected causes
+// are the ones where the child disappeared without reporting back; stopped
+// causes ended the attempt through a normal stop path.
+/** @type {readonly string[]} */
+export const UNEXPECTED_DEATH_CAUSES = Object.freeze([
+  DEATH_CAUSE.crash,
+  DEATH_CAUSE.timeout,
+  DEATH_CAUSE.quota,
+  DEATH_CAUSE.provider,
+])
+/** @type {readonly string[]} */
+export const STOPPED_DEATH_CAUSES = Object.freeze([
+  DEATH_CAUSE.report,
+  DEATH_CAUSE.cancelled,
+  DEATH_CAUSE.interrupted,
+])
+
+/** @param {unknown} cause */
+export function isDeathCause(cause) {
+  return typeof cause === 'string' && DEATH_CAUSES.includes(cause)
+}
+
+/** @param {unknown} cause */
+export function isTerminalDeathCause(cause) {
+  return typeof cause === 'string' && TERMINAL_DEATH_CAUSES.includes(cause)
+}
+
+// Attempt lifecycle (#265): a record stays `started` until a terminal cause
+// closes it. `started` is the durability guarantee written before activation.
+export const ATTEMPT_STATE = Object.freeze({ started: 'started', ended: 'ended' })
+/** @type {readonly string[]} */
+export const ATTEMPT_STATES = Object.freeze(Object.values(ATTEMPT_STATE))
 
 /** @param {string | null | undefined} reason */
 export function isCompletedStopReason(reason) {

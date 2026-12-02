@@ -8,6 +8,8 @@ import { reapStalledReservations } from './roster.js'
 import { isStalledReservation } from '../domain/collab/spawn.js'
 import { ROSTER_INACTIVE_STATES } from '../domain/roster.js'
 import { reviewUnavailable } from '../domain/integration/review.js'
+import { deriveLiveness } from '../domain/integration/liveness.js'
+import { LIVENESS_VERDICT } from '../domain/vocabulary.js'
 import { shapeFor } from '../domain/shapes/index.js'
 import { roleCountsTowardBudget, roleMissionBlockers, roleTracksMission } from '../domain/roles.js'
 
@@ -42,16 +44,13 @@ export const ERROR_COPY = Object.freeze({
   stalledReservations:
     'stalled spawn reservation(s) hold review checkouts that could not be removed: {reservations}; remove each checkout with "git worktree remove --force <path>", then retry starting an agent, or run the adopt or teardown step to retry the cleanup',
   multipleLiveWorkers:
-    'mission {missionId} has {count} live worker entries: {workers}; review the live roster before starting another agent',
+    'mission {missionId} has {count} worker entries that are not proven gone: {workers}; review the roster before starting another agent',
   liveWorkerExists: 'mission {missionId} already has a live worker "{name}" ({detail})',
-  liveWorkerExistsNext: 'stop it with the interrupt action, or pass takeover:true after it is no longer running',
-  takeoverParentUnavailable:
-    'cannot verify that worker {name} ({detail}) stopped: its parent catalog is unavailable',
-  takeoverParentUnavailableNext: 'retry once the parent session is reachable',
-  takeoverStillRunning: 'worker {name} is still running',
+  liveWorkerExistsNext: 'stop it with the interrupt action, or pass op:"takeover" after it is no longer running',
+  liveWorkerExistsQuietNext:
+    'pass op:"takeover" after checking the roster, because a quiet agent was not proven stopped and the takeover must be explicit',
+  takeoverStillRunning: 'worker {name} is still running (liveness: {detail})',
   takeoverStillRunningNext: 'interrupt it (or wait), then retry the takeover',
-  takeoverNotInCatalog: 'worker {name} (mission {missionId}, {detail}) is not in the live catalog',
-  takeoverNotInCatalogNext: 'run the roster adopt action, then retry the takeover',
   workerLimit: 'live worker limit reached ({max}){live}',
   workerLimitNext: 'stop a worker with the interrupt action or raise the live worker limit in the Tower configuration',
   spawnUnavailable: 'subagents service is unavailable; cannot spawn',
@@ -75,6 +74,14 @@ export const ERROR_COPY = Object.freeze({
     'spawn pre-flight exceeded the configured spawn deadline after {elapsed} in phase observe: the slow part was the subagent catalog read (subagents.listDescendants), not the subagents service; no worker was started',
   observeDeadlineNext:
     'retry the spawn, or raise {key} to cover one full catalog read (an observe-phase parent read validates that parent against its whole session log and can take tens of seconds on a large Host)',
+  // #286: a bounded parent read that timed out is not the caller's configured
+  // budget expiring; the read itself is unbounded on the Host. The copy says
+  // what stays unproven and names the recorded operator escape, not a config
+  // key that would not change the reader deadline.
+  observeTimeout:
+    'the subagent catalog read for {parents} parent session(s) did not answer within {elapsed} in phase observe: the read validates a parent against its whole session log, no worker was started, and the roster row stays unproven rather than stopped',
+  observeTimeoutNext:
+    'retry the spawn; if the same parent keeps timing out, confirm the Host is responsive and retire the unreadable roster row through the adopt step with its retireUnreadable operator confirmation, which records the parent and the failure instead of a hand-edited state file',
   // #F84: the review-disabled refusal has no entry here. The role contract
   // (domain/roles.js) owns that sentence and the spawn precheck passes it
   // through unchanged, so a second copy would only be able to drift.
@@ -84,6 +91,36 @@ export const ERROR_COPY = Object.freeze({
 function fillCopy(template, params = {}) {
   return String(template).replace(/\{(\w+)\}/g, (match, name) =>
     Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+  )
+}
+
+/**
+ * #286: build the refusal for a pre-flight whose parent catalog read timed out.
+ * A timed-out read is not an empty catalog: the row stays unproven, so no
+ * worker may start on it. `details.phase` is `observe` so the spawn deadline
+ * presenter keeps one shape, and `details.reason` lets it choose this copy
+ * instead of the "raise the spawn budget" sentence, which would not change the
+ * per-read deadline.
+ * @param {{ timedOut?: number, parents?: number, deadlineMs?: number }} observation
+ */
+export function observeTimeoutError(observation) {
+  const timedOut = Number(observation?.timedOut) || 0
+  const parents = Number(observation?.parents) || 0
+  const deadlineMs = Number(observation?.deadlineMs)
+  const elapsed = Number.isFinite(deadlineMs) && deadlineMs > 0 ? `${deadlineMs}ms` : 'the observe deadline'
+  return new TowerToolError(
+    'spawn-unavailable',
+    fillCopy(ERROR_COPY.observeTimeout, { parents, elapsed }),
+    {
+      retryable: true,
+      nextAction: fillCopy(ERROR_COPY.observeTimeoutNext),
+      details: {
+        phase: 'observe',
+        reason: 'observe-timeout',
+        elapsedMs: Number.isFinite(deadlineMs) ? deadlineMs : undefined,
+        observation: { timedOut, parents, deadlineMs: Number.isFinite(deadlineMs) ? deadlineMs : undefined },
+      },
+    },
   )
 }
 
@@ -171,7 +208,7 @@ function rosterDetail(entry) {
  *   maxLiveWorkers: number | undefined,
  *   budget: number,
  *   observeActivity: any,
- *   observed?: { activity: Record<string, string>, parentStatus: Record<string, string> } | undefined,
+ *   observed?: { activity: Record<string, string>, parentStatus: Record<string, string>, timedOut?: number, parents?: number, deadlineMs?: number } | undefined,
  *   signal?: AbortSignal | undefined,
  * }} input
  */
@@ -189,6 +226,10 @@ export async function precheckWorkerOwnership({
   signal,
 }) {
   let effectiveTakeover = takeover === true
+  // #286: a parent catalog read that hit the reader deadline is not an empty
+  // catalog. Refuse before any reservation reap or write: the roster row stays
+  // unproven, never stopped, and the caller gets the observe-phase refusal.
+  if (Number(observed?.timedOut) > 0) throw observeTimeoutError(observed ?? {})
   if (!roleTracksMission(role)) return effectiveTakeover
   // #F57: a reservation that never received an agent id belongs to a dispatch
   // that failed before activation. It can never become active and nothing can
@@ -230,59 +271,91 @@ export async function precheckWorkerOwnership({
   )
   const budgetWorkers = liveWorkers.filter(budgeted)
   const sameMission = liveWorkers.filter((entry) => entry.missionId === missionId)
-  if (sameMission.length > 1) {
+  // #287: one catalog read decides every same-mission row. `observed` is the
+  // spawn's own pre-flight read (#239), so a takeover never reads twice.
+  const judged = []
+  if (sameMission.length > 0) {
+    const observation = observed ?? (await observeActivity(ctx, tower, { missions: missionId ? [missionId] : undefined, signal }))
+    // #286: the same refusal whether the spawn passed its observation in or the
+    // precheck made the read itself.
+    if (Number(observation?.timedOut) > 0) throw observeTimeoutError(observation)
+    const now = Date.now()
+    const quietAfterMs = Number(tower.config?.spawn?.staleMs) || 0
+    for (const worker of sameMission) {
+      judged.push({ worker, liveness: deriveLiveness({ row: worker, observation, attempts: state.attempts, now, quietAfterMs }) })
+    }
+  }
+  const describe = (item) =>
+    `${item.worker.name} (${rosterDetail(item.worker)}; liveness ${item.liveness.verdict}: ${item.liveness.reason})`
+  // Only the live verdict may claim the worker is running. A takeover of a live
+  // worker keeps its takeover-refused code and copy.
+  const liveRows = judged.filter((item) => item.liveness.verdict === LIVENESS_VERDICT.live)
+  if (liveRows.length > 0) {
+    const item = liveRows[0]
+    if (effectiveTakeover) {
+      throw new TowerToolError(
+        'takeover-refused',
+        fillCopy(ERROR_COPY.takeoverStillRunning, { name: item.worker.name, detail: item.liveness.reason }),
+        { nextAction: fillCopy(ERROR_COPY.takeoverStillRunningNext) },
+      )
+    }
+    throw new TowerToolError(
+      'invalid-transition',
+      fillCopy(ERROR_COPY.liveWorkerExists, { missionId, name: item.worker.name, detail: `liveness live: ${item.liveness.reason}` }),
+      { nextAction: fillCopy(ERROR_COPY.liveWorkerExistsNext) },
+    )
+  }
+  // Only `live` is a hard refusal. `quiet` refuses a plain spawn and needs an
+  // explicit takeover; `gone` and `unknown` proceed with a recorded note,
+  // because a refused spawn on absent evidence is the #241/F73 failure again.
+  const quiet = judged.filter((item) => item.liveness.verdict === LIVENESS_VERDICT.quiet)
+  if (quiet.length > 1) {
     throw new TowerToolError(
       'invalid-transition',
       fillCopy(ERROR_COPY.multipleLiveWorkers, {
         missionId,
-        count: sameMission.length,
-        workers: sameMission.map((entry) => `${entry.name} (${rosterDetail(entry)})`).join('; '),
+        count: quiet.length,
+        workers: quiet.map(describe).join('; '),
       }),
     )
   }
-  if (sameMission.length === 1 && !effectiveTakeover) {
-    const worker = sameMission[0]
-    throw new TowerToolError(
-      'invalid-transition',
-      fillCopy(ERROR_COPY.liveWorkerExists, { missionId, name: worker.name, detail: rosterDetail(worker) }),
-      { nextAction: fillCopy(ERROR_COPY.liveWorkerExistsNext) },
+  /** @type {string[]} */
+  const notes = []
+  if (quiet.length === 1) {
+    const item = quiet[0]
+    if (!effectiveTakeover) {
+      throw new TowerToolError(
+        'invalid-transition',
+        fillCopy(ERROR_COPY.liveWorkerExists, {
+          missionId,
+          name: item.worker.name,
+          detail: `liveness quiet: ${item.liveness.reason}`,
+        }),
+        {
+          nextAction: fillCopy(ERROR_COPY.liveWorkerExistsQuietNext),
+        },
+      )
+    }
+    notes.push(
+      `takeover of ${item.worker.name}: liveness was quiet (${item.liveness.reason}); the agent may not have answered`,
     )
-  }
-  if (effectiveTakeover) {
-    if (sameMission.length === 1) {
-      const worker = sameMission[0]
-      const observation = observed ?? (await observeActivity(ctx, tower, { missions: missionId ? [missionId] : undefined, signal }))
-      if (observation.parentStatus[worker.parentSessionId] !== 'ok') {
-        throw new TowerToolError(
-          'takeover-refused',
-          fillCopy(ERROR_COPY.takeoverParentUnavailable, { name: worker.name, detail: rosterDetail(worker) }),
-          { nextAction: fillCopy(ERROR_COPY.takeoverParentUnavailableNext) },
-        )
-      }
-      const activity = observation.activity[worker.agentId]
-      if (activity === 'running') {
-        throw new TowerToolError(
-          'takeover-refused',
-          fillCopy(ERROR_COPY.takeoverStillRunning, { name: worker.name }),
-          { nextAction: fillCopy(ERROR_COPY.takeoverStillRunningNext) },
-        )
-      }
-      if (activity === undefined) {
-        throw new TowerToolError(
-          'takeover-refused',
-          fillCopy(ERROR_COPY.takeoverNotInCatalog, {
-            name: worker.name,
-            missionId: worker.missionId ?? 'none',
-            detail: rosterDetail(worker),
-          }),
-          { nextAction: fillCopy(ERROR_COPY.takeoverNotInCatalogNext) },
-        )
-      }
-    } else {
-      effectiveTakeover = false
+  } else {
+    for (const item of judged) {
+      notes.push(
+        `previous roster row ${item.worker.name} is ${item.liveness.verdict} (${item.liveness.reason}); this spawn retires the row`,
+      )
     }
   }
-  const replacing = effectiveTakeover ? sameMission : []
+  // A predecessor whose row is still `active` would be treated as a live worker
+  // by recordSpawn; when the verdict is not live, retire it as a takeover rather
+  // than asking the caller for an op the evidence does not require.
+  let dispatchTakeover = effectiveTakeover && sameMission.length > 0
+  if (!effectiveTakeover && sameMission.length > 0) {
+    dispatchTakeover = sameMission.some(
+      (entry) => !ROSTER_INACTIVE_STATES.includes(entry.state) && entry.state !== 'reserved',
+    )
+  }
+  const replacing = dispatchTakeover ? sameMission : []
   const remaining = budgetWorkers.filter((entry) => !replacing.includes(entry))
   const max = Math.min(Number(maxLiveWorkers) || 4, budget)
   // The new mission's shape decides whether this spawn consumes a build slot: a
@@ -297,7 +370,12 @@ export async function precheckWorkerOwnership({
       { nextAction: fillCopy(ERROR_COPY.workerLimitNext) },
     )
   }
-  return effectiveTakeover
+  // Record the dispatch decision only after every refusal above: a note that
+  // says "takeover happened" must never survive a refused spawn.
+  for (const text of notes) {
+    await tower.appendActivity({ at: Date.now(), type: 'spawn', missionId, text })
+  }
+  return dispatchTakeover
 }
 
 /**
@@ -386,6 +464,23 @@ export function describeObserveDeadline(error) {
   if (!(error instanceof TowerToolError) || error.code !== 'spawn-unavailable') return error
   const details = /** @type {Record<string, any>} */ (error.details ?? {})
   if (details.phase !== 'observe' || /cancelled/i.test(String(error.message))) return error
+  // #286: a per-read timeout keeps its own copy. The configured spawn budget
+  // was not the limit, so "raise spawn.preflightTimeoutMs" would be wrong.
+  if (details.reason === 'observe-timeout' || Number(details.observation?.timedOut) > 0) {
+    const parents = Number(details.observation?.parents) || 0
+    const elapsed = Number(details.elapsedMs)
+    const elapsedText = Number.isFinite(elapsed) ? `${elapsed}ms` : 'the observe deadline'
+    return new TowerToolError(
+      'spawn-unavailable',
+      fillCopy(ERROR_COPY.observeTimeout, { parents, elapsed: elapsedText }),
+      {
+        cause: error,
+        retryable: true,
+        nextAction: fillCopy(ERROR_COPY.observeTimeoutNext),
+        details,
+      },
+    )
+  }
   const elapsed = Number(details.elapsedMs)
   const elapsedText = Number.isFinite(elapsed) ? `${elapsed}ms` : 'the configured deadline'
   const next = fillCopy(ERROR_COPY.observeDeadlineNext, { key: 'spawn.preflightTimeoutMs' })

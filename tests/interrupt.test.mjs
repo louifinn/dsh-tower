@@ -2,7 +2,7 @@
 // session, record the roster state, stay idempotent, and never let a non-tower
 // actor stop agents.
 // Run with: node --test tests/interrupt.test.mjs
-import test from 'node:test'
+import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -98,13 +98,26 @@ function fakeSubagents(options = {}) {
   return service
 }
 
+/** #265: every harness owns a watchdog interval, and `watchedRepos` is a
+ * process-wide set. A timer left behind by an earlier test therefore keeps
+ * sweeping later tests' repositories with the earlier fake catalog — which can
+ * idle a live row underneath the test currently running. Dispose each harness
+ * after its test so no watchdog outlives the catalog it was built for. */
+const harnessCleanups = []
+afterEach(() => {
+  for (const cleanup of harnessCleanups.splice(0)) cleanup()
+})
+
 function makeCtx(options = {}) {
   const tools = new Map()
   const subagents = options.subagents ?? fakeSubagents()
   const agentPresets = { list: async () => [{ id: 'tower-worker' }, { id: 'tower-reviewer' }] }
+  /** @type {Array<() => void>} */
+  const cleanups = []
   const ctx = {
     effect(fn) {
       const dispose = fn()
+      if (typeof dispose === 'function') cleanups.push(dispose)
       return typeof dispose === 'function' ? dispose : () => {}
     },
     get(name) {
@@ -127,6 +140,9 @@ function makeCtx(options = {}) {
     },
   }
   registerTowerTools(ctx)
+  harnessCleanups.push(() => {
+    for (const cleanup of cleanups.splice(0)) cleanup()
+  })
   return { ctx, tools, subagents }
 }
 
@@ -194,6 +210,45 @@ async function deleteRosterRow(tower, agentId) {
     await tower.writeState(loaded, held)
   })
 }
+
+test('#287/R248 tower_interrupt: quiet delivers the stop without writing the interrupted state', async () => {
+  const { root, repo } = seedRepo()
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    const tower = await Tower.open(repo)
+    const { beginAttempt } = await import('../app/attempts.js')
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: name, agentId: childId })
+    // An empty descendant list is not authoritative (#241/F73): the row is
+    // neither proven running nor proven gone.
+    subagents.listDescendants = async () => []
+
+    const receipt = await call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'quiet stop' })
+    assert.equal(receipt.ok, true)
+    assert.equal(receipt.interrupted, false)
+    assert.equal(receipt.requested, true)
+    assert.equal(receipt.liveness.verdict, 'quiet')
+    assert.match(receipt.note, /could not be confirmed/)
+    // The stop is delivered to the catalog like the send path's turn stop...
+    assert.equal(subagents.interrupts.length, 1)
+    assert.equal(subagents.interrupts[0].id, childId)
+    // ...but a weak read never becomes the terminal state or closes the attempt.
+    const state = await tower.load()
+    const row = state.roster.find((entry) => entry.agentId === childId)
+    assert.equal(row.state, 'active')
+    assert.equal(typeof row.turnInterruptedAt, 'number')
+    assert.equal(row.turnInterruptReason, 'quiet stop')
+    assert.equal(
+      state.attempts.find((entry) => entry.attemptId === attempt.attemptId).state,
+      'started',
+      'the open attempt stays open',
+    )
+    const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
+    assert.ok(activity.some((line) => line.text.includes('turn interrupted (unconfirmed)')))
+  } finally {
+    removeTemp(root)
+  }
+})
 
 test('tower_interrupt: interrupts the running child, records the roster and is idempotent', async () => {
   const { root, repo } = seedRepo()
@@ -1050,6 +1105,46 @@ test('interrupt fails with spawn-unavailable when the subagents service cannot i
         return true
       },
     )
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #265: a deliberate stop is a termination like any other, and it must not be
+// silent: the open attempt ends as `interrupted`, the roster row follows, and
+// exactly one tower message carries the cause.
+test('#265: tower_interrupt ends the open attempt with cause interrupted and exactly one message', async () => {
+  const { root, repo } = seedRepo('dsh-tower-interrupt-attempt-')
+  // A pending activation keeps the row active (no outcome write races the
+  // interrupt), so the interrupt is what ends the attempt.
+  const { tools, subagents } = makeCtx({ subagents: fakeSubagents({ pending: true }) })
+  try {
+    const { name, childId } = await spawnWorker(repo, tools)
+    subagents.running.add(childId)
+
+    const first = await call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'runaway loop' })
+    assert.equal(first.interrupted, true)
+
+    const tower = await Tower.open(repo)
+    const state = await tower.load()
+    const attempt = state.attempts.find((entry) => entry.rosterName === name)
+    assert.ok(attempt, 'the spawn wrote a started attempt before activation')
+    assert.equal(attempt.agentId, childId, 'recordSpawn attached the child id to the attempt')
+    assert.equal(attempt.state, 'ended')
+    assert.equal(attempt.cause, 'interrupted', 'only tower_interrupt produces interrupted')
+    assert.equal(typeof attempt.endedAt, 'number')
+    const deaths = state.messages.filter((entry) => entry.kind === 'agent-died')
+    assert.equal(deaths.length, 1)
+    assert.equal(deaths[0].to, 'tower')
+    assert.equal(deaths[0].attemptId, attempt.attemptId)
+    assert.equal(deaths[0].cause, 'interrupted')
+
+    // The second interrupt is refused before any write, so the message stays one.
+    const second = await call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'again' })
+    assert.equal(second.interrupted, false)
+    const after = await Tower.open(repo)
+    const reloaded = await after.load()
+    assert.equal(reloaded.messages.filter((entry) => entry.kind === 'agent-died').length, 1)
   } finally {
     removeTemp(root)
   }

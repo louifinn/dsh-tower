@@ -48,7 +48,7 @@
 | `worker-limit` | 仓库达到 `spawn.maxLiveWorkers` 个活跃 worker。 | 默认上限下 spawn 第五个 worker |
 | `rate-limited` | 达到 `tower_send` 的每分钟速率限制。 | 超出 `send.maxPerMinute`；稍后重试 |
 | `agent-not-resumable` | `wake:true` 的目标无法恢复，已持久化的消息因此无法启动一回合。 | 向处于 stopped 状态且没有续接状态的 agent 调用 `tower_send({wake:true})` |
-| `takeover-refused` | mission 仍有运行中的 worker。 | 在 `tower_interrupt` 之前调用 `tower_spawn({takeover:true})` |
+| `takeover-refused` | mission 仍有运行中的 worker。 | 在 `tower_interrupt` 之前调用 `tower_spawn({op:"takeover"})` |
 | `reload-unavailable` | 当前 profile 中没有可用的 DSH HMR 服务。 | 在没有 HMR 的 profile 上调用 `tower_reload` / `/tower reload` |
 | `reload-failed` | HMR reload 失败。 | `reconcileProfile` 抛错；检查 DSH 日志并重启 |
 | `tests-failed` | 声明的测试发现失败，或不满足准入要求。 | 命令非零退出、输出格式错误、minCount/required 不足 |
@@ -66,3 +66,18 @@
 返回 `{ok:false}` 的形状保留给控制塔能决定的预期策略结果（`tower_merge`/`tower_rebase` 的门禁
 blocker 以及 `tower_inspect` 的 `view: "preflight"` 视图）。任何阻止工具给出决策的问题都会抛出，以免模型把它误当成正常的
 否定结果。
+
+## 死因不是错误码
+
+子代理结束是一条持久事实，不是工具失败，因此不会给上表新增错误码。死因保存在尝试账本
+（`state.attempts`）与 roster 行的 `failureReason` 上，封闭词表为：`report`、`crash`、`quota`、
+`timeout`、`cancelled`、`interrupted`、`provider`、`unknown`（`domain/vocabulary.js` 中的
+`DEATH_CAUSES`）。
+
+只有 `tower_interrupt` 写入 `interrupted`；激活返回前的拒绝写入 `cancelled`，激活之后的拒绝则保持子代理已启动、
+尝试以 `unknown` 保持打开；被回收的停滞预留写入 `timeout`；provider 或配额失败写入 `provider`/`quota`；
+目录确认的消失——行已 retired、missing、stale 或根本不存在——写入 `crash`，因为行是在没有报告的情况下消失的；
+子进程自行退出且没有报告写入 `crash`；有报告的子代理写入 `report`。`unknown` 是唯一的非终态成员：它记录此刻还无法观测到死因，让尝试
+保持 `started`，必须由下一次权威观测解析。一次尝试结束只写一次，并伴随恰好一条 `agent-died`
+控制塔消息；再次上报同一个 `attemptId` 是去重后的空操作，绝不会产生第二条消息或活动行。见
+[tools.md](tools.md#尝试账本每一次死亡都有死因)。

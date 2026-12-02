@@ -1156,7 +1156,10 @@ test('#242: an empty catalog read is absence of evidence, not proof the agent st
     const decision = result.decisions.find((entry) => entry.missionId === mission.id)
     assert.equal(decision.action, 'keep', JSON.stringify(decision))
     assert.match(decision.reason, /the roster row is active/)
-    assert.match(decision.reason, /did not observe a live row/)
+    // #287: an empty list is not authoritative; the row is quiet or unknown and
+    // the keep reason names the verdict instead of asserting the agent stopped.
+    assert.match(decision.reason, /liveness is (quiet|unknown)/)
+    assert.match(decision.reason, /was not authoritative/)
     assert.equal(fs.existsSync(worktree.path), true)
   } finally {
     removeTemp(root)
@@ -1180,16 +1183,18 @@ test('#242: an authoritative catalog read with no live row still allows removal'
   }
 })
 
-test('#242: a bare activity map keeps the legacy meaning, an explicit observation keeps the row', async () => {
+test('#242: a bare activity map is not evidence of absence either, so the row stays', async () => {
   const { root, tower } = await setupRepo('dsh-tower-teardown-legacy-activity-')
   try {
     const { mission } = await mergedMissionWithLiveRow(tower)
 
-    // Direct callers that only pass `activity` keep the pre-#242 meaning: no
-    // running entry means nothing protects the checkout.
+    // #287 removes the pre-#242 escape hatch: a direct caller that passes only
+    // `activity` has not read the catalog, so its map cannot prove the row gone.
     const legacy = await tower.teardown({ dryRun: true, activity: {} })
     const legacyDecision = legacy.decisions.find((entry) => entry.missionId === mission.id)
-    assert.equal(legacyDecision.action, 'remove')
+    assert.equal(legacyDecision.action, 'keep', JSON.stringify(legacyDecision))
+    assert.match(legacyDecision.reason, /liveness is unknown/)
+    assert.match(legacyDecision.reason, /no authoritative read/)
 
     // An observation that could not read the catalog keeps it.
     const unknown = await tower.teardown({
@@ -1201,6 +1206,46 @@ test('#242: a bare activity map keeps the legacy meaning, an explicit observatio
     const unknownDecision = unknown.decisions.find((entry) => entry.missionId === mission.id)
     assert.equal(unknownDecision.action, 'keep')
     assert.match(unknownDecision.reason, /subagent catalog could not be read/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#287 teardown: keep live/quiet/unknown, remove only gone — one case per verdict', async () => {
+  const { root, tower } = await setupRepo('dsh-tower-teardown-liveness-')
+  try {
+    const { mission, worktree } = await mergedMissionWithLiveRow(tower)
+    const decide = async (observation, label) => {
+      const result = await tower.teardown({ dryRun: true, activity: observation.activity, parentStatus: observation.parentStatus, parentAuthoritative: observation.parentAuthoritative })
+      const decision = result.decisions.find((entry) => entry.missionId === mission.id)
+      assert.ok(decision, `${label}: the mission is in the teardown decision list`)
+      return decision
+    }
+    const authoritative = { 'tower-agent': true }
+    const ok = { 'tower-agent': 'ok' }
+
+    // unknown: an unreadable read, no open attempt, no recent write.
+    const unknown = await decide({ activity: {}, parentStatus: ok, parentAuthoritative: { 'tower-agent': false } }, 'unknown')
+    assert.equal(unknown.action, 'keep', JSON.stringify(unknown))
+    assert.match(unknown.reason, /liveness is unknown/)
+
+    // quiet: an attempt is still open, so the agent may still answer.
+    const { beginAttempt } = await import('../app/attempts.js')
+    await beginAttempt(tower, { missionId: mission.id, rosterName: 'worker-m1', agentId: 'agent-live' })
+    const quiet = await decide({ activity: {}, parentStatus: ok, parentAuthoritative: { 'tower-agent': false } }, 'quiet')
+    assert.equal(quiet.action, 'keep', JSON.stringify(quiet))
+    assert.match(quiet.reason, /liveness is quiet/)
+    assert.match(quiet.reason, /may still answer/)
+
+    // live: evidence of life beats the failed/terminal row state.
+    const live = await decide({ activity: { 'agent-live': 'running' }, parentStatus: ok, parentAuthoritative: authoritative }, 'live')
+    assert.equal(live.action, 'keep', JSON.stringify(live))
+    assert.equal(live.reason, 'live agent')
+
+    // gone: an authoritative read reports the agent inactive.
+    const gone = await decide({ activity: { 'agent-live': 'inactive' }, parentStatus: ok, parentAuthoritative: authoritative }, 'gone')
+    assert.equal(gone.action, 'remove', JSON.stringify(gone))
+    assert.equal(fs.existsSync(worktree.path), true, 'a dry run removes nothing')
   } finally {
     removeTemp(root)
   }

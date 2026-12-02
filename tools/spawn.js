@@ -2,6 +2,8 @@
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { SpawnInput } from '../domain/contracts/tool-inputs/index.js'
+import { withFull } from '../domain/contracts/tool-inputs/missions.js'
+import { spawnSummary } from '../domain/summary.js'
 import { defaultPresetFor, shapeFor } from '../domain/shapes/index.js'
 import { DEFAULT_ROLE, ROLES as ROLE_ENUM, SPAWN_OP, SPAWN_OUTCOME, isCompletedStopReason, isSpawnAdmission } from '../domain/vocabulary.js'
 import { resolveRoleSpawn, roleSpawnDiscovery } from '../domain/roles.js'
@@ -29,7 +31,7 @@ export function registerSpawnTool(ctx, deps) {
   define(ctx, {
     name: 'tower_spawn',
     description:
-      'Spawn a worker, survey, or reviewer (op: spawn, default) or replace a stale live entry (op: takeover). Returns when the agent is recorded; wait=true waits, and its timeout reports timedOut:true without changing the roster row.', parameters: SpawnInput,
+      'Spawn a worker, survey, or reviewer (op: spawn, default) or replace a stale live entry (op: takeover). Returns when the agent is recorded; wait=true waits, and its timeout reports timedOut:true without changing the roster row.', parameters: withFull(SpawnInput),
     aliases: { missionId: ['id'] },
     requiresMissionId: true,
     board: true,
@@ -140,6 +142,10 @@ export function registerSpawnTool(ctx, deps) {
             onWait: preflight.onWait,
           })
           const { report, activation, recordOutcome } = spawned
+          const full = args.full === true
+          // #290: the default reply is the placement summary plus the roster
+          // row; the report-only fields (agent options, maxDepth) are opt-in.
+          const receipt = { ...report, activation: { childId: activation?.childId ?? report.agentId } }
           if (args.wait !== true) {
             activation.result
               .then((result) => {
@@ -147,9 +153,9 @@ export function registerSpawnTool(ctx, deps) {
                 return recordOutcome(state, result?.diagnostic ?? result?.stopReason ?? null)
               })
               .catch((error) => recordOutcome(SPAWN_OUTCOME.failed, String(error?.message ?? error)))
-            return report
+            return full ? receipt : spawnSummary(report, activation)
           }
-          return waitForSpawnResult({
+          const waited = await waitForSpawnResult({
             activation,
             report,
             recordOutcome,
@@ -174,6 +180,7 @@ export function registerSpawnTool(ctx, deps) {
               }
             },
           })
+          return full ? { ...receipt, ...waited } : spawnSummary(waited, activation)
         },
       }).catch((error) => {
         throw describeObserveDeadline(error)

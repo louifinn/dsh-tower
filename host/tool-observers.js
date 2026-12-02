@@ -16,7 +16,20 @@ import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapte
 import { fsp } from '../adapters/store-fs.js'
 import { callContext, withCallContext } from '../adapters/call-context.js'
 import { componentEnabled, disabledReason } from './capability-registry.js'
-import { asCancelled, assertNotCancelled, cancelledError, isCancelled } from './tool-deadline.js'
+import {
+  OBSERVATION_DEADLINE_MS,
+  asCancelled,
+  assertNotCancelled,
+  cancelledError,
+  isCancelled,
+} from './tool-deadline.js'
+
+// The reader's own deadline is defined in `tool-deadline.js` (#286 Task E): the
+// declared `tower_init` budget must count the same 20000ms per-parent term, and
+// one constant in one module is what keeps the reader and the declaration from
+// drifting. Re-exported here because the watchdog, the spawn pre-flight and the
+// observation tests read it from the reader they exercise.
+export { OBSERVATION_DEADLINE_MS }
 
 // #240: the per-call facts every step of one tool call would otherwise resolve
 // again. The frame is ambient (AsyncLocalStorage) because the layers that resolve
@@ -105,6 +118,115 @@ export function openTowerInCall(open, repoRoot) {
 // constant, not a config key: it is a property of the reader, not an operator
 // tuning knob.
 const OBSERVATION_CONCURRENCY = 4
+
+// #286: no single parent read may run unbounded. The Host validates a parent
+// against its whole session log; a ~50 MB parent has taken more than the whole
+// spawn budget before, and a read that never settles used to wedge adopt,
+// spawn, the watchdog and the merge gate. Twenty seconds covers a healthy
+// large-host read and keeps one dead parent from spending the caller's budget.
+// A code constant, like the concurrency cap: it is a property of the reader.
+// Defined next to the deadline table and re-exported above (see the import).
+
+// #286: the watchdog's last-tick facts, read by the doctor row. Module state,
+// not a tool result: the tick runs on a timer no tool handler owns.
+/** @type {{ inFlight: boolean, last: null | Record<string, any> }} */
+const observationTicks = { inFlight: false, last: null }
+
+/** Mark one watchdog tick as started, so a health read can tell a slow tick from a dead one. */
+export function beginObservationTick() {
+  observationTicks.inFlight = true
+}
+
+/**
+ * Record the facts of the watchdog tick that just finished.
+ * @param {Record<string, any>} facts `at`, `durationMs`, `parents`, `timedOut`, `repos`, `skipped`, `failed`
+ */
+export function recordObservationTick(facts = {}) {
+  observationTicks.inFlight = false
+  observationTicks.last = { at: Date.now(), ...facts }
+}
+
+/** Read the watchdog counters without starting a tick. */
+export function observationTickStatus() {
+  return {
+    inFlight: observationTicks.inFlight,
+    last: observationTicks.last === null ? null : { ...observationTicks.last },
+  }
+}
+
+/** Render a millisecond count compactly for the observation row. */
+function milliseconds(value) {
+  const ms = Number(value)
+  if (!Number.isFinite(ms)) return 'an unknown duration'
+  return `${Math.max(0, Math.round(ms))}ms`
+}
+
+/**
+ * The `observation` doctor check over the roster watchdog's last-tick counters
+ * (#286). A timed-out tick is a warning, never a pass: the tick did not read
+ * every parent, so it could not confirm any absence. In-flight is reported as
+ * state, not as health: the counters describe the last completed tick.
+ * @param {{ inFlight?: boolean, last?: null | { durationMs?: number, parents?: number, timedOut?: number, repos?: number, skipped?: string | null, failed?: number } }} status
+ */
+export function observationTickCheck(status) {
+  const id = 'observation'
+  const last = status?.last
+  if (!last) return { id, status: 'pass', detail: 'no roster-watchdog tick has completed in this process yet' }
+  const timedOut = Number(last.timedOut) || 0
+  const parents = Number(last.parents) || 0
+  const detail = [
+    `last tick ${milliseconds(last.durationMs)} read ${parents} parent catalog(s)`,
+    `${timedOut} timed out`,
+    ...(Number(last.repos) ? [`${Number(last.repos)} watched repo(s)`] : []),
+    ...(Number(last.failed) ? [`${Number(last.failed)} failed`] : []),
+    // `skipped: 'ok'` is the healthy tick's ordinary reason, not a skip the
+    // operator can act on (#F163 N250.6): a fresh pass renders no skip line.
+    ...(last.skipped && last.skipped !== 'ok' ? [`skipped: ${last.skipped}`] : []),
+    ...(status?.inFlight ? ['a tick is running now'] : []),
+  ].join('; ')
+  if (timedOut > 0 || last.skipped === 'deadline' || last.skipped === 'observe-timeout') {
+    return {
+      id,
+      status: 'warn',
+      detail: `${detail}; the timed-out tick confirmed no absence and wrote nothing`,
+      action:
+        'a parent catalog read hit the watchdog deadline, so that tick confirmed no absence and wrote nothing; re-run the health check once the Host responds, and retire a row whose parent stays unreadable only through the adopt step with its retireUnreadable operator confirmation',
+    }
+  }
+  return { id, status: 'pass', detail }
+}
+
+/**
+ * Reject as soon as `signal` aborts, even when the read ignores the signal it
+ * was handed. A Host that honors the signal settles either way; one that does
+ * not must not keep the caller waiting (#286).
+ * @param {Promise<any>} promise
+ * @param {AbortSignal} [signal]
+ */
+function raceAbort(promise, signal) {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('observation aborted'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve(promise).then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+/** The per-parent deadline: the caller's override, else the reader constant. */
+function observationDeadlineMs(options) {
+  const requested = Number(options?.deadlineMs)
+  return Number.isFinite(requested) && requested > 0 ? requested : OBSERVATION_DEADLINE_MS
+}
 
 export async function verifyBatchReceiptFiles(root, batch, args) {
   const problems = []
@@ -280,18 +402,28 @@ export async function ownershipView(_ctx, tower, exec) {
  *     roster with several live parents pays one round of latency rather than
  *     the sum of every parent. The cap is a code constant on purpose: it is a
  *     property of the reader, not an operator tuning knob.
+ *
+ * #286: every parent read is bounded by `deadlineMs` (default
+ * `OBSERVATION_DEADLINE_MS`) through `AbortSignal.any([signal, timeout])` and a
+ * race that settles even when the Host ignores the signal it was handed. A
+ * timed-out parent is `unavailable: observe-timeout` and non-authoritative —
+ * never an empty catalog, so no caller can mistake a dead read for evidence
+ * that every child stopped. The returned `timedOut` count lets a caller refuse
+ * to act on a partial observation.
  * @param {any} ctx
  * @param {any} tower
- * @param {{ signal?: AbortSignal | undefined, missions?: string[] | undefined }} [options]
+ * @param {{ signal?: AbortSignal | undefined, missions?: string[] | undefined, deadlineMs?: number | undefined }} [options]
  *   #237: `signal` is forwarded to every `listDescendants` read, so a bounded
  *   caller (the tower_spawn pre-flight) can cancel the remaining parents
  *   instead of waiting for a host that never answers. A cancelled or failed
  *   read keeps its "unavailable" status and is never reported as an empty
  *   catalog: absence of evidence stays absence of evidence.
- * @returns {Promise<{ activity: Record<string, string>, parentStatus: Record<string, string>, parentAuthoritative: Record<string, boolean> }>}
+ *   #286: `deadlineMs` bounds each parent read.
+ * @returns {Promise<{ activity: Record<string, string>, parentStatus: Record<string, string>, parentAuthoritative: Record<string, boolean>, catalog: Record<string, { status: string, authoritative: boolean, descendants: number | null }>, parents: number, timedOut: number, deadlineMs: number }>}
  */
 export async function observeActivity(ctx, tower, options = {}) {
   const signal = options?.signal
+  const deadlineMs = observationDeadlineMs(options)
   const view = await tower.rosterView()
   const subagents = ctx.get('subagents')
   /** @type {Record<string, string>} */
@@ -300,7 +432,10 @@ export async function observeActivity(ctx, tower, options = {}) {
   const parentStatus = {}
   /** @type {Record<string, boolean>} */
   const parentAuthoritative = {}
-  if (!subagents) return { activity, parentStatus, parentAuthoritative }
+  /** @type {Record<string, { status: string, authoritative: boolean, descendants: number | null }>} */
+  const catalog = {}
+  const empty = { activity, parentStatus, parentAuthoritative, catalog, parents: 0, timedOut: 0, deadlineMs }
+  if (!subagents) return empty
   const inPlay = options?.missions
   const rows = Array.isArray(inPlay)
     ? view.roster.filter(
@@ -309,28 +444,48 @@ export async function observeActivity(ctx, tower, options = {}) {
       )
     : view.roster
   const parents = [...new Set(rows.map((entry) => entry.parentSessionId).filter(Boolean))]
+  let timedOut = 0
   // Each read can take tens of seconds on a large session log; four in flight is
   // enough to overlap the host's per-parent validation without turning a roster
   // read into an unbounded fan-out against the subagent service (#239).
   const concurrency = Math.min(OBSERVATION_CONCURRENCY, parents.length)
   let cursor = 0
+  /** Record one parent outcome in the two maps the callers already read plus the per-parent catalog facts. */
+  const record = (parent, status, authoritative, descendants) => {
+    parentStatus[parent] = status
+    parentAuthoritative[parent] = authoritative
+    catalog[parent] = { status, authoritative, descendants }
+  }
   const readParent = async (parent) => {
     if (signal?.aborted) {
       // Cancelled before this parent was read: it stays unknown, not empty.
-      parentStatus[parent] = 'unavailable: observation cancelled'
-      parentAuthoritative[parent] = false
+      record(parent, 'unavailable: observation cancelled', false, null)
       return
     }
+    // #286: the timeout is per parent and per attempt, created as the read
+    // starts so waiting on the concurrency pool never spends the window.
+    const timeout = AbortSignal.timeout(deadlineMs)
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
     try {
-      const descendants = await subagents.listDescendants(parent, signal)
+      const descendants = await raceAbort(
+        Promise.resolve().then(() => subagents.listDescendants(parent, combined)),
+        combined,
+      )
       for (const row of descendants) activity[String(row.id)] = row.activity ?? ROSTER_ACTIVITY.unknown
-      parentStatus[parent] = PARENT_STATUS_OK
       // An empty list is absence of evidence, not evidence of absence (#F73):
       // a live child whose catalog row is not visible yet must never be swept.
-      parentAuthoritative[parent] = descendants.length > 0
+      record(parent, PARENT_STATUS_OK, descendants.length > 0, descendants.length)
     } catch (error) {
-      parentStatus[parent] = `unavailable: ${String(error?.message ?? error)}`
-      parentAuthoritative[parent] = false
+      if (signal?.aborted) {
+        record(parent, 'unavailable: observation cancelled', false, null)
+        return
+      }
+      if (timeout.aborted) {
+        timedOut += 1
+        record(parent, 'unavailable: observe-timeout', false, null)
+        return
+      }
+      record(parent, `unavailable: ${String(error?.message ?? error)}`, false, null)
     }
   }
   const worker = async () => {
@@ -341,5 +496,5 @@ export async function observeActivity(ctx, tower, options = {}) {
     }
   }
   await Promise.all(Array.from({ length: concurrency }, () => worker()))
-  return { activity, parentStatus, parentAuthoritative }
+  return { activity, parentStatus, parentAuthoritative, catalog, parents: parents.length, timedOut, deadlineMs }
 }

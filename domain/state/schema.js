@@ -160,6 +160,29 @@ const MessageSchema = Type.Object(
   optional,
 )
 
+// #265: one durable record per attempt. Optional at the root (like baseCommit),
+// so this is not a schema-version bump: a legacy document simply has no ledger,
+// and the next writer creates it. `cause` stays null while the attempt is open
+// so an unclassifiable ending can be recorded as `unknown` and resolved later.
+const AttemptSchema = Type.Object(
+  {
+    attemptId: Type.String(),
+    missionId: Type.String(),
+    rosterName: Type.String(),
+    agentId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    startedAt: Type.Number(),
+    endedAt: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+    state: Type.Optional(Type.String()),
+    cause: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    code: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    signal: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    message: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    lastEvent: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    checkpointId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  },
+  optional,
+)
+
 /** Structural contract for one persisted Tower state document. */
 export const StateSchema = Type.Object(
   {
@@ -188,6 +211,7 @@ export const StateSchema = Type.Object(
     reviews: Type.Optional(Type.Array(ReviewSchema)),
     findings: Type.Optional(Type.Array(FindingSchema)),
     messages: Type.Optional(Type.Array(MessageSchema)),
+    attempts: Type.Optional(Type.Array(AttemptSchema)),
     batches: Type.Optional(Type.Array(Type.Unknown())),
     legacySnapshots: Type.Optional(Type.Array(Type.Unknown())),
     legacyMaps: Type.Optional(Type.Array(Type.Unknown())),
@@ -343,6 +367,21 @@ function firstShapeMessage(state, where) {
         return `invalid message entry${where}`
       }
       if (!Array.isArray(message.readBy)) return `message ${message.id} has no readBy array${where}`
+    }
+  }
+  if (state.attempts !== undefined) {
+    if (!Array.isArray(state.attempts)) return `tower state attempts is not an array${where}`
+    for (const attempt of state.attempts) {
+      if (
+        !isPlainObject(attempt) ||
+        typeof attempt.attemptId !== 'string' ||
+        typeof attempt.missionId !== 'string' ||
+        typeof attempt.rosterName !== 'string'
+      ) {
+        return `invalid attempt entry${where}`
+      }
+      if (typeof attempt.startedAt !== 'number') return `attempt ${attempt.attemptId} has no startedAt${where}`
+      if (typeof attempt.state !== 'string') return `invalid attempt entry${where}`
     }
   }
   if (state.findings !== undefined) {

@@ -534,8 +534,8 @@ test('#223: a changed tool total in the surface ladder fails with file, line and
   const copy = copyRepo(t)
   const page = path.join(copy, 'docs', 'reference', 'surface-budget.md')
   const text = fs.readFileSync(page, 'utf8')
-  assert.ok(text.includes('**36,004 B / 23 tools**'))
-  fs.writeFileSync(page, text.replace('**36,004 B / 23 tools**', '**36,004 B / 24 tools**'))
+  assert.ok(text.includes('**37,129 B / 23 tools**'))
+  fs.writeFileSync(page, text.replace('**37,129 B / 23 tools**', '**36,661 B / 24 tools**'))
   const problems = surfaceFigureProblems(copy)
   assert.ok(
     problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: unrecognised surface figure 24 tools: /.test(problem)
@@ -562,12 +562,12 @@ test('#223: a labeled byte figure must match its own subject, and the message ca
   const copy = copyRepo(t)
   const page = path.join(copy, 'docs', 'reference', 'surface-budget.md')
   const text = fs.readFileSync(page, 'utf8')
-  const needle = '`preset:worker` **15,942 B / 6 tools**'
+  const needle = '`preset:worker` **16,059 B / 6 tools**'
   assert.ok(text.includes(needle))
   fs.writeFileSync(page, text.replace(needle, '`preset:worker` **15,111 B / 6 tools**'))
   const problems = surfaceFigureProblems(copy)
   assert.ok(
-    problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: 15,111 B does not match preset:worker \(expected 15942\)/.test(problem)),
+    problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: 15,111 B does not match preset:worker \(expected 16059\)/.test(problem)),
     problems.join('\n'),
   )
 })
@@ -594,13 +594,13 @@ test('#223: a brand-new "input bytes" claim fails closed too', (t) => {
   const problems = surfaceFigureProblems(copy)
   assert.ok(
     problems.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: unrecognised surface figure 24,999 input bytes: /.test(problem)
-      && problem.includes('expected one of 846, 2185, 7601, 9543, 13986, 14757, 15942, 21473, 26281, 36004')),
+      && problem.includes('expected one of 846, 2842, 7601, 9543, 14103, 14874, 16059, 22598, 27406, 37129')),
     problems.join('\n'),
   )
   fs.writeFileSync(page, '# Surface notes\n\nThe tower profile advertises 24,999 input bytes in this draft.\n')
   const labelled = surfaceFigureProblems(copy)
   assert.ok(
-    labelled.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: 24,999 input bytes does not match profiles\.tower \(expected 21473\)/.test(problem)),
+    labelled.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: 24,999 input bytes does not match profiles\.tower \(expected 22598\)/.test(problem)),
     labelled.join('\n'),
   )
 })
@@ -679,7 +679,7 @@ test('#223: the live verb-first and "input bytes" spellings pass without a marke
   const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
   fs.writeFileSync(
     page,
-    '# Surface notes\n\nThe default profile mounts 18 and the all-on schema advertises 36,004 bytes.\nThe tower profile advertises 15 tools / 21,473 input bytes.\n',
+    '# Surface notes\n\nThe default profile mounts 18 and the all-on schema advertises 37,129 bytes.\nThe tower profile advertises 15 tools / 22,598 input bytes.\n',
   )
   fs.writeFileSync(path.join(copy, 'docs', 'zh', 'reference', 'surface-notes.md'), '# 表面笔记\n\n默认 profile 挂载 18 个工具。\n')
   assert.deepEqual(surfaceFigureProblems(copy), [])
@@ -743,6 +743,61 @@ test('#229: a run-local count in the newest evidence block is refused', (t) => {
     problems.some((problem) => /^tests\/README\.md:\d+: restates a declaration, pass, skip or failure count \("1,481 declarations"\)/.test(problem)),
     problems.join('\n'),
   )
+})
+
+// #293: the same figure in words is the same count. "two runs, both clean" and
+// "The single skip is still ..." describe the CI job, not the tree, so both must
+// redden and name the numeral-free figure they matched.
+test('#293: a numeral-free run-local count is refused like a digit one', (t) => {
+  const copy = copyRepo(t)
+  const page = path.join(copy, 'tests', 'README.md')
+  const lines = fs.readFileSync(page, 'utf8').split('\n')
+  const index = lines.findIndex((line) => /^### \d+\.\d+\.\d+ release evidence \(/.test(line))
+  assert.ok(index >= 0, 'the shipped tree must carry the newest evidence block')
+  lines.splice(
+    index + 2,
+    0,
+    'This block once restated 1,481 declarations and two runs, both clean.',
+    'The single skip is still the POSIX-only `TMPDIR` guard.',
+  )
+  fs.writeFileSync(page, lines.join('\n'))
+  const problems = releaseEvidenceProblems(copy)
+  assert.ok(
+    problems.some((problem) => /^tests\/README\.md:\d+: restates a declaration, pass, skip or failure count \("1,481 declarations"\)/.test(problem)),
+    problems.join('\n'),
+  )
+  assert.ok(
+    problems.some((problem) => /^tests\/README\.md:\d+: restates a run-local count in words \("two runs"\)/.test(problem)),
+    problems.join('\n'),
+  )
+  assert.ok(
+    problems.some((problem) => /^tests\/README\.md:\d+: restates a run-local count in words \("The single skip"\)/.test(problem)),
+    problems.join('\n'),
+  )
+})
+
+// #293: the guard bans figures, not evidence prose. A block that names the
+// checks by pattern — glob, suite, gate — still passes, and the ordinary phrase
+// "a single source of truth" is not a count.
+test('#293: an evidence block that names only patterns still passes', (t) => {
+  const copy = copyRepo(t)
+  const page = path.join(copy, 'tests', 'README.md')
+  const lines = fs.readFileSync(page, 'utf8').split('\n')
+  const start = lines.findIndex((line) => /^### \d+\.\d+\.\d+ release evidence \(/.test(line))
+  assert.ok(start >= 0, 'the shipped tree must carry the newest evidence block')
+  let end = lines.findIndex((line, index) => index > start && /^#{2,3}\s/.test(line))
+  if (end < 0) end = lines.length
+  lines.splice(
+    start + 1,
+    end - start - 1,
+    '',
+    'The checks are named by pattern, not by a run: every `tests/*.test.mjs` file for the offline',
+    'suite and every `tests/property/*.prop.mjs` file for the property tier. `scripts/check-docs.mjs`',
+    'runs inside `npm run docs:check`. This section stays a single source of truth for the record.',
+    '',
+  )
+  fs.writeFileSync(page, lines.join('\n'))
+  assert.deepEqual(releaseEvidenceProblems(copy), [])
 })
 
 test('#229: the evidence section heading is the anchor other pages link', (t) => {

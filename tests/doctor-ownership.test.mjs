@@ -328,6 +328,20 @@ test('doctor projections: checks-only and compact shrink the report without losi
     const compact = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo, compact: true })
     const both = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo, checks: true, compact: true })
 
+    // The observation row reports the live roster-watchdog counter, so two
+    // doctor calls in one process can disagree - a tick can land, or a tick can
+    // time out and flip the row from pass to warn - without either projection
+    // losing a row (#F164/N253.2). Its verdict is pinned by
+    // tests/observation.test.mjs; here the row only has to survive with its id,
+    // so the projection comparison below stays about the projection.
+    const LIVE_CHECK_IDS = new Set(['observation'])
+    const comparable = (rows) =>
+      rows.map((row) => (LIVE_CHECK_IDS.has(row.id) ? { id: row.id, status: '<live>', detail: '<live>' } : row))
+    const observable = (rows) => rows.filter((row) => row.id === 'observation')
+    for (const report of [full, checksOnly, compact, both]) {
+      assert.equal(observable(report.checks).length, 1, 'every projection keeps the live observation row')
+    }
+
     // Default report is unchanged: the full diagnostic sections stay.
     assert.equal(full.subsystems.length, 5)
     assert.ok(full.environmentContract)
@@ -335,16 +349,17 @@ test('doctor projections: checks-only and compact shrink the report without losi
 
     // checks:true keeps every check row and drops the other sections.
     assert.deepEqual(Object.keys(checksOnly).sort(), ['checks', 'ok', 'view'])
-    assert.deepEqual(checksOnly.checks, full.checks)
+    assert.deepEqual(comparable(checksOnly.checks), comparable(full.checks))
     assert.equal(checksOnly.ok, full.ok)
 
     // compact:true keeps only the verdict-bearing rows, and is much smaller.
     assert.deepEqual(Object.keys(compact).sort(), ['checks', 'ok', 'view'])
     assert.equal(compact.ok, full.ok)
-    const nonPassIds = full.checks.filter((row) => row.status !== 'pass').map((row) => row.id)
-    const compactNonPassIds = compact.checks.filter((row) => row.status !== 'pass').map((row) => row.id)
+    const nonPassIds = comparable(full.checks).filter((row) => row.status !== 'pass').map((row) => row.id)
+    const compactNonPassIds = comparable(compact.checks).filter((row) => row.status !== 'pass').map((row) => row.id)
     assert.deepEqual(compactNonPassIds, nonPassIds, 'every non-pass check survives compaction')
     for (const row of compact.checks) {
+      if (LIVE_CHECK_IDS.has(row.id)) continue
       if (row.status === 'pass') assert.deepEqual(Object.keys(row).sort(), ['id', 'status'])
       else assert.equal(typeof row.detail, 'string')
     }
@@ -352,7 +367,10 @@ test('doctor projections: checks-only and compact shrink the report without losi
     const compactBytes = Buffer.byteLength(JSON.stringify(compact))
     assert.ok(compactBytes * 2 < fullBytes, `compact ${compactBytes} B is much smaller than ${fullBytes} B`)
     // compact wins when both projections are requested.
-    assert.deepEqual(both, compact)
+    assert.deepEqual(
+      { ...both, checks: comparable(both.checks) },
+      { ...compact, checks: comparable(compact.checks) },
+    )
   } finally {
     removeTemp(root)
   }
@@ -2247,6 +2265,111 @@ test('#249: doctor passes a healthy repository whose base branch still resolves'
     assert.equal(row.status, 'pass')
     assert.equal(row.action, undefined)
     assert.match(row.detail, new RegExp(`base "${branch}" resolves to ${head.slice(0, 12)}`))
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #287/R248: a terminal ending that nothing acted on is visible to the operator.
+// The checks are advisory (doctor.ok stays true) and they must stop warning as
+// soon as the mission moves or a replacement row exists, so they never nag about
+// work already handled. `dead-attempts` is only for unexpected causes; ordinary
+// endings are `stopped-attempts`.
+test('#287 doctor: dead-attempts warns only without a replacement and mission movement', async () => {
+  const { root, repo } = seedRepo('dsh-tower-doctor-dead-attempts-')
+  const { tools } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo }, OWNER)
+    const tower = await Tower.open(repo)
+    await tower.plan({ missions: [{ title: 'Dead attempt', scope: ['src/**'], tasks: ['write'] }] })
+    await tower.mission({ id: 'M1', status: 'active' })
+    const now = Date.now()
+    const state = await tower.load()
+    // The mission moved when it was planned/activated; the death must be the
+    // newest thing on it for the warning to fire.
+    const planned = state.missions.find((entry) => entry.id === 'M1')
+    planned.updatedAt = now - 10 * 60_000
+    state.attempts = [
+      {
+        attemptId: 'attempt-dead-1',
+        missionId: 'M1',
+        rosterName: 'worker-m1',
+        agentId: 'agent-m1',
+        startedAt: now - 5 * 60_000,
+        endedAt: now - 60_000,
+        state: 'ended',
+        cause: 'crash',
+        code: null,
+        signal: null,
+        message: 'the child exited with code 1',
+        lastEvent: null,
+        checkpointId: null,
+      },
+    ]
+    state.roster = []
+    state.revision += 1
+    validateState(state, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, state)
+
+    let doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    let check = doctor.checks.find((entry) => entry.id === 'dead-attempts')
+    assert.ok(check, 'doctor reports the dead-attempts check')
+    assert.equal(check.status, 'warn', JSON.stringify(check))
+    assert.match(check.detail, /worker-m1 \(M1\) died: crash \(attempt attempt-dead-1\)/)
+    assert.match(check.action, /tower_spawn/)
+    assert.match(check.action, /tower_mission/)
+    assert.equal(doctor.ok, true, 'the warning is advisory, not a failure')
+    let stopped = doctor.checks.find((entry) => entry.id === 'stopped-attempts')
+    assert.ok(stopped, 'doctor always reports the stopped-attempts check')
+    assert.equal(stopped.status, 'pass', 'a crash is an unexpected death, not an ordinary stop')
+
+    // R248: only unexpected causes (crash/timeout/quota/provider) are deaths.
+    // The same ending recorded as `report` is an ordinary stop and must be
+    // reported as `stopped-attempts`, never as `dead-attempts`.
+    const reported = await tower.load()
+    reported.attempts[0].cause = 'report'
+    reported.revision += 1
+    validateState(reported, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, reported)
+    doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    check = doctor.checks.find((entry) => entry.id === 'dead-attempts')
+    assert.equal(check.status, 'pass', 'a report ending is never a death')
+    stopped = doctor.checks.find((entry) => entry.id === 'stopped-attempts')
+    assert.equal(stopped.status, 'warn', JSON.stringify(stopped))
+    assert.match(stopped.detail, /worker-m1 \(M1\) ended without completing the mission: report \(attempt attempt-dead-1\)/)
+    assert.match(stopped.action, /tower_spawn/)
+    assert.equal(doctor.ok, true)
+
+    // Back to the unexpected cause for the replacement/movement assertions.
+    const crashed = await tower.load()
+    crashed.attempts[0].cause = 'crash'
+    crashed.revision += 1
+    validateState(crashed, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, crashed)
+
+    // A replacement row newer than the death means the death was handled.
+    const replaced = await tower.load()
+    replaced.roster = [{ name: 'worker-m1b', agentId: 'agent-m1b', missionId: 'M1', state: 'active', spawnedAt: now }]
+    replaced.revision += 1
+    validateState(replaced, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, replaced)
+    doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    check = doctor.checks.find((entry) => entry.id === 'dead-attempts')
+    assert.equal(check.status, 'pass')
+
+    // Mission movement (updatedAt later than the death) is the other remedy.
+    const moved = await tower.load()
+    moved.roster = []
+    const mission = moved.missions.find((entry) => entry.id === 'M1')
+    mission.status = 'completed'
+    mission.completedAt = now
+    mission.updatedAt = now
+    moved.revision += 1
+    validateState(moved, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, moved)
+    doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    check = doctor.checks.find((entry) => entry.id === 'dead-attempts')
+    assert.equal(check.status, 'pass')
   } finally {
     removeTemp(root)
   }

@@ -75,7 +75,8 @@ branches.
 ## If something fails
 
 Read the blocker code and use [the blocker reference](../reference/blockers.md). The most common cases:
-`stale-base` (run `tower_rebase`), `no-review` (only with `review.mode:required`; spawn a reviewer),
+`stale-base` (run `tower_rebase`; a branch the base already contains is landed —
+`details.landed:true` — and is recorded with `tower_merge({record})` instead), `no-review` (only with `review.mode:required`; spawn a reviewer),
 `merge-hook-failed` (retry, or raise `timeoutMs`), `tip-moved` (only when the policy is `required`;
 the branch changed after review, review again).
 

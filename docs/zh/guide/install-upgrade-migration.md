@@ -32,6 +32,42 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.9.11 → 2.9.12 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
+  不需要任何配置或状态迁移。升级后的 state 可能新增一个可选的 `attempts` 数组（尝试账本）；它是增量
+  可选字段，与本次发布读取的 roster 字段一样。Host 下限仍是 `0.2.2-rc.5`；需要重启（或重装插件）才能
+  加载新 bundle。
+  - **死亡有死因，也有账本记录（#265）。** 子代理消失时，Tower 对结束分类（`crash`/信号、`timeout`、
+    `quota`、`provider`、`cancelled`、`interrupted`、`report`），并在一次 state 锁内只写一次：尝试结束、
+    roster 迁移、恰好一条发给 `tower` 的 `agent-died` 消息和一条活动行。同一 attempt id 再次上报是
+    no-op，因此 `tower_inbox` 既是通知也是去重记录。账本最多保留 500 条记录，且只裁剪最早的**已结束**
+    尝试——`started` 记录是证据，绝不被逐出。目录仍报告该子代理 `running` 时尝试保持打开（#287），
+    所以 `failed` 行只是记账，不是死亡证明。
+  - **新增 `worker-died` 阻塞码（共 38 个）。** 一次权威目录巡检结束某个仍为 `active` 的 mission 的最后
+    一个打开尝试时，同一次 state 写入把它标为 `blocked` 并附 `worker-died`；detail 点名死因、attempt id
+    与补救方式。记录替代 worker 会在该次 spawn 的 state 写入中清除该阻塞（手工途径仍是
+    `tower_mission({clear_blockers:true})`）；仍有其他 live worker 的 mission 不受影响。
+  - **roster 与 status 行现在带 liveness 判定（#287）。** `live`、`quiet`、`gone`、`unknown`，各自携带
+    所依据的目录事实。`quiet` 表示“既不能证明已停止，也不能证明仍在运行”——无法观测的工作中子代理是
+    quiet，**绝不是**已死。调度规则遵循同一对象：`tower_interrupt` 对 `live` 执行中断；对 `quiet` 会投递
+    停止，但只记录 turn 停止，绝不写终态 `interrupted`，也不关闭尝试（回复说明停止无法确认）；`gone`
+    是幂等 no-op；`unknown` 拒绝且不写状态。`tower_spawn` 只拒绝 `live`，替换 `quiet` 需
+    `op:"takeover"`，对 `gone`/`unknown` 放行并在活动行点名该判定。`tower_teardown` 保留
+    `live`/`quiet`/`unknown`，只移除 `gone`。
+  - **每次目录读取都有界（#286）。** 单次父目录读取上限 20 秒；adopt 与 spawn 预检共用该读取器，超时的
+    父目录记为 `unavailable: observe-timeout`，绝不会被改写成空目录。roster watchdog 为 single-flight，
+    读阶段期限 180 秒；doctor 的 `observation` 行把超时的一轮报为 `warn`，而非健康。由于 `tower_init`
+    的 adopt 路径按文档化的 live roster 上限（64 个父会话 × 20000 毫秒，串行计入），其声明的
+    `timeoutMs` 从 4080000 变为 **5360000**。该声明是 live-roster 上限下的上界：adopt 读取每一行（含已退役行）
+    的父目录，因此更宽的 roster 可能超出声明；每次读取仍受 20 秒限制。
+  - **变更类回复改为摘要（#290/#292）。** `tower_spawn`、`tower_mission`、`tower_teardown`、
+    `tower_merge` 默认只返回变更事实；`full:true` 返回此前的完整对象。`actor` 传裸字符串 `"tower"`
+    会被规范化为 `{name:"tower", role:"tower"}`，而不是报一个不说清形状的授权错误；其他字符串会以
+    期望形状被拒绝。
+  - **stale-base 拒绝现在区分“落后”与“已落地”（#291）。** 基线不包含分支时仍是带 `tower_rebase`
+    步骤的 `stale-base` 阻塞；若基线已包含分支 tip，同一 code 带 `details.landed:true`，解析计划要求
+    `tower_merge({missionId, record:{reason, commits}})`，因为 rebase 只会回答 `alreadyMerged`。
+  - **修正中文 2.9.10 说明（#288）。** 现在写明配置面由 60 个键 / 16 个 section 变为 62 个键 /
+    17 个 section，与英文页一致。
 - **2.9.10 → 2.9.11 — 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面新增一个 section：diagnostics.timing（62 → 63 个键 / 17 → 18 个 section；默认关闭），
   Host 下限仍为 `0.2.2-rc.5`，没有迁移步骤。
   - **Tower Codex 导入格式已移除。** `tower_import` 只接受 dsh-tower 自己的旧版 DSH 状态文件；
@@ -73,7 +109,7 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     命令）；预算没轮到的命令会明确报“未启动”，而不是静默跳过。
 
 - **2.9.9 → 2.9.10 —— 修补版，无需迁移**：state schema 仍为 v5，配置表面恰好增加两个调优键
-  （`lockHolds.maxBytes`、`lockHolds.retention`），由 60 个键变为同样 17 个 section 下的 62 个键，
+  （`lockHolds.maxBytes`、`lockHolds.retention`），由 60 个键 / 16 个 section 变为 62 个键 / 17 个 section，
   宿主下限仍是 `0.2.2-rc.5`，不需要任何迁移步骤。base 锚点（`baseCommit` 与可选的 `baseTag`）由下一次
   `tower_init` 写入；同名 reanchor 会为既有 state 回填，操作者配置的内容都不需要改。
   - **`spawn.preflightTimeoutMs` 默认值由 30000 改为 180000。** 一次目录读要把该 parent 对整个会话日志的

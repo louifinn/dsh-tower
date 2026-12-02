@@ -4,7 +4,7 @@
 
 `tower_inspect` with `view: "preflight"` returns `{ok:false, blockers:[{code, detail}], warnings:[...]}`. `tower_merge` and `tower_rebase`
 return the same shape for operation failures. Codes are stable; the detail is human-facing. The
-tables below define 37 stable blocker/failure codes.
+tables below define 38 stable blocker/failure codes.
 
 `survey-stale` is special: it is reported as a stable warning in `plan`/`preflight` by default and
 becomes a merge blocker only when `gates.requireFreshSurvey` is `true`. Its warning object carries
@@ -18,7 +18,7 @@ The review blockers below (`no-review`, `review-mission-mismatch`, `not-clean`, 
 `required`. With `off` or `optional` no review blocker is produced; `off` additionally removes
 `tower_review` and refuses reviewer spawn.
 
-## Gate blockers (29)
+## Gate blockers (30)
 
 | Code | Meaning / next action |
 |---|---|
@@ -28,7 +28,7 @@ The review blockers below (`no-review`, `review-mission-mismatch`, `not-clean`, 
 | `blockers-present` | The mission has blockers; clear them after resolving. |
 | `no-check-evidence` | `gates.requireChecks` is enabled and the completion report has no `checks`. Return the completed mission to `active`, re-run `tower_complete` with checks, then review again. |
 | `branch-missing` | No worktree/branch yet: spawn a worker first. |
-| `stale-base` | The branch does not contain the base tip: run `tower_rebase`. |
+| `stale-base` | The branch does not contain the base tip: run `tower_rebase`. When the base already contains the branch tip (`details.landed:true`) the work landed and only the record is missing — call `tower_merge({ missionId, record: { reason, commits } })` instead; `tower_rebase` would answer `alreadyMerged`. |
 | `out-of-scope` | Changed files outside the mission scope; widen scope deliberately or revert. On a case-sensitive checkout a case-only mismatch is still rejected and the detail names the scope entry it would match if case were folded. |
 | `base-dirty` | The main checkout has uncommitted changes the merge would overwrite. |
 | `deps-unmerged` | A dependency mission is not satisfied: a build dependency must be `merged`/`abandoned`, while a survey dependency is satisfied at `completed` (archived entries included). |
@@ -43,10 +43,11 @@ The review blockers below (`no-review`, `review-mission-mismatch`, `not-clean`, 
 | `acceptance-missing` | An artifact mission merges only after a human accepted the whole committed tip. Record the acceptance (tower_mission accept); no agent may self-accept and no run auto-accepts. |
 | `acceptance-stale` | The human acceptance binds an older tip: new commits or a rebase moved the branch. The human must accept the new tip; the gate names the accepted sha and the current one. |
 | `worker-busy` | A roster agent for this mission is running; wait or retire it. |
-| `worker-status-unknown` | The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers or adopt it. |
+| `worker-status-unknown` | The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers, or retire the row with `tower_init({op:"adopt", retireUnreadable:true, confirm:"RETIRE_UNREADABLE_CATALOG"})` (or `retireUnreadable:"<name>"` for one row) instead of hand-editing state.json. |
 | `base-wrong-branch` | The main checkout is not on the recorded base branch. |
 | `branch-owned-by-closed-missions` | The mission is already merged/abandoned; re-plan under a new title. |
 | `worker-stale` | A roster worker for this mission has no catalog activity beyond `spawn.staleMs`; adopt it (or interrupt it only if it is actually running) before merge. |
+| `worker-died` | The mission's only worker reached a terminal death while the mission was `active`; the blocker detail names the cause, the attempt id and the remedies: spawn a replacement (recording it clears this blocker) or clear it manually with `tower_mission({clear_blockers:true})`. |
 | `tests-missing` | `gates.requireTests` is enabled and there is no passing discovery receipt for the current branch tip; run `tower_test` or `tower_complete`. |
 | `tests-failed` | The latest discovery receipt failed or did not meet minCount/required checks. Fix the tests and re-run. |
 | `review-exemption-invalid` | `review.mode:required` and the mission requests `reviewPolicy:"none"` while `gates.allowReviewExemption` is off (or the reason is missing). |

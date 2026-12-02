@@ -70,6 +70,40 @@ function validState() {
     messages: [
       { id: 'msg-1', seq: 1, from: 'tower', to: 'worker-m1', subject: 's', body: 'b', at: 2, readBy: [], delivery: [], readAt: {} },
     ],
+    // #265: one closed attempt and one still-open attempt, so the fixture proves
+    // both halves of the ledger's shape and semantics.
+    attempts: [
+      {
+        attemptId: 'attempt-1',
+        missionId: 'M1',
+        rosterName: 'worker-m1',
+        agentId: 'a1',
+        startedAt: 1,
+        endedAt: 2,
+        state: 'ended',
+        cause: 'report',
+        code: null,
+        signal: null,
+        message: 'done',
+        lastEvent: 'report read',
+        checkpointId: null,
+      },
+      {
+        attemptId: 'attempt-2',
+        missionId: 'M1',
+        rosterName: 'worker-m2',
+        agentId: null,
+        startedAt: 2,
+        endedAt: null,
+        state: 'started',
+        cause: null,
+        code: null,
+        signal: null,
+        message: null,
+        lastEvent: 'activation requested',
+        checkpointId: null,
+      },
+    ],
     batches: [{ id: 'B1', status: 'open' }],
     legacySnapshots: [{ sourceHash: 'h' }],
     legacyMaps: [{ sourceHash: 'h', oldId: 'T1' }],
@@ -407,4 +441,55 @@ test('#249: baseCommit/baseTag are optional anchor fields with no schema-version
   const tagError = stateError(badTag)
   assert.equal(tagError.code, 'state-corrupt')
   assert.match(tagError.message, /^\[tower:state-corrupt\] tower state baseTag is not a non-empty string at state\.json/)
+})
+
+// #265: the attempt ledger is optional (no schema-version bump) but never
+// ambiguous. An open record may not carry a terminal field, and a closed record
+// may only carry a terminal death cause — `unknown` is pending, not an ending.
+test('#265: the attempt ledger validates closed and open records without a version bump', () => {
+  assert.equal(SCHEMA_VERSION, 5)
+  const legacy = validState()
+  delete legacy.attempts
+  assert.equal(stateShapeError(legacy), null, 'a legacy document without a ledger stays valid')
+  assert.equal(validateState(legacy, 'state.json'), legacy)
+
+  const valid = validState()
+  assert.equal(stateShapeError(valid), null)
+  assert.equal(validateState(valid, 'state.json'), valid)
+})
+
+test('#265: an attempt ledger with impossible records is state-corrupt', () => {
+  const notArray = validState()
+  notArray.attempts = {}
+  assert.match(String(stateShapeError(notArray)), /tower state attempts is not an array/)
+
+  const unknownCause = validState()
+  unknownCause.attempts[0].cause = 'unknown'
+  const unknownError = stateError(unknownCause)
+  assert.equal(unknownError.code, 'state-corrupt')
+  assert.match(unknownError.message, /attempt attempt-1 ended with non-terminal cause unknown/)
+
+  const startedEndedAt = validState()
+  startedEndedAt.attempts[1].endedAt = 3
+  assert.match(stateError(startedEndedAt).message, /attempt attempt-2 is started but records endedAt/)
+
+  const startedCause = validState()
+  startedCause.attempts[1].cause = 'report'
+  assert.match(stateError(startedCause).message, /attempt attempt-2 is started but records cause report/)
+
+  const endedWithoutTime = validState()
+  endedWithoutTime.attempts[0].endedAt = null
+  assert.match(stateError(endedWithoutTime).message, /attempt attempt-1 ended without endedAt/)
+
+  const beforeStart = validState()
+  beforeStart.attempts[0].endedAt = 0
+  assert.match(stateError(beforeStart).message, /attempt attempt-1 ended before it started/)
+
+  const unknownState = validState()
+  unknownState.attempts[1].state = 'dying'
+  assert.match(stateError(unknownState).message, /attempt attempt-2 has unknown state dying/)
+
+  const duplicate = validState()
+  duplicate.attempts[1].attemptId = 'attempt-1'
+  assert.match(stateError(duplicate).message, /duplicate attempt id attempt-1/)
 })

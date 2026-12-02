@@ -15,6 +15,7 @@ import {
   landedMergeEvidence,
   landedMergeNote,
   landedMergeResult,
+  landedStaleBaseResult,
   mergeBlockedResult,
   mergeConflictNote,
   mergeFailureKind,
@@ -314,6 +315,35 @@ test('rebase outcomes and notes stay stable', () => {
   })
   assert.equal(rebaseSuccessNote({ oldTip: 'oldtip12', newTip: 'newtip12', baseTip: 'basetip1' }), 'rebased oldtip1 -> newtip1 onto basetip; conflict-free rebase waives re-review')
   assert.equal(clearedRebaseIntentActivityText('the branch tip is unchanged'), 'cleared a stale rebase intent (the branch tip is unchanged)')
+})
+
+// #291: the base already contains the branch. A rebase answers `alreadyMerged`
+// and sends the caller back to the merge, so the refusal that made the caller
+// try a rebase has to name the same next call the rebase names — one phrase,
+// one record-shaped remedy, in both directions.
+test('#291: the landed rebase note and the merge blocker name the same next call', () => {
+  const baseTip = 'b'.repeat(40)
+  const branch = 'tower/m1'
+  const note = alreadyMergedRebaseResult({ oldTip: 'a'.repeat(40), baseTip, base: 'main' }).note
+  const landed = staleBaseBlocker({ branch, base: 'main', baseTip, landed: true })
+  assert.match(note, /call tower_merge to record the landed merge/)
+  assert.match(landed.detail, /call tower_merge to record the landed merge/)
+  assert.match(landed.detail, /the merge is unrecorded/)
+  assert.match(landed.detail, /tower_merge\(\{ missionId, record: \{ reason, commits \} \}\)/)
+  assert.deepEqual(landed.details, { landed: true })
+  assert.doesNotMatch(landed.detail, /run tower_rebase first/)
+  const behind = staleBaseBlocker({ branch, base: 'main', baseTip })
+  assert.equal(behind.detail, `${branch} does not contain base "main" tip ${baseTip.slice(0, 12)}; run tower_rebase first`)
+  assert.equal(behind.details, undefined)
+  const result = landedStaleBaseResult(
+    'M1',
+    [
+      { code: 'mission-not-completed', detail: 'finish it' },
+      { code: 'stale-base', detail: behind.detail },
+    ],
+    landed,
+  )
+  assert.deepEqual(result.blockers, [{ code: 'mission-not-completed', detail: 'finish it' }, landed])
 })
 
 test('teardown eligibility and candidate revalidation are pure decisions', () => {
