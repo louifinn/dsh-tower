@@ -73,7 +73,7 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     命令）；预算没轮到的命令会明确报“未启动”，而不是静默跳过。
 
 - **2.9.9 → 2.9.10 —— 修补版，无需迁移**：state schema 仍为 v5，配置表面恰好增加两个调优键
-  （`lockHolds.maxBytes`、`lockHolds.retention`），由 60 个键变为同样 17 个 section 下的 62 个键，
+  （`lockHolds.maxBytes`、`lockHolds.retention`），由 60 个键 / 16 个 section 变为 62 个键 / 17 个 section，
   宿主下限仍是 `0.2.2-rc.5`，不需要任何迁移步骤。base 锚点（`baseCommit` 与可选的 `baseTag`）由下一次
   `tower_init` 写入；同名 reanchor 会为既有 state 回填，操作者配置的内容都不需要改。
   - **`spawn.preflightTimeoutMs` 默认值由 30000 改为 180000。** 一次目录读要把该 parent 对整个会话日志的
