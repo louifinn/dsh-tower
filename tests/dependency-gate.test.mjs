@@ -149,6 +149,18 @@ test('resolution order is empty without blockers and a single stale base only re
   assert.deepEqual(stale.order, [{ step: 1, action: 'rebase' }])
   assert.deepEqual(stale.blockers[0].resolution, stale.order)
   assert.equal(stale.cycle, null)
+
+  // #291/F162: a branch the base already contains is landed. The gate marks it
+  // `details.landed:true`, and the plan records the merge instead of sending the
+  // caller to a rebase that can only answer `alreadyMerged`.
+  const landed = resolutionPlan({
+    blockers: [{ code: 'stale-base', detail: 'landed', details: { landed: true } }],
+    mission: { id: 'M1', deps: [] },
+    missions: [{ id: 'M1', kind: 'build', status: 'active', deps: [] }],
+    archived: [],
+  })
+  assert.deepEqual(landed.order, [{ step: 1, action: 'record-landed-merge' }])
+  assert.deepEqual(landed.blockers[0].resolution, landed.order)
 })
 
 // #208 R182: a survey has no branch to merge (`canMerge: false`), so a

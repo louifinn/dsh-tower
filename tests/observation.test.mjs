@@ -445,5 +445,8 @@ test('#286 F: the doctor renders a timed-out tick as degraded, never healthy', a
     last: { at: Date.now(), durationMs: 42, parents: 2, timedOut: 0, repos: 1, skipped: 'ok', failed: 0 },
   })
   assert.equal(healthy.status, 'pass')
+  // A healthy tick's `skipped:'ok'` is not a skip: the doctor renders no skip
+  // line for it (#F163 N250.6), so "skipped: ok" can never read as a problem.
+  assert.doesNotMatch(healthy.detail, /skipped/)
   assert.equal(observationTickCheck({ inFlight: false, last: null }).status, 'pass', 'no tick is not a failure')
 })

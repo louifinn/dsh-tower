@@ -4,6 +4,61 @@
 
 ## 未发布（Unreleased）
 
+## 2.9.12（2026-12-02）
+
+### 新增
+
+- **每次死亡都有死因和账本记录（#265）**：state 新增可选 `attempts` 数组，记录每次激活的 `started`
+  与结束。子代理消失时，Tower 对结束分类（`crash`/信号、`timeout`、`quota`、`provider`、
+  `cancelled`、`interrupted`、`report`），并在一次 state 锁内只写一次：尝试结束、roster 迁移、
+  恰好一条 `kind:"agent-died"` 的 `tower` 消息和一条活动行。消息带 attempt id、mission、死因、
+  是否可恢复与下一步，因此 `tower_inbox` 既是通知也是去重记录——同一 attempt id 再报一次是
+  no-op。账本上限 500 条，只裁剪最早的**已结束**尝试，`started` 记录作为证据永不逐出；目录仍
+  报告子代理 `running` 时尝试保持打开（#287），`failed` 行只是记账，不是死亡证明。
+- **目录读有界，adopt 有明确的操作者出口（#286/#239）**：adopt 与 spawn 预检共用一次有界读取，
+  每个父目录 20 s 上限、最多 4 个并发；超时父目录记为 `unavailable: observe-timeout` 并保留
+  `parentAuthoritative:false`，绝不改写成空目录（#F83）。读失败时 adopt 返回 `unjudged` 行、
+  `counters` 与两条相位活动；唯一受支持的退役途径是
+  `tower_init({op:"adopt", retireUnreadable:true|"<name>", confirm:"RETIRE_UNREADABLE_CATALOG"})`，
+  它只退役本次调用中父目录确实读不到的行，并在行上写 `outcome`/`outcomeAt`/`retiredBy:"tower"`。
+  `worker-status-unknown` 阻塞码点名该动作，不再需要手工改 state.json。`tower_init` 的 adopt 路径
+  按 live roster 上限（64 × 20000 ms，串行）计入，声明从 4080000 变为 5360000 ms。
+- **变更类工具默认只回摘要（#290/#292）**：`tower_spawn`、`tower_mission`、`tower_teardown`、
+  `tower_merge` 的默认回复只带变更事实（`changed`、placement、一行 decision 等），`full:true`
+  返回此前的完整对象；批量 mission 的 `changed` 逐项给出。`actor` 允许裸字符串 `"tower"`，规范化
+  为 `{name:"tower", role:"tower"}`，其他字符串以期望形状明确拒绝。
+- **已落地分支的 stale-base 有自己的下一步（#291/#293）**：门禁发现基线不包含分支 tip 时，先用
+  一次祖先判断区分“落后”与“已落地”；已落地时同一 `stale-base` 阻塞带 `details.landed:true`，
+  detail 指向 `tower_merge({missionId, record:{reason, commits}})`，`resolutionPlan` 给出
+  `record-landed-merge` 而不是 `rebase`——因为 rebase 只会回答 `alreadyMerged`。`tower_inspect`
+  的 preflight 也输出该事实，`docs/reference/blockers.md` 的 `stale-base` 行同时陈述两种变体。
+
+### 变更
+
+- **liveness 是证据判定，不是行状态（#287）**：roster 与单 agent status 行带 `liveness`
+  （`live`/`quiet`/`gone`/`unknown`，附目录事实与 `lastObservedAgoMs`/`lastHeardAgoMs`/
+  `attemptId`）。`live` 压过任何 Tower 写入的行状态；`quiet` 是“不能证明已停止、也不能证明仍在
+  运行”，无法观测的工作中子代理是 quiet 而不是 dead。调度遵循同一对象：`tower_interrupt` 对
+  `live` 执行中断，对 `quiet` 只投递停止并记录 turn 停止（`interrupted:false`，不写终态、不关
+  尝试），`gone` 幂等 no-op，`unknown` 拒绝并给出证据；`tower_spawn` 只拒绝 `live`，替换
+  `quiet` 需 `op:"takeover"`；`tower_teardown` 保留 `live`/`quiet`/`unknown`，只移除 `gone`。
+- **新增 `worker-died` 阻塞码（38 个）**：权威巡检结束某个仍 `active` 的 mission 的最后一个打开
+  尝试时，同一次 state 写入把它标为 `blocked` 并附 `worker-died`，detail 点名死因、attempt id
+  与补救；有其他 live worker 的 mission 不受影响。doctor 新增 `dead-attempts`/`stopped-attempts`
+  两个检查：前者对 24 小时内意外死亡且无替代、mission 未移动的尝试告警，后者报告未完成 mission
+  的普通结束。
+
+### 修复
+
+- **记录替代 worker 会清除 `worker-died`**：spawn 的 state 写入同时清除该阻塞；手工途径仍是
+  `tower_mission({clear_blockers:true})`。`spawnedAt` 晚于结束时间的 roster 行也会让 doctor 的
+  `dead-attempts`/`stopped-attempts` 视该尝试为已替代。
+- **发布证据块不再用文字绕过计数检查（#293）**：`scripts/check-docs.mjs` 现在同时拒绝数字与词形
+  （如 “a single skip”、“one failure”），`tests/README.md` 的发布块只能点名跑过的门禁，实测总数
+  留在 COMPATIBILITY 最新一行。
+- **中文 2.9.10 迁移说明修正（#288）**：写明配置面由 60 个键 / 16 个 section 变为 62 个键 /
+  17 个 section，与英文页一致。
+
 ## 2.9.11（2026-11-30）
 
 ### 新增

@@ -162,6 +162,40 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.9.12 release evidence (2026-12-02)
+
+2.9.12 turns the roster from a written guess into an evidence record: a dead child gets a classified
+cause and exactly one ledger entry (#265), roster and single-agent status rows carry a liveness verdict
+so a worker that cannot be observed is `quiet` rather than dead (#287), and an active mission whose last
+worker dies carries the new `worker-died` blocker until a replacement is recorded. Catalog reads are
+bounded per parent and per watchdog pass, and adopt gains the explicit `retireUnreadable` operator action
+(#239/#286). Change-kind tools reply with a summary and keep the previous body behind `full:true`
+(#290/#292), an actor string is normalised instead of failing shape checks, and a landed branch behind a
+moved base names the record call instead of sending the caller to a rebase that can only answer
+`alreadyMerged` (#291). The release prep also fixed the two findings from the 2.9.12 reviews: the landed
+fork is stated by the blocker registry, the gate and the resolution plan (F162), and the adopt/watchdog
+copy now matches what the code actually bounds (F163); the Chinese 2.9.10 note carries the real 16 → 17
+section change (#288), and the evidence-block check refuses counts spelled as words (#293).
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (in the six sequential batches
+of `npm run test:shards`, the constrained-Windows path) and every `tests/property/*.prop.mjs` file for
+the property tier, plus `npm run release:prepublish`, the generated-reference checks, `npm run
+support:check`, the type checks and the real mount smoke. The focused files, the failing-case list and
+the mount-smoke checks live in the CI job log; the measured totals for this release are in the newest
+row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
+This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
+[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
+release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
+GitHub anchor that form produces (`#2912-release-evidence-2026-12-02`) is how a note cites that
+block, so a heading is stable and never renamed. The newest block is machine-checked by
+`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
+gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe
+the CI job's output and cannot be recomputed from the tree — record them in the CI job log instead.
+Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
+are re-measured by the same docs check. Older blocks are frozen records of their release's run.
+
 ### 2.9.11 release evidence (2026-11-30)
 
 2.9.11 closes seven issues and two base findings about the shape of a call: every tool result can carry an optional timing
@@ -186,17 +220,6 @@ the property's surface table one section short, and the fix names the new sectio
 that adds it rather than relaxing the property. The cases that prove each 2.9.11 item run inside the
 `tests/*.test.mjs` and `tests/property/*.prop.mjs` files named in the paragraph above; the 2.9.10
 record below keeps its release narrative.
-
-This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
-[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
-release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
-GitHub anchor that form produces (`#298-release-evidence-2026-11-22`) is how a note cites that
-block, so a heading is stable and never renamed. The newest block is machine-checked by
-`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
-gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe
-the CI job's output and cannot be recomputed from the tree — record them in the CI job log instead.
-Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
-are re-measured by the same docs check. Older blocks are frozen records of their release's run.
 
 ### 2.9.10 release evidence (2026-11-29)
 

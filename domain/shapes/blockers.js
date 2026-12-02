@@ -85,8 +85,8 @@ const DEFINITIONS = [
     code: 'stale-base',
     kinds: ['gate'],
     summary: {
-      en: 'The branch does not contain the base tip: run `tower_rebase`.',
-      zh: '分支不包含基线 tip：执行 `tower_rebase`。',
+      en: 'The branch does not contain the base tip: run `tower_rebase`. When the base already contains the branch tip (`details.landed:true`) the work landed and only the record is missing — call `tower_merge({ missionId, record: { reason, commits } })` instead; `tower_rebase` would answer `alreadyMerged`.',
+      zh: '分支不包含基线 tip：执行 `tower_rebase`。若基线已包含分支 tip（`details.landed:true`），工作已落地、只缺记录——改调 `tower_merge({ missionId, record: { reason, commits } })`；`tower_rebase` 只会回答 `alreadyMerged`。',
     },
   },
   {

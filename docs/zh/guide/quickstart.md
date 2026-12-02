@@ -71,7 +71,8 @@ tower_teardown
 ## 如果失败
 
 阅读 blocker code 并查阅 [blocker 参考](../reference/blockers.md)。最常见的情况：`stale-base`
-（执行 `tower_rebase`）、`no-review`（仅在 `review.mode:required` 时；spawn reviewer）、
+（执行 `tower_rebase`；基线已包含的分支属于已落地——`details.landed:true`——改用
+`tower_merge({record})` 记录）、`no-review`（仅在 `review.mode:required` 时；spawn reviewer）、
 `merge-hook-failed`（重试，或调大 `timeoutMs`）、`tip-moved`（仅在策略为 `required` 时；审查后
 分支已变化，需要重新审查）。
 

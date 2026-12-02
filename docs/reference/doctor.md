@@ -358,7 +358,8 @@ behind `spawn.staleMs`) resolves it; until then the honest reading is "not yet r
 
 The `observation` row reads the last roster-watchdog tick's counters (#286): its
 duration, the parent catalogs it read, how many of them timed out, the watched
-repository count, and the last skip reason. A tick that timed out is `warn`,
+repository count, and the last skip reason when the tick was not healthy (`ok`
+is not a skip, so a fresh tick renders no skip line). A tick that timed out is `warn`,
 never a healthy `pass`: the detail says the timed-out tick confirmed no absence
 and wrote nothing, and the action names the bounded-read remedy — the adopt
 `retireUnreadable` operator confirmation when a row's parent catalog stays

@@ -209,14 +209,17 @@ async function missionResidues(tower) {
  * rule two consecutive adopts against a momentarily empty catalog would retire a
  * live worker, whose later `tower_complete` would then be refused as retired.
  *
- * #286: the catalog read is the shared `observeActivity` reader (scoped to live
- * rows, concurrency-capped, every parent bounded by a deadline) instead of a
- * private unbounded loop. A timed-out parent is reported as
- * `unavailable: observe-timeout`; it is never rewritten to the empty status, so
- * an unreadable catalog cannot look like an empty one. The returned `counters`
- * keep those categories visible, and the two phase lines (`adopt: catalog`,
- * `adopt: worktrees`) put the read's facts in the activity log before the slow
- * worktree probes begin.
+ * #286: the catalog read is the shared `observeActivity` reader (every parent
+ * bounded by a deadline, at most four reads at once) instead of a private
+ * unbounded loop. The reader is not restricted to live rows: adopt reads the
+ * parent of every roster row (retired rows included), so the counted 64-parent allowance is
+ * a ceiling only when the roster itself stays within `spawn.maxLiveWorkers`;
+ * each parent read is still bounded by the 20000 ms deadline. A timed-out parent
+ * is reported as `unavailable: observe-timeout`; it is never rewritten to the
+ * empty status, so an unreadable catalog cannot look like an empty one. The
+ * returned `counters` keep those categories visible, and the two phase lines
+ * (`adopt: catalog`, `adopt: worktrees`) put the read's facts in the activity
+ * log before the slow worktree probes begin.
  *
  * The bounded reader created one release gap: a dead row can now leave the gate
  * with `worker-status-unknown` and the old escape was hand-editing state.json.
@@ -224,9 +227,9 @@ async function missionResidues(tower) {
  * only rows whose parent catalog could not be read *in this call*, requires the
  * `RETIRE_UNREADABLE_CONFIRM` string, refuses a row the catalog answered for,
  * and records `outcome`/`outcomeAt`/`retiredBy: 'tower'` plus one activity line
- * naming the parent and the failure. It is absent from the Host input schema in
- * this build, so the host wiring is a separate change; the body already accepts
- * both the camelCase and snake_case spellings.
+ * naming the parent and the failure. The action is declared in the Host input
+ * schema (`InitInput`) and `tools/init.js` forwards it; the body accepts both
+ * the camelCase and snake_case spellings.
  *
  * @param {any} ctx
  * @param {any} args
@@ -318,8 +321,8 @@ export async function runAdoptView(ctx, args, exec, deps) {
     if (requested !== true && typeof requested !== 'string') {
       throw new TowerToolError(
         'invalid-argument',
-        'retireUnreadable must be true (every live row whose parent catalog could not be read) or one roster name',
-        { nextAction: 'pass retireUnreadable:true, or the name of one live roster row whose parent catalog could not be read' },
+        'retireUnreadable must be true (every row whose parent catalog could not be read) or one roster name',
+        { nextAction: 'pass retireUnreadable:true, or the name of one roster row whose parent catalog could not be read' },
       )
     }
     if (args.confirm !== RETIRE_UNREADABLE_CONFIRM) {

@@ -137,8 +137,14 @@ export async function evaluateGate(tower, input) {
         const mergeBase = (await tower.git(worktree.path, ['merge-base', baseTip, branchTip])).trim()
         changedFiles = await changedPaths(tower, worktree.path, `${mergeBase}..${branchTip}`)
         if (!(await tower.isAncestor(tower.root, baseTip, branchTip))) {
-          const blocker = staleBaseBlocker({ branch: worktree.branch, base: state.base, baseTip })
-          push(blocker.code, blocker.detail)
+          // #291/F162: the same refusal has two remedies. When the base already
+          // contains the branch tip the work landed and only the record is
+          // missing; one ancestry read on this refusal path tells the two
+          // apart, so preflight names the same next call every other surface
+          // uses instead of sending a landed merge to tower_rebase.
+          const landed = await tower.isAncestor(tower.root, branchTip, baseTip)
+          const blocker = staleBaseBlocker({ branch: worktree.branch, base: state.base, baseTip, landed })
+          push(blocker.code, blocker.detail, /** @type {any} */ (blocker).details)
         }
         const scopeBlocker = outOfScopeBlocker({ mission, changedFiles, caseInsensitive: state.caseInsensitive === true })
         if (scopeBlocker) push(scopeBlocker.code, scopeBlocker.detail, /** @type {any} */ (scopeBlocker).details)

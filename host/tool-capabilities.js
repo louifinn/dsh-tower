@@ -91,9 +91,14 @@ import {
   verifyBatchReceiptFiles,
 } from './tool-observers.js'
 
-// #286: the wall-clock bound of one watchdog tick. Observation is bounded per
-// parent by OBSERVATION_DEADLINE_MS; the tick also bounds the whole pass so a
-// state-lock wait or a huge roster cannot hold the single-flight slot forever.
+// #286: the catalog-read phase of one watchdog tick is bounded at 180 s.
+// Observation is bounded per parent by OBSERVATION_DEADLINE_MS; the tick also
+// bounds the whole pass so a state-lock wait or a huge roster cannot hold the
+// single-flight slot forever. The bound covers the reads, not the sweep that
+// follows them: `sweepRoster` runs after the last abort check and is not
+// interruptible, so a tick can finish its sweep past this deadline and still
+// report `ok`. The single-flight latch and the per-parent deadline still keep
+// passes from stacking or hanging.
 export const WATCHDOG_TICK_DEADLINE_MS = 180_000
 
 /**

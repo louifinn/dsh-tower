@@ -328,6 +328,20 @@ test('doctor projections: checks-only and compact shrink the report without losi
     const compact = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo, compact: true })
     const both = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo, checks: true, compact: true })
 
+    // The observation row reports the live roster-watchdog counter, so two
+    // doctor calls in one process can disagree - a tick can land, or a tick can
+    // time out and flip the row from pass to warn - without either projection
+    // losing a row (#F164/N253.2). Its verdict is pinned by
+    // tests/observation.test.mjs; here the row only has to survive with its id,
+    // so the projection comparison below stays about the projection.
+    const LIVE_CHECK_IDS = new Set(['observation'])
+    const comparable = (rows) =>
+      rows.map((row) => (LIVE_CHECK_IDS.has(row.id) ? { id: row.id, status: '<live>', detail: '<live>' } : row))
+    const observable = (rows) => rows.filter((row) => row.id === 'observation')
+    for (const report of [full, checksOnly, compact, both]) {
+      assert.equal(observable(report.checks).length, 1, 'every projection keeps the live observation row')
+    }
+
     // Default report is unchanged: the full diagnostic sections stay.
     assert.equal(full.subsystems.length, 5)
     assert.ok(full.environmentContract)
@@ -335,16 +349,17 @@ test('doctor projections: checks-only and compact shrink the report without losi
 
     // checks:true keeps every check row and drops the other sections.
     assert.deepEqual(Object.keys(checksOnly).sort(), ['checks', 'ok', 'view'])
-    assert.deepEqual(checksOnly.checks, full.checks)
+    assert.deepEqual(comparable(checksOnly.checks), comparable(full.checks))
     assert.equal(checksOnly.ok, full.ok)
 
     // compact:true keeps only the verdict-bearing rows, and is much smaller.
     assert.deepEqual(Object.keys(compact).sort(), ['checks', 'ok', 'view'])
     assert.equal(compact.ok, full.ok)
-    const nonPassIds = full.checks.filter((row) => row.status !== 'pass').map((row) => row.id)
-    const compactNonPassIds = compact.checks.filter((row) => row.status !== 'pass').map((row) => row.id)
+    const nonPassIds = comparable(full.checks).filter((row) => row.status !== 'pass').map((row) => row.id)
+    const compactNonPassIds = comparable(compact.checks).filter((row) => row.status !== 'pass').map((row) => row.id)
     assert.deepEqual(compactNonPassIds, nonPassIds, 'every non-pass check survives compaction')
     for (const row of compact.checks) {
+      if (LIVE_CHECK_IDS.has(row.id)) continue
       if (row.status === 'pass') assert.deepEqual(Object.keys(row).sort(), ['id', 'status'])
       else assert.equal(typeof row.detail, 'string')
     }
@@ -352,7 +367,10 @@ test('doctor projections: checks-only and compact shrink the report without losi
     const compactBytes = Buffer.byteLength(JSON.stringify(compact))
     assert.ok(compactBytes * 2 < fullBytes, `compact ${compactBytes} B is much smaller than ${fullBytes} B`)
     // compact wins when both projections are requested.
-    assert.deepEqual(both, compact)
+    assert.deepEqual(
+      { ...both, checks: comparable(both.checks) },
+      { ...compact, checks: comparable(compact.checks) },
+    )
   } finally {
     removeTemp(root)
   }

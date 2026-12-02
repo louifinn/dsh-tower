@@ -153,7 +153,7 @@ doctor 不会自动移除 worktree，也没有自动 teardown 策略或配置键
 没有报告就结束的子代理记录在尝试账本（`state.attempts`）里，doctor 以两个检查读取它（#265、#287/R248）。`dead-attempts` 覆盖意外死亡（`crash`、`timeout`、`quota`、`provider`）：最近 24 小时内的结束，如果其 mission 上仍没有替代 roster 行，且 mission 没有移动（仍为 `active`，`updatedAt` 不晚于结束时间），会得到 `warn`——detail 点名 roster 名称、mission、死因、attempt id 与时间，action 给出补救：用 `tower_spawn` 生成替代 worker，或用 `tower_mission` 关闭 mission。`stopped-attempts` 对普通结束（`report`、`cancelled`、`interrupted`）应用相同的窗口、替代与移动过滤，但说的是该尝试“ended without completing the mission”，而不称其为死亡：一个报告过但没有完成 mission 的子代理仍需要替代者或关闭 mission，但它并没有消失。mission 已移动、同一 mission 上出现更新的 roster 行、或结束早于窗口时为 `pass`。仍是 `state:"started"` 的尝试意味着结束尚未被分类：死因暂时不可观测（`unknown`），或进程在尝试写入与激活记录之间死亡。doctor 在这里刻意不猜测：它不关闭任何尝试、不写死亡消息，也不把 started 记录当成故障。下一次权威 watchdog 观测（`spawn.staleMs` 背后的目录巡检）会解析它；在那之前，诚实的解读是“尚未记录”，绝不是“没有死亡”。见 [tools.md](tools.md#尝试账本每一次死亡都有死因)。
 
 `observation` 行读取上一轮 roster-watchdog 扫描的计数器（#286）：时长、读取的父目录数、其中超时的数量、
-监听的仓库数，以及最后一次跳过原因。发生超时的一轮是 `warn`，绝不是健康的 `pass`：detail 说明超时的一轮
+监听的仓库数，以及最后一次跳过原因——仅在该轮并非健康时渲染（`ok` 不是跳过，因此健康的一轮不显示跳过行）。发生超时的一轮是 `warn`，绝不是健康的 `pass`：detail 说明超时的一轮
 没有确认任何缺失、也没有写入任何内容，action 给出有界读取的补救——当某一行的父目录持续不可读时，使用 adopt
 的 `retireUnreadable` 操作者确认。`no roster-watchdog tick has completed in this process yet` 属于
 `pass`，因为尚未存在的计数器不是故障；下一次轮询会填入它。该行按设计是进程内的：重启后从“没有扫描”开始，
