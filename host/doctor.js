@@ -34,6 +34,7 @@ import {
   readLoaderRows,
   stateLockFacts,
 } from './doctor-acceptance.js'
+import { observationTickCheck, observationTickStatus } from './tool-observers.js'
 import { ralphStanceDoctorFact } from './ralph-stance.js'
 import { resolveBaseTip } from '../app/landing.js'
 
@@ -482,7 +483,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   checks.push(subagents ? check('subagents', 'pass', 'service mounted') : check('subagents', 'fail', 'subagents service is unavailable', 'enable the subagent bundle'))
   const hmr = ctx.get?.('hmr')
   checks.push(hmr ? check('hmr', 'pass', 'service mounted') : check('hmr', 'warn', 'HMR is not mounted; /tower reload is unavailable'))
-
+  checks.push(observationTickCheck(observationTickStatus()))
   if (state) {
     const stateLock = stateLockFacts(await readStateLock(tower.paths))
     stateLockReport = stateLock.report

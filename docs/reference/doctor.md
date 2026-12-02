@@ -356,6 +356,17 @@ behind `spawn.staleMs`) resolves it; until then the honest reading is "not yet r
 "no death". See
 [tools.md](tools.md#the-attempt-ledger-every-death-has-a-cause).
 
+The `observation` row reads the last roster-watchdog tick's counters (#286): its
+duration, the parent catalogs it read, how many of them timed out, the watched
+repository count, and the last skip reason. A tick that timed out is `warn`,
+never a healthy `pass`: the detail says the timed-out tick confirmed no absence
+and wrote nothing, and the action names the bounded-read remedy — the adopt
+`retireUnreadable` operator confirmation when a row's parent catalog stays
+unreadable. `no roster-watchdog tick has completed in this process yet` is a
+`pass`, because a counter that does not exist yet is not a failure; the next
+interval beat fills it. The row is process-local by design: a restart begins with
+no tick, and doctor never starts one itself.
+
 Git registrations that no state record owns are reported separately by the `worktrees-orphans`
 check (#185): a `warn` names the count and the remedy — the teardown step's `orphans` option — while
 zero is a `pass` reading `no unrecorded worktrees`. The check splits clean checkouts (removable),
