@@ -68,7 +68,7 @@ No. The worker preset contains mission/progress tools only; merge and spawn live
 **A worker is stuck or runaway. How do I stop it?**
 Use `tower_interrupt({to:"worker-m1",reason:"..."})`; it calls the host subagent interrupt and records the
 roster entry as `interrupted`. If you already interrupted it and want a new owner, spawn with
-`takeover:true`. A still-running worker cannot be taken over (`takeover-refused`).
+`op:"takeover"`. A still-running worker cannot be taken over (`takeover-refused`).
 
 **Two sessions want to drive the same repository.**
 Enable `mode.workspaceLock:true`: the first Tower session to call a repo-scoped tool owns

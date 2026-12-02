@@ -77,7 +77,7 @@ A runaway agent: `tower_interrupt({to:"worker-m1",reason:"..."})` interrupts the
 records `state:"interrupted"`. `tower_inspect` with `view: "roster"` shows `stale:true` when an active entry has no catalog
 activity beyond `spawn.staleMs`; `tower_init({op:"adopt"})` retires such entries (`retire_missing:false` marks them
 `missing` instead). After the old owner is interrupted/failed/missing, spawn a replacement with
-`takeover:true`; a still-running owner returns `takeover-refused`.
+`op:"takeover"`; a still-running owner returns `takeover-refused`.
 
 Adopt judges a row only when its parent's catalog is authoritative: the call must return at least one
 descendant. An **empty answer or a failing catalog is not evidence that a child stopped** — a just-spawned

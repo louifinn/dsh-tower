@@ -215,7 +215,7 @@ export function recordSpawnEntry({ roster, missions = [], mission, input, spawnT
     const live = previous.find((row) => !ROSTER_INACTIVE.has(row.state) && row.state !== 'reserved')
     if (live && !input.takeover) {
       fail(
-        `mission ${mission.id} already has a live worker "${live.name}"; stop it with tower_interrupt, or pass takeover:true after it is no longer running`,
+        `mission ${mission.id} already has a live worker "${live.name}"; stop it with tower_interrupt, or pass op:"takeover" after it is no longer running`,
       )
     }
     // A new owner always retires the mission's older worker entries, including

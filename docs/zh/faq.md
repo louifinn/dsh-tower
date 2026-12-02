@@ -61,7 +61,7 @@ roster 中的 reviewer 只能列出和读取。
 
 **worker 卡住或失控了，怎么停下它？**
 用 `tower_interrupt({to:"worker-m1",reason:"..."})`；它会调用宿主子代理中断，并把 roster 条目记录为
-`interrupted`。如果你已经中断过它并想要一个全新的 owner，用 `takeover:true` spawn。仍在运行的 worker
+`interrupted`。如果你已经中断过它并想要一个全新的 owner，用 `op:"takeover"` spawn。仍在运行的 worker
 不能被接管（`takeover-refused`）。
 
 **两个会话想驱动同一个仓库。**
