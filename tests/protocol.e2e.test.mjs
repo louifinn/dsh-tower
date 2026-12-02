@@ -607,6 +607,21 @@ test('registered tower_inspect preflight orders dependency merges before a stale
     const dependency = preflight.blockers.find((blocker) => blocker.code === 'deps-unmerged')
     assert.ok(dependency, JSON.stringify(preflight.blockers))
     assert.deepEqual(dependency.resolution, [{ step: 1, action: 'merge-dependency', missionId: 'M1' }])
+
+    // #291/F162: the landed half of the same fork. Merge the branch into the
+    // base directly and write no Tower record, so the base now contains the
+    // branch tip: preflight must name the record call on the same `stale-base`
+    // code, and the plan must never ask for a rebase that can only answer
+    // `alreadyMerged`.
+    git(repo, ['merge', '--no-ff', second.worktree.branch, '-m', 'landed merge'])
+    const landedPreflight = await call(tools, 'tower_inspect', { repoRoot: repo, view: 'preflight', missionId: 'M2' })
+    const landed = landedPreflight.blockers.find((blocker) => blocker.code === 'stale-base')
+    assert.ok(landed, JSON.stringify(landedPreflight.blockers))
+    assert.deepEqual(landed.details, { landed: true })
+    assert.match(landed.detail, /call tower_merge to record the landed merge/)
+    assert.deepEqual(landed.resolution, [{ step: 1, action: 'record-landed-merge' }])
+    assert.ok(landedPreflight.order.some((step) => step.action === 'record-landed-merge'))
+    assert.ok(!landedPreflight.order.some((step) => step.action === 'rebase'))
   } finally {
     removeTemp(root)
   }

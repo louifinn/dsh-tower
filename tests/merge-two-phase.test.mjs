@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
+import { resolutionPlan } from '../domain/gate.js'
 import { validateState } from '../domain/state.js'
 
 function git(cwd, args) {
@@ -434,6 +435,23 @@ test('#291: a landed branch behind a sibling merge names the record call, not a 
     assert.match(stale.detail, /call tower_merge to record the landed merge/)
     assert.match(stale.detail, /tower_merge\(\{ missionId, record: \{ reason, commits \} \}\)/)
     assert.doesNotMatch(stale.detail, /run tower_rebase first/)
+
+    // The preflight surface states the same fork: the gate carries the landed
+    // fact, and the resolution plan records the merge instead of rebasing.
+    const preflightGate = await tower.evaluateGate({ missionId: 'M1', action: 'preflight' })
+    const preflightStale = preflightGate.blockers.find((blocker) => blocker.code === 'stale-base')
+    assert.ok(preflightStale, JSON.stringify(preflightGate.blockers))
+    assert.deepEqual(preflightStale.details, { landed: true })
+    assert.match(preflightStale.detail, /call tower_merge to record the landed merge/)
+    const plan = resolutionPlan({
+      blockers: preflightGate.blockers,
+      mission: readState(tower).missions.find((mission) => mission.id === 'M1'),
+      missions: readState(tower).missions,
+    })
+    const resolved = plan.blockers.find((blocker) => blocker.code === 'stale-base')
+    assert.deepEqual(resolved.resolution, [{ step: 1, action: 'record-landed-merge' }])
+    assert.ok(plan.order.some((step) => step.action === 'record-landed-merge'))
+    assert.equal(plan.order.some((step) => step.action === 'rebase'), false)
 
     // The rebase on the same state names the same next call and leaves the
     // reviewed tip alone, so the retry can still record what shipped.

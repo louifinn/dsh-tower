@@ -774,8 +774,11 @@ counts each entry: `tower_init`'s act and restore sections, `tower_review`'s che
 sections, and `tower_teardown`'s two removal sections. The adopt path of `tower_init` also reads one
 parent catalog per distinct parent, each bounded by the reader's 20000 ms observation deadline; the
 declaration counts the documented live-roster ceiling (`spawn.maxLiveWorkers`, 64 at its schema
-maximum) serially as 64 × 20000 ms, so a multi-parent adoption stays inside the bound even though
-the reader overlaps at most four reads at a time. The per-tower config still answers
+maximum) serially as 64 × 20000 ms, so an adoption over a roster at that ceiling stays inside the
+bound even though the reader overlaps at most four reads at a time. Adopt reads the parent of every
+non-retired roster row, not only the live ones, so a roster wider than the live-roster ceiling can
+outlast the declared bound; every parent read is still capped at 20000 ms. The per-tower config
+still answers
 `deadlineFor(name, config)`, and `tower_merge` clamps its effective window to the 1800000 ms
 `mergeWindowMs` ceiling, so a larger `merge.timeoutMs` or `timeoutMs` argument is bounded rather
 than silently surviving the host deadline.
@@ -788,7 +791,7 @@ than silently surviving the host deadline.
 | `tower_test` | the 1800000 ms discovery run + its receipt state-lock wait | 1920000 |
 | `tower_wait` | its 600000 ms cap | 660000 |
 | `tower_verify` | at most 10 checks × (600000 ms cap + 60000 ms state-lock receipt) | 6660000 |
-| `tower_init` | two git-mutex waits behind a merge holder (its act and restore sections; each is one 1800000 ms window + two 60000 ms state-lock waits + the 60000 ms margin) + its commit state-lock wait + the adopt catalog read (the live-roster ceiling: 64 parents × 20000 ms) | 5360000 |
+| `tower_init` | two git-mutex waits behind a merge holder (its act and restore sections; each is one 1800000 ms window + two 60000 ms state-lock waits + the 60000 ms margin) + its commit state-lock wait + the adopt catalog read (the live-roster ceiling: 64 parents × 20000 ms; a roster wider than the ceiling can exceed this) | 5360000 |
 | `tower_review` | two git-mutex waits behind a merge holder (checkout and record sections) + two state-lock waits | 4140000 |
 | `tower_rebase` | the git-mutex wait behind a merge holder + three state-lock waits | 2220000 |
 | `tower_teardown` | two git-mutex waits behind a merge holder (both removal sections) + three state-lock waits | 4200000 |

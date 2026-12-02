@@ -423,6 +423,10 @@ function stepKey(step) {
  */
 export function resolutionPlan({ blockers = [], mission = null, missions = [], archived = [] } = {}) {
   const list = Array.isArray(blockers) ? blockers : []
+  // #291/F162: `details` is the optional machine-readable half of a blocker
+  // (#222); only the gate's landed stale-base supplies it today.
+  /** @param {Blocker} blocker */
+  const landedStaleBase = (blocker) => /** @type {any} */ (blocker).details?.landed === true
   const current = mission && typeof mission === 'object' ? mission : { id: '', deps: [] }
   const currentId = typeof current.id === 'string' ? current.id : ''
   const index = missionIndex(missions, archived)
@@ -471,19 +475,35 @@ export function resolutionPlan({ blockers = [], mission = null, missions = [], a
       // the one action its shape allows rather than an impossible merge.
       if (steps.length === 0) steps = [{ action: dependencyAction(index.get(depId)), missionId: depId }]
     } else if (blocker.code === 'stale-base') {
-      steps = [{ action: RESOLUTION_ACTION.rebase }]
+      // #291: a branch the base already contains is landed, not behind. The
+      // gate reports that as `details.landed:true`; rebasing it answers
+      // `alreadyMerged` and sends the caller straight back, so the only step is
+      // the record channel.
+      steps = [
+        {
+          action: landedStaleBase(blocker)
+            ? RESOLUTION_ACTION.recordLandedMerge
+            : RESOLUTION_ACTION.rebase,
+        },
+      ]
     } else {
       steps = [{ action: BLOCKER_ACTION[blocker.code] ?? RESOLUTION_ACTION.resolveBlocker }]
     }
     return { ...blocker, resolution: renumber(steps) }
   })
 
-  // Rebase is a consequence of the dependency order, never a competing first
-  // step: every dependency merge is ordered before it even when the integration
-  // gate pushed stale-base first.
-  if (list.some((blocker) => blocker.code === 'stale-base')) {
-    pushOrder({ action: RESOLUTION_ACTION.rebase })
-  }
+  // Rebase (or, for a landed branch, the recording call) is a consequence of
+  // the dependency order, never a competing first step: every dependency merge
+  // is ordered before it even when the integration gate pushed stale-base
+  // first.
+  const staleSteps = new Set(
+    list
+      .filter((blocker) => blocker.code === 'stale-base')
+      .map((blocker) =>
+        landedStaleBase(blocker) ? RESOLUTION_ACTION.recordLandedMerge : RESOLUTION_ACTION.rebase,
+      ),
+  )
+  for (const action of staleSteps) pushOrder({ action })
   for (const blocker of list) {
     if (blocker.code === 'deps-unmerged' || blocker.code === 'stale-base') continue
     pushOrder({ action: BLOCKER_ACTION[blocker.code] ?? RESOLUTION_ACTION.resolveBlocker })

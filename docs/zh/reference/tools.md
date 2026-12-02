@@ -608,7 +608,9 @@ worker 已经启动，先查看 roster，并且不要复用同一名字。为宿
 `tower_teardown` 的两个移除段。`tower_init` 的 adopt 路径还会为每个不同的父会话读取一次父目录，
 每次读取都受读取器 20000 毫秒观察期限的约束；声明按文档化的 live roster 上限
 （`spawn.maxLiveWorkers`，schema 最大 64）以 64 × 20000 毫秒串行计入这些读取，因此即使读取器
-最多同时重叠四次读取，多父 adopt 仍在该上界之内。按仓库的配置仍可通过
+最多同时重叠四次读取，处于该上限的 roster 上的 adopt 仍在该上界之内。adopt 会读取每个未退役
+行的父会话（不只是 live 行），所以比 live roster 上限更宽的 roster 可能超出声明上界；每次父会话
+读取仍受 20000 毫秒限制。按仓库的配置仍可通过
 `deadlineFor(name, config)` 得到相应答案；`tower_merge` 会把实际窗口收敛到 1800000 毫秒的
 `mergeWindowMs` 上限，因此更大的 `merge.timeoutMs` 或 `timeoutMs` 参数会被约束，而不是悄悄超出宿主期限。
 
@@ -620,7 +622,7 @@ worker 已经启动，先查看 roster，并且不要复用同一名字。为宿
 | `tower_test` | 1800000 毫秒测试发现运行 + 其回执 state 锁等待 | 1920000 |
 | `tower_wait` | 其 600000 毫秒上限 | 660000 |
 | `tower_verify` | 最多 10 项检查 ×（600000 毫秒上限 + 60000 毫秒 state 锁回执） | 6660000 |
-| `tower_init` | 排在 merge 持有者之后的两次 git 互斥锁等待（其 act 与 restore 段；每次一个 1800000 毫秒窗口 + 两次 60000 毫秒 state 锁等待 + 60000 毫秒余量）+ 其提交 state 锁等待 + adopt 目录读取（live roster 上限：64 个父会话 × 20000 毫秒） | 5360000 |
+| `tower_init` | 排在 merge 持有者之后的两次 git 互斥锁等待（其 act 与 restore 段；每次一个 1800000 毫秒窗口 + 两次 60000 毫秒 state 锁等待 + 60000 毫秒余量）+ 其提交 state 锁等待 + adopt 目录读取（live roster 上限：64 个父会话 × 20000 毫秒；比该上限更宽的 roster 可能超出） | 5360000 |
 | `tower_review` | 排在 merge 持有者之后的两次 git 互斥锁等待（checkout 与 record 段）+ 两次 state 锁等待 | 4140000 |
 | `tower_rebase` | 排在 merge 持有者之后的 git 互斥锁等待 + 三次 state 锁等待 | 2220000 |
 | `tower_teardown` | 排在 merge 持有者之后的两次 git 互斥锁等待（两个移除段）+ 三次 state 锁等待 | 4200000 |

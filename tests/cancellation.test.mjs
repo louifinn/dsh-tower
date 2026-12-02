@@ -278,8 +278,10 @@ test('#246 R234 P2-2: every declaration counts the lock waits its path can enter
   // #286 Task E: `tower_init`'s adopt path also reads one parent catalog per
   // distinct parent, each raced against the reader's observation deadline. The
   // declared parent count is the live-roster ceiling (`spawn.maxLiveWorkers`),
-  // and the reads are counted serially, so a multi-parent adoption is inside the
-  // declaration even though the reader runs four at a time.
+  // and the reads are counted serially, so an adoption at that ceiling is inside
+  // the declaration even though the reader runs four at a time. Adopt reads
+  // every non-retired row's parent, so a roster wider than the ceiling can
+  // outlast the declaration; the per-parent deadline still bounds each read.
   const observed = TOOL_DEADLINE_MAXIMUMS.liveWorkers * OBSERVATION_DEADLINE_MS
   const parts = {
     tower_complete: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs + 2 * S,

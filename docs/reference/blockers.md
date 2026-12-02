@@ -28,7 +28,7 @@ The review blockers below (`no-review`, `review-mission-mismatch`, `not-clean`, 
 | `blockers-present` | The mission has blockers; clear them after resolving. |
 | `no-check-evidence` | `gates.requireChecks` is enabled and the completion report has no `checks`. Return the completed mission to `active`, re-run `tower_complete` with checks, then review again. |
 | `branch-missing` | No worktree/branch yet: spawn a worker first. |
-| `stale-base` | The branch does not contain the base tip: run `tower_rebase`. |
+| `stale-base` | The branch does not contain the base tip: run `tower_rebase`. When the base already contains the branch tip (`details.landed:true`) the work landed and only the record is missing — call `tower_merge({ missionId, record: { reason, commits } })` instead; `tower_rebase` would answer `alreadyMerged`. |
 | `out-of-scope` | Changed files outside the mission scope; widen scope deliberately or revert. On a case-sensitive checkout a case-only mismatch is still rejected and the detail names the scope entry it would match if case were folded. |
 | `base-dirty` | The main checkout has uncommitted changes the merge would overwrite. |
 | `deps-unmerged` | A dependency mission is not satisfied: a build dependency must be `merged`/`abandoned`, while a survey dependency is satisfied at `completed` (archived entries included). |

@@ -179,7 +179,9 @@ export function observationTickCheck(status) {
     `${timedOut} timed out`,
     ...(Number(last.repos) ? [`${Number(last.repos)} watched repo(s)`] : []),
     ...(Number(last.failed) ? [`${Number(last.failed)} failed`] : []),
-    ...(last.skipped ? [`skipped: ${last.skipped}`] : []),
+    // `skipped: 'ok'` is the healthy tick's ordinary reason, not a skip the
+    // operator can act on (#F163 N250.6): a fresh pass renders no skip line.
+    ...(last.skipped && last.skipped !== 'ok' ? [`skipped: ${last.skipped}`] : []),
     ...(status?.inFlight ? ['a tick is running now'] : []),
   ].join('; ')
   if (timedOut > 0 || last.skipped === 'deadline' || last.skipped === 'observe-timeout') {

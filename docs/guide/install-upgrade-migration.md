@@ -30,6 +30,54 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Migration notes
 
+- **2.9.11 → 2.9.12 — patch release, no migration required**: the state schema stays v5 and the config
+  surface is unchanged (63 keys in 18 sections), so no config or state edit is needed. An upgraded
+  state may gain an optional `attempts` array (the attempt ledger); it is additive and optional, like
+  the roster fields the release reads. The host floor stays `0.2.2-rc.5`, and a restart (or a plugin
+  reinstall) is needed to load the new bundle.
+  - **A death has a cause and a ledger entry now (#265).** When a child disappears, Tower classifies
+    the end (`crash`/signal, `timeout`, `quota`, `provider`, `cancelled`, `interrupted`, `report`) and
+    writes it once under one state lock: the attempt's end, the roster transition, exactly one
+    `agent-died` message to `tower` and one activity line. Reporting the same attempt id again is a
+    no-op, so `tower_inbox` is both the notification and the deduplication record. The ledger holds
+    the newest 500 records and prunes only the oldest **ended** attempt — a `started` record is
+    evidence and is never evicted. A catalog that still reports the child `running` keeps the attempt
+    open (#287), so a `failed` row is bookkeeping, not proof of death.
+  - **A new `worker-died` blocker (38 blocker codes).** When an authoritative sweep ends the last
+    open attempt of a mission that is still `active`, the same state write marks it `blocked` with
+    `worker-died`; its detail names the cause, the attempt id and the remedies. Recording a
+    replacement worker clears the blocker in that spawn's state write (the manual route stays
+    `tower_mission({clear_blockers:true})`), and a mission with another live worker is untouched.
+  - **Roster and status rows now carry a liveness verdict (#287).** `live`, `quiet`, `gone` or
+    `unknown`, each with the catalog fact it rests on. `quiet` means "not proven stopped and not
+    proven running" — a working child that cannot be observed is quiet, **never** dead. The dispatch
+    rules follow the same object: `tower_interrupt` interrupts `live`; for `quiet` it delivers the
+    stop but records only the turn stop, never the terminal `interrupted` state and never an attempt
+    close (the reply says the stop could not be confirmed); `gone` is an idempotent no-op; `unknown`
+    refuses and writes nothing. `tower_spawn` refuses only `live`, requires `op:"takeover"` for
+    `quiet`, and proceeds for `gone`/`unknown` with a note naming the verdict. `tower_teardown` keeps
+    `live`/`quiet`/`unknown` and removes only `gone`.
+  - **Every catalog read is bounded (#286).** A parent catalog read is capped at 20 s; adopt and the
+    spawn pre-flight share the reader, and a timed-out parent is reported as
+    `unavailable: observe-timeout` — never rewritten to an empty catalog. The roster watchdog pass is
+    single-flight with a 180 s read-phase deadline, and the doctor's `observation` row reports a
+    timed-out tick as `warn`, not healthy. Because `tower_init`'s adopt path counts the documented
+    live-roster ceiling (64 parents × 20000 ms, serially), its declared `timeoutMs` moves from
+    4080000 to **5360000**. That declaration is a bound at the live-roster ceiling: adopt reads every
+    non-retired row's parent, so a wider roster can outlast it, though each read is still capped at
+    20 s.
+  - **Mutation replies are compact (#290/#292).** `tower_spawn`, `tower_mission`, `tower_teardown`
+    and `tower_merge` reply with the changed facts by default; `full:true` returns the previous full
+    objects. An `actor` passed as the bare string `"tower"` is normalised to `{name:"tower",
+    role:"tower"}` instead of failing an authorization error; any other string is refused with the
+    expected shape.
+  - **A stale-base refusal now separates "behind" from "landed" (#291).** A branch the base does not
+    contain is still a `stale-base` blocker with the `tower_rebase` step; when the base already
+    contains the branch tip, the same code carries `details.landed:true` and the resolution plan asks
+    for `tower_merge({missionId, record:{reason, commits}})`, because a rebase can only answer
+    `alreadyMerged`.
+  - **The Chinese 2.9.10 note was corrected (#288).** It now says the config surface moved from 60
+    keys / 16 sections to 62 keys / 17 sections, matching the English page.
 - **2.9.10 → 2.9.11 — patch release, no migration required**: the state schema stays v5, the config surface gains one
   section: diagnostics.timing (62 → 63 keys in 17 → 18 sections; default off), the host floor stays `0.2.2-rc.5`, and there is no
   migration step.

@@ -131,10 +131,13 @@ const verifyBudget = () => VERIFY_MAX_CHECKS * (VERIFY_MAX_TIMEOUT_MS + STATE_LO
 /**
  * #286 Task E: the adopt path reads one parent catalog per distinct parent,
  * and every read is raced against `OBSERVATION_DEADLINE_MS`. The reader itself
- * does not cap the number of parents, so the declaration uses the documented
- * live-roster ceiling (`spawn.maxLiveWorkers`, 64 at its schema maximum) as the
- * declared parent count and multiplies it serially; the reader's concurrency
- * (4) can only make the real read shorter, which keeps this an upper bound.
+ * does not cap the number of parents, and adopt reads every non-retired roster
+ * row's parent rather than only the live ones, so the declaration uses the
+ * documented live-roster ceiling (`spawn.maxLiveWorkers`, 64 at its schema
+ * maximum) as the declared parent count and multiplies it serially. That is a
+ * bound at the live-roster ceiling, not for an arbitrarily wide roster: an
+ * adoption over more than 64 distinct parents can outlast the declaration. The
+ * reader's concurrency (4) still makes the real read shorter at the ceiling.
  */
 const observationBudget = (config) =>
   Math.min(positive(config?.spawn?.maxLiveWorkers, 4), TOOL_DEADLINE_MAXIMUMS.liveWorkers) * OBSERVATION_DEADLINE_MS

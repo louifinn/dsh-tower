@@ -26,7 +26,7 @@
 | `blockers-present` | mission 仍有 blocker；解决后清除。 |
 | `no-check-evidence` | 启用了 `gates.requireChecks` 且完成报告没有 `checks`。把 completed mission 退回 `active`，带 checks 重新调用 `tower_complete`，然后重新审查。 |
 | `branch-missing` | 还没有 worktree/分支：先 spawn worker。 |
-| `stale-base` | 分支不包含基线 tip：执行 `tower_rebase`。 |
+| `stale-base` | 分支不包含基线 tip：执行 `tower_rebase`。若基线已包含分支 tip（`details.landed:true`），工作已落地、只缺记录——改调 `tower_merge({ missionId, record: { reason, commits } })`；`tower_rebase` 只会回答 `alreadyMerged`。 |
 | `out-of-scope` | 改动文件超出 mission scope；有意为之就扩大 scope，否则回退。在大小写敏感的检出上，仅大小写不同的路径仍会被拒绝，detail 会指出折叠大小写后本可匹配的 scope 条目。 |
 | `base-dirty` | 主检出存在未提交改动，合并会覆盖它们。 |
 | `deps-unmerged` | 依赖 mission 尚未满足：build 依赖须 `merged`/`abandoned`；survey 依赖在 `completed` 即视为满足（含归档记录）。 |
