@@ -13,6 +13,8 @@
 // tower_teardown: remove eligible mission worktrees.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TeardownInput } from '../domain/contracts/tool-inputs/index.js'
+import { withFull } from '../domain/contracts/tool-inputs/missions.js'
+import { teardownSummary } from '../domain/summary.js'
 
 /**
  * @param {any} ctx
@@ -24,7 +26,7 @@ export function registerTeardownTool(ctx, deps) {
     name: 'tower_teardown',
     description:
       'Remove eligible merged/abandoned mission worktrees. A running agent is always kept; dirty worktrees need force; exclude skips named missions; dry_run previews; opt-in orphan sweep of clean unrecorded checkouts in the root. Due terminal missions are archived under dsh-tower/archive, never deleted.',
-    parameters: TeardownInput,
+    parameters: withFull(TeardownInput),
     aliases: {"dry_run":["dryRun"]},
     board: true,
     output: output(SCHEMAS.teardown),
@@ -45,7 +47,7 @@ export function registerTeardownTool(ctx, deps) {
         missions: inPlay,
         signal: exec?.signal,
       })
-      return tower.teardown({
+      const result = await tower.teardown({
         force: args.force === true,
         exclude: args.exclude,
         orphans: args.orphans === true,
@@ -55,6 +57,9 @@ export function registerTeardownTool(ctx, deps) {
         parentAuthoritative,
         signal: exec?.signal,
       })
+      // #290: counts plus one decision line per mission; `full:true` returns
+      // the decision objects verbatim, including their checkout paths.
+      return args.full === true ? result : teardownSummary(result)
     },
   })
 }

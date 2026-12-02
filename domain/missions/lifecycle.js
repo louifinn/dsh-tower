@@ -368,6 +368,26 @@ function assertUniqueBatchIds(items) {
 }
 
 /**
+ * #292: callers used to have to spell the actor as `{name, role}`, and a bare
+ * `'tower'` failed with an authorization error that never said what shape was
+ * wanted. Normalise the shape here, in the one place both the single and bulk
+ * paths reach; authorization itself is unchanged.
+ * @param {unknown} actor
+ * @returns {{ name?: string, role?: string, [key: string]: any } | undefined}
+ */
+export function normalizeActor(actor) {
+  if (actor === undefined || actor === null) return undefined
+  if (typeof actor === 'string') {
+    if (actor === 'tower') return { name: 'tower', role: 'tower' }
+    fail(`actor must be {name, role} (or the string "tower"); got ${JSON.stringify(actor)}`)
+  }
+  if (typeof actor === 'object' && !Array.isArray(actor)) {
+    return /** @type {{ name?: string, role?: string }} */ (actor)
+  }
+  fail(`actor must be {name, role} (or the string "tower"); got ${JSON.stringify(actor)}`)
+}
+
+/**
  * Apply one validated `tower_mission` patch to the mission draft and return
  * the human-readable change list used by the activity log plus the domain
  * events the transition describes.
@@ -376,7 +396,7 @@ function assertUniqueBatchIds(items) {
  *   widen: { mode: string, deferred: string[], restored: string[], statusKept: boolean } | null }}
  */
 export function applyMissionUpdate({ mission, state, input, config }) {
-  const actor = input.actor ?? { name: 'tower', role: 'tower' }
+  const actor = normalizeActor(input.actor) ?? { name: 'tower', role: 'tower' }
   assertMissionActor(mission, actor, input)
   if (input.pause_cause !== undefined && input.status !== 'paused') {
     fail('pause_cause is only valid together with status "paused"')

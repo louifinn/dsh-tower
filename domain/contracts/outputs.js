@@ -111,6 +111,11 @@ const SCHEMAS = {
     {
       revision: S.int,
       mission: S.obj(),
+      // #290: the default reply names what the call touched; `full:true` keeps
+      // returning the mission object itself.
+      changed: S.arr(S.str),
+      accepted: S.bool,
+      cancelled: S.bool,
       atomic: S.bool,
       missions: S.arr(S.obj()),
       results: S.arr(S.obj()),
@@ -171,6 +176,14 @@ const SCHEMAS = {
       maxDepth: S.int,
       agentOptions: S.any,
       worktree: nullableWorktreeSchema,
+      nodeModulesLink: S.any,
+      sandbox: S.any,
+      review: S.any,
+      provisioning: S.str,
+      takeover: S.bool,
+      // #290: the default placement summary names the activation child; the
+      // rest of the report stays behind `full:true`.
+      activation: S.obj({ childId: S.any }),
       created: S.bool,
       briefingChars: S.int,
       rosterEntry: S.obj(),
@@ -289,6 +302,9 @@ const SCHEMAS = {
       reason: S.any,
       commits: S.any,
       review: S.any,
+      // #290: full:true only — the mission summary and the recorded merge.
+      mission: S.obj(),
+      merged: S.obj(),
     },
     ['ok'],
   ),
@@ -308,7 +324,23 @@ const SCHEMAS = {
     ['ok'],
   ),
   teardown: S.obj(
-    { ok: S.bool, dryRun: S.bool, removed: S.arr(S.str), decisions: S.arr(S.obj()) },
+    {
+      ok: S.bool,
+      dryRun: S.bool,
+      removed: S.arr(S.str),
+      // #290: the default reply is counts plus one decision line per mission;
+      // `full:true` returns the decision objects verbatim.
+      counts: S.obj(),
+      decisions: S.arr(S.obj()),
+      reviewCheckoutsRemoved: S.any,
+      sandboxesRemoved: S.any,
+      unmatchedExclude: S.any,
+      archived: S.arr(S.str),
+      archiveError: S.str,
+      archivePreview: S.obj(),
+      warnings: S.arr(S.str),
+      orphanWorktrees: S.obj(),
+    },
     ['ok', 'dryRun', 'removed', 'decisions'],
   ),
   interrupt: S.obj(

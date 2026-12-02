@@ -2,7 +2,12 @@
 import { TowerToolError } from '../domain/errors.js'
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { MissionInput } from '../domain/contracts/tool-inputs/index.js'
-import { fullMission } from '../domain/summary.js'
+import {
+  changedTokens,
+  fullMission,
+  missionBatchSummary,
+  missionUpdateSummary,
+} from '../domain/summary.js'
 
 /**
  * @param {any} ctx
@@ -22,6 +27,10 @@ export function registerMissionTool(ctx, deps) {
       const tower = await deps.openTower(args.repoRoot)
       const actor = await actorFor(tower, exec)
       requireKnownActor(actor, 'tower_mission')
+      // #290: the default reply is the compact summary; `full:true` opts into
+      // the mission objects this tool returned before the split.
+      const full = args.full === true
+      const changed = changedTokens(args)
       // #159 D3: acceptance is the one update that must pass through the human
       // approval channel before it may touch state. The ask resolves the tip,
       // shows the deliverables, and only a human selection of the accept
@@ -63,16 +72,17 @@ export function registerMissionTool(ctx, deps) {
           const state = await tower.load()
           const mission = state.missions.find((entry) => entry.id === missionId)
           if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${missionId}"`)
-          return {
+          const declined = {
             revision: state.revision,
             mission: fullMission(mission),
             accepted: false,
             ...(decision.cancelled ? { cancelled: true } : {}),
           }
+          return full ? declined : missionUpdateSummary(declined, changed)
         }
         accept = { tip: decision.tip, note: args.accept_note }
       }
-      return tower.mission({
+      const result = await tower.mission({
         actor,
         id: args.id,
         status: args.status,
@@ -95,6 +105,19 @@ export function registerMissionTool(ctx, deps) {
         atomic: args.atomic,
         ...(accept !== undefined ? { accept } : {}),
       })
+      if (full) return result
+      // #290: a bulk item names its own fields; the ids shorthand applies the
+      // top-level lifecycle fields to every id.
+      if (args.missions !== undefined || args.ids !== undefined) {
+        /** @type {Map<string, string[]>} */
+        const byId = new Map()
+        if (Array.isArray(args.missions)) {
+          for (const item of args.missions) byId.set(item.id, changedTokens({ ...args, ...item }))
+        }
+        const shared = changedTokens(args)
+        return missionBatchSummary(result, (id) => byId.get(id) ?? shared)
+      }
+      return missionUpdateSummary(result, changed)
     },
   })
 }

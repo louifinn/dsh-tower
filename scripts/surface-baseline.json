@@ -285,7 +285,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 22130,
+        "value": 22598,
         "decisions": [
           {
             "from": 17008,
@@ -416,6 +416,13 @@
             "date": "2026-12-02",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#286/#239: tower_init advertises the adopt operator action it already accepts — the retireUnreadable boolean-or-name (plus its retire_unreadable alias) and the confirm literal — so InitInput grows by 657 advertised bytes wherever it is mounted. profiles.tower.inputBytes becomes 22,130 (was 21,473); host:idle 2,842 B (was 2,185) and host:active 26,938 B (was 26,281) on the full-surface ladder; the all-on build surface becomes 36,661 B (was 36,004). Worker, reviewer and survey presets do not mount tower_init and do not move, and no tool, config-key, section or component count changes; both fields are optional."
+          },
+          {
+            "from": 22130,
+            "to": 22598,
+            "date": "2026-12-02",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#290/#292: the four change-kind tools gain an optional `full` boolean reply mode. MissionInput, SpawnInput, MergeInput and TeardownInput each advertise `full` at 117 bytes (same description), so the tower profile (which mounts all four) grows by 468: profiles.tower.inputBytes becomes 22,598 (was 22,130). Worker (+117, tower_mission only) becomes 14,103; reviewer does not mount any of the four and is unchanged. Host:active becomes 27,406 B (was 26,938); preset:worker 16,059 (was 15,942); preset:survey and preset:survey-sandbox 14,874 each (was 14,757) because they mount tower_mission. No tool count changes: the default reply stays compact and `full:true` is opt-in."
           }
         ]
       }
@@ -447,7 +454,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 13986,
+        "value": 14103,
         "decisions": [
           {
             "from": 8159,
@@ -547,6 +554,13 @@
             "date": "2026-11-25",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#221: the worker preset mounts tower_mission, whose MissionInput advertises the optional fold_notes boolean, so its one advertised schema grows by the same 540 bytes: profiles.worker.inputBytes becomes 13,986 (was 13,446). The tool count stays 6. This lands after #222's 293-byte `files` field, so the two effects compose rather than replace: 13,153 + 293 + 540."
+          },
+          {
+            "from": 13986,
+            "to": 14103,
+            "date": "2026-12-02",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#290/#292: the worker preset mounts tower_mission, whose MissionInput now advertises the optional `full` boolean reply mode (+117 bytes: the same field MergeInput/SpawnInput/TeardownInput advertise). profiles.worker.inputBytes becomes 14,103 (was 13,986). The tool count stays 6 and no other worker schema moves."
           }
         ]
       }
@@ -664,11 +678,11 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 26938
+        "bytes": 27406
       },
       "preset:worker": {
         "tools": 6,
-        "bytes": 15942
+        "bytes": 16059
       },
       "preset:reviewer": {
         "tools": 6,
@@ -676,11 +690,11 @@
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 14757
+        "bytes": 14874
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 14757
+        "bytes": 14874
       }
     },
     "decisions": [
@@ -793,6 +807,11 @@
         "date": "2026-12-02",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#286/#239: tower_init advertises the adopt operator action it already accepts — the retireUnreadable boolean-or-name (plus its retire_unreadable alias) and the confirm literal — so InitInput grows by 657 advertised bytes wherever it is mounted. profiles.tower.inputBytes becomes 22,130 (was 21,473); host:idle 2,842 B (was 2,185) and host:active 26,938 B (was 26,281) on the full-surface ladder; the all-on build surface becomes 36,661 B (was 36,004). Worker, reviewer and survey presets do not mount tower_init and do not move, and no tool, config-key, section or component count changes; both fields are optional."
+      },
+      {
+        "date": "2026-12-02",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#290/#292: the optional `full` reply mode adds 117 advertised bytes to each of MissionInput, SpawnInput, MergeInput and TeardownInput. Every profile that mounts one or more of those four tools grows: host:active becomes 15 tools / 27,406 B (was 26,938), preset:worker 6 / 16,059 B (was 15,942, tower_mission only), preset:survey and preset:survey-sandbox 5 / 14,874 B each (was 14,757, tower_mission only). preset:reviewer mounts none of the four and is unchanged, as are mode-off and idle; no tool count moves. This is a reply-size fix, not a capability row: the default reply is the compact summary and `full:true` restores today's payload."
       }
     ]
   }

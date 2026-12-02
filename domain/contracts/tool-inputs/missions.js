@@ -65,6 +65,28 @@ const acceptanceFields = {
   accept_note: Type.Optional(Type.String({ description: 'Optional note stored on the acceptance record (max 4000 chars).' })),
 }
 
+// #290: the change-kind tools return a compact summary by default; `full:true`
+// returns the objects they touched. The field lives here (the tool contract
+// file with the summary inputs) and the other change-kind tools reuse it so
+// four descriptions cannot drift into four spellings.
+export const fullField = Type.Optional(
+  Type.Boolean({ description: 'Return the full objects instead of the compact summary (default: summary).' }),
+)
+
+/**
+ * #290: register `full` on a change-kind tool's parameter schema without
+ * rewriting the contract that owns the rest of its fields. The schema is
+ * mutated in place on purpose: the tool registry and `ToolInputs` must keep
+ * naming the same object, or the contract-drift guard can no longer tell a
+ * deliberate reuse from a hand-written copy.
+ * @param {any} schema
+ * @returns {any}
+ */
+export function withFull(schema) {
+  schema.properties = { ...schema.properties, full: fullField }
+  return schema
+}
+
 export const MissionInput = Type.Object({
   id: Type.Optional(Type.String({ description: 'Mission id, e.g. M1 (canonical; alias: missionId). Pass exactly one of id, missions, or ids.' })),
   ...missionFields,
@@ -75,6 +97,7 @@ export const MissionInput = Type.Object({
   )),
   ids: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: 'Bulk shorthand for a pure lifecycle update: apply the lifecycle fields on this call (status, note, blocker, clear_blockers, deferred, pause_cause, authorization) to every listed mission. Mutually exclusive with id and missions; use missions for scope or task edits.' })),
   atomic: Type.Optional(Type.Boolean({ description: 'Bulk only: true (default) applies the batch all-or-nothing; false applies items in order and reports each result, continuing after a failure.' })),
+  full: fullField,
 }, { additionalProperties: false })
 
 export const StatusInput = Type.Object({
