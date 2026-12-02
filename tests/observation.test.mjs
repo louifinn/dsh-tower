@@ -34,7 +34,6 @@ process.env.DSH_HOME = home
 const { apply } = await import('../index.js')
 const { Tower } = await import('../host/tower.js')
 const { observeActivity } = await import('../host/tool-observers.js')
-const { runAdoptView } = await import('../tools/views/adopt.js')
 
 after(() => removeTemp(home))
 
@@ -210,15 +209,6 @@ function catalogCtx(service) {
   return { get: (name) => (name === 'subagents' ? service : undefined) }
 }
 
-/** Deps for a direct `runAdoptView` call: real Tower, no authorization indirection. */
-function adoptDeps() {
-  return {
-    openTower: (repoRoot) => Tower.open(repoRoot),
-    actorFor: async () => ({ kind: 'tower', role: 'tower' }),
-    requireTowerActor: () => {},
-  }
-}
-
 /** One active roster row naming `parent`. */
 function liveRow(parent, agentId = 'agent-a') {
   return {
@@ -350,18 +340,23 @@ test('#286: a spawn pre-flight refuses a timed-out observation at the reader dea
   }
 })
 
-test('#286 D: retireUnreadable retires the row, records the operator trail and names the failure', async () => {
+test('#286 D: retireUnreadable retires the row through the registered tower_init tool', async () => {
   const { root, repo } = seedRepo('dsh-tower-observation-retire-')
   try {
     await initPlanAndSeedLiveRow(repo)
-    const result = await runAdoptView(
-      catalogCtx(throwingSubagents('catalog unreachable')),
-      { repoRoot: repo, retireUnreadable: true, confirm: RETIRE_CONFIRM },
-      { agent: { id: 'tower-agent' }, signal: undefined },
-      adoptDeps(),
-    )
+    // Through the registered tool, not the app layer: the declared InitInput
+    // and the runtime's undeclared-argument refusal are part of the property.
+    const harness = makeHarness({ subagents: throwingSubagents('catalog unreachable') })
+    const result = await callTool(harness.tools, 'tower_init', {
+      repoRoot: repo,
+      op: 'adopt',
+      retireUnreadable: true,
+      confirm: RETIRE_CONFIRM,
+    })
 
     assert.equal(result.retireUnreadable.requested, true)
+    assert.equal(result.retireUnreadable.confirm, RETIRE_CONFIRM)
+    assert.equal(result.counters.parents, 1)
     assert.deepEqual(result.retireUnreadable.retired.map((entry) => entry.name), ['worker-live'])
     assert.equal(result.retireUnreadable.retired[0].parent, 'tower-agent')
     assert.match(result.retireUnreadable.retired[0].reason, /catalog unreachable/)
@@ -388,12 +383,12 @@ test('#286 D: retireUnreadable refuses without the operator confirmation', async
   const { root, repo } = seedRepo('dsh-tower-observation-confirm-')
   try {
     await initPlanAndSeedLiveRow(repo)
-    const error = await runAdoptView(
-      catalogCtx(throwingSubagents('catalog unreachable')),
-      { repoRoot: repo, retireUnreadable: true },
-      { agent: { id: 'tower-agent' }, signal: undefined },
-      adoptDeps(),
-    ).catch((caught) => caught)
+    const harness = makeHarness({ subagents: throwingSubagents('catalog unreachable') })
+    const error = await callTool(harness.tools, 'tower_init', {
+      repoRoot: repo,
+      op: 'adopt',
+      retireUnreadable: true,
+    }).catch((caught) => caught)
 
     assert.ok(error instanceof Error)
     assert.equal(error.code, 'invalid-argument')
@@ -410,12 +405,15 @@ test('#286 D: retireUnreadable refuses a row the catalog answered for', async ()
   const { root, repo } = seedRepo('dsh-tower-observation-refuse-')
   try {
     await initPlanAndSeedLiveRow(repo)
-    const error = await runAdoptView(
-      catalogCtx(answeringSubagents([{ id: 'other-child', activity: 'running' }])),
-      { repoRoot: repo, retireUnreadable: 'worker-live', confirm: RETIRE_CONFIRM },
-      { agent: { id: 'tower-agent' }, signal: undefined },
-      adoptDeps(),
-    ).catch((caught) => caught)
+    // The snake_case spelling is declared on InitInput too (both spellings are
+    // accepted); the answer for this parent still forbids the retirement.
+    const harness = makeHarness({ subagents: answeringSubagents([{ id: 'other-child', activity: 'running' }]) })
+    const error = await callTool(harness.tools, 'tower_init', {
+      repoRoot: repo,
+      op: 'adopt',
+      retire_unreadable: 'worker-live',
+      confirm: RETIRE_CONFIRM,
+    }).catch((caught) => caught)
 
     assert.ok(error instanceof Error)
     assert.equal(error.code, 'invalid-transition')

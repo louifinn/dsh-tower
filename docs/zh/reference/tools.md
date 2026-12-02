@@ -24,7 +24,7 @@ checkout，因此 worker 不会把 Tower 状态或看板写进自己的 mission 
 与 `tower_verify`——它们分别属于 worker/survey 与 reviewer 角色会话（#163 Phase 5、#202）。
 从控制塔会话强行调用会得到可执行的 `not-authorized` 提示（指出
 `tower_spawn({role:"worker"})` 或 `tower_spawn({role:"reviewer"})` 入口），
-而不是 unknown tool。实测 profile：tower 15 个工具 / 21,473 B 输入 schema，worker 6 / 13,986 B，
+而不是 unknown tool。实测 profile：tower 15 个工具 / 22,130 B 输入 schema，worker 6 / 13,986 B，
 reviewer 6 / 7,601 B；基线记录在 `docs/reference/surface-budget.md`。
 
 ## 默认关闭的子系统
@@ -605,7 +605,10 @@ worker 已经启动，先查看 roster，并且不要复用同一名字。为宿
 的每一次锁等待：每个锁一次 60000 毫秒 state 锁等待；若该路径可能排在 merge 持有者之后，还要加上持有者在
 窗口内的等待（一个 merge 窗口加两次 state 锁等待）与 git 锁余量。若一条路径可能多次进入 git 互斥锁，则每一次
 都单独计算：`tower_init` 的 act 与 restore 段、`tower_review` 的 checkout 与 record 段，以及
-`tower_teardown` 的两个移除段。按仓库的配置仍可通过
+`tower_teardown` 的两个移除段。`tower_init` 的 adopt 路径还会为每个不同的父会话读取一次父目录，
+每次读取都受读取器 20000 毫秒观察期限的约束；声明按文档化的 live roster 上限
+（`spawn.maxLiveWorkers`，schema 最大 64）以 64 × 20000 毫秒串行计入这些读取，因此即使读取器
+最多同时重叠四次读取，多父 adopt 仍在该上界之内。按仓库的配置仍可通过
 `deadlineFor(name, config)` 得到相应答案；`tower_merge` 会把实际窗口收敛到 1800000 毫秒的
 `mergeWindowMs` 上限，因此更大的 `merge.timeoutMs` 或 `timeoutMs` 参数会被约束，而不是悄悄超出宿主期限。
 
@@ -617,7 +620,7 @@ worker 已经启动，先查看 roster，并且不要复用同一名字。为宿
 | `tower_test` | 1800000 毫秒测试发现运行 + 其回执 state 锁等待 | 1920000 |
 | `tower_wait` | 其 600000 毫秒上限 | 660000 |
 | `tower_verify` | 最多 10 项检查 ×（600000 毫秒上限 + 60000 毫秒 state 锁回执） | 6660000 |
-| `tower_init` | 排在 merge 持有者之后的两次 git 互斥锁等待（其 act 与 restore 段；每次一个 1800000 毫秒窗口 + 两次 60000 毫秒 state 锁等待 + 60000 毫秒余量）+ 其提交 state 锁等待 | 4080000 |
+| `tower_init` | 排在 merge 持有者之后的两次 git 互斥锁等待（其 act 与 restore 段；每次一个 1800000 毫秒窗口 + 两次 60000 毫秒 state 锁等待 + 60000 毫秒余量）+ 其提交 state 锁等待 + adopt 目录读取（live roster 上限：64 个父会话 × 20000 毫秒） | 5360000 |
 | `tower_review` | 排在 merge 持有者之后的两次 git 互斥锁等待（checkout 与 record 段）+ 两次 state 锁等待 | 4140000 |
 | `tower_rebase` | 排在 merge 持有者之后的 git 互斥锁等待 + 三次 state 锁等待 | 2220000 |
 | `tower_teardown` | 排在 merge 持有者之后的两次 git 互斥锁等待（两个移除段）+ 三次 state 锁等待 | 4200000 |

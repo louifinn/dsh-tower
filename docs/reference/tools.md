@@ -24,7 +24,7 @@ What each profile **advertises** is narrower than what ships. The tower session 
 reviewer role sessions (#163 Phase 5, #202). Calling one from a tower session anyway fails with an
 actionable `not-authorized` hint naming the role entry (`tower_spawn({role:"worker"})` or
 `tower_spawn({role:"reviewer"})`) instead of an unknown-tool error. The measured profile surfaces are
-tower 15 tools / 21,473 B of input schema, worker 6 / 13,986 B, and reviewer 6 / 7,601 B;
+tower 15 tools / 22,130 B of input schema, worker 6 / 13,986 B, and reviewer 6 / 7,601 B;
 `docs/reference/surface-budget.md` records the baseline and every change.
 
 ## Default-off subsystems
@@ -771,7 +771,11 @@ every lock wait the path can enter: one 60000 ms state-lock wait per lock, and, 
 queue behind a merge holder, that holder's own in-window waits (one merge window plus two
 state-lock waits) plus the git-lock margin. A path that can enter the git mutex more than once
 counts each entry: `tower_init`'s act and restore sections, `tower_review`'s checkout and record
-sections, and `tower_teardown`'s two removal sections. The per-tower config still answers
+sections, and `tower_teardown`'s two removal sections. The adopt path of `tower_init` also reads one
+parent catalog per distinct parent, each bounded by the reader's 20000 ms observation deadline; the
+declaration counts the documented live-roster ceiling (`spawn.maxLiveWorkers`, 64 at its schema
+maximum) serially as 64 × 20000 ms, so a multi-parent adoption stays inside the bound even though
+the reader overlaps at most four reads at a time. The per-tower config still answers
 `deadlineFor(name, config)`, and `tower_merge` clamps its effective window to the 1800000 ms
 `mergeWindowMs` ceiling, so a larger `merge.timeoutMs` or `timeoutMs` argument is bounded rather
 than silently surviving the host deadline.
@@ -784,7 +788,7 @@ than silently surviving the host deadline.
 | `tower_test` | the 1800000 ms discovery run + its receipt state-lock wait | 1920000 |
 | `tower_wait` | its 600000 ms cap | 660000 |
 | `tower_verify` | at most 10 checks × (600000 ms cap + 60000 ms state-lock receipt) | 6660000 |
-| `tower_init` | two git-mutex waits behind a merge holder (its act and restore sections; each is one 1800000 ms window + two 60000 ms state-lock waits + the 60000 ms margin) + its commit state-lock wait | 4080000 |
+| `tower_init` | two git-mutex waits behind a merge holder (its act and restore sections; each is one 1800000 ms window + two 60000 ms state-lock waits + the 60000 ms margin) + its commit state-lock wait + the adopt catalog read (the live-roster ceiling: 64 parents × 20000 ms) | 5360000 |
 | `tower_review` | two git-mutex waits behind a merge holder (checkout and record sections) + two state-lock waits | 4140000 |
 | `tower_rebase` | the git-mutex wait behind a merge holder + three state-lock waits | 2220000 |
 | `tower_teardown` | two git-mutex waits behind a merge holder (both removal sections) + three state-lock waits | 4200000 |

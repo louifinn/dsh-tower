@@ -285,7 +285,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 21473,
+        "value": 22130,
         "decisions": [
           {
             "from": 17008,
@@ -409,6 +409,13 @@
             "date": "2026-11-28",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#248: MergeInput advertises the optional record object (reason plus commits) so a merge whose work already landed can be recorded when the newest review is not clean at the tip. The one advertised schema grows by 570 bytes wherever tower_merge is mounted: profiles.tower.inputBytes becomes 21,473 (was 20,903) and host:active becomes 26,281 B (was 25,731). Worker, reviewer and survey presets do not mount tower_merge and do not move; the tool count stays 15, and record is optional."
+          },
+          {
+            "from": 21473,
+            "to": 22130,
+            "date": "2026-12-02",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#286/#239: tower_init advertises the adopt operator action it already accepts — the retireUnreadable boolean-or-name (plus its retire_unreadable alias) and the confirm literal — so InitInput grows by 657 advertised bytes wherever it is mounted. profiles.tower.inputBytes becomes 22,130 (was 21,473); host:idle 2,842 B (was 2,185) and host:active 26,938 B (was 26,281) on the full-surface ladder; the all-on build surface becomes 36,661 B (was 36,004). Worker, reviewer and survey presets do not mount tower_init and do not move, and no tool, config-key, section or component count changes; both fields are optional."
           }
         ]
       }
@@ -653,11 +660,11 @@
       },
       "host:idle": {
         "tools": 2,
-        "bytes": 2185
+        "bytes": 2842
       },
       "host:active": {
         "tools": 15,
-        "bytes": 26281
+        "bytes": 26938
       },
       "preset:worker": {
         "tools": 6,
@@ -781,6 +788,11 @@
         "date": "2026-11-28",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#248: tower_merge advertises the optional record statement (reason plus commits), the one documented way to record a branch whose work already shipped when the newest review is not clean at the tip. Only an existing tool changes, so host:active becomes 15 tools / 26,281 B (was 25,731). Mode-off, idle, the four role presets and every tool count are unchanged."
+      },
+      {
+        "date": "2026-12-02",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#286/#239: tower_init advertises the adopt operator action it already accepts — the retireUnreadable boolean-or-name (plus its retire_unreadable alias) and the confirm literal — so InitInput grows by 657 advertised bytes wherever it is mounted. profiles.tower.inputBytes becomes 22,130 (was 21,473); host:idle 2,842 B (was 2,185) and host:active 26,938 B (was 26,281) on the full-surface ladder; the all-on build surface becomes 36,661 B (was 36,004). Worker, reviewer and survey presets do not mount tower_init and do not move, and no tool, config-key, section or component count changes; both fields are optional."
       }
     ]
   }

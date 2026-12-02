@@ -393,10 +393,15 @@ test('per-profile byte baseline: measurement is deterministic and the gate catch
   // #219 the single-form widen object on 2026-11-25, #222 the optional
   // tower_complete files array and #221 the review note channel on the same day).
   assert.deepEqual(first['host:mode-off'], { tools: 1, bytes: 846 })
-  assert.deepEqual(first['host:idle'], { tools: 2, bytes: 2185 })
+  // #286/#239 re-measured the idle rung on 2026-12-02: InitInput now advertises
+  // the adopt operator action (retireUnreadable plus its retire_unreadable alias
+  // and the confirm literal), which grows the two-tool idle set by 657 bytes.
+  assert.deepEqual(first['host:idle'], { tools: 2, bytes: 2842 })
   // #248 re-measured the host ladder on 2026-11-28: the tower_merge description
   // now names the record channel, which grew the active profile by 550 bytes.
-  assert.deepEqual(first['host:active'], { tools: 15, bytes: 26281 })
+  // #286/#239 re-measured it again on 2026-12-02 with the same 657-byte InitInput
+  // growth: the active rung is 26,938 B.
+  assert.deepEqual(first['host:active'], { tools: 15, bytes: 26938 })
   const hostNames = hostAdmittedNames(surface)
   assert.equal(hostNames.length, 15)
   assert.equal(hostNames.includes('tower_complete'), false, 'role tools never enter the host ladder')

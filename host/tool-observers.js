@@ -16,7 +16,20 @@ import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapte
 import { fsp } from '../adapters/store-fs.js'
 import { callContext, withCallContext } from '../adapters/call-context.js'
 import { componentEnabled, disabledReason } from './capability-registry.js'
-import { asCancelled, assertNotCancelled, cancelledError, isCancelled } from './tool-deadline.js'
+import {
+  OBSERVATION_DEADLINE_MS,
+  asCancelled,
+  assertNotCancelled,
+  cancelledError,
+  isCancelled,
+} from './tool-deadline.js'
+
+// The reader's own deadline is defined in `tool-deadline.js` (#286 Task E): the
+// declared `tower_init` budget must count the same 20000ms per-parent term, and
+// one constant in one module is what keeps the reader and the declaration from
+// drifting. Re-exported here because the watchdog, the spawn pre-flight and the
+// observation tests read it from the reader they exercise.
+export { OBSERVATION_DEADLINE_MS }
 
 // #240: the per-call facts every step of one tool call would otherwise resolve
 // again. The frame is ambient (AsyncLocalStorage) because the layers that resolve
@@ -112,7 +125,7 @@ const OBSERVATION_CONCURRENCY = 4
 // spawn, the watchdog and the merge gate. Twenty seconds covers a healthy
 // large-host read and keeps one dead parent from spending the caller's budget.
 // A code constant, like the concurrency cap: it is a property of the reader.
-export const OBSERVATION_DEADLINE_MS = 20_000
+// Defined next to the deadline table and re-exported above (see the import).
 
 // #286: the watchdog's last-tick facts, read by the doctor row. Module state,
 // not a tool result: the tick runs on a timer no tool handler owns.

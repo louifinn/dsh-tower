@@ -41,7 +41,7 @@
 | `acceptance-missing` | artifact mission 只有在人类接受整个已提交 tip 后才能合并。记录接受（tower_mission accept）；任何 agent 不能自批，也不会自动接受。 |
 | `acceptance-stale` | 人类接受绑定的是旧 tip：新提交或 rebase 移动了分支。需要人类重新接受新 tip；门禁会给出已接受的 sha 和当前 sha。 |
 | `worker-busy` | 该 mission 的 roster agent 正在运行；等待或让其退役。 |
-| `worker-status-unknown` | 父目录不可用，无法证明 live roster agent 已停止；等目录恢复后重试，或先 adopt。 |
+| `worker-status-unknown` | 父目录不可用，无法证明 live roster agent 已停止；等目录恢复后重试，或用 `tower_init({op:"adopt", retireUnreadable:true, confirm:"RETIRE_UNREADABLE_CATALOG"})`（单行可用 `retireUnreadable:"<name>"`）retire 该行，不要手工修改 state.json。 |
 | `base-wrong-branch` | 主检出不在记录的基线分支上。 |
 | `branch-owned-by-closed-missions` | mission 已 merged/abandoned；用新标题重新 plan。 |
 | `worker-stale` | 该 mission 的 roster worker 超过 `spawn.staleMs` 没有目录活动；合并前 adopt（只有确实还在运行时才 interrupt）。 |
