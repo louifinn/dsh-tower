@@ -28,6 +28,7 @@ const { withCallContext, withLock, withGitLock, pathsFor, ensureDir } = await im
 const { acquireLock } = await import('../adapters/lock.js')
 const {
   DEADLINE_CEILING_CONFIG,
+  OBSERVATION_DEADLINE_MS,
   STATE_LOCK_BUDGET_MS,
   TOOL_DEADLINE_MAXIMUMS,
   TOOL_DEADLINE_RULES,
@@ -254,8 +255,8 @@ test('#246 R233 F5: a declaration is a ceiling over every accepted config and pe
       // The largest accepted config can never outrun its declaration.
       assert.ok(ceiling.budgetMs + slack === definition.timeoutMs)
       for (const facts of [
-        deadlineFor(name, { spawn: { preflightTimeoutMs: 600000 }, tests: { timeoutMs: 1800000 }, merge: { timeoutMs: 1800000 } }),
-        deadlineFor(name, { spawn: { preflightTimeoutMs: 1000 }, tests: { timeoutMs: 1000 }, merge: { timeoutMs: 1000 } }),
+        deadlineFor(name, { spawn: { preflightTimeoutMs: 600000, maxLiveWorkers: 64 }, tests: { timeoutMs: 1800000 }, merge: { timeoutMs: 1800000 } }),
+        deadlineFor(name, { spawn: { preflightTimeoutMs: 1000, maxLiveWorkers: 1 }, tests: { timeoutMs: 1000 }, merge: { timeoutMs: 1000 } }),
       ]) {
         if (!facts) continue
         assert.ok(facts.timeoutMs <= definition.timeoutMs + 1, `${name}: every accepted config fits the declaration`)
@@ -274,11 +275,17 @@ test('#246 R234 P2-2: every declaration counts the lock waits its path can enter
   const S = STATE_LOCK_BUDGET_MS
   const W = TOOL_DEADLINE_MAXIMUMS.mergeWindowMs
   const holder = W + 2 * S + GIT_LOCK_MARGIN_MS
+  // #286 Task E: `tower_init`'s adopt path also reads one parent catalog per
+  // distinct parent, each raced against the reader's observation deadline. The
+  // declared parent count is the live-roster ceiling (`spawn.maxLiveWorkers`),
+  // and the reads are counted serially, so a multi-parent adoption is inside the
+  // declaration even though the reader runs four at a time.
+  const observed = TOOL_DEADLINE_MAXIMUMS.liveWorkers * OBSERVATION_DEADLINE_MS
   const parts = {
     tower_complete: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs + 2 * S,
     tower_test: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs + S,
     tower_spawn: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs + TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs,
-    tower_init: 2 * holder + S,
+    tower_init: 2 * holder + S + observed,
     tower_rebase: holder + 3 * S,
     tower_review: 2 * holder + 2 * S,
     tower_teardown: 2 * holder + 3 * S,

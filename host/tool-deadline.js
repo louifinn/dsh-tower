@@ -40,6 +40,16 @@ export const TOOL_DEADLINE_SLACK_MS = 60000
 export const STATE_LOCK_BUDGET_MS = 60000
 
 /**
+ * #286: no single parent-catalog read may run unbounded. The Host validates a
+ * parent against its whole session log, so one dead parent could otherwise spend
+ * the caller's whole budget. The reader (`host/tool-observers.js`) races every
+ * read against this deadline. It lives here because the deadline table also
+ * consumes it: `tower_init`'s adopt path reads one parent catalog per distinct
+ * parent, and its declaration must count those bounded reads.
+ */
+export const OBSERVATION_DEADLINE_MS = 20_000
+
+/**
  * The largest value every accepted config key / per-call argument can name.
  * These are the schema maxima (`domain/config/schema.js`) plus the documented
  * per-call merge cap (`docs/faq.md`): `merge.timeoutMs` itself has no schema
@@ -51,13 +61,17 @@ export const STATE_LOCK_BUDGET_MS = 60000
  * repository that raised one of these keys, so the declared value is the
  * ceiling over every value a call can legitimately use. `app/merge.js` clamps
  * the effective merge window to `mergeWindowMs` for the same reason.
- * @type {Readonly<{ stateLockMs: number, spawnPreflightMs: number, testsTimeoutMs: number, mergeWindowMs: number }>}
+ * @type {Readonly<{ stateLockMs: number, spawnPreflightMs: number, testsTimeoutMs: number, mergeWindowMs: number, liveWorkers: number }>}
  */
 export const TOOL_DEADLINE_MAXIMUMS = Object.freeze({
   stateLockMs: STATE_LOCK_BUDGET_MS,
   spawnPreflightMs: 600000,
   testsTimeoutMs: 1800000,
   mergeWindowMs: 1800000,
+  // `spawn.maxLiveWorkers` schema maximum (domain/config/schema.js:206-210):
+  // the documented ceiling on live roster entries per repository, which is the
+  // declared parent count for one adopt observation (#286 Task E).
+  liveWorkers: 64,
 })
 
 /**
@@ -68,7 +82,7 @@ export const TOOL_DEADLINE_MAXIMUMS = Object.freeze({
  */
 export const DEADLINE_CEILING_CONFIG = Object.freeze({
   mode: { lockTimeoutMs: TOOL_DEADLINE_MAXIMUMS.stateLockMs },
-  spawn: { preflightTimeoutMs: TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs },
+  spawn: { preflightTimeoutMs: TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs, maxLiveWorkers: TOOL_DEADLINE_MAXIMUMS.liveWorkers },
   tests: { timeoutMs: TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs },
   merge: { timeoutMs: TOOL_DEADLINE_MAXIMUMS.mergeWindowMs },
 })
@@ -115,6 +129,17 @@ const mergeBudget = (config) =>
 const verifyBudget = () => VERIFY_MAX_CHECKS * (VERIFY_MAX_TIMEOUT_MS + STATE_LOCK_BUDGET_MS)
 
 /**
+ * #286 Task E: the adopt path reads one parent catalog per distinct parent,
+ * and every read is raced against `OBSERVATION_DEADLINE_MS`. The reader itself
+ * does not cap the number of parents, so the declaration uses the documented
+ * live-roster ceiling (`spawn.maxLiveWorkers`, 64 at its schema maximum) as the
+ * declared parent count and multiplies it serially; the reader's concurrency
+ * (4) can only make the real read shorter, which keeps this an upper bound.
+ */
+const observationBudget = (config) =>
+  Math.min(positive(config?.spawn?.maxLiveWorkers, 4), TOOL_DEADLINE_MAXIMUMS.liveWorkers) * OBSERVATION_DEADLINE_MS
+
+/**
  * One rule per registered tool. `budget` is the longest legitimate internal
  * bound the tool already owns; `source` is the sentence the docs and the tests
  * use, so the declaration can never drift into a magic number.
@@ -132,8 +157,9 @@ export const TOOL_DEADLINE_RULES = Object.freeze({
   tower_import: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_inbox: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state read plus the inbox scan' },
   tower_init: {
-    budget: (config) => 2 * gitMutexBudget(config) + STATE_LOCK_BUDGET_MS,
-    source: 'two git-mutex waits over a merge holder (the act section and the restore section) plus the commit state-lock wait',
+    budget: (config) => 2 * gitMutexBudget(config) + STATE_LOCK_BUDGET_MS + observationBudget(config),
+    source:
+      'two git-mutex waits over a merge holder (the act section and the restore section), the commit state-lock wait, and the adopt catalog read: the declared parent count (spawn.maxLiveWorkers 64) x the 20000ms observation deadline',
   },
   tower_inspect: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state read plus one catalog observation' },
   tower_interrupt: { budget: () => STATE_LOCK_BUDGET_MS, source: 'catalog read plus the state lock' },

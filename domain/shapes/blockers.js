@@ -223,8 +223,8 @@ const DEFINITIONS = [
     code: 'worker-status-unknown',
     kinds: ['gate'],
     summary: {
-      en: 'The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers or adopt it.',
-      zh: '父目录不可用，无法证明 live roster agent 已停止；等目录恢复后重试，或先 adopt。',
+      en: 'The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers, or retire the row with `tower_init({op:"adopt", retireUnreadable:true, confirm:"RETIRE_UNREADABLE_CATALOG"})` (or `retireUnreadable:"<name>"` for one row) instead of hand-editing state.json.',
+      zh: '父目录不可用，无法证明 live roster agent 已停止；等目录恢复后重试，或用 `tower_init({op:"adopt", retireUnreadable:true, confirm:"RETIRE_UNREADABLE_CATALOG"})`（单行可用 `retireUnreadable:"<name>"`）retire 该行，不要手工修改 state.json。',
     },
   },
   {

@@ -16,7 +16,15 @@ export function registerInitTool(ctx, deps) {
     description:
       'Initialize Tower state under <git-common-dir>/dsh-tower for the repository at absolute repoRoot (op: init, default), or reconcile the roster with the durable subagent catalog after a restart (op: adopt). Only the tower may init or adopt. Details: docs/reference/tools.md.',
     parameters: InitInput,
-    aliases: { auto_git_init: ['autoGitInit'], snapshot_dirty: ['snapshotDirty'], retire_missing: ['retireMissing'] },
+    aliases: {
+      auto_git_init: ['autoGitInit'],
+      snapshot_dirty: ['snapshotDirty'],
+      retire_missing: ['retireMissing'],
+      // #239 operator action: both spellings are declared on InitInput, and the
+      // alias map keeps the camelCase spelling reachable for older clients that
+      // only know the docs row.
+      retire_unreadable: ['retireUnreadable'],
+    },
     board: true,
     output: output(SCHEMAS.initAdopt),
     async execute(args, exec) {

@@ -303,6 +303,20 @@ with `stale-base`. Keep the default `spawn.staleMs` at least three times the
 watchdog poll interval (10 s); `tests/roster-watchdog.test.mjs` pins these
 guards, including the interleavings.
 
+Roster reads are bounded (#286). Every parent catalog read races a per-parent
+deadline (20000 ms by default) and a timed-out parent is `unavailable:
+observe-timeout`, never an empty catalog: only observed rows enter the
+observation, so a timeout confirms no absence and writes nothing. The spawn
+pre-flight refuses (`spawn-unavailable`, `details.phase:"observe"`) rather than
+start a worker on a timed-out read, and the watchdog runs one bounded pass at a
+time, recording the last tick's counters for doctor's `observation` row — a
+timed-out tick is degraded (`warn`), never healthy. When a row's parent catalog
+stays unreadable, the only supported retirement is the adopt operator action
+`retireUnreadable` with `confirm:"RETIRE_UNREADABLE_CATALOG"`; it retires only
+rows unreadable in that same call and records the parent and the failure, so
+never hand-edit `state.json` to clear one. `tests/observation.test.mjs` pins the
+bound, the refusal and the operator trail.
+
 A closed `regression` issue carries the six-field record from
 [docs/operations/incident.md](docs/operations/incident.md) (symptom, introduced in,
 blast radius, root cause and fix, regression test, released in). The one checkable

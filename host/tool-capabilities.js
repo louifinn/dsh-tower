@@ -82,12 +82,19 @@ import {
   watchedRepos,
 } from './tool-runtime.js'
 import {
+  beginObservationTick,
   interruptRosterAgent,
   observeActivity,
   ownershipView,
+  recordObservationTick,
   runMissionDiscovery,
   verifyBatchReceiptFiles,
 } from './tool-observers.js'
+
+// #286: the wall-clock bound of one watchdog tick. Observation is bounded per
+// parent by OBSERVATION_DEADLINE_MS; the tick also bounds the whole pass so a
+// state-lock wait or a huge roster cannot hold the single-flight slot forever.
+export const WATCHDOG_TICK_DEADLINE_MS = 180_000
 
 /**
  * One roster-watchdog pass over one watched repository (#F73).
@@ -115,12 +122,19 @@ import {
  * re-marked stale — a completed mission then blocked by `worker-stale`. The
  * roster is re-read after the observations are recorded precisely to cover
  * rows that the snapshot predates.
+ *
+ * #286: every parent read is bounded by `options.observeDeadlineMs` (the reader
+ * default when omitted) and the whole tick by `options.deadlineMs`
+ * (`WATCHDOG_TICK_DEADLINE_MS` by default). A tick that hits either bound
+ * reports `skipped: 'deadline' | 'observe-timeout'` with the timed-out count and
+ * writes nothing: a partial catalog is never an authoritative sweep.
  * @param {any} ctx
  * @param {any} tower
  * @param {number} staleMs effective spawn.staleMs (0 disables all watchdog writes)
- * @returns {Promise<{ skipped?: string, marked?: string[], idled?: string[], confirmed?: string[] }>}
+ * @param {{ deadlineMs?: number | undefined, observeDeadlineMs?: number | undefined }} [options]
+ * @returns {Promise<{ skipped?: string, marked?: string[], idled?: string[], confirmed?: string[], timedOut?: number, parents?: number, deadlineMs?: number }>}
  */
-export async function watchdogTick(ctx, tower, staleMs) {
+export async function watchdogTick(ctx, tower, staleMs, options = {}) {
   const window = Number(staleMs) || 0
   if (window <= 0) return { skipped: 'disabled' }
   const view = await tower.rosterView()
@@ -128,45 +142,158 @@ export async function watchdogTick(ctx, tower, staleMs) {
   if (live.length === 0) return { skipped: 'no-live-workers' }
   const parents = [...new Set(live.map((entry) => entry.parentSessionId).filter(Boolean))]
   if (parents.length === 0) return { skipped: 'unknown-parent' }
-  const { activity, parentStatus, parentAuthoritative } = await observeActivity(ctx, tower)
-  const authoritative = parents.every(
-    (parent) => parentStatus[parent] === PARENT_STATUS_OK && parentAuthoritative[parent] === true,
-  )
-  if (!authoritative) {
-    // Never sweep on an empty/partial catalog: an unknown parent can explain
-    // every missing row, so there is no authoritative absence to confirm. The
-    // empty-answer bit lives in `parentAuthoritative` (not `parentStatus`) so
-    // spawn takeover keeps its "reachable, child not listed" refusal path.
-    return { skipped: 'catalog-unknown' }
-  }
-  const present = Object.keys(activity)
-  const absent = live
-    .filter((entry) => entry.agentId && activity[entry.agentId] === undefined)
-    .map((entry) => /** @type {string} */ (entry.agentId))
-  const { candidates } = await tower.recordRosterObservations({
-    present,
-    absent,
-    confirmations: 2,
-    windowMs: window * 2,
-  })
-  // Re-read: `recordRosterObservations` took its own lock, so a worker that
-  // revived itself (or spawned) while this tick was running is visible now but
-  // was in neither `present` nor `absent`. It must reach the sweep as
-  // `unknown`, never as an implicit absence.
-  const observed = new Set([...present, ...candidates])
-  const current = await tower.rosterView()
-  const sweepActivity = { ...activity }
-  for (const entry of current.roster ?? []) {
-    const agentId = entry?.agentId ? String(entry.agentId) : ''
-    if (agentId && !observed.has(agentId) && sweepActivity[agentId] === undefined) {
-      sweepActivity[agentId] = ROSTER_ACTIVITY.unknown
+  const requestedDeadline = Number(options?.deadlineMs)
+  const deadlineMs = Number.isFinite(requestedDeadline) && requestedDeadline > 0 ? requestedDeadline : WATCHDOG_TICK_DEADLINE_MS
+  const requestedObserve = Number(options?.observeDeadlineMs)
+  const controller = new AbortController()
+  /** @type {{ signal: AbortSignal, deadlineMs?: number }} */
+  const observationOptions = { signal: controller.signal }
+  if (Number.isFinite(requestedObserve) && requestedObserve > 0) observationOptions.deadlineMs = requestedObserve
+  const timer = setTimeout(() => controller.abort(new Error('watchdog tick deadline')), deadlineMs)
+  timer.unref?.()
+  try {
+    const observed = await observeActivity(ctx, tower, observationOptions)
+    // The whole-tick bound and the per-read bound are separate facts: a tick
+    // aborted at the tick deadline never records observations, even with some
+    // parents answered.
+    if (controller.signal.aborted) {
+      return { skipped: 'deadline', timedOut: observed.timedOut, parents: observed.parents, deadlineMs }
     }
+    if (Number(observed.timedOut) > 0) {
+      // Same rule as an empty answer (#F73/#F83): a timed-out parent explains
+      // every missing row, so there is no authoritative absence to confirm.
+      return { skipped: 'observe-timeout', timedOut: observed.timedOut, parents: observed.parents, deadlineMs }
+    }
+    const { activity, parentStatus, parentAuthoritative } = observed
+    const authoritative = parents.every(
+      (parent) => parentStatus[parent] === PARENT_STATUS_OK && parentAuthoritative[parent] === true,
+    )
+    if (!authoritative) {
+      // Never sweep on an empty/partial catalog: an unknown parent can explain
+      // every missing row, so there is no authoritative absence to confirm. The
+      // empty-answer bit lives in `parentAuthoritative` (not `parentStatus`) so
+      // spawn takeover keeps its "reachable, child not listed" refusal path.
+      return { skipped: 'catalog-unknown', timedOut: 0, parents: observed.parents, deadlineMs }
+    }
+    const present = Object.keys(activity)
+    const absent = live
+      .filter((entry) => entry.agentId && activity[entry.agentId] === undefined)
+      .map((entry) => /** @type {string} */ (entry.agentId))
+    const { candidates } = await tower.recordRosterObservations({
+      present,
+      absent,
+      confirmations: 2,
+      windowMs: window * 2,
+    })
+    // Re-read: `recordRosterObservations` took its own lock, so a worker that
+    // revived itself (or spawned) while this tick was running is visible now but
+    // was in neither `present` nor `absent`. It must reach the sweep as
+    // `unknown`, never as an implicit absence.
+    const observedIds = new Set([...present, ...candidates])
+    const current = await tower.rosterView()
+    const sweepActivity = { ...activity }
+    for (const entry of current.roster ?? []) {
+      const agentId = entry?.agentId ? String(entry.agentId) : ''
+      if (agentId && !observedIds.has(agentId) && sweepActivity[agentId] === undefined) {
+        sweepActivity[agentId] = ROSTER_ACTIVITY.unknown
+      }
+    }
+    for (const agentId of absent) {
+      if (!candidates.includes(agentId)) sweepActivity[agentId] = ROSTER_ACTIVITY.unknown
+    }
+    // The tick deadline may have expired during the state writes; a tick that
+    // ran past its bound must not report a sweep it could not complete.
+    if (controller.signal.aborted) {
+      return { skipped: 'deadline', timedOut: 0, parents: observed.parents, deadlineMs }
+    }
+    const result = await tower.sweepRoster({ staleMs: window, activity: sweepActivity, authoritative: true })
+    return { ...result, confirmed: candidates, timedOut: 0, parents: observed.parents, deadlineMs }
+  } finally {
+    clearTimeout(timer)
   }
-  for (const agentId of absent) {
-    if (!candidates.includes(agentId)) sweepActivity[agentId] = ROSTER_ACTIVITY.unknown
+}
+
+// The single-flight latch for the interval pass. Module state, like the tick
+// counters: the interval owns it and no tool handler can start a second pass.
+let watchdogInFlight = false
+
+/**
+ * Run one watchdog pass over every watched repository (#286).
+ *
+ * Single-flight: a slow tick (a bounded catalog read, a huge roster) must not
+ * stack passes behind the interval. A call that arrives while one is running —
+ * the timer's next beat, or the doctor's status read — returns
+ * `{ skipped: 'in-flight' }` instead of starting another read. The last tick's
+ * counters (duration, parents, timed-out parents, skipped reason) are recorded
+ * for the doctor's `observation` row.
+ * @param {any} ctx
+ * @param {{ deadlineMs?: number | undefined, observeDeadlineMs?: number | undefined, repos?: Iterable<string> | undefined }} [options]
+ */
+export async function watchdogPass(ctx, options = {}) {
+  // Synchronous latch: the check and the latch are in the same turn, so two
+  // callers cannot both pass it.
+  if (watchdogInFlight) return { skipped: 'in-flight' }
+  if (!ctx.get?.('subagents')) return { skipped: 'disabled' }
+  watchdogInFlight = true
+  beginObservationTick()
+  const startedAt = Date.now()
+  /** @type {{ at: number, durationMs: number | null, parents: number, timedOut: number, repos: number, skipped: string | null, failed: number }} */
+  const facts = { at: startedAt, durationMs: null, parents: 0, timedOut: 0, repos: 0, skipped: null, failed: 0 }
+  try {
+    const repoRoots = options.repos ? [...options.repos] : [...watchedRepos()]
+    facts.repos = repoRoots.length
+    /** @type {string[]} */
+    const skipped = []
+    for (const repoRoot of repoRoots) {
+      try {
+        const tower = await openTower(repoRoot)
+        const result = await watchdogTick(ctx, tower, Number(tower.config.spawn?.staleMs) || 0, {
+          deadlineMs: options.deadlineMs,
+          observeDeadlineMs: options.observeDeadlineMs,
+        })
+        facts.parents += Number(result?.parents) || 0
+        facts.timedOut += Number(result?.timedOut) || 0
+        if (result?.skipped) skipped.push(result.skipped)
+        if (result?.skipped === 'no-live-workers') watchedRepos().delete(repoRoot)
+      } catch (error) {
+        facts.failed += 1
+        // #265: a watchdog failure is not an ending and must never be read as
+        // one. Open attempts stay `started` (the auditable in-flight state)
+        // until the next authoritative tick resolves them; the failure itself
+        // is recorded where the operator reads activity, so a wedged sweep is
+        // no longer invisible.
+        try {
+          const tower = await openTower(repoRoot)
+          await tower.appendActivity({
+            at: Date.now(),
+            type: 'watchdog',
+            text: `watchdog tick failed: ${String(error?.message ?? error).slice(0, 300)}; open attempts stay started until the next authoritative tick`,
+          })
+        } catch {
+          // One repository that cannot record its failure must not stop the
+          // pass for the others; the next tick retries the sweep.
+        }
+      }
+    }
+    // The skipped reason the doctor shows: a timeout is the most important fact,
+    // then a failure, then the first ordinary skip.
+    facts.skipped = facts.timedOut > 0
+      ? (skipped.includes('deadline') ? 'deadline' : 'observe-timeout')
+      : facts.failed > 0
+        ? 'failed'
+        : (skipped[0] ?? (facts.repos === 0 ? 'no-repos' : 'ok'))
+    return {
+      skipped: facts.skipped,
+      repos: facts.repos,
+      parents: facts.parents,
+      timedOut: facts.timedOut,
+      failed: facts.failed,
+    }
+  } finally {
+    facts.durationMs = Date.now() - startedAt
+    recordObservationTick(facts)
+    watchdogInFlight = false
   }
-  const result = await tower.sweepRoster({ staleMs: window, activity: sweepActivity, authoritative: true })
-  return { ...result, confirmed: candidates }
 }
 
 /**
@@ -233,33 +360,10 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // gate. watchdogTick owns the F73 guards and is tested directly.
   const watchMs = Math.max(1000, Number(runtimeConfig().mode?.heartbeatMs) || 10000)
   const timer = setInterval(() => {
-    void (async () => {
-      if (!ctx.get('subagents')) return
-      for (const repoRoot of [...watchedRepos()]) {
-        try {
-          const tower = await openTower(repoRoot)
-          const result = await watchdogTick(ctx, tower, Number(tower.config.spawn?.staleMs) || 0)
-          if (result.skipped === 'no-live-workers') watchedRepos().delete(repoRoot)
-        } catch (error) {
-          // #265: a watchdog failure is not an ending and must never be read as
-          // one. Open attempts stay `started` (the auditable in-flight state)
-          // until the next authoritative tick resolves them; the failure itself
-          // is recorded where the operator reads activity, so a wedged sweep is
-          // no longer invisible.
-          try {
-            const tower = await openTower(repoRoot)
-            await tower.appendActivity({
-              at: Date.now(),
-              type: 'watchdog',
-              text: `watchdog tick failed: ${String(error?.message ?? error).slice(0, 300)}; open attempts stay started until the next authoritative tick`,
-            })
-          } catch {
-            // One repository that cannot record its failure must not stop the
-            // interval for the others; the next tick retries the sweep.
-          }
-        }
-      }
-    })()
+    // #286: every repo, one pass, single-flight. A tick that is still reading
+    // makes the next beat a recorded `in-flight` skip instead of a second
+    // catalog fan-out; a rejected pass is already recorded by watchdogPass.
+    void watchdogPass(ctx).catch(() => {})
   }, watchMs)
   timer.unref?.()
   ctx.effect(() => () => clearInterval(timer))

@@ -43,7 +43,7 @@ The review blockers below (`no-review`, `review-mission-mismatch`, `not-clean`, 
 | `acceptance-missing` | An artifact mission merges only after a human accepted the whole committed tip. Record the acceptance (tower_mission accept); no agent may self-accept and no run auto-accepts. |
 | `acceptance-stale` | The human acceptance binds an older tip: new commits or a rebase moved the branch. The human must accept the new tip; the gate names the accepted sha and the current one. |
 | `worker-busy` | A roster agent for this mission is running; wait or retire it. |
-| `worker-status-unknown` | The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers or adopt it. |
+| `worker-status-unknown` | The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers, or retire the row with `tower_init({op:"adopt", retireUnreadable:true, confirm:"RETIRE_UNREADABLE_CATALOG"})` (or `retireUnreadable:"<name>"` for one row) instead of hand-editing state.json. |
 | `base-wrong-branch` | The main checkout is not on the recorded base branch. |
 | `branch-owned-by-closed-missions` | The mission is already merged/abandoned; re-plan under a new title. |
 | `worker-stale` | A roster worker for this mission has no catalog activity beyond `spawn.staleMs`; adopt it (or interrupt it only if it is actually running) before merge. |
