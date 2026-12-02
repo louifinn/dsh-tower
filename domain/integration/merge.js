@@ -54,6 +54,31 @@ export function staleBaseResult(missionId, detail) {
 }
 
 /**
+ * #291: a refused merge still reports every blocker the gate found (completion,
+ * review, dependencies), but the `stale-base` entry is replaced by the landed
+ * one that names the record channel instead of a rebase. Pure: the app supplies
+ * the blocker built from the ancestry fact it read.
+ *
+ * Why the app reads that fact here and nowhere earlier: a completed or blocked
+ * mission whose branch is landed never reaches the gate — reconciliation or the
+ * landed-unrecorded diagnosis returned first — so this refusal belongs to an
+ * unfinished mission, and the gate itself only checks the opposite direction
+ * (`baseTip` in `branchTip`). The refusal path therefore makes exactly one
+ * containment read instead of repeating an answer the merge already had.
+ * @param {string} missionId
+ * @param {Array<{ code: string, detail: string, details?: object }>} blockers
+ * @param {{ code: string, detail: string, details?: object }} landedBlocker
+ * @returns {{ ok: false, missionId: string, blockers: Array<{ code: string, detail: string, details?: object }> }}
+ */
+export function landedStaleBaseResult(missionId, blockers, landedBlocker) {
+  return {
+    ok: false,
+    missionId,
+    blockers: blockers.map((blocker) => (blocker.code === 'stale-base' ? landedBlocker : blocker)),
+  }
+}
+
+/**
  * @param {string} missionId
  * @param {string} detail
  * @returns {{ ok: false, missionId: string, blockers: Array<{ code: string, detail: string }> }}

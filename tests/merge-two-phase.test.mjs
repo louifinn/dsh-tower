@@ -314,6 +314,158 @@ test('reconciliation runs every git read without the state lock held', async () 
   }
 })
 
+// #291: the M205 sequence. A sibling merge moves the base, then this branch is
+// merged with no manual rebase. Before the fix the gate said "run tower_rebase
+// first", the rebase answered "alreadyMerged … call tower_merge", and the retry
+// repeated the same refusal — the tools pointed at each other while the reviewed
+// tip was already in the base.
+test('#291: a landed branch behind a sibling merge names the record call, not a rebase', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-merge-two-phase-landed-'))
+  try {
+    const repo = path.join(root, 'repo')
+    fs.mkdirSync(repo)
+    git(repo, ['init'])
+    git(repo, ['config', 'core.autocrlf', 'false'])
+    git(repo, ['config', 'user.email', 'tower@test'])
+    git(repo, ['config', 'user.name', 'Tower Test'])
+    fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-m', 'seed'])
+    // Review is required, as in a real repository: with the default mode the
+    // landed mission would reconcile above the gate and the record channel
+    // would never be the one that answers.
+    const configDir = path.join(repo, '.git', 'dsh-tower')
+    fs.mkdirSync(configDir, { recursive: true })
+    fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ review: { mode: 'required' } }))
+
+    const tower = await Tower.open(repo)
+    await tower.init({ towerAgentId: 'tower-agent' })
+    await tower.plan({
+      missions: [{ title: 'Landed first', scope: ['src/**'], tasks: ['write file', 'commit'] }],
+    })
+    const first = await tower.provision({ missionId: 'M1' })
+    const wt = first.worktree.path
+    const branch = first.worktree.branch
+    fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(wt, 'src', 'a.txt'), 'a\n')
+    git(wt, ['add', '-A'])
+    git(wt, ['commit', '-m', 'M1 a'])
+    const tip = git(wt, ['rev-parse', 'HEAD'])
+    await tower.mission({ id: 'M1', status: 'active' })
+    await tower.mission({ id: 'M1', task_done: 'write file' })
+    await tower.mission({ id: 'M1', task_done: 'commit' })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-landed',
+      role: 'worker',
+      agentId: 'agent-landed',
+      parentSessionId: 'session-landed',
+      cwd: wt,
+      branch,
+    })
+    await tower.complete({ missionId: 'M1', agentId: 'agent-landed', report: 'done' })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'reviewer-landed',
+      role: 'reviewer',
+      agentId: 'agent-landed-review',
+      parentSessionId: 'session-landed-review',
+      cwd: wt,
+      branch,
+      reviewCommit: tip,
+    })
+    // The reviewer returns the tip on a P2, so the mission is active again: a
+    // completed mission would reconcile above the gate and never reach #291.
+    await tower.submitReview({
+      missionId: 'M1',
+      agentId: 'agent-landed-review',
+      status: 'p2-1items',
+      merge: 'fix-then-merge',
+      findings: 'src/a.txt:1 names the wrong file',
+      decision: 'fix it and merge',
+    })
+    // The tree merged the reviewed tip by hand before Tower could record it.
+    git(repo, ['merge', '--no-ff', branch, '-m', 'land M1 by hand'])
+    const landedTip = git(repo, ['rev-parse', 'HEAD'])
+
+    // A sibling lands afterwards, so the base moves past the hand merge: the
+    // branch is contained in the base, but the base no longer equals it.
+    await tower.plan({ missions: [{ title: 'Sibling merge', scope: ['sib/**'], tasks: ['write sibling'] }] })
+    const sibling = await tower.provision({ missionId: 'M2' })
+    const sibWt = sibling.worktree.path
+    const sibBranch = sibling.worktree.branch
+    fs.mkdirSync(path.join(sibWt, 'sib'), { recursive: true })
+    fs.writeFileSync(path.join(sibWt, 'sib', 'b.txt'), 'b\n')
+    git(sibWt, ['add', '-A'])
+    git(sibWt, ['commit', '-m', 'M2 b'])
+    await tower.mission({ id: 'M2', status: 'active' })
+    await tower.mission({ id: 'M2', task_done: 'write sibling' })
+    await tower.recordSpawn({
+      missionId: 'M2',
+      name: 'worker-sibling',
+      role: 'worker',
+      agentId: 'agent-sibling',
+      parentSessionId: 'session-sibling',
+      cwd: sibWt,
+      branch: sibBranch,
+    })
+    await tower.complete({ missionId: 'M2', agentId: 'agent-sibling', report: 'done' })
+    await tower.submitReview({
+      missionId: 'M2',
+      agentId: 'reviewer-not-in-roster',
+      status: 'clean',
+      merge: 'merge',
+      findings: 'none',
+      decision: 'single in-scope file',
+      actor: { name: 'tower', role: 'tower' },
+      breakGlassReason: 'merge two-phase test has no independent reviewer',
+    })
+    const siblingMerge = await tower.merge({ missionId: 'M2', activity: {} })
+    assert.equal(siblingMerge.ok, true, JSON.stringify(siblingMerge))
+
+    // No manual rebase: this is the call that used to dead-end.
+    const blocked = await tower.merge({ missionId: 'M1', activity: {} })
+    assert.equal(blocked.ok, false, JSON.stringify(blocked))
+    const stale = blockerFor(blocked, 'stale-base')
+    assert.ok(stale, JSON.stringify(blocked))
+    assert.deepEqual(stale.details, { landed: true })
+    assert.ok(stale.detail.includes(`is already contained in base "${readState(tower).base}"`), stale.detail)
+    assert.match(stale.detail, /the merge is unrecorded/)
+    assert.match(stale.detail, /call tower_merge to record the landed merge/)
+    assert.match(stale.detail, /tower_merge\(\{ missionId, record: \{ reason, commits \} \}\)/)
+    assert.doesNotMatch(stale.detail, /run tower_rebase first/)
+
+    // The rebase on the same state names the same next call and leaves the
+    // reviewed tip alone, so the retry can still record what shipped.
+    const rebase = await tower.rebase({ missionId: 'M1', activity: {} })
+    assert.equal(rebase.ok, true, JSON.stringify(rebase))
+    assert.equal(rebase.alreadyMerged, true)
+    assert.match(rebase.note, /call tower_merge to record the landed merge/)
+    assert.equal(git(wt, ['rev-parse', 'HEAD']), tip, 'the landed tip must stay untouched')
+
+    // The retry succeeds through the record channel: the hand landing shipped
+    // the reviewed tip, and the reviewer's last word was the P2 that sent it back.
+    await tower.mission({ id: 'M1', status: 'completed', note: 'the hand landing shipped the reviewed tip' })
+    const recorded = await tower.merge({
+      missionId: 'M1',
+      activity: {},
+      record: { reason: 'the tree merged the reviewed tip by hand; no rebase was needed', commits: [tip] },
+    })
+    assert.equal(recorded.ok, true, JSON.stringify(recorded))
+    assert.equal(recorded.recorded, true, JSON.stringify(recorded))
+    assert.equal(recorded.alreadyLanded, true)
+    assert.equal(recorded.basis, 'review-superseded')
+    assert.equal(recorded.mergedCommit, landedTip)
+    const state = readState(tower)
+    validateState(state, tower.paths.state)
+    const merged = state.missions.find((mission) => mission.id === 'M1')
+    assert.equal(merged.status, 'merged')
+    assert.equal(merged.mergedCommit, landedTip)
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('a stale merge intent is reconciled without any git call under the state lock', async () => {
   const ctx = await reviewedMission('dsh-tower-merge-two-phase-intent-lock-')
   try {

@@ -745,6 +745,61 @@ test('#229: a run-local count in the newest evidence block is refused', (t) => {
   )
 })
 
+// #293: the same figure in words is the same count. "two runs, both clean" and
+// "The single skip is still ..." describe the CI job, not the tree, so both must
+// redden and name the numeral-free figure they matched.
+test('#293: a numeral-free run-local count is refused like a digit one', (t) => {
+  const copy = copyRepo(t)
+  const page = path.join(copy, 'tests', 'README.md')
+  const lines = fs.readFileSync(page, 'utf8').split('\n')
+  const index = lines.findIndex((line) => /^### \d+\.\d+\.\d+ release evidence \(/.test(line))
+  assert.ok(index >= 0, 'the shipped tree must carry the newest evidence block')
+  lines.splice(
+    index + 2,
+    0,
+    'This block once restated 1,481 declarations and two runs, both clean.',
+    'The single skip is still the POSIX-only `TMPDIR` guard.',
+  )
+  fs.writeFileSync(page, lines.join('\n'))
+  const problems = releaseEvidenceProblems(copy)
+  assert.ok(
+    problems.some((problem) => /^tests\/README\.md:\d+: restates a declaration, pass, skip or failure count \("1,481 declarations"\)/.test(problem)),
+    problems.join('\n'),
+  )
+  assert.ok(
+    problems.some((problem) => /^tests\/README\.md:\d+: restates a run-local count in words \("two runs"\)/.test(problem)),
+    problems.join('\n'),
+  )
+  assert.ok(
+    problems.some((problem) => /^tests\/README\.md:\d+: restates a run-local count in words \("The single skip"\)/.test(problem)),
+    problems.join('\n'),
+  )
+})
+
+// #293: the guard bans figures, not evidence prose. A block that names the
+// checks by pattern — glob, suite, gate — still passes, and the ordinary phrase
+// "a single source of truth" is not a count.
+test('#293: an evidence block that names only patterns still passes', (t) => {
+  const copy = copyRepo(t)
+  const page = path.join(copy, 'tests', 'README.md')
+  const lines = fs.readFileSync(page, 'utf8').split('\n')
+  const start = lines.findIndex((line) => /^### \d+\.\d+\.\d+ release evidence \(/.test(line))
+  assert.ok(start >= 0, 'the shipped tree must carry the newest evidence block')
+  let end = lines.findIndex((line, index) => index > start && /^#{2,3}\s/.test(line))
+  if (end < 0) end = lines.length
+  lines.splice(
+    start + 1,
+    end - start - 1,
+    '',
+    'The checks are named by pattern, not by a run: every `tests/*.test.mjs` file for the offline',
+    'suite and every `tests/property/*.prop.mjs` file for the property tier. `scripts/check-docs.mjs`',
+    'runs inside `npm run docs:check`. This section stays a single source of truth for the record.',
+    '',
+  )
+  fs.writeFileSync(page, lines.join('\n'))
+  assert.deepEqual(releaseEvidenceProblems(copy), [])
+})
+
 test('#229: the evidence section heading is the anchor other pages link', (t) => {
   const copy = copyRepo(t)
   const page = path.join(copy, 'tests', 'README.md')

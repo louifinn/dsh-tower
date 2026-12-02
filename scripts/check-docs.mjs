@@ -1088,6 +1088,12 @@ const EVIDENCE_RUN_FIGURES = [
   [/\(\s*\d+(?:\.\d+)?\s*(?:s|sec(?:onds?)?|ms)\s*\)/i, 'a wall-clock duration'],
   [/\b\d{1,4}\.\d+\s*(?:s|sec(?:onds?)?|ms)\b/i, 'a wall-clock duration'],
   [/\b(?:took|elapsed|finished in|ran in)\s*[:=]?\s*\d+(?:\.\d+)?\s*(?:s|sec(?:onds?)?|ms)\b/i, 'a wall-clock duration'],
+  // #293: a numeral-free figure is still a run-local count ("two runs, both
+  // clean", "The single skip is still ..."). Anchored to the countable nouns the
+  // digit patterns already use, so ordinary prose ("a single source of truth")
+  // stays allowed.
+  [/\b(?:a single|one|two|no|zero|all|half)\s+(?:tests?|passes?|skips?|failures?|files?|runs?)\b/i, 'a run-local count in words'],
+  [/\bthe single\s+(?:skip|pass|failure)\b/i, 'a run-local count in words'],
 ]
 
 /**
