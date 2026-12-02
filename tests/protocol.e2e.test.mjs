@@ -1922,6 +1922,14 @@ test('#290 tower_mission defaults to a sub-2 KB summary; full:true returns the 2
     const tower = await Tower.open(repo)
     const appResult = await tower.mission({ id: 'M1', note: 'app-level note' })
     assert.deepEqual(Object.keys(body.mission).sort(), Object.keys(appResult.mission).sort())
+
+    // #F161 (N251.4): the note path alone would not catch a status-only
+    // regression that returned the body again, so pin that change kind too.
+    const statusOnly = await call(tools, 'tower_mission', { repoRoot: repo, id: 'M1', status: 'active' })
+    assert.deepEqual(statusOnly.changed, ['status'])
+    assert.equal(Object.hasOwn(statusOnly.mission, 'completionReport'), false, 'no report body on a status change')
+    assert.equal(Array.isArray(statusOnly.mission.tasks), false, 'task entries stay behind full:true')
+    assert.ok(Buffer.byteLength(JSON.stringify(statusOnly)) < 2048, 'a status-only reply must stay under 2 KB')
   } finally {
     removeTemp(root)
   }

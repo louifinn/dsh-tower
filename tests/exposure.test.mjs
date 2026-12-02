@@ -400,7 +400,7 @@ test('per-profile byte baseline: measurement is deterministic and the gate catch
   // #248 re-measured the host ladder on 2026-11-28: the tower_merge description
   // now names the record channel, which grew the active profile by 550 bytes.
   // #286/#239 re-measured it again on 2026-12-02 with the same 657-byte InitInput
-  // growth: the active rung is 26,938 B.
+  // growth: the active rung is 27,406 B.
   assert.deepEqual(first['host:active'], { tools: 15, bytes: 27406 })
   const hostNames = hostAdmittedNames(surface)
   assert.equal(hostNames.length, 15)

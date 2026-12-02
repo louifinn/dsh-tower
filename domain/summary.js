@@ -197,7 +197,8 @@ export function missionBatchSummary(result, changedFor) {
 /**
  * #290: `tower_spawn` without the parts a caller rarely reads. The placement
  * facts, the roster row and the wait outcome stay, so the caller can still act
- * on the result; the agent options and briefing size are opt-in.
+ * on the result; the agent options are opt-in, and the briefing size stays
+ * because it is the one number that explains what the spawn cost.
  * @param {any} report
  * @param {any} activation
  * @returns {Record<string, any>}
@@ -237,7 +238,9 @@ export function spawnSummary(report, activation) {
 export function teardownDecisionLine(decision) {
   /** @type {Record<string, any>} */
   const line = {
-    missionId: decision?.missionId ?? decision?.name ?? null,
+    // #F161: only a mission-shaped decision has a mission id; the orphan sweep
+    // names a branch or a path basename, so it keeps `name` instead of a lie.
+    ...(decision?.missionId ? { missionId: decision.missionId } : { name: decision?.name ?? null }),
     action: decision?.action ?? null,
     reason: decision?.reason ?? '',
   }
