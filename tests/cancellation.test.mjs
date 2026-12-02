@@ -280,7 +280,7 @@ test('#246 R234 P2-2: every declaration counts the lock waits its path can enter
   // declared parent count is the live-roster ceiling (`spawn.maxLiveWorkers`),
   // and the reads are counted serially, so an adoption at that ceiling is inside
   // the declaration even though the reader runs four at a time. Adopt reads
-  // every non-retired row's parent, so a roster wider than the ceiling can
+  // every roster row's parent (retired rows included), so a roster wider than the ceiling can
   // outlast the declaration; the per-parent deadline still bounds each read.
   const observed = TOOL_DEADLINE_MAXIMUMS.liveWorkers * OBSERVATION_DEADLINE_MS
   const parts = {
