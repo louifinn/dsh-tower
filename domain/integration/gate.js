@@ -45,13 +45,33 @@ export function noWorktreeBlocker(missionId) {
 }
 
 /**
+ * The next call for a branch the base already contains (#291). The merge
+ * blocker and the already-merged rebase note both end on this clause, so the
+ * two tools cannot send a caller in different directions.
+ */
+export const LANDED_MERGE_NEXT_CALL = 'call tower_merge to record the landed merge'
+
+/**
  * @param {object} input
  * @param {string} input.branch
  * @param {string} input.base
  * @param {string} input.baseTip
- * @returns {Blocker}
+ * @param {boolean} [input.landed] the base already contains the branch (#291)
+ * @returns {Blocker & { details?: { landed: true } }}
  */
-export function staleBaseBlocker({ branch, base, baseTip }) {
+export function staleBaseBlocker({ branch, base, baseTip, landed = false }) {
+  if (landed === true) {
+    // A rebase cannot help: the tip is already in the base, and tower_rebase
+    // answers `alreadyMerged` and sends the caller back here. Only the record
+    // channel closes the mission.
+    return {
+      code: 'stale-base',
+      detail:
+        `${branch} is already contained in base "${base}" ${baseTip.slice(0, 12)}; the merge is unrecorded — ` +
+        `${LANDED_MERGE_NEXT_CALL}: tower_merge({ missionId, record: { reason, commits } })`,
+      details: { landed: true },
+    }
+  }
   return {
     code: 'stale-base',
     detail: `${branch} does not contain base "${base}" tip ${baseTip.slice(0, 12)}; run tower_rebase first`,

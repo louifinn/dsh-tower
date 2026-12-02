@@ -193,8 +193,8 @@ release records its evidence under `### <version> release evidence (YYYY-MM-DD)`
 GitHub anchor that form produces (`#298-release-evidence-2026-11-22`) is how a note cites that
 block, so a heading is stable and never renamed. The newest block is machine-checked by
 `scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
-gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe one
-run on one machine and cannot be recomputed from the tree — record them in the CI job log instead.
+gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe
+the CI job's output and cannot be recomputed from the tree — record them in the CI job log instead.
 Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
 are re-measured by the same docs check. Older blocks are frozen records of their release's run.
 
