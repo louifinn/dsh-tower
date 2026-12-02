@@ -212,7 +212,7 @@ async function missionResidues(tower) {
  * #286: the catalog read is the shared `observeActivity` reader (every parent
  * bounded by a deadline, at most four reads at once) instead of a private
  * unbounded loop. The reader is not restricted to live rows: adopt reads the
- * parent of every non-retired roster row, so the counted 64-parent allowance is
+ * parent of every roster row (retired rows included), so the counted 64-parent allowance is
  * a ceiling only when the roster itself stays within `spawn.maxLiveWorkers`;
  * each parent read is still bounded by the 20000 ms deadline. A timed-out parent
  * is reported as `unavailable: observe-timeout`; it is never rewritten to the
@@ -321,7 +321,7 @@ export async function runAdoptView(ctx, args, exec, deps) {
     if (requested !== true && typeof requested !== 'string') {
       throw new TowerToolError(
         'invalid-argument',
-        'retireUnreadable must be true (every non-retired row whose parent catalog could not be read) or one roster name',
+        'retireUnreadable must be true (every row whose parent catalog could not be read) or one roster name',
         { nextAction: 'pass retireUnreadable:true, or the name of one roster row whose parent catalog could not be read' },
       )
     }

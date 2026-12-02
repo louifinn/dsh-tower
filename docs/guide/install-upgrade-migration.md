@@ -64,7 +64,7 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
     timed-out tick as `warn`, not healthy. Because `tower_init`'s adopt path counts the documented
     live-roster ceiling (64 parents × 20000 ms, serially), its declared `timeoutMs` moves from
     4080000 to **5360000**. That declaration is a bound at the live-roster ceiling: adopt reads every
-    non-retired row's parent, so a wider roster can outlast it, though each read is still capped at
+    roster row's parent, retired rows included, so a wider roster can outlast it, though each read is still capped at
     20 s.
   - **Mutation replies are compact (#290/#292).** `tower_spawn`, `tower_mission`, `tower_teardown`
     and `tower_merge` reply with the changed facts by default; `full:true` returns the previous full

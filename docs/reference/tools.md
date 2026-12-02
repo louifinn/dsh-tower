@@ -776,7 +776,7 @@ parent catalog per distinct parent, each bounded by the reader's 20000 ms observ
 declaration counts the documented live-roster ceiling (`spawn.maxLiveWorkers`, 64 at its schema
 maximum) serially as 64 × 20000 ms, so an adoption over a roster at that ceiling stays inside the
 bound even though the reader overlaps at most four reads at a time. Adopt reads the parent of every
-non-retired roster row, not only the live ones, so a roster wider than the live-roster ceiling can
+roster row, retired ones included, not only the live ones, so a roster wider than the live-roster ceiling can
 outlast the declared bound; every parent read is still capped at 20000 ms. The per-tower config
 still answers
 `deadlineFor(name, config)`, and `tower_merge` clamps its effective window to the 1800000 ms

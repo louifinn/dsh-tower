@@ -608,8 +608,8 @@ worker 已经启动，先查看 roster，并且不要复用同一名字。为宿
 `tower_teardown` 的两个移除段。`tower_init` 的 adopt 路径还会为每个不同的父会话读取一次父目录，
 每次读取都受读取器 20000 毫秒观察期限的约束；声明按文档化的 live roster 上限
 （`spawn.maxLiveWorkers`，schema 最大 64）以 64 × 20000 毫秒串行计入这些读取，因此即使读取器
-最多同时重叠四次读取，处于该上限的 roster 上的 adopt 仍在该上界之内。adopt 会读取每个未退役
-行的父会话（不只是 live 行），所以比 live roster 上限更宽的 roster 可能超出声明上界；每次父会话
+最多同时重叠四次读取，处于该上限的 roster 上的 adopt 仍在该上界之内。adopt 会读取每一行（含已退役行）
+的父会话（不只是 live 行），所以比 live roster 上限更宽的 roster 可能超出声明上界；每次父会话
 读取仍受 20000 毫秒限制。按仓库的配置仍可通过
 `deadlineFor(name, config)` 得到相应答案；`tower_merge` 会把实际窗口收敛到 1800000 毫秒的
 `mergeWindowMs` 上限，因此更大的 `merge.timeoutMs` 或 `timeoutMs` 参数会被约束，而不是悄悄超出宿主期限。

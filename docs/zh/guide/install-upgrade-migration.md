@@ -57,8 +57,8 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     父目录记为 `unavailable: observe-timeout`，绝不会被改写成空目录。roster watchdog 为 single-flight，
     读阶段期限 180 秒；doctor 的 `observation` 行把超时的一轮报为 `warn`，而非健康。由于 `tower_init`
     的 adopt 路径按文档化的 live roster 上限（64 个父会话 × 20000 毫秒，串行计入），其声明的
-    `timeoutMs` 从 4080000 变为 **5360000**。该声明是 live-roster 上限下的上界：adopt 读取每个未退役
-    行的父目录，因此更宽的 roster 可能超出声明；每次读取仍受 20 秒限制。
+    `timeoutMs` 从 4080000 变为 **5360000**。该声明是 live-roster 上限下的上界：adopt 读取每一行（含已退役行）
+    的父目录，因此更宽的 roster 可能超出声明；每次读取仍受 20 秒限制。
   - **变更类回复改为摘要（#290/#292）。** `tower_spawn`、`tower_mission`、`tower_teardown`、
     `tower_merge` 默认只返回变更事实；`full:true` 返回此前的完整对象。`actor` 传裸字符串 `"tower"`
     会被规范化为 `{name:"tower", role:"tower"}`，而不是报一个不说清形状的授权错误；其他字符串会以
