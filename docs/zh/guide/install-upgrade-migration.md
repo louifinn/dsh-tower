@@ -26,9 +26,30 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 ## 升级
 
 1. 阅读 [CHANGELOG.md](../../../CHANGELOG.md) 了解行为变化。
-2. 更新依赖（`dsh plugin --profile web add dsh-tower@latest` 或你固定的版本）。
-3. 重启 DSH；用 `tower_mode` 检查 `allowAgentControl` 是否符合预期。
-4. 既有 mission state 保持兼容：1.2/1.3 的状态 schema 未变。
+2. 在你要安装的版本的 checkout 中运行 profile 升级；不加 `--apply` 时只做试运行：
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version>
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
+   ```
+
+   `<profile-dir>` 是存放该 profile `package.json` 的目录；DSH profile 位于
+   `<DSH_HOME>/profiles/<name>`（`DSH_HOME` 默认 `~/.dsh`）。试运行会打印五个步骤和确切的改动，
+   不写任何字节。`--apply` 会把 `package.json` 复制为 `package.json.bak-<version>`、把
+   `pnpm-workspace.yaml` 复制为 `pnpm-workspace.yaml.bak-<version>`，把 `dsh-tower` 依赖改为
+   `<version>`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| <version>`，然后
+   在 profile 内运行 `pnpm install --prefer-offline`。脚本只需要 Node.js（`pnpm` 需在 `PATH`
+   上），不会重载运行中的 Host，也不会启动服务。从 2.9.13 起安装包自带该脚本，之后的升级也可以
+   直接运行 `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`。
+3. 重启 DSH，然后用 `tower_mode` 检查：`pluginVersion` 应为 `<version>`，`allowAgentControl`
+   符合预期。
+4. 既有 mission state 保持兼容：本补丁不改变状态 schema。
+
+不要用 `plugin_manager` 升级。`remove_bundle dsh-tower` 会返回 `bundle-in-use`，因为它读取的是运行
+中的 loader，而 loader 仍为 `tower-host` 行提供该 bundle——这一行不在 `list_plugins` 中，也无法
+寻址：`set_plugin tower-host` 返回 `unknown-plugin`，`set_plugin include:tower-host` 返回
+`unaddressable`，在 patch 行写 `disabled: true` 也不会改变 loader 的答案。bundle 仍安装时，
+`install_bundle dsh-tower@<version>` 会以 `already-installed` 拒绝该版本。
 
 ## 迁移说明
 
