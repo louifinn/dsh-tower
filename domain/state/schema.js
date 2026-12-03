@@ -156,6 +156,11 @@ const MessageSchema = Type.Object(
     id: Type.String(),
     to: Type.String(),
     readBy: Type.Array(Type.Unknown()),
+    // #253: the durable acknowledgement — one timestamp per reader, written by
+    // the read that returned the message, so it no longer exists only as a
+    // display-time derivation from `readAt`. Optional: a legacy document has
+    // none and the next read backfills it.
+    ackAt: Type.Optional(Type.Object({}, { additionalProperties: Type.Number() })),
   },
   optional,
 )

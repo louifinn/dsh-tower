@@ -50,10 +50,13 @@ export async function recordMessage(tower, input) {
   }
 
   export async function inbox(tower, input) {
+    // #253: the acknowledgement write is one lock for the whole returned set —
+    // a page of N messages settles all N in the single revision below, never
+    // one lock (or one state write) per message.
     return tower.withStateLock(async (_paths, held) => {
       const state = await tower.load()
       const now = Date.now()
-      const { payload, changed } = inboxView(state.messages ?? [], input, now)
+      const { payload, changed } = inboxView(state.messages ?? [], input, now, { roster: state.roster ?? [] })
       if (changed) {
         state.revision += 1
         state.updatedAt = now

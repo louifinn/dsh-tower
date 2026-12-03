@@ -227,7 +227,16 @@ const SCHEMAS = {
   ),
   send: S.obj({ message: S.obj(), deliveries: S.arr(S.obj()) }, ['message', 'deliveries']),
   inbox: S.obj(
-    { reader: S.str, messages: S.arr(S.obj()), pageSize: S.int, unreadRemaining: S.int },
+    {
+      reader: S.str,
+      messages: S.arr(S.obj()),
+      pageSize: S.int,
+      unreadRemaining: S.int,
+      // #253: queue shape without reading bodies. `deadLetter` names messages
+      // whose target row is terminal, so they are visible instead of silently
+      // pending forever.
+      counts: S.obj({ pending: S.int, deadLetter: S.int, total: S.int }, ['pending', 'deadLetter', 'total']),
+    },
     ['reader', 'messages', 'pageSize', 'unreadRemaining'],
   ),
   complete: S.obj({ mission: S.obj(), commits: S.int, unread: S.int }, ['mission', 'commits', 'unread']),
@@ -408,13 +417,17 @@ const SCHEMAS = {
       tests: S.arr(S.obj()),
       commands: S.arr(S.obj()),
       error: S.str,
+      // #279: an inconclusive run executed no test; `reason` names the rule.
+      inconclusive: S.bool,
+      reason: S.str,
       receipt: S.obj(),
     },
     ['ok', 'configured'],
   ),
   // #202: every whitelisted check reports its own recorded run. `status` is one
-  // of passed/failed/timeout/error/unavailable; `runId` is the testRuns entry a
-  // tower_complete/tower_review check may cite.
+  // of passed/failed/timeout/error/unavailable; #279 adds `inconclusive` for a
+  // test-class check that exited 0 without executing a test. `runId` is the
+  // testRuns entry a tower_complete/tower_review check may cite.
   verify: S.obj(
     {
       ok: S.bool,
@@ -426,11 +439,13 @@ const SCHEMAS = {
             check: S.str,
             kind: S.str,
             command: S.str,
-            status: { type: 'string', enum: ['passed', 'failed', 'timeout', 'error', 'unavailable'] },
+            status: { type: 'string', enum: ['passed', 'failed', 'inconclusive', 'timeout', 'error', 'unavailable'] },
             exitCode: { oneOf: [S.int, { type: 'null' }] },
             durationMs: S.int,
             summary: S.str,
             truncated: S.bool,
+            inconclusive: S.bool,
+            reason: S.str,
             runId: S.str,
           },
           ['check', 'kind', 'command', 'status', 'durationMs', 'summary', 'truncated', 'runId'],

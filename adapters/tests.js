@@ -27,6 +27,7 @@ import { fsp } from './store-fs.js'
 import path from 'node:path'
 
 import { tryGit } from './git.js'
+import { NO_TESTS_RAN_REASON, executedTestCount, outputTail, testRunVerdict } from '../domain/evidence.js'
 
 export const DISCOVERY_FORMATS = ['node-tap', 'json-array']
 export const DEFAULT_TIMEOUT_MS = 60000
@@ -665,6 +666,11 @@ export async function runDiscovery(options = {}) {
     let parsed = null
     let error = null
     let requiredMissing = []
+    // #279: a command that exited 0 without executing a test is inconclusive,
+    // not passing. The receipt keeps `exitCode` (0) and the tail of the output
+    // so the reader can see the runner's own summary.
+    let inconclusive = false
+    let stdoutTail = null
 
     if (result.spawnError) {
       error = `spawn failed: ${result.spawnError.message}`
@@ -683,9 +689,17 @@ export async function runDiscovery(options = {}) {
     } else {
       parsed = command.format === 'node-tap' ? parseTap(stdout.toString('utf8')) : parseJsonArray(stdout.toString('utf8'))
       requiredMissing = command.required.filter((name) => !parsed.tests.some((test) => test.name === name))
+      const verdict = testRunVerdict({
+        exitCode: result.exitCode,
+        executed: command.format === 'node-tap' ? executedTestCount(stdout.toString('utf8')) : parsed.count,
+      })
       if (parsed.error) error = `malformed-output: ${parsed.error}`
       else if (parsed.failed > 0) error = `${parsed.failed} test(s) failed`
-      else if (parsed.count < command.minCount) error = `found ${parsed.count} test(s), below minCount ${command.minCount}`
+      else if (verdict.inconclusive) {
+        error = verdict.reason
+        inconclusive = true
+        stdoutTail = outputTail(stdout.toString('utf8')) || null
+      } else if (parsed.count < command.minCount) error = `found ${parsed.count} test(s), below minCount ${command.minCount}`
       else if (requiredMissing.length > 0) error = `missing required test(s): ${requiredMissing.join(', ')}`
     }
 
@@ -703,6 +717,7 @@ export async function runDiscovery(options = {}) {
       requiredMissing,
       error,
       ok: error === null,
+      ...(inconclusive ? { inconclusive: true, reason: NO_TESTS_RAN_REASON, ...(stdoutTail ? { stdoutTail } : {}) } : {}),
       durationMs: Date.now() - runStarted,
     })
     if (error) failures.push(`${command.id}: ${error}`)
@@ -713,6 +728,10 @@ export async function runDiscovery(options = {}) {
     failures.push(`worktree HEAD moved during test discovery (${treeTip} -> ${treeTipAfter})`)
   }
   if (tests.length === 0) failures.push('test discovery produced zero tests')
+  // #279: an inconclusive command (zero exit, zero executed tests) can never
+  // describe itself as a pass. The rule is applied to the receipt too, so an
+  // old or hand-built caller cannot record a green "0 tests" receipt.
+  const inconclusive = commands.some((command) => command.inconclusive === true)
 
   const receiptPath = path.join(dir, 'receipt.json')
   const receipt = {
@@ -726,6 +745,7 @@ export async function runDiscovery(options = {}) {
     finishedAt: new Date().toISOString(),
     diagnosticsPath: dir,
     receiptPath,
+    ...(inconclusive ? { inconclusive: true, reason: NO_TESTS_RAN_REASON } : {}),
     error: failures.length > 0 ? failures.join('; ') : null,
   }
   await fsp.writeFile(receiptPath, JSON.stringify(receipt, null, 2), 'utf8')
