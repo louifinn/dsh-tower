@@ -249,11 +249,16 @@ test('#246 R233 F5: a declaration is a ceiling over every accepted config and pe
       10 * (600000 + 60000) + slack,
       'each check budget includes its receipt write under the state lock (N233.2)',
     )
+    // #301: the preflight view owns a 60000ms budget and answers partial there,
+    // so its declaration only needs 30000ms of slack — still below the Host limit.
+    assert.equal(surface.definitions.get('tower_inspect').timeoutMs, 90000, 'preflight declares 90000ms')
+    assert.ok(surface.definitions.get('tower_inspect').timeoutMs < 120000, 'the declaration stays below the Host call limit')
     for (const [name, definition] of surface.definitions) {
       const ceiling = deadlineFor(name)
       assert.equal(definition.timeoutMs, ceiling.timeoutMs, `${name}: registered value is the ceiling`)
       // The largest accepted config can never outrun its declaration.
-      assert.ok(ceiling.budgetMs + slack === definition.timeoutMs)
+      const ruleSlack = TOOL_DEADLINE_RULES[name]?.slackMs ?? slack
+      assert.ok(ceiling.budgetMs + ruleSlack === definition.timeoutMs, `${name}: the declaration is the budget plus its slack`)
       for (const facts of [
         deadlineFor(name, { spawn: { preflightTimeoutMs: 600000, maxLiveWorkers: 64 }, tests: { timeoutMs: 1800000 }, merge: { timeoutMs: 1800000 } }),
         deadlineFor(name, { spawn: { preflightTimeoutMs: 1000, maxLiveWorkers: 1 }, tests: { timeoutMs: 1000 }, merge: { timeoutMs: 1000 } }),

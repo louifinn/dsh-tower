@@ -19,4 +19,5 @@ export const InspectInput = Type.Object({
   agent: Type.Optional(Type.String({ minLength: 1, description: 'Status/roster: one roster agent, by name or agent id; with agent these views return only that agent plus bounded activity.' })),
   tail: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: 'Status/roster: with agent, the newest N activity summaries (default 5, max 50); roster without agent keeps the newest N rows.' })),
   stat: Type.Optional(Type.Boolean({ description: 'Diff: per-file counts, no patch.' })),
+  plan: Type.Optional(Type.Boolean({ description: 'Preflight: resolve the ordered blocker plan (default true); false skips the resolution plan and returns the gate verdict alone.' })),
 }, { additionalProperties: false })

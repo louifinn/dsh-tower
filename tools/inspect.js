@@ -14,8 +14,9 @@ import { runStatusView } from './views/status.js'
 // docs/reference/tools.md; this string only has to make the choice possible.
 // #207: status and roster also take `agent`/`tail` for one agent's bounded
 // activity, so the advertised line names that mode without the whole table.
+// #301: preflight answers partial at its own budget, so the line says so.
 export const INSPECT_DESCRIPTION =
-  'Read-only Tower views: status (dashboard, one mission, or one agent plus activity), roster (live agent activity, or one agent history with agent/tail), diff (mission branch patch), preflight (merge gate blockers/warnings), doctor (health). Never writes state or git.'
+  'Read-only Tower views: status (dashboard, one mission, or one agent plus activity), roster (live agent activity, or one agent history with agent/tail), diff (mission branch patch), preflight (merge gate; 60s budget, may return partial), doctor (health). Never writes state or git.'
 
 const AGENT_VIEWS = /** @type {Set<string>} */ (new Set([INSPECT_VIEW.status, INSPECT_VIEW.roster]))
 const MISSION_VIEWS = /** @type {Set<string>} */ (new Set([INSPECT_VIEW.diff, INSPECT_VIEW.preflight]))
