@@ -226,9 +226,10 @@ tail，因此该组合会以指出 `agent` 的 `invalid-argument` 拒绝，而�
 
 ### 确认（acknowledgement）意味着什么（#253）
 
-`tower_inbox` 会确认它返回的每一条消息。确认是每位读者一个持久时间戳 `ackAt: {<reader>: <ms>}`，
+`tower_inbox` 会确认它返回的**直投**消息。确认是每位读者一个持久时间戳 `ackAt: {<reader>: <ms>}`，
 由返回该消息的那次读取在与整页相同的单个 state 锁、同一个 revision 内写入——不再在展示时从
-`readBy`/`readAt` 推导。`readBy` 与 `readAt` 保持原有含义；在 `ackAt` 出现之前已读过的消息会在下一次
+`readBy`/`readAt` 推导。广播没有可确认的收件人：按读者记录在 `readBy`/`readAt` 里，`ackAt` 保持
+null，也不会编造一份确认。`readBy` 与 `readAt` 保持原有含义；在 `ackAt` 出现之前已读过的消息会在下一次
 读取时用其 `readAt` 回填，因此一次读取就能把整个积压结算一次。
 
 回复还会在不读取任何正文的情况下报告队列形态：
@@ -237,7 +238,7 @@ tail，因此该组合会以指出 `agent` 的 `invalid-argument` 拒绝，而�
 {"reader":"tower","counts":{"pending":3,"deadLetter":1,"total":49}}
 ```
 
-- `pending` 统计目标尚未确认的直接消息。广播按读者确认，永远不计入；死信永远无法被回答，因此报告为
+- `pending` 统计目标尚未确认的直接消息。广播没有可确认的收件人，永远不计入；死信永远无法被回答，因此报告为
   死信而不是永久 pending。
 - `deadLetter` 统计目标 roster 行状态为 `retired`、`failed`、`missing` 或 `interrupted`，**且**其
   mission 没有存活替代行的消息。返回的每条消息在适用时带 `deadLetter:true`。死信是可见的，不是错误，

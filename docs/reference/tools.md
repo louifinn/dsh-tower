@@ -253,10 +253,12 @@ that executes tests.
 
 ### What an acknowledgement means (#253)
 
-`tower_inbox` acknowledges the messages it returns. The acknowledgement is a
+`tower_inbox` acknowledges the direct messages it returns. The acknowledgement is a
 durable timestamp per reader, `ackAt: {<reader>: <ms>}`, written by the read that
 returned the message under the same single state lock and in the same revision
 as the rest of the page — not re-derived from `readBy`/`readAt` at display time.
+A broadcast has no single addressee to answer: it is recorded per reader in
+`readBy`/`readAt`, its `ackAt` stays null, and no acknowledgement is invented.
 `readBy` and `readAt` keep their old meaning; a message read before `ackAt`
 existed is backfilled from its `readAt` on its next read, so one read of a
 backlog settles every entry once.
@@ -268,7 +270,7 @@ The reply also reports the queue's shape without reading any body:
 ```
 
 - `pending` counts direct messages whose intended target has not acknowledged
-  them yet. Broadcasts are acknowledged per reader and are never counted; a dead
+  them yet. A broadcast has no addressee, so it is never counted; a dead
   letter can never be answered, so it is reported as dead instead of pending
   forever.
 - `deadLetter` counts messages whose target roster row is `retired`, `failed`,
