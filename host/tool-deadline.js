@@ -147,7 +147,10 @@ const observationBudget = (config) =>
  * bound the tool already owns; `source` is the sentence the docs and the tests
  * use, so the declaration can never drift into a magic number.
  *
- * @typedef {{ budget: (config: any) => number, source: string }} DeadlineRule
+ * `slackMs` is only for a rule whose declaration must stay below the Host's
+ * call limit (the default slack is {@link TOOL_DEADLINE_SLACK_MS}).
+ *
+ * @typedef {{ budget: (config: any) => number, slackMs?: number, source: string }} DeadlineRule
  * @type {Record<string, DeadlineRule>}
  */
 export const TOOL_DEADLINE_RULES = Object.freeze({
@@ -164,7 +167,14 @@ export const TOOL_DEADLINE_RULES = Object.freeze({
     source:
       'two git-mutex waits over a merge holder (the act section and the restore section), the commit state-lock wait, and the adopt catalog read: the declared parent count (spawn.maxLiveWorkers 64) x the 20000ms observation deadline',
   },
-  tower_inspect: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state read plus one catalog observation' },
+  tower_inspect: {
+    budget: () => STATE_LOCK_BUDGET_MS,
+    // #301: the view answers partial at its own 60000ms budget, so 30000ms of
+    // slack is enough to outlast it and keeps the declaration at 90000ms,
+    // below the 120000ms Host call limit that was killing the preflight.
+    slackMs: 30000,
+    source: 'state read plus one catalog observation; the preflight view answers partial at 60000ms',
+  },
   tower_interrupt: { budget: () => STATE_LOCK_BUDGET_MS, source: 'catalog read plus the state lock' },
   tower_merge: {
     budget: mergeBudget,
@@ -213,7 +223,8 @@ export function deadlineFor(name, config = DEADLINE_CEILING_CONFIG) {
   const rule = TOOL_DEADLINE_RULES[name]
   if (!rule) return null
   const budgetMs = Math.max(1, Math.ceil(rule.budget(config)))
-  return { name, budgetMs, timeoutMs: budgetMs + TOOL_DEADLINE_SLACK_MS, source: rule.source }
+  const slackMs = Math.max(0, Math.ceil(rule.slackMs ?? TOOL_DEADLINE_SLACK_MS))
+  return { name, budgetMs, timeoutMs: budgetMs + slackMs, source: rule.source }
 }
 
 /**
