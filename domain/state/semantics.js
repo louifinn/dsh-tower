@@ -232,6 +232,17 @@ export function assertStateSemantics(state, where) {
     for (const message of record.messages) {
       if (ids.has(message.id)) fail(`duplicate message id ${message.id}${where}`)
       ids.add(message.id)
+      // #253: the acknowledgement record is a timestamp per reader. A reader
+      // key must be a non-empty name and every value must be a finite time;
+      // anything else would make "has this been acknowledged?" ambiguous.
+      if (message.ackAt !== undefined) {
+        if (!isPlainObject(message.ackAt)) fail(`message ${message.id} has an invalid ackAt record${where}`)
+        for (const [reader, at] of Object.entries(message.ackAt)) {
+          if (reader.length === 0 || typeof at !== 'number' || !Number.isFinite(at)) {
+            fail(`message ${message.id} has an invalid ackAt entry for "${reader}"${where}`)
+          }
+        }
+      }
     }
   }
   // #265: the attempt ledger is the durable answer to "what happened to this

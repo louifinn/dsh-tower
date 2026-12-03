@@ -793,3 +793,61 @@ test('#236: a tower_test payload is lossless JSON and a passing receipt keeps er
   }
 })
 
+
+// #279: the same rule must reach tower_test's payload, not just the adapter
+// receipt. One command runs a real test and one exits 0 having executed
+// nothing; the tool may not report that run as ok.
+test('#279: tower_test reports a zero-executed run as inconclusive, never ok', async () => {
+  const { root, repo } = makeRepo()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  const towerExec = { agent: { id: 'tower-agent' } }
+  try {
+    await tools.get('tower_init').execute({ repoRoot: repo }, towerExec)
+    const planned = await tools.get('tower_plan').execute(
+      { repoRoot: repo, missions: [{ title: 'Zero-executed discovery', scope: ['src/**'], tasks: ['run discovery'], kind: 'build' }] },
+      towerExec,
+    )
+    const missionId = planned.missions[0].id
+    const spawned = await tools.get('tower_spawn').execute({ repoRoot: repo, missionId, role: 'worker' }, towerExec)
+    const worktree = spawned.worktree.path
+    fs.writeFileSync(
+      path.join(worktree, 'one.mjs'),
+      "process.stdout.write('TAP version 13\\nok 1 - alpha\\n1..1\\n# tests 1\\n# pass 1\\n# fail 0\\n')\n",
+    )
+    fs.writeFileSync(
+      path.join(worktree, 'zero.mjs'),
+      "process.stdout.write('TAP version 13\\n1..0\\n# tests 0\\n# pass 0\\n# fail 0\\n')\n",
+    )
+    fs.writeFileSync(
+      path.join(worktree, 'package.json'),
+      JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        tower: {
+          testDiscovery: {
+            version: 1,
+            commands: [
+              { id: 'alpha', command: 'node one.mjs', format: 'node-tap' },
+              { id: 'zero', command: 'node zero.mjs', format: 'node-tap', minCount: 0 },
+            ],
+          },
+        },
+      }),
+    )
+    git(worktree, ['add', '-A'])
+    git(worktree, ['commit', '-m', 'zero-executed discovery fixture'])
+
+    const value = await tools.get('tower_test').execute({ repoRoot: repo, missionId }, towerExec)
+    assert.equal(value.ok, false, 'an empty run is not ok')
+    assert.equal(value.configured, true)
+    assert.equal(value.inconclusive, true)
+    assert.match(value.reason, /no tests ran/)
+    assert.match(value.error, /no tests ran/)
+    assert.equal(value.receipt.inconclusive, true)
+    assert.equal(value.receipt.commands.find((command) => command.id === 'zero').stdoutTail, '# fail 0')
+    assertLosslessJson('tower_test', value)
+  } finally {
+    removeTemp(root)
+  }
+})

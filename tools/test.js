@@ -1,6 +1,6 @@
 // tower_test: run declared worktree test discovery.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
-import { withoutUndefined } from '../domain/evidence.js'
+import { NO_TESTS_RAN_REASON, withoutUndefined } from '../domain/evidence.js'
 import { TowerToolError } from '../domain/errors.js'
 import { TestInput } from '../domain/contracts/tool-inputs/index.js'
 import { isReviewerRole, isWorkerRole } from '../domain/vocabulary.js'
@@ -74,6 +74,13 @@ export function registerTestTool(ctx, deps) {
       // A failed receipt carries its reason; a passing one has nothing to report,
       // so the optional top-level key is absent — never `undefined`, never `null`.
       if (recorded.error !== undefined && recorded.error !== null) result.error = recorded.error
+      // #279: a run that executed no test is inconclusive, not a pass. The
+      // verdict travels with the payload so a caller cannot read `ok: true`
+      // out of an empty run.
+      if (recorded.inconclusive === true) {
+        result.inconclusive = true
+        result.reason = recorded.reason ?? result.error ?? NO_TESTS_RAN_REASON
+      }
       return result
     },
   })

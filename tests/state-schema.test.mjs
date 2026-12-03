@@ -229,6 +229,20 @@ test('key structural and semantic failures keep historical state-corrupt message
       { ...base, messages: [{ ...base.messages[0] }, { ...base.messages[0] }] },
       'duplicate message id msg-1 at state.json',
     ],
+    // #253: the acknowledgement is a per-reader time map, so a scalar or an
+    // empty reader name must be corrupt rather than silently unread. A wrong
+    // value type is caught by the declarative schema; the semantics pass owns
+    // the reader-key rule the schema cannot express.
+    [
+      'ackAt record',
+      { ...base, messages: [{ ...base.messages[0], ackAt: 7 }] },
+      'tower state does not match the state schema at state.json',
+    ],
+    [
+      'ackAt entry',
+      { ...base, messages: [{ ...base.messages[0], ackAt: { '': 5 } }] },
+      'message msg-1 has an invalid ackAt entry for "" at state.json',
+    ],
     [
       'unknown finding status',
       { ...base, findings: [{ ...base.findings[0], status: 'closed' }] },
@@ -492,4 +506,17 @@ test('#265: an attempt ledger with impossible records is state-corrupt', () => {
   const duplicate = validState()
   duplicate.attempts[1].attemptId = 'attempt-1'
   assert.match(stateError(duplicate).message, /duplicate attempt id attempt-1/)
+})
+
+test('#253: a per-reader acknowledgement map validates without a schema-version bump', () => {
+  const state = validState()
+  state.messages = [
+    { ...state.messages[0], ackAt: {} },
+    { ...state.messages[0], id: 'msg-2', seq: 2, ackAt: { 'worker-m1': 5 } },
+  ]
+  const parsed = validateState(state, 'state.json')
+  assert.deepEqual(parsed.messages[1].ackAt, { 'worker-m1': 5 }, 'the acknowledgement survives validation')
+  assert.equal(stateShapeError(state), null)
+  state.messages[1].ackAt = { '': 5 }
+  assert.throws(() => validateState(state, 'state.json'), /invalid ackAt entry/)
 })
