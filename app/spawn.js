@@ -20,6 +20,7 @@ import {
   endAttemptInState,
   findAttempt,
 } from './attempts.js'
+import { closeTurnInState, openTurnInState } from './turns.js'
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
@@ -180,6 +181,16 @@ export async function recordInterrupt(tower, input) {
     const now = Date.now()
     applyInterrupt(entry, input, now)
     endAttemptForInterrupt(state, input, entry, now)
+    // #295: the terminal interrupt also closes the turn it stopped, in the same
+    // write. `endAttemptInState` already closes it when an open attempt exists;
+    // this covers a row whose attempt ledger is silent (a wake turn).
+    closeTurnInState(state, {
+      agentId: entry.agentId,
+      missionId: entry.missionId,
+      rosterName: entry.name,
+      outcome: 'interrupted',
+      at: now,
+    })
     state.revision += 1
     entry.revision = state.revision
     state.updatedAt = now
@@ -222,6 +233,19 @@ export async function recordTurnInterrupt(tower, input) {
     const now = Date.now()
     entry.turnInterruptedAt = now
     entry.turnInterruptReason = String(input.reason ?? 'interrupted by tower').slice(0, 1000)
+    // #295: a confirmed turn stop closes its turn. `unconfirmed` is the
+    // #287/R248 non-authoritative quiet read: the stop was only requested, so
+    // the row, any open attempt AND its turn stay open — a weak read never
+    // becomes a state fact.
+    if (!input.unconfirmed) {
+      closeTurnInState(state, {
+        agentId: entry.agentId,
+        missionId: entry.missionId,
+        rosterName: entry.name,
+        outcome: 'interrupted',
+        at: now,
+      })
+    }
     state.revision += 1
     entry.revision = state.revision
     state.updatedAt = now
@@ -250,7 +274,7 @@ export async function recordTurnInterrupt(tower, input) {
  * reservation token is dropped: this is a new turn, so a delayed outcome from
  * the original dispatch must not overwrite it.
  * @param {any} tower
- * @param {{ agentId?: string, name?: string }} input
+ * @param {{ agentId?: string, name?: string, messageId?: string | null }} input
  * @returns {Promise<any>}
  */
 export async function reconcileWokenTurn(tower, input) {
@@ -279,6 +303,21 @@ export async function reconcileWokenTurn(tower, input) {
     entry.spawnedAt = now
     entry.wokeAt = now
     entry.wokeFrom = previousState
+    // #295: an accepted wake starts a new turn. The message that asked for it is
+    // the best record of why the turn exists, so promptBy carries its id; an
+    // older open turn for this agent (a lost ending) is closed as interrupted.
+    openTurnInState(
+      state,
+      {
+        missionId: entry.missionId,
+        agentId: entry.agentId,
+        rosterName: entry.name,
+        reason: 'wake',
+        tip: null,
+        promptedBy: input.messageId ?? null,
+      },
+      now,
+    )
     state.revision += 1
     entry.revision = state.revision
     state.updatedAt = now
@@ -613,6 +652,21 @@ export async function recordSpawn(tower, input) {
     // and this row copies it back onto the minted roster entry, which is what
     // the spawn response returns.
     if (mission.predecessorResidue) entry.predecessorResidue = mission.predecessorResidue
+    // #295: the activation opens its turn in the same write that records the
+    // row, with the tip captured before the lock. The attempt started before
+    // activation now has both the child id and the turn that produced its work.
+    openTurnInState(
+      state,
+      {
+        missionId: input.missionId,
+        agentId: String(input.agentId),
+        rosterName: entry.name,
+        reason: 'spawn',
+        tip: spawnTip,
+        promptedBy: null,
+      },
+      now,
+    )
     state.revision += 1
     // The new row and every row this spawn retired changed at this revision.
     for (const row of state.roster) {

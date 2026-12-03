@@ -19,6 +19,7 @@ import { sweepArchive } from './archive.js'
 import { cleanupSandbox } from './sandbox.js'
 import { trackedFingerprint } from './sharedCheckout.js'
 import { resolveBaseTip } from './landing.js'
+import { closeTurnInState } from './turns.js'
 
 export { normalizeChecks }
 
@@ -133,7 +134,16 @@ export async function checkCompletion(tower, input, options = {}) {
   const unread = tower.unreadFor(state, worker.name)
   assertCompletionInbox({ mission, worker, unread })
   const footprint = await completionFootprintFor(tower, mission, input, state)
-  return { state, mission, worker, commits, footprint }
+  // #295: the turn's best-effort tip is the branch ref the completion is being
+  // prepared against. A mission without a branch (survey/artifact) or an
+  // unreadable ref records no tip; admission itself never depends on it.
+  let tip = null
+  try {
+    tip = (await tower.branchTip(mission)) ?? null
+  } catch {
+    tip = null
+  }
+  return { state, mission, worker, commits, footprint, tip }
 }
 
 /**
@@ -283,7 +293,7 @@ const COMPLETION_LOCK_ATTEMPTS = 3
  * again, leaving a completed mission blocked by `worker-stale`.
  * @param {any} tower
  * @param {any} input
- * @param {{ state: any, mission: any, worker: any, commits: number, footprint?: any }} prepared
+ * @param {{ state: any, mission: any, worker: any, commits: number, footprint?: any, tip?: string | null }} prepared
  */
 async function commitCompletion(tower, input, prepared) {
   return tower.withStateLock(async (_paths, held) => {
@@ -322,6 +332,18 @@ async function commitCompletion(tower, input, prepared) {
       footprint: prepared.footprint ?? null,
     })
     const applied = applyCompletion({ mission, report: storedReport, now, result: input.result })
+    // #295: the completion closes the turn it was produced in, inside this same
+    // state write, so the commit, the report and the turn that produced them
+    // cannot disagree. A worker without a live roster row (an operator hand-set
+    // completion) simply has no turn to close.
+    closeTurnInState(state, {
+      agentId: worker?.agentId ?? input.agentId ?? null,
+      missionId: mission.id,
+      rosterName: worker?.name ?? null,
+      outcome: 'completed',
+      tip: prepared.tip ?? null,
+      at: now,
+    })
     await sweepArchive(tower, state, { now })
     state.revision += 1
     state.updatedAt = now

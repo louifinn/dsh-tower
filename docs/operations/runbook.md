@@ -300,6 +300,16 @@ completion is a lie the roster cannot detect: the watchdog marks rows `stale` be
 answering, and `tower_complete` is the one call that proves a worker is alive by producing work. A tower
 that accepts a hand-set status loses the only signal that distinguishes "finished" from "abandoned".
 
+If a worker says it finished and the tower cannot tie the claim to a turn — a completion whose commit is
+not the branch tip, or resumed rework whose author you cannot name — read the turn ledger before trusting
+or re-running anything: `tower_inspect({view:"status",missionId:"M1"})` projects the mission's last three
+turns (`reason`, `openedAt`, `closedAt`, `outcome`, `tip`, `promptedBy`). The newest `completed` turn names
+the commit its turn ended on and, for a resumed worker, the wake message that started it; a `died` turn with
+no later turn explains why a resumed worker's report does not cover the earlier work; a turn still open
+means its ending was never recorded, and an unconfirmed interrupt intentionally leaves it open while the
+child may still be running (#287). The ledger is an audit record, not a gate: it never blocks completion or
+review, and only closed turns are evicted when the 500-record cap is reached.
+
 ## Workspace lock
 
 With `mode.workspaceLock:true`, `<git-common-dir>/dsh-tower/tower.lock` names the owning session. A second

@@ -200,7 +200,7 @@ checkout 会按路径单独清理。该释放最多等待两秒：若 unwind 仍
 {"tool":"tower_inspect","arguments":{"view":"diff","missionId":"M7","stat":true}}
 ```
 
-`sinceRevision` 使用逐行的 `revision` 标记。只有 spawn、interrupt 与 roster 写路径会给行打标记（spawn 的 reserve/outcome、interrupt，以及 roster 的观测/退休/watchdog 变更）；`tower_plan`、`tower_mission`、`tower_complete`、`tower_test` 的 test-run 回执、merge、review 与 worktree 写路径（`tower_spawn` 的 worktree 供给、`tower_rebase`、`tower_teardown`）只递增 `state.revision` 而不会给行打标记，因此正数会漏掉这些变化。test-run 回执存放在 `testRuns` 中，只出现在 `missionId` 详情里，列表行中没有。在 JSON 看板中，`missions` 是过滤后的 mission 列表，`roster` 是过滤后的 roster 行**数**；roster 行本身来自 `roster` 视图（`agent`/`tail`），该视图忽略 `sinceRevision`。带 `missionId` 的 `status` 返回完整详情并忽略 `sinceRevision`；归档摘录不带标记，因此正数时 `includeArchived` 不会追加任何归档。传 `0` 读取全部行（不过滤）。该过滤只作用于 JSON 输出：`format:"markdown"` 始终渲染完整看板。`compact` 会保留每个未通过检查及其 `detail`，因此更小的 doctor 报告绝不会隐藏失败。
+`sinceRevision` 使用逐行的 `revision` 标记。只有 spawn、interrupt 与 roster 写路径会给行打标记（spawn 的 reserve/outcome、interrupt，以及 roster 的观测/退休/watchdog 变更）；`tower_plan`、`tower_mission`、`tower_complete`、`tower_test` 的 test-run 回执、merge、review 与 worktree 写路径（`tower_spawn` 的 worktree 供给、`tower_rebase`、`tower_teardown`）只递增 `state.revision` 而不会给行打标记，因此正数会漏掉这些变化。test-run 回执存放在 `testRuns` 中，只出现在 `missionId` 详情里，列表行中没有。在 JSON 看板中，`missions` 是过滤后的 mission 列表，`roster` 是过滤后的 roster 行**数**；roster 行本身来自 `roster` 视图（`agent`/`tail`），该视图忽略 `sinceRevision`。带 `missionId` 的 `status` 返回完整详情并忽略 `sinceRevision`；归档摘录不带标记，因此正数时 `includeArchived` 不会追加任何归档。传 `0` 读取全部行（不过滤）。该过滤只作用于 JSON 输出：`format:"markdown"` 始终渲染完整看板。`compact` 会保留每个未通过检查及其 `detail`，因此更小的 doctor 报告绝不会隐藏失败。带 `missionId` 时，详情还会带上 `turns`：该 mission 最近三条回合账本记录（见[回合账本](#回合账本每个提交由谁产生295)）。
 
 `tail` 一次只截断一个目标：带 `agent` 时截断 `status` 与 `roster` 里该 agent 的活动摘要；
 `roster` 不带 `agent` 时保留最新 N 行。`status` 不带 `agent` 时渲染的是面板，没有可截断的
@@ -356,6 +356,28 @@ inactive 解析为 `report`，被回收的停滞预留解析为 `timeout`）。�
 以及下一步动作；因此 `tower_inbox` 既是通知也是去重凭据：同一个 `attemptId` 第二次上报是空操作，
 绝不会产生第二条消息。账本上限 500 条，只淘汰最老的 **ended** 尝试——`started` 记录是证据，绝不
 驱逐。
+
+### 回合账本：每个提交由谁产生（#295）
+
+尝试账本说明一个回合如何结束；`state.turns` 说明存在过哪些回合、每个回合产出了什么。它同样是一个
+可选的顶层数组，schema 版本仍为 5，因此没有该字段的旧文档原样加载：
+
+```json
+{"id":"turn-…","missionId":"M7","agentId":"child-3","rosterName":"worker-m7","reason":"wake","openedAt":1760000000000,"closedAt":1760000012345,"outcome":"completed","tip":"a1b2c3d","promptedBy":"message-…"}
+```
+
+`tower_spawn` 激活子代理时打开回合（`reason:"spawn"`），`tower_send({wake:true})` 让已停止的 worker
+重新开始时打开回合（`reason:"wake"`，`promptedBy` 为持久化消息 id）。回合只关闭一次，并与结束它的
+事实写在同一次 state 写入中：`tower_complete` 写入 `completed` 与分支 `tip`（尽力而为：读不到 ref 时
+记录 `null`），interrupt 写入 `interrupted`，记录到的死亡写入 `died`（`cancelled` 尝试关闭为
+`cancelled`）。每个 agent 最多只有一个打开的回合；新回合打开时，若上一回合没有记录的结束，则把丢失的
+结束关闭为 `interrupted`。未确认的 interrupt（`interrupt:true` 搭配 `wake:true`）会故意让回合保持
+打开，因为子代理可能仍在运行（#287）。
+
+账本上限 500 条，只淘汰最老的 **closed** 回合——打开的回合是证据，绝不驱逐。
+`tower_inspect({view:"status",missionId:"M7"})` 在 mission 详情中投影最近三个回合；它保持只读。
+它回答的审计问题是同一 agent 的返工：最新的 `completed` 回合点名该回合结束时的提交，以及促使恢复
+回合的 wake 消息；而 completion 与 review 仍然绑定提交。
 
 ## 存活判定：live、quiet、gone、unknown
 

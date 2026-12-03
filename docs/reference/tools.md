@@ -222,7 +222,9 @@ archived summaries carry no stamp, so `includeArchived` adds none for a positive
 value. Pass `0` to read every row (no filter). The filter applies to the JSON
 output only: `format:"markdown"` always renders the full board. `compact` keeps
 every non-passing check with its `detail`, so a smaller doctor report never
-hides a failure.
+hides a failure. With `missionId`, the detail also carries `turns`: the last
+three turn-ledger records for the mission (see
+[the turn ledger](#the-turn-ledger-who-produced-a-commit-295)).
 
 ### A receipt may only claim what was executed (#279)
 
@@ -439,6 +441,34 @@ action, so `tower_inbox` is the notification and the deduplication record at
 once: reporting the same `attemptId` a second time is a no-op, never a second
 message. The ledger is capped at 500 records and prunes the oldest **ended**
 attempt only — a `started` record is evidence, so it is never evicted.
+
+### The turn ledger: who produced a commit (#295)
+
+The attempt ledger says how a turn ended; `state.turns` says which turns
+existed and what each one produced. It is another optional top-level array on
+the same schema version 5, so an older document without it loads unchanged:
+
+```json
+{"id":"turn-…","missionId":"M7","agentId":"child-3","rosterName":"worker-m7","reason":"wake","openedAt":1760000000000,"closedAt":1760000012345,"outcome":"completed","tip":"a1b2c3d","promptedBy":"message-…"}
+```
+
+A turn opens when `tower_spawn` activates a child (`reason:"spawn"`) and when
+`tower_send({wake:true})` starts a stopped worker again (`reason:"wake"`,
+`promptedBy` is the persisted message id). It closes exactly once, in the same
+state write as the fact that ended it: `tower_complete` writes `completed` and
+the branch `tip` (best effort: an unreadable ref records `null`), an interrupt
+writes `interrupted` and `died` records `died` (a `cancelled` attempt closes as
+`cancelled`). At most one turn per agent is open; when a new turn opens and the
+previous one has no recorded ending, the lost one is closed as `interrupted`.
+An unconfirmed interrupt (`interrupt:true` with `wake:true`) deliberately leaves
+the turn open, because the child may still be running (#287).
+
+The ledger is capped at 500 records and prunes only the oldest **closed** turn —
+an open turn is never evidence to evict. `tower_inspect({view:"status",
+missionId:"M7"})` projects the last three turns in the mission detail; it stays
+read-only. The audit it answers is same-agent rework: the newest `completed`
+turn names the commit the turn ended on and the wake message that prompted a
+resumed turn, while completion and review keep binding to commits.
 
 ## Liveness: live, quiet, gone, unknown
 
