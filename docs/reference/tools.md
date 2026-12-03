@@ -785,7 +785,7 @@ than silently surviving the host deadline.
 
 | Tool | Wrapped budget (at its ceiling) | Declared `timeoutMs` |
 |---|---|---|
-| `tower_merge` | the git-mutex wait behind a merge holder (one 1800000 ms window + two 60000 ms state-lock waits + the 60000 ms margin) + its own two windows + two state-lock waits | 3960000 |
+| `tower_merge` | the git-mutex wait behind a merge holder (one 1800000 ms window + two 60000 ms state-lock waits + the 60000 ms margin) + its own window and two state-lock waits | 3960000 |
 | `tower_spawn` | one 1800000 ms discovery run + the 600000 ms pre-flight cap | 2460000 |
 | `tower_complete` | the 1800000 ms discovery run + the receipt and completion state-lock waits (2 × 60000 ms) | 1980000 |
 | `tower_test` | the 1800000 ms discovery run + its receipt state-lock wait | 1920000 |
