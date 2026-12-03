@@ -12,15 +12,16 @@ const PHASE = 'deliver'
 const DELIVERED = Symbol('delivered')
 const DEADLINE = Symbol('deadline')
 
-const cancelledDelivery = (reason, waitedMs) => cancelledError({
-  tool: TOOL, phase: PHASE, reason,
+const cancelledDelivery = (reason, waitedMs, startedAt) => cancelledError({
+  tool: TOOL, phase: PHASE, reason, startedAt,
   message: `tower_send was cancelled in phase deliver after ${waitedMs}ms; the message stays persisted in the inbox and no delivery receipt was recorded`,
   details: { deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs, phase: PHASE },
 })
 
-const timeoutReceipt = (target, waitedMs) => ({
-  target, pushed: false, interrupted: false, woke: false, delivered: false, timedOut: true,
-  reason: `the recipient's host did not answer within ${SEND_DELIVERY_DEADLINE_MS} ms; the message is persisted in its inbox, the roster row was not repaired, and no wake or interrupt is claimed`,
+// #296 R256 N256.1: an interrupt recorded before delivery is a fact the receipt must carry.
+const timeoutReceipt = (target, waitedMs, interrupted) => ({
+  target, pushed: false, interrupted, woke: false, delivered: false, timedOut: true,
+  reason: `the recipient's host did not answer within ${SEND_DELIVERY_DEADLINE_MS} ms; the message is persisted in its inbox, the roster row was not repaired, and no wake is claimed${interrupted ? '; the turn stop requested before delivery was recorded' : ' and no interrupt is claimed'}`,
   details: { deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs, phase: PHASE },
 })
 
@@ -35,7 +36,7 @@ const recordSend = (tower, target, message, outcome, waitedMs) => tower.appendAc
 /** Await one delivery for at most SEND_DELIVERY_DEADLINE_MS and never past the call signal; a deadline resolves false. */
 async function awaitDelivery(subagents, exec, entry, text, startedAt) {
   const facts = { tool: TOOL, phase: PHASE, startedAt }
-  if (isCancelled(exec?.signal)) throw cancelledDelivery(exec?.signal?.reason, 0)
+  if (isCancelled(exec?.signal)) throw cancelledDelivery(exec?.signal?.reason, 0, startedAt)
   const aborted = abortRace(exec?.signal, facts)
   let timer = null
   const deadline = new Promise((resolve) => {
@@ -50,7 +51,7 @@ async function awaitDelivery(subagents, exec, entry, text, startedAt) {
   } catch (error) {
     const cancelled = isCancelled(exec?.signal) || error?.name === 'AbortError' || error?.code === 'ABORT_ERR' ||
       (error instanceof TowerToolError && error.code === 'cancelled')
-    if (cancelled) throw cancelledDelivery(error, Math.max(0, Date.now() - startedAt))
+    if (cancelled) throw cancelledDelivery(error, Math.max(0, Date.now() - startedAt), startedAt)
     throw error
   } finally {
     if (timer !== null) clearTimeout(timer)
@@ -148,7 +149,7 @@ export function registerSendTool(ctx, deps) {
               // #296: the host never answered. The message is persisted and the row is untouched.
               const waitedMs = Math.max(0, Date.now() - startedAt)
               await recordSend(tower, targetName, message, 'timeout', waitedMs)
-              results.push(timeoutReceipt(targetName, waitedMs))
+              results.push(timeoutReceipt(targetName, waitedMs, interrupted))
               continue
             }
           } catch (error) {

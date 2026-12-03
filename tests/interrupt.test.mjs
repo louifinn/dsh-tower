@@ -674,6 +674,50 @@ test('#296 tower_send: a broadcast still delivers the healthy targets after a hu
   }
 })
 
+test('#296 R256 N256.1: a timeout receipt keeps the turn stop it already recorded', async (t) => {
+  const { root, repo } = seedRepo('dsh-tower-send-deadline-interrupt-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    // A running turn: the catalog must observe activity, not just a known id (#F73).
+    subagents.running.add(childId)
+    const tower = await Tower.open(repo)
+    const started = deferred()
+    const deliver = subagents.sendMessage.bind(subagents)
+    subagents.sendMessage = async (...args) => {
+      await deliver(...args)
+      started.resolve()
+      return new Promise(() => {})
+    }
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const pending = call(tools, 'tower_send', {
+        repoRoot: repo,
+        to: name,
+        subject: 'stop the turn, then wait',
+        body: 'never answers',
+        interrupt: true,
+      })
+      await started.promise
+      t.mock.timers.tick(SEND_DELIVERY_DEADLINE_MS)
+      const sent = await settleWithin(pending, 3000, 'interrupting tower_send with a silent host')
+      const [receipt] = sent.deliveries
+      assert.equal(receipt.timedOut, true)
+      assert.equal(receipt.interrupted, true, 'the receipt must report the turn stop it already recorded')
+      assert.equal(receipt.woke, false)
+      assert.match(receipt.reason, /turn stop requested before delivery was recorded/)
+      const state = await tower.load()
+      const row = state.roster.find((entry) => entry.agentId === childId)
+      assert.equal(typeof row.turnInterruptedAt, 'number', 'the turn stop is on the row')
+      assert.notEqual(row.state, 'interrupted', 'a turn stop never terminates the row')
+    } finally {
+      t.mock.timers.reset()
+    }
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('#296 tower_send: an abort during delivery returns cancelled with phase deliver', async () => {
   const { root, repo } = seedRepo('dsh-tower-send-deadline-abort-')
   const { tools, subagents } = makeCtx()
@@ -696,6 +740,8 @@ test('#296 tower_send: an abort during delivery returns cancelled with phase del
       { agent: { id: 'tower-agent' }, signal: controller.signal },
     )
     await started.promise
+    // #296 R256 N256.2: leave a measurable gap so elapsedMs cannot be 0-by-luck.
+    await new Promise((resolve) => setTimeout(resolve, 40))
     controller.abort(new Error('caller went away'))
     const error = await settleWithin(
       pending.then(
@@ -710,6 +756,10 @@ test('#296 tower_send: an abort during delivery returns cancelled with phase del
     assert.equal(error.details.cancelled, true)
     assert.equal(error.details.phase, 'deliver')
     assert.equal(error.details.deadlineMs, SEND_DELIVERY_DEADLINE_MS)
+    assert.ok(
+      error.details.elapsedMs >= error.details.waitedMs - 2,
+      `elapsedMs ${error.details.elapsedMs} must measure from the delivery start, not from the cancellation (waitedMs ${error.details.waitedMs})`,
+    )
 
     const state = await tower.load()
     const row = state.roster.find((entry) => entry.agentId === childId)
