@@ -619,6 +619,12 @@ refuses that version as `already-installed`.
 
 ## Uninstall
 
+**Not verified in 2.9.13.** On 2.9.12 this command refused with `bundle-in-use` while the bundle was
+loaded: the check reads the live loader, and the `tower-host` row it means is neither listed by
+`list_plugins` nor addressable by `set_plugin`. A subsequent `install_bundle` then reported
+`already-installed`. Until #304 records a run that works, do not rely on the snippet below; the state
+and worktree notes after it still hold.
+
 ```text
 plugin_manager({ action: "remove_bundle", target: "dsh-tower" })
 ```

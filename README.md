@@ -90,7 +90,7 @@ dsh plugin --profile web add github:louifinn/dsh-tower
 dsh plugin --profile <profile> add <本仓库的绝对路径>
 ```
 
-Host 插件在 DSH 进程启动时加载，**安装或更新后需重启 DSH**。卸载使用 `remove_bundle`，包名 `dsh-tower`。
+Host 插件在 DSH 进程启动时加载，**安装或更新后需重启 DSH**。卸载使用 `remove_bundle`，包名 `dsh-tower`（**当前未验证**：2.9.12 上插件加载期间会以 `bundle-in-use` 拒绝，见 #304）。
 
 可选的 Web UI 随 npm 包一起发布在 `ui-bundle/`：npm 安装后目标为
 `<profile>/node_modules/dsh-tower/ui-bundle`，源码安装时为目标仓库的 `ui-bundle/` 目录。用

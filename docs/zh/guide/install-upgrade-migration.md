@@ -457,6 +457,11 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 卸载
 
+**2.9.13 未验证此路径。** 在 2.9.12 上，插件加载期间该命令会以 `bundle-in-use` 拒绝：检查读的是
+live loader，而它指向的 `tower-host` 行既不在 `list_plugins` 里，也无法用 `set_plugin` 寻址；随后
+再执行 `install_bundle` 会报 `already-installed`。在 #304 记录可用路径之前，不要依赖下面的片段；
+其后的 state 与 worktree 说明仍然成立。
+
 ```text
 plugin_manager({ action: "remove_bundle", target: "dsh-tower" })
 ```
