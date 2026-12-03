@@ -15,6 +15,7 @@ import { parseCordisPatch } from '../domain/component-surface.js'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { Tower } from '../host/tower.js'
 import { configureRuntime } from '../host/config.js'
+import { SEND_DELIVERY_DEADLINE_MS } from '../tools/send.js'
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -209,6 +210,46 @@ async function deleteRosterRow(tower, agentId) {
     loaded.updatedAt = Date.now()
     await tower.writeState(loaded, held)
   })
+}
+
+function deferred() {
+  let resolve
+  const promise = new Promise((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
+}
+
+/**
+ * #296: wait for a call with real `setImmediate` turns rather than timers, so a
+ * test that mocks `setTimeout` can still fail a call that never settles instead
+ * of hanging the suite. On the pre-fix code the delivery never returned, so this
+ * bound is what turns the regression red.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} ms
+ * @param {string} what
+ * @returns {Promise<T>}
+ */
+async function settleWithin(promise, ms, what) {
+  let settled = null
+  const tracked = promise.then(
+    (value) => {
+      settled = { value }
+    },
+    (error) => {
+      settled = { error }
+    },
+  )
+  const startedAt = Date.now()
+  while (settled === null && Date.now() - startedAt < ms) {
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  if (settled === null) throw new Error(`${what} did not settle within ${ms}ms`)
+  await tracked
+  if ('error' in settled) throw settled.error
+  return settled.value
 }
 
 test('#287/R248 tower_interrupt: quiet delivers the stop without writing the interrupted state', async () => {
@@ -480,6 +521,233 @@ test('tower_send interrupt:true leaves the interrupted worker able to report com
     const tower = await Tower.open(repo)
     const row = (await tower.load()).roster.find((candidate) => candidate.agentId === childId)
     assert.notEqual(row.state, 'interrupted', 'completion must not be refused because of a turn interrupt')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#296 tower_send: a target whose host never answers returns inside the delivery deadline', async (t) => {
+  const { root, repo } = seedRepo('dsh-tower-send-deadline-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    subagents.known.add(childId)
+    const tower = await Tower.open(repo)
+    await setRowState(tower, childId, 'inactive')
+    const started = deferred()
+    const deliver = subagents.sendMessage.bind(subagents)
+    subagents.sendMessage = async (...args) => {
+      await deliver(...args)
+      started.resolve()
+      return new Promise(() => {})
+    }
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const pending = call(tools, 'tower_send', {
+        repoRoot: repo,
+        to: name,
+        subject: 'wake the silent host',
+        body: 'never answers',
+        wake: true,
+      })
+      await started.promise
+      t.mock.timers.tick(SEND_DELIVERY_DEADLINE_MS)
+      const sent = await settleWithin(pending, 3000, 'tower_send with a never-answering target')
+      assert.equal(sent.deliveries.length, 1)
+      const [receipt] = sent.deliveries
+      assert.equal(receipt.target, name)
+      assert.equal(receipt.pushed, false)
+      assert.equal(receipt.interrupted, false)
+      assert.equal(receipt.woke, false, 'a timed-out delivery never claims a wake')
+      assert.equal(receipt.delivered, false)
+      assert.equal(receipt.timedOut, true)
+      assert.match(receipt.reason, /did not answer within 20000 ms/)
+      assert.equal(receipt.details.deadlineMs, SEND_DELIVERY_DEADLINE_MS)
+      assert.equal(receipt.details.phase, 'deliver')
+      assert.equal(typeof receipt.details.waitedMs, 'number')
+
+      // The roster row is untouched: no wake repair happened.
+      const state = await tower.load()
+      const row = state.roster.find((entry) => entry.agentId === childId)
+      assert.equal(row.state, 'inactive')
+      assert.equal(row.wokeAt, undefined)
+
+      // The message stays persisted, and its delivery receipt records the timeout.
+      const message = state.messages.find((entry) => entry.id === sent.message.id)
+      assert.equal(message.delivery.length, 1)
+      assert.equal(message.delivery[0].timedOut, true)
+
+      // Exactly one activity row makes the timeout visible without polling.
+      const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
+      const recorded = activity.filter((line) => line.type === 'send' && line.target === name)
+      assert.equal(recorded.length, 1)
+      assert.equal(recorded[0].phase, 'deliver')
+      assert.equal(recorded[0].outcome, 'timeout')
+      assert.equal(recorded[0].messageId, sent.message.id)
+      assert.equal(recorded[0].deadlineMs, SEND_DELIVERY_DEADLINE_MS)
+    } finally {
+      t.mock.timers.reset()
+    }
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#296 tower_send: a broadcast still delivers the healthy targets after a hung one times out', async (t) => {
+  const { root, repo } = seedRepo('dsh-tower-send-deadline-broadcast-')
+  const { tools, subagents } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [
+        { title: 'Hung case', scope: ['src/**'], tasks: ['work'] },
+        { title: 'Healthy case', scope: ['lib/**'], tasks: ['work'] },
+      ],
+    })
+    const tower = await Tower.open(repo)
+    await tower.recordSpawn({
+      missionId: 'M1', name: 'worker-hung', role: 'worker', agentId: 'agent-hung',
+      parentSessionId: 'tower-agent', cwd: null, branch: null,
+    })
+    await tower.recordSpawn({
+      missionId: 'M2', name: 'worker-healthy', role: 'worker', agentId: 'agent-healthy',
+      parentSessionId: 'tower-agent', cwd: null, branch: null,
+    })
+    await setRowState(tower, 'agent-hung', 'inactive')
+    await setRowState(tower, 'agent-healthy', 'inactive')
+    subagents.known.add('agent-hung')
+    subagents.known.add('agent-healthy')
+    const started = deferred()
+    const deliver = subagents.sendMessage.bind(subagents)
+    subagents.sendMessage = async (...args) => {
+      if (args[1] === 'agent-hung') {
+        await deliver(...args)
+        started.resolve()
+        return new Promise(() => {})
+      }
+      return deliver(...args)
+    }
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const pending = call(tools, 'tower_send', {
+        repoRoot: repo,
+        to: 'all',
+        subject: 'wake both workers',
+        body: 'one host is silent',
+        wake: true,
+      })
+      await started.promise
+      t.mock.timers.tick(SEND_DELIVERY_DEADLINE_MS)
+      const sent = await settleWithin(pending, 3000, 'broadcast tower_send')
+      assert.equal(sent.deliveries.length, 2)
+      const hung = sent.deliveries.find((delivery) => delivery.target === 'worker-hung')
+      const healthy = sent.deliveries.find((delivery) => delivery.target === 'worker-healthy')
+      assert.ok(hung && healthy)
+      assert.equal(hung.timedOut, true)
+      assert.equal(hung.woke, false)
+      assert.equal(hung.delivered, false)
+      assert.equal(healthy.pushed, true, 'a hung target must not stop the broadcast')
+      assert.equal(healthy.woke, true)
+      assert.deepEqual(
+        subagents.sends.map((args) => args[1]),
+        ['agent-hung', 'agent-healthy'],
+        'the loop still reached the second target',
+      )
+
+      const state = await tower.load()
+      const hungRow = state.roster.find((row) => row.agentId === 'agent-hung')
+      const healthyRow = state.roster.find((row) => row.agentId === 'agent-healthy')
+      assert.equal(hungRow.state, 'inactive', 'the timed-out row is not repaired')
+      assert.equal(hungRow.wokeAt, undefined)
+      assert.equal(healthyRow.state, 'active')
+      assert.equal(typeof healthyRow.wokeAt, 'number')
+      const message = state.messages.find((entry) => entry.id === sent.message.id)
+      assert.equal(message.delivery.length, 2)
+      const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 30)
+      assert.equal(activity.filter((line) => line.type === 'send' && line.outcome === 'timeout').length, 1)
+    } finally {
+      t.mock.timers.reset()
+    }
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#296 tower_send: an abort during delivery returns cancelled with phase deliver', async () => {
+  const { root, repo } = seedRepo('dsh-tower-send-deadline-abort-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    subagents.known.add(childId)
+    const tower = await Tower.open(repo)
+    await setRowState(tower, childId, 'inactive')
+    const started = deferred()
+    const deliver = subagents.sendMessage.bind(subagents)
+    subagents.sendMessage = async (...args) => {
+      await deliver(...args)
+      started.resolve()
+      return new Promise(() => {})
+    }
+    const controller = new AbortController()
+    const definition = tools.get('tower_send')
+    const pending = definition.execute(
+      { repoRoot: repo, to: name, subject: 'abandoned wake', body: 'the caller goes away', wake: true },
+      { agent: { id: 'tower-agent' }, signal: controller.signal },
+    )
+    await started.promise
+    controller.abort(new Error('caller went away'))
+    const error = await settleWithin(
+      pending.then(
+        () => null,
+        (caught) => caught,
+      ),
+      3000,
+      'aborted tower_send',
+    )
+    assert.ok(error && typeof error === 'object', 'the abort rejects the call')
+    assert.equal(error.code, 'cancelled')
+    assert.equal(error.details.cancelled, true)
+    assert.equal(error.details.phase, 'deliver')
+    assert.equal(error.details.deadlineMs, SEND_DELIVERY_DEADLINE_MS)
+
+    const state = await tower.load()
+    const row = state.roster.find((entry) => entry.agentId === childId)
+    assert.equal(row.state, 'inactive', 'the roster row is untouched by the aborted delivery')
+    assert.equal(row.wokeAt, undefined)
+    const message = state.messages.find((entry) => entry.subject === 'abandoned wake')
+    assert.deepEqual(message.delivery, [], 'an aborted call records no delivery receipt')
+    const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
+    const recorded = activity.filter((line) => line.type === 'send' && line.target === name)
+    assert.equal(recorded.length, 1)
+    assert.equal(recorded[0].phase, 'deliver')
+    assert.equal(recorded[0].outcome, 'cancelled')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#296 tower_send: the ordinary wake path keeps its receipt and writes no deliver row', async () => {
+  const { root, repo } = seedRepo('dsh-tower-send-deadline-success-')
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name } = await spawnWorker(repo, tools)
+    const sent = await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: name,
+      subject: 'ordinary wake',
+      body: 'answer at once',
+      wake: true,
+    })
+    assert.deepEqual(subagents.order, ['send'])
+    assert.deepEqual(sent.deliveries, [{ target: name, pushed: true, interrupted: false, woke: true }])
+    const tower = await Tower.open(repo)
+    const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
+    assert.equal(
+      activity.filter((line) => line.type === 'send').length,
+      0,
+      'a fast delivery records no deliver activity',
+    )
   } finally {
     removeTemp(root)
   }

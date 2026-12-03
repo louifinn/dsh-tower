@@ -147,6 +147,36 @@ loses to steps that keep going.
   Raising it does not make a catalog that never answers succeed; a fresh spawn no longer reads one
   (#239).
 
+## A wake that does not answer
+
+A `tower_send` delivery to one target is bounded by `SEND_DELIVERY_DEADLINE_MS` (20000 ms, a module
+constant, not a config key) and by the call's cancellation signal. The message is persisted before
+any delivery is attempted, so a target whose host never answers ends the wait for that target instead
+of holding the call: the rest of a broadcast is still delivered, and the target gets a receipt rather
+than a wake claim. The roster row is left exactly as it was.
+
+1. **Read the roster before doing anything else.** `tower_inspect({view:"roster",agent:"worker-m1"})`
+   returns the row, its `liveness` (`catalog`, `verdict`, `lastObservedAgoMs`, `attemptId`) and the
+   newest activity. A `timedOut` receipt with `delivered:false` is unconfirmed, not disproved: the
+   host may still deliver the persisted message after the call returned, so spawning a replacement on
+   the strength of the timeout alone can leave two agents working the same mission. Do not spawn
+   before this read answers.
+2. **Retry the send when the row is live or quiet; replace it only when liveness says gone.** The
+   message already sits in the target's inbox, so a retry adds a second copy and never loses the
+   first. A live or `quiet` row gets a retry (or `tower_interrupt` when its turn is wedged). Only when
+   the same read reports the row `gone`/`retired` and the mission still needs a worker, use
+   `tower_spawn` (or `op:"takeover"` when the old owner must be replaced); the ordinary spawn
+   pre-flight still applies, including the takeover checks.
+3. **What the caller sees.** The timed-out target's receipt is
+   `{target, pushed:false, interrupted:false, woke:false, delivered:false, timedOut:true, reason,
+   details:{deadlineMs, waitedMs, phase:"deliver"}}`. Other targets of a broadcast report as usual.
+   One `type:"send"`, `phase:"deliver"`, `outcome:"timeout"` activity line names the target, message
+   and wait, so the next turn sees the fact without polling the child.
+4. **A cancelled call.** When the caller's signal aborts during delivery, the call returns
+   `[tower:cancelled]` with `details.phase:"deliver"` and writes one `outcome:"cancelled"` activity
+   line; the message stays persisted and no delivery receipt is recorded. Retry from a live turn — see
+   [A call that was cancelled](#a-call-that-was-cancelled-245).
+
 ## A call that was cancelled (#245)
 
 When the Host ends the turn that started a Tower call, it aborts the call's `exec.signal`. Tower
