@@ -16,7 +16,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 import { Tower } from '../host/tower.js'
 import { beginAttempt, recordAttemptDeath } from '../app/attempts.js'
-import { reconcileWokenTurn, recordInterrupt } from '../app/spawn.js'
+import { reconcileWokenTurn, recordInterrupt, recordTurnInterrupt } from '../app/spawn.js'
 import { TURN_HISTORY_LIMIT, closeOpenTurn, openTurn } from '../app/turns.js'
 import { validateState } from '../domain/state.js'
 
@@ -331,6 +331,51 @@ test('closeOpenTurn is idempotent: a second closing write is a no-op', async () 
     const unchanged = await tower.load()
     assert.equal(unchanged.turns[0].closedAt, first)
     assert.equal(unchanged.turns[0].outcome, 'completed', 'the first ending wins')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('an unconfirmed turn stop records the request and leaves the turn open', async () => {
+  const { root, repo, tower } = await seeded()
+  try {
+    await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1', agentId: 'agent-m1' })
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      agentId: 'agent-m1',
+      parentSessionId: 'tower-agent',
+      cwd: null,
+      branch: null,
+    })
+
+    // #287/R248: an unreadable catalog is not proof that the turn stopped, so
+    // tower_send passes unconfirmed and the turn must survive the write.
+    await recordTurnInterrupt(tower, {
+      agentId: 'agent-m1',
+      reason: 'tower_send: interrupt requested on an unknown catalog read',
+      unconfirmed: true,
+    })
+    let state = await tower.load()
+    const row = state.roster.find((entry) => entry.agentId === 'agent-m1')
+    assert.ok(row.turnInterruptedAt >= state.turns[0].openedAt, 'the request is still recorded on the row')
+    assert.equal(state.turns[0].closedAt, null, 'an unconfirmed stop cannot close the turn')
+    assert.equal(openTurnCount(state, 'agent-m1'), 1)
+
+    // A confirmed stop closes exactly once, as an interrupt.
+    await recordTurnInterrupt(tower, { agentId: 'agent-m1', reason: 'tower_send: interrupt applied' })
+    state = await tower.load()
+    assert.notEqual(state.turns[0].closedAt, null, 'a confirmed stop closes the turn')
+    assert.equal(state.turns[0].outcome, 'interrupted')
+    assert.equal(openTurnCount(state, 'agent-m1'), 0)
+    assert.equal(validateState(state, tower.paths.state), state)
+
+    // Idempotent: a second confirmed stop cannot rewrite the recorded ending.
+    const closedAt = state.turns[0].closedAt
+    await recordTurnInterrupt(tower, { agentId: 'agent-m1', reason: 'tower_send: interrupt again' })
+    state = await tower.load()
+    assert.equal(state.turns[0].closedAt, closedAt, 'the recorded ending is unchanged')
   } finally {
     removeTemp(root)
   }
