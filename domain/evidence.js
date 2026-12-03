@@ -244,8 +244,8 @@ function receiptExitCode(entry) {
 
 /**
  * @param {Record<string, any>} entry
- * @param {boolean} [ranNothing] #279: a receipt that claims a pass without a
- *   single executed test cannot be reported as passing evidence.
+ * @param {boolean} [ranNothing] - a receipt that claims a pass without a single
+ *   executed test cannot be reported as passing evidence (Refs #279).
  * @returns {string | null}
  */
 function receiptEvidence(entry, ranNothing = false) {
