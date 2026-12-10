@@ -409,6 +409,14 @@ export interface AttemptRecord {
   message?: string | null
   lastEvent?: string | null
   checkpointId?: string | null
+  /** #265: when the record closed; the same value as `endedAt`. */
+  at?: number | null
+  /** #265: whether spawning a replacement can resume the work. */
+  resumable?: boolean | null
+  /** #265: the concrete recommended next step (what the notification says). */
+  remedy?: string | null
+  /** #265: durable pointer to output the child left behind, when any. */
+  partialOutputRef?: string | null
 }
 
 /** #295: how a turn started. */

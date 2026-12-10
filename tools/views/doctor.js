@@ -1,9 +1,21 @@
 // tower_inspect view: doctor — read-only health check.
 import { SCHEMAS, output } from '../../domain/contracts/outputs.js'
 import { DoctorInput } from '../../domain/contracts/tool-inputs/index.js'
-import { DOCTOR_STATUS } from '../../domain/vocabulary.js'
+import {
+  DOCTOR_STATUS,
+  ROSTER_INACTIVE_STATES,
+  ROSTER_STATE,
+  UNEXPECTED_DEATH_CAUSES,
+} from '../../domain/vocabulary.js'
 import { doctorProjection } from '../../domain/read/views.js'
 import { summarizeOpenReviewNotes } from '../../domain/missions/review.js'
+
+/** #265: the same 24h window `domain/integration/liveness.js` uses. */
+const DEAD_ATTEMPT_WINDOW_MS = 24 * 60 * 60 * 1000
+/** #265: an open attempt younger than this can still be between beginAttempt and reserveRoster. */
+const ATTEMPT_ORPHAN_GRACE_MS = 60_000
+/** Mission statuses in which a dead attempt is settled, not awaiting recovery. */
+const SETTLED_MISSION_STATUSES = Object.freeze(['completed', 'merged', 'abandoned', 'paused'])
 
 /**
  * The config the degraded doctor runs against. The profile layer is used only
@@ -81,6 +93,79 @@ async function withReviewNotes(report, tower) {
 }
 
 /**
+ * #265: "dead without recovery". The existing `dead-attempts` check only warns
+ * while the mission is still `active`; a death now blocks the mission, which is
+ * exactly why a second check is needed: the mission state is honest, but the
+ * work may still have no owner. A dead unexpected attempt is unrecovered when
+ * its mission is not settled and no newer roster row was spawned to replace it.
+ * An open attempt older than the orphan grace with no roster row at all is the
+ * other shape of the same hole.
+ * Pure read, bounded, never fails the report.
+ * @param {any} report
+ * @param {any} tower
+ */
+async function withDeathRecovery(report, tower) {
+  let state
+  try {
+    state = await tower.load()
+  } catch {
+    return report
+  }
+  const now = Date.now()
+  const attempts = Array.isArray(state?.attempts) ? state.attempts : []
+  const roster = Array.isArray(state?.roster) ? state.roster : []
+  const missionById = new Map((state?.missions ?? []).map((mission) => [mission.id, mission]))
+  const dead = attempts.filter((attempt) => {
+    if (attempt.state !== 'ended' || !UNEXPECTED_DEATH_CAUSES.includes(attempt.cause)) return false
+    const at = Number(attempt.at ?? attempt.endedAt ?? 0)
+    if (!Number.isFinite(at) || now - at > DEAD_ATTEMPT_WINDOW_MS) return false
+    const mission = missionById.get(attempt.missionId)
+    if (!mission || SETTLED_MISSION_STATUSES.includes(mission.status)) return false
+    const replaced = roster.some(
+      (row) =>
+        row.missionId === attempt.missionId &&
+        row.name !== attempt.rosterName &&
+        Number(row.spawnedAt ?? 0) > at &&
+        !ROSTER_INACTIVE_STATES.includes(row.state) &&
+        row.state !== ROSTER_STATE.reserved,
+    )
+    return !replaced
+  })
+  const orphans = attempts.filter((attempt) => {
+    if (attempt.state !== 'started') return false
+    if (now - Number(attempt.startedAt ?? now) < ATTEMPT_ORPHAN_GRACE_MS) return false
+    // A reserved row older than the grace still belongs to a spawn that may be
+    // waiting on the provider, so only the absence of any row is an orphan.
+    return !roster.some(
+      (row) =>
+        (attempt.agentId !== null && attempt.agentId !== undefined && row.agentId === attempt.agentId) ||
+        (row.missionId === attempt.missionId && row.name === attempt.rosterName),
+    )
+  })
+  const total = dead.length + orphans.length
+  const row =
+    total === 0
+      ? {
+          id: 'dead-attempts-recovery',
+          status: DOCTOR_STATUS.pass,
+          detail: 'no dead attempt is awaiting recovery',
+        }
+      : {
+          id: 'dead-attempts-recovery',
+          status: DOCTOR_STATUS.warn,
+          detail: `${total} dead or unresolved attempt${total === 1 ? '' : 's'} without recovery (${[...dead, ...orphans]
+            .slice(0, 3)
+            .map((attempt) => `${attempt.rosterName} on ${attempt.missionId}: ${attempt.cause ?? 'open'}`)
+            .join('; ')})`,
+          action: 'spawn a replacement with tower_spawn (the replacement clears the worker-died blocker), clear the blocker after deciding no replacement is needed, or settle the mission with tower_mission status completed/abandoned',
+        }
+  const checks = Array.isArray(report?.checks) ? report.checks : []
+  const anchor = checks.findIndex((entry) => entry?.id === 'dead-attempts')
+  const at = anchor === -1 ? checks.findIndex((entry) => entry?.id === 'state') : anchor
+  return { ...report, checks: at === -1 ? [...checks, row] : [...checks.slice(0, at + 1), row, ...checks.slice(at + 1)] }
+}
+
+/**
  * @param {any} ctx
  * @param {{ define: import('../../types/index.js').DefineTool, openTower: any, createTower: any, resolveRepo: any, runtimeConfig: () => any, resolveTowerConfig: (raw: any) => any, isConfigResolutionError: (error: any) => boolean, runDoctor: any, surface?: () => { tools?: number } }} deps
  */
@@ -99,14 +184,15 @@ export async function runDoctorView(ctx, args, exec, deps) {
       }
       const report = await runDoctor(/** @type {any} */ ({ tower, ctx, agent: exec.agent, surface: deps.surface?.() }))
       const noted = await withReviewNotes(report, tower)
+      const withDeaths = await withDeathRecovery(noted, tower)
       const merged = configError
         ? {
-            ...noted,
+            ...withDeaths,
             ok: false,
             configError,
-            checks: configFailureChecks(noted.checks, configError),
+            checks: configFailureChecks(withDeaths.checks, configError),
           }
-        : noted
+        : withDeaths
       // #211: projections are opt-in; the default report is byte-for-byte the
       // full diagnostic.
       return doctorProjection(merged, { checks: args.checks === true, compact: args.compact === true })

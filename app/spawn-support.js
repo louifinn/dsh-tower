@@ -6,7 +6,7 @@ import { shapeFor } from '../domain/shapes/index.js'
 import { roleBriefingKind, rolePlacement, roleSpawnDiscovery } from '../domain/roles.js'
 import { TowerToolError, classifyError } from '../domain/errors.js'
 import { DEATH_CAUSE, SPAWN_OUTCOME } from '../domain/vocabulary.js'
-import { beginAttempt, deathCauseForError, deathCauseForOutcome, recordAttemptDeath } from './attempts.js'
+import { beginAttempt, deathCauseForError, deathCauseForOutcome, recordDeath } from './attempts.js'
 import { workerBriefing, reviewerBriefing } from './briefing.js'
 import { buildActivationSpec } from './host-contract.js'
 import { cleanupReviewCheckout, removeReviewCheckout } from './reviewCheckout.js'
@@ -311,7 +311,7 @@ export async function provisionRefusalSafe(tower, input) {
 
 /**
  * #265: end the attempt even when the roster outcome write was skipped or threw.
- * `recordAttemptDeath` is idempotent by attemptId, so calling it after a
+ * `recordDeath` is idempotent by attemptId, so calling it after a
  * successful outcome is a no-op; calling it after a swallowed failure is the
  * guarantee that the child's ending still leaves a durable record.
  *
@@ -335,7 +335,7 @@ async function closeAttempt(tower, attempt, cause, message, lastEvent, resume, t
   const raw = /** @type {any} */ (message)?.message ?? message
   const detail = String(raw ?? '').slice(0, 1000)
   try {
-    await recordAttemptDeath(tower, {
+    await recordDeath(tower, {
       attemptId: attempt.attemptId,
       cause,
       message: detail.length > 0 ? detail : undefined,

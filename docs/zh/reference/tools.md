@@ -335,8 +335,13 @@ watchdog 一次只跑一轮（单飞：一轮运行期间到达的调用返回 `
 同类——单条记录形如：
 
 ```json
-{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null}
+{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"at":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null,"resumable":true,"remedy":"wait for the provider to recover, then spawn a replacement; the worktree is kept","partialOutputRef":null}
 ```
+
+记录形状是固定的，而原始账本之外的字段都是可选的，因此更早写下的文档在 schema 版本 5 上仍然
+校验通过：`at` 重复结束时间，`resumable` 说明派生一个替补能否续跑，`remedy` 是通知里重复的
+具体下一步，`partialOutputRef` 指向死掉的子代理留下的产出（没有则为 `null`）。打开的记录不携带
+这些字段。
 
 `tower_spawn` 在预留 roster 行或调用 `startActivation` **之前**先写入 `started` 记录。这个顺序就是
 保证：若进程在这两个窗口中的任何一个死亡，下一个读者仍有一条 started 尝试可分类，而不是一行没有
@@ -350,12 +355,28 @@ inactive 解析为 `report`，被回收的停滞预留解析为 `timeout`）。�
 状态事实。`failed` 行是记账而非观测：激活后的拒绝路径会写下 `failed`，而它启动的子代理可能仍在运行，
 因此权威目录只要仍报告该子代理 `running`，尝试就保持打开，直到子代理真正停止。
 
+词表命名的是死亡本身，而不是导致它的工具。#265 的设计表因此映射到它上面：`report`、`timeout`、
+`quota`、`provider` 与 `unknown` 保留原名；蓄意 **kill** 在激活前是 `cancelled`，对
+`tower_interrupt` 是 `interrupted`（只有 interrupt 写入者可以记录它）；**目录确认**（catalog-confirmed）
+的消失是 `crash` 并带 `code:"catalog-confirmed"`——子代理没有报告，权威目录证明它已不在。任何读者
+都无法归类的死因是 `unknown`，绝不是沉默：它保持打开，把观测写进 `lastEvent`，由下一次权威巡检归类。
+打开的记录不携带结束字段，因此它自身没有 `remedy`——remedy 随归类后的结束一起写入。
+
+非预期结束（`crash`、`timeout`、`quota`、`provider`）不得让 mission 停在 `active` 却没有活着的
+worker。关闭尝试的同一次 state 写入会把 mission 标为 `blocked`，携带 `worker-died` blocker，其文本
+点名 attempt、死因与 remedy——spawn 替补，或明确清除 blocker。mission 若还有另一条活着的 roster 行
+则不动；`report`、`cancelled`（蓄意停止）与 `interrupted` 只结算行而不阻塞。
+`tower_inspect({view:"status",missionId:"M7"})` 按从新到旧投影最近十条尝试（打开或结束）；
+`tower_inspect({view:"doctor"})` 增加 `dead-attempts-recovery` 行：当“死掉的尝试在未结算 mission
+上没有替补”，或“打开的尝试超过 orphan 宽限却完全没有 roster 行”时告警。
+
 死亡只写一次，且只由一个写入者在同一个 state 锁下完成：尝试结束、roster 状态转换（`failed`；蓄意
 停止为 `interrupted`）、恰好一条发给 `tower`、`kind:"agent-died"` 的 `state.messages`，以及一条
 活动记录。消息携带 `attemptId`、`missionId`、死因（已知时附 `code`/`signal`）、子代理能否恢复，
 以及下一步动作；因此 `tower_inbox` 既是通知也是去重凭据：同一个 `attemptId` 第二次上报是空操作，
-绝不会产生第二条消息。账本上限 500 条，只淘汰最老的 **ended** 尝试——`started` 记录是证据，绝不
-驱逐。
+绝不会产生第二条消息。这个保证在被吞掉的错误中依然成立：当 outcome 写入本身抛错时，兜底路径
+仍会记录结束与 mission 转换，因此不可见的错误无法变成不可见的死亡。账本上限 500 条，只淘汰最老的
+**ended** 尝试——`started` 记录是证据，绝不驱逐。
 
 ### 回合账本：每个提交由谁产生（#295）
 
