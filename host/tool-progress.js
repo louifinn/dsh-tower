@@ -17,6 +17,7 @@
 import path from 'node:path'
 import { applyRosterProgress, rosterEntryLive } from '../domain/collab/roster.js'
 import { isWorkerRole } from '../domain/roles.js'
+import { shapeFor } from '../domain/shapes/index.js'
 import { validateState } from '../domain/state.js'
 
 /**
@@ -82,7 +83,7 @@ function progressCwd(row, mission) {
   // its writes would call every long review or survey stalled (#309 R272 F1),
   // so only a worker that owns a build/artifact worktree is sampled.
   if (row?.role !== undefined && !isWorkerRole(row.role)) return null
-  if (mission?.kind === 'survey') return null
+  if (!shapeFor(mission?.kind).fields.worktree) return null
   if (typeof row?.cwd === 'string' && row.cwd.length > 0) return row.cwd
   const worktreePath = mission?.worktree?.path
   return typeof worktreePath === 'string' && worktreePath.length > 0 ? worktreePath : null
