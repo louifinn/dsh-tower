@@ -12,6 +12,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
+import { rebaseWaived } from '../domain/gate.js'
+import { rebaseVanished } from '../domain/integration/rebase.js'
 
 const HEX = /^[0-9a-f]{40}$/
 const CONFLICT_NOTE = /rebase conflict onto/
@@ -419,6 +421,110 @@ test('the M222 shape: a blocked mission with no record reports externalTip with 
   }
 })
 
+
+test('#311 R274: a conflict-resolved rebase never waives re-review', async () => {
+  const ctx = await missionFixture('dsh-tower-rebase-continue-waiver-', { reviewed: true })
+  try {
+    conflictingBase(ctx.repo)
+    const baseTip = git(ctx.repo, ['rev-parse', 'HEAD'])
+    const conflict = await ctx.tower.rebase({ missionId: 'M1', activity: {} })
+    assert.equal(conflict.status, 'conflict')
+    startHandRebase(ctx.wt, baseTip)
+    finishHandRebase(ctx.wt)
+
+    const continued = await ctx.tower.rebase({ missionId: 'M1', continue: true, activity: {} })
+    assert.equal(continued.status, 'continued')
+    assert.equal(continued.reviewWaived, false, 'a hand-resolved replay changed code after the review')
+
+    const state = await ctx.tower.load()
+    const mission = state.missions[0]
+    assert.equal(mission.rebase.conflictResolved, true)
+    const review = state.reviews.filter((row) => row.missionId === 'M1').at(-1)
+    assert.equal(review.reviewedCommit, conflict.oldTip)
+    assert.equal(rebaseWaived(mission, review), false, 'the stale-tip gate still demands a new review')
+    assert.match(mission.notes.at(-1), /a new review is required/)
+    assert.doesNotMatch(mission.notes.at(-1), /conflict-free/)
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+test('#311 R274: a record the branch merely advanced past rebases instead of reporting externalTip', async () => {
+  const ctx = await missionFixture('dsh-tower-rebase-diverged-', { reviewed: true })
+  try {
+    const recordedTip = git(ctx.wt, ['rev-parse', 'HEAD'])
+    fs.writeFileSync(path.join(ctx.wt, 'src', 'b.txt'), 'advanced\n')
+    git(ctx.wt, ['add', '-A'])
+    git(ctx.wt, ['commit', '-m', 'advance the branch'])
+    advanceBase(ctx.repo)
+
+    const result = await ctx.tower.rebase({ missionId: 'M1', activity: {} })
+    assert.equal(result.ok, true)
+    assert.equal('externalTip' in result, false, 'a proper advance is not an outside move')
+    assert.notEqual(result.newTip, recordedTip, 'the branch was really rebased')
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+test('#311 R274: a continue whose rebase vanished is refused instead of recording an empty conflict', async () => {
+  const ctx = await missionFixture('dsh-tower-rebase-continue-vanished-')
+  try {
+    conflictingBase(ctx.repo)
+    const baseTip = git(ctx.repo, ['rev-parse', 'HEAD'])
+    const conflict = await ctx.tower.rebase({ missionId: 'M1', activity: {} })
+    assert.equal(conflict.status, 'conflict')
+    startHandRebase(ctx.wt, baseTip)
+    const gitDir = git(ctx.wt, ['rev-parse', '--absolute-git-dir'])
+    for (const name of ['rebase-merge', 'rebase-apply']) {
+      fs.rmSync(path.join(gitDir, name), { recursive: true, force: true })
+    }
+    assert.equal(git(ctx.wt, ['rev-parse', '--abbrev-ref', 'HEAD']), 'HEAD', 'HEAD stays detached')
+
+    await assert.rejects(
+      () => ctx.tower.rebase({ missionId: 'M1', continue: true, activity: {} }),
+      (error) => {
+        assert.equal(error.code, 'invalid-transition')
+        assert.match(error.message, /has not moved/)
+        return true
+      },
+    )
+    const state = await ctx.tower.load()
+    assert.equal(state.missions[0].rebase.newTip, null, 'no empty conflict was recorded')
+    assert.deepEqual(state.missions[0].rebase.conflict.paths, ['src/a.txt'])
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
+
+test('#311 R274: the vanished-rebase predicate accepts both git spellings', () => {
+  assert.equal(rebaseVanished('fatal: no rebase in progress'), true)
+  assert.equal(rebaseVanished('fatal: No rebase in progress?'), true)
+  assert.equal(rebaseVanished('error: could not apply abc123; CONFLICT (content): merge conflict in src/a.txt'), false)
+})
+
+test('#311 R275: a proper-ancestor record with the base contained reports externalTip, never alreadyUpToDate', async () => {
+  const ctx = await missionFixture('dsh-tower-rebase-advanced-contained-', { reviewed: true })
+  try {
+    const recordedTip = git(ctx.wt, ['rev-parse', 'HEAD'])
+    fs.writeFileSync(path.join(ctx.wt, 'src', 'b.txt'), 'advanced\n')
+    git(ctx.wt, ['add', '-A'])
+    git(ctx.wt, ['commit', '-m', 'advance the branch'])
+    const advancedTip = git(ctx.wt, ['rev-parse', 'HEAD'])
+
+    const result = await ctx.tower.rebase({ missionId: 'M1', activity: {} })
+    assert.equal(result.ok, true)
+    assert.equal(result.status, 'externalTip')
+    assert.equal(result.externalTip, true)
+    assert.equal(result.needsRebase, false, 'the base is already contained')
+    assert.equal('alreadyUpToDate' in result, false, 'an advanced tip is still an outside move')
+    assert.equal(result.recordedTip, recordedTip)
+    assert.equal(result.actualTip, advancedTip)
+    assert.match(result.hint, /adoptTip/)
+  } finally {
+    removeTemp(ctx.root)
+  }
+})
 test('two modes in one call are refused as invalid-argument', async () => {
   const ctx = await missionFixture('dsh-tower-rebase-modes-')
   try {

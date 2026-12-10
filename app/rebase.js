@@ -19,6 +19,8 @@ import {
   alreadyMergedRebaseResult, alreadyUpToDateResult, ambiguousRebaseIntentMessage, buildRebaseIntent,
   classifyRebaseIntent, clearedRebaseIntentActivityText, dirtyWorktreeResult, isRebaseConflictBlocker,
   malformedRebaseIntent, rebaseActivityText, rebaseConflictNote, rebaseConflictResult,
+  rebaseContinuedNote,
+  rebaseVanished,
   rebaseReconcileActivityText, rebaseReconcileNote, rebaseSuccessNote, rebaseSuccessResult,
   rebaseTipsMoved, rebaseTipsMovedDetail, STALE_ACT, STALE_PREPARE, shortTip, workerBusyResult,
 } from '../domain/integration/rebase.js'
@@ -395,7 +397,7 @@ async function continueRebase(tower, prepared, input) {
         // The rebase finished between the read and the command: judge the
         // branch like an outside finish instead of reporting a conflict that
         // does not exist.
-        if (!/no rebase in progress/.test(detail)) {
+        if (!rebaseVanished(detail)) {
           return {
             phase: 'conflict',
             conflict: await readConflictFacts(tower, worktree.path),
@@ -471,9 +473,11 @@ async function continueRebase(tower, prepared, input) {
       })
     }
     const { newTip, baseTip } = outcome
-    mission.rebase = { at: now, oldTip: record.oldTip, newTip, baseTip }
+    // #311: the replay stopped on a conflict, so the resolution changed code
+    // after the review. The record says so and the waiver below stays false.
+    mission.rebase = { at: now, oldTip: record.oldTip, newTip, baseTip, conflictResolved: true }
     resolveBlockers(mission, isRebaseConflictBlocker, now)
-    mission.notes.push(rebaseSuccessNote({ oldTip: record.oldTip, newTip, baseTip }))
+    mission.notes.push(rebaseContinuedNote({ oldTip: record.oldTip, newTip, baseTip }))
     mission.updatedAt = now
     state.revision += 1
     state.updatedAt = now
@@ -485,7 +489,6 @@ async function continueRebase(tower, prepared, input) {
       missionId: mission.id,
       text: `continued a conflicted rebase ${shortTip(record.oldTip)} -> ${shortTip(newTip)} onto ${shortTip(baseTip)}`,
     })
-    const reviewed = latestReview(reviewsForBranch(state.reviews, mission.worktree.branch))
     return {
       ok: true,
       status: 'continued',
@@ -494,7 +497,9 @@ async function continueRebase(tower, prepared, input) {
       oldTip: record.oldTip,
       newTip,
       baseTip,
-      reviewWaived: Boolean(reviewed && reviewed.reviewedCommit === record.oldTip),
+      // A hand-resolved replay never waives re-review, whatever the review says.
+      reviewWaived: false,
+      conflictResolved: true,
     }
   }, { signal: input.signal, tool: 'tower_rebase', phase: 'state-lock' })
 }

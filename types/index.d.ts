@@ -221,6 +221,8 @@ export interface RebaseRecord {
   newTip?: string | null
   baseTip?: string
   conflict?: RebaseConflict | null
+  /** #311: the replay stopped on a conflict and was finished by hand. */
+  conflictResolved?: boolean | null
 }
 
 /** Evidence a survey may record when it completes (optional). */

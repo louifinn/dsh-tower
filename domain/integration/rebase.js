@@ -76,6 +76,16 @@ export function alreadyUpToDateResult({ oldTip, baseTip }) {
  * @param {string} input.currentBase
  * @returns {boolean}
  */
+/**
+ * #311 R274: git prints this failure as "No rebase in progress?" on some
+ * versions and "no rebase in progress" on others; only the words are stable.
+ * @param {unknown} detail
+ * @returns {boolean}
+ */
+export function rebaseVanished(detail) {
+  return /no rebase in progress/i.test(String(detail ?? ''))
+}
+
 export function rebaseTipsMoved({ oldTip, baseTip, currentTip, currentBase }) {
   return currentTip !== oldTip || currentBase !== baseTip
 }
@@ -210,6 +220,16 @@ export function rebaseSuccessResult({ oldTip, newTip, baseTip }) {
  */
 export function rebaseSuccessNote({ oldTip, newTip, baseTip }) {
   return `rebased ${shortTip(oldTip)} -> ${shortTip(newTip)} onto ${shortTip(baseTip)}; conflict-free rebase waives re-review`
+}
+
+/**
+ * #311: a replay that stopped on a conflict was finished by hand, so the code
+ * changed after the review and the conflict-free waiver must not apply.
+ * @param {{ oldTip: string, newTip: string, baseTip: string }} input
+ * @returns {string}
+ */
+export function rebaseContinuedNote({ oldTip, newTip, baseTip }) {
+  return `rebased ${shortTip(oldTip)} -> ${shortTip(newTip)} onto ${shortTip(baseTip)} after resolving conflicts by hand; a new review is required`
 }
 
 /**
