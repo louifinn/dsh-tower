@@ -409,8 +409,15 @@ It is an optional top-level array — no schema-version bump, like `baseCommit` 
 and one record is:
 
 ```json
-{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null}
+{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"at":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null,"resumable":true,"remedy":"wait for the provider to recover, then re-spawn the same name; the worktree is kept","partialOutputRef":null}
 ```
+
+The record shape is fixed, and every field beyond the original ledger is optional,
+so a document written before them still validates on schema version 5: `at` repeats
+the ending time, `resumable` says whether re-spawning the same name can resume the
+work, `remedy` is the concrete next step the notification repeats, and
+`partialOutputRef` is a durable pointer to output the dead child left behind (`null`
+when none). An open record carries none of them.
 
 `tower_spawn` writes the `started` record **before** it reserves the row or calls
 `startActivation`. That ordering is the guarantee: if the process dies in either
@@ -432,6 +439,26 @@ path writes `failed` while the child it started may still be running, so an
 authoritative catalog that still reports that child `running` keeps the attempt
 open until the child stops.
 
+The vocabulary names the death, not the tool that caused it. #265's design table
+therefore maps onto it: `report`, `timeout`, `quota`, `provider` and `unknown` keep
+their names; a deliberate **kill** is `cancelled` before activation and
+`interrupted` for `tower_interrupt` (only the interrupt writer may record it); and
+a **catalog-confirmed** disappearance is `crash` with `code:"catalog-confirmed"` —
+the child did not report, an authoritative catalog proved it is gone. A cause no
+reader can classify is `unknown`, never silence, and it stays open with a remedy.
+
+An unexpected ending (`crash`, `timeout`, `quota`, `provider`) must not leave its
+mission `active` with no live worker. The same state write that closes the attempt
+marks the mission `blocked` with the `worker-died` blocker, whose text names the
+attempt, the cause and the remedy — spawn a replacement, or clear the blocker
+deliberately. A mission with another live roster row is left alone; `report`,
+`cancelled` (a deliberate stop) and `interrupted` settle the row without blocking.
+`tower_inspect({view:"status",missionId:"M7"})` projects the last ten attempts,
+open or ended, newest first; `tower_inspect({view:"doctor"})` adds the
+`dead-attempts-recovery` row, which warns while a dead attempt has no replacement
+on a mission that is not settled, and an open attempt older than the orphan grace
+with no roster row at all.
+
 A death is written once, under one state lock, by one writer: the attempt's end,
 the roster transition (`failed`, or `interrupted` for a deliberate stop), exactly
 one `state.messages` entry addressed to `tower` with `kind:"agent-died"` and one
@@ -439,8 +466,11 @@ activity line. The message carries the `attemptId`, `missionId`, `cause` (with
 `code`/`signal` when known), whether the child can be resumed, and the next
 action, so `tower_inbox` is the notification and the deduplication record at
 once: reporting the same `attemptId` a second time is a no-op, never a second
-message. The ledger is capped at 500 records and prunes the oldest **ended**
-attempt only — a `started` record is evidence, so it is never evicted.
+message. The guarantee survives a swallowed error: when the outcome write itself
+throws, the fallback still records the ending and the mission transition, so an
+invisible error cannot become an invisible death. The ledger is capped at 500
+records and prunes the oldest **ended** attempt only — a `started` record is
+evidence, so it is never evicted.
 
 ### The turn ledger: who produced a commit (#295)
 

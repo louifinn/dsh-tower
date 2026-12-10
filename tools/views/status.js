@@ -31,6 +31,8 @@ const STATUS_PAGE_LIMIT_DEFAULT = 20
 const STATUS_PAGE_LIMIT_MAX = 100
 /** #295: how many turn records one mission-detail read carries. */
 const STATUS_TURN_LIMIT = 3
+/** #265: how many attempt/death records one mission-detail read carries. */
+const STATUS_ATTEMPT_LIMIT = 10
 
 /**
  * #233: the one place the status page size is decided. The effective value is
@@ -352,7 +354,32 @@ export async function runStatusView(ctx, args, exec, deps) {
           tip: turn.tip ?? null,
           promptedBy: turn.promptedBy ?? null,
         }))
-        let enrichedDetail = detail ? { ...detail, turns } : detail
+        // #265: the death history next to the turns. Newest first and bounded,
+        // so a mission whose children died repeatedly still yields a cheap read:
+        // one record per ending, with the cause, the remedy and whether the
+        // work can be resumed from the same name.
+        const attempts = (Array.isArray(statusState.attempts) ? statusState.attempts : [])
+          .filter((attempt) => attempt.missionId === args.missionId)
+          .sort((left, right) => Number(right.startedAt ?? 0) - Number(left.startedAt ?? 0))
+          .slice(0, STATUS_ATTEMPT_LIMIT)
+          .map((attempt) => ({
+            attemptId: attempt.attemptId,
+            agentId: attempt.agentId ?? null,
+            rosterName: attempt.rosterName,
+            startedAt: attempt.startedAt,
+            endedAt: attempt.endedAt ?? null,
+            at: attempt.at ?? attempt.endedAt ?? null,
+            state: attempt.state ?? null,
+            cause: attempt.cause ?? null,
+            code: attempt.code ?? null,
+            signal: attempt.signal ?? null,
+            message: attempt.message ?? null,
+            lastEvent: attempt.lastEvent ?? null,
+            resumable: attempt.resumable ?? null,
+            remedy: attempt.remedy ?? null,
+            partialOutputRef: attempt.partialOutputRef ?? null,
+          }))
+        let enrichedDetail = detail ? { ...detail, turns, attempts } : detail
         if (detail?.mission && Object.keys(diagnostics).length > 0) {
           enrichedDetail = { ...enrichedDetail, mission: { ...detail.mission, ...diagnostics } }
         }
