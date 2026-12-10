@@ -53,6 +53,29 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.9.12 → 2.9.13 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
+  不需要任何配置或状态迁移。升级后的 state 可能新增一个 `turns` 数组（回合账本）；它是增量可选字段，
+  2.9.13 之前写下的状态可直接加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，卸载路径仍未验证（#304），
+  需要重启（或重装插件）才能加载新 bundle。
+  - **preflight 有自己的预算，可能返回 `partial`（#301）。** `tower_inspect` 的 preflight 最多花 60 秒，
+    之后返回 `status:"partial"`、`unfinished` 中未完成的检查以及一条 `hint`，而不是在宿主的 120 秒调用
+    上限处被杀掉、什么都不返回。传 `plan:false` 可跳过解析计划，或等慢检查结束后重跑；partial 明确不是
+    clean 判定。工具声明的超时从 120 秒降到 90 秒，让部分结果先于宿主的强杀返回。
+  - **发送有投递上限（#296）。** `tower_send` 最多等 20 秒让接收方的 Host 接收消息，超时返回带
+    `timedOut:true` 的诚实回执：消息仍持久化在收件箱，roster 行不被修补，也不声称唤醒成功；本次发送
+    照常记入活动日志，消息会在接收方的下一个回合投递。
+  - **回合账本成为持久记录（#295）。** `tower_spawn` 开一个回合，每次成功唤醒各开一个；
+    `tower_complete` 关闭它完成的回合，`tower_send` 的显式中断关闭它停止的回合；`tower_inspect` 的
+    mission 详情显示最近三个。账本有上限，并保留仍打开的回合作为证据，不需要 schema 变更。
+  - **零测试运行不再算通过（#279）。** 测试类命令退出码为 0 却没有执行任何测试时，`tower_test` 与
+    `tower_verify` 把 test 类检查记为 `ok:false`、`inconclusive:true`，`reason` 以 “no tests ran” 开头；
+    保留退出码与输出尾部。TypeScript 与文档类检查不受影响。
+  - **收件箱为直接消息持久化确认时间（#253）。** `tower_inbox` 在一次锁写中为整批消息的每个读者持久化
+    真正的 `ackAt`；第二次 `include_read` 读到同一时间戳且 `unreadRemaining` 为 0。返回值新增
+    `counts:{pending,deadLetter,total}`；目标行已 retired/failed/missing/interrupted 且没有 live 替代者的
+    直接消息标记为 `deadLetter`。广播只按读者记入 `readBy`/`readAt`：`tower_inbox` 只确认直接消息，
+    广播携带 `ackAt: null`，没有确认时间。
+  - **卸载路径仍未验证（#304）。** 只有在加载中的 Host 释放 bundle 后才可移除；参见[卸载](#卸载)。
 - **2.9.11 → 2.9.12 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   不需要任何配置或状态迁移。升级后的 state 可能新增一个可选的 `attempts` 数组（尝试账本）；它是增量
   可选字段，与本次发布读取的 roster 字段一样。Host 下限仍是 `0.2.2-rc.5`；需要重启（或重装插件）才能

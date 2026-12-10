@@ -4,6 +4,40 @@
 
 ## 未发布（Unreleased）
 
+## 2.9.13（2026-12-10）
+
+### 新增
+
+- **preflight 有自己的 60 秒预算（#301）**：`tower_inspect` 的 preflight 视图用尽预算时返回
+  `status:"partial"`、`unfinished` 与一条 `hint`，而不是被宿主 120 秒上限杀掉、什么都不返回；
+  只关心阻塞项时可用 `plan:false` 跳过解析计划。
+- **每次 `tower_send` 投递都有 20 秒上限（#296）**：超时返回 `timedOut:true` 的诚实回执——消息仍在
+  收件箱、roster 行不被修补、也不声称唤醒成功——并写一条 `send` 活动行。
+- **升级 profile 有了脚本（#298）**：`npm run upgrade:profile -- --profile <dir> --version <x.y.z>
+  [--apply]` 默认只打印五步；`--apply` 才备份、改两份 profile 文件、运行 `pnpm install` 并核对
+  安装版本。
+- **回合（turn）成为持久记录（#295）**：spawn 与每次成功唤醒各开一条，`tower_complete` 关闭它完成的
+  回合，`tower_send` 的显式中断关闭它停止的回合，`tower_inspect` 的 mission 详情显示最近三条。
+
+### 变更
+
+- **`tower_inbox` 为每个读者持久化真正的 `ackAt`（#253）**：一次锁写整批，第二次 `include_read`
+  读到同一个时间戳且 `unreadRemaining` 为 0；返回值新增
+  `counts:{pending,deadLetter,total}`，目标代理已 retired/failed/missing/interrupted 且无替代者的直接
+  消息标记为 `deadLetter`。广播只按读者记入 `readBy`/`readAt`，不携带确认时间。
+- **`tower_inspect` 声明的超时从 120 秒降到 90 秒（#301）**：低于宿主预算，让内部的部分结果先于
+  宿主的强杀返回。
+- **零测试运行不再算通过（#279）**：测试类命令退出码为 0 但一个测试都没执行时，`tower_test` 与
+  `tower_verify` 的 test 类检查记为 `ok:false`、`inconclusive:true`、`reason:"no tests ran…"`，保留
+  退出码与输出尾部；`tsc`/文档类检查不受影响。
+
+### 修复
+
+- **超时回执保留已记录的回合中断（#296 R256）**：`timedOut:true` 的回执保留它已经记录的 turn 停止，
+  并报告真实的 `elapsedMs`。
+- **卸载段标注为当前未验证（F165 / #304）**：文档不再把 `remove_bundle` 写成可用路径，并指向 #304。
+- **合并的 deadline 说明改为“一个窗口与两次 state 锁等待”**（F155）。
+
 ## 2.9.12（2026-12-02）
 
 ### 新增

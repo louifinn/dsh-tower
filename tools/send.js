@@ -11,7 +11,6 @@ const TOOL = 'tower_send'
 const PHASE = 'deliver'
 const DELIVERED = Symbol('delivered')
 const DEADLINE = Symbol('deadline')
-
 const cancelledDelivery = (reason, waitedMs, startedAt) => cancelledError({
   tool: TOOL, phase: PHASE, reason, startedAt,
   message: `tower_send was cancelled in phase deliver after ${waitedMs}ms; the message stays persisted in the inbox and no delivery receipt was recorded`,
