@@ -84,6 +84,12 @@ refuses that version as `already-installed`.
     replacement is marked `deadLetter`. A broadcast is recorded per reader in `readBy`/`readAt` only:
     `tower_inbox` acknowledges direct messages only, so a broadcast carries `ackAt: null` and no
     acknowledgement time.
+  - **The profile upgrade has a command (#298).** `npm run upgrade:profile -- --profile <profile-dir>
+    --version 2.9.13` prints the five steps and changes nothing; add `--apply` to back up both files,
+    edit them, run `pnpm install --prefer-offline` and verify the installed version. The script ships
+    inside 2.9.13, so the first upgrade can run the copy that arrived with the package:
+    `node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir>
+    --version 2.9.13 --apply`.
   - **The uninstall path is still unverified (#304).** Remove the bundle only after the loaded Host
     releases it; see [Uninstall](#uninstall).
 - **2.9.11 → 2.9.12 — patch release, no migration required**: the state schema stays v5 and the config

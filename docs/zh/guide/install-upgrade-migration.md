@@ -75,6 +75,12 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     `counts:{pending,deadLetter,total}`；目标行已 retired/failed/missing/interrupted 且没有 live 替代者的
     直接消息标记为 `deadLetter`。广播只按读者记入 `readBy`/`readAt`：`tower_inbox` 只确认直接消息，
     广播携带 `ackAt: null`，没有确认时间。
+  - **升级 profile 有了命令（#298）。** `npm run upgrade:profile -- --profile <profile-dir>
+    --version 2.9.13` 只打印五个步骤，不写任何字节；加 `--apply` 才会备份两份文件、改写依赖、
+    执行 `pnpm install --prefer-offline` 并核对安装版本。脚本随 2.9.13 发布，因此第一次升级可以
+    直接运行随包带来的副本：
+    `node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir>
+    --version 2.9.13 --apply`。
   - **卸载路径仍未验证（#304）。** 只有在加载中的 Host 释放 bundle 后才可移除；参见[卸载](#卸载)。
 - **2.9.11 → 2.9.12 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   不需要任何配置或状态迁移。升级后的 state 可能新增一个可选的 `attempts` 数组（尝试账本）；它是增量
