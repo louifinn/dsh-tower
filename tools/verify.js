@@ -147,6 +147,9 @@ export function registerVerifyTool(ctx, deps) {
             ...(result.files ? { files: result.files } : {}),
             ...(result.kind === 'shards' ? { batch: result.batch ?? 1 } : {}),
             ...(result.status === 'passed' ? {} : { error: result.summary }),
+            // #279: an inconclusive run is persisted as such: `ok` stays false
+            // and the reason travels with the receipt instead of being lost.
+            ...(result.status === 'inconclusive' ? { inconclusive: true, reason: result.summary } : {}),
           },
         })
         checksOut.push({
@@ -158,6 +161,7 @@ export function registerVerifyTool(ctx, deps) {
           durationMs: result.durationMs,
           summary: result.summary,
           truncated: result.truncated,
+          ...(result.status === 'inconclusive' ? { inconclusive: true, reason: result.summary } : {}),
           runId: stored.id,
         })
       }

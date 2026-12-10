@@ -67,6 +67,7 @@ app/teardown-pool.js
 app/teardown.js
 app/tower-paths.js
 app/tower.js
+app/turns.js
 client.js
 cordis.patch.yml
 docs/README.md
@@ -323,6 +324,7 @@ scripts/surface-baseline.mjs
 scripts/types-coverage.mjs
 scripts/types-strict-manifest.txt
 scripts/types-strict.mjs
+scripts/upgrade-profile.mjs
 skills.js
 skills/tower-recovery.md
 skills/tower-review.md

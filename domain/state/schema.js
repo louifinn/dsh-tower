@@ -156,6 +156,11 @@ const MessageSchema = Type.Object(
     id: Type.String(),
     to: Type.String(),
     readBy: Type.Array(Type.Unknown()),
+    // #253: the durable acknowledgement — one timestamp per reader, written by
+    // the read that returned the message, so it no longer exists only as a
+    // display-time derivation from `readAt`. Optional: a legacy document has
+    // none and the next read backfills it.
+    ackAt: Type.Optional(Type.Object({}, { additionalProperties: Type.Number() })),
   },
   optional,
 )
@@ -179,6 +184,32 @@ const AttemptSchema = Type.Object(
     message: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     lastEvent: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     checkpointId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  },
+  optional,
+)
+
+// #295: the two ways a turn can start and the four ways it can end. Kept here
+// next to the record shape so the schema, semantics and app/turns.js share one
+// vocabulary; these are state values, not tool input or error codes.
+export const TURN_REASONS = Object.freeze(['spawn', 'wake'])
+export const TURN_OUTCOMES = Object.freeze(['completed', 'interrupted', 'died', 'cancelled'])
+
+// #295: one durable record per turn. Optional at the root (like `attempts`), so
+// a legacy document simply has no ledger and the next writer creates it: no
+// schema-version bump, no migration. `closedAt`/`outcome` stay null while the
+// turn is open; rosterName/tip/promptedBy are best effort.
+const TurnSchema = Type.Object(
+  {
+    id: Type.String(),
+    missionId: Type.String(),
+    agentId: Type.String(),
+    rosterName: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    reason: Type.String(),
+    openedAt: Type.Number(),
+    closedAt: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+    outcome: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    tip: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    promptedBy: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   },
   optional,
 )
@@ -212,6 +243,7 @@ export const StateSchema = Type.Object(
     findings: Type.Optional(Type.Array(FindingSchema)),
     messages: Type.Optional(Type.Array(MessageSchema)),
     attempts: Type.Optional(Type.Array(AttemptSchema)),
+    turns: Type.Optional(Type.Array(TurnSchema)),
     batches: Type.Optional(Type.Array(Type.Unknown())),
     legacySnapshots: Type.Optional(Type.Array(Type.Unknown())),
     legacyMaps: Type.Optional(Type.Array(Type.Unknown())),
@@ -382,6 +414,24 @@ function firstShapeMessage(state, where) {
       }
       if (typeof attempt.startedAt !== 'number') return `attempt ${attempt.attemptId} has no startedAt${where}`
       if (typeof attempt.state !== 'string') return `invalid attempt entry${where}`
+    }
+  }
+  // #295: the turn ledger gets the same legacy-shaped diagnostic as the attempt
+  // ledger, so a corrupt document names the collection instead of the generic
+  // "does not match the state schema" fallback.
+  if (state.turns !== undefined) {
+    if (!Array.isArray(state.turns)) return `tower state turns is not an array${where}`
+    for (const turn of state.turns) {
+      if (
+        !isPlainObject(turn) ||
+        typeof turn.id !== 'string' ||
+        typeof turn.missionId !== 'string' ||
+        typeof turn.agentId !== 'string'
+      ) {
+        return `invalid turn entry${where}`
+      }
+      if (typeof turn.openedAt !== 'number') return `turn ${turn.id} has no openedAt${where}`
+      if (typeof turn.reason !== 'string') return `invalid turn entry${where}`
     }
   }
   if (state.findings !== undefined) {

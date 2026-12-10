@@ -13,6 +13,7 @@ import { killProcessTree } from './process-tree.js'
 import { fs } from './store-fs.js'
 import { testProcessEnv } from './tests.js'
 import { spawn } from './vcs-git.js'
+import { executedTestCount, testRunVerdict } from '../domain/evidence.js'
 
 const OUTPUT_CAP = 64 * 1024
 const SHARD_SIZE = 25
@@ -180,6 +181,35 @@ function baseResult(check, command, extra) {
 /** The summary a check reports when the caller cancelled it. */
 const CANCELLED_CHECK_SUMMARY = 'cancelled by the caller before the check finished'
 
+/**
+ * #279: the verdict of a test-class run, from the runner's own summary. A zero
+ * exit that executed no test is `inconclusive`, never `passed`; tsc and other
+ * non-test checks keep the exit-code rule.
+ * @param {{ exitCode: number | null, stdout: string }} run
+ */
+export function testRunStatus(run) {
+  if (testRunVerdict({ exitCode: run.exitCode, executed: executedTestCount(run.stdout) }).inconclusive) {
+    return 'inconclusive'
+  }
+  return run.exitCode === 0 ? 'passed' : 'failed'
+}
+
+/**
+ * The summary for a test-class run. An inconclusive run would otherwise read
+ * `0 passed`, which is exactly the false positive #279 reports; the runner's
+ * output tail says what actually happened.
+ * @param {any} run
+ * @param {number} timeoutMs
+ */
+export function testSummary(run, timeoutMs) {
+  const verdict = testRunVerdict({ exitCode: run.exitCode, executed: executedTestCount(run.stdout) })
+  if (!run.aborted && !run.timedOut && !run.spawnError && verdict.inconclusive) {
+    const detail = lastLine(run.stderr) || lastLine(run.stdout)
+    return `${verdict.reason}${detail ? `: ${detail}` : ''}${run.truncated ? ' [output truncated]' : ''}`
+  }
+  return summarize({ ...run, timeoutMs })
+}
+
 async function runTests(check, { worktreePath, timeoutMs, signal }) {
   const missing = check.files.filter((file) => !fs.existsSync(path.join(worktreePath, file)))
   const command = `node --test ${check.files.join(' ')}`
@@ -196,12 +226,12 @@ async function runTests(check, { worktreePath, timeoutMs, signal }) {
     timeoutMs,
     signal,
   })
-  const status = run.aborted ? 'cancelled' : run.timedOut ? 'timeout' : run.spawnError ? 'error' : run.exitCode === 0 ? 'passed' : 'failed'
+  const status = run.aborted ? 'cancelled' : run.timedOut ? 'timeout' : run.spawnError ? 'error' : testRunStatus(run)
   return baseResult(check.label, command, {
     status,
     exitCode: run.exitCode,
     durationMs: run.durationMs,
-    summary: run.aborted ? CANCELLED_CHECK_SUMMARY : summarize({ ...run, timeoutMs }),
+    summary: run.aborted ? CANCELLED_CHECK_SUMMARY : testSummary(run, timeoutMs),
     truncated: run.truncated,
   })
 }
@@ -256,14 +286,14 @@ async function runShard(check, { worktreePath, timeoutMs, signal }) {
     timeoutMs,
     signal,
   })
-  const status = run.aborted ? 'cancelled' : run.timedOut ? 'timeout' : run.spawnError ? 'error' : run.exitCode === 0 ? 'passed' : 'failed'
+  const status = run.aborted ? 'cancelled' : run.timedOut ? 'timeout' : run.spawnError ? 'error' : testRunStatus(run)
   return baseResult(label, command, {
     status,
     exitCode: run.exitCode,
     durationMs: run.durationMs,
     summary: run.aborted
       ? CANCELLED_CHECK_SUMMARY
-      : `shard batch ${batch}/${batches.length} of at most ${SHARD_SIZE} files: ${summarize({ ...run, timeoutMs })}`,
+      : `shard batch ${batch}/${batches.length} of at most ${SHARD_SIZE} files: ${testSummary(run, timeoutMs)}`,
     truncated: run.truncated,
   })
 }

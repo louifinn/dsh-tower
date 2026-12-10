@@ -229,6 +229,20 @@ test('key structural and semantic failures keep historical state-corrupt message
       { ...base, messages: [{ ...base.messages[0] }, { ...base.messages[0] }] },
       'duplicate message id msg-1 at state.json',
     ],
+    // #253: the acknowledgement is a per-reader time map, so a scalar or an
+    // empty reader name must be corrupt rather than silently unread. A wrong
+    // value type is caught by the declarative schema; the semantics pass owns
+    // the reader-key rule the schema cannot express.
+    [
+      'ackAt record',
+      { ...base, messages: [{ ...base.messages[0], ackAt: 7 }] },
+      'tower state does not match the state schema at state.json',
+    ],
+    [
+      'ackAt entry',
+      { ...base, messages: [{ ...base.messages[0], ackAt: { '': 5 } }] },
+      'message msg-1 has an invalid ackAt entry for "" at state.json',
+    ],
     [
       'unknown finding status',
       { ...base, findings: [{ ...base.findings[0], status: 'closed' }] },
@@ -492,4 +506,111 @@ test('#265: an attempt ledger with impossible records is state-corrupt', () => {
   const duplicate = validState()
   duplicate.attempts[1].attemptId = 'attempt-1'
   assert.match(stateError(duplicate).message, /duplicate attempt id attempt-1/)
+})
+
+// #295: the turn ledger is optional (no schema-version bump) but unambiguous.
+// A closed turn carries a known outcome after its opening, an open turn carries
+// no ending, at most one turn per agent is open, and a mission id is recorded as
+// history even after the archive compacts that mission out of `state.missions`.
+test('#295: the turn ledger validates closed and open records without a version bump', () => {
+  assert.equal(SCHEMA_VERSION, 5)
+  const legacy = validState()
+  delete legacy.attempts
+  assert.equal(legacy.turns, undefined, 'the fixture starts without a turn ledger')
+  assert.equal(stateShapeError(legacy), null)
+  assert.equal(validateState(legacy, 'state.json'), legacy)
+
+  const valid = validState()
+  valid.turns = [
+    {
+      id: 'turn-1',
+      missionId: 'M1',
+      agentId: 'a1',
+      rosterName: 'worker-m1',
+      reason: 'spawn',
+      openedAt: 1,
+      closedAt: 2,
+      outcome: 'completed',
+      tip: 'abc',
+      promptedBy: null,
+    },
+    {
+      id: 'turn-2',
+      missionId: 'M1',
+      agentId: 'a2',
+      rosterName: 'worker-m2',
+      reason: 'wake',
+      openedAt: 3,
+      closedAt: null,
+      outcome: null,
+      tip: null,
+      promptedBy: 'msg-1',
+    },
+  ]
+  assert.equal(stateShapeError(valid), null)
+  assert.equal(validateState(valid, 'state.json'), valid)
+})
+
+test('#295: a turn ledger with impossible records is state-corrupt', () => {
+  const notArray = validState()
+  notArray.turns = {}
+  assert.match(String(stateShapeError(notArray)), /tower state turns is not an array/)
+
+  const twoOpen = validState()
+  twoOpen.turns = [
+    { id: 'turn-1', missionId: 'M1', agentId: 'a1', reason: 'spawn', openedAt: 1, closedAt: null, outcome: null },
+    { id: 'turn-2', missionId: 'M1', agentId: 'a1', reason: 'wake', openedAt: 2, closedAt: null, outcome: null },
+  ]
+  assert.match(stateError(twoOpen).message, /agent a1 has more than one open turn/)
+
+  const openWithOutcome = validState()
+  openWithOutcome.turns = [
+    { id: 'turn-1', missionId: 'M1', agentId: 'a1', reason: 'spawn', openedAt: 1, closedAt: null, outcome: 'died' },
+  ]
+  assert.match(stateError(openWithOutcome).message, /turn turn-1 is open but records outcome died/)
+
+  const beforeStart = validState()
+  beforeStart.turns = [
+    { id: 'turn-1', missionId: 'M1', agentId: 'a1', reason: 'spawn', openedAt: 5, closedAt: 4, outcome: 'died' },
+  ]
+  assert.match(stateError(beforeStart).message, /turn turn-1 ended before it started/)
+
+  const unknownOutcome = validState()
+  unknownOutcome.turns = [
+    { id: 'turn-1', missionId: 'M1', agentId: 'a1', reason: 'spawn', openedAt: 1, closedAt: 2, outcome: 'maybe' },
+  ]
+  assert.match(stateError(unknownOutcome).message, /turn turn-1 ended with unknown outcome maybe/)
+
+  const unknownReason = validState()
+  unknownReason.turns = [{ id: 'turn-1', missionId: 'M1', agentId: 'a1', reason: 'resume', openedAt: 1, closedAt: null }]
+  assert.match(stateError(unknownReason).message, /turn turn-1 has unknown reason resume/)
+
+  const duplicate = validState()
+  duplicate.turns = [
+    { id: 'turn-1', missionId: 'M1', agentId: 'a1', reason: 'spawn', openedAt: 1, closedAt: 2, outcome: 'died' },
+    { id: 'turn-1', missionId: 'M1', agentId: 'a2', reason: 'wake', openedAt: 3, closedAt: null },
+  ]
+  assert.match(stateError(duplicate).message, /duplicate turn id turn-1/)
+
+  // The mission may already be archived out of the live document: the turn is
+  // the audit trail for the commit, so a missing mission is not corruption.
+  const archivedMission = validState()
+  archivedMission.missions = []
+  archivedMission.turns = [
+    { id: 'turn-1', missionId: 'M9', agentId: 'a1', reason: 'spawn', openedAt: 1, closedAt: 2, outcome: 'completed' },
+  ]
+  assert.equal(validateState(archivedMission, 'state.json'), archivedMission)
+})
+
+test('#253: a per-reader acknowledgement map validates without a schema-version bump', () => {
+  const state = validState()
+  state.messages = [
+    { ...state.messages[0], ackAt: {} },
+    { ...state.messages[0], id: 'msg-2', seq: 2, ackAt: { 'worker-m1': 5 } },
+  ]
+  const parsed = validateState(state, 'state.json')
+  assert.deepEqual(parsed.messages[1].ackAt, { 'worker-m1': 5 }, 'the acknowledgement survives validation')
+  assert.equal(stateShapeError(state), null)
+  state.messages[1].ackAt = { '': 5 }
+  assert.throws(() => validateState(state, 'state.json'), /invalid ackAt entry/)
 })

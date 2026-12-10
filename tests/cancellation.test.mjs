@@ -249,11 +249,16 @@ test('#246 R233 F5: a declaration is a ceiling over every accepted config and pe
       10 * (600000 + 60000) + slack,
       'each check budget includes its receipt write under the state lock (N233.2)',
     )
+    // #301: the preflight view owns a 60000ms budget and answers partial there,
+    // so its declaration only needs 30000ms of slack — still below the Host limit.
+    assert.equal(surface.definitions.get('tower_inspect').timeoutMs, 90000, 'preflight declares 90000ms')
+    assert.ok(surface.definitions.get('tower_inspect').timeoutMs < 120000, 'the declaration stays below the Host call limit')
     for (const [name, definition] of surface.definitions) {
       const ceiling = deadlineFor(name)
       assert.equal(definition.timeoutMs, ceiling.timeoutMs, `${name}: registered value is the ceiling`)
       // The largest accepted config can never outrun its declaration.
-      assert.ok(ceiling.budgetMs + slack === definition.timeoutMs)
+      const ruleSlack = TOOL_DEADLINE_RULES[name]?.slackMs ?? slack
+      assert.ok(ceiling.budgetMs + ruleSlack === definition.timeoutMs, `${name}: the declaration is the budget plus its slack`)
       for (const facts of [
         deadlineFor(name, { spawn: { preflightTimeoutMs: 600000, maxLiveWorkers: 64 }, tests: { timeoutMs: 1800000 }, merge: { timeoutMs: 1800000 } }),
         deadlineFor(name, { spawn: { preflightTimeoutMs: 1000, maxLiveWorkers: 1 }, tests: { timeoutMs: 1000 }, merge: { timeoutMs: 1000 } }),
@@ -835,7 +840,10 @@ test('#245 R233 F2: an aborted discovery is cancelled, never tool-internal, and 
       tool: 'tower_test',
     })
     setTimeout(() => controller.abort(new Error('the Host left during discovery')), 300)
-    const error = await bounded(pending.catch((caught) => caught), 10000, 'the cancelled discovery')
+    // 30 s keeps the contract meaningful (the discovery budget is 60 s) while a
+    // starved Windows runner cannot false-red it: the pre-#245 code waited out the
+    // whole 60000 ms budget, so any value well below it still proves the point (#F170).
+    const error = await bounded(pending.catch((caught) => caught), 30000, 'the cancelled discovery')
     assert.ok(error instanceof Error, 'a cancelled discovery rejects instead of hanging')
     assert.equal(error.code, 'cancelled', `the refusal is the catalogue code (saw ${error.code}: ${error.message})`)
     assert.notEqual(error.code, 'tool-internal')

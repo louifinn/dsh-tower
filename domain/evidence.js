@@ -51,6 +51,75 @@ export const EVIDENCE_SOURCE = Object.freeze({
  */
 export const TEST_EVIDENCE_NAMES = Object.freeze(['tests', 'tower_test'])
 
+/**
+ * #279: `node --test` (and `tap`) exit 0 when the selection matched nothing —
+ * a broken glob, a stale `--test-name-pattern`, a renamed file — so a run that
+ * executed no test at all otherwise records a green receipt. The verdict is
+ * `inconclusive`, never `failed`: nothing proved the code wrong, and nothing
+ * proved it right either.
+ */
+export const NO_TESTS_RAN_REASON = 'no tests ran: the command exited 0 without executing a test'
+
+/**
+ * Read one `ℹ <label> N` / `# <label> N` summary line from a test runner's
+ * output. Both node's spec reporter (`ℹ tests 12`) and TAP (`# tests 12`) use
+ * the same label set, so one reader covers both formats.
+ * @param {string} text
+ * @param {string} label
+ * @returns {number | null}
+ */
+function summaryNumber(text, label) {
+  const match = new RegExp(`(?:^|\\n)[^\\S\\n]*(?:\\u2139|#)\\s+${label}\\s+(\\d+)\\b`).exec(text)
+  return match ? Number(match[1]) : null
+}
+
+/**
+ * How many tests a run actually executed, from the runner's own summary.
+ * `tests` is authoritative when present; otherwise `pass` + `fail`. A run whose
+ * output carries no summary line at all (a crash before the reporter started,
+ * a custom harness) returns null and keeps the pre-#279 exit-code verdict.
+ * @param {string | undefined | null} stdout
+ * @returns {number | null}
+ */
+export function executedTestCount(stdout) {
+  const text = typeof stdout === 'string' ? stdout : ''
+  const tests = summaryNumber(text, 'tests')
+  if (tests !== null) return tests
+  const pass = summaryNumber(text, 'pass')
+  if (pass === null) return null
+  const fail = summaryNumber(text, 'fail')
+  return fail === null ? pass : pass + fail
+}
+
+/**
+ * The single verdict rule for a test-class run (#279). A zero exit with zero
+ * executed tests is `inconclusive`, not a pass; anything else keeps the old
+ * `exitCode === 0` answer.
+ * @param {{ exitCode: number | null | undefined, executed: number | null }} run
+ * @returns {{ ok: boolean, inconclusive: boolean, reason: string | null }}
+ */
+export function testRunVerdict({ exitCode, executed }) {
+  if (exitCode === 0 && executed === 0) {
+    return { ok: false, inconclusive: true, reason: NO_TESTS_RAN_REASON }
+  }
+  return { ok: exitCode === 0, inconclusive: false, reason: null }
+}
+
+/**
+ * The last non-empty line of a run's output, clipped — enough context for a
+ * reader to see why the run executed nothing without carrying the whole log.
+ * @param {string | undefined | null} output
+ * @param {number} [limit]
+ * @returns {string}
+ */
+export function outputTail(output, limit = 240) {
+  const lines = String(output ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  return lines.length === 0 ? '' : lines[lines.length - 1].slice(0, limit)
+}
+
 /** @param {unknown} value */
 function nonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0
@@ -175,9 +244,14 @@ function receiptExitCode(entry) {
 
 /**
  * @param {Record<string, any>} entry
+ * @param {boolean} [ranNothing] - a receipt that claims a pass without a single
+ *   executed test cannot be reported as passing evidence (Refs #279).
  * @returns {string | null}
  */
-function receiptEvidence(entry) {
+function receiptEvidence(entry, ranNothing = false) {
+  if (ranNothing) {
+    return `test discovery reported no executed tests: ${String(entry.error ?? 'the receipt recorded no executed tests').slice(0, 300)}`
+  }
   if (entry.ok === true) {
     const count = Array.isArray(entry.tests) ? entry.tests.length : 0
     const tip = String(entry.treeTip ?? '').slice(0, 12)
@@ -199,11 +273,15 @@ export function normalizeEvidence(raw, source) {
   const names = namesOf(entry)
   if (names.length === 0) return null
   const receipt = isDiscoveryReceipt(entry)
+  const recorded = outcomeOf(entry)
+  // #279: a discovery receipt with no executed tests is never passing evidence,
+  // even when an older recorder persisted it with `ok: true`.
+  const ranNothing = receipt && recorded === true && entry.tests.length === 0
   return {
     names,
     name: names[0],
     source,
-    ok: outcomeOf(entry),
+    ok: ranNothing ? false : recorded,
     command: receipt ? receiptCommand(entry) : nonEmptyString(entry.command) ? String(entry.command) : null,
     exitCode: receipt
       ? receiptExitCode(entry)
@@ -211,7 +289,7 @@ export function normalizeEvidence(raw, source) {
         ? entry.exitCode
         : null,
     evidence: receipt
-      ? receiptEvidence(entry)
+      ? receiptEvidence(entry, ranNothing)
       : nonEmptyString(entry.evidence)
         ? String(entry.evidence)
         : null,

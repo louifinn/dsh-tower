@@ -24,12 +24,74 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 ## Upgrade
 
 1. Read [CHANGELOG.md](../../CHANGELOG.md) for behavior changes.
-2. Update the dependency (`dsh plugin --profile web add dsh-tower@latest` or your pinned version).
-3. Restart DSH; check `tower_mode` reports `allowAgentControl` as expected.
-4. Existing mission state stays compatible: the state schema did not change in 1.2/1.3.
+2. From a checkout of the release you are installing, run the profile upgrade. It is a dry run unless
+   you pass `--apply`:
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version>
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
+   ```
+
+   `<profile-dir>` is the directory holding the profile's `package.json`; a DSH profile lives at
+   `<DSH_HOME>/profiles/<name>` (`DSH_HOME` defaults to `~/.dsh`). The dry run prints the five steps
+   and the exact edits without writing a byte. `--apply` copies `package.json` to
+   `package.json.bak-<version>` and `pnpm-workspace.yaml` to `pnpm-workspace.yaml.bak-<version>`, sets
+   the `dsh-tower` dependency to `<version>`, appends `|| <version>` to the `dsh-tower@…` entry under
+   `minimumReleaseAgeExclude`, and runs `pnpm install --prefer-offline` in the profile. The script needs
+   Node.js only (`pnpm` must be on `PATH`); it never reloads the running Host or starts a server. Releases
+   from 2.9.13 on ship the script inside the package, so later upgrades can run
+   `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs` as well.
+3. Restart DSH, then check `tower_mode`: `pluginVersion` reports `<version>` and `allowAgentControl` is
+   what you expect.
+4. Existing mission state stays compatible: this patch does not change the state schema.
+
+Do not upgrade through `plugin_manager`. `remove_bundle dsh-tower` answers `bundle-in-use` because it
+reads the live loader, which still serves the bundle for the `tower-host` row — a row that is not in
+`list_plugins` and is not addressable: `set_plugin tower-host` returns `unknown-plugin`,
+`set_plugin include:tower-host` returns `unaddressable`, and a patch row with `disabled: true` does not
+clear the loader's answer. With the bundle still installed, `install_bundle dsh-tower@<version>` then
+refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.9.12 → 2.9.13 — patch release, no migration required**: the state schema stays v5 and the config
+  surface is unchanged (63 keys in 18 sections), so no config or state edit is needed. An upgraded state
+  may gain a `turns` array (the turn ledger); it is additive and optional, and a state written before
+  2.9.13 loads without a migration. The host floor stays `0.2.2-rc.5`, the uninstall path stays
+  unverified (#304), and a restart (or a plugin reinstall) is needed to load the new bundle.
+  - **A preflight has its own budget and may answer `partial` (#301).** `tower_inspect`'s preflight
+    stops spending time at 60 s and returns `status:"partial"`, the checks it did not finish in
+    `unfinished` and a `hint`, instead of being killed at the host's 120 s call limit with nothing to
+    show. Pass `plan:false` to skip the resolution plan, or re-run once the slow check settles; a
+    partial result is explicitly not a clean verdict. The tool's declared timeout drops from 120 s to
+    90 s so the partial answer returns before the host stops the call.
+  - **A send has a delivery bound (#296).** `tower_send` waits at most 20 s for the recipient's host to
+    accept a message, then returns an honest receipt with `timedOut:true`: the message stays persisted
+    in the inbox, the roster row is not repaired, and no wake is claimed. The send is recorded in the
+    activity log, and the message is delivered on the recipient's next turn.
+  - **The turn ledger is persistent (#295).** `tower_spawn` opens a turn, each successful wake opens
+    one, `tower_complete` closes the turn it completed, and an explicit `tower_send` interrupt closes
+    the turn it stopped; `tower_inspect`'s mission detail shows the newest three. The ledger is
+    bounded, keeps an open turn as evidence, and needs no schema change.
+  - **A zero-test run is no longer a pass (#279).** When a test-kind command exits 0 without running a
+    test, `tower_test` and `tower_verify` record the test check as `ok:false` with `inconclusive:true`
+    and a `reason` that starts "no tests ran"; the exit code and output tail are kept. TypeScript and
+    documentation checks are unaffected.
+  - **The inbox records an acknowledgement for direct messages (#253).** `tower_inbox` persists a real
+    `ackAt` per reader in one lock write for the whole batch; a second `include_read` read returns the
+    same timestamp and `unreadRemaining` 0. The payload adds `counts:{pending,deadLetter,total}`, and a
+    direct message whose target row is retired, failed, missing or interrupted with no live
+    replacement is marked `deadLetter`. A broadcast is recorded per reader in `readBy`/`readAt` only:
+    `tower_inbox` acknowledges direct messages only, so a broadcast carries `ackAt: null` and no
+    acknowledgement time.
+  - **The profile upgrade has a command (#298).** `npm run upgrade:profile -- --profile <profile-dir>
+    --version 2.9.13` prints the five steps and changes nothing; add `--apply` to back up both files,
+    edit them, run `pnpm install --prefer-offline` and verify the installed version. The script ships
+    inside 2.9.13, so the first upgrade can run the copy that arrived with the package:
+    `node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir>
+    --version 2.9.13 --apply`.
+  - **The uninstall path is still unverified (#304).** Remove the bundle only after the loaded Host
+    releases it; see [Uninstall](#uninstall).
 - **2.9.11 → 2.9.12 — patch release, no migration required**: the state schema stays v5 and the config
   surface is unchanged (63 keys in 18 sections), so no config or state edit is needed. An upgraded
   state may gain an optional `attempts` array (the attempt ledger); it is additive and optional, like
@@ -594,6 +656,12 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
   (`remove_bundle` with `@local/dsh-tower`) and install `dsh-tower`.
 
 ## Uninstall
+
+**Not verified in 2.9.13.** On 2.9.12 this command refused with `bundle-in-use` while the bundle was
+loaded: the check reads the live loader, and the `tower-host` row it means is neither listed by
+`list_plugins` nor addressable by `set_plugin`. A subsequent `install_bundle` then reported
+`already-installed`. Until #304 records a run that works, do not rely on the snippet below; the state
+and worktree notes after it still hold.
 
 ```text
 plugin_manager({ action: "remove_bundle", target: "dsh-tower" })

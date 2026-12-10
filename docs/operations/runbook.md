@@ -147,6 +147,36 @@ loses to steps that keep going.
   Raising it does not make a catalog that never answers succeed; a fresh spawn no longer reads one
   (#239).
 
+## A wake that does not answer
+
+A `tower_send` delivery to one target is bounded by `SEND_DELIVERY_DEADLINE_MS` (20000 ms, a module
+constant, not a config key) and by the call's cancellation signal. The message is persisted before
+any delivery is attempted, so a target whose host never answers ends the wait for that target instead
+of holding the call: the rest of a broadcast is still delivered, and the target gets a receipt rather
+than a wake claim. The roster row is left exactly as it was.
+
+1. **Read the roster before doing anything else.** `tower_inspect({view:"roster",agent:"worker-m1"})`
+   returns the row, its `liveness` (`catalog`, `verdict`, `lastObservedAgoMs`, `attemptId`) and the
+   newest activity. A `timedOut` receipt with `delivered:false` is unconfirmed, not disproved: the
+   host may still deliver the persisted message after the call returned, so spawning a replacement on
+   the strength of the timeout alone can leave two agents working the same mission. Do not spawn
+   before this read answers.
+2. **Retry the send when the row is live or quiet; replace it only when liveness says gone.** The
+   message already sits in the target's inbox, so a retry adds a second copy and never loses the
+   first. A live or `quiet` row gets a retry (or `tower_interrupt` when its turn is wedged). Only when
+   the same read reports the row `gone`/`retired` and the mission still needs a worker, use
+   `tower_spawn` (or `op:"takeover"` when the old owner must be replaced); the ordinary spawn
+   pre-flight still applies, including the takeover checks.
+3. **What the caller sees.** The timed-out target's receipt is
+   `{target, pushed:false, interrupted:false, woke:false, delivered:false, timedOut:true, reason,
+   details:{deadlineMs, waitedMs, phase:"deliver"}}`. Other targets of a broadcast report as usual.
+   One `type:"send"`, `phase:"deliver"`, `outcome:"timeout"` activity line names the target, message
+   and wait, so the next turn sees the fact without polling the child.
+4. **A cancelled call.** When the caller's signal aborts during delivery, the call returns
+   `[tower:cancelled]` with `details.phase:"deliver"` and writes one `outcome:"cancelled"` activity
+   line; the message stays persisted and no delivery receipt is recorded. Retry from a live turn — see
+   [A call that was cancelled](#a-call-that-was-cancelled-245).
+
 ## A call that was cancelled (#245)
 
 When the Host ends the turn that started a Tower call, it aborts the call's `exec.signal`. Tower
@@ -270,6 +300,16 @@ completion is a lie the roster cannot detect: the watchdog marks rows `stale` be
 answering, and `tower_complete` is the one call that proves a worker is alive by producing work. A tower
 that accepts a hand-set status loses the only signal that distinguishes "finished" from "abandoned".
 
+If a worker says it finished and the tower cannot tie the claim to a turn — a completion whose commit is
+not the branch tip, or resumed rework whose author you cannot name — read the turn ledger before trusting
+or re-running anything: `tower_inspect({view:"status",missionId:"M1"})` projects the mission's last three
+turns (`reason`, `openedAt`, `closedAt`, `outcome`, `tip`, `promptedBy`). The newest `completed` turn names
+the commit its turn ended on and, for a resumed worker, the wake message that started it; a `died` turn with
+no later turn explains why a resumed worker's report does not cover the earlier work; a turn still open
+means its ending was never recorded, and an unconfirmed interrupt intentionally leaves it open while the
+child may still be running (#287). The ledger is an audit record, not a gate: it never blocks completion or
+review, and only closed turns are evicted when the 500-record cap is reached.
+
 ## Workspace lock
 
 With `mode.workspaceLock:true`, `<git-common-dir>/dsh-tower/tower.lock` names the owning session. A second
@@ -302,6 +342,53 @@ reload is scheduled after the tool result (`dev.reloadDelayMs`). It fails with `
 profile without HMR. Run `npm run dev:hmr` once to add this checkout to the profile's HMR watch roots
 (one DSH restart after the profile patch change); see [hot reload](../guide/hot-reload.md). If a reload
 fails, the previous plugin code no longer runs: restart DSH and check the HMR log.
+
+## Post-release profile upgrade
+
+The plugin manager cannot move a profile to a new release in place. `remove_bundle dsh-tower` answers
+`bundle-in-use` from the live loader (the `tower-host` row it means is neither in `list_plugins` nor
+addressable), and `install_bundle` then refuses the target version as `already-installed`. Use
+`scripts/upgrade-profile.mjs` from a checkout of the release being installed — `npm run upgrade:profile
+-- --profile <dir> --version <version>` is the same entry point:
+
+```bash
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version>          # dry run
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
+```
+
+`--profile` is the directory holding the profile's `package.json` (`<DSH_HOME>/profiles/<name>`; the
+desktop profile is `<DSH_HOME>/profiles/desktop`). The dry run prints the five steps, the exact dependency
+and exclusion edits, and the command it would run; it writes nothing and does not call pnpm. `--apply`:
+
+1. copies `package.json` to `package.json.bak-<version>` and `pnpm-workspace.yaml` to
+   `pnpm-workspace.yaml.bak-<version>` (an existing backup is kept, never overwritten);
+2. sets the `dsh-tower` dependency (in `dependencies`, `devDependencies` or `optionalDependencies`) to
+   `<version>`;
+3. appends `|| <version>` to the single `dsh-tower@…` item under `minimumReleaseAgeExclude`;
+4. runs `pnpm install --prefer-offline` in the profile (argv only, `shell: false`);
+5. reads `node_modules/dsh-tower/package.json` and prints the installed version plus the
+   `tower_mode.pluginVersion` the operator should see after the reload.
+
+Refusals happen before any write: a missing `--profile`/`--version`, a directory without `package.json`,
+no `dsh-tower` dependency, no `dsh-tower` exclusion entry, or no `pnpm` on `PATH`. A target that is already
+installed is a no-op with exit 0. A failing `pnpm install` is not rolled back silently: both backups and
+the edits stay, and the output lists exactly what changed, what was not verified, and the retry and
+rollback commands. The operation never reloads the profile and never starts a server; restart DSH (or use
+`/tower reload` when HMR is on) afterwards.
+
+Verification: after the reload, `tower_mode` reports `pluginVersion: "<version>"`; the script's read-back
+of `node_modules/dsh-tower/package.json` is the pre-reload half of the same check.
+
+Rollback: stop DSH, restore both backups in the profile, and reinstall:
+
+```bash
+cp package.json.bak-<version> package.json
+cp pnpm-workspace.yaml.bak-<version> pnpm-workspace.yaml
+pnpm install --prefer-offline
+```
+
+Start DSH and confirm `tower_mode.pluginVersion` reports the previous version. (PowerShell: `Copy-Item`
+instead of `cp`.)
 
 ## State lock
 

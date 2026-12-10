@@ -3,30 +3,245 @@ import { resolutionPlan } from '../../domain/gate.js'
 import { PreflightInput } from '../../domain/contracts/tool-inputs/index.js'
 
 /**
+ * #301: the Host kills a tool call at 120000ms (the 60000ms state-lock budget
+ * plus the declared slack). The preflight view reads the parent catalog, the
+ * merge gate, the state snapshot and the resolution plan, and the catalog read
+ * alone can spend 64 parents x 20000ms. Give the view its own budget below the
+ * Host limit: when it expires, answer with what finished and name what did not,
+ * instead of dying with no result at all.
+ */
+export const PREFLIGHT_BUDGET_MS = 60000
+
+const PHASE_ORDER = Object.freeze(['activity', 'gate', 'state', 'plan'])
+
+/** Human names for the hint; `phase` and `unfinished` keep the machine names. */
+const PHASE_LABEL = Object.freeze({
+  activity: 'the activity read',
+  gate: 'the merge gate',
+  state: 'the state snapshot',
+  plan: 'the resolution plan',
+})
+
+const TIMED_OUT = Symbol('preflight budget expired')
+
+/**
+ * @param {any} deps `now` is a test seam; production reads Date.now.
+ * @returns {{ startedAt: number, elapsed: () => number, remaining: () => number, expired: () => boolean }}
+ */
+function preflightClock(deps) {
+  const now = typeof deps?.now === 'function' ? deps.now : Date.now
+  const startedAt = now()
+  const deadlineAt = startedAt + PREFLIGHT_BUDGET_MS
+  return {
+    startedAt,
+    elapsed: () => Math.max(0, now() - startedAt),
+    remaining: () => deadlineAt - now(),
+    expired: () => now() >= deadlineAt,
+  }
+}
+
+/**
+ * Race one phase against the remaining budget. A timeout resolves to the
+ * sentinel and runs `onTimeout` (the catalog read is aborted so it stops too);
+ * a real rejection still propagates, so a broken state file keeps its error.
+ * @param {{ remaining: () => number }} clock
+ * @param {() => Promise<any>} work
+ * @param {() => void} [onTimeout]
+ */
+async function racePhase(clock, work, onTimeout) {
+  const pending = Promise.resolve().then(work)
+  // The loser of the race is not awaited: keep a late rejection from becoming
+  // an unhandled rejection once the budget already decided the answer.
+  pending.catch(() => {})
+  /** @type {any} */
+  let timer
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), Math.max(1, clock.remaining()))
+    if (typeof timer?.unref === 'function') timer.unref()
+  })
+  try {
+    const outcome = await Promise.race([pending, timeout])
+    if (outcome === TIMED_OUT) {
+      onTimeout?.()
+      return { timedOut: true, value: undefined }
+    }
+    return { timedOut: false, value: outcome }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * The checks that never started because `phase` spent the budget.
+ * @param {string} phase
+ * @param {boolean} ranPlan
+ */
+function checksAfter(phase, ranPlan) {
+  return PHASE_ORDER.slice(PHASE_ORDER.indexOf(phase) + 1)
+    .filter((check) => check !== 'plan' || ranPlan)
+    .map((check) => ({
+      check,
+      reason: `not started: the ${PREFLIGHT_BUDGET_MS}ms budget was spent by ${PHASE_LABEL[phase]}`,
+    }))
+}
+
+/**
+ * The checks that did not finish, including the phase that ran out of budget.
+ * @param {string} phase
+ * @param {boolean} ranPlan
+ */
+function unfinishedChecks(phase, ranPlan) {
+  return [
+    { check: phase, reason: `did not finish inside the ${PREFLIGHT_BUDGET_MS}ms preflight budget` },
+    ...checksAfter(phase, ranPlan),
+  ]
+}
+
+/** @param {any} gate */
+function reviewOf(gate) {
+  if (!gate?.review) return null
+  return {
+    round: gate.review.round,
+    status: gate.review.status,
+    mergeVerdict: gate.review.mergeVerdict,
+    reviewer: gate.review.reviewer,
+    reviewedCommit: gate.review.reviewedCommit,
+  }
+}
+
+/**
+ * A partial answer: the finished checks keep their real verdicts, the skipped
+ * ones are named, and the status makes clear this is not a clean result.
+ * @param {any} args
+ * @param {string} phase
+ * @param {{ check: string, reason: string }[]} unfinished
+ * @param {number} elapsedMs
+ * @param {any} [gate]
+ */
+function partialResult(args, phase, unfinished, elapsedMs, gate) {
+  const hint =
+    phase === 'plan'
+      ? 're-run with plan:false to skip the resolution plan and return the gate verdict'
+      : `retry when ${PHASE_LABEL[phase]} answers; plan:false skips only the resolution plan`
+  return {
+    ok: gate ? gate.ok : false,
+    status: 'partial',
+    partial: true,
+    phase,
+    blockers: gate?.blockers ?? [],
+    order: [],
+    cycle: null,
+    warnings: gate?.warnings ?? [],
+    missionId: args.missionId,
+    branchTip: gate?.branchTip ?? null,
+    baseTip: gate?.baseTip ?? null,
+    changedFiles: gate?.changedFiles ?? [],
+    review: reviewOf(gate),
+    ...(gate?.archived ? { archived: true } : {}),
+    unfinished,
+    hint: `${hint}; a partial result is not a clean verdict`,
+    elapsedMs,
+    deadlineMs: PREFLIGHT_BUDGET_MS,
+  }
+}
+
+/**
  * @param {any} ctx
- * @param {{ define: import('../../types/index.js').DefineTool, openTower: any, observeActivity: any }} deps
+ * @param {any} args
+ * @param {any} exec
+ * @param {{ define: import('../../types/index.js').DefineTool, openTower: any, observeActivity: any, now?: () => number }} deps
  */
 export async function runPreflightView(ctx, args, exec, deps) {
   const { observeActivity } = deps
-  const tower = await deps.openTower(args.repoRoot)
-  const { activity, parentStatus } = await observeActivity(ctx, tower)
-  const gate = await tower.evaluateGate({ missionId: args.missionId, activity, parentStatus, action: 'preflight' })
+  const ranPlan = args.plan !== false
+  const clock = preflightClock(deps)
+  const controller = new AbortController()
+
+  const activityOutcome = await racePhase(
+    clock,
+    async () => {
+      const tower = await deps.openTower(args.repoRoot)
+      const observed = await observeActivity(ctx, tower, { signal: controller.signal })
+      return { tower, ...observed }
+    },
+    () => controller.abort(),
+  )
+  if (activityOutcome.timedOut) {
+    return partialResult(args, 'activity', unfinishedChecks('activity', ranPlan), PREFLIGHT_BUDGET_MS)
+  }
+  if (clock.expired()) {
+    return partialResult(args, 'activity', checksAfter('activity', ranPlan), clock.elapsed())
+  }
+  const { tower, activity, parentStatus } = activityOutcome.value
+
+  const gateOutcome = await racePhase(clock, () =>
+    tower.evaluateGate({ missionId: args.missionId, activity, parentStatus, action: 'preflight' }),
+  )
+  if (gateOutcome.timedOut) {
+    return partialResult(args, 'gate', unfinishedChecks('gate', ranPlan), PREFLIGHT_BUDGET_MS)
+  }
+  const gate = gateOutcome.value
+  if (clock.expired()) {
+    return partialResult(args, 'gate', checksAfter('gate', ranPlan), clock.elapsed(), gate)
+  }
+
+  const stateOutcome = await racePhase(clock, async () => {
+    const state = await tower.load()
+    const archive = await tower.archiveIndex()
+    return { state, archive }
+  })
+  if (stateOutcome.timedOut) {
+    return partialResult(args, 'state', unfinishedChecks('state', ranPlan), PREFLIGHT_BUDGET_MS, gate)
+  }
+  if (clock.expired()) {
+    return partialResult(args, 'state', checksAfter('state', ranPlan), clock.elapsed(), gate)
+  }
+  const { state, archive } = stateOutcome.value
+
+  if (!ranPlan) {
+    return {
+      ok: gate.ok,
+      status: 'complete',
+      blockers: gate.blockers,
+      order: [],
+      cycle: null,
+      warnings: gate.warnings ?? [],
+      missionId: args.missionId,
+      branchTip: gate.branchTip ?? null,
+      baseTip: gate.baseTip ?? null,
+      changedFiles: gate.changedFiles ?? [],
+      review: reviewOf(gate),
+      ...(gate.archived ? { archived: true } : {}),
+      ...(gate.blockers.length > 0
+        ? { hint: 'resolution omitted by plan:false; re-run without plan:false to get the ordered steps' }
+        : {}),
+    }
+  }
+
   // #208: the gate assembles blockers in code order, which is not the order a
   // human can act on: a dependency merge comes before the rebase that must
   // follow it, and a dependency chain is resolved ancestor-first. Resolve the
   // ordering from the same state snapshot, without executing anything.
-  const state = await tower.load()
-  const archive = await tower.archiveIndex()
-  const mission =
-    gate.mission ?? state.missions.find((entry) => entry.id === args.missionId) ?? { id: args.missionId, deps: [] }
-  const plan = resolutionPlan({
-    blockers: gate.blockers,
-    mission,
-    missions: state.missions,
-    archived: archive.ok ? archive.missions : [],
+  const planOutcome = await racePhase(clock, async () => {
+    const mission =
+      gate.mission ??
+      state.missions.find((entry) => entry.id === args.missionId) ??
+      { id: args.missionId, deps: [] }
+    return resolutionPlan({
+      blockers: gate.blockers,
+      mission,
+      missions: state.missions,
+      archived: archive.ok ? archive.missions : [],
+    })
   })
+  if (planOutcome.timedOut) {
+    return partialResult(args, 'plan', unfinishedChecks('plan', true), PREFLIGHT_BUDGET_MS, gate)
+  }
+  const plan = planOutcome.value
+
   return {
     ok: gate.ok,
+    status: 'complete',
     blockers: plan.blockers,
     order: plan.order,
     cycle: plan.cycle,
@@ -35,15 +250,7 @@ export async function runPreflightView(ctx, args, exec, deps) {
     branchTip: gate.branchTip ?? null,
     baseTip: gate.baseTip ?? null,
     changedFiles: gate.changedFiles ?? [],
-    review: gate.review
-      ? {
-          round: gate.review.round,
-          status: gate.review.status,
-          mergeVerdict: gate.review.mergeVerdict,
-          reviewer: gate.review.reviewer,
-          reviewedCommit: gate.review.reviewedCommit,
-        }
-      : null,
+    review: reviewOf(gate),
     ...(gate.archived ? { archived: true } : {}),
   }
 }

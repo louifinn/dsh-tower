@@ -411,6 +411,31 @@ export interface AttemptRecord {
   checkpointId?: string | null
 }
 
+/** #295: how a turn started. */
+export type TurnReason = 'spawn' | 'wake'
+
+/** #295: how a turn ended. `cancelled` is a cancellation before/at activation. */
+export type TurnOutcome = 'completed' | 'interrupted' | 'died' | 'cancelled'
+
+/**
+ * #295: one durable record per turn. Activation and every accepted wake open a
+ * turn; completion, death, interrupt and cancellation close it in the same
+ * state write as the roster/attempt ending. `closedAt`/`outcome` stay null while
+ * the turn is open; `tip`, `rosterName` and `promptedBy` are best effort.
+ */
+export interface TurnRecord {
+  id: string
+  missionId: string
+  agentId: string
+  rosterName?: string | null
+  reason: TurnReason
+  openedAt: number
+  closedAt?: number | null
+  outcome?: TurnOutcome | null
+  tip?: string | null
+  promptedBy?: string | null
+}
+
 export interface RosterEntry {
   name: string
   role: Role
@@ -488,6 +513,8 @@ export interface TowerState {
   messages?: Array<Record<string, unknown>>
   /** #265: durable attempt ledger; optional so legacy documents stay valid. */
   attempts?: AttemptRecord[]
+  /** #295: durable turn ledger; optional so legacy documents stay valid. */
+  turns?: TurnRecord[]
   batches?: Array<Record<string, unknown>>
   legacySnapshots?: Array<Record<string, unknown>>
   legacyMaps?: Array<Record<string, unknown>>

@@ -285,7 +285,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 22598,
+        "value": 22768,
         "decisions": [
           {
             "from": 17008,
@@ -423,6 +423,13 @@
             "date": "2026-12-02",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#290/#292: the four change-kind tools gain an optional `full` boolean reply mode. MissionInput, SpawnInput, MergeInput and TeardownInput each advertise `full` at 117 bytes (same description), so the tower profile (which mounts all four) grows by 468: profiles.tower.inputBytes becomes 22,598 (was 22,130). Worker (+117, tower_mission only) becomes 14,103; reviewer does not mount any of the four and is unchanged. Host:active becomes 27,406 B (was 26,938); preset:worker 16,059 (was 15,942); preset:survey and preset:survey-sandbox 14,874 each (was 14,757) because they mount tower_mission. No tool count changes: the default reply stays compact and `full:true` is opt-in."
+          },
+          {
+            "from": 22598,
+            "to": 22768,
+            "date": "2026-12-03",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#301: tower_inspect advertises the optional `plan` boolean (default true) so a preflight can skip the resolution plan when its 60000ms budget is short. InspectInput grows by 170 advertised bytes wherever it is mounted: profiles.tower.inputBytes becomes 22,768 (was 22,598), worker 14,273 (was 14,103) and reviewer 7,771 (was 7,601). Host:active becomes 27,590 B (was 27,406); preset:worker 16,243; preset:reviewer 9,727; preset:survey and preset:survey-sandbox 15,058 each (the extra 14 bytes over the schema growth are the description sentence naming the budget). No tool count changes."
           }
         ]
       }
@@ -454,7 +461,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 14103,
+        "value": 14273,
         "decisions": [
           {
             "from": 8159,
@@ -561,6 +568,13 @@
             "date": "2026-12-02",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#290/#292: the worker preset mounts tower_mission, whose MissionInput now advertises the optional `full` boolean reply mode (+117 bytes: the same field MergeInput/SpawnInput/TeardownInput advertise). profiles.worker.inputBytes becomes 14,103 (was 13,986). The tool count stays 6 and no other worker schema moves."
+          },
+          {
+            "from": 14103,
+            "to": 14273,
+            "date": "2026-12-03",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#301: the worker preset mounts tower_inspect, whose InspectInput now advertises the optional `plan` boolean (+170 bytes). profiles.worker.inputBytes becomes 14,273 (was 14,103). The tool count stays 6 and no other worker schema moves."
           }
         ]
       }
@@ -598,7 +612,7 @@
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 7601,
+        "value": 7771,
         "decisions": [
           {
             "from": 5871,
@@ -660,13 +674,20 @@
             "date": "2026-11-25",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#221: tower_review advertises the optional non-blocking notes array on ReviewInput, so the reviewer preset grows by 341 bytes: profiles.reviewer.inputBytes becomes 7,601 (was 7,260). The tool count stays 6."
+          },
+          {
+            "from": 7601,
+            "to": 7771,
+            "date": "2026-12-03",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#301: the reviewer preset mounts tower_inspect, whose InspectInput now advertises the optional `plan` boolean (+170 bytes). profiles.reviewer.inputBytes becomes 7,771 (was 7,601). The tool count stays 6."
           }
         ]
       }
     }
   },
   "profileBytes": {
-    "date": "2026-11-28",
+    "date": "2026-12-03",
     "profiles": {
       "host:mode-off": {
         "tools": 1,
@@ -678,23 +699,23 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 27406
+        "bytes": 27590
       },
       "preset:worker": {
         "tools": 6,
-        "bytes": 16059
+        "bytes": 16243
       },
       "preset:reviewer": {
         "tools": 6,
-        "bytes": 9543
+        "bytes": 9727
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 14874
+        "bytes": 15058
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 14874
+        "bytes": 15058
       }
     },
     "decisions": [
@@ -812,6 +833,11 @@
         "date": "2026-12-02",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#290/#292: the optional `full` reply mode adds 117 advertised bytes to each of MissionInput, SpawnInput, MergeInput and TeardownInput. Every profile that mounts one or more of those four tools grows: host:active becomes 15 tools / 27,406 B (was 26,938), preset:worker 6 / 16,059 B (was 15,942, tower_mission only), preset:survey and preset:survey-sandbox 5 / 14,874 B each (was 14,757, tower_mission only). preset:reviewer mounts none of the four and is unchanged, as are mode-off and idle; no tool count moves. This is a reply-size fix, not a capability row: the default reply is the compact summary and `full:true` restores today's payload."
+      },
+      {
+        "date": "2026-12-03",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#301: tower_inspect advertises the optional `plan` boolean (+170 advertised schema bytes) and its description now names the 60000ms preflight budget (+14 bytes), so a preflight can skip the resolution plan at that budget. Every profile that mounts tower_inspect grows: host:active becomes 15 tools / 27,590 B (was 27,406), preset:worker 6 / 16,243 B (was 16,059), preset:reviewer 6 / 9,727 B (was 9,543), preset:survey and preset:survey-sandbox 5 / 15,058 B each (was 14,874). mode-off and idle do not mount it and are unchanged; no tool count moves."
       }
     ]
   }

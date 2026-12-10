@@ -8,7 +8,14 @@ import { ROSTER_INACTIVE_STATES } from '../roster.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
 import { isAcceptanceRecord } from '../shapes/artifact.js'
 import { ATTEMPT_STATES, isTerminalDeathCause } from '../vocabulary.js'
-import { WORKTREE_LINK_NUMBER_FIELDS, WORKTREE_LINK_STRING_FIELDS, WORKTREE_NUMBER_FIELDS, WORKTREE_STRING_FIELDS } from './schema.js'
+import {
+  TURN_OUTCOMES,
+  TURN_REASONS,
+  WORKTREE_LINK_NUMBER_FIELDS,
+  WORKTREE_LINK_STRING_FIELDS,
+  WORKTREE_NUMBER_FIELDS,
+  WORKTREE_STRING_FIELDS,
+} from './schema.js'
 
 /** @typedef {import('../../types/index.js').TowerState} TowerState */
 
@@ -232,6 +239,17 @@ export function assertStateSemantics(state, where) {
     for (const message of record.messages) {
       if (ids.has(message.id)) fail(`duplicate message id ${message.id}${where}`)
       ids.add(message.id)
+      // #253: the acknowledgement record is a timestamp per reader. A reader
+      // key must be a non-empty name and every value must be a finite time;
+      // anything else would make "has this been acknowledged?" ambiguous.
+      if (message.ackAt !== undefined) {
+        if (!isPlainObject(message.ackAt)) fail(`message ${message.id} has an invalid ackAt record${where}`)
+        for (const [reader, at] of Object.entries(message.ackAt)) {
+          if (reader.length === 0 || typeof at !== 'number' || !Number.isFinite(at)) {
+            fail(`message ${message.id} has an invalid ackAt entry for "${reader}"${where}`)
+          }
+        }
+      }
     }
   }
   // #265: the attempt ledger is the durable answer to "what happened to this
@@ -276,6 +294,55 @@ export function assertStateSemantics(state, where) {
       if (!isTerminalDeathCause(attempt.cause)) {
         fail(`attempt ${id} ended with non-terminal cause ${String(attempt.cause)}${where}`)
       }
+    }
+  }
+  // #295: the turn ledger answers "which turn produced this?". An open turn may
+  // not carry an ending, a closed one must carry a known outcome, and at most
+  // one turn per agent may be open. The mission id does NOT have to still exist
+  // in `state.missions`: `sweepArchive` compacts archived missions out of the
+  // document (app/archive.js) while the turns stay in the ledger as the audit
+  // trail for the commits they produced.
+  if (record.turns !== undefined) {
+    const ids = new Set()
+    const openAgents = new Set()
+    for (const turn of record.turns) {
+      const id = typeof turn?.id === 'string' ? turn.id : ''
+      if (id.length === 0) fail(`invalid turn entry${where}`)
+      if (ids.has(id)) fail(`duplicate turn id ${id}${where}`)
+      ids.add(id)
+      if (typeof turn.missionId !== 'string' || turn.missionId.length === 0) {
+        fail(`turn ${id} has no missionId${where}`)
+      }
+      if (typeof turn.agentId !== 'string' || turn.agentId.length === 0) {
+        fail(`turn ${id} has no agentId${where}`)
+      }
+      if (!TURN_REASONS.includes(turn.reason)) {
+        fail(`turn ${id} has unknown reason ${String(turn.reason)}${where}`)
+      }
+      if (typeof turn.openedAt !== 'number' || !Number.isFinite(turn.openedAt)) {
+        fail(`turn ${id} has invalid openedAt${where}`)
+      }
+      for (const field of ['rosterName', 'tip', 'promptedBy']) {
+        const value = turn[field]
+        if (value !== undefined && value !== null && typeof value !== 'string') {
+          fail(`turn ${id} has invalid ${field}${where}`)
+        }
+      }
+      if (turn.closedAt !== undefined && turn.closedAt !== null) {
+        if (typeof turn.closedAt !== 'number' || !Number.isFinite(turn.closedAt)) {
+          fail(`turn ${id} has invalid closedAt${where}`)
+        }
+        if (turn.closedAt < turn.openedAt) fail(`turn ${id} ended before it started${where}`)
+        if (!TURN_OUTCOMES.includes(turn.outcome)) {
+          fail(`turn ${id} ended with unknown outcome ${String(turn.outcome)}${where}`)
+        }
+        continue
+      }
+      if (turn.outcome !== undefined && turn.outcome !== null) {
+        fail(`turn ${id} is open but records outcome ${String(turn.outcome)}${where}`)
+      }
+      if (openAgents.has(turn.agentId)) fail(`agent ${turn.agentId} has more than one open turn${where}`)
+      openAgents.add(turn.agentId)
     }
   }
   if (record.findings !== undefined) {

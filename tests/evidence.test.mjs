@@ -273,3 +273,190 @@ test('withoutUndefined omits absent fields and keeps every meaningful JSON value
     /receipt\.tests\[1\] is undefined; a lossless JSON array must stay dense/,
   )
 })
+
+// ---------------------------------------------------------------------------
+// #279: a zero exit that executed no test is inconclusive, never passed.
+// The fixture pair below is the mutation proof: the same two commands report a
+// pass when the runner's own `# tests 0` summary is absent (the rule keys off
+// what the runner executed, not off an empty TAP plan), and inconclusive once
+// the summary is there. Deleting the summary from the first case turns it red.
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { runDiscovery } from '../adapters/tests.js'
+import { runVerification, testRunStatus, testSummary } from '../adapters/verify.js'
+import { NO_TESTS_RAN_REASON, executedTestCount, testRunVerdict } from '../domain/evidence.js'
+
+const ZERO_SUMMARY = 'TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0\n'
+const PASS_SUMMARY = 'TAP version 13\nok 1 - alpha\n1..1\n# tests 1\n# pass 1\n# fail 0\n'
+
+function tempWorktree() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-zero-tests-'))
+}
+
+function removeTemp(dir) {
+  fs.rmSync(dir, { recursive: true, force: true })
+}
+
+function tapRunner(outputs, exitCodes = {}) {
+  return async (payload) => {
+    fs.writeFileSync(payload.stdoutPath, outputs[payload.command] ?? '')
+    fs.writeFileSync(payload.stderrPath, '')
+    return {
+      exitCode: exitCodes[payload.command] ?? 0,
+      signal: null,
+      timedOut: false,
+      overflow: false,
+      spawnError: null,
+      durationMs: 1,
+    }
+  }
+}
+
+function twoCommandConfig() {
+  return {
+    version: 1,
+    commands: [
+      { id: 'alpha', command: 'alpha', format: 'node-tap' },
+      { id: 'zero', command: 'zero', format: 'node-tap', minCount: 0 },
+    ],
+  }
+}
+
+test('#279: a zero-exit command that executed no test is inconclusive, not a pass', async () => {
+  const worktree = tempWorktree()
+  try {
+    const receipt = await runDiscovery({
+      worktreePath: worktree,
+      diagnosticsDir: path.join(worktree, 'diag'),
+      timeoutMs: 10000,
+      runner: tapRunner({ alpha: PASS_SUMMARY, zero: ZERO_SUMMARY }),
+      config: twoCommandConfig(),
+    })
+    assert.equal(receipt.ok, false)
+    assert.equal(receipt.inconclusive, true)
+    assert.equal(receipt.reason, NO_TESTS_RAN_REASON)
+    assert.match(receipt.error, /zero: no tests ran/)
+    const zero = receipt.commands.find((command) => command.id === 'zero')
+    assert.equal(zero.exitCode, 0, 'the recorded exit code stays truthful')
+    assert.equal(zero.count, 0)
+    assert.equal(zero.ok, false)
+    assert.equal(zero.inconclusive, true)
+    assert.equal(zero.reason, NO_TESTS_RAN_REASON)
+    assert.equal(zero.stdoutTail, '# fail 0', 'the runner summary tail is kept for the reader')
+    assert.equal(receipt.commands.find((command) => command.id === 'alpha').ok, true)
+  } finally {
+    removeTemp(worktree)
+  }
+})
+
+test('#279 mutation: without the runner summary the same commands still pass', async () => {
+  const worktree = tempWorktree()
+  try {
+    const receipt = await runDiscovery({
+      worktreePath: worktree,
+      diagnosticsDir: path.join(worktree, 'diag'),
+      timeoutMs: 10000,
+      // The empty TAP plan alone is not a claim that tests ran: a harness that
+      // prints no summary is outside the rule and keeps the historic verdict.
+      runner: tapRunner({ alpha: PASS_SUMMARY, zero: 'TAP version 13\n1..0\n' }),
+      config: twoCommandConfig(),
+    })
+    assert.equal(receipt.ok, true)
+    assert.equal(Object.hasOwn(receipt, 'inconclusive'), false)
+    const zero = receipt.commands.find((command) => command.id === 'zero')
+    assert.equal(zero.ok, true)
+    assert.equal(Object.hasOwn(zero, 'inconclusive'), false)
+  } finally {
+    removeTemp(worktree)
+  }
+})
+
+test('#279: a nonzero exit keeps the exit-code verdict and is never inconclusive', async () => {
+  const worktree = tempWorktree()
+  try {
+    const receipt = await runDiscovery({
+      worktreePath: worktree,
+      diagnosticsDir: path.join(worktree, 'diag'),
+      timeoutMs: 10000,
+      runner: tapRunner({ alpha: PASS_SUMMARY, zero: ZERO_SUMMARY }, { zero: 2 }),
+      config: twoCommandConfig(),
+    })
+    assert.equal(receipt.ok, false)
+    assert.equal(Object.hasOwn(receipt, 'inconclusive'), false)
+    assert.match(receipt.error, /zero: exit code 2/)
+    assert.equal(Object.hasOwn(receipt.commands.find((command) => command.id === 'zero'), 'inconclusive'), false)
+  } finally {
+    removeTemp(worktree)
+  }
+})
+
+test('#279: the executed-test count and verdict read the runner summary, not the TAP plan', () => {
+  assert.equal(executedTestCount(ZERO_SUMMARY), 0)
+  assert.equal(executedTestCount('ℹ tests 0\nℹ pass 0\nℹ fail 0\n'), 0)
+  // The plan and `ok` lines are parseTap's job; this helper reads the runner's
+  // own summary so a hand-assembled TAP stream cannot claim executed tests.
+  assert.equal(executedTestCount('TAP version 13\nok 1 - a\nok 2 - b\n1..2\n'), null)
+  assert.equal(executedTestCount('TAP version 13\n1..2\n# pass 2\n# fail 0\n'), 2)
+  assert.equal(executedTestCount('ℹ tests 3\nℹ pass 3\nℹ fail 0\n'), 3)
+  assert.equal(executedTestCount('no summary here\n'), null)
+  assert.deepEqual(testRunVerdict({ exitCode: 0, executed: 0 }), {
+    ok: false,
+    inconclusive: true,
+    reason: NO_TESTS_RAN_REASON,
+  })
+  assert.deepEqual(testRunVerdict({ exitCode: 0, executed: 2 }), { ok: true, inconclusive: false, reason: null })
+  assert.deepEqual(testRunVerdict({ exitCode: 1, executed: 0 }), { ok: false, inconclusive: false, reason: null })
+  assert.deepEqual(testRunVerdict({ exitCode: 0, executed: null }), { ok: true, inconclusive: false, reason: null })
+})
+
+test('#279: an old receipt that claimed ok with zero tests is not passing evidence', () => {
+  const legacy = receipt({ ok: true, tests: [] })
+  const record = normalizeEvidence(legacy, EVIDENCE_SOURCE.DISCOVERY)
+  assert.equal(record.ok, false)
+  assert.match(record.evidence, /no executed tests/)
+})
+
+test('#279: verify inherits the test-class rule and leaves non-test checks alone', async () => {
+  const zeroRun = { exitCode: 0, stdout: ZERO_SUMMARY, stderr: '', truncated: false }
+  assert.equal(testRunStatus(zeroRun), 'inconclusive')
+  assert.match(testSummary(zeroRun, 1000), /no tests ran.*# fail 0/)
+  assert.equal(testRunStatus({ exitCode: 0, stdout: PASS_SUMMARY }), 'passed')
+  assert.equal(testRunStatus({ exitCode: 1, stdout: ZERO_SUMMARY }), 'failed')
+
+  const worktree = tempWorktree()
+  try {
+    const [tsc, missing, passing] = await runVerification({
+      worktreePath: worktree,
+      timeoutMs: 120000,
+      checks: [
+        { kind: 'tsc', label: 'types' },
+        { kind: 'tests', label: 'missing', files: ['does-not-exist.test.mjs'] },
+        { kind: 'tests', label: 'alpha', files: ['alpha.test.mjs'] },
+      ],
+    })
+    assert.equal(tsc.status, 'unavailable', 'tsc keeps its own non-test verdict rule')
+    assert.equal(missing.status, 'failed')
+    fs.writeFileSync(path.join(worktree, 'alpha.test.mjs'), "import test from 'node:test'\ntest('alpha', () => {})\n")
+    assert.equal(passing.status, 'failed', 'the file did not exist when the check started')
+  } finally {
+    removeTemp(worktree)
+  }
+})
+
+test('#279: verify runs a real one-test file as passed', async () => {
+  const worktree = tempWorktree()
+  try {
+    fs.writeFileSync(path.join(worktree, 'alpha.test.mjs'), "import test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('alpha', () => assert.equal(1, 1))\n")
+    const [check] = await runVerification({
+      worktreePath: worktree,
+      timeoutMs: 120000,
+      checks: [{ kind: 'tests', label: 'alpha', files: ['alpha.test.mjs'] }],
+    })
+    assert.equal(check.status, 'passed')
+    assert.equal(check.exitCode, 0)
+  } finally {
+    removeTemp(worktree)
+  }
+})

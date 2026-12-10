@@ -40,6 +40,7 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `shape-registry.test.mjs` / `shape-migration.test.mjs` — the shape kernel (per-kind statuses, `isTerminal`/`canTransition` agreement, `dependencySatisfied`, action refusals, `migrateLegacy` fixed point) and the v3 → v4 per-kind schema migration (a branch-shaped survey becomes a read-only record, a build is unchanged, one-way and idempotent).
 - `faults.test.mjs` — corrupt/unsupported state JSON (`state-corrupt`), a held writer lock (`state-locked`), and a vanished worktree reported as `branch-missing` instead of throwing.
 - `status.test.mjs` — the `tower_inspect` `status` view: pagination, one-mission detail, `includeGate` digests, `format:"markdown"` and the `MISSIONS.md` board written by mutations.
+- `turns.test.mjs` — #295 turn ledger: a spawn opens one turn; two accepted wakes open two turns whose `promptedBy` names the persisted message; a recorded death closes the open turn exactly once; `tower_send(interrupt:true)` closes it as `interrupted`; completion closes it in the same state write that records the completion, carrying the branch tip; the 500-record cap evicts only the oldest closed turn and never an open one; a document without `turns` loads unchanged; and the status mission detail projects the last three turns read-only.
 - `perf-latency.test.mjs` — #240 read-path de-duplication, asserted by **counts, never wall clock**: one `tower_inspect` status call (dashboard and single mission) resolves the repository once, parses the state document once, and spawns two git processes (the HEAD read plus one `for-each-ref` for the page's reviewed tips); preflight and diff are pinned the same way (diff: base tip, branch tip, `merge-base`, and the three range reads). A unit case proves the per-call repository memo and the `writeState`/`persist:true` invalidation of the state memo, and a mutation case disables the memo's stat signature to show the pre-#240 six parses returning, so the counters bite instead of just describing a faster run.
 - `tasks-view.test.mjs` / `tasks-command.test.mjs` — #160 read-only `/tasks` roster panel: the pure projection (silence sort, second/hour/day labels, terminal-state hiding, the 20-row cap, the `(no tool yet)` fallback) and the command end-to-end (host `tasks`-name collision fallback, the `/tower tasks` alias, zero writes to `state.json`/the activity log/the mode store both with Tower mode off and on, the `tower_init` remedy for an uninitialized repo, and stale parity with the `tower_inspect` `roster` view).
 - `report-cap.test.mjs` — `tower_complete.report` is capped in UTF-8 bytes (`gates.maxReportBytes`, 32 KiB default): a 40 KB report is rejected with the worktree `nextAction` and no state write, 30 KB of CJK is accepted, `reportBytes` is persisted, the paged summary omits the body, doctor names the largest report, and pre-cap completions load unchanged.
@@ -61,6 +62,7 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `locale-copy.test.mjs` — the copy gate over the root locale, generated row locales, ui-bundle meta and the `ui-bundle/client.locales.js` client dictionary (en/zh parity, emptiness, glossary, untranslated English); banned config/tool/command/module syntax is applied to page copy and intentionally not to client tooltips that quote `/tower` and `tower_mode`.
 - `plugin-config-client.test.mjs` — the review-policy settings control: registration, three native radio options, save/refuse/restart states, and its labelled-group/described-option/live-status accessibility contract.
 - `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`.
+- `upgrade-profile.test.mjs` — #298 the profile upgrade (`scripts/upgrade-profile.mjs`): a dry run is byte-inert (the printed byte comparison is the proof), `--apply` backs up `package.json` and `pnpm-workspace.yaml`, edits the dependency and the `minimumReleaseAgeExclude` entry and calls a fake pnpm exactly once, a failing pnpm keeps the backups and reports what was and was not verified, and every refusal path (missing profile/manifest/dependency/exclusion/pnpm) names its piece before any write.
 
 > CI keeps running `npm run check` (and therefore `npm test`). On a constrained Windows machine, or when several
 > agents share the host, run the same suite through the bounded runner instead:
@@ -162,6 +164,45 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.9.13 release evidence (2026-12-10)
+
+2.9.13 bounds the calls that used to answer only by timing out: preflight spends its own 60 s budget
+and returns `status:"partial"` with the unfinished checks and a hint instead of dying at the host's
+call limit (#301), `tower_send` stops waiting after 20 s and returns an honest `timedOut:true` receipt
+for a message that stays in the inbox (#296), and a test-kind command that exits 0 without running a
+test is recorded as inconclusive rather than passed (#279). A turn ledger makes each activation or
+accepted wake an auditable record that completion, interrupt and death close in the same state write
+(#295), the inbox persists a real `ackAt` for direct messages and classifies unreachable mail as a
+dead letter (#253), and the profile upgrade ships as `scripts/upgrade-profile.mjs` with a dry run, a
+backup and an installed-version check (#298). The uninstall section is marked unverified and points
+at #304, and the release reconciles the findings ledger: F135, F144, F145 and F146 are recorded fixed
+with the mechanism that fixed them, F154 and F156 are recorded as 2.10.0 follow-ups, and F155 was
+already fixed on the release branch. The wave also left one integration defect that only appeared when
+the branches met: #296 pushed `tools/send.js` one line past the aggregate-size ceiling as
+`scripts/architecture.mjs` counts it, and the release trims a blank line in that file rather than
+widening the rule.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (in the six sequential batches
+of the offline shard runner `scripts/test-shards.mjs`, the constrained-Windows path) and every
+`tests/property/*.prop.mjs` file for the property tier, plus `npm run release:prepublish` (which
+includes `scripts/check-docs.mjs` and
+`npm run docs:check`), the generated-reference checks, `npm run support:check`, `npm run
+surface:check`, `npm run architecture:check`, the type checks and the real mount smoke. The focused
+files, the failing-case list and the mount-smoke checks live in the CI job log; the measured totals
+for this release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
+This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
+[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
+release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
+GitHub anchor that form produces (`#2913-release-evidence-2026-12-10`) is how a note cites that
+block, so a heading is stable and never renamed. The newest block is machine-checked by
+`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
+gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe
+the CI job's output and cannot be recomputed from the tree — record them in the CI job log instead.
+Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
+are re-measured by the same docs check. Older blocks are frozen records of their release's run.
+
 ### 2.9.12 release evidence (2026-12-02)
 
 2.9.12 turns the roster from a written guess into an evidence record: a dead child gets a classified
@@ -184,17 +225,6 @@ the property tier, plus `npm run release:prepublish`, the generated-reference ch
 support:check`, the type checks and the real mount smoke. The focused files, the failing-case list and
 the mount-smoke checks live in the CI job log; the measured totals for this release are in the newest
 row of [COMPATIBILITY.md](../COMPATIBILITY.md).
-
-This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
-[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
-release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
-GitHub anchor that form produces (`#2912-release-evidence-2026-12-02`) is how a note cites that
-block, so a heading is stable and never renamed. The newest block is machine-checked by
-`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
-gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe
-the CI job's output and cannot be recomputed from the tree — record them in the CI job log instead.
-Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
-are re-measured by the same docs check. Older blocks are frozen records of their release's run.
 
 ### 2.9.11 release evidence (2026-11-30)
 

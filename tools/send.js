@@ -1,26 +1,69 @@
-// tower_send: durable inbox message delivery.
+// tower_send: durable inbox message delivery. #296 bounds every sendMessage.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { SendInput } from '../domain/contracts/tool-inputs/index.js'
 import { ROLE, ROSTER_INACTIVE_STATES, isBroadcast, isTowerRecipient, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
-import {
-  ACTIVITY,
-  activityUnknownReason,
-  classifyActivity,
-  collectActivity,
-  isNotResumable,
-  notResumableFailure,
-  recordTurnInterrupt,
-  reconcileWokenTurnOrFail,
-} from '../app/spawn.js'
+import { ACTIVITY, activityUnknownReason, classifyActivity, collectActivity, isNotResumable, notResumableFailure, recordTurnInterrupt, reconcileWokenTurnOrFail } from '../app/spawn.js'
+import { abortRace, cancelledError, isCancelled } from '../host/tool-deadline.js'
+/** #296: a module constant, not a config key: shorter abandons slow starts, longer defeats the bound. */
+export const SEND_DELIVERY_DEADLINE_MS = 20000
+const TOOL = 'tower_send'
+const PHASE = 'deliver'
+const DELIVERED = Symbol('delivered')
+const DEADLINE = Symbol('deadline')
+const cancelledDelivery = (reason, waitedMs, startedAt) => cancelledError({
+  tool: TOOL, phase: PHASE, reason, startedAt,
+  message: `tower_send was cancelled in phase deliver after ${waitedMs}ms; the message stays persisted in the inbox and no delivery receipt was recorded`,
+  details: { deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs, phase: PHASE },
+})
+
+// #296 R256 N256.1: an interrupt recorded before delivery is a fact the receipt must carry.
+const timeoutReceipt = (target, waitedMs, interrupted) => ({
+  target, pushed: false, interrupted, woke: false, delivered: false, timedOut: true,
+  reason: `the recipient's host did not answer within ${SEND_DELIVERY_DEADLINE_MS} ms; the message is persisted in its inbox, the roster row was not repaired, and no wake is claimed${interrupted ? '; the turn stop requested before delivery was recorded' : ' and no interrupt is claimed'}`,
+  details: { deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs, phase: PHASE },
+})
+
+const recordSend = (tower, target, message, outcome, waitedMs) => tower.appendActivity({
+  at: Date.now(), type: 'send', phase: PHASE, outcome, target, messageId: message.id,
+  deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs,
+  text: outcome === 'timeout'
+    ? `delivery to ${target} did not answer within ${SEND_DELIVERY_DEADLINE_MS} ms (message ${message.id} is persisted; no wake was claimed)`
+    : `delivery to ${target} was cancelled after ${waitedMs} ms (message ${message.id} is persisted)`,
+})
+
+/** Await one delivery for at most SEND_DELIVERY_DEADLINE_MS and never past the call signal; a deadline resolves false. */
+async function awaitDelivery(subagents, exec, entry, text, startedAt) {
+  const facts = { tool: TOOL, phase: PHASE, startedAt }
+  if (isCancelled(exec?.signal)) throw cancelledDelivery(exec?.signal?.reason, 0, startedAt)
+  const aborted = abortRace(exec?.signal, facts)
+  let timer = null
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(DEADLINE), SEND_DELIVERY_DEADLINE_MS)
+    timer?.unref?.()
+  })
+  const delivery = Promise.resolve().then(() =>
+    subagents.sendMessage(exec.agent, entry.agentId, [{ type: 'text', text }], { signal: exec.signal }))
+  delivery.catch(() => {}) // a race the deadline wins must not leave a crashing rejection behind
+  try {
+    return (await Promise.race([delivery.then(() => DELIVERED), deadline, aborted.promise])) === DELIVERED
+  } catch (error) {
+    const cancelled = isCancelled(exec?.signal) || error?.name === 'AbortError' || error?.code === 'ABORT_ERR' ||
+      (error instanceof TowerToolError && error.code === 'cancelled')
+    if (cancelled) throw cancelledDelivery(error, Math.max(0, Date.now() - startedAt), startedAt)
+    throw error
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    aborted.dispose()
+  }
+}
 
 /** @param {any} ctx @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, checkSendRate: any }} deps */
 export function registerSendTool(ctx, deps) {
   const { define, actorFor, checkSendRate } = deps
   define(ctx, {
     name: 'tower_send',
-    description:
-      'Message any roster name, "tower", or "all". A running agent is steered; a stopped one queues unless wake:true starts a turn and repairs its terminal row. interrupt:true (tower only) stops the turn but keeps the row live; only tower_interrupt records interrupted.',
+    description: 'Message any roster name, "tower", or "all". A running agent is steered; a stopped one queues unless wake:true starts a turn and repairs its terminal row. interrupt:true (tower only) stops the turn but keeps the row live; only tower_interrupt records interrupted.',
     parameters: SendInput,
     aliases: { consentRef: ['consent_ref'] },
     output: output(SCHEMAS.send),
@@ -38,15 +81,12 @@ export function registerSendTool(ctx, deps) {
       if (!isTowerRole(actor.role)) {
         const self = view.roster.find((entry) => entry.agentId === actor.agentId)
         const target = view.roster.find((entry) => entry.name === args.to)
-        const allowed =
-          isTowerRecipient(args.to) || (self && target && target.agentId !== self.agentId && target.missionId === self.missionId)
+        const allowed = isTowerRecipient(args.to) || (self && target && target.agentId !== self.agentId && target.missionId === self.missionId)
         if (!allowed) throw new TowerToolError('not-authorized', `${actor.name} may only message the tower or agents on the same mission`)
       }
       if (typeof args.subject !== 'string' || args.subject.trim().length === 0) throw new TowerToolError('invalid-argument', 'tower_send requires a subject')
       if (typeof args.body !== 'string' || args.body.trim().length === 0) throw new TowerToolError('invalid-argument', 'tower_send requires a body')
-      const message = await tower.recordMessage({
-        from, to: args.to, subject: args.subject.trim(), body: args.body, scope: args.scope, consentRef: args.consentRef,
-      })
+      const message = await tower.recordMessage({ from, to: args.to, subject: args.subject.trim(), body: args.body, scope: args.scope, consentRef: args.consentRef })
 
       const subagents = ctx.get('subagents')
       const results = []
@@ -64,24 +104,14 @@ export function registerSendTool(ctx, deps) {
         const unknownReason = (entry) => `activity is unknown: ${activityUnknownReason(entry, catalogs)}; cannot verify the recipient is stopped`
         const targets = isBroadcast(args.to) ? roster.map((entry) => entry.name) : [args.to]
         for (const targetName of targets) {
-          if (isTowerRecipient(targetName)) {
-            results.push(fail(ROLE.tower, 'tower reads its inbox on its next turn; wake does not apply to the tower'))
-            continue
-          }
+          if (isTowerRecipient(targetName)) { results.push(fail(ROLE.tower, 'tower reads its inbox on its next turn; wake does not apply to the tower')); continue }
           const entry = roster.find((candidate) => candidate.name === targetName)
-          if (!entry) {
-            results.push(fail(targetName, 'not in roster; no agent will read this message and wake cannot start one'))
-            continue
-          }
+          if (!entry) { results.push(fail(targetName, 'not in roster; no agent will read this message and wake cannot start one')); continue }
           const state = classify(entry)
           const notes = []
-          if (state === ACTIVITY.unknown) {
-            notes.push(unknownReason(entry))
-            if (wake) notes.push('wake:true was requested, but no wake is claimed without an observed stopped state')
-          }
-          if (state === ACTIVITY.stopped && interrupt) {
-            notes.push('the recipient is not running, so interrupt:true had nothing to interrupt')
-          }
+          if (state === ACTIVITY.unknown) notes.push(unknownReason(entry))
+          if (state === ACTIVITY.unknown && wake) notes.push('wake:true was requested, but no wake is claimed without an observed stopped state')
+          if (state === ACTIVITY.stopped && interrupt) notes.push('the recipient is not running, so interrupt:true had nothing to interrupt')
           let interrupted = false
           // An explicit interrupt is never silently skipped: unknown activity still receives the call.
           if (interrupt && state !== ACTIVITY.stopped) {
@@ -90,58 +120,45 @@ export function registerSendTool(ctx, deps) {
               interrupted = true
               const reason = `tower_send${message?.id ? ` ${message.id}` : ''}: ${args.subject.trim().slice(0, 120)}`
               // #244: stamp the turn stop on the live row; only tower_interrupt terminates.
-              await recordTurnInterrupt(tower, { agentId: entry.agentId, reason })
+              // #295: an unknown catalog read is not proof the turn stopped (#287/R248),
+              // so the turn stays open for a later authoritative ending.
+              await recordTurnInterrupt(tower, { agentId: entry.agentId, reason, unconfirmed: state === ACTIVITY.unknown })
               if (state === ACTIVITY.unknown) notes.push('interrupt:true was requested explicitly and was applied')
             } catch (error) {
-              const detail = String(error?.message ?? error)
               const note = state === ACTIVITY.unknown ? `${unknownReason(entry)}; ` : ''
-              results.push(fail(targetName, `interrupt failed: ${detail}; ${note}the message is persisted but not delivered`))
+              results.push(fail(targetName, `interrupt failed: ${String(error?.message ?? error)}; ${note}the message is persisted but not delivered`))
               continue
             }
           }
-          // #243 R224: a wake is only safe when the catalog proved the recipient
-          // stopped, because only then can the started turn be recorded on the
-          // row. A non-live row plus an unobservable catalog is the combination
-          // that used to deliver and leave the row terminal, hiding a running
-          // child from prechecks, the watchdog and tower_inspect: refuse it
-          // before sendMessage so no invisible turn can start. An explicit
-          // interrupt above is already a reason to deliver (#244), so that
-          // deliberate behaviour keeps reaching an unknown recipient.
+          // #243 R224: refuse a wake the catalog cannot prove stopped, before sendMessage starts an unrecordable turn.
           if (!interrupted && wake && state === ACTIVITY.unknown && ROSTER_INACTIVE_STATES.includes(entry.state)) {
-            results.push(
-              fail(
-                targetName,
-                `${unknownReason(entry)}; the message is persisted in its inbox, but wake:true was refused because the catalog cannot observe this agent, so a turn started for this row could not be recorded; run tower_inspect view:"roster" to check the row, and retry wake:true once the catalog answers`,
-              ),
-            )
+            results.push(fail(targetName, `${unknownReason(entry)}; the message is persisted in its inbox, but wake:true was refused because the catalog cannot observe this agent, so a turn started for this row could not be recorded; run tower_inspect view:"roster" to check the row, and retry wake:true once the catalog answers`))
             continue
           }
-          // Known running => steer; known stopped => only an explicit wake; unknown => only
-          // when wake/interrupt was explicit (never claim a wake the catalog cannot prove).
-          const deliver =
-            state === ACTIVITY.running ||
-            (state === ACTIVITY.unknown && (wake || interrupted)) ||
-            (state === ACTIVITY.stopped && wake)
+          // Known running => steer; known stopped => only an explicit wake; unknown => only when wake/interrupt was explicit.
+          const deliver = state === ACTIVITY.running || (state === ACTIVITY.unknown && (wake || interrupted)) || (state === ACTIVITY.stopped && wake)
           if (!deliver) {
-            const reason =
-              state === ACTIVITY.unknown
-                ? `${unknownReason(entry)}; the message is persisted in its inbox and will not be read until the catalog is readable or the recipient runs again — wake:true would attempt delivery, but it cannot confirm a wake in this state`
-                : `not running${
-                    interrupt ? ', so interrupt:true had nothing to interrupt' : ''
-                  }; the message is persisted in its inbox for the agent's next turn — pass wake:true to start a turn now`
+            const reason = state === ACTIVITY.unknown
+              ? `${unknownReason(entry)}; the message is persisted in its inbox and will not be read until the catalog is readable or the recipient runs again — wake:true would attempt delivery, but it cannot confirm a wake in this state`
+              : `not running${interrupt ? ', so interrupt:true had nothing to interrupt' : ''}; the message is persisted in its inbox for the agent's next turn — pass wake:true to start a turn now`
             results.push(fail(targetName, reason))
             continue
           }
-          let delivered = false
+          const startedAt = Date.now()
           try {
-            await subagents.sendMessage(
-              exec.agent,
-              entry.agentId,
-              [{ type: 'text', text: `[tower inbox ${message.id}] ${message.subject}\n\n${message.body}` }],
-              { signal: exec.signal },
-            )
-            delivered = true
+            if (!(await awaitDelivery(subagents, exec, entry, `[tower inbox ${message.id}] ${message.subject}\n\n${message.body}`, startedAt))) {
+              // #296: the host never answered. The message is persisted and the row is untouched.
+              const waitedMs = Math.max(0, Date.now() - startedAt)
+              await recordSend(tower, targetName, message, 'timeout', waitedMs)
+              results.push(timeoutReceipt(targetName, waitedMs, interrupted))
+              continue
+            }
           } catch (error) {
+            if (error instanceof TowerToolError && error.code === 'cancelled') {
+              // #296/#245: record the abort once, then stop before recordDelivery.
+              await recordSend(tower, targetName, message, 'cancelled', Number(/** @type {any} */ (error).details?.waitedMs) || 0).catch(() => {})
+              throw error
+            }
             const detail = String(error?.message ?? error)
             const unresumable = wake && state === ACTIVITY.stopped && isNotResumable(error)
             if (unresumable) notResumable.push(targetName)
@@ -159,39 +176,24 @@ export function registerSendTool(ctx, deps) {
             results.push(fail(targetName, `${detail}; ${tail}`, interrupted))
             continue
           }
-          // #243: repair the row only after the turn started, so a failed wake leaves it untouched.
           const woke = state === ACTIVITY.stopped && wake
-          if (delivered && woke) {
+          if (woke) {
             try {
               await reconcileWokenTurnOrFail(tower, { agentId: entry.agentId, target: targetName, messageId: message.id })
             } catch (error) {
-              // #243 R224 (N224.2): one target's failed repair must not throw out
-              // of the loop, or a broadcast loses the receipts of every target
-              // already delivered before recordDelivery runs. The message did
-              // reach the agent, but no durable wake can be claimed while the
-              // roster does not record the turn.
-              const detail = String(error?.message ?? error)
+              // #243 R224: one target's failed repair must not throw out of the loop.
               const nextStep = String(error?.nextAction ?? 'inspect the target row with tower_inspect view:"roster"')
-              results.push(fail(targetName, `${detail}; ${nextStep}`, interrupted, true))
+              results.push(fail(targetName, `${String(error?.message ?? error)}; ${nextStep}`, interrupted, true))
               continue
             }
           }
-          results.push({
-            target: targetName,
-            pushed: true,
-            interrupted,
-            woke,
-            ...(notes.length > 0 ? { reason: notes.join('; ') } : {}),
-          })
+          results.push({ target: targetName, pushed: true, interrupted, woke, ...(notes.length > 0 ? { reason: notes.join('; ') } : {}) })
         }
       }
       if (results.length > 0) await tower.recordDelivery(message.id, results)
       const notResumableError = notResumableFailure(notResumable, message.id)
       if (notResumableError) throw notResumableError
-      return {
-        message: { id: message.id, from, to: message.to, subject: message.subject },
-        deliveries: results,
-      }
+      return { message: { id: message.id, from, to: message.to, subject: message.subject }, deliveries: results }
     },
   })
 }

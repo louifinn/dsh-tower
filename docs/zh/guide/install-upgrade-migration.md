@@ -26,12 +26,62 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 ## 升级
 
 1. 阅读 [CHANGELOG.md](../../../CHANGELOG.md) 了解行为变化。
-2. 更新依赖（`dsh plugin --profile web add dsh-tower@latest` 或你固定的版本）。
-3. 重启 DSH；用 `tower_mode` 检查 `allowAgentControl` 是否符合预期。
-4. 既有 mission state 保持兼容：1.2/1.3 的状态 schema 未变。
+2. 在你要安装的版本的 checkout 中运行 profile 升级；不加 `--apply` 时只做试运行：
+
+   ```bash
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version>
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
+   ```
+
+   `<profile-dir>` 是存放该 profile `package.json` 的目录；DSH profile 位于
+   `<DSH_HOME>/profiles/<name>`（`DSH_HOME` 默认 `~/.dsh`）。试运行会打印五个步骤和确切的改动，
+   不写任何字节。`--apply` 会把 `package.json` 复制为 `package.json.bak-<version>`、把
+   `pnpm-workspace.yaml` 复制为 `pnpm-workspace.yaml.bak-<version>`，把 `dsh-tower` 依赖改为
+   `<version>`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| <version>`，然后
+   在 profile 内运行 `pnpm install --prefer-offline`。脚本只需要 Node.js（`pnpm` 需在 `PATH`
+   上），不会重载运行中的 Host，也不会启动服务。从 2.9.13 起安装包自带该脚本，之后的升级也可以
+   直接运行 `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`。
+3. 重启 DSH，然后用 `tower_mode` 检查：`pluginVersion` 应为 `<version>`，`allowAgentControl`
+   符合预期。
+4. 既有 mission state 保持兼容：本补丁不改变状态 schema。
+
+不要用 `plugin_manager` 升级。`remove_bundle dsh-tower` 会返回 `bundle-in-use`，因为它读取的是运行
+中的 loader，而 loader 仍为 `tower-host` 行提供该 bundle——这一行不在 `list_plugins` 中，也无法
+寻址：`set_plugin tower-host` 返回 `unknown-plugin`，`set_plugin include:tower-host` 返回
+`unaddressable`，在 patch 行写 `disabled: true` 也不会改变 loader 的答案。bundle 仍安装时，
+`install_bundle dsh-tower@<version>` 会以 `already-installed` 拒绝该版本。
 
 ## 迁移说明
 
+- **2.9.12 → 2.9.13 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
+  不需要任何配置或状态迁移。升级后的 state 可能新增一个 `turns` 数组（回合账本）；它是增量可选字段，
+  2.9.13 之前写下的状态可直接加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，卸载路径仍未验证（#304），
+  需要重启（或重装插件）才能加载新 bundle。
+  - **preflight 有自己的预算，可能返回 `partial`（#301）。** `tower_inspect` 的 preflight 最多花 60 秒，
+    之后返回 `status:"partial"`、`unfinished` 中未完成的检查以及一条 `hint`，而不是在宿主的 120 秒调用
+    上限处被杀掉、什么都不返回。传 `plan:false` 可跳过解析计划，或等慢检查结束后重跑；partial 明确不是
+    clean 判定。工具声明的超时从 120 秒降到 90 秒，让部分结果先于宿主的强杀返回。
+  - **发送有投递上限（#296）。** `tower_send` 最多等 20 秒让接收方的 Host 接收消息，超时返回带
+    `timedOut:true` 的诚实回执：消息仍持久化在收件箱，roster 行不被修补，也不声称唤醒成功；本次发送
+    照常记入活动日志，消息会在接收方的下一个回合投递。
+  - **回合账本成为持久记录（#295）。** `tower_spawn` 开一个回合，每次成功唤醒各开一个；
+    `tower_complete` 关闭它完成的回合，`tower_send` 的显式中断关闭它停止的回合；`tower_inspect` 的
+    mission 详情显示最近三个。账本有上限，并保留仍打开的回合作为证据，不需要 schema 变更。
+  - **零测试运行不再算通过（#279）。** 测试类命令退出码为 0 却没有执行任何测试时，`tower_test` 与
+    `tower_verify` 把 test 类检查记为 `ok:false`、`inconclusive:true`，`reason` 以 “no tests ran” 开头；
+    保留退出码与输出尾部。TypeScript 与文档类检查不受影响。
+  - **收件箱为直接消息持久化确认时间（#253）。** `tower_inbox` 在一次锁写中为整批消息的每个读者持久化
+    真正的 `ackAt`；第二次 `include_read` 读到同一时间戳且 `unreadRemaining` 为 0。返回值新增
+    `counts:{pending,deadLetter,total}`；目标行已 retired/failed/missing/interrupted 且没有 live 替代者的
+    直接消息标记为 `deadLetter`。广播只按读者记入 `readBy`/`readAt`：`tower_inbox` 只确认直接消息，
+    广播携带 `ackAt: null`，没有确认时间。
+  - **升级 profile 有了命令（#298）。** `npm run upgrade:profile -- --profile <profile-dir>
+    --version 2.9.13` 只打印五个步骤，不写任何字节；加 `--apply` 才会备份两份文件、改写依赖、
+    执行 `pnpm install --prefer-offline` 并核对安装版本。脚本随 2.9.13 发布，因此第一次升级可以
+    直接运行随包带来的副本：
+    `node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir>
+    --version 2.9.13 --apply`。
+  - **卸载路径仍未验证（#304）。** 只有在加载中的 Host 释放 bundle 后才可移除；参见[卸载](#卸载)。
 - **2.9.11 → 2.9.12 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   不需要任何配置或状态迁移。升级后的 state 可能新增一个可选的 `attempts` 数组（尝试账本）；它是增量
   可选字段，与本次发布读取的 roster 字段一样。Host 下限仍是 `0.2.2-rc.5`；需要重启（或重装插件）才能
@@ -435,6 +485,11 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
   （`remove_bundle` 目标 `@local/dsh-tower`），再安装 `dsh-tower`。
 
 ## 卸载
+
+**2.9.13 未验证此路径。** 在 2.9.12 上，插件加载期间该命令会以 `bundle-in-use` 拒绝：检查读的是
+live loader，而它指向的 `tower-host` 行既不在 `list_plugins` 里，也无法用 `set_plugin` 寻址；随后
+再执行 `install_bundle` 会报 `already-installed`。在 #304 记录可用路径之前，不要依赖下面的片段；
+其后的 state 与 worktree 说明仍然成立。
 
 ```text
 plugin_manager({ action: "remove_bundle", target: "dsh-tower" })

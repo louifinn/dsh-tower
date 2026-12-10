@@ -18,6 +18,7 @@ import {
 import { clearStale, setRosterState } from '../domain/collab/roster.js'
 import { createMessage } from '../domain/collab/messages.js'
 import { validateState } from '../domain/state.js'
+import { closeTurnInState } from './turns.js'
 
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
@@ -227,6 +228,16 @@ export function endAttemptInState(state, attempt, input, now = Date.now()) {
   if (row) transitionRosterForDeath(row, cause, input, now)
 
   const message = appendDeathMessage(state, attempt, input, now)
+  // #295: the attempt ending and the turn ending are one mutation, so the
+  // roster row, the attempt and the turn cannot disagree about the ending.
+  // `closeTurnInState` is idempotent: a completion that already closed the turn
+  // wins, and a later death sweep is a no-op. An attempt that never reached a
+  // recorded recordSpawn has no turn to close.
+  if (attempt.agentId) {
+    const outcome =
+      cause === DEATH_CAUSE.interrupted ? 'interrupted' : cause === DEATH_CAUSE.cancelled ? 'cancelled' : 'died'
+    closeTurnInState(state, { agentId: attempt.agentId, missionId: attempt.missionId, outcome, at: now })
+  }
   return { attempt, message, roster: row }
 }
 
