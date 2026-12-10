@@ -5,7 +5,7 @@ import { reapStalledReservations } from '../../app/roster.js'
 import { PARENT_STATUS_OK, ROSTER_STATE } from '../../domain/vocabulary.js'
 import { clearStale, setRosterState } from '../../domain/collab/roster.js'
 import { validateState } from '../../domain/state.js'
-import { observeActivity } from '../../host/tool-observers.js'
+import { observationSummary, observeActivity } from '../../host/tool-observers.js'
 
 /**
  * #286: the explicit operator confirmation the unreadable-catalog retirement
@@ -266,6 +266,7 @@ export async function runAdoptView(ctx, args, exec, deps) {
     parents: observed.parents,
     deadlineMs: observed.deadlineMs,
     timedOut: observed.timedOut,
+    unfinished: Array.isArray(observed.unfinished) ? observed.unfinished.length : 0,
     unreadable: statuses.filter((status) => status.startsWith('unavailable:') && status !== PARENT_STATUS_CANCELLED).length,
     cancelled: statuses.filter((status) => status === PARENT_STATUS_CANCELLED).length,
     empty: statuses.filter((status) => status === PARENT_STATUS_EMPTY).length,
@@ -416,6 +417,7 @@ export async function runAdoptView(ctx, args, exec, deps) {
 
   const observations = await tower.recordRosterObservations({ present: presentIds, absent: absentIds, confirmations: 2 })
   retiredCandidates.push(...observations.candidates)
+  const partial = observationSummary(observed)
   const retireMissing = args.retire_missing !== false
   const { retired } = retireMissing ? await tower.markRetired(retiredCandidates) : { retired: [] }
   const { missing } = retireMissing ? { missing: [] } : await tower.markMissing(retiredCandidates)
@@ -448,5 +450,6 @@ export async function runAdoptView(ctx, args, exec, deps) {
       .map(([parent]) => parent),
     roster: after.roster,
     parentStatus,
+    ...(partial ? { observation: partial } : {}),
   }
 }

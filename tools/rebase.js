@@ -11,6 +11,7 @@
 // tower_rebase: rebase a mission branch inside its worktree.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { RebaseInput } from '../domain/contracts/tool-inputs/index.js'
+import { observationSummary } from '../host/tool-observers.js'
 
 /**
  * @param {any} ctx
@@ -35,11 +36,16 @@ export function registerRebaseTool(ctx, deps) {
       // #239: rebase decides about this one mission; only its live rows (if
       // any) contribute a parent to read. #245: both the read and the git wait
       // stop when the caller's signal aborts.
-      const { activity } = await observeActivity(ctx, tower, {
+      const observed = await observeActivity(ctx, tower, {
         missions: [args.missionId],
         signal: exec?.signal,
       })
-      return tower.rebase({ missionId: args.missionId, activity, signal: exec?.signal })
+      const { activity } = observed
+      const result = await tower.rebase({ missionId: args.missionId, activity, signal: exec?.signal })
+      // #239: name the parents the catalog did not answer for; the waiver stays
+      // exactly what the complete rows proved.
+      const partial = observationSummary(observed)
+      return partial ? { ...result, observation: partial } : result
     },
   })
 }

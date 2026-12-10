@@ -14,6 +14,7 @@ import { MergeInput } from '../domain/contracts/tool-inputs/index.js'
 import { withFull } from '../domain/contracts/tool-inputs/missions.js'
 import { mergeMissionFacts } from '../domain/summary.js'
 import { cancelledError } from '../host/tool-deadline.js'
+import { observationSummary } from '../host/tool-observers.js'
 
 /**
  * @param {any} ctx
@@ -38,10 +39,15 @@ export function registerMergeTool(ctx, deps) {
       // #239: the gate decides about this one mission; only its live rows (if
       // any) contribute a parent to read. #245: the catalog read and the merge
       // below both stop when the caller's signal aborts.
-      const { activity, parentStatus } = await observeActivity(ctx, tower, {
+      const observed = await observeActivity(ctx, tower, {
         missions: [args.missionId],
         signal: exec?.signal,
       })
+      const { activity, parentStatus } = observed
+      const partial = observationSummary(observed)
+      // #239: a parent the catalog did not answer for is named on the result,
+      // so an unreviewed gate is visible as a partial observation, not silent.
+      const withObservation = (value) => (partial ? { ...value, observation: partial } : value)
       const result = await tower.merge({
         missionId: args.missionId,
         activity,
@@ -78,10 +84,10 @@ export function registerMergeTool(ctx, deps) {
       // #290: the commit facts above are already small, so the default result
       // stays byte-identical; `full:true` adds the mission summary and the
       // recorded merge, never the whole mission body.
-      if (args.full !== true) return result
+      if (args.full !== true) return withObservation(result)
       const state = await tower.load()
       const mission = state.missions.find((entry) => entry.id === args.missionId)
-      return mission ? mergeMissionFacts(result, mission) : result
+      return withObservation(mission ? mergeMissionFacts(result, mission) : result)
     },
   })
 }

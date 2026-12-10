@@ -100,6 +100,31 @@ export interface Blocker {
   detail: string
 }
 
+/**
+ * #239: why one parent catalog read did not answer inside its bounds.
+ * `deadline`/`aborted` are normal outcomes of the bounded reader, never errors.
+ */
+export type ObservationUnfinishedReason = 'deadline' | 'aborted' | 'unreadable'
+
+/** #239: one parent a partial catalog observation did not cover. */
+export interface ObservationUnfinished {
+  /** The parent session whose catalog read did not answer. */
+  parent: string
+  reason: ObservationUnfinishedReason
+  /** How long the observation had been running when this parent was given up. */
+  elapsedMs: number
+}
+
+/**
+ * #239: the additive envelope a tool or view returns when its catalog
+ * observation did not cover every parent. `deadlineMs` is the whole-run budget.
+ */
+export interface CatalogObservationSummary {
+  unfinished: ObservationUnfinished[]
+  elapsedMs: number
+  deadlineMs: number
+}
+
 /** Snapshot inputs for the merge/preflight review, roster and test gates. */
 export interface MergeGateOptions {
   mission: Mission

@@ -8,6 +8,7 @@ import { rosterEntryStale } from '../../domain/collab/roster.js'
 import { deriveLiveness } from '../../domain/integration/liveness.js'
 import { agentRowSummary, compactAgentSummary, selectAgentActivity, selectRosterRows } from '../../domain/read/views.js'
 import { PARENT_STATUS_OK, ROSTER_ACTIVITY } from '../../domain/vocabulary.js'
+import { observationSummary, observeActivity } from '../../host/tool-observers.js'
 
 /** The activity tail is read bounded so one agent view never walks the log. */
 export const ROSTER_ACTIVITY_TAIL = 200
@@ -16,7 +17,7 @@ export const AGENT_ACTIVITY_TAIL_DEFAULT = 5
 
 /**
  * @param {any} ctx
- * @param {{ define: import('../../types/index.js').DefineTool, openTower: any }} deps
+ * @param {{ define: import('../../types/index.js').DefineTool, openTower: any, observeActivity?: any }} deps
  */
 export async function runRosterView(ctx, args, exec, deps) {
   const tower = await deps.openTower(args.repoRoot)
@@ -34,28 +35,23 @@ export async function runRosterView(ctx, args, exec, deps) {
   if (!subagents) throw new TowerToolError('spawn-unavailable', 'subagents service is unavailable; cannot observe roster')
 
   const parents = [...new Set(selected.map((entry) => entry.parentSessionId).filter(Boolean))]
-  const activity = new Map()
-  /** @type {Record<string, string>} */
-  const parentStatus = {}
-  /** @type {Record<string, boolean>} */
-  const parentAuthoritative = {}
-  for (const parent of parents) {
-    try {
-      const rows = await subagents.listDescendants(parent)
-      for (const row of rows) activity.set(String(row.id), row.activity ?? ROSTER_ACTIVITY.unknown)
-      parentStatus[parent] = PARENT_STATUS_OK
-      // #F73: an empty descendant list is not evidence of absence.
-      parentAuthoritative[parent] = rows.length > 0
-    } catch (error) {
-      parentStatus[parent] = `unavailable: ${String(error?.message ?? error)}`
-      parentAuthoritative[parent] = false
-    }
-  }
+  // #239: one bounded reader for every parent — concurrency-capped, with a
+  // per-parent and a whole-run deadline. A parent that did not answer is named
+  // in `unfinished` instead of making the roster view wait without a bound.
+  const observed = await (deps.observeActivity ?? observeActivity)(ctx, tower, {
+    parents,
+    signal: exec?.signal,
+    tool: 'tower_inspect',
+  })
+  const activity = new Map(Object.entries(observed.activity ?? {}))
+  const parentStatus = observed.parentStatus ?? {}
+  const parentAuthoritative = observed.parentAuthoritative ?? {}
   const observation = {
-    activity: Object.fromEntries(activity),
+    activity: observed.activity ?? {},
     parentStatus,
     parentAuthoritative,
   }
+  const partial = observationSummary(observed)
   const state = await tower.load()
 
   const staleMs = Number(tower.config.spawn?.staleMs) || 0
@@ -125,8 +121,15 @@ export async function runRosterView(ctx, args, exec, deps) {
         : summary,
       activity: selectAgentActivity(log, target, tail),
       parentStatus,
+      ...(partial ? { observation: partial } : {}),
     }
   }
 
-  return { revision: view.revision, roster, parentStatus, missions: view.missions }
+  return {
+    revision: view.revision,
+    roster,
+    parentStatus,
+    missions: view.missions,
+    ...(partial ? { observation: partial } : {}),
+  }
 }
