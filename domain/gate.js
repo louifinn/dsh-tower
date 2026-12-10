@@ -190,6 +190,8 @@ export function mergeGateBlockers({
 
 /**
  * A conflict-free rebase after the reviewed tip waives the stale-tip blocker.
+ * #311: a replay that stopped on a conflict and was finished by hand changed
+ * code after the review, so it never waives it.
  * @param {Mission} mission
  * @param {Review} review
  * @returns {boolean}
@@ -197,6 +199,7 @@ export function mergeGateBlockers({
 export function rebaseWaived(mission, review) {
   const rebase = mission.rebase
   if (!rebase) return false
+  if (rebase.conflictResolved === true) return false
   return review.at <= rebase.at && review.reviewedCommit === rebase.oldTip
 }
 

@@ -198,12 +198,31 @@ export interface TestRun {
   [key: string]: unknown
 }
 
-/** Record of the last successful rebase of a mission branch. */
+/**
+ * The conflicted paths and the three stage shas a failed rebase recorded
+ * (#311). Stage 1 is absent for an add/add conflict, so `base` is null there
+ * instead of a guessed sha.
+ */
+export interface RebaseConflict {
+  paths: string[]
+  base: string | null
+  ours: string | null
+  theirs: string | null
+}
+
+/**
+ * Record of the last rebase decision on a mission branch. A successful rebase
+ * sets `newTip`; a conflict sets `newTip: null` and fills `conflict`, so a later
+ * `continue`/`abort` call and the merge gate can tell the two apart (#311).
+ */
 export interface RebaseRecord {
   at: number
   oldTip: string
-  newTip?: string
+  newTip?: string | null
   baseTip?: string
+  conflict?: RebaseConflict | null
+  /** #311: the replay stopped on a conflict and was finished by hand. */
+  conflictResolved?: boolean | null
 }
 
 /** Evidence a survey may record when it completes (optional). */
