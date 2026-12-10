@@ -485,7 +485,49 @@ export interface RosterEntry {
   stale?: boolean
   /** #287: present on roster/status view rows, never persisted on the state row. */
   liveness?: LivenessSummary
+  /**
+   * #309: progress facts recorded per activation from the mission worktree —
+   * never from a session transcript. `lastEventAt` starts at `spawnedAt` and
+   * advances only on observed work; `lastWriteAt` is null until the child
+   * writes something and is monotonic afterwards. `edits` counts working-tree
+   * entries with changes and `commits` counts commits after the activation's
+   * own start (`spawnTip`).
+   */
+  spawnedAt?: number
+  lastEventAt?: number
+  lastWriteAt?: number | null
+  edits?: number
+  commits?: number
+  /** Set when the last sample failed; the facts are then unknown, never zero. */
+  progressUnknown?: string
+  /**
+   * #309: the tip this activation counts commits from. Pinned by the first
+   * successful sample; `null` after a wake, so the next sample re-pins it at
+   * the real `HEAD` instead of inheriting the previous activation's commits.
+   */
+  progressBase?: string | null
+  /** #309: present on the persisted row while the recorder's verdict is stalled. */
+  stalled?: boolean
+  stalledAt?: number
+  /** #309: present on roster view rows only — the read-time verdict detail. */
+  stalledReason?: string
+  progress?: RosterProgressSummary
   [key: string]: unknown
+}
+
+/**
+ * #309: the numbers behind a stall verdict, as the roster view renders them.
+ * `lastWrite`/`lastEvent` are the human ages (`never`, `41 min ago`).
+ */
+export interface RosterProgressSummary {
+  edits: number | null
+  commits: number | null
+  lastWriteAt: number | null
+  lastEventAt: number | null
+  lastWrite: string
+  lastEvent: string
+  sinceMs: number | null
+  summary: string
 }
 
 /**

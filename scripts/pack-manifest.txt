@@ -234,6 +234,7 @@ host/tool-capabilities.js
 host/tool-deadline.js
 host/tool-observers.js
 host/tool-profiles.js
+host/tool-progress.js
 host/tool-registry.js
 host/tool-repo.js
 host/tool-runtime.js

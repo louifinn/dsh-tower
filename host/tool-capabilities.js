@@ -91,6 +91,7 @@ import {
   runMissionDiscovery,
   verifyBatchReceiptFiles,
 } from './tool-observers.js'
+import { recordRosterProgress, STALLED_WINDOW_MS } from './tool-progress.js'
 
 // #286: the catalog-read phase of one watchdog tick is bounded at 180 s.
 // Observation is bounded per parent by OBSERVATION_DEADLINE_MS; the tick also
@@ -134,11 +135,19 @@ export const WATCHDOG_TICK_DEADLINE_MS = 180_000
  * (`WATCHDOG_TICK_DEADLINE_MS` by default). A tick that hits either bound
  * reports `skipped: 'deadline' | 'observe-timeout'` with the timed-out count and
  * writes nothing: a partial catalog is never an authoritative sweep.
+ *
+ * #309: a successful tick also samples the progress facts of every live row
+ * from its mission worktree (`recordRosterProgress`). A catalog sighting proves
+ * the child exists, not that it is doing anything; the facts let the roster view
+ * call a live child that produces nothing `stalled`. The sample runs outside
+ * the state lock and after the sweep, so a row the sweep just marked inactive is
+ * not sampled again. `options.now` and `options.sampler` are the deterministic
+ * seams the stalled-child tests drive; production passes neither.
  * @param {any} ctx
  * @param {any} tower
  * @param {number} staleMs effective spawn.staleMs (0 disables all watchdog writes)
- * @param {{ deadlineMs?: number | undefined, observeDeadlineMs?: number | undefined }} [options]
- * @returns {Promise<{ skipped?: string, marked?: string[], idled?: string[], confirmed?: string[], timedOut?: number, parents?: number, deadlineMs?: number, unfinished?: number }>}
+ * @param {{ deadlineMs?: number | undefined, observeDeadlineMs?: number | undefined, now?: number | undefined, sampler?: ((tower: any, rows: any[], input: any) => Promise<Map<string, any>>) | undefined }} [options]
+ * @returns {Promise<{ skipped?: string, marked?: string[], idled?: string[], confirmed?: string[], timedOut?: number, parents?: number, deadlineMs?: number, unfinished?: number, progress?: any }>}
  */
 export async function watchdogTick(ctx, tower, staleMs, options = {}) {
   const window = Number(staleMs) || 0
@@ -216,7 +225,36 @@ export async function watchdogTick(ctx, tower, staleMs, options = {}) {
       return { skipped: 'deadline', timedOut: 0, parents: observed.parents, deadlineMs, unfinished }
     }
     const result = await tower.sweepRoster({ staleMs: window, activity: sweepActivity, authoritative: true })
-    return { ...result, confirmed: candidates, timedOut: 0, parents: observed.parents, deadlineMs, unfinished }
+    // #309: progress is evidence about work, not a second liveness rule, so a
+    // sampling failure must not turn a completed sweep into a failed tick. The
+    // facts are still read from the same live rows after the sweep, which is the
+    // one place a roster row is already being judged.
+    /** @type {any} */
+    let progress
+    try {
+      progress = await recordRosterProgress(tower, {
+        windowMs: STALLED_WINDOW_MS,
+        ...(Number.isFinite(Number(options?.now)) ? { now: Number(options.now) } : {}),
+        ...(typeof options?.sampler === 'function' ? { sampler: options.sampler } : {}),
+      })
+    } catch (error) {
+      progress = {
+        recorded: false,
+        sampled: 0,
+        entered: [],
+        recovered: [],
+        failed: error instanceof Error ? error.message : String(error),
+      }
+    }
+    return {
+      ...result,
+      confirmed: candidates,
+      timedOut: 0,
+      parents: observed.parents,
+      deadlineMs,
+      unfinished,
+      progress,
+    }
   } finally {
     clearTimeout(timer)
   }

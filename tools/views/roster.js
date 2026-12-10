@@ -4,16 +4,57 @@
 // (`{at, event, text}` rows) instead of the whole roster table. Without
 // `agent` the output is unchanged.
 import { TowerToolError } from '../../domain/errors.js'
-import { rosterEntryStale } from '../../domain/collab/roster.js'
+import { rosterEntryStale, rosterStallVerdict } from '../../domain/collab/roster.js'
 import { deriveLiveness } from '../../domain/integration/liveness.js'
 import { agentRowSummary, compactAgentSummary, selectAgentActivity, selectRosterRows } from '../../domain/read/views.js'
 import { PARENT_STATUS_OK, ROSTER_ACTIVITY } from '../../domain/vocabulary.js'
 import { observationSummary, observeActivity } from '../../host/tool-observers.js'
+import { STALLED_WINDOW_MS, formatProgressAge, progressNumbersText } from '../../host/tool-progress.js'
 
 /** The activity tail is read bounded so one agent view never walks the log. */
 export const ROSTER_ACTIVITY_TAIL = 200
 /** Default number of activity summaries returned for one agent. */
 export const AGENT_ACTIVITY_TAIL_DEFAULT = 5
+
+/**
+ * #309: the progress fields one roster row carries. The verdict is derived here,
+ * at read time, from the facts the watchdog recorded — not copied from the
+ * persisted `stalled` flag — so a row that crossed the window since the last
+ * tick is flagged on the next read instead of waiting for the recorder to catch
+ * up. The persisted flag is what the recorder uses to write exactly one
+ * transition row; this is what a caller reads.
+ * @param {any} entry
+ * @param {number} now
+ * @returns {{ stalled: boolean, progress?: any, stalledReason?: string, stalledAt?: number | null }}
+ */
+function stallFields(entry, now) {
+  const verdict = rosterStallVerdict(entry, { now, windowMs: STALLED_WINDOW_MS })
+  /** @type {any} */
+  const fields = { stalled: verdict.stalled }
+  if (verdict.stalled) fields.stalledAt = Number.isFinite(Number(entry?.stalledAt)) ? Number(entry.stalledAt) : null
+  if (verdict.live && verdict.known) {
+    fields.progress = {
+      edits: verdict.edits,
+      commits: verdict.commits,
+      lastWriteAt: verdict.lastWriteAt,
+      lastEventAt: verdict.lastEventAt,
+      lastWrite: formatProgressAge(verdict.lastWriteAt, now),
+      lastEvent: formatProgressAge(verdict.lastEventAt, now),
+      sinceMs: verdict.sinceMs,
+      // The one line that justifies the flag: `edits: 0, commits: 0, last
+      // write: never, last event: 41 min ago`.
+      summary: progressNumbersText(verdict, now),
+    }
+  }
+  if (verdict.reason === 'facts-unknown') {
+    fields.stalledReason = `facts unknown: ${verdict.detail ?? 'sample failed'}`
+  } else if (verdict.reason === 'no-sample') {
+    fields.stalledReason = 'no progress sample yet'
+  } else if (verdict.reason === 'window-disabled') {
+    fields.stalledReason = `stalled window disabled (${STALLED_WINDOW_MS} ms)`
+  }
+  return fields
+}
 
 /**
  * @param {any} ctx
@@ -83,6 +124,11 @@ export async function runRosterView(ctx, args, exec, deps) {
     // single-agent read below adds the record back.
     delete row.residue
     delete row.predecessorResidue
+    // #309: what the child has produced (or failed to produce). The persisted
+    // flag is overridden by the read-time verdict; `stalledAt` belongs to the
+    // recorded transition only.
+    delete row.stalledAt
+    Object.assign(row, stallFields(entry, now))
     return row
   })
 
@@ -107,6 +153,9 @@ export async function runRosterView(ctx, args, exec, deps) {
             stale: target.stale,
           }),
           liveness: target.liveness,
+          // #309: the single-agent read is where the numbers behind a stalled
+          // verdict are worth carrying; `compact` stays identity-only (#207).
+          ...stallFields(selected[0] ?? {}, now),
         }
     return {
       revision: view.revision,

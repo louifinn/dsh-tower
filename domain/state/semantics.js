@@ -151,6 +151,51 @@ function isPlainObject(value) {
 }
 
 /**
+ * #309: the optional progress facts a roster row may carry. They are additive
+ * (schema version 5, like `baseCommit` and `turns`), so every field is optional
+ * — but a field that *is* present must be the type the stall verdict does
+ * arithmetic on. `lastWriteAt` is a timestamp or null ("never written"), and
+ * `stalledAt` is the recorded transition instant.
+ * @param {Record<string, any>} entry
+ * @param {string} where
+ * @returns {void}
+ */
+function assertRosterProgressFields(entry, where) {
+  for (const field of ['spawnedAt', 'lastEventAt', 'stalledAt']) {
+    const value = entry[field]
+    if (value === undefined) continue
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      fail(`roster entry ${entry.name} has an invalid ${field}${where}`)
+    }
+  }
+  if (entry.lastWriteAt !== undefined && entry.lastWriteAt !== null) {
+    if (typeof entry.lastWriteAt !== 'number' || !Number.isFinite(entry.lastWriteAt)) {
+      fail(`roster entry ${entry.name} has an invalid lastWriteAt${where}`)
+    }
+  }
+  for (const field of ['edits', 'commits']) {
+    const value = entry[field]
+    if (value === undefined) continue
+    if (!Number.isInteger(value) || value < 0) {
+      fail(`roster entry ${entry.name} has an invalid ${field}${where}`)
+    }
+  }
+  if (entry.stalled !== undefined && typeof entry.stalled !== 'boolean') {
+    fail(`roster entry ${entry.name} has an invalid stalled flag${where}`)
+  }
+  if (entry.progressUnknown !== undefined) {
+    if (typeof entry.progressUnknown !== 'string' || entry.progressUnknown.length === 0) {
+      fail(`roster entry ${entry.name} has an invalid progressUnknown reason${where}`)
+    }
+  }
+  if (entry.progressBase !== undefined && entry.progressBase !== null) {
+    if (typeof entry.progressBase !== 'string' || entry.progressBase.length === 0) {
+      fail(`roster entry ${entry.name} has an invalid progressBase${where}`)
+    }
+  }
+}
+
+/**
  * @param {unknown} state
  * @param {string} where
  * @returns {TowerState}
@@ -231,6 +276,7 @@ export function assertStateSemantics(state, where) {
         if (agents.has(entry.agentId)) fail(`duplicate roster agent ${entry.agentId}${where}`)
         agents.add(entry.agentId)
       }
+      assertRosterProgressFields(entry, where)
       names.add(entry.name)
     }
   }
