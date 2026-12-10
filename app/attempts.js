@@ -293,19 +293,19 @@ function nextActionFor(cause, attempt, resume) {
     case DEATH_CAUSE.interrupted:
       return 'the row is interrupted; start a new turn with tower_send({wake:true}) or spawn a replacement after reviewing the worktree'
     case DEATH_CAUSE.timeout:
-      return 'the pre-flight deadline expired before the child was recorded; re-spawn the same name when the provider is responsive'
+      return 'the pre-flight deadline expired before the child was recorded; spawn a replacement when the provider is responsive'
     case DEATH_CAUSE.cancelled:
       return attempt.agentId
-        ? `the child ${attempt.agentId} was cancelled; inspect its worktree before re-spawning the same name`
-        : 'the caller cancelled before activation returned; re-spawn the same name when ready'
+        ? `the child ${attempt.agentId} was cancelled; inspect its worktree before spawning a replacement`
+        : 'the caller cancelled before activation returned; spawn a replacement when ready'
     case DEATH_CAUSE.quota:
     case DEATH_CAUSE.provider:
-      return 'wait for the provider to recover, then re-spawn the same name; the worktree is kept'
+      return 'wait for the provider to recover, then spawn a replacement; the worktree is kept'
     case DEATH_CAUSE.crash:
-      return 'inspect the activity log and worktree, then re-spawn the same name; the child is gone'
+      return 'inspect the activity log and worktree, then spawn a replacement; the child is gone'
     default:
       return resume
-        ? 'the attempt can be resumed by re-spawning the same name'
+        ? 'the attempt can be resumed by spawning a replacement'
         : 'inspect the mission and decide whether a replacement is needed'
   }
 }
@@ -404,6 +404,10 @@ function appendDeathMessage(state, attempt, input, now) {
  *
  * `cause: 'unknown'` is not an ending — it records the observation in
  * `lastEvent` and leaves the attempt open for the next authoritative sweep.
+ *
+ * `message: null` means "this call wrote no new notification": the duplicate
+ * and unknown-cause branches return it while the attempt still carries the
+ * first death `message` (or none). It never means "no message was ever sent".
  * @param {any} tower
  * @param {any} input
  */

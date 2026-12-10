@@ -409,12 +409,12 @@ It is an optional top-level array — no schema-version bump, like `baseCommit` 
 and one record is:
 
 ```json
-{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"at":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null,"resumable":true,"remedy":"wait for the provider to recover, then re-spawn the same name; the worktree is kept","partialOutputRef":null}
+{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"at":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null,"resumable":true,"remedy":"wait for the provider to recover, then spawn a replacement; the worktree is kept","partialOutputRef":null}
 ```
 
 The record shape is fixed, and every field beyond the original ledger is optional,
 so a document written before them still validates on schema version 5: `at` repeats
-the ending time, `resumable` says whether re-spawning the same name can resume the
+the ending time, `resumable` says whether spawning a replacement can resume the
 work, `remedy` is the concrete next step the notification repeats, and
 `partialOutputRef` is a durable pointer to output the dead child left behind (`null`
 when none). An open record carries none of them.

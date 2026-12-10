@@ -335,7 +335,7 @@ watchdog 一次只跑一轮（单飞：一轮运行期间到达的调用返回 `
 同类——单条记录形如：
 
 ```json
-{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"at":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null,"resumable":true,"remedy":"wait for the provider to recover, then re-spawn the same name; the worktree is kept","partialOutputRef":null}
+{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"at":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null,"resumable":true,"remedy":"wait for the provider to recover, then spawn a replacement; the worktree is kept","partialOutputRef":null}
 ```
 
 记录形状是固定的，而原始账本之外的字段都是可选的，因此更早写下的文档在 schema 版本 5 上仍然

@@ -35,6 +35,7 @@ import {
   resolveObservedAttempts,
 } from '../app/attempts.js'
 import { activateAndRecordSpawn } from '../app/spawn-support.js'
+import { assertStateSemantics } from '../domain/state/semantics.js'
 
 const AGENT = { agent: { id: 'tower-agent' } }
 
@@ -158,7 +159,7 @@ test('one death: one fixed-shape record, one notification, mission blocked, rost
     assert.equal(typeof attempt.endedAt, 'number')
     assert.equal(attempt.at, attempt.endedAt)
     assert.equal(attempt.resumable, true)
-    assert.match(attempt.remedy, /provider|re-spawn/)
+    assert.match(attempt.remedy, /provider|replacement/)
     assert.equal(attempt.partialOutputRef, 'outbox/worker-m1.log')
 
     const mission = state.missions.find((entry) => entry.id === 'M1')
@@ -295,7 +296,7 @@ test('a catalog-confirmed disappearance is crash with code catalog-confirmed', a
     assert.equal(ended.cause, 'crash')
     assert.equal(ended.code, 'catalog-confirmed')
     assert.equal(ended.resumable, true)
-    assert.match(ended.remedy, /re-spawn/)
+    assert.match(ended.remedy, /replacement/)
     assert.equal(resolved[0].message.kind, 'agent-died')
     assert.match(resolved[0].message.body, /catalog list omitted the child/)
   } finally {
@@ -365,7 +366,7 @@ test('a swallowed outcome write still records the death and notifies the tower',
     const record = attemptOf(after, attemptId)
     assert.equal(record.state, 'ended')
     assert.equal(record.cause, 'quota')
-    assert.match(record.remedy, /provider|re-spawn/)
+    assert.match(record.remedy, /provider|replacement/)
     const messages = deathMessages(after, attemptId)
     assert.equal(messages.length, 1)
     assert.match(messages[0].body, /ended: quota/)
@@ -376,6 +377,27 @@ test('a swallowed outcome write still records the death and notifies the tower',
     // trace: the fallback closed the record successfully.
     assert.doesNotMatch(activityText(tower), /attempt ledger write failed/)
   } finally {
+    removeTemp(root)
+  }
+})
+
+test('a divergent at is rejected: the alias must equal endedAt', async () => {
+  const { root, repo, tower } = await planned('dsh-tower-death-at-', ['Alias death'])
+  try {
+    await spawnRow(tower, 'M1', 'worker-m1', 'agent-1')
+    const started = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    await recordDeath(tower, { attemptId: started.attemptId, cause: 'crash', detail: 'gone' })
+    const state = await tower.load()
+    const attempt = attemptOf(state, started.attemptId)
+    assert.equal(attempt.at, attempt.endedAt, 'the writer keeps the alias equal')
+    attempt.at = attempt.endedAt + 1
+    assert.throws(
+      () => assertStateSemantics(state, tower.paths.state),
+      /has at !== endedAt/,
+      'semantics must refuse an alias that drifted from the ending time',
+    )
+  } finally {
+    __testResetComponentRegistry()
     removeTemp(root)
   }
 })

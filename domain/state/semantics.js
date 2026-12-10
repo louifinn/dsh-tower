@@ -304,10 +304,13 @@ export function assertStateSemantics(state, where) {
       // #265: `at` duplicates the ending time for readers of the record shape;
       // when present it must be a real time, never a label. `resumable` is
       // boolean, and the remedy/partial-output references are strings.
+      // #265 R266 N266.3: `at` is an alias of the ending time, not a second
+      // clock. Equality keeps it from drifting away from endedAt over time.
       if (attempt.at !== undefined && attempt.at !== null) {
         if (typeof attempt.at !== 'number' || !Number.isFinite(attempt.at)) {
           fail(`attempt ${id} has invalid at${where}`)
         }
+        if (attempt.at !== attempt.endedAt) fail(`attempt ${id} has at !== endedAt${where}`)
         if (attempt.at < attempt.startedAt) fail(`attempt ${id} ended before it started${where}`)
       }
       if (
