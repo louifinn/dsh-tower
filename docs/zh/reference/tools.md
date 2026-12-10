@@ -321,7 +321,7 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 | `lastEventAt` | 该行最后一次表现出生命迹象的时刻；从 `spawnedAt` 起算，只在观测到实际工作时前进（改动集合变了、提交数增加、文件 mtime 更新）——目录里的“仍在运行”绝不算事件 |
 | `lastWriteAt` | 已改动文件中最新的 mtime；子代理还没写过时为 `null`，之后单调不减 |
 | `edits` | 工作树中有改动的条目数（`git status --porcelain` 计数） |
-| `commits` | 本次激活起点之后的提交数（`spawnTip..HEAD`，通过 `git rev-list --count` 读取） |
+| `commits` | 本次激活起点之后的提交数（`progressBase..HEAD`，通过 `git rev-list --count` 读取）；第一次采样固定 `progressBase`，唤醒会把该字段重置，让恢复后的回合从真实 `HEAD` 起算并报 0，绝不继承上一回合的提交数 |
 | `progressUnknown` | 上一次采样读不到；事实是“未知”，不是零 |
 
 当 `now - max(lastWriteAt ?? spawnedAt, lastEventAt) > STALLED_WINDOW_MS` 时，存活的行被判为 `stalled`；
@@ -342,8 +342,9 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 
 采样有界且便宜。每次真正走到 roster 扫描的 watchdog 节拍都会对每个记录了自己所拥有检出的存活行采样：
 对 worktree 做一次 `store.stat`、一次 `git status`（适配器提供 `worktreeChanges` 时用结构化读取）、一次
-`git rev-list --count`，两次 git 读取各带 2 秒超时，最多再取 32 个文件 mtime。survey 行从不采样：survey 读的是
-共享检出或游离 sandbox，周边的脏文件和提交并不属于它的产出，而按写入判定的结果会让每个较长的只读 survey
+`git rev-list --count`，两次 git 读取各带 2 秒超时，最多再取 32 个文件 mtime。survey 行从不采样，reviewer 行
+也不采样：两者的放置都是只读的（survey 读共享检出或游离 sandbox，reviewer 读的是一个没有 shell 可写的
+游离评审检出），周边的脏文件和提交并不属于它的产出，而按写入判定的结果会让每个较长的只读评审或 survey
 都被误判为停摆。worktree 不存在时什么都不记录；任何读取失败都会把该次采样标为未知，而不是写入零。只有事实
 或判定真的变化时才写 state，因此空转的子代理每轮只花两次 git 读取，不产生 state 写入。
 

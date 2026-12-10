@@ -275,6 +275,12 @@ test('#309 unknown facts are never stalled and neither enter nor leave the verdi
 
 test('#309 a resumed activation does not inherit the previous spawn time or facts', async () => {
   const { repo, tower } = await seeded()
+  // #309 R272 F2: a commit made before the wake belongs to the previous
+  // activation. If the sampler keeps counting from the spawn tip, the resumed
+  // turn reports it as its own work and the stall is postponed by a tick.
+  fs.writeFileSync(path.join(repo, 'before-wake.txt'), 'previous activation\n')
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-m', 'before the wake'])
   const old = Date.now() - 40 * MINUTE
   await mutateRow(tower, (row) => {
     row.state = 'inactive'
@@ -296,14 +302,62 @@ test('#309 a resumed activation does not inherit the previous spawn time or fact
   assert.equal(woken.stalled, undefined)
   assert.equal(woken.stalledAt, undefined)
 
+  assert.equal(woken.progressBase, null, 'a wake leaves no base for the new activation')
+
   const sampled = await recordRosterProgress(tower, { now: Date.now() })
   assert.equal(sampled.recorded, true)
-  const row = await rosterRow(tower)
+  let row = await rosterRow(tower)
   assert.equal(row.edits, 0)
-  assert.equal(row.commits, 0)
+  assert.equal(row.commits, 0, 'the pre-wake commit belongs to the previous activation')
   assert.equal(row.stalled, undefined)
   assert.equal(row.lastEventAt, row.spawnedAt)
+  assert.equal(row.progressBase, git(repo, ['rev-parse', 'HEAD']), 'the first sample pins the new base')
   assert.equal((await rosterView(tower, repo)).roster[0].stalled, false)
+
+  // Work produced after the wake is counted from the pinned base.
+  fs.writeFileSync(path.join(repo, 'after-wake.txt'), 'this activation\n')
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-m', 'after the wake'])
+  await recordRosterProgress(tower, { now: Date.now() + 1000 })
+  row = await rosterRow(tower)
+  assert.equal(row.commits, 1, 'commits after the wake are the activation\'s own work')
+})
+
+test('#309 a reviewer row is never sampled and never reads as stalled', async () => {
+  const worktree = path.resolve('X:/review-checkout')
+  const fakeTower = {
+    deps: {
+      vcs: {
+        async worktreeChanges() {
+          return []
+        },
+      },
+      store: {
+        async stat() {
+          return { mtimeMs: 0, isDirectory: () => true }
+        },
+      },
+    },
+    async tryGit() {
+      return '0'
+    },
+  }
+  const reviewer = {
+    name: 'reviewer-m1',
+    agentId: 'agent-review',
+    role: 'reviewer',
+    state: 'active',
+    missionId: 'M1',
+    spawnedAt: 1,
+    lastEventAt: 1,
+  }
+  const mission = { id: 'M1', kind: 'build', worktree: { path: worktree, baseCommit: 'base-sha' } }
+  const samples = await sampleRosterProgress(fakeTower, [reviewer], { now: 40 * MINUTE, missions: [mission] })
+  assert.equal(samples.size, 0, 'a no-shell review checkout produces no progress facts')
+  const verdict = rosterStallVerdict(reviewer, { now: 40 * MINUTE, windowMs: STALLED_WINDOW_MS })
+  assert.equal(verdict.live, true)
+  assert.equal(verdict.stalled, false, 'an unsampled read-only row is never stalled')
+  assert.equal(verdict.reason, 'no-sample')
 })
 
 test('#309 the sampler reads the worktree and git only, with bounded reads', async () => {
@@ -337,11 +391,11 @@ test('#309 the sampler reads the worktree and git only, with bounded reads', asy
       return '2'
     },
   }
-  const row = { name: 'worker-m1', agentId: 'agent-live', state: 'active', missionId: 'M1', spawnedAt: 1 }
+  const row = { name: 'worker-m1', agentId: 'agent-live', state: 'active', missionId: 'M1', spawnedAt: 1, spawnTip: 'base-sha' }
   const mission = { id: 'M1', worktree: { path: worktree, baseCommit: 'base-sha' } }
   const samples = await sampleRosterProgress(fakeTower, [row], { now: 2, missions: [mission] })
   const sample = samples.get('agent-live')
-  assert.deepEqual(sample, { known: true, at: 2, edits: 2, commits: 2, lastWriteAt: 12_345 })
+  assert.deepEqual(sample, { known: true, at: 2, base: 'base-sha', edits: 2, commits: 2, lastWriteAt: 12_345 })
 
   assert.equal(calls.worktreeChanges.length, 1)
   assert.equal(calls.worktreeChanges[0].cwd, worktree)

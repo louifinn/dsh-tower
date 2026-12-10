@@ -188,6 +188,11 @@ function assertRosterProgressFields(entry, where) {
       fail(`roster entry ${entry.name} has an invalid progressUnknown reason${where}`)
     }
   }
+  if (entry.progressBase !== undefined && entry.progressBase !== null) {
+    if (typeof entry.progressBase !== 'string' || entry.progressBase.length === 0) {
+      fail(`roster entry ${entry.name} has an invalid progressBase${where}`)
+    }
+  }
 }
 
 /**

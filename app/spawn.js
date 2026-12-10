@@ -325,6 +325,10 @@ export async function reconcileWokenTurn(tower, input) {
     delete entry.stalled
     delete entry.stalledAt
     delete entry.progressUnknown
+    // #309 R272 F2: the previous tip is not this activation's base. Clearing the
+    // field to null makes the next sample pin it at the real HEAD and report
+    // zero commits; keeping it would let a woken row inherit the old count.
+    entry.progressBase = null
     entry.wokeAt = now
     entry.wokeFrom = previousState
     // #295: an accepted wake starts a new turn. The message that asked for it is

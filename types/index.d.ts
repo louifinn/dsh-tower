@@ -500,6 +500,12 @@ export interface RosterEntry {
   commits?: number
   /** Set when the last sample failed; the facts are then unknown, never zero. */
   progressUnknown?: string
+  /**
+   * #309: the tip this activation counts commits from. Pinned by the first
+   * successful sample; `null` after a wake, so the next sample re-pins it at
+   * the real `HEAD` instead of inheriting the previous activation's commits.
+   */
+  progressBase?: string | null
   /** #309: present on the persisted row while the recorder's verdict is stalled. */
   stalled?: boolean
   stalledAt?: number

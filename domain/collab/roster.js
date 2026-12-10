@@ -295,6 +295,13 @@ export function applyRosterProgress(roster, samples, input = {}) {
       recorded = true
       changed.push(entry.name)
     }
+    // #309 R272 F2: remember the tip this activation counted from, so the next
+    // sample compares against the same base even after a wake reset the field.
+    if (typeof sample.base === 'string' && sample.base.length > 0 && typeof entry.progressBase !== 'string') {
+      entry.progressBase = sample.base
+      recorded = true
+      changed.push(entry.name)
+    }
     const verdict = rosterStallVerdict(entry, { now, windowMs })
     if (verdict.stalled && entry.stalled !== true) {
       entry.stalled = true

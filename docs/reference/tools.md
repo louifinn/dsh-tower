@@ -387,7 +387,7 @@ worktree alone — never from a session transcript:
 | `lastEventAt` | the last instant the row showed life; starts at `spawnedAt` and advances only on observed work (a new edit set, a commit count that moved, a fresh file mtime) — never on a catalog sighting |
 | `lastWriteAt` | the newest mtime among the changed files; `null` until the child writes something, monotonic afterwards |
 | `edits` | working-tree entries with changes (`git status --porcelain` count) |
-| `commits` | commits after the activation's own start (`spawnTip..HEAD` via `git rev-list --count`) |
+| `commits` | commits after the activation's own start (`progressBase..HEAD` via `git rev-list --count`); the first sample pins `progressBase`, and a wake resets it so the resumed turn starts from the real `HEAD` and reports 0, never the previous turn's count |
 | `progressUnknown` | the last sample could not be read; the facts are unknown, not zero |
 
 A live row is `stalled` when `now - max(lastWriteAt ?? spawnedAt, lastEventAt) >
@@ -414,10 +414,11 @@ Sampling is bounded and cheap. On each watchdog tick that reaches the roster
 sweep, the host samples every live row that records a checkout it owns:
 `store.stat` on the worktree, one `git status` (`worktreeChanges` when the
 adapter has it) and one `git rev-list --count`, each git read carrying a 2 s
-timeout, plus at most 32 file mtimes. A survey row is never sampled: a survey
-reads the shared checkout or a detached sandbox, so the dirt and commits around
-it are not that child's progress, and a write-based verdict would flag every
-long read-only survey. A worktree that is missing records nothing; any read that
+timeout, plus at most 32 file mtimes. A survey row is never sampled, and neither
+is a reviewer row: both placements are read-only (the shared or detached survey
+checkout, and the detached review checkout a reviewer preset has no shell to
+write to), so the dirt and commits around them are not that child's progress,
+and a write-based verdict would flag every long read-only review or survey. A worktree that is missing records nothing; any read that
 fails marks the sample unknown instead of writing zeros. The facts and the
 verdict are written only when something moved, so an idle child costs two git
 reads and no state write per tick.

@@ -16,6 +16,7 @@
 // different facts and only one of them may produce a verdict.
 import path from 'node:path'
 import { applyRosterProgress, rosterEntryLive } from '../domain/collab/roster.js'
+import { isWorkerRole } from '../domain/roles.js'
 import { validateState } from '../domain/state.js'
 
 /**
@@ -32,7 +33,7 @@ export const PROGRESS_GIT_TIMEOUT_MS = 2_000
 /** How many changed paths are stat'ed for their newest mtime (#309). */
 export const PROGRESS_STAT_LIMIT = 32
 
-/** @typedef {{ known: boolean, at?: number, edits?: number, commits?: number, lastWriteAt?: number | null, reason?: string }} ProgressSample */
+/** @typedef {{ known: boolean, at?: number, base?: string, edits?: number, commits?: number, lastWriteAt?: number | null, reason?: string }} ProgressSample */
 
 /** @param {unknown} error @returns {string} */
 function describe(error) {
@@ -75,20 +76,34 @@ export function progressNumbersText(facts, now) {
 /** @param {any} row @param {any} mission @returns {string | null} */
 function progressCwd(row, mission) {
   // #309: a survey reads the shared checkout or a detached sandbox — a checkout
-  // it does not own, and one whose dirt belongs to other missions. Scoring a
-  // read-only agent by its writes would also call every long survey stalled, so
-  // a survey row records no progress facts at all.
+  // it does not own, and one whose dirt belongs to other missions. A reviewer's
+  // placement is the detached review checkout handed to a preset that has no
+  // shell and writes nothing (rolePlacement). Scoring either read-only agent by
+  // its writes would call every long review or survey stalled (#309 R272 F1),
+  // so only a worker that owns a build/artifact worktree is sampled.
+  if (row?.role !== undefined && !isWorkerRole(row.role)) return null
   if (mission?.kind === 'survey') return null
   if (typeof row?.cwd === 'string' && row.cwd.length > 0) return row.cwd
   const worktreePath = mission?.worktree?.path
   return typeof worktreePath === 'string' && worktreePath.length > 0 ? worktreePath : null
 }
 
-/** @param {any} row @param {any} mission @returns {string | null} */
-function progressBase(row, mission) {
+/**
+ * The tip this activation counts commits from (#309 R272 F2).
+ *
+ * `progressBase` is pinned by the first successful sample of an activation.
+ * `null` means a wake restarted the activation: the previous tip is not the new
+ * base, so the next sample re-pins it at the real `HEAD` and reports zero
+ * commits. `undefined` is a row written before the field existed, whose
+ * `spawnTip` is still the tip its activation started from.
+ * @param {any} row
+ * @returns {string | null}
+ */
+function progressBase(row) {
+  if (row?.progressBase === null) return null
+  if (typeof row?.progressBase === 'string' && row.progressBase.length > 0) return row.progressBase
   if (typeof row?.spawnTip === 'string' && row.spawnTip.length > 0) return row.spawnTip
-  const baseCommit = mission?.worktree?.baseCommit
-  return typeof baseCommit === 'string' && baseCommit.length > 0 ? baseCommit : null
+  return null
 }
 
 /**
@@ -170,24 +185,35 @@ async function sampleRow(tower, row, mission, now) {
     return null
   }
   if (info && typeof info.isDirectory === 'function' && info.isDirectory() === false) return null
-  const base = progressBase(row, mission)
-  if (base === null) return { known: false, reason: 'no base commit recorded', at: now }
+  let base = progressBase(row)
   let paths
   try {
     paths = await readChangedPaths(tower, cwd)
   } catch (error) {
     return { known: false, reason: `git status failed: ${describe(error)}`, at: now }
   }
-  const counted = await tower.tryGit(cwd, ['rev-list', '--count', `${base}..HEAD`], {
-    timeoutMs: PROGRESS_GIT_TIMEOUT_MS,
-  })
-  if (counted === null) return { known: false, reason: 'git rev-list failed', at: now }
-  const commits = Number.parseInt(String(counted).trim(), 10)
-  if (!Number.isInteger(commits) || commits < 0) {
-    return { known: false, reason: 'git rev-list returned no count', at: now }
+  let commits = 0
+  if (base === null) {
+    // #309 R272 F2: the activation restarted (a wake) and no tip is pinned yet,
+    // so this sample is the activation's own start: read HEAD, report zero
+    // commits, and let the recorder pin `progressBase` to it.
+    const head = await tower.tryGit(cwd, ['rev-parse', 'HEAD'], { timeoutMs: PROGRESS_GIT_TIMEOUT_MS })
+    if (head === null) return { known: false, reason: 'git rev-parse failed', at: now }
+    base = String(head).trim()
+    if (base.length === 0) return { known: false, reason: 'git rev-parse returned no tip', at: now }
+  } else {
+    const counted = await tower.tryGit(cwd, ['rev-list', '--count', `${base}..HEAD`], {
+      timeoutMs: PROGRESS_GIT_TIMEOUT_MS,
+    })
+    if (counted === null) return { known: false, reason: 'git rev-list failed', at: now }
+    const parsed = Number.parseInt(String(counted).trim(), 10)
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      return { known: false, reason: 'git rev-list returned no count', at: now }
+    }
+    commits = parsed
   }
   const lastWriteAt = paths.length > 0 ? await newestWriteAt(tower, cwd, paths) : null
-  return { known: true, at: now, edits: paths.length, commits, lastWriteAt }
+  return { known: true, at: now, base, edits: paths.length, commits, lastWriteAt }
 }
 
 /**
