@@ -339,7 +339,7 @@ watchdog 一次只跑一轮（单飞：一轮运行期间到达的调用返回 `
 ```
 
 记录形状是固定的，而原始账本之外的字段都是可选的，因此更早写下的文档在 schema 版本 5 上仍然
-校验通过：`at` 重复结束时间，`resumable` 说明用同名重新 spawn 能否续跑，`remedy` 是通知里重复的
+校验通过：`at` 重复结束时间，`resumable` 说明派生一个替补能否续跑，`remedy` 是通知里重复的
 具体下一步，`partialOutputRef` 指向死掉的子代理留下的产出（没有则为 `null`）。打开的记录不携带
 这些字段。
 
@@ -359,7 +359,8 @@ inactive 解析为 `report`，被回收的停滞预留解析为 `timeout`）。�
 `quota`、`provider` 与 `unknown` 保留原名；蓄意 **kill** 在激活前是 `cancelled`，对
 `tower_interrupt` 是 `interrupted`（只有 interrupt 写入者可以记录它）；**目录确认**（catalog-confirmed）
 的消失是 `crash` 并带 `code:"catalog-confirmed"`——子代理没有报告，权威目录证明它已不在。任何读者
-都无法归类的死因是 `unknown`，绝不是沉默，并且会带着 remedy 保持打开。
+都无法归类的死因是 `unknown`，绝不是沉默：它保持打开，把观测写进 `lastEvent`，由下一次权威巡检归类。
+打开的记录不携带结束字段，因此它自身没有 `remedy`——remedy 随归类后的结束一起写入。
 
 非预期结束（`crash`、`timeout`、`quota`、`provider`）不得让 mission 停在 `active` 却没有活着的
 worker。关闭尝试的同一次 state 写入会把 mission 标为 `blocked`，携带 `worker-died` blocker，其文本

@@ -35,6 +35,7 @@ import {
   resolveObservedAttempts,
 } from '../app/attempts.js'
 import { activateAndRecordSpawn } from '../app/spawn-support.js'
+import { reapStalledReservations } from '../app/roster.js'
 import { assertStateSemantics } from '../domain/state/semantics.js'
 
 const AGENT = { agent: { id: 'tower-agent' } }
@@ -239,7 +240,7 @@ test('unexpected causes block; report and deliberate stops do not', async () => 
   }
 })
 
-test('unknown is not an ending: it records a remedy and leaves the attempt open', async () => {
+test('unknown is not an ending: it records the observation and leaves the attempt open', async () => {
   const { root, tower } = await planned('dsh-tower-death-unknown-', ['Unknown cause'])
   try {
     await spawnRow(tower, 'M1', 'worker-m1', 'agent-1')
@@ -396,6 +397,50 @@ test('a divergent at is rejected: the alias must equal endedAt', async () => {
       /has at !== endedAt/,
       'semantics must refuse an alias that drifted from the ending time',
     )
+  } finally {
+    __testResetComponentRegistry()
+    removeTemp(root)
+  }
+})
+
+test('reaping a stalled reservation blocks an active mission like any timeout death', async () => {
+  const { root, tower } = await planned('dsh-tower-death-reap-', ['Reaped reservation'])
+  try {
+    await tower.reserveRoster({
+      missionId: 'M1',
+      name: 'worker-m1',
+      role: 'worker',
+      parentSessionId: 'tower-agent',
+      cwd: null,
+      branch: null,
+    })
+    const started = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    // A reservation belongs to a mission the spawn already activated; the
+    // `planned` helper leaves missions planned, so move it first.
+    await tower.withStateLock(async (_paths, held) => {
+      const state = await tower.load()
+      state.missions.find((entry) => entry.id === 'M1').status = 'active'
+      await tower.writeState(state, held)
+    })
+    const result = await reapStalledReservations(tower, { now: Date.now() + 120_000 })
+    assert.deepEqual(
+      result.reaped.map((entry) => entry.name),
+      ['worker-m1'],
+      'a reservation with no child id past the grace window is reaped',
+    )
+    assert.deepEqual(result.attempts, [started.attemptId], 'the reap ends the started attempt')
+
+    const state = await tower.load()
+    const attempt = attemptOf(state, started.attemptId)
+    assert.equal(attempt.state, 'ended')
+    assert.equal(attempt.cause, 'timeout')
+    assert.equal(attempt.remedy !== null && attempt.remedy !== undefined, true)
+    assert.equal(
+      state.missions.find((entry) => entry.id === 'M1').status,
+      'blocked',
+      'timeout is an unexpected cause: the active mission must be blocked in the same write',
+    )
+    assert.match(activityText(tower), /M1 blocked: worker-died/)
   } finally {
     __testResetComponentRegistry()
     removeTemp(root)

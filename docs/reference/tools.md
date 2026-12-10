@@ -445,7 +445,10 @@ their names; a deliberate **kill** is `cancelled` before activation and
 `interrupted` for `tower_interrupt` (only the interrupt writer may record it); and
 a **catalog-confirmed** disappearance is `crash` with `code:"catalog-confirmed"` —
 the child did not report, an authoritative catalog proved it is gone. A cause no
-reader can classify is `unknown`, never silence, and it stays open with a remedy.
+reader can classify is `unknown`, never silence: it stays open, records the
+observation in `lastEvent`, and the next authoritative sweep classifies it. An
+open attempt carries no ending fields, so it has no `remedy` of its own — the
+remedy arrives with the classified ending.
 
 An unexpected ending (`crash`, `timeout`, `quota`, `provider`) must not leave its
 mission `active` with no live worker. The same state write that closes the attempt
