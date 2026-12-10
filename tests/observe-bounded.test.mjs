@@ -26,6 +26,7 @@ import { registerTeardownTool } from '../tools/teardown.js'
 import { runDoctorView } from '../tools/views/doctor.js'
 import { runPreflightView } from '../tools/views/preflight.js'
 import { runRosterView } from '../tools/views/roster.js'
+import { runStatusView } from '../tools/views/status.js'
 
 const NEVER = () => new Promise(() => {})
 
@@ -188,6 +189,49 @@ test('#239 roster view reports a partial observation instead of waiting', async 
   assert.ok(Date.now() - started < 2000)
   assert.equal(view.observation.unfinished[0].parent, 'parent-a')
   assert.equal(view.parentStatus['parent-a'], 'unavailable: observe-timeout')
+})
+
+test('#239 status single-agent and includeGate report a partial observation', async () => {
+  const entry = {
+    name: 'worker-m1',
+    role: 'worker',
+    missionId: 'M1',
+    agentId: 'agent-a',
+    parentSessionId: 'parent-a',
+    state: 'running',
+  }
+  const mission = { id: 'M1', status: 'active', title: 't', kind: 'build' }
+  const tower = {
+    root: 'X:/repo',
+    commonDir: 'X:/repo/.git',
+    paths: { state: 'X:/repo/.dsh-tower/state.json', activity: 'X:/repo/.dsh-tower/activity.jsonl' },
+    config: { spawn: { staleMs: 0 } },
+    deps: { store: { readActivityTail: async () => [] } },
+    async currentHeadView() { return { head: 'abc', branch: 'main' } },
+    boardFile() { return 'MISSIONS.md' },
+    async load() { return { revision: 1, roster: [entry], missions: [mission], attempts: [] } },
+    async rosterView() { return { revision: 1, missions: [], roster: [entry] } },
+    async archiveIndex() { return { ok: true, missions: [] } },
+    async status() { return { missions: [mission] } },
+    async evaluateGate() { return { ok: true, blockers: [] } },
+  }
+  const deps = {
+    openTower: async () => tower,
+    observeActivity: (c, t, options) => observeActivity(c, t, { ...options, deadlineMs: 80, budgetMs: 150 }),
+    componentReport: async () => ({ enabled: [], disabled: [] }),
+    spawnBackoffView: () => ({}),
+    spawnQueueView: () => ({}),
+  }
+  const exec = { agent: { id: 'tower-agent' } }
+  const agent = await runStatusView(hangingCtx(), { repoRoot: 'X:/repo', agent: 'worker-m1' }, exec, deps)
+  assert.equal(agent.observation.unfinished[0].parent, 'parent-a')
+
+  const started = Date.now()
+  const page = await runStatusView(hangingCtx(), { repoRoot: 'X:/repo', includeGate: true }, exec, deps)
+  assert.ok(Date.now() - started < 2000)
+  assert.equal(page.observation.unfinished[0].parent, 'parent-a')
+  assert.equal(page.missions.length, 1)
+  assert.equal(page.missions[0].gate.ok, true)
 })
 
 /** Capture the tool spec a register* function defines. */
