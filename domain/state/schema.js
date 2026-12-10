@@ -184,6 +184,15 @@ const AttemptSchema = Type.Object(
     message: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     lastEvent: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     checkpointId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // #265: the fixed death-record shape. `at` is the ending timestamp (`endedAt`
+    // kept for readers written before this field existed), `resumable`/`remedy`
+    // repeat the classification and the recommended next step, and
+    // `partialOutputRef` is the durable pointer to any output the child left.
+    // Every field is optional: older records simply do not carry them.
+    at: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+    resumable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+    remedy: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    partialOutputRef: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   },
   optional,
 )

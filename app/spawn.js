@@ -19,6 +19,7 @@ import {
   deathCauseForOutcome,
   endAttemptInState,
   findAttempt,
+  reconcileMissionOnDeath,
 } from './attempts.js'
 import { closeTurnInState, openTurnInState } from './turns.js'
 
@@ -150,7 +151,11 @@ export async function recordSpawnOutcome(tower, input) {
       return null
     }
     applySpawnOutcome(entry, input, now)
-    endAttemptForOutcome(state, input, entry, now)
+    const ended = endAttemptForOutcome(state, input, entry, now)
+    // #265: a failed/ended activation must not leave its mission `active` with
+    // no live worker. The ending timestamp is the child's death time, so the
+    // replacement check sees any row spawned after it.
+    const reconciled = ended ? reconcileMissionOnDeath(state, ended.attempt, now) : null
     state.revision += 1
     // #211: a per-row stamp lets tower_inspect status sinceRevision return only
     // rows written after the caller's last read.
@@ -164,6 +169,14 @@ export async function recordSpawnOutcome(tower, input) {
       missionId: input.missionId,
       text: `${entry.name} ${entry.state}${entry.outcome ? `: ${entry.outcome.slice(0, 160)}` : ''}`,
     })
+    if (reconciled) {
+      await tower.appendActivity({
+        at: now,
+        type: 'spawn',
+        missionId: input.missionId,
+        text: reconciled.text,
+      })
+    }
     return entry
   })
 }
