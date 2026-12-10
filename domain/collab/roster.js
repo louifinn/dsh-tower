@@ -35,6 +35,14 @@ export function setRosterState(entry, state, context = 'roster') {
     )
   }
   entry.state = state
+  // #309 R272 N272.2: a row that is no longer live cannot still be stalled. The
+  // verdict is derived at read time, so a persisted flag would be a claim no
+  // reader can justify; every transition goes through this guard.
+  const row = /** @type {any} */ (entry)
+  if (ROSTER_INACTIVE.has(row.state) || row.state === ROSTER_STATE.reserved) {
+    delete row.stalled
+    delete row.stalledAt
+  }
   return entry
 }
 

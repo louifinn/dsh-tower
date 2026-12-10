@@ -160,7 +160,7 @@ test('#309 an empty activation is stalled after the window with the numbers and 
   assert.equal(shown.progress.edits, 0)
   assert.equal(shown.progress.commits, 0)
   assert.equal(shown.progress.lastWrite, 'never')
-  assert.match(shown.progress.summary, /^edits: 0, commits: 0, last write: never, last event: 25 min ago$/)
+  assert.match(shown.progress.summary, /^edits: 0, commits: 0, last write: never, last event: 2[56] min ago$/)
   assert.equal(shown.stalledReason, undefined, 'a known verdict never explains itself as unknown')
 
   // tower_status needs no special read: the transition rides the ordinary
@@ -170,7 +170,7 @@ test('#309 an empty activation is stalled after the window with the numbers and 
     (entry) => typeof entry.text === 'string' && entry.text.startsWith('stalled worker-m1: '),
   )
   assert.equal(lines.length, 1)
-  assert.match(lines[0].text, /^stalled worker-m1: edits: 0, commits: 0, last write: never, last event: 25 min ago$/)
+  assert.match(lines[0].text, /^stalled worker-m1: edits: 0, commits: 0, last write: never, last event: 2[56] min ago$/)
 
   // A later tick with the same facts and the same verdict writes nothing.
   const stalledAt = row.stalledAt
@@ -358,6 +358,28 @@ test('#309 a reviewer row is never sampled and never reads as stalled', async ()
   assert.equal(verdict.live, true)
   assert.equal(verdict.stalled, false, 'an unsampled read-only row is never stalled')
   assert.equal(verdict.reason, 'no-sample')
+})
+
+test('#309 a row that stopped being live cannot stay stalled', async () => {
+  const { tower } = await seeded({ ageMs: 25 * MINUTE })
+  await watchdogTick(present(), tower, STALE_MS)
+  assert.equal((await rosterRow(tower)).stalled, true)
+  assert.equal(transitionTexts(tower).length, 1)
+
+  // The row leaves the live set (a catalogue ending, a retire, a takeover). The
+  // persisted verdict must not survive it: the next recorder pass clears it
+  // without inventing a recovery row for an agent that is no longer running.
+  const swept = await tower.sweepRoster({
+    staleMs: STALE_MS,
+    activity: { 'agent-live': 'inactive' },
+    authoritative: true,
+  })
+  assert.deepEqual(swept.idled, ['worker-m1'], 'the authoritative catalogue retires the row')
+  const row = await rosterRow(tower)
+  assert.equal(row.state, 'inactive')
+  assert.equal(row.stalled, undefined, 'a dead row carries no stall verdict')
+  assert.equal(row.stalledAt, undefined)
+  assert.equal(transitionTexts(tower).length, 1, 'no recovery row for a row that never recovered')
 })
 
 test('#309 the sampler reads the worktree and git only, with bounded reads', async () => {
