@@ -285,7 +285,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 22768,
+        "value": 23915,
         "decisions": [
           {
             "from": 17008,
@@ -430,6 +430,13 @@
             "date": "2026-12-03",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#301: tower_inspect advertises the optional `plan` boolean (default true) so a preflight can skip the resolution plan when its 60000ms budget is short. InspectInput grows by 170 advertised bytes wherever it is mounted: profiles.tower.inputBytes becomes 22,768 (was 22,598), worker 14,273 (was 14,103) and reviewer 7,771 (was 7,601). Host:active becomes 27,590 B (was 27,406); preset:worker 16,243; preset:reviewer 9,727; preset:survey and preset:survey-sandbox 15,058 each (the extra 14 bytes over the schema growth are the description sentence naming the budget). No tool count changes."
+          },
+          {
+            "from": 22768,
+            "to": 23915,
+            "date": "2026-12-11",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#311: RebaseInput advertises externalTip/adoptTip/continue/abort; the growth is the four option descriptions."
           }
         ]
       }
@@ -687,7 +694,7 @@
     }
   },
   "profileBytes": {
-    "date": "2026-12-03",
+    "date": "2026-12-11",
     "profiles": {
       "host:mode-off": {
         "tools": 1,
@@ -699,7 +706,7 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 27590
+        "bytes": 28737
       },
       "preset:worker": {
         "tools": 6,
@@ -838,6 +845,11 @@
         "date": "2026-12-03",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#301: tower_inspect advertises the optional `plan` boolean (+170 advertised schema bytes) and its description now names the 60000ms preflight budget (+14 bytes), so a preflight can skip the resolution plan at that budget. Every profile that mounts tower_inspect grows: host:active becomes 15 tools / 27,590 B (was 27,406), preset:worker 6 / 16,243 B (was 16,059), preset:reviewer 6 / 9,727 B (was 9,543), preset:survey and preset:survey-sandbox 5 / 15,058 B each (was 14,874). mode-off and idle do not mount it and are unchanged; no tool count moves."
+      },
+      {
+        "date": "2026-12-11",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#311: RebaseInput advertises externalTip/adoptTip/continue/abort; the growth is the four option descriptions."
       }
     ]
   }
