@@ -65,9 +65,9 @@ app/spawn.js
 app/teardown-exclude.js
 app/teardown-pool.js
 app/teardown.js
-app/turns.js
 app/tower-paths.js
 app/tower.js
+app/turns.js
 client.js
 cordis.patch.yml
 docs/README.md

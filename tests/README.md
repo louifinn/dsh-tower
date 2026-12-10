@@ -164,6 +164,45 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.9.13 release evidence (2026-12-10)
+
+2.9.13 bounds the calls that used to answer only by timing out: preflight spends its own 60 s budget
+and returns `status:"partial"` with the unfinished checks and a hint instead of dying at the host's
+call limit (#301), `tower_send` stops waiting after 20 s and returns an honest `timedOut:true` receipt
+for a message that stays in the inbox (#296), and a test-kind command that exits 0 without running a
+test is recorded as inconclusive rather than passed (#279). A turn ledger makes each activation or
+accepted wake an auditable record that completion, interrupt and death close in the same state write
+(#295), the inbox persists a real `ackAt` for direct messages and classifies unreachable mail as a
+dead letter (#253), and the profile upgrade ships as `scripts/upgrade-profile.mjs` with a dry run, a
+backup and an installed-version check (#298). The uninstall section is marked unverified and points
+at #304, and the release reconciles the findings ledger: F135, F144, F145 and F146 are recorded fixed
+with the mechanism that fixed them, F154 and F156 are recorded as 2.10.0 follow-ups, and F155 was
+already fixed on the release branch. The wave also left one integration defect that only appeared when
+the branches met: #296 pushed `tools/send.js` one line past the aggregate-size ceiling as
+`scripts/architecture.mjs` counts it, and the release trims a blank line in that file rather than
+widening the rule.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (in the six sequential batches
+of the offline shard runner `scripts/test-shards.mjs`, the constrained-Windows path) and every
+`tests/property/*.prop.mjs` file for the property tier, plus `npm run release:prepublish` (which
+includes `scripts/check-docs.mjs` and
+`npm run docs:check`), the generated-reference checks, `npm run support:check`, `npm run
+surface:check`, `npm run architecture:check`, the type checks and the real mount smoke. The focused
+files, the failing-case list and the mount-smoke checks live in the CI job log; the measured totals
+for this release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
+This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
+[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
+release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
+GitHub anchor that form produces (`#2913-release-evidence-2026-12-10`) is how a note cites that
+block, so a heading is stable and never renamed. The newest block is machine-checked by
+`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
+gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe
+the CI job's output and cannot be recomputed from the tree — record them in the CI job log instead.
+Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
+are re-measured by the same docs check. Older blocks are frozen records of their release's run.
+
 ### 2.9.12 release evidence (2026-12-02)
 
 2.9.12 turns the roster from a written guess into an evidence record: a dead child gets a classified
@@ -186,17 +225,6 @@ the property tier, plus `npm run release:prepublish`, the generated-reference ch
 support:check`, the type checks and the real mount smoke. The focused files, the failing-case list and
 the mount-smoke checks live in the CI job log; the measured totals for this release are in the newest
 row of [COMPATIBILITY.md](../COMPATIBILITY.md).
-
-This section is the one place release evidence lives: [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
-[`docs/guide/release.md`](../docs/guide/release.md) both link here instead of restating a run. Each
-release records its evidence under `### <version> release evidence (YYYY-MM-DD)`, newest first; the
-GitHub anchor that form produces (`#2912-release-evidence-2026-12-02`) is how a note cites that
-block, so a heading is stable and never renamed. The newest block is machine-checked by
-`scripts/check-docs.mjs`, which runs inside `npm run docs:check`: it must name that
-gate, and it refuses declaration, pass, skip, file and wall-clock counts, because those describe
-the CI job's output and cannot be recomputed from the tree — record them in the CI job log instead.
-Figures the tree can prove, such as the live surface counts and byte totals, stay in the block and
-are re-measured by the same docs check. Older blocks are frozen records of their release's run.
 
 ### 2.9.11 release evidence (2026-11-30)
 
