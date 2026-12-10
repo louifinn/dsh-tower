@@ -143,16 +143,46 @@ export const OBSERVE_PER_PARENT_MS = OBSERVATION_DEADLINE_MS
 
 // #286: the watchdog's last-tick facts, read by the doctor row. Module state,
 // not a tool result: the tick runs on a timer no tool handler owns.
-// #239: the process-lifetime counters make the failure shape visible even when
-// the last tick happened to be healthy: `started`/`completed` count passes,
-// `skipped` counts a pass the single-flight latch refused or that was cut short,
-// and `hung` counts a pass with at least one unread parent (or one that hit the
-// watchdog's own deadline).
-/** @type {{ inFlight: boolean, last: null | Record<string, any>, counters: { started: number, completed: number, skipped: number, hung: number } }} */
+// #239: the counters are scoped to one repository. A skip or a hang is a fact
+// about the catalogs that repository's pass touched; another repository's health
+// must never inherit it, and a healthy pass must be able to clear it.
+/**
+ * @typedef {{ completed: number, skipped: number, hung: number }} ObservationCounters
+ * @type {{ inFlight: boolean, last: null | Record<string, any>, counters: { started: number, completed: number, skipped: number, hung: number }, byRepo: Map<string, { last: null | Record<string, any>, counters: ObservationCounters }> }}
+ */
 const observationTicks = {
   inFlight: false,
   last: null,
   counters: { started: 0, completed: 0, skipped: 0, hung: 0 },
+  byRepo: new Map(),
+}
+
+/** The per-repository record a doctor read uses, keyed by the repository root. */
+function repoObservationTicks(repoRoot) {
+  const key = String(repoRoot)
+  let entry = observationTicks.byRepo.get(key)
+  if (!entry) {
+    entry = { last: null, counters: { completed: 0, skipped: 0, hung: 0 } }
+    observationTicks.byRepo.set(key, entry)
+  }
+  return entry
+}
+/** A pass that was refused or cut short, as opposed to an ordinary healthy beat. */
+function skippedPass(facts) {
+  const skipped = typeof facts.skipped === 'string' ? facts.skipped : null
+  return Boolean(skipped && skipped !== 'ok' && skipped !== 'no-live-workers' && skipped !== 'no-repos' && skipped !== 'disabled')
+}
+
+/** A pass that left at least one parent unread (or hit the watchdog's deadline). */
+function hungPass(facts) {
+  const skipped = typeof facts.skipped === 'string' ? facts.skipped : null
+  return (
+    Number(facts.hung) > 0 ||
+    Number(facts.unfinished) > 0 ||
+    Number(facts.timedOut) > 0 ||
+    skipped === 'deadline' ||
+    skipped === 'observe-timeout'
+  )
 }
 
 /** Mark one watchdog tick as started, so a health read can tell a slow tick from a dead one. */
@@ -162,37 +192,50 @@ export function beginObservationTick() {
 }
 
 /**
- * Record the facts of the watchdog tick that just finished.
- * @param {Record<string, any>} facts `at`, `durationMs`, `parents`, `timedOut`, `repos`, `skipped`, `failed`, `unfinished`
+ * Record the facts of the tick that just finished; with a repository root they
+ * are also filed under it, which is what the doctor row reads.
+ * @param {Record<string, any>} facts
+ * @param {string | null} [repoRoot]
  */
-export function recordObservationTick(facts = {}) {
+export function recordObservationTick(facts = {}, repoRoot = null) {
+  if (repoRoot !== null && repoRoot !== undefined) {
+    const entry = repoObservationTicks(repoRoot)
+    entry.last = { at: Date.now(), ...facts }
+    entry.counters.completed += 1
+    if (skippedPass(facts)) entry.counters.skipped += 1
+    if (hungPass(facts)) entry.counters.hung += 1
+    return
+  }
   observationTicks.inFlight = false
   observationTicks.last = { at: Date.now(), ...facts }
   observationTicks.counters.completed += 1
-  const skipped = typeof facts.skipped === 'string' ? facts.skipped : null
-  if (skipped && skipped !== 'ok' && skipped !== 'no-live-workers' && skipped !== 'no-repos' && skipped !== 'disabled') {
-    observationTicks.counters.skipped += 1
-  }
-  const hung =
-    Number(facts.hung) > 0 ||
-    Number(facts.unfinished) > 0 ||
-    Number(facts.timedOut) > 0 ||
-    skipped === 'deadline' ||
-    skipped === 'observe-timeout'
-  if (hung) observationTicks.counters.hung += 1
+  if (skippedPass(facts)) observationTicks.counters.skipped += 1
+  if (hungPass(facts)) observationTicks.counters.hung += 1
 }
 
 /**
- * Count a pass the single-flight latch refused. It never started, so it is a
- * skip and not a completed tick, but the doctor must still see that a beat
- * arrived while the previous pass was running.
+ * Count a pass the single-flight latch refused: a skip, not a completed tick. A
+ * refused beat belongs to no repository — the pass it collided with filed its own
+ * facts — so the count stays process-wide unless a caller names a repository.
+ * @param {string | null} [repoRoot]
  */
-export function noteObservationSkip() {
+export function noteObservationSkip(repoRoot = null) {
   observationTicks.counters.skipped += 1
+  if (repoRoot !== null && repoRoot !== undefined) repoObservationTicks(repoRoot).counters.skipped += 1
 }
 
-/** Read the watchdog counters without starting a tick. */
-export function observationTickStatus() {
+/** Read the counters without starting a tick: scoped to a repository root, else process-wide. */
+export function observationTickStatus(repoRoot = null) {
+  if (repoRoot !== null && repoRoot !== undefined) {
+    const entry = observationTicks.byRepo.get(String(repoRoot)) ?? null
+    return {
+      inFlight: observationTicks.inFlight,
+      scoped: true,
+      last: entry === null ? null : { ...entry.last },
+      counters: entry === null ? { completed: 0, skipped: 0, hung: 0 } : { ...entry.counters },
+      global: { ...observationTicks.counters },
+    }
+  }
   return {
     inFlight: observationTicks.inFlight,
     last: observationTicks.last === null ? null : { ...observationTicks.last },
@@ -200,33 +243,50 @@ export function observationTickStatus() {
   }
 }
 
+/** Last-pass shapes the doctor must warn about: it timed out, failed, or left a parent unread. */
+const DEGRADED_SKIPS = new Set(['deadline', 'observe-timeout', 'failed', 'catalog-unknown'])
+
 /**
- * #239: warn-only doctor row over the watchdog observation counters. A skipped
- * or hung pass means at least one parent catalog did not answer inside the
- * watchdog's bounds; the report still passes only when nothing was skipped or
- * left unfinished, and this row is never a `fail` (health cannot depend on a
- * remote catalog timing out).
- * @param {{ inFlight?: boolean, counters?: { started?: number, completed?: number, skipped?: number, hung?: number }, last?: null | Record<string, any> }} status
+ * #239: warn-only doctor row over one repository's observation record. The
+ * verdict follows the last completed pass for that repository: a skipped or hung
+ * pass warns, and the next healthy pass clears it while the lifetime counters
+ * stay in the detail. The row is never a `fail` — health cannot depend on a
+ * remote catalog timing out.
+ * @param {{ inFlight?: boolean, scoped?: boolean, counters?: { started?: number, completed?: number, skipped?: number, hung?: number }, global?: { started?: number, completed?: number, skipped?: number, hung?: number }, last?: null | Record<string, any> }} status
  */
 export function catalogObservationCheck(status) {
   const id = 'catalog-observations'
   const counters = status?.counters ?? {}
-  const started = Number(counters.started) || 0
   const completed = Number(counters.completed) || 0
   const skipped = Number(counters.skipped) || 0
   const hung = Number(counters.hung) || 0
-  const last = status?.last
+  const last = status?.last ?? null
+  const scope = status?.scoped ? ' for this repository' : ''
   const facts = last
     ? `; last tick read ${Number(last.parents) || 0} parent catalog(s) in ${milliseconds(last.durationMs)}` +
       `${Number(last.timedOut) ? `, ${Number(last.timedOut)} timed out` : ''}` +
+      `${Number(last.unfinished) ? `, ${Number(last.unfinished)} unfinished` : ''}` +
+      `${Number(last.failed) ? `, ${Number(last.failed)} failed` : ''}` +
       `${last.skipped && last.skipped !== 'ok' ? `, skipped: ${last.skipped}` : ''}`
     : ''
-  const detail = `${started} started, ${completed} completed, ${skipped} skipped, ${hung} hung${facts}`
-  if (skipped === 0 && hung === 0) {
+  const globalSkipped = Number(status?.global?.skipped) || 0
+  const globalHung = Number(status?.global?.hung) || 0
+  const hostWide = status?.global && (globalSkipped > 0 || globalHung > 0)
+    ? `; process-wide ${globalSkipped} skipped, ${globalHung} hung (a refused beat belongs to no repository)`
+    : ''
+  const detail = `${completed} completed, ${skipped} skipped, ${hung} hung${scope}${facts}${hostWide}`
+  const degraded =
+    last !== null &&
+    (Number(last.timedOut) > 0 ||
+      Number(last.unfinished) > 0 ||
+      Number(last.failed) > 0 ||
+      DEGRADED_SKIPS.has(String(last.skipped ?? '')))
+  if (!degraded) {
+    const verdict = last ? 'the last completed pass was clean' : 'no catalog observation has completed yet for this repository'
     return {
       id,
       status: 'pass',
-      detail: `${detail}; no catalog observation was skipped or left unfinished${status?.inFlight ? ' and a tick is running now' : ''}`,
+      detail: `${detail}; ${verdict}${status?.inFlight ? ' and a tick is running now' : ''}`,
     }
   }
   return {

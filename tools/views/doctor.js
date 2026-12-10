@@ -172,8 +172,8 @@ async function withDeathRecovery(report, tower) {
  * row never fails health, it only names the degradation and what to inspect.
  * @param {any} report
  */
-function withCatalogObservations(report) {
-  const row = catalogObservationCheck(observationTickStatus())
+function withCatalogObservations(report, tower) {
+  const row = catalogObservationCheck(observationTickStatus(tower?.root ?? null))
   const checks = Array.isArray(report?.checks) ? report.checks : []
   const anchor = checks.findIndex((entry) => entry?.id === 'observation')
   const at = anchor === -1 ? checks.findIndex((entry) => entry?.id === 'state') : anchor
@@ -210,7 +210,7 @@ export async function runDoctorView(ctx, args, exec, deps) {
         : withDeaths
       // #239: the catalog watchdog counters are additive diagnostics; the row
       // is warn-only and never changes `ok`.
-      const observed = withCatalogObservations(merged)
+      const observed = withCatalogObservations(merged, tower)
       // #211: projections are opt-in; the default report is byte-for-byte the
       // full diagnostic.
       return doctorProjection(observed, { checks: args.checks === true, compact: args.compact === true })

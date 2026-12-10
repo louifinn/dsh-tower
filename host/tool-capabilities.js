@@ -259,8 +259,14 @@ export async function watchdogPass(ctx, options = {}) {
     /** @type {string[]} */
     const skipped = []
     for (const repoRoot of repoRoots) {
+      const repoStartedAt = Date.now()
+      // #239: facts are keyed by the resolved repository root, never by the
+      // caller-supplied path: the doctor reads tower.root, so a subdirectory
+      // argument must still land on the same key.
+      let repoKey = repoRoot
       try {
         const tower = await openTower(repoRoot)
+        repoKey = tower.root ?? repoRoot
         const result = await watchdogTick(ctx, tower, Number(tower.config.spawn?.staleMs) || 0, {
           deadlineMs: options.deadlineMs,
           observeDeadlineMs: options.observeDeadlineMs,
@@ -270,6 +276,21 @@ export async function watchdogPass(ctx, options = {}) {
         facts.unfinished += Number(result?.unfinished) || 0
         if (result?.skipped) skipped.push(result.skipped)
         if (result?.skipped === 'no-live-workers') watchedRepos().delete(repoRoot)
+        // #239: file the facts under this repository too, so this checkout's
+        // doctor row can warn and recover on its own passes alone.
+        recordObservationTick(
+          {
+            at: repoStartedAt,
+            durationMs: Date.now() - repoStartedAt,
+            parents: Number(result?.parents) || 0,
+            timedOut: Number(result?.timedOut) || 0,
+            unfinished: Number(result?.unfinished) || 0,
+            repos: 1,
+            skipped: result?.skipped ?? null,
+            failed: 0,
+          },
+          repoKey,
+        )
       } catch (error) {
         facts.failed += 1
         // #265: a watchdog failure is not an ending and must never be read as
@@ -279,6 +300,7 @@ export async function watchdogPass(ctx, options = {}) {
         // no longer invisible.
         try {
           const tower = await openTower(repoRoot)
+          repoKey = tower.root ?? repoKey
           await tower.appendActivity({
             at: Date.now(),
             type: 'watchdog',
@@ -288,6 +310,13 @@ export async function watchdogPass(ctx, options = {}) {
           // One repository that cannot record its failure must not stop the
           // pass for the others; the next tick retries the sweep.
         }
+        // #239: file the failure under the resolved root when the repository can
+        // still be opened; only a repository that cannot be opened at all falls
+        // back to the caller's path.
+        recordObservationTick(
+          { at: repoStartedAt, durationMs: Date.now() - repoStartedAt, repos: 1, skipped: 'failed', failed: 1 },
+          repoKey,
+        )
       }
     }
     // The skipped reason the doctor shows: a timeout is the most important fact,

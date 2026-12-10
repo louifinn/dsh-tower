@@ -416,14 +416,18 @@ row stays unproven until the catalog answers or the operator retires it.
 
 The watchdog runs one pass at a time (single-flight: a second call while a pass is
 running returns `skipped:"in-flight"` instead of stacking reads), bounds the whole
-tick (180000 ms) as well as each catalog read, and records the last tick's
-counters — duration, parents read, timed-out parents, unfinished parents, repos,
-last skip — for the doctor. A refused beat and a timed-out pass are counted, so a
-wedged catalog cannot look like an idle one. `tower_inspect({view:"doctor"})`
-renders them as a warn-only `catalog-observations` row (next to the `observation`
-row): a pass that skipped or left parents unfinished is `warn`, never `fail`,
-because health cannot depend on a remote catalog answering. An all-clear report
-says no catalog observation was skipped or left unfinished.
+tick (180000 ms) as well as each catalog read, and records, per repository, the
+last pass — duration, parents read, timed-out parents, unfinished parents, failed
+reads, last skip — plus that repository's lifetime completed/skipped/hung counters.
+A timed-out pass turns the row `warn`; a refused beat belongs to no repository, so
+it is reported as process-wide detail (`N skipped, H hung`) rather than as one
+checkout's verdict — a wedged catalog cannot look like an idle one. The counters are keyed by repository root, so one checkout's degraded
+pass never warns another checkout, and the row follows the last completed pass for
+the repository being inspected: a clean pass clears an earlier `warn` while the
+lifetime numbers stay in the detail. `tower_inspect({view:"doctor"})` renders the
+row as warn-only `catalog-observations` (next to `observation`): a pass that
+skipped or left parents unfinished is `warn`, never `fail`, because health cannot
+depend on a remote catalog answering.
 
 ### The attempt ledger: every death has a cause
 

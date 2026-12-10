@@ -411,3 +411,92 @@ test('#239 doctor includes the warn-only catalog-observations row', async () => 
   assert.ok(row, 'the row is present')
   assert.notEqual(row.status, 'fail')
 })
+
+test('#239 the doctor row follows one repository and a clean pass clears it', () => {
+  // One repository's hang must not become another's warning, and recovery is the
+  // next completed pass for that repository, not a process restart.
+  recordObservationTick({ skipped: 'observe-timeout', timedOut: 1, unfinished: 1, parents: 2, durationMs: 40, repos: 1 }, 'X:/one')
+  recordObservationTick({ parents: 1, durationMs: 7, repos: 1, skipped: 'ok' }, 'X:/two')
+  const one = catalogObservationCheck(observationTickStatus('X:/one'))
+  const two = catalogObservationCheck(observationTickStatus('X:/two'))
+  assert.equal(one.status, 'warn')
+  assert.match(one.detail, /for this repository/)
+  assert.equal(two.status, 'pass', 'the healthy repository never inherits the other pass')
+  recordObservationTick({ parents: 3, durationMs: 9, repos: 1, skipped: 'ok' }, 'X:/one')
+  const recovered = catalogObservationCheck(observationTickStatus('X:/one'))
+  assert.equal(recovered.status, 'pass')
+  assert.match(recovered.detail, /1 skipped, 1 hung for this repository/)
+  assert.match(recovered.detail, /the last completed pass was clean/)
+})
+
+test('#239 a refused beat belongs to no repository and warns none of them', () => {
+  recordObservationTick({ parents: 1, durationMs: 5, repos: 1, skipped: 'ok' }, 'X:/three')
+  noteObservationSkip()
+  const status = observationTickStatus('X:/three')
+  assert.equal(status.counters.skipped, 0, 'the latch skip is process-wide, not repository-owned')
+  assert.equal(catalogObservationCheck(status).status, 'pass')
+})
+
+test('#239 an unscoped read still reports the process-wide record', () => {
+  const before = observationTickStatus().counters.completed
+  recordObservationTick({ parents: 1, durationMs: 3 })
+  assert.ok(observationTickStatus().counters.completed > before)
+  assert.equal(observationTickStatus('X:/never-seen').last, null)
+  assert.equal(catalogObservationCheck(observationTickStatus('X:/never-seen')).status, 'pass')
+})
+
+test('#239 observeCatalog hits the whole-run deadline before a per-parent deadline', async () => {
+  // N270.1: with a per-parent bound that would never fire, only the whole-run
+  // budget can end the pass; the unfinished reason must name that budget.
+  const started = Date.now()
+  const observed = await observeCatalog(hangingCtx(), catalogTower(['parent-a']), {
+    parents: ['parent-a'],
+    deadlineMs: 120,
+    perParentMs: 5000,
+  })
+  const wall = Date.now() - started
+  assert.ok(wall < 2000, `returned in ${wall}ms`)
+  assert.deepEqual(observed.unfinished.map((row) => [row.parent, row.reason]), [['parent-a', 'deadline']])
+})
+
+test('#239 the doctor row reads the record the watchdog files for tower.root', async () => {
+  // N270.2: drive the real view so reverting the tower.root wiring (or the
+  // per-repo record) fails here instead of staying green.
+  recordObservationTick(
+    { parents: 2, durationMs: 12, repos: 1, skipped: 'observe-timeout', timedOut: 1, unfinished: 1 },
+    'X:/wired',
+  )
+  const tower = {
+    root: 'X:/wired',
+    async load() {
+      return { revision: 1, roster: [], attempts: [], missions: [], reviews: [] }
+    },
+  }
+  const deps = {
+    openTower: async () => tower,
+    runDoctor: async () => ({ ok: true, checks: [{ id: 'state', status: 'pass', detail: 'ok' }] }),
+    createTower: () => tower,
+    resolveRepo: async () => 'X:/wired',
+    runtimeConfig: () => ({}),
+    resolveTowerConfig: () => ({}),
+    isConfigResolutionError: () => false,
+  }
+  const degraded = await runDoctorView({}, { repoRoot: 'X:/wired' }, { agent: { id: 'tower-agent' } }, deps)
+  const row = degraded.checks.find((check) => check.id === 'catalog-observations')
+  assert.equal(row.status, 'warn', 'the repository record the watchdog filed decides the row')
+  assert.match(row.detail, /for this repository/)
+  recordObservationTick({ parents: 1, durationMs: 4, repos: 1, skipped: 'ok' }, 'X:/wired')
+  const recovered = await runDoctorView({}, { repoRoot: 'X:/wired' }, { agent: { id: 'tower-agent' } }, deps)
+  assert.equal(recovered.checks.find((check) => check.id === 'catalog-observations').status, 'pass')
+})
+
+test('#239 a refused beat is visible as process-wide detail, not as a verdict', () => {
+  recordObservationTick({ parents: 1, durationMs: 5, repos: 1, skipped: 'ok' }, 'X:/four')
+  noteObservationSkip()
+  const status = observationTickStatus('X:/four')
+  assert.equal(status.counters.skipped, 0, 'the beat is not attributed to the repository')
+  assert.ok(status.global.skipped > 0, 'but it is counted where an operator can read it')
+  const check = catalogObservationCheck(status)
+  assert.equal(check.status, 'pass')
+  assert.match(check.detail, /process-wide \d+ skipped/)
+})
