@@ -44,7 +44,7 @@ const GIT_TIMEOUT_MS = 15000
 const MAX_BUFFER = 16 * 1024 * 1024
 let configuredTimeoutMs = GIT_TIMEOUT_MS
 
-/** @typedef {{ timeoutMs?: number, maxBuffer?: number, signal?: any }} GitOptions */
+/** @typedef {{ timeoutMs?: number, maxBuffer?: number, signal?: any, env?: Record<string, string> }} GitOptions */
 /** @typedef {{ path: string, branch?: string, head?: string }} WorktreeEntry */
 /**
  * One changed path as Git reports it. `path` is the current name; `origPath` is
@@ -102,6 +102,32 @@ export function gitEnv(source = process.env) {
   for (const [key, value] of Object.entries(source)) {
     if (BLOCKED_GIT_ENV.has(key)) continue
     env[key] = value
+  }
+  return env
+}
+
+/**
+ * Variables a caller may set for one command. `GIT_EDITOR` is the only one:
+ * `git rebase --continue` runs the editor between replay steps, and a caller
+ * that has already resolved the conflict must not block on it. Everything in
+ * `BLOCKED_GIT_ENV` stays unreachable, so the repository-isolation promise is
+ * unchanged.
+ */
+const CALLER_GIT_ENV = new Set(['GIT_EDITOR'])
+
+/**
+ * Keep only the explicitly allowed caller variables. Unknown keys are ignored
+ * rather than rejected: the adapter's job is to preserve isolation, and a typo
+ * must not turn into a surprising error from deep inside a rebase.
+ * @param {Record<string, string> | undefined} source
+ * @returns {Record<string, string>}
+ */
+export function callerGitEnv(source) {
+  /** @type {Record<string, string>} */
+  const env = {}
+  if (!source) return env
+  for (const [key, value] of Object.entries(source)) {
+    if (CALLER_GIT_ENV.has(key) && typeof value === 'string') env[key] = value
   }
   return env
 }
@@ -192,7 +218,9 @@ function gitRaw(cwd, args, options = {}) {
         timeout: options.timeoutMs ?? configuredTimeoutMs,
         maxBuffer: options.maxBuffer ?? MAX_BUFFER,
         windowsHide: true,
-        env: gitEnv(),
+        // The caller's allow-listed variables ride on top of the filtered
+        // process environment; they can never re-add a blocked redirect.
+        env: { ...gitEnv(), ...callerGitEnv(options.env) },
       },
       (error, stdout, stderr) => {
         if (error) {

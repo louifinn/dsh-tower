@@ -35,6 +35,30 @@ export const MergeInput = Type.Object({
 
 export const RebaseInput = Type.Object({
   missionId: Type.Optional(Type.String({ description: 'Mission id, e.g. M1 (canonical; alias: id).' })),
+  externalTip: Type.Optional(
+    Type.Boolean({
+      description:
+        'Read-only inspection: judge the branch by its real tip and report a disagreement with the recorded tip as externalTip (externalTip:false when they agree). Never rebases. Mutually exclusive with adoptTip, continue and abort.',
+    }),
+  ),
+  adoptTip: Type.Optional(
+    Type.Boolean({
+      description:
+        'Re-record the real branch tip as the reviewed/rebased tip in one state write and clear a rebase-conflict blocker, so the next call compares for real. Never touches git; status:"adopted". Mutually exclusive with externalTip, continue and abort.',
+    }),
+  ),
+  continue: Type.Optional(
+    Type.Boolean({
+      description:
+        'Finish a rebase whose conflict tower recorded: runs git rebase --continue with the editor suppressed (or adopts a branch already finished by hand), status:"continued"; a further conflict reports the conflict facts again. Mutually exclusive with externalTip, adoptTip and abort.',
+    }),
+  ),
+  abort: Type.Optional(
+    Type.Boolean({
+      description:
+        'Abandon a recorded rebase conflict: runs git rebase --abort, restores the pre-rebase tip and clears the conflict record and blocker, status:"aborted". Mutually exclusive with externalTip, adoptTip and continue.',
+    }),
+  ),
 }, { additionalProperties: false })
 
 export const TeardownInput = Type.Object({
