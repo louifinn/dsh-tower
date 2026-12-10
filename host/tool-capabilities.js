@@ -84,6 +84,7 @@ import {
 import {
   beginObservationTick,
   interruptRosterAgent,
+  noteObservationSkip,
   observeActivity,
   ownershipView,
   recordObservationTick,
@@ -137,16 +138,16 @@ export const WATCHDOG_TICK_DEADLINE_MS = 180_000
  * @param {any} tower
  * @param {number} staleMs effective spawn.staleMs (0 disables all watchdog writes)
  * @param {{ deadlineMs?: number | undefined, observeDeadlineMs?: number | undefined }} [options]
- * @returns {Promise<{ skipped?: string, marked?: string[], idled?: string[], confirmed?: string[], timedOut?: number, parents?: number, deadlineMs?: number }>}
+ * @returns {Promise<{ skipped?: string, marked?: string[], idled?: string[], confirmed?: string[], timedOut?: number, parents?: number, deadlineMs?: number, unfinished?: number }>}
  */
 export async function watchdogTick(ctx, tower, staleMs, options = {}) {
   const window = Number(staleMs) || 0
-  if (window <= 0) return { skipped: 'disabled' }
+  if (window <= 0) return { skipped: 'disabled', unfinished: 0 }
   const view = await tower.rosterView()
   const live = view.roster.filter((entry) => !ROSTER_INACTIVE_STATES.includes(entry.state))
-  if (live.length === 0) return { skipped: 'no-live-workers' }
+  if (live.length === 0) return { skipped: 'no-live-workers', unfinished: 0 }
   const parents = [...new Set(live.map((entry) => entry.parentSessionId).filter(Boolean))]
-  if (parents.length === 0) return { skipped: 'unknown-parent' }
+  if (parents.length === 0) return { skipped: 'unknown-parent', unfinished: 0 }
   const requestedDeadline = Number(options?.deadlineMs)
   const deadlineMs = Number.isFinite(requestedDeadline) && requestedDeadline > 0 ? requestedDeadline : WATCHDOG_TICK_DEADLINE_MS
   const requestedObserve = Number(options?.observeDeadlineMs)
@@ -158,16 +159,19 @@ export async function watchdogTick(ctx, tower, staleMs, options = {}) {
   timer.unref?.()
   try {
     const observed = await observeActivity(ctx, tower, observationOptions)
+    // #239: every parent the reader did not answer for is counted, not just
+    // the timed-out ones; the count rides the doctor's warn-only row.
+    const unfinished = Array.isArray(observed.unfinished) ? observed.unfinished.length : 0
     // The whole-tick bound and the per-read bound are separate facts: a tick
     // aborted at the tick deadline never records observations, even with some
     // parents answered.
     if (controller.signal.aborted) {
-      return { skipped: 'deadline', timedOut: observed.timedOut, parents: observed.parents, deadlineMs }
+      return { skipped: 'deadline', timedOut: observed.timedOut, parents: observed.parents, deadlineMs, unfinished }
     }
     if (Number(observed.timedOut) > 0) {
       // Same rule as an empty answer (#F73/#F83): a timed-out parent explains
       // every missing row, so there is no authoritative absence to confirm.
-      return { skipped: 'observe-timeout', timedOut: observed.timedOut, parents: observed.parents, deadlineMs }
+      return { skipped: 'observe-timeout', timedOut: observed.timedOut, parents: observed.parents, deadlineMs, unfinished }
     }
     const { activity, parentStatus, parentAuthoritative } = observed
     const authoritative = parents.every(
@@ -178,7 +182,7 @@ export async function watchdogTick(ctx, tower, staleMs, options = {}) {
       // every missing row, so there is no authoritative absence to confirm. The
       // empty-answer bit lives in `parentAuthoritative` (not `parentStatus`) so
       // spawn takeover keeps its "reachable, child not listed" refusal path.
-      return { skipped: 'catalog-unknown', timedOut: 0, parents: observed.parents, deadlineMs }
+      return { skipped: 'catalog-unknown', timedOut: 0, parents: observed.parents, deadlineMs, unfinished }
     }
     const present = Object.keys(activity)
     const absent = live
@@ -209,10 +213,10 @@ export async function watchdogTick(ctx, tower, staleMs, options = {}) {
     // The tick deadline may have expired during the state writes; a tick that
     // ran past its bound must not report a sweep it could not complete.
     if (controller.signal.aborted) {
-      return { skipped: 'deadline', timedOut: 0, parents: observed.parents, deadlineMs }
+      return { skipped: 'deadline', timedOut: 0, parents: observed.parents, deadlineMs, unfinished }
     }
     const result = await tower.sweepRoster({ staleMs: window, activity: sweepActivity, authoritative: true })
-    return { ...result, confirmed: candidates, timedOut: 0, parents: observed.parents, deadlineMs }
+    return { ...result, confirmed: candidates, timedOut: 0, parents: observed.parents, deadlineMs, unfinished }
   } finally {
     clearTimeout(timer)
   }
@@ -237,13 +241,18 @@ let watchdogInFlight = false
 export async function watchdogPass(ctx, options = {}) {
   // Synchronous latch: the check and the latch are in the same turn, so two
   // callers cannot both pass it.
-  if (watchdogInFlight) return { skipped: 'in-flight' }
+  if (watchdogInFlight) {
+    // #239: a beat that was refused still arrived; the doctor's counters must
+    // show it, or a permanently wedged pass looks like no passes at all.
+    noteObservationSkip()
+    return { skipped: 'in-flight' }
+  }
   if (!ctx.get?.('subagents')) return { skipped: 'disabled' }
   watchdogInFlight = true
   beginObservationTick()
   const startedAt = Date.now()
-  /** @type {{ at: number, durationMs: number | null, parents: number, timedOut: number, repos: number, skipped: string | null, failed: number }} */
-  const facts = { at: startedAt, durationMs: null, parents: 0, timedOut: 0, repos: 0, skipped: null, failed: 0 }
+  /** @type {{ at: number, durationMs: number | null, parents: number, timedOut: number, unfinished: number, repos: number, skipped: string | null, failed: number }} */
+  const facts = { at: startedAt, durationMs: null, parents: 0, timedOut: 0, unfinished: 0, repos: 0, skipped: null, failed: 0 }
   try {
     const repoRoots = options.repos ? [...options.repos] : [...watchedRepos()]
     facts.repos = repoRoots.length
@@ -258,6 +267,7 @@ export async function watchdogPass(ctx, options = {}) {
         })
         facts.parents += Number(result?.parents) || 0
         facts.timedOut += Number(result?.timedOut) || 0
+        facts.unfinished += Number(result?.unfinished) || 0
         if (result?.skipped) skipped.push(result.skipped)
         if (result?.skipped === 'no-live-workers') watchedRepos().delete(repoRoot)
       } catch (error) {
@@ -292,6 +302,7 @@ export async function watchdogPass(ctx, options = {}) {
       repos: facts.repos,
       parents: facts.parents,
       timedOut: facts.timedOut,
+      unfinished: facts.unfinished,
       failed: facts.failed,
     }
   } finally {
@@ -409,7 +420,7 @@ export function registerCoreTowerTools(ctx, options = {}) {
   registerInterruptTool(ctx, { openTower, define, actorFor, requireTowerActor, interruptRosterAgent })
 
 
-  registerSendTool(ctx, { openTower, define, actorFor, checkSendRate })
+  registerSendTool(ctx, { openTower, define, actorFor, checkSendRate, observeActivity })
 
   registerInboxTool(ctx, { openTower, define })
 

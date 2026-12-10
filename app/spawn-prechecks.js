@@ -101,13 +101,16 @@ function fillCopy(template, params = {}) {
  * presenter keeps one shape, and `details.reason` lets it choose this copy
  * instead of the "raise the spawn budget" sentence, which would not change the
  * per-read deadline.
- * @param {{ timedOut?: number, parents?: number, deadlineMs?: number }} observation
+ * @param {{ timedOut?: number, parents?: number, deadlineMs?: number, unfinished?: Array<{ parent: string, reason: string }> }} observation
  */
 export function observeTimeoutError(observation) {
   const timedOut = Number(observation?.timedOut) || 0
   const parents = Number(observation?.parents) || 0
   const deadlineMs = Number(observation?.deadlineMs)
   const elapsed = Number.isFinite(deadlineMs) && deadlineMs > 0 ? `${deadlineMs}ms` : 'the observe deadline'
+  // #239: name the parents the observation did not cover, so the refusal says
+  // which catalog rows are unproven instead of only how many timed out.
+  const unfinished = Array.isArray(observation?.unfinished) ? observation.unfinished : []
   return new TowerToolError(
     'spawn-unavailable',
     fillCopy(ERROR_COPY.observeTimeout, { parents, elapsed }),
@@ -118,7 +121,12 @@ export function observeTimeoutError(observation) {
         phase: 'observe',
         reason: 'observe-timeout',
         elapsedMs: Number.isFinite(deadlineMs) ? deadlineMs : undefined,
-        observation: { timedOut, parents, deadlineMs: Number.isFinite(deadlineMs) ? deadlineMs : undefined },
+        observation: {
+          timedOut,
+          parents,
+          deadlineMs: Number.isFinite(deadlineMs) ? deadlineMs : undefined,
+          ...(unfinished.length > 0 ? { unfinished } : {}),
+        },
       },
     },
   )

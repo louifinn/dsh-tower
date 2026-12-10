@@ -20,6 +20,7 @@ import { rosterEntryStale } from '../../domain/collab/roster.js'
 import { archiveView } from '../../app/archive.js'
 import { recentTurns } from '../../app/turns.js'
 import { reviewPolicyView } from '../../domain/integration/review.js'
+import { observationSummary } from '../../host/tool-observers.js'
 
 /** #207: the bounded activity tail one agent-status call may scan. */
 const STATUS_ACTIVITY_TAIL = 200
@@ -192,7 +193,7 @@ async function withWorktreeDiagnostics(tower, missions) {
  * @param {any} tower
  * @param {any} args
  * @param {any} state loaded state
- * @param {{ observeActivity?: (ctx: any, tower: any) => Promise<any> }} deps
+ * @param {{ observeActivity?: (ctx: any, tower: any, options?: any) => Promise<any>, signal?: AbortSignal }} deps
  * @returns {Promise<Record<string, any>>}
  */
 async function agentStatusView(ctx, tower, args, state, deps) {
@@ -211,9 +212,13 @@ async function agentStatusView(ctx, tower, args, state, deps) {
   let observed
   let parentKnown = false
   let observation = null
+  let partial = null
   try {
-    const observedView = await deps.observeActivity?.(ctx, tower)
+    const observedView = await deps.observeActivity?.(ctx, tower, { signal: deps.signal })
     observation = observedView ?? null
+    // #239: a partial catalog read is reported next to the row it describes,
+    // never folded into the row's activity (which stays "unknown").
+    partial = observationSummary(observedView)
     observed = observedView?.activity?.[String(entry.agentId)]
     parentKnown = observedView?.parentStatus?.[entry.parentSessionId] === PARENT_STATUS_OK
   } catch {
@@ -266,6 +271,7 @@ async function agentStatusView(ctx, tower, args, state, deps) {
           }
       : null,
     activity: selectAgentActivity(log, entry, tail),
+    ...(partial ? { observation: partial } : {}),
   }
 }
 
@@ -313,7 +319,7 @@ export async function runStatusView(ctx, args, exec, deps) {
       // the dashboard. It is handled before the page/detail branches so it can
       // never accidentally include the whole mission table.
       if (args.agent !== undefined) {
-        return agentStatusView(ctx, tower, args, statusState, { observeActivity })
+        return agentStatusView(ctx, tower, args, statusState, { observeActivity, signal: exec?.signal })
       }
       const ownership = (await ownershipView?.(ctx, tower, exec)) ?? null
       const inflight = (statusState.roster ?? []).filter(
@@ -421,8 +427,13 @@ export async function runStatusView(ctx, args, exec, deps) {
       const pageIds = ids.slice(offset, offset + limit)
       const status = await tower.status({ missionIds: pageIds, includeArchived: args.includeArchived === true })
       let page = status.missions
+      let gateObservation = null
       if (args.includeGate === true) {
-        const { activity, parentStatus } = await observeActivity(ctx, tower)
+        // #239: the page's gates are only as good as the catalog behind them;
+        // an incomplete read is reported rather than silently weakening gates.
+        const observed = await observeActivity(ctx, tower, { signal: exec?.signal })
+        gateObservation = observationSummary(observed)
+        const { activity, parentStatus } = observed
         page = await Promise.all(
           page.map(async (mission) => {
             try {
@@ -453,6 +464,7 @@ export async function runStatusView(ctx, args, exec, deps) {
         review,
         components,
         ownership,
+        ...(gateObservation ? { observation: gateObservation } : {}),
       }
       // The roster count describes the same filtered view as `missions`.
       if (sinceProvided) {

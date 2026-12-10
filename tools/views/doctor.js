@@ -9,6 +9,7 @@ import {
 } from '../../domain/vocabulary.js'
 import { doctorProjection } from '../../domain/read/views.js'
 import { summarizeOpenReviewNotes } from '../../domain/missions/review.js'
+import { catalogObservationCheck, observationTickStatus } from '../../host/tool-observers.js'
 
 /** #265: the same 24h window `domain/integration/liveness.js` uses. */
 const DEAD_ATTEMPT_WINDOW_MS = 24 * 60 * 60 * 1000
@@ -166,6 +167,20 @@ async function withDeathRecovery(report, tower) {
 }
 
 /**
+ * #239: add the warn-only `catalog-observations` row. The watchdog's in-process
+ * counters are the only place a skipped or hung catalog pass is visible; this
+ * row never fails health, it only names the degradation and what to inspect.
+ * @param {any} report
+ */
+function withCatalogObservations(report) {
+  const row = catalogObservationCheck(observationTickStatus())
+  const checks = Array.isArray(report?.checks) ? report.checks : []
+  const anchor = checks.findIndex((entry) => entry?.id === 'observation')
+  const at = anchor === -1 ? checks.findIndex((entry) => entry?.id === 'state') : anchor
+  return { ...report, checks: at === -1 ? [...checks, row] : [...checks.slice(0, at + 1), row, ...checks.slice(at + 1)] }
+}
+
+/**
  * @param {any} ctx
  * @param {{ define: import('../../types/index.js').DefineTool, openTower: any, createTower: any, resolveRepo: any, runtimeConfig: () => any, resolveTowerConfig: (raw: any) => any, isConfigResolutionError: (error: any) => boolean, runDoctor: any, surface?: () => { tools?: number } }} deps
  */
@@ -193,8 +208,11 @@ export async function runDoctorView(ctx, args, exec, deps) {
             checks: configFailureChecks(withDeaths.checks, configError),
           }
         : withDeaths
+      // #239: the catalog watchdog counters are additive diagnostics; the row
+      // is warn-only and never changes `ok`.
+      const observed = withCatalogObservations(merged)
       // #211: projections are opt-in; the default report is byte-for-byte the
       // full diagnostic.
-      return doctorProjection(merged, { checks: args.checks === true, compact: args.compact === true })
+      return doctorProjection(observed, { checks: args.checks === true, compact: args.compact === true })
   }
 }
