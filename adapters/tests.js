@@ -332,7 +332,14 @@ function closeStreams(streams) {
  * outputs to the given files under a combined `maxBytes` cap. Resolves with
  * `{ exitCode, signal, timedOut, overflow, spawnError, durationMs }`.
  * Tests may inject their own `runner` with the same input/result shape.
+ *
+ * Once a run is stopped (abort or timeout) the promise settles on that fact
+ * after this grace, rather than waiting for the shell's `close`: the OS kill is
+ * asynchronous and, on Windows, a surviving grandchild can keep the shell's
+ * exit pending for the command's whole lifetime (#245, #F170).
  */
+const STOP_SETTLE_GRACE_MS = 1000
+
 function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPath, shell, signal }) {
   const started = Date.now()
   const stdout = createWriteStream(stdoutPath, { flags: 'w' })
@@ -352,12 +359,14 @@ function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPat
     let spawnError = null
     let lastCode = null
     let lastSignal = null
+    let stopGrace = null
 
     const result = () => ({ exitCode: lastCode, signal: lastSignal, timedOut, overflow, aborted, spawnError, durationMs: Date.now() - started })
     const finish = () => {
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
+      if (stopGrace) clearTimeout(stopGrace)
       if (onAbort) signal?.removeEventListener?.('abort', onAbort)
       closeStreams([stdout, stderr]).then(() => resolve(result()))
     }
@@ -373,6 +382,15 @@ function spawnToFiles({ command, cwd, timeoutMs, maxBytes, stdoutPath, stderrPat
       // descendants die with it. Not awaited: the promise settles on the child's
       // own "close", exactly like the verify adapter.
       void killProcessTree(child)
+      // #245 R233 F2 (#F170): "returns at abort" cannot depend on the shell
+      // actually dying. On Windows a surviving grandchild keeps `close` pending
+      // for the command's whole life, which is how a cancelled call waited out
+      // its budget. Give the kill a moment to flush, then settle on the fact we
+      // already know: the run was stopped.
+      if (!stopGrace) {
+        stopGrace = setTimeout(() => settle(), STOP_SETTLE_GRACE_MS)
+        stopGrace.unref?.()
+      }
     }
     // Each stream is capped independently at maxBytes (the configured
     // "captured stdout/stderr bytes per command" budget).
