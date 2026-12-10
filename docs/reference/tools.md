@@ -373,6 +373,62 @@ Each death appends one `watchdog` activity line after the usual
 tower/m7-… at 4f2a…`. The recovery procedure is the runbook's
 "A worker died mid-mission".
 
+### A live child that yields nothing (#309)
+
+`running` only says the catalog still lists the agent. In the 2.9.13 wave a
+worker was listed `running` for 75 minutes with zero edits and a 743 KB session,
+and the only way to notice was a manual `git status` in its worktree. The roster
+now records what each activation has *produced*, sampled from the mission
+worktree alone — never from a session transcript:
+
+| field | meaning |
+| --- | --- |
+| `spawnedAt` | when this activation started; a `wake:true` row gets a fresh one, never the previous turn's |
+| `lastEventAt` | the last instant the row showed life; starts at `spawnedAt` and advances only on observed work (a new edit set, a commit count that moved, a fresh file mtime) — never on a catalog sighting |
+| `lastWriteAt` | the newest mtime among the changed files; `null` until the child writes something, monotonic afterwards |
+| `edits` | working-tree entries with changes (`git status --porcelain` count) |
+| `commits` | commits after the activation's own start (`spawnTip..HEAD` via `git rev-list --count`) |
+| `progressUnknown` | the last sample could not be read; the facts are unknown, not zero |
+
+A live row is `stalled` when `now - max(lastWriteAt ?? spawnedAt, lastEventAt) >
+STALLED_WINDOW_MS`, where `STALLED_WINDOW_MS` is 20 minutes (a module constant
+in `host/tool-progress.js`, not a config key). `tower_inspect({view:"roster"})`
+derives the verdict at read time, so a row that crossed the window since the
+last tick is flagged on the next read, and renders the numbers that justify it:
+
+```json
+{"name":"worker-m1","state":"active","stalled":true,
+ "progress":{"edits":0,"commits":0,"lastWriteAt":null,"lastEventAt":1760002460000,
+             "lastWrite":"never","lastEvent":"41 min ago",
+             "summary":"edits: 0, commits: 0, last write: never, last event: 41 min ago"}}
+```
+
+A row whose facts are unknown is never stalled: the view reports
+`stalled:false` with a `stalledReason` naming the failure (`facts unknown: git
+status failed`). The same goes for a row with no sample yet and for a window that
+is disabled. Unknown is not evidence of work either: it neither enters nor
+leaves the verdict, so a later sample resumes the same transition instead of
+writing a second row.
+
+Sampling is bounded and cheap. On each watchdog tick that reaches the roster
+sweep, the host samples every live row that records a checkout it owns:
+`store.stat` on the worktree, one `git status` (`worktreeChanges` when the
+adapter has it) and one `git rev-list --count`, each git read carrying a 2 s
+timeout, plus at most 32 file mtimes. A survey row is never sampled: a survey
+reads the shared checkout or a detached sandbox, so the dirt and commits around
+it are not that child's progress, and a write-based verdict would flag every
+long read-only survey. A worktree that is missing records nothing; any read that
+fails marks the sample unknown instead of writing zeros. The facts and the
+verdict are written only when something moved, so an idle child costs two git
+reads and no state write per tick.
+
+Transitions are their own news: exactly one `stalled <name>: <numbers>` activity
+line when a row enters the verdict and exactly one `recovered <name>: <numbers>`
+line when observed work ends it. Both are ordinary `watchdog` lines appended
+under the state lock, so the activity tail
+`tower_inspect({view:"status"})` already renders shows the transition
+without a special read, and a tick that sees the same verdict writes nothing.
+
 ### Bounded catalog reads (#239, #286)
 
 Every roster observation goes through one entry point, `observeCatalog` in

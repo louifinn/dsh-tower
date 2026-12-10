@@ -309,6 +309,48 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 `residue worker-m1: 3 file(s) changed on tower/m7-… at 4f2a…`。恢复流程见运行手册的
 “A worker died mid-mission”。
 
+### 活着的子代理却什么也不产出（#309）
+
+`running` 只说明目录仍然列出该 agent。2.9.13 波次中有一个 worker 以 `running` 状态持续 75 分钟，零编辑、
+会话却涨到 743 KB，而唯一的发现办法是在它的 worktree 里手工执行 `git status`。现在 roster 会记录每次激活
+**实际产出了什么**，采样只来自 mission worktree——绝不读取会话转录：
+
+| 字段 | 含义 |
+| --- | --- |
+| `spawnedAt` | 本次激活的开始时间；`wake:true` 的行会得到新的值，绝不继承上一回合的时间 |
+| `lastEventAt` | 该行最后一次表现出生命迹象的时刻；从 `spawnedAt` 起算，只在观测到实际工作时前进（改动集合变了、提交数增加、文件 mtime 更新）——目录里的“仍在运行”绝不算事件 |
+| `lastWriteAt` | 已改动文件中最新的 mtime；子代理还没写过时为 `null`，之后单调不减 |
+| `edits` | 工作树中有改动的条目数（`git status --porcelain` 计数） |
+| `commits` | 本次激活起点之后的提交数（`spawnTip..HEAD`，通过 `git rev-list --count` 读取） |
+| `progressUnknown` | 上一次采样读不到；事实是“未知”，不是零 |
+
+当 `now - max(lastWriteAt ?? spawnedAt, lastEventAt) > STALLED_WINDOW_MS` 时，存活的行被判为 `stalled`；
+`STALLED_WINDOW_MS` 为 20 分钟（`host/tool-progress.js` 中的模块常量，不是配置键）。
+`tower_inspect({view:"roster"})` 在读取时判定，因此上一轮节拍之后才越过窗口的行在下次读取就会被标出，
+并同时渲染支撑判定的数字：
+
+```json
+{"name":"worker-m1","state":"active","stalled":true,
+ "progress":{"edits":0,"commits":0,"lastWriteAt":null,"lastEventAt":1760002460000,
+             "lastWrite":"never","lastEvent":"41 min ago",
+             "summary":"edits: 0, commits: 0, last write: never, last event: 41 min ago"}}
+```
+
+事实未知的行绝不会是 stalled：视图返回 `stalled:false`，并用 `stalledReason` 点名失败原因
+（`facts unknown: git status failed`）。尚无采样、窗口被关闭的行同样如此。未知既不能证明有产出，也不能
+证明没有：它既不进入也不离开该判定，因此之后的采样会延续同一个转变，而不是再写一条记录。
+
+采样有界且便宜。每次真正走到 roster 扫描的 watchdog 节拍都会对每个记录了自己所拥有检出的存活行采样：
+对 worktree 做一次 `store.stat`、一次 `git status`（适配器提供 `worktreeChanges` 时用结构化读取）、一次
+`git rev-list --count`，两次 git 读取各带 2 秒超时，最多再取 32 个文件 mtime。survey 行从不采样：survey 读的是
+共享检出或游离 sandbox，周边的脏文件和提交并不属于它的产出，而按写入判定的结果会让每个较长的只读 survey
+都被误判为停摆。worktree 不存在时什么都不记录；任何读取失败都会把该次采样标为未知，而不是写入零。只有事实
+或判定真的变化时才写 state，因此空转的子代理每轮只花两次 git 读取，不产生 state 写入。
+
+转变本身也是消息：一行进入判定时恰好写一条 `stalled <name>: <数字>` 活动，观测到实际工作、判定结束时恰好
+写一条 `recovered <name>: <数字>`。两者都是普通的 `watchdog` 活动行，在 state 锁下追加，因此
+`tower_inspect({view:"status"})` 已渲染的常规活动 tail 无需专门读取就能看到该转变；而判定未变的节拍不写任何东西。
+
 ### 有界的目录读取（#239、#286）
 
 每一次 roster 观测都走同一个入口 `observeCatalog`（`host/tool-observers.js`），并且有双重上限：每个父目录

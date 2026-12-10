@@ -314,6 +314,17 @@ export async function reconcileWokenTurn(tower, input) {
     delete entry.residue
     delete entry.reservationId
     entry.spawnedAt = now
+    // #309: a wake starts a new activation, so the previous turn's progress
+    // facts and stall verdict belong to it and not to this one. Keeping them
+    // would make a fresh turn look stalled on its very first sample (and an
+    // inherited `lastWriteAt` would anchor the verdict in the past).
+    delete entry.edits
+    delete entry.commits
+    delete entry.lastWriteAt
+    delete entry.lastEventAt
+    delete entry.stalled
+    delete entry.stalledAt
+    delete entry.progressUnknown
     entry.wokeAt = now
     entry.wokeFrom = previousState
     // #295: an accepted wake starts a new turn. The message that asked for it is

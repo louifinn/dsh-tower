@@ -68,6 +68,250 @@ export function clearStale(entry) {
 }
 
 /**
+ * #309: a row that can still be working. A reservation has not started and an
+ * inactive row was already judged by the staleness/observation rules, so
+ * neither can be "stalled": the verdict is about a live child that produces
+ * nothing, which is exactly the case a catalog sighting cannot refute.
+ * @param {RosterEntry} entry
+ * @returns {boolean}
+ */
+export function rosterEntryLive(entry) {
+  if (!entry || typeof entry !== 'object') return false
+  if (typeof entry.state !== 'string') return false
+  return !ROSTER_INACTIVE.has(entry.state) && entry.state !== ROSTER_STATE.reserved
+}
+
+/**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function finiteInstant(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function finiteCount(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+}
+
+/**
+ * #309: the most recent instant this activation showed *life*, as opposed to
+ * being listed. `lastWriteAt ?? spawnedAt` is the fallback when nothing was
+ * ever written, and `lastEventAt` advances only on observed work — never on a
+ * catalog sighting, because "listed as running" is the one fact the retro
+ * behind #309 already proved worthless.
+ * @param {RosterEntry} entry
+ * @returns {number}
+ */
+export function rosterProgressAnchor(entry) {
+  const spawnedAt = finiteInstant(entry?.spawnedAt) ?? 0
+  const lastEventAt = finiteInstant(entry?.lastEventAt) ?? 0
+  const lastWriteAt = finiteInstant(entry?.lastWriteAt) ?? spawnedAt
+  return Math.max(spawnedAt, lastEventAt, lastWriteAt)
+}
+
+/**
+ * #309: the stall verdict for one row, shared by the `tower_inspect` roster
+ * view and the recorder so the two can never disagree.
+ *
+ * A row is stalled only when it is live, its facts are known, and nothing was
+ * written or observed for longer than the window. Unknown facts are never a
+ * stall: a git failure or a worktree that cannot be read says nothing about
+ * whether the child is working, and turning that into a verdict would make the
+ * flag as unreliable as the catalog activity it replaces.
+ * @param {RosterEntry} entry
+ * @param {{ now?: number, windowMs?: number }} input
+ * @returns {{ live: boolean, known: boolean, stalled: boolean, reason: string | null, detail: string | null, now: number, windowMs: number, spawnedAt: number | null, lastEventAt: number | null, lastWriteAt: number | null, edits: number | null, commits: number | null, anchorAt: number | null, sinceMs: number | null }}
+ */
+export function rosterStallVerdict(entry, input = {}) {
+  const now = finiteInstant(input.now) ?? 0
+  const requested = Number(input.windowMs)
+  const windowMs = Number.isFinite(requested) && requested > 0 ? requested : 0
+  const spawnedAt = finiteInstant(entry?.spawnedAt)
+  const lastEventAt = finiteInstant(entry?.lastEventAt)
+  const lastWriteAt = finiteInstant(entry?.lastWriteAt)
+  const edits = finiteCount(entry?.edits)
+  const commits = finiteCount(entry?.commits)
+  /** @type {any} */
+  const base = {
+    live: false,
+    known: false,
+    stalled: false,
+    reason: null,
+    detail: null,
+    now,
+    windowMs,
+    spawnedAt,
+    lastEventAt,
+    lastWriteAt,
+    edits,
+    commits,
+    anchorAt: null,
+    sinceMs: null,
+  }
+  if (!rosterEntryLive(entry)) return { ...base, reason: 'not-live' }
+  if (windowMs <= 0) return { ...base, live: true, reason: 'window-disabled' }
+  const unknown = typeof entry.progressUnknown === 'string' ? entry.progressUnknown : ''
+  if (unknown.length > 0) {
+    return { ...base, live: true, reason: 'facts-unknown', detail: unknown }
+  }
+  if (edits === null || commits === null) return { ...base, live: true, reason: 'no-sample' }
+  const anchorAt = Math.max(spawnedAt ?? 0, lastEventAt ?? 0, lastWriteAt ?? spawnedAt ?? 0)
+  const sinceMs = Math.max(0, now - anchorAt)
+  const stalled = sinceMs > windowMs
+  return {
+    ...base,
+    live: true,
+    known: true,
+    stalled,
+    reason: stalled ? 'no-progress' : null,
+    anchorAt,
+    sinceMs,
+  }
+}
+
+/**
+ * @param {unknown} samples
+ * @param {RosterEntry} entry
+ * @returns {any}
+ */
+function progressSampleFor(samples, entry) {
+  if (!samples) return undefined
+  const keys = [entry.agentId, entry.name]
+  for (const key of keys) {
+    if (typeof key !== 'string' || key.length === 0) continue
+    if (samples instanceof Map) {
+      if (samples.has(key)) return samples.get(key)
+    } else if (samples[key] !== undefined) {
+      return samples[key]
+    }
+  }
+  return undefined
+}
+
+/**
+ * @param {RosterEntry} entry
+ * @param {ReturnType<typeof rosterStallVerdict>} verdict
+ * @returns {{ name: string | null, agentId: string | null, missionId: string | null, edits: number | null, commits: number | null, lastWriteAt: number | null, lastEventAt: number | null, spawnedAt: number | null, sinceMs: number | null }}
+ */
+function progressFacts(entry, verdict) {
+  return {
+    name: typeof entry.name === 'string' ? entry.name : null,
+    agentId: typeof entry.agentId === 'string' ? entry.agentId : null,
+    missionId: typeof entry.missionId === 'string' ? entry.missionId : null,
+    edits: verdict.edits,
+    commits: verdict.commits,
+    lastWriteAt: verdict.lastWriteAt,
+    lastEventAt: verdict.lastEventAt,
+    spawnedAt: verdict.spawnedAt,
+    sinceMs: verdict.sinceMs,
+  }
+}
+
+/**
+ * #309: merge one tick's worktree samples into the live roster rows and report
+ * the transitions.
+ *
+ * Sampling happens outside the state lock; this is the pure half that runs
+ * inside it. Facts are monotonic (`lastWriteAt` never regresses), the first
+ * sample of an activation counts only work produced after its own
+ * `spawnedAt` (inherited dirt is not a sign of life), and a transition is
+ * reported only when the verdict flips. Unknown evidence records why and
+ * touches nothing else: the last known verdict is kept, so a later sample
+ * resumes the same transition instead of writing a second row.
+ * @param {RosterEntry[]} roster
+ * @param {Map<string, any> | Record<string, any>} samples
+ * @param {{ now?: number, windowMs?: number }} input
+ * @returns {{ entered: any[], recovered: any[], changed: string[], recorded: boolean }}
+ */
+export function applyRosterProgress(roster, samples, input = {}) {
+  const now = finiteInstant(input.now) ?? 0
+  const requested = Number(input.windowMs)
+  const windowMs = Number.isFinite(requested) && requested > 0 ? requested : 0
+  /** @type {any[]} */
+  const entered = []
+  /** @type {any[]} */
+  const recovered = []
+  /** @type {string[]} */
+  const changed = []
+  let recorded = false
+  for (const entry of Array.isArray(roster) ? roster : []) {
+    if (!rosterEntryLive(entry)) continue
+    const sample = progressSampleFor(samples, entry)
+    if (!sample) continue
+    const reason =
+      typeof sample.reason === 'string' && sample.reason.length > 0 ? sample.reason : 'sample failed'
+    if (sample.known !== true) {
+      if (entry.progressUnknown !== reason) {
+        entry.progressUnknown = reason
+        changed.push(entry.name)
+        recorded = true
+      }
+      continue
+    }
+    if (entry.progressUnknown !== undefined) {
+      delete entry.progressUnknown
+      recorded = true
+      changed.push(entry.name)
+    }
+    const prevEdits = finiteCount(entry.edits)
+    const prevCommits = finiteCount(entry.commits)
+    const prevLastWrite = finiteInstant(entry.lastWriteAt)
+    const prevLastEvent = finiteInstant(entry.lastEventAt)
+    const sampleAt = finiteInstant(sample.at) ?? now
+    const spawnedAt = finiteInstant(entry.spawnedAt) ?? sampleAt
+    const edits = finiteCount(sample.edits) ?? 0
+    const commits = finiteCount(sample.commits) ?? 0
+    const sampledWrite = finiteInstant(sample.lastWriteAt)
+    const nextWriteAt =
+      prevLastWrite === null
+        ? sampledWrite
+        : sampledWrite === null
+          ? prevLastWrite
+          : Math.max(prevLastWrite, sampledWrite)
+    let eventAt = Math.max(prevLastEvent ?? 0, spawnedAt)
+    if (prevEdits === null || prevCommits === null) {
+      // First sample of this activation: only work newer than the spawn counts.
+      if (commits > 0) eventAt = Math.max(eventAt, sampleAt)
+      if (nextWriteAt !== null && nextWriteAt > spawnedAt) eventAt = Math.max(eventAt, nextWriteAt)
+    } else {
+      if (edits !== prevEdits || commits !== prevCommits) eventAt = Math.max(eventAt, sampleAt)
+      if (sampledWrite !== null && sampledWrite !== prevLastWrite) eventAt = Math.max(eventAt, sampledWrite)
+    }
+    if (
+      prevEdits !== edits ||
+      prevCommits !== commits ||
+      prevLastWrite !== nextWriteAt ||
+      prevLastEvent !== eventAt
+    ) {
+      entry.edits = edits
+      entry.commits = commits
+      if (nextWriteAt === null) delete entry.lastWriteAt
+      else entry.lastWriteAt = nextWriteAt
+      entry.lastEventAt = eventAt
+      recorded = true
+      changed.push(entry.name)
+    }
+    const verdict = rosterStallVerdict(entry, { now, windowMs })
+    if (verdict.stalled && entry.stalled !== true) {
+      entry.stalled = true
+      entry.stalledAt = now
+      entered.push(progressFacts(entry, verdict))
+      recorded = true
+    } else if (!verdict.stalled && entry.stalled === true) {
+      delete entry.stalled
+      delete entry.stalledAt
+      recovered.push(progressFacts(entry, verdict))
+      recorded = true
+    }
+  }
+  return { entered, recovered, changed: [...new Set(changed)], recorded }
+}
+
+/**
  * #231 R198: a stale mark can be wrong (a live child that merely went silent),
  * and the residue snapshot describes the death that was attributed to that wrong
  * mark. Reviving or settling the row proves the child alive, so the snapshot
