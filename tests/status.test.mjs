@@ -316,6 +316,49 @@ test('missionId detail returns tasks, notes, reviews, findings, completion repor
   }
 })
 
+test('missionId detail projects at most three turns, newest first, read-only', async () => {
+  const { root, repo } = seedRepo('dsh-tower-status-turns-')
+  const { tools } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [{ title: 'Turn projection', scope: ['src/**'] }],
+    })
+    const tower = await Tower.open(repo)
+    const state = await tower.load()
+    state.turns = [1, 2, 3, 4].map((n) => ({
+      id: `turn-${n}`,
+      missionId: 'M1',
+      agentId: `agent-${n}`,
+      rosterName: `worker-${n}`,
+      reason: n % 2 === 0 ? 'wake' : 'spawn',
+      openedAt: n,
+      closedAt: n + 10,
+      outcome: 'died',
+      tip: null,
+      promptedBy: n % 2 === 0 ? `msg-${n}` : null,
+    }))
+    fs.writeFileSync(tower.paths.state, JSON.stringify(state))
+
+    const detail = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1' })
+    assert.equal(detail.detail.turns.length, 3, 'the detail is bounded to three turns')
+    assert.deepEqual(
+      detail.detail.turns.map((turn) => turn.id),
+      ['turn-4', 'turn-3', 'turn-2'],
+      'newest first',
+    )
+    assert.deepEqual(
+      detail.detail.turns.map((turn) => turn.promptedBy),
+      ['msg-4', null, 'msg-2'],
+    )
+    const after = await tower.load()
+    assert.equal(after.turns.length, 4, 'the projection is read-only: the ledger was not pruned')
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('projections: fields, sinceRevision and worktree dirty diagnostics are opt-in', async () => {
   const { root, repo } = seedRepo('dsh-tower-status-projections-')
   const { tools } = makeCtx()

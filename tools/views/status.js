@@ -18,6 +18,7 @@ import { deriveLiveness } from '../../domain/integration/liveness.js'
 import { agentRowSummary, compactAgentSummary, compactMissionSummary, projectFields, rowChangedSince, selectAgentActivity } from '../../domain/read/views.js'
 import { rosterEntryStale } from '../../domain/collab/roster.js'
 import { archiveView } from '../../app/archive.js'
+import { recentTurns } from '../../app/turns.js'
 import { reviewPolicyView } from '../../domain/integration/review.js'
 
 /** #207: the bounded activity tail one agent-status call may scan. */
@@ -28,6 +29,8 @@ const STATUS_AGENT_ACTIVITY_DEFAULT = 5
 const STATUS_PAGE_LIMIT_DEFAULT = 20
 /** #233: the documented upper bound on one status page. */
 const STATUS_PAGE_LIMIT_MAX = 100
+/** #295: how many turn records one mission-detail read carries. */
+const STATUS_TURN_LIMIT = 3
 
 /**
  * #233: the one place the status page size is decided. The effective value is
@@ -335,9 +338,23 @@ export async function runStatusView(ctx, args, exec, deps) {
         const missions = Object.keys(diagnostics).length > 0
           ? filtered.map((mission) => ({ ...mission, ...diagnostics }))
           : filtered
-        let enrichedDetail = detail
+        // #295: the mission detail carries the newest turns for that mission,
+        // projected to a small read-only window: who produced the work, when the
+        // turn opened and how it ended are facts the completion cannot restate.
+        const turns = recentTurns(statusState, args.missionId, STATUS_TURN_LIMIT).map((turn) => ({
+          id: turn.id,
+          agentId: turn.agentId,
+          rosterName: turn.rosterName ?? null,
+          reason: turn.reason,
+          openedAt: turn.openedAt,
+          closedAt: turn.closedAt ?? null,
+          outcome: turn.outcome ?? null,
+          tip: turn.tip ?? null,
+          promptedBy: turn.promptedBy ?? null,
+        }))
+        let enrichedDetail = detail ? { ...detail, turns } : detail
         if (detail?.mission && Object.keys(diagnostics).length > 0) {
-          enrichedDetail = { ...detail, mission: { ...detail.mission, ...diagnostics } }
+          enrichedDetail = { ...enrichedDetail, mission: { ...detail.mission, ...diagnostics } }
         }
         return {
           ...status,

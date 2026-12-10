@@ -1336,6 +1336,41 @@ test('tower_send reports an explicit interrupt when the activity catalog is empt
     assert.equal(delivery.interrupted, true, 'the receipt must report the interrupt that was applied')
     assert.match(delivery.reason, /returned no descendants/)
     assert.match(delivery.reason, /interrupt:true was requested explicitly and was applied/)
+
+    // #295/R261: an empty catalog is a weak read (#287/R248), so the send may
+    // apply the interrupt but cannot claim the turn stopped. A row that no
+    // activation can retire keeps the ledger deterministic.
+    const tower = await Tower.open(repo)
+    await tower.recordSpawn({
+      missionId: 'M1',
+      name: 'worker-ledger',
+      role: 'worker',
+      agentId: 'agent-ledger',
+      parentSessionId: 'tower-agent',
+      cwd: null,
+      branch: null,
+    })
+    let state = await tower.load()
+    const opened = state.turns.find((turn) => turn.agentId === 'agent-ledger')
+    assert.ok(opened, 'the spawn wrote one turn for the ledger row')
+    assert.equal(opened.closedAt, null, 'a fresh spawn leaves its turn open')
+
+    await call(tools, 'tower_send', {
+      repoRoot: repo,
+      to: 'worker-ledger',
+      subject: 'stop now',
+      body: 'the catalog returned no descendants',
+      interrupt: true,
+    })
+    state = await tower.load()
+    const row = state.roster.find((entry) => entry.agentId === 'agent-ledger')
+    assert.ok(row.turnInterruptedAt >= opened.openedAt, 'the request is recorded on the row')
+    assert.equal(
+      state.turns.find((turn) => turn.agentId === 'agent-ledger').closedAt,
+      null,
+      'an unknown catalog read cannot close the turn',
+    )
+
   } finally {
     removeTemp(root)
   }

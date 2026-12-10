@@ -121,7 +121,9 @@ export function registerSendTool(ctx, deps) {
               interrupted = true
               const reason = `tower_send${message?.id ? ` ${message.id}` : ''}: ${args.subject.trim().slice(0, 120)}`
               // #244: stamp the turn stop on the live row; only tower_interrupt terminates.
-              await recordTurnInterrupt(tower, { agentId: entry.agentId, reason })
+              // #295: an unknown catalog read is not proof the turn stopped (#287/R248),
+              // so the turn stays open for a later authoritative ending.
+              await recordTurnInterrupt(tower, { agentId: entry.agentId, reason, unconfirmed: state === ACTIVITY.unknown })
               if (state === ACTIVITY.unknown) notes.push('interrupt:true was requested explicitly and was applied')
             } catch (error) {
               const note = state === ACTIVITY.unknown ? `${unknownReason(entry)}; ` : ''
