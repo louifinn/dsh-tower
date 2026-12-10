@@ -373,21 +373,42 @@ Each death appends one `watchdog` activity line after the usual
 tower/m7-… at 4f2a…`. The recovery procedure is the runbook's
 "A worker died mid-mission".
 
-### Bounded catalog reads (#286)
+### Bounded catalog reads (#239, #286)
 
-Every roster observation is bounded. `observeActivity` races each parent catalog
-read against `AbortSignal.any([callerSignal, AbortSignal.timeout(deadlineMs)])`
-(default `OBSERVATION_DEADLINE_MS`, 20000 ms), keeps the per-mission scoping and
-the concurrency cap, and records a timed-out parent as
-`unavailable: observe-timeout` with `parentAuthoritative[parent] = false`. Only
-rows that were actually observed enter `activity`, so a partial or timed-out read
-can never prove absence and never feeds the watchdog's stale count. The same
-bounded read backs the merge/rebase/spawn gates, the `tower_init({op:"adopt"})`
-roster pass, and the watchdog sweep.
+Every roster observation goes through one entry point, `observeCatalog` in
+`host/tool-observers.js`. It is bounded twice: each parent catalog read races the
+caller's `AbortSignal` against `OBSERVE_PER_PARENT_MS` (20000 ms, the same value
+as `OBSERVATION_DEADLINE_MS`), and the whole observation against
+`OBSERVE_DEADLINE_MS` (30000 ms), with at most `OBSERVE_CONCURRENCY` (4) reads in
+flight. The budgets are module constants, not config keys, and they are always
+below the host tool deadlines. The bound is a bound, not a cache: a later call
+reads the catalog again. The same reader backs the merge/rebase/spawn gates, the
+`tower_init({op:"adopt"})` pass, `tower_send`, `tower_interrupt`, the watchdog
+sweep, and the status, roster and preflight views.
+
+A read that times out, is aborted, or fails is named, not dropped: the
+observation keeps one entry per requested parent and lists every parent it did
+not cover in `unfinished:[{parent, reason, elapsedMs}]`, where `reason` is
+`deadline`, `aborted` or `unreadable`. Timed-out and aborted reads are normal
+outcomes; only a broken roster view throws. A parent that answered with an empty
+descendant list is complete but non-authoritative (#F73), so it is not
+`unfinished`.
+
+The tools report the partial shape instead of looking complete. `tower_inspect`
+views add a top-level `observation:{unfinished, elapsedMs, deadlineMs}` only when
+at least one parent is unfinished; `status` carries it for the single-agent read
+and for `includeGate`, `roster` for the table and single-agent reads, `preflight`
+answers `status:"partial", phase:"activity"` with one named `unfinished` row per
+parent plus the downstream checks it did not run, `tower_send` attaches it to the
+delivery result, and `merge`/`rebase`/`teardown`/`adopt` attach it to their
+result. A parent that timed out is `unavailable: observe-timeout` with
+`parentAuthoritative[parent] = false`, so a partial read can never prove absence
+and never feeds the watchdog's stale count.
 
 A spawn pre-flight that sees a timed-out catalog refuses instead of starting a
 worker: `[tower:spawn-unavailable]` with `details {phase:"observe",
-reason:"observe-timeout", elapsedMs, observation:{timedOut, parents, deadlineMs}}`
+reason:"observe-timeout", elapsedMs,
+observation:{timedOut, parents, deadlineMs, unfinished:[{parent, reason}]}}`
 and a `nextAction` that first offers a retry and then names the adopt
 `retireUnreadable` operator confirmation, so a wedged catalog is never resolved by
 hand-editing `state.json`. The spawn never claims the row is stopped; it says the
@@ -396,10 +417,13 @@ row stays unproven until the catalog answers or the operator retires it.
 The watchdog runs one pass at a time (single-flight: a second call while a pass is
 running returns `skipped:"in-flight"` instead of stacking reads), bounds the whole
 tick (180000 ms) as well as each catalog read, and records the last tick's
-counters — duration, parents read, timed-out parents, repos, last skip — for the
-doctor. `tower_inspect({view:"doctor"})` renders them as an `observation` row: a tick that timed out
-is `warn` (degraded), never a healthy `pass`, because a timed-out tick confirmed no
-absence and wrote nothing.
+counters — duration, parents read, timed-out parents, unfinished parents, repos,
+last skip — for the doctor. A refused beat and a timed-out pass are counted, so a
+wedged catalog cannot look like an idle one. `tower_inspect({view:"doctor"})`
+renders them as a warn-only `catalog-observations` row (next to the `observation`
+row): a pass that skipped or left parents unfinished is `warn`, never `fail`,
+because health cannot depend on a remote catalog answering. An all-clear report
+says no catalog observation was skipped or left unfinished.
 
 ### The attempt ledger: every death has a cause
 

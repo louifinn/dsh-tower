@@ -309,24 +309,40 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 `residue worker-m1: 3 file(s) changed on tower/m7-… at 4f2a…`。恢复流程见运行手册的
 “A worker died mid-mission”。
 
-### 有界的目录读取（#286）
+### 有界的目录读取（#239、#286）
 
-每一次 roster 观测都是有界的。`observeActivity` 让每个父目录读取与
-`AbortSignal.any([调用方信号, AbortSignal.timeout(deadlineMs)])` 赛跑（默认
-`OBSERVATION_DEADLINE_MS`，20000 毫秒），保留按 mission 的作用域与并发上限，并把超时的父目录记为
-`unavailable: observe-timeout`、`parentAuthoritative[parent] = false`。只有真正观测到的行会进入
-`activity`，因此部分读取或超时读取永远不能证明缺失，也不会进入 watchdog 的 stale 计数。同一个有界读取
-同时服务于 merge/rebase/spawn 门禁、`tower_init({op:"adopt"})` 的 roster 巡检与 watchdog 的每轮扫描。
+每一次 roster 观测都走同一个入口 `observeCatalog`（`host/tool-observers.js`），并且有双重上限：每个父目录
+读取与调用方 `AbortSignal`、`OBSERVE_PER_PARENT_MS`（20000 毫秒，取值同
+`OBSERVATION_DEADLINE_MS`）赛跑；整个观测不超过 `OBSERVE_DEADLINE_MS`（30000 毫秒）；同时最多
+`OBSERVE_CONCURRENCY`（4）个读取在飞。这些预算是模块常量而不是配置键，并且始终小于宿主工具超时。它是
+上限而不是缓存：之后的调用会重新读取目录。同一个读取入口服务于 merge/rebase/spawn 门禁、
+`tower_init({op:"adopt"})`、`tower_send`、`tower_interrupt`、watchdog 每轮扫描，以及 status、roster、
+preflight 视图。
+
+超时、被取消或失败的读取不会被悄悄丢弃：观测会为每个请求的父目录保留一条条目，并在
+`unfinished:[{parent, reason, elapsedMs}]` 里点名所有未覆盖的父目录，`reason` 是 `deadline`、`aborted`
+或 `unreadable` 之一。超时与被取消都是正常结果，只有 roster 视图本身损坏才会抛出。父目录给出了空子列表时
+读取是完整的但非权威（#F73），因此不会进入 `unfinished`。
+
+工具返回部分结果而不是看起来完整。`tower_inspect` 的视图只在至少一个父目录未完成时附加顶层
+`observation:{unfinished, elapsedMs, deadlineMs}`：`status` 的单代理读取与 `includeGate`、`roster` 的表
+与单代理读取都携带它；`preflight` 返回 `status:"partial", phase:"activity"`，为每个父目录给出一条具名
+`unfinished` 行，并列出因此未运行的下游检查；`tower_send` 把它附加到投递结果；`merge`/`rebase`/
+`teardown`/`adopt` 把它附加到各自结果。超时的父目录记为 `unavailable: observe-timeout` 且
+`parentAuthoritative[parent] = false`，因此部分读取永远不能证明缺失，也不会进入 watchdog 的 stale 计数。
 
 看到目录超时的 spawn 预检会拒绝，而不是启动 worker：`[tower:spawn-unavailable]`，`details
-{phase:"observe", reason:"observe-timeout", elapsedMs, observation:{timedOut, parents, deadlineMs}}`，
+{phase:"observe", reason:"observe-timeout", elapsedMs,
+observation:{timedOut, parents, deadlineMs, unfinished:[{parent, reason}]}}`，
 `nextAction` 先给出重试，再点名 adopt 的 `retireUnreadable` 操作者确认，因此卡住的目录不再需要手工编辑
 `state.json` 来解决。spawn 不会声称该行已停止；它说明在目录回答或操作者退休该行之前，这一行保持未证明。
 
 watchdog 一次只跑一轮（单飞：一轮运行期间到达的调用返回 `skipped:"in-flight"`，而不是再堆一次读取），
 既限制整轮（180000 毫秒）也限制每次目录读取，并把上一轮的计数器——时长、读取的父目录数、超时父目录数、
-仓库数、最后一次跳过原因——记录给 doctor。`tower_inspect({view:"doctor"})` 以 `observation` 行渲染这些计数：发生超时的一轮
-是 `warn`（降级），绝不是健康的 `pass`，因为超时的一轮没有确认任何缺失，也没有写入任何内容。
+未完成父目录数、仓库数、最后一次跳过原因——记录给 doctor。被拒绝的一次节拍与发生超时的一轮都会被计数，
+所以卡住的目录不会看起来像空闲目录。`tower_inspect({view:"doctor"})` 以仅警告的 `catalog-observations`
+行渲染这些计数（紧邻 `observation` 行）：发生跳过或留下未完成父目录的一轮是 `warn` 而绝不是 `fail`，
+因为健康状态不能取决于远端目录是否回答。全部正常时该行会说明没有目录观测被跳过或留下未完成项。
 
 ### 尝试账本：每一次死亡都有死因
 

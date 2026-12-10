@@ -1,0 +1,369 @@
+// #239: every catalog observation is bounded and every partial read is named.
+//
+// One never-answering parent catalog used to be able to hold a tool before its
+// first state write. The bounded reader (`host/tool-observers.js`) gives the
+// whole observation a deadline, names the parents it could not read, and each
+// call site reports that partial observation instead of looking complete.
+//
+// Run with: node --test tests/observe-bounded.test.mjs
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { observeTimeoutError } from '../app/spawn-prechecks.js'
+import {
+  beginObservationTick,
+  catalogObservationCheck,
+  noteObservationSkip,
+  observationSummary,
+  observationTickStatus,
+  observeActivity,
+  observeCatalog,
+  recordObservationTick,
+} from '../host/tool-observers.js'
+import { registerMergeTool } from '../tools/merge.js'
+import { registerRebaseTool } from '../tools/rebase.js'
+import { registerSendTool } from '../tools/send.js'
+import { registerTeardownTool } from '../tools/teardown.js'
+import { runDoctorView } from '../tools/views/doctor.js'
+import { runPreflightView } from '../tools/views/preflight.js'
+import { runRosterView } from '../tools/views/roster.js'
+
+const NEVER = () => new Promise(() => {})
+
+/** A tower whose roster holds exactly the parent ids a test observes. */
+function catalogTower(parents) {
+  return {
+    async rosterView() {
+      return { revision: 1, missions: [], roster: parents.map((parent) => ({ parentSessionId: parent, state: 'running' })) }
+    },
+  }
+}
+
+function hangingCtx() {
+  const reads = []
+  return {
+    reads,
+    get(name) {
+      if (name !== 'subagents') return undefined
+      return {
+        listDescendants(parent) {
+          reads.push(parent)
+          return NEVER()
+        },
+      }
+    },
+  }
+}
+
+function fakeCtx(listDescendants) {
+  return { get: (name) => (name === 'subagents' ? { listDescendants } : undefined) }
+}
+
+test('#239 observeCatalog names a never-answering parent and returns inside the whole-run deadline', async () => {
+  const tower = catalogTower(['parent-a'])
+  const started = Date.now()
+  const observed = await observeCatalog(hangingCtx(), tower, {
+    parents: ['parent-a'],
+    deadlineMs: 150,
+    perParentMs: 80,
+  })
+  const wall = Date.now() - started
+  assert.ok(wall < 2000, `returned in ${wall}ms, not merely eventually`)
+  assert.equal(observed.parents, 1)
+  assert.equal(observed.timedOut, 1)
+  assert.equal(observed.entries['parent-a'].status, 'unavailable: observe-timeout')
+  assert.equal(observed.entries['parent-a'].authoritative, false)
+  assert.deepEqual(
+    observed.unfinished.map((row) => [row.parent, row.reason]),
+    [['parent-a', 'deadline']],
+    'the unfinished row names the parent and the reason',
+  )
+  assert.ok(observed.elapsedMs >= 50 && observed.elapsedMs < 2000)
+})
+
+test('#239 observeCatalog keeps a slow-but-answering parent complete (just under perParentMs)', async () => {
+  const observed = await observeCatalog(fakeCtx(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    return [{ id: 'child-a', activity: 'running' }]
+  }), catalogTower(['parent-a']), { parents: ['parent-a'], deadlineMs: 500, perParentMs: 200 })
+  assert.deepEqual(observed.unfinished, [], 'an answered parent is not unfinished, however slow')
+  assert.equal(observed.entries['parent-a'].status, 'ok')
+  assert.equal(observed.entries['parent-a'].authoritative, true)
+  assert.equal(observed.entries['parent-a'].activity['child-a'], 'running')
+})
+
+test('#239 observeCatalog cancels promptly and names an aborted signal', async () => {
+  const ctx = hangingCtx()
+  const controller = new AbortController()
+  controller.abort(new Error('caller gone'))
+  const observed = await observeCatalog(ctx, catalogTower(['parent-a']), {
+    parents: ['parent-a'],
+    signal: controller.signal,
+    deadlineMs: 500,
+    perParentMs: 200,
+  })
+  assert.equal(ctx.reads.length, 0, 'nothing was read after cancellation')
+  assert.equal(observed.entries['parent-a'].status, 'unavailable: observation cancelled')
+  assert.deepEqual(observed.unfinished.map((row) => row.reason), ['aborted'])
+})
+
+test('#239 observeCatalog with two parents names only the hanging one and keeps the good rows', async () => {
+  const ctx = fakeCtx((parent) => {
+    if (parent === 'parent-hang') return NEVER()
+    return Promise.resolve([{ id: 'child-ok', activity: 'running' }])
+  })
+  const observed = await observeCatalog(ctx, catalogTower(['parent-ok', 'parent-hang']), {
+    parents: ['parent-ok', 'parent-hang'],
+    deadlineMs: 200,
+    perParentMs: 100,
+  })
+  assert.equal(observed.entries['parent-ok'].status, 'ok')
+  assert.equal(observed.entries['parent-ok'].activity['child-ok'], 'running')
+  assert.deepEqual(observed.unfinished.map((row) => row.parent), ['parent-hang'])
+  assert.equal(observed.timedOut, 1)
+})
+
+test('#239 observeActivity keeps the legacy maps and deadlines while adding unfinished', async () => {
+  const observed = await observeActivity(
+    fakeCtx(async () => [{ id: 'child-a', activity: 'running' }]),
+    catalogTower(['parent-a']),
+    { parents: ['parent-a'], deadlineMs: 150 },
+  )
+  assert.equal(observed.activity['child-a'], 'running')
+  assert.equal(observed.parentStatus['parent-a'], 'ok')
+  assert.equal(observed.parentAuthoritative['parent-a'], true)
+  assert.equal(observed.catalog['parent-a'].descendants, 1)
+  assert.equal(observed.deadlineMs, 150, 'the legacy deadlineMs term stays the per-parent budget')
+  assert.equal(observed.timedOut, 0)
+  assert.deepEqual(observed.unfinished, [])
+})
+
+test('#239 observeActivity honours an explicit whole-run budgetMs for tests', async () => {
+  const started = Date.now()
+  const observed = await observeActivity(hangingCtx(), catalogTower(['parent-a']), {
+    parents: ['parent-a'],
+    deadlineMs: 80,
+    budgetMs: 150,
+  })
+  assert.ok(Date.now() - started < 2000)
+  assert.equal(observed.budgetMs, 150)
+  assert.equal(observed.unfinished[0].parent, 'parent-a')
+})
+
+test('#239 observationSummary is null only when every parent answered', async () => {
+  assert.equal(observationSummary({ unfinished: [] }), null)
+  const summary = observationSummary({ unfinished: [{ parent: 'p', reason: 'deadline', elapsedMs: 4 }], elapsedMs: 4, budgetMs: 150 })
+  assert.equal(summary.deadlineMs, 150)
+  assert.equal(summary.unfinished[0].parent, 'p')
+})
+
+test('#239 roster view reports a partial observation instead of waiting', async () => {
+  const entry = {
+    name: 'worker-m1',
+    role: 'worker',
+    missionId: 'M1',
+    agentId: 'agent-a',
+    parentSessionId: 'parent-a',
+    state: 'running',
+    spawnedAt: Date.now(),
+  }
+  const tower = {
+    root: 'X:/repo',
+    paths: { activity: 'X:/repo/.dsh-tower/activity.jsonl' },
+    config: { spawn: { staleMs: 0 } },
+    deps: { store: { readActivityTail: async () => [] } },
+    async rosterView() {
+      return { revision: 1, missions: [], roster: [entry] }
+    },
+    async load() {
+      return { revision: 1, roster: [entry], attempts: [], missions: [] }
+    },
+  }
+  const ctx = hangingCtx()
+  const deps = {
+    openTower: async () => tower,
+    observeActivity: (c, t, options) => observeActivity(c, t, { ...options, deadlineMs: 80, budgetMs: 150 }),
+  }
+  const started = Date.now()
+  const view = await runRosterView(ctx, { repoRoot: 'X:/repo' }, { agent: { id: 'tower-agent' } }, deps)
+  assert.ok(Date.now() - started < 2000)
+  assert.equal(view.observation.unfinished[0].parent, 'parent-a')
+  assert.equal(view.parentStatus['parent-a'], 'unavailable: observe-timeout')
+})
+
+/** Capture the tool spec a register* function defines. */
+function captureTool(register, deps, ctx = {}) {
+  let spec
+  register(ctx, { ...deps, define: (_ctx, defined) => { spec = defined } })
+  assert.ok(spec, 'the tool was registered')
+  return spec
+}
+
+const partialObservation = (parent = 'parent-a') => ({
+  activity: {},
+  parentStatus: { [parent]: 'unavailable: observe-timeout' },
+  parentAuthoritative: { [parent]: false },
+  catalog: { [parent]: { status: 'unavailable: observe-timeout', authoritative: false, descendants: null } },
+  parents: 1,
+  timedOut: 1,
+  deadlineMs: 20000,
+  budgetMs: 30000,
+  unfinished: [{ parent, reason: 'deadline', elapsedMs: 100 }],
+  elapsedMs: 100,
+})
+
+test('#239 merge/rebase/teardown return and land their write with a hanging catalog', async () => {
+  const exec = { agent: { id: 'tower-agent' }, signal: undefined }
+  const ctx = hangingCtx()
+  const quick = (c, t, options) => observeActivity(c, t, { ...options, deadlineMs: 80, budgetMs: 150 })
+  const calls = []
+
+  const observedRow = { missionId: 'M1', parentSessionId: 'parent-a', state: 'running' }
+  const withRoster = (tower) => ({
+    ...tower,
+    rosterView: async () => ({ revision: 1, roster: [observedRow], missions: [] }),
+  })
+
+  const mergeTower = withRoster({ merge: async (input) => { calls.push(['merge', input]); return { merged: 'abc123', ok: true } } })
+  const merge = captureTool(registerMergeTool, {
+    openTower: async () => mergeTower,
+    actorFor: async () => ({ role: 'tower', name: 'tower' }),
+    requireTowerActor: () => {},
+    observeActivity: quick,
+  }, ctx)
+  const merged = await merge.execute({ repoRoot: 'X:/repo', missionId: 'M1' }, exec)
+  assert.equal(merged.merged, 'abc123')
+  assert.equal(merged.observation.unfinished[0].parent, 'parent-a')
+  assert.equal(calls.length, 1, 'the merge write still ran')
+
+  const rebaseTower = withRoster({ rebase: async (input) => { calls.push(['rebase', input]); return { rebased: true } } })
+  const rebase = captureTool(registerRebaseTool, {
+    openTower: async () => rebaseTower,
+    actorFor: async () => ({ role: 'tower', name: 'tower' }),
+    requireTowerActor: () => {},
+    observeActivity: quick,
+  }, ctx)
+  const rebased = await rebase.execute({ repoRoot: 'X:/repo', missionId: 'M1' }, exec)
+  assert.equal(rebased.rebased, true)
+  assert.equal(rebased.observation.unfinished[0].parent, 'parent-a')
+
+  const teardownTower = withRoster({
+    load: async () => ({ missions: [{ id: 'M1', worktree: { path: 'X:/repo/.worktrees/M1' } }] }),
+    teardown: async (input) => { calls.push(['teardown', input]); return { removed: [], kept: [] } },
+  })
+  const teardown = captureTool(registerTeardownTool, {
+    openTower: async () => teardownTower,
+    actorFor: async () => ({ role: 'tower', name: 'tower' }),
+    requireTowerActor: () => {},
+    observeActivity: quick,
+  }, ctx)
+  const torn = await teardown.execute({ repoRoot: 'X:/repo' }, exec)
+  assert.equal(torn.observation.unfinished[0].parent, 'parent-a')
+  assert.deepEqual(torn.removed, [], 'the summary shape is preserved and the observation rides on top')
+  assert.equal(calls.length, 3)
+})
+
+test('#239 send returns a partial observation and still records its delivery', async () => {
+  const entry = {
+    name: 'worker-m1',
+    role: 'worker',
+    missionId: 'M1',
+    agentId: 'agent-a',
+    parentSessionId: 'parent-a',
+    state: 'running',
+  }
+  const deliveries = []
+  const tower = {
+    config: { send: {} },
+    async rosterView() {
+      return { revision: 1, missions: [], roster: [entry] }
+    },
+    async recordMessage() {
+      return { id: 'msg-1', from: 'tower', to: 'worker-m1', subject: 's', body: 'b' }
+    },
+    async appendActivity() {},
+    async recordDelivery(_id, results) {
+      deliveries.push(...results)
+    },
+  }
+  const send = captureTool(registerSendTool, {
+    openTower: async () => tower,
+    actorFor: async () => ({ role: 'tower', name: 'tower', agentId: 'tower-agent' }),
+    checkSendRate: () => {},
+    observeActivity: (c, t, options) => observeActivity(c, t, { ...options, deadlineMs: 80, budgetMs: 150 }),
+  }, hangingCtx())
+  const started = Date.now()
+  const result = await send.execute({ repoRoot: 'X:/repo', to: 'worker-m1', subject: 's', body: 'b' }, {
+    agent: { id: 'tower-agent' },
+    signal: undefined,
+  })
+  assert.ok(Date.now() - started < 2000)
+  assert.equal(result.observation.unfinished[0].parent, 'parent-a')
+  assert.equal(deliveries.length, 1, 'the delivery receipt state write still ran')
+  assert.match(deliveries[0].reason, /activity is unknown/)
+})
+
+test('#239 preflight answers partial with the unread parent named', async () => {
+  const ctx = hangingCtx()
+  const deps = {
+    openTower: async () => ({}),
+    observeActivity: async () => partialObservation(),
+    now: () => Date.now(),
+  }
+  const started = Date.now()
+  const view = await runPreflightView(ctx, { repoRoot: 'X:/repo', missionId: 'M1' }, {}, deps)
+  assert.ok(Date.now() - started < 2000)
+  assert.equal(view.status, 'partial')
+  assert.equal(view.phase, 'activity')
+  assert.equal(view.deadlineMs, 60000)
+  assert.ok(view.unfinished.some((row) => row.parent === 'parent-a' && row.check === 'activity'), 'the parent is named')
+  assert.ok(view.unfinished.some((row) => row.check === 'gate'), 'downstream checks are reported not run')
+})
+
+test('#239 spawn precheck details carry the unfinished parent', () => {
+  const error = observeTimeoutError({ timedOut: 1, parents: 1, deadlineMs: 20000, unfinished: [{ parent: 'parent-a', reason: 'deadline' }] })
+  assert.equal(error.code, 'spawn-unavailable')
+  assert.equal(error.details.reason, 'observe-timeout')
+  assert.equal(error.details.observation.unfinished[0].parent, 'parent-a')
+})
+
+test('#239 watchdog counters keep skip/hung facts and the doctor row stays warn-only', () => {
+  const before = observationTickStatus().counters
+  noteObservationSkip()
+  beginObservationTick()
+  recordObservationTick({ skipped: 'observe-timeout', timedOut: 1, unfinished: 1, parents: 2, durationMs: 25 })
+  const status = observationTickStatus()
+  assert.ok(status.counters.skipped > before.skipped, 'a refused beat is counted')
+  assert.ok(status.counters.hung >= 1, 'a timed-out pass is counted as hung')
+  const check = catalogObservationCheck(status)
+  assert.equal(check.id, 'catalog-observations')
+  assert.equal(check.status, 'warn')
+  assert.match(check.detail, /skipped/)
+  const clean = catalogObservationCheck({ counters: { started: 1, completed: 1, skipped: 0, hung: 0 } })
+  assert.equal(clean.status, 'pass')
+  assert.ok(!['fail'].includes(check.status), 'the row never fails health')
+  // The next ordinary tick runs and updates only the last-tick facts.
+  beginObservationTick()
+  recordObservationTick({ parents: 1, durationMs: 5 })
+  assert.equal(observationTickStatus().last.parents, 1)
+})
+
+test('#239 doctor includes the warn-only catalog-observations row', async () => {
+  const tower = {
+    async load() {
+      return { revision: 1, roster: [], attempts: [], missions: [], reviews: [] }
+    },
+  }
+  const deps = {
+    openTower: async () => tower,
+    runDoctor: async () => ({ ok: true, checks: [{ id: 'state', status: 'pass', detail: 'ok' }] }),
+    createTower: () => tower,
+    resolveRepo: async () => 'X:/repo',
+    runtimeConfig: () => ({}),
+    resolveTowerConfig: () => ({}),
+    isConfigResolutionError: () => false,
+  }
+  const report = await runDoctorView({}, { repoRoot: 'X:/repo' }, { agent: { id: 'tower-agent' } }, deps)
+  const row = report.checks.find((check) => check.id === 'catalog-observations')
+  assert.ok(row, 'the row is present')
+  assert.notEqual(row.status, 'fail')
+})
