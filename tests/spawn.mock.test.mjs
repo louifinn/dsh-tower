@@ -197,6 +197,23 @@ function settle() {
 }
 
 /**
+ * Wait until the immediate fake activation has recorded its outcome, so a later
+ * `ageLiveRow` + sweep cannot race that trailing write. A fixed sleep is not
+ * enough: on a loaded CI runner the write lands after it and the aged row is
+ * reverted to inactive, which makes the sweep mark nothing (#F169).
+ */
+async function waitForRowSettled(tower, name, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const state = await tower.load()
+    const row = state.roster.find((entry) => entry.name === name)
+    if (row && row.state !== 'active') return row
+    if (Date.now() > deadline) throw new Error(`roster row ${name} never settled its outcome`)
+    await settle()
+  }
+}
+
+/**
  * Restore a spawn row to the F73 shape the sweep detects: the fake activation
  * resolves immediately, so the row is already closed; this reopens it and
  * backdates it past spawn.staleMs. The row's own git facts decide the residue.
@@ -670,7 +687,7 @@ test('#231: a successor spawn carries the dead predecessor residue and the brief
     // The fake activation resolves immediately, so the row would already be
     // closed. Put it back into the exact F73 shape — a live worker whose child
     // stopped answering — age it past spawn.staleMs, and sweep.
-    await settle()
+    await waitForRowSettled(tower, 'worker-m1')
     const aged = await tower.load()
     const live = aged.roster.find((entry) => entry.name === 'worker-m1')
     live.state = 'active'
@@ -747,7 +764,7 @@ test('#231: a clean successor death erases the earlier residue record', async ()
     git(first.worktree.path, ['add', '-A'])
     git(first.worktree.path, ['commit', '-m', 'partial'])
     fs.writeFileSync(path.join(first.worktree.path, 'src', 'b.txt'), 'b\n')
-    await settle()
+    await waitForRowSettled(tower, 'worker-m1')
     await ageLiveRow(tower, 'worker-m1')
     await tower.sweepRoster({ staleMs: 30_000, activity: { 'agent-unrelated': 'running' }, authoritative: true })
     let state = await tower.load()
@@ -758,7 +775,7 @@ test('#231: a clean successor death erases the earlier residue record', async ()
     assert.equal(second.rosterEntry?.predecessorResidue?.name, 'worker-m1')
     git(second.worktree.path, ['add', '-A'])
     git(second.worktree.path, ['commit', '-m', 'finish the work'])
-    await settle()
+    await waitForRowSettled(tower, second.name)
     await ageLiveRow(tower, second.name)
     const swept = await tower.sweepRoster({ staleMs: 30_000, activity: { 'agent-unrelated': 'running' }, authoritative: true })
     assert.deepEqual(swept.marked, [second.name])

@@ -35,7 +35,10 @@ try {
   // best effort: a missing temp dir will surface in the test that needs it
 }
 
-export const CLEANUP_ATTEMPTS = 24
+// 24 attempts (about ten seconds) exhausted on a loaded Windows runner: a
+// just-killed discovery child still held its temp tree (#F170). 60 attempts with
+// the same 500 ms cap keeps a real leak loud after roughly half a minute.
+export const CLEANUP_ATTEMPTS = 60
 export const TRANSIENT_CLEANUP_ERRORS = new Set(['EPERM', 'EBUSY', 'EACCES'])
 const MAX_DELAY_MS = 500
 

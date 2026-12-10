@@ -840,7 +840,10 @@ test('#245 R233 F2: an aborted discovery is cancelled, never tool-internal, and 
       tool: 'tower_test',
     })
     setTimeout(() => controller.abort(new Error('the Host left during discovery')), 300)
-    const error = await bounded(pending.catch((caught) => caught), 10000, 'the cancelled discovery')
+    // 30 s keeps the contract meaningful (the discovery budget is 60 s) while a
+    // starved Windows runner cannot false-red it: the pre-#245 code waited out the
+    // whole 60000 ms budget, so any value well below it still proves the point (#F170).
+    const error = await bounded(pending.catch((caught) => caught), 30000, 'the cancelled discovery')
     assert.ok(error instanceof Error, 'a cancelled discovery rejects instead of hanging')
     assert.equal(error.code, 'cancelled', `the refusal is the catalogue code (saw ${error.code}: ${error.message})`)
     assert.notEqual(error.code, 'tool-internal')
