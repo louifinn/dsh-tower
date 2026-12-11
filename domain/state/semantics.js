@@ -151,6 +151,51 @@ function isPlainObject(value) {
 }
 
 /**
+ * #309: the optional progress facts a roster row may carry. They are additive
+ * (schema version 5, like `baseCommit` and `turns`), so every field is optional
+ * — but a field that *is* present must be the type the stall verdict does
+ * arithmetic on. `lastWriteAt` is a timestamp or null ("never written"), and
+ * `stalledAt` is the recorded transition instant.
+ * @param {Record<string, any>} entry
+ * @param {string} where
+ * @returns {void}
+ */
+function assertRosterProgressFields(entry, where) {
+  for (const field of ['spawnedAt', 'lastEventAt', 'stalledAt']) {
+    const value = entry[field]
+    if (value === undefined) continue
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      fail(`roster entry ${entry.name} has an invalid ${field}${where}`)
+    }
+  }
+  if (entry.lastWriteAt !== undefined && entry.lastWriteAt !== null) {
+    if (typeof entry.lastWriteAt !== 'number' || !Number.isFinite(entry.lastWriteAt)) {
+      fail(`roster entry ${entry.name} has an invalid lastWriteAt${where}`)
+    }
+  }
+  for (const field of ['edits', 'commits']) {
+    const value = entry[field]
+    if (value === undefined) continue
+    if (!Number.isInteger(value) || value < 0) {
+      fail(`roster entry ${entry.name} has an invalid ${field}${where}`)
+    }
+  }
+  if (entry.stalled !== undefined && typeof entry.stalled !== 'boolean') {
+    fail(`roster entry ${entry.name} has an invalid stalled flag${where}`)
+  }
+  if (entry.progressUnknown !== undefined) {
+    if (typeof entry.progressUnknown !== 'string' || entry.progressUnknown.length === 0) {
+      fail(`roster entry ${entry.name} has an invalid progressUnknown reason${where}`)
+    }
+  }
+  if (entry.progressBase !== undefined && entry.progressBase !== null) {
+    if (typeof entry.progressBase !== 'string' || entry.progressBase.length === 0) {
+      fail(`roster entry ${entry.name} has an invalid progressBase${where}`)
+    }
+  }
+}
+
+/**
  * @param {unknown} state
  * @param {string} where
  * @returns {TowerState}
@@ -231,6 +276,7 @@ export function assertStateSemantics(state, where) {
         if (agents.has(entry.agentId)) fail(`duplicate roster agent ${entry.agentId}${where}`)
         agents.add(entry.agentId)
       }
+      assertRosterProgressFields(entry, where)
       names.add(entry.name)
     }
   }
@@ -285,6 +331,13 @@ export function assertStateSemantics(state, where) {
         if (attempt.cause !== undefined && attempt.cause !== null) {
           fail(`attempt ${id} is started but records cause ${attempt.cause}${where}`)
         }
+        // #265: the death-record fields are ending facts. An open attempt
+        // carrying one would read as already classified.
+        for (const field of ['at', 'resumable', 'remedy', 'partialOutputRef']) {
+          if (attempt[field] !== undefined && attempt[field] !== null) {
+            fail(`attempt ${id} is started but records ${field}${where}`)
+          }
+        }
         continue
       }
       if (typeof attempt.endedAt !== 'number' || !Number.isFinite(attempt.endedAt)) {
@@ -293,6 +346,30 @@ export function assertStateSemantics(state, where) {
       if (attempt.endedAt < attempt.startedAt) fail(`attempt ${id} ended before it started${where}`)
       if (!isTerminalDeathCause(attempt.cause)) {
         fail(`attempt ${id} ended with non-terminal cause ${String(attempt.cause)}${where}`)
+      }
+      // #265: `at` duplicates the ending time for readers of the record shape;
+      // when present it must be a real time, never a label. `resumable` is
+      // boolean, and the remedy/partial-output references are strings.
+      // #265 R266 N266.3: `at` is an alias of the ending time, not a second
+      // clock. Equality keeps it from drifting away from endedAt over time.
+      if (attempt.at !== undefined && attempt.at !== null) {
+        if (typeof attempt.at !== 'number' || !Number.isFinite(attempt.at)) {
+          fail(`attempt ${id} has invalid at${where}`)
+        }
+        if (attempt.at !== attempt.endedAt) fail(`attempt ${id} has at !== endedAt${where}`)
+        if (attempt.at < attempt.startedAt) fail(`attempt ${id} ended before it started${where}`)
+      }
+      if (
+        attempt.resumable !== undefined &&
+        attempt.resumable !== null &&
+        typeof attempt.resumable !== 'boolean'
+      ) {
+        fail(`attempt ${id} has invalid resumable${where}`)
+      }
+      for (const field of ['remedy', 'partialOutputRef']) {
+        if (attempt[field] !== undefined && attempt[field] !== null && typeof attempt[field] !== 'string') {
+          fail(`attempt ${id} has invalid ${field}${where}`)
+        }
       }
     }
   }

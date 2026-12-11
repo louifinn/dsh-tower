@@ -158,7 +158,7 @@ test('the live surface equals the committed baseline and is fully classified', (
   // advertises the adopt operator action (+657 bytes). #301 adds tower_inspect's
   // optional `plan` boolean (+170 bytes) to every profile that mounts it.
   assert.deepEqual(current.profiles, {
-    tower: { tools: 15, inputBytes: 22768 },
+    tower: { tools: 15, inputBytes: 23915 },
     worker: { tools: 6, inputBytes: 14273 },
     reviewer: { tools: 6, inputBytes: 7771 },
   })
@@ -174,7 +174,7 @@ test('the live surface equals the committed baseline and is fully classified', (
   assert.equal(baseline.profiles.tower.tools.value, 15)
   assert.equal(baseline.profiles.worker.tools.value, 6)
   assert.equal(baseline.profiles.reviewer.tools.value, 6)
-  for (const [profile, bytes] of [['tower', 22768], ['worker', 14273], ['reviewer', 7771]]) {
+  for (const [profile, bytes] of [['tower', 23915], ['worker', 14273], ['reviewer', 7771]]) {
     const entry = baseline.profiles[profile].inputBytes
     assert.equal(entry.value, bytes, `${profile} inputBytes value`)
     assert.ok(entry.decisions.length > 0, `${profile} contraction has a dated decision`)

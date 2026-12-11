@@ -368,6 +368,18 @@ unreadable. `no roster-watchdog tick has completed in this process yet` is a
 interval beat fills it. The row is process-local by design: a restart begins with
 no tick, and doctor never starts one itself.
 
+The `catalog-observations` row (#239) is the bounded-reader sibling: it reads the
+watchdog's record for the repository being inspected — the last pass (parents read,
+timed-out parents, unfinished parents, failed reads, last skip) plus that
+repository's lifetime completed/skipped/hung counters. The verdict follows the last
+completed pass: a pass that skipped, timed out, failed or left a parent unread is
+`warn`, and the next clean pass for the same repository clears it while the
+lifetime numbers stay in the detail. Counters are keyed by the resolved repository
+root, so one checkout's degraded pass never warns another; a refused beat belongs to
+no repository and appears only as process-wide detail. The row is warn-only: health
+cannot depend on a remote catalog answering, so an unread catalog is never reported
+as absence.
+
 Git registrations that no state record owns are reported separately by the `worktrees-orphans`
 check (#185): a `warn` names the count and the remedy — the teardown step's `orphans` option — while
 zero is a `pass` reading `no unrecorded worktrees`. The check splits clean checkouts (removable),

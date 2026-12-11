@@ -10,13 +10,17 @@ import {
   ATTEMPT_STATE,
   DEATH_CAUSE,
   ROSTER_GONE_STATES,
+  ROSTER_INACTIVE_STATES,
   ROSTER_STATE,
+  UNEXPECTED_DEATH_CAUSES,
   isDeathCause,
   isRunningActivity,
   isTerminalDeathCause,
 } from '../domain/vocabulary.js'
 import { clearStale, setRosterState } from '../domain/collab/roster.js'
 import { createMessage } from '../domain/collab/messages.js'
+import { markBlocked } from '../domain/missions/lifecycle.js'
+import { blocker } from '../domain/shapes/blockers.js'
 import { validateState } from '../domain/state.js'
 import { closeTurnInState } from './turns.js'
 
@@ -212,11 +216,26 @@ export function endAttemptInState(state, attempt, input, now = Date.now()) {
     fail(`refusing to end attempt ${attempt.attemptId} with non-terminal death cause "${String(cause)}"`)
   }
   attempt.endedAt = now
+  // #265: the death record shape is fixed here, not inferred by each reader.
+  // `at` is the ending timestamp (the same value as `endedAt`, kept as the
+  // record's own field), `resumable`/`remedy` repeat what the notification says,
+  // and `partialOutputRef` is the only durable pointer to output a dead child
+  // left behind. They are additive optional fields, so schema v5 does not move.
+  attempt.at = now
   attempt.state = ATTEMPT_STATE.ended
   attempt.cause = cause
   attempt.code = text(input.code, FIELD_MAX)
   attempt.signal = signalName(input.signal)
   attempt.message = text(input.message)
+  const resumable =
+    input.resumable === undefined
+      ? input.resume === undefined
+        ? cause !== DEATH_CAUSE.report
+        : input.resume === true
+      : input.resumable === true
+  attempt.resumable = resumable
+  attempt.remedy = text(input.remedy, OUTCOME_MAX) ?? nextActionFor(cause, attempt, resumable)
+  attempt.partialOutputRef = text(input.partialOutputRef, FIELD_MAX)
   if (input.lastEvent !== undefined) attempt.lastEvent = text(input.lastEvent, FIELD_MAX)
   if (input.checkpointId !== undefined) attempt.checkpointId = text(input.checkpointId, FIELD_MAX)
 
@@ -274,20 +293,59 @@ function nextActionFor(cause, attempt, resume) {
     case DEATH_CAUSE.interrupted:
       return 'the row is interrupted; start a new turn with tower_send({wake:true}) or spawn a replacement after reviewing the worktree'
     case DEATH_CAUSE.timeout:
-      return 'the pre-flight deadline expired before the child was recorded; re-spawn the same name when the provider is responsive'
+      return 'the pre-flight deadline expired before the child was recorded; spawn a replacement when the provider is responsive'
     case DEATH_CAUSE.cancelled:
       return attempt.agentId
-        ? `the child ${attempt.agentId} was cancelled; inspect its worktree before re-spawning the same name`
-        : 'the caller cancelled before activation returned; re-spawn the same name when ready'
+        ? `the child ${attempt.agentId} was cancelled; inspect its worktree before spawning a replacement`
+        : 'the caller cancelled before activation returned; spawn a replacement when ready'
     case DEATH_CAUSE.quota:
     case DEATH_CAUSE.provider:
-      return 'wait for the provider to recover, then re-spawn the same name; the worktree is kept'
+      return 'wait for the provider to recover, then spawn a replacement; the worktree is kept'
     case DEATH_CAUSE.crash:
-      return 'inspect the activity log and worktree, then re-spawn the same name; the child is gone'
+      return 'inspect the activity log and worktree, then spawn a replacement; the child is gone'
     default:
       return resume
-        ? 'the attempt can be resumed by re-spawning the same name'
+        ? 'the attempt can be resumed by spawning a replacement'
         : 'inspect the mission and decide whether a replacement is needed'
+  }
+}
+
+/**
+ * #265: a death must not leave its mission `active` with no live agent. This is
+ * the pure half of the reconciliation the watchdog already performs for an
+ * authoritative observation, reused by the direct death writers so a spawn
+ * failure or an explicit `recordDeath` moves the mission in the same state write
+ * as the ending. Only unexpected deaths (crash/timeout/quota/provider) block:
+ * `report` is the ordinary ending, `cancelled`/`interrupted` are deliberate
+ * stops the tower asked for. A mission with another live roster row is untouched.
+ *
+ * The blocker text is the same `worker-died` wording the sweep writes, so a
+ * later sweep sees an already-blocked mission and does not duplicate it, and the
+ * advertised remedy (record a replacement) clears it in `recordSpawn`.
+ * @param {any} state
+ * @param {any} attempt
+ * @param {number} [now]
+ * @returns {{ mission: any, blocker: string, text: string } | null}
+ */
+export function reconcileMissionOnDeath(state, attempt, now = Date.now()) {
+  if (!attempt || !UNEXPECTED_DEATH_CAUSES.includes(attempt.cause)) return null
+  const mission = (state.missions ?? []).find((entry) => entry.id === attempt.missionId)
+  if (!mission || mission.status !== 'active') return null
+  const replacementLive = (state.roster ?? []).some(
+    (row) =>
+      row.missionId === mission.id &&
+      row.name !== attempt.rosterName &&
+      !ROSTER_INACTIVE_STATES.includes(row.state) &&
+      row.state !== ROSTER_STATE.reserved,
+  )
+  if (replacementLive) return null
+  const detail = `attempt ${attempt.attemptId} for ${attempt.rosterName} on ${mission.id} ended: ${attempt.cause}; spawn a replacement with tower_spawn (the replacement clears this blocker), or clear it with tower_mission({id:"${mission.id}",clear_blockers:true})`
+  const record = blocker('worker-died', detail)
+  markBlocked(mission, `${record.code}: ${record.detail}`, now)
+  return {
+    mission,
+    blocker: `${record.code}: ${record.detail}`,
+    text: `${mission.id} blocked: ${record.code} — ${detail}`,
   }
 }
 
@@ -295,8 +353,11 @@ function nextActionFor(cause, attempt, resume) {
 function appendDeathMessage(state, attempt, input, now) {
   if (!Array.isArray(state.messages)) state.messages = []
   const cause = attempt.cause
-  const resume = input.resume === undefined ? cause !== DEATH_CAUSE.report : input.resume === true
-  const nextAction = text(input.nextAction, OUTCOME_MAX) ?? nextActionFor(cause, attempt, resume)
+  // The record and the message cannot disagree: `endAttemptInState` already
+  // fixed both values on the attempt, and an explicit input only overrides the
+  // message when the caller brings a more specific action.
+  const resume = attempt.resumable === true
+  const nextAction = text(input.nextAction, OUTCOME_MAX) ?? attempt.remedy ?? nextActionFor(cause, attempt, resume)
   const detail = text(input.detail ?? input.message)
   const seq = (state.messageSeq ?? 0) + 1
   state.messageSeq = seq
@@ -343,6 +404,10 @@ function appendDeathMessage(state, attempt, input, now) {
  *
  * `cause: 'unknown'` is not an ending — it records the observation in
  * `lastEvent` and leaves the attempt open for the next authoritative sweep.
+ *
+ * `message: null` means "this call wrote no new notification": the duplicate
+ * and unknown-cause branches return it while the attempt still carries the
+ * first death `message` (or none). It never means "no message was ever sent".
  * @param {any} tower
  * @param {any} input
  */
@@ -387,6 +452,11 @@ export async function recordAttemptDeath(tower, input = {}) {
       return { recorded: false, pending: true, attempt, message: null }
     }
     const ended = endAttemptInState(state, attempt, input, now)
+    // #265: the mission movement is part of the same write. A direct death (a
+    // spawn failure, a fallback close after a swallowed outcome write) used to
+    // leave the mission `active` with no worker; the sweep then only fixed it on
+    // its next authoritative pass, if that ever ran.
+    const reconciled = reconcileMissionOnDeath(state, attempt, now)
     state.revision += 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
@@ -399,9 +469,25 @@ export async function recordAttemptDeath(tower, input = {}) {
         attempt.signal ? ` (${attempt.signal})` : ''
       } — attempt ${attempt.attemptId}`,
     })
-    return { recorded: true, attempt: ended.attempt, message: ended.message, roster: ended.roster }
+    if (reconciled) {
+      await tower.appendActivity({ at: now, type: 'roster', missionId: attempt.missionId, text: reconciled.text })
+    }
+    return {
+      recorded: true,
+      attempt: ended.attempt,
+      message: ended.message,
+      roster: ended.roster,
+      mission: reconciled?.mission ?? null,
+    }
   })
 }
+
+/**
+ * The single public death writer, named for the contract (#265): one durable
+ * record, one deduplicated notification, one mission/roster transition. Kept as
+ * an alias of {@link recordAttemptDeath} so existing callers do not move.
+ */
+export const recordDeath = recordAttemptDeath
 
 /** @param {any} input */
 function causeIsUnknown(input) {
@@ -445,11 +531,17 @@ export function resolveObservedAttempts(state, input = {}) {
     const cause = disappearanceCause(row)
     if (!cause) continue
     const observed = row ? `roster row ${row.state}` : 'no roster row'
+    // #265: a disappearance only an authoritative catalog can prove is
+    // `catalog-confirmed`. It stays a `crash` (the closed vocabulary has no
+    // separate cause; renaming it would churn every reader and test) and the
+    // confirmation travels as `code` on the record and its notification.
+    const catalogConfirmed = !row || row.state === ROSTER_STATE.failed || ROSTER_GONE_STATES.includes(row.state)
     const ended = endAttemptInState(
       state,
       attempt,
       {
         cause,
+        code: catalogConfirmed && cause === DEATH_CAUSE.crash ? 'catalog-confirmed' : undefined,
         detail: input.detail ?? `authoritative observation found ${observed}`,
         lastEvent: `authoritative observation: ${observed}`,
       },

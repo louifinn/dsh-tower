@@ -100,6 +100,31 @@ export interface Blocker {
   detail: string
 }
 
+/**
+ * #239: why one parent catalog read did not answer inside its bounds.
+ * `deadline`/`aborted` are normal outcomes of the bounded reader, never errors.
+ */
+export type ObservationUnfinishedReason = 'deadline' | 'aborted' | 'unreadable'
+
+/** #239: one parent a partial catalog observation did not cover. */
+export interface ObservationUnfinished {
+  /** The parent session whose catalog read did not answer. */
+  parent: string
+  reason: ObservationUnfinishedReason
+  /** How long the observation had been running when this parent was given up. */
+  elapsedMs: number
+}
+
+/**
+ * #239: the additive envelope a tool or view returns when its catalog
+ * observation did not cover every parent. `deadlineMs` is the whole-run budget.
+ */
+export interface CatalogObservationSummary {
+  unfinished: ObservationUnfinished[]
+  elapsedMs: number
+  deadlineMs: number
+}
+
 /** Snapshot inputs for the merge/preflight review, roster and test gates. */
 export interface MergeGateOptions {
   mission: Mission
@@ -173,12 +198,31 @@ export interface TestRun {
   [key: string]: unknown
 }
 
-/** Record of the last successful rebase of a mission branch. */
+/**
+ * The conflicted paths and the three stage shas a failed rebase recorded
+ * (#311). Stage 1 is absent for an add/add conflict, so `base` is null there
+ * instead of a guessed sha.
+ */
+export interface RebaseConflict {
+  paths: string[]
+  base: string | null
+  ours: string | null
+  theirs: string | null
+}
+
+/**
+ * Record of the last rebase decision on a mission branch. A successful rebase
+ * sets `newTip`; a conflict sets `newTip: null` and fills `conflict`, so a later
+ * `continue`/`abort` call and the merge gate can tell the two apart (#311).
+ */
 export interface RebaseRecord {
   at: number
   oldTip: string
-  newTip?: string
+  newTip?: string | null
   baseTip?: string
+  conflict?: RebaseConflict | null
+  /** #311: the replay stopped on a conflict and was finished by hand. */
+  conflictResolved?: boolean | null
 }
 
 /** Evidence a survey may record when it completes (optional). */
@@ -409,6 +453,14 @@ export interface AttemptRecord {
   message?: string | null
   lastEvent?: string | null
   checkpointId?: string | null
+  /** #265: when the record closed; the same value as `endedAt`. */
+  at?: number | null
+  /** #265: whether spawning a replacement can resume the work. */
+  resumable?: boolean | null
+  /** #265: the concrete recommended next step (what the notification says). */
+  remedy?: string | null
+  /** #265: durable pointer to output the child left behind, when any. */
+  partialOutputRef?: string | null
 }
 
 /** #295: how a turn started. */
@@ -452,7 +504,49 @@ export interface RosterEntry {
   stale?: boolean
   /** #287: present on roster/status view rows, never persisted on the state row. */
   liveness?: LivenessSummary
+  /**
+   * #309: progress facts recorded per activation from the mission worktree —
+   * never from a session transcript. `lastEventAt` starts at `spawnedAt` and
+   * advances only on observed work; `lastWriteAt` is null until the child
+   * writes something and is monotonic afterwards. `edits` counts working-tree
+   * entries with changes and `commits` counts commits after the activation's
+   * own start (`spawnTip`).
+   */
+  spawnedAt?: number
+  lastEventAt?: number
+  lastWriteAt?: number | null
+  edits?: number
+  commits?: number
+  /** Set when the last sample failed; the facts are then unknown, never zero. */
+  progressUnknown?: string
+  /**
+   * #309: the tip this activation counts commits from. Pinned by the first
+   * successful sample; `null` after a wake, so the next sample re-pins it at
+   * the real `HEAD` instead of inheriting the previous activation's commits.
+   */
+  progressBase?: string | null
+  /** #309: present on the persisted row while the recorder's verdict is stalled. */
+  stalled?: boolean
+  stalledAt?: number
+  /** #309: present on roster view rows only — the read-time verdict detail. */
+  stalledReason?: string
+  progress?: RosterProgressSummary
   [key: string]: unknown
+}
+
+/**
+ * #309: the numbers behind a stall verdict, as the roster view renders them.
+ * `lastWrite`/`lastEvent` are the human ages (`never`, `41 min ago`).
+ */
+export interface RosterProgressSummary {
+  edits: number | null
+  commits: number | null
+  lastWriteAt: number | null
+  lastEventAt: number | null
+  lastWrite: string
+  lastEvent: string
+  sinceMs: number | null
+  summary: string
 }
 
 /**

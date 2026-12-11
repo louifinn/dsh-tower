@@ -11,6 +11,16 @@
 // tower_rebase: rebase a mission branch inside its worktree.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { RebaseInput } from '../domain/contracts/tool-inputs/index.js'
+import { TowerToolError } from '../domain/errors.js'
+import { observationSummary } from '../host/tool-observers.js'
+
+/**
+ * The optional modes (#311). At most one per call: `externalTip` inspects,
+ * `adoptTip` re-records, `continue` finishes a recorded conflict and `abort`
+ * abandons it — asking for two at once has no single meaning.
+ * @type {readonly string[]}
+ */
+const REBASE_MODES = Object.freeze(['externalTip', 'adoptTip', 'continue', 'abort'])
 
 /**
  * @param {any} ctx
@@ -28,6 +38,15 @@ export function registerRebaseTool(ctx, deps) {
     requiresMissionId: true,
     board: true,
     output: output(SCHEMAS.rebase),
+    validateArgs(args) {
+      const modes = REBASE_MODES.filter((flag) => args[flag] === true)
+      if (modes.length > 1) {
+        throw new TowerToolError(
+          'invalid-argument',
+          `tower_rebase modes are mutually exclusive; got ${modes.join(', ')}; pass at most one of ${REBASE_MODES.join(', ')}`,
+        )
+      }
+    },
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)
       const actor = await actorFor(tower, exec)
@@ -35,11 +54,24 @@ export function registerRebaseTool(ctx, deps) {
       // #239: rebase decides about this one mission; only its live rows (if
       // any) contribute a parent to read. #245: both the read and the git wait
       // stop when the caller's signal aborts.
-      const { activity } = await observeActivity(ctx, tower, {
+      const observed = await observeActivity(ctx, tower, {
         missions: [args.missionId],
         signal: exec?.signal,
       })
-      return tower.rebase({ missionId: args.missionId, activity, signal: exec?.signal })
+      const { activity } = observed
+      const result = await tower.rebase({
+        missionId: args.missionId,
+        externalTip: args.externalTip === true,
+        adoptTip: args.adoptTip === true,
+        continue: args.continue === true,
+        abort: args.abort === true,
+        activity,
+        signal: exec?.signal,
+      })
+      // #239: name the parents the catalog did not answer for; the waiver stays
+      // exactly what the complete rows proved.
+      const partial = observationSummary(observed)
+      return partial ? { ...result, observation: partial } : result
     },
   })
 }

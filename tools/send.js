@@ -3,14 +3,13 @@ import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { SendInput } from '../domain/contracts/tool-inputs/index.js'
 import { ROLE, ROSTER_INACTIVE_STATES, isBroadcast, isTowerRecipient, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
-import { ACTIVITY, activityUnknownReason, classifyActivity, collectActivity, isNotResumable, notResumableFailure, recordTurnInterrupt, reconcileWokenTurnOrFail } from '../app/spawn.js'
+import { ACTIVITY, activityUnknownReason, classifyActivity, isNotResumable, notResumableFailure, recordTurnInterrupt, reconcileWokenTurnOrFail } from '../app/spawn.js'
+import { observeDelivery } from '../host/tool-observers.js'
 import { abortRace, cancelledError, isCancelled } from '../host/tool-deadline.js'
 /** #296: a module constant, not a config key: shorter abandons slow starts, longer defeats the bound. */
 export const SEND_DELIVERY_DEADLINE_MS = 20000
-const TOOL = 'tower_send'
-const PHASE = 'deliver'
-const DELIVERED = Symbol('delivered')
-const DEADLINE = Symbol('deadline')
+const TOOL = 'tower_send', PHASE = 'deliver'
+const DELIVERED = Symbol('delivered'), DEADLINE = Symbol('deadline')
 const cancelledDelivery = (reason, waitedMs, startedAt) => cancelledError({
   tool: TOOL, phase: PHASE, reason, startedAt,
   message: `tower_send was cancelled in phase deliver after ${waitedMs}ms; the message stays persisted in the inbox and no delivery receipt was recorded`,
@@ -58,7 +57,7 @@ async function awaitDelivery(subagents, exec, entry, text, startedAt) {
   }
 }
 
-/** @param {any} ctx @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, checkSendRate: any }} deps */
+/** @param {any} ctx @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, checkSendRate: any, observeActivity?: any }} deps */
 export function registerSendTool(ctx, deps) {
   const { define, actorFor, checkSendRate } = deps
   define(ctx, {
@@ -87,19 +86,18 @@ export function registerSendTool(ctx, deps) {
       if (typeof args.subject !== 'string' || args.subject.trim().length === 0) throw new TowerToolError('invalid-argument', 'tower_send requires a subject')
       if (typeof args.body !== 'string' || args.body.trim().length === 0) throw new TowerToolError('invalid-argument', 'tower_send requires a body')
       const message = await tower.recordMessage({ from, to: args.to, subject: args.subject.trim(), body: args.body, scope: args.scope, consentRef: args.consentRef })
-
       const subagents = ctx.get('subagents')
-      const results = []
       /** Targets whose persisted message cannot start a turn. */
-      const notResumable = []
+      const results = [], notResumable = []
       const fail = (target, reason, interrupted = false, pushed = false) => ({ target, pushed, interrupted, woke: false, reason })
+      // #239: read only the rows this send decides about; one bounded reader for their parents.
+      const roster = view.roster
+      const recipients = isBroadcast(args.to) ? roster : roster.filter((entry) => entry.name === args.to && !isTowerRecipient(entry.name))
+      const delivery = subagents ? await observeDelivery(ctx, tower, recipients, { signal: exec?.signal, observe: deps.observeActivity, tool: TOOL }) : null
       if (!subagents) {
         results.push(fail('*', 'subagents service unavailable; the message is persisted, but nothing can deliver or start a turn for it'))
       } else {
-        const roster = view.roster
-        // #239: read only the rows this send decides about (all rows on a broadcast).
-        const recipients = isBroadcast(args.to) ? roster : roster.filter((entry) => entry.name === args.to && !isTowerRecipient(entry.name))
-        const { activity, catalogs } = await collectActivity(subagents, recipients)
+        const { activity, catalogs } = /** @type {any} */ (delivery)
         const classify = (entry) => classifyActivity(entry, activity)
         const unknownReason = (entry) => `activity is unknown: ${activityUnknownReason(entry, catalogs)}; cannot verify the recipient is stopped`
         const targets = isBroadcast(args.to) ? roster.map((entry) => entry.name) : [args.to]
@@ -193,7 +191,9 @@ export function registerSendTool(ctx, deps) {
       if (results.length > 0) await tower.recordDelivery(message.id, results)
       const notResumableError = notResumableFailure(notResumable, message.id)
       if (notResumableError) throw notResumableError
-      return { message: { id: message.id, from, to: message.to, subject: message.subject }, deliveries: results }
+      const result = { message: { id: message.id, from, to: message.to, subject: message.subject }, deliveries: results }
+      // #239: name any recipient whose parent catalog did not answer.
+      return delivery?.partial ? { ...result, observation: delivery.partial } : result
     },
   })
 }

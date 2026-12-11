@@ -53,6 +53,28 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.9.13 → 2.9.14 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
+  不需要任何配置或状态迁移。升级后的 state 可能新增可选的尝试字段（`at`、`resumable`、`remedy`、
+  `partialOutputRef`）与 `mission.rebase.conflict`；它们都是增量可选字段，2.9.14 之前写下的状态可直接
+  加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，需要重启（或重装插件）才能加载新 bundle。
+  - **死掉的子代理留下记录（#265）。** 意外结束的尝试带上 `at`（结束时间）、`resumable`、`remedy` 与
+    `partialOutputRef`；仍为 `active` 的 mission 的最后一个 worker 死亡时，同一次 state 写入把 mission
+    标为 `blocked` 并附 `worker-died`，status、doctor 与 `tower_inspect` 都会投影它。doctor 还新增
+    `dead-attempts-recovery` 行。
+  - **观测读取有界，并返回已读到的部分（#239）。** 每次活动观测都走同一次有界读取：整轮 30 秒、
+    每个父目录 20 秒；目录慢或读不到时，返回已经拿到的结果，并把其余部分记在
+    `observation.unfinished`（`{parent,reason,elapsedMs}`），而不是挂死工具。roster watchdog 在一轮
+    进行中时跳过下一轮；doctor 新增按仓库统计的 `catalog-observations` 行，其判定取自最近一次完成的
+    读取。
+  - **活着的子代理没有产出时可见（#309）。** live worker 行带上进度事实（edits、commits、last write、
+    last event），20 分钟没有产出时带上 `stalled`/`stalledAt`；读不到 checkout 的行保持
+    `progressUnknown`，reviewer 与 survey 行从不采样。唤醒会重置提交计数，行离开 live 集合时判定
+    被清除。
+  - **`tower_rebase` 按真实 tip 判断，并能完成冲突（#311）。** 在 Tower 之外移动过的 mission 分支
+    会得到 `externalTip` 与两个 sha，而不是 `alreadyUpToDate`；`adoptTip:true` 写回真实 tip，
+    `externalTip:true` 只读比较。冲突后的重放会记录冲突路径与 base/ours/theirs 的 sha，
+    `continue:true` 完成它，`abort:true` 恢复 rebase 前的 tip；`conflictResolved:true` 表示重放由
+    手工解决，因此 `reviewWaived` 为 `false`，合并门禁要求新的审查。四个模式互斥。
 - **2.9.12 → 2.9.13 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   不需要任何配置或状态迁移。升级后的 state 可能新增一个 `turns` 数组（回合账本）；它是增量可选字段，
   2.9.13 之前写下的状态可直接加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，卸载路径仍未验证（#304），

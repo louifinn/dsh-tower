@@ -402,7 +402,7 @@ test('per-profile byte baseline: measurement is deterministic and the gate catch
   // #286/#239 re-measured it again on 2026-12-02 with the same 657-byte InitInput
   // growth: the active rung is 27,406 B. #301 adds tower_inspect's plan field
   // (+170) and its budget sentence (+14): 27,590 B.
-  assert.deepEqual(first['host:active'], { tools: 15, bytes: 27590 })
+  assert.deepEqual(first['host:active'], { tools: 15, bytes: 28737 })
   const hostNames = hostAdmittedNames(surface)
   assert.equal(hostNames.length, 15)
   assert.equal(hostNames.includes('tower_complete'), false, 'role tools never enter the host ladder')

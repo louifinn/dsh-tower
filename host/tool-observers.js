@@ -111,13 +111,27 @@ export function openTowerInCall(open, repoRoot) {
   return opened
 }
 
-// #239: how many parent catalogs observeActivity reads at once. One parent read
+// #239: how many parent catalogs one observation reads at once. One parent read
 // validates against its whole session log (seconds to tens of seconds on a
 // large Host), so overlapping a few bounds the wall clock of a multi-parent
 // observation without fanning out against the subagent service. A code
 // constant, not a config key: it is a property of the reader, not an operator
 // tuning knob.
-const OBSERVATION_CONCURRENCY = 4
+const OBSERVE_CONCURRENCY = 4
+
+// #239: the whole-run budget of one catalog observation. The per-parent deadline
+// (`OBSERVATION_DEADLINE_MS`) bounds one Host validation; this budget bounds the
+// observation itself, so a wide roster of slow parents cannot add up to an
+// unbounded wait. It stays below the shortest Host call deadline that makes a
+// catalog read (the preflight view answers partial at 60000 ms, `tower_inspect`
+// declares 90000 ms) and above the per-parent term, so one healthy large read
+// always gets its full window. A code constant, like the concurrency cap.
+export const OBSERVE_DEADLINE_MS = 30_000
+
+// #239: the per-parent default under the reader's own name. The canonical value
+// still lives next to the deadline table, so the declared `tower_init` budget and
+// the reader cannot drift (#286 Task E).
+export const OBSERVE_PER_PARENT_MS = OBSERVATION_DEADLINE_MS
 
 // #286: no single parent read may run unbounded. The Host validates a parent
 // against its whole session log; a ~50 MB parent has taken more than the whole
@@ -129,28 +143,158 @@ const OBSERVATION_CONCURRENCY = 4
 
 // #286: the watchdog's last-tick facts, read by the doctor row. Module state,
 // not a tool result: the tick runs on a timer no tool handler owns.
-/** @type {{ inFlight: boolean, last: null | Record<string, any> }} */
-const observationTicks = { inFlight: false, last: null }
+// #239: the counters are scoped to one repository. A skip or a hang is a fact
+// about the catalogs that repository's pass touched; another repository's health
+// must never inherit it, and a healthy pass must be able to clear it.
+/**
+ * @typedef {{ completed: number, skipped: number, hung: number }} ObservationCounters
+ * @type {{ inFlight: boolean, last: null | Record<string, any>, counters: { started: number, completed: number, skipped: number, hung: number }, byRepo: Map<string, { last: null | Record<string, any>, counters: ObservationCounters }> }}
+ */
+const observationTicks = {
+  inFlight: false,
+  last: null,
+  counters: { started: 0, completed: 0, skipped: 0, hung: 0 },
+  byRepo: new Map(),
+}
+
+/** The per-repository record a doctor read uses, keyed by the repository root. */
+function repoObservationTicks(repoRoot) {
+  const key = String(repoRoot)
+  let entry = observationTicks.byRepo.get(key)
+  if (!entry) {
+    entry = { last: null, counters: { completed: 0, skipped: 0, hung: 0 } }
+    observationTicks.byRepo.set(key, entry)
+  }
+  return entry
+}
+/** A pass that was refused or cut short, as opposed to an ordinary healthy beat. */
+function skippedPass(facts) {
+  const skipped = typeof facts.skipped === 'string' ? facts.skipped : null
+  return Boolean(skipped && skipped !== 'ok' && skipped !== 'no-live-workers' && skipped !== 'no-repos' && skipped !== 'disabled')
+}
+
+/** A pass that left at least one parent unread (or hit the watchdog's deadline). */
+function hungPass(facts) {
+  const skipped = typeof facts.skipped === 'string' ? facts.skipped : null
+  return (
+    Number(facts.hung) > 0 ||
+    Number(facts.unfinished) > 0 ||
+    Number(facts.timedOut) > 0 ||
+    skipped === 'deadline' ||
+    skipped === 'observe-timeout'
+  )
+}
 
 /** Mark one watchdog tick as started, so a health read can tell a slow tick from a dead one. */
 export function beginObservationTick() {
   observationTicks.inFlight = true
+  observationTicks.counters.started += 1
 }
 
 /**
- * Record the facts of the watchdog tick that just finished.
- * @param {Record<string, any>} facts `at`, `durationMs`, `parents`, `timedOut`, `repos`, `skipped`, `failed`
+ * Record the facts of the tick that just finished; with a repository root they
+ * are also filed under it, which is what the doctor row reads.
+ * @param {Record<string, any>} facts
+ * @param {string | null} [repoRoot]
  */
-export function recordObservationTick(facts = {}) {
+export function recordObservationTick(facts = {}, repoRoot = null) {
+  if (repoRoot !== null && repoRoot !== undefined) {
+    const entry = repoObservationTicks(repoRoot)
+    entry.last = { at: Date.now(), ...facts }
+    entry.counters.completed += 1
+    if (skippedPass(facts)) entry.counters.skipped += 1
+    if (hungPass(facts)) entry.counters.hung += 1
+    return
+  }
   observationTicks.inFlight = false
   observationTicks.last = { at: Date.now(), ...facts }
+  observationTicks.counters.completed += 1
+  if (skippedPass(facts)) observationTicks.counters.skipped += 1
+  if (hungPass(facts)) observationTicks.counters.hung += 1
 }
 
-/** Read the watchdog counters without starting a tick. */
-export function observationTickStatus() {
+/**
+ * Count a pass the single-flight latch refused: a skip, not a completed tick. A
+ * refused beat belongs to no repository — the pass it collided with filed its own
+ * facts — so the count stays process-wide unless a caller names a repository.
+ * @param {string | null} [repoRoot]
+ */
+export function noteObservationSkip(repoRoot = null) {
+  observationTicks.counters.skipped += 1
+  if (repoRoot !== null && repoRoot !== undefined) repoObservationTicks(repoRoot).counters.skipped += 1
+}
+
+/** Read the counters without starting a tick: scoped to a repository root, else process-wide. */
+export function observationTickStatus(repoRoot = null) {
+  if (repoRoot !== null && repoRoot !== undefined) {
+    const entry = observationTicks.byRepo.get(String(repoRoot)) ?? null
+    return {
+      inFlight: observationTicks.inFlight,
+      scoped: true,
+      last: entry === null ? null : { ...entry.last },
+      counters: entry === null ? { completed: 0, skipped: 0, hung: 0 } : { ...entry.counters },
+      global: { ...observationTicks.counters },
+    }
+  }
   return {
     inFlight: observationTicks.inFlight,
     last: observationTicks.last === null ? null : { ...observationTicks.last },
+    counters: { ...observationTicks.counters },
+  }
+}
+
+/** Last-pass shapes the doctor must warn about: it timed out, failed, or left a parent unread. */
+const DEGRADED_SKIPS = new Set(['deadline', 'observe-timeout', 'failed', 'catalog-unknown'])
+
+/**
+ * #239: warn-only doctor row over one repository's observation record. The
+ * verdict follows the last completed pass for that repository: a skipped or hung
+ * pass warns, and the next healthy pass clears it while the lifetime counters
+ * stay in the detail. The row is never a `fail` — health cannot depend on a
+ * remote catalog timing out.
+ * @param {{ inFlight?: boolean, scoped?: boolean, counters?: { started?: number, completed?: number, skipped?: number, hung?: number }, global?: { started?: number, completed?: number, skipped?: number, hung?: number }, last?: null | Record<string, any> }} status
+ */
+export function catalogObservationCheck(status) {
+  const id = 'catalog-observations'
+  const counters = status?.counters ?? {}
+  const completed = Number(counters.completed) || 0
+  const skipped = Number(counters.skipped) || 0
+  const hung = Number(counters.hung) || 0
+  const last = status?.last ?? null
+  const scope = status?.scoped ? ' for this repository' : ''
+  const facts = last
+    ? `; last tick read ${Number(last.parents) || 0} parent catalog(s) in ${milliseconds(last.durationMs)}` +
+      `${Number(last.timedOut) ? `, ${Number(last.timedOut)} timed out` : ''}` +
+      `${Number(last.unfinished) ? `, ${Number(last.unfinished)} unfinished` : ''}` +
+      `${Number(last.failed) ? `, ${Number(last.failed)} failed` : ''}` +
+      `${last.skipped && last.skipped !== 'ok' ? `, skipped: ${last.skipped}` : ''}`
+    : ''
+  const globalSkipped = Number(status?.global?.skipped) || 0
+  const globalHung = Number(status?.global?.hung) || 0
+  const hostWide = status?.global && (globalSkipped > 0 || globalHung > 0)
+    ? `; process-wide ${globalSkipped} skipped, ${globalHung} hung (a refused beat belongs to no repository)`
+    : ''
+  const detail = `${completed} completed, ${skipped} skipped, ${hung} hung${scope}${facts}${hostWide}`
+  const degraded =
+    last !== null &&
+    (Number(last.timedOut) > 0 ||
+      Number(last.unfinished) > 0 ||
+      Number(last.failed) > 0 ||
+      DEGRADED_SKIPS.has(String(last.skipped ?? '')))
+  if (!degraded) {
+    const verdict = last ? 'the last completed pass was clean' : 'no catalog observation has completed yet for this repository'
+    return {
+      id,
+      status: 'pass',
+      detail: `${detail}; ${verdict}${status?.inFlight ? ' and a tick is running now' : ''}`,
+    }
+  }
+  return {
+    id,
+    status: 'warn',
+    detail: `${detail}; a skipped or hung observation is not evidence about any roster row`,
+    action:
+      'catalog observation is degraded: check that the Host subagent service answers, re-run tower_inspect view:"roster" for the rows in play, and use the adopt retireUnreadable operator confirmation only for a row whose parent stays unreadable',
   }
 }
 
@@ -226,6 +370,278 @@ function raceAbort(promise, signal) {
 function observationDeadlineMs(options) {
   const requested = Number(options?.deadlineMs)
   return Number.isFinite(requested) && requested > 0 ? requested : OBSERVATION_DEADLINE_MS
+}
+
+/** A positive whole-run/per-parent override, else the reader default. */
+function positiveDeadline(value, fallback) {
+  const requested = Number(value)
+  return Number.isFinite(requested) && requested > 0 ? requested : fallback
+}
+
+/**
+ * #239: the parent ids one observation covers. `options.parents` names them
+ * directly (a caller that already selected rows must not pay a second roster
+ * read); otherwise the roster supplies them, filtered by `options.missions`
+ * exactly as `observeActivity` always has.
+ * @param {any} tower
+ * @param {{ parents?: string[] | undefined, missions?: string[] | undefined }} [options]
+ * @returns {Promise<string[]>}
+ */
+async function observationParents(tower, options = {}) {
+  if (Array.isArray(options.parents)) {
+    return [...new Set(options.parents.map((parent) => (typeof parent === 'string' ? parent : '')).filter(Boolean))]
+  }
+  const view = await tower.rosterView()
+  const inPlay = options.missions
+  const rows = Array.isArray(inPlay)
+    ? view.roster.filter(
+        (entry) =>
+          inPlay.includes(String(entry.missionId)) && !ROSTER_INACTIVE_STATES.includes(entry.state),
+      )
+    : view.roster
+  return [...new Set(rows.map((entry) => entry.parentSessionId).filter(Boolean))]
+}
+
+/**
+ * #239: the one bounded reader behind every roster observation.
+ *
+ * A parent catalog read is the expensive part of a decision (the Host validates
+ * a parent against its whole session log), so it needs two bounds and a name
+ * for what did not finish:
+ *   - `perParentMs` (default `OBSERVE_PER_PARENT_MS`, 20000 ms) bounds one read;
+ *   - `deadlineMs` (default `OBSERVE_DEADLINE_MS`, 30000 ms) bounds the whole
+ *     observation, so a wide roster of slow parents cannot add up to an
+ *     unbounded wait;
+ *   - `signal` is the caller's cancellation, and parents are read at most
+ *     `OBSERVE_CONCURRENCY` at a time.
+ *
+ * Timeouts and aborts are normal outcomes, never thrown: every requested parent
+ * gets one `entries[parent]` row (with the legacy `parentStatus` string, the
+ * authority bit, the descendant count and that parent's observed activity), and
+ * a parent that did not answer is also named in `unfinished` as
+ * `{parent, reason, elapsedMs}` with `reason` `deadline`, `aborted` or
+ * `unreadable`. A successful read that returns no descendants is *not*
+ * unfinished: the catalog answered, and `authoritative: false` is the #F73
+ * absence-of-evidence fact. Only a programming error (a broken roster view)
+ * throws.
+ *
+ * @param {any} ctx
+ * @param {any} tower
+ * @param {{ signal?: AbortSignal | undefined, deadlineMs?: number | undefined, perParentMs?: number | undefined, parents?: string[] | undefined, missions?: string[] | undefined, tool?: string | undefined }} [options]
+ * @returns {Promise<{ entries: Record<string, { status: string, authoritative: boolean, descendants: number | null, activity: Record<string, string> }>, unfinished: Array<{ parent: string, reason: string, elapsedMs: number }>, elapsedMs: number, deadlineMs: number, perParentMs: number, parents: number, timedOut: number }>}
+ */
+export async function observeCatalog(ctx, tower, options = {}) {
+  const startedAt = Date.now()
+  const signal = options?.signal
+  const deadlineMs = positiveDeadline(options?.deadlineMs, OBSERVE_DEADLINE_MS)
+  const perParentMs = positiveDeadline(options?.perParentMs, OBSERVE_PER_PARENT_MS)
+  /** @type {Record<string, { status: string, authoritative: boolean, descendants: number | null, activity: Record<string, string> }>} */
+  const entries = {}
+  /** @type {Array<{ parent: string, reason: string, elapsedMs: number }>} */
+  const unfinished = []
+  const subagents = ctx.get('subagents')
+  // No catalog service: the same empty observation `observeActivity` always
+  // returned. Nothing was read, so nothing is named unfinished.
+  if (!subagents) {
+    return {
+      entries,
+      unfinished,
+      elapsedMs: Math.max(0, Date.now() - startedAt),
+      deadlineMs,
+      perParentMs,
+      parents: 0,
+      timedOut: 0,
+    }
+  }
+  const parents = await observationParents(tower, options)
+  /** @type {Record<string, number>} */
+  const order = Object.fromEntries(parents.map((parent, index) => [parent, index]))
+  let timedOut = 0
+  const record = (parent, status, authoritative, descendants, activity, reason) => {
+    entries[parent] = { status, authoritative, descendants, activity }
+    if (reason !== null) unfinished.push({ parent, reason, elapsedMs: Math.max(0, Date.now() - startedAt) })
+  }
+  const cancelled = (parent) => record(parent, 'unavailable: observation cancelled', false, null, {}, 'aborted')
+  const expired = (parent) => {
+    timedOut += 1
+    record(parent, 'unavailable: observe-timeout', false, null, {}, 'deadline')
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error('observation deadline')), deadlineMs)
+  timer.unref?.()
+  const whole = controller.signal
+  const readParent = async (parent) => {
+    if (signal?.aborted) return cancelled(parent)
+    // The whole-run deadline may have fired while this parent waited in the
+    // concurrency pool: it was never read, so it is unfinished, not empty.
+    if (whole.aborted) return expired(parent)
+    const timeout = AbortSignal.timeout(perParentMs)
+    const combined = AbortSignal.any(signal ? [signal, timeout, whole] : [timeout, whole])
+    try {
+      const descendants = await raceAbort(
+        Promise.resolve().then(() => subagents.listDescendants(parent, combined)),
+        combined,
+      )
+      const activity = {}
+      for (const row of descendants) activity[String(row.id)] = row.activity ?? ROSTER_ACTIVITY.unknown
+      // An empty list is absence of evidence, not evidence of absence (#F73) —
+      // and it answered, so it is complete, not unfinished.
+      record(parent, PARENT_STATUS_OK, descendants.length > 0, descendants.length, activity, null)
+    } catch (error) {
+      if (signal?.aborted) return cancelled(parent)
+      if (whole.aborted || timeout.aborted) return expired(parent)
+      record(parent, `unavailable: ${String(error?.message ?? error)}`, false, null, {}, 'unreadable')
+    }
+  }
+  try {
+    const concurrency = Math.min(OBSERVE_CONCURRENCY, parents.length)
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < parents.length) {
+        const parent = parents[cursor]
+        cursor += 1
+        await readParent(parent)
+      }
+    }
+    await Promise.all(Array.from({ length: concurrency }, () => worker()))
+  } finally {
+    clearTimeout(timer)
+  }
+  unfinished.sort((a, b) => (order[a.parent] ?? 0) - (order[b.parent] ?? 0))
+  return {
+    entries,
+    unfinished,
+    elapsedMs: Math.max(0, Date.now() - startedAt),
+    deadlineMs,
+    perParentMs,
+    parents: parents.length,
+    timedOut,
+  }
+}
+
+/**
+ * #239: the additive partial-result envelope a view returns when its catalog
+ * observation did not cover every parent. `deadlineMs` is the whole-run budget;
+ * the per-parent budget stays on the observation itself.
+ * @param {any} observed
+ * @returns {{ unfinished: Array<{ parent: string, reason: string, elapsedMs: number }>, elapsedMs: number, deadlineMs: number } | null}
+ */
+export function observationSummary(observed) {
+  const unfinished = Array.isArray(observed?.unfinished) ? observed.unfinished : []
+  if (unfinished.length === 0) return null
+  return {
+    unfinished,
+    elapsedMs: Number(observed?.elapsedMs) || 0,
+    deadlineMs: Number(observed?.budgetMs ?? observed?.deadlineMs) || 0,
+  }
+}
+
+/**
+ * #239: one bounded observation over the roster rows a delivery decision is
+ * about, adapted to the `{activity Map, catalogs Map}` shape `tower_send` has
+ * always consumed. The partial envelope rides along, so the caller adds it to
+ * its result instead of re-deriving the deadline.
+ * @param {any} ctx
+ * @param {any} tower
+ * @param {Array<{ parentSessionId?: string }>} recipients
+ * @param {{ signal?: AbortSignal | undefined, observe?: any, tool?: string | undefined }} [options]
+ */
+export async function observeDelivery(ctx, tower, recipients, options = {}) {
+  const parents = [...new Set(recipients.map((entry) => entry.parentSessionId).filter(Boolean))]
+  const observed = await (options.observe ?? observeActivity)(ctx, tower, {
+    parents,
+    signal: options.signal,
+    tool: options.tool,
+  })
+  const activity = new Map(Object.entries(observed.activity ?? {}))
+  const catalogs = new Map(
+    Object.entries(observed.catalog ?? {}).map(([parent, entry]) => [
+      parent,
+      {
+        readable: entry.status === PARENT_STATUS_OK,
+        rows: Number(entry.descendants) || 0,
+        error: entry.status === PARENT_STATUS_OK ? null : String(entry.status).replace(/^unavailable:\s*/, ''),
+      },
+    ]),
+  )
+  return { parents, activity, catalogs, partial: observationSummary(observed) }
+}
+
+/**
+ * Observe catalog activity for the roster rows a caller decides about; read-only.
+ *
+ * #F73: reaching the catalog and receiving an empty descendant list is not
+ * evidence that a roster child stopped: a just-spawned child, a catalog race,
+ * or a momentarily empty parent list all produce `[]`. `parentStatus` keeps
+ * its legacy meaning ("the parent catalog was reachable") because spawn
+ * takeover uses it to choose between "parent unavailable" and "the child is
+ * not in the live catalog" (both refusals). `parentAuthoritative` carries the
+ * actual evidence bit: true only when the parent answered with at least one
+ * descendant, so the watchdog can require it before trusting an absence.
+ *
+ * #239: reading one parent validates it against its whole session log, so a
+ * bulk observation of a large roster is the dominant cost of the tools that
+ * make it. The read is delegated to `observeCatalog`: callers keep the maps
+ * they always read (`activity`, `parentStatus`, `parentAuthoritative`,
+ * `catalog`) and gain `unfinished` / `elapsedMs`, so a partial read is named
+ * instead of silently looking complete. `options.missions` names the missions
+ * in play (terminal rows can never be live again); `options.parents` lets a
+ * caller that already selected rows name their parents without a second roster
+ * read. `deadlineMs` keeps its legacy meaning — the per-parent budget — because
+ * callers and tests measure that term; the whole-run budget is
+ * `max(OBSERVE_DEADLINE_MS, deadlineMs)` and is reported as `budgetMs`.
+ *
+ * #286: a timed-out parent is `unavailable: observe-timeout` and
+ * non-authoritative — never an empty catalog, so no caller can mistake a dead
+ * read for evidence that every child stopped. The returned `timedOut` count
+ * lets a caller refuse to act on a partial observation.
+ * @param {any} ctx
+ * @param {any} tower
+ * @param {{ signal?: AbortSignal | undefined, missions?: string[] | undefined, parents?: string[] | undefined, deadlineMs?: number | undefined, budgetMs?: number | undefined, tool?: string | undefined }} [options]
+ *   `deadlineMs` is the per-parent budget (legacy meaning); `budgetMs` is an
+ *   explicit whole-run override, used by tests that cannot spend 30 s proving
+ *   the bound.
+ * @returns {Promise<{ activity: Record<string, string>, parentStatus: Record<string, string>, parentAuthoritative: Record<string, boolean>, catalog: Record<string, { status: string, authoritative: boolean, descendants: number | null }>, parents: number, timedOut: number, deadlineMs: number, budgetMs: number, unfinished: Array<{ parent: string, reason: string, elapsedMs: number }>, elapsedMs: number }>}
+ */
+export async function observeActivity(ctx, tower, options = {}) {
+  const deadlineMs = observationDeadlineMs(options)
+  // A caller may raise the per-parent term past the whole-run default; the
+  // documented per-parent window is then still honored for the read it bounds.
+  const budgetMs = positiveDeadline(options?.budgetMs, Math.max(OBSERVE_DEADLINE_MS, deadlineMs))
+  const observed = await observeCatalog(ctx, tower, {
+    signal: options?.signal,
+    missions: options?.missions,
+    parents: options?.parents,
+    deadlineMs: budgetMs,
+    perParentMs: deadlineMs,
+    tool: options?.tool,
+  })
+  /** @type {Record<string, string>} */
+  const activity = {}
+  /** @type {Record<string, string>} */
+  const parentStatus = {}
+  /** @type {Record<string, boolean>} */
+  const parentAuthoritative = {}
+  /** @type {Record<string, { status: string, authoritative: boolean, descendants: number | null }>} */
+  const catalog = {}
+  for (const [parent, entry] of Object.entries(observed.entries)) {
+    for (const [agentId, state] of Object.entries(entry.activity)) activity[agentId] = state
+    parentStatus[parent] = entry.status
+    parentAuthoritative[parent] = entry.authoritative
+    catalog[parent] = { status: entry.status, authoritative: entry.authoritative, descendants: entry.descendants }
+  }
+  return {
+    activity,
+    parentStatus,
+    parentAuthoritative,
+    catalog,
+    parents: observed.parents,
+    timedOut: observed.timedOut,
+    deadlineMs,
+    budgetMs,
+    unfinished: observed.unfinished,
+    elapsedMs: observed.elapsedMs,
+  }
 }
 
 export async function verifyBatchReceiptFiles(root, batch, args) {
@@ -374,127 +790,4 @@ export async function ownershipView(_ctx, tower, exec) {
   } catch {
     return null
   }
-}
-
-/**
- * Observe catalog activity for the roster rows a caller decides about; read-only.
- *
- * #F73: reaching the catalog and receiving an empty descendant list is not
- * evidence that a roster child stopped: a just-spawned child, a catalog race,
- * or a momentarily empty parent list all produce `[]`. `parentStatus` keeps
- * its legacy meaning ("the parent catalog was reachable") because spawn
- * takeover uses it to choose between "parent unavailable" and "the child is
- * not in the live catalog" (both refusals). `parentAuthoritative` carries the
- * actual evidence bit: true only when the parent answered with at least one
- * descendant, so the watchdog can require it before trusting an absence.
- *
- * #239: reading one parent validates it against its whole session log, so a
- * bulk observation of a large roster is the dominant cost of the tools that
- * make it. Two reductions keep that cost proportional to the decision:
- *   - `options.missions` names the missions in play. Only their rows (and only
- *     the non-terminal ones — a row in an `ROSTER_INACTIVE_STATES` state can
- *     never be live again) contribute parents, so a decision about a mission
- *     with no live row reads no catalog at all. Omitted, every roster row is
- *     used exactly as before, which is what the bulk callers (status,
- *     preflight, tasks, watchdog, interrupt) need: a terminal row can still
- *     have a running child, and interrupt must see it.
- *   - parents are read with a small concurrency cap, not one at a time, so a
- *     roster with several live parents pays one round of latency rather than
- *     the sum of every parent. The cap is a code constant on purpose: it is a
- *     property of the reader, not an operator tuning knob.
- *
- * #286: every parent read is bounded by `deadlineMs` (default
- * `OBSERVATION_DEADLINE_MS`) through `AbortSignal.any([signal, timeout])` and a
- * race that settles even when the Host ignores the signal it was handed. A
- * timed-out parent is `unavailable: observe-timeout` and non-authoritative —
- * never an empty catalog, so no caller can mistake a dead read for evidence
- * that every child stopped. The returned `timedOut` count lets a caller refuse
- * to act on a partial observation.
- * @param {any} ctx
- * @param {any} tower
- * @param {{ signal?: AbortSignal | undefined, missions?: string[] | undefined, deadlineMs?: number | undefined }} [options]
- *   #237: `signal` is forwarded to every `listDescendants` read, so a bounded
- *   caller (the tower_spawn pre-flight) can cancel the remaining parents
- *   instead of waiting for a host that never answers. A cancelled or failed
- *   read keeps its "unavailable" status and is never reported as an empty
- *   catalog: absence of evidence stays absence of evidence.
- *   #286: `deadlineMs` bounds each parent read.
- * @returns {Promise<{ activity: Record<string, string>, parentStatus: Record<string, string>, parentAuthoritative: Record<string, boolean>, catalog: Record<string, { status: string, authoritative: boolean, descendants: number | null }>, parents: number, timedOut: number, deadlineMs: number }>}
- */
-export async function observeActivity(ctx, tower, options = {}) {
-  const signal = options?.signal
-  const deadlineMs = observationDeadlineMs(options)
-  const view = await tower.rosterView()
-  const subagents = ctx.get('subagents')
-  /** @type {Record<string, string>} */
-  const activity = {}
-  /** @type {Record<string, string>} */
-  const parentStatus = {}
-  /** @type {Record<string, boolean>} */
-  const parentAuthoritative = {}
-  /** @type {Record<string, { status: string, authoritative: boolean, descendants: number | null }>} */
-  const catalog = {}
-  const empty = { activity, parentStatus, parentAuthoritative, catalog, parents: 0, timedOut: 0, deadlineMs }
-  if (!subagents) return empty
-  const inPlay = options?.missions
-  const rows = Array.isArray(inPlay)
-    ? view.roster.filter(
-        (entry) =>
-          inPlay.includes(String(entry.missionId)) && !ROSTER_INACTIVE_STATES.includes(entry.state),
-      )
-    : view.roster
-  const parents = [...new Set(rows.map((entry) => entry.parentSessionId).filter(Boolean))]
-  let timedOut = 0
-  // Each read can take tens of seconds on a large session log; four in flight is
-  // enough to overlap the host's per-parent validation without turning a roster
-  // read into an unbounded fan-out against the subagent service (#239).
-  const concurrency = Math.min(OBSERVATION_CONCURRENCY, parents.length)
-  let cursor = 0
-  /** Record one parent outcome in the two maps the callers already read plus the per-parent catalog facts. */
-  const record = (parent, status, authoritative, descendants) => {
-    parentStatus[parent] = status
-    parentAuthoritative[parent] = authoritative
-    catalog[parent] = { status, authoritative, descendants }
-  }
-  const readParent = async (parent) => {
-    if (signal?.aborted) {
-      // Cancelled before this parent was read: it stays unknown, not empty.
-      record(parent, 'unavailable: observation cancelled', false, null)
-      return
-    }
-    // #286: the timeout is per parent and per attempt, created as the read
-    // starts so waiting on the concurrency pool never spends the window.
-    const timeout = AbortSignal.timeout(deadlineMs)
-    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
-    try {
-      const descendants = await raceAbort(
-        Promise.resolve().then(() => subagents.listDescendants(parent, combined)),
-        combined,
-      )
-      for (const row of descendants) activity[String(row.id)] = row.activity ?? ROSTER_ACTIVITY.unknown
-      // An empty list is absence of evidence, not evidence of absence (#F73):
-      // a live child whose catalog row is not visible yet must never be swept.
-      record(parent, PARENT_STATUS_OK, descendants.length > 0, descendants.length)
-    } catch (error) {
-      if (signal?.aborted) {
-        record(parent, 'unavailable: observation cancelled', false, null)
-        return
-      }
-      if (timeout.aborted) {
-        timedOut += 1
-        record(parent, 'unavailable: observe-timeout', false, null)
-        return
-      }
-      record(parent, `unavailable: ${String(error?.message ?? error)}`, false, null)
-    }
-  }
-  const worker = async () => {
-    while (cursor < parents.length) {
-      const parent = parents[cursor]
-      cursor += 1
-      await readParent(parent)
-    }
-  }
-  await Promise.all(Array.from({ length: concurrency }, () => worker()))
-  return { activity, parentStatus, parentAuthoritative, catalog, parents: parents.length, timedOut, deadlineMs }
 }

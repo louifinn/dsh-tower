@@ -97,6 +97,20 @@ function unfinishedChecks(phase, ranPlan) {
   ]
 }
 
+/**
+ * #239: the parents a bounded catalog observation did not cover, as preflight
+ * `unfinished` rows. A partially-read catalog must not be judged as if it were
+ * complete, so the activity phase answers `partial` and names the parents.
+ * @param {any} observed
+ */
+function observationUnfinished(observed) {
+  return (Array.isArray(observed?.unfinished) ? observed.unfinished : []).map((item) => ({
+    check: 'activity',
+    parent: item.parent,
+    reason: `the activity catalog for ${item.parent} was not read (${item.reason})`,
+  }))
+}
+
 /** @param {any} gate */
 function reviewOf(gate) {
   if (!gate?.review) return null
@@ -173,6 +187,16 @@ export async function runPreflightView(ctx, args, exec, deps) {
     return partialResult(args, 'activity', checksAfter('activity', ranPlan), clock.elapsed())
   }
   const { tower, activity, parentStatus } = activityOutcome.value
+  // #239: an observation that named parents it could not read is a partial
+  // activity phase — the gate must not run on a catalog it knows is incomplete.
+  const observedUnfinished = observationUnfinished(activityOutcome.value)
+  if (observedUnfinished.length > 0) {
+    const downstream = checksAfter('activity', ranPlan).map((row) => ({
+      ...row,
+      reason: 'not run: the activity catalog was only partially read',
+    }))
+    return partialResult(args, 'activity', [...observedUnfinished, ...downstream], clock.elapsed())
+  }
 
   const gateOutcome = await racePhase(clock, () =>
     tower.evaluateGate({ missionId: args.missionId, activity, parentStatus, action: 'preflight' }),

@@ -24,7 +24,7 @@ What each profile **advertises** is narrower than what ships. The tower session 
 reviewer role sessions (#163 Phase 5, #202). Calling one from a tower session anyway fails with an
 actionable `not-authorized` hint naming the role entry (`tower_spawn({role:"worker"})` or
 `tower_spawn({role:"reviewer"})`) instead of an unknown-tool error. The measured profile surfaces are
-tower 15 tools / 22,768 B of input schema, worker 6 / 14,273 B, and reviewer 6 / 7,771 B;
+tower 15 tools / 23,915 B of input schema, worker 6 / 14,273 B, and reviewer 6 / 7,771 B;
 `docs/reference/surface-budget.md` records the baseline and every change.
 
 ## Default-off subsystems
@@ -166,7 +166,7 @@ findings but not mutate them. Violations throw `[tower:not-authorized]` or
 | `tower_finding` | `op?` (`report` / `list` default / `update`), `id?`, `status?`, `note?`, filters (`type?`, `severity?`, `missionId?`, `open?`, `limit?`), `title?`, `summary?`, `details?`, `suggested_fix?`, `location?` | One finding lifecycle (#163 Phase 4). `report` needs `type` (bug/improve/vuln/idea), `title`, `summary`, `details`, `suggested_fix`; finds start as `open`. `list` reads/list by `id` or filters. `update` needs `id` plus `status`/`note`; statuses `open → triaged → fixed`/`wontfix`, reopen allowed. Only the tower or a worker may mutate; a reviewer can list/read. |
 | `tower_review` | `missionId` (alias `id`), `status` (`clean`/`p1-Nitems`/`p2-Nitems`), `merge` (`merge`/`fix-then-merge`/`hold`), `findings`, `decision`, `checks?`, `notes?` (≤10, each ≤400 characters), `breakGlassReason?` | Reviewer verdict bound to the current tip. Reviewer must be the assigned reviewer (or tower break-glass). Not registered when `review.mode:off`; a repository-level `off` refuses the submission with `[tower:review-disabled]`. A later route may record a verdict for the same reviewed tip while the mission is active: it appends to that round (`appended:true`) without changing the status; a verdict for a moved tip is rejected with an explanation. Inside one round the newest recorded verdict (highest `seq`) is the one the merge gate, landed-merge detection, status and briefing evaluate: a later clean verdict supersedes an earlier non-clean verdict of the same round. `notes` is the non-blocking channel: a list of short observations recorded on the review row, never part of `findings`, never a status, never a blocker — it does not change the verdict, the mission status or `ok`, and preflight only counts them in an advisory `review-notes-open` warning — a `clean` + `merge` verdict may carry notes and still merges. See [Blocking finding, review note, filed finding](#blocking-finding-review-note-filed-finding). |
 | `tower_merge` | `missionId` (alias `id`), `timeoutMs?` (alias `timeout_ms`), `full?` | Merge after a green gate. Records already-landed merges (`reconciled`), recovers a failed call whose commit exists (`recoveredFromFailure`), and separates `merge-hook-failed` from `merge-conflict`. The default reply is the commit facts (`mergedCommit`, `baseTip`, `branchTip`, `parents`, …); `full:true` adds the mission summary and the recorded `merged` stamp. |
-| `tower_rebase` | `missionId` (alias `id`) | Rebase the branch onto the base in its worktree. Refuses while the worker runs or the worktree is dirty. Already-contained branches return `alreadyMerged` untouched. |
+| `tower_rebase` | `missionId` (alias `id`), `externalTip?`, `adoptTip?`, `continue?`, `abort?` | Rebase the branch onto the base in its worktree. The decision is judged from the branch's real `HEAD`, never from a recorded tip: every reply that judges the branch tip carries `recordedTip`, `recordedBase`, `actualTip`, `actualMergeBase` and `baseTip`, and a recorded tip this call cannot trust — one that diverged from the real tip, or one the real tip no longer descends from — is reported as `status:"externalTip"` with `externalTip:true` and a `hint` naming `adoptTip` — that case is never `alreadyUpToDate`. A record that is a proper ancestor of the real tip (the branch merely advanced under it) does not need a rebase of the record itself: when the base is not yet contained the call rebases the branch onto it as usual, and when the base is already contained it answers `externalTip` with `needsRebase:false` — never `alreadyUpToDate`, because the tip is no longer the reviewed commit. `externalTip:true` is the read-only form of the same comparison (`externalTip:false` when the record matches; it never rebases). `adoptTip:true` re-records the real tip in one state write (`mission.rebase = {at, oldTip: recordedTip ?? actualTip, newTip: actualTip, baseTip}`), clears a `rebase-conflict` blocker and returns `status:"adopted"`; the next call then compares the real values. A conflict still aborts the git rebase (the worktree stays clean), blocks the mission and records `mission.rebase = {at, oldTip, newTip: null, baseTip, conflict: {paths, base, ours, theirs}}`; the same facts ride the result's `conflict` and `blockers[0].details`, with the three shas read from the unmerged index (`null` when a stage does not exist, e.g. an add/add conflict has no stage 1). `continue:true` finishes that conflict — `git rebase --continue` with the editor suppressed when a rebase is in progress, or the branch the operator already finished by hand — and returns `status:"continued"`; because the replay stopped on a conflict, the resolved tip changed code after the review, so the record carries `conflictResolved:true`, `reviewWaived` is `false` and the stale-tip gate still demands a new review — only a conflict-free rebase waives re-review. A further conflict re-reports the facts and keeps the mission blocked. `abort:true` runs `git rebase --abort`, restores the pre-rebase tip, drops the conflict facts and the blocker while keeping the record with `newTip: null`, and returns `status:"aborted"`. The four flags are mutually exclusive (`invalid-argument`); the call refuses while the worker runs or the worktree is dirty (`continue`/`abort` are the exception, because a conflict leaves the worktree dirty by definition). Already-contained branches return `alreadyMerged` untouched, and `alreadyUpToDate` is answered only when the real tip contains the base and either no tip was recorded or the record names the real tip. |
 | `tower_teardown` | `force?`, `exclude?`, `orphans?`, `dry_run?` (alias `dryRun`), `full?` | Remove eligible merged/abandoned worktrees and branches; running agents are always kept. Liveness is decided only from the evidence the call actually has and follows the #242 fail-closed rule (#287): a row whose verdict is `live`, `quiet` or `unknown` keeps its worktree and the decision reason names the verdict; only `gone` is removed. When the subagent catalog cannot be read (it throws, or answers with no rows), a roster row still in a live state (`reserved`/`active`) is `quiet`/`unknown` and keeps its worktree, and the decision reason names the catalog failure; an authoritative read that reports the row `inactive`/`missing` or does not list it is `gone` and allows removal. The landed check resolves the recorded base through `refs/heads/<base>`, then the recorded `baseCommit` anchor, then `baseTag`, then `refs/remotes/origin/<base>`: a deleted base name whose recorded anchor survives still reports a completed mission as `record it first` instead of treating the branch as missing, and only a wholly unresolvable base raises `git-failed`. Each removal retries a transient lock (EPERM/EBUSY/EACCES) up to three times and its decision carries `attempts`; a permanent failure keeps the mission record and reports the final error. The candidates are independent, so removals run through a bounded four-lane pool (the named `TEARDOWN_CONCURRENCY` constant, never an unbounded `Promise.all`): a candidate that fails keeps only itself, and the decisions stay in mission order. Every successful removal is recorded in one state commit under a single short state lock whose revision is revalidated before the write, so N removals write `state.json` once; if the revision moved mid-batch, the call fails closed with `[tower:stale-base]` and a rerun records the already-removed checkouts. The final pass applies the `archive` policy while the `tower-archive` component row is mounted: terminal missions whose worktree is gone are moved to `<git-common-dir>/dsh-tower/archive/` once `archive.afterDays`/`archive.maxMissions` says so, and `archived` lists their ids. `dry_run` writes nothing and returns `archivePreview` (`{missions: [{missionId, reason}], year}`) computed from the same policy inputs on the state after the worktree removals and detached-sandbox cleanups the run plans, so a real run with the same inputs and successful cleanups archives exactly those ids. `orphans: true` opts into a sweep of git worktrees under the configured root that no mission, sandbox or review record references (#185): every git registration gets one decision, only clean checkouts are removed (a dirty one is kept, a registration whose directory is gone is pruned), and the main checkout, every state-referenced path and every path outside the root are always kept. The report is `orphanWorktrees: {root, decisions, removed, pruned, leftovers, leftoversRemoved, leftoversReleased}`, and a dry run previews it without removing or pruning anything. A call without `orphans` never looks at these checkouts. A recorded `node_modules` junction (`spawn.nodeModules:"link"`) is unlinked before the git removal and its target is never touched; an unrecorded link or junction at the worktree top level keeps the checkout with a `keep` decision and a `links` reason (teardown never follows or deletes a link it did not create). After a removal, leftover top-level entries are settled without recursion: the recorded link is unlinked, unrecorded links and files are kept, and only proved-empty directories are removed; the decision lists each outcome as `residuals`, and a removed recorded link as `nodeModulesLink`. The same sweep also removes the leftover review-checkout shells git no longer registers: a directory directly under the root is removable only when it is empty, or when every one of its entries is a link whose canonical target lies inside the repository or the worktree root — the shape `spawn.nodeModules:"link"` leaves behind. Such a link is unlinked, never followed, and its target is untouched; any other entry (a real file, a directory, or a link pointing anywhere else) keeps the shell, and the reason names it. `leftoversReleased` counts the recorded worktree paths that a `worktreeRemovedAt` stamp released to the sweep, so an empty `leftovers` list is never ambiguous. `exclude` ids that match no mission or roster row are listed in `unmatchedExclude` with a `keep` decision whose reason is `exclude did not match any mission`. Nothing is deleted; `archive.afterDays:0` archives a just-torn-down mission immediately. The default reply is `{ok, dryRun, removed, counts, decisions}`: decisions are one-liners `{missionId, action, reason, branch?, repaired?}` and the `orphanWorktrees` summary has one-liners plus counts, never checkout paths. `full:true` returns the decision objects verbatim (checkout paths, `attempts`, `residuals`, linked targets). |
 | `tower_mode` | `active?` (`true`/`false`/`"takeover"`), `reason?`, `authorization?` | Without `active`: report mode, last change, paused goal, any Agent Team left on entry (`releasedTeam`: role, members, suspended), denied tools, store path, plugin version, HMR availability, workspace-lock holder, and the Ralph stance (`ralph: {policy, runs, rounds, liveRounds, detail}`) the entry policy acts on. With `active`: `true` enters, `false` leaves, `"takeover"` transfers repository ownership from an inactive owner after explicit user approval. Writes require a non-empty `reason` and `mode.allowAgentControl:true`; `takeover` also requires `authorization`, the audit reference recorded on the activity entry. Entering with a live Ralph loop either releases it (default `stop`, reported as `ralphReleased`) or fails with `[tower:invalid-transition]` under `mode.ralphPolicy:"refuse"`. |
 | `/tower takeover <reason>` | — | Human-only ownership transfer, available even with `mode.allowAgentControl:false`. |
@@ -373,21 +373,99 @@ Each death appends one `watchdog` activity line after the usual
 tower/m7-… at 4f2a…`. The recovery procedure is the runbook's
 "A worker died mid-mission".
 
-### Bounded catalog reads (#286)
+### A live child that yields nothing (#309)
 
-Every roster observation is bounded. `observeActivity` races each parent catalog
-read against `AbortSignal.any([callerSignal, AbortSignal.timeout(deadlineMs)])`
-(default `OBSERVATION_DEADLINE_MS`, 20000 ms), keeps the per-mission scoping and
-the concurrency cap, and records a timed-out parent as
-`unavailable: observe-timeout` with `parentAuthoritative[parent] = false`. Only
-rows that were actually observed enter `activity`, so a partial or timed-out read
-can never prove absence and never feeds the watchdog's stale count. The same
-bounded read backs the merge/rebase/spawn gates, the `tower_init({op:"adopt"})`
-roster pass, and the watchdog sweep.
+`running` only says the catalog still lists the agent. In the 2.9.13 wave a
+worker was listed `running` for 75 minutes with zero edits and a 743 KB session,
+and the only way to notice was a manual `git status` in its worktree. The roster
+now records what each activation has *produced*, sampled from the mission
+worktree alone — never from a session transcript:
+
+| field | meaning |
+| --- | --- |
+| `spawnedAt` | when this activation started; a `wake:true` row gets a fresh one, never the previous turn's |
+| `lastEventAt` | the last instant the row showed life; starts at `spawnedAt` and advances only on observed work (a new edit set, a commit count that moved, a fresh file mtime) — never on a catalog sighting |
+| `lastWriteAt` | the newest mtime among the changed files; `null` until the child writes something, monotonic afterwards |
+| `edits` | working-tree entries with changes (`git status --porcelain` count) |
+| `commits` | commits after the activation's own start (`progressBase..HEAD` via `git rev-list --count`); the first sample pins `progressBase`, and a wake resets it so the resumed turn starts from the real `HEAD` and reports 0, never the previous turn's count |
+| `progressUnknown` | the last sample could not be read; the facts are unknown, not zero |
+
+A live row is `stalled` when `now - max(lastWriteAt ?? spawnedAt, lastEventAt) >
+STALLED_WINDOW_MS`, where `STALLED_WINDOW_MS` is 20 minutes (a module constant
+in `host/tool-progress.js`, not a config key). `tower_inspect({view:"roster"})`
+derives the verdict at read time, so a row that crossed the window since the
+last tick is flagged on the next read, and renders the numbers that justify it:
+
+```json
+{"name":"worker-m1","state":"active","stalled":true,
+ "progress":{"edits":0,"commits":0,"lastWriteAt":null,"lastEventAt":1760002460000,
+             "lastWrite":"never","lastEvent":"41 min ago",
+             "summary":"edits: 0, commits: 0, last write: never, last event: 41 min ago"}}
+```
+
+A row whose facts are unknown is never stalled: the view reports
+`stalled:false` with a `stalledReason` naming the failure (`facts unknown: git
+status failed`). The same goes for a row with no sample yet and for a window that
+is disabled. Unknown is not evidence of work either: it neither enters nor
+leaves the verdict, so a later sample resumes the same transition instead of
+writing a second row.
+
+Sampling is bounded and cheap. On each watchdog tick that reaches the roster
+sweep, the host samples every live row that records a checkout it owns:
+`store.stat` on the worktree, one `git status` (`worktreeChanges` when the
+adapter has it) and one `git rev-list --count`, each git read carrying a 2 s
+timeout, plus at most 32 file mtimes. A survey row is never sampled, and neither
+is a reviewer row: both placements are read-only (the shared or detached survey
+checkout, and the detached review checkout a reviewer preset has no shell to
+write to), so the dirt and commits around them are not that child's progress,
+and a write-based verdict would flag every long read-only review or survey. A worktree that is missing records nothing; any read that
+fails marks the sample unknown instead of writing zeros. The facts and the
+verdict are written only when something moved, so an idle child costs two git
+reads and no state write per tick.
+
+Transitions are their own news: exactly one `stalled <name>: <numbers>` activity
+line when a row enters the verdict and exactly one `recovered <name>: <numbers>`
+line when observed work ends it. Both are ordinary `watchdog` lines appended
+under the state lock, so the activity tail
+`tower_inspect({view:"status"})` already renders shows the transition
+without a special read, and a tick that sees the same verdict writes nothing.
+
+### Bounded catalog reads (#239, #286)
+
+Every roster observation goes through one entry point, `observeCatalog` in
+`host/tool-observers.js`. It is bounded twice: each parent catalog read races the
+caller's `AbortSignal` against `OBSERVE_PER_PARENT_MS` (20000 ms, the same value
+as `OBSERVATION_DEADLINE_MS`), and the whole observation against
+`OBSERVE_DEADLINE_MS` (30000 ms), with at most `OBSERVE_CONCURRENCY` (4) reads in
+flight. The budgets are module constants, not config keys, and they are always
+below the host tool deadlines. The bound is a bound, not a cache: a later call
+reads the catalog again. The same reader backs the merge/rebase/spawn gates, the
+`tower_init({op:"adopt"})` pass, `tower_send`, `tower_interrupt`, the watchdog
+sweep, and the status, roster and preflight views.
+
+A read that times out, is aborted, or fails is named, not dropped: the
+observation keeps one entry per requested parent and lists every parent it did
+not cover in `unfinished:[{parent, reason, elapsedMs}]`, where `reason` is
+`deadline`, `aborted` or `unreadable`. Timed-out and aborted reads are normal
+outcomes; only a broken roster view throws. A parent that answered with an empty
+descendant list is complete but non-authoritative (#F73), so it is not
+`unfinished`.
+
+The tools report the partial shape instead of looking complete. `tower_inspect`
+views add a top-level `observation:{unfinished, elapsedMs, deadlineMs}` only when
+at least one parent is unfinished; `status` carries it for the single-agent read
+and for `includeGate`, `roster` for the table and single-agent reads, `preflight`
+answers `status:"partial", phase:"activity"` with one named `unfinished` row per
+parent plus the downstream checks it did not run, `tower_send` attaches it to the
+delivery result, and `merge`/`rebase`/`teardown`/`adopt` attach it to their
+result. A parent that timed out is `unavailable: observe-timeout` with
+`parentAuthoritative[parent] = false`, so a partial read can never prove absence
+and never feeds the watchdog's stale count.
 
 A spawn pre-flight that sees a timed-out catalog refuses instead of starting a
 worker: `[tower:spawn-unavailable]` with `details {phase:"observe",
-reason:"observe-timeout", elapsedMs, observation:{timedOut, parents, deadlineMs}}`
+reason:"observe-timeout", elapsedMs,
+observation:{timedOut, parents, deadlineMs, unfinished:[{parent, reason}]}}`
 and a `nextAction` that first offers a retry and then names the adopt
 `retireUnreadable` operator confirmation, so a wedged catalog is never resolved by
 hand-editing `state.json`. The spawn never claims the row is stopped; it says the
@@ -395,11 +473,18 @@ row stays unproven until the catalog answers or the operator retires it.
 
 The watchdog runs one pass at a time (single-flight: a second call while a pass is
 running returns `skipped:"in-flight"` instead of stacking reads), bounds the whole
-tick (180000 ms) as well as each catalog read, and records the last tick's
-counters — duration, parents read, timed-out parents, repos, last skip — for the
-doctor. `tower_inspect({view:"doctor"})` renders them as an `observation` row: a tick that timed out
-is `warn` (degraded), never a healthy `pass`, because a timed-out tick confirmed no
-absence and wrote nothing.
+tick (180000 ms) as well as each catalog read, and records, per repository, the
+last pass — duration, parents read, timed-out parents, unfinished parents, failed
+reads, last skip — plus that repository's lifetime completed/skipped/hung counters.
+A timed-out pass turns the row `warn`; a refused beat belongs to no repository, so
+it is reported as process-wide detail (`N skipped, H hung`) rather than as one
+checkout's verdict — a wedged catalog cannot look like an idle one. The counters are keyed by repository root, so one checkout's degraded
+pass never warns another checkout, and the row follows the last completed pass for
+the repository being inspected: a clean pass clears an earlier `warn` while the
+lifetime numbers stay in the detail. `tower_inspect({view:"doctor"})` renders the
+row as warn-only `catalog-observations` (next to `observation`): a pass that
+skipped or left parents unfinished is `warn`, never `fail`, because health cannot
+depend on a remote catalog answering.
 
 ### The attempt ledger: every death has a cause
 
@@ -409,8 +494,15 @@ It is an optional top-level array — no schema-version bump, like `baseCommit` 
 and one record is:
 
 ```json
-{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null}
+{"attemptId":"attempt-…","missionId":"M7","rosterName":"worker-m7","agentId":"child-3","startedAt":1760000000000,"endedAt":1760000012345,"at":1760000012345,"state":"ended","cause":"provider","code":"tool-internal","signal":null,"message":"provider crashed: 503","lastEvent":"activation failed after the child started","checkpointId":null,"resumable":true,"remedy":"wait for the provider to recover, then spawn a replacement; the worktree is kept","partialOutputRef":null}
 ```
+
+The record shape is fixed, and every field beyond the original ledger is optional,
+so a document written before them still validates on schema version 5: `at` repeats
+the ending time, `resumable` says whether spawning a replacement can resume the
+work, `remedy` is the concrete next step the notification repeats, and
+`partialOutputRef` is a durable pointer to output the dead child left behind (`null`
+when none). An open record carries none of them.
 
 `tower_spawn` writes the `started` record **before** it reserves the row or calls
 `startActivation`. That ordering is the guarantee: if the process dies in either
@@ -432,6 +524,29 @@ path writes `failed` while the child it started may still be running, so an
 authoritative catalog that still reports that child `running` keeps the attempt
 open until the child stops.
 
+The vocabulary names the death, not the tool that caused it. #265's design table
+therefore maps onto it: `report`, `timeout`, `quota`, `provider` and `unknown` keep
+their names; a deliberate **kill** is `cancelled` before activation and
+`interrupted` for `tower_interrupt` (only the interrupt writer may record it); and
+a **catalog-confirmed** disappearance is `crash` with `code:"catalog-confirmed"` —
+the child did not report, an authoritative catalog proved it is gone. A cause no
+reader can classify is `unknown`, never silence: it stays open, records the
+observation in `lastEvent`, and the next authoritative sweep classifies it. An
+open attempt carries no ending fields, so it has no `remedy` of its own — the
+remedy arrives with the classified ending.
+
+An unexpected ending (`crash`, `timeout`, `quota`, `provider`) must not leave its
+mission `active` with no live worker. The same state write that closes the attempt
+marks the mission `blocked` with the `worker-died` blocker, whose text names the
+attempt, the cause and the remedy — spawn a replacement, or clear the blocker
+deliberately. A mission with another live roster row is left alone; `report`,
+`cancelled` (a deliberate stop) and `interrupted` settle the row without blocking.
+`tower_inspect({view:"status",missionId:"M7"})` projects the last ten attempts,
+open or ended, newest first; `tower_inspect({view:"doctor"})` adds the
+`dead-attempts-recovery` row, which warns while a dead attempt has no replacement
+on a mission that is not settled, and an open attempt older than the orphan grace
+with no roster row at all.
+
 A death is written once, under one state lock, by one writer: the attempt's end,
 the roster transition (`failed`, or `interrupted` for a deliberate stop), exactly
 one `state.messages` entry addressed to `tower` with `kind:"agent-died"` and one
@@ -439,8 +554,11 @@ activity line. The message carries the `attemptId`, `missionId`, `cause` (with
 `code`/`signal` when known), whether the child can be resumed, and the next
 action, so `tower_inbox` is the notification and the deduplication record at
 once: reporting the same `attemptId` a second time is a no-op, never a second
-message. The ledger is capped at 500 records and prunes the oldest **ended**
-attempt only — a `started` record is evidence, so it is never evicted.
+message. The guarantee survives a swallowed error: when the outcome write itself
+throws, the fallback still records the ending and the mission transition, so an
+invisible error cannot become an invisible death. The ledger is capped at 500
+records and prunes the oldest **ended** attempt only — a `started` record is
+evidence, so it is never evicted.
 
 ### The turn ledger: who produced a commit (#295)
 

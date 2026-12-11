@@ -18,7 +18,7 @@ import { unreadMessages } from '../domain/collab/messages.js'
 import { DEATH_CAUSE, ROSTER_ACTIVITY, ROSTER_INACTIVE_STATES, ROSTER_STATE } from '../domain/vocabulary.js'
 import { blocker } from '../domain/shapes/blockers.js'
 import { markBlocked } from '../domain/missions/lifecycle.js'
-import { endAttemptInState, resolveObservedAttempts } from './attempts.js'
+import { endAttemptInState, reconcileMissionOnDeath, resolveObservedAttempts } from './attempts.js'
 
 /**
  * #211: stamp the roster rows a use case changed with the revision it just
@@ -277,11 +277,14 @@ export async function recordRosterObservations(tower, { present = [], absent = [
         const at = Date.now()
         const doomedNames = new Set(reaped.map((entry) => `${entry.missionId ?? ''}\u0000${entry.name}`))
         state.roster = roster.filter((entry) => !doomed.has(entry))
-        // #265: a reaped reservation is a pre-flight timeout that left a
+        // #265 R267: a reaped reservation is a pre-flight timeout that left a
         // `started` attempt behind. It gets the same classified ending and one
         // tower message as every other death; the row itself is gone by design
-        // (the reap frees the name for a retry).
+        // (the reap frees the name for a retry). The mission movement is part of
+        // the same write, exactly as in recordAttemptDeath: timeout is an
+        // unexpected cause, so an active mission must not survive it silently.
         const endedAttempts = []
+        const reconciled = []
         for (const attempt of Array.isArray(state.attempts) ? state.attempts : []) {
           if (attempt.state !== 'started') continue
           if (!doomedNames.has(`${attempt.missionId ?? ''}\u0000${attempt.rosterName}`)) continue
@@ -298,6 +301,8 @@ export async function recordRosterObservations(tower, { present = [], absent = [
             at,
           )
           endedAttempts.push(attempt.attemptId)
+          const note = reconcileMissionOnDeath(state, attempt, at)
+          if (note) reconciled.push(note)
         }
         state.revision += 1
         state.updatedAt = at
@@ -312,6 +317,9 @@ export async function recordRosterObservations(tower, { present = [], absent = [
             endedAttempts.length > 0 ? `; attempts ended: ${endedAttempts.join(', ')}` : ''
           }`,
         })
+        for (const note of reconciled) {
+          await tower.appendActivity({ at, type: 'roster', missionId: note.mission.id, text: note.text })
+        }
         return { reaped, unreaped, attempts: endedAttempts }
       }
       return { reaped, unreaped, attempts: [] }

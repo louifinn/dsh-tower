@@ -15,6 +15,7 @@ import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TeardownInput } from '../domain/contracts/tool-inputs/index.js'
 import { withFull } from '../domain/contracts/tool-inputs/missions.js'
 import { teardownSummary } from '../domain/summary.js'
+import { observationSummary } from '../host/tool-observers.js'
 
 /**
  * @param {any} ctx
@@ -43,10 +44,12 @@ export function registerTeardownTool(ctx, deps) {
       const inPlay = state.missions
         .filter((mission) => (mission?.worktree && !mission.worktreeRemovedAt) || mission?.sandbox)
         .map((mission) => mission.id)
-      const { activity, parentStatus, parentAuthoritative } = await observeActivity(ctx, tower, {
+      const observed = await observeActivity(ctx, tower, {
         missions: inPlay,
         signal: exec?.signal,
       })
+      const { activity, parentStatus, parentAuthoritative } = observed
+      const partial = observationSummary(observed)
       const result = await tower.teardown({
         force: args.force === true,
         exclude: args.exclude,
@@ -59,7 +62,9 @@ export function registerTeardownTool(ctx, deps) {
       })
       // #290: counts plus one decision line per mission; `full:true` returns
       // the decision objects verbatim, including their checkout paths.
-      return args.full === true ? result : teardownSummary(result)
+      // #239: attach after the summary so teardownSummary keeps its shape.
+      const value = args.full === true ? result : teardownSummary(result)
+      return partial ? { ...value, observation: partial } : value
     },
   })
 }
