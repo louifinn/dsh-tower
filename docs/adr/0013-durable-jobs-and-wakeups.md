@@ -90,7 +90,7 @@ the running desktop app, not only in the sources.
   failing composition.
 - **The event port is not a completion channel.** The domain-event port
   (`ports/events.js:23` is a no-op default) is bound to the live Cordis emitter
-  by `host/tool-capabilities.js:408-431`; it is in-process, not durable, and
+  by `host/tool-capabilities.js:430-438`; it is in-process, not durable, and
   does not start a turn. `state.json` remains the source of truth
   (`domain/events.js:4`).
 - **Not verified by this mission.** No live experiment was run against the
@@ -162,7 +162,7 @@ precedent for an additive optional root addition at schema 5
   plugin reload, where the pid matches but `boot` does not) a row that fails
   that test is rewritten to `unknown` under the state lock, with a notice and
   no wake. This uses the same pid-plus-process-start convention as the state
-  lock (`adapters/store.js:628`, `adapters/lock.js:216-224`), so a killed DSH
+  lock (`adapters/store.js:628`, `adapters/lock.js:212-221`), so a killed DSH
   cannot leave a row that reads `running`. The residual is a live process that
   loses a task without settling it; the task's own error path must settle
   `failed`, and anything else is a bug, not a state the ledger can distinguish.
@@ -302,17 +302,18 @@ appended.
 ### The #272 gate
 
 No benchmark evidence for these three paths is recorded in this repository; a
-search of docs and code for #272/#259/#260/#262 returns no results. The gate is
+search of docs and code for #272/#259/#260/#262 returned no results before this
+record. The gate is
 therefore a rule to run, not a fact to cite:
 
 - **Evidence, measured where.** Run the real workflows with
   `diagnostics.timing: true` (`domain/config/schema.js:363`,
-  `host/tool-timing.js:52-61`) in this repository over a fixed window (for
+  `host/tool-timing.js:54-62`) in this repository over a fixed window (for
   example 20 merges and 20 verify/test/complete calls), plus one fixture
   repository with a deliberately slow suite so the upper tail is observable.
   Read: tool wall-clock p50/p95 and the share of calls that reach the declared
   deadline; git-mutex wait and `state-locked` refusals (`adapters/store.js:621`,
-  `:706`, `:682`); wait/refusal counts; turn wall-clock from `state.turns`; and
+  `:641-655`, `:706`); wait/refusal counts; turn wall-clock from `state.turns`; and
   test-run duration from the receipts. The numbers go in the implementing PR,
   not in this record.
 - **Threshold.** Proposed: async is admitted when the synchronous path's p95
@@ -460,6 +461,7 @@ characters.
 3. **Durability.** Is record-only durability with `unknown` on restart (this
    decision) acceptable, or must a job be resumable after a DSH quit? The latter
    needs a Host-durable task service that does not exist in 0.2.2-rc.5.
+   **Recommended:** record-only durability; a new call re-runs the work.
 4. **Merge concurrency.** Single-flight per repository (recommended) or a
    queue? A queue needs an owner, a fairness rule and a cancel path that this
    decision does not have; concurrent merges just move the contention into the
@@ -470,7 +472,12 @@ characters.
 6. **#272 numbers and waiver.** Are 120 s p95 / 5% deadline proximity / 60 s
    mutex wait the right thresholds, and who signs a waiver if the evidence is
    below them? Without one of the two, #259/#260/#262 stay unready.
+   **Recommended:** adopt these thresholds, have the tower record the measured
+   numbers in the implementing PR, and have the owner sign any waiver by name
+   in this record.
 7. **Tower root after restart.** #262 wakes a live idle owner only; resuming a
    non-live root session through `ctx.agents.resume` is unverified behind the
    Web UI. Is "no wake after DSH quit, the notice waits in the inbox" the
    intended limit for the first release?
+   **Recommended:** yes for the first release; resuming a non-live session is a
+   separate decision that needs a Host service.
