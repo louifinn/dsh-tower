@@ -326,11 +326,17 @@ test('#286: a spawn pre-flight refuses a timed-out observation at the reader dea
     assert.equal(error.details?.phase, 'observe')
     assert.equal(error.details?.reason, 'observe-timeout')
     assert.equal(error.details?.observation?.timedOut, 1)
-    assert.match(String(error.message), /did not answer within 20000ms/)
+    // #316: the read is bounded by the pre-flight budget it belongs to, so the
+    // refusal names that budget (20000 here: a 60000 budget keeps the reader's
+    // per-parent window) and the next action names the knob that raises it.
+    assert.match(
+      String(error.message),
+      /did not finish inside the spawn preflight budget \(spawn\.preflightTimeoutMs = 60000ms\)/,
+    )
+    assert.match(String(error.message), /was bounded to 20000ms/)
     assert.match(String(error.message), /stays unproven rather than stopped/)
     assert.match(String(error.message), /retireUnreadable/)
-    // Raising the spawn budget would not enlarge the per-read deadline.
-    assert.doesNotMatch(String(error.message), /raise spawn\.preflightTimeoutMs/)
+    assert.match(String(error.message), /raise spawn\.preflightTimeoutMs so one full catalog read fits/)
     assert.ok(elapsedMs >= 15_000, `the pre-flight waited for the reader deadline (${elapsedMs}ms)`)
     assert.ok(elapsedMs < 30_000, `the pre-flight returned within its bound (${elapsedMs}ms)`)
     const after = await (await Tower.open(repo)).load()
