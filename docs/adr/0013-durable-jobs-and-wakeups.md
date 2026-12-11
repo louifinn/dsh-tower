@@ -347,7 +347,8 @@ therefore a rule to run, not a fact to cite:
   (the `async` property plus its description), so every profile that mounts one
   of the four tools moves — the tower, worker, reviewer, both survey presets
   (`domain/exposure.js:258-282`) and `host:active`; `tower_complete` is mounted
-  by every preset, so all of them move — and
+  by the worker and both survey presets (`host/tool-profiles.js:57-64`) while
+  the reviewer mounts `tower_verify`, so every one of them moves — and
   [`scripts/surface-baseline.json`](../../scripts/surface-baseline.json) must be
   re-pinned in the implementing change, together with
   [`docs/reference/tools.md`](../reference/tools.md),
