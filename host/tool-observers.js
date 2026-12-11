@@ -570,8 +570,10 @@ export async function observeDelivery(ctx, tower, recipients, options = {}) {
  * in play (terminal rows can never be live again); `options.parents` lets a
  * caller that already selected rows name their parents without a second roster
  * read. `deadlineMs` keeps its legacy meaning — the per-parent budget — because
- * callers and tests measure that term; the whole-run budget is
- * `max(OBSERVE_DEADLINE_MS, deadlineMs)` and is reported as `budgetMs`.
+ * callers and tests measure that term; an explicit `budgetMs` sizes the whole
+ * run instead, and when neither is passed the whole-run budget is
+ * `max(OBSERVE_DEADLINE_MS, deadlineMs)` — or the `tower_spawn` share — and is
+ * reported as `budgetMs`.
  *
  * #316: the spawn pre-flight's own read is bounded by that pre-flight's budget,
  * not by the reader defaults. A pre-check that knows the resolved budget forwards

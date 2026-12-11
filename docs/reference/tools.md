@@ -448,11 +448,11 @@ One call is bounded by its caller's budget instead of those constants: the
 `spawn.preflightTimeoutMs` and the reader takes one headroom term
 (`TOOL_DEADLINE_SLACK_MS`, 60000 ms) off it for the phases that follow the read,
 so the read window is `max(min(20000, budget), budget - 60000)` — 120000 ms at
-the default 180000 ms budget. The observation therefore expires *before* the
+the default 180000 ms budget. Above the reader's 20 s floor the observation therefore expires *before* the
 pre-flight deadline, which is what lets the refusal name the budget the operator
-can raise. A budget at or below the headroom keeps the documented 20000 ms
-window (but never exceeds the budget itself), and the config maximum applies
-before the share is taken. With no explicit bound and inside a `tower_spawn` call
+can raise; at or below that floor the window is the budget itself, so the
+pre-flight deadline may win instead and the refusal falls back to its own copy
+naming the same key. The config maximum applies before the share is taken. With no explicit bound and inside a `tower_spawn` call
 frame, the read inherits the same derivation (#316).
 
 A read that times out, is aborted, or fails is named, not dropped: the
