@@ -4,6 +4,46 @@
 
 ## 未发布（Unreleased）
 
+## 2.9.14（2026-12-11）
+
+### 新增
+
+- **活着的子代理会报告它是否在产出（#309）**：每次激活记录起始时间、最后写入、改动文件数与提交数，
+  以及计数所依据的 `progressBase`；20 分钟没有任何产出时 roster 行带上 `stalled`/`stalledAt`，并把
+  `edits`、`commits`、`last write`、`last event` 写进活动尾。只采样拥有可写 checkout 的 worker 行；
+  reviewer 与 survey 行从不采样，读不到 checkout 的行保持 `progressUnknown`，而不是被猜测。
+- **`tower_rebase` 按分支的真实 tip 判断（#311）**：分支在 Tower 之外被移动（手工 rebase、
+  cherry-pick、reset）时，记录 tip 与真实 tip 不一致；调用返回 `externalTip` 与两个 sha，而不再回答
+  `alreadyUpToDate`，也不再声称被审查的 tip 仍是分支 tip。每次判定分支 tip 的回复都带上判定所依据的四个事实
+  （`recordedTip`、`recordedBase`、`actualTip`、`actualMergeBase`）；`adoptTip:true` 一次写回真实
+  tip，`externalTip:true` 只读同一比较。
+- **`tower_rebase` 能完成冲突后的重放（#311）**：rebase 停在冲突时记录冲突路径与 base/ours/theirs
+  的 sha；`continue:true` 完成重放（抑制编辑器的 `git rebase --continue`，或操作者已手工完成的分支），
+  `abort:true` 恢复 rebase 前的 tip 并清除冲突记录。
+- **意外结束的子代理留下死亡记录（#265）**：意外结束的尝试带上 `at`（结束时间）、`resumable`、
+  `remedy` 与 `partialOutputRef`，最后一个 worker 死亡时同一次 state 写入把 mission 标为 `blocked`
+  并附 `worker-died`；`tower_inspect` 的 mission 详情与 doctor 都能读到该记录。doctor 新增
+  `dead-attempts-recovery` 检查：24 小时内意外死亡且没有替代者、mission 又未结算的尝试，以及超过
+  宽限期仍没有 roster 行的打开尝试，都会被点名。
+- **目录读有界，回答给出未完成项（#239）**：所有活动观测走同一个 `observeCatalog`，整轮 30 秒、
+  每个父目录 20 秒；超时的读取不再挂死工具，而是在结果里给出
+  `unfinished:[{parent,reason,elapsedMs}]`。roster watchdog 在一轮进行中时跳过下一轮，doctor 新增
+  按仓库统计的 `catalog-observations` 行，其判定取自最近一次完成的读取。
+
+### 变更
+
+- **唤醒会重置提交计数（#309）**：回合恢复时把 `progressBase` 清为 `null`，唤醒后的第一次采样只统计
+  新回合写下的内容。
+- **冲突后的 rebase 不再豁免重审（#311）**：`continue` 仍完成重放，但记录带上 `conflictResolved:true`，
+  回复的 `reviewWaived` 为 `false`，陈旧 tip 门禁要求新的审查；只有无冲突的 rebase 保留豁免。
+
+### 修复
+
+- **行离开 live 集合时不再保留 `stalled` 判定（#309）**：每次转出 live 集合的 state 写入都清除
+  `stalled`/`stalledAt`。
+- **读完与执行之间消失的 rebase 按操作者已完成处理（#311）**：`continue` 不再把它记成空冲突，且
+  判定同时接受 git 打印的两种拼写（`No rebase in progress?` 与 `no rebase in progress`）。
+
 ## 2.9.13（2026-12-10）
 
 ### 新增

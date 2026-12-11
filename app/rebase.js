@@ -223,7 +223,9 @@ async function prepareRebase(tower, input, mode) {
   if (!handlesConflict && !(await tower.isClean(mission.worktree.path))) {
     return { early: dirtyWorktreeResult(mission.worktree.path) }
   }
-  const actualTip = await tower.revParse(mission.worktree.path, 'HEAD')
+  // #311: the branch ref is the real tip; the worktree HEAD is a replay position
+  // during a conflict, and this read decides the rebase mode, never a review stamp.
+  const actualTip = await tower.branchTip(mission)
   // #249: the recorded base may be a deleted branch; the resolver falls back to
   // the init anchor and reports which step answered.
   const baseResolution = await resolveBaseTip(tower, state)
