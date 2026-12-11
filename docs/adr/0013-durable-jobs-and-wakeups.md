@@ -122,8 +122,10 @@ re-run only by a new call.
 `state.json` gains an optional root `jobs` array and a `jobSeq` counter, next to
 the existing ledgers. No schema bump: the root object already accepts optional
 ledgers and additional properties (`domain/state/schema.js:21`, `:227-269`), and
-`domain/state/semantics.js:155` records that an addition at schema 5 needs no
-migration. A job row is:
+that file's own compatibility note says a legacy document stays valid without a
+migration (`domain/state/schema.js:243-246`); the #309 progress fields are the
+precedent for an additive optional root addition at schema 5
+(`domain/state/semantics.js:153-155`). A job row is:
 
 ```
 {
@@ -166,9 +168,11 @@ migration. A job row is:
   `failed`, and anything else is a bug, not a state the ledger can distinguish.
 - **Recovery is the tool's existing one.** `unknown` means "this process no
   longer knows"; it is terminal for that row. A new call re-runs the work.
-  `tower_merge` already records `mergeIntent` before the git child and
-  reconciles it on the next call (`app/merge.js:401-441`, `:452-606`), so a
-  merge interrupted by a DSH quit is recovered by the next merge, not by the
+  `tower_merge` already records `mergeIntent` before the git child
+  (`app/merge.js:401-441`) and reconciles a stale intent on the next call —
+  `observeMergeIntent` (`app/merge.js:77-91`) then
+  `applyMergeIntentReconcile` (`app/merge.js:270-281`) — so a merge interrupted
+  by a DSH quit is recovered by the next merge, not by the
   job row. Verify and test are read-only; a complete job re-runs its admission
   and `tower.complete` re-validates before writing.
 - **Bounded history.** Keep the newest 100 settled or unknown rows per
@@ -340,8 +344,10 @@ therefore a rule to run, not a fact to cite:
   optional boolean; the four outputs gain one branch; the job ledger, the
   `tower-jobs` sender and the notice reuse the message store. Rough surface
   effect: each mounted tool grows its input schema by roughly 150–200 bytes
-  (the `async` property plus its description), so the tower, worker, reviewer
-  and `host:active` input-byte lines move and
+  (the `async` property plus its description), so every profile that mounts one
+  of the four tools moves — the tower, worker, reviewer, both survey presets
+  (`domain/exposure.js:258-282`) and `host:active`; `tower_complete` is mounted
+  by every preset, so all of them move — and
   [`scripts/surface-baseline.json`](../../scripts/surface-baseline.json) must be
   re-pinned in the implementing change, together with
   [`docs/reference/tools.md`](../reference/tools.md),
