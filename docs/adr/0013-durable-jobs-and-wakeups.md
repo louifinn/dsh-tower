@@ -1,8 +1,8 @@
 # ADR 0013: Durable jobs and wakeups for long-running tools
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-11
-- Deciders: Tower owner (grill pending); proposed by mission M229
+- Deciders: Tower owner (accepted 2026-12-12); proposed by mission M229
 - Ref: #259, #260, #262, #272
 
 ## Context
@@ -36,13 +36,14 @@ submission recorded one. That is #262. #259 and #260 are the two work shapes
 that need the return path; #272 is the evidence rule that says async is allowed
 only after the synchronous path has been shown to be the problem.
 
-This record is deliberately `Proposed`, not accepted. The ADR README describes
-an accepted decision, and its template admits `Proposed`; the mission owner
-asked for a draft to grill before #259/#260/#262 become ready for an agent.
-Acceptance of this record means the owner has answered the questions at the end,
-chosen to run the #272 evidence rule or recorded a waiver, and confirmed that
-the wake path below may be added to the plugin. Until then the synchronous
-paths stay the contract and no tool advertises an `async` option.
+This record was written `Proposed` and accepted after the owner grilled it on
+2026-12-12; their answers are recorded under *Owner decisions* below. Acceptance
+means the owner answered the questions at the end, chose to run the #272
+evidence rule, and confirmed that the wake path below may be added to the
+plugin. It does not by itself make #259/#260/#262 ready for an agent: the #272
+gate still requires measured evidence (or a named waiver). Until an
+implementation lands, the synchronous paths stay the contract and no tool
+advertises an `async` option.
 
 ### What the installed Host can do (0.2.2-rc.5)
 
@@ -298,6 +299,33 @@ appended.
   path. The message's `from` is `tower-jobs`, so a tower-owned job does not hit
   the "message to yourself" refusal in `assertMessageRecipient`
   (`domain/collab/messages.js:25-32`).
+
+
+### Owner decisions (2026-12-12)
+
+The owner answered the questions at the end of this record; each answer is the
+decision the implementation must follow.
+
+1. **Wake cost default:** one fixed wake on `completed`/`failed`; no
+   `mode.wakeOnCompletion` key in this decision.
+2. **Turn interrupt:** a `merge` job survives the interrupt that submitted it
+   (timeout plus recorded intent bound it); `verify` and `test` jobs are
+   cancelled with the turn. `complete` follows `test` — its discovery is the
+   same work.
+3. **Durability:** record-only. After a DSH quit a `running` row becomes
+   `unknown`; the work is re-run only by a new call. Resumable execution is a
+   separate decision that needs a Host service.
+4. **Merge concurrency:** single-flight per repository; no queue in this
+   decision.
+5. **Handle surface:** result field plus the inbox notice; no job read surface
+   (`tower_inspect` view, `tower_wait` target, `tower_job`) in these
+   increments.
+6. **#272 evidence:** adopt the proposed thresholds (p95 > 120 s, >5% of calls
+   near their declared deadline, git-mutex wait > 60 s in >10% of merges). The
+   tower records the measured numbers in the implementing pull request; any
+   waiver is signed by name in this record by the owner.
+7. **Tower root after restart:** notice-only for the first release; a durable
+   resume is a later decision.
 
 ### The #272 gate
 
