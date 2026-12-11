@@ -430,7 +430,7 @@ under the state lock, so the activity tail
 `tower_inspect({view:"status"})` already renders shows the transition
 without a special read, and a tick that sees the same verdict writes nothing.
 
-### Bounded catalog reads (#239, #286)
+### Bounded catalog reads (#239, #286, #316)
 
 Every roster observation goes through one entry point, `observeCatalog` in
 `host/tool-observers.js`. It is bounded twice: each parent catalog read races the
@@ -442,6 +442,18 @@ below the host tool deadlines. The bound is a bound, not a cache: a later call
 reads the catalog again. The same reader backs the merge/rebase/spawn gates, the
 `tower_init({op:"adopt"})` pass, `tower_send`, `tower_interrupt`, the watchdog
 sweep, and the status, roster and preflight views.
+
+One call is bounded by its caller's budget instead of those constants: the
+`tower_spawn` pre-flight's own read. The pre-check forwards the resolved
+`spawn.preflightTimeoutMs` and the reader takes one headroom term
+(`TOOL_DEADLINE_SLACK_MS`, 60000 ms) off it for the phases that follow the read,
+so the read window is `max(min(20000, budget), budget - 60000)` — 120000 ms at
+the default 180000 ms budget. The observation therefore expires *before* the
+pre-flight deadline, which is what lets the refusal name the budget the operator
+can raise. A budget at or below the headroom keeps the documented 20000 ms
+window (but never exceeds the budget itself), and the config maximum applies
+before the share is taken. With no explicit bound and inside a `tower_spawn` call
+frame, the read inherits the same derivation (#316).
 
 A read that times out, is aborted, or fails is named, not dropped: the
 observation keeps one entry per requested parent and lists every parent it did
@@ -464,12 +476,15 @@ and never feeds the watchdog's stale count.
 
 A spawn pre-flight that sees a timed-out catalog refuses instead of starting a
 worker: `[tower:spawn-unavailable]` with `details {phase:"observe",
-reason:"observe-timeout", elapsedMs,
-observation:{timedOut, parents, deadlineMs, unfinished:[{parent, reason}]}}`
-and a `nextAction` that first offers a retry and then names the adopt
-`retireUnreadable` operator confirmation, so a wedged catalog is never resolved by
-hand-editing `state.json`. The spawn never claims the row is stopped; it says the
-row stays unproven until the catalog answers or the operator retires it.
+reason:"observe-timeout", elapsedMs, budgetMs,
+observation:{timedOut, parents, deadlineMs, unfinished:[{parent, reason}]}}`.
+The message names the budget that sized the read and the knob that raises it
+(`spawn.preflightTimeoutMs = N ms`), and a `nextAction` that first offers a
+retry, then raises `spawn.preflightTimeoutMs` so one full catalog read fits
+inside the pre-flight, and finally names the adopt `retireUnreadable` operator
+confirmation, so a wedged catalog is never resolved by hand-editing
+`state.json`. The spawn never claims the row is stopped; it says the row stays
+unproven until the catalog answers or the operator retires it.
 
 The watchdog runs one pass at a time (single-flight: a second call while a pass is
 running returns `skipped:"in-flight"` instead of stacking reads), bounds the whole
