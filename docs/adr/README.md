@@ -22,6 +22,8 @@ alternatives, Date and Status.
 | [0009](0009-role-phase-exposure.md) | Tool exposure is a role × phase gate on step-time conditions | 2026-11-12 |
 | [0010](0010-tower-ralph-mutual-exclusion.md) | Tower and a Ralph loop are mutually exclusive per repository | 2026-11-12 |
 | [0011](0011-client-budget-covers-logic-not-locale-data.md) | The client size ratchet covers logic; the locale catalogue gets data guards | 2026-11-18 |
+| [0012](0012-bounded-wait-tool.md) | A bounded blocking wait is its own tool | 2026-11-21 |
+| [0013](0013-durable-jobs-and-wakeups.md) | Durable jobs and wakeups for long-running tools | 2026-12-11 |
 
 ## Template
 
