@@ -164,6 +164,33 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.9.14 release evidence (2026-12-11)
+
+2.9.14 turns the questions a live orchestration could not answer without lying into recorded facts:
+a child that dies leaves an attempt record with its ending time, whether it is resumable, a remedy
+and a pointer to any partial output, and an active mission whose last worker died is blocked in the
+same state write instead of running forever (#265); a session-catalog read is bounded as a whole and
+per parent, so an observation returns what it did read and names the rest in `unfinished` instead of
+hanging the tool, and doctor reports the last completed pass per repository (#239); a live child that
+produces nothing carries the edits, commits and last-write facts behind a `stalled` verdict, sampled
+only from a worker checkout it can write to (#309); and `tower_rebase` judges the branch's real tip,
+answers `externalTip` with both shas when the record disagrees, records a conflicted replay's paths
+and base/ours/theirs shas, and finishes, adopts or aborts it on request (#311). The wave left two
+integration defects that only appeared when the branches met, both fixed on the release branch rather
+than by widening a gate: `tests/types-surface.test.mjs` pinned the host-module count and the progress
+sampler added one, and `host/tool-progress.js` used a `kind` literal where `shape:audit` requires
+`shapeFor(mission.kind)`.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (through `scripts/test-shards.mjs`,
+with the files a loaded batch stalled on re-run individually — the newest COMPATIBILITY row records
+which ones and why) and every `tests/property/*.prop.mjs` file for the property tier, plus `npm run release:prepublish` (which
+includes `scripts/check-docs.mjs` and `npm run docs:check`), the generated-reference checks, `npm run
+support:check`, `npm run surface:check`, `npm run architecture:check`, the type checks and the real
+mount smoke. The known skip is the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. The
+focused files, the failing-case list and the mount-smoke checks live in the CI job log; the measured
+totals for this release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
 ### 2.9.13 release evidence (2026-12-10)
 
 2.9.13 bounds the calls that used to answer only by timing out: preflight spends its own 60 s budget

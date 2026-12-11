@@ -54,6 +54,34 @@ refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.9.13 → 2.9.14 — patch release, no migration required**: the state schema stays v5 and the config
+  surface is unchanged (63 keys in 18 sections), so no config or state edit is needed. An upgraded state
+  may gain the optional attempt fields (`at`, `resumable`, `remedy`, `partialOutputRef`) and
+  `mission.rebase.conflict`; all are additive and optional, and a state written before 2.9.14 loads
+  without a migration. The host floor stays `0.2.2-rc.5`, and a restart (or a plugin reinstall) is
+  needed to load the new bundle.
+  - **A dead child leaves a record (#265).** An attempt that ended unexpectedly carries `at` (the ending
+    time), `resumable`, `remedy` and `partialOutputRef`; when the last worker of an active mission dies,
+    the same state write marks the mission `blocked` with `worker-died`, and status, doctor and
+    `tower_inspect` project it. doctor also gains the `dead-attempts-recovery` row.
+  - **Observation reads are bounded and partial (#239).** Every activity observation goes through one
+    bounded read with a 30 s whole-run deadline and a 20 s per-parent bound; a slow or unreadable
+    catalog returns the results it did get and names the rest in `observation.unfinished` as
+    `{parent,reason,elapsedMs}` instead of hanging the tool. The roster watchdog skips a pass that is
+    already in flight, and doctor's new per-repository `catalog-observations` row reports the last
+    completed pass.
+  - **A live child that produces nothing is visible (#309).** Live worker rows carry the progress facts
+    (edits, commits, last write, last event) and a `stalled`/`stalledAt` pair after 20 minutes without
+    work; a row whose checkout cannot be read stays `progressUnknown`, and reviewer and survey rows are
+    never sampled. A wake resets the commit counter, and a row that leaves the live set loses the
+    verdict.
+  - **`tower_rebase` judges the real tip and can finish a conflict (#311).** A mission branch moved
+    outside Tower is answered as `externalTip` with both shas instead of `alreadyUpToDate`;
+    `adoptTip:true` re-records the real tip and `externalTip:true` only reads the comparison. A
+    conflicted replay records its paths and the base/ours/theirs shas, `continue:true` finishes it and
+    `abort:true` restores the pre-rebase tip; `conflictResolved:true` means the replay was resolved by
+    hand, so `reviewWaived` is `false` and the merge gate requires a new review. The four modes are
+    mutually exclusive.
 - **2.9.12 → 2.9.13 — patch release, no migration required**: the state schema stays v5 and the config
   surface is unchanged (63 keys in 18 sections), so no config or state edit is needed. An upgraded state
   may gain a `turns` array (the turn ledger); it is additive and optional, and a state written before
