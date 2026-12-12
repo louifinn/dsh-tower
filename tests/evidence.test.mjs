@@ -20,9 +20,11 @@ import {
 import { buildShape, EVIDENCE as BUILD_EVIDENCE } from '../domain/shapes/build.js'
 import { surveyShape, EVIDENCE as SURVEY_EVIDENCE } from '../domain/shapes/survey.js'
 import { normalizeChecks } from '../domain/missions/completion.js'
-import { unverifiedCheckWarnings } from '../domain/gate.js'
+import { checkResolutions, unverifiedCheckWarnings } from '../domain/gate.js'
 
 const TIP = '0123456789abcdef0123456789abcdef01234567'
+// A tip a rebase moved the branch to: the receipt above ran at TIP, not here.
+const NEW_TIP = 'fedcba9876543210fedcba9876543210fedcba98'
 
 function receipt(overrides = {}) {
   return {
@@ -228,6 +230,109 @@ test('an unverified check claim warns and names the runId remedy', () => {
   // No completion report (or no claims) means nothing to warn about.
   assert.deepEqual(unverifiedCheckWarnings({ id: 'M2' }), [])
   assert.deepEqual(unverifiedCheckWarnings({ id: 'M3', completionReport: { checks: [] } }), [])
+})
+
+// #310: a receipt is evidence for one commit. A declared command check that no
+// run corroborates warns once and names the command and the outside-run remedy.
+test('#310: a declared check with no recorded run warns once with the command and record_check remedy', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [],
+  }
+  const warnings = unverifiedCheckWarnings(mission, TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].code, 'checks-unverified')
+  assert.equal(warnings[0].state, 'missing')
+  assert.equal(warnings[0].resolution, 'no recorded run')
+  assert.match(warnings[0].message, /node --test/)
+  assert.match(warnings[0].message, /record_check/)
+  assert.equal(checkResolutions(mission, TIP)[0].state, 'missing')
+})
+
+// #310: the same receipt that says ok:true stops warning while the mission tip is
+// the commit it ran on, and the resolution names that sha.
+test('#310: a receipt at the mission tip resolves as passed at <sha>', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [receipt({ commit: TIP })],
+  }
+  assert.deepEqual(unverifiedCheckWarnings(mission, TIP), [])
+  const [row] = checkResolutions(mission, TIP)
+  assert.equal(row.state, 'passed')
+  assert.equal(row.resolution, `passed at ${TIP}`)
+})
+
+// #310: a rebase rewrites the branch, so the receipt is no longer evidence for
+// the tip. The warning comes back and keeps showing the commit that did run.
+test('#310: a moved tip brings the warning back with the old sha', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [receipt({ commit: TIP })],
+  }
+  const warnings = unverifiedCheckWarnings(mission, NEW_TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].state, 'stale')
+  assert.equal(warnings[0].resolution, `no recorded run at ${NEW_TIP}`)
+  assert.match(warnings[0].message, new RegExp(`no recorded run at ${NEW_TIP}`))
+  assert.match(warnings[0].message, new RegExp(TIP))
+  // Never a pass, even though the receipt itself says ok:true.
+  assert.doesNotMatch(warnings[0].resolution, /^passed/)
+  assert.equal(checkResolutions(mission, NEW_TIP)[0].commit, TIP)
+})
+
+// #310: the newest run at the tip decides. A failed run warns even though an
+// older passing run for the same command exists.
+test('#310: the newest receipt at the tip decides passed vs failed', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [
+      receipt({ id: 'run-1', commit: TIP, recordedAt: 1 }),
+      receipt({ id: 'run-2', commit: TIP, ok: false, recordedAt: 2 }),
+    ],
+  }
+  const warnings = unverifiedCheckWarnings(mission, TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].state, 'failed')
+  assert.equal(warnings[0].resolution, `failed at ${TIP}`)
+  assert.match(warnings[0].message, /ok:false/)
+  assert.match(warnings[0].message, /record_check/)
+})
+
+// #310: record_check evidence lives on the mission (checkRuns), not in a test
+// receipt. It passes exactly at the commit it recorded, and an older commit's
+// outside run warns again when the tip moves.
+test('#310: an outside run recorded at the tip clears the warning, and only there', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [],
+    checkRuns: [{ name: 'smoke', ok: true, commit: TIP, recordedAt: 1 }],
+  }
+  assert.deepEqual(unverifiedCheckWarnings(mission, TIP), [])
+  assert.equal(checkResolutions(mission, TIP)[0].resolution, `passed at ${TIP}`)
+  const moved = unverifiedCheckWarnings(mission, NEW_TIP)
+  assert.equal(moved.length, 1)
+  assert.equal(moved[0].state, 'stale')
+  assert.equal(moved[0].resolution, `no recorded run at ${NEW_TIP}`)
+})
+
+// #310: an outside run only corroborates the check it names; a different name
+// leaves the claim exactly as missing as before.
+test('#310: an outside run for another check does not clear this one', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [],
+    checkRuns: [{ name: 'lint', ok: true, commit: TIP, recordedAt: 1 }],
+  }
+  const warnings = unverifiedCheckWarnings(mission, TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].check, 'smoke')
+  assert.equal(warnings[0].state, 'missing')
 })
 
 // #236: the tool layer's one normaliser for the lossless-JSON boundary. A

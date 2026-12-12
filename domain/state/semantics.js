@@ -110,6 +110,31 @@ function assertWorktreeRecord(mission, where) {
 }
 
 /**
+ * #310: outside check runs are optional, but a stored run must stay a fact: a
+ * nameable check, a boolean outcome, the commit it ran on and when. A run
+ * without a commit cannot bind evidence, so it is corruption rather than noise.
+ * @param {Record<string, any>} mission
+ * @param {string} where
+ * @returns {void}
+ */
+function assertCheckRuns(mission, where) {
+  const runs = mission.checkRuns
+  if (runs === undefined) return
+  if (!Array.isArray(runs) || runs.length > 50) {
+    fail(`mission ${mission.id} has invalid checkRuns${where}`)
+  }
+  for (const run of runs) {
+    const valid = isPlainObject(run)
+      && typeof run.name === 'string' && run.name.trim().length > 0
+      && typeof run.ok === 'boolean'
+      && typeof run.commit === 'string' && /^[0-9a-f]{40}$/.test(run.commit)
+      && typeof run.recordedAt === 'number' && Number.isFinite(run.recordedAt)
+      && (run.detail === undefined || (typeof run.detail === 'string' && run.detail.length <= 4000))
+    if (!valid) fail(`mission ${mission.id} has an invalid checkRuns entry${where}`)
+  }
+}
+
+/**
  * A field that is absent is fine (legacy rows predate it); a field that is
  * present must keep its declared type.
  * @param {Record<string, any>} record
@@ -234,6 +259,7 @@ export function assertStateSemantics(state, where) {
     }
     assertMissionShapeFields(mission, where)
     assertWorktreeRecord(mission, where)
+    assertCheckRuns(mission, where)
     // W3: `blocked` is derived from open blockers, never an independent stop
     // state. A non-terminal mission is blocked exactly when it records a
     // blocker, so the two can never disagree (a paused mission has no blockers;

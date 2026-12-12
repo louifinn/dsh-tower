@@ -1,9 +1,51 @@
 // State recording use cases for test receipts and imported legacy snapshots.
 import { TowerToolError } from '../domain/errors.js'
+import { checkResolutions } from '../domain/gate.js'
 import { validateState } from '../domain/state.js'
+
+/** A receipt binds to a full lowercase sha; anything else is not evidence (#310). */
+const RECORDED_COMMIT = /^[0-9a-f]{40}$/
+
+/** Keep the outside-run ledger bounded the same way test receipts are. */
+const MAX_CHECK_RUNS = 50
+
+/** @param {unknown} value @returns {string} */
+function commitOf(value) {
+  if (typeof value !== 'string') return ''
+  const sha = value.trim()
+  return RECORDED_COMMIT.test(sha) ? sha : ''
+}
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
+}
+
+/**
+ * The commit a mission worktree is checked out at, read through the git adapter
+ * (never node:child_process) so a receipt records the tip it actually ran on.
+ * @param {any} tower
+ * @param {any} mission
+ * @returns {Promise<string>}
+ */
+async function worktreeHead(tower, mission) {
+  const worktreePath = typeof mission?.worktree?.path === 'string' ? mission.worktree.path : ''
+  if (!worktreePath || typeof tower.revParse !== 'function') return ''
+  try {
+    return commitOf(await tower.revParse(worktreePath, 'HEAD'))
+  } catch {
+    return ''
+  }
+}
+
+/** @param {any} mission @returns {string[]} */
+function declaredCheckNames(mission) {
+  const checks = Array.isArray(mission?.completionReport?.checks) ? mission.completionReport.checks : []
+  const names = []
+  for (const check of checks) {
+    const name = typeof check?.name === 'string' ? check.name.trim() : ''
+    if (name && !names.includes(name)) names.push(name)
+  }
+  return names
 }
 
 export async function recordTestRun(tower, input = {}) {
@@ -21,7 +63,13 @@ export async function recordTestRun(tower, input = {}) {
       return match ? Math.max(max, Number(match[1])) : max
     }, 0)
     const receiptId = supplied || `run-${highest + 1}`
-    const rawReceipt = { id: receiptId, ...input.receipt, recordedAt: Date.now() }
+    // #310: a receipt is evidence for one commit. Record the worktree HEAD at
+    // run time (the git adapter, not a child process) unless the caller already
+    // named the commit the run happened on.
+    const recordedCommit = commitOf(input.receipt?.commit) || await worktreeHead(tower, mission)
+    const rawReceipt = { id: receiptId, missionId: mission.id, ...input.receipt, recordedAt: Date.now() }
+    rawReceipt.missionId = mission.id
+    if (recordedCommit) rawReceipt.commit = recordedCommit
     // Keep state bounded even when a repository reports a huge suite.
     const tests = Array.isArray(rawReceipt.tests) ? rawReceipt.tests : []
     const receipt = tests.length > 100
@@ -44,6 +92,73 @@ export async function recordTestRun(tower, input = {}) {
       text: receipt.ok === true ? `passed ${receipt.tests?.length ?? 0} test(s)` : `failed: ${String(receipt.error ?? 'unknown').slice(0, 200)}`,
     })
     return receipt
+  })
+}
+
+/**
+ * Record one completion-check run performed outside Tower (#310): a hand gate,
+ * a CI job, a command the discovery config does not own. The check name must
+ * already be declared by the mission's completion report, and the run binds to
+ * the mission tip unless the caller names the commit it ran on.
+ * @param {any} tower
+ * @param {{ missionId?: string, record?: { name?: string, ok?: boolean, commit?: string, detail?: string } }} input
+ */
+export async function recordCheckRun(tower, input = {}) {
+  const missionId = typeof input.missionId === 'string' ? input.missionId.trim() : ''
+  if (!missionId) {
+    fail('record_check is only available on the single-mission form: pass tower_mission({ id, record_check: { name, ok } })')
+  }
+  const requested = input.record && typeof input.record === 'object' ? input.record : {}
+  const name = typeof requested.name === 'string' ? requested.name.trim() : ''
+  if (!name) fail('record_check.name must be the declared name of a completion check')
+  if (typeof requested.ok !== 'boolean') {
+    fail(`record_check.ok must be true or false for check "${name}" (did the outside run pass?)`)
+  }
+  const explicitCommit = typeof requested.commit === 'string' ? requested.commit.trim() : ''
+  if (explicitCommit && !RECORDED_COMMIT.test(explicitCommit)) {
+    fail(`record_check.commit must be a full 40-character lowercase sha, got ${JSON.stringify(explicitCommit)}; pass the commit the check ran on, or omit it to bind to the mission branch tip`)
+  }
+  const detail = typeof requested.detail === 'string' ? requested.detail.trim().slice(0, 4000) : ''
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const mission = state.missions.find((entry) => entry.id === missionId)
+    if (!mission) fail(`unknown mission "${missionId}"`)
+    const declared = declaredCheckNames(mission)
+    if (!declared.includes(name)) {
+      const known = declared.length > 0
+        ? `the report declares: ${declared.map((entry) => JSON.stringify(entry)).join(', ')}`
+        : 'the completion report declares no checks yet'
+      fail(`check "${name}" was never declared on mission ${missionId}, so there is no claim to corroborate it; ${known}. Declare it in checks on tower_complete first, then record the run`)
+    }
+    let commit = explicitCommit
+    if (!commit) {
+      try {
+        commit = commitOf(await tower.branchTip(mission))
+      } catch {
+        commit = ''
+      }
+    }
+    if (!commit) {
+      fail(`mission ${missionId} has no branch tip to bind check "${name}" to; pass record_check.commit with the 40-character sha the check ran on`)
+    }
+    const record = /** @type {any} */ (mission)
+    if (!Array.isArray(record.checkRuns)) record.checkRuns = []
+    const checkRun = { name, ok: requested.ok, commit, recordedAt: Date.now() }
+    if (detail) checkRun.detail = detail
+    record.checkRuns.push(checkRun)
+    if (record.checkRuns.length > MAX_CHECK_RUNS) record.checkRuns = record.checkRuns.slice(-MAX_CHECK_RUNS)
+    state.revision += 1
+    state.updatedAt = Date.now()
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    await tower.appendActivity({
+      at: Date.now(),
+      type: 'check',
+      missionId,
+      text: `${name} ${checkRun.ok ? 'passed' : 'failed'} at ${commit.slice(0, 12)}`,
+    })
+    const resolution = checkResolutions(mission, commit).find((entry) => entry.name === name) ?? null
+    return { revision: state.revision, mission, checkRun, resolution }
   })
 }
 

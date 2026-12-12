@@ -1,5 +1,5 @@
 // tower_inspect view: preflight — read-only merge gate digest.
-import { resolutionPlan } from '../../domain/gate.js'
+import { UNVERIFIED_CHECK_WARNING, checkResolutions, resolutionPlan } from '../../domain/gate.js'
 import { PreflightInput } from '../../domain/contracts/tool-inputs/index.js'
 
 /**
@@ -124,6 +124,39 @@ function reviewOf(gate) {
 }
 
 /**
+ * #310: the merge gate is assembled in app/gate.js, which sees the mission but
+ * not the tip it is read against, so its `checks-unverified` warning cannot bind
+ * a recorded run to a commit. Preflight already holds both the state snapshot
+ * and the branch tip, so it re-resolves every declared check against the tip and
+ * replaces that warning. Only a loaded raw mission carries `checkRuns`; without
+ * one (a timed-out state phase) the gate's own warnings stand.
+ * @param {any} state
+ * @param {string} missionId
+ * @param {any} [gate]
+ * @returns {{ checks: any[], warnings: any[] }}
+ */
+function tipBoundChecks(state, missionId, gate) {
+  const missions = Array.isArray(state?.missions) ? state.missions : []
+  const mission = missions.find((entry) => entry && entry.id === missionId)
+  if (!mission) return { checks: [], warnings: gate?.warnings ?? [] }
+  const checks = checkResolutions(mission, gate?.branchTip ?? null)
+  const warnings = (gate?.warnings ?? []).filter((warning) => warning?.code !== UNVERIFIED_CHECK_WARNING)
+  for (const row of checks) {
+    if (!row.warning) continue
+    warnings.push({
+      code: UNVERIFIED_CHECK_WARNING,
+      missionId,
+      check: row.name,
+      message: row.warning,
+      state: row.state,
+      resolution: row.resolution,
+      commit: row.commit,
+    })
+  }
+  return { checks, warnings }
+}
+
+/**
  * A partial answer: the finished checks keep their real verdicts, the skipped
  * ones are named, and the status makes clear this is not a clean result.
  * @param {any} args
@@ -131,8 +164,10 @@ function reviewOf(gate) {
  * @param {{ check: string, reason: string }[]} unfinished
  * @param {number} elapsedMs
  * @param {any} [gate]
+ * @param {any} [state]
  */
-function partialResult(args, phase, unfinished, elapsedMs, gate) {
+function partialResult(args, phase, unfinished, elapsedMs, gate, state) {
+  const bound = tipBoundChecks(state, args.missionId, gate)
   const hint =
     phase === 'plan'
       ? 're-run with plan:false to skip the resolution plan and return the gate verdict'
@@ -145,7 +180,8 @@ function partialResult(args, phase, unfinished, elapsedMs, gate) {
     blockers: gate?.blockers ?? [],
     order: [],
     cycle: null,
-    warnings: gate?.warnings ?? [],
+    warnings: bound.warnings,
+    checks: bound.checks,
     missionId: args.missionId,
     branchTip: gate?.branchTip ?? null,
     baseTip: gate?.baseTip ?? null,
@@ -223,13 +259,15 @@ export async function runPreflightView(ctx, args, exec, deps) {
   const { state, archive } = stateOutcome.value
 
   if (!ranPlan) {
+    const bound = tipBoundChecks(state, args.missionId, gate)
     return {
       ok: gate.ok,
       status: 'complete',
       blockers: gate.blockers,
       order: [],
       cycle: null,
-      warnings: gate.warnings ?? [],
+      warnings: bound.warnings,
+      checks: bound.checks,
       missionId: args.missionId,
       branchTip: gate.branchTip ?? null,
       baseTip: gate.baseTip ?? null,
@@ -259,9 +297,10 @@ export async function runPreflightView(ctx, args, exec, deps) {
     })
   })
   if (planOutcome.timedOut) {
-    return partialResult(args, 'plan', unfinishedChecks('plan', true), PREFLIGHT_BUDGET_MS, gate)
+    return partialResult(args, 'plan', unfinishedChecks('plan', true), PREFLIGHT_BUDGET_MS, gate, state)
   }
   const plan = planOutcome.value
+  const bound = tipBoundChecks(state, args.missionId, gate)
 
   return {
     ok: gate.ok,
@@ -269,7 +308,8 @@ export async function runPreflightView(ctx, args, exec, deps) {
     blockers: plan.blockers,
     order: plan.order,
     cycle: plan.cycle,
-    warnings: gate.warnings ?? [],
+    warnings: bound.warnings,
+    checks: bound.checks,
     missionId: args.missionId,
     branchTip: gate.branchTip ?? null,
     baseTip: gate.baseTip ?? null,
