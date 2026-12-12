@@ -66,6 +66,15 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.9.15 → 2.9.16 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
+  工具数仍为 23，阻塞项注册表仍为 39 条，因此不需要任何配置或状态迁移。state 形状没有变化，2.9.16 之前
+  写下的状态可直接加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，需要重启（或重装插件）才能加载新 bundle。
+  脚本可能观察到的行为变化：`tower_interrupt` 以声明的预算减去锁余量为界，截止时返回带回执的
+  `pending:true` 而不是被杀掉，目录里已经不存在的行退休为 `retired:true` 而不是留着 `active`（#319）；
+  `tower_wait` 在预算内重试失败的 `state.json` 读取，预算耗尽才回答 `unknown`，且该回答带
+  `attempts` 与 `lastReason`；第一轮就读到 `not-initialized` 或 `ENOENT` 时立即终态（`attempts:1`）（#315）；在队列等待中被取消的 spawn 会在下一个存活检查处停下、不写状态，
+  取锁之后才落下的取消会释放锁且不运行临界区（#305）；`upgrade:profile` 对外部依赖漂移用
+  `--fix-lockfile` 只恢复一次，pnpm 拒绝某个版本时打印确切的 `minimumReleaseAgeExclude` 行（#308）。
 - **2.9.14 → 2.9.15 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   工具数仍为 23，不需要任何配置或状态迁移。升级后的 state 可能新增可选的回执字段（`id`、`missionId`、
   `commit`、`recordedAt`）与 `tasks[].status: "in_progress"`；两者都是增量可选，2.9.15 之前写下的状态可直接
@@ -169,9 +178,9 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     `legacySnapshots`/`legacyMaps` 保持不透明，schema 版本未变。
   - **每次 Tower 调用都会声明超时并响应取消。** 每个工具声明 `ToolDefinition.timeoutMs`，预算由你
     配置的 `merge`/`tests`/`spawn` 窗口加上该路径实际持有的锁推导；中止调用会返回目录化的
-    `cancelled`（可重试），并给出当时所处的相位。被取消的 `tower_merge` 只在合并子进程被杀时附带
+    `cancelled`（可重试），并给出当时所处的相位。被取消的 `tower_merge` 只在合并子进程被杀（`phase:'git'`）时附带
     落地事实（`mergeLanded` 与 tip）；在 git 互斥锁或 state 锁等待中被取消只报告相位。在相位边界
-    观察到的中止不写入任何东西；若中止落在取锁之后、临界区回调之前，回调仍会执行（F154 条目 3）。
+    观察到的中止不写入任何东西；若中止落在取锁之后、临界区回调之前，锁会被释放、回调不会执行，也不会写入任何东西（#305）。
   - **外层天花板按工具逐个声明。** 每个值是该工具最长路径的内部预算再加 60 秒余量，不是第二个旋钮；
     真正的预算仍由上面的配置窗口决定，声明只约束 Host 的超时策略——因此被停止的调用由 Host 报
     `TOOL_TIMEOUT`，不会留下写了一半的结果。

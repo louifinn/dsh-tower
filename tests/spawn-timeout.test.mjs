@@ -614,7 +614,9 @@ test('#305: a cancelled queue turn keeps its slot until the abandoned turn settl
   // the abandoned operation still runs. The old code decremented in
   // `abandonQueueWait()` and again in the finalizer, so depth read 0 (and a
   // retry overlapped) before the operation settled.
-  const key = `seam-${Date.now()}-${Math.random()}`
+  // Deterministic per-test key: the test-input guard rejects Math.random()
+  // here, and a single test needs uniqueness only against its neighbours.
+  const key = 'seam-305-cancelled-queue-slot'
   /** @type {() => void} */
   let releaseHolder = () => {}
   const holder = enqueueSpawn(key, () => new Promise((resolve) => { releaseHolder = resolve }), { timeoutMs: 60000 })

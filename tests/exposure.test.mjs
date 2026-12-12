@@ -404,9 +404,10 @@ test('per-profile byte baseline: measurement is deterministic and the gate catch
   // (+170) and its budget sentence (+14): 27,590 B. The 2026-12-12 wave moves it
   // twice more: #310 advertises tower_mission's optional record_check object
   // (+1,596 advertised schema bytes) and #268 advertises its task_start/task_stop
-  // fields (+884), so the active rung is 31,217 B; both carry a dated ADR 0004
-  // decision in scripts/surface-baseline.json.
-  assert.deepEqual(first['host:active'], { tools: 15, bytes: 31217 })
+  // fields (+884), so the active rung is 31,217 B; #319 then rewrites
+  // tower_interrupt's description (+6) and the rung is 31,223 B. Every growth
+  // carries a dated ADR 0004 decision in scripts/surface-baseline.json.
+  assert.deepEqual(first['host:active'], { tools: 15, bytes: 31223 })
   const hostNames = hostAdmittedNames(surface)
   assert.equal(hostNames.length, 15)
   assert.equal(hostNames.includes('tower_complete'), false, 'role tools never enter the host ladder')

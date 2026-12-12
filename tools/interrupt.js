@@ -65,7 +65,7 @@ export function registerInterruptTool(ctx, deps) {
   define(ctx, {
     name: 'tower_interrupt',
     description:
-      'Interrupt one running tower roster agent (worker or reviewer) and record it as interrupted in the roster. Only the tower may interrupt. Idempotent: an agent that is not running returns interrupted:false. Use it before takeover after a runaway worker, or to stop work that is no longer wanted.',
+      'Interrupt one running tower roster agent and record it. Only the tower may interrupt. A settled stop returns interrupted:true, an unsettled one returns pending:true with a receipt, and a catalog-gone row retires as retired:true. Use before takeover after a runaway worker, or to stop unwanted work.',
     parameters: InterruptInput,
     aliases: { agentId: ['agent_id'] },
     output: output(SCHEMAS.interrupt),

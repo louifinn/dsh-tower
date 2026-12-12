@@ -741,7 +741,7 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 31217
+        "bytes": 31223
       },
       "preset:worker": {
         "tools": 6,
@@ -900,6 +900,11 @@
         "date": "2026-12-12",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#268: tower_mission advertises the optional task_start/task_stop fields (+884 advertised schema bytes) — the task-in-progress position is persisted in the task list, so the state schema stays v5 and no tool, config-key, section or component count moves. Every profile that mounts tower_mission grows: host:active becomes 15 tools / 31,217 B (was 30,333), preset:worker 6 / 18,723 B (was 17,839), preset:survey and preset:survey-sandbox 5 / 17,538 B each (was 16,654). Mode-off, idle and the reviewer preset do not mount it and are unchanged; the all-on build surface becomes 41,033 B (was 40,149 B)."
+      },
+      {
+        "date": "2026-12-12",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#319: tower_interrupt's description stops calling a not-running agent an idempotent no-op and names the three outcomes — a settled stop (interrupted:true), an unsettled one (pending:true with a receipt), and a catalog-gone row retired in the same call (retired:true). host:active is the only advertised profile that mounts tower_interrupt: it becomes 15 tools / 31,223 B (was 31,217, +6 description bytes). Mode-off, idle, the worker/reviewer/survey presets and every tool count are unchanged; tower_interrupt was already advertised, so no tool row moves."
       }
     ]
   }
