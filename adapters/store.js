@@ -660,15 +660,15 @@ export async function withLock(paths, fn, options = {}) {
   HELD_STATE_LOCKS.set(paths, heldState)
   let failure = null
   try {
-    // #305/F154 item 3: a cancellation that lands after the lock was acquired
-    // releases it and runs no critical section. The wait loops alone left this
-    // window uncovered, so the callback ran for a caller already told `cancelled`.
-    if ((options.signal ?? inherited)?.aborted === true) throw cancelledAfterLockError(options.signal ?? inherited, cancelled)
     // Capture the base document under the lock, before the mutation loads it:
     // the first write may replace exactly these bytes. A mutation that loads a
     // document nobody replaced since this read is the only one allowed to
     // publish, which is the lost-update fence across processes (#F24).
     heldState.baseRaw = await readStateBytes(paths)
+    // #305/R301: the guard has to be the last thing before the callback. A cancel
+    // that lands during the base read above would otherwise still run the
+    // mutation for a caller already told `cancelled` — the window this covers.
+    if ((options.signal ?? inherited)?.aborted === true) throw cancelledAfterLockError(options.signal ?? inherited, cancelled)
     return await fn(paths, { token })
   } catch (error) {
     failure = error
