@@ -537,6 +537,26 @@ test('#315: a first read that finds no state answers unknown at once, without re
   }
 })
 
+test('#315 R298: a first-read ENOENT is terminal too, not a retried condition', async () => {
+  const { root, repo, tower } = await seeded()
+  try {
+    // F118: load() checks for the file and then reads it, so a state file that
+    // disappears in between throws a raw ENOENT instead of not-initialized. The
+    // two mean the same thing to a waiting caller: there is no state to observe.
+    const missing = Object.assign(new Error("ENOENT: no such file or directory, open 'state.json'"), { code: 'ENOENT' })
+    const broken = flakyLoad(tower, Number.POSITIVE_INFINITY, missing)
+    const started = Date.now()
+    const result = await waitToolFor(broken).execute({ repoRoot: repo, missionId: 'M1', timeoutMs: 5000 }, towerExec)
+    const elapsed = Date.now() - started
+    assert.equal(result.status, 'unknown')
+    assert.equal(result.attempts, 1, 'a vanished state file is terminal on the very first read')
+    assert.equal(broken.calls, 1, 'the wait did not retry the first ENOENT read')
+    assert.match(result.lastReason, /not initialized/i)
+    assert.ok(elapsed < 1000, `the terminal answer came back immediately (${elapsed}ms)`)
+  } finally {
+    removeTemp(root)
+  }
+})
 test('unreadable state fails closed before the handler instead of masquerading as timeout', async () => {
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()

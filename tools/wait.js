@@ -140,7 +140,10 @@ export function registerWaitTool(ctx, deps) {
         reads += 1
         if (!state) {
           // A single failed read is not an answer; only a deadline is (#315).
-          if (code === 'not-initialized' && reads === 1) {
+          // F118: a state file that disappears between load()'s existence check
+          // and its read surfaces as a raw ENOENT, so the first read treats both
+          // codes as the same terminal condition — waiting cannot create state.
+          if ((code === 'not-initialized' || code === 'ENOENT') && reads === 1) {
             return { status: 'unknown', waitedMs: waitedMs(), target, reason, attempts: 1, lastReason: reason }
           }
           failedReads += 1
