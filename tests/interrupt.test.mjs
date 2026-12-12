@@ -16,6 +16,7 @@ import { registerTowerTools } from '../host/tool-registry.js'
 import { Tower } from '../host/tower.js'
 import { configureRuntime } from '../host/config.js'
 import { SEND_DELIVERY_DEADLINE_MS } from '../tools/send.js'
+import { INTERRUPT_WORK_DEADLINE_MS } from '../tools/interrupt.js'
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -286,6 +287,11 @@ test('#287/R248 tower_interrupt: quiet delivers the stop without writing the int
     )
     const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
     assert.ok(activity.some((line) => line.text.includes('turn interrupted (unconfirmed)')))
+    const requestedRows = activity.filter((line) => line.type === 'interrupt.requested')
+    assert.equal(requestedRows.length, 1, 'one stop request is recorded before any wait')
+    assert.equal(requestedRows[0].name, name)
+    assert.equal(requestedRows[0].reason, 'quiet stop')
+    assert.equal(requestedRows[0].actor, 'tower')
   } finally {
     removeTemp(root)
   }
@@ -317,11 +323,123 @@ test('tower_interrupt: interrupts the running child, records the roster and is i
     const status = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo })
     assert.ok(status.activity.some((line) => /interrupted: runaway loop/.test(line.text ?? '')))
 
+    const tower = await Tower.open(repo)
+    const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 30)
+    const requestedRows = activity.filter((line) => line.type === 'interrupt.requested')
+    assert.equal(requestedRows.length, 1, 'the request is evidence before the stop lands')
+    // The row is written before the first wait, so a name-addressed call has no
+    // agentId yet; the roster name is the target it can state.
+    assert.equal(requestedRows[0].agentId, null)
+    assert.equal(requestedRows[0].name, name)
+    assert.equal(requestedRows[0].reason, 'runaway loop')
+    assert.equal(requestedRows[0].actor, 'tower')
+
     // Second call: the child is no longer running, so nothing is interrupted.
     const second = await call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'again' })
     assert.equal(second.interrupted, false)
     assert.match(second.reason, /not running/)
     assert.equal(subagents.interrupts.length, 1, 'an idle agent must not be interrupted twice')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#319 tower_interrupt: a stop that never answers returns pending inside the budget with evidence', async (t) => {
+  const { root, repo } = seedRepo()
+  const { tools, subagents } = makeCtx()
+  const { Tower: InjectedTower } = await import('../app/tower.js')
+  const originalRecord = InjectedTower.prototype.recordInterrupt
+  const release = deferred()
+  InjectedTower.prototype.recordInterrupt = async () => {
+    await release.promise
+    return null
+  }
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    // A row recorded directly stays active; the fake catalog reports it running
+    // so the call takes the live path and hangs only on the state write.
+    subagents.running.add(childId)
+    // The budget clock is mocked only around the call: spawn timers are real.
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const pending = call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'stuck child' })
+    // Wait on real turns until the stop is delivered; the mocked clock has not
+    // advanced, so the state write cannot have finished.
+    const until = Date.now() + 10_000
+    while (subagents.interrupts.length === 0 && Date.now() < until) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    assert.equal(subagents.interrupts.length, 1, 'the stop is delivered before the hung write')
+    t.mock.timers.tick(INTERRUPT_WORK_DEADLINE_MS)
+    const receipt = await settleWithin(pending, 5_000, 'the pending interrupt receipt')
+
+    assert.equal(receipt.ok, false)
+    assert.equal(receipt.pending, true)
+    assert.equal(receipt.interrupted, false)
+    assert.equal(receipt.requested, true, 'the receipt says the stop was already delivered')
+    assert.match(receipt.reason, new RegExp(`did not settle inside its ${INTERRUPT_WORK_DEADLINE_MS} ms work window`))
+    assert.equal(receipt.details.phase, 'record')
+    assert.match(receipt.nextAction, /stop was delivered/)
+    // The hung write is the one that would have terminalised the row: it is still
+    // active, and the caller is told to retry instead of being handed a timeout.
+    const tower = await Tower.open(repo)
+    assert.equal((await tower.load()).roster.find((row) => row.agentId === childId).state, 'active')
+    const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
+    const requestedRows = activity.filter((line) => line.type === 'interrupt.requested')
+    assert.equal(requestedRows.length, 1, 'exactly one evidence row was written before the wait')
+    // The request was addressed by roster name, which is the target the row names.
+    assert.equal(requestedRows[0].name, name)
+    assert.match(requestedRows[0].text, /interrupt requested for worker-m1/)
+    assert.equal(requestedRows[0].reason, 'stuck child')
+    assert.equal(requestedRows[0].actor, 'tower')
+  } finally {
+    release.resolve()
+    InjectedTower.prototype.recordInterrupt = originalRecord
+    t.mock.timers.reset()
+    removeTemp(root)
+  }
+})
+
+test('#319 tower_interrupt: a catalog-gone row is retired instead of left active', async () => {
+  const { root, repo } = seedRepo()
+  const { tools, subagents } = makeCtx()
+  try {
+    const { name, childId } = await rosterWorker(repo, tools)
+    // A present-but-inactive descendant is authoritative evidence of absence
+    // (#241/F73): the parent answered and that agent is no longer running.
+    subagents.known.add(childId)
+    const before = await Tower.open(repo)
+    const revision = (await before.load()).revision
+
+    const receipt = await call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'already dead' })
+    assert.equal(receipt.ok, true)
+    assert.equal(receipt.interrupted, false)
+    assert.equal(receipt.retired, true)
+    assert.equal(receipt.entry.state, 'retired')
+    assert.equal(receipt.liveness.verdict, 'gone')
+
+    const tower = await Tower.open(repo)
+    const state = await tower.load()
+    assert.equal(state.revision, revision + 1, 'one state write retired the row')
+    const row = state.roster.find((entry) => entry.agentId === childId)
+    assert.equal(row.state, 'retired')
+    assert.equal(typeof row.retiredAt, 'number')
+    assert.equal('stalled' in row, false)
+    assert.equal('stalledAt' in row, false)
+    const roster = await call(tools, 'tower_inspect', { view: 'roster', repoRoot: repo })
+    const inspected = roster.roster.find((entry) => entry.agentId === childId)
+    assert.equal(inspected.state, 'retired')
+    assert.ok(!inspected.stalled, 'no stale flag is left behind')
+    assert.ok(!inspected.stopping, 'no stopping residue is left behind')
+    const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
+    assert.equal(activity.filter((line) => line.type === 'interrupt.requested').length, 1)
+    assert.equal(activity.filter((line) => line.type === 'adopt' && line.text === `retired ${childId}`).length, 1)
+
+    // A second call is idempotent: the row is already retired, so no write.
+    const second = await call(tools, 'tower_interrupt', { repoRoot: repo, to: name, reason: 'again' })
+    assert.equal(second.interrupted, false)
+    assert.equal(second.retired, false)
+    assert.equal(second.entry.state, 'retired')
+    assert.equal((await tower.load()).revision, revision + 1, 'a retired row is not rewritten')
   } finally {
     removeTemp(root)
   }

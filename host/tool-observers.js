@@ -16,6 +16,7 @@ import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapte
 import { fsp } from '../adapters/store-fs.js'
 import { callContext, withCallContext } from '../adapters/call-context.js'
 import { componentEnabled, disabledReason } from './capability-registry.js'
+import { recordInterruptRequest, retireGoneEntry } from '../app/attempts.js'
 import {
   OBSERVATION_DEADLINE_MS,
   OBSERVE_DEADLINE_MS,
@@ -669,6 +670,9 @@ export async function interruptRosterAgent(ctx, tower, exec, input) {
   if (!subagents || typeof subagents.interrupt !== 'function') {
     throw new TowerToolError('spawn-unavailable', 'subagents service is unavailable; cannot interrupt')
   }
+  // #319: the request is evidence before any wait; a tool that already wrote it
+  // passes requested:true so one call writes exactly one interrupt.requested row.
+  if (!input.requested) await recordInterruptRequest(tower, { to: input.to, agentId: input.agentId, reason: input.reason, actor: exec?.agent?.id ?? null })
   const view = await tower.rosterView()
   const entry = view.roster.find(
     (row) =>
@@ -679,20 +683,29 @@ export async function interruptRosterAgent(ctx, tower, exec, input) {
   // #245: the catalog read is a blocking phase. The caller's signal decides how
   // long it may run; a stale read must not be followed by an interrupt write.
   const cancelled = { tool: 'tower_interrupt', phase: 'catalog', startedAt }
-  let observed
-  try {
-    observed = await observeActivity(ctx, tower, { signal: exec?.signal })
-  } catch (error) {
-    if (isCancelled(exec?.signal)) throw cancelledError({ ...cancelled, reason: error })
-    throw asCancelled(error, cancelled)
+  let observed = input.observation
+  if (!observed) {
+    try {
+      // #319: this phase is bounded by the time left, never by the whole budget.
+      const budgetMs = input.deadline ? Math.max(1, input.deadline - Date.now()) : undefined
+      observed = await observeActivity(ctx, tower, { signal: exec?.signal, budgetMs })
+    } catch (error) {
+      if (isCancelled(exec?.signal)) throw cancelledError({ ...cancelled, reason: error })
+      throw asCancelled(error, cancelled)
+    }
   }
   const { activity } = observed
   assertNotCancelled(exec?.signal, cancelled)
   const previousActivity = activity[entry.agentId] ?? ROSTER_ACTIVITY.unknown
   if (!isRunningActivity(previousActivity)) {
-    return { interrupted: false, reason: `agent is ${previousActivity}, not running`, entry }
+    // #319: a catalog-dead row must not stay active; retirement is the adopt
+    // path's own state write, so reuse it instead of leaving the row behind.
+    const retired = await retireGoneEntry(tower, entry)
+    const receipt = { interrupted: false, requested: false, retired: retired.retired, entry: retired.entry ?? entry }
+    return { ...receipt, reason: `agent is ${previousActivity}, not running` }
   }
   subagents.interrupt(entry.agentId, { kind: 'ancestor', agent: exec.agent })
+  input.onRequested?.() // #319: the stop is delivered; the outer race may now answer requested:true
   const updated = await tower.recordInterrupt({
     agentId: entry.agentId,
     name: entry.name,
