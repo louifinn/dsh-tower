@@ -8,7 +8,9 @@
 // Run with: node --test tests/observe-bounded.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { withCallContext } from '../adapters/call-context.js'
 import { observeTimeoutError } from '../app/spawn-prechecks.js'
+import { spawnObservationMs } from '../host/tool-deadline.js'
 import {
   beginObservationTick,
   catalogObservationCheck,
@@ -148,6 +150,77 @@ test('#239 observeActivity honours an explicit whole-run budgetMs for tests', as
   assert.ok(Date.now() - started < 2000)
   assert.equal(observed.budgetMs, 150)
   assert.equal(observed.unfinished[0].parent, 'parent-a')
+})
+
+test('#316 observeActivity bounds one read by an explicit perParentMs, not the reader default', async () => {
+  const started = Date.now()
+  const observed = await observeActivity(hangingCtx(), catalogTower(['parent-a']), {
+    parents: ['parent-a'],
+    perParentMs: 60,
+    budgetMs: 150,
+  })
+  const wall = Date.now() - started
+  assert.ok(wall < 2000, `returned in ${wall}ms, not the reader's 20000ms per-parent default`)
+  assert.equal(observed.perParentMs, 60, 'the forwarded per-parent bound is the one the read used')
+  assert.equal(observed.deadlineMs, 60, 'the legacy deadlineMs term reports the per-parent bound')
+  assert.equal(observed.budgetMs, 150, 'the whole-run budget stays the caller\'s')
+  assert.equal(observed.timedOut, 1)
+  assert.deepEqual(
+    observed.unfinished.map((row) => [row.parent, row.reason]),
+    [['parent-a', 'deadline']],
+  )
+})
+
+test('#316 the spawn tool\'s own read inherits the configured pre-flight budget', async () => {
+  const tower = { ...catalogTower(['parent-a']), config: { spawn: { preflightTimeoutMs: 400 } } }
+  const started = Date.now()
+  const observed = await withCallContext({ tool: 'tower_spawn' }, () =>
+    observeActivity(hangingCtx(), tower, { parents: ['parent-a'] }),
+  )
+  const wall = Date.now() - started
+  assert.ok(wall < 3000, `returned in ${wall}ms, not the reader's 20000ms per-parent default`)
+  assert.equal(observed.perParentMs, 400, 'the ambient tower_spawn frame derived the share')
+  assert.equal(observed.budgetMs, 400)
+  assert.equal(observed.timedOut, 1)
+})
+
+test('#316 spawnObservationMs keeps one headroom term inside the pre-flight budget', () => {
+  assert.equal(
+    spawnObservationMs({ spawn: { preflightTimeoutMs: 180000 } }),
+    120000,
+    'the default budget leaves the deadline-table headroom for the phases after the read',
+  )
+  assert.equal(spawnObservationMs(undefined), 120000, 'no config means the schema default budget')
+  assert.equal(
+    spawnObservationMs({ spawn: { preflightTimeoutMs: 60000 } }),
+    20000,
+    'a budget at the headroom keeps the documented per-parent window',
+  )
+  assert.equal(spawnObservationMs({ spawn: { preflightTimeoutMs: 400 } }), 400, 'a test-sized budget stays test-sized')
+  assert.equal(
+    spawnObservationMs({ spawn: { preflightTimeoutMs: 900000 } }),
+    540000,
+    'the config cap applies before the share is taken',
+  )
+})
+
+test('#316 the observe-timeout refusal names the pre-flight budget and the knob', () => {
+  const error = observeTimeoutError(
+    { timedOut: 1, parents: 1, deadlineMs: 120000, unfinished: [{ parent: 'parent-a', reason: 'deadline' }] },
+    180000,
+  )
+  assert.equal(error.code, 'spawn-unavailable')
+  assert.match(error.message, /subagent catalog read for 1 parent session\(s\)/)
+  assert.match(error.message, /spawn preflight budget/)
+  assert.match(error.message, /spawn\.preflightTimeoutMs = 180000ms/)
+  assert.match(error.message, /phase observe/)
+  assert.match(error.message, /subagents\.listDescendants/)
+  assert.match(error.message, /bounded to 120000ms/, 'the window the read actually got is named')
+  assert.match(error.message, /retry the spawn/)
+  assert.match(error.message, /raise spawn\.preflightTimeoutMs/)
+  assert.equal(error.details.budgetMs, 180000)
+  assert.equal(error.details.reason, 'observe-timeout')
+  assert.equal(error.details.observation.unfinished[0].parent, 'parent-a')
 })
 
 test('#239 observationSummary is null only when every parent answered', async () => {

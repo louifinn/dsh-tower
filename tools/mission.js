@@ -1,4 +1,5 @@
 // tower_mission: mission lifecycle updates.
+import { recordCheckRun } from '../app/recording.js'
 import { TowerToolError } from '../domain/errors.js'
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { MissionInput } from '../domain/contracts/tool-inputs/index.js'
@@ -8,6 +9,23 @@ import {
   missionBatchSummary,
   missionUpdateSummary,
 } from '../domain/summary.js'
+
+/**
+ * #268: `task_start`/`task_stop` touch the task list, but the shared change
+ * vocabulary in domain/summary.js predates them. Extend its token here, in the
+ * same order the summary renders, rather than editing that shared module.
+ * @param {any} args
+ * @returns {string[]}
+ */
+const MISSION_CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes']
+function missionChanged(args) {
+  const tokens = changedTokens(args)
+  if (args.task_start === undefined && args.task_stop === undefined) return tokens
+  if (tokens.includes('tasks')) return tokens
+  const index = tokens.findIndex((token) => MISSION_CHANGE_ORDER.indexOf(token) > MISSION_CHANGE_ORDER.indexOf('tasks'))
+  if (index === -1) return [...tokens, 'tasks']
+  return [...tokens.slice(0, index), 'tasks', ...tokens.slice(index)]
+}
 
 /**
  * @param {any} ctx
@@ -30,7 +48,7 @@ export function registerMissionTool(ctx, deps) {
       // #290: the default reply is the compact summary; `full:true` opts into
       // the mission objects this tool returned before the split.
       const full = args.full === true
-      const changed = changedTokens(args)
+      const changed = missionChanged(args)
       // #159 D3: acceptance is the one update that must pass through the human
       // approval channel before it may touch state. The ask resolves the tip,
       // shows the deliverables, and only a human selection of the accept
@@ -82,6 +100,39 @@ export function registerMissionTool(ctx, deps) {
         }
         accept = { tip: decision.tip, note: args.accept_note }
       }
+      // #310: a run performed outside Tower (a hand gate, a CI job) binds the
+      // check's evidence to a commit. State lives on the mission (checkRuns), so
+      // this path writes through the recording use case instead of tower.mission.
+      if (args.record_check !== undefined) {
+        if (args.missions !== undefined || args.ids !== undefined) {
+          throw new TowerToolError('invalid-argument', 'tower_mission record_check is only available on the single-mission form; it records one outside run for one declared check')
+        }
+        const missionId = typeof args.id === 'string' ? args.id.trim() : ''
+        if (missionId.length === 0) {
+          throw new TowerToolError('invalid-argument', 'tower_mission record_check requires id: pass the mission whose completion report declared the check')
+        }
+        if (changed.length > 0) {
+          throw new TowerToolError('invalid-argument', `tower_mission record_check cannot be combined with other updates (${changed.join(', ')}); record the outside run in its own call`)
+        }
+        const recorded = await recordCheckRun(tower, { missionId, record: args.record_check })
+        const detail = recorded.resolution
+        const payload = {
+          revision: recorded.revision,
+          mission: fullMission(recorded.mission),
+          changed: ['record_check'],
+          record_check: {
+            name: recorded.checkRun.name,
+            ok: recorded.checkRun.ok,
+            commit: recorded.checkRun.commit,
+            resolution: detail ? detail.resolution : null,
+            state: detail ? detail.state : null,
+          },
+        }
+        if (full) return payload
+        const summaryOut = missionUpdateSummary(payload, ['record_check'])
+        summaryOut.record_check = payload.record_check
+        return summaryOut
+      }
       const result = await tower.mission({
         actor,
         id: args.id,
@@ -93,6 +144,8 @@ export function registerMissionTool(ctx, deps) {
         task_drop: args.task_drop,
         task_drop_reason: args.task_drop_reason,
         task_add: args.task_add,
+        task_start: args.task_start,
+        task_stop: args.task_stop,
         scope: args.scope,
         allowMissingScope: args.allowMissingScope,
         deferred: args.deferred,
@@ -112,9 +165,9 @@ export function registerMissionTool(ctx, deps) {
         /** @type {Map<string, string[]>} */
         const byId = new Map()
         if (Array.isArray(args.missions)) {
-          for (const item of args.missions) byId.set(item.id, changedTokens({ ...args, ...item }))
+          for (const item of args.missions) byId.set(item.id, missionChanged({ ...args, ...item }))
         }
-        const shared = changedTokens(args)
+        const shared = missionChanged(args)
         return missionBatchSummary(result, (id) => byId.get(id) ?? shared)
       }
       return missionUpdateSummary(result, changed)

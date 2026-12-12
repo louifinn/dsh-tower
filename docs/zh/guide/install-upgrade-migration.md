@@ -53,6 +53,13 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.9.14 → 2.9.15 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
+  工具数仍为 23，不需要任何配置或状态迁移。升级后的 state 可能新增可选的回执字段（`id`、`missionId`、
+  `commit`、`recordedAt`）与 `tasks[].status: "in_progress"`；两者都是增量可选，2.9.15 之前写下的状态可直接
+  加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，需要重启（或重装插件）才能加载新 bundle。
+  脚本可能观察到的三处行为变化：退出码为 0 但没有打印测试摘要的测试类运行现在是 `inconclusive`
+  而不是 `passed`（#320）；有任务处于 `in_progress` 时 `tower_complete` 以新的 `tasks-in-progress`
+  门禁阻塞项拒绝（#268）；preflight 把每个已声明的检查解析到 mission 的 tip，旧提交上的回执不再佐证它（#310）。
 - **2.9.13 → 2.9.14 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   不需要任何配置或状态迁移。升级后的 state 可能新增可选的尝试字段（`at`、`resumable`、`remedy`、
   `partialOutputRef`）与 `mission.rebase.conflict`；它们都是增量可选字段，2.9.14 之前写下的状态可直接

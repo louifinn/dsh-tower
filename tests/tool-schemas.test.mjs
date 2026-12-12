@@ -145,6 +145,10 @@ test('every tool output satisfies its declared schema across a full mission', as
     // #290: task bodies are the `full:true` reply; the default is a summary.
     const appended = await call('tower_mission', { repoRoot: repo, missionId, taskAdd: ['schema-added'], full: true })
     assert.deepEqual(appended.mission.tasks.at(-1), { text: 'schema-added', status: 'open' })
+    // #268: the persisted position round-trips through the real tool and its
+    // output schema (the default summary still renders the task list once).
+    await call('tower_mission', { repoRoot: repo, missionId, task_start: 'write it' })
+    await call('tower_mission', { repoRoot: repo, missionId, task_stop: 'write it' })
     await call('tower_mission', { repoRoot: repo, missionId, taskDone: 'schema-added' })
     await call('tower_mission', { repoRoot: repo, missionId, taskDone: 'write it' })
     await call('tower_mission', { repoRoot: repo, id: ` ${missionId} `, taskDone: 'commit it' })
@@ -509,6 +513,35 @@ test('tower_review advertises the non-blocking notes channel (#221)', () => {
   assert.equal(mission.properties.fold_notes.type, 'boolean')
   assert.match(mission.properties.fold_notes.description, /Tower only/)
   assert.equal(mission.required, undefined)
+})
+
+// #314: a verdict's findings is one markdown string, never an array. The
+// description has to say so, because the published contract is the only place
+// a caller can learn the shape before the domain refuses a comma-joined
+// run-on. checks stays the optional array of non-empty strings.
+test('tower_review advertises one markdown findings string and refuses arrays (#314)', () => {
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  const review = tools.get('tower_review').parameters
+  const findings = review.properties.findings
+  assert.equal(findings.type, 'string')
+  assert.match(findings.description, /one markdown string/i)
+  assert.match(findings.description, /array is refused/i)
+  assert.match(findings.description, /comma-joined run-on verdict/)
+  assert.match(findings.description, /#314/)
+  // The refusal is a wording fact only: no second findings field, no new key.
+  assert.deepEqual(Object.keys(review.properties).sort(), [
+    'breakGlassReason',
+    'checks',
+    'decision',
+    'findings',
+    'merge',
+    'missionId',
+    'notes',
+    'status',
+  ])
+  assert.equal(review.properties.checks.type, 'array')
+  assert.equal(review.properties.checks.items.type, 'string')
 })
 
 // #230: 2.9.7 sent `task_add` to `tower_plan` (which never declared it), the

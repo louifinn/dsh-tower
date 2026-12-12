@@ -4,6 +4,53 @@
 
 ## 未发布（Unreleased）
 
+## 2.9.15（2026-12-12）
+
+### 新增
+
+- **检查回执绑定提交（#310）**：`tower_test` 的回执带上 `{id, missionId, commit}`；`tower_mission` 新增
+  `record_check`，用于记录在 Tower 之外跑过的检查（手工门禁、CI）。preflight 对每个声明过的检查给出四种
+  判定之一——`passed at <sha>`、`failed at <sha>`（未绑定提交的旧回执只写 `failed`）、`no recorded run`、
+  `no recorded run at <tip>`：旧 tip 的回执
+  不再算通过，rebase 移动 tip 后警告会如实回来。仍只作提示，`checks-unverified` 绝不阻塞合并。
+- **一个任务可以处于进行中（#268）**：`tower_mission` 新增 `task_start` / `task_stop`，每个 mission 最多
+  一个 `in_progress` 任务；重复开始会被拒绝并点名正在运行的任务与两条出路，`task_done` 可以结束它；
+  暂停或放弃在同一次 state 写入里把它退回 `open`。`tower_complete` 遇到运行中的任务以新的
+  `tasks-in-progress` 门禁阻塞项拒绝，直接 `tower_mission({status:'completed'})` 同样被拒。
+  `tower_inspect` 派生 `execution: executing|idle` 与 `taskInProgress`；没有新增生命周期状态，
+  `SCHEMA_VERSION` 仍为 5。
+- **聚合闸门每次完整 preflight 记一行（#294）**：`tower_inspect` 的完整 preflight 追加一条
+  `gate.aggregate` 活动行，记录 mission、被判定的 tip、声明检查数、在该 tip 被证实的数量与比较基；
+  doctor 增加一行只读提示，三种状态：`aggregate: last full gate passed at <sha>; N mission(s) merged since`、
+  `aggregate: last full gate completed with blockers at <sha>; N mission(s) merged since`，以及无记录时的
+  `aggregate: no recorded full gate`。它不阻塞任何合并，`partial` 结果不写行。
+
+### 变更
+
+- **阻塞项注册表变为 39 条（31 条 gate、6 条 merge、3 条 rebase）**：新增 `tasks-in-progress`；
+  `docs/reference/blockers.md` 与中文镜像由生成器重生成，README、架构总览与两份工具参考里的实时计数同步。
+- **广告表面的字节数上升**：`record_check` 与 `task_start`/`task_stop` 是既有工具上的可选字段，
+  工具数仍是 23；`profiles.tower` 26,395 B、`profiles.worker` 16,753 B、`profiles.reviewer` 7,864 B、
+  `host:active` 31,217 B、`preset:worker` 18,723 B、全开构建 41,033 B，均带 2026-12-12 的 ADR 0004
+  决策记录。
+
+### 修复
+
+- **子代理预检的目录读取用它自己的预算（#316）**：观察阶段不再被固定的 20 秒读取常量卡住，份额改为
+  `max(min(20 秒, 预算), 预算 − 60 秒)`：默认 180 秒预算给 120 秒，预算不高于 20 秒时给预算本身，
+  两者之间给 20 秒；拒绝文案同时点名预算与可以调高的键 `spawn.preflightTimeoutMs`。
+- **结论里的 findings 是一个字符串，越界即拒（#314）**：数组、数字、对象在写入前被拒绝并说明理由；
+  `decision` 与 `checks` 同样校验。已存的逗号拼接记录仍按散文读取，旧记录不会变成逐字符的列表。
+- **没有测试摘要的一次运行是 `inconclusive`，不是 `passed`（#320）**：`executed` 未知时按未证实处理
+  （`executed === 0` 仍保留 #279 的理由），并在 Electron 宿主上给 `node --test`、shard 与 `tsc`
+  子进程带上 `ELECTRON_RUN_AS_NODE=1`，不让它们启动第二个应用实例。
+
+### 升级
+
+patch 版本，无需迁移：state schema 仍为 5，63 个配置键，23 个工具。持久状态是增量可选的
+（回执字段、`tasks[].status: "in_progress"`），新阻塞码 `tasks-in-progress` 进入注册表。
+`npm run upgrade:profile -- --profile <profile> --version 2.9.15` 打印步骤，加 `--apply` 备份、安装并校验版本。
+
 ## 2.9.14（2026-12-11）
 
 ### 新增

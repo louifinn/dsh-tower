@@ -176,6 +176,7 @@ domain/missions/findings.js
 domain/missions/lifecycle.js
 domain/missions/plan.js
 domain/missions/review.js
+domain/missions/tasks.js
 domain/planning.js
 domain/read/enrichedMissions.js
 domain/read/missionContext.js

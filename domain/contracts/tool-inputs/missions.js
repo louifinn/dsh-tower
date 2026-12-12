@@ -47,6 +47,8 @@ const missionFields = {
   task_drop: Type.Optional(Type.String({ description: 'Mark the first open task containing this text as dropped.' })),
   task_drop_reason: Type.Optional(Type.String({ description: 'Required with task_drop: why the task is dropped.' })),
   task_add: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 20, description: 'Append 1–20 non-empty task strings (max 200 characters) at the task-list tail as open tasks; refused on completed, merged, or abandoned missions.' })),
+  task_start: Type.Optional(Type.String({ description: 'Start the first task containing this text (open -> in_progress). At most one task per mission is in progress: a second start is refused naming the running task. Finish it with task_done, or task_stop it back to open.' })),
+  task_stop: Type.Optional(Type.String({ description: 'Return the in-progress task to open; the text must match that task (first task containing it). Refused when no task is in progress.' })),
   scope: Type.Optional(Type.Array(Type.String(), { description: 'Tower only: replacement scope globs. A planned mission edits its fence and keeps planned-edit order; an active or completed one widens and starts; bumps scopeGeneration.' })),
   allowMissingScope: Type.Optional(Type.Boolean({ description: 'With scope: accept entries matching no tracked file yet, for paths this mission will create; recorded as one scope.unverified activity entry, not stored on the mission.' })),
   deferred: Type.Optional(Type.Boolean({ description: 'Tower only: step a planned or active mission that owns paths (build or artifact) out of the overlap check; pass false to rejoin. It never blocks another mission from widening.' })),
@@ -58,6 +60,15 @@ const missionFields = {
   pause_cause: Type.Optional(enumOf(PAUSE_CAUSES, { description: 'With status=paused: why the mission was paused (default user).' })),
   authorization: Type.Optional(Type.String({ description: 'Authorization reference recorded when resuming a user-paused mission.' })),
   fold_notes: Type.Optional(Type.Boolean({ description: 'Tower only, single form: fold this mission\'s open review notes into its task list as done history and mark them folded, in the same revision bump. Never blocks or reopens the mission; notes of another mission are refused.' })),
+  // #310: bind a check's evidence to a commit without re-running it in Tower —
+  // a hand gate, a CI job. The name must already be declared by the completion
+  // report, so an outside run can only corroborate a claim, never invent one.
+  record_check: Type.Optional(Type.Object({
+    name: Type.String({ minLength: 1, description: 'Declared completion-check name (one the completion report already claimed); an undeclared name is refused.' }),
+    ok: Type.Boolean({ description: 'Whether the outside run passed.' }),
+    commit: Type.Optional(Type.String({ description: 'Full 40-character lowercase sha the check ran on; defaults to the mission branch tip. A run recorded at an older commit never passes the moved tip.' })),
+    detail: Type.Optional(Type.String({ maxLength: 4000, description: 'Optional evidence line (the CI job id, the hand-gate note).' })),
+  }, { additionalProperties: false, description: 'Single form only: record a check run performed outside Tower against a commit; a name the completion report never declared is refused.' })),
 }
 
 const acceptanceFields = {
@@ -145,7 +156,10 @@ export const ReviewInput = Type.Object({
   missionId: Type.Optional(Type.String({ description: 'Mission id, e.g. M1 (canonical; alias: id).' })),
   status: Type.String({ description: 'Verdict: "clean", or "p1-Nitems" / "p2-Nitems" with the number of findings at that priority.' }),
   merge: enumOf(MERGE_VERDICTS, { description: 'Merge recommendation for the tower.' }),
-  findings: Type.String({ description: 'Full findings text (markdown); write "none" when clean.' }),
+  findings: Type.String({
+    description:
+      'One markdown string of full findings text; write "none" when clean. An array is refused: it would be stored as a comma-joined run-on verdict (#314).',
+  }),
   checks: Type.Optional(Type.Array(Type.String(), { description: 'Checklist items you verified.' })),
   notes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 400 }), {
     maxItems: 10,

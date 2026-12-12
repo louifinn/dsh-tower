@@ -20,9 +20,11 @@ import {
 import { buildShape, EVIDENCE as BUILD_EVIDENCE } from '../domain/shapes/build.js'
 import { surveyShape, EVIDENCE as SURVEY_EVIDENCE } from '../domain/shapes/survey.js'
 import { normalizeChecks } from '../domain/missions/completion.js'
-import { unverifiedCheckWarnings } from '../domain/gate.js'
+import { checkResolutions, unverifiedCheckWarnings } from '../domain/gate.js'
 
 const TIP = '0123456789abcdef0123456789abcdef01234567'
+// A tip a rebase moved the branch to: the receipt above ran at TIP, not here.
+const NEW_TIP = 'fedcba9876543210fedcba9876543210fedcba98'
 
 function receipt(overrides = {}) {
   return {
@@ -230,6 +232,109 @@ test('an unverified check claim warns and names the runId remedy', () => {
   assert.deepEqual(unverifiedCheckWarnings({ id: 'M3', completionReport: { checks: [] } }), [])
 })
 
+// #310: a receipt is evidence for one commit. A declared command check that no
+// run corroborates warns once and names the command and the outside-run remedy.
+test('#310: a declared check with no recorded run warns once with the command and record_check remedy', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [],
+  }
+  const warnings = unverifiedCheckWarnings(mission, TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].code, 'checks-unverified')
+  assert.equal(warnings[0].state, 'missing')
+  assert.equal(warnings[0].resolution, 'no recorded run')
+  assert.match(warnings[0].message, /node --test/)
+  assert.match(warnings[0].message, /record_check/)
+  assert.equal(checkResolutions(mission, TIP)[0].state, 'missing')
+})
+
+// #310: the same receipt that says ok:true stops warning while the mission tip is
+// the commit it ran on, and the resolution names that sha.
+test('#310: a receipt at the mission tip resolves as passed at <sha>', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [receipt({ commit: TIP })],
+  }
+  assert.deepEqual(unverifiedCheckWarnings(mission, TIP), [])
+  const [row] = checkResolutions(mission, TIP)
+  assert.equal(row.state, 'passed')
+  assert.equal(row.resolution, `passed at ${TIP}`)
+})
+
+// #310: a rebase rewrites the branch, so the receipt is no longer evidence for
+// the tip. The warning comes back and keeps showing the commit that did run.
+test('#310: a moved tip brings the warning back with the old sha', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [receipt({ commit: TIP })],
+  }
+  const warnings = unverifiedCheckWarnings(mission, NEW_TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].state, 'stale')
+  assert.equal(warnings[0].resolution, `no recorded run at ${NEW_TIP}`)
+  assert.match(warnings[0].message, new RegExp(`no recorded run at ${NEW_TIP}`))
+  assert.match(warnings[0].message, new RegExp(TIP))
+  // Never a pass, even though the receipt itself says ok:true.
+  assert.doesNotMatch(warnings[0].resolution, /^passed/)
+  assert.equal(checkResolutions(mission, NEW_TIP)[0].commit, TIP)
+})
+
+// #310: the newest run at the tip decides. A failed run warns even though an
+// older passing run for the same command exists.
+test('#310: the newest receipt at the tip decides passed vs failed', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [
+      receipt({ id: 'run-1', commit: TIP, recordedAt: 1 }),
+      receipt({ id: 'run-2', commit: TIP, ok: false, recordedAt: 2 }),
+    ],
+  }
+  const warnings = unverifiedCheckWarnings(mission, TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].state, 'failed')
+  assert.equal(warnings[0].resolution, `failed at ${TIP}`)
+  assert.match(warnings[0].message, /ok:false/)
+  assert.match(warnings[0].message, /record_check/)
+})
+
+// #310: record_check evidence lives on the mission (checkRuns), not in a test
+// receipt. It passes exactly at the commit it recorded, and an older commit's
+// outside run warns again when the tip moves.
+test('#310: an outside run recorded at the tip clears the warning, and only there', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [],
+    checkRuns: [{ name: 'smoke', ok: true, commit: TIP, recordedAt: 1 }],
+  }
+  assert.deepEqual(unverifiedCheckWarnings(mission, TIP), [])
+  assert.equal(checkResolutions(mission, TIP)[0].resolution, `passed at ${TIP}`)
+  const moved = unverifiedCheckWarnings(mission, NEW_TIP)
+  assert.equal(moved.length, 1)
+  assert.equal(moved[0].state, 'stale')
+  assert.equal(moved[0].resolution, `no recorded run at ${NEW_TIP}`)
+})
+
+// #310: an outside run only corroborates the check it names; a different name
+// leaves the claim exactly as missing as before.
+test('#310: an outside run for another check does not clear this one', () => {
+  const mission = {
+    id: 'M1',
+    completionReport: { checks: [{ name: 'smoke', command: 'node --test' }] },
+    testRuns: [],
+    checkRuns: [{ name: 'lint', ok: true, commit: TIP, recordedAt: 1 }],
+  }
+  const warnings = unverifiedCheckWarnings(mission, TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].check, 'smoke')
+  assert.equal(warnings[0].state, 'missing')
+})
+
 // #236: the tool layer's one normaliser for the lossless-JSON boundary. A
 // tool result is JSON data handed to the DSH Host, which snapshots it before
 // validation; an own key holding `undefined` fails the entire call. Absent
@@ -275,18 +380,21 @@ test('withoutUndefined omits absent fields and keeps every meaningful JSON value
 })
 
 // ---------------------------------------------------------------------------
-// #279: a zero exit that executed no test is inconclusive, never passed.
-// The fixture pair below is the mutation proof: the same two commands report a
-// pass when the runner's own `# tests 0` summary is absent (the rule keys off
-// what the runner executed, not off an empty TAP plan), and inconclusive once
-// the summary is there. Deleting the summary from the first case turns it red.
+// #279/#320: a zero exit that executed no test — or printed no runner summary
+// at all, so the count is unknown — is inconclusive, never passed. The discovery
+// pair below shows the two doors: the runner's own `# tests 0` summary is
+// #279's inconclusive, while a parsed TAP stream without a summary line is
+// still the runner's report and keeps deciding through minCount. The
+// `testRunVerdict({ executed: null })` case below and verify-electron.test.mjs
+// are the #320 mutation proof: drop the null rule and they go red; drop the
+// zero rule and the #279 fixture goes red.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 import { runDiscovery } from '../adapters/tests.js'
 import { runVerification, testRunStatus, testSummary } from '../adapters/verify.js'
-import { NO_TESTS_RAN_REASON, executedTestCount, testRunVerdict } from '../domain/evidence.js'
+import { NO_TEST_SUMMARY_REASON, NO_TESTS_RAN_REASON, executedTestCount, testRunVerdict } from '../domain/evidence.js'
 
 const ZERO_SUMMARY = 'TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0\n'
 const PASS_SUMMARY = 'TAP version 13\nok 1 - alpha\n1..1\n# tests 1\n# pass 1\n# fail 0\n'
@@ -351,15 +459,18 @@ test('#279: a zero-exit command that executed no test is inconclusive, not a pas
   }
 })
 
-test('#279 mutation: without the runner summary the same commands still pass', async () => {
+test('#320: discovery keys off the parsed TAP stream, not the summary line alone', async () => {
   const worktree = tempWorktree()
   try {
     const receipt = await runDiscovery({
       worktreePath: worktree,
       diagnosticsDir: path.join(worktree, 'diag'),
       timeoutMs: 10000,
-      // The empty TAP plan alone is not a claim that tests ran: a harness that
-      // prints no summary is outside the rule and keeps the historic verdict.
+      // #320 rules on raw output that carries no summary the runner-summary
+      // reader can see. Discovery has already parsed this TAP stream, so its
+      // empty plan is the runner's own report of zero tests and the explicit
+      // minCount 0 keeps tolerating it — `# tests 0` above is what stays
+      // inconclusive.
       runner: tapRunner({ alpha: PASS_SUMMARY, zero: 'TAP version 13\n1..0\n' }),
       config: twoCommandConfig(),
     })
@@ -406,9 +517,17 @@ test('#279: the executed-test count and verdict read the runner summary, not the
     inconclusive: true,
     reason: NO_TESTS_RAN_REASON,
   })
+  // #320: unknown is not zero. A summary-less zero-exit run is inconclusive
+  // with its own reason, while `executed: 0` keeps #279's reason above.
+  assert.deepEqual(testRunVerdict({ exitCode: 0, executed: null }), {
+    ok: false,
+    inconclusive: true,
+    reason: NO_TEST_SUMMARY_REASON,
+  })
   assert.deepEqual(testRunVerdict({ exitCode: 0, executed: 2 }), { ok: true, inconclusive: false, reason: null })
   assert.deepEqual(testRunVerdict({ exitCode: 1, executed: 0 }), { ok: false, inconclusive: false, reason: null })
-  assert.deepEqual(testRunVerdict({ exitCode: 0, executed: null }), { ok: true, inconclusive: false, reason: null })
+  // The exit code already says it failed; an unknown count changes nothing.
+  assert.deepEqual(testRunVerdict({ exitCode: 1, executed: null }), { ok: false, inconclusive: false, reason: null })
 })
 
 test('#279: an old receipt that claimed ok with zero tests is not passing evidence', () => {

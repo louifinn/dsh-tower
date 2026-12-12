@@ -8,6 +8,7 @@ import { EVIDENCE_SOURCE, evidenceEntries } from '../evidence.js'
 import { completedEvent } from '../events.js'
 import { scopeSplit } from '../scope.js'
 import { shapeFor } from '../shapes/index.js'
+import { blocker } from '../shapes/blockers.js'
 import { isWorkerRole } from '../vocabulary.js'
 
 /** @typedef {import('../../types/index.js').Mission} Mission */
@@ -77,7 +78,7 @@ export const STOPPED_WORKER_NEXT_ACTION =
 /**
  * @param {string} message
  * @param {string} [code]
- * @param {{ nextAction?: string | null, retryable?: boolean }} [options]
+ * @param {{ nextAction?: string | null, retryable?: boolean, details?: unknown }} [options]
  * @returns {never}
  */
 function fail(message, code = 'invalid-argument', options = {}) {
@@ -220,6 +221,19 @@ export function assertCompletionRequest({ mission, roster, input, maxReportBytes
     fail('tower_complete requires a non-empty report')
   }
   assertReportSize(input.report.trim(), maxReportBytes)
+  // #268: a task in progress is a position, not an open item, so the `tasks-open`
+  // refusal below never sees it. Refuse with the registry's gate blocker so a
+  // caller can branch on `tasks-in-progress`; the tool error stays catalogued as
+  // `invalid-transition` because this is a refused completion, not a recorded one.
+  const runningTasks = (mission.tasks ?? []).filter((task) => task.status === 'in_progress')
+  if (runningTasks.length > 0) {
+    const names = runningTasks.map((task) => `"${task.text}"`).join('; ')
+    const detail = `mission ${mission.id} has a task in progress: ${names} (tasks-in-progress); finish it with task_done, or task_stop it back to open, then complete`
+    fail(detail, 'invalid-transition', {
+      nextAction: 'task_done the running task, or task_stop it back to open, then call tower_complete again',
+      details: { blockers: [blocker('tasks-in-progress', detail)] },
+    })
+  }
   const openTasks = (mission.tasks ?? []).filter((task) => task.status === 'open')
   if (openTasks.length > 0) {
     fail(

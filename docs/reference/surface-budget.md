@@ -208,14 +208,14 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 - `off` — Tower mode off: `tower_mode` only, **846 B / 1 tool**.
 - `idle` — mode on, no state for the repository: adds `tower_init`,
   **2,842 B / 2 tools**.
-- `active` — mode on, state exists: the default host-admitted set, **28,737 B /
+- `active` — mode on, state exists: the default host-admitted set, **31,217 B /
   15 tools** (the 18 default registered tools minus the #163 role-owned
   `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role
   session never sees).
 
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**38,460 B / 23 tools**, and that figure is a build-surface statement, never a
+**41,033 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 
 Entering Tower mode and creating state are the only two transitions, so a
@@ -226,8 +226,8 @@ arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
 is the contract, and a role is admitted by both conditions when it also owns a
 role-gated tool. Measured over the tower tools each preset advertises:
-`preset:worker` **16,243 B / 6 tools**, `preset:reviewer` **9,727 B / 6**,
-`preset:survey` and `preset:survey-sandbox` **15,058 B / 5** each (the
+`preset:worker` **18,723 B / 6 tools**, `preset:reviewer` **9,820 B / 6**,
+`preset:survey` and `preset:survey-sandbox` **17,538 B / 5** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
 `host/tool-profiles.js` re-exports for the role predicates and the preset
@@ -242,13 +242,41 @@ ladder above. No tool count, config key, section or component
 moves, and the reviewer preset is the one rung that pays for the review schema
 without mounting `tower_mission`, so it takes the 341-byte increment alone.
 
-#301 adds tower_inspect's optional `plan` boolean (170 advertised schema bytes)
-and names the preflight budget in the tool description (14 more characters), so
-every profile that mounts tower_inspect is re-measured: `tower` 15 tools /
-23,915 B, `worker` 6 / 14,273 B, `reviewer` 6 / 7,771 B, `host:active`
-28,737 B, `preset:worker` 16,243 B, `preset:reviewer` 9,727 B, and
-`preset:survey` / `preset:survey-sandbox` 15,058 B each. The all-on build
-surface rises by the same amount. No tool count moves.
+<!-- tower-surface-history 2026-12-12: #310 binds check evidence to a commit; tower_mission gains record_check and preflight renders the per-check resolution -->
+
+#310 binds check evidence to a commit: `tower_mission` gains the optional
+`record_check` object (a declared `name`, an `ok` boolean, an optional 40-hex
+`commit`, and a `detail` line) and preflight renders the per-check resolution
+(`passed at <sha>`, `failed`, `no recorded run`, `no recorded run at <tip>`).
+`MissionInput` grows by 1,596 advertised bytes, so the profiles that mount it
+are re-measured: `tower` 15 tools / 25,511 B, `worker` 6 / 15,869 B,
+`host:active` 30,333 B, `preset:worker` 17,839 B, and `preset:survey` /
+`preset:survey-sandbox` 16,654 B each; the `reviewer` preset does not mount
+`tower_mission` and stays 6 / 7,771 B. The all-on build surface grows by the
+same 1,596 bytes, to 40,056 B. No tool count moves.
+
+<!-- tower-surface-history 2026-12-12: #301/#310/#314 re-measured the profiles after tower_inspect's plan, tower_mission's record_check and the verdict findings shape -->
+
+#301 added tower_inspect's optional `plan` boolean (170 advertised schema
+bytes), #310 adds tower_mission's `record_check` object, and #314 (2026-12-12,
+[ADR 0004](../adr/0004-surface-budget.md)) makes the verdict shape explicit in
+`ReviewInput`: `findings` is one markdown string (an array is refused instead of
+being stored as a comma-joined run-on) and `checks` is an array of non-empty
+strings. Every profile that mounts one of those tools is re-measured: `tower`
+15 tools / 25,511 B, `worker` 6 / 15,869 B, `reviewer` 6 / 7,864 B,
+`host:active` 30,333 B, `preset:worker` 17,839 B, `preset:reviewer` 9,820 B,
+and `preset:survey` / `preset:survey-sandbox` 16,654 B each. The all-on build
+surface reaches 40,149 B. No tool count moves.
+
+#268 persists which task is in progress: `tower_mission` gains the optional
+`task_start` and `task_stop` fields, and a task carries a fourth status,
+`in_progress`, in the existing task array (state schema v5, no migration).
+`MissionInput` grows by 884 advertised bytes, so the profiles that mount it are
+re-measured: `tower` 15 tools / 26,395 B, `worker` 6 / 16,753 B, `host:active`
+31,217 B, `preset:worker` 18,723 B, and `preset:survey` /
+`preset:survey-sandbox` 17,538 B each; the `reviewer` preset does not mount
+`tower_mission` and stays 6 / 7,864 B. The all-on build surface reaches 41,033 B.
+No tool count moves.
 
 `scripts/surface-baseline.json` carries these as a top-level `profileBytes`
 block, measured as the UTF-8 bytes of the advertised `name`, `description` and
@@ -263,7 +291,7 @@ growth additionally needs one that names an existing ADR under `docs/adr/`
 (`profile-bytes-growth`). `tests/exposure.test.mjs` also enforces that every
 registered tool has a phase row ("no implicit all"), that every legal mission
 transition's driving tool is exposed to the profile that owns it, and that the
-host ladder stays on the default host-admitted surface (15 tools / 28,737 B)
+host ladder stays on the default host-admitted surface (15 tools / 31,217 B)
 rather than the 23-tool build surface (review R103).
 
 #121 also shrank the config surface: the seven capability `tools.expose*` keys
@@ -502,8 +530,8 @@ live default-profile and all-rows-on counts.
 
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`38,460 B`, `23,915 input bytes`,
-`7,771 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
+separator, then `B`, `input bytes` or `bytes` (`41,033 B`, `26,395 input bytes`,
+`7,864 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /
 `advertised N` / `advertising N`; those verbs are read as a

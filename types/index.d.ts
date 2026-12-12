@@ -139,9 +139,17 @@ export interface MergeGateOptions {
   rebaseWaived?: boolean
 }
 
+/** #268: the derived execution projection of a mission (never a mission status). */
+export type MissionExecution = 'executing' | 'idle'
+
 export interface MissionTask {
   text: string
-  status: 'open' | 'done' | 'dropped'
+  /**
+   * #268: `in_progress` is a persisted position inside an unfinished task. At
+   * most one task per mission may hold it; pausing or abandoning the mission
+   * returns it to `open`.
+   */
+  status: 'open' | 'in_progress' | 'done' | 'dropped'
   note?: string
 }
 
@@ -391,12 +399,30 @@ export interface Review {
   mergeVerdict: MergeVerdict
   reviewedCommit: string
   at: number
+  /** One markdown string; legacy rows store prose, never a comma-joined run-on (#314). */
   findings?: string
   checks?: string[]
   decision?: string
   reviewer?: string
   reviewerRole?: string
   breakGlassReason?: string
+}
+
+/**
+ * A verdict as a reviewer submits it, before the domain stores a `Review`
+ * (#314). `findings` is one markdown string: `normalizeReviewVerdict` refuses
+ * an array rather than stringifying it into a comma-joined run-on, so there is
+ * no `unknown` escape hatch here. `status` stays a string because the runtime
+ * accepts any positive item count, while the published `ReviewStatus` union
+ * documents the 1..5 range.
+ */
+export interface ReviewVerdictInput {
+  status: string
+  merge: MergeVerdict
+  findings: string
+  decision: string
+  checks?: string[]
+  notes?: string[]
 }
 
 export interface Finding {
@@ -672,6 +698,13 @@ export interface MissionSummary {
   acceptance?: MissionAcceptance | null
   /** Size of the completion report without loading its body; null when absent. */
   reportBytes: number | null
+  /**
+   * #268: `tower_inspect` status view derives this from the mission's task list;
+   * absent on replies that do not carry it (e.g. tower_plan/tower_complete).
+   */
+  execution?: MissionExecution
+  /** #268: text of the in-progress task, or null; status view only. */
+  taskInProgress?: string | null
   updatedAt?: number
 }
 

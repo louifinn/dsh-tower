@@ -54,6 +54,16 @@ refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.9.14 → 2.9.15 — patch release, no migration required**: the state schema stays v5, the config
+  surface is unchanged (63 keys in 18 sections) and the tool count stays 23, so no config or state edit
+  is needed. An upgraded state may gain the optional receipt fields (`id`, `missionId`, `commit`,
+  `recordedAt`) and `tasks[].status: "in_progress"`; both are additive, and a state written before
+  2.9.15 loads without a migration. The host floor stays `0.2.2-rc.5`, and a restart (or a plugin
+  reinstall) is needed to load the new bundle. Three behaviour deltas a script could notice: a
+  test-class run that exits 0 without printing a runner summary is now `inconclusive` instead of
+  `passed` (#320); `tower_complete` refuses with the new `tasks-in-progress` gate blocker while a task
+  is `in_progress` (#268); and preflight resolves each declared check against the mission tip, so a
+  receipt recorded at an older commit no longer corroborates it (#310).
 - **2.9.13 → 2.9.14 — patch release, no migration required**: the state schema stays v5 and the config
   surface is unchanged (63 keys in 18 sections), so no config or state edit is needed. An upgraded state
   may gain the optional attempt fields (`at`, `resumable`, `remedy`, `partialOutputRef`) and

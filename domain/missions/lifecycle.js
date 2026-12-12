@@ -11,6 +11,9 @@ import { normalizeScope, scopesOverlap } from '../scope.js'
 import { shapeFor } from '../shapes/index.js'
 import { acceptanceRecord } from '../shapes/artifact.js'
 import { isReviewerRole, isWorkerRole } from '../vocabulary.js'
+import { TASK_STATUSES, applyTaskEdits, inProgressTask, missionExecution, normalizeTaskAdd } from './tasks.js'
+
+export { TASK_STATUSES, inProgressTask, missionExecution }
 
 /** @typedef {import('../../types/index.js').Mission} Mission */
 /** @typedef {import('../../types/index.js').TowerState} TowerState */
@@ -176,43 +179,6 @@ export function recordAcceptance({ mission, shape, accept, now }) {
   return acceptanceRecord({ mission, tip: decision.tip, note: decision.note, now })
 }
 
-// #212: `completed` is a terminal task-list state even for a build (which may
-// still return to active for reuse); a task list is never reopened by appending.
-const TASK_LIST_TERMINAL_STATUSES = new Set(['completed', 'merged', 'abandoned'])
-
-/**
- * Validate `task_add` before any field of the patch mutates the mission. The
- * appended texts are returned trimmed; appending happens later, after the
- * task_done/task_drop edits, so a caller that already knows an existing task can
- * still handle it in the same patch. Non-terminal missions (planned, active,
- * blocked, paused) may append: a blocked or paused mission still has work to do
- * when it resumes, while a completed, merged or abandoned one does not.
- * @param {unknown} value
- * @param {Mission} mission
- * @param {string} statusBefore
- * @param {string | undefined} statusAfter
- * @returns {string[]}
- */
-function normalizeTaskAdd(value, mission, statusBefore, statusAfter) {
-  if (!Array.isArray(value)) fail('task_add must be an array of 1–20 task strings')
-  if (value.length === 0) fail('task_add must contain at least one task')
-  if (value.length > 20) fail('task_add may contain at most 20 tasks')
-  const target = statusAfter ?? statusBefore
-  if (TASK_LIST_TERMINAL_STATUSES.has(statusBefore) || TASK_LIST_TERMINAL_STATUSES.has(target)) {
-    fail(
-      `mission ${mission.id} is ${TASK_LIST_TERMINAL_STATUSES.has(statusBefore) ? statusBefore : target}; a terminal mission cannot append tasks`,
-      'invalid-transition',
-    )
-  }
-  return value.map((entry, index) => {
-    if (typeof entry !== 'string') fail(`task_add[${index}] must be a non-empty string`)
-    const text = entry.trim()
-    if (text.length === 0) fail(`task_add[${index}] must be a non-empty string`)
-    if (text.length > 200) fail(`task_add[${index}] must be at most 200 characters`)
-    return text
-  })
-}
-
 /**
  * The per-mission fields the single form accepts. A bulk item carries the same
  * fields plus `id`; human acceptance is intentionally excluded (it is one
@@ -227,6 +193,8 @@ const MISSION_UPDATE_FIELDS = [
   'task_drop',
   'task_drop_reason',
   'task_add',
+  'task_start',
+  'task_stop',
   'scope',
   'allowMissingScope',
   'deferred',
@@ -491,6 +459,18 @@ export function applyMissionUpdate({ mission, state, input, config }) {
       if (!shape.canTransition(mission.status, input.status)) {
         fail(`mission ${mission.id} cannot move from ${mission.status} to ${input.status}`, 'invalid-transition')
       }
+      // #268: completion is not a place to leave a running position. The
+      // tower_complete gate refuses the same state, so a direct status patch
+      // must not route around it (a completed build keeps its task list).
+      if (input.status === 'completed') {
+        const running = inProgressTask(mission.tasks)
+        if (running) {
+          fail(
+            `mission ${mission.id} has a task in progress ("${running.text}"); finish it with task_done, or task_stop it back to open, then complete`,
+            'invalid-transition',
+          )
+        }
+      }
       if (input.status === 'paused') {
         if (mission.status === 'planned' && input.pause_cause === undefined) {
           fail('pausing a planned mission requires an explicit pause_cause', 'invalid-argument')
@@ -518,44 +498,20 @@ export function applyMissionUpdate({ mission, state, input, config }) {
       changes.push(`status=${input.status}`)
       if (input.status === 'completed') events.push(completedEvent(mission))
       if (input.status === 'abandoned') events.push(abandonedEvent(mission))
+      // #268: a paused or abandoned mission gives its running task back. The
+      // position describes work a live worker is doing; a stopped mission has
+      // none, so returning the task to open is part of the same state write.
+      if (input.status === 'paused' || input.status === 'abandoned') {
+        const running = inProgressTask(mission.tasks)
+        if (running) {
+          running.status = 'open'
+          changes.push(`task_open="${running.text}"`)
+        }
+      }
     }
   }
 
-  if (input.task_done !== undefined) {
-    const needle = String(input.task_done)
-    const tasks = /** @type {any[]} */ (mission.tasks)
-    const task = tasks.find(
-      (entry) => entry.status === 'open' && entry.text.toLowerCase().includes(needle.toLowerCase()),
-    )
-    if (!task) fail(`no open task matching "${needle}" in mission ${mission.id}`)
-    task.status = 'done'
-    changes.push(`task_done="${task.text}"`)
-  }
-
-  if (input.task_drop !== undefined) {
-    if (typeof input.task_drop_reason !== 'string' || input.task_drop_reason.trim().length === 0) {
-      fail('task_drop requires task_drop_reason')
-    }
-    const needle = String(input.task_drop)
-    const tasks = /** @type {any[]} */ (mission.tasks)
-    const task = tasks.find(
-      (entry) => entry.status === 'open' && entry.text.toLowerCase().includes(needle.toLowerCase()),
-    )
-    if (!task) fail(`no open task matching "${needle}" in mission ${mission.id}`)
-    task.status = 'dropped'
-    task.note = input.task_drop_reason.trim()
-    const notes = /** @type {string[]} */ (mission.notes)
-    notes.push(`task dropped: ${task.text} — ${task.note}`)
-    changes.push(`task_drop="${task.text}"`)
-  }
-
-  if (taskAdd.length > 0) {
-    const tasks = /** @type {any[]} */ (mission.tasks)
-    for (const text of taskAdd) {
-      tasks.push({ text, status: 'open' })
-      changes.push(`task_add="${text}"`)
-    }
-  }
+  applyTaskEdits({ mission, input, taskAdd, changes })
 
   if (input.blocker !== undefined) {
     if (typeof input.blocker !== 'string' || input.blocker.trim().length === 0) {
