@@ -279,16 +279,35 @@ const TEST_ENV_ALLOW = new Set([
   'ProgramFiles',
   'ProgramFiles(x86)',
   'NODE_PATH',
+  // #320: the one Electron switch a test-class child needs. It is a fixed,
+  // non-secret flag, and keeping it on the allow-list lets a caller-supplied
+  // value survive the filter instead of being silently dropped.
+  'ELECTRON_RUN_AS_NODE',
 ])
 
-/** @returns {NodeJS.ProcessEnv} */
-export function testProcessEnv(source = process.env) {
+/**
+ * The environment a test-class child is allowed to inherit: repository-controlled
+ * code never receives secrets or `GIT_*` redirects.
+ *
+ * #320: on an Electron host `process.execPath` is the application binary, so a
+ * child spawned with it starts the app, prints no test output and exits `0`.
+ * Tell it to run as Node instead. This is set after the filter on purpose: the
+ * host process does not carry the variable itself, so filtering alone would
+ * never deliver it. Both runners use this function — the discovery shell
+ * (`spawnToFiles`) and every `tower_verify` child (`runProcess`).
+ *
+ * @param {NodeJS.ProcessEnv} [source]
+ * @param {Record<string, string | undefined>} [versions]
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function testProcessEnv(source = process.env, versions = process.versions) {
   /** @type {NodeJS.ProcessEnv} */
   const env = {}
   for (const [key, value] of Object.entries(source)) {
     if (!TEST_ENV_ALLOW.has(key)) continue
     env[key] = value
   }
+  if (versions?.electron) env.ELECTRON_RUN_AS_NODE = '1'
   return env
 }
 
@@ -705,18 +724,26 @@ export async function runDiscovery(options = {}) {
     } else if (result.exitCode !== 0) {
       error = `exit code ${result.exitCode ?? 'unknown'}`
     } else {
-      parsed = command.format === 'node-tap' ? parseTap(stdout.toString('utf8')) : parseJsonArray(stdout.toString('utf8'))
+      const text = stdout.toString('utf8')
+      parsed = command.format === 'node-tap' ? parseTap(text) : parseJsonArray(text)
       requiredMissing = command.required.filter((name) => !parsed.tests.some((test) => test.name === name))
+      // #320: a TAP stream without a final summary line is still the runner's
+      // own parsed report of what ran — its plan and points — so #279's summary
+      // rule does not apply to it. Every other run gets the verdict, including
+      // raw output that printed no summary at all (the unknown case) and a
+      // summary that reports zero tests.
+      const summaryCount = command.format === 'node-tap' ? executedTestCount(text) : null
+      const summarylessTap = command.format === 'node-tap' && summaryCount === null
       const verdict = testRunVerdict({
         exitCode: result.exitCode,
-        executed: command.format === 'node-tap' ? executedTestCount(stdout.toString('utf8')) : parsed.count,
+        executed: command.format === 'node-tap' ? (summaryCount ?? parsed.count) : parsed.count,
       })
       if (parsed.error) error = `malformed-output: ${parsed.error}`
       else if (parsed.failed > 0) error = `${parsed.failed} test(s) failed`
-      else if (verdict.inconclusive) {
+      else if (verdict.inconclusive && !summarylessTap) {
         error = verdict.reason
         inconclusive = true
-        stdoutTail = outputTail(stdout.toString('utf8')) || null
+        stdoutTail = outputTail(text) || null
       } else if (parsed.count < command.minCount) error = `found ${parsed.count} test(s), below minCount ${command.minCount}`
       else if (requiredMissing.length > 0) error = `missing required test(s): ${requiredMissing.join(', ')}`
     }

@@ -64,10 +64,13 @@ tower_verify({missionId:"M7", checks:[
 
 每个检查依次在 mission worktree 中运行，并以各自的 `runId` 记录进 `mission.testRuns`。结果行是
 `{check, kind, command, status, exitCode, durationMs, summary, truncated, runId}`；`status` 为
-`passed`、`failed`、`inconclusive`、`timeout`、`error` 或 `unavailable`。test 类检查若以 `0` 退出却
-一个测试都没执行，记为 `inconclusive` 而不是 `passed`（#279）：收据保留 `exitCode: 0` 与 runner 的
-最后一行输出，但以 `ok:false`、`inconclusive:true` 和 `reason` 说明真相，所以损坏的 glob 或测试选择
-无法为“什么都没跑”的运行留下绿色收据。`timeoutMs` 默认 120000，必须在
+`passed`、`failed`、`inconclusive`、`timeout`、`error` 或 `unavailable`。test 类检查只有在 runner
+自己的汇总报告至少执行了一个测试时才是 `passed`。以 `0` 退出却一个测试都没执行，记为 `inconclusive`
+（#279）；以 `0` 退出却完全没有打印 test-runner 汇总，同样记为 `inconclusive`（#320）：计数是未知，
+而不是零。两种情况下收据都保留 `exitCode: 0` 与 runner 的最后一行输出，但以 `ok:false`、
+`inconclusive:true` 和 `reason` 说明真相，所以损坏的 glob 或测试选择无法为“什么都没跑”的运行留下
+绿色收据。在 Electron 宿主上，子进程以 `ELECTRON_RUN_AS_NODE=1` 启动，因为 `process.execPath`
+是应用而不是 Node（#320）。`timeoutMs` 默认 120000，必须在
 5000–600000 之间；超时会先杀掉整个进程树再记录 `status: "timeout"`。两个平台的保证不同，但整次尝试
 都以 2 秒为上限：
 
@@ -172,7 +175,7 @@ checkout 会按路径单独清理。该释放最多等待两秒：若 unwind 仍
 | `tower_reload` | — | 仅开发用：请求 DSH HMR 对账 profile 并从磁盘重载 Host 插件。`tower-hmr` 组件行开启时注册（该行随包关闭）；在工具结果返回后调度（默认 50 ms）；没有 HMR 时以 `reload-unavailable` 失败。它在 `host/tool-profiles.js` 中登记为唯一的仓库可选工具，因此可以在没有仓库时修复损坏的 profile；决定这一路径的是工具身份，而不是调用者是否传了 `repoRoot`。 |
 | `tower_recover` | `action`（`status`/`clear-stale-lock`/`clear-workspace-lock`）、`confirm?`、`force?` | 恢复诊断，以及针对 state 写锁、短暂存在的 state 提交互斥锁（`state.commit.lock`）和仓库 workspace 锁（`<git-common-dir>/dsh-tower/tower.lock`）的显式 stale 锁修复。当变更报 `state-locked`/`state-commit-busy`，或 `tower_inspect` 的 doctor 报告遗留 `commit-lock` 时，用 `status` 查看 `stateLock` 与 `commitLock`：能解析时返回持有者 `{pid, startedAt, ageMs, heartbeatAgeMs, stale}`，文件存在但无法解析（撕裂写入）时返回 `{unreadable:true, path, error}`（不可读记录是死锁，不是“没有锁”）。`clear-stale-lock` 需要 `confirm:"CLEAR_STALE_LOCK"`，只把 PID 已被证明死亡的记录改名为唯一的数字备份 `.recovered-<timestamp><tick>`（同一毫秒内的两次恢复也不会互相覆盖；输出中的 `backup` 为 state 锁备份，`commitBackup` 为提交互斥锁备份）。`force:true` 还能清理 PID 仍存活但心跳静默（PID 被复用或进程已停止）的记录以及不可读记录；不带 `force` 时不可读记录会以 `state-commit-lock-unreadable`/`state-lock-unreadable` 拒绝并给出可执行的 `nextAction`。被移动的记录始终只改名、绝不 unlink。`status` 还会返回仓库 workspace 锁的 `workspaceLock`：`{path, bytes, mtime, held, self, stale, corrupt, unreadable, torn, aged, reclaimable, pid, sessionId}`。撕裂记录（空、纯空白或不是锁对象）只有在 mtime 超过 30 秒 torn 宽限期后，才会被下一次获取自动回收并改名为 `tower.lock.recovered-<ts>`；新产生的撕裂文件以及所有可解析记录保持原有行为。`clear-workspace-lock` 需要 `confirm:"CLEAR_WORKSPACE_LOCK"`；不带 `force` 时只移动超过宽限期的撕裂记录或 PID 已被证明死亡的记录，活着的持有者、无法证明死亡、新撕裂文件和不可读文件都会被拒绝，并给出路径、字节数、mtime 与可执行的 `nextAction`。`tower_recover` 在 workspace 锁门之前运行（其他仓库工具仍会报 `workspace-busy`，消息现在会带上锁路径、大小与 mtime），但恢复仍绑定 Tower 属主。恢复不会重置状态或 worktree；清理提交互斥锁不替代写者围栏：每次提交仍会校验 state 锁 token 与 `state.json` 的确切字节并对落地修订号分类，因此竞争失败的写者会失败关闭。 |
 | `tower_wait` | `missionId?`（别名 `id`）或 `agent?`（二者恰好一个）、`until?`（默认 `settled` / `completed` / `inactive` / `any-change`）、`timeoutMs?`（1000–600000，默认 30000） | 针对单个 mission 或 roster agent 的一次有界阻塞等待（#201）。每轮只读一次 `state.json`，等待期间从不持有 state 锁，从不写入 state 或 activity，并在轮次之间让出事件循环。只返回一种结论：条件满足时为 `{status:"reached", waitedMs, target, detail}`；超时未满足时为 `{status:"timeout", waitedMs, target, last}`（最后一次有界观测，绝不返回整表）；目标不存在或目录在等待中变为不可读时为 `{status:"unknown", waitedMs, target, reason}`——目标不存在绝不会被伪装成 timeout。仅限控制塔；见下文“等待单个目标”。 |
-| `tower_test` | `missionId`（别名 `id`） | 运行 worktree 的 `package.json` 中 `tower.testDiscovery` 配置的发现命令并记录回执；失败时 `ok:false`。回执携带 `{id, missionId, commit}`：`commit` 是运行时通过 git 适配器读取的 worktree `HEAD`，因此末端移动后该回执不再算通过（#310）。以 `0` 退出却没有执行任何测试的运行是 `inconclusive`（`ok:false`、`inconclusive:true`、`reason`），绝不是通过（#279）。自动准入检查请用 `tower_complete`。 一次测试发现运行由 `tests.timeoutMs` 累计约束。 |
+| `tower_test` | `missionId`（别名 `id`） | 运行 worktree 的 `package.json` 中 `tower.testDiscovery` 配置的发现命令并记录回执；失败时 `ok:false`。回执携带 `{id, missionId, commit}`：`commit` 是运行时通过 git 适配器读取的 worktree `HEAD`，因此末端移动后该回执不再算通过（#310）。以 `0` 退出却没有执行任何测试的运行是 `inconclusive`（`ok:false`、`inconclusive:true`、`reason`），绝不是通过（#279）；输出中没有任何 runner 汇总的运行也绝不是通过（#320）：`tower_verify` 记为 `inconclusive`，`tower_test` 则记为 `malformed-output` 或 #279 的 `inconclusive`。自动准入检查请用 `tower_complete`。 一次测试发现运行由 `tests.timeoutMs` 累计约束。 |
 | `tower_batch` | `action`（`create`/`status`/`close`/`abandon`）、`missionIds?`、`exclusions?`、`requiredChecks?`、`receiptPaths?`、`batchId?`、`checks?`、`treeTip?`、`receiptHashes?`、`reason?` | 有限证据批次。create 冻结成员/检查/回执；close 校验每条必需检查与回执哈希；`merged` 成员也可参与 close；abandon 可退掉过期的 open batch 且不删除 mission。成员关系不可变。 |
 | `tower_resource` | `action`（`acquire`/`release`/`status`）、`name?`、`holder?`、`token?`、`ttlMs?`、`force?` | 每个仓库的咨询式租约，位于 `<common>/dsh-tower/leases.json`。没有 OS CPU/内存硬上限；过期的租约需要显式 `force` 与正确 token。 |
 | `tower_import` | `op?`（有 `sourcePath` 时推断为 `snapshot`，否则 `map`）、`sourcePath?`、`action?`（`map`/`status`）、`sourceHash?`、`oldId?`、`newMissionId?` | 一个遗留资源工具（#163 Phase 4）。`snapshot`：只读导入旧版 DSH `state.json`，完整 payload 存到 `<common>/dsh-tower/legacy/<sha256>.json`，state 中只保存摘要。`map`：仅审计用途的旧 id 映射，映射只追加；`action:"status"` 列出映射。绝不激活/接管/恢复暂停的 mission。除只读 `status` 动作外仅限控制塔。 |
@@ -233,8 +236,18 @@ tail，因此该组合会以指出 `agent` 的 `invalid-argument` 拒绝，而�
   由于没有任何检查通过，调用的顶层 `ok` 为 `false`，所以这一轮永远无法被当作通过证据；
 - `tsc` 等所有非 test 检查仍按退出码判定：没有编译任何文件的类型检查仍以退出码为准。
 
+test 类运行的输出中**完全没有**汇总行，是另一种未知（#320）：命令以 `0` 退出，但输出里没有任何内容
+说明执行了测试。`tower_verify` 会把它记为 `inconclusive`，并带有自己的
+`reason:"no test-runner summary: the command exited 0 but printed no test count"`：计数未知，而不是零。
+`tower_test` 声明的发现命令会按配置的格式解析输出，解析不了的内容已是 `malformed-output`，绝不会是
+通过；若非零退出，则无论有没有汇总都仍是 `failed`。
+
+当 Tower 自身运行在 Electron 中时，test 类子进程以 `ELECTRON_RUN_AS_NODE=1` 启动（#320），因此
+`process.execPath` 会以 Node 启动，而不是第二个应用实例。该变量位于 discovery 环境允许列表；过滤后的
+环境在其他方面没有任何变化。
+
 不确定的运行不是失败的运行——没有证明代码有问题；它也不是证据——没有证明套件是绿的。请用真正会
-执行测试的选择重新运行。
+执行测试的选择重新运行，或者换一个会打印汇总的 runner。
 
 ### 确认（acknowledgement）意味着什么（#253）
 

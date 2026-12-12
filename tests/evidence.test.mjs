@@ -380,18 +380,21 @@ test('withoutUndefined omits absent fields and keeps every meaningful JSON value
 })
 
 // ---------------------------------------------------------------------------
-// #279: a zero exit that executed no test is inconclusive, never passed.
-// The fixture pair below is the mutation proof: the same two commands report a
-// pass when the runner's own `# tests 0` summary is absent (the rule keys off
-// what the runner executed, not off an empty TAP plan), and inconclusive once
-// the summary is there. Deleting the summary from the first case turns it red.
+// #279/#320: a zero exit that executed no test — or printed no runner summary
+// at all, so the count is unknown — is inconclusive, never passed. The discovery
+// pair below shows the two doors: the runner's own `# tests 0` summary is
+// #279's inconclusive, while a parsed TAP stream without a summary line is
+// still the runner's report and keeps deciding through minCount. The
+// `testRunVerdict({ executed: null })` case below and verify-electron.test.mjs
+// are the #320 mutation proof: drop the null rule and they go red; drop the
+// zero rule and the #279 fixture goes red.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 import { runDiscovery } from '../adapters/tests.js'
 import { runVerification, testRunStatus, testSummary } from '../adapters/verify.js'
-import { NO_TESTS_RAN_REASON, executedTestCount, testRunVerdict } from '../domain/evidence.js'
+import { NO_TEST_SUMMARY_REASON, NO_TESTS_RAN_REASON, executedTestCount, testRunVerdict } from '../domain/evidence.js'
 
 const ZERO_SUMMARY = 'TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0\n'
 const PASS_SUMMARY = 'TAP version 13\nok 1 - alpha\n1..1\n# tests 1\n# pass 1\n# fail 0\n'
@@ -456,15 +459,18 @@ test('#279: a zero-exit command that executed no test is inconclusive, not a pas
   }
 })
 
-test('#279 mutation: without the runner summary the same commands still pass', async () => {
+test('#320: discovery keys off the parsed TAP stream, not the summary line alone', async () => {
   const worktree = tempWorktree()
   try {
     const receipt = await runDiscovery({
       worktreePath: worktree,
       diagnosticsDir: path.join(worktree, 'diag'),
       timeoutMs: 10000,
-      // The empty TAP plan alone is not a claim that tests ran: a harness that
-      // prints no summary is outside the rule and keeps the historic verdict.
+      // #320 rules on raw output that carries no summary the runner-summary
+      // reader can see. Discovery has already parsed this TAP stream, so its
+      // empty plan is the runner's own report of zero tests and the explicit
+      // minCount 0 keeps tolerating it — `# tests 0` above is what stays
+      // inconclusive.
       runner: tapRunner({ alpha: PASS_SUMMARY, zero: 'TAP version 13\n1..0\n' }),
       config: twoCommandConfig(),
     })
@@ -511,9 +517,17 @@ test('#279: the executed-test count and verdict read the runner summary, not the
     inconclusive: true,
     reason: NO_TESTS_RAN_REASON,
   })
+  // #320: unknown is not zero. A summary-less zero-exit run is inconclusive
+  // with its own reason, while `executed: 0` keeps #279's reason above.
+  assert.deepEqual(testRunVerdict({ exitCode: 0, executed: null }), {
+    ok: false,
+    inconclusive: true,
+    reason: NO_TEST_SUMMARY_REASON,
+  })
   assert.deepEqual(testRunVerdict({ exitCode: 0, executed: 2 }), { ok: true, inconclusive: false, reason: null })
   assert.deepEqual(testRunVerdict({ exitCode: 1, executed: 0 }), { ok: false, inconclusive: false, reason: null })
-  assert.deepEqual(testRunVerdict({ exitCode: 0, executed: null }), { ok: true, inconclusive: false, reason: null })
+  // The exit code already says it failed; an unknown count changes nothing.
+  assert.deepEqual(testRunVerdict({ exitCode: 1, executed: null }), { ok: false, inconclusive: false, reason: null })
 })
 
 test('#279: an old receipt that claimed ok with zero tests is not passing evidence', () => {
