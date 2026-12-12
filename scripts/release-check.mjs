@@ -611,11 +611,16 @@ async function pollTagRun({ gh, root, tag, waitSeconds }) {
   const interval = Math.min(5000, Math.max(250, Math.floor(windowMs / 4)))
   let attempts = 0
   let note = null
+  // #299/R300: an unanswered query (gh installed but unauthenticated, as on a
+  // stock GitHub runner) is not evidence that no run exists. Track whether any
+  // attempt produced an answer; only an answered-but-empty list is a missing run.
+  let answered = false
   for (;;) {
     attempts += 1
     const query = `repos/{owner}/{repo}/actions/runs?branch=${encodeURIComponent(tag)}&per_page=10`
     const result = ghProcess(gh, ['api', query], root)
     if (!result.error && result.status === 0) {
+      answered = true
       const runs = tagRunsFromPayload(result.stdout ?? '')
       if (runs === null) {
         note = 'gh answered with output that is not a workflow-runs payload'
@@ -629,13 +634,27 @@ async function pollTagRun({ gh, root, tag, waitSeconds }) {
     if (Date.now() + interval > deadline) break
     await new Promise((resolve) => setTimeout(resolve, interval))
   }
-  return { run: null, attempts, note }
+  return { run: null, attempts, note, answered }
 }
 
 // Turn the poll's outcome into the printed line, the URL and (when it is not a
 // pass) the finding that refuses the release claim. Pure.
-export function tagRunVerdict(tag, run, { waitSeconds = DEFAULT_TAG_RUN_WAIT } = {}) {
+export function tagRunVerdict(tag, run, { waitSeconds = DEFAULT_TAG_RUN_WAIT, answered = true, note = null } = {}) {
   const fallback = `${TAG_RUN_FALLBACK} ${tag}`
+  if (answered === false) {
+    // gh is installed but every query errored (typically no token on a stock
+    // runner): the state checks are the whole verdict, plus a dispatch hint.
+    return {
+      ok: true,
+      summary: 'not queried',
+      url: null,
+      unfinished: false,
+      notice:
+        `gh could not query the tag run (${note ?? 'every attempt errored'}); the state checks above are the verdict. ` +
+        `After the push, dispatch the tag run with ${fallback}`,
+      finding: null,
+    }
+  }
   if (!run) {
     return {
       ok: false,
@@ -675,6 +694,7 @@ export function tagRunVerdict(tag, run, { waitSeconds = DEFAULT_TAG_RUN_WAIT } =
 
 function printTagRun(verdict) {
   console.log(`tag-run: ${verdict.summary}`)
+  if (verdict.notice) console.log(`  ${verdict.notice}`)
   if (verdict.url) console.log(`  url: ${verdict.url}`)
   if (verdict.unfinished) console.log('  the run has not finished yet; watch it at the URL above (or `gh run watch`)')
 }
@@ -783,7 +803,7 @@ async function cli(argv) {
       console.log(`release-check: waiting up to ${waitSeconds}s for the workflow run of ${tag} ...`)
       const polled = await pollTagRun({ gh, root, tag, waitSeconds })
       if (polled.run === null && polled.note) console.log(`  gh: ${polled.note}`)
-      const verdict = tagRunVerdict(tag, polled.run, { waitSeconds })
+      const verdict = tagRunVerdict(tag, polled.run, { waitSeconds, answered: polled.answered, note: polled.note })
       printTagRun(verdict)
       if (verdict.finding) {
         result.findings.push(verdict.finding)

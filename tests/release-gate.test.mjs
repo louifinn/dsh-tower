@@ -766,6 +766,7 @@ function makeGhShim(t) {
       "if (mode === 'none') payload = empty",
       "else if (mode === 'eventually') payload = prior < 1 ? empty : payload",
       "else if (mode === 'red') payload = { total_count: 1, workflow_runs: [{ ...success, id: 41, conclusion: 'failure', html_url: 'https://github.com/louifinn/dsh-tower/actions/runs/41' }] }",
+      "else if (mode === 'denied') { process.stderr.write('gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.\\n'); process.exit(4) }",
       'process.stdout.write(JSON.stringify(payload))',
       'process.exit(0)',
       '',
@@ -829,6 +830,18 @@ test('#299 the tag-run verdict maps success, unfinished, red and missing', () =>
   assert.equal(missing.finding.code, 'tag-run-missing')
   assert.match(missing.finding.message, /within 3s/)
   assert.match(missing.finding.message, /gh workflow run test\.yml --ref v2\.1\.0/)
+
+  // #299/R300: gh present but never answering is not a missing run.
+  const unqueried = tagRunVerdict('v2.1.0', null, {
+    waitSeconds: 3,
+    answered: false,
+    note: 'gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.',
+  })
+  assert.equal(unqueried.ok, true, 'an unanswered query must not refuse the release claim')
+  assert.equal(unqueried.summary, 'not queried')
+  assert.equal(unqueried.finding, null)
+  assert.match(unqueried.notice, /could not query the tag run/)
+  assert.match(unqueried.notice, /gh workflow run test\.yml --ref v2\.1\.0/)
 })
 
 test('#299 a tag run that appears is printed with its URL and passes', (t) => {
@@ -898,6 +911,31 @@ test('#299 no run in the window fails the release claim with the fallback comman
     assert.match(run.output, /gh workflow run test\.yml --ref v2\.1\.0/)
     assert.match(run.output, /refusing the release claim/)
     assert.equal(ghCalls(gh).length, 1, 'a zero-second window checks exactly once')
+  } finally {
+    repo.cleanup()
+  }
+})
+
+test('#299/R300 an unauthenticated gh keeps the state verdict instead of failing the tag run', (t) => {
+  const repo = makeRepo()
+  const gh = makeGhShim(t)
+  try {
+    seedReleased(repo, '2.1.0')
+    repo.tag('v2.1.0')
+    const run = runCli(repo.dir, ['--tag-run-wait', '0'], {
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: 'v2.1.0',
+      RELEASE_CHECK_GH: gh.shim,
+      FAKE_GH_LOG: gh.log,
+      FAKE_GH_MODE: 'denied',
+    })
+    assert.equal(run.status, 0, run.output)
+    assert.match(run.output, /tag-run: not queried/)
+    assert.match(run.output, /GH_TOKEN/)
+    assert.match(run.output, /gh workflow run test\.yml --ref v2\.1\.0/)
+    assert.match(run.output, /release-check: ok/)
+    assert.doesNotMatch(run.output, /tag-run-missing/)
+    assert.equal(ghCalls(gh).length, 1, 'a zero-second window asks once, then gives up')
   } finally {
     repo.cleanup()
   }

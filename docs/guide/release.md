@@ -211,11 +211,13 @@ gh api "repos/{owner}/{repo}/actions/runs?branch=v2.1.0-beta.1&per_page=3" \
 
 The guard polls for a bounded window (default 120 s; `--tag-run-wait <seconds>` changes it, and
 `--no-tag-run-wait` skips the poll). It prints `tag-run: <status> <conclusion>` and the run URL
-when a run appears. It exits 1 — and prints the recovery command — when no run appears in the
-window, when the run finished with a conclusion other than `success`, or when the window ends with
-no usable `gh` answer. When `gh` is not installed at all (a minimal CI image), the poll is skipped
-with a notice and the state-check verdict/exit code are unchanged. A tag run can be missing because
-the workflow was never dispatched for the tag; dispatch it and re-run the check:
+when a run appears. It exits 1 — and prints the recovery command — when `gh` answers and no run
+appears in the window, or when the run finished with a conclusion other than `success`. A `gh` that
+cannot answer at all is not evidence of a missing run: when the binary is absent (a minimal CI
+image) or present but unauthenticated (a stock GitHub runner with no `GH_TOKEN` — the common case
+for the tag-push job, which is why the check is advisory there), the poll prints
+`tag-run: not queried`, keeps the state-check verdict and exits with it. A tag run can be missing
+because the workflow was never dispatched for the tag; dispatch it and re-run the check:
 
 ```bash
 gh workflow run test.yml --ref "v2.1.0-beta.1"
