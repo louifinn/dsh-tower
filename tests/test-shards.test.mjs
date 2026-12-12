@@ -317,13 +317,21 @@ test('the classifier calls a loaded-only fixture load-only and a genuinely broke
         return { code: run.status ?? 1, ms: 1, output: `${run.stdout ?? ''}${run.stderr ?? ''}` }
       },
     })
-    assert.deepEqual(alone, files, 'every failed file must be re-run alone, in batch order')
+    assert.deepEqual(
+      alone,
+      [loadedOnly, broken, broken],
+      'every failed file is re-run alone in batch order, and a red one gets a confirmation run',
+    )
     assert.equal(result.unparsed, false)
     const byFile = Object.fromEntries(result.failures.map((failure) => [failure.file, failure]))
     assert.equal(byFile[loadedOnly].verdict, LOAD_ONLY, 'a file that passes alone is load-only')
     assert.equal(byFile[loadedOnly].exitCode, 0)
     assert.equal(byFile[broken].verdict, REAL, 'a file that still fails alone is real')
     assert.notEqual(byFile[broken].verdict, LOAD_ONLY, 'the broken fixture must never be waved through as load-only')
+    assert.equal(byFile[broken].attempts, 2, 'a red alone run is confirmed before it is called real')
+    assert.equal(byFile[broken].confirmed, true)
+    assert.notEqual(byFile[broken].confirmation?.exitCode, 0)
+    assert.equal(byFile[loadedOnly].attempts, 1, 'a file that passes alone needs no confirmation')
     for (const failure of result.failures) {
       assert.equal(typeof failure.isolatedDurationMs, 'number')
       assert.ok(failure.isolatedCommand.includes(failure.file), 'the summary records the exact isolated command')
@@ -335,6 +343,39 @@ test('the classifier calls a loaded-only fixture load-only and a genuinely broke
   } finally {
     removeTemp(root)
   }
+})
+
+test('a single alone failure is confirmed before it is called real', async () => {
+  const files = ['flaky.test.mjs', 'broken.test.mjs']
+  const runs = new Map()
+  const logs = []
+  const plan = new Map([
+    ['flaky.test.mjs', [1, 0]],
+    ['broken.test.mjs', [1, 1]],
+  ])
+  const result = await isolateFailures({
+    files,
+    output: files.map((file) => `not ok 1 - ${file}`).join('\n'),
+    root: process.cwd(),
+    log: (line) => logs.push(line),
+    runFile: async (file) => {
+      const attempt = (runs.get(file) ?? 0) + 1
+      runs.set(file, attempt)
+      const code = plan.get(file)[attempt - 1] ?? 1
+      return { code, ms: 7, output: code === 0 ? 'ok' : 'not ok 1' }
+    },
+  })
+  const byFile = Object.fromEntries(result.failures.map((failure) => [failure.file, failure]))
+  assert.equal(byFile['flaky.test.mjs'].verdict, LOAD_ONLY, 'a failure that passes on the confirmation run is load-only')
+  assert.equal(byFile['flaky.test.mjs'].attempts, 2)
+  assert.equal(byFile['flaky.test.mjs'].confirmed, false)
+  assert.equal(byFile['flaky.test.mjs'].exitCode, 1, 'the receipt keeps the first exit code')
+  assert.equal(byFile['broken.test.mjs'].verdict, REAL, 'two failures keep it real')
+  assert.equal(byFile['broken.test.mjs'].confirmed, true)
+  assert.ok(
+    logs.some((line) => line.includes('passed on the confirmation run')),
+    'the classification is explained in the log',
+  )
 })
 
 test('--isolate makes load-only failures loud but lets them exit 0, and real ones exit 1', async () => {

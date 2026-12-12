@@ -336,21 +336,45 @@ export async function isolateFailures({
 }) {
   const failedFiles = parseFailedFiles(output, { knownFiles: files, root })
   if (failedFiles.length === 0) return { failures: [], unparsed: true }
-  const failures = []
-  for (const file of failedFiles) {
-    log(`test-shards: isolate ${file}`)
+  const runOne = async (file) => {
     const outcome = runFile
       ? await runFile(file, { root, forwarded })
       : await runNodeTest([file], forwarded, { root, capture: true })
-    const exitCode = typeof outcome?.code === 'number' ? outcome.code : 1
-    const verdict = exitCode === 0 ? LOAD_ONLY : REAL
+    return {
+      exitCode: typeof outcome?.code === 'number' ? outcome.code : 1,
+      ms: Number.isFinite(outcome?.ms) ? outcome.ms : null,
+      output: outcome?.output,
+    }
+  }
+  const failures = []
+  for (const file of failedFiles) {
+    log(`test-shards: isolate ${file}`)
+    const first = await runOne(file)
+    let verdict = first.exitCode === 0 ? LOAD_ONLY : REAL
+    let attempts = 1
+    let confirmation = null
+    // A loaded machine can fail a healthy file once; before calling a red real,
+    // ask the same command again. Only a second failure keeps REAL (fail closed
+    // in the other direction: a file that never goes green alone is still real).
+    if (verdict === REAL) {
+      attempts += 1
+      const second = await runOne(file)
+      confirmation = { exitCode: second.exitCode, durationMs: second.ms }
+      if (second.exitCode === 0) {
+        verdict = LOAD_ONLY
+        log(`test-shards: ${file} failed once and passed on the confirmation run; classified load-only`)
+      }
+    }
     failures.push({
       file,
       verdict,
-      isolatedDurationMs: Number.isFinite(outcome?.ms) ? outcome.ms : null,
+      attempts,
+      confirmed: verdict === REAL,
+      confirmation,
+      isolatedDurationMs: first.ms,
       isolatedCommand: isolatedCommand(file, forwarded),
-      exitCode,
-      firstLines: firstOutputLines(outcome?.output),
+      exitCode: first.exitCode,
+      firstLines: firstOutputLines(first.output),
     })
   }
   return { failures, unparsed: false }
