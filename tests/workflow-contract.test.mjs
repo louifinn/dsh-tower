@@ -44,8 +44,8 @@ test('the checked-in workflow satisfies the CI contract', () => {
   assert.deepEqual(result.facts.requiredContexts, ['mount', 'test (24.9)', 'test (25)', 'test (24.9, windows)'])
   assert.equal(
     result.facts.pinnedActions,
-    13,
-    'all 13 remaining action uses must be SHA-pinned (the deleted legacy job carried two)',
+    15,
+    'all 15 action uses must be SHA-pinned: 13 before the scheduled stress lane added checkout and setup-node',
   )
   assert.equal(result.facts.nightlyFailureJob, true)
   assert.deepEqual(evaluatePackageWire(pkg).problems, [])
@@ -323,7 +323,7 @@ test('the CLI is green on the checkout and fails on a tampered copy', (t) => {
   assert.equal(ok.status, 0, ok.stderr)
   assert.match(
     ok.stdout,
-    /^workflow check: 3 canonical legs run "npm run check" once; 4 required contexts \(mount plus the canonical legs\); 13 actions SHA-pinned; nightly failure issue job present$/m,
+    /^workflow check: 3 canonical legs run "npm run check" once; 4 required contexts \(mount plus the canonical legs\); 15 actions SHA-pinned; nightly failure issue job present$/m,
   )
 
   const json = spawnSync(process.execPath, [script, '--json'], { cwd: repoRoot, encoding: 'utf8' })
