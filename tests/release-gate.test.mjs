@@ -17,7 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { removeTemp } from './helpers/cleanup.mjs'
-import { evaluateRelease, unreleasedSection, versionSection } from '../scripts/release-check.mjs'
+import { evaluateRelease, tagRunPollingPlan, tagRunVerdict, unreleasedSection, versionSection } from '../scripts/release-check.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
@@ -560,7 +560,17 @@ function runCli(dir, args = [], env = {}) {
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd: dir,
     encoding: 'utf8',
-    env: { ...process.env, GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'main', ...env },
+    // The tag-run poll would otherwise call the real `gh` (and the network).
+    // An explicit empty RELEASE_CHECK_GH means "no gh here": the poll prints its
+    // skip notice and keeps the verdict. Tests that exercise the poll pass a
+    // shim path in `env`.
+    env: {
+      ...process.env,
+      GITHUB_REF_TYPE: 'branch',
+      GITHUB_REF_NAME: 'main',
+      RELEASE_CHECK_GH: '',
+      ...env,
+    },
   })
   return { status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}` }
 }
@@ -722,6 +732,284 @@ test('the CLI reports machine-readable facts with --json', () => {
     assert.deepEqual(report.facts.dirty, [])
     assert.equal(report.facts.support.ok, true)
     assert.equal(report.ok, false)
+  } finally {
+    repo.cleanup()
+  }
+})
+
+// --- #299: a tag is not released without a tag run ---------------------------
+
+// A fake `gh` for the actions/runs lookup. The CLI resolves it from
+// RELEASE_CHECK_GH (a .mjs shim runs under this Node); no test calls the real gh
+// or the network. Modes: run, none, eventually (empty, then a run), red.
+function makeGhShim(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-gh-'))
+  t.after(() => removeTemp(dir))
+  const log = path.join(dir, 'gh-calls.log')
+  const shim = path.join(dir, 'fake-gh.mjs')
+  fs.writeFileSync(
+    shim,
+    [
+      "import fs from 'node:fs'",
+      'const log = process.env.FAKE_GH_LOG',
+      'const argv = process.argv.slice(2)',
+      "const prior = log && fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\\n').filter(Boolean).length : 0",
+      "if (log) fs.appendFileSync(log, JSON.stringify({ argv }) + '\\n')",
+      "const mode = process.env.FAKE_GH_MODE ?? 'run'",
+      'const success = {',
+      "  id: 42, name: 'test', status: 'completed', conclusion: 'success',",
+      "  html_url: 'https://github.com/louifinn/dsh-tower/actions/runs/42',",
+      "  created_at: '2026-10-20T00:00:00Z',",
+      '}',
+      'const empty = { total_count: 0, workflow_runs: [] }',
+      'let payload = { total_count: 1, workflow_runs: [success] }',
+      "if (mode === 'none') payload = empty",
+      "else if (mode === 'eventually') payload = prior < 1 ? empty : payload",
+      "else if (mode === 'red') payload = { total_count: 1, workflow_runs: [{ ...success, id: 41, conclusion: 'failure', html_url: 'https://github.com/louifinn/dsh-tower/actions/runs/41' }] }",
+      "else if (mode === 'denied') { process.stderr.write('gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.\\n'); process.exit(4) }",
+      'process.stdout.write(JSON.stringify(payload))',
+      'process.exit(0)',
+      '',
+    ].join('\n'),
+  )
+  return { shim, log }
+}
+
+function ghCalls(gh) {
+  if (!fs.existsSync(gh.log)) return []
+  return fs
+    .readFileSync(gh.log, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+}
+
+test('#299 the tag-run poll decides from mode, the opt-out and gh availability', () => {
+  assert.deepEqual(tagRunPollingPlan({ mode: 'pr', gh: '/bin/gh' }), {
+    poll: false,
+    reason: '--mode pr does not poll for a tag run',
+  })
+  assert.equal(tagRunPollingPlan({ mode: 'prepublish', gh: '/bin/gh' }).poll, false)
+  assert.deepEqual(tagRunPollingPlan({ mode: 'tag', disabled: true, gh: '/bin/gh' }), {
+    poll: false,
+    reason: '--no-tag-run-wait',
+  })
+  assert.deepEqual(tagRunPollingPlan({ mode: 'tag', disabled: false, gh: null }), {
+    poll: false,
+    reason: 'gh is not available',
+  })
+  assert.deepEqual(tagRunPollingPlan({ mode: 'tag', disabled: false, gh: '/bin/gh' }), { poll: true, reason: null })
+})
+
+test('#299 the tag-run verdict maps success, unfinished, red and missing', () => {
+  const success = tagRunVerdict('v2.1.0', {
+    status: 'completed',
+    conclusion: 'success',
+    html_url: 'https://example.test/runs/1',
+  })
+  assert.equal(success.ok, true)
+  assert.equal(success.summary, 'completed success')
+  assert.equal(success.finding, null)
+
+  const pending = tagRunVerdict('v2.1.0', { status: 'in_progress', conclusion: null, html_url: 'https://example.test/runs/2' })
+  assert.equal(pending.ok, true, 'an existing run proves the tag run started')
+  assert.equal(pending.unfinished, true)
+
+  const red = tagRunVerdict('v2.1.0', {
+    status: 'completed',
+    conclusion: 'failure',
+    html_url: 'https://example.test/runs/3',
+  })
+  assert.equal(red.ok, false)
+  assert.equal(red.finding.code, 'tag-run-red')
+  assert.match(red.finding.message, /gh workflow run test\.yml --ref v2\.1\.0/)
+
+  const missing = tagRunVerdict('v2.1.0', null, { waitSeconds: 3 })
+  assert.equal(missing.ok, false)
+  assert.equal(missing.summary, 'missing')
+  assert.equal(missing.finding.code, 'tag-run-missing')
+  assert.match(missing.finding.message, /within 3s/)
+  assert.match(missing.finding.message, /gh workflow run test\.yml --ref v2\.1\.0/)
+
+  // #299/R300: gh present but never answering is not a missing run.
+  const unqueried = tagRunVerdict('v2.1.0', null, {
+    waitSeconds: 3,
+    answered: false,
+    note: 'gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.',
+  })
+  assert.equal(unqueried.ok, true, 'an unanswered query must not refuse the release claim')
+  assert.equal(unqueried.summary, 'not queried')
+  assert.equal(unqueried.finding, null)
+  assert.match(unqueried.notice, /could not query the tag run/)
+  assert.match(unqueried.notice, /gh workflow run test\.yml --ref v2\.1\.0/)
+})
+
+test('#299 a tag run that appears is printed with its URL and passes', (t) => {
+  const repo = makeRepo()
+  const gh = makeGhShim(t)
+  try {
+    seedReleased(repo, '2.1.0')
+    repo.tag('v2.1.0')
+    const run = runCli(repo.dir, ['--tag-run-wait', '5'], {
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: 'v2.1.0',
+      RELEASE_CHECK_GH: gh.shim,
+      FAKE_GH_LOG: gh.log,
+      FAKE_GH_MODE: 'run',
+    })
+    assert.equal(run.status, 0, run.output)
+    assert.match(run.output, /tag-run: completed success/)
+    assert.match(run.output, /url: https:\/\/github\.com\/louifinn\/dsh-tower\/actions\/runs\/42/)
+    assert.match(run.output, /release-check: ok/)
+    const calls = ghCalls(gh)
+    assert.equal(calls.length >= 1, true)
+    assert.match(calls[0].argv.join(' '), /actions\/runs\?branch=v2\.1\.0/)
+    assert.equal(calls[0].argv[0], 'api', 'the poll uses `gh api`')
+  } finally {
+    repo.cleanup()
+  }
+})
+
+test('#299 a run that appears during the window is polled until it is found', (t) => {
+  const repo = makeRepo()
+  const gh = makeGhShim(t)
+  try {
+    seedReleased(repo, '2.1.0')
+    repo.tag('v2.1.0')
+    const run = runCli(repo.dir, ['--tag-run-wait', '2'], {
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: 'v2.1.0',
+      RELEASE_CHECK_GH: gh.shim,
+      FAKE_GH_LOG: gh.log,
+      FAKE_GH_MODE: 'eventually',
+    })
+    assert.equal(run.status, 0, run.output)
+    assert.match(run.output, /waiting up to 2s for the workflow run of v2\.1\.0/)
+    assert.match(run.output, /tag-run: completed success/)
+    assert.equal(ghCalls(gh).length >= 2, true, 'the first empty answer must not end the poll')
+  } finally {
+    repo.cleanup()
+  }
+})
+
+test('#299 no run in the window fails the release claim with the fallback command', (t) => {
+  const repo = makeRepo()
+  const gh = makeGhShim(t)
+  try {
+    seedReleased(repo, '2.1.0')
+    repo.tag('v2.1.0')
+    const run = runCli(repo.dir, ['--tag-run-wait', '0'], {
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: 'v2.1.0',
+      RELEASE_CHECK_GH: gh.shim,
+      FAKE_GH_LOG: gh.log,
+      FAKE_GH_MODE: 'none',
+    })
+    assert.equal(run.status, 1, run.output)
+    assert.match(run.output, /tag-run: missing/)
+    assert.match(run.output, /\[tag-run-missing\]/)
+    assert.match(run.output, /gh workflow run test\.yml --ref v2\.1\.0/)
+    assert.match(run.output, /refusing the release claim/)
+    assert.equal(ghCalls(gh).length, 1, 'a zero-second window checks exactly once')
+  } finally {
+    repo.cleanup()
+  }
+})
+
+test('#299/R300 an unauthenticated gh keeps the state verdict instead of failing the tag run', (t) => {
+  const repo = makeRepo()
+  const gh = makeGhShim(t)
+  try {
+    seedReleased(repo, '2.1.0')
+    repo.tag('v2.1.0')
+    const run = runCli(repo.dir, ['--tag-run-wait', '0'], {
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: 'v2.1.0',
+      RELEASE_CHECK_GH: gh.shim,
+      FAKE_GH_LOG: gh.log,
+      FAKE_GH_MODE: 'denied',
+    })
+    assert.equal(run.status, 0, run.output)
+    assert.match(run.output, /tag-run: not queried/)
+    assert.match(run.output, /GH_TOKEN/)
+    assert.match(run.output, /gh workflow run test\.yml --ref v2\.1\.0/)
+    assert.match(run.output, /release-check: ok/)
+    assert.doesNotMatch(run.output, /tag-run-missing/)
+    assert.equal(ghCalls(gh).length, 1, 'a zero-second window asks once, then gives up')
+  } finally {
+    repo.cleanup()
+  }
+})
+
+test('#299 a red tag run fails the release claim and prints its URL and recovery', (t) => {
+  const repo = makeRepo()
+  const gh = makeGhShim(t)
+  try {
+    seedReleased(repo, '2.1.0')
+    repo.tag('v2.1.0')
+    const run = runCli(repo.dir, ['--tag-run-wait', '0'], {
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: 'v2.1.0',
+      RELEASE_CHECK_GH: gh.shim,
+      FAKE_GH_LOG: gh.log,
+      FAKE_GH_MODE: 'red',
+    })
+    assert.equal(run.status, 1, run.output)
+    assert.match(run.output, /tag-run: completed failure/)
+    assert.match(run.output, /url: https:\/\/github\.com\/louifinn\/dsh-tower\/actions\/runs\/41/)
+    assert.match(run.output, /\[tag-run-red\]/)
+    assert.match(run.output, /gh workflow run test\.yml --ref v2\.1\.0/)
+  } finally {
+    repo.cleanup()
+  }
+})
+
+test('#299 --no-tag-run-wait keeps the old behaviour and never calls gh', (t) => {
+  const repo = makeRepo()
+  const gh = makeGhShim(t)
+  try {
+    seedReleased(repo, '2.1.0')
+    repo.tag('v2.1.0')
+    const run = runCli(repo.dir, ['--no-tag-run-wait'], {
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: 'v2.1.0',
+      RELEASE_CHECK_GH: gh.shim,
+      FAKE_GH_LOG: gh.log,
+    })
+    assert.equal(run.status, 0, run.output)
+    assert.match(run.output, /release-check: ok/)
+    assert.doesNotMatch(run.output, /tag-run:/)
+    assert.doesNotMatch(run.output, /waiting up to/)
+    assert.equal(fs.existsSync(gh.log), false, 'the opt-out must not resolve or run gh')
+  } finally {
+    repo.cleanup()
+  }
+})
+
+test('#299 prepublish never polls, and a missing gh neither waits nor fails a clean release', (t) => {
+  const repo = makeRepo()
+  const gh = makeGhShim(t)
+  try {
+    seedReleased(repo, '2.1.0')
+    // Prepublish runs before the tag exists: the tag-mode poll must not apply.
+    const prepublish = runCli(repo.dir, ['--mode', 'prepublish'], {
+      RELEASE_CHECK_GH: gh.shim,
+      FAKE_GH_LOG: gh.log,
+    })
+    assert.equal(prepublish.status, 0, prepublish.output)
+    assert.doesNotMatch(prepublish.output, /tag-run:/)
+    assert.equal(fs.existsSync(gh.log), false, 'prepublishOnly must never call gh')
+
+    repo.tag('v2.1.0')
+    const tagged = runCli(repo.dir, [], {
+      GITHUB_REF_TYPE: 'tag',
+      GITHUB_REF_NAME: 'v2.1.0',
+      RELEASE_CHECK_GH: '',
+    })
+    assert.equal(tagged.status, 0, tagged.output)
+    assert.match(tagged.output, /tag-run: skipped \(gh is not available\)/)
+    assert.match(tagged.output, /gh workflow run test\.yml --ref v2\.1\.0/)
+    assert.match(tagged.output, /release-check: ok\n$/, 'the verdict stays the last line')
   } finally {
     repo.cleanup()
   }
@@ -1151,16 +1439,31 @@ test('the release checklist covers prepare, prepublish, publish, tag and notes',
     'git cat-file -t',
     'tag-type',
     'annotated tag',
+    // #299: a tag without a green run for it is not a released tag.
+    '--no-tag-run-wait',
+    '--tag-run-wait',
+    'gh workflow run test.yml --ref',
+    'actions/runs?branch=',
+    'tag-run:',
   ]) {
     assert.ok(release.includes(required), `release.md must document: ${required}`)
   }
   // The COMPATIBILITY parser reads cells 0-3; the tag belongs in cell 1.
   assert.match(release, /tag \/ commit/)
   // The guard runs after the tag is created (it checks the tag object) and
-  // before it is pushed; the prepublish gate runs before `npm publish`.
+  // before it is pushed; the prepublish gate runs before `npm publish`. The
+  // pre-push guard skips the tag-run poll (the run cannot exist yet), and the
+  // tag run is confirmed, with its URL recorded, after the Release.
   assert.ok(release.indexOf('npm run release:prepublish') < release.indexOf('npm publish --tag next'))
   assert.ok(release.indexOf('git tag -a') < release.indexOf('node scripts/release-check.mjs --mode tag'))
   assert.ok(release.indexOf('node scripts/release-check.mjs --mode tag') < release.indexOf('git push origin'))
+  assert.ok(
+    release.indexOf('node scripts/release-check.mjs --mode tag --tag v2.1.0-beta.1 --no-tag-run-wait') >
+      release.indexOf('git tag -a'),
+    'the pre-push guard must opt out of the tag-run poll',
+  )
+  assert.ok(release.indexOf('## 6. Confirm the tag run') > release.indexOf('gh release create'))
+  assert.ok(release.indexOf('## 6. Confirm the tag run') < release.indexOf('## Cumulative Release notes'))
 })
 
 test('every in-scope page lists the four protected required contexts (F51)', () => {

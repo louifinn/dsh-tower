@@ -8,6 +8,11 @@
 //     the installed package version;
 //   - a failing pnpm keeps the backups, leaves the edits in place, and reports
 //     exactly what changed and what was not verified;
+//   - #308: a broken lockfile is retried once with `--fix-lockfile`; if the
+//     retry then hits a release-age policy, the report names the offending
+//     package, prints the exact `minimumReleaseAgeExclude` line, adds it only
+//     for a foreign dependency, and prints the manual recovery instead of the
+//     script retry that would fail the same way;
 //   - every refusal path names the missing piece before anything is written;
 //   - an already-installed target is a no-op with exit 0 and needs no pnpm.
 import test from 'node:test'
@@ -76,14 +81,49 @@ function makeFixture(t, options = {}) {
       "import fs from 'node:fs'",
       "import path from 'node:path'",
       'const log = process.env.FAKE_PNPM_LOG',
-      "if (log) fs.appendFileSync(log, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }) + '\\n')",
-      'const write = process.env.FAKE_PNPM_WRITE_VERSION',
-      'if (write) {',
-      "  const target = path.join(process.cwd(), 'node_modules', 'dsh-tower')",
-      '  fs.mkdirSync(target, { recursive: true })',
-      "  fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({ name: 'dsh-tower', version: write }, null, 2) + '\\n')",
+      'const argv = process.argv.slice(2)',
+      "if (log) fs.appendFileSync(log, JSON.stringify({ cwd: process.cwd(), argv }) + '\\n')",
+      'const brokenLockfile = [',
+      "  'Error: ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY',",
+      "  '',",
+      "  \" Broken lockfile: no entry for 'billion-context@0.1.219(@types/node@16.9.1)' in pnpm-lock.yaml\",",
+      "  '',",
+      "].join('\\n')",
+      "const policyOffender = process.env.FAKE_PNPM_POLICY ?? 'billion-context@0.1.219'",
+      'const policyRefusal = [',
+      "  'Error: ERR_PNPM_NO_MATURE_MATCHING_VERSION',",
+      "  '',",
+      "  '  \u00d7 installing dependencies',",
+      "  '  \u2570\u2500\u25b6 1 versions do not meet the minimumReleaseAge constraint:',",
+      "  '        ' + policyOffender + ' was published at 2026-10-16T13:38:59.209Z, within the minimumReleaseAge cutoff (2026-10-04T05:13:49.775Z)',",
+      "  '  help: Run the install interactively to approve these picks, add them to minimumReleaseAgeExclude in pnpm-workspace.yaml, or wait for the packages to mature and retry.',",
+      "  '',",
+      "].join('\\n')",
+      "const mode = process.env.FAKE_PNPM_FAIL ?? ''",
+      "const fix = argv.includes('--fix-lockfile')",
+      "let code = Number(process.env.FAKE_PNPM_EXIT ?? '0')",
+      "if (mode === 'broken-once' && !fix) {",
+      '  process.stderr.write(brokenLockfile)',
+      '  code = 1',
+      "} else if (mode === 'broken-policy' && !fix) {",
+      '  process.stderr.write(brokenLockfile)',
+      '  code = 1',
+      "} else if (mode === 'broken-policy') {",
+      '  process.stderr.write(policyRefusal)',
+      '  code = 1',
+      "} else if (mode === 'policy') {",
+      '  process.stderr.write(policyRefusal)',
+      '  code = 1',
       '}',
-      "process.exit(Number(process.env.FAKE_PNPM_EXIT ?? '0'))",
+      'if (code === 0) {',
+      '  const write = process.env.FAKE_PNPM_WRITE_VERSION',
+      '  if (write) {',
+      "    const target = path.join(process.cwd(), 'node_modules', 'dsh-tower')",
+      '    fs.mkdirSync(target, { recursive: true })',
+      "    fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({ name: 'dsh-tower', version: write }, null, 2) + '\\n')",
+      '  }',
+      '}',
+      'process.exit(code)',
       '',
     ].join('\n'),
   )
@@ -253,6 +293,119 @@ test('a failing pnpm keeps the backups and the edits, and never claims success',
   assert.equal(calls(fixture).length, 1)
   assert.doesNotMatch(output, /expected tower_mode\.pluginVersion after reload/)
   assert.doesNotMatch(output, /upgrade-profile: applied/)
+})
+
+test('#308 a broken lockfile is retried once with --fix-lockfile and the upgrade then completes', (t) => {
+  const fixture = makeFixture(t, { installedVersion: '2.9.12' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'broken-once',
+        FAKE_PNPM_WRITE_VERSION: '2.9.13',
+      },
+    },
+  )
+
+  const output = combined(result)
+  assert.equal(result.status, 0, output)
+  assert.match(output, /ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY/)
+  assert.match(output, /Broken lockfile/)
+  assert.match(output, /retrying the install once with --fix-lockfile/)
+
+  const recorded = calls(fixture)
+  assert.equal(recorded.length, 2, 'one plain install, then one lockfile repair')
+  assert.deepEqual(recorded[0].argv, ['install', '--prefer-offline'])
+  assert.deepEqual(recorded[1].argv, ['install', '--prefer-offline', '--fix-lockfile'])
+  assert.equal(path.resolve(recorded[1].cwd), path.resolve(fixture.profile))
+
+  assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.9.13')
+  assert.match(fs.readFileSync(fixture.workspace, 'utf8'), /dsh-tower@2\.9\.10 \|\| 2\.9\.11 \|\| 2\.9\.13/)
+  assert.equal(backupBytes(fixture).workspace.equals(fixture.workspaceBytes), true)
+  assert.match(output, /upgrade-profile: applied dsh-tower@2\.9\.13/)
+})
+
+test('#308 a release-age refusal after the retry names the foreign package, adds its exclude line and prints the manual recovery', (t) => {
+  const fixture = makeFixture(t, { installedVersion: '2.9.12' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_FAIL: 'broken-policy' } },
+  )
+
+  assert.equal(result.status, 1)
+  const output = combined(result)
+  assert.match(output, /pnpm install failed \(1\) after retrying with --fix-lockfile/)
+  assert.match(output, /ERR_PNPM_NO_MATURE_MATCHING_VERSION/)
+  assert.match(
+    output,
+    /offending package: billion-context@0\.1\.219 \(foreign dependency, not dsh-tower\)/,
+    'the report must name the package and version that blocked the install',
+  )
+  assert.match(output, /added this line under minimumReleaseAgeExclude in pnpm-workspace\.yaml \(printed, not silent\)/)
+  assert.match(output, /^  - billion-context@0\.1\.219$/m, 'the exact exclude line is printed')
+
+  // The foreign exclusion is added, in the list, right after the last item, and
+  // the other entries keep their bytes.
+  const workspace = fs.readFileSync(fixture.workspace, 'utf8')
+  assert.match(workspace, /^  - billion-context@0\.1\.219$/m)
+  assert.match(workspace, /dsh-tower@2\.9\.10 \|\| 2\.9\.11 \|\| 2\.9\.13\n {2}- billion-context@0\.1\.219\n/)
+  assert.match(workspace, /^  - dsh-context@0\.86\.0$/m)
+  assert.equal(backupBytes(fixture).workspace.equals(fixture.workspaceBytes), true, 'the backup is still the pre-upgrade bytes')
+
+  // The advice is the manual recovery, never the script retry that would fail
+  // the same way.
+  assert.match(output, /manual recovery/)
+  assert.match(output, /pnpm install --prefer-offline --fix-lockfile/)
+  assert.match(output, /verify node_modules\/dsh-tower\/package\.json reports 2\.9\.13/)
+  assert.doesNotMatch(output, /retry: node scripts\/upgrade-profile\.mjs/)
+  assert.doesNotMatch(output, /upgrade-profile: applied|expected tower_mode\.pluginVersion after reload/)
+  assert.equal(calls(fixture).length, 2, 'the policy refusal is reported from the retry, not a third install')
+})
+
+test('#308 a policy exclusion appends to a foreign package entry and is not retried without a broken lockfile', (t) => {
+  const fixture = makeFixture(t, { installedVersion: '2.9.12' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'policy',
+        FAKE_PNPM_POLICY: 'dsh-context@0.86.1',
+      },
+    },
+  )
+
+  assert.equal(result.status, 1)
+  const output = combined(result)
+  assert.match(output, /offending package: dsh-context@0\.86\.1 \(foreign dependency, not dsh-tower\)/)
+  assert.match(output, /^  - dsh-context@0\.86\.0 \|\| 0\.86\.1$/m)
+  assert.match(fs.readFileSync(fixture.workspace, 'utf8'), /^  - dsh-context@0\.86\.0 \|\| 0\.86\.1$/m)
+  assert.equal(calls(fixture).length, 1, 'a policy refusal with an intact lockfile is not retried')
+  assert.match(output, /manual recovery/)
+})
+
+test('#308 the script never adds a release-age exclusion for dsh-tower itself', (t) => {
+  const fixture = makeFixture(t, { installedVersion: '2.9.12' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'policy',
+        FAKE_PNPM_POLICY: 'dsh-tower@2.9.14',
+      },
+    },
+  )
+
+  assert.equal(result.status, 1)
+  const output = combined(result)
+  assert.match(output, /offending package: dsh-tower@2\.9\.14 \(the package this script upgrades, not a foreign dependency\)/)
+  assert.match(output, /not added: dsh-tower is the package this script upgrades/)
+  assert.match(output, /^  - dsh-tower@2\.9\.10 \|\| 2\.9\.11 \|\| 2\.9\.13 \|\| 2\.9\.14$/m)
+  assert.doesNotMatch(fs.readFileSync(fixture.workspace, 'utf8'), /2\.9\.14/, 'dsh-tower is never excluded automatically')
+  assert.match(output, /manual recovery \(add the exclude line above first\)/)
+  assert.equal(calls(fixture).length, 1)
 })
 
 test('an existing backup is kept instead of overwritten', (t) => {

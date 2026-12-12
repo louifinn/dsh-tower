@@ -41,6 +41,20 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
    Node.js only (`pnpm` must be on `PATH`); it never reloads the running Host or starts a server. Releases
    from 2.9.13 on ship the script inside the package, so later upgrades can run
    `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs` as well.
+
+   When a foreign dependency has drifted, the install can fail on a stale lockfile
+   (`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`,
+   `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`); the script replays the install once with
+   `--fix-lockfile`. If pnpm then refuses a version under the profile's release-age policy
+   (`minimumReleaseAge`), the report names the offending `package@version` and prints the exact
+   line for `minimumReleaseAgeExclude` in `<profile-dir>/pnpm-workspace.yaml`. A foreign
+   dependency's line is added and printed; the script never adds an exclusion for `dsh-tower`
+   itself. In that case follow the printed manual recovery instead of re-running the script:
+
+   ```bash
+   pnpm install --prefer-offline --fix-lockfile   # in <profile-dir>
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # must print <version>
+   ```
 3. Restart DSH, then check `tower_mode`: `pluginVersion` reports `<version>` and `allowAgentControl` is
    what you expect.
 4. Existing mission state stays compatible: this patch does not change the state schema.
