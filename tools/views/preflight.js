@@ -1,5 +1,5 @@
 // tower_inspect view: preflight — read-only merge gate digest.
-import { UNVERIFIED_CHECK_WARNING, checkResolutions, resolutionPlan } from '../../domain/gate.js'
+import { CHECK_RESOLUTION, UNVERIFIED_CHECK_WARNING, checkResolutions, resolutionPlan } from '../../domain/gate.js'
 import { PreflightInput } from '../../domain/contracts/tool-inputs/index.js'
 
 /**
@@ -157,6 +157,38 @@ function tipBoundChecks(state, missionId, gate) {
 }
 
 /**
+ * #294: the aggregate gate reports what it saw. A complete preflight appends one
+ * `gate.aggregate` activity row naming the tip it judged, the base it compared
+ * against, and how many declared checks the tip corroborates. The row is
+ * observability only: it gates nothing, and a store without a writer or a
+ * refused append must leave the verdict exactly as it was.
+ * @param {any} tower
+ * @param {string} missionId
+ * @param {any} [gate]
+ * @param {{ checks?: any[] }} [bound]
+ */
+async function recordAggregateGate(tower, missionId, gate, bound) {
+  if (!tower || typeof tower.appendActivity !== 'function') return
+  const checks = Array.isArray(bound?.checks) ? bound.checks : []
+  const corroborated = checks.filter((row) => row.state === CHECK_RESOLUTION.PASSED).length
+  const tip = typeof gate?.branchTip === 'string' && gate.branchTip.length > 0 ? gate.branchTip : null
+  const base = typeof gate?.baseTip === 'string' && gate.baseTip.length > 0 ? gate.baseTip : null
+  try {
+    await tower.appendActivity({
+      at: Date.now(),
+      type: 'gate.aggregate',
+      missionId,
+      ...(tip ? { tip } : {}),
+      ...(base ? { base } : {}),
+      ...(typeof gate?.ok === 'boolean' ? { ok: gate.ok } : {}),
+      text: `${missionId} full gate at tip ${tip ?? '(none)'} against base ${base ?? '(none)'}: corroborated ${corroborated}/${checks.length} declared checks`,
+    })
+  } catch {
+    // #294: the row is a report, not a gate; a failed log write never refuses.
+  }
+}
+
+/**
  * A partial answer: the finished checks keep their real verdicts, the skipped
  * ones are named, and the status makes clear this is not a clean result.
  * @param {any} args
@@ -260,6 +292,7 @@ export async function runPreflightView(ctx, args, exec, deps) {
 
   if (!ranPlan) {
     const bound = tipBoundChecks(state, args.missionId, gate)
+    await recordAggregateGate(tower, args.missionId, gate, bound)
     return {
       ok: gate.ok,
       status: 'complete',
@@ -301,6 +334,7 @@ export async function runPreflightView(ctx, args, exec, deps) {
   }
   const plan = planOutcome.value
   const bound = tipBoundChecks(state, args.missionId, gate)
+  await recordAggregateGate(tower, args.missionId, gate, bound)
 
   return {
     ok: gate.ok,

@@ -226,6 +226,33 @@ hides a failure. With `missionId`, the detail also carries `turns`: the last
 three turn-ledger records for the mission (see
 [the turn ledger](#the-turn-ledger-who-produced-a-commit-295)).
 
+### The aggregate gate reports, it does not block (#294)
+
+A complete `tower_inspect({ view: "preflight" })` writes exactly one
+`gate.aggregate` activity row — a `status:"partial"` evaluation writes none,
+because a truncated read is not a verdict — naming the mission, the branch tip
+it judged, the base it compared against and how many of the declared checks are
+corroborated at that tip (`corroborated N/M declared checks`). The row reuses
+the same resolution as the `checks-unverified` warning and records what the gate
+saw; it is not a second opinion, changes no blocker and does not make
+`tower_merge` wait.
+
+`tower_inspect({ view: "doctor" })` adds one advisory `aggregate` line that
+reports the newest usable full-gate row (whose base is at or behind the current
+base), with N counting the merge commits since, in one of three states:
+
+- `aggregate: last full gate passed at <sha>; N mission(s) merged since` when
+  the row's `ok` is true;
+- `aggregate: last full gate completed with blockers at <sha>; N mission(s)
+  merged since` when the evaluation completed but the gate refused — a refusal
+  is never reported as a pass;
+- `aggregate: no recorded full gate` when there is no usable row.
+
+The line is always `warn`: it never fails and never changes the doctor's `ok`.
+Neither the row nor the line gates anything; they make a stale release wave
+visible, and the runbook step that reads them is in
+[the release checklist](../guide/release.md#1-prepare-the-release-commit).
+
 ### A receipt may only claim what was executed (#279)
 
 `tower_test`, the automatic `tests` check and every test-class `tower_verify`
