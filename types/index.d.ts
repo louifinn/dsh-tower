@@ -139,9 +139,17 @@ export interface MergeGateOptions {
   rebaseWaived?: boolean
 }
 
+/** #268: the derived execution projection of a mission (never a mission status). */
+export type MissionExecution = 'executing' | 'idle'
+
 export interface MissionTask {
   text: string
-  status: 'open' | 'done' | 'dropped'
+  /**
+   * #268: `in_progress` is a persisted position inside an unfinished task. At
+   * most one task per mission may hold it; pausing or abandoning the mission
+   * returns it to `open`.
+   */
+  status: 'open' | 'in_progress' | 'done' | 'dropped'
   note?: string
 }
 
@@ -690,6 +698,13 @@ export interface MissionSummary {
   acceptance?: MissionAcceptance | null
   /** Size of the completion report without loading its body; null when absent. */
   reportBytes: number | null
+  /**
+   * #268: `tower_inspect` status view derives this from the mission's task list;
+   * absent on replies that do not carry it (e.g. tower_plan/tower_complete).
+   */
+  execution?: MissionExecution
+  /** #268: text of the in-progress task, or null; status view only. */
+  taskInProgress?: string | null
   updatedAt?: number
 }
 

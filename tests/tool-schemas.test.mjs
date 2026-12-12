@@ -145,6 +145,10 @@ test('every tool output satisfies its declared schema across a full mission', as
     // #290: task bodies are the `full:true` reply; the default is a summary.
     const appended = await call('tower_mission', { repoRoot: repo, missionId, taskAdd: ['schema-added'], full: true })
     assert.deepEqual(appended.mission.tasks.at(-1), { text: 'schema-added', status: 'open' })
+    // #268: the persisted position round-trips through the real tool and its
+    // output schema (the default summary still renders the task list once).
+    await call('tower_mission', { repoRoot: repo, missionId, task_start: 'write it' })
+    await call('tower_mission', { repoRoot: repo, missionId, task_stop: 'write it' })
     await call('tower_mission', { repoRoot: repo, missionId, taskDone: 'schema-added' })
     await call('tower_mission', { repoRoot: repo, missionId, taskDone: 'write it' })
     await call('tower_mission', { repoRoot: repo, id: ` ${missionId} `, taskDone: 'commit it' })

@@ -285,7 +285,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 25511,
+        "value": 26395,
         "decisions": [
           {
             "from": 17008,
@@ -444,6 +444,13 @@
             "date": "2026-12-12",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#310: MissionInput advertises the optional record_check object (name, ok, commit, detail) plus its one-sentence contract, so tower_mission's one advertised schema grows by 1,596 bytes wherever it is mounted: profiles.tower.inputBytes becomes 25,511 (was 23,915) and profiles.worker.inputBytes 15,869 (was 14,273). host:active becomes 15 tools / 30,333 B (was 28,737), preset:worker 6 / 17,839 (was 16,243), preset:survey and preset:survey-sandbox 5 / 16,654 each (was 15,058). The reviewer preset does not mount tower_mission and stays 6 / 9,727; no tool, config-key, section or component count moves, because record_check is an optional property on an existing tool."
+          },
+          {
+            "from": 25511,
+            "to": 26395,
+            "date": "2026-12-12",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#268: MissionInput advertises the optional task_start/task_stop fields with their one-task-at-a-time contract and refusal messages (+884 advertised bytes, the same on every profile that mounts tower_mission): profiles.tower.inputBytes becomes 26,395 (was 25,511) and profiles.worker.inputBytes 16,753 (was 15,869). host:active becomes 15 tools / 31,217 B (was 30,333), preset:worker 6 / 18,723 (was 17,839), preset:survey and preset:survey-sandbox 5 / 17,538 each (was 16,654). The reviewer preset does not mount tower_mission and stays 6 / 7,864. No tool, config-key, section or component count moves; the fourth task status rides the existing task array, so the state schema stays v5."
           }
         ]
       }
@@ -475,7 +482,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 15869,
+        "value": 16753,
         "decisions": [
           {
             "from": 8159,
@@ -596,6 +603,13 @@
             "date": "2026-12-12",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#310: the worker preset mounts tower_mission, whose MissionInput now advertises the optional record_check object (+1,596 bytes, the same growth the tower profile records). profiles.worker.inputBytes becomes 15,869 (was 14,273). The tool count stays 6 and no other worker schema moves."
+          },
+          {
+            "from": 15869,
+            "to": 16753,
+            "date": "2026-12-12",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#268: the worker preset mounts tower_mission, whose MissionInput now advertises the optional task_start/task_stop fields (+884 bytes, the same growth the tower profile records). profiles.worker.inputBytes becomes 16,753 (was 15,869). The tool count stays 6 and no other worker schema moves."
           }
         ]
       }
@@ -727,11 +741,11 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 30333
+        "bytes": 31217
       },
       "preset:worker": {
         "tools": 6,
-        "bytes": 17839
+        "bytes": 18723
       },
       "preset:reviewer": {
         "tools": 6,
@@ -739,11 +753,11 @@
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 16654
+        "bytes": 17538
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 16654
+        "bytes": 17538
       }
     },
     "decisions": [
@@ -881,6 +895,11 @@
         "date": "2026-12-12",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#314: the reviewer preset is the only profile that mounts tower_review, whose ReviewInput findings description now states the declared shape (one markdown string; an array is refused). preset:reviewer becomes 6 tools / 9,820 B (was 9,727) — the same 93 advertised bytes as profiles.reviewer.inputBytes — and the all-on build surface becomes 40,149 B (was 40,056 B). host:active 30,333 B, preset:worker 17,839 B and both survey presets 16,654 B do not mount tower_review and are unchanged; every tool count stays the same."
+      },
+      {
+        "date": "2026-12-12",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#268: tower_mission advertises the optional task_start/task_stop fields (+884 advertised schema bytes) — the task-in-progress position is persisted in the task list, so the state schema stays v5 and no tool, config-key, section or component count moves. Every profile that mounts tower_mission grows: host:active becomes 15 tools / 31,217 B (was 30,333), preset:worker 6 / 18,723 B (was 17,839), preset:survey and preset:survey-sandbox 5 / 17,538 B each (was 16,654). Mode-off, idle and the reviewer preset do not mount it and are unchanged; the all-on build surface becomes 41,033 B (was 40,149 B)."
       }
     ]
   }

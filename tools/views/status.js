@@ -14,6 +14,7 @@ import {
   isWorkerRole,
 } from '../../domain/vocabulary.js'
 import { isTerminal } from '../../domain/shapes/index.js'
+import { inProgressTask } from '../../domain/missions/lifecycle.js'
 import { deriveLiveness } from '../../domain/integration/liveness.js'
 import { agentRowSummary, compactAgentSummary, compactMissionSummary, projectFields, rowChangedSince, selectAgentActivity } from '../../domain/read/views.js'
 import { rosterEntryStale } from '../../domain/collab/roster.js'
@@ -46,6 +47,29 @@ function statusPageLimit(requested) {
   return typeof requested === 'number' && Number.isInteger(requested)
     ? Math.max(1, Math.min(STATUS_PAGE_LIMIT_MAX, requested))
     : STATUS_PAGE_LIMIT_DEFAULT
+}
+
+/**
+ * #268: the mission summary carries task counts, not the task list, so the
+ * execution projection is derived here from the loaded state. A mission that is
+ * absent from state (an archived summary) keeps no derived field.
+ * @param {any} mission
+ * @param {Map<string, any[]>} tasksById
+ * @returns {any}
+ */
+function withExecution(mission, tasksById) {
+  if (!tasksById.has(mission.id)) return mission
+  const running = inProgressTask(tasksById.get(mission.id))
+  return {
+    ...mission,
+    execution: running ? 'executing' : 'idle',
+    taskInProgress: running ? running.text : null,
+  }
+}
+
+/** @param {any} state @returns {Map<string, any[]>} */
+function tasksByMission(state) {
+  return new Map((state?.missions ?? []).map((mission) => [mission.id, mission.tasks]))
 }
 
 /**
@@ -343,9 +367,11 @@ export async function runStatusView(ctx, args, exec, deps) {
         // #210: one bounded worktree read per mission per call — the mission row
         // and the mission detail describe the same checkout, so share the probe.
         const diagnostics = await worktreeDiagnostics(tower, detail?.mission ?? filtered[0])
-        const missions = Object.keys(diagnostics).length > 0
+        const tasksById = tasksByMission(statusState)
+        const missions = (Object.keys(diagnostics).length > 0
           ? filtered.map((mission) => ({ ...mission, ...diagnostics }))
           : filtered
+        ).map((mission) => withExecution(mission, tasksById))
         // #295: the mission detail carries the newest turns for that mission,
         // projected to a small read-only window: who produced the work, when the
         // turn opened and how it ended are facts the completion cannot restate.
@@ -388,6 +414,17 @@ export async function runStatusView(ctx, args, exec, deps) {
         let enrichedDetail = detail ? { ...detail, turns, attempts } : detail
         if (detail?.mission && Object.keys(diagnostics).length > 0) {
           enrichedDetail = { ...enrichedDetail, mission: { ...detail.mission, ...diagnostics } }
+        }
+        if (detail?.mission) {
+          const running = inProgressTask(detail.mission.tasks)
+          enrichedDetail = {
+            ...enrichedDetail,
+            mission: {
+              ...enrichedDetail.mission,
+              execution: running ? 'executing' : 'idle',
+              taskInProgress: running ? running.text : null,
+            },
+          }
         }
         return {
           ...status,
@@ -451,9 +488,13 @@ export async function runStatusView(ctx, args, exec, deps) {
           }),
         )
       }
+      const tasksById = tasksByMission(state)
       const result = {
         ...status,
-        missions: projectFields(await withWorktreeDiagnostics(tower, page), args.fields),
+        missions: projectFields(
+          await withWorktreeDiagnostics(tower, page.map((mission) => withExecution(mission, tasksById))),
+          args.fields,
+        ),
         total,
         offset,
         limit,

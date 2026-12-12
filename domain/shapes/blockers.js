@@ -58,6 +58,14 @@ const DEFINITIONS = [
     },
   },
   {
+    code: 'tasks-in-progress',
+    kinds: ['gate'],
+    summary: {
+      en: 'A task is `in_progress`; finish it with `task_done`, or `task_stop` it back to `open`, before completing.',
+      zh: '有任务处于 `in_progress`；完成前先用 `task_done` 完成它，或用 `task_stop` 退回 `open`。',
+    },
+  },
+  {
     code: 'blockers-present',
     kinds: ['gate'],
     summary: {
