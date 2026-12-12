@@ -50,9 +50,14 @@ function summarize({ exitCode, timedOut, spawnError, truncated, timeoutMs, stdou
  * Run one command with no shell, capturing a bounded amount of both streams and
  * killing the whole process tree on timeout.
  *
- * @param {{ file: string, args: string[], cwd: string, timeoutMs: number, signal?: any }} options
+ * `env` defaults to `testProcessEnv()`, the same filtered environment the
+ * discovery runner uses. #320: that helper adds `ELECTRON_RUN_AS_NODE=1` when
+ * this host is Electron, so `runTests`, `runShard` and `runTsc` — every child
+ * spawned below — start as Node instead of as a second app instance.
+ *
+ * @param {{ file: string, args: string[], cwd: string, timeoutMs: number, signal?: any, env?: NodeJS.ProcessEnv }} options
  */
-function runProcess({ file, args, cwd, timeoutMs, signal }) {
+function runProcess({ file, args, cwd, timeoutMs, signal, env = testProcessEnv() }) {
   const started = Date.now()
   return new Promise((resolve) => {
     let settled = false
@@ -97,7 +102,7 @@ function runProcess({ file, args, cwd, timeoutMs, signal }) {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         detached: process.platform !== 'win32',
-        env: testProcessEnv(),
+        env,
       })
     } catch (error) {
       spawnError = error
@@ -182,9 +187,10 @@ function baseResult(check, command, extra) {
 const CANCELLED_CHECK_SUMMARY = 'cancelled by the caller before the check finished'
 
 /**
- * #279: the verdict of a test-class run, from the runner's own summary. A zero
- * exit that executed no test is `inconclusive`, never `passed`; tsc and other
- * non-test checks keep the exit-code rule.
+ * #279/#320: the verdict of a test-class run, from the runner's own summary. A
+ * zero exit that executed no test — or printed no summary at all, so the count
+ * is unknown — is `inconclusive`, never `passed`; tsc and other non-test checks
+ * keep the exit-code rule.
  * @param {{ exitCode: number | null, stdout: string }} run
  */
 export function testRunStatus(run) {

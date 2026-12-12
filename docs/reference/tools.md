@@ -66,12 +66,16 @@ tower_verify({missionId:"M7", checks:[
 Every check runs sequentially in the mission worktree and is recorded in `mission.testRuns` with its
 own `runId`. The result row is `{check, kind, command, status, exitCode, durationMs, summary,
 truncated, runId}`; `status` is `passed`, `failed`, `inconclusive`, `timeout`, `error` or
-`unavailable`. A test-class check that exits `0` without executing a single test is `inconclusive`,
-never `passed` (#279): the receipt keeps `exitCode: 0` and the runner's last output line, but
-`ok:false`, `inconclusive:true` and a `reason` say what happened, so a broken glob or test selection
-cannot record a green receipt for a run that ran nothing. `timeoutMs`
-defaults to 120000, must be 5000–600000, and a timeout kills the whole process tree before it records
-`status: "timeout"`, with a different guarantee per platform and a bounded 2 s attempt either way:
+`unavailable`. A test-class check is `passed` only when the runner's own summary reports at least one
+executed test. A check that exits `0` without executing a single test is `inconclusive` (#279), and a
+check that exits `0` while printing no test-runner summary at all is `inconclusive` too (#320): the
+count is unknown, not zero. Either way the receipt keeps `exitCode: 0` and the runner's last output
+line, but `ok:false`, `inconclusive:true` and a `reason` say what happened, so a broken glob or test
+selection cannot record a green receipt for a run that ran nothing. On an Electron host the child is
+spawned with `ELECTRON_RUN_AS_NODE=1`, because `process.execPath` is the app, not Node (#320).
+`timeoutMs` defaults to 120000, must be 5000–600000, and a timeout kills the whole process tree
+before it records `status: "timeout"`, with a different guarantee per platform and a bounded 2 s
+attempt either way:
 
 - **Windows**: `taskkill /T` against the spawned orchestrator while its pid is still openable, and only
   a direct kill if taskkill cannot run, exits non-zero, or overruns the bound. `node --test` starts one
@@ -174,7 +178,7 @@ findings but not mutate them. Violations throw `[tower:not-authorized]` or
 | `tower_reload` | — | Dev-only: ask DSH HMR to reconcile the profile and reload the Host plugin from disk. Registered while the `tower-hmr` component row is on (the row ships off); scheduled after the result (default 50 ms); fails with `reload-unavailable` without HMR. Registered in `host/tool-profiles.js` as the one repository-optional tool, so it works without a repository to fix a broken profile; the tool identity, not a supplied `repoRoot`, decides that path. |
 | `tower_recover` | `action` (`status`/`clear-stale-lock`/`clear-workspace-lock`), `confirm?`, `force?` | Recovery diagnostics plus an explicit stale-lock repair for the state writer lock, the short-lived state-commit mutex (`state.commit.lock`) and the repository workspace lock (`<git-common-dir>/dsh-tower/tower.lock`). Use `status` when a mutation reports `state-locked`/`state-commit-busy`, or when `tower_inspect`'s doctor reports a leftover `commit-lock`; it reports `stateLock` and `commitLock` with the owner's `{pid, startedAt, ageMs, heartbeatAgeMs, stale}`, or `{unreadable:true, path, error}` when the file exists but does not parse (a torn write — an unreadable record is a wedge, not "no lock"). `clear-stale-lock` requires `confirm:"CLEAR_STALE_LOCK"` and only moves a record whose PID is provably dead to a unique numeric `.recovered-<timestamp><tick>` backup (never colliding even when two recoveries land in one millisecond; named in the output: `backup` for the state lock, `commitBackup` for the commit mutex). `force:true` additionally clears a live-but-silent PID (a recycled PID or a stopped process) and an unreadable record; without `force` an unreadable record is refused with `state-commit-lock-unreadable`/`state-lock-unreadable` and an executable `nextAction`. A moved record is always renamed, never unlinked. `status` also reports `workspaceLock` for the repository workspace lock: `{path, bytes, mtime, held, self, stale, corrupt, unreadable, torn, aged, reclaimable, pid, sessionId}`. A torn record (empty, whitespace only, or not a lock object) is auto-reclaimed by the next acquisition only once its mtime is older than the 30s torn grace window; a fresh torn file and every parseable record keep their existing behavior. `clear-workspace-lock` requires `confirm:"CLEAR_WORKSPACE_LOCK"` and moves that record to `tower.lock.recovered-<ts>` under the same rules: without `force` only a torn record past the grace window or a record whose PID is provably dead is moved; a live holder, an unprovable PID, a fresh torn file and an unreadable file are refused with the path, byte size, mtime and an executable `nextAction`. `tower_recover` runs before the workspace-lock gate (so it stays callable while every other repository tool reports `workspace-busy`, whose message now names the lock path, size and mtime), but recovery remains ownership-bound. Recovery never resets state or worktrees, and clearing the commit mutex does not replace the writer fence: every commit still verifies the state-lock token and the exact `state.json` bytes and classifies the landed revision, so a writer that lost the race fails closed. |
 | `tower_wait` | `missionId?` (alias `id`) or `agent?` (exactly one), `until?` (`settled` default / `completed` / `inactive` / `any-change`), `timeoutMs?` (1000–600000, default 30000) | One bounded blocking wait over exactly one mission or roster agent (#201). Polls `state.json` once per round, never holds the state lock across the wait, never writes state or activity, and yields between rounds. Returns exactly one conclusion: `{status:"reached", waitedMs, target, detail}` when the condition holds; `{status:"timeout", waitedMs, target, last}` with the last bounded observation when it does not (no full tables); or `{status:"unknown", waitedMs, target, reason}` when the target is absent or the catalog becomes unreadable — an absent target is never a timeout. Tower-only; see [Waiting on one target](#waiting-on-one-target). |
-| `tower_test` | `missionId` (alias `id`) | Run the worktree's `package.json` `tower.testDiscovery` and record a receipt; `ok:false` on failure. The receipt carries `{id, missionId, commit}`: `commit` is the worktree `HEAD` at run time, read through the git adapter, so a moved tip no longer counts the receipt as passing (#310). A run that exits `0` without executing a test is `inconclusive` (`ok:false`, `inconclusive:true`, `reason`), never a pass (#279). Use `tower_complete` for automatic admission checks. One discovery run is bounded cumulatively by `tests.timeoutMs`. |
+| `tower_test` | `missionId` (alias `id`) | Run the worktree's `package.json` `tower.testDiscovery` and record a receipt; `ok:false` on failure. The receipt carries `{id, missionId, commit}`: `commit` is the worktree `HEAD` at run time, read through the git adapter, so a moved tip no longer counts the receipt as passing (#310). A run that exits `0` without executing a test is `inconclusive` (`ok:false`, `inconclusive:true`, `reason`), never a pass (#279). A run whose output carries no runner summary is never a pass either (#320): `tower_verify` records `inconclusive`, and `tower_test` records `malformed-output` or #279's `inconclusive`. Use `tower_complete` for automatic admission checks. One discovery run is bounded cumulatively by `tests.timeoutMs`. |
 | `tower_batch` | `action` (`create`/`status`/`close`/`abandon`), `missionIds?`, `exclusions?`, `requiredChecks?`, `receiptPaths?`, `batchId?`, `checks?`, `treeTip?`, `receiptHashes?`, `reason?` | Finite evidence batch. Create freezes members/checks/receipts; close verifies every required check and receipt hash; merged members are eligible; abandon retires a stale open batch without deleting missions. Membership is immutable. |
 | `tower_resource` | `action` (`acquire`/`release`/`status`), `name?`, `holder?`, `token?`, `ttlMs?`, `force?` | Advisory per-repository lease in `<common>/dsh-tower/leases.json`. No OS CPU/memory hard cap. A live lease is released only by its holder token; an **expired** lease is recovered by an explicit `force: true` release (never taken over automatically). |
 | `tower_import` | `op?` (`snapshot` inferred from `sourcePath` / `map` default), `sourcePath?`, `action?` (`map`/`status`), `sourceHash?`, `oldId?`, `newMissionId?` | One legacy-resource tool (#163 Phase 4). `snapshot`: read-only import of a legacy DSH `state.json`; the full payload goes under `<common>/dsh-tower/legacy/<sha256>.json` and state stores a summary only. `map`: audit-only legacy-id mapping; mappings are append-only. `action:"status"` lists mappings. Never activates/adopts/resumes paused missions. Tower-only except the read-only `status` action. |
@@ -276,9 +280,23 @@ A run that exits `0` and reports zero tests is **inconclusive**, never
 - `tsc` and every non-test check keep the exit-code rule: a type check that
   compiled no file is still what its exit code says.
 
+A test-class run whose output carries **no** summary line at all is the other
+unknown (#320): the command exited `0`, but nothing in its output says a test
+executed. `tower_verify` reports it as `inconclusive` with its own
+`reason:"no test-runner summary: the command exited 0 but printed no test count"`:
+the count is unknown, not zero. `tower_test`'s declared discovery commands parse
+their configured format, so output the parser cannot read is already
+`malformed-output`, never a pass. A non-zero exit is still `failed`, summary or
+not.
+
+Test-class children are spawned with `ELECTRON_RUN_AS_NODE=1` when Tower itself
+runs inside Electron (#320), so `process.execPath` starts as Node instead of a
+second app instance. The variable is on the discovery environment allow-list;
+nothing else about that filtered environment changes.
+
 An inconclusive run is not a failed run — nothing proved the code wrong. It is
 also not evidence — nothing proved the suite green. Re-run with a selection
-that executes tests.
+that executes tests, or with a runner that prints its summary.
 
 ### What an acknowledgement means (#253)
 

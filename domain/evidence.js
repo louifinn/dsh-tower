@@ -61,6 +61,15 @@ export const TEST_EVIDENCE_NAMES = Object.freeze(['tests', 'tower_test'])
 export const NO_TESTS_RAN_REASON = 'no tests ran: the command exited 0 without executing a test'
 
 /**
+ * #320: the other unknown. A zero-exit run can print no runner summary at all —
+ * a custom harness, or an Electron host that started the app instead of Node —
+ * and the count is then unknown, never zero. It cannot be reported as a pass
+ * either, but it must not borrow `NO_TESTS_RAN_REASON`: the output never claimed
+ * that tests ran and found none, it never claimed anything.
+ */
+export const NO_TEST_SUMMARY_REASON = 'no test-runner summary: the command exited 0 but printed no test count'
+
+/**
  * Read one `ℹ <label> N` / `# <label> N` summary line from a test runner's
  * output. Both node's spec reporter (`ℹ tests 12`) and TAP (`# tests 12`) use
  * the same label set, so one reader covers both formats.
@@ -77,7 +86,8 @@ function summaryNumber(text, label) {
  * How many tests a run actually executed, from the runner's own summary.
  * `tests` is authoritative when present; otherwise `pass` + `fail`. A run whose
  * output carries no summary line at all (a crash before the reporter started,
- * a custom harness) returns null and keeps the pre-#279 exit-code verdict.
+ * a custom harness) returns null: the count is unknown, and #320 makes that its
+ * own inconclusive verdict rather than a pass.
  * @param {string | undefined | null} stdout
  * @returns {number | null}
  */
@@ -92,15 +102,20 @@ export function executedTestCount(stdout) {
 }
 
 /**
- * The single verdict rule for a test-class run (#279). A zero exit with zero
- * executed tests is `inconclusive`, not a pass; anything else keeps the old
- * `exitCode === 0` answer.
+ * The single verdict rule for a test-class run (#279, #320). A zero exit with
+ * zero executed tests is `inconclusive`, not a pass; a zero exit whose output
+ * carries no runner summary at all is `inconclusive` too, with its own reason,
+ * because the count is unknown rather than zero. A non-zero exit keeps the
+ * exit-code answer: the exit code already says it failed.
  * @param {{ exitCode: number | null | undefined, executed: number | null }} run
  * @returns {{ ok: boolean, inconclusive: boolean, reason: string | null }}
  */
 export function testRunVerdict({ exitCode, executed }) {
   if (exitCode === 0 && executed === 0) {
     return { ok: false, inconclusive: true, reason: NO_TESTS_RAN_REASON }
+  }
+  if (exitCode === 0 && executed === null) {
+    return { ok: false, inconclusive: true, reason: NO_TEST_SUMMARY_REASON }
   }
   return { ok: exitCode === 0, inconclusive: false, reason: null }
 }
