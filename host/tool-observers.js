@@ -18,6 +18,9 @@ import { callContext, withCallContext } from '../adapters/call-context.js'
 import { componentEnabled, disabledReason } from './capability-registry.js'
 import {
   OBSERVATION_DEADLINE_MS,
+  OBSERVE_DEADLINE_MS,
+  OBSERVE_PER_PARENT_MS,
+  observationBounds,
   asCancelled,
   assertNotCancelled,
   cancelledError,
@@ -27,9 +30,10 @@ import {
 // The reader's own deadline is defined in `tool-deadline.js` (#286 Task E): the
 // declared `tower_init` budget must count the same 20000ms per-parent term, and
 // one constant in one module is what keeps the reader and the declaration from
-// drifting. Re-exported here because the watchdog, the spawn pre-flight and the
-// observation tests read it from the reader they exercise.
-export { OBSERVATION_DEADLINE_MS }
+// drifting. The whole-run budget (#239) and the spawn pre-flight share (#316)
+// live in the same table. Re-exported here because the watchdog, the spawn
+// pre-flight and the observation tests read them from the reader they exercise.
+export { OBSERVATION_DEADLINE_MS, OBSERVE_DEADLINE_MS, OBSERVE_PER_PARENT_MS }
 
 // #240: the per-call facts every step of one tool call would otherwise resolve
 // again. The frame is ambient (AsyncLocalStorage) because the layers that resolve
@@ -119,27 +123,11 @@ export function openTowerInCall(open, repoRoot) {
 // tuning knob.
 const OBSERVE_CONCURRENCY = 4
 
-// #239: the whole-run budget of one catalog observation. The per-parent deadline
-// (`OBSERVATION_DEADLINE_MS`) bounds one Host validation; this budget bounds the
-// observation itself, so a wide roster of slow parents cannot add up to an
-// unbounded wait. It stays below the shortest Host call deadline that makes a
-// catalog read (the preflight view answers partial at 60000 ms, `tower_inspect`
-// declares 90000 ms) and above the per-parent term, so one healthy large read
-// always gets its full window. A code constant, like the concurrency cap.
-export const OBSERVE_DEADLINE_MS = 30_000
-
-// #239: the per-parent default under the reader's own name. The canonical value
-// still lives next to the deadline table, so the declared `tower_init` budget and
-// the reader cannot drift (#286 Task E).
-export const OBSERVE_PER_PARENT_MS = OBSERVATION_DEADLINE_MS
-
-// #286: no single parent read may run unbounded. The Host validates a parent
-// against its whole session log; a ~50 MB parent has taken more than the whole
-// spawn budget before, and a read that never settles used to wedge adopt,
-// spawn, the watchdog and the merge gate. Twenty seconds covers a healthy
-// large-host read and keeps one dead parent from spending the caller's budget.
-// A code constant, like the concurrency cap: it is a property of the reader.
-// Defined next to the deadline table and re-exported above (see the import).
+// #239/#316: the observation's own bounds (a 20000 ms read inside a 30000 ms
+// observation, and the share of a spawn pre-flight's budget) live next to the
+// deadline table that derives them (`host/tool-deadline.js`) and are re-exported
+// above. Keeping the arithmetic there is what lets the spawn pre-flight bound
+// its read by a budget the reader never hard-codes.
 
 // #286: the watchdog's last-tick facts, read by the doctor row. Module state,
 // not a tool result: the tick runs on a timer no tool handler owns.
@@ -366,12 +354,6 @@ function raceAbort(promise, signal) {
   })
 }
 
-/** The per-parent deadline: the caller's override, else the reader constant. */
-function observationDeadlineMs(options) {
-  const requested = Number(options?.deadlineMs)
-  return Number.isFinite(requested) && requested > 0 ? requested : OBSERVATION_DEADLINE_MS
-}
-
 /** A positive whole-run/per-parent override, else the reader default. */
 function positiveDeadline(value, fallback) {
   const requested = Number(value)
@@ -588,8 +570,16 @@ export async function observeDelivery(ctx, tower, recipients, options = {}) {
  * in play (terminal rows can never be live again); `options.parents` lets a
  * caller that already selected rows name their parents without a second roster
  * read. `deadlineMs` keeps its legacy meaning — the per-parent budget — because
- * callers and tests measure that term; the whole-run budget is
- * `max(OBSERVE_DEADLINE_MS, deadlineMs)` and is reported as `budgetMs`.
+ * callers and tests measure that term; an explicit `budgetMs` sizes the whole
+ * run instead, and when neither is passed the whole-run budget is
+ * `max(OBSERVE_DEADLINE_MS, deadlineMs)` — or the `tower_spawn` share — and is
+ * reported as `budgetMs`.
+ *
+ * #316: the spawn pre-flight's own read is bounded by that pre-flight's budget,
+ * not by the reader defaults. A pre-check that knows the resolved budget forwards
+ * it as `preflightMs`; the tool's own read passes no bound at all and inherits
+ * one from the ambient `tower_spawn` call frame. The derived share is
+ * `spawnObservationMs`, so the arithmetic stays next to the deadline table.
  *
  * #286: a timed-out parent is `unavailable: observe-timeout` and
  * non-authoritative — never an empty catalog, so no caller can mistake a dead
@@ -597,23 +587,20 @@ export async function observeDelivery(ctx, tower, recipients, options = {}) {
  * lets a caller refuse to act on a partial observation.
  * @param {any} ctx
  * @param {any} tower
- * @param {{ signal?: AbortSignal | undefined, missions?: string[] | undefined, parents?: string[] | undefined, deadlineMs?: number | undefined, budgetMs?: number | undefined, tool?: string | undefined }} [options]
- *   `deadlineMs` is the per-parent budget (legacy meaning); `budgetMs` is an
- *   explicit whole-run override, used by tests that cannot spend 30 s proving
- *   the bound.
- * @returns {Promise<{ activity: Record<string, string>, parentStatus: Record<string, string>, parentAuthoritative: Record<string, boolean>, catalog: Record<string, { status: string, authoritative: boolean, descendants: number | null }>, parents: number, timedOut: number, deadlineMs: number, budgetMs: number, unfinished: Array<{ parent: string, reason: string, elapsedMs: number }>, elapsedMs: number }>}
+ * @param {{ signal?: AbortSignal | undefined, missions?: string[] | undefined, parents?: string[] | undefined, deadlineMs?: number | undefined, perParentMs?: number | undefined, budgetMs?: number | undefined, preflightMs?: number | undefined, tool?: string | undefined }} [options]
+ *   `deadlineMs` is the per-parent budget (legacy meaning); `perParentMs` and
+ *   `budgetMs` are explicit per-read and whole-run overrides; `preflightMs` is
+ *   the spawn pre-flight budget the read lives inside.
+ * @returns {Promise<{ activity: Record<string, string>, parentStatus: Record<string, string>, parentAuthoritative: Record<string, boolean>, catalog: Record<string, { status: string, authoritative: boolean, descendants: number | null }>, parents: number, timedOut: number, deadlineMs: number, perParentMs: number, budgetMs: number, unfinished: Array<{ parent: string, reason: string, elapsedMs: number }>, elapsedMs: number }>}
  */
 export async function observeActivity(ctx, tower, options = {}) {
-  const deadlineMs = observationDeadlineMs(options)
-  // A caller may raise the per-parent term past the whole-run default; the
-  // documented per-parent window is then still honored for the read it bounds.
-  const budgetMs = positiveDeadline(options?.budgetMs, Math.max(OBSERVE_DEADLINE_MS, deadlineMs))
+  const { perParentMs, budgetMs } = observationBounds(options, { tool: callContext()?.tool, config: tower?.config })
   const observed = await observeCatalog(ctx, tower, {
     signal: options?.signal,
     missions: options?.missions,
     parents: options?.parents,
     deadlineMs: budgetMs,
-    perParentMs: deadlineMs,
+    perParentMs,
     tool: options?.tool,
   })
   /** @type {Record<string, string>} */
@@ -637,7 +624,8 @@ export async function observeActivity(ctx, tower, options = {}) {
     catalog,
     parents: observed.parents,
     timedOut: observed.timedOut,
-    deadlineMs,
+    deadlineMs: perParentMs,
+    perParentMs,
     budgetMs,
     unfinished: observed.unfinished,
     elapsedMs: observed.elapsedMs,

@@ -3,6 +3,7 @@
 // is the stalled-reservation reap (#F57), which must be serialized with the
 // ownership decision it unblocks.
 import { TowerToolError } from '../domain/errors.js'
+import { DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS } from '../domain/config/schema.js'
 import { resolveSpawnProvider } from './host-contract.js'
 import { reapStalledReservations } from './roster.js'
 import { isStalledReservation } from '../domain/collab/spawn.js'
@@ -74,14 +75,15 @@ export const ERROR_COPY = Object.freeze({
     'spawn pre-flight exceeded the configured spawn deadline after {elapsed} in phase observe: the slow part was the subagent catalog read (subagents.listDescendants), not the subagents service; no worker was started',
   observeDeadlineNext:
     'retry the spawn, or raise {key} to cover one full catalog read (an observe-phase parent read validates that parent against its whole session log and can take tens of seconds on a large Host)',
-  // #286: a bounded parent read that timed out is not the caller's configured
-  // budget expiring; the read itself is unbounded on the Host. The copy says
-  // what stays unproven and names the recorded operator escape, not a config
-  // key that would not change the reader deadline.
+  // #316: the observe-phase read is bounded by the spawn pre-flight's own
+  // budget, so a read that runs out is not a reader constant the operator cannot
+  // see. The refusal names the budget that sized the read (the key is a filled
+  // placeholder: the copy gate bans a config key in this table) and keeps the
+  // measured window the read was given.
   observeTimeout:
-    'the subagent catalog read for {parents} parent session(s) did not answer within {elapsed} in phase observe: the read validates a parent against its whole session log, no worker was started, and the roster row stays unproven rather than stopped',
+    'the subagent catalog read for {parents} parent session(s) did not finish inside the spawn preflight budget ({key} = {budget}ms) in phase observe: the read inspects the whole session log of each parent (subagents.listDescendants) and was bounded to {elapsed}, no worker was started, and the roster row stays unproven rather than stopped',
   observeTimeoutNext:
-    'retry the spawn; if the same parent keeps timing out, confirm the Host is responsive and retire the unreadable roster row through the adopt step with its retireUnreadable operator confirmation, which records the parent and the failure instead of a hand-edited state file',
+    'retry the spawn; if the read keeps running out, raise {key} so one full catalog read fits inside the pre-flight budget, or confirm the Host is responsive and retire the unreadable roster row through the adopt step with its retireUnreadable operator confirmation, which records the parent and the failure instead of a hand-edited state file',
   // #F84: the review-disabled refusal has no entry here. The role contract
   // (domain/roles.js) owns that sentence and the spawn precheck passes it
   // through unchanged, so a second copy would only be able to drift.
@@ -95,32 +97,53 @@ function fillCopy(template, params = {}) {
 }
 
 /**
+ * #316: the spawn pre-flight budget the observe phase lives inside. The app layer
+ * cannot import the Host deadline table (`scripts/architecture.mjs` keeps
+ * `app/**` on domain and ports), so the key and its schema default are resolved
+ * here; the reader derives the observation's share from the forwarded value.
+ * @param {any} tower
+ * @returns {number}
+ */
+function spawnPreflightBudget(tower) {
+  const configured = Number(tower?.config?.spawn?.preflightTimeoutMs)
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS
+}
+
+/**
  * #286: build the refusal for a pre-flight whose parent catalog read timed out.
  * A timed-out read is not an empty catalog: the row stays unproven, so no
  * worker may start on it. `details.phase` is `observe` so the spawn deadline
  * presenter keeps one shape, and `details.reason` lets it choose this copy
  * instead of the "raise the spawn budget" sentence, which would not change the
  * per-read deadline.
- * @param {{ timedOut?: number, parents?: number, deadlineMs?: number, unfinished?: Array<{ parent: string, reason: string }> }} observation
+ * #316: the read is bounded by the pre-flight budget now, so the refusal names
+ * that budget and the window the read got; `details.budgetMs` carries the same
+ * value for the presenter.
+ * @param {{ timedOut?: number, parents?: number, deadlineMs?: number, budgetMs?: number, unfinished?: Array<{ parent: string, reason: string }> }} observation
+ * @param {number} [preflightBudgetMs]
  */
-export function observeTimeoutError(observation) {
+export function observeTimeoutError(observation, preflightBudgetMs) {
   const timedOut = Number(observation?.timedOut) || 0
   const parents = Number(observation?.parents) || 0
   const deadlineMs = Number(observation?.deadlineMs)
   const elapsed = Number.isFinite(deadlineMs) && deadlineMs > 0 ? `${deadlineMs}ms` : 'the observe deadline'
+  const requestedBudget = Number(preflightBudgetMs)
+  const budget =
+    Number.isFinite(requestedBudget) && requestedBudget > 0 ? requestedBudget : DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS
   // #239: name the parents the observation did not cover, so the refusal says
   // which catalog rows are unproven instead of only how many timed out.
   const unfinished = Array.isArray(observation?.unfinished) ? observation.unfinished : []
   return new TowerToolError(
     'spawn-unavailable',
-    fillCopy(ERROR_COPY.observeTimeout, { parents, elapsed }),
+    fillCopy(ERROR_COPY.observeTimeout, { parents, elapsed, key: 'spawn.preflightTimeoutMs', budget }),
     {
       retryable: true,
-      nextAction: fillCopy(ERROR_COPY.observeTimeoutNext),
+      nextAction: fillCopy(ERROR_COPY.observeTimeoutNext, { key: 'spawn.preflightTimeoutMs' }),
       details: {
         phase: 'observe',
         reason: 'observe-timeout',
         elapsedMs: Number.isFinite(deadlineMs) ? deadlineMs : undefined,
+        budgetMs: budget,
         observation: {
           timedOut,
           parents,
@@ -234,10 +257,14 @@ export async function precheckWorkerOwnership({
   signal,
 }) {
   let effectiveTakeover = takeover === true
+  // #316: the observe phase may spend the pre-flight's budget, so the read is
+  // bounded by the same value the pre-flight deadline was retuned to. Resolved
+  // even when `observed` was passed in: the refusal names the budget either way.
+  const preflightBudgetMs = spawnPreflightBudget(tower)
   // #286: a parent catalog read that hit the reader deadline is not an empty
   // catalog. Refuse before any reservation reap or write: the roster row stays
   // unproven, never stopped, and the caller gets the observe-phase refusal.
-  if (Number(observed?.timedOut) > 0) throw observeTimeoutError(observed ?? {})
+  if (Number(observed?.timedOut) > 0) throw observeTimeoutError(observed ?? {}, preflightBudgetMs)
   if (!roleTracksMission(role)) return effectiveTakeover
   // #F57: a reservation that never received an agent id belongs to a dispatch
   // that failed before activation. It can never become active and nothing can
@@ -283,10 +310,19 @@ export async function precheckWorkerOwnership({
   // spawn's own pre-flight read (#239), so a takeover never reads twice.
   const judged = []
   if (sameMission.length > 0) {
-    const observation = observed ?? (await observeActivity(ctx, tower, { missions: missionId ? [missionId] : undefined, signal }))
+    // #316: a pre-check that makes the read itself forwards the resolved budget,
+    // so the observation is bounded by the pre-flight and not by a reader
+    // constant the operator cannot see.
+    const observation =
+      observed ??
+      (await observeActivity(ctx, tower, {
+        missions: missionId ? [missionId] : undefined,
+        signal,
+        preflightMs: preflightBudgetMs,
+      }))
     // #286: the same refusal whether the spawn passed its observation in or the
     // precheck made the read itself.
-    if (Number(observation?.timedOut) > 0) throw observeTimeoutError(observation)
+    if (Number(observation?.timedOut) > 0) throw observeTimeoutError(observation, preflightBudgetMs)
     const now = Date.now()
     const quietAfterMs = Number(tower.config?.spawn?.staleMs) || 0
     for (const worker of sameMission) {
@@ -472,19 +508,23 @@ export function describeObserveDeadline(error) {
   if (!(error instanceof TowerToolError) || error.code !== 'spawn-unavailable') return error
   const details = /** @type {Record<string, any>} */ (error.details ?? {})
   if (details.phase !== 'observe' || /cancelled/i.test(String(error.message))) return error
-  // #286: a per-read timeout keeps its own copy. The configured spawn budget
-  // was not the limit, so "raise spawn.preflightTimeoutMs" would be wrong.
+  // #316: the read is bounded by the pre-flight budget, so this branch keeps its
+  // own copy — it names that budget and the window the read got — instead of the
+  // generic "the pre-flight deadline expired" sentence.
   if (details.reason === 'observe-timeout' || Number(details.observation?.timedOut) > 0) {
     const parents = Number(details.observation?.parents) || 0
     const elapsed = Number(details.elapsedMs)
     const elapsedText = Number.isFinite(elapsed) ? `${elapsed}ms` : 'the observe deadline'
+    const requestedBudget = Number(details.budgetMs)
+    const budget =
+      Number.isFinite(requestedBudget) && requestedBudget > 0 ? requestedBudget : DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS
     return new TowerToolError(
       'spawn-unavailable',
-      fillCopy(ERROR_COPY.observeTimeout, { parents, elapsed: elapsedText }),
+      fillCopy(ERROR_COPY.observeTimeout, { parents, elapsed: elapsedText, key: 'spawn.preflightTimeoutMs', budget }),
       {
         cause: error,
         retryable: true,
-        nextAction: fillCopy(ERROR_COPY.observeTimeoutNext),
+        nextAction: fillCopy(ERROR_COPY.observeTimeoutNext, { key: 'spawn.preflightTimeoutMs' }),
         details,
       },
     )

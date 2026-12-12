@@ -352,7 +352,7 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 写一条 `recovered <name>: <数字>`。两者都是普通的 `watchdog` 活动行，在 state 锁下追加，因此
 `tower_inspect({view:"status"})` 已渲染的常规活动 tail 无需专门读取就能看到该转变；而判定未变的节拍不写任何东西。
 
-### 有界的目录读取（#239、#286）
+### 有界的目录读取（#239、#286、#316）
 
 每一次 roster 观测都走同一个入口 `observeCatalog`（`host/tool-observers.js`），并且有双重上限：每个父目录
 读取与调用方 `AbortSignal`、`OBSERVE_PER_PARENT_MS`（20000 毫秒，取值同
@@ -361,6 +361,14 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 上限而不是缓存：之后的调用会重新读取目录。同一个读取入口服务于 merge/rebase/spawn 门禁、
 `tower_init({op:"adopt"})`、`tower_send`、`tower_interrupt`、watchdog 每轮扫描，以及 status、roster、
 preflight 视图。
+
+有一次调用例外：`tower_spawn` 预检自身的读取由该预检的预算约束，而不是上述常量。预检把解析后的
+`spawn.preflightTimeoutMs` 转发给读取器，读取器为读取之后的阶段留出一个余量项（`TOOL_DEADLINE_SLACK_MS`，
+60000 毫秒），因此读取窗口是 `max(min(20000, 预算), 预算 - 60000)` —— 默认 180000 毫秒预算下为
+120000 毫秒。预算高于读取器的 20000 毫秒下限时，观测因而在预检截止时间之前结束，拒绝信息才得以点出
+操作者可以调高的预算；预算不高于该下限时，窗口就是预算本身，预检截止时间可能先到，拒绝退回到点出同一配置键的
+预飞截止文案。配置上限先于该折算生效。未显式指定上限且处于
+`tower_spawn` 调用帧内时，读取继承同一折算（#316）。
 
 超时、被取消或失败的读取不会被悄悄丢弃：观测会为每个请求的父目录保留一条条目，并在
 `unfinished:[{parent, reason, elapsedMs}]` 里点名所有未覆盖的父目录，`reason` 是 `deadline`、`aborted`
@@ -375,10 +383,12 @@ preflight 视图。
 `parentAuthoritative[parent] = false`，因此部分读取永远不能证明缺失，也不会进入 watchdog 的 stale 计数。
 
 看到目录超时的 spawn 预检会拒绝，而不是启动 worker：`[tower:spawn-unavailable]`，`details
-{phase:"observe", reason:"observe-timeout", elapsedMs,
-observation:{timedOut, parents, deadlineMs, unfinished:[{parent, reason}]}}`，
-`nextAction` 先给出重试，再点名 adopt 的 `retireUnreadable` 操作者确认，因此卡住的目录不再需要手工编辑
-`state.json` 来解决。spawn 不会声称该行已停止；它说明在目录回答或操作者退休该行之前，这一行保持未证明。
+{phase:"observe", reason:"observe-timeout", elapsedMs, budgetMs,
+observation:{timedOut, parents, deadlineMs, unfinished:[{parent, reason}]}}`。
+消息点名限定该次读取的预算以及可以调高它的键（`spawn.preflightTimeoutMs = N 毫秒`）；`nextAction`
+先给出重试，再提示调高 `spawn.preflightTimeoutMs` 让一次完整目录读取落在预检之内，最后点名 adopt 的
+`retireUnreadable` 操作者确认，因此卡住的目录不再需要手工编辑 `state.json` 来解决。spawn 不会声称该行
+已停止；它说明在目录回答或操作者退休该行之前，这一行保持未证明。
 
 watchdog 一次只跑一轮（单飞：一轮运行期间到达的调用返回 `skipped:"in-flight"`，而不是再堆一次读取），
 既限制整轮（180000 毫秒）也限制每次目录读取，并为每个仓库分别记录上一轮——时长、读取的父目录数、

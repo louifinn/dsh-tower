@@ -1303,3 +1303,79 @@ test('#265 F3: a post-activation refusal keeps the attempt open and says the chi
     removeTemp(root)
   }
 })
+
+// #316: the spawn pre-check's own catalog read lives inside the pre-flight
+// budget. The defect: the read ran under the reader's 20000 ms per-parent
+// default whatever `spawn.preflightTimeoutMs` allowed, so a Host that needs
+// longer for a large session log was refused by a bound the operator could not
+// see or raise. The pre-check now forwards the resolved budget, and the reader
+// derives the read window from it. This test goes red (`preflightMs` undefined)
+// the moment that forwarding is deleted.
+test('#316 the spawn precheck forwards the resolved pre-flight budget into its own read', async () => {
+  const { precheckWorkerOwnership } = await import('../app/spawn-prechecks.js')
+  const { observationBounds } = await import('../host/tool-deadline.js')
+  const calls = []
+  const observation = {
+    activity: { 'child-live': 'inactive' },
+    parentStatus: { 'tower-agent': 'ok' },
+    parentAuthoritative: { 'tower-agent': true },
+    catalog: { 'tower-agent': { status: 'ok', authoritative: true, descendants: 1 } },
+    parents: 1,
+    timedOut: 0,
+    deadlineMs: 120000,
+    budgetMs: 120000,
+    unfinished: [],
+    elapsedMs: 1,
+  }
+  const view = {
+    roster: [
+      {
+        name: 'worker-live',
+        role: 'worker',
+        missionId: 'M1',
+        agentId: 'child-live',
+        parentSessionId: 'tower-agent',
+        state: 'running',
+        spawnedAt: Date.now(),
+      },
+    ],
+  }
+  const run = async (config) => {
+    calls.length = 0
+    const tower = {
+      config,
+      load: async () => ({ missions: [{ id: 'M1', kind: 'build' }], attempts: [], roster: [] }),
+      appendActivity: async () => {},
+    }
+    return precheckWorkerOwnership({
+      role: 'worker',
+      tower,
+      ctx: {},
+      view,
+      missionId: 'M1',
+      takeover: true,
+      maxLiveWorkers: 4,
+      budget: 4,
+      observeActivity: async (_ctx, _tower, options) => {
+        calls.push(options)
+        return observation
+      },
+      observed: undefined,
+      signal: undefined,
+    })
+  }
+
+  assert.equal(await run({ spawn: { preflightTimeoutMs: 180000, staleMs: 0 } }), true)
+  assert.equal(calls.length, 1, 'the pre-check made exactly one read')
+  assert.equal(calls[0].preflightMs, 180000, 'the resolved pre-flight budget is forwarded')
+  assert.deepEqual(calls[0].missions, ['M1'], 'the read stays scoped to the spawn mission')
+  const derived = observationBounds(calls[0])
+  assert.equal(derived.perParentMs, 120000, 'the forwarded budget derives the read window')
+  assert.equal(derived.budgetMs, 120000, 'the whole observation lives inside the pre-flight budget')
+
+  // An unconfigured repository forwards the schema default, the same value the
+  // pre-flight deadline itself uses.
+  assert.equal(await run({ spawn: { staleMs: 0 } }), true)
+  assert.equal(calls[0].preflightMs, 180000, 'the schema default is resolved before forwarding')
+})
+

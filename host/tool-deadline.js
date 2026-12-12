@@ -50,6 +50,24 @@ export const STATE_LOCK_BUDGET_MS = 60000
 export const OBSERVATION_DEADLINE_MS = 20_000
 
 /**
+ * #239: the whole-run budget of one catalog observation. The per-parent deadline
+ * (`OBSERVATION_DEADLINE_MS`) bounds one Host validation; this budget bounds the
+ * observation itself, so a wide roster of slow parents cannot add up to an
+ * unbounded wait. It stays below the shortest Host call deadline that makes a
+ * catalog read (the preflight view answers partial at 60000 ms, `tower_inspect`
+ * declares 90000 ms) and above the per-parent term, so one healthy large read
+ * always gets its full window. A code constant, like the concurrency cap.
+ */
+export const OBSERVE_DEADLINE_MS = 30_000
+
+/**
+ * #239: the per-parent default under the reader's own name. The canonical value
+ * still lives next to the deadline table, so the declared `tower_init` budget and
+ * the reader cannot drift (#286 Task E).
+ */
+export const OBSERVE_PER_PARENT_MS = OBSERVATION_DEADLINE_MS
+
+/**
  * The largest value every accepted config key / per-call argument can name.
  * These are the schema maxima (`domain/config/schema.js`) plus the documented
  * per-call merge cap (`docs/faq.md`): `merge.timeoutMs` itself has no schema
@@ -141,6 +159,72 @@ const verifyBudget = () => VERIFY_MAX_CHECKS * (VERIFY_MAX_TIMEOUT_MS + STATE_LO
  */
 const observationBudget = (config) =>
   Math.min(positive(config?.spawn?.maxLiveWorkers, 4), TOOL_DEADLINE_MAXIMUMS.liveWorkers) * OBSERVATION_DEADLINE_MS
+
+/**
+ * #316: the observe-phase share of one spawn pre-flight.
+ *
+ * The pre-flight budget (`spawn.preflightTimeoutMs`) is the time the whole spawn
+ * decision may spend; the catalog read is one phase of it. Before #316 the read
+ * ran under the reader's own 20000 ms per-parent window whatever the pre-flight
+ * was configured to allow, so a Host that needs longer to validate a large
+ * session log was refused by a bound the operator could not see, let alone
+ * raise. The share keeps one headroom term for the phases after the read, so the
+ * observation expires before the pre-flight deadline and the refusal can name the
+ * budget the operator is able to raise. A budget at or below that headroom keeps
+ * the documented per-parent window (the shortest bound that still answers a
+ * large Host) but never exceeds the budget itself, so a test-sized budget stays
+ * test-sized.
+ * @param {{ spawn?: { preflightTimeoutMs?: number } } | null | undefined} config
+ */
+export function spawnObservationMs(config) {
+  const budget = spawnBudget(config)
+  return Math.max(Math.min(OBSERVE_PER_PARENT_MS, budget), budget - TOOL_DEADLINE_SLACK_MS)
+}
+
+/** A positive override, or `null` when the caller did not ask for one (#316). */
+function requestedMs(value) {
+  const requested = Number(value)
+  return Number.isFinite(requested) && requested > 0 ? requested : null
+}
+
+/**
+ * #316: the two bounds one catalog observation runs under — the per-parent read
+ * and the whole run.
+ *
+ * Explicit options win: `perParentMs` bounds one read, `budgetMs` bounds the
+ * whole observation, and the legacy `deadlineMs` keeps its #239 meaning as the
+ * per-parent term. A spawn pre-flight that knows its budget forwards it as
+ * `preflightMs`; one that passes no bound at all — `tower_spawn`'s own read —
+ * inherits the configured budget from the ambient call frame, the same
+ * ambient-tool pattern the reader already uses for `tower_inspect`. Every other
+ * caller keeps the reader defaults: a 20000 ms read inside a 30000 ms
+ * observation, which is what the shorter tool declarations can afford.
+ * @param {{ deadlineMs?: number | undefined, perParentMs?: number | undefined, budgetMs?: number | undefined, preflightMs?: number | undefined }} [options]
+ * @param {{ tool?: string | null | undefined, config?: any }} [context]
+ * @returns {{ perParentMs: number, budgetMs: number }}
+ */
+export function observationBounds(options = {}, context = {}) {
+  const perParent = requestedMs(options?.perParentMs)
+  const wholeRun = requestedMs(options?.budgetMs)
+  if (perParent !== null || wholeRun !== null) {
+    const parent = perParent ?? requestedMs(options?.deadlineMs) ?? OBSERVE_PER_PARENT_MS
+    return { perParentMs: parent, budgetMs: wholeRun ?? Math.max(OBSERVE_DEADLINE_MS, parent) }
+  }
+  // A caller may raise the legacy per-parent term past the whole-run default; the
+  // documented window is then still honored for the read it bounds.
+  const legacy = requestedMs(options?.deadlineMs)
+  if (legacy !== null) return { perParentMs: legacy, budgetMs: Math.max(OBSERVE_DEADLINE_MS, legacy) }
+  const preflight = requestedMs(options?.preflightMs)
+  if (preflight !== null) {
+    const share = spawnObservationMs({ spawn: { preflightTimeoutMs: preflight } })
+    return { perParentMs: share, budgetMs: share }
+  }
+  if (context?.tool === 'tower_spawn') {
+    const share = spawnObservationMs(context?.config)
+    return { perParentMs: share, budgetMs: share }
+  }
+  return { perParentMs: OBSERVE_PER_PARENT_MS, budgetMs: OBSERVE_DEADLINE_MS }
+}
 
 /**
  * One rule per registered tool. `budget` is the longest legitimate internal
