@@ -96,9 +96,10 @@ npm run test:shards -- --isolate
 ```
 
 Without `--isolate` the runner is unchanged: same batches, same output, exit 1 when any batch
-failed. With it, a failed batch's output is parsed for the failing test files (the default reporter
-prints a `test at <file>:<line>:<column>` line per failure, including a file that crashes at import
-or times out), and each failed file is re-run **alone**, one `node --test <file>` process at a time:
+failed. With it, a failed batch's output is parsed for the failing test files: the default reporter
+prints a `test at <file>:<line>:<column>` line for each failing test, and a file-level `✖ <file>`
+line for a file that crashes at import or times out. Both scans run on every failed batch, and each
+failed file is re-run **alone**, one `node --test <file>` process at a time:
 
 | Verdict | Meaning | Effect on the exit code |
 |---|---|---|
