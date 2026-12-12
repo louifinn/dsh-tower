@@ -83,6 +83,75 @@ cite it with `checks: [{name, runId}]`, or drop the claim. `gates.requireChecks`
 still defaults to off; `tower_inspect` with `view:"status"` and a `missionId` shows the mission's
 `testRuns`, each with its `id`.
 
+## Isolating a red under load (#302)
+
+The offline suite is one `node --test` process per file, so a full run on a loaded host pits
+timing-sensitive tests against agent sessions, the antivirus scanner and the search indexer. A red
+from that run is ambiguous: it is either a real defect or a load-only timing failure. The bounded
+runner (`npm run test:shards`, documented in [tests/README.md](../../tests/README.md)) already keeps
+the same file set and runs it in sequential batches; `--isolate` answers the ambiguity:
+
+```powershell
+npm run test:shards -- --isolate
+```
+
+Without `--isolate` the runner is unchanged: same batches, same output, exit 1 when any batch
+failed. With it, a failed batch's output is parsed for the failing test files (the default reporter
+prints a `test at <file>:<line>:<column>` line per failure, including a file that crashes at import
+or times out), and each failed file is re-run **alone**, one `node --test <file>` process at a time:
+
+| Verdict | Meaning | Effect on the exit code |
+|---|---|---|
+| `real` | The file still fails when it runs alone. | Non-zero. The same red the required gate shows. |
+| `load-only` | The file passes alone; only the concurrent run reddened it. | Zero. Printed loudly and recorded, but not a gate failure. |
+| `unparsed` | The batch failed but the output named no file. | Non-zero: the runner fails closed rather than guess. |
+
+The batch totals are unchanged, so a summary line still reads `N batch(es), F file(s), K failed`; the
+isolate pass then adds its own line with the real/load-only counts and prints `!!! LOAD-ONLY <file>`
+for every failure that was cleared. A `load-only` verdict does not mean the test is fine — it means
+its assertion budget is too tight for a loaded host, which is a change to make, not a reason to retry
+until green. `--isolate` parses the default reporter, so a forwarded `--test-reporter` is refused
+with a usage error.
+
+### The run summary
+
+`--summary <path>` writes one JSON document so a later reader can tell "green after isolate" from
+"green". With `--isolate` and no `--summary`, the default destination is
+`<git dir>/test-shards-<stamp>.json`: the git directory, never a tracked file in the working tree
+(the worktree layout is handled). The runner prints the path it wrote.
+
+The document carries `version`, `generatedAt`, `command` (`size`, `isolate`, forwarded arguments),
+`totals` (`files`, `batches`, `failedBatches`, `failedFiles`, `real`, `loadOnly`, `unparsedBatches`),
+per-batch `batches[]`, and the flattened `isolated[]` entries. `outcome` is the field that separates
+the three greens: `green` (no batch failed), `green-after-isolate` (every red was load-only) and
+`red` (a real or unparsed failure remains). Each failure records `{file, verdict,
+isolatedDurationMs, isolatedCommand, exitCode, firstLines}`; `isolatedCommand` is the exact command
+that can be re-run by hand.
+
+## Stress lane (#312)
+
+The load-sensitive class is real but should not be discovered by release PRs, so it is measured on
+purpose, nightly, by a lane that never gates a pull request:
+
+```powershell
+npm run test:stress                    # known load-sensitive files, 4 at a time
+npm run test:stress -- --concurrency 8 # more pressure
+```
+
+`scripts/stress.mjs` runs the files in `LOAD_SENSITIVE_FILES` — the union of the #302 ledger and the
+#312 timing-sensitive list, including `tests/doctor-ownership.test.mjs`, which was a real red once
+(F164) — concurrently, then re-runs each failure alone, one at a time. A file that passes alone is
+reported `load-sensitive` and does not fail the lane; a file that still fails is `real` and does. The
+exit code is therefore 1 only for a reproducible failure, which keeps the lane honest without turning
+host slowness into a product red.
+
+The lane is wired as a schedule-only job in `.github/workflows/test.yml` (daily cron and
+`workflow_dispatch`, never on push or pull request) and is not one of the required contexts, so it can
+never block a merge. Its rule is the release rule: a load-shaped red is either fixed (budget or
+assertion, with the diagnosis in the change) or filed with evidence — the assertion, the budget and
+the load it ran under. Retrying until green is not a resolution; `--isolate` shows the same
+real/load-only distinction on demand for a local red.
+
 ## Trust boundary
 
 Discovery commands are repository-controlled code. `tests.allowPackageDiscovery:false` disables the
