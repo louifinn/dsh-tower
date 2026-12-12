@@ -1,4 +1,4 @@
-import { TowerToolError, cancelledWaitError, isCancellationError } from '../domain/errors.js'
+import { TowerToolError, cancelledAfterLockError, cancelledWaitError, isCancellationError } from '../domain/errors.js'
 // Durable repo-scoped store: exclusive lock + atomic JSON + append-only activity.
 // The atomic/JSON helpers are shared with the mode store (#56 P2b); the lock
 // protocol is the single kernel in ./lock.js (#167).
@@ -665,6 +665,10 @@ export async function withLock(paths, fn, options = {}) {
     // document nobody replaced since this read is the only one allowed to
     // publish, which is the lost-update fence across processes (#F24).
     heldState.baseRaw = await readStateBytes(paths)
+    // #305/R301: the guard has to be the last thing before the callback. A cancel
+    // that lands during the base read above would otherwise still run the
+    // mutation for a caller already told `cancelled` — the window this covers.
+    if ((options.signal ?? inherited)?.aborted === true) throw cancelledAfterLockError(options.signal ?? inherited, cancelled)
     return await fn(paths, { token })
   } catch (error) {
     failure = error
@@ -758,6 +762,8 @@ export async function withGitLock(paths, fn, options = {}) {
   const waitedMs = Math.max(0, clock() - waitStartedAt)
   let failure = null
   try {
+    // #305/F154 item 3: same seam as the state lock above.
+    if ((options.signal ?? inherited)?.aborted === true) throw cancelledAfterLockError(options.signal ?? inherited, cancelled)
     return await fn(paths)
   } catch (error) {
     failure = error
