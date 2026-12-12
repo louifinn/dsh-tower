@@ -1,4 +1,5 @@
 // tower_mission: mission lifecycle updates.
+import { recordCheckRun } from '../app/recording.js'
 import { TowerToolError } from '../domain/errors.js'
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { MissionInput } from '../domain/contracts/tool-inputs/index.js'
@@ -81,6 +82,39 @@ export function registerMissionTool(ctx, deps) {
           return full ? declined : missionUpdateSummary(declined, changed)
         }
         accept = { tip: decision.tip, note: args.accept_note }
+      }
+      // #310: a run performed outside Tower (a hand gate, a CI job) binds the
+      // check's evidence to a commit. State lives on the mission (checkRuns), so
+      // this path writes through the recording use case instead of tower.mission.
+      if (args.record_check !== undefined) {
+        if (args.missions !== undefined || args.ids !== undefined) {
+          throw new TowerToolError('invalid-argument', 'tower_mission record_check is only available on the single-mission form; it records one outside run for one declared check')
+        }
+        const missionId = typeof args.id === 'string' ? args.id.trim() : ''
+        if (missionId.length === 0) {
+          throw new TowerToolError('invalid-argument', 'tower_mission record_check requires id: pass the mission whose completion report declared the check')
+        }
+        if (changed.length > 0) {
+          throw new TowerToolError('invalid-argument', `tower_mission record_check cannot be combined with other updates (${changed.join(', ')}); record the outside run in its own call`)
+        }
+        const recorded = await recordCheckRun(tower, { missionId, record: args.record_check })
+        const detail = recorded.resolution
+        const payload = {
+          revision: recorded.revision,
+          mission: fullMission(recorded.mission),
+          changed: ['record_check'],
+          record_check: {
+            name: recorded.checkRun.name,
+            ok: recorded.checkRun.ok,
+            commit: recorded.checkRun.commit,
+            resolution: detail ? detail.resolution : null,
+            state: detail ? detail.state : null,
+          },
+        }
+        if (full) return payload
+        const summaryOut = missionUpdateSummary(payload, ['record_check'])
+        summaryOut.record_check = payload.record_check
+        return summaryOut
       }
       const result = await tower.mission({
         actor,

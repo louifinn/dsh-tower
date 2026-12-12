@@ -762,6 +762,10 @@ test('2.1 delivery: inbox records an acknowledgement timestamp', async () => {
   }
 })
 
+/** The one discovery command `completeReadyWorker` configures, so a test can
+ * declare exactly that command as a completion check and bind a receipt to it. */
+const DISCOVERY_COMMAND = "node -e \"console.log('ok 1 - pass'); console.log('1..1')\""
+
 /**
  * A worker whose mission is ready to complete: one committed source file and
  * one runnable discovery command, so `tower_test` can record a receipt.
@@ -774,7 +778,7 @@ async function completeReadyWorker(tools, repo, missionId) {
     tower: {
       testDiscovery: {
         version: 1,
-        commands: [{ id: 'smoke', command: "node -e \"console.log('ok 1 - pass'); console.log('1..1')\"", format: 'node-tap' }],
+        commands: [{ id: 'smoke', command: DISCOVERY_COMMAND, format: 'node-tap' }],
       },
     },
   }
@@ -900,6 +904,214 @@ test('#206 preflight: an unverified command claim is a warning, not a blocker', 
     assert.match(warning.message, /runId/)
     assert.match(warning.message, /tower_test/)
     assert.equal(preflight.ok, true, 'the warning must not block preflight')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #310: evidence binds to a commit. The declared check has no receipt yet, so
+// preflight names the command and the remedy; a tower_test run at the tip carries
+// {missionId, commit} and clears the warning as `passed at <sha>`.
+test('#310 tower_test: a tip receipt records mission and commit and clears the warning', async () => {
+  const { root, repo } = makeRepo()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  try {
+    const planned = await initPlan(tools, repo, [{ title: 'M one', scope: ['src/**', 'package.json'] }])
+    const missionId = planned.missions[0].id
+    const { workerExec } = await completeReadyWorker(tools, repo, missionId)
+    await call(
+      tools,
+      'tower_complete',
+      {
+        repoRoot: repo,
+        missionId,
+        report: 'done',
+        checks: [{ name: 'smoke', command: DISCOVERY_COMMAND, exitCode: 0 }],
+      },
+      workerExec,
+    )
+    const before = await call(tools, 'tower_inspect', { view: 'preflight', repoRoot: repo, missionId })
+    const beforeWarnings = before.warnings.filter((entry) => entry.code === 'checks-unverified')
+    assert.equal(beforeWarnings.length, 1, JSON.stringify(before.warnings))
+    assert.equal(beforeWarnings[0].state, 'missing')
+    assert.equal(beforeWarnings[0].check, 'smoke')
+    assert.match(beforeWarnings[0].message, /record_check/)
+    assert.ok(String(beforeWarnings[0].message).includes(DISCOVERY_COMMAND))
+
+    const tested = await call(tools, 'tower_test', { repoRoot: repo, missionId })
+    assert.equal(tested.ok, true, JSON.stringify(tested))
+    assert.equal(tested.receipt.missionId, missionId)
+    assert.equal(tested.receipt.commit, tested.treeTip, 'the receipt records the commit discovery ran on')
+    const tip = tested.treeTip
+
+    const after = await call(tools, 'tower_inspect', { view: 'preflight', repoRoot: repo, missionId })
+    assert.deepEqual(after.warnings.filter((entry) => entry.code === 'checks-unverified'), [])
+    const resolved = after.checks.find((entry) => entry.name === 'smoke')
+    assert.ok(resolved, JSON.stringify(after.checks))
+    assert.equal(resolved.state, 'passed')
+    assert.equal(resolved.resolution, `passed at ${tip}`)
+    assert.equal(after.ok, true)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #310: a run performed outside Tower (a hand gate, a CI job) binds the same
+// way through `tower_mission record_check`, and it is durable state.
+test('#310 record_check: an outside run at the tip clears the warning and survives a reload', async () => {
+  const { root, repo } = makeRepo()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  try {
+    const planned = await initPlan(tools, repo, [{ title: 'M one', scope: ['src/**', 'package.json'] }])
+    const missionId = planned.missions[0].id
+    const { workerExec } = await completeReadyWorker(tools, repo, missionId)
+    await call(
+      tools,
+      'tower_complete',
+      {
+        repoRoot: repo,
+        missionId,
+        report: 'done',
+        checks: [{ name: 'manual', command: 'npm test', exitCode: 0 }],
+      },
+      workerExec,
+    )
+    const before = await call(tools, 'tower_inspect', { view: 'preflight', repoRoot: repo, missionId })
+    assert.equal(before.warnings.filter((entry) => entry.code === 'checks-unverified').length, 1)
+    const tip = before.branchTip
+    assert.match(String(tip), /^[0-9a-f]{40}$/)
+
+    const recorded = await call(tools, 'tower_mission', {
+      repoRoot: repo,
+      missionId,
+      record_check: { name: 'manual', ok: true, detail: 'hand gate on the release candidate' },
+    })
+    assert.deepEqual(recorded.changed, ['record_check'])
+    assert.equal(recorded.record_check.name, 'manual')
+    assert.equal(recorded.record_check.ok, true)
+    assert.equal(recorded.record_check.commit, tip, 'record_check defaults to the mission tip')
+    assert.equal(recorded.record_check.state, 'passed')
+    assert.equal(recorded.record_check.resolution, `passed at ${tip}`)
+
+    // The run is state on disk, not a cache entry: a fresh open reads it back.
+    const reopened = await Tower.open(repo)
+    const state = await reopened.load()
+    const mission = state.missions.find((entry) => entry.id === missionId)
+    assert.equal(mission.checkRuns.length, 1)
+    assert.deepEqual(
+      { name: mission.checkRuns[0].name, ok: mission.checkRuns[0].ok, commit: mission.checkRuns[0].commit },
+      { name: 'manual', ok: true, commit: tip },
+    )
+
+    const after = await call(tools, 'tower_inspect', { view: 'preflight', repoRoot: repo, missionId })
+    assert.deepEqual(after.warnings.filter((entry) => entry.code === 'checks-unverified'), [])
+    const row = after.checks.find((entry) => entry.name === 'manual')
+    assert.equal(row.state, 'passed')
+    assert.equal(row.resolution, `passed at ${tip}`)
+    assert.equal(row.commit, tip)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #310: record_check corroborates a claim; it never invents one. An undeclared
+// name and a non-sha commit are refused before the state is written.
+test('#310 record_check: an undeclared name and a non-sha commit are refused', async () => {
+  const { root, repo } = makeRepo()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  try {
+    const planned = await initPlan(tools, repo, [{ title: 'M one', scope: ['src/**', 'package.json'] }])
+    const missionId = planned.missions[0].id
+    const { workerExec } = await completeReadyWorker(tools, repo, missionId)
+    await call(
+      tools,
+      'tower_complete',
+      {
+        repoRoot: repo,
+        missionId,
+        report: 'done',
+        checks: [{ name: 'manual', command: 'npm test', exitCode: 0 }],
+      },
+      workerExec,
+    )
+    const before = await (await Tower.open(repo)).load()
+    await assert.rejects(
+      () => call(tools, 'tower_mission', { repoRoot: repo, missionId, record_check: { name: 'lint', ok: true } }),
+      (error) => {
+        assert.equal(error.code, 'invalid-argument')
+        assert.match(error.message, /never declared/)
+        assert.match(error.message, /manual/)
+        return true
+      },
+    )
+    await assert.rejects(
+      () =>
+        call(tools, 'tower_mission', {
+          repoRoot: repo,
+          missionId,
+          record_check: { name: 'manual', ok: true, commit: 'HEAD' },
+        }),
+      (error) => {
+        assert.equal(error.code, 'invalid-argument')
+        assert.match(error.message, /40-character/)
+        assert.match(error.message, /commit/)
+        return true
+      },
+    )
+    const after = await (await Tower.open(repo)).load()
+    assert.equal(after.revision, before.revision, 'a refused run must not bump the revision')
+    assert.equal(after.missions.find((entry) => entry.id === missionId).checkRuns, undefined)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #310: a rebase rewrites the branch, so a receipt from the old tip is no longer
+// evidence. The warning returns (advisory only) and shows the commit that ran.
+test('#310 preflight: a moved tip brings the warning back with the old sha', async () => {
+  const { root, repo } = makeRepo()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  try {
+    const planned = await initPlan(tools, repo, [{ title: 'M one', scope: ['src/**', 'package.json'] }])
+    const missionId = planned.missions[0].id
+    const { spawned, workerExec } = await completeReadyWorker(tools, repo, missionId)
+    const tested = await call(tools, 'tower_test', { repoRoot: repo, missionId })
+    assert.equal(tested.ok, true, JSON.stringify(tested))
+    const oldTip = tested.treeTip
+    await call(
+      tools,
+      'tower_complete',
+      {
+        repoRoot: repo,
+        missionId,
+        report: 'done',
+        checks: [{ name: 'smoke', command: DISCOVERY_COMMAND, exitCode: 0 }],
+      },
+      workerExec,
+    )
+    const clean = await call(tools, 'tower_inspect', { view: 'preflight', repoRoot: repo, missionId })
+    assert.deepEqual(clean.warnings.filter((entry) => entry.code === 'checks-unverified'), [])
+
+    // The equivalent of a rebase for tip comparison: the branch tip moves on.
+    git(spawned.worktree.path, ['commit', '--allow-empty', '-m', 'rebase the branch'])
+    const moved = await call(tools, 'tower_inspect', { view: 'preflight', repoRoot: repo, missionId })
+    assert.notEqual(moved.branchTip, oldTip)
+    const warning = moved.warnings.find((entry) => entry.code === 'checks-unverified')
+    assert.ok(warning, JSON.stringify(moved.warnings))
+    assert.equal(warning.state, 'stale')
+    assert.equal(warning.resolution, `no recorded run at ${moved.branchTip}`)
+    assert.match(warning.message, new RegExp(`no recorded run at ${moved.branchTip}`))
+    assert.match(warning.message, new RegExp(oldTip))
+    assert.doesNotMatch(warning.resolution, /^passed/)
+    const row = moved.checks.find((entry) => entry.name === 'smoke')
+    assert.equal(row.commit, oldTip, 'the stale row keeps the commit that actually ran')
+    assert.equal(row.resolution, `no recorded run at ${moved.branchTip}`)
+    assert.equal(moved.ok, true, 'a stale run is advisory, never a blocker')
+    assert.equal(moved.blockers.some((blocker) => blocker.code === 'checks-unverified'), false)
   } finally {
     removeTemp(root)
   }

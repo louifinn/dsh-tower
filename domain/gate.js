@@ -28,54 +28,255 @@ export function completionBlockers(mission, config = {}) {
 export const UNVERIFIED_CHECK_WARNING = 'checks-unverified'
 
 /**
- * Advisory warnings for completion checks that claim command evidence no
- * recorded test run corroborates (#206). Warnings never block a merge: a check
- * written before durable run ids existed is still accepted, but preflight
- * points the operator at the `tower_test` + `checks: [{ name, runId }]` remedy.
+ * How a declared completion check resolves against the mission tip (#310).
+ *
+ * `passed` and `failed` are bound to the commit the run recorded: a receipt for
+ * an older tip never passes the tip it is read against. `stale` means only an
+ * older commit has a run (a rebase moved the tip). `missing` means no run was
+ * recorded at all, and `unclaimed` is a name-only check with nothing to bind.
+ */
+export const CHECK_RESOLUTION = Object.freeze({
+  PASSED: 'passed',
+  FAILED: 'failed',
+  MISSING: 'missing',
+  STALE: 'stale',
+  UNCLAIMED: 'unclaimed',
+})
+
+/** A commit is a full lowercase sha; anything else cannot bind evidence. */
+const RECORDED_COMMIT = /^[0-9a-f]{40}$/
+
+/**
+ * @param {unknown} value
+ * @returns {string} the normalized sha, or '' when the value is not one
+ */
+function commitOf(value) {
+  if (typeof value !== 'string') return ''
+  const sha = value.trim()
+  return RECORDED_COMMIT.test(sha) ? sha : ''
+}
+
+/** @typedef {{ name: string, command: string | null, state: string, resolution: string, commit: string | null, runId: string | null, warning: string | null }} CheckResolution */
+
+/**
+ * @typedef {{ command: string, exitCode: number | null, ok: boolean, commit: string, recordedAt: number, runId: string }} RecordedCommand
+ */
+
+/**
+ * @param {string} missionId
+ * @param {string} name
+ * @param {string} ok
+ */
+function recordCheckRemedy(missionId, name, ok) {
+  return `tower_mission({ id: ${JSON.stringify(missionId)}, record_check: { name: ${JSON.stringify(name)}, ok: ${ok} } })`
+}
+
+/**
+ * @param {string} name
+ * @param {string} tip
+ * @param {string} oldSha
+ * @param {string} command
+ * @param {string} missionId
+ */
+function staleMessage(name, tip, oldSha, command, missionId) {
+  const where = oldSha ? `at ${oldSha}` : 'before commits were recorded'
+  const run = command ? `command "${command}"` : 'the run'
+  return `check "${name}" has no recorded run at ${tip}; the newest recorded run (${run}) is ${where}, so it no longer counts; re-run it at the new tip and record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
+}
+
+/**
+ * @param {string} name
+ * @param {string} commit
+ * @param {string} runId
+ * @param {string} missionId
+ */
+function failedMessage(name, commit, runId, missionId) {
+  const where = commit ? `at ${commit}` : runId ? `(run ${runId})` : 'on record'
+  return `check "${name}" failed ${where}; the newest recorded run says ok:false, so re-run it and record the passing run with ${recordCheckRemedy(missionId, name, 'true')}`
+}
+
+/**
+ * Resolve every declared completion check against one tip (#310). Pure: the
+ * caller supplies the tip (preflight passes the mission branch tip); without a
+ * tip the check is resolved against the newest run, which is all a caller
+ * holding just the mission can know.
+ * @param {Mission} mission
+ * @param {string | null} [tip]
+ * @returns {CheckResolution[]}
+ */
+export function checkResolutions(mission, tip = null) {
+  if (!mission || typeof mission !== 'object') return []
+  const record = /** @type {any} */ (mission)
+  const missionId = String(record.id ?? '')
+  const tipCommit = commitOf(tip)
+  const entries = evidenceEntries(shapeFor(mission.kind).evidence, mission)
+  /** @type {Map<string, any>} */
+  const byRunId = new Map()
+  /** @type {RecordedCommand[]} */
+  const commands = []
+  for (const entry of entries) {
+    if (entry.source !== EVIDENCE_SOURCE.DISCOVERY) continue
+    const stored = entry.entry ?? {}
+    const runId = typeof stored.id === 'string' ? stored.id.trim() : ''
+    if (runId && !byRunId.has(runId)) byRunId.set(runId, stored)
+    const commit = commitOf(stored.commit) || commitOf(stored.treeTip)
+    const ok = stored.ok === true
+    const recordedAt = Number.isFinite(stored.recordedAt) ? Number(stored.recordedAt) : 0
+    const listed = Array.isArray(stored.commands) ? stored.commands : []
+    for (const command of listed) {
+      if (!command || typeof command.command !== 'string' || !command.command.trim()) continue
+      commands.push({
+        command: command.command.trim(),
+        exitCode: Number.isInteger(command.exitCode) ? command.exitCode : null,
+        ok,
+        commit,
+        recordedAt,
+        runId,
+      })
+    }
+  }
+  // Runs recorded outside tower_test (a hand gate, a CI job) live on the
+  // mission and are matched by the declared check name.
+  const outside = Array.isArray(record.checkRuns) ? record.checkRuns : []
+  /** @type {Map<string, Array<{ ok: boolean, commit: string, recordedAt: number, runId: string }>>} */
+  const outsideByName = new Map()
+  for (const run of outside) {
+    if (!run || typeof run !== 'object') continue
+    const runName = typeof run.name === 'string' ? run.name.trim() : ''
+    const commit = commitOf(run.commit)
+    if (!runName || !commit) continue
+    const list = outsideByName.get(runName) ?? []
+    list.push({
+      ok: run.ok === true,
+      commit,
+      recordedAt: Number.isFinite(run.recordedAt) ? Number(run.recordedAt) : 0,
+      runId: '',
+    })
+    outsideByName.set(runName, list)
+  }
+  // evidenceEntries lists completion checks newest first; resolutions follow the
+  // report order an operator reads.
+  const claims = entries.filter((entry) => entry.source === EVIDENCE_SOURCE.COMPLETION).reverse()
+  /** @type {CheckResolution[]} */
+  const rows = []
+  for (const claim of claims) {
+    const check = claim.entry ?? {}
+    const name = String(check.name ?? '')
+    const command = typeof check.command === 'string' ? check.command.trim() : ''
+    const exitCode = Number.isInteger(check.exitCode) ? check.exitCode : null
+    const citedRunId = typeof check.runId === 'string' ? check.runId.trim() : ''
+    /** @type {CheckResolution} */
+    const row = {
+      name,
+      command: command || null,
+      state: CHECK_RESOLUTION.UNCLAIMED,
+      resolution: 'no command claimed',
+      commit: null,
+      runId: citedRunId || null,
+      warning: null,
+    }
+    /** @type {Array<{ ok: boolean, commit: string, recordedAt: number, runId: string }>} */
+    const candidates = []
+    if (citedRunId) {
+      const stored = byRunId.get(citedRunId)
+      if (!stored) {
+        // A citation the state no longer carries is not evidence.
+        row.state = CHECK_RESOLUTION.MISSING
+        row.resolution = 'no recorded run'
+        row.warning = `check "${name}" cites run ${citedRunId} but the mission records no such run${tipCommit ? ` at ${tipCommit}` : ''}; record the run again with ${recordCheckRemedy(missionId, name, 'true')}`
+        rows.push(row)
+        continue
+      }
+      const commit = commitOf(stored.commit) || commitOf(stored.treeTip)
+      candidates.push({
+        ok: stored.ok === true,
+        commit,
+        recordedAt: Number.isFinite(stored.recordedAt) ? Number(stored.recordedAt) : 0,
+        runId: citedRunId,
+      })
+    } else if (command || exitCode !== null) {
+      for (const entry of commands) {
+        if (command && entry.command !== command) continue
+        if (exitCode !== null && entry.exitCode !== exitCode) continue
+        candidates.push({ ok: entry.ok, commit: entry.commit, recordedAt: entry.recordedAt, runId: entry.runId })
+      }
+      // Outside runs are named, not command-bound; match them by the declared
+      // check name, which is the only key both sides share.
+      candidates.push(...(outsideByName.get(name) ?? []))
+    } else {
+      // A name-only check can still be corroborated by an outside run, which is
+      // exactly what record_check exists for.
+      candidates.push(...(outsideByName.get(name) ?? []))
+    }
+    if (candidates.length === 0) {
+      if (!command && exitCode === null) {
+        rows.push(row)
+        continue
+      }
+      const claimText = command ? `command "${command}"` : `exit code ${exitCode}`
+      row.state = CHECK_RESOLUTION.MISSING
+      row.resolution = 'no recorded run'
+      row.warning = `check "${name}" claims ${claimText} but has no recorded run${tipCommit ? ` at ${tipCommit}` : ''}; run it and record the pass with ${recordCheckRemedy(missionId, name, 'true')} (or re-run tower_test in the worktree and cite checks:[{name: "${name}", runId}] on tower_complete)`
+      rows.push(row)
+      continue
+    }
+    candidates.sort((left, right) => right.recordedAt - left.recordedAt)
+    const atTip = tipCommit ? candidates.filter((candidate) => candidate.commit === tipCommit) : candidates
+    const newest = atTip[0] ?? null
+    const fallback = candidates[0]
+    if (newest) {
+      row.commit = newest.commit || null
+      row.runId = newest.runId || row.runId
+      if (newest.ok) {
+        row.state = CHECK_RESOLUTION.PASSED
+        row.resolution = newest.commit ? `passed at ${newest.commit}` : `passed${newest.runId ? ` (run ${newest.runId})` : ''}`
+      } else {
+        row.state = CHECK_RESOLUTION.FAILED
+        row.resolution = newest.commit ? `failed at ${newest.commit}` : `failed${newest.runId ? ` (run ${newest.runId})` : ''}`
+        row.warning = failedMessage(name, newest.commit, newest.runId, missionId)
+      }
+      rows.push(row)
+      continue
+    }
+    // Only an older commit has a run: a rebase moved the tip past the evidence,
+    // so it warns again instead of passing.
+    row.state = CHECK_RESOLUTION.STALE
+    row.commit = fallback.commit || null
+    row.runId = fallback.runId || row.runId
+    row.resolution = `no recorded run at ${tipCommit || 'the mission tip'}`
+    row.warning = staleMessage(name, tipCommit || 'the mission tip', fallback.commit, command, missionId)
+    rows.push(row)
+  }
+  return rows
+}
+
+/**
+ * Advisory warnings for completion checks whose recorded evidence does not bind
+ * to the mission tip (#206, #310). Warnings never block a merge: they point the
+ * operator at `tower_mission record_check` (an outside run), `tower_test` plus
+ * `checks: [{ name, runId }]`, or at dropping the claim.
  *
  * Evidence goes through domain/evidence.js (the single reader), and the code is
  * deliberately not a blocker code, so it stays out of the blocker registry.
  * @param {Mission} mission
- * @returns {Array<{ code: string, missionId: string, check: string, message: string }>}
+ * @param {string | null} [tip] the mission branch tip; omitting it keeps the
+ *   pre-#310 behavior of resolving against the newest recorded run
+ * @returns {Array<{ code: string, missionId: string, check: string, message: string, state?: string, resolution?: string, commit?: string | null }>}
  */
-export function unverifiedCheckWarnings(mission) {
+export function unverifiedCheckWarnings(mission, tip = null) {
   if (!mission || typeof mission !== 'object') return []
-  const entries = evidenceEntries(shapeFor(mission.kind).evidence, mission)
-  /** @type {Array<{ command: string, exitCode: number | null }>} */
-  const recorded = []
-  for (const entry of entries) {
-    if (entry.source !== EVIDENCE_SOURCE.DISCOVERY) continue
-    const commands = Array.isArray(entry.entry?.commands) ? entry.entry.commands : []
-    for (const command of commands) {
-      if (!command || typeof command.command !== 'string' || !command.command.trim()) continue
-      recorded.push({
-        command: command.command.trim(),
-        exitCode: Number.isInteger(command.exitCode) ? command.exitCode : null,
-      })
-    }
-  }
-  // evidenceEntries lists completion checks newest first; warnings follow the
-  // report order an operator reads.
-  const claims = entries.filter((entry) => entry.source === EVIDENCE_SOURCE.COMPLETION).reverse()
-  /** @type {Array<{ code: string, missionId: string, check: string, message: string }>} */
+  /** @type {Array<{ code: string, missionId: string, check: string, message: string, state?: string, resolution?: string, commit?: string | null }>} */
   const warnings = []
-  for (const claim of claims) {
-    const check = claim.entry
-    const claimCommand = typeof check?.command === 'string' ? check.command.trim() : ''
-    const claimExit = Number.isInteger(check?.exitCode) ? check.exitCode : null
-    // A name-only or evidence-only check makes no command claim, and a check
-    // that cites a durable run id is already backed by that receipt.
-    if (!claimCommand && claimExit === null) continue
-    if (typeof check?.runId === 'string' && check.runId.trim()) continue
-    const corroborated = recorded.some((entry) => (!claimCommand || entry.command === claimCommand)
-      && (claimExit === null || entry.exitCode === claimExit))
-    if (corroborated) continue
-    const claimText = claimCommand ? `command "${claimCommand}"` : `exit code ${claimExit}`
+  for (const row of checkResolutions(mission, tip)) {
+    if (!row.warning) continue
     warnings.push({
       code: UNVERIFIED_CHECK_WARNING,
       missionId: mission.id,
-      check: String(check?.name ?? ''),
-      message: `check "${String(check?.name ?? '')}" claims ${claimText} but no recorded test run corroborates it; record the run with tower_test and cite checks:[{name, runId}] on tower_complete, or drop the claim`,
+      check: row.name,
+      message: row.warning,
+      state: row.state,
+      resolution: row.resolution,
+      commit: row.commit,
     })
   }
   return warnings

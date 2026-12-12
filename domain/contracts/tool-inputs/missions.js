@@ -58,6 +58,15 @@ const missionFields = {
   pause_cause: Type.Optional(enumOf(PAUSE_CAUSES, { description: 'With status=paused: why the mission was paused (default user).' })),
   authorization: Type.Optional(Type.String({ description: 'Authorization reference recorded when resuming a user-paused mission.' })),
   fold_notes: Type.Optional(Type.Boolean({ description: 'Tower only, single form: fold this mission\'s open review notes into its task list as done history and mark them folded, in the same revision bump. Never blocks or reopens the mission; notes of another mission are refused.' })),
+  // #310: bind a check's evidence to a commit without re-running it in Tower —
+  // a hand gate, a CI job. The name must already be declared by the completion
+  // report, so an outside run can only corroborate a claim, never invent one.
+  record_check: Type.Optional(Type.Object({
+    name: Type.String({ minLength: 1, description: 'Declared completion-check name (one the completion report already claimed); an undeclared name is refused.' }),
+    ok: Type.Boolean({ description: 'Whether the outside run passed.' }),
+    commit: Type.Optional(Type.String({ description: 'Full 40-character lowercase sha the check ran on; defaults to the mission branch tip. A run recorded at an older commit never passes the moved tip.' })),
+    detail: Type.Optional(Type.String({ maxLength: 4000, description: 'Optional evidence line (the CI job id, the hand-gate note).' })),
+  }, { additionalProperties: false, description: 'Single form only: record a check run performed outside Tower against a commit; a name the completion report never declared is refused.' })),
 }
 
 const acceptanceFields = {
