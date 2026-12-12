@@ -472,3 +472,28 @@ export async function raceCancellation(value, signal, facts) {
     dispose()
   }
 }
+
+/**
+ * #319: race a value against one absolute deadline. `onTimeout` builds the
+ * caller's receipt, so an expiring tool call answers instead of throwing. The
+ * losing work is left to settle on its own: a stop may still land after the
+ * receipt, and the Host never cuts the call with a bare timeout.
+ * @param {Promise<any>} value
+ * @param {number} deadline absolute epoch ms
+ * @param {() => any} onTimeout
+ * @returns {Promise<any>}
+ */
+export async function raceDeadline(value, deadline, onTimeout) {
+  const timedOut = Symbol('deadline reached')
+  let timer
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(timedOut), Math.max(1, deadline - Date.now()))
+  })
+  try {
+    const settled = await Promise.race([value, timeout])
+    return settled === timedOut ? onTimeout() : settled
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
