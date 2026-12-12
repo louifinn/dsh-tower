@@ -154,7 +154,10 @@ export const ReviewInput = Type.Object({
   missionId: Type.Optional(Type.String({ description: 'Mission id, e.g. M1 (canonical; alias: id).' })),
   status: Type.String({ description: 'Verdict: "clean", or "p1-Nitems" / "p2-Nitems" with the number of findings at that priority.' }),
   merge: enumOf(MERGE_VERDICTS, { description: 'Merge recommendation for the tower.' }),
-  findings: Type.String({ description: 'Full findings text (markdown); write "none" when clean.' }),
+  findings: Type.String({
+    description:
+      'One markdown string of full findings text; write "none" when clean. An array is refused: it would be stored as a comma-joined run-on verdict (#314).',
+  }),
   checks: Type.Optional(Type.Array(Type.String(), { description: 'Checklist items you verified.' })),
   notes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 400 }), {
     maxItems: 10,

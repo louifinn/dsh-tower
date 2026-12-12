@@ -633,7 +633,7 @@
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 7771,
+        "value": 7864,
         "decisions": [
           {
             "from": 5871,
@@ -702,6 +702,13 @@
             "date": "2026-12-03",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#301: the reviewer preset mounts tower_inspect, whose InspectInput now advertises the optional `plan` boolean (+170 bytes). profiles.reviewer.inputBytes becomes 7,771 (was 7,601). The tool count stays 6."
+          },
+          {
+            "from": 7771,
+            "to": 7864,
+            "date": "2026-12-12",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#314: ReviewInput's findings description now states the declared shape — one markdown string, an array is refused because it would be stored as a comma-joined run-on verdict — so the one mounted review schema grows by 93 advertised bytes. profiles.reviewer.inputBytes becomes 7,864 (was 7,771). The tool count stays 6 and no other reviewer schema moves."
           }
         ]
       }
@@ -728,7 +735,7 @@
       },
       "preset:reviewer": {
         "tools": 6,
-        "bytes": 9727
+        "bytes": 9820
       },
       "preset:survey": {
         "tools": 5,
@@ -869,6 +876,11 @@
         "date": "2026-12-12",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#310: tower_mission advertises the optional record_check object (+1,596 advertised schema bytes) and preflight renders the per-check resolution, so every profile that mounts tower_mission grows: host:active becomes 15 tools / 30,333 B (was 28,737), preset:worker 6 / 17,839 B (was 16,243), preset:survey and preset:survey-sandbox 5 / 16,654 B each (was 15,058). Mode-off, idle and the reviewer preset do not mount it and are unchanged; no tool count moves."
+      },
+      {
+        "date": "2026-12-12",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#314: the reviewer preset is the only profile that mounts tower_review, whose ReviewInput findings description now states the declared shape (one markdown string; an array is refused). preset:reviewer becomes 6 tools / 9,820 B (was 9,727) — the same 93 advertised bytes as profiles.reviewer.inputBytes — and the all-on build surface becomes 40,149 B (was 40,056 B). host:active 30,333 B, preset:worker 17,839 B and both survey presets 16,654 B do not mount tower_review and are unchanged; every tool count stays the same."
       }
     ]
   }

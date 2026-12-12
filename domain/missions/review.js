@@ -107,7 +107,12 @@ export function normalizeReviewNotes(input) {
 
 /**
  * Validate the verdict payload fields that are independent of Git.
- * @param {any} input
+ *
+ * The declared shape is checked before any coercion (#314): an array findings
+ * stringified with commas was stored as one run-on verdict, so a value that is
+ * not a string is refused instead of stringified. The emptiness rules below
+ * are unchanged.
+ * @param {import('../../types/index.js').ReviewVerdictInput} input
  * @returns {{ status: string, merge: string, findings: string, decision: string, checks: string[], notes?: string[] }}
  */
 export function normalizeReviewVerdict(input) {
@@ -117,6 +122,11 @@ export function normalizeReviewVerdict(input) {
   if (!MERGE_VERDICTS.includes(input.merge)) {
     fail(`merge verdict must be one of ${MERGE_VERDICTS.join('|')}`)
   }
+  if (input.findings !== undefined && typeof input.findings !== 'string') {
+    fail(
+      'findings must be one markdown string; an array is refused because it would be stored as a comma-joined run-on verdict (see #314)',
+    )
+  }
   const findings = String(input.findings ?? '').trim()
   if (!findings) fail('findings text is required; write "none" for a clean verdict')
   if (input.status === 'clean' && findings.toLowerCase() !== 'none') {
@@ -125,13 +135,22 @@ export function normalizeReviewVerdict(input) {
   if (input.status !== 'clean' && findings.toLowerCase() === 'none') {
     fail('a non-clean verdict must describe its findings')
   }
+  if (input.decision !== undefined && typeof input.decision !== 'string') {
+    fail('decision must be one string; an array is refused because it would be stored as a comma-joined reason (see #314)')
+  }
   const decision = String(input.decision ?? '').trim()
   if (!decision) fail('decision (the reasoning behind the verdict) is required')
   /** @type {string[]} */
   let checks = []
   if (input.checks !== undefined) {
-    if (!Array.isArray(input.checks)) fail('checks must be an array of strings')
-    checks = input.checks.map((entry) => String(entry))
+    if (!Array.isArray(input.checks)) {
+      fail('checks must be an array of non-empty strings; a bare string is refused (see #314)')
+    }
+    checks = input.checks.map((entry) => {
+      if (typeof entry !== 'string') fail('each check must be a non-empty string (see #314)')
+      if (!entry.trim()) fail('a check must not be empty; drop it or write one line of evidence (see #314)')
+      return entry
+    })
   }
   const notes = normalizeReviewNotes(input.notes)
   // #221: a verdict without notes keeps the pre-#221 shape exactly, so legacy

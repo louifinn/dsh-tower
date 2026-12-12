@@ -215,7 +215,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**40,056 B / 23 tools**, and that figure is a build-surface statement, never a
+**40,149 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 
 Entering Tower mode and creating state are the only two transitions, so a
@@ -226,7 +226,7 @@ arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
 is the contract, and a role is admitted by both conditions when it also owns a
 role-gated tool. Measured over the tower tools each preset advertises:
-`preset:worker` **17,839 B / 6 tools**, `preset:reviewer` **9,727 B / 6**,
+`preset:worker` **17,839 B / 6 tools**, `preset:reviewer` **9,820 B / 6**,
 `preset:survey` and `preset:survey-sandbox` **16,654 B / 5** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
@@ -256,12 +256,15 @@ are re-measured: `tower` 15 tools / 25,511 B, `worker` 6 / 15,869 B,
 same 1,596 bytes, to 40,056 B. No tool count moves.
 
 #301 added tower_inspect's optional `plan` boolean (170 advertised schema
-bytes) and #310 adds tower_mission's `record_check` object, so every profile
-that mounts either tool is re-measured: `tower` 15 tools / 25,511 B, `worker`
-6 / 15,869 B, `reviewer` 6 / 7,771 B, `host:active` 30,333 B,
-`preset:worker` 17,839 B, `preset:reviewer` 9,727 B, and `preset:survey` /
-`preset:survey-sandbox` 16,654 B each. The all-on build surface reaches
-40,056 B. No tool count moves.
+bytes), #310 adds tower_mission's `record_check` object, and #314 (2026-12-12,
+[ADR 0004](../adr/0004-surface-budget.md)) makes the verdict shape explicit in
+`ReviewInput`: `findings` is one markdown string (an array is refused instead of
+being stored as a comma-joined run-on) and `checks` is an array of non-empty
+strings. Every profile that mounts one of those tools is re-measured: `tower`
+15 tools / 25,511 B, `worker` 6 / 15,869 B, `reviewer` 6 / 7,864 B,
+`host:active` 30,333 B, `preset:worker` 17,839 B, `preset:reviewer` 9,820 B,
+and `preset:survey` / `preset:survey-sandbox` 16,654 B each. The all-on build
+surface reaches 40,149 B. No tool count moves.
 
 `scripts/surface-baseline.json` carries these as a top-level `profileBytes`
 block, measured as the UTF-8 bytes of the advertised `name`, `description` and
@@ -515,8 +518,8 @@ live default-profile and all-rows-on counts.
 
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`40,056 B`, `25,511 input bytes`,
-`7,771 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
+separator, then `B`, `input bytes` or `bytes` (`40,149 B`, `25,511 input bytes`,
+`7,864 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /
 `advertised N` / `advertising N`; those verbs are read as a
