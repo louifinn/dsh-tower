@@ -326,9 +326,10 @@ test('#286: a spawn pre-flight refuses a timed-out observation at the reader dea
     assert.equal(error.details?.phase, 'observe')
     assert.equal(error.details?.reason, 'observe-timeout')
     assert.equal(error.details?.observation?.timedOut, 1)
-    // #316: the read is bounded by the pre-flight budget it belongs to, so the
-    // refusal names that budget (20000 here: a 60000 budget keeps the reader's
-    // per-parent window) and the next action names the knob that raises it.
+    // #316: the read is bounded by the pre-flight budget it belongs to. With a
+    // 60000 ms budget the share is the reader's 20000 ms per-parent window, so
+    // the refusal names the 60000 ms budget and the 20000 ms window it gave the
+    // read, and the next action names the knob that raises it.
     assert.match(
       String(error.message),
       /did not finish inside the spawn preflight budget \(spawn\.preflightTimeoutMs = 60000ms\)/,

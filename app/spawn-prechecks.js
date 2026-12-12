@@ -114,11 +114,11 @@ function spawnPreflightBudget(tower) {
  * A timed-out read is not an empty catalog: the row stays unproven, so no
  * worker may start on it. `details.phase` is `observe` so the spawn deadline
  * presenter keeps one shape, and `details.reason` lets it choose this copy
- * instead of the "raise the spawn budget" sentence, which would not change the
- * per-read deadline.
- * #316: the read is bounded by the pre-flight budget now, so the refusal names
- * that budget and the window the read got; `details.budgetMs` carries the same
- * value for the presenter.
+ * instead of the generic deadline sentence, which describes the whole pre-flight
+ * rather than the catalog read.
+ * #316: the read is bounded by the pre-flight budget, so raising that key does
+ * widen it; the refusal names the budget and the window the read got, and
+ * `details.budgetMs` carries the same value for the presenter.
  * @param {{ timedOut?: number, parents?: number, deadlineMs?: number, budgetMs?: number, unfinished?: Array<{ parent: string, reason: string }> }} observation
  * @param {number} [preflightBudgetMs]
  */
