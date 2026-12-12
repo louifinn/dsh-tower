@@ -534,8 +534,8 @@ test('#223: a changed tool total in the surface ladder fails with file, line and
   const copy = copyRepo(t)
   const page = path.join(copy, 'docs', 'reference', 'surface-budget.md')
   const text = fs.readFileSync(page, 'utf8')
-  assert.ok(text.includes('**38,460 B / 23 tools**'))
-  fs.writeFileSync(page, text.replace('**38,460 B / 23 tools**', '**36,845 B / 24 tools**'))
+  assert.ok(text.includes('**40,149 B / 23 tools**'))
+  fs.writeFileSync(page, text.replace('**40,149 B / 23 tools**', '**39,227 B / 24 tools**'))
   const problems = surfaceFigureProblems(copy)
   assert.ok(
     problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: unrecognised surface figure 24 tools: /.test(problem)
@@ -562,12 +562,12 @@ test('#223: a labeled byte figure must match its own subject, and the message ca
   const copy = copyRepo(t)
   const page = path.join(copy, 'docs', 'reference', 'surface-budget.md')
   const text = fs.readFileSync(page, 'utf8')
-  const needle = '`preset:worker` **16,243 B / 6 tools**'
+  const needle = '`preset:worker` **17,839 B / 6 tools**'
   assert.ok(text.includes(needle))
-  fs.writeFileSync(page, text.replace(needle, '`preset:worker` **15,111 B / 6 tools**'))
+  fs.writeFileSync(page, text.replace(needle, '`preset:worker` **16,011 B / 6 tools**'))
   const problems = surfaceFigureProblems(copy)
   assert.ok(
-    problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: 15,111 B does not match preset:worker \(expected 16243\)/.test(problem)),
+    problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: 16,011 B does not match preset:worker \(expected 17839\)/.test(problem)),
     problems.join('\n'),
   )
 })
@@ -594,13 +594,13 @@ test('#223: a brand-new "input bytes" claim fails closed too', (t) => {
   const problems = surfaceFigureProblems(copy)
   assert.ok(
     problems.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: unrecognised surface figure 24,999 input bytes: /.test(problem)
-      && problem.includes('expected one of 846, 2842, 7771, 9727, 14273, 15058, 16243, 23915, 28737, 38460')),
+      && problem.includes('expected one of 846, 2842, 7864, 9820, 15869, 16654, 17839, 25511, 30333, 40149')),
     problems.join('\n'),
   )
   fs.writeFileSync(page, '# Surface notes\n\nThe tower profile advertises 24,999 input bytes in this draft.\n')
   const labelled = surfaceFigureProblems(copy)
   assert.ok(
-    labelled.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: 24,999 input bytes does not match profiles\.tower \(expected 23915\)/.test(problem)),
+    labelled.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: 24,999 input bytes does not match profiles\.tower \(expected 25511\)/.test(problem)),
     labelled.join('\n'),
   )
 })
@@ -679,7 +679,7 @@ test('#223: the live verb-first and "input bytes" spellings pass without a marke
   const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
   fs.writeFileSync(
     page,
-    '# Surface notes\n\nThe default profile mounts 18 and the all-on schema advertises 38,460 bytes.\nThe tower profile advertises 15 tools / 23,915 input bytes.\n',
+    '# Surface notes\n\nThe default profile mounts 18 and the all-on schema advertises 40,149 bytes.\nThe tower profile advertises 15 tools / 25,511 input bytes.\n',
   )
   fs.writeFileSync(path.join(copy, 'docs', 'zh', 'reference', 'surface-notes.md'), '# 表面笔记\n\n默认 profile 挂载 18 个工具。\n')
   assert.deepEqual(surfaceFigureProblems(copy), [])
