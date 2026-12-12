@@ -47,6 +47,8 @@ const missionFields = {
   task_drop: Type.Optional(Type.String({ description: 'Mark the first open task containing this text as dropped.' })),
   task_drop_reason: Type.Optional(Type.String({ description: 'Required with task_drop: why the task is dropped.' })),
   task_add: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 20, description: 'Append 1–20 non-empty task strings (max 200 characters) at the task-list tail as open tasks; refused on completed, merged, or abandoned missions.' })),
+  task_start: Type.Optional(Type.String({ description: 'Start the first task containing this text (open -> in_progress). At most one task per mission is in progress: a second start is refused naming the running task. Finish it with task_done, or task_stop it back to open.' })),
+  task_stop: Type.Optional(Type.String({ description: 'Return the in-progress task to open; the text must match that task (first task containing it). Refused when no task is in progress.' })),
   scope: Type.Optional(Type.Array(Type.String(), { description: 'Tower only: replacement scope globs. A planned mission edits its fence and keeps planned-edit order; an active or completed one widens and starts; bumps scopeGeneration.' })),
   allowMissingScope: Type.Optional(Type.Boolean({ description: 'With scope: accept entries matching no tracked file yet, for paths this mission will create; recorded as one scope.unverified activity entry, not stored on the mission.' })),
   deferred: Type.Optional(Type.Boolean({ description: 'Tower only: step a planned or active mission that owns paths (build or artifact) out of the overlap check; pass false to rejoin. It never blocks another mission from widening.' })),

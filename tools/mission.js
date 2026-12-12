@@ -11,6 +11,23 @@ import {
 } from '../domain/summary.js'
 
 /**
+ * #268: `task_start`/`task_stop` touch the task list, but the shared change
+ * vocabulary in domain/summary.js predates them. Extend its token here, in the
+ * same order the summary renders, rather than editing that shared module.
+ * @param {any} args
+ * @returns {string[]}
+ */
+const MISSION_CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes']
+function missionChanged(args) {
+  const tokens = changedTokens(args)
+  if (args.task_start === undefined && args.task_stop === undefined) return tokens
+  if (tokens.includes('tasks')) return tokens
+  const index = tokens.findIndex((token) => MISSION_CHANGE_ORDER.indexOf(token) > MISSION_CHANGE_ORDER.indexOf('tasks'))
+  if (index === -1) return [...tokens, 'tasks']
+  return [...tokens.slice(0, index), 'tasks', ...tokens.slice(index)]
+}
+
+/**
  * @param {any} ctx
  * @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, requireKnownActor: any, requestHumanAcceptance?: any }} deps
  */
@@ -31,7 +48,7 @@ export function registerMissionTool(ctx, deps) {
       // #290: the default reply is the compact summary; `full:true` opts into
       // the mission objects this tool returned before the split.
       const full = args.full === true
-      const changed = changedTokens(args)
+      const changed = missionChanged(args)
       // #159 D3: acceptance is the one update that must pass through the human
       // approval channel before it may touch state. The ask resolves the tip,
       // shows the deliverables, and only a human selection of the accept
@@ -127,6 +144,8 @@ export function registerMissionTool(ctx, deps) {
         task_drop: args.task_drop,
         task_drop_reason: args.task_drop_reason,
         task_add: args.task_add,
+        task_start: args.task_start,
+        task_stop: args.task_stop,
         scope: args.scope,
         allowMissingScope: args.allowMissingScope,
         deferred: args.deferred,
@@ -146,9 +165,9 @@ export function registerMissionTool(ctx, deps) {
         /** @type {Map<string, string[]>} */
         const byId = new Map()
         if (Array.isArray(args.missions)) {
-          for (const item of args.missions) byId.set(item.id, changedTokens({ ...args, ...item }))
+          for (const item of args.missions) byId.set(item.id, missionChanged({ ...args, ...item }))
         }
-        const shared = changedTokens(args)
+        const shared = missionChanged(args)
         return missionBatchSummary(result, (id) => byId.get(id) ?? shared)
       }
       return missionUpdateSummary(result, changed)

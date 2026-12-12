@@ -181,6 +181,36 @@ export function recordAcceptance({ mission, shape, accept, now }) {
 const TASK_LIST_TERMINAL_STATUSES = new Set(['completed', 'merged', 'abandoned'])
 
 /**
+ * #268: the persisted task statuses. `in_progress` is a position inside an
+ * unfinished task, not a mission lifecycle status; the mission stays `active`
+ * (or `planned`/`blocked`) while one task holds it.
+ */
+export const TASK_STATUSES = Object.freeze(['open', 'in_progress', 'done', 'dropped'])
+
+/**
+ * #268: the one task a mission has in progress, or null. At most one task per
+ * mission may hold the position; `applyMissionUpdate` enforces it on write and
+ * `assertStateSemantics` on load.
+ * @param {any[] | undefined} tasks
+ * @returns {{ text: string, status: string } | null}
+ */
+export function inProgressTask(tasks) {
+  if (!Array.isArray(tasks)) return null
+  return tasks.find((task) => task?.status === 'in_progress') ?? null
+}
+
+/**
+ * #268: the derived execution state of a mission. A mission with no task in
+ * progress reads `idle`; this is a projection, never a fifth mission status
+ * (`SCHEMA_VERSION` stays 5 and `MISSION_STATUSES` is unchanged).
+ * @param {{ tasks?: any[] } | null | undefined} mission
+ * @returns {'executing' | 'idle'}
+ */
+export function missionExecution(mission) {
+  return inProgressTask(mission?.tasks) ? 'executing' : 'idle'
+}
+
+/**
  * Validate `task_add` before any field of the patch mutates the mission. The
  * appended texts are returned trimmed; appending happens later, after the
  * task_done/task_drop edits, so a caller that already knows an existing task can
@@ -227,6 +257,8 @@ const MISSION_UPDATE_FIELDS = [
   'task_drop',
   'task_drop_reason',
   'task_add',
+  'task_start',
+  'task_stop',
   'scope',
   'allowMissingScope',
   'deferred',
@@ -491,6 +523,18 @@ export function applyMissionUpdate({ mission, state, input, config }) {
       if (!shape.canTransition(mission.status, input.status)) {
         fail(`mission ${mission.id} cannot move from ${mission.status} to ${input.status}`, 'invalid-transition')
       }
+      // #268: completion is not a place to leave a running position. The
+      // tower_complete gate refuses the same state, so a direct status patch
+      // must not route around it (a completed build keeps its task list).
+      if (input.status === 'completed') {
+        const running = inProgressTask(mission.tasks)
+        if (running) {
+          fail(
+            `mission ${mission.id} has a task in progress ("${running.text}"); finish it with task_done, or task_stop it back to open, then complete`,
+            'invalid-transition',
+          )
+        }
+      }
       if (input.status === 'paused') {
         if (mission.status === 'planned' && input.pause_cause === undefined) {
           fail('pausing a planned mission requires an explicit pause_cause', 'invalid-argument')
@@ -518,6 +562,16 @@ export function applyMissionUpdate({ mission, state, input, config }) {
       changes.push(`status=${input.status}`)
       if (input.status === 'completed') events.push(completedEvent(mission))
       if (input.status === 'abandoned') events.push(abandonedEvent(mission))
+      // #268: a paused or abandoned mission gives its running task back. The
+      // position describes work a live worker is doing; a stopped mission has
+      // none, so returning the task to open is part of the same state write.
+      if (input.status === 'paused' || input.status === 'abandoned') {
+        const running = inProgressTask(mission.tasks)
+        if (running) {
+          running.status = 'open'
+          changes.push(`task_open="${running.text}"`)
+        }
+      }
     }
   }
 
@@ -525,7 +579,9 @@ export function applyMissionUpdate({ mission, state, input, config }) {
     const needle = String(input.task_done)
     const tasks = /** @type {any[]} */ (mission.tasks)
     const task = tasks.find(
-      (entry) => entry.status === 'open' && entry.text.toLowerCase().includes(needle.toLowerCase()),
+      (entry) =>
+        (entry.status === 'open' || entry.status === 'in_progress') &&
+        entry.text.toLowerCase().includes(needle.toLowerCase()),
     )
     if (!task) fail(`no open task matching "${needle}" in mission ${mission.id}`)
     task.status = 'done'
@@ -555,6 +611,49 @@ export function applyMissionUpdate({ mission, state, input, config }) {
       tasks.push({ text, status: 'open' })
       changes.push(`task_add="${text}"`)
     }
+  }
+
+  // #268: at most one task per mission is in progress. The position is
+  // persisted on the task itself (`status: "in_progress"`), so a worker that
+  // dies between tool calls leaves the trace its successor needs.
+  if (input.task_start !== undefined) {
+    const needle = String(input.task_start)
+    if (needle.trim().length === 0) fail('task_start must name the task text to start')
+    if (mission.status === 'paused' || TASK_LIST_TERMINAL_STATUSES.has(mission.status)) {
+      fail(
+        `mission ${mission.id} is ${mission.status}; a paused or terminal mission cannot start a task`,
+        'invalid-transition',
+      )
+    }
+    const tasks = /** @type {any[]} */ (mission.tasks)
+    const running = inProgressTask(tasks)
+    if (running) {
+      fail(
+        `mission ${mission.id} already has a task in progress: "${running.text}"; finish it with task_done, or task_stop it back to open before starting another`,
+      )
+    }
+    const task = tasks.find((entry) => entry.text.toLowerCase().includes(needle.toLowerCase()))
+    if (!task) fail(`no task matching "${needle}" in mission ${mission.id}`)
+    if (task.status !== 'open') {
+      fail(`task "${task.text}" is ${task.status}; task_start only starts an open task`)
+    }
+    task.status = 'in_progress'
+    changes.push(`task_start="${task.text}"`)
+  }
+
+  if (input.task_stop !== undefined) {
+    const needle = String(input.task_stop)
+    if (needle.trim().length === 0) fail('task_stop must name the in-progress task text to stop')
+    const tasks = /** @type {any[]} */ (mission.tasks)
+    const running = inProgressTask(tasks)
+    if (!running) fail(`mission ${mission.id} has no task in progress to stop`)
+    if (!running.text.toLowerCase().includes(needle.toLowerCase())) {
+      fail(
+        `mission ${mission.id} has "${running.text}" in progress; task_stop "${needle}" names a different task`,
+      )
+    }
+    running.status = 'open'
+    changes.push(`task_stop="${running.text}"`)
   }
 
   if (input.blocker !== undefined) {

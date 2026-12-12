@@ -4,6 +4,7 @@
 import { FINDING_STATUSES, MERGE_VERDICTS, REVIEW_STATUS_RE } from '../mission.js'
 import { BATCH_STATUSES } from '../batch.js'
 import { TowerToolError } from '../errors.js'
+import { TASK_STATUSES } from '../missions/lifecycle.js'
 import { ROSTER_INACTIVE_STATES } from '../roster.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
 import { isAcceptanceRecord } from '../shapes/artifact.js'
@@ -91,6 +92,38 @@ function assertMissionShapeFields(mission, where) {
   } else if (mission.acceptance !== undefined) {
     fail(`mission ${mission.id} is a ${shape.kind} and may not carry an acceptance record${where}`)
   }
+}
+
+/**
+ * #268: the task list is persisted state, so its status vocabulary and the
+ * one-task-at-a-time rule are semantics, not merely a UI convention. Returns the
+ * text of the in-progress task (or null) so the caller can also reject a
+ * terminal mission that still holds a position.
+ * @param {Record<string, any>} mission
+ * @param {string} where
+ * @returns {string | null}
+ */
+function assertMissionTasks(mission, where) {
+  const tasks = mission.tasks
+  if (!Array.isArray(tasks)) return null
+  let running = null
+  for (const [index, task] of tasks.entries()) {
+    if (!isPlainObject(task) || typeof task.text !== 'string' || task.text.trim().length === 0) {
+      fail(`mission ${mission.id} has an invalid task at index ${index}${where}`)
+    }
+    if (!TASK_STATUSES.includes(task.status)) {
+      fail(
+        `mission ${mission.id} task ${index} has unknown status ${String(task.status)}; expected one of ${TASK_STATUSES.join(', ')}${where}`,
+      )
+    }
+    if (task.status === 'in_progress') {
+      if (running !== null) {
+        fail(`mission ${mission.id} has more than one task in progress (${running}, ${task.text})${where}`)
+      }
+      running = task.text
+    }
+  }
+  return running
 }
 
 /**
@@ -260,6 +293,12 @@ export function assertStateSemantics(state, where) {
     assertMissionShapeFields(mission, where)
     assertWorktreeRecord(mission, where)
     assertCheckRuns(mission, where)
+    const runningTask = assertMissionTasks(mission, where)
+    if (runningTask !== null && shape.isTerminal(mission.status)) {
+      fail(
+        `mission ${mission.id} is ${mission.status} with a task in progress (${runningTask}); pausing or abandoning returns the task to open${where}`,
+      )
+    }
     // W3: `blocked` is derived from open blockers, never an independent stop
     // state. A non-terminal mission is blocked exactly when it records a
     // blocker, so the two can never disagree (a paused mission has no blockers;

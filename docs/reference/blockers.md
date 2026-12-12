@@ -4,7 +4,7 @@
 
 `tower_inspect` with `view: "preflight"` returns `{ok:false, blockers:[{code, detail}], warnings:[...]}`. `tower_merge` and `tower_rebase`
 return the same shape for operation failures. Codes are stable; the detail is human-facing. The
-tables below define 38 stable blocker/failure codes.
+tables below define 39 stable blocker/failure codes.
 
 `survey-stale` is special: it is reported as a stable warning in `plan`/`preflight` by default and
 becomes a merge blocker only when `gates.requireFreshSurvey` is `true`. Its warning object carries
@@ -18,13 +18,14 @@ The review blockers below (`no-review`, `review-mission-mismatch`, `not-clean`, 
 `required`. With `off` or `optional` no review blocker is produced; `off` additionally removes
 `tower_review` and refuses reviewer spawn.
 
-## Gate blockers (30)
+## Gate blockers (31)
 
 | Code | Meaning / next action |
 |---|---|
 | `mission-missing` | Unknown mission id. Check `tower_inspect` with view: status. |
 | `mission-not-completed` | Mission is not `completed`; only a completed mission (ready for preflight/merge) merges. |
 | `tasks-open` | Open tasks remain; the worker must finish or `task_drop` with a reason. |
+| `tasks-in-progress` | A task is `in_progress`; finish it with `task_done`, or `task_stop` it back to `open`, before completing. |
 | `blockers-present` | The mission has blockers; clear them after resolving. |
 | `no-check-evidence` | `gates.requireChecks` is enabled and the completion report has no `checks`. Return the completed mission to `active`, re-run `tower_complete` with checks, then review again. |
 | `branch-missing` | No worktree/branch yet: spawn a worker first. |
