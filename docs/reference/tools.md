@@ -1038,8 +1038,11 @@ a cancel while it waits for the git mutex or a state lock reports the phase alon
 commit already exists the refusal is not a merge failure — running the call again reconciles and
 records it instead of merging twice; when nothing landed the intent is retained and the call is safe
 to retry. Cancellation is never reported as `tool-internal` or as a timeout. An abort observed at a
-phase boundary writes nothing after that phase; one that lands between acquiring a lock and the
-critical-section callback still runs the callback (F154 item 3). It is safe to retry from a live
+phase boundary writes nothing after that phase; one that lands after a lock was acquired but before
+the critical-section callback starts releases the lock and runs no callback, failing with the same
+`cancelled` facts (F154 item 3). A cancelled spawn that had already left the queue keeps its queue
+slot until the abandoned pre-flight reaches its next gate and stops, so `spawn.depth` counts it and
+a retry queues behind it instead of overlapping it. It is safe to retry from a live
 turn; if a spawn reports that the worker WAS started, inspect the roster first and do not reuse the
 name. A duck-typed `{aborted:true}` stub is tolerated for the host test
 doubles.

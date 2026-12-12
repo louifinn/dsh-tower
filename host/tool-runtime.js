@@ -380,7 +380,7 @@ export function watchedRepos() {
  *
  * The bound is armed only for a spawn that actually has to wait: a spawn that
  * gets the slot immediately is bounded by its own pre-flight deadline, not by a
- * queue timer that would blame the queue for its own duration.
+ * queue timer that would blame the queue for its own duration. #305: a started turn keeps its slot.
  *
  * @param {string} key
  * @param {() => Promise<any>} operation
@@ -402,7 +402,7 @@ export function enqueueSpawn(key, operation, options = {}) {
   const ahead = entry.active
   entry.active += 1
   const depth = ahead + 1
-  const wait = { queuedAt, abandoned: false }
+  const wait = { queuedAt, abandoned: false, started: false }
   if (ahead > 0) entry.waiters.push(wait)
   // #237: the caller learns it is queued the moment the decision is made, not
   // when the wait ends. A spawn that later loses its own deadline must be able
@@ -420,7 +420,8 @@ export function enqueueSpawn(key, operation, options = {}) {
     wait.abandoned = true
     const index = entry.waiters.indexOf(wait)
     if (index >= 0) entry.waiters.splice(index, 1)
-    entry.active -= 1
+    // #305: a turn that already started still holds the slot until it settles.
+    if (!wait.started) entry.active -= 1
     const waitedMs = Math.max(0, Date.now() - wait.queuedAt)
     options.onQueue?.({ waitedMs, depth })
     return waitedMs
@@ -488,6 +489,7 @@ export function enqueueSpawn(key, operation, options = {}) {
     // A caller that already failed must not run its pre-flight late; the chain
     // still has to move for the spawns behind it.
     if (wait.abandoned) return undefined
+    wait.started = true
     const index = entry.waiters.indexOf(wait)
     if (index >= 0) entry.waiters.splice(index, 1)
     // #237: the queue reports the wait it actually cost, once, so the caller can
@@ -500,8 +502,8 @@ export function enqueueSpawn(key, operation, options = {}) {
   settled.finally(() => {
     clearTimeout(timer)
     removeAbort?.()
-    // A refused waiter already left the count when its deadline fired.
-    if (!wait.abandoned) entry.active -= 1
+    // A waiter that never started already left the count when its refusal fired.
+    if (!wait.abandoned || wait.started) entry.active -= 1
     const leftover = entry.waiters.indexOf(wait)
     if (leftover >= 0) entry.waiters.splice(leftover, 1)
     if (entry.tail === settled && entry.waiters.length === 0 && entry.active <= 0) SPAWN_QUEUES.delete(id)

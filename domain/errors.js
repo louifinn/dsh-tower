@@ -465,6 +465,24 @@ export function cancelledWaitError(error, { tool, phase, startedAt }) {
   )
 }
 
+/**
+ * #305/F154 item 3: a cancellation that lands after the lock was acquired is
+ * still one catalogued `cancelled`, but its receipt must not claim the lock was
+ * never held: the lock is released without running the critical section.
+ * @param {any} signal
+ * @param {{ tool: string, phase: string, startedAt: number }} facts
+ */
+export function cancelledAfterLockError(signal, { tool, phase, startedAt }) {
+  return new TowerToolError(
+    'cancelled',
+    `${tool} was cancelled after acquiring the lock for ${phase}; the lock was released without running the critical section and nothing was written`,
+    {
+      cause: signal?.reason,
+      details: { cancelled: true, tool, phase, elapsedMs: Math.max(0, Date.now() - startedAt) },
+    },
+  )
+}
+
 /** @param {any} error */
 function originalMessage(error) {
   return String(error?.message ?? error)

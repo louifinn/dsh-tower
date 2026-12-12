@@ -23,15 +23,6 @@ export { refundRollbackFacts, rollbackSpawnWrites }
 export { SPAWN_PHASE_PENDING, SPAWN_PREFLIGHT_PHASES, SPAWN_REFUSAL_GRACE_MS, isSpawnPreflightPhase, withSpawnDeadline } from './spawn-deadline.js'
 
 /**
- * #245 R234 P2-3: a refusal still has to release the writes it already made.
- * The tower's paths record is marked for the rest of the call, so the rollback's
- * own state/git lock waits are not themselves cancelled by the signal that
- * refused the spawn; the primary pre-flight keeps the signal.
- * @param {any} tower
- */
-
-
-/**
  * #237: the pre-flight bookkeeping one `tower_spawn` call owns — how far a
  * stalled call got, and what the repository queue cost it. It is a closure over
  * one call, not module state, so two concurrent spawns never share a trail.
@@ -747,15 +738,6 @@ export async function waitForSpawnResult({
 }
 
 /**
- * #245 R234 P2-3: the rollback must release locks the caller already abandoned,
- * so cancellation is disarmed for the rest of *this* call. The flag rides the
- * Tower paths record because the lock waits read it without a port hop; what
- * contains it is the refusal exits below, which always delete it, plus the
- * per-call Tower instance (app/tower.js pathsFor returns a fresh record), so a
- * later call can never inherit the suppression.
- * @param {any} tower
- */
-/**
  * Release the disarm installed by {@link suppressCancellationForCleanup}: the
  * rollback tail is the only thing that needs it, so every refusal exit clears it
  * and the next call starts with cancellation armed again.
@@ -765,6 +747,15 @@ function releaseCancellationForCleanup(tower) {
   if (tower?.paths && typeof tower.paths === 'object') delete tower.paths.cancellationSuppressed
 }
 
+/**
+ * #245 R234 P2-3: the rollback must release locks the caller already abandoned,
+ * so cancellation is disarmed for the rest of *this* call. The flag rides the
+ * Tower paths record because the lock waits read it without a port hop; what
+ * contains it is the refusal exits above, which always delete it, plus the
+ * per-call Tower instance (app/tower.js pathsFor returns a fresh record), so a
+ * later call can never inherit the suppression.
+ * @param {any} tower
+ */
 function suppressCancellationForCleanup(tower) {
   if (tower?.paths && typeof tower.paths === 'object') tower.paths.cancellationSuppressed = true
 }

@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { checkDocs, currentDocPages, DENY_DOC_PAGE, DENY_DOC_PAGE_ZH, denyTableProblems, linkProblems, releaseEvidenceProblems, retiredToolNameProblems, surfaceFigureProblems, toolTableRowProblems } from '../scripts/check-docs.mjs'
+import { checkDocs, currentDocPages, DENY_DOC_PAGE, DENY_DOC_PAGE_ZH, denyTableProblems, linkProblems, releaseEvidenceProblems, removedImportNameProblems, retiredToolNameProblems, surfaceFigureProblems, toolTableRowProblems } from '../scripts/check-docs.mjs'
 import { reviewerBriefing, workerBriefing } from '../app/briefing.js'
 import { apply as applyReviewer } from '../reviewer.js'
 import { apply as applyWorker } from '../worker.js'
@@ -246,6 +246,30 @@ test('F56: only the marked 2.9.0 migration block may pair an old name with its r
       problem.includes('must keep its "<!-- tower-retired-names:begin 2.9.0-migration -->"'),
     ),
     'a missing begin marker must be reported',
+  )
+})
+
+// #270: the removed Tower Codex import must not reappear in a shipped locale
+// string either. Every locale file is user-facing copy, so the guard walks
+// locale/**/*.json; without this tamper a regression that stopped walking the
+// directory would stay green.
+test('#270: a locale string that names the removed import fails the guard', (t) => {
+  const copy = copyRepo(t)
+  assert.deepEqual(removedImportNameProblems(copy), [])
+
+  const localeFile = path.join(copy, 'locale', 'en.json')
+  const parsed = JSON.parse(fs.readFileSync(localeFile, 'utf8'))
+  const tampered = parsed.components['tower-import']
+  assert.equal(typeof tampered.title, 'string', 'locale/en.json carries the legacy import copy')
+  tampered.title = 'The removed tower-codex import can be restored here'
+  fs.writeFileSync(localeFile, `${JSON.stringify(parsed, null, 2)}\n`)
+
+  const problems = removedImportNameProblems(copy)
+  assert.ok(
+    problems.some(
+      (problem) => problem.startsWith('locale/en.json:') && problem.includes('removed Tower Codex import'),
+    ),
+    problems.join('\n'),
   )
 })
 
