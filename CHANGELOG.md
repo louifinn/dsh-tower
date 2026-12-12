@@ -4,6 +4,68 @@
 
 ## 未发布（Unreleased）
 
+## 2.9.16（2026-12-12）
+
+### 新增
+
+- **`--isolate` 把负载下的失败分成两类（#302）**：`npm run test:shards -- --isolate` 用默认 reporter 解析
+  失败批次里点名的文件，再逐个单独重跑。单独仍失败就是真实失败，退出码非零；单独通过（或在确认重跑中
+  通过）是负载敏感，打印 `!!! LOAD-ONLY <file>` 并以 0 退出；批次失败但认不出文件则按失败关闭。判定带
+  `attempts`/`confirmed`：一次通过记 `attempts:1`，先失败后通过记 `attempts:2, confirmed:false`，两次失败
+  记为真实且 `confirmed:true`。`--summary <path>` 写出 JSON（默认 `<git dir>/test-shards-<stamp>.json`，
+  不进版本库），含 `outcome`（`green`/`green-after-isolate`/`red`）、`totals`、`batches`、`isolated` 与
+  `isolatedCommand`；转发 `--test-reporter` 会被拒绝，因为分类依赖默认 reporter。
+- **定时压力通道（#312）**：`npm run test:stress` 并发运行负载敏感文件清单（#302 与 #312 两本账的并集），
+  默认宽度 4，并逐个单独重跑失败的文件：单独通过说明是负载敏感、通道通过，单独仍失败就是真实失败、通道
+  失败。`.github/workflows/test.yml` 增加只在 `schedule`/`workflow_dispatch` 运行的 `stress` 作业
+  （ubuntu-latest、Node 24.9、30 分钟超时）；它不是必需的 PR 上下文，也不进 `npm run check`。
+- **标签推送后的运行回执（#299）**：`npm run release:check -- --mode tag --tag vX.Y.Z` 在推送后等待该标签的
+  CI 运行（默认最多 120 秒，`--tag-run-wait <秒>` 改上限，`--no-tag-run-wait` 跳过），打印
+  `tag-run: <status> <conclusion>` 与运行 URL。只要 `gh` 能回答，没有出现运行、或结论不是 `success`，
+  都以非零退出；`gh` 缺席（`tag-run: skipped (gh is not available)`）或存在但无法认证
+  （`tag-run: not queried`）时保留状态检查的结论与退出码。推送前的
+  守卫用 `--no-tag-run-wait`，因为标签还没有运行可等。发布文档新增第 6 步：确认标签运行并记录 URL。
+
+### 变更
+
+- **`tower_interrupt` 有界，并给出诚实的回执（#319）**：等待份额取工具声明的 120 秒预算减去 15 秒余量，
+  作为 roster 读取、目录读取、投递停止与状态写入共用的一个绝对截止时间。截止时停下返回
+  `{ok:false, interrupted:false, pending:true, requested:true, reason, details:{budgetMs, declaredBudgetMs, waitedMs, phase}, nextAction}`；
+  `requested:true` 表示停止已经投递，只是状态还没写完，`nextAction` 给出重试或让下次 spawn/reconcile 收尾。
+  目录里已经不存在的行（catalog-gone）不再留下 `active` 的假象：工具把它退休为 `retired`（一次 state 写入），
+  回执 `{ok:true, interrupted:false, retired:true, entry, reason, details:{liveness, retired}, nextAction}`；
+  已经是终态的行报 `retired:false` 且不被重写。无论走哪条路，工具在第一次等待前先写、且只写一条不带锁的
+  `interrupt.requested` 活动行。
+- **`tower_wait` 在预算内重试瞬时的状态读取（#315）**：`state.json` 读失败不再立刻回答 `unknown`；工具按
+  250 毫秒起、逐次翻倍、上限 2 秒的退避在等待预算内重试，且不会越过截止时间。预算耗尽才回答
+  `unknown`，并带 `attempts` 与 `lastReason`；第一轮就遇到 `not-initialized` 或 `ENOENT` 仍是立即终态
+  （`attempts:1`），之后的读取成功则照常继续。`reached`/`timeout` 回执形状不变。
+- **广告表面字节数上升 6 B**：`tower_interrupt` 的描述补上 `pending`/`retired` 回执后，`host:active` 为
+  31,223 B、全开构建为 41,039 B；工具数、配置键、阻塞项与 schema 均未变，其余 profile 不受影响
+  （它们不挂载 `tower_interrupt`）。
+
+### 修复
+
+- **取消的 spawn 在下一个写入前停下（#305）**：队列等待期间被取消的预检不再先写状态再报错：`tools/spawn.js`
+  的四个 `reach()` 点改为 `assertLive()`，并在观测活动与 reconcile 之间新增 `assertLive('observe')`；演示
+  测试在队列等待中取消，并断言没有 reconcile 写入。已经 `started` 的回合在放弃预检时保留队列槽位直到预检
+  落定，因此 `spawn.depth` 继续把它计入、重试排在它后面。取得状态锁或 git 锁之后、临界区回调之前的取消会
+  释放锁且不运行回调，错误仍是 `cancelled` 但消息说明锁已释放、什么都没写；`mergeLanded` 的文档收窄为只有
+  被杀的合并子进程（`phase: 'git'`）才报告。
+- **`upgrade:profile` 从漂移的锁文件恢复（#308）**：外部依赖漂移使安装失败于
+  `Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml` /
+  `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY` 时，脚本用 `--fix-lockfile` 重放一次安装；若 pnpm 随后因
+  `minimumReleaseAge` 拒绝某个版本，报告点名 package@version 并给出要写进
+  `<profile-dir>/pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 行；外部依赖的行会写进该文件并同时打印，
+  绝不为 dsh-tower 自己生成排除（只打印、不写）。之后按打印的手工恢复步骤（`pnpm install --prefer-offline --fix-lockfile`、
+  `node -p "require('./node_modules/dsh-tower/package.json').version"`）继续，而不是重跑脚本。
+
+### 升级
+
+- 这是补丁版本，无需迁移：状态 schema 仍为 v5，配置面仍为 63 个键 / 18 个 section，工具数仍为 23，阻塞项
+  注册表仍为 39 条（31 条 gate、6 条 merge、3 条 rebase）。装到已有 profile：
+  `npm run upgrade:profile -- --profile <profile> --version 2.9.16`（先加 `--dry-run` 看计划）。
+
 ## 2.9.15（2026-12-12）
 
 ### 新增
@@ -205,7 +267,7 @@ patch 版本，无需迁移：state schema 仍为 5，63 个配置键，23 个�
   失败，`details:{cancelled, tool, phase, elapsedMs}` 指出停在哪里，绝不伪装成 `tool-internal` 或
   `spawn-unavailable`；在相位边界观察到的 abort 之后不再取锁、不记回执、不写状态（abort 若落在取锁
   之后、临界区回调之前，回调仍会执行——F154 条目 3），spawn 回滚在同一调用的剩余时间里抑制取消。
-  spawn 队列等待报告 `waitedMs` 与队列深度。只有合并子进程被杀时，被取消的 `tower_merge` 才附带
+  spawn 队列等待报告 `waitedMs` 与队列深度。只有合并子进程被杀（`phase:'git'`）时，被取消的 `tower_merge` 才附带
   `mergeLanded` 和 tip 事实——合并已经落地时，重试只会核对并记录它，不会合并第二次；在 git 互斥锁或
   state 锁等待中被取消则只报告相位，不带落地事实。
 - **外部 workspace 锁只拒绝编排面（#238）**：Tower 模式会话仍保留完整 owner 派生 deny 清单，但仅因

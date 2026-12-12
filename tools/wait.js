@@ -3,11 +3,12 @@
 // The call returns exactly one conclusion — `reached`, `timeout` (with the last
 // bounded observation) or `unknown` (a target/catalog that could not be read,
 // which is not a timeout). It never holds the state lock, never writes state,
-// and never blocks longer than one poll interval: each round sleeps
-// `min(500ms, remaining)` and re-reads `state.json` once through the read-only
-// load path (no `persist`, so a wait can never migrate or write). #315: a
-// failed read is retried inside the wait's own budget, and only an expired
-// deadline answers `unknown`.
+// and never blocks longer than one poll interval: the poll interval is 500 ms
+// and each round re-reads `state.json` once through the read-only load path (no
+// `persist`, so a wait can never migrate or write). #315: a failed read backs off
+// 250 ms, doubling to a 2 s cap and never past the deadline, and an expired
+// deadline answers `unknown`. A first read that reports `not-initialized` or
+// `ENOENT` is terminal at once (`attempts:1`) and does not wait for the deadline.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import {
@@ -47,8 +48,8 @@ function sleep(ms) {
 /**
  * Read `state.json` once for one poll. `tower.load()` without `persist` is the
  * read-only path: no state lock, no write, no migration. `code` separates a
- * first-round `not-initialized` (terminal) from every other failure (transient
- * inside the wait's budget, #315).
+ * first-round `not-initialized`/`ENOENT` (terminal) from every other failure
+ * (transient inside the wait's budget, #315).
  * @param {any} tower
  */
 async function readState(tower) {

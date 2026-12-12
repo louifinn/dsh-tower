@@ -1613,12 +1613,12 @@ test('#222 a rebased branch records only its own files, anchored like the merge 
 // ---------------------------------------------------------------------------
 // #287: liveness is evidence, not a verdict the dispatch layer may invent. The
 // interrupt tool refuses to write a stopped state from unknown evidence, delivers
-// a quiet stop without terminalising the row, reports gone as an idempotent
-// no-op, and the watchdog reconciliation blocks a mission only when the dead
-// worker was its last live worker.
+// a quiet stop without terminalising the row, retires a catalog-gone row it can
+// no longer staff, and the watchdog reconciliation blocks a mission only when the
+// dead worker was its last live worker.
 // ---------------------------------------------------------------------------
 
-test('#287/R248 interrupt: quiet delivers the stop without terminalising, gone is an idempotent no-op', async () => {
+test('#287/R248 interrupt: quiet delivers the stop without terminalising, gone retires the row', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-interrupt-liveness-'))
   const repo = path.join(root, 'repo')
   fs.mkdirSync(repo)
@@ -1684,10 +1684,10 @@ test('#287/R248 interrupt: quiet delivers the stop without terminalising, gone i
     const quietActivity = await tower.deps.store.readActivityTail(tower.paths.activity, 20)
     assert.ok(quietActivity.some((entry) => entry.text.includes('turn interrupted (unconfirmed)')))
 
-    // An authoritative inactive reading is gone. The catalog is exactly what can
-    // be wrong here, so asking to stop an agent it already calls inactive is an
-    // idempotent no-op: the tool reports it did nothing, hands back the evidence,
-    // and writes no stopped state it cannot prove.
+    // An authoritative inactive reading is gone (#319). The catalog is exactly
+    // what can be wrong here, so a gone row is no longer left active as an
+    // idempotent no-op: the tool reports the stop was not delivered, retires the
+    // row it can no longer staff, and writes no stopped state it cannot prove.
     descendants = [{ id: 'agent-gone', activity: 'inactive' }]
     const gone = await call(tools, 'tower_interrupt', { repoRoot: repo, agentId: 'agent-gone' })
     assert.equal(gone.ok, true)

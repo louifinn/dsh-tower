@@ -175,6 +175,46 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.9.16 release evidence (2026-12-12)
+
+2.9.16 stops the tools that could only answer by timing out, and makes the release lane tell a real red
+from one that only fails under load. `tower_interrupt` shares one absolute deadline — its declared
+budget minus a lock cushion — across the roster read, the catalog read, the delivered stop and the state
+write; a stop it cannot settle answers `pending:true` with a receipt whose `requested` says whether
+the stop was delivered, and a catalog-gone row is retired as `retired:true` instead of being left `active` (#319).
+`tower_wait` retries a failed `state.json` read with a bounded backoff inside its own deadline, so an
+expired deadline answers `unknown` (a first read that reports `not-initialized` or `ENOENT` is
+terminal at once with `attempts:1`), and that answer names the attempts and the last reason (#315). A
+spawn cancelled while it waits for the queue stops at its next liveness gate before writing, and a
+cancel that lands after a lock is acquired releases the lock without running the critical section
+(#305). The release lane gains `npm run test:shards -- --isolate`, which re-runs a failed batch's files
+singly and classifies each as a real failure or load-only, with an optional JSON summary (#302), and a
+scheduled `test:stress` lane that keeps the load-sensitive files in their own job instead of a required
+pull-request context (#312). A tag run is polled for after the push and keeps its verdict when `gh`
+cannot answer (#299), and `upgrade:profile` replays a drifted foreign install once with
+`--fix-lockfile` and prints the exact exclusion line when pnpm refuses a version (#308).
+
+The wave's review-recorded documentation drift was fixed on the release branch rather than by widening a
+gate: the `tower_interrupt` description now names the `pending` and `retired` receipts, and the surface
+baseline, both READMEs, `docs/reference/surface-budget.md` and the docs-truth fixtures were re-pinned to
+the measured bytes that change produced; both reference pages describe the wait retry and
+`attempts`/`lastReason`; the upgrade guides no longer say a post-lock cancel runs the callback; and the
+end-to-end test for a gone interrupt row no longer calls retirement an idempotent no-op.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (through
+`scripts/test-shards.mjs`; the newest COMPATIBILITY row records its batches, outcome and anything
+re-run by file) and every `tests/property/*.prop.mjs` file for the property tier, plus `npm run
+release:prepublish` (which includes `scripts/check-docs.mjs` and `npm run docs:check`), the
+generated-reference checks, `npm run support:check`, `npm run surface:check`, `npm run
+architecture:check`, the type checks and the real mount smoke. The feature-specific files are
+`tests/interrupt.test.mjs`, `tests/wait.test.mjs`, `tests/spawn-timeout.test.mjs`,
+`tests/cancellation.test.mjs`, `tests/test-shards.test.mjs`, `tests/upgrade-profile.test.mjs`,
+`tests/release-gate.test.mjs`, `tests/roster-watchdog.test.mjs` and `tests/protocol.e2e.test.mjs`. The
+known skip is still the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. The focused files,
+the failing-case list and the mount-smoke checks live in the CI job log; the measured totals for this
+release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
 ### 2.9.15 release evidence (2026-12-12)
 
 2.9.15 makes the gate's evidence and the work behind it legible without changing what blocks a

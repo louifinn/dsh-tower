@@ -478,6 +478,13 @@ const SCHEMAS = {
       detail: S.obj(),
       last: S.obj(),
       reason: S.str,
+      // #315: the unknown receipt's evidence. A transient read is retried
+      // inside the wait's own budget, so an expired deadline carries the number
+      // of failed reads and the last failure; the immediate terminal
+      // `not-initialized`/`ENOENT` answer carries `attempts: 1` and the same
+      // reason. Both are optional: `reached` and `timeout` never carry them.
+      attempts: S.int,
+      lastReason: S.str,
     },
     ['status', 'waitedMs', 'target'],
   ),
