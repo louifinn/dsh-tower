@@ -62,6 +62,17 @@ Everything an agent can do belongs in one release PR against protected `main`:
   pair;
 - run the offline gates and commit the result.
 
+Before landing a wave, read what the gate last saw instead of trusting a green
+memory: a complete `tower_inspect({ view: "preflight" })` leaves one
+`gate.aggregate` activity row — the tip it judged, the base it compared, and how
+many declared checks that tip corroborates — and the doctor carries the same
+fact as the advisory `aggregate: last full gate passed at <sha>; N mission(s)
+merged since` line (or `aggregate: no recorded full gate`). Both report only:
+there is no blocker, no automatic run and no state field behind them, so nothing
+waits on them. Read the line before merging a wave; when it says the last full
+gate is older than the merges you are about to land, re-run preflight near the
+end of the wave for a fresh row.
+
 ### Release evidence — the one place
 
 Release evidence is recorded in one place, the [release-evidence section of

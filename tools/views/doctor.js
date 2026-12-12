@@ -1,4 +1,5 @@
 // tower_inspect view: doctor — read-only health check.
+import { resolveBaseTip } from '../../app/landing.js'
 import { SCHEMAS, output } from '../../domain/contracts/outputs.js'
 import { DoctorInput } from '../../domain/contracts/tool-inputs/index.js'
 import {
@@ -17,6 +18,10 @@ const DEAD_ATTEMPT_WINDOW_MS = 24 * 60 * 60 * 1000
 const ATTEMPT_ORPHAN_GRACE_MS = 60_000
 /** Mission statuses in which a dead attempt is settled, not awaiting recovery. */
 const SETTLED_MISSION_STATUSES = Object.freeze(['completed', 'merged', 'abandoned', 'paused'])
+/** #294: the activity tail a doctor read scans for the newest full-gate row. */
+const AGGREGATE_ACTIVITY_TAIL = 200
+/** A recorded commit is a full lowercase sha; anything else cannot bound a wave. */
+const RECORDED_SHA = /^[0-9a-f]{40}$/
 
 /**
  * The config the degraded doctor runs against. The profile layer is used only
@@ -181,6 +186,115 @@ function withCatalogObservations(report, tower) {
 }
 
 /**
+ * Whether `ancestor` is reachable from `descendant`, without letting a git
+ * failure escape the doctor. A rewritten base simply has no row to report.
+ * @param {any} tower
+ * @param {string} ancestor
+ * @param {string} descendant
+ * @returns {Promise<boolean>}
+ */
+async function isAncestorOrEqual(tower, ancestor, descendant) {
+  if (ancestor === descendant) return true
+  try {
+    if (typeof tower?.isAncestor === 'function') {
+      return (await tower.isAncestor(tower.root, ancestor, descendant)) === true
+    }
+    if (typeof tower?.git === 'function') {
+      await tower.git(tower.root, ['merge-base', '--is-ancestor', ancestor, descendant])
+      return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+/**
+ * #294: "has a full gate read this base before the wave landed?" The newest
+ * `gate.aggregate` activity row records the base it compared against; a base
+ * that moved since is reported by how many merge commits landed on top of it.
+ * The row is advisory: it never reports `fail`, never changes health, and a
+ * repository with no usable row simply says so. Every read is guarded, because
+ * a diagnostic must describe a broken repository rather than break on it.
+ * @param {any} tower
+ * @returns {Promise<{ id: string, status: string, detail: string, action?: string }>}
+ */
+async function aggregateGateCheck(tower) {
+  const missing = () => ({
+    id: 'aggregate',
+    status: DOCTOR_STATUS.warn,
+    detail: 'aggregate: no recorded full gate',
+    action:
+      'advisory only: run tower_inspect({ view: "preflight" }) before landing a wave; nothing waits for this row',
+  })
+  let state
+  let entries
+  try {
+    state = await tower.load()
+    const store = tower.deps?.store
+    if (!store || typeof store.readActivityTail !== 'function' || typeof tower.paths?.activity !== 'string') {
+      return missing()
+    }
+    entries = await store.readActivityTail(tower.paths.activity, AGGREGATE_ACTIVITY_TAIL)
+  } catch {
+    return missing()
+  }
+  let currentBase
+  try {
+    currentBase = (await resolveBaseTip(tower, state)).commit
+  } catch {
+    return missing()
+  }
+  /** @type {string | null} */
+  let recorded = null
+  for (let index = (Array.isArray(entries) ? entries.length : 0) - 1; index >= 0; index -= 1) {
+    const entry = entries[index]
+    if (entry?.type !== 'gate.aggregate') continue
+    const base = typeof entry.base === 'string' ? entry.base.trim() : ''
+    if (!RECORDED_SHA.test(base)) continue
+    if (await isAncestorOrEqual(tower, base, currentBase)) {
+      recorded = base
+      break
+    }
+  }
+  if (!recorded) return missing()
+  let merged = 0
+  if (recorded !== currentBase) {
+    try {
+      const counted = Number.parseInt(
+        String(await tower.git(tower.root, ['rev-list', '--count', '--merges', `${recorded}..${currentBase}`])).trim(),
+        10,
+      )
+      merged = Number.isFinite(counted) && counted > 0 ? counted : 0
+    } catch {
+      return missing()
+    }
+  }
+  return {
+    id: 'aggregate',
+    status: DOCTOR_STATUS.warn,
+    detail: `aggregate: last full gate passed at ${recorded}; ${merged} mission(s) merged since`,
+    action:
+      'advisory only: this row reports the last complete preflight and gates nothing; re-run tower_inspect({ view: "preflight" }) after the wave for a fresh read',
+  }
+}
+
+/**
+ * #294: add the warn-only `aggregate` row after the `base` row. The row is
+ * additive; it is never a `fail`, so `ok` can never depend on it.
+ * @param {any} report
+ * @param {any} tower
+ */
+async function withAggregateGate(report, tower) {
+  const row = await aggregateGateCheck(tower)
+  const checks = Array.isArray(report?.checks) ? report.checks : []
+  const anchor = checks.findIndex((entry) => entry?.id === 'aggregate')
+  const base = checks.findIndex((entry) => entry?.id === 'base')
+  const at = anchor !== -1 ? anchor : base !== -1 ? base : checks.findIndex((entry) => entry?.id === 'state')
+  return { ...report, checks: at === -1 ? [...checks, row] : [...checks.slice(0, at + 1), row, ...checks.slice(at + 1)] }
+}
+
+/**
  * @param {any} ctx
  * @param {{ define: import('../../types/index.js').DefineTool, openTower: any, createTower: any, resolveRepo: any, runtimeConfig: () => any, resolveTowerConfig: (raw: any) => any, isConfigResolutionError: (error: any) => boolean, runDoctor: any, surface?: () => { tools?: number } }} deps
  */
@@ -199,7 +313,9 @@ export async function runDoctorView(ctx, args, exec, deps) {
       }
       const report = await runDoctor(/** @type {any} */ ({ tower, ctx, agent: exec.agent, surface: deps.surface?.() }))
       const noted = await withReviewNotes(report, tower)
-      const withDeaths = await withDeathRecovery(noted, tower)
+      // #294: the last complete preflight is reported, never enforced.
+      const aggregated = await withAggregateGate(noted, tower)
+      const withDeaths = await withDeathRecovery(aggregated, tower)
       const merged = configError
         ? {
             ...withDeaths,
