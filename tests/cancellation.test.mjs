@@ -490,6 +490,7 @@ test('#245: a spawn queue wait rejects as cancelled and leaves the queue clean',
 test('#245: an aborted catalog read stops tower_interrupt before it writes', async () => {
   const interrupted = []
   const recorded = []
+  const activity = []
   const subagents = {
     list: () => ['spawn'],
     async listDescendants(_parent, signal) {
@@ -509,6 +510,11 @@ test('#245: an aborted catalog read stops tower_interrupt before it writes', asy
         ],
       }
     },
+    // #319: the request row is the evidence a call reached the tool, and it is
+    // written before the catalog read it may not survive.
+    async appendActivity(row) {
+      activity.push(row)
+    },
     async recordInterrupt(input) {
       recorded.push(input)
       return input
@@ -526,6 +532,12 @@ test('#245: an aborted catalog read stops tower_interrupt before it writes', asy
   assert.equal(error.details?.phase, 'catalog', 'details names the catalog phase')
   assert.deepEqual(interrupted, [], 'no agent was interrupted')
   assert.deepEqual(recorded, [], 'no interrupt was recorded after the cancelled read')
+  // #319: the request was written before the wait, so a caller that left during
+  // the catalog read still left one honest row behind — and only one.
+  assert.equal(activity.length, 1, 'exactly one interrupt.requested row was written')
+  assert.equal(activity[0].type, 'interrupt.requested')
+  assert.equal(activity[0].name, 'worker-1')
+  assert.equal(activity[0].actor, 'tower-agent')
 })
 
 test('#245: a cancelled state-lock wait takes no lock and writes nothing', async () => {
