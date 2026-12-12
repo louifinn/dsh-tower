@@ -210,7 +210,13 @@ tail，因此该组合会以指出 `agent` 的 `invalid-argument` 拒绝，而�
 
 一次完整的 `tower_inspect({ view: "preflight" })` 恰好写入一条 `gate.aggregate` 活动记录——`status:"partial"` 的求值不写，因为被截断的读取不是裁决——记录 mission、被判断的分支末端、比较的基线，以及该末端上已佐证（corroborated）的声明检查数量（`corroborated N/M declared checks`）。该记录复用 `checks-unverified` 警告相同的解析，只报告门禁看到的事实：它不是第二种意见，不改变任何 blocker，也不让 `tower_merge` 等待。
 
-`tower_inspect({ view: "doctor" })` 增加一行建议性 `aggregate` 检查：`aggregate: last full gate passed at <sha>; N mission(s) merged since`（取基线不晚于当前基线的最新一次完整门禁记录，N 为之后的合并提交数），或 `aggregate: no recorded full gate`。该行始终为 `warn`：永不失败，也不改变 doctor 的 `ok`。记录与这一行都不门禁任何东西；它们让过期的发布波次可见，读取它们的发布步骤见[发布清单（英文）](../../guide/release.md#1-prepare-the-release-commit)。
+`tower_inspect({ view: "doctor" })` 增加一行建议性 `aggregate` 检查，报告最新一条可用完整门禁记录（其基线不晚于当前基线，N 为之后的合并提交数）的三种状态之一：
+
+- `aggregate: last full gate passed at <sha>; N mission(s) merged since`：该记录的 `ok` 为 true；
+- `aggregate: last full gate completed with blockers at <sha>; N mission(s) merged since`：求值完成但门禁拒绝——拒绝永远不会被报告成通过；
+- `aggregate: no recorded full gate`：没有可用记录。
+
+该行始终为 `warn`：永不失败，也不改变 doctor 的 `ok`。记录与这一行都不门禁任何东西；它们让过期的发布波次可见，读取它们的发布步骤见[发布清单（英文）](../../guide/release.md#1-prepare-the-release-commit)。
 
 ### 收据只能声称真正执行过的内容（#279）
 

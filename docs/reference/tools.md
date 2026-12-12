@@ -237,11 +237,18 @@ the same resolution as the `checks-unverified` warning and records what the gate
 saw; it is not a second opinion, changes no blocker and does not make
 `tower_merge` wait.
 
-`tower_inspect({ view: "doctor" })` adds one advisory `aggregate` line: either
-`aggregate: last full gate passed at <sha>; N mission(s) merged since` — the
-newest recorded full gate whose base is at or behind the current base, with N
-counting the merge commits since — or `aggregate: no recorded full gate`. The
-line is always `warn`: it never fails and never changes the doctor's `ok`.
+`tower_inspect({ view: "doctor" })` adds one advisory `aggregate` line that
+reports the newest usable full-gate row (whose base is at or behind the current
+base), with N counting the merge commits since, in one of three states:
+
+- `aggregate: last full gate passed at <sha>; N mission(s) merged since` when
+  the row's `ok` is true;
+- `aggregate: last full gate completed with blockers at <sha>; N mission(s)
+  merged since` when the evaluation completed but the gate refused — a refusal
+  is never reported as a pass;
+- `aggregate: no recorded full gate` when there is no usable row.
+
+The line is always `warn`: it never fails and never changes the doctor's `ok`.
 Neither the row nor the line gates anything; they make a stale release wave
 visible, and the runbook step that reads them is in
 [the release checklist](../guide/release.md#1-prepare-the-release-commit).

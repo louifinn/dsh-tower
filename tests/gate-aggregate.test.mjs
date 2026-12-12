@@ -240,6 +240,43 @@ test('#294 doctor says no recorded full gate and leaves overall health unchanged
   }
 })
 
+test('#294 a blocked complete preflight writes ok:false and the doctor never calls it a pass', async () => {
+  const { root, repo, branch, seed } = seedRepo()
+  try {
+    // A mission that has a worktree and branch but no clean review at its tip:
+    // the evaluation completes, and the refusal is what the row must record.
+    const blockedGate = {
+      ...cleanGate,
+      ok: false,
+      blockers: [{ code: 'review-missing', detail: `mission M1 has no clean review at ${TIP}` }],
+      baseTip: seed,
+      mission: {
+        ...CHECK_MISSION,
+        worktree: { path: path.join(root, 'M1'), branch: 'tower/m1-blocked', baseCommit: seed },
+      },
+    }
+    const { rows, deps } = fakePreflight(blockedGate)
+    const result = await runPreflightView({}, { repoRoot: repo, missionId: 'M1' }, {}, deps)
+    assert.equal(result.status, 'complete')
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].ok, false, 'the row records the refusal, not a pass')
+    assert.match(rows[0].text, /corroborated 1\/2 declared checks/)
+
+    const report = await doctorReport(doctorTower(repo, { base: branch, activity: rows }))
+    const row = report.checks.find((entry) => entry.id === 'aggregate')
+    assert.ok(row)
+    assert.equal(row.status, 'warn')
+    assert.equal(
+      row.detail,
+      `aggregate: last full gate completed with blockers at ${seed}; 0 mission(s) merged since`,
+    )
+    assert.ok(!row.detail.includes('passed'), 'a refusal is never reported as a pass')
+    assert.equal(report.ok, true)
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('#294 the aggregate row never changes the merge or preflight blockers for the same fixture', async () => {
   const { root, repo } = seedRepo()
   try {
@@ -263,6 +300,7 @@ test('#294 the aggregate row never changes the merge or preflight blockers for t
     assert.equal(view.status, 'complete')
     assert.equal(rows.length, 1)
     assert.equal(rows[0].type, 'gate.aggregate')
+    assert.equal(rows[0].ok, false, 'the planned-mission evaluation refused, and the row says so')
     // The refusal codes are the fixture's snapshot, unchanged by the new row.
     assert.deepEqual(
       view.blockers.map((blocker) => blocker.code),

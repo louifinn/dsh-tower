@@ -214,8 +214,10 @@ async function isAncestorOrEqual(tower, ancestor, descendant) {
  * `gate.aggregate` activity row records the base it compared against; a base
  * that moved since is reported by how many merge commits landed on top of it.
  * The row is advisory: it never reports `fail`, never changes health, and a
- * repository with no usable row simply says so. Every read is guarded, because
- * a diagnostic must describe a broken repository rather than break on it.
+ * repository with no usable row simply says so. A full evaluation that found
+ * blockers says `completed with blockers`, never `passed`: a refusal is not a
+ * pass. Every read is guarded, because a diagnostic must describe a broken
+ * repository rather than break on it.
  * @param {any} tower
  * @returns {Promise<{ id: string, status: string, detail: string, action?: string }>}
  */
@@ -247,13 +249,18 @@ async function aggregateGateCheck(tower) {
   }
   /** @type {string | null} */
   let recorded = null
+  /** Whether the recorded full evaluation found no blockers. */
+  let recordedOk = false
   for (let index = (Array.isArray(entries) ? entries.length : 0) - 1; index >= 0; index -= 1) {
     const entry = entries[index]
     if (entry?.type !== 'gate.aggregate') continue
     const base = typeof entry.base === 'string' ? entry.base.trim() : ''
     if (!RECORDED_SHA.test(base)) continue
+    // A row without a verdict cannot be reported as either a pass or a refusal.
+    if (typeof entry.ok !== 'boolean') continue
     if (await isAncestorOrEqual(tower, base, currentBase)) {
       recorded = base
+      recordedOk = entry.ok
       break
     }
   }
@@ -273,7 +280,7 @@ async function aggregateGateCheck(tower) {
   return {
     id: 'aggregate',
     status: DOCTOR_STATUS.warn,
-    detail: `aggregate: last full gate passed at ${recorded}; ${merged} mission(s) merged since`,
+    detail: `aggregate: last full gate ${recordedOk ? 'passed' : 'completed with blockers'} at ${recorded}; ${merged} mission(s) merged since`,
     action:
       'advisory only: this row reports the last complete preflight and gates nothing; re-run tower_inspect({ view: "preflight" }) after the wave for a fresh read',
   }
