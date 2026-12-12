@@ -127,7 +127,7 @@ npm view dsh-tower@next version
 
 ```bash
 git tag -a "v2.1.0-beta.1" -m "dsh-tower 2.1.0-beta.1"
-node scripts/release-check.mjs --mode tag --tag v2.1.0-beta.1
+node scripts/release-check.mjs --mode tag --tag v2.1.0-beta.1 --no-tag-run-wait
 git push origin "v2.1.0-beta.1"
 git for-each-ref refs/tags/v2.1.0-beta.1 --format='%(objecttype)|%(subject)'
 git cat-file -t refs/tags/v2.1.0-beta.1   # tag, never commit
@@ -135,6 +135,8 @@ git cat-file -t refs/tags/v2.1.0-beta.1   # tag, never commit
 ```
 
 Run the guard **after** creating the tag (it inspects the tag object) and **before** pushing it.
+This is the pre-push guard, so no workflow run can exist for the tag yet: pass
+`--no-tag-run-wait` to skip the tag-run poll here (step 6 runs it after the push).
 Invoke it directly with `node`: the `npm` PowerShell shim does not forward `--`-prefixed flags
 reliably (`npm.cmd` and bash do). CI never passes flags — it runs `npm run release:check` and
 derives the mode from `GITHUB_REF_TYPE`/`GITHUB_REF_NAME` — so the same guard runs on the tag push
@@ -190,6 +192,39 @@ Release body it cannot justify.
 beta Release adds `--prerelease --latest=false`: GitHub marks it as a pre-release and keeps the
 "latest" marker on the stable Release. Releases are what consumers and the plugin directory can
 see — a tag alone is not a release.
+
+## 6. Confirm the tag run and record its URL
+
+A pushed tag is not evidence that a workflow ran for it (#299): the push can fail, or the
+`GITHUB_REF_TYPE=tag` job can be skipped, leaving a tag with no green run. After the push (and the
+GitHub Release), ask GitHub for the tag's run:
+
+```bash
+node scripts/release-check.mjs --mode tag --tag "v2.1.0-beta.1"
+# release-check: waiting up to 120s for the workflow run of v2.1.0-beta.1 ...
+# tag-run: completed success
+#   url: https://github.com/louifinn/dsh-tower/actions/runs/<run-id>
+# release-check: ok
+gh api "repos/{owner}/{repo}/actions/runs?branch=v2.1.0-beta.1&per_page=3" \
+  --jq '.workflow_runs[] | [.id, .status, .conclusion, .html_url] | @tsv'
+```
+
+The guard polls for a bounded window (default 120 s; `--tag-run-wait <seconds>` changes it, and
+`--no-tag-run-wait` skips the poll). It prints `tag-run: <status> <conclusion>` and the run URL
+when a run appears. It exits 1 — and prints the recovery command — when no run appears in the
+window, when the run finished with a conclusion other than `success`, or when the window ends with
+no usable `gh` answer. When `gh` is not installed at all (a minimal CI image), the poll is skipped
+with a notice and the state-check verdict/exit code are unchanged. A tag run can be missing because
+the workflow was never dispatched for the tag; dispatch it and re-run the check:
+
+```bash
+gh workflow run test.yml --ref "v2.1.0-beta.1"
+```
+
+Record the run URL next to the release — in the release's evidence block in
+[`tests/README.md`](../../tests/README.md#release-evidence) — so "released" names a green run and
+not only a tag. The tag push in CI runs the same guard, so a red run is also visible there; this
+step is what records its URL.
 
 ## Cumulative Release notes / 累积发布说明
 

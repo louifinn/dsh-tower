@@ -41,6 +41,19 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
    在 profile 内运行 `pnpm install --prefer-offline`。脚本只需要 Node.js（`pnpm` 需在 `PATH`
    上），不会重载运行中的 Host，也不会启动服务。从 2.9.13 起安装包自带该脚本，之后的升级也可以
    直接运行 `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`。
+
+   当非 Tower 依赖发生漂移时，安装可能因 lockfile 过期而失败
+   （`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`，
+   `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`）；脚本会用 `--fix-lockfile` 重试一次安装。
+   如果 pnpm 随后以 profile 的发布年龄策略（`minimumReleaseAge`）拒绝某个版本，报告会指出
+   违规的 `package@version`，并打印要加入 `<profile-dir>/pnpm-workspace.yaml` 的
+   `minimumReleaseAgeExclude` 精确行。外来依赖的这一行会被加入并打印；脚本不会为
+   `dsh-tower` 自身添加排除项。此时请按打印的手动恢复步骤操作，而不是再次运行脚本：
+
+   ```bash
+   pnpm install --prefer-offline --fix-lockfile   # 在 <profile-dir> 中
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 <version>
+   ```
 3. 重启 DSH，然后用 `tower_mode` 检查：`pluginVersion` 应为 `<version>`，`allowAgentControl`
    符合预期。
 4. 既有 mission state 保持兼容：本补丁不改变状态 schema。
