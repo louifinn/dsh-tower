@@ -511,6 +511,35 @@ test('tower_review advertises the non-blocking notes channel (#221)', () => {
   assert.equal(mission.required, undefined)
 })
 
+// #314: a verdict's findings is one markdown string, never an array. The
+// description has to say so, because the published contract is the only place
+// a caller can learn the shape before the domain refuses a comma-joined
+// run-on. checks stays the optional array of non-empty strings.
+test('tower_review advertises one markdown findings string and refuses arrays (#314)', () => {
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  const review = tools.get('tower_review').parameters
+  const findings = review.properties.findings
+  assert.equal(findings.type, 'string')
+  assert.match(findings.description, /one markdown string/i)
+  assert.match(findings.description, /array is refused/i)
+  assert.match(findings.description, /comma-joined run-on verdict/)
+  assert.match(findings.description, /#314/)
+  // The refusal is a wording fact only: no second findings field, no new key.
+  assert.deepEqual(Object.keys(review.properties).sort(), [
+    'breakGlassReason',
+    'checks',
+    'decision',
+    'findings',
+    'merge',
+    'missionId',
+    'notes',
+    'status',
+  ])
+  assert.equal(review.properties.checks.type, 'array')
+  assert.equal(review.properties.checks.items.type, 'string')
+})
+
 // #230: 2.9.7 sent `task_add` to `tower_plan` (which never declared it), the
 // dispatcher dropped the key, and the call still returned `ok: true` while every
 // task was lost. The dispatch seam now refuses an undeclared top-level key from

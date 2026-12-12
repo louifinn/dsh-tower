@@ -391,12 +391,30 @@ export interface Review {
   mergeVerdict: MergeVerdict
   reviewedCommit: string
   at: number
+  /** One markdown string; legacy rows store prose, never a comma-joined run-on (#314). */
   findings?: string
   checks?: string[]
   decision?: string
   reviewer?: string
   reviewerRole?: string
   breakGlassReason?: string
+}
+
+/**
+ * A verdict as a reviewer submits it, before the domain stores a `Review`
+ * (#314). `findings` is one markdown string: `normalizeReviewVerdict` refuses
+ * an array rather than stringifying it into a comma-joined run-on, so there is
+ * no `unknown` escape hatch here. `status` stays a string because the runtime
+ * accepts any positive item count, while the published `ReviewStatus` union
+ * documents the 1..5 range.
+ */
+export interface ReviewVerdictInput {
+  status: string
+  merge: MergeVerdict
+  findings: string
+  decision: string
+  checks?: string[]
+  notes?: string[]
 }
 
 export interface Finding {
