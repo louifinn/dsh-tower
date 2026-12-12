@@ -54,6 +54,7 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `regressions.test.mjs` — fixes found in the 2.0 review round: spawn limit must reject before any activation, repo-config `send.interruptDefault`/`init.snapshotDirty`, and classifier coverage for actionable refusals.
 - `discovery.test.mjs` / `batch.test.mjs` — test-discovery config/TAP/json parsing, budgets, receipts, and pure batch create/close validation.
 - `process-tree.test.mjs` / `verify.test.mjs` / `interruption.test.mjs` — the one tree kill both adapters share (`adapters/process-tree.js`, used by `tower_verify` and test discovery alike). The injected-seam cases assert the win32 ordering (`taskkill /pid <pid> /T /F` is asked for the tree **before** any direct kill, and a direct kill is only the fallback when taskkill cannot run, exits 128, or overruns the 2 s bound) and the POSIX ordering (`ps -A -o pid=,ppid=` is read **before** any signal, a setsid'd descendant found in that table is signalled by pid, an unreadable/throwing/hung `ps` degrades to the group kill plus the direct kill without rejecting, and a root that leads no group still gets the direct kill). `interruption.test.mjs` is the real-OS regression for F105: a `tower_test` discovery command whose timeout is 3 s spawns a grandchild that writes a marker immediately and a sentinel after 6 s, so the receipt must read `timed out after 3000ms` while the sentinel never appears — the marker assertion keeps the case from going vacuous, and the run must also return promptly, because a descendant that survives the kill keeps the capture pipes open. `verify.test.mjs` carries the matching F107 regression, whose fixture detaches the grandchild (`detached: true` → `setsid(2)`, a new process group the POSIX group kill cannot reach); that case fails on a Linux CI leg before the enumeration is added and passes after, which is why it is not evidence on a Windows-only run. A kill ordering that strangles either descendant fails here instead of surviving to a CI leg that never induces the timeout.
+- `verify-electron.test.mjs` — #320's host regression: a zero-exit child that prints only an Electron banner is `inconclusive` with the no-summary reason (an empty output is the same unknown), a real TAP summary still passes and a non-zero exit still fails; the test-child environment carries `ELECTRON_RUN_AS_NODE=1` on a stubbed Electron host, drops secrets through the allow-list, leaves a plain Node host untouched, and a real verify child observes the variable.
 - `leases.test.mjs` / `legacy.test.mjs` / `worktree-ownership.test.mjs` — advisory leases, DSH legacy import + audit mapping, and realpath/worktree ownership checks.
 - `integration-2.1.test.mjs` — end-to-end 2.1: references/review exemption, discovery admission/auto checks, failing admission without a child, batch close, leases/requireLease, legacy import/map, doctor, stale watchdog gate, board location, delivery ack, `gates.requireTests`.
 - `plan-mode.test.mjs` — Tower entry clears/refuses plan mode and the pre-step keeps them mutually exclusive.
@@ -163,6 +164,45 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 2.9.15 release evidence (2026-12-12)
+
+2.9.15 makes the gate's evidence and the work behind it legible without changing what blocks a
+merge. A test receipt now binds the commit it ran at (#310), so preflight resolves each declared
+check as `passed at <sha>`, `failed at <sha>`, `no recorded run` or `no recorded run at <tip>`, and
+`tower_mission`'s new `record_check` records a run that happened outside Tower; the warning stays
+advisory and `checks-unverified` never blocks. A mission may carry one task in `in_progress` through
+the new `task_start` / `task_stop` (#268): a second start is refused, pause and abandon return the
+running task to `open` in the same state write, `tower_complete` refuses with the new
+`tasks-in-progress` gate blocker while the task runs, and `tower_inspect` derives `execution`.
+`tower_review` refuses non-string `findings` and `decision` and malformed `checks` before storing,
+while stored legacy prose stays readable (#314). A complete preflight appends one `gate.aggregate`
+activity row and doctor reports it read-only in one of three states — `passed`, `completed with
+blockers` or `no recorded full gate` — without blocking anything (#294). A zero-exit run that prints
+no runner summary is now `inconclusive`, not passed (#320), and Electron hosts run test children with
+`ELECTRON_RUN_AS_NODE=1` so they stay Node instead of starting a second app instance. The spawn
+pre-flight's catalog read is bounded by its own budget instead of a fixed observation constant
+(#316), and the refusal names the key that raises it.
+
+The wave left two integration defects that only appeared when the branches met, both fixed on the
+release branch rather than by widening a gate: `6658404` re-pinned the surface and `#223` fixtures
+after the new surface bytes and activity rows landed, and `fafe379` split the task-position policy
+out of `domain/missions/lifecycle.js` so the 800-line architecture ceiling holds again, with no
+behaviour change.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (through
+`scripts/test-shards.mjs`; anything a batch could not finish is re-run by file, and the newest
+COMPATIBILITY row records what was re-run and why) and every `tests/property/*.prop.mjs` file for
+the property tier, plus `npm run release:prepublish` (which includes `scripts/check-docs.mjs` and
+`npm run docs:check`), the generated-reference checks, `npm run support:check`, `npm run
+surface:check`, `npm run architecture:check`, the type checks and the real mount smoke. The
+feature-specific files are `tests/task-in-progress.test.mjs`, `tests/gate-aggregate.test.mjs`,
+`tests/evidence.test.mjs`, `tests/review-findings-shape.test.mjs`, `tests/verify-electron.test.mjs`,
+`tests/spawn-timeout.test.mjs`, `tests/observe-bounded.test.mjs` and `tests/blocker-registry.test.mjs`.
+The known skip is still the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. The focused
+files, the failing-case list and the mount-smoke checks live in the CI job log; the measured totals
+for this release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
 
 ### 2.9.14 release evidence (2026-12-11)
 
