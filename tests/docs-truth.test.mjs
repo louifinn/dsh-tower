@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { checkDocs, currentDocPages, DENY_DOC_PAGE, DENY_DOC_PAGE_ZH, denyTableProblems, linkProblems, releaseEvidenceProblems, retiredToolNameProblems, surfaceFigureProblems, toolTableRowProblems } from '../scripts/check-docs.mjs'
+import { checkDocs, currentDocPages, DENY_DOC_PAGE, DENY_DOC_PAGE_ZH, denyTableProblems, linkProblems, releaseEvidenceProblems, removedImportNameProblems, retiredToolNameProblems, surfaceFigureProblems, toolTableRowProblems } from '../scripts/check-docs.mjs'
 import { reviewerBriefing, workerBriefing } from '../app/briefing.js'
 import { apply as applyReviewer } from '../reviewer.js'
 import { apply as applyWorker } from '../worker.js'
@@ -246,6 +246,30 @@ test('F56: only the marked 2.9.0 migration block may pair an old name with its r
       problem.includes('must keep its "<!-- tower-retired-names:begin 2.9.0-migration -->"'),
     ),
     'a missing begin marker must be reported',
+  )
+})
+
+// #270: the removed Tower Codex import must not reappear in a shipped locale
+// string either. Every locale file is user-facing copy, so the guard walks
+// locale/**/*.json; without this tamper a regression that stopped walking the
+// directory would stay green.
+test('#270: a locale string that names the removed import fails the guard', (t) => {
+  const copy = copyRepo(t)
+  assert.deepEqual(removedImportNameProblems(copy), [])
+
+  const localeFile = path.join(copy, 'locale', 'en.json')
+  const parsed = JSON.parse(fs.readFileSync(localeFile, 'utf8'))
+  const tampered = parsed.components['tower-import']
+  assert.equal(typeof tampered.title, 'string', 'locale/en.json carries the legacy import copy')
+  tampered.title = 'The removed tower-codex import can be restored here'
+  fs.writeFileSync(localeFile, `${JSON.stringify(parsed, null, 2)}\n`)
+
+  const problems = removedImportNameProblems(copy)
+  assert.ok(
+    problems.some(
+      (problem) => problem.startsWith('locale/en.json:') && problem.includes('removed Tower Codex import'),
+    ),
+    problems.join('\n'),
   )
 })
 
@@ -534,8 +558,8 @@ test('#223: a changed tool total in the surface ladder fails with file, line and
   const copy = copyRepo(t)
   const page = path.join(copy, 'docs', 'reference', 'surface-budget.md')
   const text = fs.readFileSync(page, 'utf8')
-  assert.ok(text.includes('**41,033 B / 23 tools**'))
-  fs.writeFileSync(page, text.replace('**41,033 B / 23 tools**', '**39,227 B / 24 tools**'))
+  assert.ok(text.includes('**41,039 B / 23 tools**'))
+  fs.writeFileSync(page, text.replace('**41,039 B / 23 tools**', '**39,227 B / 24 tools**'))
   const problems = surfaceFigureProblems(copy)
   assert.ok(
     problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: unrecognised surface figure 24 tools: /.test(problem)
@@ -594,7 +618,7 @@ test('#223: a brand-new "input bytes" claim fails closed too', (t) => {
   const problems = surfaceFigureProblems(copy)
   assert.ok(
     problems.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: unrecognised surface figure 24,999 input bytes: /.test(problem)
-      && problem.includes('expected one of 846, 2842, 7864, 9820, 16753, 17538, 18723, 26395, 31217, 41033')),
+      && problem.includes('expected one of 846, 2842, 7864, 9820, 16753, 17538, 18723, 26395, 31223, 41039')),
     problems.join('\n'),
   )
   fs.writeFileSync(page, '# Surface notes\n\nThe tower profile advertises 24,999 input bytes in this draft.\n')
@@ -679,7 +703,7 @@ test('#223: the live verb-first and "input bytes" spellings pass without a marke
   const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
   fs.writeFileSync(
     page,
-    '# Surface notes\n\nThe default profile mounts 18 and the all-on schema advertises 41,033 bytes.\nThe tower profile advertises 15 tools / 26,395 input bytes.\n',
+    '# Surface notes\n\nThe default profile mounts 18 and the all-on schema advertises 41,039 bytes.\nThe tower profile advertises 15 tools / 26,395 input bytes.\n',
   )
   fs.writeFileSync(path.join(copy, 'docs', 'zh', 'reference', 'surface-notes.md'), '# 表面笔记\n\n默认 profile 挂载 18 个工具。\n')
   assert.deepEqual(surfaceFigureProblems(copy), [])

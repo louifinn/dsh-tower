@@ -505,6 +505,163 @@ test('#237: a cancelled caller aborts the pre-flight instead of running it to co
   }
 })
 
+// #305: the queue's abort listener is armed for the whole wait and stays armed
+// after the turn starts, so a cancellation that lands as the wait ends can reach
+// the caller as `cancelled` while the closure it released keeps working. Two
+// things must hold: the abandoned pre-flight stops before its next write (the
+// #237 gates), and the queue keeps counting the slot until that attempt settles,
+// so a retry queues behind it instead of provisioning a second worktree.
+test('#305: a spawn cancelled as its queue wait ends stops before its next write', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-cancel-queue-')
+  try {
+    await initPlanAndSeedLiveRow(repo)
+    writeRepoConfig(repo, { spawn: { preflightTimeoutMs: 30000 } })
+    const { Tower } = await import('../host/tower.js')
+    const key = (await Tower.open(repo)).root
+    // Hold the queue with a bare turn: it exists only so the real spawn's wait
+    // is a fact, and it can be released without a pre-flight of its own.
+    /** @type {(() => void) | null} */
+    let releaseHolder = null
+    const holder = enqueueSpawn(key, () => new Promise((resolve) => { releaseHolder = resolve }), { timeoutMs: 60000 })
+    holder.catch(() => {})
+    const holdDeadline = Date.now() + 2000
+    while (releaseHolder === null && Date.now() < holdDeadline) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.ok(releaseHolder !== null, 'the holder owns the queue slot')
+
+    // The catalog read ignores its caller's signal on purpose: the issue is a
+    // pre-flight that keeps reading after the caller was told it stopped.
+    /** @type {() => void} */
+    let observeEntered = () => {}
+    const entered = new Promise((resolve) => { observeEntered = resolve })
+    /** @type {() => void} */
+    let openObserve = () => {}
+    const held = new Promise((resolve) => { openObserve = resolve })
+    let activationCalls = 0
+    const subagents = {
+      list: () => ['spawn'],
+      async listDescendants() {
+        observeEntered()
+        await held
+        return []
+      },
+      async startActivation() {
+        activationCalls += 1
+        return { childId: 'child-late', result: Promise.resolve({ stopReason: 'completed', output: [], diagnostic: null }) }
+      },
+      async sendMessage() {},
+      interrupt() {},
+    }
+    // The first state write of the pre-flight: a spy proves the gate stops the
+    // abandoned attempt before this phase, not merely before provisioning.
+    const { Tower: InjectedTower } = await import('../app/tower.js')
+    const originalReconcile = InjectedTower.prototype.reconcileObservedInactive
+    let reconcileCalls = 0
+    InjectedTower.prototype.reconcileObservedInactive = async function spiedReconcile(activity) {
+      reconcileCalls += 1
+      return originalReconcile.call(this, activity)
+    }
+    try {
+      const controller = new AbortController()
+      const pending = spawn(
+        makeHarness({ subagents }),
+        { repoRoot: repo, missionId: 'M1', role: 'worker' },
+        { signal: controller.signal },
+      )
+      const queuedDeadline = Date.now() + 20000
+      while (spawnQueueView(key).depth < 2 && Date.now() < queuedDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.ok(spawnQueueView(key).depth >= 2, 'the spawn waits behind the holder')
+
+      // The queue wait ends and the closure starts; the cancellation then lands
+      // in the window where the queue still owns the abort listener although the
+      // pre-flight is already running.
+      releaseHolder('done')
+      await within(() => entered, 20000)
+      controller.abort(new Error('the caller gave up as its queue wait ended'))
+
+      const error = await within(() => pending.catch((caught) => caught), 20000)
+      assert.ok(error instanceof Error, 'the cancelled spawn rejects')
+      assert.equal(error.code, 'cancelled', `the refusal is the catalogued cancelled code (saw ${error.code})`)
+      assert.equal(error.details?.cancelled, true)
+
+      // Let the read answer: nothing after the cancel may write.
+      openObserve()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      assert.equal(reconcileCalls, 0, 'the abandoned pre-flight stops before its next state write')
+      assert.equal(activationCalls, 0, 'no child is activated after the cancel')
+      const after = await (await Tower.open(repo)).load()
+      const mission = after.missions.find((entry) => entry.id === 'M1')
+      assert.equal(mission.worktree ?? null, null, 'no worktree is provisioned after the cancel')
+
+      // The abandoned attempt stops at its next gate, so the slot frees itself.
+      const drainDeadline = Date.now() + 5000
+      while (spawnQueueView(key).depth > 0 && Date.now() < drainDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.equal(spawnQueueView(key).depth, 0, 'the abandoned attempt releases the slot when it settles')
+    } finally {
+      InjectedTower.prototype.reconcileObservedInactive = originalReconcile
+    }
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#305: a cancelled queue turn keeps its slot until the abandoned turn settles', async () => {
+  // The queue-level half of #305, without a tool pre-flight: a cancellation
+  // that lands after the turn started must not hand the slot to a retry while
+  // the abandoned operation still runs. The old code decremented in
+  // `abandonQueueWait()` and again in the finalizer, so depth read 0 (and a
+  // retry overlapped) before the operation settled.
+  // Deterministic per-test key: the test-input guard rejects Math.random()
+  // here, and a single test needs uniqueness only against its neighbours.
+  const key = 'seam-305-cancelled-queue-slot'
+  /** @type {() => void} */
+  let releaseHolder = () => {}
+  const holder = enqueueSpawn(key, () => new Promise((resolve) => { releaseHolder = resolve }), { timeoutMs: 60000 })
+  holder.catch(() => {})
+  // Let the holder's turn start, then queue the turn under test behind it.
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(spawnQueueView(key).depth, 1, 'the holder owns the slot')
+
+  const controller = new AbortController()
+  /** @type {() => void} */
+  let openTurn = () => {}
+  /** @type {() => void} */
+  let settleTurn = () => {}
+  const turnOpen = new Promise((resolve) => { openTurn = resolve })
+  const turnHeld = new Promise((resolve) => { settleTurn = resolve })
+  const turn = enqueueSpawn(
+    key,
+    async () => {
+      openTurn()
+      await turnHeld
+      return 'done'
+    },
+    { timeoutMs: 60000, signal: controller.signal },
+  )
+  const pending = turn.catch((caught) => caught)
+  assert.equal(spawnQueueView(key).depth, 2, 'the turn under test waits behind the holder')
+
+  releaseHolder('released')
+  await turnOpen
+  assert.equal(spawnQueueView(key).depth, 1, 'the started turn holds the only slot')
+
+  controller.abort(new Error('the caller gave up as its turn started'))
+  const error = await within(() => pending, 5000)
+  assert.equal(error.code, 'cancelled')
+  assert.equal(error.details?.phase, 'queue')
+  assert.equal(spawnQueueView(key).depth, 1, 'the abandoned turn still holds its slot while it runs')
+
+  settleTurn()
+  const drainDeadline = Date.now() + 5000
+  while (spawnQueueView(key).depth > 0 && Date.now() < drainDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  assert.equal(spawnQueueView(key).depth, 0, 'the slot is released once the abandoned turn settles')
+})
+
 test('#237: a duck-typed exec signal without addEventListener still runs, and still cancels', async () => {
   // The host and the mock suite drive the tool with `{ aborted }` rather than a
   // real AbortSignal. Reading the listener API unconditionally turned that shape
@@ -545,6 +702,58 @@ test('#237: a duck-typed exec signal without addEventListener still runs, and st
   assert.deepEqual(ran, [], 'an already-cancelled caller starts nothing')
   assert.match(String(error.message), /cancelled/)
   assert.equal(error.details?.phase, 'pending')
+})
+
+// #305/F154 item 3: the lock waits read the call signal, but the window between
+// the last wait-loop check and the held callback was uncovered, so a cancel
+// landing there ran the critical section for a caller already told `cancelled`.
+// A real AbortSignal cannot be scheduled into that window deterministically; the
+// stub signal reports "not aborted" for the acquire read and "aborted" from the
+// next read on, which is exactly a cancel that arrives after the lock is granted.
+test('#305: a cancellation after a lock is acquired runs no critical section', async () => {
+  const { withLock, withGitLock } = await import('../adapters/store.js')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-lock-seam-'))
+  try {
+    const paths = {
+      dir,
+      state: path.join(dir, 'state.json'),
+      lock: path.join(dir, 'state.lock'),
+      gitLock: path.join(dir, 'git.lock'),
+      activity: path.join(dir, 'activity.jsonl'),
+    }
+    /** @returns {{ aborted: boolean, reason: Error }} */
+    const seamSignal = () => {
+      let reads = 0
+      return {
+        get aborted() {
+          reads += 1
+          return reads > 1
+        },
+        reason: new Error('the caller went away after the lock was granted'),
+      }
+    }
+
+    let ran = false
+    const stateError = await withLock(paths, async () => { ran = true }, { signal: seamSignal(), tool: 'tower_teardown', phase: 'state-lock' })
+      .catch((caught) => caught)
+    assert.ok(stateError instanceof Error, 'the cancelled lock holder rejects')
+    assert.equal(stateError.code, 'cancelled', `the refusal is the catalogued cancelled code (saw ${stateError.code})`)
+    assert.equal(stateError.details?.cancelled, true)
+    assert.equal(stateError.details?.phase, 'state-lock')
+    assert.match(String(stateError.message), /without running the critical section/)
+    assert.equal(ran, false, 'the critical section never runs after the cancel')
+    assert.equal(fs.existsSync(paths.lock), false, 'the acquired state lock was released')
+
+    let gitRan = false
+    const gitError = await withGitLock(paths, async () => { gitRan = true }, { signal: seamSignal(), tool: 'tower_merge', phase: 'merge' })
+      .catch((caught) => caught)
+    assert.equal(gitError?.code, 'cancelled', `the git mutex seam reports cancelled (saw ${gitError?.code})`)
+    assert.match(String(gitError.message), /without running the critical section/)
+    assert.equal(gitRan, false, 'the git critical section never runs after the cancel')
+    assert.equal(fs.existsSync(paths.gitLock), false, 'the acquired git lock was released')
+  } finally {
+    removeTemp(dir)
+  }
 })
 
 /**

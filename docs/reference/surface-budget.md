@@ -208,14 +208,14 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 - `off` — Tower mode off: `tower_mode` only, **846 B / 1 tool**.
 - `idle` — mode on, no state for the repository: adds `tower_init`,
   **2,842 B / 2 tools**.
-- `active` — mode on, state exists: the default host-admitted set, **31,217 B /
+- `active` — mode on, state exists: the default host-admitted set, **31,223 B /
   15 tools** (the 18 default registered tools minus the #163 role-owned
   `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role
   session never sees).
 
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**41,033 B / 23 tools**, and that figure is a build-surface statement, never a
+**41,039 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 
 Entering Tower mode and creating state are the only two transitions, so a
@@ -268,6 +268,8 @@ strings. Every profile that mounts one of those tools is re-measured: `tower`
 and `preset:survey` / `preset:survey-sandbox` 16,654 B each. The all-on build
 surface reaches 40,149 B. No tool count moves.
 
+<!-- tower-surface-history 2026-12-12: #268 re-measured the profiles when task_start/task_stop landed; the live ladder above and the baseline block carry the current figures -->
+
 #268 persists which task is in progress: `tower_mission` gains the optional
 `task_start` and `task_stop` fields, and a task carries a fourth status,
 `in_progress`, in the existing task array (state schema v5, no migration).
@@ -291,7 +293,7 @@ growth additionally needs one that names an existing ADR under `docs/adr/`
 (`profile-bytes-growth`). `tests/exposure.test.mjs` also enforces that every
 registered tool has a phase row ("no implicit all"), that every legal mission
 transition's driving tool is exposed to the profile that owns it, and that the
-host ladder stays on the default host-admitted surface (15 tools / 31,217 B)
+host ladder stays on the default host-admitted surface (15 tools / 31,223 B)
 rather than the 23-tool build surface (review R103).
 
 #121 also shrank the config surface: the seven capability `tools.expose*` keys
@@ -530,7 +532,7 @@ live default-profile and all-rows-on counts.
 
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`41,033 B`, `26,395 input bytes`,
+separator, then `B`, `input bytes` or `bytes` (`41,039 B`, `26,395 input bytes`,
 `7,864 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /

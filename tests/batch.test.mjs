@@ -1,10 +1,14 @@
-// Offline tests for the 2.1 batch admission module (domain/batch.js).
-// Pure functions: no filesystem, git, network, or DSH runtime.
+// Offline tests for the 2.1 batch admission module (domain/batch.js) and the
+// teardown removal pool (app/teardown-pool.js), driven through injected ports.
+// No filesystem, git, network, or DSH runtime: the teardown tower below is a
+// stub that answers only the ports the pool uses.
 // Run with: node --test tests/batch.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { validateCreate, validateClose, summarize, BatchError } from '../domain/batch.js'
+import { initialState } from '../domain/integration/init.js'
+import { runRemovalBatch } from '../app/teardown-pool.js'
 
 const HASH_A = 'a'.repeat(64)
 const HASH_B = 'b'.repeat(64)
@@ -430,4 +434,72 @@ test('summarize: malformed batch records throw batch-invalid', () => {
   expectBatchError(() => summarize(state, makeBatch({ missionIds: [] })), /non-empty array/)
   expectBatchError(() => summarize(state, makeBatch({ requiredChecks: [] })), /non-empty array/)
   expectBatchError(() => summarize(state, null), /batch must be an object/)
+})
+
+// #261: the removal batch records every success in one state commit and then one
+// activity line per removal. The single-commit half is pinned by the repository
+// test in tests/cleanup.test.mjs; the activity half had no test, so a regression
+// that dropped the loop would stay green. A stub tower answers only the ports
+// the pool uses, so this stays an offline unit test.
+function makeTeardownTower(ids) {
+  const state = initialState({ repoRoot: '/repo', commonDir: '/repo/.git', base: 'main', dirty: false, now: 1 })
+  state.revision = 7
+  state.missions = ids.map((id) => ({
+    id,
+    kind: 'build',
+    status: 'merged',
+    tasks: [],
+    deps: [],
+    worktree: { path: `/tmp/${id}`, branch: `tower/${id}`, baseCommit: 'd'.repeat(40) },
+  }))
+  const writes = []
+  const activity = []
+  const tower = {
+    root: '/repo',
+    paths: { state: '/repo/.git/dsh-tower/state.json' },
+    deps: {
+      store: {
+        // The checkout is already gone, so the candidate is recorded as repaired:
+        // the test exercises the pool's bookkeeping, not a git removal.
+        exists: async () => false,
+        withGitLock: async (_paths, fn) => fn(),
+      },
+    },
+    gitMutexOptions: () => ({}),
+    withStateLock: async (fn) => fn(tower.paths, { token: 'test-token' }),
+    load: async () => state,
+    writeState: async (next, held) => {
+      writes.push({ revision: next.revision, held })
+    },
+    appendActivity: async (entry) => {
+      activity.push(entry)
+    },
+    git: async () => '',
+  }
+  return { tower, writes, activity }
+}
+
+test('#261: the teardown pool writes one activity line per removal', async () => {
+  const ids = ['M1', 'M2', 'M3', 'M4']
+  const { tower, writes, activity } = makeTeardownTower(ids)
+  const candidates = ids.map((id) => ({
+    missionId: id,
+    worktree: { path: `/tmp/${id}`, branch: `tower/${id}` },
+    decision: { missionId: id, action: 'remove', reason: 'eligible', forced: false },
+  }))
+
+  const result = await runRemovalBatch(tower, candidates, 7, {})
+  assert.deepEqual(result.removed, ids, 'every candidate is reported removed in input order')
+  assert.equal(writes.length, 1, 'the batch records one state commit')
+  assert.equal(writes[0].revision, 8, 'the commit bumps the revision once')
+  assert.equal(activity.length, ids.length, 'one activity line per removal')
+  assert.deepEqual(activity.map((entry) => entry.missionId), ids)
+  for (const entry of activity) {
+    assert.equal(entry.type, 'teardown')
+    assert.equal(typeof entry.at, 'number', 'the activity line carries the commit time')
+    assert.ok(
+      String(entry.text).startsWith(`tower/${entry.missionId} (checkout was already gone)`),
+      `the activity line names the branch and the repair (saw ${entry.text})`,
+    )
+  }
 })

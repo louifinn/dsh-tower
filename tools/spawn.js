@@ -93,27 +93,33 @@ export function registerSpawnTool(ctx, deps) {
           // running its pre-flight late against a state it no longer describes.
           reach('queue')
           const spawned = await enqueueSpawn(tower.root, async () => {
-            reach('observe')
+            // #305: the queue's cancellation listener stays armed after the turn
+            // starts, so a spawn cancelled in that window can already be reported
+            // `cancelled` while this closure runs. These #237 gates are the seam:
+            // every phase that reads or writes checks once more, so the abandoned
+            // pre-flight stops before its next write instead of running on.
+            assertLive('observe')
             // #239: the pre-flight decides about this one mission, so only its
             // live rows can contribute a parent to read. A fresh spawn (no row
             // yet) reads nothing; a takeover reads the one parent it must.
             const observed = await observeActivity(ctx, tower, { missions: [missionId], signal })
+            assertLive('observe')
             await tower.reconcileObservedInactive(observed.activity)
             const backoff = spawnBackoffState(tower.root, config.spawn.maxLiveWorkers)
             if (backoff.blockedUntil > Date.now()) {
               const seconds = Math.ceil((backoff.blockedUntil - Date.now()) / 1000)
               throw new TowerToolError('provider-cooldown', `provider cooldown active; retry in ${seconds}s (${backoff.failures} recent failures)`)
             }
-            reach('roster')
+            assertLive('roster')
             const view = await tower.rosterView()
             const name = resolveRosterName({ role, missionId, requested: args.name, roster: view.roster })
             const replacing = args.op === SPAWN_OP.takeover
-            reach('ownership')
+            assertLive('ownership')
             const takeover = await precheckWorkerOwnership({
               role, tower, ctx, view, missionId, takeover: replacing,
               maxLiveWorkers: config.spawn.maxLiveWorkers, budget: backoff.budget, observeActivity, observed, signal,
             })
-            reach('services')
+            assertLive('services')
             const { subagents, provider } = await precheckSpawnServices({
               tower, ctx, config, preset, actor, exec, inspectLeases: deps.inspectLeases,
               // #131: the app layer only needs the row fact; the root owns the registry.

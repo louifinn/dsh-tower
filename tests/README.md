@@ -62,7 +62,8 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `ui-bundle.test.mjs` — plain-JS UI chunk format/syntax, the 400-line split budget, toolview/dock/overlay registrations, locale parity and glossary terms, localized enum labels, `/tower` command-semantics no-ops, dock storage validation/failure containment, accessibility labels/roles/live regions, theme tokens and defensive rendering.
 - `locale-copy.test.mjs` — the copy gate over the root locale, generated row locales, ui-bundle meta and the `ui-bundle/client.locales.js` client dictionary (en/zh parity, emptiness, glossary, untranslated English); banned config/tool/command/module syntax is applied to page copy and intentionally not to client tooltips that quote `/tower` and `tower_mode`.
 - `plugin-config-client.test.mjs` — the review-policy settings control: registration, three native radio options, save/refuse/restart states, and its labelled-group/described-option/live-status accessibility contract.
-- `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`.
+- `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`. #302 adds the `--isolate` classifier: two real fixtures in a temp tree — one that only reddens while its load marker exists, one that is genuinely broken — prove the loaded-only fixture is `load-only` (first alone pass, or a passing confirmation run), the broken one is `real` after two failures and **never** `load-only`, the exit code ignores `load-only` but honours `real` (and an unparsed batch fails closed), and the JSON summary separates `green`, `green-after-isolate` and `red`. #312 adds the stress lane's classifier: a failure that passes alone is `load-sensitive`, one that still fails is `real`, and only the latter fails the lane; the concurrent pool is pinned to its requested width and order.
+- `scripts/stress.mjs` — #312 the scheduled stress lane (`npm run test:stress`): runs the known load-sensitive files (`LOAD_SENSITIVE_FILES`, the #302 and #312 ledgers) concurrently at a configurable width (default 4), re-runs every failure alone, and reports `load-sensitive` versus `real`. It is schedule-only evidence (the `stress` job in `.github/workflows/test.yml`), never a required context and never part of `npm run check`; `test-shards.test.mjs` pins the classification, the exit code and the CLI defaults.
 - `upgrade-profile.test.mjs` — #298 the profile upgrade (`scripts/upgrade-profile.mjs`): a dry run is byte-inert (the printed byte comparison is the proof), `--apply` backs up `package.json` and `pnpm-workspace.yaml`, edits the dependency and the `minimumReleaseAgeExclude` entry and calls a fake pnpm exactly once, a failing pnpm keeps the backups and reports what was and was not verified, and every refusal path (missing profile/manifest/dependency/exclusion/pnpm) names its piece before any write.
 
 > CI keeps running `npm run check` (and therefore `npm test`). On a constrained Windows machine, or when several
@@ -71,17 +72,26 @@ The offline suites are grouped by concern; each file runs as its own process wit
 > ```powershell
 > npm run test:shards                # tests/*.test.mjs in sequential batches of 25
 > npm run test:shards -- --size 10   # smaller batches on a busier host
+> npm run test:shards -- --isolate   # on a red batch, re-run its failed files alone
 > ```
 >
 > It binds the same file set, puts at most `--size` files in flight, runs every batch even after a failure, and
 > exits 1 if any batch failed. `tests/test-shards.test.mjs` pins the file-set equality, so the fallback cannot
-> silently skip a file. This changes only how a loaded local machine runs the suite; CI behaviour is untouched.
+> silently skip a file. `--isolate` classifies each failed file `real` (still fails alone, exit non-zero) or
+> `load-only` (passes alone, printed loudly but not a gate failure), and writes the run as JSON — by default to
+> `<git dir>/test-shards-<stamp>.json`, never a tracked file — whose `outcome` tells a later reader
+> `green-after-isolate` from a plain `green`. This changes only how a loaded local machine runs the suite; CI
+> behaviour is untouched.
+>
+> The load-sensitive class has its own lane: `npm run test:stress` runs the known load-sensitive files
+> concurrently on purpose (default 4 at a time), reports which failures vanish when re-run alone, and is wired as
+> a schedule-only job — never a PR gate. See `docs/reference/testing.md` for both workflows.
 
 All temporary repositories and state are created under the OS temp directory and cleaned up automatically. Teardown goes through `tests/helpers/cleanup.mjs`: it retries transient `EPERM`/`EBUSY`/`EACCES` failures with bounded backoff, moves the tree to a fresh sibling name after the first one, and refuses any target that is not a strict child of `os.tmpdir()`. Do not delete a test-owned tree directly — Windows can still hold a handle after the test that created it has finished, and a bare recursive delete turns a green suite red at random. The retry path is proven by `tests/cleanup.test.mjs`, including a real Windows handle.
 
 ### Windows fallback
 
-Parallel file execution is the default and stays the default: `npm test` runs one process per file, exactly as CI does. The supported constrained-machine fallback is [`npm run test:shards`](#1-offline-suite-run-before-every-change) — the same file set in sequential batches of 25, with every batch reported and a failing batch never skipping the rest. If a single file still fails, `node --test tests/<file>.test.mjs` isolates it; `node --test --test-concurrency=1 tests/*.test.mjs` serialises the whole suite to confirm a resource hypothesis. Those are diagnostics, not the fix: a green run that only passes when serialised still has a real teardown or resource problem, so report it instead of weakening the test.
+Parallel file execution is the default and stays the default: `npm test` runs one process per file, exactly as CI does. The supported constrained-machine fallback is [`npm run test:shards`](#1-offline-suite-run-before-every-change) — the same file set in sequential batches of 25, with every batch reported and a failing batch never skipping the rest. If a batch still fails, `npm run test:shards -- --isolate` re-runs its failed files alone and separates a `real` red from a `load-only` one; `node --test tests/<file>.test.mjs` isolates one file by hand, and `node --test --test-concurrency=1 tests/*.test.mjs` serialises the whole suite to confirm a resource hypothesis. Those are diagnostics, not the fix: a green run that only passes when serialised still has a real teardown or resource problem, so report it instead of weakening the test.
 
 Load-sensitive tests wait on observable state, not fixed sleeps: the lock-heartbeat case derives its freshness expectations from the doctor's own reported `heartbeatAgeMs`/`staleAfterMs` (so a slow inspection cannot age a fresh record past a fixed window), the parallel-writer case raises `mode.lockTimeoutMs` — the budget `Tower.withStateLock` passes to the state lock — so a loaded runner does not time out while the exact revision delta is still asserted, and the git-mutex case waits for the merge to reach `git merge --no-ff` or the operation to settle, with a 60 s guard only against a wedged process, instead of betting on 5 s of wall clock. Residual constraint: on Windows the filesystem can still hold a handle after a child process exits, so a full parallel `npm test` can accumulate rename/unlink pressure even when each file passes; that is what `npm run test:shards` bounds. The exclusive lock-record create also retries the transient `EPERM`/`EBUSY`/`EACCES` sharing violations inside a 1.5 s budget (proven by `tests/lock-kernel.test.mjs`), so an antivirus or indexer hold on `git.lock` is waited out rather than surfacing as a false red. No assertion is weakened to make either run green.
 
@@ -164,6 +174,46 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 2.9.16 release evidence (2026-12-12)
+
+2.9.16 stops the tools that could only answer by timing out, and makes the release lane tell a real red
+from one that only fails under load. `tower_interrupt` shares one absolute deadline — its declared
+budget minus a lock cushion — across the roster read, the catalog read, the delivered stop and the state
+write; a stop it cannot settle answers `pending:true` with a receipt whose `requested` says whether
+the stop was delivered, and a catalog-gone row is retired as `retired:true` instead of being left `active` (#319).
+`tower_wait` retries a failed `state.json` read with a bounded backoff inside its own deadline, so an
+expired deadline answers `unknown` (a first read that reports `not-initialized` or `ENOENT` is
+terminal at once with `attempts:1`), and that answer names the attempts and the last reason (#315). A
+spawn cancelled while it waits for the queue stops at its next liveness gate before writing, and a
+cancel that lands after a lock is acquired releases the lock without running the critical section
+(#305). The release lane gains `npm run test:shards -- --isolate`, which re-runs a failed batch's files
+singly and classifies each as a real failure or load-only, with an optional JSON summary (#302), and a
+scheduled `test:stress` lane that keeps the load-sensitive files in their own job instead of a required
+pull-request context (#312). A tag run is polled for after the push and keeps its verdict when `gh`
+cannot answer (#299), and `upgrade:profile` replays a drifted foreign install once with
+`--fix-lockfile` and prints the exact exclusion line when pnpm refuses a version (#308).
+
+The wave's review-recorded documentation drift was fixed on the release branch rather than by widening a
+gate: the `tower_interrupt` description now names the `pending` and `retired` receipts, and the surface
+baseline, both READMEs, `docs/reference/surface-budget.md` and the docs-truth fixtures were re-pinned to
+the measured bytes that change produced; both reference pages describe the wait retry and
+`attempts`/`lastReason`; the upgrade guides no longer say a post-lock cancel runs the callback; and the
+end-to-end test for a gone interrupt row no longer calls retirement an idempotent no-op.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (through
+`scripts/test-shards.mjs`; the newest COMPATIBILITY row records its batches, outcome and anything
+re-run by file) and every `tests/property/*.prop.mjs` file for the property tier, plus `npm run
+release:prepublish` (which includes `scripts/check-docs.mjs` and `npm run docs:check`), the
+generated-reference checks, `npm run support:check`, `npm run surface:check`, `npm run
+architecture:check`, the type checks and the real mount smoke. The feature-specific files are
+`tests/interrupt.test.mjs`, `tests/wait.test.mjs`, `tests/spawn-timeout.test.mjs`,
+`tests/cancellation.test.mjs`, `tests/test-shards.test.mjs`, `tests/upgrade-profile.test.mjs`,
+`tests/release-gate.test.mjs`, `tests/roster-watchdog.test.mjs` and `tests/protocol.e2e.test.mjs`. The
+known skip is still the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. The focused files,
+the failing-case list and the mount-smoke checks live in the CI job log; the measured totals for this
+release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
 
 ### 2.9.15 release evidence (2026-12-12)
 

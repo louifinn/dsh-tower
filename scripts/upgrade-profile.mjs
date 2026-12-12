@@ -18,13 +18,24 @@
 // says exactly what changed and what was not verified. The script never talks to
 // the running Host, never starts a server, and writes only inside --profile.
 //
+// A profile that has been alive for a while can accumulate drifted non-Tower
+// dependencies (#308). Two failures are recovered deliberately, never silently:
+// a broken lockfile (`ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY` / "Broken lockfile")
+// is retried once with `--fix-lockfile`; a release-age/resolution policy block
+// then names the offending package@version and prints the exact
+// `minimumReleaseAgeExclude` line. That line is added to pnpm-workspace.yaml
+// only when the package is not dsh-tower, and always with a printed notice. In
+// that case the printed advice is the manual recovery that unblocked the 2.9.13
+// profile (`--fix-lockfile`, the exclude line, verify the installed manifest),
+// not a repetition of the command that just failed.
+//
 // Usage:
 //   node scripts/upgrade-profile.mjs --profile <dir> --version <version> [--apply] [--pnpm <file>]
 //
 // `--pnpm` is the test/explicit-binary seam: a .js/.mjs/.cjs shim is run with the
 // current Node, a .cmd/.bat goes through ComSpec on Windows, anything else is
 // executed directly. Without it, pnpm is resolved from PATH.
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -141,10 +152,12 @@ function unquoteYaml(value) {
 }
 
 /**
- * Locate the `dsh-tower@...` list item under `minimumReleaseAgeExclude`.
- * Returns the line index and the pieces needed to rewrite exactly that line.
+ * Parse the `minimumReleaseAgeExclude` list once, keeping each item's exact
+ * prefix (indent, dash, spacing), quote style, version range and comment. Every
+ * writer below rewrites only the pieces it means to change, so the surrounding
+ * YAML keeps its bytes.
  */
-function locateExclusion(file, text) {
+function exclusionList(file, text) {
   const eol = text.includes('\r\n') ? '\r\n' : '\n'
   const lines = text.split(/\r?\n/)
   const keyIndex = lines.findIndex((line) => /^minimumReleaseAgeExclude:\s*(?:#.*)?$/.test(line))
@@ -155,18 +168,44 @@ function locateExclusion(file, text) {
     }
     throw refuse(`${file} has no minimumReleaseAgeExclude list: the profile must exclude ${PACKAGE} from the release-age wait`)
   }
-  const entries = []
+  const items = []
+  let lastItemIndex = -1
+  let indent = '  '
   for (let index = keyIndex + 1; index < lines.length; index += 1) {
     const line = lines[index]
     if (line.trim() === '') continue
     if (!/^\s/.test(line)) break
     const item = line.match(/^(\s*)-(\s+)(.*)$/)
     if (!item) continue
+    lastItemIndex = index
+    indent = item[1]
     const { value, comment } = splitYamlComment(item[3])
     const parsed = unquoteYaml(value)
-    if (!parsed.inner.startsWith(`${PACKAGE}@`)) continue
-    entries.push({ index, prefix: `${item[1]}-${item[2]}`, quote: parsed.quote, range: parsed.inner, comment })
+    const spec = /^((?:@[^/@\s]+\/)?[^@\s]+)@(.+)$/.exec(parsed.inner)
+    if (spec === null) continue
+    items.push({
+      index,
+      name: spec[1],
+      range: parsed.inner,
+      versions: spec[2]
+        .split('||')
+        .map((part) => part.trim())
+        .filter((part) => part !== ''),
+      prefix: `${item[1]}-${item[2]}`,
+      quote: parsed.quote,
+      comment,
+    })
   }
+  return { eol, lines, keyIndex, items, lastItemIndex, indent }
+}
+
+/**
+ * Locate the single `dsh-tower@...` item under `minimumReleaseAgeExclude`.
+ * Returns the line index and the pieces needed to rewrite exactly that line.
+ */
+function locateExclusion(file, text) {
+  const list = exclusionList(file, text)
+  const entries = list.items.filter((item) => item.name === PACKAGE)
   if (entries.length === 0) {
     throw refuse(
       `${file}: minimumReleaseAgeExclude has no ${PACKAGE}@... entry; add one (the profile plugin install normally writes it) and retry`,
@@ -175,12 +214,90 @@ function locateExclusion(file, text) {
   if (entries.length > 1) {
     throw refuse(`${file}: minimumReleaseAgeExclude has ${entries.length} ${PACKAGE} entries; keep one and retry`)
   }
-  const entry = entries[0]
-  const versions = entry.range
-    .slice(PACKAGE.length + 1)
-    .split('||')
-    .map((part) => part.trim())
-  return { eol, lines, entry, versions }
+  return { eol: list.eol, lines: list.lines, entry: entries[0], versions: entries[0].versions }
+}
+
+/**
+ * Add `name@version` to `minimumReleaseAgeExclude`: append `|| version` to the
+ * package's existing item (or its comment-free equivalent) when there is one,
+ * otherwise insert a new item after the last list entry. Returns the text to
+ * write, the exact line (with its indent, so it can be pasted verbatim) and
+ * whether anything changed.
+ */
+function addExclusion(file, text, name, version) {
+  const list = exclusionList(file, text)
+  const matches = list.items.filter((item) => item.name === name)
+  if (matches.length > 1) {
+    return {
+      text,
+      changed: false,
+      line: `${list.indent}- ${name}@${version}`,
+      reason: `${name} has ${matches.length} minimumReleaseAgeExclude entries; keep one and add ${version} by hand`,
+    }
+  }
+  if (matches.length === 1) {
+    const entry = matches[0]
+    if (entry.versions.includes(version)) {
+      return { text, changed: false, line: list.lines[entry.index].trimEnd(), reason: `already excluded` }
+    }
+    const after = `${entry.range} || ${version}`
+    const suffix = entry.comment === '' ? '' : ` ${entry.comment}`
+    list.lines[entry.index] = `${entry.prefix}${entry.quote}${after}${entry.quote}${suffix}`
+    return { text: list.lines.join(list.eol), changed: true, line: list.lines[entry.index].trimEnd(), reason: '' }
+  }
+  const line = `${list.indent}- ${name}@${version}`
+  const at = list.lastItemIndex >= 0 ? list.lastItemIndex + 1 : list.keyIndex + 1
+  list.lines.splice(at, 0, line)
+  return { text: list.lines.join(list.eol), changed: true, line, reason: '' }
+}
+
+/**
+ * A failed install is retried once with `--fix-lockfile` only when pnpm says
+ * the lockfile has drifted from the profile's dependencies: that is a missing
+ * entry for a package that moved on its own, and the lockfile repair is safe
+ * (`--fix-lockfile` rewrites the lockfile, it does not drop packages).
+ */
+function isBrokenLockfile(output) {
+  return /ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY/.test(output) || /Broken lockfile/i.test(output)
+}
+
+const POLICY_CODES = [
+  'ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION',
+  'ERR_PNPM_NO_MATURE_MATCHING_VERSION',
+  'ERR_PNPM_MISSING_TIME',
+]
+
+/**
+ * Recognise a release-age / resolution-policy refusal and return the packages
+ * it names, in the order pnpm printed them. Real pnpm output (12.28.0):
+ *
+ *   Error: ERR_PNPM_NO_MATURE_MATCHING_VERSION
+ *   ╰─▶ 3 versions do not meet the minimumReleaseAge constraint:
+ *         @deepseek-ai/cosmokit@1.8.6 was published at ..., within the minimumReleaseAge cutoff (...)
+ *   help: ... add them to minimumReleaseAgeExclude in pnpm-workspace.yaml ...
+ */
+function policyViolation(output) {
+  const code = POLICY_CODES.find((candidate) => output.includes(candidate)) ?? null
+  const mentionsPolicy = /minimumReleaseAge|minimum release age/i.test(output)
+  if (code === null && !mentionsPolicy) return null
+  const offenders = []
+  const seen = new Set()
+  const pattern = /((?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g
+  for (const line of output.split(/\r?\n/)) {
+    if (!mentionsPolicy && !/ERR_PNPM_(?:MINIMUM_RELEASE_AGE_VIOLATION|NO_MATURE_MATCHING_VERSION|MISSING_TIME)/.test(line)) {
+      continue
+    }
+    if (!/was published|do not meet|constraint|exclude/i.test(line)) continue
+    for (const match of line.matchAll(pattern)) {
+      const name = match[1]
+      const version = match[2]
+      const key = `${name}@${version}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      offenders.push({ name, version, key })
+    }
+  }
+  return { code, offenders }
 }
 
 function editExclusion(file, located, version) {
@@ -263,36 +380,66 @@ function resolvePnpm(explicit) {
 }
 
 /**
- * Run `pnpm install --prefer-offline` in the profile. No shell string is built
- * for POSIX and no user input is interpolated: a JS shim runs under this Node,
- * a Windows batch file runs under cmd.exe with `windowsVerbatimArguments` and a
- * quote pair that `cmd /s` strips once (so a resolved path with spaces survives),
- * and everything else is executed directly with `shell: false`. The only argv
- * passed is the fixed install command.
+ * Run `pnpm install --prefer-offline` (plus any fixed extra argv) in the
+ * profile, capturing the output so a policy refusal can be read, then replaying
+ * it verbatim to this process's own stdout/stderr. No shell string is built for
+ * POSIX and no user input is interpolated: a JS shim runs under this Node, a
+ * Windows batch file runs under cmd.exe with `windowsVerbatimArguments` and a
+ * quote pair that `cmd /s` strips once (so a resolved path with spaces
+ * survives), and everything else is executed directly with `shell: false`. The
+ * only argv passed is the fixed install command below.
  */
-function runInstall(pnpm, directory) {
-  const args = ['install', '--prefer-offline']
+function runInstall(pnpm, directory, extraArgs = []) {
+  const args = ['install', '--prefer-offline', ...extraArgs]
   const options = {
     cwd: directory,
     env: process.env,
     shell: false,
-    stdio: 'inherit',
+    encoding: 'utf8',
     windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
   }
   const extension = path.extname(pnpm).toLowerCase()
+  let result
   if (extension === '.js' || extension === '.mjs' || extension === '.cjs') {
-    execFileSync(process.execPath, [pnpm, ...args], options)
-    return
-  }
-  if (process.platform === 'win32' && (extension === '.cmd' || extension === '.bat')) {
+    result = spawnSync(process.execPath, [pnpm, ...args], options)
+  } else if (process.platform === 'win32' && (extension === '.cmd' || extension === '.bat')) {
     const line = `""${pnpm}" ${args.join(' ')}"`
-    execFileSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', line], {
+    result = spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', line], {
       ...options,
       windowsVerbatimArguments: true,
     })
-    return
+  } else {
+    result = spawnSync(pnpm, args, options)
   }
-  execFileSync(pnpm, args, options)
+  const stdout = typeof result.stdout === 'string' ? result.stdout : ''
+  const stderr = typeof result.stderr === 'string' ? result.stderr : ''
+  if (stdout !== '') process.stdout.write(stdout)
+  if (stderr !== '') process.stderr.write(stderr)
+  const status = result.error ? (result.error.code ?? 'unknown') : result.status
+  return {
+    ok: result.error === undefined && result.status === 0,
+    status,
+    output: `${stdout}\n${stderr}`,
+    error: result.error ?? null,
+  }
+}
+
+/**
+ * Retry the install once with `--fix-lockfile` when the first failure is a
+ * broken/drifted lockfile (#308: `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`). The
+ * retry runs the same fixed argv plus one literal flag, and its output is
+ * captured so a release-age refusal stays diagnosable.
+ */
+function installWithLockfileRetry(pnpm, directory) {
+  const first = runInstall(pnpm, directory)
+  if (first.ok || !isBrokenLockfile(first.output)) {
+    return { result: first, retried: false }
+  }
+  console.log('')
+  console.log('  broken lockfile: pnpm-lock.yaml has no entry for a profile dependency; retrying the install once with --fix-lockfile')
+  const second = runInstall(pnpm, directory, ['--fix-lockfile'])
+  return { result: second, retried: true }
 }
 
 function sha256(file) {
@@ -338,6 +485,108 @@ function rollbackHint(directory, backups, version) {
   ].join('\n')
 }
 
+/**
+ * When a policy refusal names packages, print every offender and add the
+ * foreign ones to `minimumReleaseAgeExclude` (never dsh-tower: that pin is the
+ * point of the upgrade). Each add prints the exact line it wrote; nothing is
+ * silent, and the workspace backup from the apply step still predates it.
+ */
+function applyPolicyExclusions(workspaceFile, offenders) {
+  const text = readText(workspaceFile)
+  if (text === null) {
+    return offenders.map((offender) => ({
+      ...offender,
+      state: 'manual',
+      line: `  - ${offender.name}@${offender.version}`,
+      reason: `${workspaceFile} is unreadable`,
+    }))
+  }
+  let current = text
+  let dirty = false
+  const results = []
+  for (const offender of offenders) {
+    let addition
+    try {
+      addition = addExclusion(workspaceFile, current, offender.name, offender.version)
+    } catch (error) {
+      results.push({
+        ...offender,
+        state: 'manual',
+        line: `  - ${offender.name}@${offender.version}`,
+        reason: error?.message ?? String(error),
+      })
+      continue
+    }
+    const entry = { ...offender, line: addition.line, reason: addition.reason, state: 'manual' }
+    if (offender.name === PACKAGE) {
+      entry.state = 'owned'
+    } else if (addition.changed) {
+      current = addition.text
+      dirty = true
+      entry.state = 'added'
+    } else if (addition.reason === 'already excluded') {
+      entry.state = 'already'
+    }
+    results.push(entry)
+  }
+  if (dirty) writeText(workspaceFile, current)
+  return results
+}
+
+function reportInstallFailure({ directory, version, status, retried, policy, workspaceFile, changed, backups }) {
+  const suffix = retried ? ' after retrying with --fix-lockfile' : ''
+  console.error(`upgrade-profile: pnpm install failed (${status})${suffix} in ${directory}`)
+  console.error('  The profile files were NOT rolled back; the install did not finish.')
+  for (const line of changed) console.error(`  changed: ${line}`)
+  console.error(`  backups: ${describeBackup(backups.manifest)}`)
+  console.error(`  backups: ${describeBackup(backups.workspace)}`)
+  console.error(`  not verified: node_modules/${PACKAGE}/package.json`)
+  if (policy !== null) {
+    if (retried) {
+      console.error('  The --fix-lockfile retry repaired the lockfile, but the resolver still refused a version:')
+    }
+    const results = applyPolicyExclusions(workspaceFile, policy.offenders)
+    for (const entry of results) {
+      const kind = entry.name === PACKAGE ? `the package this script upgrades, not a foreign dependency` : `foreign dependency, not ${PACKAGE}`
+      console.error(`  offending package: ${entry.name}@${entry.version} (${kind})`)
+      if (entry.state === 'added') {
+        console.error(`  added this line under minimumReleaseAgeExclude in ${path.basename(workspaceFile)} (printed, not silent):`)
+        console.error(entry.line)
+        changed.push(`pnpm-workspace.yaml minimumReleaseAgeExclude appended "${entry.name}@${entry.version}"`)
+      } else if (entry.state === 'already') {
+        console.error(`  already excluded in ${path.basename(workspaceFile)}:`)
+        console.error(entry.line)
+      } else if (entry.state === 'owned') {
+        console.error(`  not added: ${PACKAGE} is the package this script upgrades, so its exclude stays an explicit decision.`)
+        console.error(`  add this line under minimumReleaseAgeExclude only if the profile policy allows ${entry.version}:`)
+        console.error(entry.line)
+      } else {
+        console.error(`  add this line under minimumReleaseAgeExclude in ${path.basename(workspaceFile)}:`)
+        console.error(entry.line)
+        if (entry.reason) console.error(`  (not added automatically: ${entry.reason})`)
+      }
+    }
+    if (results.length === 0) {
+      console.error('  pnpm refused the resolution on its release-age policy; read the output above for the package it names.')
+    }
+    const manualExclude = results.some((entry) => entry.state === 'owned' || entry.state === 'manual')
+    console.error('')
+    console.error(`  manual recovery${manualExclude ? ' (add the exclude line above first)' : ''}:`)
+    console.error(`    1. pnpm install --prefer-offline --fix-lockfile   (cwd: ${directory})`)
+    console.error(`    2. verify node_modules/${PACKAGE}/package.json reports ${version}`)
+    console.error('    3. reload the Host, then check tower_mode.pluginVersion reads the same version')
+    console.error('  The usual script retry is not printed here: it would repeat this policy refusal; fix the resolution, then retry the install above.')
+    console.error(rollbackHint(directory, backups, version))
+    return 1
+  }
+  console.error(`  retry: node scripts/upgrade-profile.mjs --profile "${directory}" --version ${version} --apply`)
+  if (retried) {
+    console.error('  (the broken-lockfile retry with --fix-lockfile already ran and did not finish the install)')
+  }
+  console.error(rollbackHint(directory, backups, version))
+  return 1
+}
+
 function printPlan({ directory, version, manifest, manifestEdit, exclusionEdit, pnpm, apply }) {
   const heading = apply ? 'upgrade-profile: applying the profile upgrade' : 'upgrade-profile: dry run (no files will be changed)'
   console.log(heading)
@@ -363,6 +612,8 @@ function printPlan({ directory, version, manifest, manifestEdit, exclusionEdit, 
     console.log(`  3. pnpm-workspace.yaml minimumReleaseAgeExclude: already contains || ${version} (unchanged)`)
   }
   console.log(`  4. pnpm install --prefer-offline   (cwd: ${directory})`)
+  console.log('     on a broken lockfile the install retries once with --fix-lockfile; a release-age refusal then prints')
+  console.log(`     the offending package and the exact minimumReleaseAgeExclude line (never added for ${PACKAGE}).`)
   console.log(`  5. verify node_modules/${PACKAGE}/package.json reports ${version}, then reload the Host and check tower_mode.pluginVersion`)
   console.log('')
 }
@@ -459,19 +710,18 @@ async function main() {
   }
 
   console.log(`  running: pnpm install --prefer-offline (cwd: ${directory})`)
-  try {
-    runInstall(pnpm, directory)
-  } catch (error) {
-    const status = error?.status ?? error?.code ?? 'unknown'
-    console.error(`upgrade-profile: pnpm install failed (${status}) in ${directory}`)
-    console.error('  The profile files were NOT rolled back; the install did not finish.')
-    for (const line of changed) console.error(`  changed: ${line}`)
-    console.error(`  backups: ${describeBackup(backups.manifest)}`)
-    console.error(`  backups: ${describeBackup(backups.workspace)}`)
-    console.error(`  not verified: node_modules/${PACKAGE}/package.json`)
-    console.error(`  retry: node scripts/upgrade-profile.mjs --profile "${directory}" --version ${options.version} --apply`)
-    console.error(rollbackHint(directory, backups, options.version))
-    return 1
+  const install = installWithLockfileRetry(pnpm, directory)
+  if (!install.result.ok) {
+    return reportInstallFailure({
+      directory,
+      version: options.version,
+      status: install.result.status,
+      retried: install.retried,
+      policy: policyViolation(install.result.output),
+      workspaceFile,
+      changed,
+      backups,
+    })
   }
 
   const verified = installedVersion(directory)

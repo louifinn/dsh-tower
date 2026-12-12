@@ -41,6 +41,20 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
    Node.js only (`pnpm` must be on `PATH`); it never reloads the running Host or starts a server. Releases
    from 2.9.13 on ship the script inside the package, so later upgrades can run
    `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs` as well.
+
+   When a foreign dependency has drifted, the install can fail on a stale lockfile
+   (`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`,
+   `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`); the script replays the install once with
+   `--fix-lockfile`. If pnpm then refuses a version under the profile's release-age policy
+   (`minimumReleaseAge`), the report names the offending `package@version` and prints the exact
+   line for `minimumReleaseAgeExclude` in `<profile-dir>/pnpm-workspace.yaml`. A foreign
+   dependency's line is added and printed; the script never adds an exclusion for `dsh-tower`
+   itself. In that case follow the printed manual recovery instead of re-running the script:
+
+   ```bash
+   pnpm install --prefer-offline --fix-lockfile   # in <profile-dir>
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # must print <version>
+   ```
 3. Restart DSH, then check `tower_mode`: `pluginVersion` reports `<version>` and `allowAgentControl` is
    what you expect.
 4. Existing mission state stays compatible: this patch does not change the state schema.
@@ -54,6 +68,20 @@ refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.9.15 → 2.9.16 — patch release, no migration required**: the state schema stays v5, the config
+  surface is unchanged (63 keys in 18 sections), the tool count stays 23 and the blocker registry stays
+  39 codes, so no config or state edit is needed. The state shape does not change, and a state written
+  before 2.9.16 loads without a migration. The host floor stays `0.2.2-rc.5`, and a restart (or a plugin
+  reinstall) is needed to load the new bundle. Behaviour deltas a script could notice: `tower_interrupt`
+  is bounded by its declared budget minus a lock cushion and answers `pending:true` with a receipt
+  instead of being killed, and a catalog-gone row is retired as `retired:true` instead of being left
+  `active` (#319); `tower_wait` retries a failed `state.json` read inside its budget, so an expired
+  deadline answers `unknown` — a first read that reports `not-initialized` or `ENOENT` is terminal
+  at once with `attempts:1` — and that answer carries `attempts` and `lastReason` (#315); a spawn
+  cancelled while queued stops at its next liveness gate before writing state, and a cancel that lands
+  after a lock is acquired releases the lock without running the critical section (#305); and
+  `upgrade:profile` recovers once from a drifted foreign dependency with `--fix-lockfile`, printing the
+  exact `minimumReleaseAgeExclude` line when pnpm refuses a version (#308).
 - **2.9.14 → 2.9.15 — patch release, no migration required**: the state schema stays v5, the config
   surface is unchanged (63 keys in 18 sections) and the tool count stays 23, so no config or state edit
   is needed. An upgraded state may gain the optional receipt fields (`id`, `missionId`, `commit`,
@@ -191,10 +219,11 @@ refuses that version as `already-installed`.
     is declared per tool, budgets are derived from your configured `merge`/`tests`/`spawn` windows
     plus the locks the path takes, and aborting a call returns the catalogued `cancelled` error
     (retryable) with the phase that was running. A cancelled `tower_merge` carries the merge facts
-    (`mergeLanded` and the tip) only when its merge child process was killed; a cancel while it waits
-    for the git mutex or a state lock reports the phase alone. A cancel observed at a phase boundary
-    writes nothing; one that lands between acquiring a lock and the critical-section callback still
-    runs the callback (F154 item 3).
+    (`mergeLanded` and the tip) only when its merge child process was killed
+    (`phase:'git'`); a cancel while it waits for the git mutex or a state lock
+    reports the phase alone. A cancel observed at a phase boundary
+    writes nothing; one that lands between acquiring a lock and the critical-section callback
+    releases the lock without running the callback and writes nothing (#305).
   - **The outer ceilings are declared per tool.** Each value is the internal budget of the longest
     path through that tool plus a 60 s slack; you do not tune it. The config windows above still set
     the real budget, and the declaration only bounds a Host timeout policy — a call stopped by it is

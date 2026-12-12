@@ -29,6 +29,20 @@
 // resolved from `<tag>^` and filtered to `v<semver>` (falling back to the newest
 // version tag that is an ancestor).
 //
+// #299: a pushed tag does not prove a workflow ran for it. After tag mode's
+// state checks pass, the CLI looks up the tag's workflow run through `gh`
+// (`actions/runs?branch=<tag>`) for a bounded window (default 120 s; configure
+// with `--tag-run-wait <seconds>` or skip with `--no-tag-run-wait`). A run that
+// appears is printed with its URL; a completed non-success and a window with no
+// run at all are both errors with the recovery command
+// (`gh workflow run test.yml --ref <tag>`), so a tag cannot be called released
+// on the strength of the tag alone. The poll is tag-mode only and human-output
+// only, and `gh` is optional: when the binary is unavailable (a CI image without
+// it) the CLI prints a skip notice with the same dispatch command and keeps its
+// verdict and exit code, so `prepublishOnly` and pr runs never wait and a clean
+// release never fails because `gh` is missing. `RELEASE_CHECK_GH` overrides the
+// binary lookup (tests inject a shim; it never touches the network).
+//
 // `npm publish` runs this in prepublish mode through `prepublishOnly` (see
 // `npm run release:prepublish`), so the local publish path is the same gate as
 // the tag push. The support comparison imports ./check-support.mjs dynamically:
@@ -37,7 +51,8 @@
 // never runs; in the release modes it fails closed with `support-unavailable`).
 //
 // Usage:
-//   node scripts/release-check.mjs [--mode pr|tag|prepublish] [--tag <name>] [--json]
+//   node scripts/release-check.mjs [--mode pr|tag|prepublish] [--tag <name>]
+//     [--tag-run-wait <seconds>] [--no-tag-run-wait] [--json]
 //
 // On CI the mode comes from GITHUB_REF_TYPE (`tag` on a tag push) and the tag
 // name from GITHUB_REF_NAME. Locally, verify a tagged release claim with
@@ -50,13 +65,19 @@ import { spawnSync } from 'node:child_process'
 import { compareVersions } from '../host/compatibility.js'
 import { findingRecorder, parseArgs, runMain, UsageError } from './lib/cli.mjs'
 
-const USAGE = `usage: node scripts/release-check.mjs [--mode pr|tag|prepublish] [--tag <name>] [--json] [--help]
+const USAGE = `usage: node scripts/release-check.mjs [--mode pr|tag|prepublish] [--tag <name>] [--tag-run-wait <seconds>] [--no-tag-run-wait] [--json] [--help]
 
-  --mode       "pr" warns only (default); "tag" and "prepublish" fail closed
-  --tag        released tag name (default: GITHUB_REF_NAME in tag mode, v<version>
-               in prepublish mode)
-  --json       print the facts and findings as JSON
-  --help       print this text`
+  --mode            "pr" warns only (default); "tag" and "prepublish" fail closed
+  --tag             released tag name (default: GITHUB_REF_NAME in tag mode, v<version>
+                    in prepublish mode)
+  --tag-run-wait    after tag mode's state checks pass, poll for the tag's workflow run
+                    for this many seconds (default 120; 0 checks once)
+  --no-tag-run-wait skip the tag-run poll (the pre-push guard, or CI without gh)
+  --json            print the facts and findings as JSON (the tag-run poll is skipped)
+  --help            print this text`
+
+const DEFAULT_TAG_RUN_WAIT = 120
+const TAG_RUN_FALLBACK = 'gh workflow run test.yml --ref'
 
 const VERSION_TAG = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
@@ -502,6 +523,182 @@ async function collectSupport(root) {
 
 // --- CLI ---------------------------------------------------------------------
 
+function executableOnPath(name) {
+  const pathValue = process.env.PATH ?? process.env.Path ?? ''
+  for (const directory of pathValue.split(path.delimiter)) {
+    if (directory === '') continue
+    const candidate = path.join(directory, name)
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate
+    } catch {
+      // keep looking
+    }
+  }
+  return null
+}
+
+// gh is an optional witness, never a prerequisite: resolve it (or the
+// RELEASE_CHECK_GH override tests use) and let the plan decide. A .mjs/.cjs
+// shim runs under this Node so a test never needs a fake binary on PATH.
+function resolveGh() {
+  if (Object.prototype.hasOwnProperty.call(process.env, 'RELEASE_CHECK_GH')) {
+    const explicit = process.env.RELEASE_CHECK_GH
+    if (!explicit) return null
+    const resolved = path.resolve(explicit)
+    return fs.existsSync(resolved) ? resolved : null
+  }
+  const names = process.platform === 'win32' ? ['gh.exe', 'gh.cmd', 'gh.bat', 'gh'] : ['gh']
+  for (const name of names) {
+    const found = executableOnPath(name)
+    if (found !== null) return found
+  }
+  return null
+}
+
+// Whether this invocation should poll for the tag's workflow run. Pure so the
+// three skip reasons (mode, explicit opt-out, no gh) are testable without a
+// repository; `mode !== 'tag'` keeps prepublishOnly and PR runs exactly as they
+// were, and a missing gh keeps the release verdict and exit code.
+export function tagRunPollingPlan({ mode, disabled = false, gh = null } = {}) {
+  if (mode !== 'tag') return { poll: false, reason: `--mode ${mode ?? 'pr'} does not poll for a tag run` }
+  if (disabled) return { poll: false, reason: '--no-tag-run-wait' }
+  if (!gh) return { poll: false, reason: 'gh is not available' }
+  return { poll: true, reason: null }
+}
+
+function ghProcess(gh, args, root) {
+  const options = {
+    cwd: root,
+    env: process.env,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 8 * 1024 * 1024,
+  }
+  const extension = path.extname(gh).toLowerCase()
+  if (extension === '.js' || extension === '.mjs' || extension === '.cjs') {
+    return spawnSync(process.execPath, [gh, ...args], options)
+  }
+  if (process.platform === 'win32' && (extension === '.cmd' || extension === '.bat')) {
+    const line = `""${gh}" ${args.map((arg) => `"${arg}"`).join(' ')}"`
+    return spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', line], {
+      ...options,
+      windowsVerbatimArguments: true,
+    })
+  }
+  return spawnSync(gh, args, options)
+}
+
+// The list of workflow runs in a `gh api` payload, or null when the output is
+// not a payload at all. An empty list is a real answer ("no run yet") and keeps
+// the poll waiting; null is a broken answer and is retried until the deadline.
+function tagRunsFromPayload(text) {
+  let data
+  try {
+    data = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (Array.isArray(data)) return data
+  if (data && Array.isArray(data.workflow_runs)) return data.workflow_runs
+  return null
+}
+
+// Bounded polling: `waitSeconds` 0 checks once, otherwise a check every quarter
+// of the window (clamped to 0.25-5 s) while the deadline has not passed.
+async function pollTagRun({ gh, root, tag, waitSeconds }) {
+  const windowMs = waitSeconds * 1000
+  const deadline = Date.now() + windowMs
+  const interval = Math.min(5000, Math.max(250, Math.floor(windowMs / 4)))
+  let attempts = 0
+  let note = null
+  // #299/R300: an unanswered query (gh installed but unauthenticated, as on a
+  // stock GitHub runner) is not evidence that no run exists. Track whether any
+  // attempt produced an answer; only an answered-but-empty list is a missing run.
+  let answered = false
+  for (;;) {
+    attempts += 1
+    const query = `repos/{owner}/{repo}/actions/runs?branch=${encodeURIComponent(tag)}&per_page=10`
+    const result = ghProcess(gh, ['api', query], root)
+    if (!result.error && result.status === 0) {
+      answered = true
+      const runs = tagRunsFromPayload(result.stdout ?? '')
+      if (runs === null) {
+        note = 'gh answered with output that is not a workflow-runs payload'
+      } else if (runs.length > 0) {
+        return { run: runs[0], attempts, note: null }
+      }
+    } else {
+      const text = (result.stderr ?? '').trim() || result.error?.message || `gh exited ${result.status ?? 'unknown'}`
+      note = text.split(/\r?\n/)[0]
+    }
+    if (Date.now() + interval > deadline) break
+    await new Promise((resolve) => setTimeout(resolve, interval))
+  }
+  return { run: null, attempts, note, answered }
+}
+
+// Turn the poll's outcome into the printed line, the URL and (when it is not a
+// pass) the finding that refuses the release claim. Pure.
+export function tagRunVerdict(tag, run, { waitSeconds = DEFAULT_TAG_RUN_WAIT, answered = true, note = null } = {}) {
+  const fallback = `${TAG_RUN_FALLBACK} ${tag}`
+  if (answered === false) {
+    // gh is installed but every query errored (typically no token on a stock
+    // runner): the state checks are the whole verdict, plus a dispatch hint.
+    return {
+      ok: true,
+      summary: 'not queried',
+      url: null,
+      unfinished: false,
+      notice:
+        `gh could not query the tag run (${note ?? 'every attempt errored'}); the state checks above are the verdict. ` +
+        `After the push, dispatch the tag run with ${fallback}`,
+      finding: null,
+    }
+  }
+  if (!run) {
+    return {
+      ok: false,
+      summary: 'missing',
+      url: null,
+      unfinished: false,
+      finding: {
+        code: 'tag-run-missing',
+        level: 'error',
+        message:
+          `no workflow run for tag ${tag} appeared within ${waitSeconds}s; the tag alone does not prove a ` +
+          `green release: dispatch the tag run with ${fallback}`,
+      },
+    }
+  }
+  const status = typeof run.status === 'string' && run.status !== '' ? run.status : 'unknown'
+  const conclusion = typeof run.conclusion === 'string' && run.conclusion !== '' ? run.conclusion : '-'
+  const url = typeof run.html_url === 'string' && run.html_url !== '' ? run.html_url : null
+  const summary = `${status} ${conclusion}`
+  if (status === 'completed' && conclusion !== 'success') {
+    return {
+      ok: false,
+      summary,
+      url,
+      unfinished: false,
+      finding: {
+        code: 'tag-run-red',
+        level: 'error',
+        message:
+          `the workflow run for tag ${tag} finished ${conclusion}${url ? ` (${url})` : ''}; inspect it, then ` +
+          `redispatch with ${fallback}`,
+      },
+    }
+  }
+  return { ok: true, summary, url, unfinished: status !== 'completed', finding: null }
+}
+
+function printTagRun(verdict) {
+  console.log(`tag-run: ${verdict.summary}`)
+  if (verdict.notice) console.log(`  ${verdict.notice}`)
+  if (verdict.url) console.log(`  url: ${verdict.url}`)
+  if (verdict.unfinished) console.log('  the run has not finished yet; watch it at the URL above (or `gh run watch`)')
+}
+
 function printFacts(facts) {
   const dash = (value) => (value === null || value === undefined || value === '' ? '-' : value)
   const reachable = facts.tagReachable === null ? '-' : facts.tagReachable ? 'yes' : 'no'
@@ -521,13 +718,25 @@ function printFacts(facts) {
 
 async function cli(argv) {
   const options = parseArgs(argv, {
-    initial: { mode: null, tag: null, json: false, help: false },
-    values: { '--mode': 'mode', '--tag': 'tag' },
-    flags: { '--json': 'json', '--help': 'help', '-h': 'help' },
+    initial: { mode: null, tag: null, tagRunWait: null, noTagRunWait: false, json: false, help: false },
+    values: { '--mode': 'mode', '--tag': 'tag', '--tag-run-wait': 'tagRunWait' },
+    flags: {
+      '--json': 'json',
+      '--help': 'help',
+      '-h': 'help',
+      '--no-tag-run-wait': 'noTagRunWait',
+    },
   })
   if (options.help) {
     console.log(USAGE)
     return 0
+  }
+  let waitSeconds = DEFAULT_TAG_RUN_WAIT
+  if (options.tagRunWait !== null) {
+    if (!/^\d+$/.test(options.tagRunWait)) {
+      throw new UsageError('--tag-run-wait must be a whole number of seconds (0 checks once)')
+    }
+    waitSeconds = Number(options.tagRunWait)
   }
   const mode = options.mode ?? (process.env.GITHUB_REF_TYPE === 'tag' ? 'tag' : 'pr')
   let claimedTag = options.tag
@@ -584,6 +793,30 @@ async function cli(argv) {
   }
 
   printFacts(result.facts)
+  // #299: only a passing tag-mode run asks GitHub whether a workflow ran for the
+  // tag. A failed state check already refuses the claim, prepublish/pr never
+  // poll, and JSON stays a single state-check snapshot.
+  if (mode === 'tag') {
+    const gh = resolveGh()
+    const plan = tagRunPollingPlan({ mode, disabled: options.noTagRunWait === true, gh })
+    if (result.ok && plan.poll) {
+      console.log(`release-check: waiting up to ${waitSeconds}s for the workflow run of ${tag} ...`)
+      const polled = await pollTagRun({ gh, root, tag, waitSeconds })
+      if (polled.run === null && polled.note) console.log(`  gh: ${polled.note}`)
+      const verdict = tagRunVerdict(tag, polled.run, { waitSeconds, answered: polled.answered, note: polled.note })
+      printTagRun(verdict)
+      if (verdict.finding) {
+        result.findings.push(verdict.finding)
+        result.errors += 1
+        result.ok = false
+      }
+    } else if (result.ok && plan.reason === 'gh is not available') {
+      console.log(
+        `release-check: tag-run: skipped (gh is not available); after the push, dispatch the tag run with ` +
+          `${TAG_RUN_FALLBACK} ${tag}`,
+      )
+    }
+  }
   for (const finding of result.findings) console.log(`${finding.level} [${finding.code}] ${finding.message}`)
   if (result.ok) {
     console.log(

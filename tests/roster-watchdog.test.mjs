@@ -1167,3 +1167,28 @@ test('#287 deriveLiveness: the four verdicts and the evidence that names them', 
   assert.equal(stamped.lastObservedAgoMs, 1_200)
   assert.equal(stamped.lastHeardAgoMs, 1_200)
 })
+
+// #319: a retired row is a readable terminal row, not a leftover. The next
+// tower_inspect roster view must show `retired` with no stale/stopping residue.
+test('#319: a retired roster row is readable by the next roster view without leftovers', async () => {
+  const { root, repo, tower } = await seeded()
+  try {
+    const { retired } = await tower.markRetired(['agent-live'])
+    assert.deepEqual(retired, ['agent-live'])
+    const raw = await row(tower)
+    assert.equal(raw.state, ROSTER_STATE.retired)
+    assert.equal(typeof raw.retiredAt, 'number')
+    for (const field of ['stalled', 'stalledAt', 'stalledReason', 'stopping']) {
+      assert.equal(field in raw, false, `${field} is not persisted on a retired row`)
+    }
+
+    const tools = makeTools()
+    const inspected = await call(tools, 'tower_inspect', { view: 'roster', repoRoot: repo })
+    const view = inspected.roster.find((entry) => entry.agentId === 'agent-live')
+    assert.equal(view.state, ROSTER_STATE.retired)
+    assert.ok(!view.stalled, 'the roster view does not flag the retired row stale')
+    assert.ok(!view.stopping, 'the roster view leaves no stopping residue')
+  } finally {
+    removeTemp(root)
+  }
+})

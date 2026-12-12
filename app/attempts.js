@@ -131,6 +131,60 @@ export function findAttempt(state, identity = {}) {
 }
 
 /**
+ * #319: write the interrupt request before the tool waits on anything. The
+ * activity log is lock-free, so this row exists even when the catalog read or
+ * the state write later outlives the declared budget. It is evidence only: it
+ * is never latched in state, so an interrupt that lands needs no clearing write
+ * and a retry costs exactly one more row.
+ * @param {any} tower
+ * @param {{ to?: string | null | undefined, agentId?: string | null | undefined, name?: string | null | undefined, missionId?: string | null | undefined, reason?: string | null | undefined, actor?: string | null | undefined, at?: number | undefined }} input
+ * @returns {Promise<any>} the row as appended
+ */
+export async function recordInterruptRequest(tower, input = {}) {
+  const agentId = text(input.agentId, FIELD_MAX)
+  const name = text(input.name, FIELD_MAX) ?? text(input.to, FIELD_MAX)
+  const target = name ?? agentId ?? 'unknown agent'
+  const reason = text(input.reason, OUTCOME_MAX)
+  /** @type {any} */
+  const row = {
+    at: Number.isFinite(input.at) ? Number(input.at) : Date.now(),
+    type: 'interrupt.requested',
+    agentId,
+    name,
+    actor: text(input.actor, FIELD_MAX),
+    reason,
+    text: `interrupt requested for ${target}${reason ? `: ${text(reason, FIELD_MAX)}` : ''}`,
+  }
+  const missionId = text(input.missionId, FIELD_MAX)
+  if (missionId) row.missionId = missionId
+  const addressed = text(input.to, FIELD_MAX)
+  if (addressed && addressed !== name) row.to = addressed
+  await tower.appendActivity(row)
+  return row
+}
+
+/**
+ * #319: make a catalog-gone row mean it. `tower.markRetired` is the adopt
+ * path's one sanctioned retirement writer (retireEntries + stampRevision), so a
+ * gone verdict reuses it instead of inventing a second state path. Only a row
+ * that is still `active` is rewritten: every other state already records why
+ * the agent is not running, and a repeat call stays idempotent.
+ * @param {any} tower
+ * @param {any} entry
+ * @returns {Promise<{ retired: boolean, entry: any }>}
+ */
+export async function retireGoneEntry(tower, entry) {
+  if (!entry || entry.state !== ROSTER_STATE.active || !entry.agentId) {
+    return { retired: false, entry: entry ?? null }
+  }
+  const { retired } = await tower.markRetired([entry.agentId])
+  if (!Array.isArray(retired) || !retired.includes(entry.agentId)) return { retired: false, entry }
+  const state = await tower.load()
+  const updated = (state.roster ?? []).find((row) => row.agentId === entry.agentId) ?? null
+  return { retired: true, entry: updated ?? entry }
+}
+
+/**
  * Record the `started` row for one attempt. This write happens before the
  * reservation and before `startActivation`, so even a process that dies during
  * either window leaves a record the next reader can classify.

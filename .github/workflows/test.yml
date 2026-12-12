@@ -248,6 +248,32 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # #312: the stress lane. The required PR gate keeps running `npm run check`
+  # against the whole suite; this job does the opposite on purpose — it runs the
+  # files the ledger already knows to be load-sensitive concurrently (four at a
+  # time) on a nightly schedule and on manual dispatch, never on push/PR. Every
+  # failure is re-run alone by scripts/stress.mjs: one that passes alone is
+  # reported `load-sensitive` and does not fail the job, one that still fails is
+  # `real` and does. Evidence only, never a required context: the required
+  # contexts are `mount`, `test (24.9)`, `test (25)` and
+  # `test (24.9, windows)`.
+  stress:
+    name: stress
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@0a44ba7841725637a19e28fa30b79a866c81b0a6 # v4.0.4
+        with:
+          node-version: '24.9'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Known load-sensitive files, concurrently
+        run: npm run test:stress
+        timeout-minutes: 25
+
   # #M72: one issue per repository, not one issue per failure. Runs only on the
   # nightly schedule and only when a gated job failed; it lists the failing job
   # display names and the run URL. `issues: write` is granted to this job alone
@@ -262,6 +288,7 @@ jobs:
       - mount-fixtures
       - live
       - property-long
+      - stress
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
