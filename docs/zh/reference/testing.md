@@ -99,13 +99,15 @@ npm run test:shards -- --isolate
 | 判定 | 含义 | 对退出码的影响 |
 |---|---|---|
 | `real` | 单独运行时仍然失败。 | 非零。与必需门禁看到的红灯相同。 |
-| `load-only` | 单独运行时失败过一次，在确认重跑中通过。 | 零。会大声打印并写入摘要，但不构成门禁失败。 |
+| `load-only` | 单独运行时通过——首次单独运行即通过，或首次失败后在确认重跑中通过。 | 零。会大声打印并写入摘要，但不构成门禁失败。 |
 | `unparsed` | 批次失败但输出没有给出任何文件名。 | 非零：运行器 fail closed，而不是猜测。 |
 
 批次总数不变，摘要行仍是 `N batch(es), F file(s), K failed`；隔离阶段随后追加一行，给出 real 与
-load-only 的计数，并对每个被排除的失败打印 `!!! LOAD-ONLY <file>`。只有第二次单独运行也通过，
-文件才会被判为 `load-only`：第一次单独失败会再跑一次（`attempts: 2`、`confirmed: false`），
-连续两次失败则保持 `real`（`confirmed: true`）。单次负载下的结果是证据，不是判决。`load-only` 并不表示测试没问题：
+load-only 的计数，并对每个被排除的失败打印 `!!! LOAD-ONLY <file>`。分类器会记录它取了几个样本：
+首次单独运行就通过的文件是 `load-only`（`attempts: 1`）；首次单独失败会重跑一次，只有重跑通过才
+判为 `load-only`（`attempts: 2`、`confirmed: false`）；连续两次失败则保持 `real`
+（`confirmed: true`）。单次负载下的结果是证据，不是判决。reporter 回退扫描对**每个**失败批次都运行，
+而不只在找不到 `test at` 行时运行，因此 import 阶段崩溃的文件即使同批次点名了其它文件也会被分类。`load-only` 并不表示测试没问题：
 它表示断言预算对负载主机来说太紧，这是需要修改的地方，而不是反复重试到变绿的理由。`--isolate` 依赖
 默认 reporter 的输出，因此转发 `--test-reporter` 会以用法错误被拒绝。
 
@@ -119,8 +121,10 @@ load-only 的计数，并对每个被排除的失败打印 `!!! LOAD-ONLY <file>
 `batches`、`failedBatches`、`failedFiles`、`real`、`loadOnly`、`unparsedBatches`）、逐批次的
 `batches[]` 以及扁平的 `isolated[]` 条目。区分三种绿色的是 `outcome` 字段：`green`（没有任何批次
 失败）、`green-after-isolate`（所有红灯都是 load-only）与 `red`（仍有 real 或 unparsed 失败）。每个
-失败记录 `{file, verdict, isolatedDurationMs, isolatedCommand, exitCode, firstLines}`；
-`isolatedCommand` 是可以手工重跑的那条确切命令。
+失败记录 `{file, verdict, isolatedDurationMs, isolatedCommand, exitCode, firstLines, attempts,
+confirmed, confirmation?}`；`isolatedCommand` 是可以手工重跑的那条确切命令，`attempts` 是判定取了
+几个隔离样本，`confirmed` 只在 `real` 连续失败两次时为 true，`confirmation` 是确认重跑的
+`{exitCode, durationMs}`（若执行过）。
 
 ## 压力通道（#312）
 
