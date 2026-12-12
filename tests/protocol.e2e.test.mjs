@@ -1697,9 +1697,15 @@ test('#287/R248 interrupt: quiet delivers the stop without terminalising, gone i
     assert.equal(gone.details?.liveness?.verdict, 'gone')
     assert.match(gone.details?.liveness?.reason, /reports this agent inactive/)
     assert.match(gone.reason, /liveness is gone/)
-    assert.match(gone.nextAction, /no interrupt was needed/)
+    assert.equal(gone.retired, true, 'a catalog-gone row is retired in the same call')
+    assert.equal(gone.details?.retired, true)
+    assert.match(gone.nextAction, /roster row was retired/)
     const afterGone = await tower.load()
-    assert.equal(afterGone.roster.find((row) => row.agentId === 'agent-gone').state, 'active', 'no state was written')
+    assert.equal(
+      afterGone.roster.find((row) => row.agentId === 'agent-gone').state,
+      'retired',
+      '#319: gone means it — the row is retired, not left active',
+    )
   } finally {
     removeTemp(root)
   }
