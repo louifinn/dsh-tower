@@ -16,6 +16,7 @@ import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { Tower } from '../host/tower.js'
+import { registerWaitTool } from '../tools/wait.js'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -110,6 +111,52 @@ function waitTool(tools) {
   const tool = tools.get('tower_wait')
   assert.ok(tool, 'tower_wait is registered')
   return tool
+}
+
+/**
+ * A direct tower_wait harness over an injected tower (#315). The read failures
+ * are injected at `load()` — the one read the poll loop performs — so the retry
+ * budget, not a filesystem race, is what the test controls.
+ */
+function waitToolFor(tower) {
+  let definition = null
+  registerWaitTool(
+    {},
+    {
+      define: (_ctx, tool) => {
+        definition = tool
+      },
+      openTower: async () => tower,
+      requireTowerActor: () => {},
+    },
+  )
+  assert.ok(definition, 'tower_wait registers through define()')
+  return definition
+}
+
+/**
+ * A tower whose `load()` fails a fixed number of times before delegating to the
+ * real reader. `failures: Infinity` never recovers.
+ */
+function flakyLoad(tower, failures, error) {
+  const load = tower.load.bind(tower)
+  const flaky = {
+    root: tower.root,
+    calls: 0,
+    async load(...args) {
+      flaky.calls += 1
+      if (flaky.calls <= failures) throw error
+      return load(...args)
+    },
+  }
+  return flaky
+}
+
+/** A transient read failure: the catalog exists but this read lost the race. */
+function readError(code, message) {
+  const error = new Error(message)
+  error.code = code
+  return error
 }
 
 test('reached: completion returns the bound fact instead of the table', async () => {
@@ -434,6 +481,82 @@ test('unknown: state that disappears mid-wait is a reason, never a fake timeout'
   }
 })
 
+// #315: one failed catalog read is not a conclusion. On a loaded machine a read
+// can lose the race against a writer renaming `state.json`; the wild sample was
+// this file itself failing with `actual: 'unknown', expected: 'reached'` and then
+// passing 19/19 a moment later. The wait must retry inside its own budget and
+// answer `unknown` only when the deadline expires without a readable state.
+test('#315: a read that fails twice then succeeds still reaches the met condition', async () => {
+  const { root, repo, tower } = await seeded()
+  try {
+    const flaky = flakyLoad(tower, 2, readError('EACCES', 'state.json is temporarily locked'))
+    const result = await waitToolFor(flaky).execute({ repoRoot: repo, missionId: 'M1', until: 'inactive', timeoutMs: 2000 }, towerExec)
+    assert.equal(result.status, 'reached', 'the successful read after two transient failures still concluded the wait')
+    assert.equal(result.detail.until, 'inactive')
+    assert.equal(result.detail.mission.status, 'planned')
+    assert.equal(result.attempts, undefined, 'a reached receipt is unchanged by the retry')
+    assert.equal(result.lastReason, undefined, 'a reached receipt carries no read-failure evidence')
+    assert.equal(flaky.calls, 3, 'two failed reads were retried and the third read answered')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#315: a read that never succeeds answers unknown only at the deadline, with its evidence', async () => {
+  const { root, repo, tower } = await seeded()
+  try {
+    const broken = flakyLoad(tower, Number.POSITIVE_INFINITY, readError('EACCES', 'state.json is locked by another writer'))
+    const started = Date.now()
+    const result = await waitToolFor(broken).execute({ repoRoot: repo, missionId: 'M1', timeoutMs: 1000 }, towerExec)
+    const elapsed = Date.now() - started
+    assert.equal(result.status, 'unknown')
+    assert.ok(result.attempts >= 2, `a single failed read is not an answer (attempts: ${result.attempts})`)
+    assert.match(result.lastReason, /locked by another writer/)
+    assert.match(result.reason, /unreadable/)
+    assert.ok(elapsed >= 1000, `the unknown answer waited for the deadline (${elapsed}ms)`)
+    assert.ok(elapsed < 5000, `the retry stayed inside the requested budget (${elapsed}ms)`)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#315: a first read that finds no state answers unknown at once, without retrying', async () => {
+  const { root, repo, tower } = await seeded()
+  try {
+    const broken = flakyLoad(tower, Number.POSITIVE_INFINITY, readError('not-initialized', 'tower is not initialized'))
+    const started = Date.now()
+    const result = await waitToolFor(broken).execute({ repoRoot: repo, missionId: 'M1', timeoutMs: 5000 }, towerExec)
+    const elapsed = Date.now() - started
+    assert.equal(result.status, 'unknown')
+    assert.equal(result.attempts, 1, 'an uninitialized state is terminal on the very first read')
+    assert.equal(broken.calls, 1, 'the wait did not retry the first not-initialized read')
+    assert.match(result.lastReason, /not initialized/i)
+    assert.ok(elapsed < 1000, `the terminal answer came back immediately (${elapsed}ms)`)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#315 R298: a first-read ENOENT is terminal too, not a retried condition', async () => {
+  const { root, repo, tower } = await seeded()
+  try {
+    // F118: load() checks for the file and then reads it, so a state file that
+    // disappears in between throws a raw ENOENT instead of not-initialized. The
+    // two mean the same thing to a waiting caller: there is no state to observe.
+    const missing = Object.assign(new Error("ENOENT: no such file or directory, open 'state.json'"), { code: 'ENOENT' })
+    const broken = flakyLoad(tower, Number.POSITIVE_INFINITY, missing)
+    const started = Date.now()
+    const result = await waitToolFor(broken).execute({ repoRoot: repo, missionId: 'M1', timeoutMs: 5000 }, towerExec)
+    const elapsed = Date.now() - started
+    assert.equal(result.status, 'unknown')
+    assert.equal(result.attempts, 1, 'a vanished state file is terminal on the very first read')
+    assert.equal(broken.calls, 1, 'the wait did not retry the first ENOENT read')
+    assert.match(result.lastReason, /not initialized/i)
+    assert.ok(elapsed < 1000, `the terminal answer came back immediately (${elapsed}ms)`)
+  } finally {
+    removeTemp(root)
+  }
+})
 test('unreadable state fails closed before the handler instead of masquerading as timeout', async () => {
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
