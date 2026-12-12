@@ -99,11 +99,13 @@ npm run test:shards -- --isolate
 | 判定 | 含义 | 对退出码的影响 |
 |---|---|---|
 | `real` | 单独运行时仍然失败。 | 非零。与必需门禁看到的红灯相同。 |
-| `load-only` | 单独运行时通过；只有并发运行才让它变红。 | 零。会大声打印并写入摘要，但不构成门禁失败。 |
+| `load-only` | 单独运行时失败过一次，在确认重跑中通过。 | 零。会大声打印并写入摘要，但不构成门禁失败。 |
 | `unparsed` | 批次失败但输出没有给出任何文件名。 | 非零：运行器 fail closed，而不是猜测。 |
 
 批次总数不变，摘要行仍是 `N batch(es), F file(s), K failed`；隔离阶段随后追加一行，给出 real 与
-load-only 的计数，并对每个被排除的失败打印 `!!! LOAD-ONLY <file>`。`load-only` 并不表示测试没问题：
+load-only 的计数，并对每个被排除的失败打印 `!!! LOAD-ONLY <file>`。只有第二次单独运行也通过，
+文件才会被判为 `load-only`：第一次单独失败会再跑一次（`attempts: 2`、`confirmed: false`），
+连续两次失败则保持 `real`（`confirmed: true`）。单次负载下的结果是证据，不是判决。`load-only` 并不表示测试没问题：
 它表示断言预算对负载主机来说太紧，这是需要修改的地方，而不是反复重试到变绿的理由。`--isolate` 依赖
 默认 reporter 的输出，因此转发 `--test-reporter` 会以用法错误被拒绝。
 

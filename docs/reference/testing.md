@@ -103,12 +103,14 @@ or times out), and each failed file is re-run **alone**, one `node --test <file>
 | Verdict | Meaning | Effect on the exit code |
 |---|---|---|
 | `real` | The file still fails when it runs alone. | Non-zero. The same red the required gate shows. |
-| `load-only` | The file passes alone; only the concurrent run reddened it. | Zero. Printed loudly and recorded, but not a gate failure. |
+| `load-only` | The file failed alone once and passed on the confirmation run. | Zero. Printed loudly and recorded, but not a gate failure. |
 | `unparsed` | The batch failed but the output named no file. | Non-zero: the runner fails closed rather than guess. |
 
 The batch totals are unchanged, so a summary line still reads `N batch(es), F file(s), K failed`; the
 isolate pass then adds its own line with the real/load-only counts and prints `!!! LOAD-ONLY <file>`
-for every failure that was cleared. A `load-only` verdict does not mean the test is fine — it means
+for every failure that was cleared. A file is only called `load-only` after a second isolated run
+passes: the first alone failure is retried once (`attempts: 2`, `confirmed: false`), and two failures
+in a row keep it `real` (`confirmed: true`). A single loaded run is evidence, not a verdict. A `load-only` verdict does not mean the test is fine — it means
 its assertion budget is too tight for a loaded host, which is a change to make, not a reason to retry
 until green. `--isolate` parses the default reporter, so a forwarded `--test-reporter` is refused
 with a usage error.

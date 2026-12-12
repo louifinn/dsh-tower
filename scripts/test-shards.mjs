@@ -277,15 +277,13 @@ export function parseFailedFiles(output, { knownFiles = [], root = ROOT } = {}) 
     const at = /^\s*test at (.+?):(\d+):(\d+)\s*$/.exec(line)
     if (at) add(at[1])
   }
-  if (found.size === 0) {
-    for (const line of lines) {
-      const spec = /^\s*✖\s+(.+?)(?:\s+\(\d+(?:\.\d+)?(?:ms|s)\))?\s*$/.exec(line)
-      if (spec) add(spec[1])
-      const tapHeader = /^\s*# Subtest: (.+?)\s*$/.exec(line)
-      if (tapHeader && /\.test\.mjs$/.test(tapHeader[1])) add(tapHeader[1])
-      const tapFailure = /^\s*not ok \d+ - (.+?)\s*$/.exec(line)
-      if (tapFailure && /\.test\.mjs$/.test(tapFailure[1])) add(tapFailure[1])
-    }
+  for (const line of lines) {
+    const spec = /^\s*✖\s+(.+?)(?:\s+\(\d+(?:\.\d+)?(?:ms|s)\))?\s*$/.exec(line)
+    if (spec) add(spec[1])
+    const tapHeader = /^\s*# Subtest: (.+?)\s*$/.exec(line)
+    if (tapHeader && /\.test\.mjs$/.test(tapHeader[1])) add(tapHeader[1])
+    const tapFailure = /^\s*not ok \d+ - (.+?)\s*$/.exec(line)
+    if (tapFailure && /\.test\.mjs$/.test(tapFailure[1])) add(tapFailure[1])
   }
   if (known.length === 0) return [...found].sort()
   return known.filter((file) => found.has(file))
@@ -582,6 +580,9 @@ export function buildSummary(result, { isolate = false, size = DEFAULT_BATCH_SIZ
         isolatedCommand: failure.isolatedCommand,
         exitCode: failure.exitCode,
         firstLines: failure.firstLines ?? [],
+        attempts: failure.attempts ?? 1,
+        confirmed: failure.confirmed ?? false,
+        ...(failure.confirmation ? { confirmation: failure.confirmation } : {}),
       })),
       ...(batch.unparsed === true ? { unparsed: true } : {}),
     })),
@@ -592,6 +593,9 @@ export function buildSummary(result, { isolate = false, size = DEFAULT_BATCH_SIZ
       isolatedCommand: failure.isolatedCommand,
       exitCode: failure.exitCode,
       firstLines: failure.firstLines ?? [],
+      attempts: failure.attempts ?? 1,
+      confirmed: failure.confirmed ?? false,
+      ...(failure.confirmation ? { confirmation: failure.confirmation } : {}),
     })),
   }
 }

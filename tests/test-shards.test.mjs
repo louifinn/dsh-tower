@@ -38,6 +38,7 @@ import {
   parseCli,
   parseFailedFiles,
   planBatches,
+  resolveGitDir,
   planShards,
   runShards,
 } from '../scripts/test-shards.mjs'
@@ -253,6 +254,46 @@ test('the parsed spec output names every failed file, including a file that cras
   )
   // No file at all is the caller's signal to fail closed, not a clean batch.
   assert.deepEqual(parseFailedFiles('', { knownFiles: files, root: ROOT }), [])
+})
+
+test('#302 R292: a mixed batch unions the test-at line with the reporter line', () => {
+  // A batch can name one file in a `test at …` line and leave a crash-at-import
+  // file only in the reporter's ✖ line. The old fallback was gated on the primary
+  // parse finding nothing, so that second file stayed unclassified and the batch
+  // exited 0.
+  const files = ['tests/one.test.mjs', 'tests/two.test.mjs', 'tests/three.test.mjs']
+  const output = ['✖ tests/three.test.mjs (4.1ms)', 'test at tests/one.test.mjs:3:1', 'not ok 1 - tests/two.test.mjs'].join('\n')
+  assert.deepEqual(parseFailedFiles(output, { knownFiles: files, root: ROOT }), [
+    'tests/one.test.mjs',
+    'tests/two.test.mjs',
+    'tests/three.test.mjs',
+  ])
+})
+
+test('#302 R292: the summary carries the confirmation evidence, not only the verdict', () => {
+  const failure = {
+    file: 'tests/flaky.test.mjs',
+    verdict: LOAD_ONLY,
+    isolatedDurationMs: 41,
+    isolatedCommand: 'node --test tests/flaky.test.mjs',
+    exitCode: 1,
+    firstLines: ['✖ flaky'],
+    attempts: 2,
+    confirmed: false,
+    confirmation: { exitCode: 0, durationMs: 12 },
+  }
+  const summary = buildSummary(
+    {
+      total: { files: 1, batches: 1, failed: 1 },
+      batches: [{ index: 0, files: ['tests/flaky.test.mjs'], code: 1, ok: false, failures: [] }],
+      isolation: { failures: [failure], real: [], loadOnly: [failure], unparsed: 0 },
+    },
+    { isolate: true },
+  )
+  assert.equal(summary.outcome, 'green-after-isolate')
+  assert.equal(summary.isolated[0].attempts, 2, 'the summary keeps how many samples the verdict took')
+  assert.equal(summary.isolated[0].confirmed, false)
+  assert.deepEqual(summary.isolated[0].confirmation, { exitCode: 0, durationMs: 12 })
 })
 
 test('the classifier calls a loaded-only fixture load-only and a genuinely broken one real', async () => {
@@ -505,12 +546,16 @@ test('the run summary separates green, green-after-isolate and red', async () =>
   assert.equal(buildSummary(plainRed).outcome, 'red')
 })
 
-test('the default summary path is inside the git directory, never the working tree', () => {
+test('the default summary path is the git directory, never the working tree root', () => {
   const summary = defaultSummaryPath(ROOT, new Date('2026-01-02T03:04:05.678Z'))
   assert.match(path.basename(summary), /^test-shards-2026-01-02T03-04-05-678Z\.json$/)
   const directory = path.dirname(summary)
   assert.equal(fs.existsSync(directory), true, 'the git directory must exist for the default destination')
-  assert.equal(directory.startsWith(ROOT + path.sep), false, 'the summary must not land in the working tree')
+  // In a normal checkout the git directory is ROOT/.git and inside the tree; in a
+  // worktree it is outside it. The invariant that holds in both is the destination
+  // itself, not a prefix of ROOT — the old assertion passed in a worktree only.
+  assert.equal(directory, resolveGitDir(ROOT), 'the default destination is the git directory')
+  assert.notEqual(directory, ROOT, 'the summary never lands in the working tree root')
 })
 
 test('main writes the requested summary and reports where it went', async (t) => {
