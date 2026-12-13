@@ -26,6 +26,7 @@ alternatives, Date and Status.
 | [0013](0013-durable-jobs-and-wakeups.md) | Durable jobs and wakeups for long-running tools | 2026-12-11 |
 | [0014](0014-structured-review-findings.md) | Review findings carry ids, and closure is explicit | 2026-12-13 |
 | [0015](0015-child-inbox-note.md) | A child's inbox note rides on its next tool result | 2026-12-13 |
+| [0016](0016-scoped-tool-exposure.md) | On a registry host, exposure is a per-agent scope mask | 2026-12-14 |
 
 ## Template
 
