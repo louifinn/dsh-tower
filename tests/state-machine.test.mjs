@@ -97,7 +97,7 @@ async function mergedMission(tower, repo, title) {
     agentId: 'reviewer-not-in-roster',
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'fixture review',
     actor: { name: 'tower', role: 'tower' },
     breakGlassReason: 'state-machine fixture has no independent reviewer',

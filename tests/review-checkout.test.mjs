@@ -92,7 +92,7 @@ function reviewerInput(overrides = {}) {
     agentId: 'agent-review',
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'reviewed the recorded commit',
     ...overrides,
   }

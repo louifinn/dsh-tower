@@ -644,7 +644,7 @@ async function reviewedMission(prefix) {
     agentId: 'reviewer-not-in-roster',
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'single in-scope file',
     actor: { name: 'tower', role: 'tower' },
     breakGlassReason: 'the cancellation fixture has no independent reviewer',

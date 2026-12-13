@@ -271,16 +271,17 @@ runProperty({
 // ---------------------------------------------------------------------------
 
 runProperty({
-  name: 'merge monotone: a clean review worsened to a p1 status only adds not-clean',
+  name: 'merge monotone: a clean review worsened to an open p1 only adds findings-open',
   arbitrary: cleanMergeEvidenceArb,
   predicate: (evidence) => {
     const before = mergeCodes(evidence)
     const after = mergeCodes({
       ...evidence,
-      review: { ...evidence.review, status: 'p1-2items', findings: ['p1: late finding'] },
+      review: { ...evidence.review, status: 'p1-2items', findings: [{ id: 'F1-1', severity: 'p1', requirement: 'late finding', status: 'open' }] },
     })
     assertMonotone(before, after, 'worsened review status')
-    assert.equal(countCodes(after).get('not-clean'), 1, 'a non-clean review must report not-clean exactly once')
+    assert.equal(countCodes(after).get('findings-open'), 1, 'an open p1 finding must report findings-open exactly once')
+    assert.equal(countCodes(after).get('not-clean') ?? 0, 0, 'the named p1 blocker replaces the generic not-clean blocker')
   },
 })
 
@@ -327,7 +328,7 @@ runProperty({
 // ---------------------------------------------------------------------------
 
 runProperty({
-  name: 'merge stability: review prose and mission fields the gate does not read leave every blocker unchanged',
+  name: 'merge stability: review findings and mission fields the gate does not read leave every blocker unchanged',
   arbitrary: mergeEvidenceArb,
   predicate: (evidence) => {
     const before = mergeCodes(evidence)
@@ -348,7 +349,7 @@ runProperty({
       review: evidence.review
         ? {
             ...evidence.review,
-            findings: [...(evidence.review.findings ?? []), 'unrelated finding'],
+            findings: [...(evidence.review.findings ?? []), { id: 'F1-2', severity: 'p3', requirement: 'unrelated finding', status: 'open' }],
             checks: [...(evidence.review.checks ?? []), 'unrelated check'],
             decision: 'unrelated rewritten decision',
             reviewer: 'someone-else',
@@ -438,7 +439,7 @@ runProperty({
         reviewedCommit: 'a'.repeat(40),
         status: 'clean',
         mergeVerdict: 'merge',
-        findings: ['none'],
+        findings: [],
         checks: [],
         decision: 'frozen monotonicity review',
         reviewer: 'prop-reviewer',

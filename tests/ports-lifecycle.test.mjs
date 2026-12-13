@@ -152,7 +152,7 @@ async function runLifecycle() {
     actor: { role: 'reviewer' },
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'the ports compose without the disk',
     checks: ['in-memory lifecycle'],
   })

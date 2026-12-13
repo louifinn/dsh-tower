@@ -89,6 +89,8 @@ The offline suites are grouped by concern; each file runs as its own process wit
 
 All temporary repositories and state are created under the OS temp directory and cleaned up automatically. Teardown goes through `tests/helpers/cleanup.mjs`: it retries transient `EPERM`/`EBUSY`/`EACCES` failures with bounded backoff, moves the tree to a fresh sibling name after the first one, and refuses any target that is not a strict child of `os.tmpdir()`. Do not delete a test-owned tree directly — Windows can still hold a handle after the test that created it has finished, and a bare recursive delete turns a green suite red at random. The retry path is proven by `tests/cleanup.test.mjs`, including a real Windows handle.
 
+Review fixtures follow `tower_review`'s structured contract (#282): a clean verdict submits `findings: []`, and a p1/p2 submits one `{severity, requirement, file?, line?}` object per finding. Tower assigns the `F<mission>-<n>` id; a later round copies every id still open to close it, so a fixture that submits a follow-up verdict carries the id rather than restating the prose. A fixture that writes state directly, rather than going through `tower_review`, may keep the pre-#282 prose string to prove the store still reads it as `findingsLegacy`; that row is marked as a legacy record in a comment.
+
 ### Windows fallback
 
 Parallel file execution is the default and stays the default: `npm test` runs one process per file, exactly as CI does. The supported constrained-machine fallback is [`npm run test:shards`](#1-offline-suite-run-before-every-change) — the same file set in sequential batches of 25, with every batch reported and a failing batch never skipping the rest. If a batch still fails, `npm run test:shards -- --isolate` re-runs its failed files alone and separates a `real` red from a `load-only` one; `node --test tests/<file>.test.mjs` isolates one file by hand, and `node --test --test-concurrency=1 tests/*.test.mjs` serialises the whole suite to confirm a resource hypothesis. Those are diagnostics, not the fix: a green run that only passes when serialised still has a real teardown or resource problem, so report it instead of weakening the test.
@@ -226,7 +228,9 @@ the new `task_start` / `task_stop` (#268): a second start is refused, pause and 
 running task to `open` in the same state write, `tower_complete` refuses with the new
 `tasks-in-progress` gate blocker while the task runs, and `tower_inspect` derives `execution`.
 `tower_review` refuses non-string `findings` and `decision` and malformed `checks` before storing,
-while stored legacy prose stays readable (#314). A complete preflight appends one `gate.aggregate`
+while stored legacy prose stays readable (#314). 2.10.0 supersedes the `findings` half with the
+structured array (#282): `[]` for a clean verdict, one object per finding, and the old prose is
+readable only as `findingsLegacy`. A complete preflight appends one `gate.aggregate`
 activity row and doctor reports it read-only in one of three states — `passed`, `completed with
 blockers` or `no recorded full gate` — without blocking anything (#294). A zero-exit run that prints
 no runner summary is now `inconclusive`, not passed (#320), and Electron hosts run test children with

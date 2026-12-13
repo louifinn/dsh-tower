@@ -277,7 +277,7 @@ test('missionId detail returns tasks, notes, reviews, findings, completion repor
       missionId: 'M1',
       status: 'clean',
       merge: 'merge',
-      findings: 'none',
+      findings: [],
       decision: 'detail review',
       checks: ['diff'],
       breakGlassReason: 'status fixture has no independent reviewer',

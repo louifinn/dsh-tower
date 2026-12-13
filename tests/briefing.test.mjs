@@ -59,6 +59,8 @@ function fixture(overrides = {}) {
         reviewer: 'reviewer-m1',
         status: 'p1-2items',
         mergeVerdict: 'fix-then-merge',
+        // Legacy record: pre-#282 prose findings still render verbatim, and the
+        // test below asserts that compatibility path.
         findings: 'F1: first issue\nF2: second issue',
         decision: 'needs a fix before merge',
         checks: ['diff'],
@@ -318,6 +320,8 @@ test('briefings truncate long review findings and long reports', () => {
         reviewer: 'reviewer-m1',
         status: 'p1-1items',
         mergeVerdict: 'fix-then-merge',
+        // Legacy record: the truncation test covers the pre-#282 prose branch,
+        // which clips at 1200 characters before joining the briefing.
         findings: longFindings,
         decision: 'long one',
         checks: [],

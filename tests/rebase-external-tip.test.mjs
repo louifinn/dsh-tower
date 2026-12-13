@@ -94,7 +94,7 @@ async function missionFixture(prefix, { reviewed = false } = {}) {
     agentId: 'reviewer-not-in-roster',
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'single in-scope file',
     actor: { name: 'tower', role: 'tower' },
     breakGlassReason: 'rebase external-tip test has no independent reviewer',

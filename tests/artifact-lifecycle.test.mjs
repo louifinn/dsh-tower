@@ -399,7 +399,7 @@ test('an artifact mission has no reviewer: spawn prerequisites and review submis
           agentId: 'reviewer-x',
           status: 'clean',
           merge: 'merge',
-          findings: 'none',
+          findings: [],
           decision: 'should be refused',
           actor: { name: 'tower', role: 'tower' },
           breakGlassReason: 'fixture',

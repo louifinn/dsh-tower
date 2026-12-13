@@ -57,6 +57,8 @@ function validState() {
         mergeVerdict: 'merge',
         reviewedCommit: 'abc',
         at: 2,
+        // Legacy record: a pre-#282 row stores prose findings; the state schema
+        // keeps it readable so an old store still loads.
         findings: 'none',
         checks: [],
         decision: 'ok',
