@@ -4,6 +4,35 @@
 
 ## 未发布（Unreleased）
 
+## 2.11.0（2026-12-14）
+
+### 新增
+
+- **registry host 上按 agent 安装暴露掩码（#329、ADR 0016）**：DSH 0.3.x 用单个参数注册工具、静默丢弃
+  第二个 `{ when }`，ADR 0009 的步时阶梯在那里不再隐藏任何东西（注册与拒绝仍然有效）。Tower 保留原
+  注册不变，把同一个决定改为每个存活 agent 一个 `agent.ctx.tools.restrict({ deny })` 掩码：插件装载时
+  为既有 agent 补装，`agent/created` 时安装，`agent/disposed` 时解除，并挂上插件生命周期的 disposer，
+  使 HMR 重载不会留下旧 gate 继续推导掩码。`deny` 是严格的——该 agent 的角色（#163）与暴露阶梯（#164）
+  不接纳的每个已注册 Tower 工具都在其中，因此 0.3.x 上一个角色不得使用的工具重新从工具列表与 prompt
+  中消失，效果与 0.2.x 相同。
+
+### 变更
+
+- **掩码的重算时机与失败策略**：在提供 `agent.ctx.tools.restrict` 的 host 上，掩码在每次 Tower 工具
+  调用之后（与阶段备忘录重置同一时刻），以及模式切换后的下一个 `agent/pre-step` 重新推导；一次步内
+  的变更可能让该步沿用上一版掩码（ADR 0016 Q1 接受这一点）。空掩码不安装；API 缺失或 `restrict`
+  抛错时一律失败开放（ADR 0009 的策略），该 agent 保持无条件表面。能力按
+  `typeof agent.ctx?.tools?.restrict === 'function'` 检测，从不按版本判断。`{ when }` 条件仍照常传入，
+  因此 0.2.x 的行为不变；本版没有新增配置键，也没有 schema 变化。
+
+### 修复
+
+- **mount 探针在没有 `schemas()` 的 host 上改读 `tools.getAll()`（#330）**：0.3.0-rc.1 移除了根
+  `schemas()`，探针此前因此把一次真实 mount 误报为失败；现在它读取真实表面，`npm run smoke:mount`
+  在 0.3.0-rc.1 上报告 18/18 个 Tower 工具、3 个 skill、4 个 preset、`/tower` 与 1 个 bundle 行，而不是
+  假红。`scripts/mount-smoke/host.json` 的 pin 仍是 `0.2.2-rc.5`，等活体 mission 与 UI 卡片在 0.3.x 上
+  通过后再单独提 pin。
+
 ## 2.10.0（2026-12-13）
 
 ### 新增
