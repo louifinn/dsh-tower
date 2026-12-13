@@ -68,6 +68,26 @@ refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.10.0 → 2.11.0 — patch release, no migration required**: the state schema stays v5, the config
+  surface is unchanged (63 keys in 18 sections), the tool count stays 23 and the host floor stays
+  `0.2.2-rc.5`, so no config or state edit is needed and a state written before 2.11.0 loads without a
+  migration. A restart (or a plugin reinstall) is needed to load the new bundle. Two changes matter on
+  a registry host (DSH 0.3.x):
+  - **Tool exposure is a per-agent mask (#329, ADR 0016).** 0.3.x registers a tool from its single
+    argument and silently drops the second `{ when }` Tower passes, so ADR 0009's step-time ladder
+    stopped hiding anything there while registration and refusal kept working. Tower now keeps the
+    registration and installs the same decision as one `agent.ctx.tools.restrict({ deny })` mask per
+    live agent — for the agents that already exist when the plugin loads, on `agent/created`, and
+    lifted on `agent/disposed` — so a tool a role may not use is absent from its list and from the
+    prompt again. The mask is re-derived after a tower tool call and on the next `agent/pre-step`
+    after a mode toggle; a mid-step change can leave one step on the previous mask. An empty mask
+    installs nothing, the capability is detected rather than version-checked, and every failure
+    leaves the surface open instead of hiding it. On `0.2.2-rc.5` the `{ when }` condition still
+    decides exposure per step exactly as in 2.10.0, so the supported pin is unchanged.
+  - **The mount probe reads the registry surface.** `npm run smoke:mount` reads `tools.getAll()` when
+    the host has no root `schemas()` (PR #330), so it reports the real surface on 0.3.0-rc.1 instead
+    of a false failure. The pin in `scripts/mount-smoke/host.json` stays at `0.2.2-rc.5` until a live
+    mission and a UI card check pass on 0.3.x.
 - **2.9.15 → 2.10.0 — minor release; review findings change shape**: the state schema stays v5, the
   config surface is unchanged (63 keys in 18 sections), the tool count stays 23 and the host floor stays
   `0.2.2-rc.5`, so no config edit is needed and a state written before 2.10.0 loads without a migration.
