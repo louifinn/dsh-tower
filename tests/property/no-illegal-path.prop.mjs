@@ -296,13 +296,24 @@ function applyCommand(command, draft) {
     case 'review': {
       const branch = mission.worktree.branch
       const tip = mission.worktree.baseCommit
-      const verdict = normalizeReviewVerdict({
-        status: command.status,
-        merge: command.merge,
-        findings: command.status === 'clean' ? 'none' : `p1: property finding on ${mission.id}`,
-        decision: 'generated sequence review',
-        checks: ['property'],
-      })
+      const verdict = normalizeReviewVerdict(
+        {
+          status: command.status,
+          merge: command.merge,
+          findings:
+            command.status === 'clean'
+              ? []
+              : [
+                  {
+                    severity: command.status.startsWith('p1') ? 'p1' : 'p2',
+                    requirement: `property finding on ${mission.id}`,
+                  },
+                ],
+          decision: 'generated sequence review',
+          checks: ['property'],
+        },
+        { missionId: mission.id },
+      )
       const admission = reviewAdmission({ mission, reviews: draft.reviews, branch, tip })
       const roundInfo = reviewRound({
         reviews: draft.reviews,
@@ -633,6 +644,8 @@ function frozenState({ status = 'completed', patch = {}, review = null } = {}) {
         reviewedCommit: review.reviewedCommit ?? tip,
         status: review.status,
         mergeVerdict: review.mergeVerdict,
+        // Legacy record: a pre-#282 state fixture stores prose findings; the
+        // store keeps such a row readable.
         findings: review.status === 'clean' ? 'none' : 'p1: frozen finding',
         checks: [],
         decision: 'frozen merge matrix',

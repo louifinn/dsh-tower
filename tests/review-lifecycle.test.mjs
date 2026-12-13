@@ -97,7 +97,7 @@ function routeInput(agentId, overrides = {}) {
     agentId,
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'reviewed the diff',
     ...overrides,
   }
@@ -254,6 +254,8 @@ test('legacy review rows without round or seq cannot produce a NaN round', async
     reviewedCommit: TIP,
     status: 'p1-1items',
     mergeVerdict: 'hold',
+    // Legacy record: a pre-#282 row stores prose findings; the store keeps it
+    // readable and the round accounting must not choke on it.
     findings: 'legacy finding',
     checks: [],
     decision: 'legacy decision',
@@ -314,7 +316,7 @@ test('submission, gate, status and briefing agree on the newest same-round verdi
       routeInput('agent-review-a', {
         status: 'p1-1items',
         merge: 'hold',
-        findings: 'route A found a P1 in src/a.txt',
+        findings: [{ severity: 'p1', file: 'src/a.txt', requirement: 'route A found a P1' }],
         decision: 'route A: hold until fixed',
       }),
     )
@@ -322,8 +324,13 @@ test('submission, gate, status and briefing agree on the newest same-round verdi
     assert.equal(first.round, 1)
     assert.equal(first.missionStatus, 'active')
 
-    // Route B was spawned against the same tip: it appends to round 1.
-    const second = await tower.submitReview(routeInput('agent-review-b'))
+    // Route B was spawned against the same tip: it appends to round 1 and
+    // closes the open finding R1 recorded.
+    const second = await tower.submitReview(
+      routeInput('agent-review-b', {
+        findings: [{ id: 'F1-1', status: 'fixed', note: 'route B verified the fix' }],
+      }),
+    )
     assert.equal(second.appended, true)
     assert.equal(second.round, 1)
     assert.equal(second.review.id, 'R2')
@@ -401,11 +408,15 @@ test('a moved tip is judged against the newest same-round verdict, never the sta
       routeInput('agent-review-a', {
         status: 'p2-1items',
         merge: 'fix-then-merge',
-        findings: 'route A found a P2',
+        findings: [{ severity: 'p2', requirement: 'route A found a P2' }],
         decision: 'route A: fix then merge',
       }),
     )
-    const appended = await tower.submitReview(routeInput('agent-review-b'))
+    const appended = await tower.submitReview(
+      routeInput('agent-review-b', {
+        findings: [{ id: 'F1-1', status: 'fixed', note: 'route B verified the fix' }],
+      }),
+    )
     assert.equal(appended.appended, true)
     assert.equal(appended.round, 1)
 
@@ -491,7 +502,7 @@ test('notes survive their round: a p1 keeps them and the next review appends its
     const first = await tower.submitReview(routeInput('agent-review-a', {
       status: 'p1-1items',
       merge: 'fix-then-merge',
-      findings: 'the copy change is wrong',
+      findings: [{ severity: 'p1', requirement: 'the copy change is wrong' }],
       decision: 'fix the copy, keep the notes',
       notes: ['surface-budget.md:133 still carries the old byte figure'],
     }))
@@ -506,7 +517,10 @@ test('notes survive their round: a p1 keeps them and the next review appends its
     await tower.complete({ missionId: 'M1', agentId: 'agent-worker', report: 'fixed the copy' })
 
     await recordReviewer(tower, wt, branch, 'reviewer-b', 'agent-review-b')
-    const second = await tower.submitReview(routeInput('agent-review-b', { notes: ['one more wording nit'] }))
+    const second = await tower.submitReview(routeInput('agent-review-b', {
+      findings: [{ id: 'F1-1', status: 'fixed', note: 'the copy is fixed' }],
+      notes: ['one more wording nit'],
+    }))
     assert.equal(second.review.round, 2)
     assert.equal(second.review.status, 'clean')
 
@@ -614,7 +628,7 @@ test('fold_notes is tower-only, single-form only, and never claims another missi
       status: 'clean',
       mergeVerdict: 'merge',
       reviewedCommit: seeded.reviews[0].reviewedCommit,
-      findings: 'none',
+      findings: [],
       checks: [],
       decision: 'seeded neighbour',
       reviewer: 'reviewer-z',

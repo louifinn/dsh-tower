@@ -119,7 +119,7 @@ test('role contract: a forged tower_complete call explains the owning role', asy
     // tower_review is not mounted for the tower, but the tower break-glass path
     // stays reachable by direct call and still demands its audit reason.
     await assert.rejects(
-      () => tools.get('tower_review').execute({ repoRoot: repo, missionId: 'M1', status: 'clean', merge: 'merge', findings: 'none', decision: 'ok' }, execFor('tower-agent')),
+      () => tools.get('tower_review').execute({ repoRoot: repo, missionId: 'M1', status: 'clean', merge: 'merge', findings: [], decision: 'ok' }, execFor('tower-agent')),
       (error) => {
         assert.equal(error.code, 'not-authorized')
         assert.match(error.message, /requires a non-empty breakGlassReason/)

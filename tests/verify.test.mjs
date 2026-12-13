@@ -347,9 +347,9 @@ test('a verify runId is citable by tower_complete checks and a bogus one is refu
         missionId: fixture.missionId,
         status: 'clean',
         merge: 'hold',
-        // A clean verdict must say exactly "none" (domain/missions/review.js);
-        // the observable claim lives in the decision and the cited run id.
-        findings: 'none',
+        // A clean verdict carries no findings (#282); the observable claim
+        // lives in the decision and the cited run id.
+        findings: [],
         decision: 'the tests kind reproduces the worker claim, citing the recorded run',
         checks: [runId],
       },

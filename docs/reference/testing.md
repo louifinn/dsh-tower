@@ -160,6 +160,20 @@ assertion, with the diagnosis in the change) or filed with evidence — the asse
 the load it ran under. Retrying until green is not a resolution; `--isolate` shows the same
 real/load-only distinction on demand for a local red.
 
+## Review findings in fixtures
+
+`tower_review` takes structured findings (#282): `findings: []` for a clean verdict, or one
+`{ severity, requirement, file?, line? }` object per p1/p2 finding. Tower assigns each finding an
+`F<mission>-<n>` id, and a later round must carry every id still open to close it, so an offline
+fixture that submits a follow-up verdict copies the id from `tower_inspect` with
+`view: "findings"` instead of restating the finding.
+
+A stored row from before #282 is read as legacy prose (`findingsLegacy` is the projection name used by `tower_inspect`); it is never backfilled with ids
+and never closes or blocks anything. Only a fixture that writes state directly, rather than going
+through `tower_review`, may keep that prose string, and the fixture marks the row as a legacy
+record in a comment. The structured contract and the prose refusal are pinned by
+`tests/review-findings-shape.test.mjs`.
+
 ## Trust boundary
 
 Discovery commands are repository-controlled code. `tests.allowPackageDiscovery:false` disables the

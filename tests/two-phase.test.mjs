@@ -131,7 +131,7 @@ function reviewInput(overrides = {}) {
     actor: { name: 'tower', role: 'tower' },
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'single in-scope file',
     breakGlassReason: 'two-phase test has no independent reviewer',
     ...overrides,

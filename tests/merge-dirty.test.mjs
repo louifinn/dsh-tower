@@ -66,7 +66,7 @@ async function reviewedMission(prefix) {
     agentId: 'reviewer-not-in-roster',
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'single in-scope file',
     actor: { name: 'tower', role: 'tower' },
     breakGlassReason: 'merge dirty test has no independent reviewer',

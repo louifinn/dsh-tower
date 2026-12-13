@@ -144,7 +144,7 @@ test('security: an unregistered caller cannot break-glass a review', async () =>
         missionId,
         status: 'clean',
         merge: 'merge',
-        findings: 'none',
+        findings: [],
         decision: 'self review',
         breakGlassReason: 'forged',
       }, { agent: { id: 'agent-not-in-roster' } }),

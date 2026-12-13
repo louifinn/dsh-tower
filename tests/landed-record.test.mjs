@@ -108,7 +108,7 @@ async function p2MissionThenFix(prefix) {
     agentId: 'agent-review-1',
     status: 'p2-1items',
     merge: 'fix-then-merge',
-    findings: 'src/a.txt:1 names the wrong file',
+    findings: [{ severity: 'p2', file: 'src/a.txt', line: 1, requirement: 'names the wrong file' }],
     decision: 'fix it and merge',
   })
   // The tower resolves the finding itself: the reviewed tip is now behind.

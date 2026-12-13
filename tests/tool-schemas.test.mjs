@@ -247,7 +247,7 @@ test('every tool output satisfies its declared schema across a full mission', as
         missionId,
         status: 'clean',
         merge: 'merge',
-        findings: 'none',
+        findings: [],
         decision: 'schema walk verified',
         checks: ['scope', 'diff'],
       },
@@ -515,20 +515,33 @@ test('tower_review advertises the non-blocking notes channel (#221)', () => {
   assert.equal(mission.required, undefined)
 })
 
-// #314: a verdict's findings is one markdown string, never an array. The
-// description has to say so, because the published contract is the only place
-// a caller can learn the shape before the domain refuses a comma-joined
-// run-on. checks stays the optional array of non-empty strings.
-test('tower_review advertises one markdown findings string and refuses arrays (#314)', () => {
+// #282: a verdict's findings is an array of structured rows, and the prose
+// string is refused. The description has to say so, because the published
+// contract is the only place a caller can learn the shape before the domain
+// refuses a string. checks stays the optional array of non-empty strings.
+test('tower_review advertises a structured findings array and refuses prose (#282)', () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
   const review = tools.get('tower_review').parameters
   const findings = review.properties.findings
-  assert.equal(findings.type, 'string')
-  assert.match(findings.description, /one markdown string/i)
-  assert.match(findings.description, /array is refused/i)
-  assert.match(findings.description, /comma-joined run-on verdict/)
-  assert.match(findings.description, /#314/)
+  assert.equal(findings.type, 'array')
+  assert.equal(findings.items.type, 'object')
+  assert.deepEqual(Object.keys(findings.items.properties).sort(), [
+    'file',
+    'id',
+    'line',
+    'note',
+    'requirement',
+    'severity',
+    'status',
+  ])
+  assert.equal(findings.items.properties.severity.type, 'string')
+  assert.deepEqual(findings.items.properties.severity.enum, ['p1', 'p2', 'p3'])
+  assert.deepEqual(findings.items.properties.status.enum, ['open', 'fixed', 'wontfix'])
+  assert.equal(findings.items.additionalProperties, false)
+  assert.match(findings.description, /\[\] when clean/)
+  assert.match(findings.description, /Tower assigns F<mission>-<n>/)
+  assert.match(findings.description, /prose string is refused/)
   // The refusal is a wording fact only: no second findings field, no new key.
   assert.deepEqual(Object.keys(review.properties).sort(), [
     'breakGlassReason',
