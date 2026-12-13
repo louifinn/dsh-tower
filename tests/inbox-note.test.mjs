@@ -121,7 +121,13 @@ test('a child result carries the note on its next call, not on the first', async
 
     await queue()
 
+    const statePath = path.join(repo, '.git', 'dsh-tower', 'state.json')
+    const activityPath = path.join(repo, '.git', 'dsh-tower', 'activity.jsonl')
+    const revisionBefore = JSON.parse(fs.readFileSync(statePath, 'utf8')).revision
+    const activityBefore = fs.statSync(activityPath).size
     const second = await callTool(tools, 'tower_inspect', { repoRoot: repo, view: 'status' }, childExec)
+    assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).revision, revisionBefore, 'the note wrote no state')
+    assert.equal(fs.statSync(activityPath).size, activityBefore, 'the note wrote no activity row')
     assert.equal(second.inbox.unread, 1)
     assert.equal(second.inbox.latest.length, 1)
     assert.equal(second.inbox.latest[0].from, 'tower')
@@ -172,6 +178,7 @@ test('the note is bounded: three unread stay under 300 bytes and truncate subjec
   const at = 1797000000000
   const state = {
     messages: [
+      { id: 'msg-0', seq: 0, from: 'tower', to: 'worker-1', subject: 'dropped', at: at - 3000, readBy: [] },
       { id: 'msg-1', seq: 1, from: 'tower', to: 'worker-1', subject: 'a', at: at - 2000, readBy: [] },
       { id: 'msg-2', seq: 2, from: 'tower', to: 'worker-1', subject: 'b', at: at - 1000, readBy: [] },
       { id: 'msg-3', seq: 3, from: 'reviewer', to: 'worker-1', subject: 'x'.repeat(200), at, readBy: [] },
@@ -179,12 +186,20 @@ test('the note is bounded: three unread stay under 300 bytes and truncate subjec
     ],
   }
   const note = inboxNoteFor(state, 'worker-1')
-  assert.equal(note.unread, 3, 'a consumed message does not count')
+  assert.equal(note.unread, 4, 'a consumed message does not count')
+  assert.equal(note.latest.length, 3, 'the note names at most three')
+  assert.equal(note.latest.some((entry) => entry.subject === 'dropped'), false, 'the oldest unread message is dropped by the bound')
   assert.deepEqual(note.latest.map((entry) => entry.from), ['reviewer', 'tower', 'tower'], 'newest first')
   assert.equal(note.latest[0].subject.length, 60, 'subjects truncate to 60 characters')
   assert.equal(note.latest[0].at, at)
   const bytes = Buffer.byteLength(JSON.stringify(note))
   assert.ok(bytes < 300, `the three-unread envelope is ${bytes} bytes`)
+})
+
+test('a non-string subject is rendered as text, never dropped', () => {
+  const state = { messages: [{ id: 'msg-1', seq: 1, from: 'tower', to: 'worker-1', subject: 42, at: 10, readBy: [] }] }
+  const note = inboxNoteFor(state, 'worker-1')
+  assert.equal(note.latest[0].subject, '42')
 })
 
 test('a broadcast counts and is marked', () => {
@@ -240,12 +255,19 @@ test('the wrapper returns non-carriers byte-identical and never fails the call',
 
 test('a tower caller is skipped before the state read', async () => {
   const exec = { marker: 'tower-unit' }
+  let loads = 0
   recordInboxCall(exec, {
     actor: { name: 'tower', role: 'tower' },
-    tower: { load() { throw new Error('the tower must not pay a state read for the note') } },
+    tower: {
+      load() {
+        loads += 1
+        throw new Error('the tower must not pay a state read for the note')
+      },
+    },
   })
   const value = await inboxNoteTool({ name: 'tower_probe', async execute() { return { ok: true } } }).execute({}, exec)
   assert.deepEqual(value, { ok: true })
+  assert.equal(loads, 0, 'the role guard skips the read entirely, so deleting it reddens this test')
 })
 
 test('a thrown refusal is rethrown untouched, with no note field', async () => {

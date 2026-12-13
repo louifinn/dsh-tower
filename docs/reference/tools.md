@@ -111,8 +111,9 @@ accepted by the server but are no longer advertised in the tool schemas (#163 Ph
 cost no bytes on every request.
 Outputs use canonical camelCase names.
 
-Every successful result of a call made by a child (a worker, reviewer or survey session) also
-carries an optional `inbox` note while that caller has unread mail:
+Every successful result of a tool registered through the standard path (`define()`) and called by
+a child (a worker, reviewer or survey session) also carries an optional `inbox` note while that
+caller has unread mail (the mode command is registered directly and is not wrapped):
 `{unread, latest: [{from, subject, at, broadcast}]}`. It is read-only — only `tower_inbox` consumes
 mail — lists at most three entries, each subject truncated to 60 characters, never a body, marks a
 message addressed to `all` with `broadcast: true`, and is skipped on `tower_inbox` itself, absent
