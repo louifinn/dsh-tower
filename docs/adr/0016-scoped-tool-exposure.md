@@ -1,8 +1,8 @@
 # ADR 0016: Tool exposure on a registry host is a per-agent restriction
 
 - Date: 2026-12-14
-- Status: Proposed
-- Deciders: Tower owner (grilling pending); proposed after the 0.3.0-rc.1 compatibility probe (#329)
+- Status: Accepted
+- Deciders: Tower owner (accepted 2026-12-14); proposed after the 0.3.0-rc.1 compatibility probe (#329)
 - Ref: #329, #280, #282
 
 ## Context
@@ -48,6 +48,22 @@ components install per-agent masks with `masks.set(agent, agent.ctx.tools.restri
    and keep the unconditional surface.
 5. **Detect the capability, not the version.** Install a mask only when
    `typeof agent.ctx?.tools?.restrict === 'function'`; never branch on a host version string.
+
+### Owner decisions (2026-12-14)
+
+The five questions below were answered by the owner on the draft, all following the recommendation:
+
+1. **Fidelity (Q1).** A per-agent mask that converges on the next fact change is accepted. Exposure
+   stays step-time only on 0.2.x; on 0.3.x a mid-step change may leave one step with the previous
+   mask, and the next recomputation fixes it.
+2. **Denied set (Q2).** Strict: `everyTowerToolName − allowed`. Only the full subtraction reproduces
+   "absent from the list and from the prompt".
+3. **Unscoped surface (Q3).** The L1 ladder keeps deciding what the unscoped layer registers; preset
+   roles get masks on top of it.
+4. **Resume (Q4).** Install masks for `ctx.agents.list()` at subscription time, then follow
+   `agent/created` and `agent/disposed`.
+5. **Release vehicle (Q5).** The mask code ships in 2.11.0 with the pin still at `0.2.2-rc.5`; the pin
+   moves in a follow-up patch once a live mission and a UI card check pass on 0.3.x.
 
 ## Consequences
 
