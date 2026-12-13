@@ -103,6 +103,12 @@ tower_verify({missionId:"M7", checks:[
 别名仍被服务端接受，但不再出现在工具 schema 中（#163 Phase 2），因此不会在每次请求中占用字节。
 输出始终使用规范的 camelCase 字段名。
 
+子会话（worker、reviewer 或 survey）在有未读消息时，其通过标准注册路径（`define()`）注册的工具的每次成功调用结果还会附带一个可选的
+`inbox` 提示：`{unread, latest: [{from, subject, at, broadcast}]}`。它是只读的——只有 `tower_inbox`
+会消费消息——最多列出三条，每条主题截断到 60 个字符，绝不包含正文；发给 `all` 的消息标记为
+`broadcast: true`；`tower_inbox` 自身的结果不带该字段，tower 调用从不携带，被拒绝的调用也从不附加。
+参见 [ADR 0015](../../adr/0015-child-inbox-note.md)。
+
 ## 基线一致性检查
 
 `tower_plan` 与 `tower_spawn` 在检出不是记录的基线时拒绝执行。它们在任何状态写入或启动 agent 之前

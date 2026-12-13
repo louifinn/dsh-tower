@@ -517,6 +517,31 @@ for (const schema of Object.values(SCHEMAS)) {
   schema.properties.timing = timingEnvelopeSchema
 }
 
+// #280: the child inbox note (ADR 0015). A child's successful result may carry
+// this one optional field while the caller has unread mail; it is read-only,
+// bounded to three subjects of at most 60 characters, and `tower_inbox` — the
+// tool that consumes mail — is the one result it is never declared on.
+const inboxNoteSchema = S.obj(
+  {
+    unread: S.int,
+    latest: S.arr(
+      S.obj(
+        {
+          from: S.str,
+          subject: S.str,
+          at: S.int,
+          broadcast: S.bool,
+        },
+        ['from', 'subject', 'at', 'broadcast'],
+      ),
+    ),
+  },
+  ['unread', 'latest'],
+)
+for (const [name, schema] of Object.entries(SCHEMAS)) {
+  if (name !== 'inbox') schema.properties.inbox = inboxNoteSchema
+}
+
 /**
  * @param {any} _args
  * @param {any} value
@@ -530,4 +555,4 @@ function output(schema) {
   return { schema, render: renderValue }
 }
 
-export { S, SCHEMAS, output, timingEnvelopeSchema }
+export { S, SCHEMAS, output, timingEnvelopeSchema, inboxNoteSchema }
