@@ -238,6 +238,7 @@ host/tasks-command.js
 host/tool-capabilities.js
 host/tool-deadline.js
 host/tool-inbox.js
+host/tool-masks.js
 host/tool-observers.js
 host/tool-profiles.js
 host/tool-progress.js

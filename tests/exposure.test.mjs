@@ -314,6 +314,62 @@ test('define() composes the exposure gate with the role contract (#163 × #164)'
   }
 })
 
+test('define() installs a per-agent mask from the same exposure facts (ADR 0016)', async () => {
+  __testResetToolSurface()
+  const installs = []
+  const agent = {
+    id: 'masked',
+    session: { header: {} },
+    ctx: {
+      tools: {
+        restrict(filter) {
+          installs.push(filter)
+          return () => {}
+        },
+      },
+    },
+  }
+  const ctx = {
+    effect(fn) {
+      fn()
+      return () => {}
+    },
+    on() {
+      return () => {}
+    },
+    agents: { list: () => [agent] },
+    tools: {
+      register() {
+        return () => {}
+      },
+    },
+  }
+  const dispose = installExposureGate({
+    modeOn: () => false,
+    presetOf: () => null,
+    stateExists: async () => false,
+  })
+  try {
+    define(ctx, {
+      name: 'tower_probe',
+      description: 'probe',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: { schema: { type: 'object' }, render: () => [] },
+      async execute() {
+        return {}
+      },
+    })
+    // The install is queued; once it drains, the strict deny set is the
+    // complement of what the same `{ when }` facts admit (mode off → the probe
+    // is hidden, and hiding is a mask, not a refusal).
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(installs, [{ deny: ['tower_probe'] }])
+  } finally {
+    dispose()
+    __testResetToolSurface()
+  }
+})
+
 test('define() keeps the wrapper contract: aliases normalize and requiresMissionId still validates', async () => {
   // Regression: the shared execute wrapper must read the definition fields
   // destructured OUT of `rest` (aliases, requiresMissionId, board) from the

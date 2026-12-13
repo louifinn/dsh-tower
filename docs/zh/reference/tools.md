@@ -27,6 +27,25 @@ checkout，因此 worker 不会把 Tower 状态或看板写进自己的 mission 
 而不是 unknown tool。实测 profile：tower 15 个工具 / 26,406 B 输入 schema，worker 6 / 16,764 B，
 reviewer 6 / 8,903 B；基线记录在 `docs/reference/surface-budget.md`。
 
+## 按 agent 的暴露掩码（0.3.x，ADR 0016）
+
+DSH 0.3.x 的 `ctx.tools.register` 只接收工具本身，静默丢弃第二个 `{ when }` 参数，ADR 0009
+的逐步阶梯在那里不再隐藏任何工具。Tower 保持注册不变，把同一决定改成每个在线 agent 一个掩码
+（[ADR 0016](../../adr/0016-scoped-tool-exposure.md)）：
+
+- 在 `agent/created` 时（插件安装时也会对 `ctx.agents.list()` 中现有的每个 agent 执行一次）调用
+  `agent.ctx.tools.restrict({ deny })` 并保留 disposer；`agent/disposed` 时解除；
+- `deny` 是严格的（ADR 0016 Q2）：所有该 agent 的角色（#163）与暴露阶梯（#164）未放行的 Tower
+  工具名，因此被隐藏的工具不会出现在模型列表和提示词里；
+- 每次 Tower 工具调用之后（与 phase 记忆重置同一时刻）重新推导掩码；模式切换后的下一个
+  `agent/pre-step` 也会重新推导。步内变化可能让一步仍用旧掩码，这是 ADR 0016 接受的（Q1）；
+- 只做能力检测，不看版本（`typeof agent.ctx?.tools?.restrict === 'function'`），并且处处失败
+  开放：没有 API 或 `restrict` 抛错时，该 agent 保持无条件表面。没有配置键，也没有 schema 变更。
+
+支持的 pin 仍是 `0.2.2-rc.5`（ADR 0016 Q5）。在该 host 上 `{ when }` 阶梯仍是门禁；只有当作用域
+`restrict` API 存在且接受该 deny 列表时才安装掩码。0.3.0-rc.1 上的 mount 装载 18/18 个 Tower
+工具、3 个 skill、4 个 preset、`/tower` 与 1 个 bundle 行。
+
 ## 默认关闭的子系统
 
 下表的五个组件行在随附的 `cordis.patch.yml` 中带 `disabled: true`。关闭一行只会移除它的工具；

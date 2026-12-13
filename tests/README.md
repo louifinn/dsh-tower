@@ -177,6 +177,34 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.11.0 release evidence (2026-12-14)
+
+2.11.0 is a patch release that restores tool *exposure* on a registry host. DSH 0.3.x registers a
+tool from its single argument and silently drops the second `{ when }` Tower passes, so ADR 0009's
+step-time ladder stopped hiding anything there while registration and refusal kept working. Tower
+keeps the registration and installs the same role × phase decision as one
+`agent.ctx.tools.restrict({ deny })` mask per live agent: installed for the agents present when the
+plugin loads and on `agent/created`, lifted on `agent/disposed`, re-derived after a tower tool call
+and on the next `agent/pre-step` after a mode toggle. The deny set is strict, the capability is
+detected rather than version-checked, an empty mask installs nothing and every failure leaves the
+surface open (#329, ADR 0016). The supported pin is unchanged: on `0.2.2-rc.5` the `{ when }`
+condition still decides exposure step by step. The release also ships the mount-probe fix that
+landed on `main` after 2.10.0: the probe reads `tools.getAll()` when the host has no root
+`schemas()`, so `npm run smoke:mount` reports the real surface on 0.3.0-rc.1 instead of a false
+failure (PR #330). The EN and ZH migration notes state that this is a patch release requiring no
+migration, name both changes and keep the host pin.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own figures: every `tests/*.test.mjs` file for the offline suite (through
+`scripts/test-shards.mjs`; the newest COMPATIBILITY row records its batches, outcome and anything
+re-run by file) and every `tests/property/*.prop.mjs` file for the property tier, plus
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs` and `npm run docs:check`), the
+generated-reference checks, `npm run support:check`, `npm run surface:check`,
+`npm run architecture:check`, the type checks and the real mount smoke. The feature-specific files
+are `tests/tool-masks.test.mjs` and `tests/exposure.test.mjs`. The known skip is still the
+POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. As before, measured totals for this
+release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
 ### 2.10.0 release evidence (2026-12-13)
 
 2.10.0 makes review findings structured and gives a child its own inbox note. `tower_review.findings` is
