@@ -177,6 +177,36 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.10.0 release evidence (2026-12-13)
+
+2.10.0 makes review findings structured and gives a child its own inbox note. `tower_review.findings` is
+now an array of finding objects; Tower assigns each new finding a stable `F<mission>-<n>` id, a later
+round closes it with `status: "fixed"` or `"wontfix"` plus a note, a re-review must mention every
+still-open id of that mission, and a `clean` verdict means every finding is fixed or wontfix. The
+2.9.15 rule that refused a non-string finding is superseded: a prose string is no longer accepted for
+a new round, while the rounds recorded before this release keep their prose and render as legacy that
+closes nothing and blocks nothing (#282, #314, ADR 0014). A `tower_merge` on a tip with an open `p1`
+finding refuses with the named `findings-open` ids, and `tower_inspect({view: "findings", missionId})`
+lists one row per id with the round it opened and the round it closed. Every Tower tool result returned
+to a worker, reviewer or survey through the standard `define()` registration carries an optional
+`inbox` field when that child has unread mail: at most three entries, a 60-character subject, no body,
+read-only, broadcasts marked `broadcast: true` (#280, ADR 0015).
+
+The wave kept the documentation honest as it landed: the EN and ZH migration notes state both contract
+changes and the six advertised `tower_inspect` views; `docs/reference/tools.generated.md` and the
+surface prose were regenerated for the structured inputs; and the shared review fixtures were migrated
+so legacy prose remains only in tests that deliberately read a legacy record.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own counts: every `tests/*.test.mjs` file for the offline suite (through `scripts/test-shards.mjs`;
+the newest COMPATIBILITY row records its batches, outcome and anything re-run by file) and every
+`tests/property/*.prop.mjs` file for the property tier, plus `npm run release:prepublish` (which
+includes `scripts/check-docs.mjs` and `npm run docs:check`), the generated-reference checks,
+`npm run support:check`, `npm run surface:check`, `npm run architecture:check`, the type checks and the
+real mount smoke. The known skip is still the POSIX-only `TMPDIR` guard in
+`tests/live-harness.test.mjs`. As before, measured totals for this release are in the newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md).
+
 ### 2.9.16 release evidence (2026-12-12)
 
 2.9.16 stops the tools that could only answer by timing out, and makes the release lane tell a real red

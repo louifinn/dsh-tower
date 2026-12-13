@@ -68,6 +68,43 @@ refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.9.15 → 2.10.0 — minor release; review findings change shape**: the state schema stays v5, the
+  config surface is unchanged (63 keys in 18 sections), the tool count stays 23 and the host floor stays
+  `0.2.2-rc.5`, so no config edit is needed and a state written before 2.10.0 loads without a migration.
+  The blocker registry gains the new merge blocker below, and a restart (or a plugin reinstall) is
+  needed to load the new bundle. Two caller-visible contract changes and one informational change:
+  - **Review findings are structured (#282, ADR 0014).** `tower_review.findings` is now an array of
+    finding objects instead of a prose string. A new finding is
+    `{ severity: "p1"|"p2"|"p3", requirement: "...", file?, line?, status?: "open" }`; Tower assigns
+    its `id` (`F<mission>-<n>`) on acceptance. Closing a finding means sending the same `id` in a
+    later round with `status: "fixed"`, or `"wontfix"` plus a `note`; a re-review must mention every
+    still-open id of that mission, and omitting one is refused by id without writing a review. A
+    `clean` verdict now means "every finding is fixed or wontfix"; a clean review with `findings: []`
+    replaces the old `"none"` string, and a prose string is refused with `invalid-argument`. The prose
+    rounds recorded before this release (ADR 0014 measured 134 rounds with 56 non-clean findings when it
+    was written) keep their prose and are shown as legacy: they close no finding id and name none, and a
+    later structured round supersedes them. A legacy round that is still the mission's latest non-clean
+    review keeps producing the generic `not-clean` blocker until a structured clean verdict replaces it. `tower_merge` refuses while a `p1` finding is open at the reviewed tip
+    and names the ids. `tower_inspect({ view: "findings", missionId })` shows one row per id with the
+    round it opened and the round it closed.
+  - **A child's inbox note (#280, ADR 0015).** Every Tower tool result returned to a child (worker,
+    reviewer, survey) now carries an optional `inbox` field when that child has unread mail:
+
+    ```json
+    "inbox": { "unread": 2, "latest": [
+      { "from": "tower", "subject": "steer: stop after the current file", "at": 1797120000000,
+        "broadcast": false },
+      { "from": "worker-m12", "subject": "handoff: the diff is on the branch", "at": 1797120030000,
+        "broadcast": false }
+    ] }
+    ```
+
+    At most three entries, subject truncated to 60 characters, never a body. Read-only: only
+    `tower_inbox` consumes mail, so the note never acknowledges on the child's behalf. Broadcasts to
+    `all` count and are marked `broadcast: true`. The tower's own calls never carry it, and neither
+    does a refused call.
+  - **`tower_inspect` advertises six read-only views.** The sixth is `findings`; the description stays
+    inside its 300-character budget and no input field was added, so no caller changes anything.
 - **2.9.15 → 2.9.16 — patch release, no migration required**: the state schema stays v5, the config
   surface is unchanged (63 keys in 18 sections), the tool count stays 23 and the blocker registry stays
   39 codes, so no config or state edit is needed. The state shape does not change, and a state written
