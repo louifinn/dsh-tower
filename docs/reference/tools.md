@@ -111,6 +111,14 @@ accepted by the server but are no longer advertised in the tool schemas (#163 Ph
 cost no bytes on every request.
 Outputs use canonical camelCase names.
 
+Every successful result of a call made by a child (a worker, reviewer or survey session) also
+carries an optional `inbox` note while that caller has unread mail:
+`{unread, latest: [{from, subject, at, broadcast}]}`. It is read-only — only `tower_inbox` consumes
+mail — lists at most three entries, each subject truncated to 60 characters, never a body, marks a
+message addressed to `all` with `broadcast: true`, and is skipped on `tower_inbox` itself, absent
+from every tower call, and never attached to a refused call. See
+[ADR 0015](../adr/0015-child-inbox-note.md).
+
 ## Base consistency check
 
 `tower_plan` and `tower_spawn` refuse to run when the checkout is not the recorded base. Before any

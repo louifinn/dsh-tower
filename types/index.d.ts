@@ -734,6 +734,17 @@ export interface FindingSummary {
   closedAt: number | null
 }
 
+/**
+ * #280: the bounded, read-only note a child's successful Tower result carries
+ * while the caller has unread mail (ADR 0015). `latest` is newest first, at most
+ * three entries, each subject truncated to 60 characters; `broadcast` marks a
+ * message addressed to `all`. Only `tower_inbox` consumes the mail.
+ */
+export interface InboxNote {
+  unread: number
+  latest: Array<{ from: string; subject: string; at: number; broadcast: boolean }>
+}
+
 export interface ToolDefinition {
   name: string
   description: string

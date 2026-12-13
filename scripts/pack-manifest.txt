@@ -84,6 +84,8 @@ docs/adr/0010-tower-ralph-mutual-exclusion.md
 docs/adr/0011-client-budget-covers-logic-not-locale-data.md
 docs/adr/0012-bounded-wait-tool.md
 docs/adr/0013-durable-jobs-and-wakeups.md
+docs/adr/0014-structured-review-findings.md
+docs/adr/0015-child-inbox-note.md
 docs/adr/README.md
 docs/agents/domain.md
 docs/agents/issue-tracker.md
@@ -234,6 +236,7 @@ host/session-tools.js
 host/tasks-command.js
 host/tool-capabilities.js
 host/tool-deadline.js
+host/tool-inbox.js
 host/tool-observers.js
 host/tool-profiles.js
 host/tool-progress.js
