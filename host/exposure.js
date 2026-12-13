@@ -109,7 +109,19 @@ export function exposureWhen(name) {
   // Fail open if the gate is uninstalled while a registration is still live
   // (an HMR edge): exposure only subtracts, so the fallback is the
   // unconditional surface, never a hidden tool.
-  return (context) => (installedGate ? installedGate(name, context) : true)
+  return (context) => evaluateExposure(name, context)
+}
+
+/**
+ * Evaluate the installed gate outside the `{ when }` seam — the per-agent
+ * masks (ADR 0016) read the same facts, so one installation can never drift
+ * from the other. No gate installed is exposed, the unconditional floor.
+ * @param {string} name
+ * @param {{ agent?: any }} context
+ * @returns {boolean | Promise<boolean>}
+ */
+export function evaluateExposure(name, context) {
+  return installedGate ? installedGate(name, context) : true
 }
 
 /** Reset the memoized phase facts (called after every tower tool execution). */

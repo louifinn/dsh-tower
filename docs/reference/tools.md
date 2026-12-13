@@ -27,6 +27,29 @@ actionable `not-authorized` hint naming the role entry (`tower_spawn({role:"work
 tower 15 tools / 26,406 B of input schema, worker 6 / 16,764 B, and reviewer 6 / 8,903 B;
 `docs/reference/surface-budget.md` records the baseline and every change.
 
+## Per-agent exposure masks (0.3.x, ADR 0016)
+
+DSH 0.3.x registers a tool from its single argument and silently drops the second `{ when }`,
+so ADR 0009's step-time ladder no longer hides anything there. Tower keeps the registration
+unchanged and installs the same decision as one mask per live agent instead
+([ADR 0016](../adr/0016-scoped-tool-exposure.md)):
+
+- on `agent/created` — and once for every agent in `ctx.agents.list()` when the plugin installs —
+  Tower calls `agent.ctx.tools.restrict({ deny })` and keeps the disposer; `agent/disposed` lifts it;
+- `deny` is strict (ADR 0016 Q2): every registered tower tool name the agent's role (#163) and the
+  exposure ladder (#164) do not admit, so a hidden tool is absent from the model's list and prompt;
+- the masks are re-derived after every tower tool call (the same moment the phase memo resets) and
+  on the next `agent/pre-step` after a mode toggle; a mid-step change can leave one step on the
+  previous mask, which ADR 0016 accepts (Q1);
+- the capability is detected, never version-checked
+  (`typeof agent.ctx?.tools?.restrict === 'function'`), and every failure fails open: a missing API
+  or a throwing `restrict` leaves that agent on the unconditional surface. No config key and no
+  schema change.
+
+The supported pin stays `0.2.2-rc.5` (ADR 0016 Q5). On that host the `{ when }` ladder is the gate,
+and a mask installs only where the scoped `restrict` API is present and accepts the deny list. A
+0.3.0-rc.1 mount loads 18 of 18 tower tools, 3 skills, 4 presets, `/tower`, and 1 bundle row.
+
 ## Default-off subsystems
 
 The five component rows below ship `disabled: true` in the bundled `cordis.patch.yml`. Closing a
