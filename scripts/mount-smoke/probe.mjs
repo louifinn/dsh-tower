@@ -76,7 +76,13 @@ try {
 
   const tools = ctx.get('tools')
   surface.tools = tools
-    ? await read(() => tools.schemas().map((tool) => tool.name))
+    ? await read(async () => {
+        // 0.3.0 replaced the root `schemas()` list with `getAll(scope)`; the
+        // probe runs on both pins until the compatibility wave lands.
+        if (typeof tools.schemas === 'function') return tools.schemas().map((tool) => tool.name)
+        if (typeof tools.getAll === 'function') return (await tools.getAll()).map((tool) => tool.name)
+        throw new Error('the tools service exposes neither schemas() nor getAll()')
+      })
     : { error: 'the tools service is not mounted' }
 
   const skills = ctx.get('skills')
