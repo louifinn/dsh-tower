@@ -10,10 +10,13 @@ import { latestReview, reviewsForBranch } from '../integration/review.js'
 import { MERGE_VERDICTS, REVIEW_STATUS_RE } from '../mission.js'
 import { isReviewerRole } from '../roles.js'
 import { shapeFor } from '../shapes/index.js'
+import { REVIEW_FINDING_SEVERITIES, REVIEW_FINDING_STATUSES } from '../vocabulary.js'
 
 /** @typedef {import('../../types/index.js').Mission} Mission */
 /** @typedef {import('../../types/index.js').RosterEntry} RosterEntry */
 /** @typedef {import('../../types/index.js').Review} Review */
+/** @typedef {import('../../types/index.js').ReviewFinding} ReviewFinding */
+
 
 export const MAX_REVIEW_ROUNDS = 5
 
@@ -105,36 +108,253 @@ export function normalizeReviewNotes(input) {
   })
 }
 
+/** A review finding id is `F<mission number>-<n>` (#282). */
+const REVIEW_FINDING_ID_RE = /^F(\d+)-(\d+)$/
+
+/** The refusal text names the shape a caller should send instead (#282). */
+const FINDINGS_EXAMPLE =
+  'findings: [{ severity: "p1", file: "tools/review.js", line: 41, requirement: "the refusal names the field" }]'
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, any>}
+ */
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * The number in a mission id (`M12` -> 12); finding ids are namespaced by it.
+ * @param {unknown} missionId
+ * @returns {number}
+ */
+function missionNumber(missionId) {
+  const match = /^M(\d+)$/.exec(String(missionId ?? ''))
+  if (!match) fail(`mission id "${String(missionId)}" has no number; review finding ids are F<mission>-<n> (see #282)`)
+  return Number(match[1])
+}
+
+/**
+ * @param {unknown} finding
+ * @returns {boolean}
+ */
+function isOpenFinding(finding) {
+  return (/** @type {any} */ (finding)?.status ?? 'open') === 'open'
+}
+
+/**
+ * Every structured finding one mission has recorded, with the round that opened
+ * it and the round that closed it (#282). Legacy rows whose `findings` is a
+ * prose string are skipped: they are read through `legacyReviewFindings` and
+ * never close or block anything.
+ * @param {any[] | undefined} reviews
+ * @param {string} missionId
+ * @returns {ReviewFinding[]}
+ */
+export function reviewFindings(reviews, missionId) {
+  /** @type {Map<string, ReviewFinding>} */
+  const rows = new Map()
+  for (const review of Array.isArray(reviews) ? reviews : []) {
+    if (review?.missionId !== missionId || !Array.isArray(review.findings)) continue
+    const round = storedReviewRound(review)
+    for (const finding of review.findings) {
+      if (!isPlainObject(finding) || typeof finding.id !== 'string' || !REVIEW_FINDING_ID_RE.test(finding.id)) continue
+      const previous = rows.get(finding.id)
+      const status = REVIEW_FINDING_STATUSES.includes(finding.status) ? finding.status : 'open'
+      /** @type {any} */
+      const row = {
+        id: finding.id,
+        severity: finding.severity,
+        requirement: finding.requirement,
+        status,
+        ...(finding.file !== undefined ? { file: finding.file } : {}),
+        ...(finding.line !== undefined ? { line: finding.line } : {}),
+        ...(finding.note !== undefined ? { note: finding.note } : {}),
+        openedRound: previous?.openedRound ?? round,
+        closedRound: status === 'open' ? null : previous?.closedRound ?? round,
+      }
+      rows.set(finding.id, row)
+    }
+  }
+  return [...rows.values()]
+}
+
+/**
+ * The prose rounds a mission recorded before findings were structured (#282).
+ * A legacy string is read as `findingsLegacy`: it is shown verbatim, never
+ * backfilled with ids, and never closes or blocks anything.
+ * @param {any[] | undefined} reviews
+ * @param {string} missionId
+ * @returns {Array<{ reviewId?: string, round: number, reviewer?: string, at?: number, text: string }>}
+ */
+export function legacyReviewFindings(reviews, missionId) {
+  return (Array.isArray(reviews) ? reviews : [])
+    .filter((review) => review?.missionId === missionId && typeof review.findings === 'string')
+    .map((review) => ({
+      ...(review.id !== undefined ? { reviewId: review.id } : {}),
+      round: storedReviewRound(review),
+      ...(review.reviewer !== undefined ? { reviewer: review.reviewer } : {}),
+      ...(review.at !== undefined ? { at: review.at } : {}),
+      text: review.findings,
+    }))
+}
+
+/**
+ * Ids of one stored review's findings that are still open, optionally only one
+ * severity (#282). A legacy row has no structured findings, so it names none.
+ * @param {any} review
+ * @param {string} [severity]
+ * @returns {string[]}
+ */
+export function openFindingIds(review, severity) {
+  if (!Array.isArray(review?.findings)) return []
+  return review.findings
+    .filter((finding) => isOpenFinding(finding) && (severity === undefined || finding.severity === severity))
+    .map((finding) => String(finding.id))
+}
+
+/**
+ * Normalize the declared findings array (#282). The reviewer never invents an
+ * id: a new finding omits `id` and Tower assigns the next `F<mission>-<n>`, and
+ * an existing id copies the stored finding so a later round can close it. Prose
+ * is refused at the boundary instead of being stored as a run-on verdict.
+ * @param {unknown} input
+ * @param {{ missionId?: string, reviews?: any[] }} context
+ * @returns {ReviewFinding[]}
+ */
+function normalizeReviewFindings(input, { missionId, reviews }) {
+  if (input === undefined || input === null) {
+    fail(`findings is required: pass an array ([] for a clean verdict, or one object per finding — ${FINDINGS_EXAMPLE}) (see #282)`)
+  }
+  if (!Array.isArray(input)) {
+    fail(
+      `findings must be an array of structured findings; prose is refused because a finding needs an id Tower can track (see #282). Use ${FINDINGS_EXAMPLE}, and [] for a clean verdict`,
+    )
+  }
+  const number = missionNumber(missionId)
+  const known = new Map(reviewFindings(reviews, String(missionId)).map((finding) => [finding.id, finding]))
+  const highest = [...known.keys()].reduce((max, id) => Math.max(max, Number(REVIEW_FINDING_ID_RE.exec(id)?.[2] ?? 0)), 0)
+  let next = highest + 1
+  const seen = new Set()
+  /** @type {ReviewFinding[]} */
+  const findings = []
+  for (const [index, entry] of input.entries()) {
+    const where = `findings[${index}]`
+    if (!isPlainObject(entry)) fail(`${where} must be an object (see #282)`)
+    const allowed = ['id', 'severity', 'file', 'line', 'requirement', 'status', 'note']
+    const unknown = Object.keys(entry).filter((key) => !allowed.includes(key))
+    if (unknown.length > 0) fail(`${where} has unknown field(s) ${unknown.join(', ')}; allowed: ${allowed.join(', ')} (see #282)`)
+
+    const existing = typeof entry.id === 'string' ? known.get(entry.id) : undefined
+    if (entry.id !== undefined) {
+      if (typeof entry.id !== 'string' || !REVIEW_FINDING_ID_RE.test(entry.id)) {
+        fail(`${where}.id must be shaped F${number}-<n> (see #282)`)
+      }
+      const [, idMission] = /** @type {RegExpExecArray} */ (REVIEW_FINDING_ID_RE.exec(entry.id))
+      if (Number(idMission) !== number) fail(`${where}.id "${entry.id}" belongs to another mission; tower-assigned ids look like F${number}-<n> (see #282)`)
+      if (!known.has(entry.id)) {
+        fail(`${where}.id "${entry.id}" was never assigned to mission ${missionId}; copy an open id from the briefing or tower_inspect view "findings" (see #282)`)
+      }
+      if (seen.has(entry.id)) fail(`${where}.id "${entry.id}" appears twice in one verdict (see #282)`)
+      seen.add(entry.id)
+    }
+
+    const status = entry.status ?? existing?.status ?? 'open'
+    if (!REVIEW_FINDING_STATUSES.includes(status)) {
+      fail(`${where}.status must be one of ${REVIEW_FINDING_STATUSES.join('|')} (see #282)`)
+    }
+    if (!existing && status !== 'open') {
+      fail(`${where} is a new finding; it starts open — only an existing id can be closed in a later review (see #282)`)
+    }
+    if (existing && status === 'open' && existing.status !== 'open') {
+      fail(`finding ${existing.id} is already ${existing.status}; reopening it is refused — file a new finding for a new defect (see #282)`)
+    }
+
+    const severity = entry.severity ?? existing?.severity
+    if (!REVIEW_FINDING_SEVERITIES.includes(severity)) {
+      fail(`${where}.severity must be one of ${REVIEW_FINDING_SEVERITIES.join('|')} (see #282)`)
+    }
+    const requirement = entry.requirement ?? existing?.requirement
+    if (typeof requirement !== 'string' || requirement.trim().length === 0) {
+      fail(`${where}.requirement is required: one sentence saying what must be true (see #282)`)
+    }
+    const file = entry.file ?? existing?.file
+    if (file !== undefined && (typeof file !== 'string' || file.trim().length === 0)) {
+      fail(`${where}.file must be a non-empty repository-relative path (see #282)`)
+    }
+    const line = entry.line ?? existing?.line
+    if (line !== undefined && (!Number.isInteger(line) || line < 1)) fail(`${where}.line must be a positive integer (see #282)`)
+    if (line !== undefined && file === undefined) fail(`${where}.line requires ${where}.file (see #282)`)
+    const note = entry.note ?? existing?.note
+    if (note !== undefined && (typeof note !== 'string' || note.trim().length === 0)) {
+      fail(`${where}.note must be a non-empty string (see #282)`)
+    }
+    if (status === 'wontfix' && note === undefined) {
+      fail(`${where} is wontfix; a note is required to say why it will not be fixed (see #282)`)
+    }
+
+    const id = existing ? existing.id : `F${number}-${next++}`
+    findings.push({
+      id,
+      severity,
+      ...(file !== undefined ? { file } : {}),
+      ...(line !== undefined ? { line } : {}),
+      requirement: requirement.trim(),
+      status,
+      ...(note !== undefined ? { note } : {}),
+    })
+  }
+  return findings
+}
+
+/**
+ * Enforce explicit closure (#282): every id still open from an earlier round
+ * must appear in this verdict, a clean verdict carries no open finding, and a
+ * non-clean one carries at least one. The refusal names the ids so the caller
+ * can copy them without guessing.
+ * @param {{ status: string, findings: ReviewFinding[], missionId?: string, reviews?: any[] }} params
+ * @returns {void}
+ */
+function assertReviewFindingsComplete({ status, findings, missionId, reviews }) {
+  const open = reviewFindings(reviews, String(missionId))
+    .filter((finding) => finding.status === 'open')
+    .map((finding) => finding.id)
+  const present = new Set(findings.map((finding) => finding.id))
+  const missing = open.filter((id) => !present.has(id))
+  if (missing.length > 0) {
+    fail(
+      `review must carry every open finding; missing ${missing.join(', ')} — include each id with status "fixed" (or "wontfix" plus a note) (see #282)`,
+    )
+  }
+  if (status === 'clean') {
+    const stillOpen = findings.filter((finding) => finding.status === 'open').map((finding) => finding.id)
+    if (stillOpen.length > 0) {
+      fail(`a clean verdict requires every finding closed; still open: ${stillOpen.join(', ')} (see #282)`)
+    }
+  } else if (!findings.some((finding) => finding.status === 'open')) {
+    fail('a non-clean verdict must carry at least one open finding; use status "clean" when every finding is closed')
+  }
+}
+
 /**
  * Validate the verdict payload fields that are independent of Git.
  *
- * The declared shape is checked before any coercion (#314): an array findings
- * stringified with commas was stored as one run-on verdict, so a value that is
- * not a string is refused instead of stringified. The emptiness rules below
- * are unchanged.
+ * #282: findings are structured and Tower assigns their ids. The prose string
+ * (including the old `"none"` sentinel) is refused with the shape example, and
+ * a verdict that omits a still-open id is refused by name before any write.
  * @param {import('../../types/index.js').ReviewVerdictInput} input
- * @returns {{ status: string, merge: string, findings: string, decision: string, checks: string[], notes?: string[] }}
+ * @param {{ missionId?: string, reviews?: any[] }} [context]
+ * @returns {{ status: string, merge: string, findings: ReviewFinding[], decision: string, checks: string[], notes?: string[] }}
  */
-export function normalizeReviewVerdict(input) {
+export function normalizeReviewVerdict(input, context = {}) {
   if (!REVIEW_STATUS_RE.test(String(input.status ?? ''))) {
     fail('status must be "clean", "p1-Nitems", or "p2-Nitems"')
   }
   if (!MERGE_VERDICTS.includes(input.merge)) {
     fail(`merge verdict must be one of ${MERGE_VERDICTS.join('|')}`)
   }
-  if (input.findings !== undefined && typeof input.findings !== 'string') {
-    fail(
-      'findings must be one markdown string; an array is refused because it would be stored as a comma-joined run-on verdict (see #314)',
-    )
-  }
-  const findings = String(input.findings ?? '').trim()
-  if (!findings) fail('findings text is required; write "none" for a clean verdict')
-  if (input.status === 'clean' && findings.toLowerCase() !== 'none') {
-    fail('a clean verdict requires findings text "none"')
-  }
-  if (input.status !== 'clean' && findings.toLowerCase() === 'none') {
-    fail('a non-clean verdict must describe its findings')
-  }
+  const findings = normalizeReviewFindings(input.findings, context)
+  assertReviewFindingsComplete({ status: input.status, findings, missionId: context.missionId, reviews: context.reviews })
   if (input.decision !== undefined && typeof input.decision !== 'string') {
     fail('decision must be one string; an array is refused because it would be stored as a comma-joined reason (see #314)')
   }
@@ -291,7 +511,7 @@ export function reviewNoteRecords({ notes, seq, round, reviewerName, now }) {
 
 /**
  * Project the persisted review record.
- * @param {{ seq: number, missionId: string, branch: string, tip: string, verdict: { status: string, merge: string, findings: string, checks: string[], decision: string, notes?: string[] }, reviewerName: string, reviewerRole: string, round: number, now: number, breakGlassReason?: string }} params
+ * @param {{ seq: number, missionId: string, branch: string, tip: string, verdict: { status: string, merge: string, findings: ReviewFinding[], checks: string[], decision: string, notes?: string[] }, reviewerName: string, reviewerRole: string, round: number, now: number, breakGlassReason?: string }} params
  * @returns {Review}
  */
 export function reviewRecord({

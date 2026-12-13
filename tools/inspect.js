@@ -1,8 +1,9 @@
-// tower_inspect (#163 Phase 3): one read-only tool with five views.
+// tower_inspect (#163 Phase 3): one read-only tool with six views.
 // Each view keeps its own module and pure projection; this module only routes.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { InspectInput } from '../domain/contracts/tool-inputs/index.js'
+import { legacyReviewFindings, reviewFindings } from '../domain/missions/review.js'
 import { INSPECT_VIEW, INSPECT_VIEWS } from '../domain/vocabulary.js'
 import { runDiffView } from './views/diff.js'
 import { runDoctorView } from './views/doctor.js'
@@ -16,10 +17,40 @@ import { runStatusView } from './views/status.js'
 // activity, so the advertised line names that mode without the whole table.
 // #301: preflight answers partial at its own budget, so the line says so.
 export const INSPECT_DESCRIPTION =
-  'Read-only Tower views: status (dashboard, one mission, or one agent plus activity), roster (live agent activity, or one agent history with agent/tail), diff (mission branch patch), preflight (merge gate; 60s budget, may return partial), doctor (health). Never writes state or git.'
+  'Read-only Tower views: status (dashboard, one mission, or one agent), roster (live activity, or one history), diff (mission patch), preflight (merge gate; 60s budget, may be partial), findings (ids, open and closed), doctor (health). Never writes state or git.'
 
 const AGENT_VIEWS = /** @type {Set<string>} */ (new Set([INSPECT_VIEW.status, INSPECT_VIEW.roster]))
-const MISSION_VIEWS = /** @type {Set<string>} */ (new Set([INSPECT_VIEW.diff, INSPECT_VIEW.preflight]))
+const MISSION_VIEWS = /** @type {Set<string>} */ (
+  new Set([INSPECT_VIEW.diff, INSPECT_VIEW.preflight, INSPECT_VIEW.findings])
+)
+
+/**
+ * #282: the findings projection for one mission. One row per Tower-assigned id
+ * carries the severity, location, the round that opened it and the round that
+ * closed it (null while open); rounds recorded before the structured shape are
+ * returned as `findingsLegacy` prose, never backfilled with ids.
+ * @param {any} args
+ * @param {{ openTower: any }} deps
+ * @returns {Promise<any>}
+ */
+async function runFindingsView(args, deps) {
+  const tower = await deps.openTower(args.repoRoot)
+  const state = await tower.load()
+  const mission = state.missions.find((entry) => entry.id === args.missionId)
+  if (!mission) throw new TowerToolError('invalid-argument', `unknown mission "${args.missionId}"`)
+  const findings = reviewFindings(state.reviews, mission.id)
+  const findingsLegacy = legacyReviewFindings(state.reviews, mission.id)
+  const open = (severity) =>
+    findings.filter((finding) => finding.status === 'open' && finding.severity === severity).map((finding) => finding.id)
+  return {
+    missionId: mission.id,
+    findings,
+    findingsLegacy,
+    open: { p1: open('p1'), p2: open('p2'), p3: open('p3') },
+    total: findings.length,
+    legacyRounds: findingsLegacy.length,
+  }
+}
 
 /**
  * @param {any} ctx
@@ -95,6 +126,7 @@ export function registerInspectTool(ctx, deps) {
       else if (view === INSPECT_VIEW.roster) value = await runRosterView(ctx, args, exec, deps)
       else if (view === INSPECT_VIEW.diff) value = await runDiffView(args, exec, actor, deps)
       else if (view === INSPECT_VIEW.preflight) value = await runPreflightView(ctx, args, exec, deps)
+      else if (view === INSPECT_VIEW.findings) value = await runFindingsView(args, deps)
       else value = await runDoctorView(ctx, args, exec, deps)
       return { ...(value && typeof value === 'object' ? value : {}), view }
     },

@@ -5,6 +5,7 @@ import { blocker as blockerRecord } from './shapes/blockers.js'
 import { EVIDENCE_SOURCE, evidenceEntries, passingDiscovery } from './evidence.js'
 import { dependencySatisfied } from './integration/gate.js'
 import { isReviewExempt, reviewExemptionInvalid, reviewRequired } from './integration/review.js'
+import { openFindingIds } from './missions/review.js'
 
 /** @typedef {import('../types/index.js').Blocker} Blocker */
 /** @typedef {import('../types/index.js').MergeGateOptions} MergeGateOptions */
@@ -342,7 +343,17 @@ export function mergeGateBlockers({
     } else if (requireReview && !exempt) {
       const latest = /** @type {Review} */ (review)
       if (latest.missionId !== mission.id) push('review-mission-mismatch', `latest review belongs to mission ${latest.missionId}`)
-      if (latest.status !== 'clean') push('not-clean', `latest review round ${latest.round} is "${latest.status}"`)
+      // #282: a p1 finding open at the reviewed tip blocks by name, not only
+      // through the non-clean status. p2/p3 keep the #108 not-clean path.
+      const openP1 = openFindingIds(latest, 'p1')
+      if (openP1.length > 0) {
+        push(
+          'findings-open',
+          `latest review round ${latest.round} leaves p1 finding(s) open at ${String(latest.reviewedCommit).slice(0, 7)}: ${openP1.join(', ')}; fix them and record a review that closes each id`,
+        )
+      } else if (latest.status !== 'clean') {
+        push('not-clean', `latest review round ${latest.round} is "${latest.status}"`)
+      }
       if (latest.mergeVerdict === 'hold') {
         push('review-hold', 'latest review recommends hold — a later clean review must supersede it')
       } else if (latest.status === 'clean' && latest.mergeVerdict !== 'merge') {
@@ -468,6 +479,7 @@ const BLOCKER_ACTION = Object.freeze({
   'no-review': RESOLUTION_ACTION.assignReviewer,
   'review-mission-mismatch': RESOLUTION_ACTION.requestCleanReview,
   'not-clean': RESOLUTION_ACTION.requestCleanReview,
+  'findings-open': RESOLUTION_ACTION.requestCleanReview,
   'review-hold': RESOLUTION_ACTION.requestCleanReview,
   'review-not-approved': RESOLUTION_ACTION.requestCleanReview,
   'tip-moved': RESOLUTION_ACTION.reReview,

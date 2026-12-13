@@ -97,6 +97,35 @@ test('worker briefing: prior reviews, findings, completion report and rules are 
   assert.match(text, /Extra tower instructions:\nkeep the diff tiny/)
 })
 
+test('worker briefing: structured findings render id, severity, status and location', () => {
+  const text = workerBriefing(
+    fixture({
+      reviews: [
+        {
+          round: 2,
+          reviewer: 'reviewer-m1',
+          status: 'p1-1items',
+          mergeVerdict: 'fix-then-merge',
+          findings: [
+            {
+              id: 'F1-3',
+              severity: 'p1',
+              file: 'tools/review.js',
+              line: 41,
+              requirement: 'name the open id',
+              status: 'open',
+            },
+            { id: 'F1-2', severity: 'p2', requirement: 'drop the stale count', status: 'wontfix', note: 'documented' },
+          ],
+          decision: 'one open',
+        },
+      ],
+    }),
+  )
+  assert.match(text, /- F1-3 \[p1\/open\] tools\/review\.js:41 name the open id/)
+  assert.match(text, /- F1-2 \[p2\/wontfix\] drop the stale count — documented/)
+})
+
 // #231: the successor must be told, in words, that a predecessor died and left
 // work behind — with the real count, so it can decide what to inspect. The
 // sentence is absent when the predecessor left a clean tree.
@@ -360,7 +389,7 @@ test('missionContext feeds the briefing with the real review and finding history
       agentId: 'reviewer-not-in-roster',
       status: 'clean',
       merge: 'merge',
-      findings: 'none',
+      findings: [],
       decision: 'looks correct',
       checks: ['diff', 'tests'],
       actor: { name: 'tower', role: 'tower' },

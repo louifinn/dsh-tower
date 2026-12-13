@@ -389,6 +389,49 @@ export interface ArchivedMissionRecord extends ArchiveIndexEntry {
   findings: Finding[]
 }
 
+/**
+ * #282: the severity of one structured review finding. p1 blocks the merge by
+ * name until a later review closes it; p2 blocks only through the not-clean
+ * status; p3 is informational.
+ */
+export type ReviewFindingSeverity = 'p1' | 'p2' | 'p3'
+
+/** #282: a finding is closed explicitly as fixed, or as wontfix with a note. */
+export type ReviewFindingStatus = 'open' | 'fixed' | 'wontfix'
+
+/** One stored structured review finding (#282). `id` is Tower-assigned. */
+export interface ReviewFinding {
+  /** `F<mission number>-<n>`, assigned once and never reused. */
+  id: string
+  severity: ReviewFindingSeverity
+  file?: string
+  line?: number
+  /** One sentence saying what must be true for the finding to be closed. */
+  requirement: string
+  status: ReviewFindingStatus
+  /** How it was fixed, or why it will not be (required for `wontfix`). */
+  note?: string
+  /** Round that opened the finding, added by the tower_inspect projection. */
+  openedRound?: number
+  /** Round that closed it, or null while open; projection-only (#282). */
+  closedRound?: number | null
+}
+
+/**
+ * One finding as a reviewer submits it (#282). `id`, `severity` and
+ * `requirement` are optional because a later round may copy an existing id and
+ * only change `status`; the validator inherits the stored row for that id.
+ */
+export interface ReviewFindingInput {
+  id?: string
+  severity?: ReviewFindingSeverity
+  file?: string
+  line?: number
+  requirement?: string
+  status?: ReviewFindingStatus
+  note?: string
+}
+
 export interface Review {
   id?: string
   seq?: number
@@ -399,8 +442,11 @@ export interface Review {
   mergeVerdict: MergeVerdict
   reviewedCommit: string
   at: number
-  /** One markdown string; legacy rows store prose, never a comma-joined run-on (#314). */
-  findings?: string
+  /**
+   * Structured findings (#282). A row written before #282 stores its prose here;
+   * that legacy text is read as `findingsLegacy` and never backfilled with ids.
+   */
+  findings?: ReviewFinding[] | string
   checks?: string[]
   decision?: string
   reviewer?: string
@@ -410,16 +456,17 @@ export interface Review {
 
 /**
  * A verdict as a reviewer submits it, before the domain stores a `Review`
- * (#314). `findings` is one markdown string: `normalizeReviewVerdict` refuses
- * an array rather than stringifying it into a comma-joined run-on, so there is
- * no `unknown` escape hatch here. `status` stays a string because the runtime
+ * (#282). Findings are structured: a new finding omits `id` and Tower assigns
+ * `F<mission>-<n>`; prose (including the old `"none"`) is refused. Every id
+ * still open from an earlier round must be carried and closed, so a clean
+ * verdict has no open finding. `status` stays a string because the runtime
  * accepts any positive item count, while the published `ReviewStatus` union
  * documents the 1..5 range.
  */
 export interface ReviewVerdictInput {
   status: string
   merge: MergeVerdict
-  findings: string
+  findings: ReviewFindingInput[]
   decision: string
   checks?: string[]
   notes?: string[]

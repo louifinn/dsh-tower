@@ -7,6 +7,27 @@ function clip(text, max = 2000) {
 }
 
 /**
+ * #282: render one review row's findings. A structured row names the id,
+ * severity, status, location and requirement; a legacy row's prose is printed
+ * verbatim under the old `findings:` label and is never backfilled with ids.
+ * @param {any} review
+ * @returns {string[]}
+ */
+function reviewFindingLines(review) {
+  if (Array.isArray(review?.findings)) {
+    return review.findings.map((finding) => {
+      const where = finding.file ? `${finding.file}${finding.line !== undefined ? `:${finding.line}` : ''} ` : ''
+      const note = finding.note ? ` — ${finding.note}` : ''
+      return `  - ${finding.id} [${finding.severity}/${finding.status}] ${where}${finding.requirement}${note}`
+    })
+  }
+  if (typeof review?.findings === 'string' && review.findings) {
+    return [`  findings: ${clip(review.findings, 1200).replaceAll('\n', '\n  ')}`]
+  }
+  return []
+}
+
+/**
  * #191: a delegated child has no approval prompt, so an open question must be
  * reported instead of becoming a silent stall. Both briefings carry the same
  * limitation the worker and reviewer protocols state; the tower decides.
@@ -25,7 +46,7 @@ const NO_ASK_RULE =
  * @returns {string}
  */
 function boundedReadRule(missionId) {
-  return `- Read narrowly, never the whole table: tower_inspect({view:"status",missionId:"${missionId}"}) for this mission, limit/offset paging when a listing is unavoidable (the reply's total and nextOffset say what is left), tower_inspect({view:"roster",agent:"<name>",tail:N}) for one agent's recent activity, and tower_inbox for your messages. An unbounded status, roster or doctor dump costs hundreds of KB of context and can end your turn before you report.`
+  return `- Read narrowly, never the whole table: tower_inspect({view:"status",missionId:"${missionId}"}) for this mission, limit/offset paging when a listing is unavoidable (the reply's total and nextOffset say what is left), tower_inspect({view:"roster",agent:"<name>",tail:N}) for one agent's recent activity, tower_inspect({view:"findings",missionId:"${missionId}"}) for finding ids and the rounds that opened and closed them, and tower_inbox for your messages. An unbounded status, roster or doctor dump costs hundreds of KB of context and can end your turn before you report.`
 }
 
 /**
@@ -200,7 +221,7 @@ export function workerBriefing({
     lines.push('Previous review rounds for this branch (newest first) — address every finding:')
     for (const review of reviews) {
       lines.push(`- R${review.round} by ${review.reviewer}: ${review.status} / ${review.mergeVerdict}`)
-      if (review.findings) lines.push(`  findings: ${clip(review.findings, 1200).replaceAll('\n', '\n  ')}`)
+      lines.push(...reviewFindingLines(review))
       if (review.decision) lines.push(`  decision: ${clip(review.decision, 600)}`)
     }
   }
@@ -319,7 +340,7 @@ export function reviewerBriefing({
     lines.push('Prior review rounds for this branch (newest first):')
     for (const review of reviews) {
       lines.push(`- R${review.round} by ${review.reviewer}: ${review.status} / ${review.mergeVerdict}`)
-      if (review.findings) lines.push(`  findings: ${clip(review.findings, 1200).replaceAll('\n', '\n  ')}`)
+      lines.push(...reviewFindingLines(review))
     }
   }
   if (findings.length > 0) {
@@ -342,7 +363,10 @@ export function reviewerBriefing({
   lines.push('- Inspect the diff from the reviewed base to the branch tip and map every task to the diff.')
   lines.push('- Check scope, correctness, tests, and security. Report severity and concrete evidence.')
   lines.push(
-    `- Submit the formal verdict with tower_review({repoRoot:"${repoRoot}",missionId:"${mission.id}",status:"clean",merge:"merge",findings:"none",checks:["..."],decision:"..."}). Use status "p1-Nitems"/"p2-Nitems" and merge "fix-then-merge"/"hold" for problems; a non-clean verdict returns the mission to active.`,
+    `- Submit the formal verdict with tower_review({repoRoot:"${repoRoot}",missionId:"${mission.id}",status:"clean",merge:"merge",findings:[],checks:["..."],decision:"..."}). Use status "p1-Nitems"/"p2-Nitems" and merge "fix-then-merge"/"hold" for problems; a non-clean verdict returns the mission to active.`,
+  )
+  lines.push(
+    '- Findings are structured (#282): omit `id` for a new finding (Tower assigns F<mission>-<n>); copy every id still open from the rounds above and close it with `status:"fixed"` (or `"wontfix"` plus a note) or the verdict is refused by name. A clean verdict requires every finding closed; a p1 finding blocks the merge by id until a later review closes it.',
   )
   lines.push(
     `- File out-of-scope issues with tower_finding({repoRoot:"${repoRoot}",type:"bug",title:"...",summary:"...",details:"...",suggested_fix:"..."}) instead of fixing them.`,

@@ -285,7 +285,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 26395,
+        "value": 26406,
         "decisions": [
           {
             "from": 17008,
@@ -451,6 +451,13 @@
             "date": "2026-12-12",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#268: MissionInput advertises the optional task_start/task_stop fields with their one-task-at-a-time contract and refusal messages (+884 advertised bytes, the same on every profile that mounts tower_mission): profiles.tower.inputBytes becomes 26,395 (was 25,511) and profiles.worker.inputBytes 16,753 (was 15,869). host:active becomes 15 tools / 31,217 B (was 30,333), preset:worker 6 / 18,723 (was 17,839), preset:survey and preset:survey-sandbox 5 / 17,538 each (was 16,654). The reviewer preset does not mount tower_mission and stays 6 / 7,864. No tool, config-key, section or component count moves; the fourth task status rides the existing task array, so the state schema stays v5."
+          },
+          {
+            "from": 26395,
+            "to": 26406,
+            "date": "2026-12-13",
+            "adr": "docs/adr/0014-structured-review-findings.md",
+            "note": "#282/#314: tower_inspect's view enum gains `findings` (the structured-findings projection), so InspectInput grows 11 advertised bytes wherever it is mounted and profiles.tower.inputBytes becomes 26,406 (was 26,395). tower_review is not in the tower profile, so the ReviewInput rewrite does not move this profile; the tool count stays 15."
           }
         ]
       }
@@ -482,7 +489,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 16753,
+        "value": 16764,
         "decisions": [
           {
             "from": 8159,
@@ -610,6 +617,13 @@
             "date": "2026-12-12",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#268: the worker preset mounts tower_mission, whose MissionInput now advertises the optional task_start/task_stop fields (+884 bytes, the same growth the tower profile records). profiles.worker.inputBytes becomes 16,753 (was 15,869). The tool count stays 6 and no other worker schema moves."
+          },
+          {
+            "from": 16753,
+            "to": 16764,
+            "date": "2026-12-13",
+            "adr": "docs/adr/0014-structured-review-findings.md",
+            "note": "#282/#314: the worker preset mounts tower_inspect, whose view enum gains `findings` (+11 advertised bytes). profiles.worker.inputBytes becomes 16,764 (was 16,753). tower_review is not in the worker preset, so the ReviewInput rewrite does not move it; the tool count stays 6."
           }
         ]
       }
@@ -647,7 +661,7 @@
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 7864,
+        "value": 8903,
         "decisions": [
           {
             "from": 5871,
@@ -723,6 +737,13 @@
             "date": "2026-12-12",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#314: ReviewInput's findings description now states the declared shape — one markdown string, an array is refused because it would be stored as a comma-joined run-on verdict — so the one mounted review schema grows by 93 advertised bytes. profiles.reviewer.inputBytes becomes 7,864 (was 7,771). The tool count stays 6 and no other reviewer schema moves."
+          },
+          {
+            "from": 7864,
+            "to": 8903,
+            "date": "2026-12-13",
+            "adr": "docs/adr/0014-structured-review-findings.md",
+            "note": "#282/#314: ReviewInput's `findings` becomes an advertised array of structured finding objects (severity, optional id/file/line, requirement, optional status/note) whose nested object and descriptions grow the one mounted review schema by 1,028 bytes, and InspectInput's view enum gains `findings` (+11). profiles.reviewer.inputBytes becomes 8,903 (was 7,864). The tool count stays 6 and no other reviewer schema moves."
           }
         ]
       }
@@ -741,23 +762,23 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 31223
+        "bytes": 31214
       },
       "preset:worker": {
         "tools": 6,
-        "bytes": 18723
+        "bytes": 18714
       },
       "preset:reviewer": {
         "tools": 6,
-        "bytes": 9820
+        "bytes": 10839
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 17538
+        "bytes": 17529
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 17538
+        "bytes": 17529
       }
     },
     "decisions": [
@@ -905,6 +926,11 @@
         "date": "2026-12-12",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#319: tower_interrupt's description stops calling a not-running agent an idempotent no-op and names the three outcomes — a settled stop (interrupted:true), an unsettled one (pending:true with a receipt), and a catalog-gone row retired in the same call (retired:true). host:active is the only advertised profile that mounts tower_interrupt: it becomes 15 tools / 31,223 B (was 31,217, +6 description bytes). Mode-off, idle, the worker/reviewer/survey presets and every tool count are unchanged; tower_interrupt was already advertised, so no tool row moves."
+      },
+      {
+        "date": "2026-12-13",
+        "adr": "docs/adr/0014-structured-review-findings.md",
+        "note": "#282/#314: ReviewInput advertises the structured findings array and tower_inspect advertises the findings view. Every profile that mounts tower_inspect grows by 11 bytes: host:active becomes 15 tools / 31,214 B (was 31,223), preset:worker 6 / 18,714 (was 18,723), preset:survey and preset:survey-sandbox 5 / 17,529 each (was 17,538). preset:reviewer additionally mounts tower_review, whose ReviewInput grows 1,028 bytes: it becomes 6 / 10,839 (was 9,820). Mode-off and idle mount neither tool and are unchanged; the all-on build surface becomes 42,058 B (was 41,039 B, itself 41,033 after #268 plus #319\u2019s +6 description bytes); tower_inspect's description now names all six views in 260 characters, which is why host:active ends 20 bytes below the first measurement of this change. No tool, config-key, section or component count moves."
       }
     ]
   }
