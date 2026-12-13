@@ -4,6 +4,53 @@
 
 ## 未发布（Unreleased）
 
+## 2.10.0（2026-12-13）
+
+### 新增
+
+- **子会话的收件箱提示（#280）**：经标准注册路径（`define()`）注册的每个 Tower 工具，在子会话（worker、
+  reviewer、survey）成功调用后，若该调用者仍有未读消息，结果会附带一个可选的 `inbox` 字段
+  `{unread, latest: [{from, subject, at, broadcast}]}`。最多三条、主题截断到 60 字符、绝不含正文；
+  发给 `all` 的消息计入并标记 `broadcast: true`；只读——只有 `tower_inbox` 会消费消息；tower 自身的
+  调用、被拒绝的调用，以及 `tower_inbox` 自身的结果都不携带。没有新配置键（ADR 0015）。
+- **评审结论是结构化的（#282）**：`tower_review.findings` 从一段散文变为 finding 对象数组。Tower 在受理时
+  分配 `id`（`F<mission>-<n>`，同一 mission 单调递增、永不复用）；新 finding 只需
+  `{severity: "p1"|"p2"|"p3", requirement, file?, line?, status?: "open"}`。关闭 finding 的唯一方式是在
+  后续轮次里以同一 `id` 交回 `status: "fixed"`，或 `"wontfix"` 加 `note`；作者不能自己关闭。重复的 id、
+  跨 mission 的 id、从未分配过的 id，以及试图重开已关闭的 id，都在写入前被拒，且不改 state、不消耗
+  review 轮次。`tower_inspect({view: "findings", missionId})` 按 id 逐行列出开启与关闭轮次（ADR 0014）。
+
+### 变更
+
+- **重审必须回应每一个仍开启的 finding**：同一 mission 的下一轮评审若漏掉某个仍为 `open` 的 id，会以
+  `invalid-argument` 点名该 id 并拒绝写入（不改 state、不消耗 review 轮次）。
+- **`clean` 的含义收紧**：`clean` 现在等价于“所有 finding 都是 `fixed` 或 `wontfix`”；`findings: []`
+  是合法的 clean（旧的 `"none"` 字符串消失）。非 clean 结论至少携带一个 `open` finding。
+- **2.9.15 的“findings 是字符串”拒收规则被取代**：新结论必须是对象数组；散文、数字或单个对象仍以
+  `invalid-argument` 拒绝。本版之前已存的散文结论按散文只读展示，不会被回填或改写（#314、#282）。
+- **新的合并阻塞项 `findings-open`**：当被评审的 tip 上仍有 `p1` finding 开启时，`tower_merge` 拒绝并在
+  blocker 里点名这些 id；`p2` 维持原有的 `not-clean` 行为。阻塞项注册表从 39 条增至 40 条（32 条 gate、
+  6 条 merge、3 条 rebase）。
+- **`tower_inspect` 广告六个只读视图**：描述从五个视图改为六个（新增 `findings`），改写后的描述为
+  260 字符，仍在 300 字符预算内；`InspectInput.view` 的枚举随之增长，调用方无需改动。
+- **广告表面与生成物按实测重钉**：`ReviewInput` 换成结构化 findings、`InspectInput` 增加第六个视图后，
+  profile 输入字节变为 tower 26,406 B、worker 16,764 B、reviewer 8,903 B；`host:active` 15 个工具 /
+  31,214 B，全开构建 23 个工具 / 42,058 B。`scripts/surface-baseline.json` 为两处形状变化各记一条
+  ADR 0014 决策，`docs/reference/tools.generated.md`、`docs/reference/surface-budget.md` 与 README 的
+  实时计数由生成器重生成。
+- **结构化 findings 的界面展示暂缓**：评审卡片（`ui-bundle/client.cards.js`）仍只为旧的字符串 findings
+  渲染逐行高亮；结构化 finding 的逐行展示留到 2.10.x（F184）。
+
+### 修复
+
+- **干净快照不会再自带 blocker（#282 尾随）**：属性测试的 clean-merge arbitrary 此前会生成一轮
+  `status: "clean"` 却不关闭其 finding 的评审，使 `gate-monotonicity` 的“只新增 findings-open”
+  在快照本就带该 blocker 时通过而什么也没证明；现在该 arbitrary 关闭所有开启行，属性本身也断言基线
+  不含 `findings-open`。
+- **打包清单补全（基线遗漏）**：`scripts/pack-manifest.txt` 补上 `host/tool-inbox.js` 与本版基线新增的
+  两份 ADR（0014、0015）；此前 `pack:check` 在基线上就不成立。`tests/types-surface.test.mjs` 的宿主
+  模块计数随新模块从 42 改为 43。
+
 ## 2.9.16（2026-12-12）
 
 ### 新增
