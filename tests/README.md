@@ -185,7 +185,9 @@ round closes it with `status: "fixed"` or `"wontfix"` plus a note, a re-review m
 still-open id of that mission, and a `clean` verdict means every finding is fixed or wontfix. The
 2.9.15 rule that refused a non-string finding is superseded: a prose string is no longer accepted for
 a new round, while the rounds recorded before this release keep their prose and render as legacy that
-closes nothing and blocks nothing (#282, #314, ADR 0014). A `tower_merge` on a tip with an open `p1`
+closes and names no finding id — a legacy round that is still a mission's latest non-clean review keeps
+producing the generic `not-clean` blocker until a structured clean verdict replaces it (#282, #314,
+ADR 0014). A `tower_merge` on a tip with an open `p1`
 finding refuses with the named `findings-open` ids, and `tower_inspect({view: "findings", missionId})`
 lists one row per id with the round it opened and the round it closed. Every Tower tool result returned
 to a worker, reviewer or survey through the standard `define()` registration carries an optional

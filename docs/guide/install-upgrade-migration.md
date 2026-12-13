@@ -81,8 +81,8 @@ refuses that version as `already-installed`.
     still-open id of that mission, and omitting one is refused by id without writing a review. A
     `clean` verdict now means "every finding is fixed or wontfix"; a clean review with `findings: []`
     replaces the old `"none"` string, and a prose string is refused with `invalid-argument`. The prose
-    rounds recorded before this release (ADR 0014 measured 134 rounds with 56 non-clean findings when it
-    was written) keep their prose and are shown as legacy: they close no finding id and name none, and a
+    rounds recorded before this release (ADR 0014 measured 134 rounds, 56 of whose prose was not
+    `none`, when it was written) keep their prose and are shown as legacy: they close no finding id and name none, and a
     later structured round supersedes them. A legacy round that is still the mission's latest non-clean
     review keeps producing the generic `not-clean` blocker until a structured clean verdict replaces it. `tower_merge` refuses while a `p1` finding is open at the reviewed tip
     and names the ids. `tower_inspect({ view: "findings", missionId })` shows one row per id with the
@@ -92,9 +92,9 @@ refuses that version as `already-installed`.
 
     ```json
     "inbox": { "unread": 2, "latest": [
-      { "from": "tower", "subject": "steer: stop after the current file", "at": 1797120000000,
-        "broadcast": false },
       { "from": "worker-m12", "subject": "handoff: the diff is on the branch", "at": 1797120030000,
+        "broadcast": false },
+      { "from": "tower", "subject": "steer: stop after the current file", "at": 1797120000000,
         "broadcast": false }
     ] }
     ```

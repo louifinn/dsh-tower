@@ -76,7 +76,7 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     `status: "fixed"`，或 `"wontfix"` 加 `note`；重审必须提到该 mission 每一个仍开启的 id，漏掉会以
     id 点名拒绝且不写评审。`clean` 现在等价于“所有 finding 都是 `fixed` 或 `wontfix`”；`findings: []`
     的 clean 评审取代旧的 `"none"` 字符串，散文会以 `invalid-argument` 拒绝。本版之前记录的散文轮次
-    （ADR 0014 定稿时实测 134 轮、其中 56 轮带非 clean 结论）保留散文并按 legacy 展示：它们不关闭任何
+    （ADR 0014 定稿时实测 134 轮，其中 56 轮的散文不是 `none`）保留散文并按 legacy 展示：它们不关闭任何
     finding id、也不点名任何 finding，后续结构化轮次取代它们；若某条 legacy 轮次仍是该 mission 最新的
     非 clean 评审，旧的通用 `not-clean` 阻塞会一直生效，直到结构化 clean 结论取代它。被评审的 tip 上仍有 `p1` finding 开启时
     `tower_merge` 拒绝并点名这些 id。`tower_inspect({ view: "findings", missionId })` 按 id 显示每个
@@ -86,9 +86,9 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
     ```json
     "inbox": { "unread": 2, "latest": [
-      { "from": "tower", "subject": "steer: stop after the current file", "at": 1797120000000,
-        "broadcast": false },
       { "from": "worker-m12", "subject": "handoff: the diff is on the branch", "at": 1797120030000,
+        "broadcast": false },
+      { "from": "tower", "subject": "steer: stop after the current file", "at": 1797120000000,
         "broadcast": false }
     ] }
     ```
