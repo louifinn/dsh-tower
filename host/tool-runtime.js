@@ -20,6 +20,7 @@ import { isTowerRole } from '../domain/vocabulary.js'
 import { resolveToolRepoRoot } from './tool-repo.js'
 import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool-profiles.js'
 import { timedTool } from './tool-timing.js'
+import { inboxNoteTool, readInboxState, recordInboxCall } from './tool-inbox.js'
 import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
 import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
 import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } from './tool-observers.js'
@@ -232,16 +233,15 @@ export const actorFor = resolveActor
  * failing, and `degraded` says so. */
 export async function authorizeCall(name, args, exec) {
   if (name === 'tower_init') {
-    let tower = null
-    try { tower = await openTower(args.repoRoot) } catch { tower = null }
+    const tower = await openTower(args.repoRoot).catch(() => null)
     const actor = tower ? await resolveActor(tower, exec) : anonymousActor(exec)
     await authorize(name, actor, { args, tower })
-    return { actor, degraded: false }
+    return { actor, degraded: false, tower }
   }
   if (isRepositoryOptionalTool(name) && typeof args.repoRoot !== 'string') {
     const actor = anonymousActor(exec)
     await authorize(name, actor, { args, tower: null, repositoryAbsent: true })
-    return { actor, degraded: false }
+    return { actor, degraded: false, tower: null }
   }
   const tower = await openForAuthorization(name, args.repoRoot, openTower)
   let actor
@@ -252,7 +252,7 @@ export async function authorizeCall(name, args, exec) {
     actor = anonymousActor(exec)
   }
   await authorize(name, actor, { args, tower })
-  return { actor, degraded: tower === null }
+  return { actor, degraded: tower === null, tower }
 }
 
 // #230: `tower_mode` is the one tool registered directly by the Host entry
@@ -646,7 +646,7 @@ export function define(ctx, definition) {
   // UNKNOWN_TOOL. No gate installed (tests, embedders) keeps the
   // unconditional registration.
   ctx.effect(() =>
-    ctx.tools.register(timedTool({
+    ctx.tools.register(inboxNoteTool(timedTool({
       ...declared,
       parameters: plainSchema(rest.parameters),
       async execute(args, exec) {
@@ -687,12 +687,13 @@ export function define(ctx, definition) {
               else delete normalized.repoRoot
               // Default-deny authorization runs before any side effect: a denied
               // call must not take the workspace lock, write state, or spawn.
-              const { actor, degraded } = await authorizeCall(rest.name, normalized, exec)
+              const { actor, degraded, tower } = await authorizeCall(rest.name, normalized, exec)
               // #163 Phase 5: a role-owned tool reached from the wrong profile gets
               // the replacement path, not a bare unknown-tool or access denial.
               if (Array.isArray(roles) && !roles.includes(actor?.role) && !(allowTowerExecution === true && isTowerRole(actor?.role))) {
                 throw new TowerToolError('not-authorized', roleDenialHint(rest.name, actor?.role))
               }
+              recordInboxCall(exec, { actor, tower }) // #280: the wrapper outside this frame reads it
               if (!degraded && runtimeState.workspaceHook && typeof normalized.repoRoot === 'string' && rest.name !== 'tower_init') { // F48: only a degraded config-diagnostic open skips the lock
                 await runtimeState.workspaceHook.ensure(normalized.repoRoot, exec, rest.name)
               }
@@ -737,8 +738,7 @@ export function define(ctx, definition) {
           resetExposureMemo()
         }
       },
-    }), admissionFor(rest.name, roles) ?? {}),
-  )
+    }), readInboxState), admissionFor(rest.name, roles) ?? {}))
 }
 
 export function textOf(blocks) {

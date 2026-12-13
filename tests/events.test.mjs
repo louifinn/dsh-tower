@@ -243,7 +243,7 @@ test('a full mission lifecycle emits planned, completed, reviewed, merged and ab
       agentId: 'reviewer-not-in-roster',
       status: 'clean',
       merge: 'merge',
-      findings: 'none',
+      findings: [],
       decision: 'one in-scope file',
       actor: { name: 'tower', role: 'tower' },
       breakGlassReason: 'events test has no independent reviewer',

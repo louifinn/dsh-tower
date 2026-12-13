@@ -8,7 +8,7 @@ import { TASK_STATUSES } from '../missions/lifecycle.js'
 import { ROSTER_INACTIVE_STATES } from '../roster.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
 import { isAcceptanceRecord } from '../shapes/artifact.js'
-import { ATTEMPT_STATES, isTerminalDeathCause } from '../vocabulary.js'
+import { ATTEMPT_STATES, isTerminalDeathCause, REVIEW_FINDING_SEVERITIES, REVIEW_FINDING_STATUSES } from '../vocabulary.js'
 import {
   TURN_OUTCOMES,
   TURN_REASONS,
@@ -516,6 +516,57 @@ export function assertStateSemantics(state, where) {
       }
       if (review.seq !== undefined && (!Number.isInteger(review.seq) || review.seq < 0)) {
         fail(`review ${review.id} has invalid sequence ${review.seq}${where}`)
+      }
+      // #282: `findings` is either the structured array or, for a row written
+      // before structured findings, the legacy prose string. Legacy prose is
+      // read as `findingsLegacy`, never backfilled with ids, and never blocks.
+      if (review.findingsLegacy !== undefined && review.findings !== undefined) {
+        fail(`review ${review.id} carries both findings and findingsLegacy${where}`)
+      }
+      if (review.findingsLegacy !== undefined) {
+        if (typeof review.findingsLegacy !== 'string' || review.findingsLegacy.trim().length === 0) {
+          fail(`review ${review.id} has invalid findingsLegacy prose${where}`)
+        }
+      }
+      if (typeof review.findings === 'string') {
+        if (review.findings.trim().length === 0) fail(`review ${review.id} has empty legacy findings text${where}`)
+      } else if (Array.isArray(review.findings)) {
+        const findingIds = new Set()
+        for (const finding of review.findings) {
+          if (!isPlainObject(finding)) fail(`review ${review.id} has a malformed finding${where}`)
+          const findingId = typeof finding.id === 'string' ? finding.id : ''
+          if (!/^F\d+-\d+$/.test(findingId)) {
+            fail(`review ${review.id} finding id ${String(finding.id)} must be shaped F<mission>-<n>${where}`)
+          }
+          if (findingIds.has(findingId)) fail(`review ${review.id} repeats finding ${findingId}${where}`)
+          findingIds.add(findingId)
+          if (!REVIEW_FINDING_SEVERITIES.includes(finding.severity)) {
+            fail(`review ${review.id} finding ${findingId} has unknown severity ${String(finding.severity)}${where}`)
+          }
+          if (!REVIEW_FINDING_STATUSES.includes(finding.status)) {
+            fail(`review ${review.id} finding ${findingId} has unknown status ${String(finding.status)}${where}`)
+          }
+          if (typeof finding.requirement !== 'string' || finding.requirement.trim().length === 0) {
+            fail(`review ${review.id} finding ${findingId} has no requirement${where}`)
+          }
+          if (finding.file !== undefined && (typeof finding.file !== 'string' || finding.file.trim().length === 0)) {
+            fail(`review ${review.id} finding ${findingId} has an invalid file${where}`)
+          }
+          if (finding.line !== undefined && (!Number.isInteger(finding.line) || finding.line < 1)) {
+            fail(`review ${review.id} finding ${findingId} has invalid line ${String(finding.line)}${where}`)
+          }
+          if (finding.line !== undefined && finding.file === undefined) {
+            fail(`review ${review.id} finding ${findingId} has a line without a file${where}`)
+          }
+          if (finding.note !== undefined && (typeof finding.note !== 'string' || finding.note.trim().length === 0)) {
+            fail(`review ${review.id} finding ${findingId} has an empty note${where}`)
+          }
+          if (finding.status === 'wontfix' && finding.note === undefined) {
+            fail(`review ${review.id} finding ${findingId} is wontfix without a note${where}`)
+          }
+        }
+      } else if (review.findings !== undefined) {
+        fail(`review ${review.id} findings must be an array of structured findings or legacy prose${where}`)
       }
     }
   }

@@ -5,7 +5,7 @@
 [English](../../reference/blockers.md) | **简体中文**
 
 `tower_inspect` 的 `view: "preflight"` 返回 `{ok:false, blockers:[{code, detail}]}`。`tower_merge` 与 `tower_rebase`
-在操作失败时返回相同结构。code 稳定；detail 面向人。下表共定义 39 个稳定 blocker/failure code。
+在操作失败时返回相同结构。code 稳定；detail 面向人。下表共定义 40 个稳定 blocker/failure code。
 
 `survey-stale` 比较特殊：默认只是 `plan`/`preflight` 的稳定警告；当 `gates.requireFreshSurvey` 为 `true` 时才会
 变成合并 blocker。其警告对象带有 `{code, missionId, depId, readCommit, baseCommit, message}`，调用方无需解析散文即可处理。
@@ -13,10 +13,10 @@
 `broad-scope` 只出现在 `tower_plan`：它是一个非阻塞的 `warnings[]` 条目，永远不会成为合并 blocker。
 其警告对象带有 `{code, missionId, missionIds, message}`，调用方无需解析散文即可处理。
 
-下列审查 blocker（`no-review`, `review-mission-mismatch`, `not-clean`, `review-hold`, `review-not-approved`, `tip-moved`, `review-exemption-invalid`）只在 `review.mode` 为 `required`
+下列审查 blocker（`no-review`, `review-mission-mismatch`, `not-clean`, `findings-open`, `review-hold`, `review-not-approved`, `tip-moved`, `review-exemption-invalid`）只在 `review.mode` 为 `required`
 时产生。`off` 或 `optional` 不会产生审查 blocker；`off` 还会移除 `tower_review` 并拒绝 reviewer spawn。
 
-## 门禁 blocker（31 个）
+## 门禁 blocker（32 个）
 
 | Code | 含义 / 下一步 |
 |---|---|
@@ -36,6 +36,7 @@
 | `no-review` | `review.mode:required` 且分支上没有审查：spawn reviewer（或关闭审查门禁）。 |
 | `review-mission-mismatch` | `review.mode:required` 且最新审查属于另一个 mission。 |
 | `not-clean` | `review.mode:required` 且最新审查是 `p1-Nitems`/`p2-Nitems`；需要再来一轮（同一轮的各 route 结论会追加记录，不会让状态反复翻转）。 |
+| `findings-open` | `review.mode:required` 且最新审查在被审查的 tip 上留下一个或多个 p1 finding；detail 会列出这些 id。修复后记录一轮后续审查，用 `status:"fixed"` 逐个关闭（或 `wontfix` 加 note）。 |
 | `review-hold` | `review.mode:required` 且最新审查建议 hold；必须由后续的干净审查取代。 |
 | `review-not-approved` | `review.mode:required` 且最新干净审查给出的是 `fix-then-merge` 或 `hold`；只有 `merge` 才算批准。 |
 | `tip-moved` | `review.mode:required` 且审查之后分支发生变化；重新审查（或使用干净 rebase 的免审豁免）。 |
@@ -77,4 +78,4 @@
 分支已包含在基线中时，`tower_rebase` 返回 `alreadyMerged: true`；此时调用 `tower_merge` 记录这次
 已落地的合并。
 
-稳定的 blocker code 共 39 个（31 个门禁 + 6 个合并失败 + 2 个 rebase 专属；`worker-busy` 与门禁共用）。
+稳定的 blocker code 共 40 个（32 个门禁 + 6 个合并失败 + 2 个 rebase 专属；`worker-busy` 与门禁共用）。

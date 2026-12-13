@@ -90,12 +90,21 @@ export const STATUS_FORMAT = Object.freeze({ json: 'json', markdown: 'markdown' 
 /** @type {readonly string[]} */
 export const STATUS_FORMATS = Object.freeze(Object.values(STATUS_FORMAT))
 
-/** #163 Phase 3: the five read-only views served by `tower_inspect`. */
+/** #282: review findings are structured and closed explicitly. */
+export const REVIEW_FINDING_SEVERITY = Object.freeze({ p1: 'p1', p2: 'p2', p3: 'p3' })
+/** @type {readonly string[]} */
+export const REVIEW_FINDING_SEVERITIES = Object.freeze(Object.values(REVIEW_FINDING_SEVERITY))
+export const REVIEW_FINDING_STATUS = Object.freeze({ open: 'open', fixed: 'fixed', wontfix: 'wontfix' })
+/** @type {readonly string[]} */
+export const REVIEW_FINDING_STATUSES = Object.freeze(Object.values(REVIEW_FINDING_STATUS))
+
+/** #163 Phase 3: the read-only views served by `tower_inspect`. */
 export const INSPECT_VIEW = Object.freeze({
   status: 'status',
   roster: 'roster',
   diff: 'diff',
   preflight: 'preflight',
+  findings: 'findings',
   doctor: 'doctor',
 })
 /** @type {readonly string[]} */

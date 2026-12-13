@@ -84,7 +84,7 @@ function routeInput(agentId, overrides = {}) {
     agentId,
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'reviewed the diff',
     ...overrides,
   }
@@ -101,7 +101,7 @@ test('a later review route records its verdict in the same round while the missi
       routeInput('agent-review-a', {
         status: 'p1-1items',
         merge: 'hold',
-        findings: 'route A found a P1 in src/a.txt',
+        findings: [{ severity: 'p1', requirement: 'route A found a P1 in src/a.txt' }],
         decision: 'route A: hold until fixed',
       }),
     )
@@ -112,7 +112,11 @@ test('a later review route records its verdict in the same round while the missi
 
     // The first non-clean verdict returned the mission to `active`; route B was
     // spawned against the same tip and must still be recorded in round 1.
-    const second = await tower.submitReview(routeInput('agent-review-b'))
+    const second = await tower.submitReview(
+      routeInput('agent-review-b', {
+        findings: [{ id: 'F1-1', status: 'fixed', note: 'the fix matches the requirement' }],
+      }),
+    )
     assert.equal(second.missionStatus, 'active')
     assert.equal(second.round, 1)
     assert.equal(second.appended, true)
@@ -144,7 +148,7 @@ test('a verdict for a tip that moved after the round was reviewed is rejected wi
       routeInput('agent-review-a', {
         status: 'p2-1items',
         merge: 'fix-then-merge',
-        findings: 'route A found a P2',
+        findings: [{ severity: 'p2', requirement: 'route A found a P2' }],
         decision: 'route A: fix then merge',
       }),
     )
@@ -161,7 +165,12 @@ test('a verdict for a tip that moved after the round was reviewed is rejected wi
     await recordReviewer(tower, wt, branch, 'reviewer-b', 'agent-review-b')
 
     await assert.rejects(
-      () => tower.submitReview(routeInput('agent-review-b')),
+      () =>
+        tower.submitReview(
+          routeInput('agent-review-b', {
+            findings: [{ id: 'F1-1', status: 'fixed', note: 'the P2 is fixed' }],
+          }),
+        ),
       (error) => {
         assert.match(error.message, /returned it to active/)
         assert.match(error.message, /reviewed tip moved/)

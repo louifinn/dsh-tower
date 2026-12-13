@@ -4,7 +4,7 @@
 
 `tower_inspect` with `view: "preflight"` returns `{ok:false, blockers:[{code, detail}], warnings:[...]}`. `tower_merge` and `tower_rebase`
 return the same shape for operation failures. Codes are stable; the detail is human-facing. The
-tables below define 39 stable blocker/failure codes.
+tables below define 40 stable blocker/failure codes.
 
 `survey-stale` is special: it is reported as a stable warning in `plan`/`preflight` by default and
 becomes a merge blocker only when `gates.requireFreshSurvey` is `true`. Its warning object carries
@@ -14,11 +14,11 @@ becomes a merge blocker only when `gates.requireFreshSurvey` is `true`. Its warn
 never becomes a merge blocker. Its warning object carries `{code, missionId, missionIds, message}` so
 a caller can act without parsing prose.
 
-The review blockers below (`no-review`, `review-mission-mismatch`, `not-clean`, `review-hold`, `review-not-approved`, `tip-moved`, `review-exemption-invalid`) exist only when `review.mode` is
+The review blockers below (`no-review`, `review-mission-mismatch`, `not-clean`, `findings-open`, `review-hold`, `review-not-approved`, `tip-moved`, `review-exemption-invalid`) exist only when `review.mode` is
 `required`. With `off` or `optional` no review blocker is produced; `off` additionally removes
 `tower_review` and refuses reviewer spawn.
 
-## Gate blockers (31)
+## Gate blockers (32)
 
 | Code | Meaning / next action |
 |---|---|
@@ -38,6 +38,7 @@ The review blockers below (`no-review`, `review-mission-mismatch`, `not-clean`, 
 | `no-review` | `review.mode:required` and no review exists on the branch: spawn a reviewer (or disable the review gate). |
 | `review-mission-mismatch` | `review.mode:required` and the latest review belongs to another mission. |
 | `not-clean` | `review.mode:required` and latest review is `p1-Nitems`/`p2-Nitems`; another round is required. Verdicts from later routes of the same round are appended to it instead of flipping the mission again. |
+| `findings-open` | `review.mode:required` and the latest review leaves one or more p1 findings open at the reviewed tip; the detail names their ids. Fix each one and record a later review that closes every id with `status:"fixed"` (or `wontfix` plus a note). |
 | `review-hold` | `review.mode:required` and latest review recommends hold; a later clean review must supersede it. |
 | `review-not-approved` | `review.mode:required` and latest clean review says `fix-then-merge` or `hold`; only `merge` approves. |
 | `tip-moved` | `review.mode:required` and the branch changed after review; review again (or use a clean rebase waiver). |

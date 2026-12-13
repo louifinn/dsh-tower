@@ -135,6 +135,13 @@ export const cleanMergeEvidenceArb = fc
         reviewedCommit: branchTip,
         status: 'clean',
         mergeVerdict: 'merge',
+        // A clean verdict cannot leave a finding open (#282). The generated
+        // review may be non-clean, so close every row here: otherwise this
+        // "clean" snapshot carries a `findings-open` blocker of its own and
+        // gate-monotonicity's "only adds findings-open" step proves nothing.
+        findings: (review.findings ?? []).map((finding) =>
+          finding.status === 'open' ? { ...finding, status: 'fixed' } : finding,
+        ),
       },
       config: {
         ...config,

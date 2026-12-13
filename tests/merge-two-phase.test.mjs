@@ -118,7 +118,7 @@ async function reviewedMission(prefix, { base = null } = {}) {
     agentId: 'reviewer-not-in-roster',
     status: 'clean',
     merge: 'merge',
-    findings: 'none',
+    findings: [],
     decision: 'single in-scope file',
     actor: { name: 'tower', role: 'tower' },
     breakGlassReason: 'merge two-phase test has no independent reviewer',
@@ -382,7 +382,7 @@ test('#291: a landed branch behind a sibling merge names the record call, not a 
       agentId: 'agent-landed-review',
       status: 'p2-1items',
       merge: 'fix-then-merge',
-      findings: 'src/a.txt:1 names the wrong file',
+      findings: [{ severity: 'p2', file: 'src/a.txt', line: 1, requirement: 'names the wrong file' }],
       decision: 'fix it and merge',
     })
     // The tree merged the reviewed tip by hand before Tower could record it.
@@ -416,7 +416,7 @@ test('#291: a landed branch behind a sibling merge names the record call, not a 
       agentId: 'reviewer-not-in-roster',
       status: 'clean',
       merge: 'merge',
-      findings: 'none',
+      findings: [],
       decision: 'single in-scope file',
       actor: { name: 'tower', role: 'tower' },
       breakGlassReason: 'merge two-phase test has no independent reviewer',
@@ -902,7 +902,7 @@ async function recordableMission(prefix) {
     agentId: 'reviewer-merge-two-phase',
     status: 'p2-1items',
     merge: 'fix-then-merge',
-    findings: 'src/a.txt:1 wording',
+    findings: [{ severity: 'p2', file: 'src/a.txt', line: 1, requirement: 'wording' }],
     decision: 'fix then merge',
   })
   // The tower resolves the finding itself: the reviewed tip falls behind.

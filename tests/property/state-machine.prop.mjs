@@ -623,13 +623,24 @@ class ReviewCommand {
     assert.ok(plan !== null, 'review: run() without an applicable target')
     const missionIndex = real.state.missions.findIndex((mission) => mission.id === plan.missionId)
     assert.ok(missionIndex >= 0, `review ${plan.missionId}: the real state lost the mission`)
-    const verdict = normalizeReviewVerdict({
-      status: this.status,
-      merge: this.merge,
-      findings: this.status === 'clean' ? 'none' : 'p1: one model-based finding',
-      decision: 'model-based property verdict',
-      checks: [],
-    })
+    const verdict = normalizeReviewVerdict(
+      {
+        status: this.status,
+        merge: this.merge,
+        findings:
+          this.status === 'clean'
+            ? []
+            : [
+                {
+                  severity: this.status.startsWith('p1') ? 'p1' : 'p2',
+                  requirement: 'one model-based finding',
+                },
+              ],
+        decision: 'model-based property verdict',
+        checks: [],
+      },
+      { missionId: plan.missionId },
+    )
     /** @type {Record<string, any> | null} */
     let recorded = null
 

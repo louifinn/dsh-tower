@@ -1725,7 +1725,7 @@ test('the #195 affordance wiring is load-bearing (mutated-chunk negative proof)'
 test('toolview cards render review, preflight, merge, roster, complete and blocker shapes', async () => {
   const { react, toolviews } = await components()
   const cases = [
-    ['tower_review', { review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings: 'two problems', decision: 'fix first', checks: ['tests'] }, round: 2, branchTip: 'abcdef1234567' }],
+    ['tower_review', { review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings: [{ id: 'F1-1', severity: 'p1', requirement: 'two problems', status: 'open' }], decision: 'fix first', checks: ['tests'] }, round: 2, branchTip: 'abcdef1234567' }],
     ['tower_inspect', { view: 'preflight', ok: false, blockers: [{ code: 'no-review', detail: 'review missing' }], changedFiles: ['a.js'] }],
     ['tower_merge', { ok: true, mergedCommit: 'abcdef1234567', baseTip: '1234567abcdef', warnings: ['slow hook'] }],
     ['tower_inspect', { view: 'roster', roster: [{ name: 'worker-m1', role: 'worker', missionId: 'M1', activity: 'running' }, { name: 'worker-m2', role: 'worker', missionId: 'M2', activity: 'missing', stale: true }], parentStatus: { s1: 'ok' } }],
@@ -1766,7 +1766,9 @@ test('tool cards and the dock expose labelled, localized status instead of raw e
     )
   const zhT = dictionaryT(zh)
   const reviewPayload = {
-    review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings: 'two problems' },
+    // Legacy record: the card's toned finding row is the pre-#282 prose branch,
+    // which is what the assertion below covers; a structured row has no tone.
+    review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings: 'p1: two problems' },
     round: 2,
     branchTip: 'abcdef1234567',
   }
@@ -2236,7 +2238,7 @@ test('composer dock states are the native StatsPills pill, not a control-shaped 
   assert.ok(dot, 'a non-interactive status is a dot + text, not an icon-button')
 
   const review = {
-    review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings: 'two problems' },
+    review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings: [{ id: 'F1-1', severity: 'p1', requirement: 'two problems', status: 'open' }] },
     round: 2,
     branchTip: 'abcdef1234567',
   }
@@ -2258,7 +2260,7 @@ test('a narrow composer width keeps the dock row on one line (#197)', async () =
   const styles = materialized.get('client.styles.js')
   const long = 'p1 '.repeat(200)
   const review = {
-    review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings: long },
+    review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings: [{ id: 'F1-1', severity: 'p1', requirement: long, status: 'open' }] },
     round: 2,
     branchTip: 'abcdef1234567',
   }

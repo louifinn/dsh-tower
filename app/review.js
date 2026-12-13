@@ -73,7 +73,9 @@ async function prepareReview(tower, input) {
   if (!['completed', 'active'].includes(mission.status)) {
     fail(`mission ${mission.id} is ${mission.status}; only a completed mission can be reviewed`)
   }
-  const verdict = normalizeReviewVerdict(input)
+  // #282: finding ids are Tower-assigned per mission, so the pure validator
+  // needs the mission id and the rounds already recorded for the closure rule.
+  const verdict = normalizeReviewVerdict(input, { missionId: mission.id, reviews: state.reviews })
 
   await tower.assertWorktree(mission.worktree)
   const tip = await reviewCommitFor(tower, { mission, caller, reviewerRole })

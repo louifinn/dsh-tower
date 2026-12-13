@@ -59,6 +59,8 @@ function fixture(overrides = {}) {
         reviewer: 'reviewer-m1',
         status: 'p1-2items',
         mergeVerdict: 'fix-then-merge',
+        // Legacy record: pre-#282 prose findings still render verbatim, and the
+        // test below asserts that compatibility path.
         findings: 'F1: first issue\nF2: second issue',
         decision: 'needs a fix before merge',
         checks: ['diff'],
@@ -95,6 +97,35 @@ test('worker briefing: prior reviews, findings, completion report and rules are 
   assert.ok(text.includes('tower_mission({repoRoot:"'))
   assert.ok(text.includes('tower_complete({repoRoot:"'))
   assert.match(text, /Extra tower instructions:\nkeep the diff tiny/)
+})
+
+test('worker briefing: structured findings render id, severity, status and location', () => {
+  const text = workerBriefing(
+    fixture({
+      reviews: [
+        {
+          round: 2,
+          reviewer: 'reviewer-m1',
+          status: 'p1-1items',
+          mergeVerdict: 'fix-then-merge',
+          findings: [
+            {
+              id: 'F1-3',
+              severity: 'p1',
+              file: 'tools/review.js',
+              line: 41,
+              requirement: 'name the open id',
+              status: 'open',
+            },
+            { id: 'F1-2', severity: 'p2', requirement: 'drop the stale count', status: 'wontfix', note: 'documented' },
+          ],
+          decision: 'one open',
+        },
+      ],
+    }),
+  )
+  assert.match(text, /- F1-3 \[p1\/open\] tools\/review\.js:41 name the open id/)
+  assert.match(text, /- F1-2 \[p2\/wontfix\] drop the stale count — documented/)
 })
 
 // #231: the successor must be told, in words, that a predecessor died and left
@@ -289,6 +320,8 @@ test('briefings truncate long review findings and long reports', () => {
         reviewer: 'reviewer-m1',
         status: 'p1-1items',
         mergeVerdict: 'fix-then-merge',
+        // Legacy record: the truncation test covers the pre-#282 prose branch,
+        // which clips at 1200 characters before joining the briefing.
         findings: longFindings,
         decision: 'long one',
         checks: [],
@@ -360,7 +393,7 @@ test('missionContext feeds the briefing with the real review and finding history
       agentId: 'reviewer-not-in-roster',
       status: 'clean',
       merge: 'merge',
-      findings: 'none',
+      findings: [],
       decision: 'looks correct',
       checks: ['diff', 'tests'],
       actor: { name: 'tower', role: 'tower' },

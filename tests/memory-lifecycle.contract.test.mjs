@@ -263,7 +263,7 @@ async function runScriptedLifecycle() {
       reviewedCommit: tip,
       status: 'clean',
       mergeVerdict: 'merge',
-      findings: 'none',
+      findings: [],
       checks: [],
       decision: 'the doubles satisfy the scripted lifecycle contract',
       reviewer: REVIEWER.name,

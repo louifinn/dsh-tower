@@ -177,6 +177,15 @@ const DEFINITIONS = [
     },
   },
   {
+    code: 'findings-open',
+    kinds: ['gate'],
+    reviewOnly: true,
+    summary: {
+      en: '`review.mode:required` and the latest review leaves one or more p1 findings open at the reviewed tip; the detail names their ids. Fix each one and record a later review that closes every id with `status:"fixed"` (or `wontfix` plus a note).',
+      zh: '`review.mode:required` 且最新审查在被审查的 tip 上留下一个或多个 p1 finding；detail 会列出这些 id。修复后记录一轮后续审查，用 `status:"fixed"` 逐个关闭（或 `wontfix` 加 note）。',
+    },
+  },
+  {
     code: 'review-hold',
     kinds: ['gate'],
     reviewOnly: true,

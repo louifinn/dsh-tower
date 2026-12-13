@@ -257,7 +257,7 @@ test('regression: gates.requireChecks blocks a completion without evidence', asy
         missionId,
         status: 'clean',
         merge: 'merge',
-        findings: 'none',
+        findings: [],
         decision: 'ok',
         breakGlassReason: 'regression test has no independent reviewer',
       },

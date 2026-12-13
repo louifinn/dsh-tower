@@ -592,12 +592,16 @@ test('review policy resolves actors, verdicts, rounds, and outcome', () => {
     /only an assigned reviewer/,
   )
 
-  const verdict = normalizeReviewVerdict({ status: 'clean', merge: 'merge', findings: 'none', decision: 'verified', checks: ['c'] })
-  assert.deepEqual(verdict, { status: 'clean', merge: 'merge', findings: 'none', decision: 'verified', checks: ['c'] })
-  assert.throws(() => normalizeReviewVerdict({ status: 'nope', merge: 'merge', findings: 'x', decision: 'd' }), /status must be/)
-  assert.throws(() => normalizeReviewVerdict({ status: 'clean', merge: 'merge', findings: 'x', decision: 'd' }), /findings text "none"/)
-  assert.throws(() => normalizeReviewVerdict({ status: 'p1-1items', merge: 'merge', findings: 'none', decision: 'd' }), /must describe its findings/)
-  assert.throws(() => normalizeReviewVerdict({ status: 'clean', merge: 'hold', findings: 'none', decision: '' }), /decision/)
+  const context = { missionId: 'M1', reviews: [] }
+  const verdict = normalizeReviewVerdict({ status: 'clean', merge: 'merge', findings: [], decision: 'verified', checks: ['c'] }, context)
+  assert.deepEqual(verdict, { status: 'clean', merge: 'merge', findings: [], decision: 'verified', checks: ['c'] })
+  assert.throws(() => normalizeReviewVerdict({ status: 'nope', merge: 'merge', findings: [], decision: 'd' }, context), /status must be/)
+  assert.throws(
+    () => normalizeReviewVerdict({ status: 'clean', merge: 'merge', findings: 'x', decision: 'd' }, context),
+    /findings must be an array of structured findings/,
+  )
+  assert.throws(() => normalizeReviewVerdict({ status: 'p1-1items', merge: 'merge', findings: [], decision: 'd' }, context), /at least one open finding/)
+  assert.throws(() => normalizeReviewVerdict({ status: 'clean', merge: 'hold', findings: [], decision: '' }, context), /decision/)
 
   const rounds = reviewRound({
     reviews: [
@@ -664,7 +668,7 @@ test('review record projection keeps the persisted shape', () => {
     missionId: 'M1',
     branch: 'b',
     tip: 'abc',
-    verdict: { status: 'clean', merge: 'merge', findings: 'none', checks: ['c'], decision: 'ok' },
+    verdict: { status: 'clean', merge: 'merge', findings: [], checks: ['c'], decision: 'ok' },
     reviewerName: 'tower',
     reviewerRole: 'tower',
     round: 2,
@@ -679,7 +683,7 @@ test('review record projection keeps the persisted shape', () => {
     missionId: 'M1',
     branch: 'b',
     tip: 'abc',
-    verdict: { status: 'clean', merge: 'merge', findings: 'none', checks: [], decision: 'ok' },
+    verdict: { status: 'clean', merge: 'merge', findings: [], checks: [], decision: 'ok' },
     reviewerName: 'rev',
     reviewerRole: 'reviewer',
     round: 3,

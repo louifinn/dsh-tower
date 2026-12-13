@@ -66,6 +66,38 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.9.15 → 2.10.0 —— 小版本，评审结论改变形状**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
+  section），工具数仍为 23，Host 下限仍是 `0.2.2-rc.5`，因此不需要任何配置迁移，2.10.0 之前写下的状态
+  可直接加载、无需迁移。阻塞项注册表新增下面的合并阻塞项，需要重启（或重装插件）才能加载新 bundle。
+  两处调用方可见的契约变化与一处信息性变化：
+  - **评审结论是结构化的（#282、ADR 0014）。** `tower_review.findings` 从一段散文变为 finding 对象
+    数组。新 finding 为 `{ severity: "p1"|"p2"|"p3", requirement: "...", file?, line?, status?: "open" }`；
+    Tower 受理时分配 `id`（`F<mission>-<n>`）。关闭 finding 意味着在后续轮次以同一 `id` 交回
+    `status: "fixed"`，或 `"wontfix"` 加 `note`；重审必须提到该 mission 每一个仍开启的 id，漏掉会以
+    id 点名拒绝且不写评审。`clean` 现在等价于“所有 finding 都是 `fixed` 或 `wontfix`”；`findings: []`
+    的 clean 评审取代旧的 `"none"` 字符串，散文会以 `invalid-argument` 拒绝。本版之前记录的散文轮次
+    （ADR 0014 定稿时实测 134 轮，其中 56 轮的散文不是 `none`）保留散文并按 legacy 展示：它们不关闭任何
+    finding id、也不点名任何 finding，后续结构化轮次取代它们；若某条 legacy 轮次仍是该 mission 最新的
+    非 clean 评审，旧的通用 `not-clean` 阻塞会一直生效，直到结构化 clean 结论取代它。被评审的 tip 上仍有 `p1` finding 开启时
+    `tower_merge` 拒绝并点名这些 id。`tower_inspect({ view: "findings", missionId })` 按 id 显示每个
+    finding 开启与关闭的轮次。
+  - **子会话的收件箱提示（#280、ADR 0015）。** 返回给子会话（worker、reviewer、survey）的每个 Tower
+    工具结果，在该子会话有未读消息时附带一个可选的 `inbox` 字段：
+
+    ```json
+    "inbox": { "unread": 2, "latest": [
+      { "from": "worker-m12", "subject": "handoff: the diff is on the branch", "at": 1797120030000,
+        "broadcast": false },
+      { "from": "tower", "subject": "steer: stop after the current file", "at": 1797120000000,
+        "broadcast": false }
+    ] }
+    ```
+
+    最多三条、主题截断到 60 字符、绝不含正文。只读：只有 `tower_inbox` 会消费消息，因此该提示绝不
+    替子会话确认已读。发给 `all` 的消息计入并标记 `broadcast: true`。tower 自身的调用不携带它，被拒绝
+    的调用也不携带。
+  - **`tower_inspect` 广告六个只读视图。** 第六个是 `findings`；描述仍在 300 字符预算内，没有新增输入
+    字段，因此调用方不需要任何改动。
 - **2.9.15 → 2.9.16 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   工具数仍为 23，阻塞项注册表仍为 39 条，因此不需要任何配置或状态迁移。state 形状没有变化，2.9.16 之前
   写下的状态可直接加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，需要重启（或重装插件）才能加载新 bundle。

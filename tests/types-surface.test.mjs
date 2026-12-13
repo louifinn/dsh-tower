@@ -112,8 +112,9 @@ test('types coverage: every root entry point and host module is in the shipped r
   // #271: host/tool-timing.js (the opt-in per-call timing envelope).
   // #245/#246: host/tool-deadline.js (declared per-tool deadlines and the
   // signal-aware cancellation helpers). #309: host/tool-progress.js (the roster
-  // progress sampler behind the stalled verdict).
-  assert.equal(hostModules.length, 42)
+  // progress sampler behind the stalled verdict). #280: host/tool-inbox.js (the
+  // child inbox note wrapper).
+  assert.equal(hostModules.length, 43)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 
