@@ -8,7 +8,8 @@
 import { Tower } from '../app/tower.js'
 import { TowerToolError, classifyError } from '../domain/errors.js'
 import { DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS } from '../domain/config/schema.js'
-import { exposureWhen, resetExposureMemo } from './exposure.js'
+import { evaluateExposure, exposureWhen, resetExposureMemo } from './exposure.js'
+import { ensureToolMasks } from './tool-masks.js'
 import {
   allowsAnonymous,
   openForAuthorization,
@@ -639,12 +640,11 @@ export function define(ctx, definition) {
   // policy can never cut a call short before its own window closes, and the
   // surface walk fails on any registered tool that has no declaration.
   const declared = declareToolDeadline(rest)
-  // #164: when the host entry installed the exposure gate, every registration
-  // carries the step-time condition, composed with the #163 role contract. The
-  // set that built request N is the set that validates calls in N (the host
-  // resolves `when` once per model step); a hidden tool resolves as
-  // UNKNOWN_TOOL. No gate installed (tests, embedders) keeps the
-  // unconditional registration.
+  // #164: host-resolved step condition + #163 role contract; hidden means
+  // UNKNOWN_TOOL, and no gate keeps the unconditional registration. #329: the
+  // same facts become one per-agent mask (ADR 0016) when `agent.ctx.tools`
+  // exposes `restrict`; installed once per context.
+  const masks = ensureToolMasks(ctx, { names: definedToolNames, gate: evaluateExposure, roleAllowed: roleAllowsTool })
   ctx.effect(() =>
     ctx.tools.register(inboxNoteTool(timedTool({
       ...declared,
@@ -732,10 +732,10 @@ export function define(ctx, definition) {
           }
           return value
         } finally {
-          // #164: the phase facts are memoized per agent until the next tower
-          // tool call; tower_init/tower_teardown are the state-existence
-          // transitions and both run through here.
+          // #164/#329: phase facts and per-agent masks derive from facts this
+          // call may have changed (state existence); tower_init/teardown land here.
           resetExposureMemo()
+          masks.refresh().catch(() => {})
         }
       },
     }), readInboxState), admissionFor(rest.name, roles) ?? {}))
