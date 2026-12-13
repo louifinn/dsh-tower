@@ -9,6 +9,8 @@ import {
   MISSION_KINDS,
   MISSION_STATUSES,
   PAUSE_CAUSES,
+  REVIEW_FINDING_SEVERITIES,
+  REVIEW_FINDING_STATUSES,
   REVIEW_POLICIES,
   STATUS_FORMATS,
 } from '../../vocabulary.js'
@@ -152,13 +154,41 @@ export const CompleteInput = Type.Object({
   ),
 }, { additionalProperties: false })
 
+// #282: one finding row. `id` is Tower's, never the reviewer's: a new finding
+// omits it and a later round copies it to close the same finding.
+const ReviewFindingInput = Type.Object({
+  id: Type.Optional(
+    Type.String({
+      description:
+        'A finding id still open from a prior round (F<mission>-<n>). Omit it for a new finding; Tower assigns the next id (#282).',
+    }),
+  ),
+  severity: Type.Optional(
+    enumOf(REVIEW_FINDING_SEVERITIES, {
+      description: 'p1 blocks the merge until a later review closes it; p2 blocks on the not-clean path; p3 is informational.',
+    }),
+  ),
+  file: Type.Optional(Type.String({ description: 'Repository-relative path the finding is about.' })),
+  line: Type.Optional(Type.Integer({ minimum: 1, description: 'Line in that file; requires file.' })),
+  requirement: Type.Optional(
+    Type.String({ description: 'One sentence saying what must be true for the finding to be closed.' }),
+  ),
+  status: Type.Optional(
+    enumOf(REVIEW_FINDING_STATUSES, {
+      description:
+        'open (default) | fixed | wontfix. A later round must carry every id still open and close it; wontfix needs a note (#282).',
+    }),
+  ),
+  note: Type.Optional(Type.String({ description: 'How it was fixed, or why it will not be: required for wontfix.' })),
+}, { additionalProperties: false })
+
 export const ReviewInput = Type.Object({
   missionId: Type.Optional(Type.String({ description: 'Mission id, e.g. M1 (canonical; alias: id).' })),
   status: Type.String({ description: 'Verdict: "clean", or "p1-Nitems" / "p2-Nitems" with the number of findings at that priority.' }),
   merge: enumOf(MERGE_VERDICTS, { description: 'Merge recommendation for the tower.' }),
-  findings: Type.String({
+  findings: Type.Array(ReviewFindingInput, {
     description:
-      'One markdown string of full findings text; write "none" when clean. An array is refused: it would be stored as a comma-joined run-on verdict (#314).',
+      'Structured findings; [] when clean. New findings omit id (Tower assigns F<mission>-<n>); a later round copies every id still open and closes it (#282). A prose string is refused.',
   }),
   checks: Type.Optional(Type.Array(Type.String(), { description: 'Checklist items you verified.' })),
   notes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 400 }), {

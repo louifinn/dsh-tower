@@ -407,7 +407,7 @@ test('per-profile byte baseline: measurement is deterministic and the gate catch
   // fields (+884), so the active rung is 31,217 B; #319 then rewrites
   // tower_interrupt's description (+6) and the rung is 31,223 B. Every growth
   // carries a dated ADR 0004 decision in scripts/surface-baseline.json.
-  assert.deepEqual(first['host:active'], { tools: 15, bytes: 31223 })
+  assert.deepEqual(first['host:active'], { tools: 15, bytes: 31214 })
   const hostNames = hostAdmittedNames(surface)
   assert.equal(hostNames.length, 15)
   assert.equal(hostNames.includes('tower_complete'), false, 'role tools never enter the host ladder')
