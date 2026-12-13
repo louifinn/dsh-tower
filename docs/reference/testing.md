@@ -168,7 +168,7 @@ real/load-only distinction on demand for a local red.
 fixture that submits a follow-up verdict copies the id from `tower_inspect` with
 `view: "findings"` instead of restating the finding.
 
-A stored row from before #282 keeps its prose as `findingsLegacy`; it is never backfilled with ids
+A stored row from before #282 is read as legacy prose (`findingsLegacy` is the projection name used by `tower_inspect`); it is never backfilled with ids
 and never closes or blocks anything. Only a fixture that writes state directly, rather than going
 through `tower_review`, may keep that prose string, and the fixture marks the row as a legacy
 record in a comment. The structured contract and the prose refusal are pinned by

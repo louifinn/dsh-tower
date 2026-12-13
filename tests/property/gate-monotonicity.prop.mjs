@@ -275,6 +275,14 @@ runProperty({
   arbitrary: cleanMergeEvidenceArb,
   predicate: (evidence) => {
     const before = mergeCodes(evidence)
+    // The arbitrary promises a clean snapshot, so it must not already carry the
+    // blocker this step is supposed to add: otherwise the monotone check below
+    // passes without the worsening having done anything (R311).
+    assert.equal(
+      countCodes(before).get('findings-open') ?? 0,
+      0,
+      'the clean merge baseline must not already report findings-open',
+    )
     const after = mergeCodes({
       ...evidence,
       review: { ...evidence.review, status: 'p1-2items', findings: [{ id: 'F1-1', severity: 'p1', requirement: 'late finding', status: 'open' }] },
