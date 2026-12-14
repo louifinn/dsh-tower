@@ -4,6 +4,8 @@
 
 ## 未发布（Unreleased）
 
+## 2.11.1（2026-12-14）
+
 ### 修复
 
 - **preset 子 agent 在 0.3.x 收到整套 Tower 工具（#F188）**：0.3.0 的 `tools.restrict({ allow })` 在
