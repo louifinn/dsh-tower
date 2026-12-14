@@ -4,6 +4,23 @@
 
 ## 未发布（Unreleased）
 
+### 修复
+
+- **preset 子 agent 在 0.3.x 收到整套 Tower 工具（#F188）**：0.3.0 的 `tools.restrict({ allow })` 在
+  `allow` 含任何不可限制的继承工具名时抛出 `tools.restrict() names unknown inherited tools`，而四个
+  preset 的 `PRESET_ALLOWS` 都写着 0.3.0 已不存在的 `skill`，于是每条 allow-list 都在 preset 策略的
+  `catch` 里被吞掉、限制从未装上，加上 #164 阶梯对 preset agent 弃权、#163 角色契约只认
+  `tower_complete`/`tower_review`/`tower_verify` 三个名字，`deny` 只剩 2 个，一个 `tower-survey`
+  子 agent 收到 37 个工具。现在两层都按同一张表收紧：preset 先用
+  `narrowPresetAllow(preset, restrictable)`（`domain/exposure.js`）把列表裁到
+  `tools.names(ctx).restrictable`，再由 `applyPresetAllow`（`host/tool-profiles.js`）装上——一个退役
+  名字不再能让整张掩码失效，被裁掉的名字记入上限 8 条的台账；agent 自身 scope 的掩码同时按
+  `deny = 工具名 − (presetAllow ∩ roleAllowsTool ∩ exposed)` 收紧，Tower 未随附的 preset id 回退到
+  原有推导（可配置 preset 不会被误全部拒绝）。每次掩码推导记入上限 20 条的台账，doctor 新增只读的
+  `tool-masks` 行：通过时说明最近一次尝试减掉了几个名字与被裁掉的 allow 名字，某个 preset agent
+  什么都没减掉时只告警、绝不使环境失败；0.2.x（无 `names()`）仍按原列表调用、无 `restrict` 时
+  `missing-api` 只记录不告警。
+
 ## 2.11.0（2026-12-14）
 
 ### 新增

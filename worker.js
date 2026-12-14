@@ -5,6 +5,7 @@
 // a default). host/tool-profiles.js re-exports the same list for the role
 // predicates, so there is exactly one table (#163).
 import { PRESET_ALLOWS } from './domain/exposure.js'
+import { applyPresetAllow } from './host/tool-profiles.js'
 
 export const name = 'dsh-tower/worker'
 export const inject = ['tools', 'systemPrompt']
@@ -24,11 +25,9 @@ const PROTOCOL = [
 ].join(' ')
 
 export function apply(ctx) {
-  try {
-    ctx.tools.restrict({ allow: ALLOW })
-  } catch {
-    // a composition without the tool registry still gets the protocol text
-  }
+  // #F188: narrow the L0 list to the names this host can actually restrict
+  // before calling restrict(), or one retired name drops the whole mask.
+  applyPresetAllow(ctx, 'tower-worker')
   try {
     ctx.systemPrompt.section({ name: 'tower:worker-protocol', order: 12000, text: PROTOCOL })
   } catch {
