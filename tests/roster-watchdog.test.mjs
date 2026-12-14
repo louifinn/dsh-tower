@@ -892,6 +892,38 @@ test('#265: unknown stays open and one authoritative sweep resolves it to one me
   }
 })
 
+// #333/F189: an authoritative sweep that resolves an open attempt into the
+// ordinary report ending (the catalog reports the row inactive) must describe
+// it as `ended: report`, never as a death, and posts no inbox message.
+test('#333: an authoritative sweep resolving an ordinary report logs ended: report, not died: report', async () => {
+  const { root, tower } = await seeded({ ageMs: 10 * MINUTE })
+  try {
+    const { beginAttempt } = await import('../app/attempts.js')
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    const swept = await tower.sweepRoster({
+      staleMs: STALE_MS,
+      authoritative: true,
+      activity: { 'agent-live': 'inactive' },
+    })
+    assert.ok(swept.resolved.includes(attempt.attemptId), 'the sweep resolves the open attempt')
+    const state = await tower.load()
+    const ended = state.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    assert.equal(ended.state, 'ended')
+    assert.equal(ended.cause, 'report', 'an inactive row resolves as the ordinary report ending')
+    assert.equal(state.roster.find((entry) => entry.name === 'worker-m1').state, 'inactive', 'the row settles healthy and terminal')
+    assert.equal(
+      (state.messages ?? []).filter((message) => message.kind === 'agent-died').length,
+      0,
+      'the ordinary ending posts no tower message',
+    )
+    const log = activityText(tower)
+    assert.match(log, new RegExp(`worker-m1 ended: report \\(attempt ${attempt.attemptId}\\)`), 'watchdog activity uses the ordinary ending wording')
+    assert.doesNotMatch(log, /died: report/, 'watchdog activity never calls an ordinary report ending a death')
+  } finally {
+    removeTemp(root)
+  }
+})
+
 // #265 F3 follow-up: a `failed` row that Tower wrote itself is bookkeeping, not
 // a death observation. The post-activation refusal leaves the row failed while
 // the child may still be running, so evidence of life has to outrank the

@@ -1309,10 +1309,11 @@ test('#265: an activation that dies before it returns leaves a classified attemp
   }
 })
 
-// #265: the delayed outcome write is best effort — but the death record is not.
+// #265: the delayed outcome write is best effort — but the attempt record is not.
 // When that write throws (a throttled lock, a crashed store), the fallback still
-// closes the attempt and sends exactly one tower notification.
-test('#265: a swallowed outcome error still leaves a terminal attempt and one message', async () => {
+// closes the attempt and settles the roster row. This is the ordinary `report`
+// ending on a healthy terminal row, so under #333 it posts no tower message.
+test('#265: a swallowed outcome error still leaves a terminal attempt and settles the roster', async () => {
   const { root, repo } = seedRepo('dsh-tower-spawn-attempt-swallowed-')
   try {
     await initPlan(repo)
@@ -1338,10 +1339,13 @@ test('#265: a swallowed outcome error still leaves a terminal attempt and one me
       assert.ok(attempt, 'the started attempt survives the swallowed error')
       assert.equal(attempt.state, 'ended', 'a swallowed outcome error cannot leave the attempt open')
       assert.equal(attempt.cause, 'report', 'the outcome classification survives the failed write')
+      const row = (state.roster ?? []).find((entry) => entry.name === report.name)
+      assert.ok(row, 'the roster row survives the swallowed error')
+      assert.equal(row.state, 'inactive', 'the fallback settles the healthy terminal row')
       const deaths = (state.messages ?? []).filter(
         (message) => message.kind === 'agent-died' && message.attemptId === attempt.attemptId,
       )
-      assert.equal(deaths.length, 1, 'the tower is told exactly once')
+      assert.equal(deaths.length, 0, 'an ordinary report ending is not a death and posts no message')
     } finally {
       InjectedTower.prototype.recordSpawnOutcome = original
     }

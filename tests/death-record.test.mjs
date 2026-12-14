@@ -492,6 +492,59 @@ test('#333: a report ending on a non-inactive row still posts one message and st
   }
 })
 
+// R323 F257-1: an abnormal report ending (a report that left its roster row
+// missing) is a real structured notification and must stay pending after a
+// replacement retires that row. Settlement is derived from what the message is,
+// never from the later replacement's timing.
+test('#333: an abnormal report notification stays pending after a replacement retires its row', async () => {
+  const { root, tower } = await planned('dsh-tower-death-report-replaced-', ['Abnormal report then replacement'])
+  try {
+    await spawnRow(tower, 'M1', 'worker-m1', 'agent-1')
+    const started = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    await tower.markMissing(['agent-1'])
+    const ended = await recordAttemptDeath(tower, {
+      attemptId: started.attemptId,
+      cause: 'report',
+      detail: 'reported back but its row was already missing',
+    })
+    assert.equal(ended.recorded, true)
+    assert.ok(ended.message, 'a report on a missing row is abnormal and still posts one notification')
+    assert.equal(ended.message.kind, 'agent-died')
+    assert.equal(ended.message.cause, 'report')
+    assert.equal(ended.message.subject, 'worker-m1 ended: report')
+
+    // Advance past the report's timestamp so the replacement's outcomeAt is
+    // strictly later: that is the timing the false settlement rule relied on.
+    while (Date.now() <= ended.message.at) await new Promise((resolve) => setTimeout(resolve, 1))
+    await spawnRow(tower, 'M1', 'worker-m2', 'agent-2')
+
+    const state = await tower.load()
+    const row = state.roster.find((entry) => entry.name === 'worker-m1')
+    assert.equal(row.state, 'retired', 'the replacement retires the old row')
+    assert.match(String(row.outcome), /^replaced by worker-m2\b/)
+    assert.ok(row.outcomeAt > ended.message.at, 'the replacement happened after the report was written')
+    assert.equal(deathMessages(state, started.attemptId).length, 1, 'the notification is neither rewritten nor removed')
+
+    const before = inboxView(structuredClone(state.messages), { reader: 'observer' }, Date.now(), { roster: state.roster })
+    assert.deepEqual(
+      before.payload.counts,
+      { pending: 1, deadLetter: 0, total: 1 },
+      'the still-unread abnormal report keeps counting after the replacement',
+    )
+
+    const read = await tower.inbox({ reader: 'tower' })
+    assert.deepEqual(read.messages.map((message) => message.id), [ended.message.id], 'the tower sees the abnormal report')
+    assert.equal(typeof read.messages[0].ackAt, 'number', 'reading acknowledges the notification')
+    assert.equal(read.counts.pending, 0, 'acknowledgement, not replacement timing, settles it')
+
+    const after = await tower.load()
+    const settled = inboxView(after.messages, { reader: 'observer' }, Date.now(), { roster: after.roster })
+    assert.equal(settled.payload.counts.pending, 0, 'once acknowledged the report is no longer pending')
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('a divergent at is rejected: the alias must equal endedAt', async () => {
   const { root, repo, tower } = await planned('dsh-tower-death-at-', ['Alias death'])
   try {

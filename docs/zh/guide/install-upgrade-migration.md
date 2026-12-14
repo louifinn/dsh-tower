@@ -211,8 +211,10 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
   加载新 bundle。
   - **死亡有死因，也有账本记录（#265）。** 子代理消失时，Tower 对结束分类（`crash`/信号、`timeout`、
     `quota`、`provider`、`cancelled`、`interrupted`、`report`），并在一次 state 锁内只写一次：尝试结束、
-    roster 迁移、恰好一条发给 `tower` 的 `agent-died` 消息和一条活动行。同一 attempt id 再次上报是
-    no-op，因此 `tower_inbox` 既是通知也是去重记录。账本最多保留 500 条记录，且只裁剪最早的**已结束**
+    roster 迁移、一条活动行；异常结束还会恰好写入一条发给 `tower` 的 `agent-died` 消息。自 #333 起，
+    在健康终态（`inactive`）行上的普通 `report` 结束不发送 `agent-died` 消息（异常的 report 和其他任何
+    死因仍会发送）。同一 attempt id 再次上报是 no-op，因此 `tower_inbox` 既是通知也是去重记录。账本最多
+    保留 500 条记录，且只裁剪最早的**已结束**
     尝试——`started` 记录是证据，绝不被逐出。目录仍报告该子代理 `running` 时尝试保持打开（#287），
     所以 `failed` 行只是记账，不是死亡证明。
   - **新增 `worker-died` 阻塞码（共 38 个）。** 一次权威目录巡检结束某个仍为 `active` 的 mission 的最后

@@ -317,12 +317,15 @@ null，也不会编造一份确认。`readBy` 与 `readAt` 保持原有含义；
 ```
 
 - `pending` 只统计仍需要决定的消息：目标尚未确认的直投消息，但不包括死信（它们永远无法被回答），也不包括已结算的
-  普通子代理结束（#333）。广播没有可确认的收件人，永远不计入。正常完成的子代理——原因为 `report`，且其 roster
-  行健康地进入终态 `inactive`——会写入尝试账本，但完全不发送 inbox 消息。已排队的、指向这种健康终态行的
-  `died: report` / `ended: report` 通知（包括报告之后被替补 `retired` 的行）在普通读取中仍会列出直至被读取，
-  历史不会被改写，但它们不会抬高 `pending`。指向不健康行的 `report`（例如 `failed`、`interrupted`、
-  `missing`、`stale`、仍存活的行、没有行，或在报告之前就已退休的行）属于异常：它保留唯一一条消息，并且仍计入
-  pending。该规则由已存消息与 roster 行推导，不迁移任何已存状态。
+  旧式纯文本普通子代理结束通知（#333）。广播没有可确认的收件人，永远不计入。正常完成的子代理——原因为 `report`，
+  且其 roster 行健康地进入终态 `inactive`——会写入尝试账本，但完全不发送 inbox 消息。因此，带有结构化尝试字段
+  （`kind` 和/或 `cause`）的已存消息一律属于异常结束，在目标确认之前始终计入 pending，即使其原因为 `report`、
+  其行处于 `inactive` 或后来被替补 `retired`。只有排队中的纯文本旧式通知——没有 `kind` 也没有 `cause`、发给
+  `tower`、主题恰好为 `<name> died: report` / `<name> ended: report`，或正文某一行匹配旧模板
+  `attempt <id> for <name> on <missionId> ended: report`（可选 ` (signal)` 后接 `.`）——才允许根据 roster 行
+  结算：该行处于 `inactive`，或在报告之后被替补 `retired` 时，它们不抬高 `pending`；在普通读取中仍会列出直至被读取，
+  历史不会被改写。这类旧行无法区分普通报告与异常报告；其他任何行状态，以及仅在行文中提到 `ended: report`
+  的普通邮件，仍然计入 pending。该规则由已存消息与 roster 行推导，不迁移任何已存状态。
 - `deadLetter` 统计目标 roster 行状态为 `retired`、`failed`、`missing` 或 `interrupted`，**且**其
   mission 没有存活替代行的消息。返回的每条消息在适用时带 `deadLetter:true`。死信是可见的，不是错误，
   也不会被静默丢弃：发给 `inactive` 或 `stale` 行的消息、或 mission 仍有存活行的消息，仍然是 pending。
@@ -525,10 +528,14 @@ worker。关闭尝试的同一次 state 写入会把 mission 标为 `blocked`，
 `tower_inspect({view:"doctor"})` 增加 `dead-attempts-recovery` 行：当“死掉的尝试在未结算 mission
 上没有替补”，或“打开的尝试超过 orphan 宽限却完全没有 roster 行”时告警。
 
-每一种结束都只写一次，且只由一个写入者在同一个 state 锁下完成：尝试结束、roster 状态转换（`failed`；
-蓄意停止为 `interrupted`；普通 `report` 把行留在 `inactive`）以及一条活动记录。活动记录的措辞来自同一个
-按死因取词的辅助函数（#333）：`report` 绝不会被称为死亡——活动行是 `<name> ended: report — attempt <id>`；
-蓄意 interrupt 是 `<name> interrupted — attempt <id>`；其他所有终态死因保留 `<name> died: <cause>…`。
+每一种结束都只写一次，且只由一个写入者在同一个 state 锁下完成：尝试结束与 roster 状态转换
+（`failed`；蓄意停止为 `interrupted`；普通 `report` 把行留在 `inactive`）。按死因取词的辅助函数（#333）
+决定尝试写入者的活动措辞：`report` 绝不会被称为死亡——`recordAttemptDeath` 关闭尝试时（包括 outcome
+写入被吞掉后的兜底）写作 `<name> ended: report — attempt <id>`，巡检解析时写作 `<name> ended: report
+(attempt <id>)`——蓄意 interrupt 在这些行里是 `<name> interrupted`，其他所有终态死因保留
+`<name> died: <cause>…`。常规的 `recordSpawnOutcome` 与 `recordInterrupt` 路径不使用该辅助函数：
+它们写自己的 spawn 活动行（`<name> <state>: <outcome>`，例如 `worker-m1 inactive: completed`；或
+`<name> interrupted: <outcome>`），因此正常完成在这里同样不会被描述为死亡。
 
 普通结束——原因为 `report`，且 roster 行健康地进入终态 `inactive`——既不是死亡，也不是塔需要决定的事：
 持久尝试记录照常写入，但不发送任何 inbox 消息。每一种异常结束——`crash`、`quota`、`timeout`、

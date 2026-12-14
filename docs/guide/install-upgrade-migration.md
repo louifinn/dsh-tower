@@ -253,9 +253,11 @@ refuses that version as `already-installed`.
   reinstall) is needed to load the new bundle.
   - **A death has a cause and a ledger entry now (#265).** When a child disappears, Tower classifies
     the end (`crash`/signal, `timeout`, `quota`, `provider`, `cancelled`, `interrupted`, `report`) and
-    writes it once under one state lock: the attempt's end, the roster transition, exactly one
-    `agent-died` message to `tower` and one activity line. Reporting the same attempt id again is a
-    no-op, so `tower_inbox` is both the notification and the deduplication record. The ledger holds
+    writes it once under one state lock: the attempt's end, the roster transition, an activity line,
+    and for an abnormal ending exactly one `agent-died` message to `tower`. Since #333 an ordinary
+    `report` ending on a healthy terminal (`inactive`) row posts no `agent-died` message (an abnormal
+    report and every other cause still do). Reporting the same attempt id again is a no-op, so
+    `tower_inbox` is both the notification and the deduplication record. The ledger holds
     the newest 500 records and prunes only the oldest **ended** attempt — a `started` record is
     evidence and is never evicted. A catalog that still reports the child `running` keeps the attempt
     open (#287), so a `failed` row is bookkeeping, not proof of death.

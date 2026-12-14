@@ -383,18 +383,24 @@ The reply also reports the queue's shape without reading any body:
 
 - `pending` counts messages that still need a decision: direct messages whose
   intended target has not acknowledged them yet, excluding dead letters (they
-  can never be answered) and settled ordinary child endings (#333). A broadcast
-  has no addressee, so it is never counted. A child that finishes normally —
-  cause `report` with its roster row healthy and terminal (`inactive`) — is
-  recorded in the attempt ledger and writes no inbox message at all.
-  Already-queued `died: report` / `ended: report` notifications on such a row
-  (including a row later `retired` by a replacement after the report) stay
-  visible on a plain read until they are read, so history is not rewritten,
-  but they do not inflate `pending`. A report that points at an unhealthy row
-  (for example `failed`, `interrupted`, `missing`, `stale`, a still-live row,
-  no row, or a row already retired before the report) is abnormal: it keeps its
-  one message and still counts as pending. The rule is derived from the stored
-  message and roster row; no stored state is migrated.
+  can never be answered) and settled legacy ordinary child endings (#333). A
+  broadcast has no addressee, so it is never counted. A child that finishes
+  normally — cause `report` with its roster row healthy and terminal
+  (`inactive`) — is recorded in the attempt ledger and writes no inbox message
+  at all. A stored message that carries the structured attempt fields (`kind`
+  and/or `cause`) is therefore always an abnormal ending and stays pending until
+  acknowledged, even when its cause is `report` and its row is `inactive` or is
+  later retired by a replacement. Only queued text-only legacy notifications —
+  no `kind` and no `cause`, addressed to `tower`, with the subject exactly
+  `<name> died: report` / `<name> ended: report` or a body line matching the old
+  template `attempt <id> for <name> on <missionId> ended: report` (optionally
+  ` (signal)` then `.`) — may be settled from the roster row: they do not
+  inflate `pending` while that row is `inactive`, or was later `retired` by a
+  replacement after the report, and they stay visible on a plain read until read
+  so history is not rewritten. Such legacy rows cannot distinguish an ordinary
+  report from an abnormal one; every other row state, and ordinary mail that
+  merely mentions `ended: report`, still counts as pending. The rule is derived
+  from the stored message and roster row; no stored state is migrated.
 - `deadLetter` counts messages whose target roster row is `retired`, `failed`,
   `missing` or `interrupted` **and** whose mission has no live replacement row.
   Each returned message carries `deadLetter:true` when that applies. Dead letters
@@ -683,12 +689,17 @@ on a mission that is not settled, and an open attempt older than the orphan grac
 with no roster row at all.
 
 Every ending is written once, under one state lock, by one writer: the attempt's
-end, the roster transition (`failed`, or `interrupted` for a deliberate stop; an
-ordinary `report` leaves the row `inactive`) and one activity line. The activity
-wording comes from one per-cause helper (#333): `report` is never called a death
-— the line says `<name> ended: report — attempt <id>` — a deliberate interrupt
-says `<name> interrupted — attempt <id>`, and every other terminal cause keeps
-`<name> died: <cause>…`.
+end and the roster transition (`failed`, or `interrupted` for a deliberate stop;
+an ordinary `report` leaves the row `inactive`). The per-cause helper (#333)
+drives the attempt writer's activity wording: `report` is never called a death —
+`<name> ended: report — attempt <id>` when `recordAttemptDeath` closes the
+attempt (including the swallowed-outcome fallback), and `<name> ended: report
+(attempt <id>)` when a sweep resolves it — a deliberate interrupt says
+`<name> interrupted` in those lines, and every other terminal cause keeps
+`<name> died: <cause>…`. The normal `recordSpawnOutcome` and `recordInterrupt`
+paths do not use that helper: they log their own spawn line (`<name> <state>:
+<outcome>`, for example `worker-m1 inactive: completed`, or `<name> interrupted:
+<outcome>`), so a healthy completion is never described as a death there either.
 
 An ordinary ending — cause `report` with the roster row healthy and terminal
 (`inactive`) — is not a death and is not a tower decision: its durable attempt

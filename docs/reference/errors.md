@@ -120,6 +120,9 @@ without a report; a process that exited on its own without a report writes `cras
 reported writes `report`.
 `unknown` is the one non-terminal member: it records that the cause could not be observed yet,
 leaves the attempt `started`, and must be resolved by the next authoritative observation. An
-attempt ending is written once, together with exactly one `agent-died` tower message; reporting the
-same `attemptId` again is a deduplicated no-op, never a second message or activity line. See
+attempt ending is written once. An abnormal ending — any cause other than `report`, or a `report`
+that leaves the roster row non-`inactive` (or with no row) — also writes exactly one `agent-died`
+tower message; an ordinary `report` ending on a healthy terminal (`inactive`) row writes none
+(#333). Reporting the same `attemptId` again is a deduplicated no-op, never a second message or
+activity line. See
 [tools.md](tools.md#the-attempt-ledger-every-death-has-a-cause).
