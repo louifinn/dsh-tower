@@ -159,6 +159,25 @@ function readError(code, message) {
   return error
 }
 
+/**
+ * A real tower with a poll counter on the one read the wait loop performs
+ * (#324). Zero-row assertions observe the wait's conclusion and this counter,
+ * never elapsed wall-clock time: a loaded runner can stretch a correct
+ * first-poll reach past any millisecond threshold.
+ */
+function countingLoad(tower) {
+  const load = tower.load.bind(tower)
+  const polls = {
+    root: tower.root,
+    calls: 0,
+    async load(...args) {
+      polls.calls += 1
+      return load(...args)
+    },
+  }
+  return polls
+}
+
 test('reached: completion returns the bound fact instead of the table', async () => {
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
@@ -276,38 +295,40 @@ test('agent settled: a paused mission with a live row still times out', async ()
 // required at least one row and made these waits time out forever.
 test('mission inactive: a completed mission with no roster rows is inactive at once', async () => {
   const { root, repo, tower } = await seeded()
-  const { ctx, tools } = makeCtx()
-  registerTowerTools(ctx)
   try {
     await mutateState(tower, (state) => {
       const mission = state.missions.find((entry) => entry.id === 'M1')
       mission.status = 'completed'
       mission.completedAt = Date.now()
     })
-    const started = Date.now()
-    const result = await waitTool(tools).execute({ repoRoot: repo, missionId: 'M1', until: 'inactive', timeoutMs: 1000 }, towerExec)
-    const elapsed = Date.now() - started
+    // #324: timing is not asserted on this zero-row path; the observable
+    // contract is the reached conclusion, the bound facts and the poll count.
+    const polls = countingLoad(tower)
+    const result = await waitToolFor(polls).execute({ repoRoot: repo, missionId: 'M1', until: 'inactive', timeoutMs: 1000 }, towerExec)
     assert.equal(result.status, 'reached')
     assert.equal(result.detail.until, 'inactive')
     assert.equal(result.detail.mission.status, 'completed')
-    assert.ok(elapsed < 1000, `a zero-row inactive mission reaches on the first poll (${elapsed}ms)`)
+    assert.equal(result.detail.mission.id, 'M1')
+    assert.equal(result.detail.agent, undefined, 'a mission target reports the mission, not one row')
+    assert.equal(polls.calls, 1, 'a zero-row inactive mission reaches on the first poll')
   } finally {
     removeTemp(root)
   }
 })
 
 test('mission inactive: a planned mission with no roster rows is inactive at once', async () => {
-  const { root, repo } = await seeded()
-  const { ctx, tools } = makeCtx()
-  registerTowerTools(ctx)
+  const { root, repo, tower } = await seeded()
   try {
-    const started = Date.now()
-    const result = await waitTool(tools).execute({ repoRoot: repo, missionId: 'M1', until: 'inactive', timeoutMs: 1000 }, towerExec)
-    const elapsed = Date.now() - started
+    // #324: timing is not asserted on this zero-row path; the observable
+    // contract is the reached conclusion, the bound facts and the poll count.
+    const polls = countingLoad(tower)
+    const result = await waitToolFor(polls).execute({ repoRoot: repo, missionId: 'M1', until: 'inactive', timeoutMs: 1000 }, towerExec)
     assert.equal(result.status, 'reached')
     assert.equal(result.detail.until, 'inactive')
     assert.equal(result.detail.mission.status, 'planned')
-    assert.ok(elapsed < 1000, `a zero-row planned mission is inactive, not a timeout (${elapsed}ms)`)
+    assert.equal(result.detail.mission.id, 'M1')
+    assert.equal(result.detail.agent, undefined, 'a mission target reports the mission, not one row')
+    assert.equal(polls.calls, 1, 'a zero-row planned mission is inactive on the first poll, not a timeout')
   } finally {
     removeTemp(root)
   }

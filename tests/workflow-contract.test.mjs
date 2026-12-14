@@ -26,6 +26,51 @@ const script = path.join(repoRoot, 'scripts', 'check-workflow.mjs')
 const workflow = fs.readFileSync(path.join(repoRoot, WORKFLOW_FILE), 'utf8')
 const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
 
+/** The text of one top-level job block of a workflow. */
+function jobText(text, id) {
+  const lines = text.split(/\r?\n/)
+  const start = lines.indexOf(`  ${id}:`)
+  assert.ok(start >= 0, `job ${id} is missing from the workflow`)
+  let end = start + 1
+  while (end < lines.length && !/^ {2}[A-Za-z0-9_.-]+:\s*$/.test(lines[end]) && !/^[^\s]/.test(lines[end])) end += 1
+  return lines.slice(start + 1, end).join('\n')
+}
+
+/**
+ * Every `permissions:` map in a workflow, with its owner: `top-level` for the
+ * workflow default, otherwise the job id. Text-based like the rest of this
+ * file, and strict about indentation so a misplaced grant cannot hide.
+ */
+function permissionBlocks(text) {
+  const lines = text.split(/\r?\n/)
+  const blocks = []
+  let job = null
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (/^[^\s#]/.test(line)) job = null
+    const start = /^ {2}([A-Za-z0-9_.-]+):\s*$/.exec(line)
+    if (start) {
+      job = start[1]
+      continue
+    }
+    const at = /^( {0}| {4})permissions:\s*$/.exec(line)
+    if (!at) continue
+    const scope = at[1].length === 0 ? 'top-level' : job
+    assert.ok(scope, `permissions block at line ${i + 1} has an owning job`)
+    const grants = {}
+    const entry = new RegExp(`^ {${at[1].length + 2}}([a-z-]+):\\s*(read|write|none)\\s*$`)
+    let j = i + 1
+    for (; j < lines.length; j += 1) {
+      const match = entry.exec(lines[j])
+      if (!match) break
+      grants[match[1]] = match[2]
+    }
+    blocks.push({ scope, grants })
+    i = j - 1
+  }
+  return blocks
+}
+
 /** Replace one anchor exactly once; a missing anchor means the fixture rotted. */
 function tamper(from, to) {
   assert.ok(workflow.includes(from), `tamper anchor is missing from the workflow: ${JSON.stringify(from)}`)
@@ -49,6 +94,57 @@ test('the checked-in workflow satisfies the CI contract', () => {
   )
   assert.equal(result.facts.nightlyFailureJob, true)
   assert.deepEqual(evaluatePackageWire(pkg).problems, [])
+})
+
+// #323: the tag-push release check polls the Actions API with the workflow
+// token. The job grants the token read-only Actions access (and restates
+// contents: read because job-level permissions replace the workflow default),
+// while GH_TOKEN is mapped into the Release check step alone.
+test('#323: the release check step maps GH_TOKEN from the workflow token, and no other canonical step sees it', () => {
+  assert.equal(
+    permissionBlocks(workflow).find((block) => block.scope === 'canonical')?.grants.actions,
+    'read',
+    'the canonical job grants actions: read to its workflow token',
+  )
+  const canonical = jobText(workflow, 'canonical')
+  // Every chunk after the header starts at a step; the header chunk also carries the first step.
+  const steps = canonical.split(/\n(?=      - )/)
+  const release = steps.filter((step) => step.startsWith('      - name: Release check\n'))
+  assert.equal(release.length, 1, 'the canonical job runs exactly one Release check step')
+  assert.match(release[0], /^        if: matrix\.release$/m)
+  assert.ok(
+    release[0].includes('        env:\n          GH_TOKEN: ${{ github.token }}\n        run: npm run release:check'),
+    'the Release check step maps GH_TOKEN from github.token and runs npm run release:check',
+  )
+  assert.equal(
+    steps.filter((step) => /^ +GH_TOKEN:/m.test(step)).length,
+    1,
+    'GH_TOKEN is mapped as step env on the Release check step alone, not on another canonical step',
+  )
+  assert.ok(!/^ {0,4}env:\s*$/m.test(canonical), 'the canonical job does not expose the token job-wide')
+  assert.ok(!/^env:\s*$/m.test(workflow), 'no workflow-level env exposes the token to every step')
+})
+
+test('#323: permissions stay least-privilege: canonical reads actions/contents, nightly alone writes issues', () => {
+  const blocks = permissionBlocks(workflow)
+  assert.deepEqual(blocks.find((block) => block.scope === 'top-level')?.grants, { contents: 'read' })
+  assert.deepEqual(blocks.find((block) => block.scope === 'canonical')?.grants, { contents: 'read', actions: 'read' })
+  assert.deepEqual(blocks.find((block) => block.scope === 'nightly-failure')?.grants, {
+    actions: 'read',
+    contents: 'read',
+    issues: 'write',
+  })
+  assert.deepEqual(
+    blocks.map((block) => block.scope).sort(),
+    ['canonical', 'nightly-failure', 'top-level'],
+    'canonical and nightly-failure are the only jobs that declare job-level permissions',
+  )
+  const writes = blocks.flatMap((block) =>
+    Object.entries(block.grants)
+      .filter(([, level]) => level === 'write')
+      .map(([scope]) => `${block.scope}:${scope}`),
+  )
+  assert.deepEqual(writes, ['nightly-failure:issues'], 'issues: write on nightly-failure is the only write grant')
 })
 
 test('tamper: a canonical leg that does not run the canonical gate is rejected', () => {
@@ -169,7 +265,16 @@ const TAG_RESTORE_STEP =
   "        if: matrix.release && github.ref_type == 'tag'\n" +
   '        run: git fetch --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"\n'
 
-const RELEASE_CHECK_STEP = '      - name: Release check\n        if: matrix.release\n        run: npm run release:check\n'
+const RELEASE_CHECK_STEP =
+  '      # #323: authenticate the tag-run poll with the workflow token. Only the\n' +
+  "      # release check step sees GH_TOKEN; without it a stock runner's `gh` is\n" +
+  '      # unauthenticated and the poll cannot observe the tag run at all. Local\n' +
+  '      # runs without gh auth keep their unauthenticated fallback.\n' +
+  '      - name: Release check\n' +
+  '        if: matrix.release\n' +
+  '        env:\n' +
+  '          GH_TOKEN: ${{ github.token }}\n' +
+  '        run: npm run release:check\n'
 
 test('tamper: dropping the annotated tag restore step is rejected', () => {
   const text = tamper(TAG_RESTORE_STEP, '')
@@ -239,6 +344,54 @@ test('tamper: a per-job permissions override is rejected', () => {
   )
   const problems = problemsFor(text)
   assert.ok(problems.some((problem) => problem.includes('only the nightly failure reporter')), JSON.stringify(problems))
+})
+
+test('tamper: a canonical job that adds a write permission is rejected (#323)', () => {
+  const text = tamper(
+    '    permissions:\n      contents: read\n      actions: read\n    strategy:',
+    '    permissions:\n      contents: read\n      actions: read\n      issues: write\n    strategy:',
+  )
+  const problems = problemsFor(text)
+  assert.ok(
+    problems.some((problem) => problem.includes('canonical job') && problem.includes('must be exactly')),
+    JSON.stringify(problems),
+  )
+})
+
+test('tamper: a canonical job that upgrades actions: read to actions: write is rejected (#323)', () => {
+  const text = tamper(
+    '    permissions:\n      contents: read\n      actions: read\n    strategy:',
+    '    permissions:\n      contents: read\n      actions: write\n    strategy:',
+  )
+  const problems = problemsFor(text)
+  assert.ok(
+    problems.some((problem) => problem.includes('canonical job') && problem.includes('must be exactly')),
+    JSON.stringify(problems),
+  )
+})
+
+test('tamper: a canonical job that drops actions: read is rejected (#323)', () => {
+  const text = tamper(
+    '    permissions:\n      contents: read\n      actions: read\n    strategy:',
+    '    permissions:\n      contents: read\n    strategy:',
+  )
+  const problems = problemsFor(text)
+  assert.ok(
+    problems.some((problem) => problem.includes('canonical job') && problem.includes('must be exactly')),
+    JSON.stringify(problems),
+  )
+})
+
+test('tamper: a canonical job that drops contents: read is rejected (#323)', () => {
+  const text = tamper(
+    '    permissions:\n      contents: read\n      actions: read\n    strategy:',
+    '    permissions:\n      actions: read\n    strategy:',
+  )
+  const problems = problemsFor(text)
+  assert.ok(
+    problems.some((problem) => problem.includes('canonical job') && problem.includes('must be exactly')),
+    JSON.stringify(problems),
+  )
 })
 
 test('tamper: cancelling scheduled runs is rejected', () => {
