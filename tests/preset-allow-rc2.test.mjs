@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { applyPresetAllow, presetAllowDrops, presetToolAllow } from '../host/tool-profiles.js'
+import { applyPresetAllow, presetAllowDrops, presetAllowFailures, presetToolAllow } from '../host/tool-profiles.js'
 import { toolMaskCheck } from '../host/tool-masks.js'
 import { PRESET_ALLOWS, planPresetMask } from '../domain/exposure.js'
 
@@ -44,38 +44,70 @@ const NATIVE_BY_PRESET = {
 const sorted = (list) => [...list].sort()
 
 /**
- * An rc.2-shaped registry scoped to a preset:
- * - names(scope) reports only the GLOBAL restrictable layer (the preset's own
- *   native registrations are own-layer and never restrictable);
- * - restrict({ allow }) validates allow names against that set and throws;
- * - restrict({ deny }) accepts any name;
- * - restrictions installed at the preset scope apply to the child agent view,
- *   including the preset's own native tools;
- * - getAll()/getAll(ctx) offer the registered tools, in the variants below.
+ * An rc.2-shaped registry scoped to a preset (R321 F256-1):
+ * - the preset ctx carries the dsh-scope tag (a Symbol('dsh.scope') own key),
+ *   so scopeKeyOf(ctx) finds the real scope key;
+ * - names() / names(ctx) are unscoped global reads; ONLY names(scopeKey)
+ *   reports the preset's own native registrations in `known`;
+ * - restrict({ allow }) validates allow names against `restrictable` only
+ *   (global + inherited), and throws for own-scope names;
+ * - restrict({ deny }) accepts any name, restrictions installed at the preset
+ *   scope apply to the child agent view, and every successful restrict emits
+ *   `tools/change` again (ToolsService.notifyChange);
+ * - registering native tools appends to the preset's own layer and emits
+ *   `tools/change` like the real rc.2 layer effect.
  *
- * offeredVia:
- *   'getAll'      — getAll() lists every registered tool, getAll(ctx) only globals
- *   'getAllCtx'   — getAll() lists only globals, getAll(ctx) lists every tool
- *   'visibleOnly' — both reads list only globals; native tools are merely
- *                   registered/visible in the preset layer (the timing-safe shape)
+ * offeredVia (what the offered getAll() reads return):
+ *   'scopeKey'     — real rc.2 shape: only getAll(scopeKey) returns the preset's
+ *                    own tools; no-arg getAll()/getAll(ctx) return globals only
+ *   'unscoped'     — a host whose no-arg getAll() also includes the own layer
+ *   'ctx'          — a host that keys offered reads by the ctx proxy
+ *   'globalsOnly'  — a partial offered read (globals only); the layer-known
+ *                    names from names(scopeKey) must still make the deny mask
+ *                    complete
+ * root:
+ *   'native'       — the registry offers registered tools through getAll()
+ *   'ptc'          — rc.2 dsh-tool-registry-ptc.getAll() always returns only
+ *                    the run_code program entry; names(scopeKey) still reports
+ *                    every layer registration
  */
-function rc2Host({ preset = 'tower-survey', nativeNames = ['read', 'glob', 'grep'], offeredVia = 'getAll', nativeAtApply = true } = {}) {
-  const registered = new Set(TOWER_NAMES)
-  if (nativeAtApply) for (const name of nativeNames) registered.add(name)
+function rc2Host({ preset = 'tower-survey', nativeNames = ['read', 'glob', 'grep'], offeredVia = 'scopeKey', nativeAtApply = true, root = 'native' } = {}) {
+  const scopeKey = {}
+  const kScope = Symbol('dsh.scope')
+  const globalNames = new Set(TOWER_NAMES)
+  const own = new Set(nativeAtApply ? nativeNames : [])
   const restrictable = new Set(TOWER_NAMES)
   const rules = []
   const calls = []
-  const offered = () => [...registered].map((name) => ({ name, description: 'probe ' + name }))
-  const globalOnly = () => TOWER_NAMES.map((name) => ({ name, description: 'probe ' + name }))
+  const listeners = new Set()
+  const effects = []
+  let events = 0
+  const runCode = { name: 'run_code', description: 'PTC program entry' }
+  const asDefs = (names) => [...names].map((name) => ({ name, description: 'probe ' + name }))
+  const emitChange = () => {
+    events += 1
+    for (const listener of [...listeners]) listener()
+  }
+  const admits = (name) => rules.every((rule) => (rule.allow === undefined || rule.allow.has(name)) && (rule.deny === undefined || !rule.deny.has(name)))
+  const visibleGlobals = () => [...globalNames].filter(admits)
+  const fullNames = () => new Set([...globalNames, ...own])
   const tools = {
-    names() {
-      return { restrictable: new Set(restrictable), known: new Set(restrictable) }
+    names(scope) {
+      const base = new Set(restrictable)
+      if (scope === scopeKey) return { restrictable: base, known: new Set([...base, ...own]) }
+      return { restrictable: base, known: new Set(base) }
     },
     getAll(scope) {
-      if (offeredVia === 'getAllCtx') return scope === undefined ? globalOnly() : offered()
-      if (offeredVia === 'visibleOnly') return globalOnly()
-      // 'getAll': the no-arg read is complete; the ctx-proxy read is global.
-      return scope === undefined ? offered() : globalOnly()
+      if (root === 'ptc') return [runCode]
+      if (offeredVia === 'unscoped') return asDefs(fullNames())
+      if (offeredVia === 'ctx') return scope === undefined ? asDefs(globalNames) : asDefs(fullNames())
+      if (offeredVia === 'globalsOnly') return asDefs(globalNames)
+      // 'scopeKey' (real rc.2): only the scope-keyed read returns the preset's
+      // own layer; unscoped and ctx-proxy reads see the global layer only.
+      // Inherited globals pass through the installed restrictions; the preset
+      // scope's own registrations stay exempt from its own restrictions.
+      if (scope === scopeKey) return asDefs([...visibleGlobals(), ...own])
+      return asDefs(globalNames)
     },
     restrict(filter) {
       calls.push(filter)
@@ -89,25 +121,52 @@ function rc2Host({ preset = 'tower-survey', nativeNames = ['read', 'glob', 'grep
       if (filter.allow !== undefined) compiled.allow = new Set(filter.allow)
       if (filter.deny !== undefined) compiled.deny = new Set(filter.deny)
       rules.push(compiled)
+      emitChange()
       return () => {
         const index = rules.indexOf(compiled)
         if (index >= 0) rules.splice(index, 1)
+        emitChange()
       }
     },
   }
+  const ctx = {
+    tools,
+    [kScope]: scopeKey,
+    on(event, listener) {
+      if (event !== 'tools/change' || typeof listener !== 'function') return () => false
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    effect(callback) {
+      const dispose = callback()
+      if (typeof dispose === 'function') effects.push(dispose)
+      return dispose
+    },
+  }
   return {
-    ctx: { tools },
+    ctx,
     calls,
     rules,
-    registerNatives() {
-      for (const name of nativeNames) registered.add(name)
+    get eventCount() {
+      return events
+    },
+    get scopeKey() {
+      return scopeKey
+    },
+    registerNative(name) {
+      own.add(name)
+      emitChange()
+    },
+    registerNatives(names = nativeNames) {
+      for (const name of names) own.add(name)
+      emitChange()
+    },
+    emitChange,
+    dispose() {
+      for (const off of effects.splice(0).reverse()) off()
     },
     visible() {
-      return sorted(
-        [...registered].filter((name) =>
-          rules.every((rule) => (rule.allow === undefined || rule.allow.has(name)) && (rule.deny === undefined || !rule.deny.has(name))),
-        ),
-      )
+      return sorted([...fullNames()].filter(admits))
     },
   }
 }
@@ -140,9 +199,21 @@ test('F189/rc.2: every shipped preset keeps its declared native tools and hides 
   }
 })
 
-test('F189/rc.2: offered names read through getAll() or getAll(ctx) are enough to choose the inverted mask', () => {
-  for (const offeredVia of ['getAll', 'getAllCtx', 'visibleOnly']) {
+test('F189/rc.2: offered names read through getAll(scopeKey), getAll() or getAll(ctx) are enough to choose the inverted mask', () => {
+  for (const offeredVia of ['scopeKey', 'unscoped', 'ctx', 'globalsOnly']) {
     const host = rc2Host({ preset: 'tower-survey', offeredVia })
+    if (offeredVia === 'scopeKey') {
+      // Pin the real rc.2 read shape: the ctx is tagged with the dsh.scope
+      // symbol, ONLY getAll(scopeKey) and names(scopeKey).known see the own
+      // layer; no-arg and ctx-proxy reads return globals only.
+      const namesOf = (list) => list.map((tool) => tool.name)
+      assert.ok(namesOf(host.ctx.tools.getAll(host.scopeKey)).includes('read'), 'getAll(scopeKey) sees the preset-scope tools')
+      assert.equal(namesOf(host.ctx.tools.getAll()).includes('read'), false, 'no-arg getAll() returns globals only')
+      assert.equal(namesOf(host.ctx.tools.getAll(host.ctx)).includes('read'), false, 'getAll(ctx) returns globals only')
+      assert.equal(host.ctx.tools.names(host.scopeKey).known.has('read'), true, 'names(scopeKey).known sees the preset-scope tools')
+      assert.equal(host.ctx.tools.names().known.has('read'), false, 'names() is unscoped')
+      assert.equal(host.ctx.tools.names(host.ctx).known.has('read'), false, 'names(ctx) is unscoped')
+    }
     const result = applyPresetAllow(host.ctx, 'tower-survey')
     assert.equal(result.applied, true, offeredVia + ': restriction installed')
     assert.equal(result.mode, 'deny', offeredVia + ': inverted deny mask chosen')
@@ -151,6 +222,8 @@ test('F189/rc.2: offered names read through getAll() or getAll(ctx) are enough t
       assert.equal(host.calls.at(-1).deny.includes(native), false, offeredVia + ': ' + native + ' is not denied')
       assert.ok(host.visible().includes(native), offeredVia + ': ' + native + ' stays visible')
     }
+    assert.ok(result.deny.includes('tower_spawn'), offeredVia + ': tower_spawn is in the deny ledger')
+    assert.ok(result.deny.includes('tower_merge'), offeredVia + ': tower_merge is in the deny ledger')
     assert.equal(host.visible().includes('tower_spawn'), false, offeredVia + ': tower_spawn is absent')
     assert.equal(host.visible().includes('tower_merge'), false, offeredVia + ': tower_merge is absent')
   }
@@ -160,7 +233,7 @@ test('F189/rc.2: natives registered AFTER the preset policy still stay visible',
   // EntryTree.update starts sibling rows concurrently, so the policy row may
   // run before dsh-tool-fs has registered read/glob/grep. The inverted mask
   // must not depend on those names being offered at apply time.
-  const host = rc2Host({ preset: 'tower-survey', offeredVia: 'getAll', nativeAtApply: false })
+  const host = rc2Host({ preset: 'tower-survey', nativeAtApply: false })
   const result = applyPresetAllow(host.ctx, 'tower-survey')
   assert.equal(result.applied, true)
   assert.equal(result.mode, 'deny')
@@ -176,6 +249,126 @@ test('F189/rc.2: natives registered AFTER the preset policy still stay visible',
   }
   assert.equal(host.visible().includes('skill'), false)
   assert.deepEqual(result.dropped, ['skill'])
+  assert.equal(host.calls.length, 1, 'declared late natives never extend the deny mask')
+})
+
+test('F189/rc.2/R321 F256-1: late-registered undeclared preset-scope tools are denied after tools/change', () => {
+  // Real 0.3.0-rc.2 dsh-tool-fs registers read, write, edit, apply_patch
+  // (applyPatch defaults to edit) and — once attachments are present —
+  // read_image through ctx.inject. No shipped preset declares apply_patch or
+  // read_image. The policy row can run before the fs row, so those names were
+  // not in the initial offered snapshot; tools/change must extend the deny
+  // mask before a worker or survey-sandbox child can inherit them.
+  for (const preset of ['tower-worker', 'tower-survey-sandbox']) {
+    const host = rc2Host({ preset, nativeNames: [], nativeAtApply: false })
+    const result = applyPresetAllow(host.ctx, preset)
+    assert.equal(result.applied, true, preset + ': initial deny mask installed')
+    assert.equal(result.mode, 'deny', preset + ': inverted mask chosen')
+    assert.equal(host.calls.length, 1, preset + ': exactly one initial restrict call')
+    assert.equal(host.calls[0].allow, undefined, preset + ': never asks allow for own-scope names')
+    assert.equal(host.visible().includes('read'), false, preset + ': no native registered yet')
+    assert.equal(host.visible().includes('apply_patch'), false, preset + ': undeclared tool absent before registration')
+    assert.equal(host.visible().includes('tower_spawn'), false, preset + ': non-allowed Tower tool denied from the start')
+
+    // Declared natives register first: nothing new to deny, no extra restrict.
+    host.registerNatives(['read', 'write', 'edit'])
+    assert.equal(host.calls.length, 1, preset + ': declared natives never extend the deny mask')
+    for (const kept of ['read', 'write', 'edit']) assert.ok(host.visible().includes(kept), preset + ': ' + kept + ' stays visible')
+
+    // apply_patch registers in the same preset scope and emits tools/change.
+    host.registerNative('apply_patch')
+    assert.equal(host.calls.length, 2, preset + ': apply_patch extends the deny mask once')
+    assert.deepEqual(host.calls[1], { deny: ['apply_patch'] }, preset + ': additive rule denies only the new undeclared name')
+    assert.equal(host.visible().includes('apply_patch'), false, preset + ': late undeclared apply_patch is denied')
+
+    // read_image arrives later (ctx.inject(['attachments'])) and emits again.
+    host.registerNative('read_image')
+    assert.equal(host.calls.length, 3, preset + ': read_image extends the deny mask once')
+    assert.deepEqual(host.calls[2], { deny: ['read_image'] }, preset + ': second additive rule names read_image only')
+    assert.equal(host.visible().includes('read_image'), false, preset + ': late undeclared read_image is denied')
+
+    for (const kept of ['read', 'write', 'edit']) assert.ok(host.visible().includes(kept), preset + ': ' + kept + ' remains visible after the refresh')
+    assert.equal(host.visible().includes('tower_spawn'), false, preset + ': global tower_spawn stays denied after the refresh')
+    assert.equal(host.visible().includes('skill'), false, preset + ': retired skill never appears')
+
+    // The returned ledger is updated with every name that ended up denied.
+    for (const name of ['apply_patch', 'read_image', 'tower_spawn']) {
+      assert.ok(result.deny.includes(name), preset + ': returned deny ledger includes ' + name)
+    }
+    for (const name of ['read', 'write', 'edit', 'run_code']) {
+      assert.equal(result.deny.includes(name), false, preset + ': returned deny ledger never includes ' + name)
+    }
+    assert.equal(result.applied, true)
+
+    // Re-entrancy: the initial restrict, three registration bursts and two
+    // additive restrict calls each emit tools/change. The two re-entrant
+    // emits from our own restrict calls must stop immediately (no recursion).
+    assert.equal(host.eventCount, 6, preset + ': restrict calls and registration events are bounded')
+    assert.equal(host.calls.length, 3, preset + ': no endless recursion in the tools/change handler')
+
+    // Disposal is tied to the plugin lifecycle through ctx.effect(ctx.on(...)).
+    host.dispose()
+    host.registerNative('tower_late_after_dispose')
+    assert.equal(host.calls.length, 3, preset + ': a disposed listener no longer extends the mask')
+  }
+})
+
+test('F189/rc.2/R321 F256-1: a PTC-only root still gets a non-empty deny mask from layer names', () => {
+  // Installed rc.2 dsh-tool-registry-ptc.getAll() returns only its run_code
+  // program entry. ToolsService.names(scopeKey).known/restrictable walk the
+  // layers regardless of the selected root, so the offered∪known∪restrictable
+  // union still makes deny non-empty (undeclared Tower tools here, then the
+  // late fs natives). No special-case note is needed: the mask is installed.
+  const host = rc2Host({ preset: 'tower-worker', nativeNames: [], nativeAtApply: false, root: 'ptc' })
+  assert.deepEqual(host.ctx.tools.getAll().map((tool) => tool.name), ['run_code'])
+  assert.deepEqual(host.ctx.tools.getAll(host.scopeKey).map((tool) => tool.name), ['run_code'])
+  const result = applyPresetAllow(host.ctx, 'tower-worker')
+  assert.equal(result.applied, true, 'mask installed from layer names even though getAll offered only run_code')
+  assert.equal(result.mode, 'deny')
+  assert.ok(result.deny.length > 0, 'deny is non-empty from the global layer names')
+  for (const hidden of ['tower_spawn', 'tower_merge', 'tower_review', 'tower_verify']) {
+    assert.ok(result.deny.includes(hidden), hidden + ' is denied under the PTC root')
+  }
+  assert.equal(result.deny.includes('run_code'), false, 'run_code is never denied')
+  assert.equal(host.calls.length, 1)
+  assert.deepEqual(host.calls[0].deny.includes('run_code'), false)
+
+  // The late rc.2 fs registration is still denied through tools/change.
+  host.registerNatives(['read', 'write', 'edit', 'apply_patch', 'read_image'])
+  assert.equal(host.calls.length, 2, 'one additive deny extension for the late batch')
+  assert.deepEqual(host.calls[1], { deny: ['apply_patch', 'read_image'] }, 'the late undeclared fs names are added to the deny mask')
+  assert.equal(host.eventCount, 3, 'initial restrict + registration emit + extension restrict; the re-entrant emit stops')
+  for (const kept of ['read', 'write', 'edit']) assert.ok(host.visible().includes(kept), kept + ' stays visible under the PTC root')
+  for (const hidden of ['apply_patch', 'read_image', 'tower_spawn']) {
+    assert.equal(host.visible().includes(hidden), false, hidden + ' is hidden under the PTC root')
+    assert.ok(result.deny.includes(hidden), 'returned deny ledger includes ' + hidden)
+  }
+})
+
+test('F189/rc.2/R321 F256-1: a late refresh failure is recorded in the bounded ledger and never escapes tools/change', () => {
+  const host = rc2Host({ preset: 'tower-worker', nativeNames: [], nativeAtApply: false })
+  const result = applyPresetAllow(host.ctx, 'tower-worker')
+  assert.equal(result.applied, true)
+  assert.equal(host.calls.length, 1)
+  // The host starts refusing restrict() after the first install.
+  host.ctx.tools.restrict = (filter) => {
+    host.calls.push(filter)
+    throw new Error('late restrict exploded')
+  }
+  // emit() must not see a throw from our handler: no exception escapes the
+  // agent/tool loop, the failure is recorded and doctor warns on it.
+  host.registerNative('apply_patch')
+  assert.equal(host.calls.length, 2, 'the handler attempted the additive restrict')
+  const newest = presetAllowFailures().at(-1)
+  assert.equal(newest.preset, 'tower-worker')
+  assert.match(newest.reason, /late restrict exploded/)
+  assert.ok(newest.reason.length <= 300, 'the failure reason keeps the bounded shape')
+  assert.equal(result.deny.includes('apply_patch'), false, 'a failed extension is not recorded as installed')
+  const row = toolMaskCheck({ get: () => undefined, on: () => () => {} })
+  assert.equal(row.id, 'tool-masks')
+  assert.equal(row.status, 'warn')
+  assert.match(row.detail, /preset tower-worker restriction failed to install/)
+  assert.match(row.detail, /late restrict exploded/)
 })
 
 test('F189: planPresetMask keeps the F188 allow shape when restrictable covers the live names', () => {
@@ -304,7 +497,7 @@ function findRc2Packages() {
   return null
 }
 
-async function mountRealRc2(scopeDir, { preset, nativeNames, nativeAtApply }) {
+async function mountRealRc2(scopeDir, { preset, nativeNames, nativeAtApply, rootKind = 'native' }) {
   const { Context } = await import(pathToFileURL(path.join(scopeDir, 'cordis', 'lib', 'index.js')).href)
   const { ToolsService, defineTool } = await import(pathToFileURL(path.join(scopeDir, 'dsh-tools', 'lib', 'index.js')).href)
   const { NativeToolRegistry } = await import(pathToFileURL(path.join(scopeDir, 'dsh-tools', 'lib', 'pipeline.js')).href)
@@ -326,7 +519,6 @@ async function mountRealRc2(scopeDir, { preset, nativeNames, nativeAtApply }) {
     },
   })
   await root.plugin(ToolsService)
-  root.tools.setRoot(new NativeToolRegistry())
   const defineProbe = (name) =>
     defineTool({
       name,
@@ -335,6 +527,29 @@ async function mountRealRc2(scopeDir, { preset, nativeNames, nativeAtApply }) {
       output: { schema: { type: 'string' }, render: () => [] },
       execute: async () => name,
     })
+  if (rootKind === 'ptc') {
+    // Model installed rc.2 dsh-tool-registry-ptc: getAll() (with or without a
+    // scope key) returns only the run_code program entry; every registration
+    // is a binding instead of a model-direct entry, while ToolsService layers
+    // still record the names that names(scope).known/restrictable report.
+    const runCode = defineProbe('run_code')
+    root.tools.setRoot({
+      register() {
+        return () => {}
+      },
+      include() {
+        return () => {}
+      },
+      get(name) {
+        return name === 'run_code' ? runCode : undefined
+      },
+      getAll() {
+        return [runCode]
+      },
+    })
+  } else {
+    root.tools.setRoot(new NativeToolRegistry())
+  }
   for (const name of TOWER_NAMES) root.tools.register(defineProbe(name))
 
   const presetKey = {}
@@ -365,9 +580,13 @@ async function mountRealRc2(scopeDir, { preset, nativeNames, nativeAtApply }) {
   }
   const agentKey = {}
   createScope(root, agentKey, { parent: presetKey })
-  const visible = sorted(root.tools.getAll(agentKey).map((tool) => tool.name))
+  const entries = sorted(root.tools.getAll(agentKey).map((tool) => tool.name))
+  // Under a PTC root getAll(agent) lists only run_code; the registrations the
+  // agent's programs may bind are the service's visible contributions, which
+  // is also what the preset-scope deny restriction filters.
+  const visible = rootKind === 'ptc' ? sorted([...root.tools.visible(agentKey).keys()]) : entries
   await root.fiber.dispose()
-  return { result, visible }
+  return { result, visible, entries }
 }
 
 test('F189/rc.2 real-package probe: real ToolsService keeps native tools visible under the preset mask', async (t) => {
@@ -376,25 +595,37 @@ test('F189/rc.2 real-package probe: real ToolsService keeps native tools visible
     t.skip('0.3.0-rc.2 packages not installed (set DSH_TOWER_RC2_PACKAGES to probe)')
     return
   }
+  const workerNatives = ['read', 'write', 'edit', 'glob', 'grep', 'pwsh']
+  const fsUndeclared = ['apply_patch', 'read_image']
   const cases = [
-    { preset: 'tower-survey', nativeNames: ['read', 'glob', 'grep'], nativeAtApply: true },
-    { preset: 'tower-survey', nativeNames: ['read', 'glob', 'grep'], nativeAtApply: false },
-    { preset: 'tower-worker', nativeNames: ['read', 'write', 'edit', 'glob', 'grep', 'pwsh'], nativeAtApply: false },
+    { label: 'survey, natives before policy', preset: 'tower-survey', nativeNames: ['read', 'glob', 'grep'], nativeAtApply: true },
+    { label: 'survey, natives after policy', preset: 'tower-survey', nativeNames: ['read', 'glob', 'grep'], nativeAtApply: false },
+    { label: 'worker, declared natives after policy', preset: 'tower-worker', nativeNames: workerNatives, nativeAtApply: false },
+    { label: 'worker, rc.2 fs order incl. undeclared fs tools', preset: 'tower-worker', nativeNames: [...workerNatives, ...fsUndeclared], nativeAtApply: false, undeclared: fsUndeclared },
+    { label: 'survey-sandbox, rc.2 fs order incl. undeclared fs tools', preset: 'tower-survey-sandbox', nativeNames: [...workerNatives, ...fsUndeclared], nativeAtApply: false, undeclared: fsUndeclared },
+    { label: 'worker under PTC-only root, late fs tools', preset: 'tower-worker', nativeNames: [...workerNatives, ...fsUndeclared], nativeAtApply: false, rootKind: 'ptc', undeclared: fsUndeclared },
   ]
   for (const entry of cases) {
-    const { preset, nativeNames } = entry
-    const { result, visible } = await mountRealRc2(scopeDir, entry)
+    const { preset, nativeNames, undeclared = [] } = entry
+    const label = entry.label ?? preset
+    const { result, visible, entries } = await mountRealRc2(scopeDir, entry)
     const declared = presetToolAllow(preset)
-    const expected = sorted([...nativeNames, ...declared.filter((name) => TOWER_NAMES.includes(name))])
-    assert.equal(result.applied, true, preset + ' nativeAtApply=' + entry.nativeAtApply + ': restriction installed')
-    assert.equal(result.mode, 'deny', preset + ': real rc.2 takes the inverted deny mask')
-    assert.deepEqual(result.dropped, ['skill'], preset + ': skill remains the only dropped name')
-    assert.deepEqual(visible, expected, preset + ' nativeAtApply=' + entry.nativeAtApply + ': child surface')
-    for (const hidden of ['tower_merge', 'tower_plan', 'tower_review', 'tower_spawn', 'tower_verify']) {
-      assert.equal(visible.includes(hidden), false, hidden + ' is absent from the real rc.2 child')
+    const expected = sorted([...nativeNames.filter((name) => !undeclared.includes(name)), ...declared.filter((name) => TOWER_NAMES.includes(name))])
+    assert.equal(result.applied, true, label + ': restriction installed')
+    assert.equal(result.mode, 'deny', label + ': real rc.2 takes the inverted deny mask')
+    assert.deepEqual(result.dropped, ['skill'], label + ': skill remains the only dropped name')
+    assert.deepEqual(visible, expected, label + ': child surface')
+    for (const hidden of TOWER_NAMES.filter((name) => !declared.includes(name))) {
+      assert.equal(visible.includes(hidden), false, hidden + ' is absent from the real rc.2 child under ' + label)
     }
-    if (preset !== 'tower-worker') assert.equal(visible.includes('tower_send'), false, 'tower_send is absent from ' + preset)
+    for (const name of undeclared) {
+      assert.equal(result.deny.includes(name), true, label + ': late undeclared ' + name + ' is in the deny ledger')
+      assert.equal(result.allow.includes(name), false, label + ': ' + name + ' is never part of the declared allow set')
+      assert.equal(visible.includes(name), false, label + ': late undeclared ' + name + ' is absent from the real rc.2 child')
+    }
+    if (!declared.includes('tower_send')) assert.equal(visible.includes('tower_send'), false, 'tower_send is absent from ' + label)
     assert.equal(visible.includes('skill'), false, 'the retired skill name never appears')
+    if (entry.rootKind === 'ptc') assert.deepEqual(entries, ['run_code'], label + ': a PTC root lists only its program entry')
   }
   assert.equal(PRESET_ALLOWS['tower-survey'].includes('skill'), true, 'the shipped table still declares skill (dropped on this host)')
 })

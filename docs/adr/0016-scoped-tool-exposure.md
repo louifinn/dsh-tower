@@ -217,3 +217,55 @@ Tests: `tests/preset-allow-rc2.test.mjs` pins all four shipped presets against a
 (offered via `getAll`, `getAll(ctx)` or visible-only, plus late registration), the pure plan, the doctor
 offer-drop warning, and a real `@deepseek-ai/dsh-tools@0.3.0-rc.2` + `dsh-scope@0.3.0-rc.2` + Cordis
 probe that skips cleanly when those packages are absent. No host pin moved (#329 remains open).
+
+## Addendum (2026-12-14, R321 F256-1): late-registered preset-scope tools
+
+The rc.2 addendum above chose the inverted mask from the offered namespace read once when the preset
+policy row ran. R321 showed that snapshot is not enough: installed
+`@deepseek-ai/dsh-tool-fs@0.3.0-rc.2` defaults `applyPatch = config.applyPatch ?? config.edit` to true
+and registers `apply_patch` alongside `read`/`write`/`edit`, and registers `read_image` through
+`ctx.inject(['attachments'])`; tower-worker and tower-survey-sandbox mount the policy row before the
+fs row with write/edit/readImage enabled, and no shipped preset declares `apply_patch` or
+`read_image`. A name absent from the frozen offered snapshot was neither allowed nor denied, so a
+child agent inherited it visible.
+
+This addendum refines items 1 and 3 above without changing the accepted decision (status stays
+Accepted; the F188 agent-scope mask and Q1/Q2/Q5 are untouched):
+
+1. **First install uses the whole name picture.** The inverted deny set is
+   `(getAll() ∪ getAll(ctx) ∪ getAll(scopeKey) ∪ names(...).known ∪ names(...).restrictable) − intendedAllow`
+   minus the reserved `run_code`. On rc.2 `names(scopeKey).known` includes the preset scope's own
+   registrations, so names registered before the policy row are denied from the start even if an
+   offered read is partial. The three `names` reads are unscoped/ctx/scope-keyed like the offered
+   reads; `known` and `restrictable` only enrich the deny shape and never flip a host without a
+   readable `getAll()` from allow to deny. `@deepseek-ai/dsh-tool-registry-ptc`'s `getAll()` returns
+   only its `run_code` entry regardless of scope, but `names(scope).known` walks the registry layers
+   independently of the selected root, so the union still makes deny non-empty in a Tower composition
+   (the undeclared Tower names, then any late fs registration). A PTC-only root is therefore covered
+   by the same mask rather than by a special case, and the probe pins that shape.
+2. **Late registrations extend the mask.** After installing the deny mask (and even when the initial
+   deny set is empty) `applyPresetAllow` subscribes to the host's `tools/change` event on the preset
+   ctx — `ToolsService` emits it from `notifyChange` on every layer append and restriction change.
+   The listener is guarded by `typeof ctx.on === 'function'` and its disposer is tied to the plugin
+   lifecycle through `ctx.effect` when present (Cordis already owns `ctx.on` on the plugin fiber).
+   On each event the handler recomputes the offered∪known∪restrictable union and `planPresetMask`; if
+   the new deny list contains names not already denied it installs an additive
+   `restrict({ deny: [new names] })` and updates the returned `deny` ledger (and `applied` when the
+   first real install happens late). Nothing new is a no-op. Our own `restrict` call emits
+   `tools/change` synchronously; a depth guard makes that re-entrant pass a no-op and the newly
+   denied names are recorded before the call (rolled back if it throws), so the handler performs at
+   most one extension per burst. A throw anywhere in the handler is caught and recorded in the same
+   bounded `ALLOW_FAILURES` shape as the first install (`{ at, preset, reason }`, at most 8 entries
+   of 300 characters), which the `tool-masks` doctor row already renders as a warning; it never
+   escapes into the host's `emit` or the agent loop. A failed extension is not recorded as denied, so
+   a later event may retry it.
+
+Tests add fake rc.2 registries that tag the preset ctx with the dsh-scope symbol, emit `tools/change`
+on every registration and restriction, and model the real read shapes (`getAll(scopeKey)` only sees
+the preset's own layer; no-arg/ctx reads see globals; a partial globals-only offered read fed by
+`names(scopeKey).known`; a PTC-root-like registry whose `getAll()` returns only `run_code`). They pin
+late `read`/`write`/`edit` staying visible while undeclared `apply_patch`/`read_image` end up denied
+for tower-worker and tower-survey-sandbox, the bounded restrict/event count (no endless recursion),
+lifecycle disposal, a late refresh failure surfacing through the ledger and doctor row, and a real
+`@deepseek-ai/dsh-tools@0.3.0-rc.2` probe extended with the late undeclared fs names and a PTC-like
+root. The rc.2 packages remain a probe optional dependency; no host pin moved.

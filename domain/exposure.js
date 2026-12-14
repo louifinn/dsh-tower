@@ -337,11 +337,19 @@ const RETIRED_PRESET_ALLOW = new Set(RETIRED_PRESET_ALLOW_NAMES)
  *   `read`/`glob`/`grep`/`pwsh`; a narrowed allow mask would hide them from
  *   every child agent. `deny` accepts any name and a restriction on the
  *   preset scope applies to the agents below it, so the mask is inverted:
- *   deny every name the host offers that the preset does not declare
- *   (`offered − intendedAllow`). A declared native tool is never in that deny
- *   set, so it stays visible whether it was registered before or after the
- *   preset policy row; global non-allowed Tower tools are denied. The retired
- *   `skill` name is still dropped because no provider offers it.
+ *   deny every name in the caller's offered namespace that the preset does
+ *   not declare (`offered − intendedAllow`). The caller passes the union of
+ *   what `getAll()` offers (the scope-keyed read included) and what the
+ *   layers know (`names(scope).known` and `names(scope).restrictable`), so
+ *   inherited and own registrations are covered even when one offered read
+ *   is partial or the selected root is PTC (its `getAll()` lists only
+ *   `run_code`; the layer names still report every binding). `run_code` is
+ *   never denied. A declared native tool is never in that deny set, so it
+ *   stays visible whether it was registered before or after the preset policy
+ *   row; global non-allowed Tower tools are denied. Because rc.2 can register
+ *   fs tools after the policy row, the caller re-plans on `tools/change` and
+ *   extends the deny rule with names that appeared later (R321 F256-1). The
+ *   retired `skill` name is still dropped because no provider offers it.
  *
  * When no offered namespace can be read (older hosts, or fakes that only
  * expose `names`), or when every missing declared name is retired, the allow
@@ -350,7 +358,7 @@ const RETIRED_PRESET_ALLOW = new Set(RETIRED_PRESET_ALLOW_NAMES)
  *
  * @param {string} preset
  * @param {Set<string> | string[] | null | undefined} restrictable
- * @param {Set<string> | string[] | null | undefined} [offered] names the host actually offers at this scope
+ * @param {Set<string> | string[] | null | undefined} [offered] names the host offers or knows at this scope (offered ∪ known ∪ restrictable)
  * @returns {{ mode: 'none' | 'legacy' | 'allow' | 'deny', allow: string[], deny: string[], dropped: string[], offeredDropped: string[] }}
  */
 export function planPresetMask(preset, restrictable, offered) {

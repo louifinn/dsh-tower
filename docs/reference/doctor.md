@@ -170,11 +170,13 @@ ADR, a matching deletion or a recorded measurement correction. See
 `tool-masks` reports ADR 0016's scoped exposure masks read-only. A `pass` names how many live agents
 carry a mask and what the last derivation subtracted (or says that no Tower tool is registered in this
 composition). It warns instead when a preset agent's mask subtracted nothing or threw, when a preset
-`restrict()` failed to install, or when a preset allow-list dropped a declared name that the host
-actually offers — that detail names the preset and the dropped names. Dropping a retired unknown name
+`restrict()` failed to install (the first install or a later `tools/change` refresh of the rc.2 deny
+mask), or when a preset allow-list dropped a declared name that the host actually offers — that
+detail names the preset and the dropped names. Dropping a retired unknown name
 such as `skill`, which no 0.3.x provider offers, does not turn the row into a warning. On 0.3.0-rc.2
 the row passes with the declared native tools visible because the preset mask is inverted to a deny
-list; see [tools.md](tools.md#per-agent-exposure-masks-03x-adr-0016).
+list and extended on `tools/change` when undeclared fs tools such as `apply_patch` or `read_image`
+register later; see [tools.md](tools.md#per-agent-exposure-masks-03x-adr-0016).
 
 `stateSchema` describes the file **on disk**, not the in-memory document: `currentVersion` is the
 `schemaVersion` doctor read, `supportedVersion` is the build's `SCHEMA_VERSION`, and `migrations` is

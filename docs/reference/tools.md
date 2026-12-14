@@ -47,13 +47,30 @@ unchanged and installs the same decision as one mask per live agent instead
   `glob`, `grep` and `pwsh` are that scope's own registrations: they are offered to its child agents
   but excluded from `restrictable`, which only `restrict({ deny })` can mask. When a declared
   non-retired name is outside the restrictable namespace the preset inverts the mask instead —
-  `restrict({ deny: offered − intendedAllow })` over the offered namespace — so declared native tools
-  stay visible while non-allowed Tower tools (`tower_spawn`, `tower_merge`, …) stay hidden. The
-  retired `skill` name is offered by neither host and still drops;
+  `restrict({ deny: offered ∪ known ∪ restrictable − intendedAllow })`. The offered namespace unions
+  `getAll()`, `getAll(ctx)` and `getAll(scopeKey)`; `known` is `names(scopeKey).known`, which includes
+  the preset scope's own registrations even under a PTC root (its `getAll()` lists only `run_code`),
+  and `restrictable` is the inherited set `restrict({ allow })` would accept. `run_code` is never
+  denied. Declared native tools stay visible while non-allowed tools (`tower_spawn`, `tower_merge`,
+  and the rc.2 fs tools `apply_patch` and `read_image`, which no shipped preset declares) stay hidden.
+  The retired `skill` name is offered by neither host and still drops;
+- a preset-scope provider may register after the policy row (rc.2 starts preset rows concurrently;
+  `dsh-tool-fs` defaults `applyPatch` to `edit` and registers `apply_patch` with `read`/`write`/`edit`,
+  and registers `read_image` later through `ctx.inject(['attachments'])`). After installing the deny
+  mask — and even when the first deny set is empty — the preset listens for the host's `tools/change`
+  event on its ctx, recomputes the same union, and adds an additive `restrict({ deny: [new names] })`
+  for names not already denied. The listener is owned by the preset plugin's lifecycle (through
+  `ctx.on`, and tied with `ctx.effect` when present); the re-entrant event emitted by our own
+  `restrict` call is a no-op, so one burst extends the mask at most once. A throw during the refresh
+  is caught into the bounded failure ledger (the `tool-masks` row warns) and never disturbs the
+  agent loop; this closes the rc.2 gap where undeclared late fs tools were inherited visible;
 - dropped names go into a bounded ledger (8 entries) that the `tool-masks` doctor row prints, and the
   mask row's attempt ledger (20 entries) reports every derivation. The drop ledger records which
   dropped names the host actually offered: `tool-masks` stays a pass for retired unknowns such as
-  `skill`, but warns — naming the preset and the offered names — if a live declared tool was dropped;
+  `skill`, but warns — naming the preset and the offered names — if a live declared tool was dropped.
+  A preset `restrict()` that throws, during the first install or a late `tools/change` refresh, is
+  recorded in the bounded failure ledger (8 entries of at most 300 characters) and turns the doctor
+  row into a warning naming the preset and reason;
 - the masks are re-derived after every tower tool call (the same moment the phase memo resets) and
   on the next `agent/pre-step` after a mode toggle; a mid-step change can leave one step on the
   previous mask, which ADR 0016 accepts (Q1);
