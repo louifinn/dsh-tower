@@ -48,6 +48,9 @@ window.__ModuleLoader__.load({
       'card.otherCount': ['{count} inactive', '{count} 个非活跃'],
       'card.agentLine': ['{name} · {role} · {missionId} · {activity}', '{name} · {role} · {missionId} · {activity}'],
       'card.reviewLine': ['review {status} · merge verdict {merge} · round {round}', '审查 {status} · 合并结论 {merge} · 第 {round} 轮'],
+      // #326: structured review findings row and its short note suffix.
+      'card.findingRow': ['{id} [{severity}/{status}] {location}{requirement}{note}', '{id} [{severity}/{status}] {location}{requirement}{note}'],
+      'card.findingNote': [' · note: {note}', ' · 备注：{note}'],
       'card.mergeReady': ['ready to merge', '可以合并'],
       'card.mergeBlocked': ['{count} blocker(s)', '{count} 个阻塞'],
       'card.merged': ['merged {commit}', '已合并 {commit}'],
@@ -166,6 +169,8 @@ window.__ModuleLoader__.load({
       batchStatus: { open: ['open', '开放'], closed: ['closed', '已关闭'], abandoned: ['abandoned', '已放弃'] },
       doctor: { ok: ['ok', '正常'], issues: ['issues', '有问题'] },
       teardownAction: { keep: ['keep', '保留'], remove: ['remove', '移除'], removed: ['removed', '已移除'] },
+      findingSeverity: { p1: ['p1', 'p1'], p2: ['p2', 'p2'], p3: ['p3', 'p3'] },
+      findingStatus: { open: ['open', '待修复'], fixed: ['fixed', '已修复'], wontfix: ['wontfix', '不修复'] },
     }
     for (const [kind, values] of Object.entries(ENUMS)) {
       for (const [value, pair] of Object.entries(values)) COPY[`enum.${kind}.${value}`] = pair

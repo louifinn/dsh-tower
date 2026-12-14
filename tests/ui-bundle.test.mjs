@@ -32,7 +32,8 @@ const CLIENT_FILES = fs
   .sort()
 const ALL_SOURCE = CLIENT_FILES.map((name) => fs.readFileSync(path.join(CLIENT_DIR, name), 'utf8')).join('\n')
 
-// #163 Phase 3: the five read-only views are one tower_inspect toolview.
+// #163 Phase 3: the six read-only views (status, roster, diff, preflight,
+// findings, doctor) are one tower_inspect toolview.
 const TOOL_NAMES = [
   'tower_inspect',
   'tower_spawn',
@@ -388,6 +389,10 @@ test('client logic stays within the #71 budget and every file at most 400 lines'
   // the injected tool-card stylesheet. That is a net extraction (the removed
   // declarations outweigh the CSS and helper), so the 2,420 ceiling stands; the
   // 2026-11-28 amendment records the measured total (2,398) and the layer split.
+  // #326: structured review findings add a compact branch to client.cards.js;
+  // compacting the status pushes makes room under the unchanged 400-line cap,
+  // so the 2,420 ceiling stands; the 2026-12-14 amendment records the measured
+  // logic total (2,396) and client.cards.js at 400 lines.
   const FLOOR = 1782
   const CEILING = 2420
   const CATALOGUE = 'client.locales.js'
@@ -465,9 +470,10 @@ test('the client locale catalogue is bounded data, not a logic escape hatch (#F6
   const { source, EN, ZH } = loadClientCatalog()
   const enKeys = Object.keys(EN).sort()
   const zhKeys = Object.keys(ZH).sort()
-  // 153 entries today: one [English, Chinese] pair per key. The floor keeps a
-  // copy collapse from passing as a "smaller budget"; the ceiling (~2x today)
-  // lets the surface grow without turning the catalogue into a second product.
+  // 168 entries today (#326 added eight finding keys): one [English, Chinese]
+  // pair per key. The floor keeps a copy collapse from passing as a "smaller
+  // budget"; the ceiling lets the surface grow without turning the catalogue
+  // into a second product.
   const KEY_FLOOR = 133
   const KEY_CEILING = 260
   // Today's longest value is 162 characters; 240 leaves ~48% headroom for a
@@ -868,6 +874,14 @@ async function componentsFrom(options) {
 function t(key, params) {
   if (!params) return key
   return key + ':' + Object.keys(params).sort().map((name) => `${name}=${params[name]}`).join(',')
+}
+
+// A real dictionary seat: replaces {placeholders} from the bundled en/zh table.
+function dictionaryT(dictionary) {
+  return (key, params) =>
+    String(dictionary[key] ?? key).replace(/\{(\w+)\}/g, (match, name) =>
+      params && params[name] !== undefined ? String(params[name]) : match,
+    )
 }
 
 // The native row contract: the outer element carries only the two data
@@ -1767,7 +1781,7 @@ test('tool cards and the dock expose labelled, localized status instead of raw e
   const zhT = dictionaryT(zh)
   const reviewPayload = {
     // Legacy record: the card's toned finding row is the pre-#282 prose branch,
-    // which is what the assertion below covers; a structured row has no tone.
+    // which is what the assertion below covers; structured rows are tested below.
     review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings: 'p1: two problems' },
     round: 2,
     branchTip: 'abcdef1234567',
@@ -1809,6 +1823,166 @@ test('tool cards and the dock expose labelled, localized status instead of raw e
   assert.equal(summary.props['aria-label'], summary.props.title)
   assert.match(summary.props['aria-label'], /审查/)
   assert.match(summary.props['aria-label'], /2 个阻塞性问题/)
+})
+
+test('structured review findings render one row each with localized labels and open-row warning tone (#326)', async () => {
+  const { react, toolviews, localeRegistrations } = await components()
+  const { en, zh } = localeRegistrations[0].dictionaries
+  const payload = {
+    review: {
+      status: 'p1-2items',
+      mergeVerdict: 'fix-then-merge',
+      round: 3,
+      findings: [
+        { id: 'F7-1', severity: 'p1', file: 'tools/wait.js', line: 146, requirement: 'a first not-initialized read is terminal', status: 'open' },
+        { id: 'F7-2', severity: 'p2', file: 'domain/gate.js', requirement: 'the gate names the ids it blocks', status: 'fixed' },
+        { id: 'F7-3', severity: 'p3', file: 'docs/adr/0014-structured-review-findings.md', line: 77, requirement: 'the ADR records the rendering', status: 'wontfix', note: 'historical record stays as written' },
+        { id: 'F7-4', severity: 'p2', requirement: 'a finding without a file still renders', status: 'open' },
+      ],
+      checks: ['tests pass'],
+      decision: 'fix the open p1',
+    },
+    round: 3,
+    branchTip: 'abcdef1234567',
+  }
+  const renderReview = (tSeat) =>
+    render(react, toolviews.get('tower_review'), {
+      toolName: 'tower_review',
+      phase: 'result',
+      callId: 'call-review',
+      block: { kind: 'tool/result', callId: 'call-review', call: { name: 'tower_review' }, content: [{ type: 'text', text: JSON.stringify(payload) }] },
+      t: tSeat,
+      useDisclosure: disclosureSeat(true, () => {}),
+    })
+  const findingRowNodes = (card) =>
+    findAll(
+      card,
+      (node) =>
+        node.props &&
+        Object.prototype.hasOwnProperty.call(node.props, 'data-tower-tone') &&
+        /F7-\d/.test(textOf(node)),
+    )
+  const rows = findingRowNodes(renderReview(dictionaryT(en)))
+  assert.equal(rows.length, 4, 'one row per finding, none dropped and none duplicated')
+  const [openP1, fixed, wontfix, noFile] = rows
+  assert.equal(textOf(openP1), 'warning F7-1 [p1/open] tools/wait.js:146 — a first not-initialized read is terminal')
+  assert.equal(openP1.props['data-tower-tone'], 'warn')
+  assert.equal(textOf(fixed), 'Details F7-2 [p2/fixed] domain/gate.js — the gate names the ids it blocks')
+  assert.equal(fixed.props['data-tower-tone'], undefined, 'fixed findings are ordinary rows, not warnings')
+  assert.equal(textOf(wontfix), 'Details F7-3 [p3/wontfix] docs/adr/0014-structured-review-findings.md:77 — the ADR records the rendering · note: historical record stays as written')
+  assert.equal(wontfix.props['data-tower-tone'], undefined, 'wontfix findings are ordinary rows, not warnings')
+  assert.match(textOf(wontfix), /historical record stays as written/)
+  assert.equal(textOf(noFile), 'warning F7-4 [p2/open] a finding without a file still renders')
+  assert.equal(noFile.props['data-tower-tone'], 'warn')
+  // Each row carries its id, severity, status, location and requirement verbatim.
+  rows.forEach((row, index) => {
+    const finding = payload.review.findings[index]
+    const text = textOf(row)
+    assert.ok(text.includes(finding.id), 'row names ' + finding.id)
+    assert.ok(text.includes(finding.requirement), 'row carries the requirement for ' + finding.id)
+    assert.ok(text.includes('[' + finding.severity + '/' + finding.status + ']'), 'row shows severity/status for ' + finding.id)
+    if (finding.file !== undefined) assert.ok(text.includes(finding.file + (finding.line !== undefined ? ':' + finding.line : '')), 'row shows the location for ' + finding.id)
+    if (finding.file === undefined) assert.ok(!text.includes(' — '), 'a missing location leaves no dangling separator')
+  })
+  // Chinese seat: labels go through translate(t, key); payload data stays verbatim.
+  const zhRows = findingRowNodes(renderReview(dictionaryT(zh)))
+  assert.equal(textOf(zhRows[0]), '警告 F7-1 [p1/待修复] tools/wait.js:146 — a first not-initialized read is terminal')
+  assert.equal(textOf(zhRows[1]), '详情 F7-2 [p2/已修复] domain/gate.js — the gate names the ids it blocks')
+  assert.equal(textOf(zhRows[2]), '详情 F7-3 [p3/不修复] docs/adr/0014-structured-review-findings.md:77 — the ADR records the rendering · 备注：historical record stays as written')
+  assert.equal(textOf(zhRows[3]), '警告 F7-4 [p2/待修复] a finding without a file still renders')
+  assert.equal(zhRows[0].props['data-tower-tone'], 'warn')
+  assert.equal(zhRows[1].props['data-tower-tone'], undefined)
+  assert.equal(en['card.findingRow'], '{id} [{severity}/{status}] {location}{requirement}{note}')
+  assert.equal(en['card.findingNote'], ' · note: {note}')
+  assert.equal(zh['card.findingNote'], ' · 备注：{note}')
+  assert.equal(en['enum.findingStatus.wontfix'], 'wontfix')
+  assert.equal(zh['enum.findingStatus.wontfix'], '不修复')
+})
+
+test('legacy prose review findings keep the first-line warning row and the none/empty skip (#326)', async () => {
+  const { react, toolviews, localeRegistrations } = await components()
+  const { zh } = localeRegistrations[0].dictionaries
+  const renderFindings = (findings) =>
+    render(react, toolviews.get('tower_review'), {
+      toolName: 'tower_review',
+      phase: 'result',
+      callId: 'call-review',
+      block: {
+        kind: 'tool/result',
+        callId: 'call-review',
+        call: { name: 'tower_review' },
+        content: [{ type: 'text', text: JSON.stringify({ review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings }, round: 2 }) }],
+      },
+      t: dictionaryT(zh),
+      useDisclosure: disclosureSeat(true, () => {}),
+    })
+  const toneRows = (card) =>
+    findAll(card, (node) => node.props && Object.prototype.hasOwnProperty.call(node.props, 'data-tower-tone'))
+  const legacy = toneRows(renderFindings('p1: two problems\nsecond line must stay hidden'))
+  assert.equal(legacy.length, 1, 'legacy prose renders one finding row as before')
+  assert.equal(legacy[0].props['data-tower-tone'], 'warn')
+  assert.match(textOf(legacy[0]), /警告/)
+  assert.ok(textOf(legacy[0]).includes('p1: two problems'))
+  assert.ok(!textOf(renderFindings('p1: two problems\nsecond line must stay hidden')).includes('second line must stay hidden'), 'legacy prose still renders only its first line')
+  for (const quiet of ['none', ' None ', '', '   \t ']) {
+    const card = renderFindings(quiet)
+    assert.equal(toneRows(card).length, 0, JSON.stringify(quiet) + ' renders no findings row')
+    assert.ok(!textOf(card).toLowerCase().includes('none'), JSON.stringify(quiet) + ' is skipped, never shown')
+  }
+})
+
+test('malformed or non-array review findings never throw and degrade safely (#326)', async () => {
+  const { react, toolviews, localeRegistrations } = await components()
+  const { en } = localeRegistrations[0].dictionaries
+  const renderFindings = (findings) =>
+    render(react, toolviews.get('tower_review'), {
+      toolName: 'tower_review',
+      phase: 'result',
+      callId: 'call-review',
+      block: {
+        kind: 'tool/result',
+        callId: 'call-review',
+        call: { name: 'tower_review' },
+        content: [{ type: 'text', text: JSON.stringify({ review: { status: 'p1-2items', mergeVerdict: 'fix-then-merge', round: 2, findings }, round: 2 }) }],
+      },
+      t: dictionaryT(en),
+      useDisclosure: disclosureSeat(true, () => {}),
+    })
+  const toneRows = (card) =>
+    findAll(card, (node) => node.props && Object.prototype.hasOwnProperty.call(node.props, 'data-tower-tone'))
+  const junk = [null, 42, 'plain prose is not structured', ['F7-1'], true]
+  const malformed = [
+    junk,
+    [{}],
+    [{ id: 9, severity: {}, status: null, file: 7, line: '3', requirement: ['x'], note: 4 }],
+    [{ id: 'F7-8' }],
+    [{ requirement: 'a requirement without an id still degrades visibly' }],
+    [{ id: 'F7-9', severity: 'p2', status: 'open', requirement: 'kept despite malformed siblings', file: '', line: 0, note: '   ' }],
+  ]
+  for (const findings of malformed) {
+    assert.doesNotThrow(() => renderFindings(findings), 'findings ' + JSON.stringify(findings) + ' must not throw')
+  }
+  const kept = renderFindings(malformed[5])
+  const keptRows = toneRows(kept).filter((node) => /F7-\d/.test(textOf(node)))
+  assert.equal(keptRows.length, 1)
+  assert.equal(textOf(keptRows[0]), 'warning F7-9 [p2/open] kept despite malformed siblings')
+  assert.equal(keptRows[0].props['data-tower-tone'], 'warn')
+  assert.doesNotMatch(textOf(kept), /undefined|NaN|\[object Object\]/, 'malformed fields never leak as text')
+  // Degraded objects keep their usable parts with placeholders, never throwing.
+  const partial = toneRows(renderFindings(malformed[3].concat(malformed[4]))).map((node) => textOf(node))
+  assert.deepEqual(partial, ['Details F7-8 [?/?] ?', 'Details ? [?/?] a requirement without an id still degrades visibly'])
+  // Mixed junk plus a valid sibling still renders the valid finding.
+  const mixed = toneRows(renderFindings(junk.concat(malformed[5]))).filter((node) => /F7-\d/.test(textOf(node)))
+  assert.equal(mixed.length, 1)
+  assert.ok(textOf(mixed[0]).includes('F7-9 [p2/open] kept despite malformed siblings'))
+  // Non-array shapes are ignored by the structured branch (no crash, no row).
+  for (const value of [null, undefined, 7, true, { id: 'F7-3' }]) {
+    let card
+    assert.doesNotThrow(() => {
+      card = renderFindings(value)
+    })
+    assert.equal(toneRows(card).length, 0, 'non-array findings ' + String(value) + ' render no row')
+  }
 })
 
 test('toolview stays defensive for errors, plain text, and partial/absent blocks', async () => {

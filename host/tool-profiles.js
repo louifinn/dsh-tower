@@ -11,9 +11,10 @@
 // pass: the runtime consults this registry instead of inferring the contract
 // from a present `repoRoot`.
 //
-// #163 Phases 3-4 already folded the five read-only views into `tower_inspect`
-// and the same-resource pairs into their canonical tools; Phase 5 completes the
-// role contract.
+// #163 Phases 3-4 already folded the read-only views into `tower_inspect`
+// (six today: status, roster, diff, preflight, findings, doctor) and the
+// same-resource pairs into their canonical tools; Phase 5 completes the role
+// contract.
 import { PRESET_ALLOWS, planPresetMask } from '../domain/exposure.js'
 
 /** The tower-worker preset's tool list (the table the preset applies, #164). */

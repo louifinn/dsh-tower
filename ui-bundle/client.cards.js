@@ -97,29 +97,18 @@ window.__ModuleLoader__.load({
         const blockers = blockersOf(payload.blockers)
         let tone = toneForPayload(payload)
         let headline = translate(t, 'card.done')
-        // #163 Phase 3: the five read-only views share tower_inspect; the
-        // result carries the view it served so the card stays specific.
+        // #163 Phase 3: the six read-only views (status, roster, diff, preflight,
+        // findings, doctor) share tower_inspect; the result carries the view it served.
         const view = toolName === 'tower_inspect' && typeof payload.view === 'string' ? payload.view : null
 
         if (view === 'status') {
           const counts = countsOf(payload)
           const openTasks = typeof payload.openTasks === 'number' ? payload.openTasks : null
-          if (counts !== null) {
-            headline = translate(t, 'card.statusHeadline', { total: counts.total, active: counts.active })
-          }
-          if (openTasks !== null) {
-            rows.push({
-              text: openTasks > 0 ? translate(t, 'card.openTasks', { count: openTasks }) : translate(t, 'card.noOpenTasks'),
-              tone: openTasks > 0 ? 'warn' : 'ok',
-            })
-          }
+          if (counts !== null) headline = translate(t, 'card.statusHeadline', { total: counts.total, active: counts.active })
+          if (openTasks !== null) rows.push({ text: openTasks > 0 ? translate(t, 'card.openTasks', { count: openTasks }) : translate(t, 'card.noOpenTasks'), tone: openTasks > 0 ? 'warn' : 'ok' })
           if (typeof payload.roster === 'number' || typeof payload.findings === 'number') {
             rows.push({
-              text: translate(t, 'card.statusDetail', {
-                roster: typeof payload.roster === 'number' ? payload.roster : '?',
-                findings: typeof payload.findings === 'number' ? payload.findings : '?',
-                revision: typeof payload.revision === 'number' ? payload.revision : '?',
-              }),
+              text: translate(t, 'card.statusDetail', { roster: typeof payload.roster === 'number' ? payload.roster : '?', findings: typeof payload.findings === 'number' ? payload.findings : '?', revision: typeof payload.revision === 'number' ? payload.revision : '?' }),
             })
           }
           if (Array.isArray(payload.missions)) {
@@ -132,9 +121,7 @@ window.__ModuleLoader__.load({
             const line = missionLine(t, payload.detail.mission)
             if (line !== '') rows.push({ text: line, tone: toneForStatus(payload.detail.mission.status) })
           }
-          if (headline === translate(t, 'card.done')) {
-            headline = translate(t, 'card.statusHeadline', { total: 0, active: 0 })
-          }
+          if (headline === translate(t, 'card.done')) headline = translate(t, 'card.statusHeadline', { total: 0, active: 0 })
         } else if (view === 'roster') {
           const roster = Array.isArray(payload.roster) ? payload.roster : []
           let live = 0
@@ -235,6 +222,20 @@ window.__ModuleLoader__.load({
           }
           if (typeof review.findings === 'string' && review.findings.trim() !== '' && review.findings.trim().toLowerCase() !== 'none') {
             rows.push({ text: firstLine(review.findings), tone: 'warn' })
+          }
+          // #326: structured findings (#282) render one compact row per finding;
+          // open rows warn, closed rows stay ordinary, malformed entries degrade.
+          if (Array.isArray(review.findings)) {
+            for (const finding of review.findings) {
+              if (!isPlainObject(finding) || (typeof finding.id !== 'string' && typeof finding.requirement !== 'string')) continue
+              const file = typeof finding.file === 'string' && finding.file.trim() !== '' ? finding.file.trim() : ''
+              const line = Number.isInteger(finding.line) && finding.line > 0 ? ':' + finding.line : ''
+              const note = typeof finding.note === 'string' && finding.note.trim() !== '' ? translate(t, 'card.findingNote', { note: truncate(finding.note, 60) }) : ''
+              rows.push({
+                text: translate(t, 'card.findingRow', { id: typeof finding.id === 'string' && finding.id.trim() !== '' ? finding.id.trim() : '?', severity: enumLabel(t, 'findingSeverity', finding.severity) || '?', status: enumLabel(t, 'findingStatus', finding.status) || '?', location: file === '' ? '' : file + line + ' — ', requirement: typeof finding.requirement === 'string' ? truncate(finding.requirement) : '?', note }),
+                tone: finding.status === 'open' ? 'warn' : undefined,
+              })
+            }
           }
           if (typeof review.decision === 'string' && review.decision.trim() !== '') {
             rows.push({ text: firstLine(review.decision) })

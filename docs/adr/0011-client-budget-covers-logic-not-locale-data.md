@@ -141,6 +141,34 @@ chunk list is pinned and a new loader edge buys nothing); styling via a new
 present as data attributes); leaving the drifted 2 px offset (a native
 regression the issue names explicitly).
 
+## Amendment 2026-12-14 (#326): structured review findings render on the review card
+
+**Context.** Since #282 a review's `findings` is an array of structured objects
+(`id`, `severity`, `file?`, `line?`, `requirement`, `status`, `note?`),
+while legacy rounds still carry a prose string. The `tower_review` card only
+rendered the legacy string, so a structured verdict showed no finding rows at
+all. The fix adds a compact structured branch and eight catalogue keys: the
+`card.findingRow` and `card.findingNote` templates plus localized
+`findingSeverity`/`findingStatus` enum labels. The legacy string branch and
+the advertised tool surface are untouched.
+
+**Decision.** No ceiling move: the logic total is 2,396 of the 2,420 ceiling
+(24 lines of headroom). The base measured 2,395 at the start of this change —
+the 2,398 recorded on 2026-11-28 no longer matched the tree — so the feature is
+a net +1 logic line. It fits because the verbose `status` pushes in
+`client.cards.js` were compacted without behaviour change and the new branch
+shares their lines; `client.cards.js` lands at 400 of its 400-line cap. The
+catalogue grows from 160 to 168 keys and from 209 to 214 lines, still within
+the 133-key floor, the 260-key ceiling, the 400-line per-file cap and the
+240-character value cap (the longest value remains 162). The 1,782 floor, the
+data exclusion and all other catalogue guards are unchanged.
+
+**Consequences.** The review card now shows one warn-toned row per open finding
+and ordinary rows for `fixed`/`wontfix` (with a shortened note suffix), while
+legacy prose keeps its first-line warn row. `client.cards.js` is exactly at
+the per-file cap, so the next change to the card models is again a deliberate
+budget decision (split or compaction), as the #195 amendment anticipated.
+
 ## Consequences
 
 - A new user-facing string no longer has to pay for itself by deleting code or
