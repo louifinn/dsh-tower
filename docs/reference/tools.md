@@ -39,12 +39,38 @@ unchanged and installs the same decision as one mask per live agent instead
 - `deny` is strict (ADR 0016 Q2): every registered tower tool name the preset's own allow-list
   (`PRESET_ALLOWS`, the #163 L0 contract), the agent's role (#163) and the exposure ladder (#164) do
   not admit, so a hidden tool is absent from the model's list and prompt;
-- the preset modules narrow that same allow-list to `ctx.tools.names(ctx).restrictable` before they
-  call `restrict({ allow })`. 0.3.0 throws when one name is not a restrictable inherited tool
-  (`skill` no longer exists), and the pre-fix policy swallowed that throw, which left the child with
-  the whole surface. A dropped name goes into a bounded ledger (8 entries) that the `tool-masks`
-  doctor row prints, and the mask row's attempt ledger (20 entries) reports every derivation, so a
-  retired name disables nothing silently;
+- the preset modules install that same allow-list with `restrict({ allow })` when the host's
+  restrictable namespace covers the preset's live tools (0.3.0-rc.1: the native tools were registered
+  globally). `names()` and `names(ctx)` are unscoped reads, and 0.3.0 throws when an `allow` name is
+  not a restrictable inherited tool. On 0.3.0-rc.2 the Web bundle mounts `dsh-tool-fs`,
+  `dsh-tool-fs-search` and `dsh-tool-pwsh` inside each preset's own scope, so `read`, `write`, `edit`,
+  `glob`, `grep` and `pwsh` are that scope's own registrations: they are offered to its child agents
+  but excluded from `restrictable`, which only `restrict({ deny })` can mask. When a declared
+  non-retired name is outside the restrictable namespace the preset inverts the mask instead —
+  `restrict({ deny: offered ∪ known ∪ restrictable − intendedAllow })`. The offered namespace unions
+  `getAll()`, `getAll(ctx)` and `getAll(scopeKey)`; `known` is `names(scopeKey).known`, which includes
+  the preset scope's own registrations even under a PTC root (its `getAll()` lists only `run_code`),
+  and `restrictable` is the inherited set `restrict({ allow })` would accept. `run_code` is never
+  denied. Declared native tools stay visible while non-allowed tools (`tower_spawn`, `tower_merge`,
+  and the rc.2 fs tools `apply_patch` and `read_image`, which no shipped preset declares) stay hidden.
+  The retired `skill` name is offered by neither host and still drops;
+- a preset-scope provider may register after the policy row (rc.2 starts preset rows concurrently;
+  `dsh-tool-fs` defaults `applyPatch` to `edit` and registers `apply_patch` with `read`/`write`/`edit`,
+  and registers `read_image` later through `ctx.inject(['attachments'])`). After installing the deny
+  mask — and even when the first deny set is empty — the preset listens for the host's `tools/change`
+  event on its ctx, recomputes the same union, and adds an additive `restrict({ deny: [new names] })`
+  for names not already denied. The listener is owned by the preset plugin's lifecycle (through
+  `ctx.on`, and tied with `ctx.effect` when present); the re-entrant event emitted by our own
+  `restrict` call is a no-op, so one burst extends the mask at most once. A throw during the refresh
+  is caught into the bounded failure ledger (the `tool-masks` row warns) and never disturbs the
+  agent loop; this closes the rc.2 gap where undeclared late fs tools were inherited visible;
+- dropped names go into a bounded ledger (8 entries) that the `tool-masks` doctor row prints, and the
+  mask row's attempt ledger (20 entries) reports every derivation. The drop ledger records which
+  dropped names the host actually offered: `tool-masks` stays a pass for retired unknowns such as
+  `skill`, but warns — naming the preset and the offered names — if a live declared tool was dropped.
+  A preset `restrict()` that throws, during the first install or a late `tools/change` refresh, is
+  recorded in the bounded failure ledger (8 entries of at most 300 characters) and turns the doctor
+  row into a warning naming the preset and reason;
 - the masks are re-derived after every tower tool call (the same moment the phase memo resets) and
   on the next `agent/pre-step` after a mode toggle; a mid-step change can leave one step on the
   previous mask, which ADR 0016 accepts (Q1);

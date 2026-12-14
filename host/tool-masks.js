@@ -429,6 +429,28 @@ function allowDropsText() {
 }
 
 /**
+ * The dropped declared names the host ACTUALLY offered (#F189). Those are not
+ * retired unknowns like `skill`: the preset policy dropped a live tool, so the
+ * `tool-masks` row must warn rather than pass. Empty after the rc.2 fix,
+ * because the inverted deny mask keeps every offered name the preset declares;
+ * the guard makes a future regression visible in doctor too.
+ */
+function offeredDrops() {
+  return presetAllowDrops().filter((row) => Array.isArray(row.offered) && row.offered.length > 0)
+}
+
+/** Render offered-name drops with preset and names for the warn detail. */
+function offeredDropsText() {
+  const rows = offeredDrops()
+  if (rows.length === 0) return ''
+  const named = rows
+    .slice(-3)
+    .map((row) => `${row.preset} → ${row.offered.join(', ')}`)
+    .join(' | ')
+  return `; preset allow-lists dropped declared tools the host offers: ${named}`
+}
+
+/**
  * The newest preset `restrict()` that threw instead of installing (#F188),
  * rendered for the row. Empty when every narrowed list was accepted.
  */
@@ -460,13 +482,23 @@ export function toolMaskCheck(ctx) {
     typeof record?.report === 'function'
       ? record.report()
       : { installed: false, masked: 0, attempts: /** @type {ToolMaskReport['attempts']} */ ([]) }
+  const offeredDrop = offeredDrops()
+  const offeredText = offeredDropsText()
   if (!facts.installed) {
     const failures = presetAllowFailures()
     if (failures.length > 0) {
       return {
         id,
         status: 'warn',
-        detail: `no Tower tool is registered in this composition${presetFailureText()}`,
+        detail: `no Tower tool is registered in this composition${presetFailureText()}${allowDropsText()}${offeredText}`,
+        action: TOOL_MASK_ACTION,
+      }
+    }
+    if (offeredDrop.length > 0) {
+      return {
+        id,
+        status: 'warn',
+        detail: `no Tower tool is registered in this composition, so no per-agent mask is installed${allowDropsText()}${offeredText}`,
         action: TOOL_MASK_ACTION,
       }
     }
@@ -489,7 +521,7 @@ export function toolMaskCheck(ctx) {
     return {
       id,
       status: 'warn',
-      detail: `${leaks.length} mask installation attempt(s) left an agent under ${presets} without a mask (${ATTEMPT_OUTCOMES[newest.outcome] ?? newest.outcome}); the child keeps the whole Tower surface${presetFailureText()}${allowDropsText()}`,
+      detail: `${leaks.length} mask installation attempt(s) left an agent under ${presets} without a mask (${ATTEMPT_OUTCOMES[newest.outcome] ?? newest.outcome}); the child keeps the whole Tower surface${presetFailureText()}${allowDropsText()}${offeredText}`,
       action: TOOL_MASK_ACTION,
     }
   }
@@ -499,7 +531,7 @@ export function toolMaskCheck(ctx) {
     return {
       id,
       status: 'warn',
-      detail: `${facts.masked} agent(s) carry a mask, but a preset restriction failed to install${presetFailureText()}${allowDropsText()}`,
+      detail: `${facts.masked} agent(s) carry a mask, but a preset restriction failed to install${presetFailureText()}${allowDropsText()}${offeredText}`,
       action: TOOL_MASK_ACTION,
     }
   }
@@ -509,5 +541,16 @@ export function toolMaskCheck(ctx) {
       : `the last attempt ${ATTEMPT_OUTCOMES[last.outcome] ?? last.outcome}${
           last.deny === null ? '' : ` (${last.deny.length} name(s) for ${last.preset ?? 'the tower session'})`
         }`
+  // F189: a dropped name the host actually offers is a live tool hidden from
+  // the preset's children; that can never stay a pass, even while the live
+  // masks look healthy.
+  if (offeredDrop.length > 0) {
+    return {
+      id,
+      status: 'warn',
+      detail: `${facts.masked} agent(s) carry a mask; ${lastText}${allowDropsText()}${offeredText}`,
+      action: TOOL_MASK_ACTION,
+    }
+  }
   return { id, status: 'pass', detail: `${facts.masked} agent(s) carry a mask; ${lastText}${allowDropsText()}` }
 }

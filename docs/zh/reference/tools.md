@@ -38,11 +38,33 @@ DSH 0.3.x 的 `ctx.tools.register` 只接收工具本身，静默丢弃第二个
 - `deny` 是严格的（ADR 0016 Q2）：所有该 preset 自己的 allow-list（`PRESET_ALLOWS`，#163 的 L0
   契约）、该 agent 的角色（#163）与暴露阶梯（#164）未放行的 Tower 工具名，因此被隐藏的工具不会
   出现在模型列表和提示词里；
-- preset 模块在调用 `restrict({ allow })` 之前先把同一张 allow-list 裁到
-  `ctx.tools.names(ctx).restrictable`。0.3.0 只要有一个名字不是可限制的继承工具就会抛错
-  （`skill` 已不存在），而修复前的策略吞掉了这个错误，子 agent 因此保留整套表面。被裁掉的名字
-  记入上限 8 条的台账并由 `tool-masks` doctor 行打印，掩码的尝试台账（上限 20 条）报告每次推导，
-  因此退役名字不会静默失效；
+- 当 host 的可限制命名空间覆盖该 preset 的现役工具时（0.3.0-rc.1：原生工具注册在全局层），preset
+  模块用 `restrict({ allow })` 安装同一张 allow-list。`names()` 与 `names(ctx)` 都是不带作用域的
+  读取，而 0.3.0 只要有一个 `allow` 名字不是可限制的继承工具就会抛错。在 0.3.0-rc.2 上，Web
+  bundle 把 `dsh-tool-fs`、`dsh-tool-fs-search` 与 `dsh-tool-pwsh` 挂载进每个 preset 自己的作用域，
+  因此 `read`、`write`、`edit`、`glob`、`grep`、`pwsh` 是该作用域自己的注册：它们提供给子 agent，
+  却被排除在 `restrictable` 之外，只能用 `restrict({ deny })` 掩蔽。当某个声明的未退役名字不在可限制
+  命名空间里时，preset 改为反转掩码——
+  `restrict({ deny: offered ∪ known ∪ restrictable − intendedAllow })`。offered 命名空间合并
+  `getAll()`、`getAll(ctx)` 与 `getAll(scopeKey)`；`known` 是 `names(scopeKey).known`，它包含 preset
+  作用域自己的注册，即使在 `getAll()` 只列出 `run_code` 的 PTC 根下也一样；`restrictable` 是
+  `restrict({ allow })` 会接受的继承名字集合。`run_code` 永不被 deny。声明的原生工具保持可见，而不在
+  allow-list 里的工具（`tower_spawn`、`tower_merge`，以及没有任何随附 preset 声明的 rc.2 fs 工具
+  `apply_patch` 与 `read_image`）仍被隐藏。已退役的 `skill` 在两个 host 上都没有提供者，仍然被丢弃；
+- preset 作用域内的提供者可能在策略行之后才注册（rc.2 会并发启动 preset 的各行；`dsh-tool-fs` 默认
+  令 `applyPatch` 跟随 `edit`，与 `read`/`write`/`edit` 一起注册 `apply_patch`，随后又通过
+  `ctx.inject(['attachments'])` 注册 `read_image`）。装上 deny 掩码之后——即使第一次 deny 集合为空——
+  preset 也会在自己的 ctx 上监听 host 的 `tools/change` 事件，重新计算同一并集，并对尚未 deny 的新名字
+  追加一条 `restrict({ deny: [new names] })`。监听器由 preset 插件的生命周期持有（通过 `ctx.on`，并在
+  存在 `ctx.effect` 时一并绑定）；我们自己 `restrict` 调用引发的重入事件是空操作，因此一次突发最多只
+  扩展一次掩码。刷新期间抛出的错误会被收进有上限的失败台账（`tool-masks` 行随之告警），不会打扰
+  agent 循环；这补上了 rc.2 中未声明的后注册 fs 工具会作为可见工具被继承的缺口；
+- 被丢弃的名字记入上限 8 条的台账并由 `tool-masks` doctor 行打印，掩码的尝试台账（上限 20 条）报告
+  每次推导。台账同时记录被丢弃的名字里哪些是 host 实际提供的：对 `skill` 这类已退役的未知名字，
+  `tool-masks` 保持 `pass`；但若丢弃了 host 实际提供的已声明工具，该行升级为 `warn`，并点名 preset
+  与被丢弃的名字。preset 的 `restrict()` 抛错——无论发生在首次安装还是后到的 `tools/change` 刷新——
+  都会记入有上限的失败台账（最多 8 条、每条原因最多 300 字符），并让 doctor 行升级为点名 preset 与
+  原因的 `warn`；
 - 每次 Tower 工具调用之后（与 phase 记忆重置同一时刻）重新推导掩码；模式切换后的下一个
   `agent/pre-step` 也会重新推导。步内变化可能让一步仍用旧掩码，这是 ADR 0016 接受的（Q1）；
 - 只做能力检测，不看版本（`typeof agent.ctx?.tools?.restrict === 'function'`），并且处处失败
