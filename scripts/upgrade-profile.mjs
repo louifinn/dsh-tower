@@ -13,21 +13,23 @@
 // `minimumReleaseAgeExclude` entry in <profile>/pnpm-workspace.yaml, run
 // `pnpm install --prefer-offline`, then read the installed package version back.
 //
-// Dry-run is the default. `--apply` backs both files up first and never rolls
-// back silently: if pnpm fails, the backups stay, the edits stay, and the report
-// says exactly what changed and what was not verified. The script never talks to
-// the running Host, never starts a server, and writes only inside --profile.
+// Dry-run is the default. --apply snapshots the profile files, keeps the two
+// .bak-<version> backups, applies the edits and runs the install. A failure
+// after any write (a refused install, a policy block, an edit error or a
+// verification error) restores the pre-run bytes of package.json,
+// pnpm-workspace.yaml and pnpm-lock.yaml, keeps the backups, and reports what
+// was restored, what was not verified and the manual step that remains (#335).
+// The script never talks to the running Host, never starts a server, and writes
+// only inside --profile.
 //
 // A profile that has been alive for a while can accumulate drifted non-Tower
 // dependencies (#308). Two failures are recovered deliberately, never silently:
-// a broken lockfile (`ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY` / "Broken lockfile")
-// is retried once with `--fix-lockfile`; a release-age/resolution policy block
+// a broken lockfile (ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY / "Broken lockfile")
+// is retried once with --fix-lockfile; a release-age/resolution policy block
 // then names the offending package@version and prints the exact
-// `minimumReleaseAgeExclude` line. That line is added to pnpm-workspace.yaml
-// only when the package is not dsh-tower, and always with a printed notice. In
-// that case the printed advice is the manual recovery that unblocked the 2.9.13
-// profile (`--fix-lockfile`, the exclude line, verify the installed manifest),
-// not a repetition of the command that just failed.
+// minimumReleaseAgeExclude line. A refused install is rolled back completely:
+// no foreign line and no dsh-tower exclude is left written. Foreign lines and
+// the explicit dsh-tower decision are printed for manual recovery.
 //
 // Usage:
 //   node scripts/upgrade-profile.mjs --profile <dir> --version <version> [--apply] [--pnpm <file>]
@@ -151,11 +153,23 @@ function unquoteYaml(value) {
   return { quote: '', inner: value }
 }
 
+/** True when a plain YAML line contains a comment marker (# at start or after whitespace). */
+function plainCommentIndex(raw) {
+  for (let index = 0; index < raw.length; index += 1) {
+    if (raw[index] === '#' && (index === 0 || /\s/.test(raw[index - 1]))) return index
+  }
+  return -1
+}
+
 /**
- * Parse the `minimumReleaseAgeExclude` list once, keeping each item's exact
- * prefix (indent, dash, spacing), quote style, version range and comment. Every
- * writer below rewrites only the pieces it means to change, so the surrounding
- * YAML keeps its bytes.
+ * Parse the minimumReleaseAgeExclude list once, keeping each item's physical
+ * lines, exact prefix (indent, dash, spacing), quote style, whole version range
+ * and comment. A list item is its dash line plus every following line indented
+ * deeper than the dash (#335). Plain continuation lines fold to single spaces
+ * for analysis; writers append to the last physical line only, so the rest of
+ * the file keeps its bytes. Quoted single-line items and trailing comments on
+ * one line stay editable; shapes that cannot be edited exactly are flagged
+ * unsupported so every caller refuses instead of corrupting them.
  */
 function exclusionList(file, text) {
   const eol = text.includes('\r\n') ? '\r\n' : '\n'
@@ -164,65 +178,272 @@ function exclusionList(file, text) {
   if (keyIndex < 0) {
     const inline = lines.findIndex((line) => /^minimumReleaseAgeExclude\s*:/.test(line))
     if (inline >= 0) {
-      throw refuse(`${file}:${inline + 1}: minimumReleaseAgeExclude is not a plain YAML list; edit it by hand`)
+      throw refuse(file + ':' + (inline + 1) + ': minimumReleaseAgeExclude is not a plain YAML list; edit it by hand')
     }
-    throw refuse(`${file} has no minimumReleaseAgeExclude list: the profile must exclude ${PACKAGE} from the release-age wait`)
+    throw refuse(file + ' has no minimumReleaseAgeExclude list: the profile must exclude ' + PACKAGE + ' from the release-age wait')
   }
   const items = []
   let lastItemIndex = -1
   let indent = '  '
-  for (let index = keyIndex + 1; index < lines.length; index += 1) {
-    const line = lines[index]
-    if (line.trim() === '') continue
-    if (!/^\s/.test(line)) break
-    const item = line.match(/^(\s*)-(\s+)(.*)$/)
-    if (!item) continue
-    lastItemIndex = index
-    indent = item[1]
-    const { value, comment } = splitYamlComment(item[3])
-    const parsed = unquoteYaml(value)
-    const spec = /^((?:@[^/@\s]+\/)?[^@\s]+)@(.+)$/.exec(parsed.inner)
-    if (spec === null) continue
+  let current = null
+
+  const finalize = () => {
+    if (current === null) return
+    const item = current
+    current = null
+    lastItemIndex = Math.max(lastItemIndex, item.layoutEndIndex)
+    indent = item.indent
+    const rawFirst = item.valueRaw
+    let range = ''
+    let quote = ''
+    let comment = ''
+    if (!item.multiline) {
+      const split = splitYamlComment(rawFirst)
+      comment = split.comment
+      const parsed = unquoteYaml(split.value)
+      range = parsed.inner
+      quote = parsed.quote
+    } else {
+      const partList = [rawFirst.trim(), ...item.continuations.map((entry) => entry.raw.trim())].filter((part) => part !== '')
+      range = partList.join(' ')
+      const trimmedFirst = rawFirst.trim()
+      if (item.unsupported === null && (trimmedFirst.startsWith("'") || trimmedFirst.startsWith('"'))) {
+        item.unsupported = 'multi-line quoted values cannot be edited safely'
+        if (range.length >= 2 && range[0] === range[range.length - 1] && (range[0] === "'" || range[0] === '"')) {
+          range = range.slice(1, -1)
+        }
+      }
+      if (item.unsupported === null) {
+        const raws = [rawFirst, ...item.continuations.map((entry) => entry.raw)]
+        if (raws.some((raw) => plainCommentIndex(raw) >= 0)) {
+          item.unsupported = 'a comment inside a multi-line value cannot be edited safely'
+        } else if (item.continuations.some((entry) => /:\s/.test(entry.raw.trim()) || /^[\[\{]/.test(entry.raw.trim()))) {
+          item.unsupported = 'nested mappings or flow collections cannot be edited safely'
+        }
+      }
+    }
+    const spec = /^((?:@[^/@\s]+\/)?[^@\s]+)@(.+)$/.exec(range)
+    if (spec === null) return
     items.push({
-      index,
+      index: item.startIndex,
+      endIndex: item.endIndex,
+      layoutEndIndex: item.layoutEndIndex,
       name: spec[1],
-      range: parsed.inner,
+      range,
       versions: spec[2]
         .split('||')
         .map((part) => part.trim())
         .filter((part) => part !== ''),
-      prefix: `${item[1]}-${item[2]}`,
-      quote: parsed.quote,
+      prefix: item.indent + '-' + item.spacing,
+      quote,
       comment,
+      indent: item.indent,
+      multiline: item.multiline,
+      unsupported: item.unsupported,
     })
   }
+
+  for (let index = keyIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index]
+    if (line.trim() === '') {
+      if (current !== null) current.sawBlank = true
+      continue
+    }
+    if (!/^\s/.test(line)) break
+    const lead = /^(\s*)/.exec(line)[1].length
+    if (current !== null && /^\s*#/.test(line)) {
+      current.pendingComment = true
+      current.layoutEndIndex = index
+      continue
+    }
+    const item = /^(\s*)-(?:(\s+)(.*))?$/.exec(line)
+    if (item !== null && (current === null || item[1].length <= current.indent.length)) {
+      finalize()
+      current = {
+        startIndex: index,
+        endIndex: index,
+        layoutEndIndex: index,
+        indent: item[1],
+        spacing: item[2] === undefined ? ' ' : item[2],
+        valueRaw: item[3] === undefined ? '' : item[3],
+        multiline: false,
+        continuations: [],
+        sawBlank: false,
+        pendingComment: false,
+        unsupported: null,
+      }
+      continue
+    }
+    if (current === null) continue
+    if (lead > current.indent.length) {
+      if (current.sawBlank || current.pendingComment) {
+        current.unsupported = current.unsupported === null ? 'blank or comment lines inside a multi-line item cannot be edited safely' : current.unsupported
+      }
+      if (item !== null) {
+        current.unsupported = current.unsupported === null ? 'nested list items cannot be edited safely' : current.unsupported
+      }
+      current.multiline = true
+      current.continuations.push({ index, raw: line })
+      current.endIndex = index
+      current.layoutEndIndex = index
+      current.sawBlank = false
+      current.pendingComment = false
+      continue
+    }
+    finalize()
+  }
+  finalize()
   return { eol, lines, keyIndex, items, lastItemIndex, indent }
 }
 
 /**
- * Locate the single `dsh-tower@...` item under `minimumReleaseAgeExclude`.
- * Returns the line index and the pieces needed to rewrite exactly that line.
+ * Locate the single dsh-tower@... item under minimumReleaseAgeExclude.
+ * Returns the whole entry (all physical lines and folded versions) or refuses
+ * before any write when its shape cannot be edited exactly.
  */
 function locateExclusion(file, text) {
   const list = exclusionList(file, text)
   const entries = list.items.filter((item) => item.name === PACKAGE)
   if (entries.length === 0) {
     throw refuse(
-      `${file}: minimumReleaseAgeExclude has no ${PACKAGE}@... entry; add one (the profile plugin install normally writes it) and retry`,
+      file + ': minimumReleaseAgeExclude has no ' + PACKAGE + '@... entry; add one (the profile plugin install normally writes it) and retry',
     )
   }
   if (entries.length > 1) {
-    throw refuse(`${file}: minimumReleaseAgeExclude has ${entries.length} ${PACKAGE} entries; keep one and retry`)
+    throw refuse(file + ': minimumReleaseAgeExclude has ' + entries.length + ' ' + PACKAGE + ' entries; keep one and retry')
   }
-  return { eol: list.eol, lines: list.lines, entry: entries[0], versions: entries[0].versions }
+  const entry = entries[0]
+  if (entry.unsupported !== null) {
+    throw refuse(file + ':' + (entry.index + 1) + ': cannot safely edit the ' + PACKAGE + ' minimumReleaseAgeExclude entry: ' + entry.unsupported + '; edit pnpm-workspace.yaml by hand')
+  }
+  return { eol: list.eol, lines: list.lines, text, entry, versions: entry.versions }
+}
+
+function trimLine(line) {
+  return line.replace(/\s+$/, '')
+}
+
+function alternativeSuffix(range, version) {
+  const base = range.replace(/\s+$/, '')
+  return /\|\|$/.test(base) ? ' ' + version : ' || ' + version
+}
+
+function itemSnippet(lines, entry) {
+  return lines
+    .slice(entry.index, entry.endIndex + 1)
+    .map((line) => trimLine(line))
+    .join('\n')
+}
+
+function exclusionMismatch(file, name, detail) {
+  return refuse(file + ': the ' + name + ' minimumReleaseAgeExclude edit did not verify (' + detail + '); refusing to write it')
 }
 
 /**
- * Add `name@version` to `minimumReleaseAgeExclude`: append `|| version` to the
- * package's existing item (or its comment-free equivalent) when there is one,
- * otherwise insert a new item after the last list entry. Returns the text to
- * write, the exact line (with its indent, so it can be pasted verbatim) and
- * whether anything changed.
+ * Append || version to an existing item: on the last continuation line for a
+ * wrapped plain scalar, on the single line (before its comment) otherwise.
+ */
+function appendToExclusion(list, entry, version) {
+  const next = [...list.lines]
+  const suffix = alternativeSuffix(entry.range, version)
+  if (entry.multiline) {
+    next[entry.endIndex] = trimLine(next[entry.endIndex]) + suffix
+  } else {
+    const comment = entry.comment === '' ? '' : ' ' + entry.comment
+    const after = entry.range.replace(/\s+$/, '') + suffix
+    next[entry.index] = entry.prefix + entry.quote + after + entry.quote + comment
+  }
+  return next.join(list.eol)
+}
+
+/**
+ * Re-read the edited text and fail closed unless the version is now exactly
+ * one complete alternative, every earlier alternative is unchanged in order,
+ * no other item changed, and only the item's last physical line moved.
+ */
+function verifyExclusionEdit(file, originalText, editedText, entry, version) {
+  let before
+  let after
+  try {
+    before = exclusionList(file, originalText)
+    after = exclusionList(file, editedText)
+  } catch (error) {
+    throw exclusionMismatch(file, entry.name, error && error.message ? error.message : String(error))
+  }
+  if (after.lines.length !== before.lines.length) throw exclusionMismatch(file, entry.name, 'the line count changed')
+  const changed = []
+  for (let index = 0; index < before.lines.length; index += 1) {
+    if (after.lines[index] !== before.lines[index]) changed.push(index)
+  }
+  if (changed.length !== 1 || changed[0] !== entry.endIndex) {
+    throw exclusionMismatch(file, entry.name, 'expected only the last physical line of the entry to change')
+  }
+  const beforeEntry = before.items.find((item) => item.index === entry.index)
+  const afterEntry = after.items.find((item) => item.index === entry.index)
+  if (beforeEntry === undefined || afterEntry === undefined) throw exclusionMismatch(file, entry.name, 'the entry is no longer a package range')
+  if (afterEntry.unsupported !== null) throw exclusionMismatch(file, entry.name, 'the edited entry is not a plain editable value')
+  if (after.items.length !== before.items.length) throw exclusionMismatch(file, entry.name, 'the number of list entries changed')
+  if (afterEntry.name !== beforeEntry.name) throw exclusionMismatch(file, entry.name, 'the package name changed')
+  if (afterEntry.multiline !== beforeEntry.multiline) throw exclusionMismatch(file, entry.name, 'the entry shape changed')
+  if (!beforeEntry.multiline && (afterEntry.quote !== beforeEntry.quote || afterEntry.comment !== beforeEntry.comment)) {
+    throw exclusionMismatch(file, entry.name, 'the quote style or trailing comment changed')
+  }
+  if (beforeEntry.versions.includes(version)) throw exclusionMismatch(file, entry.name, 'the version was already present before the edit')
+  const expected = [...beforeEntry.versions, version]
+  if (JSON.stringify(afterEntry.versions) !== JSON.stringify(expected)) {
+    throw exclusionMismatch(file, entry.name, 'expected alternatives ' + JSON.stringify(expected) + ', parsed ' + JSON.stringify(afterEntry.versions))
+  }
+  if (afterEntry.versions.filter((part) => part === version).length !== 1) {
+    throw exclusionMismatch(file, entry.name, 'the new version is not exactly one complete alternative')
+  }
+  const expectedRange = beforeEntry.range.replace(/\s+$/, '') + alternativeSuffix(beforeEntry.range, version)
+  if (afterEntry.range !== expectedRange) {
+    throw exclusionMismatch(file, entry.name, 'the folded value is ' + JSON.stringify(afterEntry.range) + ', expected ' + JSON.stringify(expectedRange))
+  }
+  for (const item of before.items) {
+    if (item.index === entry.index) continue
+    const other = after.items.find((candidate) => candidate.index === item.index)
+    if (other === undefined || other.name !== item.name || other.range !== item.range || JSON.stringify(other.versions) !== JSON.stringify(item.versions)) {
+      throw exclusionMismatch(file, entry.name, 'another exclude entry changed')
+    }
+  }
+  return afterEntry
+}
+
+/** Fail closed unless inserting one new line left every other byte and item intact. */
+function verifyAddedExclusion(file, originalText, editedText, at, line, name, version) {
+  let before
+  let after
+  try {
+    before = exclusionList(file, originalText)
+    after = exclusionList(file, editedText)
+  } catch (error) {
+    throw exclusionMismatch(file, name, error && error.message ? error.message : String(error))
+  }
+  const expectedLines = [...before.lines.slice(0, at), line, ...before.lines.slice(at)]
+  if (expectedLines.length !== after.lines.length || expectedLines.some((candidate, index) => candidate !== after.lines[index])) {
+    throw exclusionMismatch(file, name, 'the inserted line is not the only change')
+  }
+  if (after.items.length !== before.items.length + 1) throw exclusionMismatch(file, name, 'expected exactly one added entry')
+  const added = after.items.find((item) => item.index === at)
+  if (added === undefined || added.name !== name || added.range !== name + '@' + version || added.unsupported !== null || JSON.stringify(added.versions) !== JSON.stringify([version])) {
+    throw exclusionMismatch(file, name, 'the inserted entry did not parse as exactly ' + name + '@' + version)
+  }
+  for (const item of before.items) {
+    const shifted = item.index >= at ? item.index + 1 : item.index
+    const other = after.items.find((candidate) => candidate.index === shifted)
+    if (other === undefined || other.name !== item.name || other.range !== item.range || JSON.stringify(other.versions) !== JSON.stringify(item.versions)) {
+      throw exclusionMismatch(file, name, 'another exclude entry changed')
+    }
+  }
+}
+
+/**
+ * Add name@version to minimumReleaseAgeExclude: append || version to the
+ * package's existing item (its last continuation line when wrapped) when there
+ * is one, otherwise insert a new item after the last list entry. Returns the
+ * candidate text without writing it, the exact snippet (with its indent, so it
+ * can be pasted or printed verbatim) and whether it changed.
  */
 function addExclusion(file, text, name, version) {
   const list = exclusionList(file, text)
@@ -231,24 +452,32 @@ function addExclusion(file, text, name, version) {
     return {
       text,
       changed: false,
-      line: `${list.indent}- ${name}@${version}`,
-      reason: `${name} has ${matches.length} minimumReleaseAgeExclude entries; keep one and add ${version} by hand`,
+      line: list.indent + '- ' + name + '@' + version,
+      reason: name + ' has ' + matches.length + ' minimumReleaseAgeExclude entries; keep one and add ' + version + ' by hand',
     }
   }
   if (matches.length === 1) {
     const entry = matches[0]
-    if (entry.versions.includes(version)) {
-      return { text, changed: false, line: list.lines[entry.index].trimEnd(), reason: `already excluded` }
+    if (entry.unsupported !== null) {
+      throw refuse(file + ':' + (entry.index + 1) + ': cannot safely edit the ' + name + ' minimumReleaseAgeExclude entry: ' + entry.unsupported + '; edit pnpm-workspace.yaml by hand')
     }
-    const after = `${entry.range} || ${version}`
-    const suffix = entry.comment === '' ? '' : ` ${entry.comment}`
-    list.lines[entry.index] = `${entry.prefix}${entry.quote}${after}${entry.quote}${suffix}`
-    return { text: list.lines.join(list.eol), changed: true, line: list.lines[entry.index].trimEnd(), reason: '' }
+    if (entry.versions.includes(version)) {
+      return { text, changed: false, line: itemSnippet(list.lines, entry), reason: 'already excluded' }
+    }
+    const edited = appendToExclusion(list, entry, version)
+    verifyExclusionEdit(file, text, edited, entry, version)
+    const parsed = exclusionList(file, edited)
+    const changedEntry = parsed.items.find((item) => item.index === entry.index)
+    if (changedEntry === undefined) throw exclusionMismatch(file, name, 'the edited entry disappeared')
+    return { text: edited, changed: true, line: itemSnippet(parsed.lines, changedEntry), reason: '' }
   }
-  const line = `${list.indent}- ${name}@${version}`
+  const line = list.indent + '- ' + name + '@' + version
   const at = list.lastItemIndex >= 0 ? list.lastItemIndex + 1 : list.keyIndex + 1
-  list.lines.splice(at, 0, line)
-  return { text: list.lines.join(list.eol), changed: true, line, reason: '' }
+  const lines = [...list.lines]
+  lines.splice(at, 0, line)
+  const edited = lines.join(list.eol)
+  verifyAddedExclusion(file, text, edited, at, line, name, version)
+  return { text: edited, changed: true, line, reason: '' }
 }
 
 /**
@@ -302,13 +531,24 @@ function policyViolation(output) {
 
 function editExclusion(file, located, version) {
   const { entry } = located
-  if (located.versions.includes(version)) {
-    return { text: located.lines.join(located.eol), changed: false, before: entry.range, after: entry.range }
+  const originalText = located.text !== undefined ? located.text : located.lines.join(located.eol)
+  if (entry.unsupported !== null) {
+    throw refuse(file + ':' + (entry.index + 1) + ': cannot safely edit the ' + PACKAGE + ' minimumReleaseAgeExclude entry: ' + entry.unsupported + '; edit pnpm-workspace.yaml by hand')
   }
-  const after = `${entry.range} || ${version}`
-  const suffix = entry.comment === '' ? '' : ` ${entry.comment}`
-  located.lines[entry.index] = `${entry.prefix}${entry.quote}${after}${entry.quote}${suffix}`
-  return { text: located.lines.join(located.eol), changed: true, before: entry.range, after }
+  if (located.versions.includes(version)) {
+    return { text: originalText, changed: false, before: entry.range, after: entry.range }
+  }
+  const edited = appendToExclusion(located, entry, version)
+  const verified = verifyExclusionEdit(file, originalText, edited, entry, version)
+  return {
+    text: edited,
+    changed: true,
+    before: entry.range,
+    after: verified.range,
+    beforeLines: located.lines.slice(entry.index, entry.endIndex + 1).map(trimLine),
+    afterLines: edited.split(/\r?\n/).slice(entry.index, entry.endIndex + 1).map(trimLine),
+    multiline: entry.multiline,
+  }
 }
 
 /** Replace only the dependency value, so the rest of the manifest keeps its bytes. */
@@ -348,6 +588,37 @@ function installedVersion(directory) {
   } catch {
     return null
   }
+}
+
+const VERIFY_TIMEOUT_MS = 3000
+const VERIFY_POLL_MS = 50
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * #328: after pnpm exits 0 the installed manifest can become visible a little
+ * later. Poll for a bounded window before reporting that the version was not
+ * verified; a missing or wrong manifest still fails at the deadline.
+ */
+function waitForInstalledVersion(directory, expected) {
+  const deadline = Date.now() + VERIFY_TIMEOUT_MS
+  const read = () => {
+    try {
+      return installedVersion(directory)
+    } catch {
+      // A transient Windows sharing error while pnpm is still writing the
+      // manifest is a reason to poll again, not to declare the install failed.
+      return null
+    }
+  }
+  let version = read()
+  while (version !== expected && Date.now() < deadline) {
+    sleepSync(Math.min(VERIFY_POLL_MS, Math.max(1, deadline - Date.now())))
+    version = read()
+  }
+  return version
 }
 
 function findOnPath(name) {
@@ -465,11 +736,93 @@ function backUp(file, version) {
   return { path: target, kept: false, hash: sha256(target), bytes: copy.length }
 }
 
-/** Write in the same directory, then rename, so a crash cannot leave a half file. */
-function writeText(file, text) {
-  const temporary = `${file}.upgrade-${process.pid}.tmp`
-  fs.writeFileSync(temporary, text)
+/** Write bytes in the same directory, then rename, so a crash cannot leave a half file. */
+function writeBuffer(file, bytes) {
+  const temporary = file + '.upgrade-' + process.pid + '.tmp'
+  fs.writeFileSync(temporary, bytes)
   fs.renameSync(temporary, file)
+}
+
+function writeText(file, text) {
+  writeBuffer(file, Buffer.from(text, 'utf8'))
+}
+
+/** The exact pre-run bytes of a profile file (or the fact that it was absent). */
+function snapshotFile(file) {
+  let bytes
+  try {
+    bytes = fs.readFileSync(file)
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      return { file, label: path.basename(file), exists: false, bytes: null, hash: 'absent', size: 0 }
+    }
+    throw refuse('cannot snapshot ' + file + ' before editing: ' + (error && error.message ? error.message : String(error)))
+  }
+  return {
+    file,
+    label: path.basename(file),
+    exists: true,
+    bytes,
+    hash: crypto.createHash('sha256').update(bytes).digest('hex'),
+    size: bytes.length,
+  }
+}
+
+function describeSnapshot(snapshot) {
+  if (!snapshot.exists) return snapshot.label + ' (absent before the run)'
+  return snapshot.label + ' (' + snapshot.size + ' bytes, sha256 ' + snapshot.hash + ')'
+}
+
+/** Restore one snapshot atomically and read it back. */
+function restoreSnapshot(snapshot) {
+  let current = null
+  try {
+    current = fs.readFileSync(snapshot.file)
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') {
+      return { snapshot, status: 'failed', reason: error && error.message ? error.message : String(error) }
+    }
+  }
+  try {
+    if (snapshot.exists) {
+      if (current !== null && current.equals(snapshot.bytes)) return { snapshot, status: 'unchanged' }
+      writeBuffer(snapshot.file, snapshot.bytes)
+      const check = fs.readFileSync(snapshot.file)
+      if (!check.equals(snapshot.bytes)) return { snapshot, status: 'failed', reason: 'read-back differs from the pre-run bytes' }
+      return { snapshot, status: 'restored' }
+    }
+    if (current === null) return { snapshot, status: 'unchanged' }
+    fs.unlinkSync(snapshot.file)
+    if (fs.existsSync(snapshot.file)) return { snapshot, status: 'failed', reason: 'the file created by pnpm could not be removed' }
+    return { snapshot, status: 'removed' }
+  } catch (error) {
+    return { snapshot, status: 'failed', reason: error && error.message ? error.message : String(error) }
+  }
+}
+
+/** Put package.json, pnpm-workspace.yaml and pnpm-lock.yaml back byte for byte. */
+function rollbackProfile(snapshots) {
+  const outcomes = [snapshots.manifest, snapshots.workspace, snapshots.lockfile].map(restoreSnapshot)
+  return { ok: outcomes.every((outcome) => outcome.status !== 'failed'), outcomes }
+}
+
+function reportRollback(rollback) {
+  for (const outcome of rollback.outcomes) {
+    const label = outcome.snapshot.label
+    if (outcome.status === 'restored') {
+      console.error('  restored: ' + describeSnapshot(outcome.snapshot))
+    } else if (outcome.status === 'removed') {
+      console.error('  removed: ' + label + ' (created during the failed run; it did not exist before)')
+    } else if (outcome.status === 'unchanged') {
+      if (outcome.snapshot.exists) {
+        console.error('  unchanged: ' + label + ' (already has its pre-run bytes)')
+      } else {
+        console.error('  unchanged: ' + label + ' (still absent, as before the run)')
+      }
+    } else {
+      console.error('  NOT RESTORED: ' + label + ': ' + outcome.reason)
+    }
+  }
 }
 
 function describeBackup(backup) {
@@ -486,25 +839,33 @@ function rollbackHint(directory, backups, version) {
 }
 
 /**
- * When a policy refusal names packages, print every offender and add the
- * foreign ones to `minimumReleaseAgeExclude` (never dsh-tower: that pin is the
- * point of the upgrade). Each add prints the exact line it wrote; nothing is
- * silent, and the workspace backup from the apply step still predates it.
+ * Work out the manual exclude advice for a policy refusal. Nothing is written:
+ * a refused install is rolled back completely (#335). The lines are computed
+ * against the restored workspace text; for dsh-tower the advice shows the full
+ * explicit decision (the upgrade target plus the refused version) but the
+ * script never leaves a dsh-tower exclude it added on its own.
  */
-function applyPolicyExclusions(workspaceFile, offenders) {
-  const text = readText(workspaceFile)
-  if (text === null) {
-    return offenders.map((offender) => ({
-      ...offender,
-      state: 'manual',
-      line: `  - ${offender.name}@${offender.version}`,
-      reason: `${workspaceFile} is unreadable`,
-    }))
-  }
-  let current = text
-  let dirty = false
+function planPolicyExclusions(workspaceFile, originalText, offenders, targetVersion) {
+  let current = originalText
   const results = []
   for (const offender of offenders) {
+    if (offender.name === PACKAGE) {
+      let line = '  - ' + PACKAGE + '@' + offender.version
+      let reason = ''
+      try {
+        const withTarget = addExclusion(workspaceFile, current, PACKAGE, targetVersion)
+        const nextText = withTarget.changed ? withTarget.text : current
+        const withOffender = addExclusion(workspaceFile, nextText, PACKAGE, offender.version)
+        line = withOffender.line
+        if (!withTarget.changed && !withOffender.changed && withOffender.reason !== 'already excluded') {
+          reason = withOffender.reason
+        }
+      } catch (error) {
+        reason = error && error.message ? error.message : String(error)
+      }
+      results.push({ ...offender, state: 'owned', line, reason })
+      continue
+    }
     let addition
     try {
       addition = addExclusion(workspaceFile, current, offender.name, offender.version)
@@ -512,78 +873,86 @@ function applyPolicyExclusions(workspaceFile, offenders) {
       results.push({
         ...offender,
         state: 'manual',
-        line: `  - ${offender.name}@${offender.version}`,
-        reason: error?.message ?? String(error),
+        line: '  - ' + offender.name + '@' + offender.version,
+        reason: error && error.message ? error.message : String(error),
       })
       continue
     }
-    const entry = { ...offender, line: addition.line, reason: addition.reason, state: 'manual' }
-    if (offender.name === PACKAGE) {
-      entry.state = 'owned'
-    } else if (addition.changed) {
+    if (addition.changed) {
       current = addition.text
-      dirty = true
-      entry.state = 'added'
+      results.push({ ...offender, state: 'suggested', line: addition.line, reason: '' })
     } else if (addition.reason === 'already excluded') {
-      entry.state = 'already'
+      results.push({ ...offender, state: 'already', line: addition.line, reason: '' })
+    } else {
+      results.push({ ...offender, state: 'manual', line: addition.line, reason: addition.reason })
     }
-    results.push(entry)
   }
-  if (dirty) writeText(workspaceFile, current)
   return results
 }
 
-function reportInstallFailure({ directory, version, status, retried, policy, workspaceFile, changed, backups }) {
+function reportInstallFailure({ directory, version, status, retried, policy, workspaceFile, originalWorkspaceText, changed, backups, rollback }) {
   const suffix = retried ? ' after retrying with --fix-lockfile' : ''
-  console.error(`upgrade-profile: pnpm install failed (${status})${suffix} in ${directory}`)
-  console.error('  The profile files were NOT rolled back; the install did not finish.')
-  for (const line of changed) console.error(`  changed: ${line}`)
-  console.error(`  backups: ${describeBackup(backups.manifest)}`)
-  console.error(`  backups: ${describeBackup(backups.workspace)}`)
-  console.error(`  not verified: node_modules/${PACKAGE}/package.json`)
+  console.error('upgrade-profile: pnpm install failed (' + status + ')' + suffix + ' in ' + directory)
+  if (rollback.ok) {
+    console.error('  The profile files were restored to their pre-run state; the install did not finish.')
+  } else {
+    console.error('  The profile files could NOT be fully restored; the install did not finish. Restore them from the backups before retrying.')
+  }
+  for (const line of changed) console.error('  ' + (rollback.ok ? 'reverted: ' : 'attempted: ') + line)
+  reportRollback(rollback)
+  console.error('  backups: ' + describeBackup(backups.manifest))
+  console.error('  backups: ' + describeBackup(backups.workspace))
+  console.error('  not verified: node_modules/' + PACKAGE + '/package.json')
   if (policy !== null) {
     if (retried) {
-      console.error('  The --fix-lockfile retry repaired the lockfile, but the resolver still refused a version:')
+      console.error('  The --fix-lockfile retry ran, but the resolver still refused a version; any lockfile repair it made was rolled back with the other profile files.')
     }
-    const results = applyPolicyExclusions(workspaceFile, policy.offenders)
+    const results = planPolicyExclusions(workspaceFile, originalWorkspaceText, policy.offenders, version)
     for (const entry of results) {
-      const kind = entry.name === PACKAGE ? `the package this script upgrades, not a foreign dependency` : `foreign dependency, not ${PACKAGE}`
-      console.error(`  offending package: ${entry.name}@${entry.version} (${kind})`)
-      if (entry.state === 'added') {
-        console.error(`  added this line under minimumReleaseAgeExclude in ${path.basename(workspaceFile)} (printed, not silent):`)
+      const kind = entry.name === PACKAGE ? 'the package this script upgrades, not a foreign dependency' : 'foreign dependency, not ' + PACKAGE
+      console.error('  offending package: ' + entry.name + '@' + entry.version + ' (' + kind + ')')
+      if (entry.state === 'suggested') {
+        console.error('  not written: the install was refused and the profile was restored; to allow ' + entry.name + '@' + entry.version + ', add this under minimumReleaseAgeExclude in ' + path.basename(workspaceFile) + ' by hand:')
         console.error(entry.line)
-        changed.push(`pnpm-workspace.yaml minimumReleaseAgeExclude appended "${entry.name}@${entry.version}"`)
       } else if (entry.state === 'already') {
-        console.error(`  already excluded in ${path.basename(workspaceFile)}:`)
+        console.error('  already excluded in ' + path.basename(workspaceFile) + ':')
         console.error(entry.line)
       } else if (entry.state === 'owned') {
-        console.error(`  not added: ${PACKAGE} is the package this script upgrades, so its exclude stays an explicit decision.`)
-        console.error(`  add this line under minimumReleaseAgeExclude only if the profile policy allows ${entry.version}:`)
+        console.error('  explicit decision: ' + PACKAGE + ' is the package this script upgrades; excluding it stays a manual policy decision. Any exclude added for this run was rolled back, so nothing from this run is left in ' + path.basename(workspaceFile) + '.')
+        console.error('  decide whether the profile policy allows ' + PACKAGE + '@' + entry.version + ', then add this under minimumReleaseAgeExclude by hand if it does:')
         console.error(entry.line)
+        if (entry.reason) console.error('  (the suggested line could not be verified against the restored entry: ' + entry.reason + ')')
       } else {
-        console.error(`  add this line under minimumReleaseAgeExclude in ${path.basename(workspaceFile)}:`)
+        console.error('  add this line under minimumReleaseAgeExclude in ' + path.basename(workspaceFile) + ' by hand:')
         console.error(entry.line)
-        if (entry.reason) console.error(`  (not added automatically: ${entry.reason})`)
+        if (entry.reason) console.error('  (not written automatically: ' + entry.reason + ')')
       }
     }
     if (results.length === 0) {
       console.error('  pnpm refused the resolution on its release-age policy; read the output above for the package it names.')
     }
-    const manualExclude = results.some((entry) => entry.state === 'owned' || entry.state === 'manual')
+    const manualExclude = results.some((entry) => entry.state === 'suggested' || entry.state === 'owned' || entry.state === 'manual')
     console.error('')
-    console.error(`  manual recovery${manualExclude ? ' (add the exclude line above first)' : ''}:`)
-    console.error(`    1. pnpm install --prefer-offline --fix-lockfile   (cwd: ${directory})`)
-    console.error(`    2. verify node_modules/${PACKAGE}/package.json reports ${version}`)
-    console.error('    3. reload the Host, then check tower_mode.pluginVersion reads the same version')
-    console.error('  The usual script retry is not printed here: it would repeat this policy refusal; fix the resolution, then retry the install above.')
-    console.error(rollbackHint(directory, backups, version))
+    console.error('  manual recovery' + (manualExclude ? ' (add the exclude line(s) above by hand first)' : '') + ':')
+    let step = 1
+    if (manualExclude) {
+      console.error('    ' + step + '. add the printed exclude line(s) under minimumReleaseAgeExclude in ' + path.basename(workspaceFile) + ' (only if the profile policy allows them)')
+      step += 1
+    }
+    console.error('    ' + step + '. re-run the upgrade: node scripts/upgrade-profile.mjs --profile "' + directory + '" --version ' + version + ' --apply')
+    console.error('       (it re-applies the pin and the ' + PACKAGE + ' exclude, retries a broken lockfile with --fix-lockfile, and runs the install)')
+    step += 1
+    console.error('    ' + step + '. verify node_modules/' + PACKAGE + '/package.json reports ' + version)
+    step += 1
+    console.error('    ' + step + '. reload the Host, then check tower_mode.pluginVersion reads the same version')
+    if (!rollback.ok) console.error(rollbackHint(directory, backups, version))
     return 1
   }
-  console.error(`  retry: node scripts/upgrade-profile.mjs --profile "${directory}" --version ${version} --apply`)
+  console.error('  retry: node scripts/upgrade-profile.mjs --profile "' + directory + '" --version ' + version + ' --apply')
   if (retried) {
-    console.error('  (the broken-lockfile retry with --fix-lockfile already ran and did not finish the install)')
+    console.error('  (the broken-lockfile retry with --fix-lockfile already ran and did not finish the install; any changes it made were rolled back)')
   }
-  console.error(rollbackHint(directory, backups, version))
+  if (!rollback.ok) console.error(rollbackHint(directory, backups, version))
   return 1
 }
 
@@ -604,17 +973,25 @@ function printPlan({ directory, version, manifest, manifestEdit, exclusionEdit, 
     console.log(`  2. package.json ${manifest.section}.${PACKAGE}: already "${version}" (unchanged)`)
   }
   if (exclusionEdit.changed) {
-    console.log(`  3. pnpm-workspace.yaml minimumReleaseAgeExclude:`)
-    console.log(`       - ${exclusionEdit.before}`)
-    console.log(`     ->`)
-    console.log(`       - ${exclusionEdit.after}`)
+    console.log('  3. pnpm-workspace.yaml minimumReleaseAgeExclude:')
+    if (exclusionEdit.multiline) {
+      console.log('     before (the whole folded item):')
+      for (const line of exclusionEdit.beforeLines) console.log('       ' + line)
+      console.log('     -> after (appended to the last continuation line):')
+      for (const line of exclusionEdit.afterLines) console.log('       ' + line)
+    } else {
+      console.log('       - ' + exclusionEdit.before)
+      console.log('     ->')
+      console.log('       - ' + exclusionEdit.after)
+    }
   } else {
-    console.log(`  3. pnpm-workspace.yaml minimumReleaseAgeExclude: already contains || ${version} (unchanged)`)
+    console.log('  3. pnpm-workspace.yaml minimumReleaseAgeExclude: already contains || ' + version + ' (unchanged)')
   }
-  console.log(`  4. pnpm install --prefer-offline   (cwd: ${directory})`)
+  console.log('  4. pnpm install --prefer-offline   (cwd: ' + directory + ')')
   console.log('     on a broken lockfile the install retries once with --fix-lockfile; a release-age refusal then prints')
-  console.log(`     the offending package and the exact minimumReleaseAgeExclude line (never added for ${PACKAGE}).`)
-  console.log(`  5. verify node_modules/${PACKAGE}/package.json reports ${version}, then reload the Host and check tower_mode.pluginVersion`)
+  console.log('     the offending package and the exact minimumReleaseAgeExclude line (never written for ' + PACKAGE + ').')
+  console.log('     a refused install or failed verification restores the pre-run profile files.')
+  console.log('  5. verify node_modules/' + PACKAGE + '/package.json reports ' + version + ', then reload the Host and check tower_mode.pluginVersion')
   console.log('')
 }
 
@@ -673,6 +1050,19 @@ async function main() {
     return 0
   }
 
+  let snapshots
+  try {
+    snapshots = {
+      manifest: snapshotFile(manifest.file),
+      workspace: snapshotFile(workspaceFile),
+      lockfile: snapshotFile(path.join(directory, 'pnpm-lock.yaml')),
+    }
+  } catch (error) {
+    throw refuse(
+      'snapshot failed before any edit: ' + (error && error.message ? error.message : String(error)) +
+        '\n  no profile file was changed. Check that --profile is readable and retry.',
+    )
+  }
   let backups
   try {
     backups = {
@@ -681,37 +1071,45 @@ async function main() {
     }
   } catch (error) {
     throw refuse(
-      `backup failed before any edit: ${error?.message ?? error}\n` +
-        `  no profile file was changed. Check that --profile is writable and retry.`,
+      'backup failed before any edit: ' + (error && error.message ? error.message : String(error)) +
+        '\n  no profile file was changed. Check that --profile is writable and retry.',
     )
   }
-  console.log(`  backup: ${describeBackup(backups.manifest)}`)
-  console.log(`  backup: ${describeBackup(backups.workspace)}`)
+  console.log('  backup: ' + describeBackup(backups.manifest))
+  console.log('  backup: ' + describeBackup(backups.workspace))
   console.log('')
 
   const changed = []
+  const originalWorkspaceText = snapshots.workspace.exists ? snapshots.workspace.bytes.toString('utf8') : workspaceText
   try {
     if (manifestEdit.changed) {
       writeText(manifest.file, manifestEdit.text)
-      changed.push(`package.json ${manifest.section}.${PACKAGE} "${manifest.spec}" -> "${options.version}"`)
+      changed.push('package.json ' + manifest.section + '.' + PACKAGE + ' "' + manifest.spec + '" -> "' + options.version + '"')
     }
     if (exclusionEdit.changed) {
       writeText(workspaceFile, exclusionEdit.text)
-      changed.push(`pnpm-workspace.yaml minimumReleaseAgeExclude appended "|| ${options.version}"`)
+      changed.push('pnpm-workspace.yaml minimumReleaseAgeExclude appended "|| ' + options.version + '"')
     }
   } catch (error) {
-    console.error(`upgrade-profile: edit failed: ${error?.message ?? error}`)
-    console.error('  The profile files were not rolled back.')
-    for (const line of changed) console.error(`  changed: ${line}`)
-    console.error(`  backups: ${describeBackup(backups.manifest)}`)
-    console.error(`  backups: ${describeBackup(backups.workspace)}`)
-    console.error(rollbackHint(directory, backups, options.version))
+    console.error('upgrade-profile: edit failed: ' + (error && error.message ? error.message : String(error)))
+    const rollback = rollbackProfile(snapshots)
+    if (rollback.ok) {
+      console.error('  The profile files were restored to their pre-run state; the edit did not finish.')
+    } else {
+      console.error('  The profile files could NOT be fully restored; the edit did not finish.')
+    }
+    for (const line of changed) console.error('  ' + (rollback.ok ? 'reverted: ' : 'attempted: ') + line)
+    reportRollback(rollback)
+    console.error('  backups: ' + describeBackup(backups.manifest))
+    console.error('  backups: ' + describeBackup(backups.workspace))
+    if (!rollback.ok) console.error(rollbackHint(directory, backups, options.version))
     return 1
   }
 
-  console.log(`  running: pnpm install --prefer-offline (cwd: ${directory})`)
+  console.log('  running: pnpm install --prefer-offline (cwd: ' + directory + ')')
   const install = installWithLockfileRetry(pnpm, directory)
   if (!install.result.ok) {
+    const rollback = rollbackProfile(snapshots)
     return reportInstallFailure({
       directory,
       version: options.version,
@@ -719,26 +1117,34 @@ async function main() {
       retried: install.retried,
       policy: policyViolation(install.result.output),
       workspaceFile,
+      originalWorkspaceText,
       changed,
       backups,
+      rollback,
     })
   }
 
-  const verified = installedVersion(directory)
+  const verified = waitForInstalledVersion(directory, options.version)
   if (verified !== options.version) {
-    console.error(`upgrade-profile: pnpm install finished, but node_modules/${PACKAGE}/package.json reports ${verified ?? 'nothing'}, expected ${options.version}`)
-    console.error('  The profile files were NOT rolled back.')
-    for (const line of changed) console.error(`  changed: ${line}`)
-    console.error(`  backups: ${describeBackup(backups.manifest)}`)
-    console.error(`  backups: ${describeBackup(backups.workspace)}`)
-    console.error(rollbackHint(directory, backups, options.version))
+    console.error('upgrade-profile: pnpm install finished, but after waiting up to ' + (VERIFY_TIMEOUT_MS / 1000) + 's node_modules/' + PACKAGE + '/package.json reports ' + (verified ?? 'nothing') + ', expected ' + options.version)
+    const rollback = rollbackProfile(snapshots)
+    if (rollback.ok) {
+      console.error('  The profile files were restored to their pre-run state; the installed version was not verified.')
+    } else {
+      console.error('  The profile files could NOT be fully restored; the installed version was not verified.')
+    }
+    for (const line of changed) console.error('  ' + (rollback.ok ? 'reverted: ' : 'attempted: ') + line)
+    reportRollback(rollback)
+    console.error('  backups: ' + describeBackup(backups.manifest))
+    console.error('  backups: ' + describeBackup(backups.workspace))
+    if (!rollback.ok) console.error(rollbackHint(directory, backups, options.version))
     return 1
   }
 
   console.log('')
-  console.log(`upgrade-profile: applied ${PACKAGE}@${verified}`)
-  console.log(`  installed: node_modules/${PACKAGE}/package.json version ${verified}`)
-  console.log(`  expected tower_mode.pluginVersion after reload: ${verified}`)
+  console.log('upgrade-profile: applied ' + PACKAGE + '@' + verified)
+  console.log('  installed: node_modules/' + PACKAGE + '/package.json version ' + verified)
+  console.log('  expected tower_mode.pluginVersion after reload: ' + verified)
   console.log('  next: reload the Host (/tower reload or restart DSH), then call tower_mode; pluginVersion must read the same value.')
   return 0
 }
