@@ -212,14 +212,23 @@ gh api "repos/{owner}/{repo}/actions/runs?branch=v2.1.0-beta.1&per_page=3" \
 The guard polls for a bounded window (default 120 s; `--tag-run-wait <seconds>` changes it, and
 `--no-tag-run-wait` skips the poll). It prints `tag-run: <status> <conclusion>` and the run URL
 when a run appears. It exits 1 — and prints the recovery command — when `gh` answers and no run
-appears in the window, or when the run finished with a conclusion other than `success`. A `gh` that
-cannot answer at all is not evidence of a missing run, and the two no-`gh` cases print different
-lines: when the binary is absent (a minimal CI image) the guard prints
+appears in the window, or when the run finished with a conclusion other than `success`.
+
+On a tag push the tag-run poll is authenticated by the workflow itself: the canonical job grants
+its workflow token read-only `actions: read` (and restates `contents: read`, because job-level
+permissions replace the workflow default), and the `Release check` step alone maps
+`GH_TOKEN: ${{ github.token }}`. The tag-push CI therefore queries its own run, so the tag run
+verifies itself: a missing run or a run that finished with any conclusion other than `success`
+fails the `Release check` step instead of printing `tag-run: not queried`.
+
+A `gh` that cannot answer at all is not evidence of a missing run, and the two no-`gh` cases print
+different lines. This is the fallback for local manual runs without `gh` auth: when the binary is
+absent (a minimal image) the guard prints
 `release-check: tag-run: skipped (gh is not available)` together with the dispatch command; when
-`gh` is present but unauthenticated (a stock GitHub runner with no `GH_TOKEN` — the common case
-for the tag-push job, which is why the check is advisory there) the poll prints
-`tag-run: not queried` plus its notice. In both cases it keeps the state-check verdict and exits
-with it. A tag run can be missing
+`gh` is present but unauthenticated (a local run with no `GH_TOKEN` and no `gh auth login`) the
+poll prints `tag-run: not queried` plus its notice. In both cases it keeps the state-check verdict
+and exits with it. To get the authenticated verdict locally, sign in to `gh` (or export
+`GH_TOKEN`) before running the command above. A tag run can be missing
 because the workflow was never dispatched for the tag; dispatch it and re-run the check:
 
 ```bash
