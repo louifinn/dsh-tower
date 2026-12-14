@@ -5,6 +5,7 @@
 // @ts-check
 import { TowerToolError } from '../errors.js'
 import { ROSTER_INACTIVE } from '../roster.js'
+import { ROSTER_STATE } from '../vocabulary.js'
 
 /** @typedef {import('../../types/index.js').RosterEntry} RosterEntry */
 /** @typedef {import('../../types/index.js').TowerState} TowerState */
@@ -104,14 +105,72 @@ function isDeadLetter(message, roster) {
 }
 
 /**
+ * #333: whether a stored message is an `ended: report`/`died: report` attempt
+ * notification. New rows carry `kind:"agent-died"` and `cause:"report"`; rows
+ * queued before the wording fix still say `died: report`, so the legacy
+ * subject/body shape is recognised when the structured fields are absent.
+ * @param {any} message
+ * @returns {boolean}
+ */
+function isReportEndingMessage(message) {
+  if (message.kind === 'agent-died') return message.cause === 'report'
+  if (message.cause === 'report') return true
+  if (typeof message.cause === 'string') return false
+  const subject = typeof message.subject === 'string' ? message.subject : ''
+  const body = typeof message.body === 'string' ? message.body : ''
+  return /\b(?:died|ended): report\b/.test(subject) || /(?:^|\s)ended: report(?:\.|\s|$)/.test(body)
+}
+
+/**
+ * #333: whether the roster row behind an ordinary report notification shows a
+ * healthy terminal ending. `inactive` is the healthy terminal state. A row
+ * later retired by a replacement (`outcome: "replaced by …"`) after the report
+ * was written is also settled: that retirement belongs to the next attempt, not
+ * to an abnormal ending of this one. A failed, interrupted, missing or stale
+ * row, a still-live/reserved row, a missing row, or a retired row that was
+ * already dead when the message was written is not settled, so a report that
+ * points at such a row keeps counting as pending.
+ * @param {any} message
+ * @param {any[]} roster
+ * @returns {boolean}
+ */
+function reportRowIsSettled(message, roster) {
+  const missionId =
+    typeof message.missionId === 'string' && message.missionId.length > 0
+      ? message.missionId
+      : typeof message.scope === 'string' && message.scope.length > 0
+        ? message.scope
+        : null
+  const rows = roster.filter(
+    (entry) => entry.name === message.from && (missionId === null || entry.missionId === missionId),
+  )
+  if (rows.length === 0) return false
+  return rows.some((row) => {
+    if (row.state === ROSTER_STATE.inactive) return true
+    return (
+      row.state === ROSTER_STATE.retired &&
+      typeof row.outcome === 'string' &&
+      /^replaced by\b/.test(row.outcome) &&
+      typeof row.outcomeAt === 'number' &&
+      typeof message.at === 'number' &&
+      message.at < row.outcomeAt
+    )
+  })
+}
+
+/**
  * Whether a message still waits for its intended target to acknowledge it.
  * Broadcasts are answered per reader and are never counted; a dead letter can
  * never be answered, so it is reported as dead instead of pending forever.
+ * #333: an ordinary report ending on a healthy terminal row is settled by the
+ * child's report — it needs no decision, so it is not pending even while its
+ * stored row is still unread.
  * @param {any} message
  * @param {any[]} roster
  */
 function isPending(message, roster) {
   if (message.to === 'all' || isDeadLetter(message, roster)) return false
+  if (isReportEndingMessage(message) && reportRowIsSettled(message, roster)) return false
   return message.ackAt?.[message.to] === undefined && message.readAt?.[message.to] === undefined
 }
 
@@ -180,6 +239,8 @@ export function inboxView(messages, input, now, context = {}) {
       // #253: queue shape without reading bodies. The counts describe the whole
       // message store: `pending` is every direct message no intended target has
       // acknowledged yet (dead letters excluded — they can never be answered),
+      // and #333 excludes already-queued ordinary report endings on a healthy
+      // terminal row: they stay listed until read, but no decision waits on them.
       // `total` is every message ever recorded.
       counts: {
         pending: messages.filter((message) => isPending(message, roster)).length,

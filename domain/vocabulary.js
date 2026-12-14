@@ -294,6 +294,35 @@ export function isTerminalDeathCause(cause) {
   return typeof cause === 'string' && TERMINAL_DEATH_CAUSES.includes(cause)
 }
 
+/**
+ * #333: one wording for every classified attempt ending, shared by the tower
+ * notification subject and the activity line so the two can never drift. A
+ * `report` is the ordinary ending and is never called a death; a deliberate
+ * `interrupted` stop says so plainly; every other terminal cause really is a
+ * death and keeps the `died: <cause>` template.
+ * @param {string} cause a terminal DEATH_CAUSE
+ * @returns {string} e.g. `ended: report`, `interrupted`, `died: crash`
+ */
+export function attemptEndingWording(cause) {
+  if (cause === DEATH_CAUSE.report) return 'ended: report'
+  if (cause === DEATH_CAUSE.interrupted) return 'interrupted'
+  return `died: ${cause}`
+}
+
+/**
+ * #333: the ordinary ending is a `report` that leaves the roster row healthy
+ * and terminal (`inactive`). That ending is recorded in the attempt ledger but
+ * is not a death the tower has to triage. Any other cause, a report that left a
+ * non-inactive row, or a report with no row at all is abnormal and keeps its
+ * notification.
+ * @param {unknown} cause
+ * @param {unknown} rosterState
+ * @returns {boolean}
+ */
+export function isOrdinaryAttemptEnding(cause, rosterState) {
+  return cause === DEATH_CAUSE.report && rosterState === ROSTER_STATE.inactive
+}
+
 // Attempt lifecycle (#265): a record stays `started` until a terminal cause
 // closes it. `started` is the durability guarantee written before activation.
 export const ATTEMPT_STATE = Object.freeze({ started: 'started', ended: 'ended' })

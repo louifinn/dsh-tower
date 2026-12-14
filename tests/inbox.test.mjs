@@ -212,3 +212,109 @@ test('#253: one read decrements pending by exactly the messages whose target it 
   assert.deepEqual(again.messages.map((entry) => entry.id), ['msg-4', 'msg-2', 'msg-1'])
   assert.deepEqual(again.messages.map((entry) => entry.ackAt), [null, 2000, 2000], 'the first read time is the acknowledgement')
 })
+
+// ---------------------------------------------------------------------------
+// #333: an ordinary child ending is not a death and is not a pending decision.
+// Pending is derived from the stored message plus the roster row, never by
+// rewriting old rows: already-queued `died: report` notifications on a healthy
+// terminal row leave pending at once, while a report whose row is unhealthy
+// still asks for a decision.
+// ---------------------------------------------------------------------------
+function reportMessage(id, from, missionId, overrides = {}) {
+  return message(id, {
+    from,
+    subject: `${from} died: report`,
+    body: `attempt attempt-${id} for ${from} on ${missionId} ended: report.\ndetail: completed`,
+    at: 100,
+    kind: 'agent-died',
+    attemptId: `attempt-${id}`,
+    missionId,
+    cause: 'report',
+    ...overrides,
+  })
+}
+
+test('#333: already-queued report endings leave pending; abnormal reports and ordinary mail still count', () => {
+  const roster = [
+    row('worker-old', 'inactive', 'M1'),
+    row('worker-new', 'inactive', 'M2'),
+    row('worker-legacy', 'inactive', 'M8'),
+    { ...row('worker-replaced', 'retired', 'M3'), outcome: 'replaced by worker-replaced-2', outcomeAt: 500 },
+    { ...row('worker-replaced-late', 'retired', 'M4'), outcome: 'replaced by worker-m4-2', outcomeAt: 50 },
+    row('worker-failed', 'failed', 'M5'),
+    row('worker-missing', 'missing', 'M6'),
+    row('worker-interrupted', 'interrupted', 'M7'),
+    row('worker-stale', 'stale', 'M9'),
+    row('worker-live', 'active', 'M10'),
+  ]
+  const messages = [
+    // 1: the stored shape of the backlog: old subject, ended report, inactive row.
+    reportMessage('msg-1', 'worker-old', 'M1'),
+    // 2: the corrected wording on a healthy terminal row.
+    reportMessage('msg-2', 'worker-new', 'M2', { subject: 'worker-new ended: report' }),
+    // 3: a legacy row with only the old subject/body, no structured cause.
+    message('msg-3', {
+      from: 'worker-legacy',
+      subject: 'worker-legacy died: report',
+      body: 'attempt legacy for worker-legacy on M8 ended: report.',
+      missionId: 'M8',
+      at: 120,
+    }),
+    // 4: the healthy report came first; a replacement retired the row afterwards.
+    reportMessage('msg-4', 'worker-replaced', 'M3'),
+    // 5-11: report notifications whose row is not a healthy terminal row.
+    reportMessage('msg-5', 'worker-replaced-late', 'M4', { subject: 'worker-replaced-late ended: report' }),
+    reportMessage('msg-6', 'worker-failed', 'M5', { subject: 'worker-failed ended: report' }),
+    reportMessage('msg-7', 'worker-missing', 'M6', { subject: 'worker-missing ended: report' }),
+    reportMessage('msg-8', 'worker-interrupted', 'M7', { subject: 'worker-interrupted ended: report' }),
+    reportMessage('msg-9', 'worker-stale', 'M9', { subject: 'worker-stale ended: report' }),
+    reportMessage('msg-10', 'worker-no-row', 'M404', { subject: 'worker-no-row ended: report' }),
+    reportMessage('msg-11', 'worker-live', 'M10', { subject: 'worker-live ended: report' }),
+    // 12: another cause is never settled by the row's health.
+    reportMessage('msg-12', 'worker-old', 'M1', { subject: 'worker-old died: crash', cause: 'crash', at: 130 }),
+    // 13: ordinary mail asking for a decision still counts.
+    message('msg-13', { from: 'worker-old', subject: 'Question about scope', body: 'needs a decision', at: 140 }),
+    // 14: a real dead letter stays classified as dead, not pending.
+    message('msg-14', { from: 'tower', to: 'worker-failed', subject: 'Please read', body: 'undeliverable', at: 150 }),
+    // 15: normal direct mail to an inactive row stays pending.
+    message('msg-15', { from: 'tower', to: 'worker-old', subject: 'Please read when you can', body: 'still deliverable', at: 160 }),
+  ]
+  const { payload } = inboxView(messages, { reader: 'observer', limit: 100 }, 1000, { roster })
+  assert.deepEqual(
+    payload.counts,
+    { pending: 10, deadLetter: 1, total: 15 },
+    'only the settled ordinary reports left pending; abnormal reports and real mail still count',
+  )
+  assert.equal(payload.messages.length, 0)
+
+  // Decision: old queued report rows stay visible on a plain tower read until
+  // they are read (history is not rewritten), but they never inflate pending.
+  const stored = structuredClone(messages)
+  const plain = inboxView(stored, { reader: 'tower', limit: 100 }, 2000, { roster }).payload
+  const byId = new Map(plain.messages.map((entry) => [entry.id, entry]))
+  for (const id of ['msg-1', 'msg-2', 'msg-3', 'msg-4']) {
+    assert.ok(byId.has(id), `settled report ${id} stays listed until read`)
+    assert.equal(byId.get(id).deadLetter, false)
+  }
+  assert.equal(byId.get('msg-1').subject, 'worker-old died: report', 'stored wording is not rewritten')
+  assert.equal(stored.find((entry) => entry.id === 'msg-1').ackAt.tower, 2000, 'a listed old report is acknowledged when read')
+})
+
+test('#333: tower_inbox keeps an unread settled report out of pending while an abnormal report still asks', async () => {
+  const tower = makeTower(
+    [
+      reportMessage('msg-1', 'worker-old', 'M1'),
+      reportMessage('msg-2', 'worker-bad', 'M2', { subject: 'worker-bad ended: report', at: 10 }),
+      message('msg-3', { from: 'worker-old', subject: 'Decision needed', body: 'still waiting', at: 30 }),
+    ],
+    [row('worker-old', 'inactive', 'M1'), row('worker-bad', 'failed', 'M2')],
+  )
+  const payload = await inbox(tower, { reader: 'tower', limit: 1 })
+  assert.deepEqual(payload.messages.map((entry) => entry.id), ['msg-3'])
+  assert.equal(stored(tower, 'msg-1').ackAt, undefined, 'the old settled row was not read or rewritten')
+  assert.deepEqual(
+    payload.counts,
+    { pending: 1, deadLetter: 0, total: 3 },
+    'msg-2 (report with a failed row) is the one pending decision; msg-3 was acknowledged and msg-1 is settled',
+  )
+})
