@@ -152,10 +152,11 @@ all. The fix adds a compact structured branch and eight catalogue keys: the
 `findingSeverity`/`findingStatus` enum labels. The legacy string branch and
 the advertised tool surface are untouched.
 
-**Decision.** No ceiling move: the logic total is 2,396 of the 2,420 ceiling
-(24 lines of headroom). The base measured 2,395 at the start of this change —
-the 2,398 recorded on 2026-11-28 no longer matched the tree — so the feature is
-a net +1 logic line. It fits because the verbose `status` pushes in
+**Decision.** No ceiling move: the logic total is 2,399 of the 2,420 ceiling
+(21 lines of headroom). The guard sums every `ui-bundle/*.js` except
+`client.locales.js`, which includes the 3-line `index.js`; measured that way the
+base is 2,398, matching the figure recorded on 2026-11-28, so the feature is a
+net +1 logic line. It fits because the verbose `status` pushes in
 `client.cards.js` were compacted without behaviour change and the new branch
 shares their lines; `client.cards.js` lands at 400 of its 400-line cap. The
 catalogue grows from 160 to 168 keys and from 209 to 214 lines, still within

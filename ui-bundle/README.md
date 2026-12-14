@@ -257,8 +257,8 @@ against the pre-split 1,980-line `client.js` (#71): the 1,782-line floor and the
 400-line per-file target are unchanged, while ADR 0011's 2026-11-19 #195
 amendment raised the ceiling from 2,178 to 2,420; the 2026-11-28 #254/#255
 amendment records the stylesheet extraction, and the 2026-12-14 #326 amendment
-records structured review findings rendering on the review card (today 2,396
-logic lines, so 24 remain before the next deliberate budget decision; the new
+records structured review findings rendering on the review card (today 2,399
+logic lines, so 21 remain before the next deliberate budget decision; the new
 branch fits under the unchanged cap with `client.cards.js` at 400 of its 400
 lines). The catalogue is data, not logic: `tests/ui-bundle.test.mjs` guards it
 with en/zh key-set parity, a 133-key floor and 260-key ceiling, non-empty

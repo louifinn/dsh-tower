@@ -392,7 +392,7 @@ test('client logic stays within the #71 budget and every file at most 400 lines'
   // #326: structured review findings add a compact branch to client.cards.js;
   // compacting the status pushes makes room under the unchanged 400-line cap,
   // so the 2,420 ceiling stands; the 2026-12-14 amendment records the measured
-  // logic total (2,396) and client.cards.js at 400 lines.
+  // logic total (2,399) and client.cards.js at 400 lines.
   const FLOOR = 1782
   const CEILING = 2420
   const CATALOGUE = 'client.locales.js'
