@@ -25,7 +25,7 @@
 // attempt is remembered in one bounded ledger, which is what the `tool-masks`
 // doctor row reports; the preset layer's own narrowed list is reported beside it.
 import { agentKey } from './mode-state.js'
-import { presetAllowDrops, presetForAgent, presetToolAllow } from './tool-profiles.js'
+import { presetAllowDrops, presetAllowFailures, presetForAgent, presetToolAllow } from './tool-profiles.js'
 
 /**
  * @typedef {{ refresh: () => Promise<unknown>, reconcile: () => Promise<unknown>,
@@ -429,6 +429,17 @@ function allowDropsText() {
 }
 
 /**
+ * The newest preset `restrict()` that threw instead of installing (#F188),
+ * rendered for the row. Empty when every narrowed list was accepted.
+ */
+function presetFailureText() {
+  const rows = presetAllowFailures()
+  if (rows.length === 0) return ''
+  const newest = rows[rows.length - 1]
+  return `; the preset ${newest.preset} restriction failed to install (${newest.reason})`
+}
+
+/**
  * The `tool-masks` doctor row (F188): read-only view of the record the tool
  * registration seam left behind. It reports and never installs, drops or fails
  * an environment — a host without a scoped `tools.restrict` has no mask to
@@ -450,6 +461,15 @@ export function toolMaskCheck(ctx) {
       ? record.report()
       : { installed: false, masked: 0, attempts: /** @type {ToolMaskReport['attempts']} */ ([]) }
   if (!facts.installed) {
+    const failures = presetAllowFailures()
+    if (failures.length > 0) {
+      return {
+        id,
+        status: 'warn',
+        detail: `no Tower tool is registered in this composition${presetFailureText()}`,
+        action: TOOL_MASK_ACTION,
+      }
+    }
     return {
       id,
       status: 'pass',
@@ -469,7 +489,17 @@ export function toolMaskCheck(ctx) {
     return {
       id,
       status: 'warn',
-      detail: `${leaks.length} mask installation attempt(s) left an agent under ${presets} without a mask (${ATTEMPT_OUTCOMES[newest.outcome] ?? newest.outcome}); the child keeps the whole Tower surface${allowDropsText()}`,
+      detail: `${leaks.length} mask installation attempt(s) left an agent under ${presets} without a mask (${ATTEMPT_OUTCOMES[newest.outcome] ?? newest.outcome}); the child keeps the whole Tower surface${presetFailureText()}${allowDropsText()}`,
+      action: TOOL_MASK_ACTION,
+    }
+  }
+  // F188: a preset layer that could not install is the silent-failure shape
+  // this mission exists to remove, even when the agent-scope mask compensates.
+  if (presetAllowFailures().length > 0) {
+    return {
+      id,
+      status: 'warn',
+      detail: `${facts.masked} agent(s) carry a mask, but a preset restriction failed to install${presetFailureText()}${allowDropsText()}`,
       action: TOOL_MASK_ACTION,
     }
   }

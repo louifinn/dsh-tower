@@ -147,6 +147,56 @@ export function presetToolAllow(preset) {
 const ALLOW_DROPS = []
 const ALLOW_DROP_LIMIT = 8
 
+/** The bounded record of preset restrictions that threw instead of installing (#F188). */
+const ALLOW_FAILURES = []
+const ALLOW_FAILURE_LIMIT = 8
+const ALLOW_FAILURE_REASON_LIMIT = 300
+
+/**
+ * The allow names `tools.restrict({ allow })` accepts for this context, or
+ * `null` when the host cannot enumerate them (0.2.x).
+ *
+ * dsh-tools 0.3.0 answers `names(scope?)` with `{ restrictable, known }`:
+ * `restrictable` is the inherited set `restrict()` validates an `allow` name
+ * against — the global layer plus the ancestor layers of the calling scope —
+ * while `known` adds the calling scope's own registrations, which
+ * `restrict()` rejects. Only `restrictable` is read. The unscoped read
+ * (`names()`) is the global view, where Tower registers its tools; the second
+ * read passes the plugin context, which 0.3.0 does not treat as a scope key
+ * (so it degrades to the same global view) but a host that does key per
+ * context can enrich it. The union therefore cannot drop a name either read
+ * reports; a name absent from both is one `restrict()` rejects as unknown,
+ * which is exactly what narrowing must remove (`skill` on 0.3.0). A read that
+ * throws is ignored (the other still answers); when both fail the result is
+ * `null`, which keeps the pre-0.3.0 behaviour instead of guessing.
+ *
+ * @param {any} ctx
+ * @returns {Set<string> | null}
+ */
+function restrictableNames(ctx) {
+  if (typeof ctx?.tools?.names !== 'function') return null
+  const sets = []
+  const collect = (value) => {
+    const names = value?.restrictable
+    if (names instanceof Set) sets.push(names)
+    else if (Array.isArray(names)) sets.push(new Set(names))
+  }
+  try {
+    collect(ctx.tools.names())
+  } catch {
+    // one unreadable view must not hide the other
+  }
+  try {
+    collect(ctx.tools.names(ctx))
+  } catch {
+    // the unscoped read above still stands
+  }
+  if (sets.length === 0) return null
+  const union = new Set()
+  for (const set of sets) for (const name of set) union.add(name)
+  return union
+}
+
 /**
  * Apply one preset's L0 allow-list to the calling scope (#F188, ADR 0016).
  *
@@ -154,11 +204,15 @@ const ALLOW_DROP_LIMIT = 8
  * restrictable inherited tool, and the preset policy has always swallowed that
  * throw — `skill` disappeared in 0.3.0, so every preset's mask silently became a
  * no-op and a child kept the whole surface. The list is narrowed to
- * `tools.names(scope).restrictable` first, and whatever had to be dropped is
- * remembered here for `tower_inspect({ view: "doctor" })`.
+ * `tools.names().restrictable` (union the per-context read) first, and whatever
+ * had to be dropped is remembered here for `tower_inspect({ view: "doctor" })`.
  *
  * A host without `restrict` (0.2.x) is a no-op; a host without `names()` keeps
  * the list unchanged, which is the pre-0.3.0 behaviour.
+ *
+ * A `restrict()` that still throws does not disappear: the fail-open result is
+ * unchanged, and the attempt lands in the bounded failure ledger the doctor row
+ * warns on, so no preset install can fail silently again.
  *
  * @param {any} ctx the preset plugin's scoped context
  * @param {string} preset
@@ -168,12 +222,7 @@ export function applyPresetAllow(ctx, preset) {
   /** @type {{ applied: boolean, allow: string[], dropped: string[] }} */
   const result = { applied: false, allow: [], dropped: [] }
   if (typeof ctx?.tools?.restrict !== 'function') return result
-  let restrictable = null
-  try {
-    if (typeof ctx.tools.names === 'function') restrictable = ctx.tools.names(ctx)?.restrictable ?? null
-  } catch {
-    // an unreadable registry leaves the list alone rather than guessing
-  }
+  const restrictable = restrictableNames(ctx)
   const narrowed = narrowPresetAllow(preset, restrictable)
   result.allow = narrowed.allow
   result.dropped = narrowed.dropped
@@ -187,8 +236,12 @@ export function applyPresetAllow(ctx, preset) {
   try {
     ctx.tools.restrict({ allow: narrowed.allow })
     result.applied = true
-  } catch {
-    // fail open: the protocol text and the agent-scope mask still apply
+  } catch (error) {
+    // fail open: the protocol text and the agent-scope mask still apply. The
+    // throw is still recorded, because F188 was exactly a silent one.
+    const reason = error instanceof Error ? error.message : String(error)
+    ALLOW_FAILURES.push({ at: Date.now(), preset, reason: reason.slice(0, ALLOW_FAILURE_REASON_LIMIT) })
+    while (ALLOW_FAILURES.length > ALLOW_FAILURE_LIMIT) ALLOW_FAILURES.shift()
   }
   return result
 }
@@ -200,6 +253,17 @@ export function applyPresetAllow(ctx, preset) {
  */
 export function presetAllowDrops() {
   return ALLOW_DROPS.map((row) => ({ ...row, dropped: [...row.dropped] }))
+}
+
+/**
+ * The preset restrictions that threw instead of installing, newest last
+ * (#F188). Empty when every narrowed list reached `restrict`; the `tool-masks`
+ * doctor row renders it and warns, so a thrown install cannot be silent.
+ *
+ * @returns {{ at: number, preset: string, reason: string }[]}
+ */
+export function presetAllowFailures() {
+  return ALLOW_FAILURES.map((row) => ({ ...row }))
 }
 
 /**

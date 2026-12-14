@@ -13,11 +13,16 @@ import { ensureToolMasks, installToolMasks, toolMaskCheck } from '../host/tool-m
 import {
   applyPresetAllow,
   presetAllowDrops,
+  presetAllowFailures,
   presetForAgent,
   presetToolAllow,
   roleAllowsTool,
 } from '../host/tool-profiles.js'
 import { narrowPresetAllow } from '../domain/exposure.js'
+import { apply as applyWorker } from '../worker.js'
+import { apply as applyReviewer } from '../reviewer.js'
+import { apply as applySurvey } from '../survey.js'
+import { apply as applySurveySandbox } from '../survey-sandbox.js'
 
 /** The busy surface the host registers: every tower tool in the exposure table. */
 const NAMES = [
@@ -378,4 +383,115 @@ test('F188: the doctor row names the allow-list names a preset had to drop', asy
   assert.equal(row.status, 'pass')
   assert.match(row.detail, /preset allow-lists dropped tower-survey → /)
   assert.match(row.detail, /skill/)
+})
+
+/**
+ * One shipped preset module's own scope, as the host hands it to `apply()`.
+ * `skill` is absent from `restrictable` — the only set `restrict()` validates
+ * an allow name against — which is the measured 0.3.0 shape: one retired name
+ * used to throw the whole preset mask away.
+ */
+function presetScope(preset) {
+  const restrictable = new Set(presetToolAllow(preset).filter((name) => name !== 'skill'))
+  const calls = []
+  const sections = []
+  return {
+    calls,
+    sections,
+    ctx: {
+      tools: {
+        names: () => ({ restrictable, known: new Set(restrictable) }),
+        restrict(filter) {
+          calls.push(filter)
+          return () => {}
+        },
+      },
+      systemPrompt: {
+        section(section) {
+          sections.push(section)
+          return () => {}
+        },
+      },
+    },
+  }
+}
+
+test('F188/N318.4: each shipped preset module narrows through its own apply()', () => {
+  // N318.4: the four policy modules are exercised through `apply(fakeCtx)`, not
+  // only through `applyPresetAllow` directly. Each case is load-bearing:
+  // deleting the module's `applyPresetAllow(ctx, '<preset>')` call — worker.js:30,
+  // reviewer.js:28, survey.js:22, survey-sandbox.js:27 — reds `calls.length` for
+  // that preset; rewriting the narrowing line (domain/exposure.js:309) to
+  // `allow.push(name)` reds the `no skill` assertion in all four cases.
+  const cases = [
+    { preset: 'tower-worker', apply: applyWorker, section: 'tower:worker-protocol' },
+    { preset: 'tower-reviewer', apply: applyReviewer, section: 'tower:reviewer-protocol' },
+    { preset: 'tower-survey', apply: applySurvey, section: 'tower:survey-protocol' },
+    { preset: 'tower-survey-sandbox', apply: applySurveySandbox, section: 'tower:survey-sandbox-protocol' },
+  ]
+  for (const { preset, apply, section } of cases) {
+    const { ctx, calls, sections } = presetScope(preset)
+    const expected = presetToolAllow(preset).filter((name) => name !== 'skill')
+    apply(ctx)
+    assert.equal(calls.length, 1, `${preset} installs exactly one restriction`)
+    assert.deepEqual(calls[0].allow, expected, `${preset} keeps every restrictable allow name`)
+    assert.equal(calls[0].allow.includes('skill'), false, `${preset} never asks restrict() for the retired name`)
+    // The dropped name is in the bounded ledger, under this preset's own id.
+    const recorded = presetAllowDrops().at(-1)
+    assert.equal(recorded.preset, preset)
+    assert.deepEqual(recorded.dropped, ['skill'])
+    // The preset still ships its protocol text even when it had to narrow.
+    assert.equal(sections.length, 1, `${preset} still registers its protocol section`)
+    assert.equal(sections[0].name, section)
+  }
+})
+
+test('F188/N318.3: the preset layer unions both registry reads and never narrows by `known`', () => {
+  // The honest read: `names(scope)` returns `{ restrictable, known }`, and only
+  // `restrictable` is what `restrict({ allow })` accepts. `write` is present in
+  // the unscoped read only; the union must keep it rather than let a per-context
+  // read silently drop a registered name. `skill` is in `known` only; reading
+  // `known` instead would keep it and send it to restrict(), so the test would
+  // go red — only the rejectable set may narrow.
+  const calls = []
+  const ctx = {
+    tools: {
+      names(scope) {
+        if (scope === undefined) return { restrictable: new Set(['read', 'write']), known: new Set(['read', 'write', 'skill']) }
+        return { restrictable: new Set(['read']), known: new Set(['read', 'skill']) }
+      },
+      restrict(filter) {
+        calls.push(filter)
+        return () => {}
+      },
+    },
+  }
+  const result = applyPresetAllow(ctx, 'tower-worker')
+  // `write` survives the union; `skill` is dropped because it is not
+  // restrictable even though `known` names it.
+  assert.deepEqual(calls[0].allow, ['read', 'write'])
+  assert.equal(result.dropped.includes('skill'), true)
+})
+
+test('F188/N318.2: a preset restrict() that still throws is recorded and warns in doctor', () => {
+  // The fail-open path must not be a silent one: the throw lands in its own
+  // bounded ledger and the tool-masks row says which preset failed and why.
+  const ctx = {
+    tools: {
+      names: () => ({ restrictable: new Set(presetToolAllow('tower-worker').filter((name) => name !== 'skill')) }),
+      restrict() {
+        throw new Error('tools.restrict() names unknown inherited tools "ghost"')
+      },
+    },
+  }
+  const result = applyPresetAllow(ctx, 'tower-worker')
+  assert.equal(result.applied, false, 'the throw still fails open')
+  const failures = presetAllowFailures()
+  const newest = failures.at(-1)
+  assert.equal(newest.preset, 'tower-worker')
+  assert.match(newest.reason, /names unknown inherited tools "ghost"/)
+  const row = toolMaskCheck({ get: () => undefined, on: () => () => {} })
+  assert.equal(row.status, 'warn')
+  assert.match(row.detail, /preset tower-worker restriction failed to install/)
+  assert.match(row.detail, /ghost/)
 })
