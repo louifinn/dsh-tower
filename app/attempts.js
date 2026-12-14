@@ -1,9 +1,11 @@
 // #265: the attempt ledger. A child can end in a report, a crash, a kill, a
 // pre-flight timeout, a cancellation, a deliberate interrupt, a provider/quota
 // failure, or a catalog-confirmed disappearance, and each ending must leave one
-// durable record plus one deduplicated tower notification. A `started` record is
-// written before activation so a process that dies mid-spawn still leaves the
-// next reader something to classify.
+// durable record. An abnormal ending also leaves one deduplicated tower
+// notification with the cause-specific wording; #333's ordinary `report` ending
+// on a healthy terminal row posts none. A `started` record is written before
+// activation so a process that dies mid-spawn still leaves the next reader
+// something to classify.
 // @ts-check
 import { classifyError, TowerToolError } from '../domain/errors.js'
 import {
@@ -13,7 +15,9 @@ import {
   ROSTER_INACTIVE_STATES,
   ROSTER_STATE,
   UNEXPECTED_DEATH_CAUSES,
+  attemptEndingWording,
   isDeathCause,
+  isOrdinaryAttemptEnding,
   isRunningActivity,
   isTerminalDeathCause,
 } from '../domain/vocabulary.js'
@@ -33,7 +37,7 @@ export const ATTEMPT_HISTORY_LIMIT = 500
  * window as a death would race every healthy spawn.
  */
 export const ATTEMPT_ORPHAN_GRACE_MS = 60_000
-/** `kind` carried by the one tower message a death writes. */
+/** `kind` carried by the one tower message an abnormal ending writes. */
 export const ATTEMPT_KIND = 'agent-died'
 
 const FIELD_MAX = 200
@@ -300,7 +304,14 @@ export function endAttemptInState(state, attempt, input, now = Date.now()) {
     null
   if (row) transitionRosterForDeath(row, cause, input, now)
 
-  const message = appendDeathMessage(state, attempt, input, now)
+  // #333: an ordinary ending is a `report` that leaves the roster row healthy
+  // and terminal (`inactive`). It still closes the attempt and the turn above,
+  // but it is not a death the tower has to triage, so it posts no inbox message.
+  // Every abnormal ending — any other cause, or a report that left a
+  // non-inactive row (or no row at all) — still posts exactly one message.
+  const message = isOrdinaryAttemptEnding(cause, row?.state)
+    ? null
+    : appendDeathMessage(state, attempt, input, now)
   // #295: the attempt ending and the turn ending are one mutation, so the
   // roster row, the attempt and the turn cannot disagree about the ending.
   // `closeTurnInState` is idempotent: a completion that already closed the turn
@@ -429,7 +440,7 @@ function appendDeathMessage(state, attempt, input, now) {
     {
       from: attempt.rosterName,
       to: 'tower',
-      subject: `${attempt.rosterName} died: ${cause}`,
+      subject: `${attempt.rosterName} ${attemptEndingWording(cause)}`,
       body,
       scope: attempt.missionId,
     },
@@ -451,17 +462,20 @@ function appendDeathMessage(state, attempt, input, now) {
 }
 
 /**
- * The one writer for a death. Under a single state lock it closes the attempt,
- * transitions the roster row, appends exactly one `agent-died` tower message,
- * and writes exactly one activity row. Idempotent by attemptId: a repeat call is
- * a no-op that reports `duplicate: true`.
+ * The one writer for an attempt ending. Under a single state lock it closes the
+ * attempt, transitions the roster row, and writes exactly one activity row. An
+ * abnormal ending also appends exactly one `agent-died` tower message (#333: an
+ * ordinary `report` ending on a healthy terminal row is recorded without one).
+ * Idempotent by attemptId: a repeat call is a no-op that reports
+ * `duplicate: true`.
  *
  * `cause: 'unknown'` is not an ending — it records the observation in
  * `lastEvent` and leaves the attempt open for the next authoritative sweep.
  *
- * `message: null` means "this call wrote no new notification": the duplicate
- * and unknown-cause branches return it while the attempt still carries the
- * first death `message` (or none). It never means "no message was ever sent".
+ * `message: null` means "this call wrote no new notification": the duplicate,
+ * unknown-cause, and ordinary-`report` branches return it while the attempt
+ * still carries the first abnormal-ending `message` (or none). It never means
+ * "no message was ever sent".
  * @param {any} tower
  * @param {any} input
  */
@@ -519,7 +533,7 @@ export async function recordAttemptDeath(tower, input = {}) {
       at: now,
       type: 'roster',
       missionId: attempt.missionId,
-      text: `${attempt.rosterName} died: ${attempt.cause}${
+      text: `${attempt.rosterName} ${attemptEndingWording(attempt.cause)}${
         attempt.signal ? ` (${attempt.signal})` : ''
       } — attempt ${attempt.attemptId}`,
     })
@@ -556,7 +570,7 @@ function causeIsUnknown(input) {
  * death), and `unknown` remains open until one of these endings is observed.
  * @param {any} state
  * @param {{ activity?: Record<string, string>, authoritative?: boolean, now?: number, detail?: string }} input
- * @returns {{ attempt: any, message: any, roster: any | null }[]}
+ * @returns {{ attempt: any, message: any | null, roster: any | null }[]}
  */
 export function resolveObservedAttempts(state, input = {}) {
   if (input.authoritative !== true) return []
@@ -650,12 +664,12 @@ export async function reconcileAttempts(tower, input = {}) {
         at: now,
         type: 'watchdog',
         missionId: item.attempt.missionId,
-        text: `${item.attempt.rosterName} died: ${item.attempt.cause} (attempt ${item.attempt.attemptId})`,
+        text: `${item.attempt.rosterName} ${attemptEndingWording(item.attempt.cause)} (attempt ${item.attempt.attemptId})`,
       })
     }
     return {
       resolved: resolved.map((item) => item.attempt.attemptId),
-      messages: resolved.map((item) => item.message),
+      messages: resolved.map((item) => item.message).filter(Boolean),
     }
   })
 }

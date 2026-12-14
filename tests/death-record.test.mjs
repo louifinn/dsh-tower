@@ -37,6 +37,7 @@ import {
 import { activateAndRecordSpawn } from '../app/spawn-support.js'
 import { reapStalledReservations } from '../app/roster.js'
 import { assertStateSemantics } from '../domain/state/semantics.js'
+import { inboxView } from '../domain/collab/messages.js'
 
 const AGENT = { agent: { id: 'tower-agent' } }
 
@@ -204,6 +205,7 @@ test('unexpected causes block; report and deliberate stops do not', async () => 
   const { root, tower } = await planned('dsh-tower-death-causes-', causes.map((cause) => `case ${cause}`))
   try {
     const ids = {}
+    const results = {}
     for (const [index, cause] of causes.entries()) {
       const missionId = `M${index + 1}`
       const name = `worker-m${index + 1}`
@@ -211,30 +213,56 @@ test('unexpected causes block; report and deliberate stops do not', async () => 
       const started = await beginAttempt(tower, { missionId, rosterName: name })
       ids[cause] = started.attemptId
       const ended = await recordAttemptDeath(tower, { attemptId: started.attemptId, cause })
+      results[cause] = ended
       assert.equal(ended.recorded, true)
     }
 
     const state = await tower.load()
+    const log = activityText(tower)
     for (const [index, cause] of causes.entries()) {
       const mission = state.missions.find((entry) => entry.id === `M${index + 1}`)
       const row = state.roster.find((entry) => entry.name === `worker-m${index + 1}`)
+      const name = `worker-m${index + 1}`
+      const messages = deathMessages(state, ids[cause])
       if (['crash', 'timeout', 'quota', 'provider'].includes(cause)) {
         assert.equal(mission.status, 'blocked', `${cause} must not leave the mission active`)
         assert.match(mission.blockers[0], /^worker-died: /)
         assert.equal(row.state, 'failed')
+        assert.equal(messages.length, 1, `${cause} still posts exactly one message`)
+        assert.equal(messages[0].subject, `${name} died: ${cause}`, 'subject keeps the death template with the cause')
+        assert.match(messages[0].body, new RegExp(`ended: ${cause}`))
+        assert.match(log, new RegExp(`${name} died: ${cause}`), 'activity uses the same per-cause wording')
       } else if (cause === 'report') {
+        // #333: the ordinary ending closes the attempt and settles the row, but
+        // it is not a death and posts no notification.
         assert.equal(mission.status, 'active')
         assert.deepEqual(mission.blockers ?? [], [])
         assert.equal(row.state, 'inactive')
+        assert.equal(results.report.message, null, 'the ordinary ending returns no message')
+        assert.equal(messages.length, 0, 'the ordinary ending posts no inbox message')
+        assert.equal((state.messages ?? []).some((message) => message.from === name), false)
+        assert.match(log, new RegExp(`${name} ended: report — attempt ${ids.report}`))
+        assert.doesNotMatch(log, new RegExp(`${name} died: report`))
       } else if (cause === 'interrupted') {
         assert.equal(mission.status, 'active')
         assert.equal(row.state, 'interrupted')
+        assert.equal(messages.length, 1, 'a deliberate interrupt is still one notification')
+        assert.equal(messages[0].subject, `${name} interrupted`, 'an interrupt says interrupted, not died')
+        assert.doesNotMatch(messages[0].subject, /died/)
+        assert.match(messages[0].body, /ended: interrupted/)
+        assert.match(log, new RegExp(`${name} interrupted — attempt ${ids.interrupted}`))
+        assert.doesNotMatch(log, new RegExp(`${name} died: interrupted`))
       } else {
+        // cancelled is a deliberate stop but not the ordinary ending: it keeps
+        // the death template with its own cause.
         assert.equal(mission.status, 'active')
         assert.equal(row.state, 'failed')
+        assert.equal(messages.length, 1, 'cancelled still posts exactly one message')
+        assert.equal(messages[0].subject, `${name} died: cancelled`)
+        assert.match(log, new RegExp(`${name} died: cancelled`))
       }
-      assert.equal(deathMessages(state, ids[cause]).length, 1)
     }
+    assert.equal((state.messages ?? []).length, causes.filter((cause) => cause !== 'report').length)
   } finally {
     removeTemp(root)
   }
@@ -377,6 +405,141 @@ test('a swallowed outcome write still records the death and notifies the tower',
     // The failing outcome write must not leave its own "ledger write failed"
     // trace: the fallback closed the record successfully.
     assert.doesNotMatch(activityText(tower), /attempt ledger write failed/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #333: the ordinary ending is not a death. A child that reports back and
+// leaves its roster row healthy and terminal still closes its attempt (the
+// durable #265 record), but it posts no inbox message and does not move
+// counts.pending. Only an abnormal ending needs the tower's attention.
+test('#333: a normal report ending on a healthy terminal row posts zero messages and leaves pending unchanged', async () => {
+  const { root, tower } = await planned('dsh-tower-death-normal-report-', ['Normal report', 'Decision waiting'])
+  try {
+    // One real decision is already waiting in the store: the normal ending must
+    // neither add a message nor change the pending count.
+    await tower.reserveRoster({ missionId: 'M2', name: 'worker-m2', role: 'worker', parentSessionId: 'tower-agent' })
+    await tower.recordMessage({ from: 'tower', to: 'worker-m2', subject: 'Choose the next step', body: 'this one needs a decision' })
+
+    await tower.reserveRoster({ missionId: 'M1', name: 'worker-m1', role: 'worker', parentSessionId: 'tower-agent' })
+    const started = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    await tower.recordSpawn({ missionId: 'M1', name: 'worker-m1', role: 'worker', agentId: 'child-1', parentSessionId: 'tower-agent' })
+    const before = await tower.load()
+    assert.equal((before.messages ?? []).length, 1, 'only the real decision message exists before the child finishes')
+
+    await tower.recordSpawnOutcome({
+      missionId: 'M1',
+      name: 'worker-m1',
+      state: 'inactive',
+      detail: 'completed',
+      attemptId: started.attemptId,
+    })
+
+    const state = await tower.load()
+    const attempt = attemptOf(state, started.attemptId)
+    assert.equal(attempt.state, 'ended', 'the ordinary ending is still a durable ledger record')
+    assert.equal(attempt.cause, 'report')
+    assert.equal(typeof attempt.at, 'number', 'the record keeps the fixed #265 ending shape')
+    assert.equal(attempt.resumable, false)
+    assert.equal(state.roster.find((entry) => entry.name === 'worker-m1').state, 'inactive')
+
+    const later = deathMessages(state, started.attemptId)
+    assert.equal(later.length, 0, 'an ordinary ending posts no inbox message')
+    assert.equal((state.messages ?? []).length, 1, 'the only stored message is still the real decision')
+    assert.equal((state.messages ?? []).some((message) => /died: report|ended: report/.test(String(message.subject))), false)
+    assert.doesNotMatch(activityText(tower), /died: report/, 'the ordinary ending is never called a death')
+
+    const view = await tower.inbox({ reader: 'tower' })
+    assert.deepEqual(view.counts, { pending: 1, deadLetter: 0, total: 1 }, 'pending still counts only the waiting decision')
+    assert.equal(view.messages.length, 0, 'the tower inbox has no new notification to read')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #333: only a report that leaves the roster row healthy and terminal is
+// ordinary. A report ending on a dead row is abnormal: it keeps the one
+// cause-specific notification and still counts as pending.
+test('#333: a report ending on a non-inactive row still posts one message and stays pending', async () => {
+  const { root, tower } = await planned('dsh-tower-death-report-abnormal-', ['Unhealthy report'])
+  try {
+    await spawnRow(tower, 'M1', 'worker-m1', 'agent-1')
+    const started = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    await tower.markMissing(['agent-1'])
+    const ended = await recordAttemptDeath(tower, {
+      attemptId: started.attemptId,
+      cause: 'report',
+      detail: 'reported back but its row was already missing',
+    })
+    assert.equal(ended.recorded, true)
+    assert.ok(ended.message, 'a report on a non-inactive row is still a notification')
+    assert.equal(ended.message.kind, 'agent-died')
+    assert.equal(ended.message.cause, 'report')
+    assert.equal(ended.message.subject, 'worker-m1 ended: report')
+
+    const state = await tower.load()
+    assert.equal(state.roster.find((entry) => entry.name === 'worker-m1').state, 'missing')
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').status, 'active', 'report never blocks the mission')
+    assert.deepEqual(deathMessages(state, started.attemptId).map((message) => message.subject), ['worker-m1 ended: report'])
+    assert.match(activityText(tower), /worker-m1 ended: report — attempt/)
+    assert.doesNotMatch(activityText(tower), /died: report/)
+
+    const view = inboxView(structuredClone(state.messages), { reader: 'observer' }, Date.now(), { roster: state.roster })
+    assert.deepEqual(view.payload.counts, { pending: 1, deadLetter: 0, total: 1 }, 'the abnormal report still needs a decision')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// R323 F257-1: an abnormal report ending (a report that left its roster row
+// missing) is a real structured notification and must stay pending after a
+// replacement retires that row. Settlement is derived from what the message is,
+// never from the later replacement's timing.
+test('#333: an abnormal report notification stays pending after a replacement retires its row', async () => {
+  const { root, tower } = await planned('dsh-tower-death-report-replaced-', ['Abnormal report then replacement'])
+  try {
+    await spawnRow(tower, 'M1', 'worker-m1', 'agent-1')
+    const started = await beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-m1' })
+    await tower.markMissing(['agent-1'])
+    const ended = await recordAttemptDeath(tower, {
+      attemptId: started.attemptId,
+      cause: 'report',
+      detail: 'reported back but its row was already missing',
+    })
+    assert.equal(ended.recorded, true)
+    assert.ok(ended.message, 'a report on a missing row is abnormal and still posts one notification')
+    assert.equal(ended.message.kind, 'agent-died')
+    assert.equal(ended.message.cause, 'report')
+    assert.equal(ended.message.subject, 'worker-m1 ended: report')
+
+    // Advance past the report's timestamp so the replacement's outcomeAt is
+    // strictly later: that is the timing the false settlement rule relied on.
+    while (Date.now() <= ended.message.at) await new Promise((resolve) => setTimeout(resolve, 1))
+    await spawnRow(tower, 'M1', 'worker-m2', 'agent-2')
+
+    const state = await tower.load()
+    const row = state.roster.find((entry) => entry.name === 'worker-m1')
+    assert.equal(row.state, 'retired', 'the replacement retires the old row')
+    assert.match(String(row.outcome), /^replaced by worker-m2\b/)
+    assert.ok(row.outcomeAt > ended.message.at, 'the replacement happened after the report was written')
+    assert.equal(deathMessages(state, started.attemptId).length, 1, 'the notification is neither rewritten nor removed')
+
+    const before = inboxView(structuredClone(state.messages), { reader: 'observer' }, Date.now(), { roster: state.roster })
+    assert.deepEqual(
+      before.payload.counts,
+      { pending: 1, deadLetter: 0, total: 1 },
+      'the still-unread abnormal report keeps counting after the replacement',
+    )
+
+    const read = await tower.inbox({ reader: 'tower' })
+    assert.deepEqual(read.messages.map((message) => message.id), [ended.message.id], 'the tower sees the abnormal report')
+    assert.equal(typeof read.messages[0].ackAt, 'number', 'reading acknowledges the notification')
+    assert.equal(read.counts.pending, 0, 'acknowledgement, not replacement timing, settles it')
+
+    const after = await tower.load()
+    const settled = inboxView(after.messages, { reader: 'observer' }, Date.now(), { roster: after.roster })
+    assert.equal(settled.payload.counts.pending, 0, 'once acknowledged the report is no longer pending')
   } finally {
     removeTemp(root)
   }

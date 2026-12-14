@@ -15,7 +15,7 @@ import {
   countPorcelainPaths,
 } from '../domain/collab/roster.js'
 import { unreadMessages } from '../domain/collab/messages.js'
-import { DEATH_CAUSE, ROSTER_ACTIVITY, ROSTER_INACTIVE_STATES, ROSTER_STATE } from '../domain/vocabulary.js'
+import { DEATH_CAUSE, ROSTER_ACTIVITY, ROSTER_INACTIVE_STATES, ROSTER_STATE, attemptEndingWording } from '../domain/vocabulary.js'
 import { blocker } from '../domain/shapes/blockers.js'
 import { markBlocked } from '../domain/missions/lifecycle.js'
 import { endAttemptInState, reconcileMissionOnDeath, resolveObservedAttempts } from './attempts.js'
@@ -528,7 +528,7 @@ export async function recordRosterObservations(tower, { present = [], absent = [
             at: sweptAt,
             type: 'watchdog',
             missionId: item.attempt.missionId,
-            text: `${item.attempt.rosterName} died: ${item.attempt.cause} (attempt ${item.attempt.attemptId})`,
+            text: `${item.attempt.rosterName} ${attemptEndingWording(item.attempt.cause)} (attempt ${item.attempt.attemptId})`,
           })
         }
         for (const note of reconciled) {
