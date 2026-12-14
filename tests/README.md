@@ -177,6 +177,33 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.11.1 release evidence (2026-12-14)
+
+2.11.1 is the patch that makes a role child's allow-list real on DSH 0.3.x (#F188). 0.3.0 evaluates
+every preset's `tools.restrict({ allow })` against the inherited registrations and throws on a name it
+no longer knows — `skill` — and the preset policy swallowed that throw, so each allow-list became a
+no-op; with the #164 ladder abstaining for preset agents, only the #163 role contract remained and a
+child kept the whole registered surface. The preset list is now narrowed to the host's restrictable
+names (`domain/exposure.js`), the dropped names are recorded, and the per-agent deny mask subtracts
+the preset's own allow list (`host/tool-masks.js`), so the shipped lists apply as declared. On
+`0.2.2-rc.5` nothing changes: the host cannot enumerate names, the list is passed unchanged and the
+`{ when }` condition still decides exposure step by step. Doctor gains the read-only `tool-masks` row
+that reports the last derivation and any preset `restrict()` that failed to install. The pins in
+`scripts/mount-smoke/host.json`, `scripts/support.json` and the CI matrix stay at `0.2.2-rc.5`: the
+0.3.x fix is not live-verified yet (#329). The EN and ZH migration notes state the no-migration
+patch, the behaviour change, the new doctor row and the unchanged verified floor.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own figures: every `tests/*.test.mjs` file for the offline suite (through
+`scripts/test-shards.mjs`; the newest COMPATIBILITY row records its batches, outcome and anything
+re-run by file) and every `tests/property/*.prop.mjs` file for the property tier, plus
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs` and `npm run docs:check`), the
+generated-reference checks, `npm run support:check`, `npm run surface:check`,
+`npm run architecture:check`, the type checks and the real mount smoke. The feature-specific files are
+`tests/tool-masks-preset.test.mjs`, `tests/tool-masks.test.mjs` and `tests/exposure.test.mjs`. The
+known skip is still the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. As before,
+measured totals for this release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
 ### 2.11.0 release evidence (2026-12-14)
 
 2.11.0 is a patch release that restores tool *exposure* on a registry host. DSH 0.3.x registers a

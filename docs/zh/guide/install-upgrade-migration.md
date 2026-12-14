@@ -66,6 +66,22 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.11.0 → 2.11.1 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
+  section），工具数仍为 23，因此不需要任何配置或状态迁移，2.11.1 之前写下的状态可直接加载。需要重启
+  （或重装插件）才能加载新 bundle。在 DSH 0.3.x 上有一处行为变化与一行新的 doctor 行：
+  - **角色子 agent 真正只拿到自己的 allow-list（#F188）。** 在 0.3.0 上，每个 preset 的
+    `tools.restrict({ allow })` 都会抛错，因为列表里写着 0.3.0 已不再注册的 `skill`；preset 策略吞掉
+    了这个异常，而 #164 阶梯对 preset agent 弃权，于是角色子 agent 收到整套已注册的工具表面。现在 preset
+    allow-list 先按 host 可限制的名字裁剪再安装（被裁掉的名字会记录），agent 自身 scope 的 deny 掩码
+    再减去该 preset 自己的 allow-list，因此随附的四个 preset 终于按它们声明的
+    `tower-worker` / `tower-reviewer` / `tower-survey` / `tower-survey-sandbox` 列表生效。在
+    `0.2.2-rc.5` 上没有任何变化：host 无法枚举名字，列表原样传入，暴露仍由 `{ when }` 条件逐步决定。
+  - **doctor 新增 `tool-masks` 行。** 它报告最近一次掩码推导：为哪个 preset 减掉了几个名字、哪些
+    allow-list 名字不得不被裁掉、以及是否有 preset 的 `restrict()` 安装失败。该行只读、只告警；一个
+    没有注册任何 Tower 工具的 composition 会通过，除非有 preset 的 `restrict()` 安装失败。
+  - **0.3.0-rc.1 的支持已修复，但尚未活体验证。** 生产验证仍是 `0.2.2-rc.5`：这就是已验证的下限，
+    也是 `scripts/mount-smoke/host.json`、`scripts/support.json` 与 CI matrix 里的 pin。0.3.x 的修复
+    追踪于 #329，只有活体 mission 与 UI 卡片检查在该版本上通过后才会移动 pin。
 - **2.10.0 → 2.11.0 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
   section），工具数仍为 23，Host 下限仍是 `0.2.2-rc.5`，因此不需要任何配置或状态迁移，2.11.0 之前
   写下的状态可直接加载。需要重启（或重装插件）才能加载新 bundle。在 registry host（DSH 0.3.x）上
