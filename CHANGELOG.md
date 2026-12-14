@@ -4,6 +4,18 @@
 
 ## 未发布（Unreleased）
 
+### 修复
+
+- **preset 子 agent 在 0.3.x 收到整套 Tower 工具（#F188）**：ADR 0016 的掩码此前只把 #163 角色契约与
+  #164 阶梯当作契约，而阶梯对 preset agent 按设计弃权、preset 自己的 standing scope 又无法把它装载的
+  `restrict({ allow })` 交给它组合出的 agent（同一组合下兄弟插件的限制对该 agent 的 scope 不可见，抛出的
+  `names unknown inherited tools` 又被 preset 策略吞掉），于是 `deny` 只剩角色专属工具，一个
+  `tower-survey` 子 agent 收到 37 个工具。掩码现在把 `domain/exposure.js` 的 `PRESET_ALLOWS`（#163 L0）
+  与角色契约、阶梯取交集：`deny = 工具名 − (presetAllow ∩ roleAllowsTool ∩ exposed)`；Tower 未随附的
+  preset id 回退到原有推导，因此可配置 preset 不会被误全部拒绝。每次推导尝试记入上限 20 条的台账，
+  doctor 新增只读的 `tool-masks` 行：通过时说明最近一次尝试减掉了几个名字，某个 preset agent 什么都没
+  减掉时只告警、绝不使环境失败；0.2.x 上仍保持 `{ when }` 表面，`missing-api` 记录而不告警。
+
 ## 2.11.0（2026-12-14）
 
 ### 新增

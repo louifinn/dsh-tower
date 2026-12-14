@@ -35,6 +35,7 @@ import {
   stateLockFacts,
 } from './doctor-acceptance.js'
 import { observationTickCheck, observationTickStatus } from './tool-observers.js'
+import { toolMaskCheck } from './tool-masks.js'
 import { ralphStanceDoctorFact } from './ralph-stance.js'
 import { resolveBaseTip } from '../app/landing.js'
 
@@ -199,7 +200,8 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   } else {
     checks.push(loaderConflictCheck(rows))
   }
-
+  // F188: the mask record the tool registration seam left behind, read-only.
+  checks.push(toolMaskCheck(ctx))
   checks.push(check('repository', 'pass', `${tower.root} (common ${tower.commonDir})`))
   // The git mutex can legally be held for a whole merge (15 min default); report the holder so a stall has a cause (#93).
   const gitLock = gitLockView(await readGitLock(tower.paths))
@@ -278,7 +280,6 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
       ? check('base', 'pass', `base "${anchor.base}" resolves to ${short}`)
       : check('base', 'warn', `base "${anchor.base}" has no local refs/heads/${anchor.base}; the recorded ${anchor.ref} still resolves at ${short}. To recreate it: git branch ${anchor.base} ${anchor.commit} then tower_init({ base: "${anchor.base}", reanchor: true })`))
   } catch { /* both anchors gone: the merge gate already fails with the runnable steps */ }
-
   // Scope matching is only as good as the detected filesystem mode (#90).
   // Doctor never probes: a read-only call must not create files. A legacy state
   // that has not been re-initialized therefore reports the safe exact default.
@@ -299,7 +300,6 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
           `caseInsensitive: ${caseInsensitive}; scope matching uses ${comparison} comparison`,
         ),
   )
-
   const config = tower.config ?? {}
   const profile = profileConfig()
   const staleDefaults = []

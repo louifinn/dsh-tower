@@ -15,15 +15,42 @@
 // and every failure fails OPEN — a throwing `restrict`, an unreadable agent
 // list, a throwing probe. The worst case is the unconditional surface, never a
 // hidden way out. No config key, no persisted state, no schema.
+//
+// F188, found on 0.3.0: a preset's own standing scope cannot mask the agent it
+// composes — a restriction stored by a sibling plugin is invisible to the
+// agent's scope, and the #164 ladder deliberately abstains for preset agents —
+// so the preset's allow-list (the #163 L0 contract) is applied here as well.
+// Without it the deny set shrinks to the role-owned names and a child keeps the
+// whole surface. Every derivation attempt is remembered in one bounded ledger,
+// which is what the `tool-masks` doctor row reports.
 import { agentKey } from './mode-state.js'
+import { presetForAgent, presetToolAllow } from './tool-profiles.js'
 
 /**
  * @typedef {{ refresh: () => Promise<unknown>, reconcile: () => Promise<unknown>,
- *   dispose: () => void, ready: Promise<unknown>, size: () => number }} ToolMasks
+ *   dispose: () => void, ready: Promise<unknown>, size: () => number,
+ *   report: () => ToolMaskReport }} ToolMasks
+ */
+
+/**
+ * @typedef {{ installed: boolean, masked: number, attempts: { at: number,
+ *   agent: string | null, preset: string | null, outcome: string,
+ *   deny: string[] | null }[] }} ToolMaskReport
  */
 
 /** One installation per context: `define()` calls `ensureToolMasks` per tool. */
 const INSTALLATIONS = new WeakMap()
+
+/** Why one derivation attempt did or did not install a mask (F188). */
+const ATTEMPT_OUTCOMES = Object.freeze({
+  'masked': 'a mask was installed',
+  'unchanged': 'the live mask already had this deny set',
+  'empty': 'nothing to subtract, so the agent keeps the whole surface',
+  'missing-api': 'the host exposes no scoped tools.restrict (the 0.2.x surface)',
+  'threw': 'restrict threw; the agent stays on the 0.2.x surface',
+  'error': 'the derivation failed; the agent stays on the 0.2.x surface',
+})
+const ATTEMPT_LIMIT = 20
 
 /** Inert result for a composition whose context cannot receive events. */
 const INERT = /** @type {ToolMasks} */ (Object.freeze({
@@ -32,6 +59,7 @@ const INERT = /** @type {ToolMasks} */ (Object.freeze({
   dispose: () => {},
   ready: Promise.resolve(),
   size: () => 0,
+  report: () => ({ installed: false, masked: 0, attempts: [] }),
 }))
 
 const keyOf = (agent) => {
@@ -49,11 +77,23 @@ const keyOf = (agent) => {
  * busy surface), so a registration that happens after installation is included
  * by the next derivation. `gate(name, { agent })` is the exposure gate (sync
  * boolean or a promise); `roleAllowed(agent, name)` is the role contract.
+ * `presetOf(agent)` names the preset the agent runs under and
+ * `allowList(preset)` is that preset's tower allow-list; together they are the
+ * L0 contract the preset composition cannot deliver on 0.3.0 (F188). Both
+ * default to the shipped table, so a call site only overrides them in a test.
  *
- * @param {{ ctx?: any, names?: string[] | (() => string[]), gate?: Function, roleAllowed?: Function }} deps
+ * @param {{ ctx?: any, names?: string[] | (() => string[]), gate?: Function,
+ *   roleAllowed?: Function, presetOf?: Function, allowList?: Function }} deps
  * @returns {ToolMasks}
  */
-export function installToolMasks({ ctx, names, gate, roleAllowed } = {}) {
+export function installToolMasks({
+  ctx,
+  names,
+  gate,
+  roleAllowed,
+  presetOf = (/** @type {any} */ agent) => presetForAgent(agent, ctx),
+  allowList = presetToolAllow,
+} = {}) {
   if (typeof ctx?.on !== 'function') return INERT
 
   /** @type {Map<string, { agent: any, deny: string[], dispose: () => void }>} */
@@ -62,6 +102,8 @@ export function installToolMasks({ ctx, names, gate, roleAllowed } = {}) {
   const applying = new Map()
   const dead = new Set()
   const subscriptions = []
+  /** @type {ToolMaskReport['attempts']} */
+  const attempts = []
   let closed = false
   let queue = Promise.resolve()
 
@@ -101,12 +143,54 @@ export function installToolMasks({ ctx, names, gate, roleAllowed } = {}) {
     }
   }
 
+  const presetIdOf = (agent) => {
+    if (typeof presetOf !== 'function') return null
+    try {
+      const value = presetOf(agent)
+      return typeof value === 'string' && value.length > 0 ? value : null
+    } catch {
+      return null
+    }
+  }
+
+  // F188: the preset's allow-list is the L0 contract. A preset Tower does not
+  // ship leaves this null, and the role contract plus the ladder decide alone.
+  const presetAllowed = (agent) => {
+    if (typeof allowList !== 'function') return null
+    const preset = presetIdOf(agent)
+    if (preset === null) return null
+    try {
+      const value = allowList(preset)
+      return Array.isArray(value) ? value : null
+    } catch {
+      return null
+    }
+  }
+
+  const noteAttempt = (agent, deny, outcome) => {
+    attempts.push({
+      at: Date.now(),
+      agent: keyOf(agent),
+      preset: presetIdOf(agent),
+      outcome,
+      deny: Array.isArray(deny) ? [...deny] : null,
+    })
+    while (attempts.length > ATTEMPT_LIMIT) attempts.shift()
+  }
+
   // Q2 strict: the deny set is every busy name the agent may NOT see, so a
-  // name that no predicate mentions is denied rather than silently kept.
+  // name that no predicate mentions is denied rather than silently kept. A
+  // shipped preset's allow-list intersects with the role contract (a narrower
+  // allow-list cannot widen a role), and the ladder still subtracts whatever it
+  // reports as hidden.
+  const permitted = (agent, name, allowed) =>
+    (allowed === null || allowed.includes(name)) && roleAllows(agent, name)
+
   const denyFor = async (agent) => {
+    const allowed = presetAllowed(agent)
     const denied = []
     for (const name of toolNames()) {
-      if (!roleAllows(agent, name)) denied.push(name)
+      if (!permitted(agent, name, allowed)) denied.push(name)
       else if (!(await exposed(agent, name))) denied.push(name)
     }
     return denied
@@ -143,6 +227,7 @@ export function installToolMasks({ ctx, names, gate, roleAllowed } = {}) {
     if (key === null || dead.has(key)) return false
     const tools = agent?.ctx?.tools
     if (typeof tools?.restrict !== 'function') {
+      noteAttempt(agent, null, 'missing-api')
       drop(key) // a host without the API keeps its `{ when }` surface
       return false
     }
@@ -157,20 +242,29 @@ export function installToolMasks({ ctx, names, gate, roleAllowed } = {}) {
     if (closed || applying.get(key) !== token) return false
     applying.delete(key)
     if (deny === null) {
+      noteAttempt(agent, null, 'error')
       drop(key)
       return false
     }
     const current = masks.get(key)
-    if (current && sameDeny(current.deny, deny)) return true
+    if (current && sameDeny(current.deny, deny)) {
+      noteAttempt(agent, deny, 'unchanged')
+      return true
+    }
     // Disposing before installing keeps one layer per mask: two live
     // restrictions would double-count and leak a disposer.
     if (current) drop(key)
-    if (deny.length === 0) return true
+    if (deny.length === 0) {
+      noteAttempt(agent, deny, 'empty')
+      return true
+    }
     try {
       const disposer = tools.restrict({ deny })
       masks.set(key, { agent, deny, dispose: typeof disposer === 'function' ? disposer : () => {} })
+      noteAttempt(agent, deny, 'masked')
       return true
     } catch {
+      noteAttempt(agent, deny, 'threw')
       // fail open: a throwing restrict leaves the agent on the 0.2.x surface
       return false
     }
@@ -264,7 +358,16 @@ export function installToolMasks({ ctx, names, gate, roleAllowed } = {}) {
     applying.clear()
   }
 
-  return { refresh, reconcile, dispose, ready, size: () => masks.size }
+  // F188: the bounded ledger the doctor row reads. It is a record of attempts,
+  // not of live masks, so a host that keeps reinstalling into an empty deny set
+  // is visible without reading any agent.
+  const report = () => ({
+    installed: true,
+    masked: masks.size,
+    attempts: attempts.map((entry) => ({ ...entry, deny: entry.deny === null ? null : [...entry.deny] })),
+  })
+
+  return { refresh, reconcile, dispose, ready, size: () => masks.size, report }
 }
 
 /**
@@ -284,6 +387,7 @@ export function ensureToolMasks(ctx, deps) {
     refresh: installed.refresh,
     reconcile: installed.reconcile,
     ready: installed.ready,
+    report: installed.report,
     dispose: () => {
       INSTALLATIONS.delete(ctx)
       installed.dispose()
@@ -303,4 +407,58 @@ export function ensureToolMasks(ctx, deps) {
     // tests and embedders call `dispose()` directly.
   }
   return record
+}
+
+// F188: the one remedy, because the attempt ledger already names what failed.
+const TOOL_MASK_ACTION =
+  'run an environment health check after the next Tower tool call (the mask is re-derived without a config change); if the row still warns, restart DSH so the tool registration seam installs the mask again'
+
+/**
+ * The `tool-masks` doctor row (F188): read-only view of the record the tool
+ * registration seam left behind. It reports and never installs, drops or fails
+ * an environment — a host without a scoped `tools.restrict` has no mask to
+ * install at all, and the ledger names every attempt that subtracted nothing.
+ *
+ * @param {any} ctx the host context the tools were registered on
+ * @returns {{ id: string, status: string, detail: string, action?: string }}
+ */
+export function toolMaskCheck(ctx) {
+  const id = 'tool-masks'
+  let record
+  try {
+    record = INSTALLATIONS.get(ctx)
+  } catch {
+    record = undefined
+  }
+  const facts =
+    typeof record?.report === 'function'
+      ? record.report()
+      : { installed: false, masked: 0, attempts: /** @type {ToolMaskReport['attempts']} */ ([]) }
+  if (!facts.installed) {
+    return { id, status: 'pass', detail: 'no Tower tool is registered in this composition, so no per-agent mask is installed' }
+  }
+  const attempts = facts.attempts
+  const last = attempts.length > 0 ? attempts[attempts.length - 1] : null
+  // A preset agent whose mask subtracts nothing (or whose install threw) keeps
+  // the whole surface; that is the one state worth a warning.
+  const leaks = attempts.filter(
+    (entry) => entry.preset !== null && (entry.outcome === 'empty' || entry.outcome === 'threw' || entry.outcome === 'error'),
+  )
+  if (leaks.length > 0) {
+    const newest = leaks[leaks.length - 1]
+    const presets = [...new Set(leaks.map((entry) => entry.preset))].slice(0, 3).join(', ')
+    return {
+      id,
+      status: 'warn',
+      detail: `${leaks.length} mask installation attempt(s) left an agent under ${presets} without a mask (${ATTEMPT_OUTCOMES[newest.outcome] ?? newest.outcome}); the child keeps the whole Tower surface`,
+      action: TOOL_MASK_ACTION,
+    }
+  }
+  const lastText =
+    last === null
+      ? 'no installation has been attempted yet'
+      : `the last attempt ${ATTEMPT_OUTCOMES[last.outcome] ?? last.outcome}${
+          last.deny === null ? '' : ` (${last.deny.length} name(s) for ${last.preset ?? 'the tower session'})`
+        }`
+  return { id, status: 'pass', detail: `${facts.masked} agent(s) carry a mask; ${lastText}` }
 }

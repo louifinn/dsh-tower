@@ -102,6 +102,47 @@ export function roleForAgent(agent) {
 }
 
 /**
+ * The preset id of one live agent: the child session header the presets
+ * registry records, or — for a header the masthead never stamped — the
+ * registry's own projection for the agent's scope.
+ *
+ * ADR 0016 (F188): on 0.3.0 a preset's standing scope cannot mask the agent it
+ * composes, so the mask the agent's own scope carries is built from this id.
+ *
+ * @param {any} agent
+ * @param {any} [ctx] the host context, for the `agentPresets` projection
+ * @returns {string | null}
+ */
+export function presetForAgent(agent, ctx) {
+  try {
+    const header = agent?.session?.header?.agentPreset
+    if (typeof header === 'string' && header.trim() !== '') return header
+  } catch {
+    // a torn session cannot name its preset; the projection below may still answer
+  }
+  try {
+    const service = typeof ctx?.get === 'function' ? ctx.get('agentPresets') : undefined
+    const composed = typeof service?.composedPreset === 'function' ? service.composedPreset(agent?.ctx) : null
+    return typeof composed === 'string' && composed.trim() !== '' ? composed : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The tower tools a shipped preset's own allow-list admits, or null for a
+ * preset Tower does not ship (an ordinary session, or a configurable preset
+ * Tower never wrote). This is the #163 L0 contract, read from the one table.
+ *
+ * @param {string | null | undefined} preset
+ * @returns {readonly string[] | null}
+ */
+export function presetToolAllow(preset) {
+  if (typeof preset !== 'string' || preset === '') return null
+  return Object.hasOwn(PRESET_ALLOWS, preset) ? PRESET_ALLOWS[preset] : null
+}
+
+/**
  * Whether the role-owned tool may be admitted to this agent's step.
  *
  * @param {any} agent
