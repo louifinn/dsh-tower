@@ -38,6 +38,14 @@ jobs:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
+    # #323: the tag-push release check asks the Actions API for the tag's run
+    # with the workflow token, which needs `actions: read`. Job-level
+    # permissions replace the workflow default, so `contents: read` is
+    # restated here; this job grants no write permission. The token is mapped
+    # into the environment of the Release check step alone.
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -94,8 +102,14 @@ jobs:
       - name: Restore the annotated tag object
         if: matrix.release && github.ref_type == 'tag'
         run: git fetch --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+      # #323: authenticate the tag-run poll with the workflow token. Only the
+      # release check step sees GH_TOKEN; without it a stock runner's `gh` is
+      # unauthenticated and the poll cannot observe the tag run at all. Local
+      # runs without gh auth keep their unauthenticated fallback.
       - name: Release check
         if: matrix.release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm run release:check
       - name: Coverage (Node 24.9)
         if: matrix.release
@@ -163,7 +177,7 @@ jobs:
       fail-fast: false
       matrix:
         dsh:
-          - '0.2.2-rc.5'
+          - '0.3.0-rc.2'
     env:
       DSH_LIVE: '1'
       DSH_HOST_VERSION: ${{ matrix.dsh }}

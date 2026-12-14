@@ -346,9 +346,24 @@ function evaluatePermissions(text, jobs, problems) {
   }
   for (const job of Object.values(jobs)) {
     if (job.id === 'nightly-failure') continue
-    if (job.lines.some((line) => /^ {4}permissions:\s*$/.test(line))) {
-      problems.push(`permissions: only the nightly failure reporter may override top-level permissions (job "${job.id}")`)
+    const overrideAt = job.lines.findIndex((line) => /^ {4}permissions:\s*$/.test(line))
+    if (overrideAt < 0) continue
+    // #323: the canonical job needs the Actions API to authenticate the
+    // tag-push release check with the workflow token. Job-level permissions
+    // replace the workflow default, so the job must restate `contents: read`
+    // and may add only `actions: read`; any other override stays rejected.
+    if (job.id === 'canonical') {
+      const permissions = readMap(job.lines, overrideAt, 4)
+      const keys = Object.keys(permissions).sort()
+      if (keys.length !== 2 || permissions.actions !== 'read' || permissions.contents !== 'read') {
+        problems.push(
+          'permissions: the canonical job\'s job-level permissions must be exactly "contents: read" and "actions: read"; ' +
+            `found ${JSON.stringify(permissions)}`,
+        )
+      }
+      continue
     }
+    problems.push(`permissions: only the nightly failure reporter may override top-level permissions (job "${job.id}")`)
   }
 }
 

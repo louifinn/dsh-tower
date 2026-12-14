@@ -55,6 +55,15 @@ the reviewer's required answer to the diff.
 #314's refusal text is superseded in the same release: arrays of the old shape are refused with the
 structured example, and the "must be a string" rule is retired.
 
+**Addendum 2026-12-14 (#326).** The `tower_review` card now renders the structured
+`review.findings` array it already receives: one compact row per finding
+(`<id> [<severity>/<status>] <file>:<line> — <requirement>`, with localized severity/status
+labels and a shortened note suffix when present), open findings warn-toned and `fixed`/`wontfix`
+rows ordinary; legacy prose strings keep their existing first-line rendering (the `none`/empty
+skip included), and malformed entries are skipped or use `?` placeholders. This is a client
+rendering change only — the status of this ADR, the recorded payload shape and the advertised tool
+surface are unchanged.
+
 ## Consequences
 
 - A re-review's input grows by one line per open finding, and the tool description grows by the

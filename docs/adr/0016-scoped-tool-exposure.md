@@ -166,3 +166,111 @@ a *different* future rejection — a name `names()` does not list, a host that r
 still fails open. It is no longer silent: `applyPresetAllow` records the throw in the bounded failure
 ledger and the `tool-masks` row names the preset and the reason. The two ledgers are what make a failure
 visible; they are not a guarantee that it cannot happen.
+
+## Addendum (2026-12-14): rc.2 preset-scope native tools (F189, #336)
+
+The F188 amendment above narrowed each preset list to `names().restrictable`, which held on
+0.3.0-rc.1 because the native tools were registered in the global layer. 0.3.0-rc.2 broke that
+assumption. Its Web bundle disables the host-plane `tool-fs`, `tool-fs-search`, `tool-pwsh` and
+`tool-skill` rows and the agent-preset registry mounts the providers inside each preset's own scope
+(`createScope` → `mountPreset`). `tools.register()` therefore records `read`, `write`, `edit`, `glob`,
+`grep` and `pwsh` as the preset scope's OWN layer. `ToolsService.names(scope)` builds `restrictable`
+from the global and inherited layers only — own registrations are in `known`, never in `restrictable` —
+and `names()` / `names(ctx)` called through the plugin ctx are unscoped global reads (the private
+`names(scope)` method expects the dsh-scope key, which a ctx proxy is not). A real rc.2 package probe
+reproduced the live symptom: `restrict({ allow: ['read', …] })` throws `unknown inherited tool "read"`
+from the preset scope, while narrowing to the global restrictable set left only `tower_*` names in
+`allow` and hid every native tool from a survey child.
+
+The chosen mechanism is a host-shape choice made from what the registry reports, still without a
+version check:
+
+1. **Read the real scope.** `applyPresetAllow(ctx, preset)` finds the dsh-scope tag on the scoped ctx
+   (a module-private symbol on its prototype chain; dsh-tower does not depend on dsh-scope) and also
+   reads `names(scopeKey)` and `getAll(scopeKey)`. The offered namespace is the union of
+   `getAll()`, `getAll(ctx)` and the scope-keyed read; fake hosts that expose only some of these are
+   handled too.
+2. **Keep the allow mask where it is expressible.** If restrictable covers the preset's live declared
+   names — rc.1, or any host exposing them globally — `planPresetMask` returns the same narrowed
+   `allow` list as before, dropping only genuinely missing names. A host with a null/absent namespace
+   keeps the legacy full list; an actually empty restrictable surface with no offered namespace still
+   installs nothing (the F188 pin).
+3. **Invert the mask on rc.2.** When the host offers a namespace and a declared non-retired name is
+   missing from `restrictable`, `allow` cannot express it (`deny` accepts any name). The plan becomes
+   `restrict({ deny: offered − intendedAllow })`, installed on the preset ctx exactly where the allow
+   restriction lived. A declared native name is never in that deny set, so it stays visible whether its
+   provider registered before or after the policy row (EntryTree rows start concurrently); global
+   non-allowed Tower tools such as `tower_spawn`, `tower_merge`, `tower_send`, `tower_review` and
+   `tower_verify` are denied to every child below the preset. The agent-scope mask from the F188
+   amendment is unchanged and keeps subtracting the Tower names by its own strict deny set.
+4. **`skill` stays retired.** No rc.1 or rc.2 provider offers it, it is never added to `allow` or
+   resurrected by the inversion, and the drop ledger still records it (the pure
+   `narrowPresetAllow(preset, restrictable)` keeps its F188 contract for callers and tests).
+5. **Doctor must not bless a dropped live tool.** Each drop-ledger row now carries `offered`, the
+   subset of dropped names the host actually offered. `tool-masks` remains a `pass` for retired
+   unknowns such as `skill`, but warns — naming the preset and the offered names — when an offered
+   declared name was dropped, even if every live agent mask looks healthy. The rc.2 inversion itself
+   drops no offered name, so the live rc.2 row passes with the native tools visible; the warning is the
+   regression guard for any future host shape that still loses one.
+
+Tests: `tests/preset-allow-rc2.test.mjs` pins all four shipped presets against an rc.2-shaped registry
+(offered via `getAll`, `getAll(ctx)` or visible-only, plus late registration), the pure plan, the doctor
+offer-drop warning, and a real `@deepseek-ai/dsh-tools@0.3.0-rc.2` + `dsh-scope@0.3.0-rc.2` + Cordis
+probe that skips cleanly when those packages are absent. No host pin moved (#329 remains open).
+
+## Addendum (2026-12-14, R321 F256-1): late-registered preset-scope tools
+
+The rc.2 addendum above chose the inverted mask from the offered namespace read once when the preset
+policy row ran. R321 showed that snapshot is not enough: installed
+`@deepseek-ai/dsh-tool-fs@0.3.0-rc.2` defaults `applyPatch = config.applyPatch ?? config.edit` to true
+and registers `apply_patch` alongside `read`/`write`/`edit`, and registers `read_image` through
+`ctx.inject(['attachments'])`; tower-worker and tower-survey-sandbox mount the policy row before the
+fs row with write/edit/readImage enabled, and no shipped preset declares `apply_patch` or
+`read_image`. A name absent from the frozen offered snapshot was neither allowed nor denied, so a
+child agent inherited it visible.
+
+This addendum refines items 1 and 3 above without changing the accepted decision (status stays
+Accepted; the F188 agent-scope mask and Q1/Q2/Q5 are untouched):
+
+1. **First install uses the whole name picture.** The inverted deny set is
+   `(getAll() ∪ getAll(ctx) ∪ getAll(scopeKey) ∪ names(...).known ∪ names(...).restrictable) − intendedAllow`
+   minus the reserved `run_code`. On rc.2 `names(scopeKey).known` includes the preset scope's own
+   registrations, so names registered before the policy row are denied from the start even if an
+   offered read is partial. The three `names` reads are unscoped/ctx/scope-keyed like the offered
+   reads; `known` and `restrictable` only enrich the deny shape and never flip a host without a
+   readable `getAll()` from allow to deny. `@deepseek-ai/dsh-tool-registry-ptc`'s `getAll()` returns
+   only its `run_code` entry regardless of scope, but `names(scope).known` walks the registry layers
+   independently of the selected root, so the union still makes deny non-empty in a Tower composition
+   (the undeclared Tower names, then any late fs registration). A PTC-only root is therefore covered
+   by the same mask rather than by a special case, and the probe pins that shape.
+2. **Late registrations extend the mask.** After installing the deny mask (and even when the initial
+   deny set is empty) `applyPresetAllow` subscribes to the host's `tools/change` event on the preset
+   ctx — `ToolsService` emits it from `notifyChange` on every layer append and restriction change.
+   The listener is guarded by `typeof ctx.on === 'function'` and its disposer is tied to the plugin
+   lifecycle through `ctx.effect` when present (Cordis already owns `ctx.on` on the plugin fiber).
+   On each event the handler recomputes the offered∪known∪restrictable union and `planPresetMask`; if
+   the new deny list contains names not already denied it installs an additive
+   `restrict({ deny: [new names] })` and updates the returned `deny` ledger (and `applied` when the
+   first real install happens late). Nothing new is a no-op. Our own `restrict` call emits
+   `tools/change` synchronously; a depth guard makes that re-entrant pass a no-op and the newly
+   denied names are recorded before the call (rolled back if it throws), so the handler performs at
+   most one extension per burst. A throw anywhere in the handler is caught and recorded in the same
+   bounded `ALLOW_FAILURES` shape as the first install (`{ at, preset, reason }`, at most 8 entries
+   of 300 characters), which the `tool-masks` doctor row already renders as a warning; it never
+   escapes into the host's `emit` or the agent loop. A failed extension is not recorded as denied, so
+   a later event may retry it.
+
+Tests add fake rc.2 registries that tag the preset ctx with the dsh-scope symbol, emit `tools/change`
+on every registration and restriction, and model the real read shapes (`getAll(scopeKey)` only sees
+the preset's own layer; no-arg/ctx reads see globals; a partial globals-only offered read fed by
+`names(scopeKey).known`; a PTC-root-like registry whose `getAll()` returns only `run_code`). They pin
+late `read`/`write`/`edit` staying visible while undeclared `apply_patch`/`read_image` end up denied
+for tower-worker and tower-survey-sandbox, the bounded restrict/event count (no endless recursion),
+lifecycle disposal, a late refresh failure surfacing through the ledger and doctor row, and a real
+`@deepseek-ai/dsh-tools@0.3.0-rc.2` probe extended with the late undeclared fs names and a PTC-like
+root. The rc.2 packages remain a probe optional dependency; no host pin moved.
+
+## Addendum (2026-12-15): Q5 follow-up landed
+
+Q5's follow-up landed: the supported host pin moved to `0.3.0-rc.2` in 2.11.2 after the live
+verification on 0.3.x. The owner decisions above did not change.

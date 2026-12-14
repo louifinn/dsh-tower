@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- DSH `0.2.2-rc.5` (rc.1/rc.2 keep working through the legacy spawn contract); see
+- DSH `0.3.0-rc.2`+ (DSH 0.2.2-rc.1/0.2.2-rc.2 only use the legacy nested spawn contract); see
   [COMPATIBILITY.md](../../COMPATIBILITY.md) for the builds actually verified per release
 - Node.js 24.9+
 - Git (local worktrees; no network access is required)
@@ -37,22 +37,31 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
    and the exact edits without writing a byte. `--apply` copies `package.json` to
    `package.json.bak-<version>` and `pnpm-workspace.yaml` to `pnpm-workspace.yaml.bak-<version>`, sets
    the `dsh-tower` dependency to `<version>`, appends `|| <version>` to the `dsh-tower@…` entry under
-   `minimumReleaseAgeExclude`, and runs `pnpm install --prefer-offline` in the profile. The script needs
-   Node.js only (`pnpm` must be on `PATH`); it never reloads the running Host or starts a server. Releases
-   from 2.9.13 on ship the script inside the package, so later upgrades can run
-   `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs` as well.
+   `minimumReleaseAgeExclude`, and runs `pnpm install --prefer-offline` in the profile. A wrapped plain
+   YAML exclude item is folded across its continuation lines and the version is appended to its last
+   line; shapes the script cannot edit exactly are refused before writing. After the install the script
+   polls `node_modules/dsh-tower/package.json` for up to about 3 seconds for the expected version before
+   reporting a verification failure. The script needs Node.js only (`pnpm` must be on `PATH`); it never
+   reloads the running Host or starts a server. Releases from 2.9.13 on ship the script inside the
+   package, so later upgrades can run `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`
+   as well.
 
-   When a foreign dependency has drifted, the install can fail on a stale lockfile
+   If anything fails after the edits were written (a refused install, a policy block, or a version that
+   is still missing or wrong after the bounded wait), the profile is restored byte-for-byte:
+   `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml` return to their pre-run bytes (or the
+   lockfile is removed if pnpm created it), and the backups stay in the profile. When a foreign
+   dependency has drifted, the install can fail on a stale lockfile
    (`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`,
    `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`); the script replays the install once with
    `--fix-lockfile`. If pnpm then refuses a version under the profile's release-age policy
    (`minimumReleaseAge`), the report names the offending `package@version` and prints the exact
-   line for `minimumReleaseAgeExclude` in `<profile-dir>/pnpm-workspace.yaml`. A foreign
-   dependency's line is added and printed; the script never adds an exclusion for `dsh-tower`
-   itself. In that case follow the printed manual recovery instead of re-running the script:
+   line for `minimumReleaseAgeExclude` in `<profile-dir>/pnpm-workspace.yaml`. Nothing is left added on
+   a refused install: a foreign dependency's line is printed for manual addition, and `dsh-tower` stays
+   an explicit policy decision (the script never leaves a `dsh-tower` exclude it added by the run).
+   Add the printed line(s) by hand only if the profile policy allows them, then re-run the upgrade:
 
    ```bash
-   pnpm install --prefer-offline --fix-lockfile   # in <profile-dir>
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
    node -p "require('./node_modules/dsh-tower/package.json').version"   # must print <version>
    ```
 3. Restart DSH, then check `tower_mode`: `pluginVersion` reports `<version>` and `allowAgentControl` is
@@ -68,6 +77,27 @@ refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.11.1 → 2.11.2 — patch release, no migration required**: the state schema stays v5, the config
+  surface is unchanged (63 keys in 18 sections) and the tool count stays 23, so no config or state edit
+  is needed and a state written before 2.11.2 loads without a migration. The supported host floor moves
+  to DSH `0.3.0-rc.2` (the follow-up ADR 0016 Q5 promised once 0.3.x was verified live);
+  `0.2.2-rc.5` stays as an older verified row. Update the plugin (the upgrade script), restart DSH or
+  reload the plugin, and refresh the page for the review-card change. Behaviour to know about:
+  - **An ordinary ending is no longer recorded as a death (#333).** An attempt that ends with an
+    ordinary `report` on a healthy terminal (`inactive`) row posts no `agent-died` inbox message and is
+    not pending. A report that arrives on a reserved or active row first settles that row to `inactive`, so it
+    is ordinary too. Only a report that leaves the row non-inactive (failed, missing, stale, interrupted or
+    retired) or has no row, and any ending cause other than report, still posts exactly one message and stays
+    pending until the target acknowledges it. Only legacy
+    text-only report notifications still settle from the roster; ordinary mail that merely mentions
+    `ended: report` stays pending. An agent-died/report message written by an earlier version now stays
+    pending until read.
+  - **The review card renders structured findings (#326).** A `tower_review` result whose `findings`
+    is the structured array now shows one row per finding with its id, severity, status, location and
+    requirement; legacy prose verdicts render as before. Refresh the page to load the new bundle.
+  - **`upgrade-profile` heals itself (#328, #335).** It waits briefly for the install to become
+    visible, appends to a folded `minimumReleaseAgeExclude` entry instead of corrupting it, and rolls
+    the profile back when pnpm fails or the install cannot be verified (including a release-age policy refusal).
 - **2.11.0 → 2.11.1 — patch release, no migration required**: the state schema stays v5, the config
   surface is unchanged (63 keys in 18 sections) and the tool count stays 23, so no config or state edit
   is needed and a state written before 2.11.1 loads without a migration. A restart (or a plugin
@@ -244,9 +274,11 @@ refuses that version as `already-installed`.
   reinstall) is needed to load the new bundle.
   - **A death has a cause and a ledger entry now (#265).** When a child disappears, Tower classifies
     the end (`crash`/signal, `timeout`, `quota`, `provider`, `cancelled`, `interrupted`, `report`) and
-    writes it once under one state lock: the attempt's end, the roster transition, exactly one
-    `agent-died` message to `tower` and one activity line. Reporting the same attempt id again is a
-    no-op, so `tower_inbox` is both the notification and the deduplication record. The ledger holds
+    writes it once under one state lock: the attempt's end, the roster transition, an activity line,
+    and for an abnormal ending exactly one `agent-died` message to `tower`. Since #333 an ordinary
+    `report` ending on a healthy terminal (`inactive`) row posts no `agent-died` message (an abnormal
+    report and every other cause still do). Reporting the same attempt id again is a no-op, so
+    `tower_inbox` is both the notification and the deduplication record. The ledger holds
     the newest 500 records and prunes only the oldest **ended** attempt — a `started` record is
     evidence and is never evicted. A catalog that still reports the child `running` keeps the attempt
     open (#287), so a `failed` row is bookkeeping, not proof of death.

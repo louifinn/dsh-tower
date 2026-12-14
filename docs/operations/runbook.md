@@ -364,22 +364,40 @@ and exclusion edits, and the command it would run; it writes nothing and does no
    `pnpm-workspace.yaml.bak-<version>` (an existing backup is kept, never overwritten);
 2. sets the `dsh-tower` dependency (in `dependencies`, `devDependencies` or `optionalDependencies`) to
    `<version>`;
-3. appends `|| <version>` to the single `dsh-tower@…` item under `minimumReleaseAgeExclude`;
+3. appends `|| <version>` to the single `dsh-tower@…` item under `minimumReleaseAgeExclude`. The item is
+   parsed as one YAML value: a plain multi-line (folded) item is joined for analysis and the version is
+   appended to its last continuation line, so the earlier lines and the rest of the file keep their bytes.
+   Quoted single-line items and trailing comments keep working; multi-line quoted values, comments or blank
+   lines inside a multi-line value, nested lists and other shapes the script cannot edit exactly are refused
+   before any write. After building the edit the script re-reads it and fails closed unless `<version>` is a
+   complete new alternative and every earlier alternative and other entry is unchanged;
 4. runs `pnpm install --prefer-offline` in the profile (argv only, `shell: false`);
 5. reads `node_modules/dsh-tower/package.json` and prints the installed version plus the
-   `tower_mode.pluginVersion` the operator should see after the reload.
+   `tower_mode.pluginVersion` the operator should see after the reload. After a successful install it polls
+   that manifest for up to about 3 seconds so a delayed write is not reported as a false verification
+   failure; a genuinely missing or wrong version still fails.
 
 Refusals happen before any write: a missing `--profile`/`--version`, a directory without `package.json`,
-no `dsh-tower` dependency, no `dsh-tower` exclusion entry, or no `pnpm` on `PATH`. A target that is already
-installed is a no-op with exit 0. A failing `pnpm install` is not rolled back silently: both backups and
-the edits stay, and the output lists exactly what changed, what was not verified, and the retry and
-rollback commands. The operation never reloads the profile and never starts a server; restart DSH (or use
-`/tower reload` when HMR is on) afterwards.
+no `dsh-tower` dependency, no `dsh-tower` exclusion entry, an exclusion entry shape the script cannot edit
+exactly, or no `pnpm` on `PATH`. A target that is already pinned, excluded (including on a continuation
+line) and installed is a no-op with exit 0. If anything fails after the edits were written — pnpm exits
+non-zero, pnpm refuses the install on its release-age policy, an edit fails, or the installed version is
+still missing or wrong after the bounded wait — the script restores the pre-run bytes of `package.json`,
+`pnpm-workspace.yaml` and `pnpm-lock.yaml` (the lockfile is restored, or removed if pnpm created it). The
+output lists what was restored, what was not verified, and the manual step that remains; the
+`.bak-<version>` backups stay in the profile. A policy refusal never leaves an exclude written: the output
+names each offending `package@version`, prints the exact `minimumReleaseAgeExclude` line for a foreign
+dependency as manual advice, and for `dsh-tower` itself prints the full explicit-decision line but never
+leaves a `dsh-tower` exclude added by the run. Add the printed line(s) under `minimumReleaseAgeExclude` by
+hand only if the profile policy allows them, then re-run the script. The operation never reloads the
+profile and never starts a server; restart DSH (or use `/tower reload` when HMR is on) afterwards.
 
 Verification: after the reload, `tower_mode` reports `pluginVersion: "<version>"`; the script's read-back
 of `node_modules/dsh-tower/package.json` is the pre-reload half of the same check.
 
-Rollback: stop DSH, restore both backups in the profile, and reinstall:
+Rollback: failed and refused `--apply` runs restore the profile themselves. To undo a completed upgrade, or
+if the script reports that automatic restoration was incomplete, stop DSH, restore both backups in the
+profile, and reinstall:
 
 ```bash
 cp package.json.bak-<version> package.json

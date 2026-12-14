@@ -4,7 +4,7 @@
 
 ## 环境要求
 
-- DSH `0.2.2-rc.5`（rc.1/rc.2 仍通过旧 spawn 契约可用）；每个版本实际验证过的 host 构建见
+- DSH `0.3.0-rc.2`+（仅 DSH 0.2.2-rc.1/0.2.2-rc.2 使用旧的嵌套 spawn 契约）；每个版本实际验证过的 host 构建见
   [COMPATIBILITY.md](../../../COMPATIBILITY.md)
 - Node.js 24.9+
 - Git（本地 worktree；不需要网络访问）
@@ -38,20 +38,28 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
    不写任何字节。`--apply` 会把 `package.json` 复制为 `package.json.bak-<version>`、把
    `pnpm-workspace.yaml` 复制为 `pnpm-workspace.yaml.bak-<version>`，把 `dsh-tower` 依赖改为
    `<version>`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| <version>`，然后
-   在 profile 内运行 `pnpm install --prefer-offline`。脚本只需要 Node.js（`pnpm` 需在 `PATH`
-   上），不会重载运行中的 Host，也不会启动服务。从 2.9.13 起安装包自带该脚本，之后的升级也可以
-   直接运行 `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`。
+   在 profile 内运行 `pnpm install --prefer-offline`。折行的普通 YAML 排除项会按完整折叠值解析，
+   `<version>` 追加在最后一条续行上；脚本无法精确编辑的形状会在写入前被拒绝。安装成功后，脚本会在
+   约 3 秒的有限窗口内轮询 `node_modules/dsh-tower/package.json` 直到出现期望版本，避免把延迟写入
+   误报为校验失败。脚本只需要 Node.js（`pnpm` 需在 `PATH` 上），不会重载运行中的 Host，也不会启动
+   服务。从 2.9.13 起安装包自带该脚本，之后的升级也可以直接运行
+   `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`。
 
-   当非 Tower 依赖发生漂移时，安装可能因 lockfile 过期而失败
+   如果编辑写入后任一步失败（安装被拒绝、策略阻止，或在有限等待后版本仍然缺失或错误），脚本会把
+   profile 恢复为运行前的字节：`package.json`、`pnpm-workspace.yaml` 与 `pnpm-lock.yaml` 都还原
+   为运行前内容（若 lockfile 是 pnpm 在本次运行中新建的则删除），备份文件保留在 profile 中。当非
+   Tower 依赖发生漂移时，安装可能因 lockfile 过期而失败
    （`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`，
    `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`）；脚本会用 `--fix-lockfile` 重试一次安装。
-   如果 pnpm 随后以 profile 的发布年龄策略（`minimumReleaseAge`）拒绝某个版本，报告会指出
-   违规的 `package@version`，并打印要加入 `<profile-dir>/pnpm-workspace.yaml` 的
-   `minimumReleaseAgeExclude` 精确行。外来依赖的这一行会被加入并打印；脚本不会为
-   `dsh-tower` 自身添加排除项。此时请按打印的手动恢复步骤操作，而不是再次运行脚本：
+   如果 pnpm 随后以 profile 的发布年龄策略（`minimumReleaseAge`）拒绝某个版本，报告会指出违规的
+   `package@version`，并打印要加入 `<profile-dir>/pnpm-workspace.yaml` 的
+   `minimumReleaseAgeExclude` 精确行。被拒绝的安装不会留下任何新增排除项：外来依赖的这一行只作为
+   手动操作打印；`dsh-tower` 自身是否排除始终是显式策略决定（脚本不会留下本次运行添加的
+   `dsh-tower` 排除项）。只有确认 profile 策略允许后，才手动把打印的行加入
+   `minimumReleaseAgeExclude`，然后重新运行升级：
 
    ```bash
-   pnpm install --prefer-offline --fix-lockfile   # 在 <profile-dir> 中
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
    node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 <version>
    ```
 3. 重启 DSH，然后用 `tower_mode` 检查：`pluginVersion` 应为 `<version>`，`allowAgentControl`
@@ -66,6 +74,21 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.11.1 → 2.11.2 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
+  section），工具数仍为 23，因此不需要任何配置或状态迁移，2.11.2 之前写下的状态可直接加载。支持宿主
+  的下限移到 DSH `0.3.0-rc.2`（ADR 0016 Q5 承诺的后续：0.3.x 完成活体验证之后才移动）；`0.2.2-rc.5`
+  仍作为更旧的已验证行保留。用升级脚本更新插件后重启 DSH（或重载插件），并刷新页面以加载新的评审卡片。
+  需要注意的行为变化：
+  - **普通结束不再被记成死亡（#333）。** 结束在健康终态（`inactive`）行上的普通 `report` 不再写
+    `agent-died` 收件箱消息、不计 pending。抵达 `reserved`/`active` 行的 report 会先把该行结清为 `inactive`，同样是普通结束。只有让行仍
+    不处于 `inactive` 的 report（failed/missing/stale/interrupted/retired）或没有对应行，以及任何非 report 的终止
+    原因，仍恰好写一条并保持 pending 直到目标确认。只有旧式纯文本报告通知才按 roster 判定；普通
+    邮件里只是提到 `ended: report` 的内容保持 pending。旧版本写下的 agent-died/report 消息现在会保持
+    pending 直到读取。
+  - **评审卡片逐条渲染结构化 findings（#326）。** `tower_review` 结果的 `findings` 是结构化数组时，
+    每条 finding 显示一行：id、严重度、状态、位置与要求；旧式字符串裁决的显示不变。刷新页面加载新 bundle。
+  - **`upgrade-profile` 可以自愈（#328、#335）。** 它会短暂等待安装结果可见，向折行写的
+    `minimumReleaseAgeExclude` 条目追加而不是写坏它，并在 pnpm 安装失败或安装验证失败（含版本龄期策略拒绝）时回滚 profile。
 - **2.11.0 → 2.11.1 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
   section），工具数仍为 23，因此不需要任何配置或状态迁移，2.11.1 之前写下的状态可直接加载。需要重启
   （或重装插件）才能加载新 bundle。在 DSH 0.3.x 上有一处行为变化与一行新的 doctor 行：
@@ -203,8 +226,10 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
   加载新 bundle。
   - **死亡有死因，也有账本记录（#265）。** 子代理消失时，Tower 对结束分类（`crash`/信号、`timeout`、
     `quota`、`provider`、`cancelled`、`interrupted`、`report`），并在一次 state 锁内只写一次：尝试结束、
-    roster 迁移、恰好一条发给 `tower` 的 `agent-died` 消息和一条活动行。同一 attempt id 再次上报是
-    no-op，因此 `tower_inbox` 既是通知也是去重记录。账本最多保留 500 条记录，且只裁剪最早的**已结束**
+    roster 迁移、一条活动行；异常结束还会恰好写入一条发给 `tower` 的 `agent-died` 消息。自 #333 起，
+    在健康终态（`inactive`）行上的普通 `report` 结束不发送 `agent-died` 消息（异常的 report 和其他任何
+    死因仍会发送）。同一 attempt id 再次上报是 no-op，因此 `tower_inbox` 既是通知也是去重记录。账本最多
+    保留 500 条记录，且只裁剪最早的**已结束**
     尝试——`started` 记录是证据，绝不被逐出。目录仍报告该子代理 `running` 时尝试保持打开（#287），
     所以 `failed` 行只是记账，不是死亡证明。
   - **新增 `worker-died` 阻塞码（共 38 个）。** 一次权威目录巡检结束某个仍为 `active` 的 mission 的最后

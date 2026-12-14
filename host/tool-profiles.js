@@ -11,10 +11,11 @@
 // pass: the runtime consults this registry instead of inferring the contract
 // from a present `repoRoot`.
 //
-// #163 Phases 3-4 already folded the five read-only views into `tower_inspect`
-// and the same-resource pairs into their canonical tools; Phase 5 completes the
-// role contract.
-import { PRESET_ALLOWS, narrowPresetAllow } from '../domain/exposure.js'
+// #163 Phases 3-4 already folded the read-only views into `tower_inspect`
+// (six today: status, roster, diff, preflight, findings, doctor) and the
+// same-resource pairs into their canonical tools; Phase 5 completes the role
+// contract.
+import { PRESET_ALLOWS, planPresetMask } from '../domain/exposure.js'
 
 /** The tower-worker preset's tool list (the table the preset applies, #164). */
 export const WORKER_ALLOW = PRESET_ALLOWS['tower-worker']
@@ -153,6 +154,42 @@ const ALLOW_FAILURE_LIMIT = 8
 const ALLOW_FAILURE_REASON_LIMIT = 300
 
 /**
+ * The dsh-scope tag of this Cordis context (#F189 / #336), when it has one.
+ *
+ * 0.3.0-rc.2's agent-preset registry mounts each preset under its own scope
+ * (dsh-scope `createScope`). ToolsService.names()/getAll() through the plugin
+ * ctx are unscoped reads: `names()` takes a private ScopeKey argument, and a
+ * ctx proxy is not that key, so both existing reads only see the GLOBAL layer
+ * and miss registrations made in the preset's own layer (dsh-tool-fs,
+ * dsh-tool-fs-search, dsh-tool-pwsh). dsh-scope tags the scoped context with a
+ * module-private symbol; dsh-tower does not depend on @deepseek-ai/dsh-scope,
+ * so read that tag through the context's prototype chain and fall back to the
+ * unscoped reads when a host (or a test fake) does not carry it. This only
+ * enriches what we read; restrict() still validates against its own scope.
+ *
+ * @param {any} ctx
+ * @returns {unknown}
+ */
+function scopeKeyOf(ctx) {
+  if (ctx === null || (typeof ctx !== 'object' && typeof ctx !== 'function')) return undefined
+  try {
+    let cursor = ctx
+    for (let depth = 0; cursor !== null && cursor !== undefined && depth < 16; depth += 1) {
+      for (const key of Reflect.ownKeys(cursor)) {
+        if (typeof key === 'symbol' && key.description === 'dsh.scope') {
+          const value = cursor[key]
+          if (value !== null && (typeof value === 'object' || typeof value === 'function')) return value
+        }
+      }
+      cursor = Object.getPrototypeOf(cursor)
+    }
+  } catch {
+    // introspection is an enrichment, never a requirement
+  }
+  return undefined
+}
+
+/**
  * The allow names `tools.restrict({ allow })` accepts for this context, or
  * `null` when the host cannot enumerate them (0.2.x).
  *
@@ -164,16 +201,18 @@ const ALLOW_FAILURE_REASON_LIMIT = 300
  * (`names()`) is the global view, where Tower registers its tools; the second
  * read passes the plugin context, which 0.3.0 does not treat as a scope key
  * (so it degrades to the same global view) but a host that does key per
- * context can enrich it. The union therefore cannot drop a name either read
- * reports; a name absent from both is one `restrict()` rejects as unknown,
- * which is exactly what narrowing must remove (`skill` on 0.3.0). A read that
- * throws is ignored (the other still answers); when both fail the result is
- * `null`, which keeps the pre-0.3.0 behaviour instead of guessing.
+ * context can enrich it. When the real scope tag is present the same read is
+ * repeated with that key so a host which does include inherited scoped layers
+ * is seen too (on rc.2 the preset's own layer is still excluded from
+ * `restrictable` by design). A read that throws is ignored (the others still
+ * answer); when all fail the result is `null`, which keeps the pre-0.3.0
+ * behaviour instead of guessing.
  *
  * @param {any} ctx
+ * @param {unknown} [scopeKey]
  * @returns {Set<string> | null}
  */
-function restrictableNames(ctx) {
+function restrictableNames(ctx, scopeKey) {
   if (typeof ctx?.tools?.names !== 'function') return null
   const sets = []
   const collect = (value) => {
@@ -184,12 +223,19 @@ function restrictableNames(ctx) {
   try {
     collect(ctx.tools.names())
   } catch {
-    // one unreadable view must not hide the other
+    // one unreadable view must not hide the others
   }
   try {
     collect(ctx.tools.names(ctx))
   } catch {
     // the unscoped read above still stands
+  }
+  if (scopeKey !== undefined) {
+    try {
+      collect(ctx.tools.names(scopeKey))
+    } catch {
+      // the unscoped reads above still stand
+    }
   }
   if (sets.length === 0) return null
   const union = new Set()
@@ -198,17 +244,222 @@ function restrictableNames(ctx) {
 }
 
 /**
- * Apply one preset's L0 allow-list to the calling scope (#F188, ADR 0016).
+ * The names the host actually offers at this context, or `null` when it has
+ * no readable `getAll()` (#F189). `getAll()`, `getAll(ctx)` and — when the
+ * dsh-scope tag is present — `getAll(scopeKey)` are unioned: rc.2's unscoped
+ * reads only see the global layer, while the scope-keyed read also sees the
+ * preset's own native tools as soon as their providers register. Tolerates
+ * both ToolDefinition objects and plain name strings so a fake registry can
+ * model the host shape.
  *
- * `tools.restrict({ allow })` throws on 0.3.0 when any name is not a
- * restrictable inherited tool, and the preset policy has always swallowed that
- * throw — `skill` disappeared in 0.3.0, so every preset's mask silently became a
- * no-op and a child kept the whole surface. The list is narrowed to
- * `tools.names().restrictable` (union the per-context read) first, and whatever
- * had to be dropped is remembered here for `tower_inspect({ view: "doctor" })`.
+ * @param {any} ctx
+ * @param {unknown} [scopeKey]
+ * @returns {Set<string> | null}
+ */
+function offeredNames(ctx, scopeKey) {
+  if (typeof ctx?.tools?.getAll !== 'function') return null
+  const names = new Set()
+  let readable = false
+  const collect = (value) => {
+    if (!Array.isArray(value)) return
+    readable = true
+    for (const entry of value) {
+      const name = typeof entry === 'string' ? entry : entry?.name
+      if (typeof name === 'string' && name.length > 0) names.add(name)
+    }
+  }
+  try {
+    collect(ctx.tools.getAll())
+  } catch {
+    // try the other views
+  }
+  try {
+    collect(ctx.tools.getAll(ctx))
+  } catch {
+    // the no-arg read above still stands
+  }
+  if (scopeKey !== undefined) {
+    try {
+      collect(ctx.tools.getAll(scopeKey))
+    } catch {
+      // the unscoped reads above still stand
+    }
+  }
+  return readable ? names : null
+}
+
+/**
+ * Every name this context's registry layers report as a contribution, from
+ * `names(scope).known` and `names(scope).restrictable` (#F189, R321 F256-1).
  *
- * A host without `restrict` (0.2.x) is a no-op; a host without `names()` keeps
- * the list unchanged, which is the pre-0.3.0 behaviour.
+ * `restrictable` is what `restrict({ allow })` accepts; `known` additionally
+ * includes the scope's OWN registrations (rc.2's dsh-tool-fs, dsh-pwsh and
+ * dsh-fs-search inside the preset scope). Neither read looks at which root is
+ * selected, so a PTC root — whose `getAll()` offers only the `run_code`
+ * program entry — still reports every registered binding here. The same three
+ * reads as `restrictableNames` are unioned; a read that throws is ignored and
+ * `null` means no read answered.
+ *
+ * @param {any} ctx
+ * @param {unknown} [scopeKey]
+ * @returns {Set<string> | null}
+ */
+function knownNames(ctx, scopeKey) {
+  if (typeof ctx?.tools?.names !== 'function') return null
+  const names = new Set()
+  let readable = false
+  const collect = (value) => {
+    if (value === null || typeof value !== 'object') return
+    let found = false
+    for (const field of /** @type {const} */ (['known', 'restrictable'])) {
+      const set = value[field]
+      if (set instanceof Set || Array.isArray(set)) {
+        found = true
+        for (const name of set) if (typeof name === 'string' && name.length > 0) names.add(name)
+      }
+    }
+    if (found) readable = true
+  }
+  try {
+    collect(ctx.tools.names())
+  } catch {
+    // try the other views
+  }
+  try {
+    collect(ctx.tools.names(ctx))
+  } catch {
+    // the unscoped read above still stands
+  }
+  if (scopeKey !== undefined) {
+    try {
+      collect(ctx.tools.names(scopeKey))
+    } catch {
+      // the unscoped reads above still stand
+    }
+  }
+  return readable ? names : null
+}
+
+/**
+ * The complete name picture for the inverted deny mask (#F189, R321 F256-1):
+ * every name the host offers (`getAll`, including the scope-keyed read) plus
+ * every name the layers know (`known` and `restrictable`). `null` when the
+ * host exposes no readable `getAll()` — the pre-0.3.0 hosts that keep the
+ * allow shape or the legacy full list.
+ *
+ * @param {any} ctx
+ * @param {unknown} [scopeKey]
+ * @returns {Set<string> | null}
+ */
+function offeredAndKnownNames(ctx, scopeKey) {
+  const offered = offeredNames(ctx, scopeKey)
+  if (offered === null) return null
+  const known = knownNames(ctx, scopeKey)
+  if (known !== null) for (const name of known) offered.add(name)
+  const restrictable = restrictableNames(ctx, scopeKey)
+  if (restrictable !== null) for (const name of restrictable) offered.add(name)
+  return offered
+}
+
+/**
+ * The bounded failure ledger shared by the first install and every late
+ * refresh (#F188, R321 F256-1). Same shape for both: the doctor row renders
+ * `preset` and `reason`, newest last, at most 8 entries of 300 characters.
+ *
+ * @param {string} preset
+ * @param {unknown} error
+ */
+function recordAllowFailure(preset, error) {
+  const reason = error instanceof Error ? error.message : String(error)
+  ALLOW_FAILURES.push({ at: Date.now(), preset, reason: reason.slice(0, ALLOW_FAILURE_REASON_LIMIT) })
+  while (ALLOW_FAILURES.length > ALLOW_FAILURE_LIMIT) ALLOW_FAILURES.shift()
+}
+
+/**
+ * Subscribe to the host's `tools/change` event on the preset ctx (#F189,
+ * R321 F256-1). rc.2 emits it from ToolsService whenever a tool layer gains or
+ * loses a registration or restriction, including registrations that happen
+ * after this policy row ran (EntryTree sibling rows, dsh-tool-fs's
+ * `ctx.inject(['attachments'])` for read_image). `ctx.on` owns the listener
+ * on the Cordis fiber; when `ctx.effect` is available the disposer is tied to
+ * the plugin lifecycle again so a host whose `on()` is not fiber-owned still
+ * unsubscribes on unload. A host without `on` (older hosts, minimal fakes)
+ * simply has nothing to subscribe to.
+ *
+ * @param {any} ctx
+ * @param {() => void} handler
+ * @param {string} preset
+ */
+function listenForToolChanges(ctx, handler, preset) {
+  if (ctx === null || (typeof ctx !== 'object' && typeof ctx !== 'function')) return
+  if (typeof ctx.on !== 'function') return
+  /** @type {(() => unknown) | undefined} */
+  let dispose
+  try {
+    const result = ctx.on('tools/change', handler)
+    if (typeof result === 'function') dispose = result
+  } catch (error) {
+    recordAllowFailure(preset, new Error('tools/change subscription failed: ' + (error instanceof Error ? error.message : String(error))))
+    return
+  }
+  if (dispose === undefined) return
+  if (typeof ctx.effect !== 'function') return
+  try {
+    ctx.effect(() => () => {
+      try {
+        dispose()
+      } catch {
+        // the listener is already gone; disposal must not fail the plugin
+      }
+    })
+  } catch {
+    // ctx.on already ties the listener to this fiber on Cordis; the extra
+    // effect is only a fallback for hosts whose on() has no lifecycle.
+  }
+}
+
+/**
+ * Apply one preset's L0 allow-list to the calling scope (#F188, #F189, ADR 0016).
+ *
+ * `tools.restrict({ allow })` on 0.3.0 throws when any name is not a
+ * restrictable inherited tool. On rc.1 the native tools were registered in the
+ * global layer, so narrowing to `names().restrictable` only removed the
+ * retired `skill` and kept `allow` for everything else. On rc.2 the native
+ * providers live in the preset's own scope: their names are never in
+ * `restrictable`, but `deny` accepts any name and a restriction on the preset
+ * scope still applies to every child agent. `planPresetMask` chooses the
+ * allow shape when restrictable covers the declared names, and otherwise
+ * inverts to `restrict({ deny: intendedComplement })` so declared native tools
+ * stay visible while non-allowed tools are hidden. Retired `skill` drops in
+ * both shapes. Whatever was dropped is remembered here for
+ * `tower_inspect({ view: "doctor" })`, together with which dropped names the
+ * host actually offered.
+ *
+ * The inverted deny set is not just the offered snapshot (R321 F256-1):
+ *
+ * - **First install** takes the union of every offered name (`getAll()`,
+ *   `getAll(ctx)` and `getAll(scopeKey)`) with every name the layers report
+ *   (`names(...).known` and `names(...).restrictable`), minus the preset's
+ *   declared names and the reserved `run_code`. `known` sees the preset's own
+ *   registrations even under a PTC root, whose `getAll()` only lists the
+ *   `run_code` program entry; `restrictable` covers inherited names even when
+ *   an offered read is partial.
+ * - **Late registrations** stay covered. EntryTree starts sibling rows
+ *   concurrently and dsh-tool-fs even registers `read_image` later through
+ *   `ctx.inject(['attachments'])`; a provider that registers after this policy
+ *   row would otherwise slip past a frozen snapshot (the real rc.2 fs tools
+ *   include the undeclared `apply_patch` and `read_image`). After the first
+ *   deny mask installs — or even when the initial deny set is empty — we
+ *   listen on the preset ctx for `tools/change`, recompute the same union,
+ *   and install an additive `restrict({ deny: [new names] })` for names not
+ *   already denied. Our own restrict call emits `tools/change` again; a depth
+ *   guard stops that re-entrant pass. A throw in the refresh is recorded in
+ *   the same bounded failure ledger and never escapes into the host emit.
+ *
+ * A host without `restrict` (0.2.x) is a no-op; a host without `names()`
+ * keeps the list unchanged, which is the pre-0.3.0 behaviour. A host without
+ * a readable `getAll()` keeps the allow shape: `known`/`restrictable`
+ * never flip a pre-0.3.0 or rc.1 host to deny on their own.
  *
  * A `restrict()` that still throws does not disappear: the fail-open result is
  * unchanged, and the attempt lands in the bounded failure ledger the doctor row
@@ -216,43 +467,110 @@ function restrictableNames(ctx) {
  *
  * @param {any} ctx the preset plugin's scoped context
  * @param {string} preset
- * @returns {{ applied: boolean, allow: string[], dropped: string[] }}
+ * @returns {{ applied: boolean, allow: string[], deny: string[], dropped: string[], mode: string }}
  */
 export function applyPresetAllow(ctx, preset) {
-  /** @type {{ applied: boolean, allow: string[], dropped: string[] }} */
-  const result = { applied: false, allow: [], dropped: [] }
+  /** @type {{ applied: boolean, allow: string[], deny: string[], dropped: string[], mode: string }} */
+  const result = { applied: false, allow: [], deny: [], dropped: [], mode: 'none' }
   if (typeof ctx?.tools?.restrict !== 'function') return result
-  const restrictable = restrictableNames(ctx)
-  const narrowed = narrowPresetAllow(preset, restrictable)
-  result.allow = narrowed.allow
-  result.dropped = narrowed.dropped
-  if (narrowed.dropped.length > 0) {
-    ALLOW_DROPS.push({ at: Date.now(), preset, dropped: [...narrowed.dropped] })
+  const scopeKey = scopeKeyOf(ctx)
+  const restrictable = restrictableNames(ctx, scopeKey)
+  const offered = offeredAndKnownNames(ctx, scopeKey)
+  const plan = planPresetMask(preset, restrictable, offered)
+  result.mode = plan.mode
+  result.allow = [...plan.allow]
+  result.deny = [...plan.deny]
+  result.dropped = [...plan.dropped]
+  if (plan.dropped.length > 0) {
+    ALLOW_DROPS.push({
+      at: Date.now(),
+      preset,
+      dropped: [...plan.dropped],
+      offered: [...(plan.offeredDropped ?? [])],
+    })
     while (ALLOW_DROPS.length > ALLOW_DROP_LIMIT) ALLOW_DROPS.shift()
+  }
+  if (plan.mode === 'deny') {
+    const denied = new Set(plan.deny)
+    if (denied.size > 0) {
+      try {
+        ctx.tools.restrict({ deny: [...denied] })
+        result.applied = true
+      } catch (error) {
+        // fail open: the protocol text and the agent-scope mask still apply.
+        // The throw is still recorded, because F188 was a silent one.
+        recordAllowFailure(preset, error)
+        return result
+      }
+    }
+    // R321 F256-1: watch for providers that register in this preset scope
+    // after the policy row (dsh-tool-fs's undeclared apply_patch/read_image).
+    // Subscribed even when the initial deny set is empty, so a later
+    // undeclared name cannot escape just because a minimal composition had
+    // nothing to subtract yet.
+    let busy = false
+    const refresh = () => {
+      if (busy) return
+      busy = true
+      try {
+        const nextOffered = offeredAndKnownNames(ctx, scopeKey)
+        if (nextOffered === null) return
+        const nextPlan = planPresetMask(preset, restrictableNames(ctx, scopeKey), nextOffered)
+        if (nextPlan.mode !== 'deny') return
+        const additions = nextPlan.deny.filter((name) => !denied.has(name))
+        if (additions.length === 0) return
+        for (const name of additions) denied.add(name)
+        try {
+          // Restrictions intersect in the host, so a further deny rule only
+          // removes the newly appeared names. The call emits tools/change
+          // again; `busy` makes that re-entrant pass a no-op.
+          ctx.tools.restrict({ deny: additions })
+        } catch (error) {
+          for (const name of additions) denied.delete(name)
+          throw error
+        }
+        result.applied = true
+        result.deny = [...denied].sort()
+      } catch (error) {
+        // Never silent (F188): the bounded failure ledger the doctor row
+        // renders names this preset and the reason, and the throw stops here
+        // so a late registration cannot disturb the host/agent loop.
+        recordAllowFailure(preset, error)
+      } finally {
+        busy = false
+      }
+    }
+    listenForToolChanges(ctx, refresh, preset)
+    return result
   }
   // An empty allow set would hide every tool: skipping keeps the older
   // behaviour (the classification gate and the mask still restrict).
-  if (narrowed.allow.length === 0) return result
+  if (plan.allow.length === 0) return result
   try {
-    ctx.tools.restrict({ allow: narrowed.allow })
+    ctx.tools.restrict({ allow: plan.allow })
     result.applied = true
   } catch (error) {
     // fail open: the protocol text and the agent-scope mask still apply. The
     // throw is still recorded, because F188 was exactly a silent one.
-    const reason = error instanceof Error ? error.message : String(error)
-    ALLOW_FAILURES.push({ at: Date.now(), preset, reason: reason.slice(0, ALLOW_FAILURE_REASON_LIMIT) })
-    while (ALLOW_FAILURES.length > ALLOW_FAILURE_LIMIT) ALLOW_FAILURES.shift()
+    recordAllowFailure(preset, error)
   }
   return result
 }
 
 /**
  * The dropped allow-list names, newest last, for the doctor summary (#F188).
+ * `offered` is the subset of `dropped` the host actually offered (#F189): a
+ * non-empty subset means the mask dropped a live declared tool and doctor
+ * must warn instead of reporting a pass for the retired-name drops.
  *
- * @returns {{ at: number, preset: string, dropped: string[] }[]}
+ * @returns {{ at: number, preset: string, dropped: string[], offered: string[] }[]}
  */
 export function presetAllowDrops() {
-  return ALLOW_DROPS.map((row) => ({ ...row, dropped: [...row.dropped] }))
+  return ALLOW_DROPS.map((row) => ({
+    ...row,
+    dropped: [...row.dropped],
+    offered: Array.isArray(row.offered) ? [...row.offered] : [],
+  }))
 }
 
 /**

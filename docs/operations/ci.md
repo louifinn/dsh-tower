@@ -12,7 +12,7 @@ a booted host, a browser) and the nightly failure report.
 | `test (24.9)`, `test (25)`, `test (24.9, windows)` | Ubuntu / Ubuntu / Windows, Node 24.9 / 25 / 24.9 | One canonical `npm run check` per leg. The Ubuntu 24.9 leg also runs the tag-only release check, the coverage table and the live-harness environment check. |
 | `mount` | Ubuntu, Node 24.9 | The packed tarball mounts in a throwaway profile and registers its surface (`npm run smoke:mount`). Required context. |
 | `mount-fixtures` | Ubuntu, Node 24.9 | Seeded mount-smoke failures against one cached host install. Evidence only, never a merge gate. |
-| `live (0.2.2-rc.5)` | Ubuntu, Node 24.9 | Nightly/manual-only real Web runtime pinned by the matrix; never gates a push or PR. |
+| `live (0.3.0-rc.2)` | Ubuntu, Node 24.9 | Nightly/manual-only real Web runtime pinned by the matrix; never gates a push or PR. |
 | `property-long` | Ubuntu, Node 24.9 | Nightly/manual-only 2000-run property tier. Evidence only. |
 | `nightly failure report` | Ubuntu | Schedule-only reporter: opens or updates **one** issue with the failing job names and the run URL. |
 
@@ -31,7 +31,10 @@ gate step after `npm run check`; the only extra steps are CI-only reports:
   matches `v<version>`, the version moved past the previous version tag, the CHANGELOG has a
   non-empty section for the version, and `scripts/support.json` agrees with its restatements.
   Tag-only behavior, so one Node 24.9 leg is enough; on a tag push the leg first restores the
-  annotated tag ref (see [the tag-push checkout hazard](#the-tag-push-checkout-hazard-m79));
+  annotated tag ref (see [the tag-push checkout hazard](#the-tag-push-checkout-hazard-m79)). The
+  tag-run poll is authenticated with the workflow token (#323): the canonical job grants read-only
+  `actions: read`, and the `Release check` step alone maps `GH_TOKEN: ${{ github.token }}`, so the
+  tag push verifies its own run instead of printing `tag-run: not queried`;
 - **prepublish gate** (`npm run release:prepublish`, wired through `prepublishOnly`) — the same
   release claim in `--mode prepublish` plus `support:check`, the generated-docs checks and
   `pack:check`. It is read-only and offline and runs on `npm publish` itself, so a local publish
@@ -85,20 +88,26 @@ document against the workflow text:
 - the required-context contract is exactly four contexts — the `canonical` job's three labels plus the
   `mount` job — and a reintroduced legacy `test` job is rejected;
 - every `uses:` is a 40-hex commit SHA with a `# vX.Y.Z` version comment;
-- top-level `permissions` is exactly `contents: read`, `concurrency` is per-ref and per-event with
-  `cancel-in-progress` limited to pushes/PRs, every job that runs `npm ci` sets `cache: npm` on
-  `setup-node`;
+- top-level `permissions` is exactly `contents: read`; the `canonical` job overrides it with exactly
+  `contents: read` and `actions: read` (read-only, for the authenticated tag-run poll) and maps
+  `GH_TOKEN` into the `Release check` step alone, while only `nightly-failure` may add a write
+  (`issues: write`); `concurrency` is per-ref and per-event with `cancel-in-progress` limited to
+  pushes/PRs, every job that runs `npm ci` sets `cache: npm` on `setup-node`;
 - every artifact upload sets `retention-days` in 1–14;
 - the `nightly-failure` job is schedule-only, needs every gated job, grants itself `issues: write` and
   `actions: read`, and opens/comments on one stable-titled issue with the run URL.
 
 `tests/workflow-contract.test.mjs` proves each rule is load-bearing by tampering with the real workflow
 text (reintroducing the legacy `test` job, removing a required canonical context, adding an extra
-matrix context, unpinning an action, widening permissions, dropping the canonical step, adding a
+matrix context, unpinning an action, widening permissions, giving the canonical job a write or
+dropping one of its read-only grants, dropping the canonical step, adding a
 second `npm run check`, dropping the canonical checkout's full history, dropping or reordering the
 annotated-tag restore step, ungating it, fetching the tag commit instead of the tag ref, dropping its
 `--force`, sharing the concurrency group with the nightly schedule, moving the Node-24-only extras
-onto the Windows leg, unbounding artifact retention, breaking the issue dedupe). Run the gates
+onto the Windows leg, unbounding artifact retention, breaking the issue dedupe). It also pins that
+the `Release check` step maps `GH_TOKEN: ${{ github.token }}` as its own step env, that the
+`canonical` job grants exactly `contents: read` and `actions: read`, and that `issues: write` on
+`nightly-failure` is the only write grant in the workflow. Run the gates
 locally with:
 
 ```bash
@@ -115,10 +124,13 @@ reports `tag`, and the release check passes.
 
 ## Hardening
 
-- **Least privilege.** The workflow declares `permissions: { contents: read }` at the top level; no
-  job declares its own permissions except `nightly-failure`, which opts into
-  `actions: read` (to name the failing jobs) and `issues: write` (to open/update the issue). Push/PR
-  steps therefore cannot write to the repository or its issues.
+- **Least privilege.** The workflow declares `permissions: { contents: read }` at the top level. Only
+  two jobs override it, both read-only except for the one nightly write. `canonical` grants exactly
+  `contents: read` and `actions: read`, so the tag-push release check can poll the Actions API with
+  the workflow token; `GH_TOKEN: ${{ github.token }}` is mapped into that one step's `env` (#323)
+  and no other canonical step or job-wide env sees it. `nightly-failure` opts into `actions: read`
+  (to name the failing jobs) and `issues: write` (to open/update the issue), the only write in the
+  workflow. Push/PR steps therefore cannot write to the repository or its issues.
 - **Concurrency.** `group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}` with
   `cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}`. The
   event name is part of the group because a push and the nightly schedule both use `refs/heads/main`;

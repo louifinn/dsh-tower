@@ -78,6 +78,8 @@ blocker 以及 `tower_inspect` 的 `view: "preflight"` 视图）。任何阻止�
 尝试以 `unknown` 保持打开；被回收的停滞预留写入 `timeout`；provider 或配额失败写入 `provider`/`quota`；
 目录确认的消失——行已 retired、missing、stale 或根本不存在——写入 `crash`，因为行是在没有报告的情况下消失的；
 子进程自行退出且没有报告写入 `crash`；有报告的子代理写入 `report`。`unknown` 是唯一的非终态成员：它记录此刻还无法观测到死因，让尝试
-保持 `started`，必须由下一次权威观测解析。一次尝试结束只写一次，并伴随恰好一条 `agent-died`
-控制塔消息；再次上报同一个 `attemptId` 是去重后的空操作，绝不会产生第二条消息或活动行。见
+保持 `started`，必须由下一次权威观测解析。每次尝试结束只写一次；异常结束——除 `report` 外的任何死因，
+或让 roster 行停在非 `inactive` 状态（或根本没有行）的 `report`——还会恰好写入一条 `agent-died`
+控制塔消息；在健康终态（`inactive`）行上普普通通以 `report` 结束则一条消息也不写（#333）。
+再次上报同一个 `attemptId` 是去重后的空操作，绝不会产生第二条消息或活动行。见
 [tools.md](tools.md#尝试账本每一次死亡都有死因)。

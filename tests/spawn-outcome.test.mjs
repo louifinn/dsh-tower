@@ -14,7 +14,9 @@ import {
   ATTEMPT_STATES,
   DEATH_CAUSES,
   TERMINAL_DEATH_CAUSES,
+  attemptEndingWording,
   isDeathCause,
+  isOrdinaryAttemptEnding,
   isTerminalDeathCause,
 } from '../domain/vocabulary.js'
 
@@ -143,4 +145,23 @@ test('#265: DEATH_CAUSES is a closed vocabulary and unknown is never terminal', 
   assert.equal(isTerminalDeathCause('unknown'), false)
   assert.equal(isTerminalDeathCause('report'), true)
   assert.equal(isTerminalDeathCause(undefined), false)
+})
+
+// #333: one wording helper drives both the notification subject and the
+// activity line. Only a report that leaves the row healthy and terminal is
+// ordinary; every other combination stays a notification.
+test('#333: ending wording is per cause and ordinary only for report on an inactive row', () => {
+  assert.equal(attemptEndingWording('report'), 'ended: report')
+  assert.equal(attemptEndingWording('interrupted'), 'interrupted')
+  for (const cause of ['crash', 'quota', 'timeout', 'cancelled', 'provider']) {
+    assert.equal(attemptEndingWording(cause), `died: ${cause}`, `${cause} keeps the death template`)
+  }
+  assert.equal(isOrdinaryAttemptEnding('report', 'inactive'), true)
+  for (const state of ROSTER_STATES.filter((entry) => entry !== 'inactive')) {
+    assert.equal(isOrdinaryAttemptEnding('report', state), false, `a report ending on ${state} is not ordinary`)
+  }
+  assert.equal(isOrdinaryAttemptEnding('report', undefined), false, 'a report with no roster row is not ordinary')
+  for (const cause of TERMINAL_DEATH_CAUSES.filter((entry) => entry !== 'report')) {
+    assert.equal(isOrdinaryAttemptEnding(cause, 'inactive'), false, `${cause} is never the ordinary ending`)
+  }
 })
