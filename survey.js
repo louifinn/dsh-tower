@@ -3,11 +3,10 @@
 // shell, commit, or merge because the tools do not exist in its session.
 // #164: the allow-list lives in domain/exposure.js (see worker.js).
 import { PRESET_ALLOWS } from './domain/exposure.js'
+import { applyPresetAllow } from './host/tool-profiles.js'
 
 export const name = 'dsh-tower/survey'
 export const inject = ['tools', 'systemPrompt']
-
-const ALLOW = PRESET_ALLOWS['tower-survey']
 
 const PROTOCOL = [
   'You are a Tower survey worker in a DeepSeek Harness Tower workspace.',
@@ -19,11 +18,8 @@ const PROTOCOL = [
 ].join(' ')
 
 export function apply(ctx) {
-  try {
-    ctx.tools.restrict({ allow: ALLOW })
-  } catch {
-    // a composition without the tool registry still gets the protocol text
-  }
+  // #F188: narrow the L0 list to the names this host can actually restrict.
+  applyPresetAllow(ctx, 'tower-survey')
   try {
     ctx.systemPrompt.section({ name: 'tower:survey-protocol', order: 12000, text: PROTOCOL })
   } catch {

@@ -16,15 +16,16 @@
 // list, a throwing probe. The worst case is the unconditional surface, never a
 // hidden way out. No config key, no persisted state, no schema.
 //
-// F188, found on 0.3.0: a preset's own standing scope cannot mask the agent it
-// composes — a restriction stored by a sibling plugin is invisible to the
-// agent's scope, and the #164 ladder deliberately abstains for preset agents —
-// so the preset's allow-list (the #163 L0 contract) is applied here as well.
-// Without it the deny set shrinks to the role-owned names and a child keeps the
-// whole surface. Every derivation attempt is remembered in one bounded ledger,
-// which is what the `tool-masks` doctor row reports.
+// F188, found on 0.3.0: a preset's own `restrict({ allow })` throws as soon as
+// one name is not a restrictable inherited tool (`skill` is gone), the preset
+// policy swallows the throw, and the #164 ladder deliberately abstains for
+// preset agents — so the preset's allow-list (the #163 L0 contract) is applied
+// here as well, on the agent's own scope. Without it the deny set shrinks to the
+// three role-owned names and a child keeps the whole surface. Every derivation
+// attempt is remembered in one bounded ledger, which is what the `tool-masks`
+// doctor row reports; the preset layer's own narrowed list is reported beside it.
 import { agentKey } from './mode-state.js'
-import { presetForAgent, presetToolAllow } from './tool-profiles.js'
+import { presetAllowDrops, presetForAgent, presetToolAllow } from './tool-profiles.js'
 
 /**
  * @typedef {{ refresh: () => Promise<unknown>, reconcile: () => Promise<unknown>,
@@ -414,6 +415,20 @@ const TOOL_MASK_ACTION =
   'run an environment health check after the next Tower tool call (the mask is re-derived without a config change); if the row still warns, restart DSH so the tool registration seam installs the mask again'
 
 /**
+ * The preset allow-list names this host could not restrict (#F188), rendered
+ * for the row beside the mask attempts. Empty when no preset had to drop one.
+ */
+function allowDropsText() {
+  const rows = presetAllowDrops()
+  if (rows.length === 0) return ''
+  const named = rows
+    .slice(-3)
+    .map((row) => `${row.preset} → ${row.dropped.join(', ')}`)
+    .join(' | ')
+  return `; preset allow-lists dropped ${named} (not restrictable on this host)`
+}
+
+/**
  * The `tool-masks` doctor row (F188): read-only view of the record the tool
  * registration seam left behind. It reports and never installs, drops or fails
  * an environment — a host without a scoped `tools.restrict` has no mask to
@@ -435,7 +450,11 @@ export function toolMaskCheck(ctx) {
       ? record.report()
       : { installed: false, masked: 0, attempts: /** @type {ToolMaskReport['attempts']} */ ([]) }
   if (!facts.installed) {
-    return { id, status: 'pass', detail: 'no Tower tool is registered in this composition, so no per-agent mask is installed' }
+    return {
+      id,
+      status: 'pass',
+      detail: `no Tower tool is registered in this composition, so no per-agent mask is installed${allowDropsText()}`,
+    }
   }
   const attempts = facts.attempts
   const last = attempts.length > 0 ? attempts[attempts.length - 1] : null
@@ -450,7 +469,7 @@ export function toolMaskCheck(ctx) {
     return {
       id,
       status: 'warn',
-      detail: `${leaks.length} mask installation attempt(s) left an agent under ${presets} without a mask (${ATTEMPT_OUTCOMES[newest.outcome] ?? newest.outcome}); the child keeps the whole Tower surface`,
+      detail: `${leaks.length} mask installation attempt(s) left an agent under ${presets} without a mask (${ATTEMPT_OUTCOMES[newest.outcome] ?? newest.outcome}); the child keeps the whole Tower surface${allowDropsText()}`,
       action: TOOL_MASK_ACTION,
     }
   }
@@ -460,5 +479,5 @@ export function toolMaskCheck(ctx) {
       : `the last attempt ${ATTEMPT_OUTCOMES[last.outcome] ?? last.outcome}${
           last.deny === null ? '' : ` (${last.deny.length} name(s) for ${last.preset ?? 'the tower session'})`
         }`
-  return { id, status: 'pass', detail: `${facts.masked} agent(s) carry a mask; ${lastText}` }
+  return { id, status: 'pass', detail: `${facts.masked} agent(s) carry a mask; ${lastText}${allowDropsText()}` }
 }

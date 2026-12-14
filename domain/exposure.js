@@ -281,3 +281,31 @@ export const PRESET_ALLOWS = Object.freeze({
     'skill',
   ]),
 })
+
+/**
+ * One preset's allow-list narrowed to the names this host can restrict (#F188).
+ *
+ * `tools.restrict({ allow })` on 0.3.0 throws when a single name is not a
+ * restrictable inherited tool, and the preset policy swallows the throw — one
+ * retired name (`skill`, gone in 0.3.0) dropped the whole mask and a child kept
+ * every tool. Narrowing here keeps the list the same on every host that still
+ * registers the name, and drops only what cannot be named.
+ *
+ * `restrictable` is the host's own set (a `Set` or an array); `null` means the
+ * host cannot enumerate (`names()` is a 0.3.0 API) and the list is returned
+ * unchanged so a 0.2.x composition keeps its exact behaviour.
+ *
+ * @param {string} preset
+ * @param {Set<string> | string[] | null | undefined} restrictable
+ * @returns {{ allow: string[], dropped: string[] }}
+ */
+export function narrowPresetAllow(preset, restrictable) {
+  const list = PRESET_ALLOWS[preset]
+  if (!Array.isArray(list)) return { allow: [], dropped: [] }
+  if (restrictable === null || restrictable === undefined) return { allow: [...list], dropped: [] }
+  const known = restrictable instanceof Set ? restrictable : new Set(restrictable)
+  const allow = []
+  const dropped = []
+  for (const name of list) (known.has(name) ? allow : dropped).push(name)
+  return { allow, dropped }
+}

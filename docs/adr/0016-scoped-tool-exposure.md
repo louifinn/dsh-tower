@@ -120,45 +120,47 @@ Q5 (release vehicle). Ship this in 2.11.0 with the pin still at 0.2.2-rc.5, then
 follow-up patch once the live checks pass? *Recommended: yes — the mask code ships dark on 0.2.2 while
 the pin bump waits for evidence.*
 
-## Amendment: the preset allow-list is the mask's contract too (F188)
+## Amendment: one allow-list, narrowed where it is applied (F188)
 
-The decision above assumed the preset standing scope installs its own `restrict({ allow })`, so the
-per-agent mask only had to subtract the #163 role-owned names and whatever the #164 ladder reported.
-Probing the published packages (`@deepseek-ai/cordis` 4.2.0, `@deepseek-ai/dsh-scope` 0.3.0-rc.1,
-`@deepseek-ai/dsh-tools` 0.3.0-rc.1, `@deepseek-ai/dsh-agent` 0.3.0-rc.1) showed that is false for the
-shape the presets actually mount:
+The decision above assumed the preset standing scope installs `restrict({ allow })`, so the per-agent
+mask only had to subtract the #163 role-owned names and whatever the #164 ladder reported. The live
+0.3.0 host showed the first half fails for a mundane reason:
 
-- `presetCtx.tools.restrict({ allow })` on the preset **composition root** does mask the agent composed
-  under it.
-- The shipped shape mounts each preset row as a **sibling plugin** under that composition
-  (`presetCtx.plugin({ apply(ctx) { ctx.tools.restrict({ allow }) } })`). The restriction lands on the
-  sibling's scope, and the agent's scope never sees it: the composed agent keeps every name.
-- An allow-list naming a tool that scope does not register throws
-  `tools.restrict() names unknown inherited tools "read", "pwsh"; …`, which the shipped preset policy
-  catches and ignores, so even the error is invisible.
-- The ADR 0016 shape — `agentCtx.tools.restrict({ deny })` on the agent's own scope — works, which is
-  why the mask is the layer that has to carry the allow-list.
+- `tools.restrict({ allow })` throws when one name is not a restrictable inherited tool:
+  `tools.restrict() names unknown inherited tools "skill"; known inherited tools: …` (`dsh-tools`
+  0.3.0 `restrict()` validates `allow` against `this.names(scope).restrictable`).
+- `skill` is not a tool on 0.3.0 (M253 measured 36 non-tower tools, none named `skill`) and every
+  shipped allow-list names it, so every preset's `restrict({ allow })` threw. The preset policy has
+  always caught and ignored that throw (ADR 0009 fail-open; the `catch` now lives in
+  `applyPresetAllow` in `host/tool-profiles.js`), so the restriction was never installed and a
+  `tower-survey` child kept all 37 tower tools.
+- #164's ladder abstains for preset agents by design, and the role contract owns only three names
+  (`tower_complete`, `tower_review`, `tower_verify`), so nothing else subtracted anything.
 
-Consequence seen in #F188: a `tower-survey` child received every tower tool except the two names its
-role does not own (37 tools), because `exposure.js` deliberately abstains for preset agents and nothing
-else subtracted anything. The amendment keeps the same mechanism and widens the contract:
+The amendment keeps the mechanism and fixes the two layers that can see the list:
 
-`deny = towerNames − (presetAllow(preset) ∩ roleAllowsTool ∩ exposed)`
+1. **The preset narrows its own list before it restricts it.** `narrowPresetAllow(preset, restrictable)`
+   (`domain/exposure.js`) filters `PRESET_ALLOWS[preset]` to `tools.names(ctx).restrictable`, and
+   `applyPresetAllow(ctx, preset)` (`host/tool-profiles.js`) installs the narrowed list. One retired name
+   can no longer drop the whole mask; the dropped names go to a bounded ledger (8 rows) that the
+   `tool-masks` doctor row prints. A host without `names()` (the 0.2.x API) receives the list unchanged,
+   a host without `restrict` stays a no-op, and an empty restrictable surface installs nothing (an empty
+   `allow` would hide every tool).
+2. **The mask on the agent's own scope subtracts the same list**,
+   `deny = towerNames − (presetAllow(preset) ∩ roleAllowsTool ∩ exposed)`, so a preset row that fails,
+   is skipped, or is not mounted still cannot leave a preset child with the whole surface. `presetAllow`
+   reads the child session header's `agentPreset` and, when a header was never stamped, the
+   `agentPresets` service's projection. A preset Tower does not ship (a configurable id) has no list, so
+   the mask falls back to the role contract and the ladder — the pre-amendment behaviour. Intersecting
+   instead of replacing keeps a narrower contract authoritative: an allow-list that admitted
+   `tower_complete` still cannot widen the reviewer role.
 
-`presetAllow` reads `PRESET_ALLOWS` from `domain/exposure.js` (the #163 L0 table), through the child
-session header's `agentPreset` and, when a header was never stamped, the `agentPresets` service's own
-projection. A preset Tower does not ship (a configurable id such as `custom-worker`) has no list, so the
-mask falls back to the role contract and the ladder — the pre-amendment behaviour, documented rather
-than denied. Intersecting instead of replacing keeps a narrower contract authoritative: an allow-list
-that admitted `tower_complete` still cannot widen the reviewer role.
+Each mask derivation attempt is remembered too (20 entries) and reported read-only by the same
+`tool-masks` row: a pass names how many agents carry a mask and what the last attempt subtracted; a
+warn names the preset agents whose mask subtracted nothing, which is exactly the #F188 state. A host
+without a scoped `tools.restrict` records `missing-api` and stays a pass — the 0.2.x `{ when }` surface
+and the preset plugins govern there.
 
-Each derivation attempt is remembered in one bounded ledger (20 entries) inside the installation, and
-the `tool-masks` doctor row reports it read-only: a pass names how many agents carry a mask and what the
-last attempt subtracted; a warn names the preset agents whose mask subtracted nothing, which is exactly
-the #F188 state. A host without a scoped `tools.restrict` records `missing-api` and stays a pass — the
-0.2.x `{ when }` surface and the preset plugins govern there.
-
-Not fixed here: the preset policy rows under the preset composition (`worker.js`, `survey.js`,
-`reviewer.js`) still install a restriction no agent can see. They are outside this change's fence; the
-mask now supplies the same allow-list on 0.3.0, so the rows are redundant rather than harmful, and a
-follow-up can either mount them on the composition root or delete them.
+Still open: the preset policies keep swallowing restriction errors on purpose (ADR 0009 fail-open), so
+a *different* future rejection — a name `names()` does not list, a host that rejects the filter shape —
+is again silent. The two ledgers are the signal that it happened, not a guarantee that it cannot.

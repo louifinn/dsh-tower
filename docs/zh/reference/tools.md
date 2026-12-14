@@ -35,8 +35,14 @@ DSH 0.3.x 的 `ctx.tools.register` 只接收工具本身，静默丢弃第二个
 
 - 在 `agent/created` 时（插件安装时也会对 `ctx.agents.list()` 中现有的每个 agent 执行一次）调用
   `agent.ctx.tools.restrict({ deny })` 并保留 disposer；`agent/disposed` 时解除；
-- `deny` 是严格的（ADR 0016 Q2）：所有该 agent 的角色（#163）与暴露阶梯（#164）未放行的 Tower
-  工具名，因此被隐藏的工具不会出现在模型列表和提示词里；
+- `deny` 是严格的（ADR 0016 Q2）：所有该 preset 自己的 allow-list（`PRESET_ALLOWS`，#163 的 L0
+  契约）、该 agent 的角色（#163）与暴露阶梯（#164）未放行的 Tower 工具名，因此被隐藏的工具不会
+  出现在模型列表和提示词里；
+- preset 模块在调用 `restrict({ allow })` 之前先把同一张 allow-list 裁到
+  `ctx.tools.names(ctx).restrictable`。0.3.0 只要有一个名字不是可限制的继承工具就会抛错
+  （`skill` 已不存在），而修复前的策略吞掉了这个错误，子 agent 因此保留整套表面。被裁掉的名字
+  记入上限 8 条的台账并由 `tool-masks` doctor 行打印，掩码的尝试台账（上限 20 条）报告每次推导，
+  因此退役名字不会静默失效；
 - 每次 Tower 工具调用之后（与 phase 记忆重置同一时刻）重新推导掩码；模式切换后的下一个
   `agent/pre-step` 也会重新推导。步内变化可能让一步仍用旧掩码，这是 ADR 0016 接受的（Q1）；
 - 只做能力检测，不看版本（`typeof agent.ctx?.tools?.restrict === 'function'`），并且处处失败

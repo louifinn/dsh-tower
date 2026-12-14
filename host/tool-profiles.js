@@ -14,7 +14,7 @@
 // #163 Phases 3-4 already folded the five read-only views into `tower_inspect`
 // and the same-resource pairs into their canonical tools; Phase 5 completes the
 // role contract.
-import { PRESET_ALLOWS } from '../domain/exposure.js'
+import { PRESET_ALLOWS, narrowPresetAllow } from '../domain/exposure.js'
 
 /** The tower-worker preset's tool list (the table the preset applies, #164). */
 export const WORKER_ALLOW = PRESET_ALLOWS['tower-worker']
@@ -106,8 +106,9 @@ export function roleForAgent(agent) {
  * registry records, or — for a header the masthead never stamped — the
  * registry's own projection for the agent's scope.
  *
- * ADR 0016 (F188): on 0.3.0 a preset's standing scope cannot mask the agent it
- * composes, so the mask the agent's own scope carries is built from this id.
+ * ADR 0016 (F188): the preset's own `restrict({ allow })` can throw before it
+ * masks anything, so the mask the agent's own scope carries is derived from the
+ * same id — one contract, two places that enforce it.
  *
  * @param {any} agent
  * @param {any} [ctx] the host context, for the `agentPresets` projection
@@ -140,6 +141,65 @@ export function presetForAgent(agent, ctx) {
 export function presetToolAllow(preset) {
   if (typeof preset !== 'string' || preset === '') return null
   return Object.hasOwn(PRESET_ALLOWS, preset) ? PRESET_ALLOWS[preset] : null
+}
+
+/** The bounded record of allow-list names a preset had to drop (#F188). */
+const ALLOW_DROPS = []
+const ALLOW_DROP_LIMIT = 8
+
+/**
+ * Apply one preset's L0 allow-list to the calling scope (#F188, ADR 0016).
+ *
+ * `tools.restrict({ allow })` throws on 0.3.0 when any name is not a
+ * restrictable inherited tool, and the preset policy has always swallowed that
+ * throw — `skill` disappeared in 0.3.0, so every preset's mask silently became a
+ * no-op and a child kept the whole surface. The list is narrowed to
+ * `tools.names(scope).restrictable` first, and whatever had to be dropped is
+ * remembered here for `tower_inspect({ view: "doctor" })`.
+ *
+ * A host without `restrict` (0.2.x) is a no-op; a host without `names()` keeps
+ * the list unchanged, which is the pre-0.3.0 behaviour.
+ *
+ * @param {any} ctx the preset plugin's scoped context
+ * @param {string} preset
+ * @returns {{ applied: boolean, allow: string[], dropped: string[] }}
+ */
+export function applyPresetAllow(ctx, preset) {
+  /** @type {{ applied: boolean, allow: string[], dropped: string[] }} */
+  const result = { applied: false, allow: [], dropped: [] }
+  if (typeof ctx?.tools?.restrict !== 'function') return result
+  let restrictable = null
+  try {
+    if (typeof ctx.tools.names === 'function') restrictable = ctx.tools.names(ctx)?.restrictable ?? null
+  } catch {
+    // an unreadable registry leaves the list alone rather than guessing
+  }
+  const narrowed = narrowPresetAllow(preset, restrictable)
+  result.allow = narrowed.allow
+  result.dropped = narrowed.dropped
+  if (narrowed.dropped.length > 0) {
+    ALLOW_DROPS.push({ at: Date.now(), preset, dropped: [...narrowed.dropped] })
+    while (ALLOW_DROPS.length > ALLOW_DROP_LIMIT) ALLOW_DROPS.shift()
+  }
+  // An empty allow set would hide every tool: skipping keeps the older
+  // behaviour (the classification gate and the mask still restrict).
+  if (narrowed.allow.length === 0) return result
+  try {
+    ctx.tools.restrict({ allow: narrowed.allow })
+    result.applied = true
+  } catch {
+    // fail open: the protocol text and the agent-scope mask still apply
+  }
+  return result
+}
+
+/**
+ * The dropped allow-list names, newest last, for the doctor summary (#F188).
+ *
+ * @returns {{ at: number, preset: string, dropped: string[] }[]}
+ */
+export function presetAllowDrops() {
+  return ALLOW_DROPS.map((row) => ({ ...row, dropped: [...row.dropped] }))
 }
 
 /**

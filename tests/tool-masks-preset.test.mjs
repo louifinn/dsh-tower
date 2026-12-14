@@ -1,15 +1,23 @@
 // F188: a preset's allow-list is the #163 L0 contract, and on 0.3.0 the preset's
-// own standing scope cannot carry it to the agent it composes — a restriction
-// stored by a sibling plugin is invisible to the agent's scope, and the #164
-// ladder abstains for every preset agent by design. The mask the agent's own
-// scope does carry therefore derives the deny set from that allow-list too:
-// `deny = names − (allowList ∩ role contract ∩ ladder)`. These tests pin that
-// derivation, its fail-open fallback for a preset Tower does not ship, the
-// bounded attempt ledger, and the `tool-masks` doctor row it feeds.
+// own `restrict({ allow })` throws as soon as one name is not a restrictable
+// inherited tool (`skill` is gone) — the preset policy swallows the throw, so a
+// child kept the whole surface — and the #164 ladder abstains for every preset
+// agent by design. Two layers now enforce the same list: the preset narrows it
+// to what the host can restrict before calling `restrict` (pinned below), and
+// the mask on the agent's own scope derives `deny = names − (allowList ∩ role
+// contract ∩ ladder)`. These tests pin both layers, the cohort-consistent
+// surface they leave, the bounded ledgers, and the `tool-masks` doctor row.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ensureToolMasks, installToolMasks, toolMaskCheck } from '../host/tool-masks.js'
-import { presetForAgent, presetToolAllow, roleAllowsTool } from '../host/tool-profiles.js'
+import {
+  applyPresetAllow,
+  presetAllowDrops,
+  presetForAgent,
+  presetToolAllow,
+  roleAllowsTool,
+} from '../host/tool-profiles.js'
+import { narrowPresetAllow } from '../domain/exposure.js'
 
 /** The busy surface the host registers: every tower tool in the exposure table. */
 const NAMES = [
@@ -265,4 +273,109 @@ test('F188: installToolMasks keeps its injectable seams for a host without prese
   assert.deepEqual(sorted(agent.calls[0].filter.deny), ['tower_complete', 'tower_review'])
   assert.equal(masks.report().installed, true)
   masks.dispose()
+})
+
+test('F188: narrowPresetAllow drops the name the host cannot restrict and keeps the rest', () => {
+  // The 0.3.0 surface: `skill` is gone, so the survey list narrows to the eight
+  // names that still exist. Nothing else changes.
+  const { allow, dropped } = narrowPresetAllow('tower-survey', new Set(['read', 'glob', 'grep', 'tower_mission']))
+  assert.deepEqual(dropped, ['tower_inspect', 'tower_finding', 'tower_inbox', 'tower_complete', 'skill'])
+  assert.deepEqual(allow, ['read', 'glob', 'grep', 'tower_mission'])
+
+  // An array works too, and an unknown preset names nothing at all.
+  assert.deepEqual(narrowPresetAllow('tower-worker', ['read', 'pwsh']).allow, ['read', 'pwsh'])
+  assert.deepEqual(narrowPresetAllow('not-a-preset', ['read']), { allow: [], dropped: [] })
+})
+
+test('F188: narrowPresetAllow leaves a host that cannot enumerate alone (0.2.x)', () => {
+  // `names()` is a 0.3.0 API: without it the list must reach `restrict` exactly
+  // as before, `skill` included, or the pinned preset tests would change meaning.
+  const { allow, dropped } = narrowPresetAllow('tower-worker', null)
+  assert.deepEqual(allow, [...presetToolAllow('tower-worker')])
+  assert.deepEqual(dropped, [])
+})
+
+test('F188: the preset layer narrows before restrict() instead of losing the whole mask', () => {
+  const calls = []
+  const ctx = {
+    tools: {
+      names: () => ({ restrictable: new Set([...SURVEY_ALLOW, 'read', 'glob', 'grep']), known: new Set() }),
+      restrict(filter) {
+        calls.push(filter)
+        return () => {}
+      },
+    },
+  }
+  const result = applyPresetAllow(ctx, 'tower-survey')
+  // One call, with the names the host can actually restrict — `skill` is not in
+  // the list, so 0.3.0 no longer throws the whole mask away.
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].allow, ['read', 'glob', 'grep', ...SURVEY_ALLOW])
+  assert.deepEqual(result.dropped, ['skill'])
+  assert.equal(result.applied, true)
+  // The drop is remembered for the doctor row, bounded, newest last.
+  const rows = presetAllowDrops()
+  assert.equal(rows.at(-1).preset, 'tower-survey')
+  assert.deepEqual(rows.at(-1).dropped, ['skill'])
+})
+
+test('F188: the preset layer keeps the old call on a host without names() or restrict', () => {
+  // 0.2.x: no `names()`, so the full list goes through unchanged (the frozen
+  // preset tests pin `skill` in it); a host without `restrict` is a no-op.
+  const calls = []
+  const legacy = { tools: { restrict: (filter) => calls.push(filter) } }
+  const result = applyPresetAllow(legacy, 'tower-worker')
+  assert.deepEqual(calls[0].allow, [...presetToolAllow('tower-worker')])
+  assert.deepEqual(result.dropped, [])
+
+  const absent = applyPresetAllow({ tools: {} }, 'tower-worker')
+  assert.equal(absent.applied, false)
+  assert.deepEqual(absent.allow, [])
+})
+
+test('F188: an empty restrictable surface never installs a hide-everything mask', () => {
+  // `restrict({ allow: [] })` would hide every tool; a host that enumerates
+  // nothing gets no preset restriction at all, and the agent-scope mask (whose
+  // deny set is then total) is still the layer that hides the surface.
+  let calls = 0
+  const ctx = { tools: { names: () => ({ restrictable: new Set() }), restrict: () => { calls += 1 } } }
+  const result = applyPresetAllow(ctx, 'tower-survey')
+  assert.equal(calls, 0)
+  assert.equal(result.applied, false)
+  assert.equal(result.dropped.length, presetToolAllow('tower-survey').length)
+})
+
+test('F188: a preset whose allow-list names an unregistered tool still ends with only the role tools', async () => {
+  // The composition: the preset layer narrows `skill` away (no throw), and the
+  // agent-scope mask subtracts everything the narrowed list does not admit. The
+  // visible surface is the allow-list, not the registry.
+  const restrictable = new Set([...NAMES, 'read', 'glob', 'grep'])
+  const narrowed = narrowPresetAllow('tower-survey', restrictable)
+  assert.deepEqual(narrowed.dropped, ['skill'])
+  const agent = fakeAgent('survey-child', { preset: 'tower-survey' })
+  const { ctx, masks } = harness({ agents: [agent] })
+  await masks.ready
+  const deny = agent.calls[0].filter.deny
+  const visible = NAMES.filter((name) => !deny.includes(name))
+  const towerAllowed = narrowed.allow.filter((name) => NAMES.includes(name))
+  assert.deepEqual(sorted(visible), sorted(towerAllowed))
+  // Exactly the roles' own tools: no spawn, no merge, no review.
+  assert.equal(visible.includes('tower_spawn'), false)
+  assert.equal(visible.includes('tower_merge'), false)
+  assert.equal(visible.includes('tower_review'), false)
+  assert.equal(visible.includes('tower_complete'), true)
+  assert.equal(toolMaskCheck(ctx).status, 'pass')
+  masks.dispose()
+})
+
+test('F188: the doctor row names the allow-list names a preset had to drop', async () => {
+  // `applyPresetAllow` records the drop; the row carries it read-only.
+  const ctx = {
+    tools: { names: () => ({ restrictable: new Set(['read']) }), restrict: () => () => {} },
+  }
+  applyPresetAllow(ctx, 'tower-survey')
+  const row = toolMaskCheck({ get: () => undefined, on: () => () => {} })
+  assert.equal(row.status, 'pass')
+  assert.match(row.detail, /preset allow-lists dropped tower-survey → /)
+  assert.match(row.detail, /skill/)
 })
