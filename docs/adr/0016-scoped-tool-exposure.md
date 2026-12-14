@@ -269,3 +269,8 @@ for tower-worker and tower-survey-sandbox, the bounded restrict/event count (no 
 lifecycle disposal, a late refresh failure surfacing through the ledger and doctor row, and a real
 `@deepseek-ai/dsh-tools@0.3.0-rc.2` probe extended with the late undeclared fs names and a PTC-like
 root. The rc.2 packages remain a probe optional dependency; no host pin moved.
+
+## Addendum (2026-12-15): Q5 follow-up landed
+
+Q5's follow-up landed: the supported host pin moved to `0.3.0-rc.2` in 2.11.2 after the live
+verification on 0.3.x. The owner decisions above did not change.

@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- DSH `0.2.2-rc.5` (rc.1/rc.2 keep working through the legacy spawn contract); see
+- DSH `0.3.0-rc.2`+ (DSH 0.2.2-rc.1/0.2.2-rc.2 only use the legacy nested spawn contract); see
   [COMPATIBILITY.md](../../COMPATIBILITY.md) for the builds actually verified per release
 - Node.js 24.9+
 - Git (local worktrees; no network access is required)

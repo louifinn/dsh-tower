@@ -4,7 +4,7 @@
 
 ## 环境要求
 
-- DSH `0.2.2-rc.5`（rc.1/rc.2 仍通过旧 spawn 契约可用）；每个版本实际验证过的 host 构建见
+- DSH `0.3.0-rc.2`+（仅 DSH 0.2.2-rc.1/0.2.2-rc.2 使用旧的嵌套 spawn 契约）；每个版本实际验证过的 host 构建见
   [COMPATIBILITY.md](../../../COMPATIBILITY.md)
 - Node.js 24.9+
 - Git（本地 worktree；不需要网络访问）
