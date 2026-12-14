@@ -163,4 +163,6 @@ and the preset plugins govern there.
 
 Still open: the preset policies keep swallowing restriction errors on purpose (ADR 0009 fail-open), so
 a *different* future rejection — a name `names()` does not list, a host that rejects the filter shape —
-is again silent. The two ledgers are the signal that it happened, not a guarantee that it cannot.
+still fails open. It is no longer silent: `applyPresetAllow` records the throw in the bounded failure
+ledger and the `tool-masks` row names the preset and the reason. The two ledgers are what make a failure
+visible; they are not a guarantee that it cannot happen.
