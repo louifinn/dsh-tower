@@ -6,13 +6,20 @@
 //   - --apply backs both files up, edits the dependency and the release-age
 //     exclusion, calls pnpm once with `install --prefer-offline`, and verifies
 //     the installed package version;
-//   - a failing pnpm keeps the backups, leaves the edits in place, and reports
-//     exactly what changed and what was not verified;
+//   - a failing or refused pnpm restores the pre-run bytes of package.json,
+//     pnpm-workspace.yaml and pnpm-lock.yaml, keeps the backups, and reports
+//     exactly what was restored and what was not verified (#335);
 //   - #308: a broken lockfile is retried once with `--fix-lockfile`; if the
 //     retry then hits a release-age policy, the report names the offending
-//     package, prints the exact `minimumReleaseAgeExclude` line, adds it only
-//     for a foreign dependency, and prints the manual recovery instead of the
-//     script retry that would fail the same way;
+//     package and prints the exact `minimumReleaseAgeExclude` line as manual
+//     advice. A refused install is rolled back completely, so neither a
+//     foreign line nor a dsh-tower exclude is left written;
+//   - #335: a wrapped plain YAML exclude item is parsed and folded as a whole
+//     and appended on its last continuation line; already-present versions on
+//     a continuation line are detected; shapes that cannot be edited exactly
+//     are refused before any write;
+//   - #328: after pnpm exits 0 the installed manifest is polled for a bounded
+//     window before reporting a false verification failure;
 //   - every refusal path names the missing piece before anything is written;
 //   - an already-installed target is a no-op with exit 0 and needs no pnpm.
 import test from 'node:test'
@@ -45,6 +52,31 @@ const WORKSPACE = (exclude = 'dsh-tower@2.9.10 || 2.9.11', { key = true } = {}) 
     '',
   ].join('\n')
 
+// #335: the wrapped entry from the real 2.11.1 profile failure: one plain YAML
+// list item across three physical lines, plus two neighbours that must keep
+// their exact bytes (one with a trailing comment).
+const WRAPPED_WORKSPACE = [
+  'packages:',
+  '  - .',
+  '',
+  'nodeLinker: hoisted',
+  'autoInstallPeers: false',
+  'minimumReleaseAgeExclude:',
+  '  - dsh-context@0.86.0',
+  '  - dsh-tower@2.3.0 || 2.4.0 || 2.5.0 || 2.6.0 || 2.7.0 ||',
+  '    2.8.0 || 2.8.1 || 2.9.0 || 2.9.6 ||',
+  '    2.9.7 || 2.10.0 || 2.10.1 || 2.11.0',
+  '  - other-pkg@1.0.0 || 1.0.1 # keep this trailing comment',
+  '',
+].join('\n')
+
+const WRAPPED_WORKSPACE_AT_2_11_1 = WRAPPED_WORKSPACE.replace(
+  '    2.9.7 || 2.10.0 || 2.10.1 || 2.11.0\n',
+  '    2.9.7 || 2.10.0 || 2.10.1 || 2.11.0 || 2.11.1\n',
+)
+
+const LOCKFILE = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      dsh-tower:\n        specifier: 2.11.0\n        version: 2.11.0\n"
+
 /**
  * A throwaway profile plus a fake pnpm `.mjs` shim. The caller gets the paths
  * and the original bytes, so every case can compare what the script wrote.
@@ -62,8 +94,11 @@ function makeFixture(t, options = {}) {
   if (options.workspace !== false) {
     fs.writeFileSync(
       path.join(profile, 'pnpm-workspace.yaml'),
-      WORKSPACE(options.exclude, { key: options.workspaceKey !== false }),
+      options.workspaceText !== undefined ? options.workspaceText : WORKSPACE(options.exclude, { key: options.workspaceKey !== false }),
     )
+  }
+  if (options.lockfile !== undefined) {
+    fs.writeFileSync(path.join(profile, 'pnpm-lock.yaml'), options.lockfile)
   }
   if (options.installedVersion) {
     const installed = path.join(profile, 'node_modules', 'dsh-tower')
@@ -80,6 +115,7 @@ function makeFixture(t, options = {}) {
     [
       "import fs from 'node:fs'",
       "import path from 'node:path'",
+      "import { spawn } from 'node:child_process'",
       'const log = process.env.FAKE_PNPM_LOG',
       'const argv = process.argv.slice(2)',
       "if (log) fs.appendFileSync(log, JSON.stringify({ cwd: process.cwd(), argv }) + '\\n')",
@@ -115,15 +151,38 @@ function makeFixture(t, options = {}) {
       '  process.stderr.write(policyRefusal)',
       '  code = 1',
       '}',
+      'if (code !== 0 && process.env.FAKE_PNPM_MUTATE_LOCK_ON_FAIL) {',
+      "  fs.writeFileSync(path.join(process.cwd(), 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\\n# rewritten by the refused install\\n')",
+      '}',
       'if (code === 0) {',
       '  const write = process.env.FAKE_PNPM_WRITE_VERSION',
       '  if (write) {',
-      "    const target = path.join(process.cwd(), 'node_modules', 'dsh-tower')",
-      '    fs.mkdirSync(target, { recursive: true })',
-      "    fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({ name: 'dsh-tower', version: write }, null, 2) + '\\n')",
+      "    const delay = Number(process.env.FAKE_PNPM_WRITE_DELAY_MS ?? '0')",
+      '    if (delay > 0) {',
+      '      const child = spawn(process.execPath, [process.env.FAKE_PNPM_WRITER, process.cwd(), write, String(delay)], { detached: true, stdio: "ignore", windowsHide: true })',
+      '      child.unref()',
+      '    } else {',
+      "      const target = path.join(process.cwd(), 'node_modules', 'dsh-tower')",
+      '      fs.mkdirSync(target, { recursive: true })',
+      "      fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({ name: 'dsh-tower', version: write }, null, 2) + '\\n')",
+      '    }',
       '  }',
       '}',
       'process.exit(code)',
+      '',
+    ].join('\n'),
+  )
+  fs.writeFileSync(
+    path.join(root, 'delayed-write.mjs'),
+    [
+      "import fs from 'node:fs'",
+      "import path from 'node:path'",
+      'const [directory, version, delay] = process.argv.slice(2)',
+      'setTimeout(() => {',
+      "  const target = path.join(directory, 'node_modules', 'dsh-tower')",
+      '  fs.mkdirSync(target, { recursive: true })',
+      "  fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({ name: 'dsh-tower', version }, null, 2) + '\\n')",
+      '}, Number(delay))',
       '',
     ].join('\n'),
   )
@@ -132,12 +191,15 @@ function makeFixture(t, options = {}) {
     root,
     profile,
     shim,
+    writer: path.join(root, 'delayed-write.mjs'),
     log: path.join(root, 'pnpm-calls.log'),
     manifest: path.join(profile, 'package.json'),
     workspace: path.join(profile, 'pnpm-workspace.yaml'),
+    lockfile: path.join(profile, 'pnpm-lock.yaml'),
   }
   if (fs.existsSync(pack.manifest)) pack.manifestBytes = fs.readFileSync(pack.manifest)
   if (fs.existsSync(pack.workspace)) pack.workspaceBytes = fs.readFileSync(pack.workspace)
+  if (fs.existsSync(pack.lockfile)) pack.lockfileBytes = fs.readFileSync(pack.lockfile)
   return pack
 }
 
@@ -161,10 +223,10 @@ function withoutPnpm(fixture) {
   return env
 }
 
-function backupBytes(fixture) {
+function backupBytes(fixture, version = '2.9.13') {
   return {
-    manifest: fs.readFileSync(`${fixture.manifest}.bak-2.9.13`),
-    workspace: fs.readFileSync(`${fixture.workspace}.bak-2.9.13`),
+    manifest: fs.readFileSync(fixture.manifest + '.bak-' + version),
+    workspace: fs.readFileSync(fixture.workspace + '.bak-' + version),
   }
 }
 
@@ -268,28 +330,34 @@ test('a Windows .cmd pnpm shim in a path with spaces goes through cmd', { skip: 
   assert.match(result.stdout, /installed: node_modules\/dsh-tower\/package\.json version 2\.9\.13/)
 })
 
-test('a failing pnpm keeps the backups and the edits, and never claims success', (t) => {
+test('a failing pnpm restores the pre-run bytes, keeps the backups, and never claims success', (t) => {
   const fixture = makeFixture(t, { installedVersion: '2.9.12' })
   const result = run(
     ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
-    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_EXIT: '5' } },
+    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_EXIT: '5', FAKE_PNPM_MUTATE_LOCK_ON_FAIL: '1' } },
   )
 
   assert.notEqual(result.status, 0)
   const output = combined(result)
   assert.match(output, /pnpm install failed \(5\)/)
-  assert.match(output, /were NOT rolled back/)
+  assert.match(output, /restored to their pre-run state/)
+  assert.doesNotMatch(output, /were NOT rolled back/)
   assert.match(output, /not verified: node_modules\/dsh-tower\/package\.json/)
+  assert.match(output, /restored: package\.json \(/)
+  assert.match(output, /restored: pnpm-workspace\.yaml \(/)
   assert.match(output, /package\.json\.bak-2\.9\.13/)
   assert.match(output, /pnpm-workspace\.yaml\.bak-2\.9\.13/)
-  assert.match(output, /roll back: copy/)
+  assert.match(output, /retry: node scripts\/upgrade-profile\.mjs/)
 
-  // The edits stay (no silent rollback) and the backups still hold the old bytes.
-  assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.9.13')
-  assert.match(fs.readFileSync(fixture.workspace, 'utf8'), /\|\| 2\.9\.13/)
+  // Every file the run edited is back to its pre-run bytes, while the backups
+  // still hold those same pre-run bytes and the installed package is untouched.
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, 'package.json is byte-identical')
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, 'pnpm-workspace.yaml is byte-identical')
+  assert.equal(fs.existsSync(fixture.lockfile), false, 'no lockfile is invented or left behind')
   const backups = backupBytes(fixture)
   assert.equal(backups.manifest.equals(fixture.manifestBytes), true)
   assert.equal(backups.workspace.equals(fixture.workspaceBytes), true)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(fixture.profile, 'node_modules', 'dsh-tower', 'package.json'), 'utf8')).version, '2.9.12')
   assert.equal(calls(fixture).length, 1)
   assert.doesNotMatch(output, /expected tower_mode\.pluginVersion after reload/)
   assert.doesNotMatch(output, /upgrade-profile: applied/)
@@ -326,11 +394,20 @@ test('#308 a broken lockfile is retried once with --fix-lockfile and the upgrade
   assert.match(output, /upgrade-profile: applied dsh-tower@2\.9\.13/)
 })
 
-test('#308 a release-age refusal after the retry names the foreign package, adds its exclude line and prints the manual recovery', (t) => {
-  const fixture = makeFixture(t, { installedVersion: '2.9.12' })
+test('#308 a release-age refusal after the retry names the foreign package, prints its exclude line and rolls everything back', (t) => {
+  const fixture = makeFixture(t, {
+    installedVersion: '2.9.12',
+    lockfile: "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      dsh-tower:\n        specifier: 2.9.12\n        version: 2.9.12\n",
+  })
   const result = run(
     ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
-    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_FAIL: 'broken-policy' } },
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'broken-policy',
+        FAKE_PNPM_MUTATE_LOCK_ON_FAIL: '1',
+      },
+    },
   )
 
   assert.equal(result.status, 1)
@@ -342,28 +419,33 @@ test('#308 a release-age refusal after the retry names the foreign package, adds
     /offending package: billion-context@0\.1\.219 \(foreign dependency, not dsh-tower\)/,
     'the report must name the package and version that blocked the install',
   )
-  assert.match(output, /added this line under minimumReleaseAgeExclude in pnpm-workspace\.yaml \(printed, not silent\)/)
+  assert.match(output, /not written: the install was refused and the profile was restored/)
   assert.match(output, /^  - billion-context@0\.1\.219$/m, 'the exact exclude line is printed')
+  assert.doesNotMatch(output, /added this line under minimumReleaseAgeExclude/, 'nothing is left added on a refusal')
+  assert.match(output, /restored to their pre-run state/)
 
-  // The foreign exclusion is added, in the list, right after the last item, and
-  // the other entries keep their bytes.
-  const workspace = fs.readFileSync(fixture.workspace, 'utf8')
-  assert.match(workspace, /^  - billion-context@0\.1\.219$/m)
-  assert.match(workspace, /dsh-tower@2\.9\.10 \|\| 2\.9\.11 \|\| 2\.9\.13\n {2}- billion-context@0\.1\.219\n/)
-  assert.match(workspace, /^  - dsh-context@0\.86\.0$/m)
-  assert.equal(backupBytes(fixture).workspace.equals(fixture.workspaceBytes), true, 'the backup is still the pre-upgrade bytes')
+  // #335: all three profile files are byte-identical to their pre-run state.
+  // pnpm rewrote pnpm-lock.yaml before refusing; the script restores it too.
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, 'package.json is byte-identical')
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, 'pnpm-workspace.yaml is byte-identical')
+  assert.equal(fs.readFileSync(fixture.lockfile).equals(fixture.lockfileBytes), true, 'the rewritten lockfile is restored byte for byte')
+  assert.doesNotMatch(fs.readFileSync(fixture.lockfile, 'utf8'), /rewritten by the refused install/)
+  assert.doesNotMatch(fs.readFileSync(fixture.workspace, 'utf8'), /billion-context|2\.9\.13/)
+  assert.match(output, /restored: pnpm-lock\.yaml \(/)
+  const backups = backupBytes(fixture)
+  assert.equal(backups.manifest.equals(fixture.manifestBytes), true)
+  assert.equal(backups.workspace.equals(fixture.workspaceBytes), true)
 
-  // The advice is the manual recovery, never the script retry that would fail
-  // the same way.
-  assert.match(output, /manual recovery/)
-  assert.match(output, /pnpm install --prefer-offline --fix-lockfile/)
+  // The advice is the truthful manual recovery: add the printed line by hand,
+  // then re-run the script (which re-applies the pin and runs the install).
+  assert.match(output, /manual recovery \(add the exclude line\(s\) above by hand first\):/)
+  assert.match(output, /re-run the upgrade: node scripts\/upgrade-profile\.mjs --profile .* --version 2\.9\.13 --apply/)
   assert.match(output, /verify node_modules\/dsh-tower\/package\.json reports 2\.9\.13/)
-  assert.doesNotMatch(output, /retry: node scripts\/upgrade-profile\.mjs/)
   assert.doesNotMatch(output, /upgrade-profile: applied|expected tower_mode\.pluginVersion after reload/)
   assert.equal(calls(fixture).length, 2, 'the policy refusal is reported from the retry, not a third install')
 })
 
-test('#308 a policy exclusion appends to a foreign package entry and is not retried without a broken lockfile', (t) => {
+test('#308 foreign policy advice appends to the existing entry, and a refusal without a broken lockfile is not retried', (t) => {
   const fixture = makeFixture(t, { installedVersion: '2.9.12' })
   const result = run(
     ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
@@ -379,13 +461,18 @@ test('#308 a policy exclusion appends to a foreign package entry and is not retr
   assert.equal(result.status, 1)
   const output = combined(result)
   assert.match(output, /offending package: dsh-context@0\.86\.1 \(foreign dependency, not dsh-tower\)/)
+  assert.match(output, /not written: the install was refused and the profile was restored/)
   assert.match(output, /^  - dsh-context@0\.86\.0 \|\| 0\.86\.1$/m)
-  assert.match(fs.readFileSync(fixture.workspace, 'utf8'), /^  - dsh-context@0\.86\.0 \|\| 0\.86\.1$/m)
+  assert.doesNotMatch(output, /added this line under minimumReleaseAgeExclude/)
+  // The suggestion is printed only; byte-identical files are the acceptance.
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, 'the workspace stays at its pre-run bytes')
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, 'the manifest stays at its pre-run bytes')
+  assert.doesNotMatch(fs.readFileSync(fixture.workspace, 'utf8'), /0\.86\.1/, 'the foreign line is not left written')
   assert.equal(calls(fixture).length, 1, 'a policy refusal with an intact lockfile is not retried')
-  assert.match(output, /manual recovery/)
+  assert.match(output, /manual recovery \(add the exclude line\(s\) above by hand first\):/)
 })
 
-test('#308 the script never adds a release-age exclusion for dsh-tower itself', (t) => {
+test('#308 the script never leaves a release-age exclusion for dsh-tower itself on a refused install', (t) => {
   const fixture = makeFixture(t, { installedVersion: '2.9.12' })
   const result = run(
     ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
@@ -401,11 +488,270 @@ test('#308 the script never adds a release-age exclusion for dsh-tower itself', 
   assert.equal(result.status, 1)
   const output = combined(result)
   assert.match(output, /offending package: dsh-tower@2\.9\.14 \(the package this script upgrades, not a foreign dependency\)/)
-  assert.match(output, /not added: dsh-tower is the package this script upgrades/)
+  assert.match(output, /explicit decision: dsh-tower is the package this script upgrades; excluding it stays a manual policy decision\. Any exclude added for this run was rolled back/)
+  assert.doesNotMatch(output, /not added:/, 'the message must not claim the entry was never edited')
   assert.match(output, /^  - dsh-tower@2\.9\.10 \|\| 2\.9\.11 \|\| 2\.9\.13 \|\| 2\.9\.14$/m)
-  assert.doesNotMatch(fs.readFileSync(fixture.workspace, 'utf8'), /2\.9\.14/, 'dsh-tower is never excluded automatically')
-  assert.match(output, /manual recovery \(add the exclude line above first\)/)
+  // Neither the upgrade target nor the refused version is left in the profile.
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, 'the workspace is byte-identical to its pre-run state')
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, 'the manifest is byte-identical to its pre-run state')
+  assert.doesNotMatch(fs.readFileSync(fixture.workspace, 'utf8'), /2\.9\.13|2\.9\.14/, 'dsh-tower is not left excluded automatically')
+  assert.match(output, /manual recovery \(add the exclude line\(s\) above by hand first\):/)
   assert.equal(calls(fixture).length, 1)
+})
+
+test('#335 a three-line wrapped dsh-tower exclude is folded as a whole and appended to the last continuation line', (t) => {
+  const fixture = makeFixture(t, { workspaceText: WRAPPED_WORKSPACE, installedVersion: '2.11.0' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.11.1', '--apply', '--pnpm', fixture.shim],
+    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_WRITE_VERSION: '2.11.1' } },
+  )
+
+  assert.equal(result.status, 0, combined(result))
+  // Exact expected file text: only the last continuation line gains || 2.11.1.
+  assert.equal(fs.readFileSync(fixture.workspace, 'utf8'), WRAPPED_WORKSPACE_AT_2_11_1, 'workspace matches the exact expected text')
+  const physical = fs.readFileSync(fixture.workspace, 'utf8').split('\n')
+  assert.equal(physical[7], '  - dsh-tower@2.3.0 || 2.4.0 || 2.5.0 || 2.6.0 || 2.7.0 ||', 'first line keeps its bytes')
+  assert.equal(physical[8], '    2.8.0 || 2.8.1 || 2.9.0 || 2.9.6 ||', 'second line keeps its bytes')
+  assert.equal(physical[9], '    2.9.7 || 2.10.0 || 2.10.1 || 2.11.0 || 2.11.1', 'version appended on the third line')
+  assert.equal(physical[10], '  - other-pkg@1.0.0 || 1.0.1 # keep this trailing comment', 'the next item and its comment keep their bytes')
+  assert.doesNotMatch(fs.readFileSync(fixture.workspace, 'utf8'), /\|\|\s*\|\|/, 'no doubled separator')
+  assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.11.1')
+  assert.equal(backupBytes(fixture, '2.11.1').workspace.equals(fixture.workspaceBytes), true, 'the backup is the original bytes')
+  assert.match(result.stdout, /upgrade-profile: applied dsh-tower@2\.11\.1/)
+})
+
+test('#335 a wrapped exclude in a CRLF workspace keeps CRLF and every other byte', (t) => {
+  const crlf = WRAPPED_WORKSPACE.replace(/\n/g, '\r\n')
+  const expected = WRAPPED_WORKSPACE_AT_2_11_1.replace(/\n/g, '\r\n')
+  const fixture = makeFixture(t, { workspaceText: crlf, installedVersion: '2.11.0' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.11.1', '--apply', '--pnpm', fixture.shim],
+    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_WRITE_VERSION: '2.11.1' } },
+  )
+
+  assert.equal(result.status, 0, combined(result))
+  assert.equal(fs.readFileSync(fixture.workspace, 'utf8'), expected, 'CRLF workspace matches the exact expected text')
+  assert.equal(backupBytes(fixture, '2.11.1').workspace.equals(fixture.workspaceBytes), true)
+})
+
+test('#335 quoted single-line excludes and trailing comments keep working', (t) => {
+  const workspace = [
+    'packages:',
+    '  - .',
+    '',
+    'minimumReleaseAgeExclude:',
+    '  - dsh-context@0.86.0',
+    '  - "dsh-tower@2.3.0 || 2.11.0" # keep this comment',
+    '',
+  ].join('\n')
+  const expected = workspace.replace(
+    '  - "dsh-tower@2.3.0 || 2.11.0" # keep this comment',
+    '  - "dsh-tower@2.3.0 || 2.11.0 || 2.11.1" # keep this comment',
+  )
+  const fixture = makeFixture(t, { workspaceText: workspace, installedVersion: '2.11.0' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.11.1', '--apply', '--pnpm', fixture.shim],
+    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_WRITE_VERSION: '2.11.1' } },
+  )
+
+  assert.equal(result.status, 0, combined(result))
+  assert.equal(fs.readFileSync(fixture.workspace, 'utf8'), expected, 'quotes, comment and surrounding bytes are kept')
+  assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.11.1')
+})
+
+test('#335 a target already present on the third continuation line is detected and left untouched', (t) => {
+  const workspace = [
+    'packages:',
+    '  - .',
+    '',
+    'minimumReleaseAgeExclude:',
+    '  - dsh-tower@2.3.0 || 2.7.0 ||',
+    '    2.8.0 || 2.9.6 ||',
+    '    2.9.7 || 2.11.0 || 2.11.1',
+    '',
+  ].join('\n')
+  const fixture = makeFixture(t, { workspaceText: workspace, installedVersion: '2.11.0' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.11.1', '--apply', '--pnpm', fixture.shim],
+    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_WRITE_VERSION: '2.11.1' } },
+  )
+
+  assert.equal(result.status, 0, combined(result))
+  assert.match(result.stdout, /already contains \|\| 2\.11\.1 \(unchanged\)/, 'the plan reports the target as already excluded')
+  const after = fs.readFileSync(fixture.workspace, 'utf8')
+  assert.equal(after, workspace, 'the wrapped workspace is byte-identical: nothing appended')
+  assert.equal((after.match(/2\.11\.1/g) ?? []).length, 1, '2.11.1 appears exactly once')
+  assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.11.1')
+  assert.equal(calls(fixture).length, 1, 'the install still runs to move node_modules')
+})
+
+test('#335 refuses wrapped dsh-tower shapes it cannot edit exactly, before any write', (t) => {
+  const shapes = [
+    ['multi-line double-quoted', ['  - "dsh-tower@2.9.10 ||', '    2.9.11"']],
+    ['multi-line single-quoted', ["  - 'dsh-tower@2.9.10 ||", "    2.9.11'"]],
+    ['comment inside a multi-line value', ['  - dsh-tower@2.9.10 || # keep in sync', '    2.9.11']],
+    ['blank line inside a multi-line value', ['  - dsh-tower@2.9.10 ||', '', '    2.9.11']],
+  ]
+  for (const [label, excludeLines] of shapes) {
+    const workspace = ['packages:', '  - .', '', 'minimumReleaseAgeExclude:', ...excludeLines, '  - dsh-context@0.86.0', ''].join('\n')
+    const fixture = makeFixture(t, { workspaceText: workspace })
+    const result = run(['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim], {
+      env: { FAKE_PNPM_LOG: fixture.log },
+    })
+
+    assert.equal(result.status, 1, label + ': ' + combined(result))
+    assert.match(combined(result), /cannot safely edit the dsh-tower minimumReleaseAgeExclude entry/, label + ': the refusal names the unsupported shape')
+    assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, label + ': package.json is untouched')
+    assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, label + ': pnpm-workspace.yaml is untouched')
+    assert.equal(fs.existsSync(fixture.manifest + '.bak-2.9.13'), false, label + ': the refusal happens before backups or writes')
+    assert.deepEqual(calls(fixture), [], label + ': pnpm never ran')
+  }
+})
+
+test('#335 a refused install on a wrapped profile restores package.json, pnpm-workspace.yaml and pnpm-lock.yaml byte-for-byte', (t) => {
+  const fixture = makeFixture(t, { workspaceText: WRAPPED_WORKSPACE, dependency: '2.11.0', installedVersion: '2.11.0', lockfile: LOCKFILE })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.11.1', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'policy',
+        FAKE_PNPM_POLICY: 'dsh-tower@2.11.1',
+        FAKE_PNPM_MUTATE_LOCK_ON_FAIL: '1',
+      },
+    },
+  )
+
+  assert.equal(result.status, 1, combined(result))
+  const output = combined(result)
+  assert.match(output, /pnpm install failed \(1\)/)
+  assert.match(output, /restored to their pre-run state/)
+  assert.match(output, /restored: package\.json \(/)
+  assert.match(output, /restored: pnpm-workspace\.yaml \(/)
+  assert.match(output, /restored: pnpm-lock\.yaml \(/)
+  assert.match(output, /offending package: dsh-tower@2\.11\.1 \(the package this script upgrades, not a foreign dependency\)/)
+  assert.match(output, /explicit decision: dsh-tower is the package this script upgrades; excluding it stays a manual policy decision\. Any exclude added for this run was rolled back/)
+  assert.match(output, /rolled back/)
+  assert.doesNotMatch(output, /not added:/, 'no not-added claim after the entry was tentatively edited')
+  assert.match(output, /^    2\.9\.7 \|\| 2\.10\.0 \|\| 2\.10\.1 \|\| 2\.11\.0 \|\| 2\.11\.1$/m, 'the advice shows the complete folded manual line')
+  assert.match(output, /manual recovery \(add the exclude line\(s\) above by hand first\):/)
+  assert.match(output, /re-run the upgrade: node scripts\/upgrade-profile\.mjs --profile .* --version 2\.11\.1 --apply/)
+
+  // The red proof for #335: all three files are byte-identical to pre-run, and
+  // package.json is not ahead of node_modules or the lockfile.
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, 'package.json is byte-identical')
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, 'pnpm-workspace.yaml is byte-identical')
+  assert.equal(fs.readFileSync(fixture.lockfile).equals(fixture.lockfileBytes), true, 'pnpm-lock.yaml is byte-identical')
+  assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.11.0')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(fixture.profile, 'node_modules', 'dsh-tower', 'package.json'), 'utf8')).version, '2.11.0')
+  assert.match(fs.readFileSync(fixture.lockfile, 'utf8'), /version: 2\.11\.0/)
+  assert.doesNotMatch(fs.readFileSync(fixture.workspace, 'utf8'), /2\.11\.1/, 'no exclusion for the target is left behind')
+  const backups = backupBytes(fixture, '2.11.1')
+  assert.equal(backups.manifest.equals(fixture.manifestBytes), true)
+  assert.equal(backups.workspace.equals(fixture.workspaceBytes), true)
+  assert.equal(calls(fixture).length, 1)
+  assert.doesNotMatch(output, /upgrade-profile: applied|expected tower_mode\.pluginVersion after reload/)
+})
+
+test('#335 foreign policy advice on a wrapped entry appends || version to its last continuation line', (t) => {
+  const workspace = [
+    'packages:',
+    '  - .',
+    '',
+    'minimumReleaseAgeExclude:',
+    '  - dsh-context@0.86.0 || 0.86.1 ||',
+    '    0.86.2 || 0.86.3',
+    '  - dsh-tower@2.9.10 || 2.9.11 # pinned',
+    '',
+  ].join('\n')
+  const fixture = makeFixture(t, { workspaceText: workspace, installedVersion: '2.9.12' })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_FAIL: 'policy',
+        FAKE_PNPM_POLICY: 'dsh-context@0.86.4',
+      },
+    },
+  )
+
+  assert.equal(result.status, 1, combined(result))
+  const output = combined(result)
+  assert.match(output, /offending package: dsh-context@0\.86\.4 \(foreign dependency, not dsh-tower\)/)
+  assert.match(output, /not written: the install was refused and the profile was restored/)
+  const advice = ['  - dsh-context@0.86.0 || 0.86.1 ||', '    0.86.2 || 0.86.3 || 0.86.4'].join('\n')
+  assert.ok(output.includes(advice), 'the printed advice is the whole wrapped item with the version on its last line')
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, 'the advice is printed only; the workspace is byte-identical')
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true)
+  assert.doesNotMatch(output, /added this line under minimumReleaseAgeExclude/)
+})
+
+test('#328 a bounded verify retry waits for the installed manifest to appear after pnpm exits', (t) => {
+  const fixture = makeFixture(t, { installedVersion: '2.9.12' })
+  const started = Date.now()
+  const result = run(
+    ['--profile', fixture.profile, '--version', '2.9.13', '--apply', '--pnpm', fixture.shim],
+    {
+      env: {
+        FAKE_PNPM_LOG: fixture.log,
+        FAKE_PNPM_WRITE_VERSION: '2.9.13',
+        FAKE_PNPM_WRITE_DELAY_MS: '400',
+        FAKE_PNPM_WRITER: fixture.writer,
+      },
+    },
+  )
+  const elapsed = Date.now() - started
+  const output = combined(result)
+
+  assert.equal(result.status, 0, output)
+  assert.match(output, /upgrade-profile: applied dsh-tower@2\.9\.13/)
+  assert.match(output, /installed: node_modules\/dsh-tower\/package\.json version 2\.9\.13/)
+  assert.doesNotMatch(output, /not verified|did not verify|reports nothing/)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(fixture.profile, 'node_modules', 'dsh-tower', 'package.json'), 'utf8')).version, '2.9.13')
+  assert.equal(JSON.parse(fs.readFileSync(fixture.manifest, 'utf8')).dependencies['dsh-tower'], '2.9.13')
+  assert.ok(elapsed >= 300, 'the delayed write landed after pnpm exited (elapsed ' + elapsed + 'ms)')
+  assert.ok(elapsed < 9000, 'the wait is bounded (elapsed ' + elapsed + 'ms)')
+  assert.equal(calls(fixture).length, 1)
+})
+
+test('#328 a missing or wrong installed manifest still fails after the bounded wait and rolls back', (t) => {
+  // The fake pnpm exits 0 without writing any installed manifest.
+  const missingFixture = makeFixture(t)
+  let started = Date.now()
+  const missing = run(
+    ['--profile', missingFixture.profile, '--version', '2.9.13', '--apply', '--pnpm', missingFixture.shim],
+    { env: { FAKE_PNPM_LOG: missingFixture.log } },
+  )
+  const missingElapsed = Date.now() - started
+  let output = combined(missing)
+  assert.equal(missing.status, 1, output)
+  assert.match(output, /pnpm install finished, but after waiting up to 3s node_modules\/dsh-tower\/package\.json reports nothing, expected 2\.9\.13/)
+  assert.match(output, /restored to their pre-run state/)
+  assert.equal(fs.readFileSync(missingFixture.manifest).equals(missingFixture.manifestBytes), true, 'package.json is restored')
+  assert.equal(fs.readFileSync(missingFixture.workspace).equals(missingFixture.workspaceBytes), true, 'pnpm-workspace.yaml is restored')
+  assert.ok(missingElapsed >= 2500, 'the missing manifest was polled for the bounded window (' + missingElapsed + 'ms)')
+  assert.ok(missingElapsed < 9000, 'the missing-manifest wait is bounded (' + missingElapsed + 'ms)')
+  assert.doesNotMatch(output, /upgrade-profile: applied/)
+
+  // A stale manifest with the old version is still a wrong version: fail.
+  const wrongFixture = makeFixture(t, { installedVersion: '2.9.12' })
+  started = Date.now()
+  const wrong = run(
+    ['--profile', wrongFixture.profile, '--version', '2.9.13', '--apply', '--pnpm', wrongFixture.shim],
+    { env: { FAKE_PNPM_LOG: wrongFixture.log } },
+  )
+  const wrongElapsed = Date.now() - started
+  output = combined(wrong)
+  assert.equal(wrong.status, 1, output)
+  assert.match(output, /after waiting up to 3s node_modules\/dsh-tower\/package\.json reports 2\.9\.12, expected 2\.9\.13/)
+  assert.equal(fs.readFileSync(wrongFixture.manifest).equals(wrongFixture.manifestBytes), true, 'package.json is restored on a wrong version too')
+  assert.equal(fs.readFileSync(wrongFixture.workspace).equals(wrongFixture.workspaceBytes), true, 'pnpm-workspace.yaml is restored on a wrong version too')
+  assert.ok(wrongElapsed >= 2500, 'the wrong manifest was polled for the bounded window (' + wrongElapsed + 'ms)')
+  assert.ok(wrongElapsed < 9000, 'the wrong-manifest wait is bounded (' + wrongElapsed + 'ms)')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(wrongFixture.profile, 'node_modules', 'dsh-tower', 'package.json'), 'utf8')).version, '2.9.12')
+  assert.equal(calls(wrongFixture).length, 1)
+  assert.doesNotMatch(output, /upgrade-profile: applied/)
 })
 
 test('an existing backup is kept instead of overwritten', (t) => {

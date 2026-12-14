@@ -37,22 +37,31 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
    and the exact edits without writing a byte. `--apply` copies `package.json` to
    `package.json.bak-<version>` and `pnpm-workspace.yaml` to `pnpm-workspace.yaml.bak-<version>`, sets
    the `dsh-tower` dependency to `<version>`, appends `|| <version>` to the `dsh-tower@…` entry under
-   `minimumReleaseAgeExclude`, and runs `pnpm install --prefer-offline` in the profile. The script needs
-   Node.js only (`pnpm` must be on `PATH`); it never reloads the running Host or starts a server. Releases
-   from 2.9.13 on ship the script inside the package, so later upgrades can run
-   `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs` as well.
+   `minimumReleaseAgeExclude`, and runs `pnpm install --prefer-offline` in the profile. A wrapped plain
+   YAML exclude item is folded across its continuation lines and the version is appended to its last
+   line; shapes the script cannot edit exactly are refused before writing. After the install the script
+   polls `node_modules/dsh-tower/package.json` for up to about 3 seconds for the expected version before
+   reporting a verification failure. The script needs Node.js only (`pnpm` must be on `PATH`); it never
+   reloads the running Host or starts a server. Releases from 2.9.13 on ship the script inside the
+   package, so later upgrades can run `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`
+   as well.
 
-   When a foreign dependency has drifted, the install can fail on a stale lockfile
+   If anything fails after the edits were written (a refused install, a policy block, or a version that
+   is still missing or wrong after the bounded wait), the profile is restored byte-for-byte:
+   `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml` return to their pre-run bytes (or the
+   lockfile is removed if pnpm created it), and the backups stay in the profile. When a foreign
+   dependency has drifted, the install can fail on a stale lockfile
    (`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`,
    `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`); the script replays the install once with
    `--fix-lockfile`. If pnpm then refuses a version under the profile's release-age policy
    (`minimumReleaseAge`), the report names the offending `package@version` and prints the exact
-   line for `minimumReleaseAgeExclude` in `<profile-dir>/pnpm-workspace.yaml`. A foreign
-   dependency's line is added and printed; the script never adds an exclusion for `dsh-tower`
-   itself. In that case follow the printed manual recovery instead of re-running the script:
+   line for `minimumReleaseAgeExclude` in `<profile-dir>/pnpm-workspace.yaml`. Nothing is left added on
+   a refused install: a foreign dependency's line is printed for manual addition, and `dsh-tower` stays
+   an explicit policy decision (the script never leaves a `dsh-tower` exclude it added by the run).
+   Add the printed line(s) by hand only if the profile policy allows them, then re-run the upgrade:
 
    ```bash
-   pnpm install --prefer-offline --fix-lockfile   # in <profile-dir>
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
    node -p "require('./node_modules/dsh-tower/package.json').version"   # must print <version>
    ```
 3. Restart DSH, then check `tower_mode`: `pluginVersion` reports `<version>` and `allowAgentControl` is

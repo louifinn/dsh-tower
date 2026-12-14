@@ -38,20 +38,28 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
    不写任何字节。`--apply` 会把 `package.json` 复制为 `package.json.bak-<version>`、把
    `pnpm-workspace.yaml` 复制为 `pnpm-workspace.yaml.bak-<version>`，把 `dsh-tower` 依赖改为
    `<version>`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| <version>`，然后
-   在 profile 内运行 `pnpm install --prefer-offline`。脚本只需要 Node.js（`pnpm` 需在 `PATH`
-   上），不会重载运行中的 Host，也不会启动服务。从 2.9.13 起安装包自带该脚本，之后的升级也可以
-   直接运行 `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`。
+   在 profile 内运行 `pnpm install --prefer-offline`。折行的普通 YAML 排除项会按完整折叠值解析，
+   `<version>` 追加在最后一条续行上；脚本无法精确编辑的形状会在写入前被拒绝。安装成功后，脚本会在
+   约 3 秒的有限窗口内轮询 `node_modules/dsh-tower/package.json` 直到出现期望版本，避免把延迟写入
+   误报为校验失败。脚本只需要 Node.js（`pnpm` 需在 `PATH` 上），不会重载运行中的 Host，也不会启动
+   服务。从 2.9.13 起安装包自带该脚本，之后的升级也可以直接运行
+   `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`。
 
-   当非 Tower 依赖发生漂移时，安装可能因 lockfile 过期而失败
+   如果编辑写入后任一步失败（安装被拒绝、策略阻止，或在有限等待后版本仍然缺失或错误），脚本会把
+   profile 恢复为运行前的字节：`package.json`、`pnpm-workspace.yaml` 与 `pnpm-lock.yaml` 都还原
+   为运行前内容（若 lockfile 是 pnpm 在本次运行中新建的则删除），备份文件保留在 profile 中。当非
+   Tower 依赖发生漂移时，安装可能因 lockfile 过期而失败
    （`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`，
    `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`）；脚本会用 `--fix-lockfile` 重试一次安装。
-   如果 pnpm 随后以 profile 的发布年龄策略（`minimumReleaseAge`）拒绝某个版本，报告会指出
-   违规的 `package@version`，并打印要加入 `<profile-dir>/pnpm-workspace.yaml` 的
-   `minimumReleaseAgeExclude` 精确行。外来依赖的这一行会被加入并打印；脚本不会为
-   `dsh-tower` 自身添加排除项。此时请按打印的手动恢复步骤操作，而不是再次运行脚本：
+   如果 pnpm 随后以 profile 的发布年龄策略（`minimumReleaseAge`）拒绝某个版本，报告会指出违规的
+   `package@version`，并打印要加入 `<profile-dir>/pnpm-workspace.yaml` 的
+   `minimumReleaseAgeExclude` 精确行。被拒绝的安装不会留下任何新增排除项：外来依赖的这一行只作为
+   手动操作打印；`dsh-tower` 自身是否排除始终是显式策略决定（脚本不会留下本次运行添加的
+   `dsh-tower` 排除项）。只有确认 profile 策略允许后，才手动把打印的行加入
+   `minimumReleaseAgeExclude`，然后重新运行升级：
 
    ```bash
-   pnpm install --prefer-offline --fix-lockfile   # 在 <profile-dir> 中
+   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
    node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 <version>
    ```
 3. 重启 DSH，然后用 `tower_mode` 检查：`pluginVersion` 应为 `<version>`，`allowAgentControl`
