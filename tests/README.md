@@ -189,9 +189,10 @@ the preset's own allow list (`host/tool-masks.js`), so the shipped lists apply a
 `0.2.2-rc.5` nothing changes: the host cannot enumerate names, the list is passed unchanged and the
 `{ when }` condition still decides exposure step by step. Doctor gains the read-only `tool-masks` row
 that reports the last derivation and any preset `restrict()` that failed to install. The pins in
-`scripts/mount-smoke/host.json`, `scripts/support.json` and the CI matrix stay at `0.2.2-rc.5`: the
-0.3.x fix is not live-verified yet (#329). The EN and ZH migration notes state the no-migration
-patch, the behaviour change, the new doctor row and the unchanged verified floor.
+`scripts/mount-smoke/host.json`, `scripts/support.json` and the CI matrix stayed at `0.2.2-rc.5`
+when 2.11.1 shipped; the 0.3.x fix was not yet live-verified (#329). They have since moved to
+`0.3.0-rc.2`. The EN and ZH migration notes state the no-migration patch, the behaviour change,
+the new doctor row and the unchanged verified floor.
 
 The checks this block records are the ones the tree can prove, named by pattern rather than by the
 run's own figures: every `tests/*.test.mjs` file for the offline suite (through
@@ -214,8 +215,9 @@ keeps the registration and installs the same role × phase decision as one
 plugin loads and on `agent/created`, lifted on `agent/disposed`, re-derived after a tower tool call
 and on the next `agent/pre-step` after a mode toggle. The deny set is strict, the capability is
 detected rather than version-checked, an empty mask installs nothing and every failure leaves the
-surface open (#329, ADR 0016). The supported pin is unchanged: on `0.2.2-rc.5` the `{ when }`
-condition still decides exposure step by step. The release also ships the mount-probe fix that
+surface open (#329, ADR 0016). At 2.11.0 the supported pin was unchanged: on `0.2.2-rc.5` the
+`{ when }` condition still decides exposure step by step; it has since moved to `0.3.0-rc.2`. The
+release also ships the mount-probe fix that
 landed on `main` after 2.10.0: the probe reads `tools.getAll()` when the host has no root
 `schemas()`, so `npm run smoke:mount` reports the real surface on 0.3.0-rc.1 instead of a false
 failure (PR #330). The EN and ZH migration notes state that this is a patch release requiring no
@@ -803,7 +805,7 @@ $env:DSH_HOME=(New-Item -ItemType Directory "$env:TEMP\dsh-live-$(Get-Random)").
 # The tokenized URL printed by the isolated server in step 3:
 $env:DSH_TEST_URL='http://127.0.0.1:59001/?token=<token printed at boot>'
 # Optional: the host build under test, named on the first output line:
-$env:DSH_HOST_VERSION='0.2.2-rc.5'
+$env:DSH_HOST_VERSION='0.3.0-rc.2'
 # Optional: the writable documents directory used to seed the first-use
 # Workspace (absolute). Defaults to <DSH_HOME>/documents.
 $env:DSH_LIVE_DOCUMENTS_DIR="$env:DSH_HOME\documents"
@@ -814,11 +816,11 @@ npm run test:live -- --script command   # the /tower command acceptance
 npm run test:live -- --list             # the selectable scripts
 ```
 
-`DSH_HOME` must exist and resolve under `os.tmpdir()`. The guard refuses the operator's real `DSH_HOME` and any profile under `$DSH_HOME/profiles`; the error names `npm run test:live`. The first line of live output names the resolved home and host version, for example `live: DSH_HOME=/tmp/dsh-live-abc host=0.2.2-rc.5`.
+`DSH_HOME` must exist and resolve under `os.tmpdir()`. The guard refuses the operator's real `DSH_HOME` and any profile under `$DSH_HOME/profiles`; the error names `npm run test:live`. The first line of live output names the resolved home and host version, for example `live: DSH_HOME=/tmp/dsh-live-abc host=0.3.0-rc.2`.
 
 Browsers come from Playwright by default; set `DSH_TEST_CHROME` to force a specific executable. The individual scripts still run with `node tests/live/<name>.cjs` once the same environment is exported.
 
-The browser run is **nightly-only** in CI: `.github/workflows/test.yml` schedules it against a pinned host matrix (`live (0.2.2-rc.5)`) and keeps only `npm run test:live -- --check` on push (no browser). The `nightly` script is the CI orchestrator that provisions the throwaway profile, boots the server, and runs `boot-smoke`.
+The browser run is **nightly-only** in CI: `.github/workflows/test.yml` schedules it against a pinned host matrix (`live (0.3.0-rc.2)`) and keeps only `npm run test:live -- --check` on push (no browser). The `nightly` script is the CI orchestrator that provisions the throwaway profile, boots the server, and runs `boot-smoke`.
 
 `nightly` also seeds a default Workspace for a first-use CI runner (#47). An Ubuntu runner has no xdg Documents directory, so `@deepseek-ai/dsh-api-workspace-controller` cannot resolve its first-use workspace: the Web shell parks on the Preview Notice / "Choose workspace" state and the composer never renders (a Windows machine resolves Documents, which is why this was CI-only). The orchestrator creates a writable documents directory — `DSH_LIVE_DOCUMENTS_DIR` when set (must be absolute), otherwise `<DSH_HOME>/documents` — and writes a loader overlay at `<DSH_HOME>/workspace-override.patch.yml`:
 

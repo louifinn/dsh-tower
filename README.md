@@ -62,10 +62,10 @@ Tower 模式会拒绝 Team/Workflow/Ralph/普通 subagent 工具并清除 plan m
 
 ## 环境要求
 
-- DeepSeek Harness `0.2.2-rc.5`（已验证的 host 构建见 [COMPATIBILITY.md](COMPATIBILITY.md)）
-- DeepSeek Harness `0.3.x`（探测用 host，尚未 pin）：该版本忽略第二个 `{ when }` 参数，暴露改为
-  每个 agent 一个 `tools.restrict({ deny })` 掩码（ADR 0016），按能力检测、失败开放；0.3.0-rc.1
-  上的 mount 装载 18/18 个 Tower 工具、3 个 skill、4 个 preset、`/tower` 与 1 个 bundle 行
+- DeepSeek Harness `0.3.0-rc.2`（已验证的 host 构建见 [COMPATIBILITY.md](COMPATIBILITY.md)）
+- 在 `0.3.x` host 上，第二个 `{ when }` 参数被忽略，暴露改为每个 agent 一个
+  `tools.restrict({ deny })` 掩码（ADR 0016），按能力检测、失败开放；0.3.0-rc.2 上的 mount
+  装载 18/18 个 Tower 工具、3 个 skill、4 个 preset、`/tower` 与 1 个 bundle 行
 - Node.js 24.9+
 - Git（worktree 在本地创建，不需要联网）
 

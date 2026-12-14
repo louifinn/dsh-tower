@@ -79,9 +79,10 @@ unchanged and installs the same decision as one mask per live agent instead
   or a throwing `restrict` leaves that agent on the unconditional surface. No config key and no
   schema change.
 
-The supported pin stays `0.2.2-rc.5` (ADR 0016 Q5). On that host the `{ when }` ladder is the gate,
-and a mask installs only where the scoped `restrict` API is present and accepts the deny list. A
-0.3.0-rc.1 mount loads 18 of 18 tower tools, 3 skills, 4 presets, `/tower`, and 1 bundle row.
+The supported pin is `0.3.0-rc.2` (ADR 0016 Q5): on 0.3.x hosts the masks hide tools per agent. On
+`0.2.2-rc.5` hosts the `{ when }` ladder remains the gate, the host registry cannot enumerate
+names, and a mask installs only where the scoped `restrict` API is present and accepts the deny
+list. A 0.3.0-rc.2 mount loads 18 of 18 tower tools, 3 skills, 4 presets, `/tower`, and 1 bundle row.
 
 ## Default-off subsystems
 
