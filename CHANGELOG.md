@@ -4,6 +4,68 @@
 
 ## 未发布（Unreleased）
 
+## 2.11.2（2026-12-15）
+
+### 新增
+
+- **评审卡片逐条渲染结构化 findings（#326、F183）**：`tower_review` 的卡片此前只渲染旧式字符串
+  findings，2.10.0 起评审的 `findings` 是结构化数组（`{id, severity, file?, line?, requirement,
+  status, note?}`），在卡片上什么都不显示。现在每条可用的 finding 渲染为一行
+  `<id> [<severity>/<status>] <file>:<line> — <requirement>`，有 note 时追加 `· note: …`（截 60
+  字符）；`open` 用告警行，`fixed`/`wontfix` 用普通行；缺 `line` 退化为 `file`，缺 `file` 省略位置；
+  缺一侧字段时用 `?` 占位，非对象以及 id 与 requirement 都没有的条目跳过，畸形输入绝不抛错。严重度与状态经新增的
+  本地化枚举标签（中文 `待修复/已修复/不修复`），目录新增 8 个键（160 → 168，en/zh 对称）；旧式字符串
+  分支逐字节保持原行为。`client.cards.js` 在 400 行上限内靠压缩既有状态推送腾出空间，逻辑总量
+  2,399 / 2,420（ADR 0011 的 2026-12-14 修订，不动上限）。同时把几处「five read-only views」的陈旧
+  注释改为六视图（status、roster、diff、preflight、findings、doctor）（F183）。
+
+### 变更
+
+- **支持的宿主 pin 移到 DSH `0.3.0-rc.2`（#329、ADR 0016 Q5）**：`scripts/support.json`、
+  `scripts/mount-smoke/host.json`、CI 的 `live` matrix、`DENY_INVENTORY_REVIEWED_PIN`（由
+  `deny:generate` 重生成的清单头记录新 pin）与 `COMPATIBILITY.md` 最新行一起移动到 `0.3.0-rc.2`；
+  `0.2.2-rc.5` 仍是更旧的已验证行。拒绝清单的 owner 枚举构建仍是 `0.2.2-rc.1`（各 owner 例外不动），
+  本版没有新增配置键，也没有 schema 或状态迁移。
+
+### 修复
+
+- **0.3.0-rc.2 上 preset 掩码把宿主自带的原生工具一并藏掉（#336）**：0.3.0-rc.2 的 `dsh-tool-fs` 等把
+  `read`/`apply_patch`/`read_image` 等注册进工具表，而 Tower 的 `deny` 只取自己已声明名字的补集，首套
+  掩码因此为空、不再安装 `restrict`，preset 子代理失去 `read`、`glob`、`grep`、`pwsh`、`write`、`edit`。
+  现在按 `getAll()`（根与按 scope 的读取）与 `names()`（`known` 与 `restrictable`）的并集求「已提供」，再减去 preset 自己声明的名字
+  与保留名 `run_code` 得到 `deny`——PTC root 只暴露 `run_code` 时 `names()` 仍保证 `deny` 非空。进入 deny 模式（即便初始 `deny` 集合为空）即在 preset 作用域的
+  ctx 上订阅 `tools/change`（随插件 `ctx.effect` 释放），迟到的未声明名字以增量
+  `restrict({ deny: [...] })` 补上；增量先记账、抛错回滚，preset 策略继续 fail-open 并写入上限台账。
+  `{ when }` 条件仍照常传，0.2.x 行为不变。
+- **普通结束被记成一次死亡并淹没 `tower_inbox`（#333）**：尝试结束时按原因措辞
+  （`attemptEndingWording`：`report` → `ended: report`，`interrupted` → `interrupted`，其余
+  `died: <cause>`）。结束在健康终态（`inactive`）行上的普通 `report`（含子代理报错路径回退成
+  `report` 的收尾）不再写 `agent-died` 消息、不计 pending。
+  抵达 `reserved`/`active` 行的 `report` 会先把该行结清为 `inactive`，因此同样是普通结束。只有让行仍不处于 `inactive`
+  的 `report`（failed/missing/stale/interrupted/retired）或没有对应行，以及任何非 `report` 的终止原因，才算异常结束，
+  仍恰好写一条并保持 pending 直到目标确认。任何带结构化 `kind` 或
+  `cause` 的消息都不再被「行已健康结束或后来被替补退役」的规则排掉；只有旧式纯文本（无 `kind`、无
+  `cause`）报告通知按锚定到旧模板的形状（收件人 `tower`、精确主题 `<from> died: report` /
+  `<from> ended: report`，或正文整行 `attempt <id> for <from> on <mission> ended: report (signal).`）
+  才沿用 roster 判定，普通邮件里提到 `ended: report` 不再被误算为已结。`sweepRoster` 的 watchdog
+  活动行同样改用共享措辞（F189）。旧版本已写下的结构化 `report` 消息会按新规则保持 pending 直到读取
+  （有意的取舍，文档已注明）。`endAttemptInState` 仍把普通 report 回合的 turn outcome 记为 `died`
+  （既有 `tests/turns.test.mjs` 钉住，本版未改）。
+- **`upgrade:profile` 写坏折行的 `minimumReleaseAgeExclude` 且被策略拒绝后留下半升级的 profile（#335）**：
+  排除表现在按 YAML 折叠值整段解析（`-` 行与更深缩进的续行），追加写在条目的最后一条续行之后，保留
+  换行风格、引号与尾注；写入前重解析校验，对暂不支持的形状（多行引号、值内部出现空行或注释、嵌套、flow 续行）
+  在修改任何文件之前拒绝（顶层条目之间的空行或注释可以容忍）。pnpm 安装失败（含版本龄期策略拒绝）或安装验证失败时脚本回滚 `package.json`、`pnpm-workspace.yaml` 与
+  `pnpm-lock.yaml`（含删除本次新建的 lockfile）；策略拒绝时逐包列出被拒的 `package@version` 并打印可手工加入的
+  整行；策略拒绝的恢复路径里 `dsh-tower` 自己的行从不代写（正常成功升级会向既有的 `dsh-tower` 排除条目追加目标版本）。
+- **`upgrade:profile` 误报验证失败（#328）**：pnpm 返回后以 50 ms 间隔轮询至多 3 s 再读
+  `node_modules/dsh-tower/package.json` 的版本，安装已写入时不再误报 `not verified`。
+- **tag 推送的 Release check 无法认证 `gh`，每次空等 120 s 且从不验证 tag run（#323）**：canonical
+  job 声明 `contents: read` 与 `actions: read`，只有 `Release check` 一步获得 `GH_TOKEN`；
+  `release-check --mode tag` 因此能真正查询该 tag 的 workflow run，缺 run 或红 run 以
+  `tag-run-missing` / `tag-run-red` 退出 1，并给出 `gh workflow run test.yml --ref <tag>` 的恢复命令。
+- **`wait.test.mjs` 的零行不活跃断言按墙钟计时（#324）**：两个用例改用计数的 `load`，断言首次轮询
+  即返回 `reached` / `until: 'inactive'`，不再依赖墙钟。
+
 ## 2.11.1（2026-12-14）
 
 ### 修复

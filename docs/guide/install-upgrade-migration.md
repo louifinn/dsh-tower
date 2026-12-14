@@ -77,6 +77,27 @@ refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.11.1 → 2.11.2 — patch release, no migration required**: the state schema stays v5, the config
+  surface is unchanged (63 keys in 18 sections) and the tool count stays 23, so no config or state edit
+  is needed and a state written before 2.11.2 loads without a migration. The supported host floor moves
+  to DSH `0.3.0-rc.2` (the follow-up ADR 0016 Q5 promised once 0.3.x was verified live);
+  `0.2.2-rc.5` stays as an older verified row. Update the plugin (the upgrade script), restart DSH or
+  reload the plugin, and refresh the page for the review-card change. Behaviour to know about:
+  - **An ordinary ending is no longer recorded as a death (#333).** An attempt that ends with an
+    ordinary `report` on a healthy terminal (`inactive`) row posts no `agent-died` inbox message and is
+    not pending. A report that arrives on a reserved or active row first settles that row to `inactive`, so it
+    is ordinary too. Only a report that leaves the row non-inactive (failed, missing, stale, interrupted or
+    retired) or has no row, and any ending cause other than report, still posts exactly one message and stays
+    pending until the target acknowledges it. Only legacy
+    text-only report notifications still settle from the roster; ordinary mail that merely mentions
+    `ended: report` stays pending. An agent-died/report message written by an earlier version now stays
+    pending until read.
+  - **The review card renders structured findings (#326).** A `tower_review` result whose `findings`
+    is the structured array now shows one row per finding with its id, severity, status, location and
+    requirement; legacy prose verdicts render as before. Refresh the page to load the new bundle.
+  - **`upgrade-profile` heals itself (#328, #335).** It waits briefly for the install to become
+    visible, appends to a folded `minimumReleaseAgeExclude` entry instead of corrupting it, and rolls
+    the profile back when pnpm fails or the install cannot be verified (including a release-age policy refusal).
 - **2.11.0 → 2.11.1 — patch release, no migration required**: the state schema stays v5, the config
   surface is unchanged (63 keys in 18 sections) and the tool count stays 23, so no config or state edit
   is needed and a state written before 2.11.1 loads without a migration. A restart (or a plugin

@@ -74,6 +74,21 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.11.1 → 2.11.2 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
+  section），工具数仍为 23，因此不需要任何配置或状态迁移，2.11.2 之前写下的状态可直接加载。支持宿主
+  的下限移到 DSH `0.3.0-rc.2`（ADR 0016 Q5 承诺的后续：0.3.x 完成活体验证之后才移动）；`0.2.2-rc.5`
+  仍作为更旧的已验证行保留。用升级脚本更新插件后重启 DSH（或重载插件），并刷新页面以加载新的评审卡片。
+  需要注意的行为变化：
+  - **普通结束不再被记成死亡（#333）。** 结束在健康终态（`inactive`）行上的普通 `report` 不再写
+    `agent-died` 收件箱消息、不计 pending。抵达 `reserved`/`active` 行的 report 会先把该行结清为 `inactive`，同样是普通结束。只有让行仍
+    不处于 `inactive` 的 report（failed/missing/stale/interrupted/retired）或没有对应行，以及任何非 report 的终止
+    原因，仍恰好写一条并保持 pending 直到目标确认。只有旧式纯文本报告通知才按 roster 判定；普通
+    邮件里只是提到 `ended: report` 的内容保持 pending。旧版本写下的 agent-died/report 消息现在会保持
+    pending 直到读取。
+  - **评审卡片逐条渲染结构化 findings（#326）。** `tower_review` 结果的 `findings` 是结构化数组时，
+    每条 finding 显示一行：id、严重度、状态、位置与要求；旧式字符串裁决的显示不变。刷新页面加载新 bundle。
+  - **`upgrade-profile` 可以自愈（#328、#335）。** 它会短暂等待安装结果可见，向折行写的
+    `minimumReleaseAgeExclude` 条目追加而不是写坏它，并在 pnpm 安装失败或安装验证失败（含版本龄期策略拒绝）时回滚 profile。
 - **2.11.0 → 2.11.1 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
   section），工具数仍为 23，因此不需要任何配置或状态迁移，2.11.1 之前写下的状态可直接加载。需要重启
   （或重装插件）才能加载新 bundle。在 DSH 0.3.x 上有一处行为变化与一行新的 doctor 行：
