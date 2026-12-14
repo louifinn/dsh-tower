@@ -119,3 +119,50 @@ follow the events.*
 Q5 (release vehicle). Ship this in 2.11.0 with the pin still at 0.2.2-rc.5, then move the pin in a
 follow-up patch once the live checks pass? *Recommended: yes — the mask code ships dark on 0.2.2 while
 the pin bump waits for evidence.*
+
+## Amendment: one allow-list, narrowed where it is applied (F188)
+
+The decision above assumed the preset standing scope installs `restrict({ allow })`, so the per-agent
+mask only had to subtract the #163 role-owned names and whatever the #164 ladder reported. The live
+0.3.0 host showed the first half fails for a mundane reason:
+
+- `tools.restrict({ allow })` throws when one name is not a restrictable inherited tool:
+  `tools.restrict() names unknown inherited tools "skill"; known inherited tools: …` (`dsh-tools`
+  0.3.0 `restrict()` validates `allow` against `this.names(scope).restrictable`).
+- `skill` is not a tool on 0.3.0 (M253 measured 36 non-tower tools, none named `skill`) and every
+  shipped allow-list names it, so every preset's `restrict({ allow })` threw. The preset policy has
+  always caught and ignored that throw (ADR 0009 fail-open; the `catch` now lives in
+  `applyPresetAllow` in `host/tool-profiles.js`), so the restriction was never installed and a
+  `tower-survey` child kept all 37 tower tools.
+- #164's ladder abstains for preset agents by design, and the role contract owns only three names
+  (`tower_complete`, `tower_review`, `tower_verify`), so nothing else subtracted anything.
+
+The amendment keeps the mechanism and fixes the two layers that can see the list:
+
+1. **The preset narrows its own list before it restricts it.** `narrowPresetAllow(preset, restrictable)`
+   (`domain/exposure.js`) filters `PRESET_ALLOWS[preset]` to `tools.names(ctx).restrictable`, and
+   `applyPresetAllow(ctx, preset)` (`host/tool-profiles.js`) installs the narrowed list. One retired name
+   can no longer drop the whole mask; the dropped names go to a bounded ledger (8 rows) that the
+   `tool-masks` doctor row prints. A host without `names()` (the 0.2.x API) receives the list unchanged,
+   a host without `restrict` stays a no-op, and an empty restrictable surface installs nothing (an empty
+   `allow` would hide every tool).
+2. **The mask on the agent's own scope subtracts the same list**,
+   `deny = towerNames − (presetAllow(preset) ∩ roleAllowsTool ∩ exposed)`, so a preset row that fails,
+   is skipped, or is not mounted still cannot leave a preset child with the whole surface. `presetAllow`
+   reads the child session header's `agentPreset` and, when a header was never stamped, the
+   `agentPresets` service's projection. A preset Tower does not ship (a configurable id) has no list, so
+   the mask falls back to the role contract and the ladder — the pre-amendment behaviour. Intersecting
+   instead of replacing keeps a narrower contract authoritative: an allow-list that admitted
+   `tower_complete` still cannot widen the reviewer role.
+
+Each mask derivation attempt is remembered too (20 entries) and reported read-only by the same
+`tool-masks` row: a pass names how many agents carry a mask and what the last attempt subtracted; a
+warn names the preset agents whose mask subtracted nothing, which is exactly the #F188 state. A host
+without a scoped `tools.restrict` records `missing-api` and stays a pass — the 0.2.x `{ when }` surface
+and the preset plugins govern there.
+
+Still open: the preset policies keep swallowing restriction errors on purpose (ADR 0009 fail-open), so
+a *different* future rejection — a name `names()` does not list, a host that rejects the filter shape —
+still fails open. It is no longer silent: `applyPresetAllow` records the throw in the bounded failure
+ledger and the `tool-masks` row names the preset and the reason. The two ledgers are what make a failure
+visible; they are not a guarantee that it cannot happen.

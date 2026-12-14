@@ -68,6 +68,28 @@ refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.11.0 → 2.11.1 — patch release, no migration required**: the state schema stays v5, the config
+  surface is unchanged (63 keys in 18 sections) and the tool count stays 23, so no config or state edit
+  is needed and a state written before 2.11.1 loads without a migration. A restart (or a plugin
+  reinstall) is needed to load the new bundle. One behaviour change and one new doctor row matter on
+  DSH 0.3.x:
+  - **A role child really gets only its allow-list (#F188).** On 0.3.0 every preset's
+    `tools.restrict({ allow })` threw, because the list named `skill`, which 0.3.0 no longer
+    registers; the preset policy swallowed the throw and the #164 ladder abstains for preset agents,
+    so a role child received the whole registered surface. The preset allow-list is now narrowed to the
+    host's restrictable names before it is installed (the dropped names are recorded), and the
+    per-agent deny mask subtracts the preset's own allow list, so the shipped presets apply the same
+    `tower-worker` / `tower-reviewer` / `tower-survey` / `tower-survey-sandbox` lists they always
+    declared. On `0.2.2-rc.5` nothing changes: the host cannot enumerate names, the list is passed
+    unchanged and the `{ when }` condition still decides exposure step by step.
+  - **Doctor has a new `tool-masks` row.** It reports the last mask derivation — how many names were
+    subtracted for which preset, which allow-list names had to be dropped, and whether a preset
+    `restrict()` failed to install. It is read-only and warns only; a composition with no registered
+    Tower tool passes unless a preset `restrict()` failed to install.
+  - **0.3.0-rc.1 support is fixed but not live-verified.** Production verification is still
+    `0.2.2-rc.5`; that is the verified floor and the pin in `scripts/mount-smoke/host.json`,
+    `scripts/support.json` and the CI matrix. The 0.3.x fix is tracked in #329 and the pin moves only
+    after a live mission and a UI card check pass there.
 - **2.10.0 → 2.11.0 — patch release, no migration required**: the state schema stays v5, the config
   surface is unchanged (63 keys in 18 sections), the tool count stays 23 and the host floor stays
   `0.2.2-rc.5`, so no config or state edit is needed and a state written before 2.11.0 loads without a

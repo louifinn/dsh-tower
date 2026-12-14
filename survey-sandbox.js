@@ -8,11 +8,10 @@
 // read-only; this module is mounted only for a detached sandbox.
 // #164: the allow-list lives in domain/exposure.js (see worker.js).
 import { PRESET_ALLOWS } from './domain/exposure.js'
+import { applyPresetAllow } from './host/tool-profiles.js'
 
 export const name = 'dsh-tower/survey-sandbox'
 export const inject = ['tools', 'systemPrompt']
-
-const ALLOW = PRESET_ALLOWS['tower-survey-sandbox']
 
 const PROTOCOL = [
   'You are a Tower survey worker reading one recorded commit in a disposable detached sandbox.',
@@ -24,11 +23,8 @@ const PROTOCOL = [
 ].join(' ')
 
 export function apply(ctx) {
-  try {
-    ctx.tools.restrict({ allow: ALLOW })
-  } catch {
-    // a composition without the tool registry still gets the protocol text
-  }
+  // #F188: narrow the L0 list to the names this host can actually restrict.
+  applyPresetAllow(ctx, 'tower-survey-sandbox')
   try {
     ctx.systemPrompt.section({ name: 'tower:survey-sandbox-protocol', order: 12000, text: PROTOCOL })
   } catch {
