@@ -280,3 +280,11 @@ auto-review 包中的变更，不是 Tower 的变更，因此在这里声称兼�
 `mode.denyTools` 中 #163 合并或移除的旧名（`tower_control`、`tower_adopt`、`tower_findings`、
 `tower_import_legacy`、`tower_legacy_map`、`tower_status`、`tower_roster`、`tower_diff`、
 `tower_preflight`、`tower_doctor`），报告 `<old> -> <replacement>`，不会静默忽略。
+
+`tool-masks` 只读地报告 ADR 0016 的作用域暴露掩码。`pass` 会写明有多少在线 agent 带着掩码、最近一次
+推导减掉了什么（或说明该组合里没有注册任何 Tower 工具）。以下情况会改为 `warn`：某个 preset agent
+的掩码什么都没减掉或安装时抛错；某个 preset 的 `restrict()` 安装失败；或者某张 preset allow-list
+丢弃了 host 实际提供的已声明名字——这类 detail 会点名 preset 与被丢弃的名字。丢弃 `skill` 这类
+0.3.x host 并不提供的已退役未知名字不会让该行变成告警。在 0.3.0-rc.2 上，preset 掩码反转为 deny
+列表，声明的原生工具保持可见，该行因此为 `pass`；见
+[tools.md](tools.md#按-agent-的暴露掩码03xadr-0016)。

@@ -309,3 +309,91 @@ export function narrowPresetAllow(preset, restrictable) {
   for (const name of list) (known.has(name) ? allow : dropped).push(name)
   return { allow, dropped }
 }
+
+/**
+ * Allow-list names a shipped preset still declares although the 0.3.x host
+ * does not offer them as tools any more. They are genuinely unknown, not
+ * hidden by a preset scope, and are the only names a preset may drop without
+ * the host having offered them (#F188, F189).
+ */
+export const RETIRED_PRESET_ALLOW_NAMES = Object.freeze(['skill'])
+const RETIRED_PRESET_ALLOW = new Set(RETIRED_PRESET_ALLOW_NAMES)
+
+/**
+ * Decide how one preset's L0 allow-list should reach `ctx.tools.restrict`
+ * (#F188, F189 / #336). Pure: the caller supplies what the host reported.
+ *
+ * Two host shapes exist:
+ *
+ * - **Allow shape (0.3.0-rc.1, and any host whose restrictable set covers the
+ *   preset's live names).** `restrictable` is the inherited namespace
+ *   `restrict({ allow })` validates against. The list is narrowed to it
+ *   exactly as `narrowPresetAllow` did; a missing retired name such as
+ *   `skill` is dropped and only restrictable names are sent in `allow`.
+ * - **Deny shape (0.3.0-rc.2 web).** The bundle mounts dsh-tool-fs,
+ *   dsh-tool-fs-search and dsh-tool-pwsh inside each preset's own scope, so
+ *   their registrations are the preset scope's own layer. `names(scope)`
+ *   excludes that layer from `restrictable`, so `allow` can never name
+ *   `read`/`glob`/`grep`/`pwsh`; a narrowed allow mask would hide them from
+ *   every child agent. `deny` accepts any name and a restriction on the
+ *   preset scope applies to the agents below it, so the mask is inverted:
+ *   deny every name the host offers that the preset does not declare
+ *   (`offered − intendedAllow`). A declared native tool is never in that deny
+ *   set, so it stays visible whether it was registered before or after the
+ *   preset policy row; global non-allowed Tower tools are denied. The retired
+ *   `skill` name is still dropped because no provider offers it.
+ *
+ * When no offered namespace can be read (older hosts, or fakes that only
+ * expose `names`), or when every missing declared name is retired, the allow
+ * shape is kept unchanged. An empty restrictable surface with no offered
+ * names installs nothing and reports the whole list dropped (F188 pin).
+ *
+ * @param {string} preset
+ * @param {Set<string> | string[] | null | undefined} restrictable
+ * @param {Set<string> | string[] | null | undefined} [offered] names the host actually offers at this scope
+ * @returns {{ mode: 'none' | 'legacy' | 'allow' | 'deny', allow: string[], deny: string[], dropped: string[], offeredDropped: string[] }}
+ */
+export function planPresetMask(preset, restrictable, offered) {
+  /** @type {{ mode: 'none' | 'legacy' | 'allow' | 'deny', allow: string[], deny: string[], dropped: string[], offeredDropped: string[] }} */
+  const empty = { mode: 'none', allow: [], deny: [], dropped: [], offeredDropped: [] }
+  const list = PRESET_ALLOWS[preset]
+  if (!Array.isArray(list)) return empty
+  if (restrictable === null || restrictable === undefined) {
+    return { mode: 'legacy', allow: [...list], deny: [], dropped: [], offeredDropped: [] }
+  }
+  const known = restrictable instanceof Set ? restrictable : new Set(restrictable)
+  const offeredSet =
+    offered instanceof Set ? offered : new Set(Array.isArray(offered) ? offered.filter((name) => typeof name === 'string') : [])
+  const missing = list.filter((name) => !known.has(name))
+  if (known.size === 0 && offeredSet.size === 0) {
+    // F188: an empty restrictable surface never installs a hide-everything mask.
+    return { mode: 'allow', allow: [], deny: [], dropped: [...list], offeredDropped: [] }
+  }
+  const unexpressible = missing.filter((name) => !RETIRED_PRESET_ALLOW.has(name))
+  if (offeredSet.size > 0 && unexpressible.length > 0) {
+    const declared = new Set(list)
+    const deny = []
+    for (const name of offeredSet) {
+      if (name === 'run_code') continue
+      if (!declared.has(name)) deny.push(name)
+    }
+    deny.sort()
+    // Only genuinely retired names are dropped here; a declared native name
+    // missing from restrictable is kept by the inverted mask (it is simply
+    // absent until its provider registers in the preset scope).
+    const dropped = missing.filter((name) => !offeredSet.has(name) && RETIRED_PRESET_ALLOW.has(name))
+    const droppedSet = new Set(dropped)
+    return {
+      mode: 'deny',
+      allow: list.filter((name) => !droppedSet.has(name)),
+      deny,
+      dropped,
+      offeredDropped: [],
+    }
+  }
+  const allow = []
+  const dropped = []
+  for (const name of list) (known.has(name) ? allow : dropped).push(name)
+  const offeredDropped = dropped.filter((name) => offeredSet.has(name))
+  return { mode: 'allow', allow, deny: [], dropped, offeredDropped }
+}
