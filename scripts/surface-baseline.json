@@ -1006,6 +1006,13 @@
         "date": "2026-12-15",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#250: tower_inspect's InspectInput grows 683 advertised bytes (the `reviews` projection enum, `detailFields` array and the clarified `fields` description) and its advertised description grows 40 bytes (260 -> 300 characters) to name verdicts as the missionId detail default inside the 300-char budget. Every profile that mounts tower_inspect grows 723 bytes: host:active becomes 15 tools / 32,366 B (was 31,643), preset:worker 7 / 21,311 B (was 20,588), preset:reviewer 6 / 11,576 B (was 10,853), preset:survey and preset:survey-sandbox 5 / 18,252 B each (was 17,529). host:mode-off and host:idle do not mount tower_inspect and are unchanged. The all-on build surface becomes 43,224 B (was 42,501). No tool, config-key, section or component count moves."
+      },
+      {
+        "date": "2026-12-15",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "from": 43224,
+        "to": 43224,
+        "note": "#285: every cancelled Tower call now leaves one `cancelled` activity row and the status projection carries per-mission `cancellationsLastHour`. Both are runtime outputs/activity only: the advertised surface measures `name`, `description` and `parameters` (input schemas), so no advertised byte, profile tool count, build figure, config key, section or component moves. Dated no-op audit decision under ADR-0004; surface:check stays the live guard."
       }
     ]
   }

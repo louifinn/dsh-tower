@@ -56,6 +56,9 @@ const missionSummarySchema = S.obj({
   mergedCommit: S.any,
   mergedAt: S.any,
   updatedAt: S.any,
+  // #285: tower_inspect status adds last-hour cancellations per mission; other
+  // mission summaries omit it and stay valid because the property is optional.
+  cancellationsLastHour: S.int,
 })
 const findingSummarySchema = S.obj({
   id: S.str,
@@ -153,7 +156,8 @@ const SCHEMAS = {
       config: S.obj({ path: S.any, repoConfigPresent: S.bool, spawn: S.obj() }),
       activityLog: S.obj({ maxBytes: S.any, retention: S.any }),
       recentFindings: S.arr(S.obj()),
-      missions: S.arr(S.obj()),
+      // #285: every status mission row carries cancellationsLastHour (0 when none).
+      missions: S.arr(S.obj({ ...missionSummarySchema.properties, cancellationsLastHour: S.int })),
       activity: S.arr(S.obj()),
       gitLock: S.obj({ held: S.bool, pid: S.any, phase: S.any, heldMs: S.any }),
       mode: S.any,
