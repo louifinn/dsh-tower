@@ -254,6 +254,41 @@ function assertRosterProgressFields(entry, where) {
 }
 
 /**
+ * #343: the optional finding provenance and fix-link fields. They are additive
+ * (optional on schema v5), so legacy findings without them stay valid; a field
+ * that is present must have the shape the closure and advisory readers rely on.
+ * @param {Record<string, any>} mission
+ * @param {string} where
+ * @returns {void}
+ */
+function assertFindingClosureFields(mission, where) {
+  const report = mission.completionReport
+  if (report && typeof report === 'object' && report.resolves !== undefined) {
+    if (!Array.isArray(report.resolves) || report.resolves.some((id) => typeof id !== 'string' || id.trim().length === 0)) {
+      fail(`mission ${mission.id} has an invalid completionReport.resolves list${where}`)
+    }
+  }
+  const record = mission.resolvedFindings
+  if (record === undefined) return
+  if (!isPlainObject(record)) fail(`mission ${mission.id} has an invalid resolvedFindings receipt${where}`)
+  if (typeof record.at !== 'number' || !Number.isFinite(record.at)) {
+    fail(`mission ${mission.id} resolvedFindings has an invalid at${where}`)
+  }
+  if (typeof record.commit !== 'string' || !/^[0-9a-f]{7,40}$/.test(record.commit)) {
+    fail(`mission ${mission.id} resolvedFindings has an invalid commit${where}`)
+  }
+  if (!Array.isArray(record.closed) || record.closed.some((id) => typeof id !== 'string' || id.length === 0)) {
+    fail(`mission ${mission.id} resolvedFindings has an invalid closed list${where}`)
+  }
+  if (!Array.isArray(record.alreadyClosed) || record.alreadyClosed.some((entry) => !isPlainObject(entry) || typeof entry.id !== 'string' || !['fixed', 'wontfix'].includes(entry.status))) {
+    fail(`mission ${mission.id} resolvedFindings has an invalid alreadyClosed list${where}`)
+  }
+  if (record.unknown !== undefined && (!Array.isArray(record.unknown) || record.unknown.some((id) => typeof id !== 'string' || id.length === 0))) {
+    fail(`mission ${mission.id} resolvedFindings has an invalid unknown list${where}`)
+  }
+}
+
+/**
  * @param {unknown} state
  * @param {string} where
  * @returns {TowerState}
@@ -293,6 +328,7 @@ export function assertStateSemantics(state, where) {
     assertMissionShapeFields(mission, where)
     assertWorktreeRecord(mission, where)
     assertCheckRuns(mission, where)
+    assertFindingClosureFields(mission, where)
     const runningTask = assertMissionTasks(mission, where)
     if (runningTask !== null && shape.isTerminal(mission.status)) {
       fail(
@@ -494,6 +530,19 @@ export function assertStateSemantics(state, where) {
       ids.add(finding.id)
       if (finding.status !== undefined && !FINDING_STATUSES.includes(finding.status)) {
         fail(`finding ${finding.id} has unknown status ${finding.status}${where}`)
+      }
+      // #343: optional provenance and fix-link fields, validated only when present.
+      for (const field of ['by', 'reportedByRole', 'resolvedBy']) {
+        const value = finding[field]
+        if (value !== undefined && value !== null && (typeof value !== 'string' || value.trim().length === 0)) {
+          fail(`finding ${finding.id} has an invalid ${field}${where}`)
+        }
+      }
+      if (finding.fixCommit !== undefined && finding.fixCommit !== null && (typeof finding.fixCommit !== 'string' || !/^[0-9a-f]{7,40}$/.test(finding.fixCommit))) {
+        fail(`finding ${finding.id} has an invalid fixCommit${where}`)
+      }
+      if (finding.fixedAt !== undefined && finding.fixedAt !== null && (typeof finding.fixedAt !== 'number' || !Number.isFinite(finding.fixedAt))) {
+        fail(`finding ${finding.id} has an invalid fixedAt${where}`)
       }
     }
   }

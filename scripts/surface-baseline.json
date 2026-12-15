@@ -2,9 +2,9 @@
   "schema": 1,
   "date": "2026-11-12",
   "build": {
-    "date": "2026-12-15",
+    "date": "2026-12-16",
     "tools": 23,
-    "bytes": 43224,
+    "bytes": 43974,
     "mountedTools": 18
   },
   "surfaces": {
@@ -291,7 +291,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 27519,
+        "value": 27885,
         "decisions": [
           {
             "from": 17008,
@@ -485,6 +485,13 @@
             "date": "2026-12-15",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#250: InspectInput advertises the optional `reviews` projection (`none`/`verdicts`/`full`; verdicts is the default for tower_inspect status with missionId) and `detailFields` (top-level detail keys), and the `fields` description now says it projects only the missions rows. The one advertised schema grows 683 bytes, so profiles.tower.inputBytes becomes 27,519 (was 26,836). tower_inspect's advertised description is rewritten at 300 characters to name the new default inside the budget; that text is measured by profileBytes/build, not inputBytes. The tool count stays 15 and no other tower schema moves."
+          },
+          {
+            "from": 27519,
+            "to": 27885,
+            "date": "2026-12-16",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#343: tower_finding's FindingInput advertises optional fixCommit and resolvedBy (the explicit fix link, and resolvedBy as a list filter) plus the widened op description, +366 advertised bytes wherever tower_finding is mounted: profiles.tower.inputBytes becomes 27,885 (was 27,519). tower_complete is role-owned and absent from the tower profile, so nothing else moves; the tool count stays 15."
           }
         ]
       }
@@ -523,7 +530,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 18982,
+        "value": 19732,
         "decisions": [
           {
             "from": 8159,
@@ -672,6 +679,13 @@
             "date": "2026-12-15",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#250: the worker preset mounts tower_inspect, whose InspectInput grows 683 advertised bytes with the `reviews` projection and `detailFields` (plus the clarified `fields` description), so profiles.worker.inputBytes becomes 18,982 (was 18,299). The tool count stays 7 and no other worker schema moves."
+          },
+          {
+            "from": 18982,
+            "to": 19732,
+            "date": "2026-12-16",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#343: the worker preset mounts both tower_finding (+366: optional fixCommit/resolvedBy and the widened op description) and tower_complete (+384: optional resolves array naming the finding ids the mission resolves, validated now and closed atomically at tower_merge), so profiles.worker.inputBytes becomes 19,732 (was 18,982). The tool count stays 7; the reviewer preset does not mount tower_complete."
           }
         ]
       }
@@ -709,7 +723,7 @@
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 9586,
+        "value": 9952,
         "decisions": [
           {
             "from": 5871,
@@ -799,6 +813,13 @@
             "date": "2026-12-15",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#250: the reviewer preset mounts tower_inspect, whose InspectInput grows 683 advertised bytes with the `reviews` projection and `detailFields` (plus the clarified `fields` description), so profiles.reviewer.inputBytes becomes 9,586 (was 8,903). The tool count stays 6 and no other reviewer schema moves."
+          },
+          {
+            "from": 9586,
+            "to": 9952,
+            "date": "2026-12-16",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#343: the reviewer preset mounts tower_finding, whose FindingInput grows 366 advertised bytes with optional fixCommit/resolvedBy and the widened op description: profiles.reviewer.inputBytes becomes 9,952 (was 9,586). The tool count stays 6 and no other reviewer schema moves; tower_complete is not mounted here."
           }
         ]
       }
@@ -817,23 +838,23 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 32366
+        "bytes": 32732
       },
       "preset:worker": {
         "tools": 7,
-        "bytes": 21311
+        "bytes": 22061
       },
       "preset:reviewer": {
         "tools": 6,
-        "bytes": 11576
+        "bytes": 11942
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 18252
+        "bytes": 19002
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 18252
+        "bytes": 19002
       }
     },
     "decisions": [
@@ -1013,6 +1034,13 @@
         "from": 43224,
         "to": 43224,
         "note": "#285: every cancelled Tower call now leaves one `cancelled` activity row and the status projection carries per-mission `cancellationsLastHour`. Both are runtime outputs/activity only: the advertised surface measures `name`, `description` and `parameters` (input schemas), so no advertised byte, profile tool count, build figure, config key, section or component moves. Dated no-op audit decision under ADR-0004; surface:check stays the live guard."
+      },
+      {
+        "date": "2026-12-16",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "from": 43224,
+        "to": 43974,
+        "note": "#343: tower_finding and tower_complete advertise the finding-closure inputs. host:active becomes 15 tools / 32,732 B (was 32,366; only tower_finding grows, +366). preset:worker becomes 7 / 22,061 (was 21,311; +366 tower_finding and +384 tower_complete). preset:reviewer becomes 6 / 11,942 (was 11,576; +366 tower_finding only). preset:survey and preset:survey-sandbox become 5 / 19,002 each (was 18,252; +750, both tools are mounted). host:mode-off and host:idle do not mount either tool and are unchanged. The all-on build surface becomes 43,974 B (was 43,224). No tool, config-key, section or component count moves; the new fields are optional and the state schema stays v5."
       }
     ]
   }

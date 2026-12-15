@@ -10,6 +10,7 @@ import {
 } from '../../domain/vocabulary.js'
 import { doctorProjection } from '../../domain/read/views.js'
 import { summarizeOpenReviewNotes } from '../../domain/missions/review.js'
+import { findingAdvisory, FINDING_STALE_DAYS } from '../../domain/missions/findings.js'
 import { catalogObservationCheck, observationTickStatus } from '../../host/tool-observers.js'
 
 /** #265: the same 24h window `domain/integration/liveness.js` uses. */
@@ -95,6 +96,45 @@ async function withReviewNotes(report, tower) {
         }
   const checks = Array.isArray(report?.checks) ? report.checks : []
   const at = checks.findIndex((entry) => entry?.id === 'state')
+  return { ...report, checks: at === -1 ? [...checks, row] : [...checks.slice(0, at + 1), row, ...checks.slice(at + 1)] }
+}
+
+/**
+ * #343: warn-only advisory for high-severity findings that are still open or
+ * triaged while a merged mission claims to fix them (legacy inconsistent data),
+ * or that have gone more than FINDING_STALE_DAYS without an update. The row
+ * never fails health and never blocks a merge; it points at the backfill call.
+ * @param {any} report
+ * @param {any} tower
+ */
+async function withFindingAdvisory(report, tower) {
+  let state
+  try {
+    state = await tower.load()
+  } catch {
+    return report
+  }
+  const advisory = findingAdvisory(state, Date.now())
+  const row =
+    advisory.total === 0
+      ? { id: 'findings', status: DOCTOR_STATUS.pass, detail: 'no high-severity open finding is stale or claimed by a merged mission' }
+      : {
+          id: 'findings',
+          status: DOCTOR_STATUS.warn,
+          detail: `${advisory.total} high-severity open finding${advisory.total === 1 ? '' : 's'} need attention: ${advisory.items
+            .slice(0, 5)
+            .map((entry) =>
+              entry.reason === 'claimed'
+                ? `${entry.id} (${entry.severity}, ${entry.status}, claimed by merged ${entry.missionId})`
+                : `${entry.id} (${entry.severity}, ${entry.status}, stale ${entry.ageDays}d)`,
+            )
+            .join('; ')}${advisory.total > 5 ? `; +${advisory.total - 5} more` : ''} (threshold ${FINDING_STALE_DAYS} days)`,
+          action:
+            'advisory only: backfill the record with tower_finding({ op: "update", id, status: "fixed", fixCommit, resolvedBy }), or declare resolves on the fixing mission; nothing here blocks a merge',
+        }
+  const checks = Array.isArray(report?.checks) ? report.checks : []
+  const anchorAt = checks.findIndex((entry) => entry?.id === 'review-notes')
+  const at = anchorAt === -1 ? checks.findIndex((entry) => entry?.id === 'state') : anchorAt
   return { ...report, checks: at === -1 ? [...checks, row] : [...checks.slice(0, at + 1), row, ...checks.slice(at + 1)] }
 }
 
@@ -320,8 +360,10 @@ export async function runDoctorView(ctx, args, exec, deps) {
       }
       const report = await runDoctor(/** @type {any} */ ({ tower, ctx, agent: exec.agent, surface: deps.surface?.() }))
       const noted = await withReviewNotes(report, tower)
+      // #343: stale or claimed-fixed high-severity findings are advisory only.
+      const advised = await withFindingAdvisory(noted, tower)
       // #294: the last complete preflight is reported, never enforced.
-      const aggregated = await withAggregateGate(noted, tower)
+      const aggregated = await withAggregateGate(advised, tower)
       const withDeaths = await withDeathRecovery(aggregated, tower)
       const merged = configError
         ? {

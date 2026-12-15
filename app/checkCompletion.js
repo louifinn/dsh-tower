@@ -20,6 +20,7 @@ import { cleanupSandbox } from './sandbox.js'
 import { trackedFingerprint } from './sharedCheckout.js'
 import { resolveBaseTip } from './landing.js'
 import { closeTurnInState } from './turns.js'
+import { normalizeResolves } from '../domain/missions/findings.js'
 
 export { normalizeChecks }
 
@@ -121,6 +122,10 @@ export async function checkCompletion(tower, input, options = {}) {
     maxReportBytes: tower.config.gates?.maxReportBytes,
     allowStaleSelfReport: options.allowStaleSelfReport === true,
   })
+  // #343: validate the declared findings before any repository-controlled work
+  // or state write. Unknown ids are refused by name; already-closed ones are
+  // tolerated and reported, and nothing is closed until the mission merges.
+  const resolves = normalizeResolves(input.resolves, state.findings ?? [], mission.id)
   const shape = shapeFor(mission.kind)
   const invariants = completionFor(shape, mission, tower.config)
   if (invariants.requiresWorktree && !mission.worktree) {
@@ -143,7 +148,7 @@ export async function checkCompletion(tower, input, options = {}) {
   } catch {
     tip = null
   }
-  return { state, mission, worker, commits, footprint, tip }
+  return { state, mission, worker, commits, footprint, tip, resolves }
 }
 
 /**
@@ -305,6 +310,8 @@ async function commitCompletion(tower, input, prepared) {
     if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${input.missionId}"`)
     const commits = prepared.commits
     const checks = normalizeChecks(input.checks, { mission, missions: state.missions })
+    // Re-resolve under the lock: a finding may have been closed since admission.
+    const resolves = normalizeResolves(input.resolves, state.findings ?? [], mission.id)
     const now = Date.now()
     // The revision guard above proves the roster is exactly what the admission
     // check saw; revive a mis-marked stale row and close it in the same write.
@@ -330,6 +337,7 @@ async function commitCompletion(tower, input, prepared) {
       // without one (a two-phase stub, an older in-process caller) simply stores
       // no footprint — the historical report shape stays valid.
       footprint: prepared.footprint ?? null,
+      resolves: resolves.declared,
     })
     const applied = applyCompletion({ mission, report: storedReport, now, result: input.result })
     // #295: the completion closes the turn it was produced in, inside this same
@@ -373,7 +381,7 @@ async function commitCompletion(tower, input, prepared) {
       })
     }
     tower.emitEvents(applied.events, { revision: state.revision, at: now })
-    return { mission: fullMission(mission), commits, unread: 0 }
+    return { mission: fullMission(mission), commits, unread: 0, ...(resolves.declared.length > 0 ? { resolves } : {}) }
   })
 }
 
