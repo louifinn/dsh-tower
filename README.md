@@ -38,6 +38,16 @@ Tower 模式与 mission/审查工作流的灵感来自 Moonshot AI 的 **Kimi Co
 - **测试证据门与事件。** worker 可在 `tower_complete` 记录 `checks`，`gates.requireChecks` 可强制；每次 mutation 后发射 `tower/*` 事件并刷新 `MISSIONS.md`。
 - **2.1 验证与运营。** `tower_test` 执行 worktree 声明的 `tower.testDiscovery`（TAP/json-array，准入可设 spawn/complete），`tower_inspect` 的 `doctor` 视图提供只读健康契约，`tower_batch` 批次证据收口，`tower_resource` advisory lease，`tower_import` 只读旧版导入与审计映射；新增 `worker-stale`、tests 门禁、plan/tower 互斥、`workspaceLockScope`、`docs.boardLocation` 与交付 ack。
 
+## 截图
+
+以下截图均在隔离的一次性 DSH `0.3.0-rc.2` profile 中使用 dsh-tower `2.11.2` 捕获。
+
+![DSH 插件页：已安装插件列表中的 Tower 行](assets/screenshots/plugins.png)
+
+![Tower 详情页：v2.11.2 版本徽标](assets/screenshots/plugin-detail.png)
+
+![Tower 审查策略与组件列表](assets/screenshots/review-policy.png)
+
 ## 何时使用 Tower
 
 Tower 是**面向 Git 仓库变更的交付协议**，不是所有多代理场景的默认答案。它适合：
@@ -230,6 +240,12 @@ reviewer 行，策略为 `required` 时会以带解释的 `preset-missing` 锁�
 | `tower-hmr` | `tower_reload` | 同上 |
 
 稳定 blocker/failure code（含 gate 守卫、`no-check-evidence`、worker-stale、tests 门禁与 merge/rebase 操作失败码）——完整清单、触发条件与修复动作见 [docs/reference/blockers.md](docs/reference/blockers.md)。工具本身抛出的错误码见 [docs/reference/errors.md](docs/reference/errors.md)，事件见 [docs/reference/events.md](docs/reference/events.md)。
+
+## 数据与外部服务
+
+- **本地优先。** Tower 在 DSH 进程内本地运行：没有 Tower 运营的服务器，没有遥测；Tower 本身不发起自己的网络请求，也没有自带的 API key，模型凭据由 DSH 宿主持有。
+- **读写位置。** Tower 读写仓库的 `<git-common-dir>/dsh-tower/` 状态（missions、roster、reviews、findings、inbox、归档与仓库配置）、配置的 worktree 根目录（`worktrees.root`）下的 Git worktree，以及 `$DSH_HOME/tower-mode/modes.json` 中按会话保存的模式状态。
+- **由宿主完成的外部访问。** 模型调用与 Web 访问等出站请求由 DSH 宿主发起，而不是 Tower；安装 npm 包时由 npm 从 npm registry 下载依赖。
 
 ## 工作原理
 
