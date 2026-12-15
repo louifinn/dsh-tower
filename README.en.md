@@ -32,6 +32,16 @@ The repository root **is** the DSH bundle: `package.json` declares `dsh.bundle.p
 - **Hot reload.** In a profile with DSH HMR, `/tower reload`, `tower_reload` and `npm run dev:hmr` apply linked plugin changes without a restart; `plugin_manager` install/update already applies live.
 - **Evidence gate and events.** Workers can record `checks` in `tower_complete` and `gates.requireChecks` can require them; every mutation emits `tower/*` events and refreshes `MISSIONS.md`.
 
+## Screenshots
+
+The screenshots below were captured in an isolated throwaway DSH `0.3.0-rc.2` profile with dsh-tower `2.11.2`.
+
+![DSH Plugins page: the Tower row under installed plugins](assets/screenshots/plugins.png)
+
+![Tower detail page: the v2.11.2 version badge](assets/screenshots/plugin-detail.png)
+
+![Tower review policy and component rows](assets/screenshots/review-policy.png)
+
 ## When to use Tower
 
 Tower is a **delivery protocol for changes to a Git repository**, not the default answer for every multi-agent task. It fits when:
@@ -226,6 +236,12 @@ Five subsystem rows ship off; the `tower_inspect` `doctor` view lists each one a
 | `tower-hmr` | `tower_reload` | same |
 
 Stable blocker/failure codes (including gate guards, `no-check-evidence`, `worker-stale`, test gates, and merge/rebase operation failures) — the complete list with triggers and fixes is in [docs/reference/blockers.md](docs/reference/blockers.md). Tool-level error codes are in [docs/reference/errors.md](docs/reference/errors.md); events are in [docs/reference/events.md](docs/reference/events.md).
+
+## Data and external services
+
+- **Local-first.** Tower runs locally inside the DSH process: there is no Tower-operated server and no telemetry; Tower makes no network requests of its own and ships no API keys, while model credentials belong to the DSH host.
+- **Where it reads and writes.** Tower reads and writes the repository's `<git-common-dir>/dsh-tower/` state (missions, roster, reviews, findings, inbox, archive and repository config), Git worktrees under the configured worktree root (`worktrees.root`), and the per-session Tower mode state in `$DSH_HOME/tower-mode/modes.json`.
+- **Outbound access goes through the host.** Outbound requests for model calls and web access are performed by the DSH host, not by Tower; installing the npm package downloads its dependencies from npm.
 
 ## How it works
 
