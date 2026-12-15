@@ -1,13 +1,18 @@
 // tower_wait input contract (#201). Pure TypeBox only; no I/O.
 //
 // The wait is bounded on purpose: a supervisor needs a conclusion it can act
-// on (reached/timeout/unknown), never a tool call that can hang a model turn.
+// on (reached/timeout/unknown, and died for a reviewer ending without a
+// verdict, #300), never a tool call that can hang a model turn.
 // The schema advertises the bounds and `tools/wait.js` enforces them again so
 // an out-of-range call fails with the exact boundaries.
 import { Type, enumOf } from './shared.js'
 
-/** The conditions one bounded wait can reach. */
-export const WAIT_UNTILS = ['settled', 'completed', 'inactive', 'any-change']
+/**
+ * The conditions one bounded wait can reach. `verdict` (#300) is a mission
+ * target only: it waits for a review round belonging to the newest reviewer
+ * activation, with distinct `reached` / `died` / `timeout` conclusions.
+ */
+export const WAIT_UNTILS = ['settled', 'completed', 'inactive', 'any-change', 'verdict']
 /** Default wait budget for an omitted `timeoutMs`. */
 export const WAIT_DEFAULT_TIMEOUT_MS = 30000
 /** Hard upper bound; the wait never exceeds it. */
@@ -31,7 +36,7 @@ export const WaitInput = Type.Object({
   until: Type.Optional(
     enumOf(WAIT_UNTILS, {
       description:
-        'settled (default): the target rests (mission completed/merged/blocked/paused/abandoned; agent not running); completed: the mission completed or merged; inactive: no roster row of the target is running; any-change: the target changed since the first read.',
+        'settled (default): the target rests (mission completed/merged/blocked/paused/abandoned; agent not running); completed: the mission completed or merged; inactive: no roster row of the target is running; any-change: the target changed since the first read; verdict (missionId target only, rejected for agent): reached only with a round by the newest reviewer activation\'s own name recorded at or after its activation, on the row\'s recorded reviewCommit when set (legacy rows without one fall back to name and time); other reviewers, stale tips and tower break-glass rounds never satisfy it. died when that reviewer ends without such a round, or timeout while it is still live.',
     }),
   ),
   timeoutMs: Type.Optional(

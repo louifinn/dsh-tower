@@ -25,7 +25,7 @@ sessions, `tower_review` by reviewer role sessions, and `tower_verify` (#202, #2
 owning worker and its assigned reviewer (#163 Phase 5). Calling one from a tower session anyway fails
 with an actionable `not-authorized` hint naming the role entry (`tower_spawn({role:"worker"})` or
 `tower_spawn({role:"reviewer"})`) instead of an unknown-tool error. The measured profile surfaces are
-tower 15 tools / 26,406 B of input schema, worker 7 / 18,299 B, and reviewer 6 / 8,903 B;
+tower 15 tools / 26,836 B of input schema, worker 7 / 18,299 B, and reviewer 6 / 8,903 B;
 `docs/reference/surface-budget.md` records the baseline and every change.
 
 ## Per-agent exposure masks (0.3.x, ADR 0016)
@@ -262,7 +262,7 @@ findings but not mutate them. Violations throw `[tower:not-authorized]` or
 | `/tasks`, `/tower tasks` | — | Read-only live-roster panel for humans: one line per live roster agent (mission, role, name, short branch, state, silence since its last recorded event, that event), most silent first, capped at 20 rows, with `N live, M stale` counts and the `tower_interrupt` remedy in the footer. Costs no model turn and performs no writes (no `state.json`, activity log, or modes-store touches). Staleness is the same `spawn.staleMs` rule `tower_inspect`'s `roster` view and the merge gate use. The plugin claims `/tasks` only when the host profile defines no other `tasks` command; `/tower tasks` is the always-available alias, and which one this profile got is stated in the command description (#160). |
 | `tower_reload` | — | Dev-only: ask DSH HMR to reconcile the profile and reload the Host plugin from disk. Registered while the `tower-hmr` component row is on (the row ships off); scheduled after the result (default 50 ms); fails with `reload-unavailable` without HMR. Registered in `host/tool-profiles.js` as the one repository-optional tool, so it works without a repository to fix a broken profile; the tool identity, not a supplied `repoRoot`, decides that path. |
 | `tower_recover` | `action` (`status`/`clear-stale-lock`/`clear-workspace-lock`), `confirm?`, `force?` | Recovery diagnostics plus an explicit stale-lock repair for the state writer lock, the short-lived state-commit mutex (`state.commit.lock`) and the repository workspace lock (`<git-common-dir>/dsh-tower/tower.lock`). Use `status` when a mutation reports `state-locked`/`state-commit-busy`, or when `tower_inspect`'s doctor reports a leftover `commit-lock`; it reports `stateLock` and `commitLock` with the owner's `{pid, startedAt, ageMs, heartbeatAgeMs, stale}`, or `{unreadable:true, path, error}` when the file exists but does not parse (a torn write — an unreadable record is a wedge, not "no lock"). `clear-stale-lock` requires `confirm:"CLEAR_STALE_LOCK"` and only moves a record whose PID is provably dead to a unique numeric `.recovered-<timestamp><tick>` backup (never colliding even when two recoveries land in one millisecond; named in the output: `backup` for the state lock, `commitBackup` for the commit mutex). `force:true` additionally clears a live-but-silent PID (a recycled PID or a stopped process) and an unreadable record; without `force` an unreadable record is refused with `state-commit-lock-unreadable`/`state-lock-unreadable` and an executable `nextAction`. A moved record is always renamed, never unlinked. `status` also reports `workspaceLock` for the repository workspace lock: `{path, bytes, mtime, held, self, stale, corrupt, unreadable, torn, aged, reclaimable, pid, sessionId}`. A torn record (empty, whitespace only, or not a lock object) is auto-reclaimed by the next acquisition only once its mtime is older than the 30s torn grace window; a fresh torn file and every parseable record keep their existing behavior. `clear-workspace-lock` requires `confirm:"CLEAR_WORKSPACE_LOCK"` and moves that record to `tower.lock.recovered-<ts>` under the same rules: without `force` only a torn record past the grace window or a record whose PID is provably dead is moved; a live holder, an unprovable PID, a fresh torn file and an unreadable file are refused with the path, byte size, mtime and an executable `nextAction`. `tower_recover` runs before the workspace-lock gate (so it stays callable while every other repository tool reports `workspace-busy`, whose message now names the lock path, size and mtime), but recovery remains ownership-bound. Recovery never resets state or worktrees, and clearing the commit mutex does not replace the writer fence: every commit still verifies the state-lock token and the exact `state.json` bytes and classifies the landed revision, so a writer that lost the race fails closed. |
-| `tower_wait` | `missionId?` (alias `id`) or `agent?` (exactly one), `until?` (`settled` default / `completed` / `inactive` / `any-change`), `timeoutMs?` (1000–600000, default 30000) | One bounded blocking wait over exactly one mission or roster agent (#201). Polls `state.json` once per round, never holds the state lock across the wait, never writes state or activity, and yields between rounds. Returns exactly one conclusion: `{status:"reached", waitedMs, target, detail}` when the condition holds; `{status:"timeout", waitedMs, target, last}` with the last bounded observation when it does not (no full tables); or `{status:"unknown", waitedMs, target, reason}` when the target is absent (answered at once) or the state was never readable — transient reads are retried inside the wait, an immediate terminal `not-initialized`/`ENOENT` answer carries `attempts:1`, an expired deadline carries the retry count, and both carry `lastReason` — an absent target is never a timeout. Tower-only; see [Waiting on one target](#waiting-on-one-target). |
+| `tower_wait` | `missionId?` (alias `id`) or `agent?` (exactly one), `until?` (`settled` default / `completed` / `inactive` / `any-change` / `verdict`), `timeoutMs?` (1000–600000, default 30000) | One bounded blocking wait over exactly one mission or roster agent (#201). Polls `state.json` once per round, never holds the state lock across the wait, never writes state or activity, and yields between rounds. Returns exactly one conclusion: `{status:"reached", waitedMs, target, detail}` when the condition holds; `{status:"died", waitedMs, target, detail}` for `until:"verdict"` when the reviewer ends without submitting a round, with the named reviewer, cause, reason and last activity (see [Waiting for a review verdict](#waiting-for-a-review-verdict)); `{status:"timeout", waitedMs, target, last}` with the last bounded observation when it does not (no full tables); or `{status:"unknown", waitedMs, target, reason}` when the target is absent (answered at once) or the state was never readable — transient reads are retried inside the wait, an immediate terminal `not-initialized`/`ENOENT` answer carries `attempts:1`, an expired deadline carries the retry count, and both carry `lastReason` — an absent target is never a timeout. `until:"verdict"` waits on a `missionId` target only; an `agent` target is refused with `invalid-argument`. Tower-only; see [Waiting on one target](#waiting-on-one-target). |
 | `tower_test` | `missionId` (alias `id`) | Run the worktree's `package.json` `tower.testDiscovery` and record a receipt; `ok:false` on failure. The receipt carries `{id, missionId, commit}`: `commit` is the worktree `HEAD` at run time, read through the git adapter, so a moved tip no longer counts the receipt as passing (#310). A run that exits `0` without executing a test is `inconclusive` (`ok:false`, `inconclusive:true`, `reason`), never a pass (#279). A run whose output carries no runner summary is never a pass either (#320): `tower_verify` records `inconclusive`, and `tower_test` records `malformed-output` or #279's `inconclusive`. Use `tower_complete` for automatic admission checks. One discovery run is bounded cumulatively by `tests.timeoutMs`. |
 | `tower_batch` | `action` (`create`/`status`/`close`/`abandon`), `missionIds?`, `exclusions?`, `requiredChecks?`, `receiptPaths?`, `batchId?`, `checks?`, `treeTip?`, `receiptHashes?`, `reason?` | Finite evidence batch. Create freezes members/checks/receipts; close verifies every required check and receipt hash; merged members are eligible; abandon retires a stale open batch without deleting missions. Membership is immutable. |
 | `tower_resource` | `action` (`acquire`/`release`/`status`), `name?`, `holder?`, `token?`, `ttlMs?`, `force?` | Advisory per-repository lease in `<common>/dsh-tower/leases.json`. No OS CPU/memory hard cap. A live lease is released only by its holder token; an **expired** lease is recovered by an explicit `force: true` release (never taken over automatically). |
@@ -887,12 +887,67 @@ roster row of that mission. Task lists, notes, blockers and test-run receipts ar
 not part of it, so a change that only touches those does not wake the wait; read
 `status` with `missionId` for them.
 
+### Waiting for a review verdict
+
+`until:"verdict"` (#300) is a mission-target mode; an `agent` target with it
+is refused with `invalid-argument`. A reviewer is spawned after its mission is
+already `completed`, so the default `settled` wait returns before any verdict
+exists. The verdict wait instead waits for a review round of that mission — or
+for its reviewer to end without one:
+
+```json
+{"tool":"tower_wait","arguments":{"missionId":"M7","until":"verdict","timeoutMs":120000}}
+```
+
+Each poll reads the mission's review rows, its reviewer roster rows and the
+attempt ledger, all through the same single read-only `state.json` load. The
+**waited-for reviewer** is the mission's newest reviewer activation: the latest
+reviewer roster row for the mission, ordered by its activation start (the newest
+of `spawnedAt`, `wokeAt` and `reservedAt`; a wake starts a new activation).
+
+A review round belongs to that activation — and can satisfy `until:"verdict"` —
+only when it is attributable to it (#300/R340):
+
+- it is for this mission, and its `reviewer` is the waited-for roster row's own
+  `name`; a late round from another reviewer is not this activation's verdict;
+- it is not a tower break-glass round (`reviewerRole:"tower"`, reviewer
+  `"tower"`). A tower break-glass review is an operator verdict on the mission,
+  never a verdict from the watched reviewer activation, so it does **not**
+  satisfy `until:"verdict"`: the wait keeps waiting and then times out while the
+  reviewer is live, or returns `died` if the reviewer ends without its own round;
+- its `at` is at or after the activation start — a round recorded before the
+  activation is history; and
+- when the waited-for roster row records a non-empty `reviewCommit` (the tip a
+  spawned reviewer was bound to), its `reviewedCommit` equals that recorded
+  commit. A verdict by the right reviewer on a stale or different tip is
+  history, not the awaited verdict. A legacy roster row without `reviewCommit`
+  falls back to reviewer identity plus activation time.
+
+When several rounds are attributable to the activation, the newest recorded one
+wins. A non-matching round never turns a later reviewer death into `reached`:
+if the watched reviewer ends without an attributable round of its own, the wait
+returns `died`.
+
+| Result | When | Payload |
+|---|---|---|
+| `reached` | A review round attributable to the waited-for activation (own reviewer name, at/after activation start, on its recorded `reviewCommit` when set, and never a tower break-glass round) landed: either it was already recorded when the wait started (the first poll returns it at once, even though the mission is `completed`) or it appeared during the wait. When several rounds belong to the activation, the newest recorded round wins. | `status`, `waitedMs`, `target`, `detail`: `until:"verdict"`, the mission summary (`id`, `status`, `kind`, `owner`, `title`), and `verdict` — `id`, `seq`, `round`, `status`, `mergeVerdict`, `reviewer`, `reviewerRole`, `reviewedCommit`, `at`. The verdict is bounded: findings, notes, checks and decision prose stay on the stored review. |
+| `died` | The waited-for reviewer ended without submitting a round for its activation. Evidence is the attempt ledger record ending (an `ended` attempt for this reviewer whose ending is at or after the activation start) and/or a terminal roster row (`inactive`, `retired`, `failed`, `interrupted` or `missing`, including a reviewer row that vanishes mid-wait). `stale` is an unconfirmed absence, not an ending, so it keeps waiting. An attempt ending recorded before the current activation (an old turn of a woken reviewer) is ignored. | `status`, `waitedMs`, `target`, `detail`: `until:"verdict"`, the mission summary, `reviewer` (`name`, `agentId`, `role`, `missionId`, `state`, plus the row's timestamps, bounded `outcome` and persisted `stalled` flag when present), `cause` (the attempt's terminal cause when the ledger recorded it, otherwise the roster state), `reason` (one bounded sentence naming the reviewer and why it ended), and `lastActivity` — `{at, event, source}`, where `event` is the attempt's last recorded event, the roster outcome or the roster state. `attempt` carries the bounded attempt ledger record (`attemptId`, `state`, `cause`, `code`, `signal`, `startedAt`, `endedAt`, `lastEvent`, `message`, `resumable`) when the ledger recorded the ending. `died` is neither success nor a timeout. |
+| `timeout` | The budget expired while the reviewer was still running or before any reviewer was spawned; no round belongs to the current activation. | The usual bounded `last` observation (revision, mission summary, at most five roster rows) plus `last.reviewer` — the waited-for reviewer row with its identity, state, timings and bounded outcome — and `last.attempt` when a started or ended attempt is known. |
+
+`died` and `reached` carry `detail` and no `last`; a `timeout` carries
+`last` and no `detail`. A wait still never writes state or activity, holds no
+lock between polls, and cancels at the next poll boundary. It does not poll
+`state.reviews` as a separate service: the verdict is part of the same bounded
+wait result, and a reviewer that ends without submitting is reported as
+`died` rather than silent success or a bare timeout.
+
 Guarantees:
 
 - **Bounded.** `timeoutMs` is an integer between 1000 and 600000 (default
   30000). A wait never blocks forever; out-of-range and ambiguous targets
   (`missionId` and `agent` together) are refused with `invalid-argument` naming
-  the boundary.
+  the boundary, and `until:"verdict"` on an `agent` target is refused the same
+  way.
 - **Read-only.** A wait re-reads `state.json` once per round, takes no state
   lock, writes no state or activity, and yields to the event loop between
   rounds (a 500 ms poll interval; a failed read backs off 250 ms, doubling to a
