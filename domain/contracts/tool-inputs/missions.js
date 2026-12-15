@@ -152,6 +152,16 @@ export const CompleteInput = Type.Object({
         'Repository-relative paths you touched. A claim, not the authority: the footprint is derived from the branch diff and a disagreement is recorded as a mismatch note, never a refusal.',
     }),
   ),
+  // #343: the finding ids this mission resolves. Validated when completing
+  // (unknown ids are refused before any write); each still-open one becomes
+  // fixed with the merged commit only when tower_merge records this mission.
+  resolves: Type.Optional(
+    Type.Array(Type.String({ minLength: 1 }), {
+      maxItems: 100,
+      description:
+        'Finding ids this mission resolves, e.g. ["F188"]. Unknown ids are refused now with finding-not-found; already-closed ids are reported and skipped. Open ones become fixed with the merged commit and time plus resolvedBy only when tower_merge records this mission, never at completion.',
+    }),
+  ),
 }, { additionalProperties: false })
 
 // #282: one finding row. `id` is Tower's, never the reviewer's: a new finding

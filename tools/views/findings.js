@@ -26,6 +26,13 @@ export async function runFindingView(ctx, args, exec, deps, op) {
     if (missing.length > 0) {
       throw new TowerToolError('invalid-argument', `tower_finding op "report" requires ${missing.join(', ')}`)
     }
+    // #343 provenance: the reporting actor (by + role) is recorded, and the
+    // finding belongs to the caller's mission when one owns the call unless an
+    // explicit known missionId was given. reportedBy stays for older readers.
+    const callerName = self ? self.name : (actor.name ?? ROLE.tower)
+    const callerRole = self?.role ?? actor.role ?? ROLE.tower
+    const callerMissionId = actor.missionId ?? self?.missionId ?? null
+    const explicitMission = typeof args.missionId === 'string' && args.missionId.trim().length > 0 ? args.missionId : undefined
     return tower.addFinding({
       type: args.type,
       title: args.title,
@@ -34,8 +41,10 @@ export async function runFindingView(ctx, args, exec, deps, op) {
       location: args.location,
       details: args.details,
       suggested_fix: args.suggested_fix,
-      missionId: args.missionId,
-      reportedBy: self ? self.name : ROLE.tower,
+      missionId: explicitMission ?? callerMissionId ?? undefined,
+      reportedBy: callerName,
+      by: callerName,
+      reportedByRole: callerRole,
     })
   }
 
@@ -46,6 +55,8 @@ export async function runFindingView(ctx, args, exec, deps, op) {
     id: args.id,
     status: args.status,
     note: args.note,
+    fixCommit: args.fixCommit,
+    resolvedBy: args.resolvedBy,
     type: args.type,
     severity: args.severity,
     missionId: args.missionId,

@@ -413,6 +413,18 @@ no repository and appears only as process-wide detail. The row is warn-only: hea
 cannot depend on a remote catalog answering, so an unread catalog is never reported
 as absence.
 
+The `findings` row (#343) is the warn-only stale-ledger advisory. It covers high and
+critical findings that are still `open` or `triaged` and either claimed fixed by a merged
+mission's `resolves` list (or persisted `resolvedFindings` receipt) while still open —
+legacy inconsistent data — or stale: no update for more than 14 days, measured from
+`updatedAt` with a fallback to `at`. The detail names up to five findings with severity,
+status and the reason (`claimed by merged M…` or `stale Nd`) and the threshold; the row is
+`pass` when none qualifies and is never `fail`, so health and merge outcomes do not depend
+on it. Its action names the backfill route: `tower_finding({ op: "update", id, status:
+"fixed", fixCommit, resolvedBy })`. A finding declared by a mission that has not merged is
+not claimed by that mission; its declaration stays pending until `tower_merge`. See
+[tools.md](tools.md#finding-closure-at-merge-343).
+
 Git registrations that no state record owns are reported separately by the `worktrees-orphans`
 check (#185): a `warn` names the count and the remedy — the teardown step's `orphans` option — while
 zero is a `pass` reading `no unrecorded worktrees`. The check splits clean checkouts (removable),

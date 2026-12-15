@@ -186,6 +186,15 @@ doctor 自己从不启动扫描。
 检出中变差的轮次不会给另一个检出带来警告；被拒绝的一次节拍不属于任何仓库，只作为进程级明细出现。
 该行仅警告：健康状态不能取决于远端目录是否回答，未读的目录永远不会被报成缺失。
 
+`findings` 行（#343）是仅警告的陈旧账本提示。它覆盖仍为 `open` 或 `triaged` 的 high/critical
+finding，且满足以下任一条件：被已合并 mission 的 `resolves` 列表（或持久化的 `resolvedFindings` 回执）
+声明修复却仍未关闭——历史不一致数据；或者过旧——超过 14 天没有更新，从 `updatedAt` 起算并回退到 `at`。
+detail 最多点名五条 finding，给出 severity、status、原因（`claimed by merged M…` 或 `stale Nd`）以及阈值；
+没有任何条目符合时为 `pass`，且绝不会是 `fail`，因此健康状态与合并结果不依赖它。它的 action 给出回填途径：
+`tower_finding({ op: "update", id, status: "fixed", fixCommit, resolvedBy })`。由尚未合并的 mission 声明的
+finding 不会被该 mission 认领为 claimed；其声明保持 pending，直到 `tower_merge`。见
+[tools.md](tools.md#合并时闭合-finding343)。
+
 没有任何 state 记录持有的 git 登记由独立的 `worktrees-orphans` 检查报告（#185）：发现时 `warn`
 并给出数量与处置方式（teardown 步骤的 `orphans` 选项），为零时 `pass` 且 detail 为
 `no unrecorded worktrees`。该检查把干净检出（可移除）、脏检出（保留）和目录已消失的登记（可

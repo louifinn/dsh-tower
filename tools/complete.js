@@ -39,6 +39,7 @@ export function registerCompleteTool(ctx, deps) {
           agentId,
           report: args.report,
           files: args.files,
+          resolves: args.resolves,
         },
         options,
       )
@@ -64,6 +65,7 @@ export function registerCompleteTool(ctx, deps) {
           result: args.result,
           checks,
           files: args.files,
+          resolves: args.resolves,
         },
         options,
       )

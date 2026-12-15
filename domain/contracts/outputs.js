@@ -70,9 +70,15 @@ const findingSummarySchema = S.obj({
   missionId: S.any,
   branch: S.any,
   reportedBy: S.any,
+  // #343: provenance (by actor + role) and the fix-link audit fields.
+  by: S.any,
+  reportedByRole: S.any,
   at: S.any,
   updatedAt: S.any,
   closedAt: S.any,
+  fixedAt: S.any,
+  fixCommit: S.any,
+  resolvedBy: S.any,
 })
 
 const planWarningSchema = S.obj({
@@ -243,7 +249,20 @@ const SCHEMAS = {
     },
     ['reader', 'messages', 'pageSize', 'unreadRemaining'],
   ),
-  complete: S.obj({ mission: S.obj(), commits: S.int, unread: S.int }, ['mission', 'commits', 'unread']),
+  complete: S.obj(
+    {
+      mission: S.obj(),
+      commits: S.int,
+      unread: S.int,
+      // #343: present only when tower_complete was given `resolves`.
+      resolves: S.obj({
+        declared: S.arr(S.str),
+        pending: S.arr(S.str),
+        alreadyClosed: S.arr(S.obj({ id: S.str, status: S.str })),
+      }),
+    },
+    ['mission', 'commits', 'unread'],
+  ),
   finding: S.obj(
     {
       id: S.str,
@@ -258,10 +277,16 @@ const SCHEMAS = {
       missionId: S.any,
       branch: S.any,
       reportedBy: S.any,
+      // #343: provenance (by actor + role) and the fix-link audit fields.
+      by: S.any,
+      reportedByRole: S.any,
       at: S.any,
       status: S.str,
       updatedAt: S.any,
       closedAt: S.any,
+      fixedAt: S.any,
+      fixCommit: S.any,
+      resolvedBy: S.any,
       notes: S.arr(S.obj()),
     },
     ['id', 'type', 'title', 'summary', 'details', 'suggested_fix', 'status'],
@@ -315,6 +340,17 @@ const SCHEMAS = {
       reason: S.any,
       commits: S.any,
       review: S.any,
+      // #343: findings the merged mission declared resolved, closed in the same
+      // state write as the merged record; already-closed ids are reported here.
+      resolvedFindings: S.obj({
+        missionId: S.str,
+        mergedCommit: S.str,
+        at: S.int,
+        declared: S.arr(S.str),
+        closed: S.arr(S.obj({ id: S.str, status: S.str, resolvedBy: S.str, fixCommit: S.str, fixedAt: S.int })),
+        alreadyClosed: S.arr(S.obj({ id: S.str, status: S.str })),
+        unknown: S.arr(S.str),
+      }),
       // #290: full:true only — the mission summary and the recorded merge.
       mission: S.obj(),
       merged: S.obj(),

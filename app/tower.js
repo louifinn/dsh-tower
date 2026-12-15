@@ -56,6 +56,7 @@ import { init } from './init.js'
 import { provision } from './provision.js'
 import { provisionReviewCheckout } from './reviewCheckout.js'
 import { addFinding, readFindings, findings } from './findings.js'
+import { writeStateWithClosures } from './merge-write.js'
 import { recordMessage, recordDelivery, inbox } from './messages.js'
 import { createBatch, closeBatch, abandonBatch, batchStatus } from './batch.js'
 import { recordRosterObservations, reconcileObservedInactive, markRetired, markMissing, sweepRoster, unreadFor } from './roster.js'
@@ -324,25 +325,11 @@ export class Tower {
    * @param {{ token?: string } | undefined} [held]
    */
   async writeState(state, held) {
-    // #240: every state write goes through here, so the instance can drop the
-    // parsed document it memoised without waiting for the file's signature to
-    // move. A failed write also drops it: the next load re-reads the file.
-    this.stateCache = null
-    this.headViewCache = undefined
-    const store = this.deps.store
-    if (typeof store.writeStateLocked === 'function') {
-      await store.writeStateLocked(this.paths, state, held?.token)
-      return
-    }
-    if (held === undefined) {
-      await store.writeJsonAtomic(this.paths.state, state)
-      return
-    }
-    throw new TowerToolError(
-      'state-locked',
-      `store does not support token-checked state writes (${this.paths.state})`,
-      { retryable: false, nextAction: 'pass the lock context from withLock, or use a store that implements writeStateLocked' },
-    )
+    // #343: the write itself lives in app/merge-write.js so the merge-closure
+    // invariant (a merged mission closes its declared findings in this same
+    // document write) applies to every write path, including the landed-record
+    // path that enters through app/merge-record.js.
+    return writeStateWithClosures(this, state, held)
   }
 
   /**

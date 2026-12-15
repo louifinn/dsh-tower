@@ -1072,3 +1072,37 @@ test('#250 tower_inspect advertises reviews/detailFields and rejects an unknown 
     removeTemp(root)
   }
 })
+
+// #343: the finding-closure inputs and outputs are optional contract fields,
+// never a schema-version bump, and the registered schemas are the contract objects.
+test('#343 tower_finding/tower_complete closure inputs and merge outputs are declared optional contract fields', () => {
+  const first = makeCtx()
+  registerTowerTools(first.ctx)
+  const finding = first.tools.get('tower_finding').parameters
+  assert.equal(finding.additionalProperties, false)
+  assert.equal(finding.properties.fixCommit.type, 'string')
+  assert.equal(finding.properties.resolvedBy.type, 'string')
+  assert.equal(finding.required, undefined, 'both link fields stay optional')
+  const complete = first.tools.get('tower_complete').parameters
+  assert.equal(complete.additionalProperties, false)
+  assert.equal(complete.properties.resolves.type, 'array')
+  assert.equal(complete.properties.resolves.items.type, 'string')
+  assert.equal(complete.properties.resolves.maxItems, 100)
+  assert.ok(!(complete.required ?? []).includes('resolves'), 'resolves stays optional')
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(finding)),
+    JSON.parse(JSON.stringify(ToolInputs.tower_finding)),
+    'the registered finding parameters are the contract object',
+  )
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(complete)),
+    JSON.parse(JSON.stringify(ToolInputs.tower_complete)),
+    'the registered completion parameters are the contract object',
+  )
+  assert.equal(SCHEMAS.complete.properties.resolves.type, 'object')
+  assert.equal(SCHEMAS.merge.properties.resolvedFindings.type, 'object')
+  for (const field of ['by', 'reportedByRole', 'fixedAt', 'fixCommit', 'resolvedBy']) {
+    assert.ok(SCHEMAS.finding.properties[field], 'SCHEMAS.finding declares ' + field)
+    assert.ok(SCHEMAS.findings.properties.findings.items.properties[field], 'findingSummarySchema declares ' + field)
+  }
+})

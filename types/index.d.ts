@@ -195,6 +195,12 @@ export interface CompletionReport {
   by?: string
   at?: number
   checks?: CompletionCheck[]
+  /**
+   * #343: finding ids the mission declared resolved at tower_complete. They stay
+   * open until tower_merge records this mission as merged; that write stamps
+   * each still-open one fixed with the merged commit and this mission id.
+   */
+  resolves?: string[]
 }
 
 /**
@@ -291,6 +297,19 @@ export interface MissionAcceptance {
  * declare which document dimensions a kind owns; the state schema v4 union and
  * `domain/state/semantics.js` enforce the same split at runtime.
  */
+/**
+ * #343: persisted receipt that a merged mission's declared findings were closed
+ * in the same state write as the merged record. Its presence makes the merge
+ * closure idempotent, so a later manual reopen is never silently undone.
+ */
+export interface ResolvedFindingsRecord {
+  at: number
+  commit: string
+  closed: string[]
+  alreadyClosed: Array<{ id: string; status: 'fixed' | 'wontfix' }>
+  unknown?: string[]
+}
+
 export interface MissionBase {
   id: string
   title: string
@@ -309,6 +328,7 @@ export interface MissionBase {
   owner?: string | null
   notes?: string[]
   completionReport?: CompletionReport | null
+  resolvedFindings?: ResolvedFindingsRecord | null
   testRuns?: TestRun[]
   rebase?: RebaseRecord | null
   scopeGeneration?: number
@@ -644,9 +664,16 @@ export interface Finding {
   missionId?: string | null
   branch?: string | null
   reportedBy?: string | null
+  /** #343: provenance — the reporting actor's name and role (additive, optional). */
+  by?: string | null
+  reportedByRole?: string | null
   at?: number | null
   updatedAt?: number | null
   closedAt?: number | null
+  /** #343: when the finding was marked fixed, and the commit/mission that fixed it. */
+  fixedAt?: number | null
+  fixCommit?: string | null
+  resolvedBy?: string | null
   summary?: string
   details?: string
   suggestedFix?: string
@@ -943,9 +970,15 @@ export interface FindingSummary {
   missionId: string | null
   branch: string | null
   reportedBy: string | null
+  /** #343: provenance and fix-link audit fields (null on records that predate them). */
+  by?: string | null
+  reportedByRole?: string | null
   at: number | null
   updatedAt: number | null
   closedAt: number | null
+  fixedAt?: number | null
+  fixCommit?: string | null
+  resolvedBy?: string | null
 }
 
 /**
