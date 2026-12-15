@@ -197,10 +197,38 @@ export interface CompletionReport {
   checks?: CompletionCheck[]
 }
 
-/** One recorded test-discovery receipt (adapters/tests.js). */
+/**
+ * One recorded test receipt. tower_test discovery receipts (adapters/tests.js)
+ * carry the discovery shape; tower_verify receipts (#202, #252) record one
+ * whitelisted check and its provenance.
+ */
 export interface TestRun {
+  /** Durable per-mission id (run-N) a completion or review check can cite. */
+  id?: string
+  missionId?: string
   version?: number
   ok?: boolean
+  capability?: string
+  status?: string
+  kind?: string
+  name?: string
+  command?: string
+  summary?: string
+  exitCode?: number | null
+  durationMs?: number
+  count?: number
+  batch?: number
+  /** #252: who produced this receipt (the owning worker or assigned reviewer). */
+  by?: string
+  /** #252: the actor's role; worker or reviewer for tower_verify receipts. */
+  role?: string
+  /** #252: the actor's roster agent id, when known. */
+  agentId?: string
+  /** #310: the full lowercase worktree HEAD the receipt ran on. */
+  commit?: string
+  /** #252: alias of commit; both carry the same worktree HEAD sha. */
+  tip?: string
+  recordedAt?: number
   treeTip?: string | null
   treeTipAfter?: string | null
   [key: string]: unknown

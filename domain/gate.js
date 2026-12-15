@@ -2,7 +2,7 @@
 // @ts-check
 import { shapeFor } from './shapes/index.js'
 import { blocker as blockerRecord } from './shapes/blockers.js'
-import { EVIDENCE_SOURCE, evidenceEntries, passingDiscovery } from './evidence.js'
+import { EVIDENCE_SOURCE, evidenceEntries, passingDiscovery, receiptSource, receiptSourceLabel } from './evidence.js'
 import { dependencySatisfied } from './integration/gate.js'
 import { isReviewExempt, reviewExemptionInvalid, reviewRequired } from './integration/review.js'
 import { openFindingIds } from './missions/review.js'
@@ -42,6 +42,8 @@ export const CHECK_RESOLUTION = Object.freeze({
   MISSING: 'missing',
   STALE: 'stale',
   UNCLAIMED: 'unclaimed',
+  /** A cited receipt exists but its source cannot corroborate this mission (#252). */
+  INADMISSIBLE: 'inadmissible',
 })
 
 /** A commit is a full lowercase sha; anything else cannot bind evidence. */
@@ -57,11 +59,16 @@ function commitOf(value) {
   return RECORDED_COMMIT.test(sha) ? sha : ''
 }
 
-/** @typedef {{ name: string, command: string | null, state: string, resolution: string, commit: string | null, runId: string | null, warning: string | null }} CheckResolution */
-
 /**
- * @typedef {{ command: string, exitCode: number | null, ok: boolean, commit: string, recordedAt: number, runId: string }} RecordedCommand
+ * One completion check's resolution against a tip (#310, #252). `by`/`role` name
+ * the receipt's recorded source when it has one; a legacy receipt and a
+ * record_check outside run carry neither.
+ * @typedef {{ name: string, command: string | null, state: string, resolution: string, commit: string | null, runId: string | null, warning: string | null, by: string | null, role: string | null }} CheckResolution
  */
+/** @typedef {{ command: string, exitCode: number | null, ok: boolean, commit: string, recordedAt: number, runId: string, by: string | null, role: string | null, admissible: boolean, sourceReason: string | null }} RecordedCommand */
+/** @typedef {{ ok: boolean, commit: string, recordedAt: number, runId: string, by?: string | null, role?: string | null, admissible?: boolean, sourceReason?: string | null }} CheckCandidate */
+/** @param {string} name */
+function verifyRemedy(name) { return `re-run it at the tip with tower_verify (owning worker or assigned reviewer) or tower_test and cite checks:[{name: ${JSON.stringify(name)}, runId}] on tower_complete` }
 
 /**
  * @param {string} missionId
@@ -78,11 +85,12 @@ function recordCheckRemedy(missionId, name, ok) {
  * @param {string} oldSha
  * @param {string} command
  * @param {string} missionId
+ * @param {{ by?: string | null, role?: string | null } | null} [source]
  */
-function staleMessage(name, tip, oldSha, command, missionId) {
-  const where = oldSha ? `at ${oldSha}` : 'before commits were recorded'
-  const run = command ? `command "${command}"` : 'the run'
-  return `check "${name}" has no recorded run at ${tip}; the newest recorded run (${run}) is ${where}, so it no longer counts; re-run it at the new tip and record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
+function staleMessage(name, tip, oldSha, command, missionId, source = null) {
+  const where = oldSha ? `at ${oldSha}${receiptSourceLabel(source)}` : 'before commits were recorded'
+  const run = command ? `command ${JSON.stringify(command)}` : 'the run'
+  return `check ${JSON.stringify(name)} has no recorded run at ${tip}; the newest recorded run (${run}) is ${where}, so it no longer counts; re-run it at the new tip and record the pass with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
 }
 
 /**
@@ -90,17 +98,32 @@ function staleMessage(name, tip, oldSha, command, missionId) {
  * @param {string} commit
  * @param {string} runId
  * @param {string} missionId
+ * @param {{ by?: string | null, role?: string | null } | null} [source]
  */
-function failedMessage(name, commit, runId, missionId) {
-  const where = commit ? `at ${commit}` : runId ? `(run ${runId})` : 'on record'
-  return `check "${name}" failed ${where}; the newest recorded run says ok:false, so re-run it and record the passing run with ${recordCheckRemedy(missionId, name, 'true')}`
+function failedMessage(name, commit, runId, missionId, source = null) {
+  const where = commit ? `at ${commit}${receiptSourceLabel(source)}` : runId ? `(run ${runId})` : 'on record'
+  return `check ${JSON.stringify(name)} failed ${where}; the newest recorded run says ok:false, so re-run it and record the passing run with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
 }
 
 /**
- * Resolve every declared completion check against one tip (#310). Pure: the
- * caller supplies the tip (preflight passes the mission branch tip); without a
- * tip the check is resolved against the newest run, which is all a caller
- * holding just the mission can know.
+ * @param {string} name
+ * @param {string} runId
+ * @param {string} reason
+ * @param {string} tipCommit
+ * @param {string} missionId
+ */
+function inadmissibleMessage(name, runId, reason, tipCommit, missionId) {
+  return `check ${JSON.stringify(name)} cites run ${runId}, which is not admissible evidence: ${reason}${tipCommit ? ` (read at ${tipCommit})` : ''}; only a passing run recorded at the mission tip by the owning worker or its assigned reviewer corroborates the check; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
+}
+
+/**
+ * Resolve every declared completion check against one tip (#310, #252). Pure:
+ * the caller supplies the tip (preflight passes the mission branch tip);
+ * without a tip the check is resolved against the newest run, which is all a
+ * caller holding just the mission can know. A receipt must be a passing run
+ * for this mission at the tip with an acceptable source: the owning worker or
+ * the assigned reviewer who recorded it. Legacy receipts without a source stay
+ * admissible so #310 evidence is not weakened.
  * @param {Mission} mission
  * @param {string | null} [tip]
  * @returns {CheckResolution[]}
@@ -120,9 +143,10 @@ export function checkResolutions(mission, tip = null) {
     const stored = entry.entry ?? {}
     const runId = typeof stored.id === 'string' ? stored.id.trim() : ''
     if (runId && !byRunId.has(runId)) byRunId.set(runId, stored)
-    const commit = commitOf(stored.commit) || commitOf(stored.treeTip)
+    const commit = commitOf(stored.commit) || commitOf(stored.tip) || commitOf(stored.treeTip)
     const ok = stored.ok === true
     const recordedAt = Number.isFinite(stored.recordedAt) ? Number(stored.recordedAt) : 0
+    const source = receiptSource(stored, mission, missionId)
     const listed = Array.isArray(stored.commands) ? stored.commands : []
     for (const command of listed) {
       if (!command || typeof command.command !== 'string' || !command.command.trim()) continue
@@ -133,13 +157,17 @@ export function checkResolutions(mission, tip = null) {
         commit,
         recordedAt,
         runId,
+        by: source.by,
+        role: source.role,
+        admissible: source.admissible,
+        sourceReason: source.reason,
       })
     }
   }
   // Runs recorded outside tower_test (a hand gate, a CI job) live on the
   // mission and are matched by the declared check name.
   const outside = Array.isArray(record.checkRuns) ? record.checkRuns : []
-  /** @type {Map<string, Array<{ ok: boolean, commit: string, recordedAt: number, runId: string }>>} */
+  /** @type {Map<string, CheckCandidate[]>} */
   const outsideByName = new Map()
   for (const run of outside) {
     if (!run || typeof run !== 'object') continue
@@ -152,6 +180,10 @@ export function checkResolutions(mission, tip = null) {
       commit,
       recordedAt: Number.isFinite(run.recordedAt) ? Number(run.recordedAt) : 0,
       runId: '',
+      by: null,
+      role: null,
+      admissible: true,
+      sourceReason: null,
     })
     outsideByName.set(runName, list)
   }
@@ -175,8 +207,10 @@ export function checkResolutions(mission, tip = null) {
       commit: null,
       runId: citedRunId || null,
       warning: null,
+      by: null,
+      role: null,
     }
-    /** @type {Array<{ ok: boolean, commit: string, recordedAt: number, runId: string }>} */
+    /** @type {CheckCandidate[]} */
     const candidates = []
     if (citedRunId) {
       const stored = byRunId.get(citedRunId)
@@ -184,22 +218,37 @@ export function checkResolutions(mission, tip = null) {
         // A citation the state no longer carries is not evidence.
         row.state = CHECK_RESOLUTION.MISSING
         row.resolution = 'no recorded run'
-        row.warning = `check "${name}" cites run ${citedRunId} but the mission records no such run${tipCommit ? ` at ${tipCommit}` : ''}; record the run again with ${recordCheckRemedy(missionId, name, 'true')}`
+        row.warning = `check ${JSON.stringify(name)} cites run ${citedRunId} but the mission records no such run${tipCommit ? ` at ${tipCommit}` : ''}; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
         rows.push(row)
         continue
       }
-      const commit = commitOf(stored.commit) || commitOf(stored.treeTip)
+      const commit = commitOf(stored.commit) || commitOf(stored.tip) || commitOf(stored.treeTip)
+      const source = receiptSource(stored, mission, missionId)
+      row.by = source.by
+      row.role = source.role
+      if (!source.admissible) {
+        row.state = CHECK_RESOLUTION.INADMISSIBLE
+        row.commit = commit || null
+        row.resolution = `not admissible (${source.reason})`
+        row.warning = inadmissibleMessage(name, citedRunId, source.reason ?? 'the receipt source is not admissible', tipCommit, missionId)
+        rows.push(row)
+        continue
+      }
       candidates.push({
         ok: stored.ok === true,
         commit,
         recordedAt: Number.isFinite(stored.recordedAt) ? Number(stored.recordedAt) : 0,
         runId: citedRunId,
+        by: source.by,
+        role: source.role,
+        admissible: true,
+        sourceReason: null,
       })
     } else if (command || exitCode !== null) {
       for (const entry of commands) {
         if (command && entry.command !== command) continue
         if (exitCode !== null && entry.exitCode !== exitCode) continue
-        candidates.push({ ok: entry.ok, commit: entry.commit, recordedAt: entry.recordedAt, runId: entry.runId })
+        candidates.push({ ok: entry.ok, commit: entry.commit, recordedAt: entry.recordedAt, runId: entry.runId, by: entry.by, role: entry.role, admissible: entry.admissible, sourceReason: entry.sourceReason })
       }
       // Outside runs are named, not command-bound; match them by the declared
       // check name, which is the only key both sides share.
@@ -214,27 +263,42 @@ export function checkResolutions(mission, tip = null) {
         rows.push(row)
         continue
       }
-      const claimText = command ? `command "${command}"` : `exit code ${exitCode}`
+      const claimText = command ? `command ${JSON.stringify(command)}` : `exit code ${exitCode}`
       row.state = CHECK_RESOLUTION.MISSING
       row.resolution = 'no recorded run'
-      row.warning = `check "${name}" claims ${claimText} but has no recorded run${tipCommit ? ` at ${tipCommit}` : ''}; run it and record the pass with ${recordCheckRemedy(missionId, name, 'true')} (or re-run tower_test in the worktree and cite checks:[{name: "${name}", runId}] on tower_complete)`
+      row.warning = `check ${JSON.stringify(name)} claims ${claimText} but has no recorded run${tipCommit ? ` at ${tipCommit}` : ''}; run it and record the pass with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
       rows.push(row)
       continue
     }
-    candidates.sort((left, right) => right.recordedAt - left.recordedAt)
-    const atTip = tipCommit ? candidates.filter((candidate) => candidate.commit === tipCommit) : candidates
+    const admissible = candidates.filter((candidate) => candidate.admissible !== false)
+    if (admissible.length === 0) {
+      const rejected = [...candidates].sort((left, right) => right.recordedAt - left.recordedAt)[0]
+      row.state = CHECK_RESOLUTION.INADMISSIBLE
+      row.commit = rejected.commit || null
+      row.runId = rejected.runId || row.runId
+      row.by = rejected.by ?? null
+      row.role = rejected.role ?? null
+      row.resolution = `not admissible (${rejected.sourceReason})`
+      row.warning = `check ${JSON.stringify(name)} has a recorded run at ${rejected.commit || '(unknown tip)'} but it is not admissible: ${rejected.sourceReason}; only a passing run recorded at the mission tip by the owning worker or its assigned reviewer corroborates the check; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
+      rows.push(row)
+      continue
+    }
+    admissible.sort((left, right) => right.recordedAt - left.recordedAt)
+    const atTip = tipCommit ? admissible.filter((candidate) => candidate.commit === tipCommit) : admissible
     const newest = atTip[0] ?? null
-    const fallback = candidates[0]
+    const fallback = admissible[0]
     if (newest) {
       row.commit = newest.commit || null
       row.runId = newest.runId || row.runId
+      row.by = newest.by ?? null
+      row.role = newest.role ?? null
       if (newest.ok) {
         row.state = CHECK_RESOLUTION.PASSED
-        row.resolution = newest.commit ? `passed at ${newest.commit}` : `passed${newest.runId ? ` (run ${newest.runId})` : ''}`
+        row.resolution = newest.commit ? `passed at ${newest.commit}${receiptSourceLabel(newest)}` : `passed${newest.runId ? ` (run ${newest.runId})` : ''}${receiptSourceLabel(newest)}`
       } else {
         row.state = CHECK_RESOLUTION.FAILED
-        row.resolution = newest.commit ? `failed at ${newest.commit}` : `failed${newest.runId ? ` (run ${newest.runId})` : ''}`
-        row.warning = failedMessage(name, newest.commit, newest.runId, missionId)
+        row.resolution = newest.commit ? `failed at ${newest.commit}${receiptSourceLabel(newest)}` : `failed${newest.runId ? ` (run ${newest.runId})` : ''}${receiptSourceLabel(newest)}`
+        row.warning = failedMessage(name, newest.commit, newest.runId, missionId, newest)
       }
       rows.push(row)
       continue
@@ -244,25 +308,28 @@ export function checkResolutions(mission, tip = null) {
     row.state = CHECK_RESOLUTION.STALE
     row.commit = fallback.commit || null
     row.runId = fallback.runId || row.runId
+    row.by = fallback.by ?? null
+    row.role = fallback.role ?? null
     row.resolution = `no recorded run at ${tipCommit || 'the mission tip'}`
-    row.warning = staleMessage(name, tipCommit || 'the mission tip', fallback.commit, command, missionId)
+    row.warning = staleMessage(name, tipCommit || 'the mission tip', fallback.commit, command, missionId, fallback)
     rows.push(row)
   }
   return rows
 }
-
 /**
  * Advisory warnings for completion checks whose recorded evidence does not bind
- * to the mission tip (#206, #310). Warnings never block a merge: they point the
- * operator at `tower_mission record_check` (an outside run), `tower_test` plus
- * `checks: [{ name, runId }]`, or at dropping the claim.
+ * to the mission tip (#206, #310, #252). Warnings never block a merge: they
+ * point the operator at `tower_mission record_check` (an outside run),
+ * `tower_verify`/`tower_test` plus `checks: [{ name, runId }]` at the tip, or
+ * at dropping the claim. A cited receipt whose recorded source is not the
+ * mission's owning worker or assigned reviewer is inadmissible (#252).
  *
  * Evidence goes through domain/evidence.js (the single reader), and the code is
  * deliberately not a blocker code, so it stays out of the blocker registry.
  * @param {Mission} mission
  * @param {string | null} [tip] the mission branch tip; omitting it keeps the
  *   pre-#310 behavior of resolving against the newest recorded run
- * @returns {Array<{ code: string, missionId: string, check: string, message: string, state?: string, resolution?: string, commit?: string | null }>}
+ * @returns {Array<{ code: string, missionId: string, check: string, message: string, state?: string, resolution?: string, commit?: string | null, by?: string | null, role?: string | null }>}
  */
 export function unverifiedCheckWarnings(mission, tip = null) {
   if (!mission || typeof mission !== 'object') return []
@@ -278,6 +345,8 @@ export function unverifiedCheckWarnings(mission, tip = null) {
       state: row.state,
       resolution: row.resolution,
       commit: row.commit,
+      ...(row.by ? { by: row.by } : {}),
+      ...(row.role ? { role: row.role } : {}),
     })
   }
   return warnings

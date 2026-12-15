@@ -1,11 +1,13 @@
-// tower_verify: reviewer-only, whitelist-only read execution with recorded
-// evidence (#202).
+// tower_verify: role-owned, whitelist-only read execution with recorded
+// evidence (#202, #252).
 //
-// A reviewer preset has no shell, so a review could only trust the worker's
-// prose. This tool gives the reviewer exactly three read-only things it may run
-// in the mission worktree — node --test on tests/*.test.mjs files, tsc --noEmit,
-// and one batch of the shard plan — and records every result in
-// mission.testRuns, where tower_complete and tower_review checks can cite the
+// A reviewer preset has no shell, and a worker could only record its declared
+// discovery command, so neither could produce a verifiable receipt for the
+// checks it cites. This tool gives the mission's owning worker and its assigned
+// reviewer exactly three read-only things to run in the mission worktree —
+// node --test on tests/*.test.mjs files, tsc --noEmit, and one batch of the
+// shard plan — and records every result in mission.testRuns with its source
+// (by, role, tip), where tower_complete and tower_review checks can cite the
 // runId. There is no command string and no shell: tools/verify.js validates the
 // closed shape before adapters/verify.js spawns an argument array.
 import path from 'node:path'
@@ -84,19 +86,20 @@ export function registerVerifyTool(ctx, deps) {
   define(ctx, {
     name: 'tower_verify',
     description:
-      'Run the fixed read-only verification whitelist in the mission worktree and record each result as a test-run receipt. Reviewer-only: node --test on tests/*.test.mjs files, tsc --noEmit, or one shard batch. No shell and no arbitrary command; reports a runId for each check.',
+      "Run the fixed read-only verification whitelist in the mission worktree and record each check as a test-run receipt. The mission's worker and assigned reviewer may use it: node --test on tests/*.test.mjs, tsc --noEmit, or one shard batch. No shell or arbitrary command; returns a runId.",
     parameters: VerifyInput,
     aliases: { missionId: ['id'] },
     requiresMissionId: true,
-    roles: ['reviewer'],
+    roles: ['worker', 'reviewer'],
     output: output(SCHEMAS.verify),
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)
       const actor = await actorFor(tower, exec)
       requireKnownActor(actor, 'tower_verify')
-      // F104: being the reviewer role is not enough — the roster row has to
-      // record this session on the mission it is asking about. Without this,
-      // any assigned reviewer could run (and record receipts on) any mission.
+      // F104/#252: holding the worker or reviewer role is not enough — the
+      // roster row has to record this session on the mission it is asking
+      // about. Without this, any assigned worker or reviewer could run (and
+      // record receipts on) another mission's worktree.
       requireMissionParticipant(actor, args.missionId, 'verify it')
       const timeoutMs = timeoutOf(args.timeoutMs)
       if (!Array.isArray(args.checks) || args.checks.length === 0) refuse('checks must contain at least one check')
@@ -133,6 +136,11 @@ export function registerVerifyTool(ctx, deps) {
       for (const result of results) {
         const stored = await tower.recordTestRun({
           missionId: args.missionId,
+          // #252: the receipt names who produced it. The owning worker and the
+          // assigned reviewer share this bounded runner; the gate can then tell
+          // a worker's receipt at the tip from missing evidence or an
+          // inadmissible source.
+          source: { by: actor.name, role: actor.role, ...(typeof actor.agentId === 'string' && actor.agentId ? { agentId: actor.agentId } : {}) },
           receipt: {
             ok: result.status === 'passed',
             status: result.status,
@@ -168,11 +176,18 @@ export function registerVerifyTool(ctx, deps) {
           truncated: result.truncated,
           ...(result.status === 'inconclusive' ? { inconclusive: true, reason: result.summary } : {}),
           runId: stored.id,
+          // #252: echo the recorded provenance so the caller can see whose
+          // receipt it is and the tip it binds to.
+          ...(stored.by ? { by: stored.by } : {}),
+          ...(stored.role ? { role: stored.role } : {}),
+          ...(stored.tip ? { tip: stored.tip } : {}),
         })
       }
       return {
         ok: checksOut.every((entry) => entry.status === 'passed'),
         missionId: args.missionId,
+        by: actor.name,
+        role: actor.role,
         treeTip: null,
         checks: checksOut,
       }

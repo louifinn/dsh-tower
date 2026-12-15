@@ -432,6 +432,10 @@ const SCHEMAS = {
     {
       ok: S.bool,
       missionId: S.str,
+      // #252: the actor that recorded these receipts and the tip they bind to.
+      by: S.str,
+      role: S.str,
+      tip: S.str,
       treeTip: S.any,
       checks: S.arr(
         S.obj(
@@ -447,6 +451,9 @@ const SCHEMAS = {
             inconclusive: S.bool,
             reason: S.str,
             runId: S.str,
+            by: S.str,
+            role: S.str,
+            tip: S.str,
           },
           ['check', 'kind', 'command', 'status', 'durationMs', 'summary', 'truncated', 'runId'],
         ),

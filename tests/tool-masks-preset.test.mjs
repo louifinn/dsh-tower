@@ -141,13 +141,15 @@ test('F188: a tower-survey child is denied every tower name its allow-list does 
   masks.dispose()
 })
 
-test('F188: a tower-worker child keeps tower_send and loses review, verify and merge', async () => {
+test('F188/#252: a tower-worker child keeps tower_send and tower_verify and loses review and merge', async () => {
   const agent = fakeAgent('worker-1', { preset: 'tower-worker' })
   const { masks } = harness({ agents: [agent] })
   await masks.ready
   const deny = agent.calls[0].filter.deny
-  assert.ok(!deny.includes('tower_send'), 'tower_send is in the worker allow-list')
-  for (const name of ['tower_review', 'tower_verify', 'tower_merge', 'tower_spawn', 'tower_teardown']) {
+  for (const kept of ['tower_send', 'tower_verify']) {
+    assert.ok(!deny.includes(kept), `${kept} is in the worker allow-list and role contract`)
+  }
+  for (const name of ['tower_review', 'tower_merge', 'tower_spawn', 'tower_teardown']) {
     assert.ok(deny.includes(name), `${name} is denied to a worker child`)
   }
   masks.dispose()
@@ -160,9 +162,9 @@ test('F188: a preset Tower does not ship falls back to the role contract and the
   const agent = fakeAgent('custom-1', { preset: 'custom-worker' })
   const { masks } = harness({ agents: [agent] })
   await masks.ready
-  // The worker role owns tower_complete and loses review/verify; nothing else
-  // is subtracted without a gate.
-  assert.deepEqual(sorted(agent.calls[0].filter.deny), ['tower_review', 'tower_verify'])
+  // The worker role owns tower_complete and tower_verify (#252) and loses
+  // review; nothing else is subtracted without a gate.
+  assert.deepEqual(sorted(agent.calls[0].filter.deny), ['tower_review'])
   const report = masks.report()
   assert.equal(report.attempts.at(-1).outcome, 'masked')
   assert.equal(report.attempts.at(-1).preset, 'custom-worker')
