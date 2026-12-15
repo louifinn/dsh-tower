@@ -345,9 +345,12 @@ fails, the previous plugin code no longer runs: restart DSH and check the HMR lo
 
 ## Post-release profile upgrade
 
-The plugin manager cannot move a profile to a new release in place. `remove_bundle dsh-tower` answers
-`bundle-in-use` from the live loader (the `tower-host` row it means is neither in `list_plugins` nor
-addressable), and `install_bundle` then refuses the target version as `already-installed`. Use
+The plugin manager cannot move a profile to a new release in place. While the Host plugin is loaded,
+`remove_bundle dsh-tower` answers `bundle-in-use` from the live loader (the `tower-host` row it means is
+neither in `list_plugins` nor addressable), and `install_bundle` then refuses the target version as
+`already-installed`. To uninstall rather than upgrade, quit DSH and remove the package through the CLI
+with `dsh plugin --profile <profile> remove dsh-tower` (the CLI removal was verified live for #304; see
+[Uninstall](../guide/install-upgrade-migration.md#uninstall)). To upgrade in place, use
 `scripts/upgrade-profile.mjs` from a checkout of the release being installed — `npm run upgrade:profile
 -- --profile <dir> --version <version>` is the same entry point:
 

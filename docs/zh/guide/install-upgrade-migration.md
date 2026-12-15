@@ -66,11 +66,14 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
    符合预期。
 4. 既有 mission state 保持兼容：本补丁不改变状态 schema。
 
-不要用 `plugin_manager` 升级。`remove_bundle dsh-tower` 会返回 `bundle-in-use`，因为它读取的是运行
-中的 loader，而 loader 仍为 `tower-host` 行提供该 bundle——这一行不在 `list_plugins` 中，也无法
-寻址：`set_plugin tower-host` 返回 `unknown-plugin`，`set_plugin include:tower-host` 返回
-`unaddressable`，在 patch 行写 `disabled: true` 也不会改变 loader 的答案。bundle 仍安装时，
-`install_bundle dsh-tower@<version>` 会以 `already-installed` 拒绝该版本。
+不要用 `plugin_manager` 升级，Host 插件加载期间也不要用它卸载。`remove_bundle dsh-tower` 会返回
+`bundle-in-use`，因为它读取的是运行中的 loader，而 loader 仍为 `tower-host` 行提供该 bundle——
+这一行不在 `list_plugins` 中，也无法寻址：`set_plugin tower-host` 返回 `unknown-plugin`，
+`set_plugin include:tower-host` 返回 `unaddressable`，在 patch 行写 `disabled: true` 也不会改变
+loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑（它贡献的 row 仍有 live loader 条目时，
+`removeBundle` 会抛出 `bundle-in-use`）。bundle 仍安装时，
+`install_bundle dsh-tower@<version>` 会以 `already-installed` 拒绝该版本。要卸载，请先退出 DSH，
+使用[卸载](#卸载)中的 CLI 路径。
 
 ## 迁移说明
 
@@ -256,8 +259,8 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     手工解决，因此 `reviewWaived` 为 `false`，合并门禁要求新的审查。四个模式互斥。
 - **2.9.12 → 2.9.13 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   不需要任何配置或状态迁移。升级后的 state 可能新增一个 `turns` 数组（回合账本）；它是增量可选字段，
-  2.9.13 之前写下的状态可直接加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，卸载路径仍未验证（#304），
-  需要重启（或重装插件）才能加载新 bundle。
+  2.9.13 之前写下的状态可直接加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，需要重启（或重装插件）才能
+  加载新 bundle。2.9.13 发布时卸载路径尚未验证；#304 已验证的 CLI 路径见[卸载](#卸载)。
   - **preflight 有自己的预算，可能返回 `partial`（#301）。** `tower_inspect` 的 preflight 最多花 60 秒，
     之后返回 `status:"partial"`、`unfinished` 中未完成的检查以及一条 `hint`，而不是在宿主的 120 秒调用
     上限处被杀掉、什么都不返回。传 `plan:false` 可跳过解析计划，或等慢检查结束后重跑；partial 明确不是
@@ -282,7 +285,9 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     直接运行随包带来的副本：
     `node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir>
     --version 2.9.13 --apply`。
-  - **卸载路径仍未验证（#304）。** 只有在加载中的 Host 释放 bundle 后才可移除；参见[卸载](#卸载)。
+  - **通过 CLI 卸载，不要用 `remove_bundle`（#304）。** 退出 DSH 后运行
+    `dsh plugin --profile <profile> remove dsh-tower`，它会移除依赖、`node_modules` 中的目录及
+    `dsh.profile.bundles` 中的选择项，无需经过运行中的插件管理器；参见[卸载](#卸载)。
 - **2.9.11 → 2.9.12 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   不需要任何配置或状态迁移。升级后的 state 可能新增一个可选的 `attempts` 数组（尝试账本）；它是增量
   可选字段，与本次发布读取的 roster 字段一样。Host 下限仍是 `0.2.2-rc.5`；需要重启（或重装插件）才能
@@ -689,14 +694,28 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 卸载
 
-**2.9.13 未验证此路径。** 在 2.9.12 上，插件加载期间该命令会以 `bundle-in-use` 拒绝：检查读的是
-live loader，而它指向的 `tower-host` 行既不在 `list_plugins` 里，也无法用 `set_plugin` 寻址；随后
-再执行 `install_bundle` 会报 `already-installed`。在 #304 记录可用路径之前，不要依赖下面的片段；
-其后的 state 与 worktree 说明仍然成立。
+先退出 DSH，再用 DSH CLI 从 profile 移除包：
 
-```text
-plugin_manager({ action: "remove_bundle", target: "dsh-tower" })
+```bash
+dsh plugin --profile <profile> remove dsh-tower
 ```
 
-重启 DSH。`<git-common-dir>/dsh-tower/` 下的 mission state 与
+该路径已在随 Desktop 发布的 DSH 0.3.0-rc.2 CLI（自带 pnpm 11.28.5）上，用 `dsh-tower` 2.11.3 在一次性
+临时 profile 上实测：命令退出码为 0，从 `<profile>/package.json` 的 `dependencies` 和
+`dsh.profile.bundles` 中移除了 `dsh-tower`，删除了 `<profile>/node_modules/dsh-tower`，且
+`pnpm-lock.yaml` 不再包含任何 `dsh-tower` 条目。`<profile>/pnpm-workspace.yaml` 的
+`minimumReleaseAgeExclude` 中已有的 `dsh-tower@…` 项会保留，它无害。命令结束后重新启动 DSH。
+
+等价的包管理器做法——从 `<profile>/package.json` 删除 `dsh-tower` 依赖，再在 profile 中运行
+`pnpm install --prefer-offline`——同样会移除 `node_modules/dsh-tower` 及其 lockfile 条目，但不会改写
+`dsh.profile.bundles`。在同时删除该条目之前，DSH 组装 profile 时会警告
+`dsh: skipping profile bundle "dsh-tower"`。上面的 CLI 命令会替你完成这两处修改。
+
+Host 插件加载期间不要用 `plugin_manager({ action: "remove_bundle", target: "dsh-tower" })` 卸载。
+2.9.12 上该调用会以 `bundle-in-use` 拒绝：检查读取的是 live loader，而它指向的 `tower-host` 行既不在
+`list_plugins` 里，也无法用 `set_plugin` 寻址；随后再执行 `install_bundle` 会报 `already-installed`。
+已安装的 DSH 0.3.0-rc.2 插件管理器仍在 `removeBundle` 中保留这一拒绝路径：当它贡献的 row 仍有 live
+loader 条目时抛出 `bundle-in-use`。
+
+`<git-common-dir>/dsh-tower/` 下的 mission state 与
 `<主检出父目录>/.dsh-tower-worktrees/` 下的 worktree 会保留；确认没有活跃 mission 后再手工清理。

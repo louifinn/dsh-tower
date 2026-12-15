@@ -68,12 +68,15 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
    what you expect.
 4. Existing mission state stays compatible: this patch does not change the state schema.
 
-Do not upgrade through `plugin_manager`. `remove_bundle dsh-tower` answers `bundle-in-use` because it
-reads the live loader, which still serves the bundle for the `tower-host` row — a row that is not in
-`list_plugins` and is not addressable: `set_plugin tower-host` returns `unknown-plugin`,
-`set_plugin include:tower-host` returns `unaddressable`, and a patch row with `disabled: true` does not
-clear the loader's answer. With the bundle still installed, `install_bundle dsh-tower@<version>` then
-refuses that version as `already-installed`.
+Do not upgrade through `plugin_manager`, and do not use it to uninstall while the Host plugin is
+loaded. `remove_bundle dsh-tower` answers `bundle-in-use` because it reads the live loader, which still
+serves the bundle for the `tower-host` row — a row that is not in `list_plugins` and is not addressable:
+`set_plugin tower-host` returns `unknown-plugin`, `set_plugin include:tower-host` returns
+`unaddressable`, and a patch row with `disabled: true` does not clear the loader's answer. The installed
+DSH 0.3.0-rc.2 plugin manager still contains that refusal (`removeBundle` throws `bundle-in-use` while a
+contributed row still has a live loader entry). With the bundle still installed,
+`install_bundle dsh-tower@<version>` then refuses that version as `already-installed`. To uninstall,
+quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
@@ -318,8 +321,9 @@ refuses that version as `already-installed`.
 - **2.9.12 → 2.9.13 — patch release, no migration required**: the state schema stays v5 and the config
   surface is unchanged (63 keys in 18 sections), so no config or state edit is needed. An upgraded state
   may gain a `turns` array (the turn ledger); it is additive and optional, and a state written before
-  2.9.13 loads without a migration. The host floor stays `0.2.2-rc.5`, the uninstall path stays
-  unverified (#304), and a restart (or a plugin reinstall) is needed to load the new bundle.
+  2.9.13 loads without a migration. The host floor stays `0.2.2-rc.5`, and a restart (or a plugin
+  reinstall) is needed to load the new bundle. The uninstall path was unverified when 2.9.13 shipped;
+  see [Uninstall](#uninstall) for the CLI route verified for #304.
   - **A preflight has its own budget and may answer `partial` (#301).** `tower_inspect`'s preflight
     stops spending time at 60 s and returns `status:"partial"`, the checks it did not finish in
     `unfinished` and a `hint`, instead of being killed at the host's 120 s call limit with nothing to
@@ -351,8 +355,10 @@ refuses that version as `already-installed`.
     inside 2.9.13, so the first upgrade can run the copy that arrived with the package:
     `node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir>
     --version 2.9.13 --apply`.
-  - **The uninstall path is still unverified (#304).** Remove the bundle only after the loaded Host
-    releases it; see [Uninstall](#uninstall).
+  - **Uninstall through the CLI, not `remove_bundle` (#304).** Quit DSH and run
+    `dsh plugin --profile <profile> remove dsh-tower`; it removes the dependency, its `node_modules`
+    entry and its `dsh.profile.bundles` selection without going through the running plugin manager. See
+    [Uninstall](#uninstall).
 - **2.9.11 → 2.9.12 — patch release, no migration required**: the state schema stays v5 and the config
   surface is unchanged (63 keys in 18 sections), so no config or state edit is needed. An upgraded
   state may gain an optional `attempts` array (the attempt ledger); it is additive and optional, like
@@ -921,16 +927,32 @@ refuses that version as `already-installed`.
 
 ## Uninstall
 
-**Not verified in 2.9.13.** On 2.9.12 this command refused with `bundle-in-use` while the bundle was
-loaded: the check reads the live loader, and the `tower-host` row it means is neither listed by
-`list_plugins` nor addressable by `set_plugin`. A subsequent `install_bundle` then reported
-`already-installed`. Until #304 records a run that works, do not rely on the snippet below; the state
-and worktree notes after it still hold.
+Quit DSH, then remove the package from the profile with the DSH CLI:
 
-```text
-plugin_manager({ action: "remove_bundle", target: "dsh-tower" })
+```bash
+dsh plugin --profile <profile> remove dsh-tower
 ```
 
-Restart DSH. Mission state under `<git-common-dir>/dsh-tower/` and worktrees under
+This route was verified live against throwaway profiles with `dsh-tower` 2.11.3 on the DSH 0.3.0-rc.2
+CLI shipped with Desktop (bundled pnpm 11.28.5): the command exited 0, removed `dsh-tower` from
+`dependencies` and from `dsh.profile.bundles` in `<profile>/package.json`, deleted
+`<profile>/node_modules/dsh-tower`, and left `pnpm-lock.yaml` without any `dsh-tower` entry. A
+`dsh-tower@…` item already present under `minimumReleaseAgeExclude` in `<profile>/pnpm-workspace.yaml`
+is left in place and is harmless. Start DSH again after the command finishes.
+
+The package-manager equivalent — deleting the `dsh-tower` dependency from `<profile>/package.json` and
+running `pnpm install --prefer-offline` in the profile — also removes `node_modules/dsh-tower` and its
+lockfile entries, but it does not edit `dsh.profile.bundles`. Until that entry is deleted too, DSH warns
+`dsh: skipping profile bundle "dsh-tower"` when composing the profile. The CLI command performs both
+edits.
+
+Do not uninstall with `plugin_manager({ action: "remove_bundle", target: "dsh-tower" })` while the Host
+plugin is loaded. On 2.9.12 that call refused with `bundle-in-use`: the check reads the live loader, and
+the `tower-host` row it means is neither listed by `list_plugins` nor addressable by `set_plugin`; a
+subsequent `install_bundle` then reported `already-installed`. The installed DSH 0.3.0-rc.2 plugin
+manager still contains this refusal path in `removeBundle`, which throws `bundle-in-use` when a
+contributed row still has a live loader entry.
+
+Mission state under `<git-common-dir>/dsh-tower/` and worktrees under
 `<checkout parent>/.dsh-tower-worktrees/` are left in place; remove them manually only after no mission
 is active.

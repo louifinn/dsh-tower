@@ -103,7 +103,7 @@ dsh plugin --profile web add github:louifinn/dsh-tower
 dsh plugin --profile <profile> add <本仓库的绝对路径>
 ```
 
-Host 插件在 DSH 进程启动时加载，**安装或更新后需重启 DSH**。卸载使用 `remove_bundle`，包名 `dsh-tower`（**当前未验证**：2.9.12 上插件加载期间会以 `bundle-in-use` 拒绝，见 #304）。
+Host 插件在 DSH 进程启动时加载，**安装或更新后需重启 DSH**。卸载时先退出 DSH，再用 DSH CLI 移除：`dsh plugin --profile <profile> remove dsh-tower`。该命令会移除 `dsh-tower` 依赖、`node_modules/dsh-tower` 及 `dsh.profile.bundles` 中的选择项，完成后重新启动 DSH。这一路径已在随 Desktop 发布的 DSH 0.3.0-rc.2 CLI 上用 `dsh-tower` 2.11.3 实测（见[卸载](docs/zh/guide/install-upgrade-migration.md#卸载)）。插件加载期间不要用 `plugin_manager` 的 `remove_bundle`：它读取 live loader，会以 `bundle-in-use` 拒绝（见 #304）。
 
 可选的 Web UI 随 npm 包一起发布在 `ui-bundle/`：npm 安装后目标为
 `<profile>/node_modules/dsh-tower/ui-bundle`，源码安装时为目标仓库的 `ui-bundle/` 目录。用

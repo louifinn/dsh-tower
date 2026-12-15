@@ -98,7 +98,7 @@ dsh plugin --profile web add github:louifinn/dsh-tower
 dsh plugin --profile <profile> add <absolute path to this repository>
 ```
 
-The Host plugin is loaded when the DSH process starts, so **restart DSH after installing or updating**. Remove it with `remove_bundle` and the package name `dsh-tower` (**unverified**: on 2.9.12 that command refuses with `bundle-in-use` while the plugin is loaded — see #304).
+The Host plugin is loaded when the DSH process starts, so **restart DSH after installing or updating**. To uninstall, quit DSH and remove the package with the DSH CLI: `dsh plugin --profile <profile> remove dsh-tower`. The command removes the `dsh-tower` dependency, `node_modules/dsh-tower` and the `dsh.profile.bundles` selection; start DSH again afterwards. This route was exercised with `dsh-tower` 2.11.3 on the DSH 0.3.0-rc.2 CLI shipped with Desktop (see [Uninstall](docs/guide/install-upgrade-migration.md#uninstall)). Do not use `plugin_manager`'s `remove_bundle` while the plugin is loaded: it reads the live loader and refuses with `bundle-in-use` (see #304).
 
 The optional Web UI ships inside the npm package at `ui-bundle/`: for an npm install the target is
 `<profile>/node_modules/dsh-tower/ui-bundle`, or `ui-bundle/` in a source checkout. Install it with
