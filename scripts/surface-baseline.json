@@ -1,6 +1,12 @@
 {
   "schema": 1,
   "date": "2026-11-12",
+  "build": {
+    "date": "2026-12-13",
+    "tools": 23,
+    "bytes": 42058,
+    "mountedTools": 18
+  },
   "surfaces": {
     "configKeys": {
       "seed": 64,

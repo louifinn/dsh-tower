@@ -74,3 +74,31 @@ unchanged: "three surfaces" describes the 2.3.0 rule.
   switch is itself a capability decision, so it needs a dated record (ADR 0005).
 - **A GitHub issue label instead of a repo file** — the brake must run offline in
   `npm test` and in CI without a token.
+
+## Single stored source and sync (2026-12-15)
+
+The figures this ADR asks missions to re-pin are now stored once in
+`scripts/surface-baseline.json`: the four counts, the #163 `profiles`, the #164
+`profileBytes` ladder and the all-on `build` facts (`tools`, `bytes`,
+`mountedTools`). The same numbers had been copied by hand into tests and prose,
+so a correctly re-pinned baseline could still leave the local gates red (#340).
+Eight derived prose blocks — the two role×phase paragraphs in `README.md` and
+`README.en.md` and six blocks in `docs/reference/surface-budget.md` — sit between
+`tower-surface-sync` markers and are regenerated from the stored figures by
+`npm run surface:sync`. `tests/surface.test.mjs` reads its baseline-owned expected
+values from the same JSON at run time and still measures the live surface
+independently, so a tampered or stale copy is rejected; other fixture suites that
+still pin literals are outside this migration. Prose outside the markers is
+hand-written. The prose scan validates only the single-line forms it recognizes;
+some README headings are checked separately by `docs:check`, and several
+English/Chinese default-profile counts are covered by neither gate (the exact
+spelling and limits are in `docs/reference/surface-budget.md`). `npm run
+surface:check` validates the stored `build` entry against the live measurement
+and fails on any marked block or recognized prose figure that disagrees with the
+baseline, naming the file, expected and actual value.
+
+Sync only propagates stored figures into prose. The mission that moves a
+surface still authors the baseline entry and its dated decision, and re-pins
+the dated `build` entry when the all-on build figure moves; sync never invents a
+decision, measures a new figure or edits the baseline. The historical record
+above is unchanged.

@@ -23,7 +23,14 @@ import {
   validateClassification,
   validateDescriptionBudget,
 } from '../domain/surface.js'
-import { readBaseline } from '../scripts/lib/surface.mjs'
+import {
+  checkDerivedSurfaceCopies,
+  formatSurfaceFigure,
+  readBaseline,
+  readSurfaceFigures,
+  syncDerivedSurfaceCopies,
+  validateBuildSurface,
+} from '../scripts/lib/surface.mjs'
 import { liveSurface } from '../scripts/surface-baseline.mjs'
 import {
   definedToolCount,
@@ -53,6 +60,20 @@ function documentedToolNames() {
   return [...new Set([...source.matchAll(/name: '(tower_[a-z_]+)'/g)].map((match) => match[1]))]
     .filter((name) => name !== 'tower-control')
     .sort()
+}
+
+/**
+ * Visible component names docs:generate:components writes into the generated
+ * component-surface reference (already gated by docs:check:generated:components).
+ * Reading them here keeps a component-set change from requiring a hand edit in
+ * this test while still catching a live surface that disagrees with the record.
+ */
+function documentedVisibleComponents() {
+  const page = fs.readFileSync(path.join(root, 'docs', 'reference', 'component-surface.md'), 'utf8')
+  const line = page.split(/\r?\n/).find((entry) => entry.includes('visible components:'))
+  const match = line?.match(/visible components:\s+\d+\s+\(([^)]*)\)/)
+  if (!match) throw new Error('docs/reference/component-surface.md must list the visible components in its header')
+  return [...match[1].matchAll(/`([^`]+)`/g)].map((entry) => entry[1])
 }
 
 function baselineFor(values, decisions = {}, seeds = {}) {
@@ -108,23 +129,10 @@ test('the live surface equals the committed baseline and is fully classified', (
   assert.equal(current.components, baseline.surfaces.components.value)
   assert.equal(current.configKeys, configSurface().count)
   // #120/#121/#133/#134/#135: the component surface is every visible row in
-  // every shipped cordis.patch.yml (root + ui-bundle).
-  assert.equal(current.components, 13)
-  assert.deepEqual(current.liveNames.components, [
-    'tower',
-    'tower-skills',
-    'tower-batch',
-    'tower-import',
-    'tower-leases',
-    'tower-tests',
-    'tower-board',
-    'tower-archive',
-    'tower-hmr',
-    'preset-tower-reviewer',
-    'tower-survey',
-    'tower-artifact',
-    'tower-ui',
-  ])
+  // every shipped cordis.patch.yml (root + ui-bundle). The count comes from the
+  // baseline above and the recorded names come from the generated component
+  // reference, so a re-pinned row set needs no hand-edited list here.
+  assert.deepEqual(current.liveNames.components, documentedVisibleComponents())
 
   const classification = fs.readFileSync(path.join(root, 'docs', 'reference', 'surface-budget.md'), 'utf8')
   const result = validateClassification(classification, current.liveNames, { baselineDate: baseline.date })
@@ -142,49 +150,51 @@ test('the live surface equals the committed baseline and is fully classified', (
 
   // #163: no advertised description may exceed the 300-character budget.
   assert.deepEqual(validateDescriptionBudget(current.descriptions), [])
-  assert.equal(current.descriptions.length, 23)
+  assert.equal(current.descriptions.length, baseline.surfaces.tools.value)
   // #118: the count covers the full registered surface, including the two tools
   // index.js registers directly, and agrees with the count docs:check derives.
-  assert.equal(current.tools, 23)
+  assert.equal(current.tools, baseline.surfaces.tools.value)
   assert.ok(current.liveNames.tools.includes('tower_mode'))
   assert.ok(current.liveNames.tools.includes('tower_mode'))
   assert.deepEqual(current.liveNames.tools, documentedToolNames())
 
-  // #163: per-profile counts and advertised input-schema bytes are baselined.
-  // The tower profile is the default mounted surface (mode/control included,
-  // optional capability rows excluded); worker/reviewer come from their presets'
-  // allow-lists. #202 adds tower_verify to the reviewer allow-list.
-  // #286/#239 re-measured the tower profile on 2026-12-02: InitInput now
-  // advertises the adopt operator action (+657 bytes). #301 adds tower_inspect's
-  // optional `plan` boolean (+170 bytes) to every profile that mounts it.
-  assert.deepEqual(current.profiles, {
-    tower: { tools: 15, inputBytes: 26406 },
-    worker: { tools: 6, inputBytes: 16764 },
-    reviewer: { tools: 6, inputBytes: 8903 },
-  })
-  // #163 Phase 1+2 shrank the advertised schemas and Phase 3 folded the five
-  // read-only views into tower_inspect. Each change is a dated decision, so the
-  // committed value is the chain's tail, not the seed. #201 added tower_wait,
-  // the 22nd tool and the 15th mounted in the tower profile; #202 adds
-  // tower_verify to the reviewer profile only. #219 adds the single-form widen
-  // object to MissionInput, which is the only cause of that step. #221 adds the
-  // review note channel: tower_review's optional `notes` array (reviewer profile)
-  // and tower_mission's optional `fold_notes` boolean (every profile that mounts
-  // tower_mission).
-  assert.equal(baseline.profiles.tower.tools.value, 15)
-  assert.equal(baseline.profiles.worker.tools.value, 6)
-  assert.equal(baseline.profiles.reviewer.tools.value, 6)
-  for (const [profile, bytes] of [['tower', 26406], ['worker', 16764], ['reviewer', 8903]]) {
-    const entry = baseline.profiles[profile].inputBytes
-    assert.equal(entry.value, bytes, `${profile} inputBytes value`)
-    assert.ok(entry.decisions.length > 0, `${profile} contraction has a dated decision`)
-    assert.equal(entry.decisions.at(-1).to, bytes, `${profile} decision chain ends at the value`)
-    assert.match(entry.decisions.at(-1).date, /^\d{4}-\d{2}-\d{2}$/)
+  // #163/#340: per-profile counts and advertised input-schema bytes are baselined.
+  // `current.profiles` is measured live above; the expected object is derived
+  // from scripts/surface-baseline.json at run time, so a re-pin never needs a
+  // hand-edited copy here. The chain itself is still checked: every profile
+  // metric is two-way, every step must be dated, and the committed value must be
+  // the chain's tail.
+  const rawBaseline = readSurfaceFigures(root)
+  const expectedProfiles = Object.fromEntries(
+    Object.entries(baseline.profiles).map(([profile, entry]) => [
+      profile,
+      { tools: entry.tools.value, inputBytes: entry.inputBytes.value },
+    ]),
+  )
+  assert.deepEqual(current.profiles, expectedProfiles)
+  for (const profile of ['tower', 'worker', 'reviewer']) {
+    const entry = baseline.profiles[profile]
+    assert.ok(entry, `baseline profiles.${profile} exists`)
+    assert.equal(current.profiles[profile].tools, entry.tools.value, `${profile} tools live equals baseline`)
+    assert.equal(current.profiles[profile].inputBytes, entry.inputBytes.value, `${profile} inputBytes live equals baseline`)
+    for (const metric of ['tools', 'inputBytes']) {
+      const recorded = entry[metric]
+      assert.ok(recorded.decisions.length > 0, `${profile} ${metric} has a dated decision`)
+      assert.equal(recorded.decisions.at(-1).to, recorded.value, `${profile} ${metric} decision chain ends at the value`)
+      for (const decision of recorded.decisions) {
+        assert.match(decision.date, /^\d{4}-\d{2}-\d{2}$/, `${profile} ${metric} decisions are dated`)
+      }
+    }
   }
-  assert.equal(current.profiles.tower.tools, baseline.profiles.tower.tools.value)
-  assert.equal(current.profiles.tower.inputBytes, baseline.profiles.tower.inputBytes.value)
-  assert.equal(current.profiles.worker.tools, baseline.profiles.worker.tools.value)
-  assert.equal(current.profiles.reviewer.tools, baseline.profiles.reviewer.tools.value)
+  // #340: the all-on build figure is stored once in build.* and measured live
+  // from the shipped surface, so a changed build byte count fails here until the
+  // baseline entry is authored.
+  assert.deepEqual(current.build, {
+    tools: rawBaseline.build.tools,
+    bytes: rawBaseline.build.bytes,
+    mountedTools: rawBaseline.build.mountedTools,
+  })
+  assert.deepEqual(validateBuildSurface(rawBaseline.build, current.build), [])
   // F87/M120 follow-up: the advertised recover contract described only
   // clear-stale-lock after clear-workspace-lock joined the enum, so a caller
   // holding a workspace lock was told the wrong literal. Every clearing action
@@ -221,6 +231,7 @@ test('the tower_inspect doctor view prints the surface counts plus the baseline 
     const dir = path.join(repo, '.git', 'dsh-tower')
     fs.mkdirSync(dir, { recursive: true })
     const current = liveSurface()
+    const stored = readBaseline(root)
     const tower = {
       root: repo,
       commonDir: path.join(repo, '.git'),
@@ -255,8 +266,8 @@ test('the tower_inspect doctor view prints the surface counts plus the baseline 
     // 60th; #224 adds lockHolds.maxBytes and lockHolds.retention as the 61st and
     // 62nd, and the lockHolds section as the 17th; #271 adds diagnostics.timing
     // as the 63rd key and the diagnostics section as the 18th.
-    assert.equal(report.surface.line, surfaceLine({ configKeys: 63, sections: 18, tools: 23 }))
-    assert.equal(current.tools, 23)
+    assert.equal(report.surface.line, surfaceLine({ configKeys: stored.surfaces.configKeys.value, sections: stored.surfaces.sections.value, tools: stored.surfaces.tools.value }))
+    assert.equal(current.tools, stored.surfaces.tools.value)
     assert.equal(current.tools, documentedToolNames().length)
     const generatedTools = fs.readFileSync(path.join(root, 'docs', 'reference', 'tools.generated.md'), 'utf8')
     assert.ok(generatedTools.includes(`> Surface: ${surfaceLine(current)} · baseline ${readBaseline(root).date}.`))
@@ -570,3 +581,123 @@ test('a description over the 300-character budget is a gate finding (#163)', () 
   assert.match(findings[0].message, /tower_long advertises a 301-char description; the budget is 300/)
 })
 
+// #340: the stored baseline is the single source for advertised surface figures.
+// These fixtures tamper a derived copy derived from the baseline at run time, so
+// no test carries its own copy of the byte list.
+function figureWorkspace(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tower-surface-figures-'))
+  t.after(() => removeTemp(dir))
+  for (const file of ['README.md', 'README.en.md', 'docs/reference/surface-budget.md', 'scripts/surface-baseline.json']) {
+    const target = path.join(dir, file)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.copyFileSync(path.join(root, file), target)
+  }
+  return dir
+}
+
+test('#340: derived surface prose blocks in the shipped tree match the stored baseline', () => {
+  assert.deepEqual(checkDerivedSurfaceCopies(root), [])
+})
+
+test('#340: a tampered README figure fails surface check with file, expected and actual, and sync restores it', (t) => {
+  const dir = figureWorkspace(t)
+  const raw = readSurfaceFigures(dir)
+  const active = raw.profileBytes.profiles['host:active']
+  const expected = formatSurfaceFigure(active.bytes)
+  const wrong = formatSurfaceFigure(active.bytes + 100000)
+  const page = path.join(dir, 'README.md')
+  const before = fs.readFileSync(page, 'utf8')
+  const needle = `（${expected} B；`
+  assert.ok(before.includes(needle), 'README.md carries the derived active byte figure')
+  fs.writeFileSync(page, before.replace(needle, `（${wrong} B；`))
+  const findings = checkDerivedSurfaceCopies(dir, raw)
+  const finding = findings.find((entry) => entry.file === 'README.md' && entry.code === 'derived-copy-stale')
+  assert.ok(finding, findings.map((entry) => entry.message).join('\n'))
+  assert.equal(finding.expected, expected)
+  assert.equal(finding.actual, wrong)
+  assert.ok(finding.line > 0)
+  assert.ok(finding.message.includes('README.md:'))
+  assert.ok(finding.message.includes(expected))
+  assert.ok(finding.message.includes(wrong))
+  const baselineBefore = fs.readFileSync(path.join(dir, 'scripts', 'surface-baseline.json'), 'utf8')
+  const changed = syncDerivedSurfaceCopies(dir, raw)
+  assert.ok(changed.some((entry) => entry.file === 'README.md' && entry.block === 'readme-zh-role-phase'))
+  assert.equal(fs.readFileSync(page, 'utf8'), before, 'sync restores the exact derived paragraph')
+  assert.equal(fs.readFileSync(path.join(dir, 'scripts', 'surface-baseline.json'), 'utf8'), baselineBefore, 'sync never writes the baseline')
+  assert.deepEqual(checkDerivedSurfaceCopies(dir, raw), [])
+})
+
+test('#340: a tampered reference-doc figure fails with file, expected and actual, and sync restores it', (t) => {
+  const dir = figureWorkspace(t)
+  const raw = readSurfaceFigures(dir)
+  const worker = raw.profileBytes.profiles['preset:worker']
+  const expected = formatSurfaceFigure(worker.bytes)
+  const wrong = formatSurfaceFigure(worker.bytes + 100000)
+  const page = path.join(dir, 'docs', 'reference', 'surface-budget.md')
+  const before = fs.readFileSync(page, 'utf8')
+  const needle = `\`preset:worker\` **${expected} B / ${worker.tools} tools**`
+  assert.ok(before.includes(needle), 'surface-budget.md carries the derived worker preset figure')
+  fs.writeFileSync(page, before.replace(needle, `\`preset:worker\` **${wrong} B / ${worker.tools} tools**`))
+  const findings = checkDerivedSurfaceCopies(dir, raw)
+  const finding = findings.find((entry) => entry.file === 'docs/reference/surface-budget.md' && entry.code === 'derived-copy-stale')
+  assert.ok(finding, findings.map((entry) => entry.message).join('\n'))
+  assert.equal(finding.expected, expected)
+  assert.equal(finding.actual, wrong)
+  assert.ok(finding.line > 0)
+  assert.ok(finding.message.includes('docs/reference/surface-budget.md:'))
+  assert.ok(finding.message.includes(expected))
+  assert.ok(finding.message.includes(wrong))
+  syncDerivedSurfaceCopies(dir, raw)
+  assert.equal(fs.readFileSync(page, 'utf8'), before)
+  assert.deepEqual(checkDerivedSurfaceCopies(dir, raw), [])
+})
+
+test('#340: sync propagates changed stored figures into every derived block without inventing a baseline decision', (t) => {
+  const dir = figureWorkspace(t)
+  const baselinePath = path.join(dir, 'scripts', 'surface-baseline.json')
+  const originalText = fs.readFileSync(baselinePath, 'utf8')
+  const raw = JSON.parse(originalText)
+  raw.profileBytes.profiles['host:active'].bytes += 111
+  raw.profileBytes.profiles['preset:worker'].bytes += 222
+  raw.build.bytes += 333
+  raw.profiles.tower.inputBytes.value += 444
+  const modifiedText = `${JSON.stringify(raw, null, 2)}\n`
+  fs.writeFileSync(baselinePath, modifiedText)
+  assert.ok(checkDerivedSurfaceCopies(dir).length > 0, 'stale copies must be red before sync')
+  const changed = syncDerivedSurfaceCopies(dir)
+  const ids = new Set(changed.map((entry) => entry.block))
+  for (const id of [
+    'readme-zh-role-phase',
+    'readme-en-role-phase',
+    'surface-budget-ladder',
+    'surface-budget-build',
+    'surface-budget-presets',
+    'surface-budget-exposure-gate',
+    'surface-budget-scanned-spelling',
+  ]) {
+    assert.ok(ids.has(id), `sync updates ${id}`)
+  }
+  assert.deepEqual(checkDerivedSurfaceCopies(dir), [], 'every derived block agrees after sync')
+  const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8')
+  assert.ok(readme.includes(formatSurfaceFigure(raw.profileBytes.profiles['host:active'].bytes)))
+  assert.ok(readme.includes(formatSurfaceFigure(raw.build.bytes)))
+  const budget = fs.readFileSync(path.join(dir, 'docs', 'reference', 'surface-budget.md'), 'utf8')
+  assert.ok(budget.includes(`**${formatSurfaceFigure(raw.build.bytes)} B / ${raw.build.tools} tools**`))
+  assert.ok(budget.includes(formatSurfaceFigure(raw.profileBytes.profiles['preset:worker'].bytes)))
+  assert.ok(budget.includes(formatSurfaceFigure(raw.profiles.tower.inputBytes.value)))
+  assert.equal(fs.readFileSync(baselinePath, 'utf8'), modifiedText, 'sync leaves the baseline entry and its dated decisions untouched')
+  assert.equal(raw.build.date, JSON.parse(originalText).build.date)
+})
+
+test('#340: the stored build figure is checked against the live measurement like the profile ladder', () => {
+  const raw = readSurfaceFigures(root)
+  const stale = validateBuildSurface({ ...raw.build, bytes: raw.build.bytes - 1 }, raw.build)
+  const finding = stale.find((entry) => entry.code === 'build-surface-stale')
+  assert.ok(finding, stale.map((entry) => entry.message).join('\n'))
+  assert.ok(finding.message.includes(String(raw.build.bytes - 1)), 'names the stored expected figure')
+  assert.ok(finding.message.includes(String(raw.build.bytes)), 'names the live measured figure')
+  assert.ok(validateBuildSurface(undefined, raw.build).some((entry) => entry.code === 'build-surface-missing'))
+  assert.ok(validateBuildSurface({ ...raw.build, date: '12/13/2026' }, raw.build).some((entry) => entry.code === 'build-surface-date'))
+  assert.equal(formatSurfaceFigure(0), '0')
+  assert.equal(formatSurfaceFigure(1234567), '1,234,567')
+})
