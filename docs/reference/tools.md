@@ -595,11 +595,27 @@ views add a top-level `observation:{unfinished, elapsedMs, deadlineMs}` only whe
 at least one parent is unfinished; `status` carries it for the single-agent read
 and for `includeGate`, `roster` for the table and single-agent reads, `preflight`
 answers `status:"partial", phase:"activity"` with one named `unfinished` row per
-parent plus the downstream checks it did not run, `tower_send` attaches it to the
-delivery result, and `merge`/`rebase`/`teardown`/`adopt` attach it to their
+parent (plus any downstream check that did not finish), `tower_send` attaches it
+to the delivery result, and `merge`/`rebase`/`teardown`/`adopt` attach it to their
 result. A parent that timed out is `unavailable: observe-timeout` with
 `parentAuthoritative[parent] = false`, so a partial read can never prove absence
 and never feeds the watchdog's stale count.
+
+A `preflight` observation is scoped to the mission in play (#339): it reads only
+the parent catalogs of that mission's live roster rows, and reads none when the
+mission has no live rows, so an unrelated hanging parent cannot spend its
+budget. When the activity read still times out or leaves a parent unread,
+preflight keeps `status:"partial"` and `partial:true` but still evaluates the
+deterministic merge gate and computes the ordered plan from the observation it
+has (an unobserved catalog is passed as no parent proven `ok`, never as clean).
+The partial result keeps the real `blockers`, `order`, `cycle`, `warnings` and
+`checks`, sets `liveness:"unproven"`, and appends a `liveness-unproven` warning;
+live roster rows whose parent could not be read also carry the gate's
+`worker-status-unknown` blocker. The gate and state/plan get a bounded 15000 ms
+verdict grace after the activity budget, inside `tower_inspect`'s declared
+90000 ms limit. A partial evaluation still writes no `gate.aggregate` row and is
+never a clean verdict; `tower_merge` re-evaluates the gate itself and does not
+treat a partial preflight as approval.
 
 A spawn pre-flight that sees a timed-out catalog refuses instead of starting a
 worker: `[tower:spawn-unavailable]` with `details {phase:"observe",

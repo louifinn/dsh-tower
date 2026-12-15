@@ -464,10 +464,19 @@ preflight 视图。
 
 工具返回部分结果而不是看起来完整。`tower_inspect` 的视图只在至少一个父目录未完成时附加顶层
 `observation:{unfinished, elapsedMs, deadlineMs}`：`status` 的单代理读取与 `includeGate`、`roster` 的表
-与单代理读取都携带它；`preflight` 返回 `status:"partial", phase:"activity"`，为每个父目录给出一条具名
-`unfinished` 行，并列出因此未运行的下游检查；`tower_send` 把它附加到投递结果；`merge`/`rebase`/
+与单代理读取都携带它；`preflight` 返回 `status:"partial", phase:"activity"`，为每个未完成的父目录给出一条具名
+`unfinished` 行，并点出未完成或未运行的下游检查；`tower_send` 把它附加到投递结果；`merge`/`rebase`/
 `teardown`/`adopt` 把它附加到各自结果。超时的父目录记为 `unavailable: observe-timeout` 且
 `parentAuthoritative[parent] = false`，因此部分读取永远不能证明缺失，也不会进入 watchdog 的 stale 计数。
+
+`preflight` 的目录观测只覆盖本次判断的 mission（#339）：只读取该 mission 存活 roster 行的父目录；该 mission
+没有存活行时不读取任何父目录，因此无关的挂起父目录不会耗尽其预算。活动读取仍然超时或留下未读父目录时，
+`preflight` 保持 `status:"partial"` 与 `partial:true`，但仍会用已有的观测求值确定性的合并门禁并计算有序计划
+（未观测的目录按"没有任何父目录被证明为 `ok`"传入，绝不按干净传入）。部分结果保留真实的 `blockers`、`order`、
+`cycle`、`warnings` 与 `checks`，设置 `liveness:"unproven"` 并追加一条 `liveness-unproven` 警告；父目录无法
+读取的存活 roster 行同时带有门禁的 `worker-status-unknown` blocker。活动预算用尽后，门禁与 state/plan 还有
+至多 15000 毫秒的有界裁决宽限，仍落在 `tower_inspect` 声明的 90000 毫秒上限内。部分求值仍不写
+`gate.aggregate` 记录，也绝不是干净的裁决；`tower_merge` 会自行重新求值门禁，不把部分 preflight 当作批准。
 
 看到目录超时的 spawn 预检会拒绝，而不是启动 worker：`[tower:spawn-unavailable]`，`details
 {phase:"observe", reason:"observe-timeout", elapsedMs, budgetMs,

@@ -12,6 +12,15 @@ import { PreflightInput } from '../../domain/contracts/tool-inputs/index.js'
  */
 export const PREFLIGHT_BUDGET_MS = 60000
 
+/**
+ * #339: once the activity observation has spent or timed out the 60000ms
+ * budget, preflight still resolves the deterministic gate (and the state/plan
+ * it can afford). That work gets its own bounded grace, which together with
+ * the budget stays inside tower_inspect's declared 90000ms limit. It never
+ * upgrades the answer to complete: the activity phase stays unfinished.
+ */
+export const PREFLIGHT_VERDICT_GRACE_MS = 15000
+
 const PHASE_ORDER = Object.freeze(['activity', 'gate', 'state', 'plan'])
 
 /** Human names for the hint; `phase` and `unfinished` keep the machine names. */
@@ -28,10 +37,10 @@ const TIMED_OUT = Symbol('preflight budget expired')
  * @param {any} deps `now` is a test seam; production reads Date.now.
  * @returns {{ startedAt: number, elapsed: () => number, remaining: () => number, expired: () => boolean }}
  */
-function preflightClock(deps) {
+function preflightClock(deps, budgetMs = PREFLIGHT_BUDGET_MS) {
   const now = typeof deps?.now === 'function' ? deps.now : Date.now
   const startedAt = now()
-  const deadlineAt = startedAt + PREFLIGHT_BUDGET_MS
+  const deadlineAt = startedAt + budgetMs
   return {
     startedAt,
     elapsed: () => Math.max(0, now() - startedAt),
@@ -95,6 +104,39 @@ function unfinishedChecks(phase, ranPlan) {
     { check: phase, reason: `did not finish inside the ${PREFLIGHT_BUDGET_MS}ms preflight budget` },
     ...checksAfter(phase, ranPlan),
   ]
+}
+
+/**
+ * #339: checks that never started after the activity phase was left unfinished.
+ * @param {string} phase
+ * @param {boolean} ranPlan
+ * @param {string} why
+ */
+function checksNotStarted(phase, ranPlan, why) {
+  return checksAfter(phase, ranPlan).map((row) => ({ ...row, reason: `not started: ${why}` }))
+}
+
+/**
+ * #339: liveness is a claim about the live catalog, so an incomplete activity
+ * observation cannot make it. The warning keeps a partial result from looking
+ * clean even when no live roster row produced a worker-status-unknown blocker.
+ * @param {string} missionId
+ * @param {Array<{ parent?: string }>} activityUnfinished
+ */
+function livenessWarning(missionId, activityUnfinished) {
+  const parents = [
+    ...new Set(
+      (Array.isArray(activityUnfinished) ? activityUnfinished : [])
+        .map((row) => row?.parent)
+        .filter((parent) => typeof parent === 'string' && parent.length > 0),
+    ),
+  ]
+  return {
+    code: 'liveness-unproven',
+    missionId,
+    message: `liveness is unproven for ${missionId}: the activity catalog read did not finish, so no live worker row can be confirmed stopped`,
+    ...(parents.length > 0 ? { parents } : {}),
+  }
 }
 
 /**
@@ -197,9 +239,12 @@ async function recordAggregateGate(tower, missionId, gate, bound) {
  * @param {number} elapsedMs
  * @param {any} [gate]
  * @param {any} [state]
+ * @param {{ livenessUnproven?: boolean, warnings?: any[], plan?: any }} [options]
  */
-function partialResult(args, phase, unfinished, elapsedMs, gate, state) {
+function partialResult(args, phase, unfinished, elapsedMs, gate, state, options = {}) {
   const bound = tipBoundChecks(state, args.missionId, gate)
+  const plan = options.plan ?? null
+  const warnings = [...bound.warnings, ...(Array.isArray(options.warnings) ? options.warnings : [])]
   const hint =
     phase === 'plan'
       ? 're-run with plan:false to skip the resolution plan and return the gate verdict'
@@ -209,10 +254,11 @@ function partialResult(args, phase, unfinished, elapsedMs, gate, state) {
     status: 'partial',
     partial: true,
     phase,
-    blockers: gate?.blockers ?? [],
-    order: [],
-    cycle: null,
-    warnings: bound.warnings,
+    ...(options.livenessUnproven ? { liveness: 'unproven' } : {}),
+    blockers: plan ? plan.blockers : (gate?.blockers ?? []),
+    order: plan?.order ?? [],
+    cycle: plan?.cycle ?? null,
+    warnings,
     checks: bound.checks,
     missionId: args.missionId,
     branchTip: gate?.branchTip ?? null,
@@ -238,59 +284,136 @@ export async function runPreflightView(ctx, args, exec, deps) {
   const ranPlan = args.plan !== false
   const clock = preflightClock(deps)
   const controller = new AbortController()
+  /** @type {any} */
+  let openedTower = null
 
   const activityOutcome = await racePhase(
     clock,
     async () => {
       const tower = await deps.openTower(args.repoRoot)
-      const observed = await observeActivity(ctx, tower, { signal: controller.signal })
+      openedTower = tower
+      // #339: a preflight judges one mission. Read only the parent catalogs of
+      // that mission's live roster rows (none when no row is live) instead of
+      // every historical parent in the roster.
+      const observed = await observeActivity(ctx, tower, { signal: controller.signal, missions: [args.missionId] })
       return { tower, ...observed }
     },
     () => controller.abort(),
   )
-  if (activityOutcome.timedOut) {
-    return partialResult(args, 'activity', unfinishedChecks('activity', ranPlan), PREFLIGHT_BUDGET_MS)
+
+  const observedValue = activityOutcome.timedOut ? null : activityOutcome.value
+  /** @type {any} */
+  let tower = observedValue?.tower ?? openedTower
+  const observedUnfinished = observationUnfinished(observedValue)
+  const activityIncomplete = activityOutcome.timedOut || observedUnfinished.length > 0
+  let activityUnfinished = activityOutcome.timedOut
+    ? [{ check: 'activity', reason: `did not finish inside the ${PREFLIGHT_BUDGET_MS}ms preflight budget` }]
+    : observedUnfinished
+  // A complete observation that resolved only after the budget still spent the
+  // activity phase's window; its evidence stays usable, but the answer is partial.
+  if (!activityIncomplete && clock.expired()) {
+    activityUnfinished = [{ check: 'activity', reason: `finished after the ${PREFLIGHT_BUDGET_MS}ms preflight budget` }]
   }
-  if (clock.expired()) {
-    return partialResult(args, 'activity', checksAfter('activity', ranPlan), clock.elapsed())
-  }
-  const { tower, activity, parentStatus } = activityOutcome.value
-  // #239: an observation that named parents it could not read is a partial
-  // activity phase — the gate must not run on a catalog it knows is incomplete.
-  const observedUnfinished = observationUnfinished(activityOutcome.value)
-  if (observedUnfinished.length > 0) {
-    const downstream = checksAfter('activity', ranPlan).map((row) => ({
-      ...row,
-      reason: 'not run: the activity catalog was only partially read',
-    }))
-    return partialResult(args, 'activity', [...observedUnfinished, ...downstream], clock.elapsed())
+  const livenessUnproven = activityIncomplete
+  const livenessWarnings = livenessUnproven ? [livenessWarning(args.missionId, activityUnfinished)] : []
+  const degradedPhase = activityIncomplete || clock.expired() ? 'activity' : null
+  const elapsedMs = () =>
+    activityOutcome.timedOut ? Math.max(PREFLIGHT_BUDGET_MS, clock.elapsed()) : clock.elapsed()
+
+  // #339: the activity observation is the only phase allowed to spend the whole
+  // budget. When it is incomplete (timed out, or returned with parents it could
+  // not read) or it consumed the budget, the deterministic gate and the
+  // state/plan it can afford still run in a bounded grace inside tower_inspect's
+  // declared 90000ms limit. The answer stays partial, never complete.
+  let workClock = clock
+  if (
+    activityOutcome.timedOut ||
+    clock.expired() ||
+    (activityIncomplete && clock.remaining() < PREFLIGHT_VERDICT_GRACE_MS)
+  ) {
+    workClock = preflightClock(deps, PREFLIGHT_VERDICT_GRACE_MS)
   }
 
-  const gateOutcome = await racePhase(clock, () =>
-    tower.evaluateGate({ missionId: args.missionId, activity, parentStatus, action: 'preflight' }),
-  )
-  if (gateOutcome.timedOut) {
+  // #339: a timed-out observation has no catalog evidence. An empty
+  // parentStatus is not "clean": the merge gate treats every live roster row
+  // whose parent is not proven ok as worker-status-unknown, so liveness stays
+  // unproven instead of silently disappearing.
+  const observation = observedValue ?? { activity: {}, parentStatus: {} }
+  if (!tower) {
+    const opened = await racePhase(workClock, () => deps.openTower(args.repoRoot))
+    if (!opened.timedOut) tower = opened.value
+  }
+
+  let gate = null
+  let gateFailed = false
+  if (tower && typeof tower.evaluateGate === 'function') {
+    const gateOutcome = await racePhase(workClock, () =>
+      tower.evaluateGate({
+        missionId: args.missionId,
+        activity: observation.activity ?? {},
+        parentStatus: observation.parentStatus ?? {},
+        action: 'preflight',
+      }),
+    )
+    if (gateOutcome.timedOut) gateFailed = true
+    else gate = gateOutcome.value
+  } else {
+    gateFailed = true
+  }
+
+  if (gateFailed) {
+    if (degradedPhase) {
+      const unfinished = [
+        ...activityUnfinished,
+        { check: 'gate', reason: `did not finish inside the remaining preflight verdict window (${PREFLIGHT_VERDICT_GRACE_MS}ms grace at most)` },
+        ...checksNotStarted('gate', ranPlan, 'the merge gate did not finish'),
+      ]
+      return partialResult(args, 'activity', unfinished, elapsedMs(), undefined, undefined, {
+        livenessUnproven,
+        warnings: livenessWarnings,
+      })
+    }
     return partialResult(args, 'gate', unfinishedChecks('gate', ranPlan), PREFLIGHT_BUDGET_MS)
   }
-  const gate = gateOutcome.value
-  if (clock.expired()) {
+
+  if (!degradedPhase && clock.expired()) {
     return partialResult(args, 'gate', checksAfter('gate', ranPlan), clock.elapsed(), gate)
   }
 
-  const stateOutcome = await racePhase(clock, async () => {
-    const state = await tower.load()
-    const archive = await tower.archiveIndex()
-    return { state, archive }
-  })
+  const stateOutcome =
+    tower && typeof tower.load === 'function' && typeof tower.archiveIndex === 'function'
+      ? await racePhase(workClock, async () => {
+          const state = await tower.load()
+          const archive = await tower.archiveIndex()
+          return { state, archive }
+        })
+      : { timedOut: true, value: undefined }
   if (stateOutcome.timedOut) {
+    if (degradedPhase) {
+      const unfinished = [
+        ...activityUnfinished,
+        { check: 'state', reason: 'did not finish inside the remaining preflight verdict window' },
+        ...checksNotStarted('state', ranPlan, 'the state snapshot did not finish'),
+      ]
+      return partialResult(args, 'activity', unfinished, elapsedMs(), gate, undefined, {
+        livenessUnproven,
+        warnings: livenessWarnings,
+      })
+    }
     return partialResult(args, 'state', unfinishedChecks('state', ranPlan), PREFLIGHT_BUDGET_MS, gate)
   }
-  if (clock.expired()) {
+  if (!degradedPhase && clock.expired()) {
     return partialResult(args, 'state', checksAfter('state', ranPlan), clock.elapsed(), gate)
   }
   const { state, archive } = stateOutcome.value
 
   if (!ranPlan) {
+    if (degradedPhase) {
+      return partialResult(args, 'activity', activityUnfinished, elapsedMs(), gate, state, {
+        livenessUnproven,
+        warnings: livenessWarnings,
+      })
+    }
     const bound = tipBoundChecks(state, args.missionId, gate)
     await recordAggregateGate(tower, args.missionId, gate, bound)
     return {
@@ -317,7 +440,7 @@ export async function runPreflightView(ctx, args, exec, deps) {
   // human can act on: a dependency merge comes before the rebase that must
   // follow it, and a dependency chain is resolved ancestor-first. Resolve the
   // ordering from the same state snapshot, without executing anything.
-  const planOutcome = await racePhase(clock, async () => {
+  const planOutcome = await racePhase(workClock, async () => {
     const mission =
       gate.mission ??
       state.missions.find((entry) => entry.id === args.missionId) ??
@@ -330,9 +453,28 @@ export async function runPreflightView(ctx, args, exec, deps) {
     })
   })
   if (planOutcome.timedOut) {
+    if (degradedPhase) {
+      const unfinished = [
+        ...activityUnfinished,
+        { check: 'plan', reason: 'did not finish inside the remaining preflight verdict window' },
+      ]
+      return partialResult(args, 'activity', unfinished, elapsedMs(), gate, state, {
+        livenessUnproven,
+        warnings: livenessWarnings,
+      })
+    }
     return partialResult(args, 'plan', unfinishedChecks('plan', true), PREFLIGHT_BUDGET_MS, gate, state)
   }
   const plan = planOutcome.value
+  if (degradedPhase) {
+    // #339: even a partial result carries the deterministic blockers together
+    // with the ordered plan/cycle the state snapshot can compute.
+    return partialResult(args, 'activity', activityUnfinished, elapsedMs(), gate, state, {
+      livenessUnproven,
+      warnings: livenessWarnings,
+      plan,
+    })
+  }
   const bound = tipBoundChecks(state, args.missionId, gate)
   await recordAggregateGate(tower, args.missionId, gate, bound)
 
