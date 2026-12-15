@@ -31,7 +31,7 @@ import { missionContext } from './missionContext.js'
 import { writeBoard, boardFile } from './board.js'
 import { archiveIndex, archivedMission } from './archive.js'
 import { recordSpawnOutcome, recordInterrupt, reserveRoster, recordSpawn, rosterView } from './spawn.js'
-import { recordTestRun, recordLegacySnapshot, recordLegacyMap } from './recording.js'
+import { recordTestRun, recordRedProof, recordLegacySnapshot, recordLegacyMap } from './recording.js'
 import { removeStaleGitLocks } from './git-locks.js'
 import { MERGE_MAX_BUFFER, commitParents, describeGitFailure, mergeTimeoutMs } from './merge-support.js'
 import { assertOutside as assertOutsidePath, ensureExcluded as ensureExcludedPath } from './tower-paths.js'
@@ -627,9 +627,10 @@ export class Tower {
     return rosterView(this)
   }
 
-  async recordTestRun(input = {}) {
-    return recordTestRun(this, input)
-  }
+  async recordTestRun(input = {}) { return recordTestRun(this, input) }
+
+  /** #342: record a verified red-proof receipt bound to mission, base and tip. */
+  async recordRedProof(input = {}) { return recordRedProof(this, input) }
 
   async recordLegacySnapshot(snapshot) {
     return recordLegacySnapshot(this, snapshot)

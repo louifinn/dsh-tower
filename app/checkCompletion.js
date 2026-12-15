@@ -21,8 +21,36 @@ import { trackedFingerprint } from './sharedCheckout.js'
 import { resolveBaseTip } from './landing.js'
 import { closeTurnInState } from './turns.js'
 import { normalizeResolves } from '../domain/missions/findings.js'
+import { redProofCitationProblem } from '../domain/evidence-red.js'
+import { unverifiedCheckWarnings } from '../domain/gate.js'
 
 export { normalizeChecks }
+
+/**
+ * #342: normalize completion checks and keep a cited red-proof receipt id.
+ * domain/missions/completion.js owns runId citation; this wrapper validates the
+ * red-proof citation against mission.redProofs (and other missions' ledgers for
+ * a precise foreign refusal) and carries the trimmed id into the report. A
+ * stale-tip receipt is accepted here and warned about by preflight/completion.
+ * @param {any} checks
+ * @param {{ mission?: any, missions?: any[] }} [scope]
+ * @returns {any[]}
+ */
+function normalizeCompletionChecks(checks, scope) {
+  const normalized = normalizeChecks(checks, scope)
+  if (!Array.isArray(checks)) return normalized
+  return normalized.map((entry, index) => {
+    const raw = checks[index]
+    if (!raw || typeof raw !== 'object' || raw.redProofId === undefined) return entry
+    if (typeof raw.redProofId !== 'string' || !raw.redProofId.trim()) {
+      throw new TowerToolError('invalid-argument', `checks[${index}].redProofId must be a non-empty string`)
+    }
+    const redProofId = raw.redProofId.trim()
+    const problem = redProofCitationProblem(redProofId, scope?.mission, scope?.missions ?? [])
+    if (problem) throw new TowerToolError('invalid-argument', `checks[${index}].${problem}`)
+    return { ...entry, redProofId }
+  })
+}
 
 /**
  * Read the primitives the shape's completion invariants need. Which reads happen
@@ -126,6 +154,8 @@ export async function checkCompletion(tower, input, options = {}) {
   // or state write. Unknown ids are refused by name; already-closed ones are
   // tolerated and reported, and nothing is closed until the mission merges.
   const resolves = normalizeResolves(input.resolves, state.findings ?? [], mission.id)
+  // #342: validate a cited red-proof id before any repository-controlled work.
+  normalizeCompletionChecks(input.checks, { mission, missions: state.missions })
   const shape = shapeFor(mission.kind)
   const invariants = completionFor(shape, mission, tower.config)
   if (invariants.requiresWorktree && !mission.worktree) {
@@ -309,7 +339,7 @@ async function commitCompletion(tower, input, prepared) {
     const mission = state.missions.find((entry) => entry.id === input.missionId)
     if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${input.missionId}"`)
     const commits = prepared.commits
-    const checks = normalizeChecks(input.checks, { mission, missions: state.missions })
+    const checks = normalizeCompletionChecks(input.checks, { mission, missions: state.missions })
     // Re-resolve under the lock: a finding may have been closed since admission.
     const resolves = normalizeResolves(input.resolves, state.findings ?? [], mission.id)
     const now = Date.now()
@@ -381,7 +411,10 @@ async function commitCompletion(tower, input, prepared) {
       })
     }
     tower.emitEvents(applied.events, { revision: state.revision, at: now })
-    return { mission: fullMission(mission), commits, unread: 0, ...(resolves.declared.length > 0 ? { resolves } : {}) }
+    // #342: completion reports the same advisory warning codes preflight gives,
+    // resolved against the tip the branch will be read at.
+    const warnings = unverifiedCheckWarnings(mission, prepared.tip ?? null)
+    return { mission: fullMission(mission), commits, unread: 0, warnings, ...(resolves.declared.length > 0 ? { resolves } : {}) }
   })
 }
 

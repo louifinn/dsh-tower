@@ -6,13 +6,12 @@ import { EVIDENCE_SOURCE, evidenceEntries, passingDiscovery, receiptSource, rece
 import { dependencySatisfied } from './integration/gate.js'
 import { isReviewExempt, reviewExemptionInvalid, reviewRequired } from './integration/review.js'
 import { openFindingIds } from './missions/review.js'
-
+import { RED_PROOF_WARNING, applyRedProofResolutions } from './evidence-red.js'
 /** @typedef {import('../types/index.js').Blocker} Blocker */
 /** @typedef {import('../types/index.js').MergeGateOptions} MergeGateOptions */
 /** @typedef {import('../types/index.js').Mission} Mission */
 /** @typedef {import('../types/index.js').Review} Review */
 /** @typedef {import('../types/index.js').TowerConfig} TowerConfig */
-
 /**
  * Pre-merge completion blockers. The shape owns the vocabulary: a survey is
  * terminal when completed and is never merged, so it has no
@@ -24,10 +23,8 @@ import { openFindingIds } from './missions/review.js'
 export function completionBlockers(mission, config = {}) {
   return shapeFor(mission.kind).completionBlockers(mission, config)
 }
-
 /** Advisory warning code for a completion check no recorded run corroborates (#206). */
 export const UNVERIFIED_CHECK_WARNING = 'checks-unverified'
-
 /**
  * How a declared completion check resolves against the mission tip (#310).
  *
@@ -45,10 +42,8 @@ export const CHECK_RESOLUTION = Object.freeze({
   /** A cited receipt exists but its source cannot corroborate this mission (#252). */
   INADMISSIBLE: 'inadmissible',
 })
-
 /** A commit is a full lowercase sha; anything else cannot bind evidence. */
 const RECORDED_COMMIT = /^[0-9a-f]{40}$/
-
 /**
  * @param {unknown} value
  * @returns {string} the normalized sha, or '' when the value is not one
@@ -58,7 +53,6 @@ function commitOf(value) {
   const sha = value.trim()
   return RECORDED_COMMIT.test(sha) ? sha : ''
 }
-
 /**
  * One completion check's resolution against a tip (#310, #252). `by`/`role` name
  * the receipt's recorded source when it has one; a legacy receipt and a
@@ -69,7 +63,6 @@ function commitOf(value) {
 /** @typedef {{ ok: boolean, commit: string, recordedAt: number, runId: string, by?: string | null, role?: string | null, admissible?: boolean, sourceReason?: string | null }} CheckCandidate */
 /** @param {string} name */
 function verifyRemedy(name) { return `re-run it at the tip with tower_verify (owning worker or assigned reviewer) or tower_test and cite checks:[{name: ${JSON.stringify(name)}, runId}] on tower_complete` }
-
 /**
  * @param {string} missionId
  * @param {string} name
@@ -78,7 +71,6 @@ function verifyRemedy(name) { return `re-run it at the tip with tower_verify (ow
 function recordCheckRemedy(missionId, name, ok) {
   return `tower_mission({ id: ${JSON.stringify(missionId)}, record_check: { name: ${JSON.stringify(name)}, ok: ${ok} } })`
 }
-
 /**
  * @param {string} name
  * @param {string} tip
@@ -92,7 +84,6 @@ function staleMessage(name, tip, oldSha, command, missionId, source = null) {
   const run = command ? `command "${command}"` : 'the run'
   return `check "${name}" has no recorded run at ${tip}; the newest recorded run (${run}) is ${where}, so it no longer counts; re-run it at the new tip and record the pass with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
 }
-
 /**
  * @param {string} name
  * @param {string} commit
@@ -104,7 +95,6 @@ function failedMessage(name, commit, runId, missionId, source = null) {
   const where = commit ? `at ${commit}${receiptSourceLabel(source)}` : runId ? `(run ${runId})` : 'on record'
   return `check "${name}" failed ${where}; the newest recorded run says ok:false, so re-run it and record the passing run with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
 }
-
 /**
  * @param {string} name
  * @param {string} runId
@@ -115,7 +105,6 @@ function failedMessage(name, commit, runId, missionId, source = null) {
 function inadmissibleMessage(name, runId, reason, tipCommit, missionId) {
   return `check "${name}" cites run ${runId}, which is not admissible evidence: ${reason}${tipCommit ? ` (read at ${tipCommit})` : ''}; only a passing run recorded at the mission tip by the owning worker or its assigned reviewer corroborates the check; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
 }
-
 /**
  * Resolve every declared completion check against one tip (#310, #252). Pure:
  * the caller supplies the tip (preflight passes the mission branch tip);
@@ -128,7 +117,7 @@ function inadmissibleMessage(name, runId, reason, tipCommit, missionId) {
  * @param {string | null} [tip]
  * @returns {CheckResolution[]}
  */
-export function checkResolutions(mission, tip = null) {
+function checkResolutionsByRun(mission, tip = null) {
   if (!mission || typeof mission !== 'object') return []
   const record = /** @type {any} */ (mission)
   const missionId = String(record.id ?? '')
@@ -317,6 +306,18 @@ export function checkResolutions(mission, tip = null) {
   return rows
 }
 /**
+ * Every declared completion check resolved against \`tip\`, including the
+ * red-proof dimension (#342): a verified receipt can corroborate a check that
+ * cites only \`redProofId\`, a bare red claim and an inadmissible citation carry
+ * their own advisory warnings. Pure; checkResolutionsByRun owns run evidence.
+ * @param {Mission} mission
+ * @param {string | null} [tip]
+ * @returns {CheckResolution[]}
+ */
+export function checkResolutions(mission, tip = null) {
+  return /** @type {CheckResolution[]} */ (applyRedProofResolutions(checkResolutionsByRun(mission, tip), mission, tip))
+}
+/**
  * Advisory warnings for completion checks whose recorded evidence does not bind
  * to the mission tip (#206, #310, #252). Warnings never block a merge: they
  * point the operator at `tower_mission record_check` (an outside run),
@@ -336,22 +337,35 @@ export function unverifiedCheckWarnings(mission, tip = null) {
   /** @type {Array<{ code: string, missionId: string, check: string, message: string, state?: string, resolution?: string, commit?: string | null }>} */
   const warnings = []
   for (const row of checkResolutions(mission, tip)) {
-    if (!row.warning) continue
+    if (row.warning) {
+      warnings.push({
+        code: UNVERIFIED_CHECK_WARNING,
+        missionId: mission.id,
+        check: row.name,
+        message: row.warning,
+        state: row.state,
+        resolution: row.resolution,
+        commit: row.commit,
+        ...(row.by ? { by: row.by } : {}),
+        ...(row.role ? { role: row.role } : {}),
+      })
+    }
+    const red = /** @type {any} */ (row).redProof
+    if (!red || !red.warning) continue
     warnings.push({
-      code: UNVERIFIED_CHECK_WARNING,
+      code: red.code ?? RED_PROOF_WARNING.INADMISSIBLE,
       missionId: mission.id,
       check: row.name,
-      message: row.warning,
-      state: row.state,
-      resolution: row.resolution,
-      commit: row.commit,
-      ...(row.by ? { by: row.by } : {}),
-      ...(row.role ? { role: row.role } : {}),
+      message: red.warning,
+      state: red.state,
+      resolution: `red proof ${red.state}`,
+      ...(red.receiptId ? { redProofId: red.receiptId } : {}),
+      ...(red.test ? { test: red.test } : {}),
+      ...(red.reason ? { reason: red.reason } : {}),
     })
   }
   return warnings
 }
-
 /**
  * Review, roster, and test-evidence blockers; all inputs are snapshots.
  * `testsComponent` is the optional `tower-tests` row state (#140). It is passed
@@ -468,7 +482,6 @@ export function mergeGateBlockers({
   }
   return blockers
 }
-
 /**
  * A conflict-free rebase after the reviewed tip waives the stale-tip blocker.
  * #311: a replay that stopped on a conflict and was finished by hand changed
@@ -483,7 +496,6 @@ export function rebaseWaived(mission, review) {
   if (rebase.conflictResolved === true) return false
   return review.at <= rebase.at && review.reviewedCommit === rebase.oldTip
 }
-
 // #208: the ordered diagnosis a preflight result carries. These are action
 // names, not blocker codes: one blocker can need more than one step (a
 // dependency blocker names the whole unsatisfied chain before itself), and the
@@ -522,16 +534,13 @@ export const RESOLUTION_ACTION = Object.freeze({
   checkMissionId: 'check-mission-id',
   resolveBlocker: 'resolve-blocker',
 })
-
 /** @typedef {{ step: number, action: string, missionId?: string, missionIds?: string[] }} ResolutionStep */
 /** @typedef {{ code: string, missionIds: string[], detail: string }} DependencyCycle */
 /** @typedef {Blocker & { resolution: ResolutionStep[] }} ResolvedBlocker */
-
 // Keep the cycle classification out of a `code: '…'` literal so the static
 // blocker-emission scan does not mistake a conclusion label for a new blocker
 // code (blocker codes are a closed registry owned by domain/shapes/blockers.js).
 const DEPENDENCY_CYCLE_CODE = 'dependency-cycle'
-
 /** @type {Readonly<Record<string, string>>} */
 const BLOCKER_ACTION = Object.freeze({
   'mission-missing': RESOLUTION_ACTION.checkMissionId,
@@ -572,7 +581,6 @@ const BLOCKER_ACTION = Object.freeze({
   'worktree-dirty': RESOLUTION_ACTION.cleanWorktree,
   'rebase-conflict': RESOLUTION_ACTION.resolveConflict,
 })
-
 /**
  * The dependency id a `deps-unmerged` blocker names. The integration gate owns
  * the message shape (`"M2 is completed"`); a blocker whose detail does not parse
@@ -585,7 +593,6 @@ function dependencyIdOf(blocker) {
   const match = /^(\S+) is /.exec(String(blocker.detail ?? ''))
   return match ? match[1] : null
 }
-
 /**
  * Merge state missions with archived summaries for the dependency walk. Live
  * missions win: the walk reads the current status, and an archived copy of the
@@ -606,7 +613,6 @@ function missionIndex(missions = [], archived = []) {
   }
   return index
 }
-
 /**
  * The action that clears one unsatisfied dependency. A shape with a branch
  * (build/artifact) is merged; a shape without one (survey) has no merge step at
@@ -621,7 +627,6 @@ function dependencyAction(dependency) {
   const mergeable = dependency ? shapeFor(dependency.kind).canMerge : true
   return mergeable ? RESOLUTION_ACTION.mergeDependency : RESOLUTION_ACTION.completeMission
 }
-
 /**
  * Post-order walk of the unsatisfied dependency graph: nested dependencies come
  * before the mission that depends on them (#208). A cycle is reported by the
@@ -685,17 +690,14 @@ function dependencyWalk({ roots, currentId, index }) {
   }
   return { steps: filtered, cycleIds, cyclePath }
 }
-
 /** @param {Array<Omit<ResolutionStep, 'step'>>} steps @returns {ResolutionStep[]} */
 function renumber(steps) {
   return steps.map((step, index) => ({ step: index + 1, ...step }))
 }
-
 /** @param {Omit<ResolutionStep, 'step'>} step */
 function stepKey(step) {
   return `${step.action}|${step.missionId ?? ''}|${(step.missionIds ?? []).join(',')}`
 }
-
 /**
  * Give every preflight blocker an ordered `resolution` and give the whole result
  * a deduplicated cross-blocker `order` (#208). Dependency merges always come
@@ -715,7 +717,6 @@ export function resolutionPlan({ blockers = [], mission = null, missions = [], a
   const current = mission && typeof mission === 'object' ? mission : { id: '', deps: [] }
   const currentId = typeof current.id === 'string' ? current.id : ''
   const index = missionIndex(missions, archived)
-
   // Roots are the mission's declared deps plus any dependency a blocker names
   // (a stale blocker snapshot must still diagnose, not crash).
   /** @type {string[]} */
@@ -728,7 +729,6 @@ export function resolutionPlan({ blockers = [], mission = null, missions = [], a
     const id = dependencyIdOf(blocker)
     if (id && !roots.includes(id)) roots.push(id)
   }
-
   const closure = dependencyWalk({ roots, currentId, index })
   const cycle =
     closure.cycleIds.length > 0
@@ -738,7 +738,6 @@ export function resolutionPlan({ blockers = [], mission = null, missions = [], a
           detail: `dependency cycle: ${closure.cyclePath}; break one dependency edge before resolving`,
         }
       : null
-
   /** @type {Array<Omit<ResolutionStep, 'step'>>} */
   const order = [...closure.steps]
   const seen = new Set(order.map(stepKey))
@@ -749,7 +748,6 @@ export function resolutionPlan({ blockers = [], mission = null, missions = [], a
     seen.add(key)
     order.push(step)
   }
-
   const resolved = list.map((blocker) => {
     const depId = dependencyIdOf(blocker)
     let steps
@@ -776,7 +774,6 @@ export function resolutionPlan({ blockers = [], mission = null, missions = [], a
     }
     return { ...blocker, resolution: renumber(steps) }
   })
-
   // Rebase (or, for a landed branch, the recording call) is a consequence of
   // the dependency order, never a competing first step: every dependency merge
   // is ordered before it even when the integration gate pushed stale-base
@@ -793,6 +790,5 @@ export function resolutionPlan({ blockers = [], mission = null, missions = [], a
     if (blocker.code === 'deps-unmerged' || blocker.code === 'stale-base') continue
     pushOrder({ action: BLOCKER_ACTION[blocker.code] ?? RESOLUTION_ACTION.resolveBlocker })
   }
-
   return { blockers: resolved, order: renumber(order), cycle }
 }

@@ -4,7 +4,7 @@
   "build": {
     "date": "2026-12-16",
     "tools": 23,
-    "bytes": 43974,
+    "bytes": 44554,
     "mountedTools": 18
   },
   "surfaces": {
@@ -530,7 +530,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 19732,
+        "value": 20312,
         "decisions": [
           {
             "from": 8159,
@@ -686,6 +686,13 @@
             "date": "2026-12-16",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#343: the worker preset mounts both tower_finding (+366: optional fixCommit/resolvedBy and the widened op description) and tower_complete (+384: optional resolves array naming the finding ids the mission resolves, validated now and closed atomically at tower_merge), so profiles.worker.inputBytes becomes 19,732 (was 18,982). The tool count stays 7; the reviewer preset does not mount tower_complete."
+          },
+          {
+            "from": 19732,
+            "to": 20312,
+            "date": "2026-12-16",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#342: the worker preset mounts both tower_verify (+236 advertised bytes: the VerifyInput kind enum gains \"red\" with its description and the files description names the exact-one-file red rule) and tower_complete (+344: optional redProofId plus the checks item description), so profiles.worker.inputBytes becomes 20,312 (was 19,732). The tool count stays 7 and no other worker schema moves."
           }
         ]
       }
@@ -723,7 +730,7 @@
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 9952,
+        "value": 10188,
         "decisions": [
           {
             "from": 5871,
@@ -820,13 +827,20 @@
             "date": "2026-12-16",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#343: the reviewer preset mounts tower_finding, whose FindingInput grows 366 advertised bytes with optional fixCommit/resolvedBy and the widened op description: profiles.reviewer.inputBytes becomes 9,952 (was 9,586). The tool count stays 6 and no other reviewer schema moves; tower_complete is not mounted here."
+          },
+          {
+            "from": 9952,
+            "to": 10188,
+            "date": "2026-12-16",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#342: the reviewer preset mounts tower_verify, whose VerifyInput grows 236 advertised bytes with the \"red\" kind, its description and the files rule for red: profiles.reviewer.inputBytes becomes 10,188 (was 9,952). The tool count stays 6 and no other reviewer schema moves; tower_complete is not mounted here."
           }
         ]
       }
     }
   },
   "profileBytes": {
-    "date": "2026-12-15",
+    "date": "2026-12-16",
     "profiles": {
       "host:mode-off": {
         "tools": 1,
@@ -842,19 +856,19 @@
       },
       "preset:worker": {
         "tools": 7,
-        "bytes": 22061
+        "bytes": 22641
       },
       "preset:reviewer": {
         "tools": 6,
-        "bytes": 11942
+        "bytes": 12178
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 19002
+        "bytes": 19346
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 19002
+        "bytes": 19346
       }
     },
     "decisions": [
@@ -1041,6 +1055,13 @@
         "from": 43224,
         "to": 43974,
         "note": "#343: tower_finding and tower_complete advertise the finding-closure inputs. host:active becomes 15 tools / 32,732 B (was 32,366; only tower_finding grows, +366). preset:worker becomes 7 / 22,061 (was 21,311; +366 tower_finding and +384 tower_complete). preset:reviewer becomes 6 / 11,942 (was 11,576; +366 tower_finding only). preset:survey and preset:survey-sandbox become 5 / 19,002 each (was 18,252; +750, both tools are mounted). host:mode-off and host:idle do not mount either tool and are unchanged. The all-on build surface becomes 43,974 B (was 43,224). No tool, config-key, section or component count moves; the new fields are optional and the state schema stays v5."
+      },
+      {
+        "date": "2026-12-16",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "from": 43974,
+        "to": 44554,
+        "note": "#342: tower_verify advertises the red-proof kind and tower_complete advertises the optional redProofId citation on its checks. VerifyInput grows 236 advertised bytes (the kind enum gains \"red\" plus its description, and the files description names the exact-one-file rule for red), and CompleteInput grows 344 advertised bytes (the optional redProofId description plus the checks item description naming it). The tower profile mounts neither role-owned tool and is unchanged at 15 tools / 27,885 B; host:mode-off, host:idle and host:active are unchanged at 846 / 2,842 / 32,732 B. The worker preset mounts both: 7 tools / 20,312 B input schema (was 19,732; +580) and 22,641 B on the full profile-bytes ladder (was 22,061; +580). The reviewer preset mounts tower_verify only: 6 tools / 10,188 B (was 9,952; +236) and 12,178 B on the ladder (was 11,942; +236). The survey and survey-sandbox presets mount tower_complete only: 5 tools / 19,346 B each (was 19,002; +344 on both measures). The all-on build surface becomes 44,554 B (was 43,974; +580), with build.date 2026-12-16. No tool, config-key, section or component count moves: the kind is a new enum member on the existing verify check schema and redProofId is optional, and the state schema stays v5 with redProofs optional on the mission."
       }
     ]
   }

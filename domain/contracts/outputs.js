@@ -254,6 +254,9 @@ const SCHEMAS = {
       mission: S.obj(),
       commits: S.int,
       unread: S.int,
+      // #342: advisory evidence warnings after completion (same codes as preflight:
+      // checks-unverified, red-proof-unverified, red-proof-inadmissible).
+      warnings: S.arr(S.obj()),
       // #343: present only when tower_complete was given `resolves`.
       resolves: S.obj({
         declared: S.arr(S.str),
@@ -483,7 +486,7 @@ const SCHEMAS = {
             check: S.str,
             kind: S.str,
             command: S.str,
-            status: { type: 'string', enum: ['passed', 'failed', 'inconclusive', 'timeout', 'error', 'unavailable'] },
+            status: { type: 'string', enum: ['passed', 'failed', 'not-red', 'inconclusive', 'timeout', 'error', 'unavailable'] },
             exitCode: { oneOf: [S.int, { type: 'null' }] },
             durationMs: S.int,
             summary: S.str,
@@ -494,6 +497,19 @@ const SCHEMAS = {
             by: S.str,
             role: S.str,
             tip: S.str,
+            // #342: present for kind "red": the verified receipt id and both runs.
+            redProofId: S.str,
+            redProof: S.obj({
+              outcome: S.str,
+              recorded: S.bool,
+              test: S.str,
+              baseCommit: S.any,
+              tipCommit: S.any,
+              baseResult: S.any,
+              tipResult: S.any,
+              reason: S.str,
+              receipt: S.obj(),
+            }),
           },
           ['check', 'kind', 'command', 'status', 'durationMs', 'summary', 'truncated', 'runId'],
         ),

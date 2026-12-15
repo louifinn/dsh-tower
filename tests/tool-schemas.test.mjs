@@ -471,7 +471,9 @@ test('tower_teardown admits the opt-in orphan sweep through its registered contr
 test('tower_complete.runId is part of the input contract, not a module-load patch', () => {
   const checkItem = ToolInputs.tower_complete.properties.checks.items
   assert.equal(checkItem.properties.runId.type, 'string')
-  assert.deepEqual(checkItem.required, ['name'], 'runId stays optional')
+  // #342: a red-proof receipt id is an optional citation beside runId.
+  assert.equal(checkItem.properties.redProofId.type, 'string')
+  assert.deepEqual(checkItem.required, ['name'], 'runId and redProofId stay optional')
   const first = makeCtx()
   registerTowerTools(first.ctx)
   const registered = first.tools.get('tower_complete')
@@ -489,6 +491,7 @@ test('tower_complete.runId is part of the input contract, not a module-load patc
     'evidence',
     'exitCode',
     'name',
+    'redProofId',
     'runId',
   ])
 })
