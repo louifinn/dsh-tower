@@ -948,3 +948,90 @@ test('#229: CONTRIBUTING and the release guide name the one evidence home', (t) 
     problems.join('\n'),
   )
 })
+
+// #304: the uninstall route was observed and recorded on throwaway profiles, and
+// the four surfaces that carry it must keep naming that verified CLI command.
+const VERIFIED_UNINSTALL_COMMAND = 'dsh plugin --profile <profile> remove dsh-tower'
+const UNINSTALL_GUIDANCE_FILES = {
+  readmeZh: 'README.md',
+  readmeEn: 'README.en.md',
+  guideEn: 'docs/guide/install-upgrade-migration.md',
+  guideZh: 'docs/zh/guide/install-upgrade-migration.md',
+}
+
+function uninstallGuidanceProblems(root) {
+  const problems = []
+  const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/g, '\n')
+  const flat = (text) => text.replace(/\s+/g, ' ')
+  const surfaces = Object.fromEntries(Object.entries(UNINSTALL_GUIDANCE_FILES).map(([key, relative]) => [key, read(relative)]))
+  for (const [key, relative] of Object.entries(UNINSTALL_GUIDANCE_FILES)) {
+    if (!surfaces[key].includes(VERIFIED_UNINSTALL_COMMAND)) {
+      problems.push(`${relative} must state the verified uninstall command: ${VERIFIED_UNINSTALL_COMMAND}`)
+    }
+  }
+  // The 2.9.13 caveat and its "stays unverified" migration notes are retracted.
+  const retracted = [
+    ['readmeZh', '卸载使用 `remove_bundle`'],
+    ['readmeZh', '**当前未验证**'],
+    ['readmeEn', 'Remove it with `remove_bundle`'],
+    ['readmeEn', '(**unverified**'],
+    ['guideEn', 'Not verified in 2.9.13'],
+    ['guideEn', 'The uninstall path is still unverified'],
+    ['guideEn', 'the uninstall path stays unverified'],
+    ['guideZh', '2.9.13 未验证此路径'],
+    ['guideZh', '卸载路径仍未验证'],
+  ]
+  for (const [key, phrase] of retracted) {
+    if (flat(surfaces[key]).includes(phrase)) {
+      problems.push(`${UNINSTALL_GUIDANCE_FILES[key]} still carries the retracted uninstall caveat: ${phrase}`)
+    }
+  }
+  // The Uninstall sections may warn about plugin_manager in prose, but their
+  // runnable snippet must be the CLI command, never remove_bundle.
+  for (const [key, heading] of [['guideEn', '\n## Uninstall\n'], ['guideZh', '\n## 卸载\n']]) {
+    const relative = UNINSTALL_GUIDANCE_FILES[key]
+    const at = surfaces[key].indexOf(heading)
+    if (at === -1) {
+      problems.push(`${relative} must keep its uninstall section`)
+      continue
+    }
+    const section = surfaces[key].slice(at)
+    for (const block of section.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
+      if (block[1].includes('plugin_manager') && block[1].includes('remove_bundle')) {
+        problems.push(`${relative} still shows plugin_manager remove_bundle as a runnable uninstall command`)
+      }
+    }
+  }
+  return problems
+}
+
+test('#304: READMEs and both guides keep the verified CLI uninstall route', (t) => {
+  assert.deepEqual(uninstallGuidanceProblems(repoRoot), [])
+
+  const copy = copyRepo(t)
+  const readmeEn = path.join(copy, 'README.en.md')
+  fs.writeFileSync(readmeEn, fs.readFileSync(readmeEn, 'utf8').replaceAll(VERIFIED_UNINSTALL_COMMAND, 'remove_bundle dsh-tower'))
+  const guideZh = path.join(copy, 'docs', 'zh', 'guide', 'install-upgrade-migration.md')
+  fs.writeFileSync(guideZh, fs.readFileSync(guideZh, 'utf8').replaceAll(VERIFIED_UNINSTALL_COMMAND, 'remove_bundle dsh-tower'))
+  const problems = uninstallGuidanceProblems(copy)
+  assert.ok(
+    problems.some((problem) => problem.startsWith('README.en.md must state the verified uninstall command')),
+    problems.join('\n'),
+  )
+  assert.ok(
+    problems.some((problem) => problem.startsWith('docs/zh/guide/install-upgrade-migration.md must state the verified uninstall command')),
+    problems.join('\n'),
+  )
+
+  const readmeZh = path.join(copy, 'README.md')
+  fs.writeFileSync(readmeZh, fs.readFileSync(readmeZh, 'utf8').replace('**安装或更新后需重启 DSH**', '**安装或更新后需重启 DSH**（**当前未验证**）'))
+  assert.ok(
+    uninstallGuidanceProblems(copy).some((problem) => problem.includes('README.md still carries the retracted uninstall caveat')),
+  )
+
+  const guideEn = path.join(copy, 'docs', 'guide', 'install-upgrade-migration.md')
+  fs.writeFileSync(guideEn, fs.readFileSync(guideEn, 'utf8').replace('```bash\ndsh plugin --profile <profile> remove dsh-tower\n```', '```text\nplugin_manager({ action: "remove_bundle", target: "dsh-tower" })\n```'))
+  assert.ok(
+    uninstallGuidanceProblems(copy).some((problem) => problem.includes('still shows plugin_manager remove_bundle as a runnable uninstall command')),
+  )
+})

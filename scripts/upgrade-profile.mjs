@@ -1,12 +1,20 @@
 #!/usr/bin/env node
 // Upgrade a DSH profile's pinned dsh-tower without the running plugin manager (#298).
 //
-// On 2.9.12 `plugin_manager({action:"remove_bundle", target:"dsh-tower"})` returns
-// `bundle-in-use`: the check reads the live loader, and the `tower-host` row it
-// means is loaded from the profile patch, so it is neither in the plugin list nor
-// addressable (`set_plugin tower-host` -> unknown-plugin, `include:tower-host` ->
-// unaddressable). Editing the overlay row does not clear it either. `install_bundle`
-// then refuses the release as `already-installed`.
+// While the Host plugin is loaded, `plugin_manager({action:"remove_bundle", target:"dsh-tower"})`
+// returns `bundle-in-use` (observed on 2.9.12): the check reads the live loader, and
+// the `tower-host` row it means is loaded from the profile patch, so it is neither
+// in the plugin list nor addressable (`set_plugin tower-host` -> unknown-plugin,
+// `include:tower-host` -> unaddressable). Editing the overlay row does not clear it
+// either. The installed DSH 0.3.0-rc.2 `removeBundle` still throws `bundle-in-use`
+// while a contributed row still has a live loader entry. `install_bundle` then
+// refuses the release as `already-installed`.
+//
+// This script upgrades; it does not uninstall. To uninstall, quit DSH and run
+// `dsh plugin --profile <dir> remove dsh-tower` through the CLI (verified live with
+// the bundled DSH 0.3.0-rc.2 CLI on throwaway profiles, #304): the CLI removes the
+// dependency, `node_modules/dsh-tower` and the `dsh.profile.bundles` selection with
+// pnpm, leaving any stale `minimumReleaseAgeExclude` entry in place.
 //
 // What works — and what this script automates — is the profile edit itself:
 // pin the dependency in <profile>/package.json, add the release to that package's
