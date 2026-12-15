@@ -231,6 +231,10 @@ test('a reviewer runs the whitelist and every check records its own runId', asyn
     assert.deepEqual(mission.testRuns.map((run) => run.id), [testsCheck.runId, tscCheck.runId, shardCheck.runId])
     assert.equal(mission.testRuns[0].status, 'passed')
     assert.equal(mission.testRuns[0].ok, true)
+    // #325: the passing receipt records the runner's own per-test points and
+    // executed count, not the old hard-coded empty list.
+    assert.deepEqual(mission.testRuns[0].tests, [{ name: 'one plus one', ok: true }])
+    assert.equal(mission.testRuns[0].count, 1)
     assert.equal(mission.testRuns[1].status, 'unavailable')
     assert.equal(mission.testRuns[1].ok, false)
     assert.equal(mission.testRuns[2].status, 'failed')
@@ -581,6 +585,56 @@ test('the capability table admits the reviewer role only', async () => {
     )
     const mission = await readMission(fixture.repo, fixture.missionId)
     assert.equal(mission.testRuns.length, 0, 'denied calls record nothing')
+  } finally {
+    removeTemp(fixture.root)
+  }
+})
+
+test('#325: a failing test is named in the recorded receipt and its summary, not a trailing brace', async () => {
+  const fixture = await makeVerificationFixture()
+  try {
+    fs.writeFileSync(
+      path.join(fixture.worktree, 'tests', 'fail.test.mjs'),
+      [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "test('the broken expectation', () => assert.equal(1, 2))",
+        "test('the healthy control', () => assert.equal(2, 2))",
+        '',
+      ].join('\n'),
+    )
+    const value = await fixture.call(
+      'tower_verify',
+      { repoRoot: fixture.repo, missionId: fixture.missionId, checks: [{ kind: 'tests', files: ['tests/fail.test.mjs'] }] },
+      fixture.reviewerExec,
+    )
+    assert.equal(value.ok, false)
+    assert.equal(value.checks.length, 1)
+    const check = value.checks[0]
+    assert.equal(check.status, 'failed')
+    assert.equal(check.exitCode, 1)
+    assert.equal(check.summary, '1 failed: the broken expectation')
+    assert.equal(check.summary.endsWith('}'), false, 'the assertion dump brace never becomes the summary')
+
+    const mission = await readMission(fixture.repo, fixture.missionId)
+    assert.equal(mission.testRuns.length, 1)
+    const [receipt] = mission.testRuns
+    assert.equal(receipt.status, 'failed')
+    assert.equal(receipt.ok, false)
+    assert.equal(receipt.summary, check.summary)
+    assert.equal(receipt.error, check.summary)
+    assert.equal(receipt.count, 2, 'two tests really executed')
+    assert.ok(Array.isArray(receipt.tests), 'the receipt carries per-test points')
+    const failed = receipt.tests.find((entry) => entry.name === 'the broken expectation')
+    const passed = receipt.tests.find((entry) => entry.name === 'the healthy control')
+    assert.ok(failed, 'the failing test name is recorded')
+    assert.equal(failed.ok, false)
+    assert.ok(passed, 'the passing control is recorded too')
+    assert.equal(passed.ok, true)
+
+    // The recorded receipt is evidence of a failure, not a hollow pass: an
+    // inconclusive-looking empty receipt cannot be confused with this one.
+    assert.equal(receipt.tests.filter((entry) => entry.ok === false).length, 1)
   } finally {
     removeTemp(fixture.root)
   }

@@ -575,6 +575,11 @@ test('#279: verify runs a real one-test file as passed', async () => {
     })
     assert.equal(check.status, 'passed')
     assert.equal(check.exitCode, 0)
+    // #325: a passing run keeps its real executed count and the per-test point
+    // the runner reported, instead of an empty tests array.
+    assert.equal(check.count, 1)
+    assert.deepEqual(check.tests, [{ name: 'alpha', ok: true }])
+    assert.match(check.summary, /^1 passed/)
   } finally {
     removeTemp(worktree)
   }

@@ -3,21 +3,30 @@
 //
 // This is the only module that spawns the verification commands. It takes
 // already-validated checks (tools/verify.js owns the shape and path rules) and
-// always spawns an argument array with `process.execPath`, so a path containing
-// a shell metacharacter can never become syntax. Output is capped in memory so
-// one noisy run cannot inflate the receipt or the state file.
+// always spawns an argument array with a Node executable — the host's own on
+// plain Node, a plain `node` resolved from PATH on an Electron host (#325) — so
+// a path containing a shell metacharacter can never become syntax. Output is
+// capped in memory so one noisy run cannot inflate the receipt or the state file.
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
 import { killProcessTree } from './process-tree.js'
 import { fs } from './store-fs.js'
-import { testProcessEnv } from './tests.js'
+import { parseTap, testProcessEnv } from './tests.js'
 import { spawn } from './vcs-git.js'
 import { executedTestCount, testRunVerdict } from '../domain/evidence.js'
 
 const OUTPUT_CAP = 64 * 1024
 const SHARD_SIZE = 25
 const SUMMARY_LIMIT = 240
+// #325: per-test points are recorded in the receipt, bounded in count and in
+// name length so a noisy run cannot inflate the state file. The recorder keeps
+// the first 100 entries, so a result larger than that lists failures first.
+const REPORTED_TEST_LIMIT = 500
+const TEST_NAME_LIMIT = 200
+const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
+const SPEC_RESULT = /^(\s*)([✔✖﹣])\s+(.*)$/
+const SPEC_SUMMARY = /^\s*ℹ\s+(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b/
 
 function lastLine(text) {
   const lines = String(text ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
@@ -29,7 +38,155 @@ function countOf(text, pattern) {
   return match ? Number(match[1]) : null
 }
 
-function summarize({ exitCode, timedOut, spawnError, truncated, timeoutMs, stdout, stderr }) {
+/** @param {unknown} value */
+function clipTestName(value) {
+  return String(value ?? '').trim().slice(0, TEST_NAME_LIMIT)
+}
+
+/**
+ * Normalize parsed test points into the recorded `{ name, ok, directive? }`
+ * shape. A point that did not fail is `ok: true`; TAP SKIP/TODO points keep
+ * their directive, matching parseTap's reading.
+ * @param {any[]} points
+ * @returns {{ name: string, ok: boolean, directive?: string }[]}
+ */
+function normalizeReportedTests(points) {
+  /** @type {{ name: string, ok: boolean, directive?: string }[]} */
+  const tests = []
+  for (const point of points ?? []) {
+    if (!point || typeof point !== 'object') continue
+    const name = clipTestName(point.name)
+    if (!name) continue
+    /** @type {{ name: string, ok: boolean, directive?: string }} */
+    const entry = { name, ok: point.ok !== false }
+    if (typeof point.directive === 'string' && point.directive.trim()) {
+      entry.directive = point.directive.trim().slice(0, 16)
+    }
+    tests.push(entry)
+  }
+  return tests
+}
+
+/**
+ * Parse node --test's default spec reporter progress lines, e.g.
+ * `  ✖ nested test (1.2ms)` or `﹣ skipped test (0.1ms) # SKIP`. Only the
+ * progress section before the runner summary is read: what follows is the
+ * repeated "failing tests:" detail, whose lines must not be counted twice.
+ * @param {string} text
+ */
+function parseSpecReport(text) {
+  /** @type {{ name: string, ok: boolean, directive?: string }[]} */
+  const points = []
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/\r$/, '')
+    if (SPEC_SUMMARY.test(line)) break
+    const match = SPEC_RESULT.exec(line)
+    if (!match) continue
+    const symbol = match[2]
+    let rest = match[3].trim()
+    if (!rest) continue
+    let directive = null
+    const directiveMatch = /\s+#\s*(SKIP|TODO|PENDING)\b.*$/i.exec(rest)
+    if (directiveMatch) {
+      directive = directiveMatch[1].toUpperCase()
+      rest = rest.slice(0, directiveMatch.index).trim()
+    }
+    // The reporter appends the duration as `(12.3ms)` (or `(1.2s)`).
+    rest = rest.replace(/\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)\s*$/, '').trim()
+    if (!rest || /^failing tests:\s*$/i.test(rest)) continue
+    points.push({
+      name: rest,
+      // A ✖ carrying a SKIP/TODO directive is tolerated, like TAP's
+      // `not ok N - name # TODO`.
+      ok: symbol !== '✖' || directive !== null,
+      directive: directive === 'PENDING' ? 'SKIP' : directive ?? undefined,
+    })
+  }
+  return normalizeReportedTests(points)
+}
+
+/**
+ * #325: read the per-test names and statuses node --test printed. The default
+ * reporter on this host is spec (✔/✖/﹣ progress lines); TAP (`--test-reporter=tap`,
+ * or a host whose default is TAP) is read with parseTap. Both are pure functions
+ * of the child's stdout, so the receipt can say which test failed instead of
+ * echoing the trailing `}` of an assertion dump.
+ * @param {unknown} stdout
+ * @returns {{ name: string, ok: boolean, directive?: string }[]}
+ */
+export function parseReportedTests(stdout) {
+  const text = String(stdout ?? '').replace(ANSI_ESCAPE, '')
+  if (!text.trim()) return []
+  const isTap = /^TAP version \d+\s*$/im.test(text) || /^(?:not ok|ok)\s+\d+\b/m.test(text)
+  if (isTap) return normalizeReportedTests(parseTap(text).tests)
+  const spec = parseSpecReport(text)
+  if (spec.length > 0) return spec
+  return normalizeReportedTests(parseTap(text).tests)
+}
+
+/**
+ * Bound the points a result carries. Order is preserved while everything fits
+ * in the recorder's storage window; beyond it failures come first so a later
+ * failing test cannot be sliced out of the receipt, and the total still travels
+ * in `count`.
+ * @param {{ name: string, ok: boolean, directive?: string }[]} tests
+ */
+function boundReportedTests(tests) {
+  if (tests.length <= REPORTED_TEST_LIMIT && tests.length <= 100) return tests.slice()
+  const failures = tests.filter((test) => !test.ok)
+  const rest = tests.filter((test) => test.ok)
+  return [...failures, ...rest].slice(0, REPORTED_TEST_LIMIT)
+}
+
+/**
+ * The runner summary for a failing run: its own failure count plus the failing
+ * test names parsed from the child's output, bounded to SUMMARY_LIMIT. Returns
+ * null when no failing test name was parsed so the caller keeps its old detail.
+ * @param {number} failed
+ * @param {{ name?: unknown, ok?: unknown }[]} tests
+ * @param {string} tail
+ * @returns {string | null}
+ */
+function failedTestSummary(failed, tests, tail) {
+  const names = []
+  for (const test of tests ?? []) {
+    if (!test || test.ok !== false) continue
+    const name = clipTestName(test.name)
+    if (name && !names.includes(name)) names.push(name)
+  }
+  if (names.length === 0) return null
+  const prefix = `${failed} failed: `
+  /** @param {string[]} shown */
+  const render = (shown) => {
+    const remaining = Math.max(0, names.length - shown.length, failed - shown.length)
+    return `${prefix}${shown.join(', ')}${remaining > 0 ? ` (+${remaining} more)` : ''}${tail}`
+  }
+  /** @type {string[]} */
+  const shown = []
+  for (const name of names) {
+    if (render([...shown, name]).length > SUMMARY_LIMIT) break
+    shown.push(name)
+  }
+  if (shown.length > 0) return render(shown)
+  // Even the first name does not fit beside the count (only possible with a
+  // very long name): clip it rather than dropping the only identification.
+  const remaining = Math.max(0, names.length - 1, failed - 1)
+  const more = remaining > 0 ? ` (+${remaining} more)` : ''
+  const available = Math.max(1, SUMMARY_LIMIT - prefix.length - more.length - tail.length)
+  return `${prefix}${names[0].slice(0, available)}${more}${tail}`
+}
+
+/** The last line that is not just closing punctuation from an assertion dump. */
+function lastDetailLine(text) {
+  const lines = String(text ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (/^[}\]>),;]+$/.test(lines[index])) continue
+    return lines[index].slice(0, SUMMARY_LIMIT)
+  }
+  return ''
+}
+
+function summarize({ exitCode, timedOut, spawnError, truncated, timeoutMs, stdout, stderr, tests = [] }) {
   if (timedOut) return `timed out after ${timeoutMs}ms`
   if (spawnError) return `could not start the check: ${String(spawnError.message ?? spawnError).slice(0, SUMMARY_LIMIT)}`
   const passed = countOf(stdout, /# pass (\d+)/) ?? countOf(stdout, /ℹ pass (\d+)/)
@@ -38,12 +195,122 @@ function summarize({ exitCode, timedOut, spawnError, truncated, timeoutMs, stdou
     return `${passed} passed${failed ? `, ${failed} failed` : ''}${truncated ? ' [output truncated]' : ''}`
   }
   if (failed) {
-    const detail = lastLine(stderr) || lastLine(stdout)
-    return `${failed} failed${detail ? `: ${detail}` : ''}${truncated ? ' [output truncated]' : ''}`
+    const tail = truncated ? ' [output truncated]' : ''
+    // #325: name the failing tests from the parsed report instead of quoting
+    // the last stderr line (the trailing `}` of an assertion dump).
+    const named = failedTestSummary(failed, tests, tail)
+    if (named) return named
+    const detail = lastDetailLine(stderr) || lastDetailLine(stdout)
+    return `${failed} failed${detail ? `: ${detail}` : ''}${tail}`
   }
   const detail = lastLine(stderr) || lastLine(stdout)
   const headline = `exit code ${exitCode === null ? 'unknown' : exitCode}`
   return `${headline}${detail ? `: ${detail}` : ''}${truncated ? ' [output truncated]' : ''}`
+}
+
+/** @param {NodeJS.ProcessEnv | Record<string, string | undefined> | undefined} env */
+function envValue(env, name, platform) {
+  if (!env || typeof env !== 'object') return undefined
+  if (platform !== 'win32') return typeof env[name] === 'string' ? env[name] : undefined
+  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase())
+  return key !== undefined && typeof env[key] === 'string' ? env[key] : undefined
+}
+
+/** PATH directories from the child environment, split for the target platform. */
+function pathDirectories(env, platform) {
+  if (!env || typeof env !== 'object') return []
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const keys = platform === 'win32'
+    ? Object.keys(env).filter((key) => key.toLowerCase() === 'path')
+    : ['PATH']
+  const directories = []
+  for (const key of keys) {
+    const raw = env[key]
+    if (typeof raw !== 'string') continue
+    for (const piece of raw.split(platform === 'win32' ? ';' : ':')) {
+      // A Windows PATH entry may be quoted. An empty entry means the cwd and a
+      // relative entry resolves against the mission worktree the child runs
+      // in; neither is a place to look for the verifier's runtime.
+      const entry = piece.trim().replace(/^"(.*)"$/, '$1').trim()
+      if (entry && pathApi.isAbsolute(entry)) directories.push(entry)
+    }
+  }
+  return directories
+}
+
+/** Usual install locations searched after PATH on an Electron host. */
+function fallbackNodeDirectories(env, platform) {
+  const directories = []
+  if (platform === 'win32') {
+    for (const key of ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432']) {
+      const base = envValue(env, key, platform)
+      if (base) directories.push(path.win32.join(base, 'nodejs'))
+    }
+  } else {
+    directories.push('/usr/local/bin', '/opt/homebrew/bin', '/usr/local/opt/node/bin', '/usr/bin')
+  }
+  return directories
+}
+
+/** Whether `file` is a regular file and, on POSIX, executable. */
+function isExecutableFile(file, platform) {
+  try {
+    if (!fs.statSync(file).isFile()) return false
+    if (platform !== 'win32') fs.accessSync(file, fs.constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolve the executable a Node-based verification check should spawn (#325).
+ *
+ * On a plain Node host `process.execPath` is already Node and is used as-is.
+ * On an Electron host it is the application binary: even with
+ * `ELECTRON_RUN_AS_NODE=1` the child is Electron's bundled Node, not the
+ * machine's plain Node. Electron 44's bundled Node 24 on Windows fails
+ * `fs.rmSync` with EPERM on a temp repo's read-only `.git/objects` files, so
+ * every integration teardown failed there while passing under plain Node.
+ * Prefer a real `node` executable from PATH (and the usual install locations),
+ * never the `.bat`/`.cmd` shims on PATH; fall back to `process.execPath` when
+ * the host has no plain Node installed, keeping the ELECTRON_RUN_AS_NODE path
+ * working for a machine with only Electron.
+ *
+ * @param {{
+ *   execPath?: string,
+ *   versions?: Record<string, any>,
+ *   env?: NodeJS.ProcessEnv,
+ *   platform?: string,
+ *   isExecutable?: (file: string, platform: string) => boolean,
+ * }} [options]
+ * @returns {{ file: string, source: 'host' | 'path' | 'fallback' }}
+ */
+export function resolveNodeExecutable(options = {}) {
+  const execPath = typeof options.execPath === 'string' && options.execPath.length > 0 ? options.execPath : process.execPath
+  const versions = options.versions ?? process.versions
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const isExecutable = options.isExecutable ?? isExecutableFile
+  if (!versions?.electron) return { file: execPath, source: 'host' }
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const binary = platform === 'win32' ? 'node.exe' : 'node'
+  /** @param {string} file */
+  const normalize = (file) => {
+    const normalized = pathApi.normalize(file)
+    return platform === 'win32' ? normalized.toLowerCase() : normalized
+  }
+  const hostExecutable = normalize(execPath)
+  const seen = new Set()
+  for (const directory of [...pathDirectories(env, platform), ...fallbackNodeDirectories(env, platform)]) {
+    const candidate = pathApi.join(directory, binary)
+    const key = normalize(candidate)
+    // Never pick the Electron binary back, even if it is named node.exe.
+    if (seen.has(key) || key === hostExecutable) continue
+    seen.add(key)
+    if (isExecutable(candidate, platform)) return { file: candidate, source: 'path' }
+  }
+  return { file: execPath, source: 'fallback' }
 }
 
 /**
@@ -52,8 +319,11 @@ function summarize({ exitCode, timedOut, spawnError, truncated, timeoutMs, stdou
  *
  * `env` defaults to `testProcessEnv()`, the same filtered environment the
  * discovery runner uses. #320: that helper adds `ELECTRON_RUN_AS_NODE=1` when
- * this host is Electron, so `runTests`, `runShard` and `runTsc` — every child
- * spawned below — start as Node instead of as a second app instance.
+ * this host is Electron. #325: the node-based checks (`runTests`, `runShard`,
+ * `runTsc`) spawn the plain Node resolved by `resolveNodeExecutable`, so on an
+ * Electron host they do not inherit Electron's bundled Node; when no plain Node
+ * exists they still spawn `process.execPath` and rely on that variable to start
+ * as Node instead of as a second app instance. Plain Node ignores the variable.
  *
  * @param {{ file: string, args: string[], cwd: string, timeoutMs: number, signal?: any, env?: NodeJS.ProcessEnv }} options
  */
@@ -206,43 +476,64 @@ export function testRunStatus(run) {
  * output tail says what actually happened.
  * @param {any} run
  * @param {number} timeoutMs
+ * @param {{ name?: unknown, ok?: unknown }[]} [tests] parsed points; read from `run.stdout` when omitted
  */
-export function testSummary(run, timeoutMs) {
+export function testSummary(run, timeoutMs, tests) {
   const verdict = testRunVerdict({ exitCode: run.exitCode, executed: executedTestCount(run.stdout) })
   if (!run.aborted && !run.timedOut && !run.spawnError && verdict.inconclusive) {
     const detail = lastLine(run.stderr) || lastLine(run.stdout)
     return `${verdict.reason}${detail ? `: ${detail}` : ''}${run.truncated ? ' [output truncated]' : ''}`
   }
-  return summarize({ ...run, timeoutMs })
+  const parsed = Array.isArray(tests) ? tests : parseReportedTests(run.stdout)
+  return summarize({ ...run, timeoutMs, tests: parsed })
 }
 
-async function runTests(check, { worktreePath, timeoutMs, signal }) {
+/**
+ * The test-class result facts shared by `runTests` and `runShard`: the parsed
+ * per-test points (bounded, failures first past the storage window) and the
+ * runner's own executed count when it printed a summary (#320: unknown stays
+ * absent, never zero).
+ * @param {any} run
+ * @param {ReturnType<typeof parseReportedTests>} parsed
+ */
+function reportedTestFacts(run, parsed) {
+  const count = executedTestCount(run.stdout)
+  return {
+    tests: boundReportedTests(parsed),
+    ...(count === null ? {} : { count }),
+  }
+}
+
+async function runTests(check, { worktreePath, timeoutMs, signal, nodeFile }) {
   const missing = check.files.filter((file) => !fs.existsSync(path.join(worktreePath, file)))
   const command = `node --test ${check.files.join(' ')}`
   if (missing.length > 0) {
     return baseResult(check.label, command, {
       status: 'failed',
       summary: `test file not found in the mission worktree: ${missing.join(', ')}`,
+      tests: [],
     })
   }
   const run = await runProcess({
-    file: process.execPath,
+    file: nodeFile,
     args: ['--test', ...check.files],
     cwd: worktreePath,
     timeoutMs,
     signal,
   })
   const status = run.aborted ? 'cancelled' : run.timedOut ? 'timeout' : run.spawnError ? 'error' : testRunStatus(run)
+  const parsed = parseReportedTests(run.stdout)
   return baseResult(check.label, command, {
     status,
     exitCode: run.exitCode,
     durationMs: run.durationMs,
-    summary: run.aborted ? CANCELLED_CHECK_SUMMARY : testSummary(run, timeoutMs),
+    summary: run.aborted ? CANCELLED_CHECK_SUMMARY : testSummary(run, timeoutMs, parsed),
     truncated: run.truncated,
+    ...reportedTestFacts(run, parsed),
   })
 }
 
-async function runTsc(check, { worktreePath, timeoutMs, signal }) {
+async function runTsc(check, { worktreePath, timeoutMs, signal, nodeFile }) {
   const resolved = tscEntry(worktreePath)
   const command = resolved.bin ? `node ${path.relative(worktreePath, resolved.bin).split(path.sep).join('/')} --noEmit` : 'node <typescript>/bin/tsc --noEmit'
   if (resolved.error || !resolved.bin) {
@@ -252,7 +543,7 @@ async function runTsc(check, { worktreePath, timeoutMs, signal }) {
     })
   }
   const run = await runProcess({
-    file: process.execPath,
+    file: nodeFile,
     args: [resolved.bin, '--noEmit'],
     cwd: worktreePath,
     timeoutMs,
@@ -268,7 +559,7 @@ async function runTsc(check, { worktreePath, timeoutMs, signal }) {
   })
 }
 
-async function runShard(check, { worktreePath, timeoutMs, signal }) {
+async function runShard(check, { worktreePath, timeoutMs, signal, nodeFile }) {
   const files = fs.globSync('tests/*.test.mjs', { cwd: worktreePath }).map((file) => file.split(path.sep).join('/')).sort()
   const batches = []
   for (let index = 0; index < files.length; index += SHARD_SIZE) batches.push(files.slice(index, index + SHARD_SIZE))
@@ -286,21 +577,23 @@ async function runShard(check, { worktreePath, timeoutMs, signal }) {
   const batchFiles = batches[batch - 1]
   const command = `node --test ${batchFiles.join(' ')}`
   const run = await runProcess({
-    file: process.execPath,
+    file: nodeFile,
     args: ['--test', ...batchFiles],
     cwd: worktreePath,
     timeoutMs,
     signal,
   })
   const status = run.aborted ? 'cancelled' : run.timedOut ? 'timeout' : run.spawnError ? 'error' : testRunStatus(run)
+  const parsed = parseReportedTests(run.stdout)
   return baseResult(label, command, {
     status,
     exitCode: run.exitCode,
     durationMs: run.durationMs,
     summary: run.aborted
       ? CANCELLED_CHECK_SUMMARY
-      : `shard batch ${batch}/${batches.length} of at most ${SHARD_SIZE} files: ${testSummary(run, timeoutMs)}`,
+      : `shard batch ${batch}/${batches.length} of at most ${SHARD_SIZE} files: ${testSummary(run, timeoutMs, parsed)}`,
     truncated: run.truncated,
+    ...reportedTestFacts(run, parsed),
   })
 }
 
@@ -309,10 +602,14 @@ async function runShard(check, { worktreePath, timeoutMs, signal }) {
  * never stops the next one: the reviewer needs the whole picture, and each
  * result is recorded independently.
  *
+ * `nodeExecutable` overrides the resolved runtime; tests inject it to pin which
+ * executable the checks spawn without needing a real Electron binary (#325).
+ *
  * @param {{
  *   worktreePath: string,
  *   timeoutMs?: number,
  *   signal?: any,
+ *   nodeExecutable?: string,
  *   checks: ({ label: string } & ({ kind: 'tests', files: string[] } | { kind: 'tsc' } | { kind: 'shards', batch?: number }))[],
  * }} options
  */
@@ -320,14 +617,17 @@ export async function runVerification(options) {
   const worktreePath = options.worktreePath
   const timeoutMs = Number.isInteger(options.timeoutMs) ? options.timeoutMs : 120000
   const signal = options.signal
+  const nodeFile = typeof options.nodeExecutable === 'string' && options.nodeExecutable.length > 0
+    ? options.nodeExecutable
+    : resolveNodeExecutable().file
   const results = []
   for (const check of options.checks ?? []) {
     // A cancelled caller runs no further command; the check that was running
     // already reported `cancelled`, and the caller reports the catalogued error.
     if (signal?.aborted) break
-    if (check.kind === 'tests') results.push({ ...(await runTests(check, { worktreePath, timeoutMs, signal })), kind: 'tests', files: check.files })
-    else if (check.kind === 'tsc') results.push({ ...(await runTsc(check, { worktreePath, timeoutMs, signal })), kind: 'tsc' })
-    else if (check.kind === 'shards') results.push({ ...(await runShard(check, { worktreePath, timeoutMs, signal })), kind: 'shards', batch: check.batch ?? 1 })
+    if (check.kind === 'tests') results.push({ ...(await runTests(check, { worktreePath, timeoutMs, signal, nodeFile })), kind: 'tests', files: check.files })
+    else if (check.kind === 'tsc') results.push({ ...(await runTsc(check, { worktreePath, timeoutMs, signal, nodeFile })), kind: 'tsc' })
+    else if (check.kind === 'shards') results.push({ ...(await runShard(check, { worktreePath, timeoutMs, signal, nodeFile })), kind: 'shards', batch: check.batch ?? 1 })
     // The kind union is closed and validated in tools/verify.js, so this is an
     // invariant break, not a user error: fail loudly instead of recording a
     // result that would read like a normal check. The cast keeps the branch
