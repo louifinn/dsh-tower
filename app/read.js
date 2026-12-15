@@ -33,9 +33,10 @@ export function reviewProjection(value = 'full') {
  * exact previous array; `verdicts` keeps only the small verdict header of each
  * review row (the same bounded shape tower_wait's verdict receipt names) and
  * `none` keeps no review entries at all. Both bounded modes carry reviewCount,
- * the number of linked review rows the detail loaded, so a caller can still
- * see how many rounds exist. `full` is untouched (no reviewCount) so the old
- * reply is preserved byte-for-byte modulo key order.
+ * the number of linked review rows loaded into the detail window (the newest
+ * up to ten), not necessarily every round ever recorded; it lets a caller still
+ * see how many reviews the reply covers. `full` is untouched (no reviewCount)
+ * so the old reply is preserved byte-for-byte modulo key order.
  * @param {any} detail
  * @param {'none' | 'verdicts' | 'full'} mode
  * @returns {any}
@@ -280,33 +281,34 @@ export async function missionDetail(tower, missionId, options = {}) {
 }
 
 /**
- * #250: the single-mission status path behind tower_inspect's missionId branch.
- * For a hot mission it returns the same status envelope and mission row as
- * status({ missionIds: [missionId] }) — the same counts, activity tail, git
- * lock, HEAD view and enriched row — while enriching only that one mission and
- * without reading or building the archive index. An archived (or unknown)
- * mission still consults the archive the ordinary way: its compact summary and
- * the top-level archive view come from the archive index. Because a hot
- * mission's archive index is not read, its reply carries archivedMissions:null
- * and no archive view instead of a guessed count.
+ * #250/R342: the single-mission status path behind tower_inspect's missionId
+ * branch. It returns the same status envelope as status({ missionIds: [id] })
+ * — counts, activity tail, git lock, HEAD view, the top-level numeric
+ * `archivedMissions`/`archive` view from the compact archive index, and the
+ * enriched row for the requested mission — while enriching only that one
+ * mission and never calling the whole-index status() path or building,
+ * modifying or writing the archive index. The compact archive index is read
+ * once for every missionId call: a hot (active) mission is deduped exactly like
+ * status()'s activeIds filter, so its `missions` array holds only the requested
+ * enriched row and no archived summary rows; a non-hot/archived mission gets
+ * its `archivedSummary(entry)` row when the index is readable. An unreadable
+ * archive yields `archivedMissions: null` and `archive.unreadable: true` with
+ * the same diagnostic as status().
  */
 export async function missionStatus(tower, missionId) {
   const state = await tower.load()
   const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 12)
   const gitLock = tower.deps.store.gitLockView(await tower.deps.store.readGitLock(tower.paths))
+  // The compact archive/index.json summary is one small read, exactly what
+  // status() already does for the historical envelope; it is never rebuilt or
+  // modified here. Unrelated mission rows are not enriched.
+  const index = await tower.archiveIndex()
   const missions = await tower.enrichedMissions(state, [missionId])
   const { head, headDetached } = await tower.currentHeadView()
-  let archivedMissions = null
-  let archive = null
   const hot = state.missions.some((mission) => mission.id === missionId)
-  if (!hot) {
-    const index = await tower.archiveIndex()
-    archivedMissions = index.ok ? index.missions.length : null
-    archive = archiveView(index)
-    if (index.ok) {
-      const entry = index.missions.find((candidate) => candidate.id === missionId)
-      if (entry) missions.push(archivedSummary(entry))
-    }
+  if (!hot && index.ok) {
+    const entry = index.missions.find((candidate) => candidate.id === missionId)
+    if (entry) missions.push(archivedSummary(entry))
   }
   return statusView({
     state,
@@ -315,8 +317,8 @@ export async function missionStatus(tower, missionId) {
     unreadTower: tower.unreadFor(state, 'tower').length,
     config: tower.config,
     missions,
-    archivedMissions,
-    archive,
+    archivedMissions: index.ok ? index.missions.length : null,
+    archive: archiveView(index),
     gitLock,
     head,
     headDetached,

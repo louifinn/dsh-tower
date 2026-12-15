@@ -376,7 +376,9 @@ export async function runStatusView(ctx, args, exec, deps) {
         // #250: the mission detail defaults to the bounded verdict projection;
         // `full` returns the complete review rows as before, `none` omits them
         // while keeping reviewCount. The single-mission status path enriches
-        // only this mission and never assembles the whole index.
+        // only this mission and never assembles the whole mission index; it
+        // still reads the compact archive index so the reply keeps the
+        // historical numeric archivedMissions and archive view (#250/R342).
         const reviews = INSPECT_REVIEW_PROJECTIONS.includes(args.reviews) ? args.reviews : 'verdicts'
         const [status, detail] = await Promise.all([
           tower.missionStatus(args.missionId),
