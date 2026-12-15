@@ -120,8 +120,13 @@ tower_verify({missionId:"M7", checks:[
 （#279）；以 `0` 退出却完全没有打印 test-runner 汇总，同样记为 `inconclusive`（#320）：计数是未知，
 而不是零。两种情况下收据都保留 `exitCode: 0` 与 runner 的最后一行输出，但以 `ok:false`、
 `inconclusive:true` 和 `reason` 说明真相，所以损坏的 glob 或测试选择无法为“什么都没跑”的运行留下
-绿色收据。在 Electron 宿主上，子进程以 `ELECTRON_RUN_AS_NODE=1` 启动，因为 `process.execPath`
-是应用而不是 Node（#320）。`timeoutMs` 默认 120000，必须在
+绿色收据。在 Electron 宿主上，`tests`、`shards` 与 `tsc` 会从 `PATH`（以及各平台常见的 Node 安装目录）
+解析真正的 `node`/`node.exe`，绝不使用 Electron 可执行文件本身；只有未安装时才回退到
+`process.execPath` 并设置 `ELECTRON_RUN_AS_NODE=1`（#320、#325），普通 Node 宿主仍用
+`process.execPath`。test 类收据还携带解析出的逐测试点 `tests: [{name, ok, directive?}]` 与 runner
+报告的执行计数 `count`；最多存储 100 个点（超出时标 `testsTotal`/`testsTruncated`，解析出的列表
+超过存储窗口时失败点优先保留），失败运行的 `summary` 用有界的一行
+`<失败数> failed: <测试名…> (+N more)` 点名失败的测试，而不是断言末尾的标点（#325）。`timeoutMs` 默认 120000，必须在
 5000–600000 之间；超时会先杀掉整个进程树再记录 `status: "timeout"`。两个平台的保证不同，但整次尝试
 都以 2 秒为上限：
 

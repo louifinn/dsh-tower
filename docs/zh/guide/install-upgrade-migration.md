@@ -74,6 +74,69 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 迁移说明
 
+- **2.11.2 → 2.11.3 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
+  section），注册工具数仍为 23，因此不需要任何配置或状态迁移，2.11.3 之前写下的状态可直接加载。支持的
+  宿主仍是 DSH `0.3.0-rc.2`。重启 DSH（或重载/重装插件）让宿主加载新 schema 与 worker preset 新增的
+  工具；使用 UI 时请刷新页面。需要注意的行为变化：
+  - **任务所有者 worker 也能记录验证收据（#252）。** `tower_verify` 的授权角色从仅 `reviewer` 扩为
+    `worker` + `reviewer`，并由 worker preset 挂载（该 preset 因而多暴露一个工具；实测表面数字见
+    `docs/reference/surface-budget.md`），因此 mission 的所有者 worker 可以运行与 reviewer 相同的固定只读白名单（`tests`、`tsc`、一批 `shards`），并在
+    `tower_complete.checks` 中引用返回的 `runId`。仍只有该 mission 的所有者 worker 或被指派的
+    reviewer 能通过 mission-participation 守卫；工具仍不在 tower profile 与 survey preset 上暴露，
+    `tower_test` 发现不变。收据现在记录来源（`by`、`role`、`agentId`，以及同时写入 `commit` 与
+    `tip` 的完整 worktree HEAD sha）；结果行回显 `by`/`role`/`tip`，顶层带 `by`/`role`。门禁与
+    preflight 的检查裁决会点名来源——`passed at <sha> (worker receipt by <name>)` 或 `(reviewer receipt
+    by <name>)`、`failed at <sha> …`——并新增 `inadmissible` 状态：属于其他 mission、来自非所有者
+    worker、来自其他角色、或 `by`/`role` 只有其一的被引用收据不可采纳并给出原因与补救命令。旧版
+    无来源收据与 `tower_test` 发现收据（本来就不带来源）保持可采纳，外部 `record_check` 运行不变。
+    `checks-unverified` 警告仍只是建议，绝不阻塞合并。
+  - **`tower_wait({until:"verdict"})` 等待被观察评审者自己的裁决轮次（#300）。** 新模式仅限 mission：
+    传 `missionId`；`agent` 目标以 `invalid-argument` 拒绝。只有归属于该 mission 最新 reviewer 激活的
+    轮次才返回 `reached`——同一 roster 行自己的 reviewer 名、记录时间不早于激活起点、不是 `tower`
+    break-glass 轮次，且在该行记录了 `reviewCommit` 时 `reviewedCommit` 必须与之相等；没有
+    `reviewCommit` 的旧 roster 行退化为评审者身份加激活时间。被观察的评审者结束却没有自己的轮次时返回
+    `died`（尝试账本中不早于激活起点的结束，或已终止的 roster 行；单独的 `stale` 不算结束，继续等待）；
+    评审者仍存活或尚未 spawn 而预算到期时返回 `timeout`，携带通常的有界 `last` 观察以及
+    `last.reviewer`（已知时还有 `last.attempt`）。`reached`/`died` 带 `detail` 而不带 `last`；裁决头是
+    有界的（不含 findings、notes、checks、decision 正文）。其他 `until` 模式不变，等待仍不写任何东西。
+    限制：只观察最新的 reviewer 激活；其他评审者的轮次、过期 tip 或 tower break-glass 裁决永远不满足
+    等待；没有 `reviewCommit` 的旧 roster 行无法拒绝同名评审者在激活之后于另一 tip 记录的轮次。
+  - **`tower_inspect` 的 mission status detail 默认返回有界评审（#250）。**
+    `tower_inspect({view:"status", missionId})` 现在默认 `reviews:"verdicts"`：每个关联评审行只保留
+    一个小头（`id`、`seq`、`round`、`status`、`mergeVerdict`、`reviewer`、`reviewerRole`、
+    `reviewedCommit`、`at`），不含 `notes`/`findings`/`decision`/`checks` 正文，并在 `detail` 上带
+    `reviewCount`（已加载进 detail 窗口的关联评审行数，最新最多十轮，不一定是历史上全部轮次）。
+    `reviews:"none"` 返回 `reviews: []` 与相同的 `reviewCount`。依赖旧回复读取评审正文的调用方必须传
+    `reviews:"full"`，它恢复完整的已存储评审行并且不出现 `reviewCount`。新增的 `detailFields` 在评审
+    投影以及 turns/attempts 等补全之后只保留 `detail` 中点名的顶层键（未知键省略）；`fields` 仍只裁剪
+    `missions` 行。两个选项在所有 view 上都被接受，但只在 `status` + `missionId` 生效。带 `missionId`
+    的读取只为该 mission 做补全，不再组装整张索引，但仍从紧凑归档索引返回历史顶层数字
+    `archivedMissions` 与 `archive` 视图。`InspectInput` 与 `tower_inspect` 的描述相应扩展以广告新选项（仍在
+    300 字符的描述预算内）；实测表面数字记录在 `docs/reference/surface-budget.md`。
+  - **活动观察不完整时 preflight 返回 `partial`，但保留真正的确定性裁决（#339）。** 活动读取只覆盖该
+    mission 活着的 roster 行的父目录，没有存活行就不读。当目录读取超时、有父目录未读完，或观察耗尽
+    60000 ms 预算时，preflight 仍返回 `status:"partial"`、`partial:true`、`phase:"activity"`，并在
+    最多 15000 ms 的有界宽限内（仍落在 `tower_inspect` 声明的 90000 ms 内）给出真正的 `ok`、
+    `blockers`、`order`、`cycle`（计划可算时）、`warnings`、`checks`、`branchTip`、`baseTip`、
+    `changedFiles`、`review`，以及 `unfinished`、`hint`、`elapsedMs`、`deadlineMs`。它设置
+    `liveness:"unproven"` 并追加 `liveness-unproven` 警告；未观察到的目录按“没有父目录被证明 ok”传入，
+    因此父目录未能读取的存活 worker 同时带门禁的 `worker-status-unknown` 阻塞。限制：部分结果永远不是
+    干净裁决，不写 `gate.aggregate` 行，`tower_merge` 会自己重算门禁——不要把 partial 回复上的
+    `ok:true` 当成批准；状态快照或计划未完成时，无法计算的检查/order/cycle 保持为空并在 `unfinished`
+    中点名。
+  - **Electron 宿主上 `tower_verify` 运行真正的 Node 并点名失败的测试（#325）。** 在 Electron 宿主上，
+    Node 类检查（`tests`、`shards`、`tsc`）现在从 `PATH`（以及各平台常见的 Node 安装目录）解析独立的
+    `node`/`node.exe`，而不是启动 Electron 可执行文件；只有未安装时才回退到
+    `process.execPath` + `ELECTRON_RUN_AS_NODE=1`。普通 Node 宿主仍用 `process.execPath`。收据现在携带
+    解析出的逐测试点 `tests: [{name, ok, directive?}]` 与 runner 报告的执行计数 `count`；最多存储 100
+    个点，截断时标 `testsTotal`/`testsTruncated`（解析出的列表超过存储窗口时失败点排在前面）。失败
+    运行的 `summary` 用有界的 `<失败数> failed: <测试名…> (+N more)` 行点名失败的测试，而不是断言末尾
+    的标点。若 `PATH` 上有普通 Node，检查会在该解释器上运行，而不是 Electron 自带的 Node。
+  - **表面同步与清理重试属于维护者/测试工具（#340、#341）。** `scripts/surface-baseline.json` 是门禁
+    约束的表面数字的唯一存储来源；`npm run surface:sync` 重新生成 README 与
+    `docs/reference/surface-budget.md` 中八个带标记的说明块，`npm run surface:check` 拒绝任何漂移。
+    这不改变运行时行为。`ENOTEMPTY` 与 `EPERM`/`EBUSY`/`EACCES` 一起进入测试清理助手的有界瞬时
+    重试集合，并新增确定性测试；它只是内部测试工具。
 - **2.11.1 → 2.11.2 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
   section），工具数仍为 23，因此不需要任何配置或状态迁移，2.11.2 之前写下的状态可直接加载。支持宿主
   的下限移到 DSH `0.3.0-rc.2`（ADR 0016 Q5 承诺的后续：0.3.x 完成活体验证之后才移动）；`0.2.2-rc.5`
