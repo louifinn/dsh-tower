@@ -2517,9 +2517,17 @@ test('#303: doctor attributes the p95 state-lock hold to the slower of two real 
     assert.equal(slow.length, 8)
     assert.ok(fast.every((hold) => hold.phase === 'state'))
     assert.ok(slow.every((hold) => hold.phase === 'mutate'))
-    const slowestFast = Math.max(...fast.map((hold) => hold.ms))
-    const fastestSlow = Math.min(...slow.map((hold) => hold.ms))
-    assert.ok(fastestSlow > slowestFast, `slow holds (min ${fastestSlow}ms) must outlast fast holds (max ${slowestFast}ms)`)
+    // The doctor's p95 is an order statistic over these samples. A loaded CI host can
+    // stall one "fast" await far past the deliberate 80 ms delays (observed once: one
+    // tower_status hold took 86 s), so assert the rank the doctor actually reports
+    // rather than requiring every fast hold to be shorter than every slow hold.
+    const sortedState = [...stateSamples].sort((a, b) => a.ms - b.ms)
+    const p95Sample = sortedState[Math.floor(0.95 * stateSamples.length)]
+    assert.equal(
+      p95Sample.op,
+      'tower_teardown',
+      `the p95 order statistic must be a slow caller's hold, got ${p95Sample.op} at ${p95Sample.ms}ms`,
+    )
 
     const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
     const row = doctor.checks.find((entry) => entry.id === 'lock-holds')
@@ -2530,7 +2538,7 @@ test('#303: doctor attributes the p95 state-lock hold to the slower of two real 
     assert.equal(attributed[2], 'tower_teardown')
     assert.equal(attributed[3], 'mutate')
     assert.equal(attributed[4], '8')
-    assert.ok(Number(attributed[1]) >= fastestSlow, 'reported p95 must be a slow caller\'s hold')
+    assert.equal(Number(attributed[1]), p95Sample.ms, 'reported p95 must equal the 95th percentile of the recorded samples')
     assert.doesNotMatch(row.detail, /held by tower_status/)
     assert.doesNotMatch(row.detail, /no single operation dominates/)
     // The raw samples stay readable on disk for drill-down.
