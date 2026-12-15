@@ -284,6 +284,22 @@ window.__ModuleLoader__.load({
         return parts.join(translate(t, 'card.sep'))
       }
 
+      // #256: clipboard write through the native primitive when the shell exports
+      // it, else the async Clipboard API. Resolves false when neither is usable;
+      // the caller owns the confirmation/failure feedback.
+      function copyText(primitives, text) {
+        try {
+          if (primitives && typeof primitives.writeClipboard === 'function') {
+            return Promise.resolve(primitives.writeClipboard(String(text))).then((ok) => ok === true, () => false)
+          }
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            return Promise.resolve(navigator.clipboard.writeText(String(text))).then(() => true, () => false)
+          }
+        } catch (error) {
+          /* fall through to the unavailable result */
+        }
+        return Promise.resolve(false)
+      }
       return {
         MAX_TEXT,
         TOOL_NAMES,
@@ -310,6 +326,7 @@ window.__ModuleLoader__.load({
         checkSummary,
         enumLabel, reviewStatusLabel,
         missionLine,
+        copyText,
       }
     }
 

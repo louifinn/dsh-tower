@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
       const { modeModelFromLegacy } = env
       const {
         isPlainObject,
+        copyText,
         parsePayload,
         isTowerTool,
         countsOf,
@@ -20,22 +21,46 @@ window.__ModuleLoader__.load({
         enumLabel,
         reviewStatusLabel,
       } = helpers
-      const { nextDockWriter, publishMode, clearMode } = mode
-      const STORED_MODE_KEYS = ['on', 'denied', 'repo', 'lock', 'lastBy', 'lastReason', 'at']
-      const STORED_MODE_MAX = 4096, STORED_MODE_TTL = 7 * 24 * 60 * 60 * 1000
-      function renderDockHint(t) {
-        return h(
-          'div',
-          {
-            'data-tower-ui': 'dock-hint',
-            role: 'note',
-            'aria-label': translate(t, 'dock.hint.title'),
-            title: translate(t, 'dock.hint.title'),
-            style: ST.hint,
-          },
+      const { nextDockWriter, publishMode, clearMode, readStoredMode, writeStoredMode, modeTooltip } = mode
+      // #256: native primitives the dock interaction shapes use. Tooltip gives
+      // hover/focus/tap-pin; Modal is the portaled native dialog with Escape,
+      // outside-pointer close and focus return; Button is the dialog action.
+      const primitives = env.primitives
+      const Tooltip = primitives && typeof primitives.Tooltip === 'function' ? primitives.Tooltip : null
+      const Modal = primitives && typeof primitives.Modal === 'function' ? primitives.Modal : null
+      const Button = primitives && typeof primitives.Button === 'function' ? primitives.Button : null
+      const TOOLTIP_BASE = { side: 'top', portal: true, delayMs: 200 }
+      // #256: publish the localization confirmation through the overlay strip.
+      function publishCopy(textKey, ok, params) {
+        if (env.notice && typeof env.notice.publish === 'function') env.notice.publish({ ok: ok === true, textKey: ok === true ? textKey : 'strip.copyFailed', params })
+        return ok === true
+      }
+      function copyCommand(command) {
+        return copyText(primitives, command).then(function (ok) {
+          return publishCopy('strip.copiedCommand', ok, { command })
+        })
+      }
+      // Native Tooltip contract: side top, body portal, 200 ms delay. The caller
+      // chooses whether the reading is only-when-clipped and click/tap pinnable.
+      function withTooltip(label, child, options) {
+        if (Tooltip === null) return child
+        return h(Tooltip, Object.assign({ label }, TOOLTIP_BASE, options), child)
+      }
+      // The hint is the actionable native PlainPill shape: a real button inside
+      // the primitives Tooltip (always shown, click/tap pins), copying `/tower`.
+      function DockHint(props) {
+        const t = seatT(props)
+        const label = translate(t, 'dock.hint.title')
+        const button = h(
+          'button',
+          { type: 'button', 'data-tower-ui': 'dock-hint', 'aria-label': label, style: ST.hint, onClick: function () { return copyCommand('/tower') } },
           h('span', { 'aria-hidden': true }, '⌘'),
           h('span', null, '/tower'),
         )
+        return withTooltip(label, button, { openOnClick: true })
+      }
+      function renderDockHint(t) {
+        return h(DockHint, { t })
       }
       function latestTowerSignal(legacy) {
         if (!isPlainObject(legacy)) return null
@@ -202,105 +227,106 @@ window.__ModuleLoader__.load({
           return ''
         }
       }
-      function modeStorageKey(sessionId) {
-        return 'dsh-tower-ui:mode:' + String(sessionId)
-      }
-      // localStorage is browser-global and can hold foreign or corrupted data.
-      // Validate the whole snapshot; anything unexpected is discarded.
-      function normalizeStoredMode(value) {
-        if (!isPlainObject(value) || Object.keys(value).length !== STORED_MODE_KEYS.length || Object.keys(value).some((key) => !STORED_MODE_KEYS.includes(key))) return null
-        if (typeof value.on !== 'boolean' || typeof value.at !== 'number' || !Number.isFinite(value.at) || value.at <= 0 || value.at > Date.now() + 300000) return null
-        const text = (entry, max) => (entry == null ? null : typeof entry === 'string' && entry.length > 0 && entry.length <= max ? entry : undefined)
-        const repo = text(value.repo, 256), lastBy = text(value.lastBy, 256), lastReason = text(value.lastReason, 1024)
-        if ([repo, lastBy, lastReason].includes(undefined)) return null
-        const denied = value.denied == null ? null : Array.isArray(value.denied) && value.denied.length <= 64 && value.denied.every((entry) => typeof entry === 'string' && entry.length > 0 && entry.length <= 128) ? value.denied.slice() : undefined
-        if (denied === undefined) return null
-        const lock = value.lock == null ? null : isPlainObject(value.lock) && Object.keys(value.lock).every((key) => key === 'enabled' || key === 'held') && typeof value.lock.enabled === 'boolean' && typeof value.lock.held === 'boolean' ? { enabled: value.lock.enabled, held: value.lock.held } : undefined
-        if (lock === undefined) return null
-        return { on: value.on, denied, repo, lock, lastBy, lastReason, at: value.at }
-      }
-      function readStoredMode(sessionId) {
-        if (typeof sessionId !== 'string' || sessionId === '') return null
-        try {
-          const raw = globalThis.localStorage && globalThis.localStorage.getItem(modeStorageKey(sessionId))
-          if (typeof raw !== 'string' || raw.length === 0 || raw.length > STORED_MODE_MAX) return null
-          const stored = normalizeStoredMode(JSON.parse(raw))
-          return stored !== null && Date.now() - stored.at <= STORED_MODE_TTL ? stored : null
-        } catch {
-          return null
-        }
-      }
-      function writeStoredMode(sessionId, current) {
-        if (typeof sessionId !== 'string' || sessionId === '') return
-        try {
-          if (!globalThis.localStorage) return
-          if (current.known === true && (current.on === true || current.on === false)) {
-            const serialized = JSON.stringify({
-              on: current.on,
-              denied: current.denied ?? null,
-              repo: current.repo ?? null,
-              lock: current.lock ?? null,
-              lastBy: current.lastBy ?? null,
-              lastReason: current.lastReason ?? null,
-              at: Date.now(),
-            })
-            if (serialized.length <= STORED_MODE_MAX) globalThis.localStorage.setItem(modeStorageKey(sessionId), serialized)
-          }
-        } catch {
-          // storage is best effort; the history-derived model remains the source
-        }
-      }
-      function modeTooltip(t, modeModel) {
-        const parts = [translate(t, 'dock.mode.tooltip')]
-        if (modeModel.source === 'stored') parts.push(translate(t, 'dock.mode.lastKnown'))
-        if (typeof modeModel.repo === 'string' && modeModel.repo !== '') parts.push(translate(t, 'dock.mode.repo', { repo: modeModel.repo }))
-        if (isPlainObject(modeModel.lock)) {
-          parts.push(translate(t, modeModel.lock.held === true ? 'dock.mode.lockHeld' : 'dock.mode.lockFree'))
-        }
-        if (typeof modeModel.lastBy === 'string' && modeModel.lastBy !== '') parts.push(translate(t, 'dock.mode.lastBy', { by: modeModel.lastBy }))
-        return parts.join(translate(t, 'card.sep'))
+      // #256: the mode chip and unknown state are real PlanChip-style buttons:
+      // aria-label + native Tooltip instead of the UA title, onClick copies the
+      // `/tower off` (or `/tower`) command the hint asks the user to run. The
+      // Host stance itself stays read-only: there is no Client RPC to toggle it.
+      function renderModeButton(t, config) {
+        const glyph = config.glyphSwap
+          ? h(
+              'span',
+              { 'data-tower-glyph': 'mode', 'aria-hidden': true, style: ST.modeGlyph },
+              h('span', { 'data-tower-glyph': 'rest', style: dotStyle(config.tone) }, null),
+              h('span', { 'data-tower-glyph': 'active', style: ST.modeGlyphAction }, '×'),
+            )
+          : h('span', { 'aria-hidden': true, style: dotStyle(config.tone) })
+        const button = h(
+          'button',
+          { type: 'button', 'data-tower-ui': 'dock-mode', 'data-tower-mode': config.mode, 'aria-label': config.label, 'aria-live': 'polite', 'aria-atomic': 'true', style: ST.modeChip, onClick: function () { return copyCommand(config.command) } },
+          glyph,
+          h('span', { style: ST.modeChipLabel }, translate(t, 'card.title')),
+          h('span', { style: ST.dim }, '·'),
+          h('span', { style: ST.modeChipOn }, translate(t, config.labelKey)),
+        )
+        return withTooltip(config.label, button, { openOnClick: true })
       }
       function renderModeChip(t, modeModel) {
-        // Non-interactive on purpose: inputActions.submit() would submit (and
-        // clobber) the composer draft; the tooltip is the affordance instead.
-        const title = modeTooltip(t, modeModel)
-        return h(
-          'div',
-          {
-            'data-tower-ui': 'dock-mode',
-            'data-tower-mode': modeModel.on === true ? 'on' : 'off',
-            role: 'status',
-            'aria-live': 'polite',
-            'aria-atomic': 'true',
-            'aria-label': title,
-            title,
-            style: ST.modeChip,
-          },
-          h('span', { 'aria-hidden': true, style: dotStyle('ok') }),
-          h('span', { style: ST.modeChipLabel }, translate(t, 'card.title')),
-          h('span', { style: ST.dim }, '·'),
-          h('span', { style: ST.modeChipOn }, translate(t, 'dock.mode.onLabel')),
-        )
+        return renderModeButton(t, { mode: 'on', tone: 'ok', label: modeTooltip(translate, t, modeModel), labelKey: 'dock.mode.onLabel', command: '/tower off', glyphSwap: true })
       }
       function renderModeUnknown(t) {
-        const title = translate(t, 'dock.mode.unknownTooltip')
-        return h(
-          'div',
+        return renderModeButton(t, { mode: 'unknown', tone: 'idle', label: translate(t, 'dock.mode.unknownTooltip'), labelKey: 'dock.mode.unknownLabel', command: '/tower', glyphSwap: false })
+      }      // #256: the latest-result summary is the native DialogPill shape: a
+      // button.pill with aria-haspopup/aria-expanded, the top-portal reading
+      // tooltip only while clipped and closed, and a portaled native Modal
+      // details dialog (Escape, outside-pointer close and focus return are the
+      // primitive's, with our close handler also restoring the trigger focus).
+      function DockSummary(props) {
+        const { t, label, toolText, text, toneKey } = props
+        const openState = React.useState(false)
+        const open = openState[0]
+        const setOpen = openState[1]
+        // #256: Copy feedback lives INSIDE the open Modal. Publishing only to the
+        // status strip would paint it under the native Modal mask and expire unread.
+        const copyState = React.useState(null)
+        const note = copyState[0]
+        const setNote = copyState[1]
+        const triggerRef = React.useRef(null)
+        function closeDialog() {
+          setOpen(false)
+          setNote(null)
+          const trigger = triggerRef.current
+          if (trigger && typeof trigger.focus === 'function') trigger.focus()
+        }
+        function copySummary(toStrip) {
+          return copyText(primitives, label).then(function (ok) {
+            if (toStrip === true) return publishCopy('strip.copiedDetails', ok)
+            setNote(ok === true ? 'ok' : 'fail')
+            return ok === true
+          })
+        }
+        function activate() {
+          if (Modal === null) return copySummary(true)
+          if (open) setNote(null)
+          setOpen(!open)
+        }
+        const button = h(
+          'button',
           {
-            'data-tower-ui': 'dock-mode',
-            'data-tower-mode': 'unknown',
-            role: 'status',
-            'aria-live': 'polite',
-            'aria-atomic': 'true',
-            'aria-label': title,
-            title,
-            style: ST.modeChip,
+            type: 'button', ref: triggerRef, 'data-tower-ui': 'dock',
+            'aria-haspopup': Modal === null ? undefined : 'dialog',
+            'aria-expanded': Modal === null ? undefined : open,
+            'aria-live': 'polite', 'aria-atomic': 'true', 'aria-label': label,
+            style: ST.dock, onClick: activate,
           },
-          h('span', { 'aria-hidden': true, style: dotStyle('idle') }),
-          h('span', { style: ST.modeChipLabel }, translate(t, 'card.title')),
+          h('span', { 'aria-hidden': true, style: dotStyle(props.tone) }),
+          h('span', { style: ST.dockTool }, toolText),
           h('span', { style: ST.dim }, '·'),
-          h('span', { style: ST.modeChipOn }, translate(t, 'dock.mode.unknownLabel')),
+          h('span', { style: ST.dockText }, text),
         )
+        const anchor = withTooltip(label, button, { onlyWhenClipped: true, disabled: open })
+        if (Modal === null || !open) return anchor
+        const rows = [
+          h('dt', { key: 'tool-term', style: ST.dialogTerm }, translate(t, 'dock.dialog.tool')),
+          h('dd', { key: 'tool-value', style: ST.dialogValue }, toolText),
+        ]
+        if (toneKey) {
+          rows.push(h('dt', { key: 'outcome-term', style: ST.dialogTerm }, translate(t, 'dock.dialog.outcome')))
+          rows.push(h('dd', { key: 'outcome-value', style: ST.dialogValue }, translate(t, toneKey)))
+        }
+        rows.push(h('dt', { key: 'summary-term', style: ST.dialogTerm }, translate(t, 'dock.dialog.summary')))
+        rows.push(h('dd', { key: 'summary-value', style: ST.dialogValue }, text))
+        const status = note === null ? null : h('p', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-tower-dialog-note': note, style: note === 'fail' ? ST.dialogNoteError : ST.dialogNote }, translate(t, note === 'fail' ? 'strip.copyFailed' : 'strip.copiedDetails'))
+        const dialog = h(
+          Modal,
+          {
+            key: 'dialog', open: true, onClose: closeDialog,
+            title: translate(t, 'dock.dialog.title'),
+            closeLabel: translate(t, 'dock.dialog.close'),
+            footer: h(Button || 'button', { type: 'button', variant: 'ghost', size: 'sm', 'data-tower-dialog-action': 'copy-summary', onClick: function () { return copySummary() } }, translate(t, 'dock.dialog.copy')),
+          },
+          h(React.Fragment, null, h('dl', { style: ST.dialogDetails }, rows), status),
+        )
+        return h(React.Fragment, null, anchor, dialog)
       }
       function TowerDock(props) {
         const t = seatT(props)
@@ -343,29 +369,16 @@ window.__ModuleLoader__.load({
         if (isPlainObject(model) && model.uncertain === true) return renderModeUnknown(t)
         const summary = isPlainObject(model) ? model.summary : null
         if (!isPlainObject(summary)) return renderDockHint(t)
+        const toolText = toolLabel(t, summary.tool)
         const text = summary.running === true
-          ? translate(t, 'dock.running', { tool: toolLabel(t, summary.tool) })
+          ? translate(t, 'dock.running', { tool: toolText })
           : summary.key
             ? translate(t, summary.key, summary.params)
             : translate(t, 'dock.generic')
         const tone = summary.running === true ? 'idle' : summary.tone
-        const label = toolLabel(t, summary.tool) + translate(t, 'card.sep') + text
-        return h(
-          'div',
-          {
-            'data-tower-ui': 'dock',
-            role: 'status',
-            'aria-live': 'polite',
-            'aria-atomic': 'true',
-            'aria-label': label,
-            style: ST.dock,
-            title: label,
-          },
-          h('span', { 'aria-hidden': true, style: dotStyle(tone) }),
-          h('span', { style: ST.dockTool }, toolLabel(t, summary.tool)),
-          h('span', { style: ST.dim }, '·'),
-          h('span', { style: ST.dockText }, text),
-        )
+        const label = toolText + translate(t, 'card.sep') + text
+        const toneKey = summary.running === true ? null : ({ ok: 'card.tone.ok', warn: 'card.tone.warn', error: 'card.tone.error' })[tone] || null
+        return h(DockSummary, { t, label, toolText, text, tone, toneKey })
       }
 
       return { TowerDock }

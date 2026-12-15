@@ -19,6 +19,12 @@ window.__ModuleLoader__.load({
     // box, 6px gap, 1px 8px padding and `--dsw-radius-sm` (reserved for a hover
     // surface the native pill only gets when it is a button). The type
     // expressions are the native anchor's, not local px values.
+    // #256: with a document the injected dock-pill sheet owns the resting AND
+    // hover/expanded/focus fills and colors. The inline table must not declare
+    // background/color on these buttons or its non-important declarations would
+    // out-rank the stylesheet states (inline beats every normal author rule).
+    // Without a document the sheet is inert and the inline values are the fallback.
+    const PILL_SHEET = typeof document !== 'undefined'
     const dockPill = {
       boxSizing: 'border-box',
       display: 'inline-flex',
@@ -29,13 +35,20 @@ window.__ModuleLoader__.load({
       padding: '1px 8px',
       border: 'none',
       borderRadius: 'var(--dsw-radius-sm)',
-      background: '0 0',
-      color: 'var(--dsw-alias-label-tertiary)',
       font: 'inherit',
       fontVariantNumeric: 'tabular-nums',
       fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
       lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
       whiteSpace: 'nowrap',
+    }
+    // Native Toast `.action` geometry; background/color join the sheet-owned
+    // declarations above when it is injected.
+    const toastAction = {
+      pointerEvents: 'auto', display: 'inline', padding: 0, border: 0, font: 'inherit', cursor: 'pointer', marginInline: '3px', whiteSpace: 'nowrap',
+    }
+    if (!PILL_SHEET) {
+      Object.assign(dockPill, { background: 'transparent', color: 'var(--dsw-alias-label-tertiary)' })
+      Object.assign(toastAction, { background: 'none', color: 'var(--dsw-alias-toast-action)' })
     }
     const ST = {
       // Native row summary geometry: the 2px caption dot between the title and
@@ -118,10 +131,11 @@ window.__ModuleLoader__.load({
         whiteSpace: 'nowrap',
       },
       rowError: { color: 'var(--dsw-alias-state-error-primary)' },
-      // A non-interactive status stays a plain label (dot + text): the hint,
-      // the summary and the mode chip share the native pill geometry and never
-      // render a border, a fill or a hover treatment.
-      hint: Object.assign({}, dockPill, { userSelect: 'none' }),
+      // #256: the hint, summary and mode chip are native button pills. The
+      // inline table owns only the #197 StatsPills geometry; the injected
+      // dock-pill sheet owns the resting background/color and the hover/
+      // expanded/focus states when a document exists (inline fallback otherwise).
+      hint: dockPill,
       dock: dockPill,
       dockTool: { color: 'var(--dsw-alias-label-secondary)', flex: 'none' },
       dockText: {
@@ -168,9 +182,25 @@ window.__ModuleLoader__.load({
         textOverflow: 'ellipsis',
         whiteSpace: 'nowrap',
       },
-      modeChip: Object.assign({}, dockPill, { userSelect: 'none' }),
+      modeChip: dockPill,
       modeChipLabel: { color: 'var(--dsw-alias-label-primary)' },
       modeChipOn: { color: 'var(--dsw-alias-state-success-primary)' },
+      // #256: the PlanChip-style glyph slot (on-state chip only; the unknown
+      // state keeps its idle dot). Rest is the #197 tone dot; hover/focus swaps ×.
+      modeGlyph: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none', width: '6px', height: '14px' },
+      modeGlyphAction: { alignItems: 'center', justifyContent: 'center', width: '14px', margin: '0 -4px', fontSize: '14px', lineHeight: '1', color: 'currentColor' },
+      // Native Toast action text: click-through banner, only the action takes
+      // the pointer; resting color and hover/focus states live in the injected sheet.
+      stripAction: toastAction,
+      // The Tower details dialog body reuses the native stat-dialog detail grid
+      // inside the primitives Modal chrome (title, close, focus return are native).
+      dialogDetails: { display: 'grid', gridTemplateColumns: 'minmax(76px, auto) minmax(0, 1fr)', gap: '6px 16px', margin: 0, color: 'var(--dsw-alias-label-tertiary)' },
+      dialogTerm: { minWidth: 0, margin: 0 },
+      dialogValue: { minWidth: 0, margin: 0, color: 'var(--dsw-alias-label-secondary)', textAlign: 'right', overflowWrap: 'anywhere' },
+      // #256: the Copy summary outcome is announced inside the open Modal, above
+      // its mask; the strip toast alone would paint beneath the dialog.
+      dialogNote: { margin: '8px 0 0', color: 'var(--dsw-alias-label-secondary)' },
+      dialogNoteError: { margin: '8px 0 0', color: 'var(--dsw-alias-state-error-primary)' },
     }
     function dotStyle(tone) {
       return {
@@ -233,9 +263,40 @@ window.__ModuleLoader__.load({
       '@media (hover: hover){' + TOOL_CARD_FILE + ':hover{color:var(--dsw-alias-label-primary);text-decoration:underline}}',
       TOOL_CARD_FILE + ':focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));outline-offset:3px}',
     ].join('\n')
+    // #256: interactive states cannot live in inline styles, and with a document
+    // the sheet also owns the resting background/color of the pill buttons and
+    // toast actions (see PILL_SHEET), so hover/expanded/focus rules can win.
+    // The dock pills copy the native StatsPills `button.pill` resting/hover/
+    // expanded fills and the PlanChip focus ring + hover/focus glyph swap; the
+    // toast action text and the dialog's copy button use the native toast-action/
+    // focus tokens. Each selector list is wrapped in :is(...) so a trailing
+    // :focus-visible gates EACH member instead of only the last one.
+    const PILL_CSS_ID = 'dsh-tower-ui/dock-pill.css'
+    const PILL_SELECTOR = ':is([data-tower-ui="dock-hint"],[data-tower-ui="dock"],[data-tower-ui="dock-mode"])'
+    const PILL_HOVER = '[data-tower-ui="dock-hint"]:hover,[data-tower-ui="dock"]:hover'
+    const PILL_OPEN = '[data-tower-ui="dock"][aria-expanded="true"]'
+    const PILL_FOCUS = 'outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));outline-offset:2px'
+    const TOAST_ACTIONS = '[data-tower-ui="status-strip"] [data-tower-action]'
+    const ACTION_SELECTORS = ':is(' + TOAST_ACTIONS + ',[data-tower-dialog-action])'
+    const PILL_CSS = [
+      PILL_SELECTOR + '{cursor:pointer;background:transparent;color:var(--dsw-alias-label-tertiary)}',
+      '@media (hover: hover){' + PILL_HOVER + '{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}',
+      PILL_OPEN + '{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
+      '@media (hover: hover){[data-tower-ui="dock-mode"]:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-tertiary),var(--dsw-alias-state-business-primary) 6%);color:var(--dsw-alias-label-secondary)}}',
+      PILL_SELECTOR + ':focus-visible{' + PILL_FOCUS + '}',
+      '[data-tower-ui="dock-mode"] [data-tower-glyph="active"]{display:none}',
+      '[data-tower-ui="dock-mode"]:focus-visible [data-tower-glyph="rest"]{display:none}',
+      '[data-tower-ui="dock-mode"]:focus-visible [data-tower-glyph="active"]{display:inline-flex}',
+      '@media (hover: hover){[data-tower-ui="dock-mode"]:hover [data-tower-glyph="rest"]{display:none}}',
+      '@media (hover: hover){[data-tower-ui="dock-mode"]:hover [data-tower-glyph="active"]{display:inline-flex}}',
+      TOAST_ACTIONS + '{cursor:pointer;background:none;color:var(--dsw-alias-toast-action)}',
+      '@media (hover: hover){' + TOAST_ACTIONS + ':hover{opacity:.8}}',
+      ACTION_SELECTORS + ':focus-visible{' + PILL_FOCUS + ';border-radius:var(--dsw-radius-sm)}',
+    ].join('\n')
     injectStyle(STRIP_CSS_ID, STRIP_CSS)
     injectStyle(TOOL_CARD_CSS_ID, TOOL_CARD_CSS)
+    injectStyle(PILL_CSS_ID, PILL_CSS)
 
-    return { TONE, ST, dotStyle, STRIP_CLASS, STRIP_CSS, STRIP_CSS_ID, TOOL_CARD_CSS, TOOL_CARD_CSS_ID }
+    return { TONE, ST, dotStyle, STRIP_CLASS, STRIP_CSS, STRIP_CSS_ID, TOOL_CARD_CSS, TOOL_CARD_CSS_ID, PILL_CSS, PILL_CSS_ID }
   },
 })

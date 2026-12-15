@@ -129,6 +129,15 @@ window.__ModuleLoader__.load({
       'dock.mode.lockHeld': ['workspace in use by a Tower run', '工作区正被某个 Tower 运行使用'],
       'dock.mode.lockFree': ['workspace free', '工作区空闲'],
       'dock.mode.lastBy': ['last change by {by}', '最近变更者 {by}'],
+      // #256: native interaction copy for the dock pill tooltips, the details
+      // dialog and the toast actions (commands are interpolated by code, never
+      // spelled out in new copy, so the copy gate's command allowlist is intact).
+      'dock.dialog.title': ['Tower result details', 'Tower 结果详情'],
+      'dock.dialog.tool': ['Tool', '工具'],
+      'dock.dialog.outcome': ['Outcome', '结果'],
+      'dock.dialog.summary': ['Summary', '摘要'],
+      'dock.dialog.copy': ['Copy summary', '复制摘要'],
+      'dock.dialog.close': ['Close', '关闭'],
       'deny.summary': ['Unavailable in Tower mode', 'Tower 模式中不可用'],
       'deny.running': ['Blocked while Tower mode is on', 'Tower 模式开启期间不可用'],
       'deny.reasonLabel': ['Reason', '原因'],
@@ -156,6 +165,12 @@ window.__ModuleLoader__.load({
       'strip.started': ['Tower · {tool} started', 'Tower · {tool} 开始'],
       'strip.finished': ['Tower · {tool} finished', 'Tower · {tool} 完成'],
       'strip.failed': ['Tower · {tool} failed', 'Tower · {tool} 失败'],
+      'strip.copy': ['Copy', '复制'],
+      'strip.dismiss': ['Dismiss', '关闭提醒'],
+      'strip.copiedNotice': ['Tower · notice copied', 'Tower · 提醒内容已复制'],
+      'strip.copiedDetails': ['Tower · summary copied', 'Tower · 摘要已复制'],
+      'strip.copiedCommand': ['Tower · copied {command} — paste it in the composer', 'Tower · 已复制 {command}，粘贴到输入框即可'],
+      'strip.copyFailed': ['Tower · clipboard unavailable', 'Tower · 剪贴板不可用'],
     }
     // Known enum values get human labels; enumLabel() falls back to the raw
     // value when an older or foreign payload carries one this table omits.
