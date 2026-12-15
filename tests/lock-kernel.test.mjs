@@ -28,7 +28,7 @@ import {
   removeLockIfMatchesSync,
   touchLock,
 } from '../adapters/lock.js'
-import { pathsFor, withLock } from '../adapters/store.js'
+import { lockHoldsPath, pathsFor, withCallContext, withGitLock, withLock } from '../adapters/store.js'
 
 const DEAD_PID = 999999
 
@@ -671,3 +671,56 @@ test('lock kernel: the synchronous create retries the same codes (#F10)', () => 
   }
 })
 
+
+// #303: lock-holds.jsonl samples carried ms but no operation, so doctor could
+// not attribute a p95 hold. Every state- and git-lock release records the
+// holding operation (explicit option, else the ambient tool frame, else the
+// honest 'unknown') and its phase, while keeping every existing field.
+test('lock kernel: every lock hold sample records op and phase (#303)', async () => {
+  const { root, paths } = tempPaths()
+  try {
+    await withCallContext({ tool: 'tower_spawn' }, () => withLock(paths, async () => 'ambient-state'))
+    await withCallContext({ tool: 'tower_spawn' }, () =>
+      withLock(paths, async () => 'explicit-state', { tool: 'tower_teardown', phase: 'mutate' }))
+    await withLock(paths, async () => 'context-free-state')
+    await withCallContext({ tool: 'tower_merge' }, () =>
+      withGitLock(paths, async () => 'ambient-git', { phase: 'merge' }))
+    await withGitLock(paths, async () => 'explicit-git', { tool: 'tower_init', phase: 'init' })
+
+    const samples = fs
+      .readFileSync(lockHoldsPath(paths), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    assert.equal(samples.length, 5, 'one sample per lock release')
+    for (const sample of samples) {
+      assert.equal(typeof sample.at, 'number')
+      assert.ok(Number.isFinite(sample.ms) && sample.ms >= 0)
+      assert.equal(sample.pid, process.pid)
+      assert.equal(typeof sample.op, 'string')
+      assert.ok(sample.op.length > 0, 'every sample names its operation')
+      assert.equal(typeof sample.phase, 'string')
+      assert.ok(sample.phase.length > 0, 'every sample names its phase')
+    }
+    // State holds: explicit option beats the ambient frame; default phase is state.
+    assert.equal(samples[0].op, 'tower_spawn')
+    assert.equal(samples[0].phase, 'state')
+    assert.equal(samples[0].kind, undefined)
+    assert.equal(samples[1].op, 'tower_teardown')
+    assert.equal(samples[1].phase, 'mutate')
+    // A direct store call with no option and no tool frame is not guessed.
+    assert.equal(samples[2].op, 'unknown')
+    assert.equal(samples[2].phase, 'state')
+    // Git holds carry op consistently and keep kind/phase/budgetMs/waitedMs.
+    assert.equal(samples[3].op, 'tower_merge')
+    assert.equal(samples[3].phase, 'merge')
+    assert.equal(samples[3].kind, 'git')
+    assert.equal(typeof samples[3].budgetMs, 'number')
+    assert.equal(typeof samples[3].waitedMs, 'number')
+    assert.equal(samples[4].op, 'tower_init')
+    assert.equal(samples[4].phase, 'init')
+    assert.equal(samples[4].kind, 'git')
+  } finally {
+    removeTemp(root)
+  }
+})

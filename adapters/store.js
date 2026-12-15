@@ -25,7 +25,7 @@ import {
   writeJsonAtomic,
 } from './persistence.js'
 import path from 'node:path'
-import { callContext, callSignal } from './call-context.js'
+import { callContext, callSignal, lockOperation } from './call-context.js'
 import crypto from 'node:crypto'
 
 // #245 R234 P2-3: the call-scoped cancellation facts live in their own module.
@@ -683,7 +683,7 @@ export async function withLock(paths, fn, options = {}) {
       () => null,
       (error) => error ?? new Error('the state lock release failed'),
     )
-    await appendLockHold(paths, { at: Date.now(), ms: Date.now() - startedAt, pid: process.pid })
+    await appendLockHold(paths, { at: Date.now(), ms: Date.now() - startedAt, pid: process.pid, op: lockOperation(ambient, options), phase: options.phase ?? 'state' })
     if (releaseError !== null && failure === null) {
       throw translateStateIo(releaseError, {
         path: paths.lock,
@@ -780,6 +780,7 @@ export async function withGitLock(paths, fn, options = {}) {
       at: Date.now(),
       ms: Date.now() - startedAt,
       pid: process.pid,
+      op: lockOperation(ambient, options),
       kind: 'git',
       phase,
       budgetMs: timeoutMs,

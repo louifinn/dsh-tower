@@ -25,3 +25,16 @@ export function callContext() {
 export function callSignal(ambient) {
   return ambient?.signal
 }
+
+/**
+ * #303: the operation that held a lock, for lock-hold telemetry. An explicit
+ * `options.tool` wins over the ambient tool frame; a direct store call with
+ * neither is honestly `'unknown'` rather than guessed as a real tool.
+ * @param {{ tool?: string } | null} ambient
+ * @param {{ tool?: string }} [options]
+ */
+export function lockOperation(ambient, options = {}) {
+  const explicit = typeof options?.tool === 'string' ? options.tool.trim() : ''
+  const ambientTool = typeof ambient?.tool === 'string' ? ambient.tool.trim() : ''
+  return explicit || ambientTool || 'unknown'
+}

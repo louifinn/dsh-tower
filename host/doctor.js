@@ -5,8 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fsp, freeSpace } from '../adapters/store-fs.js'
 import { git } from '../adapters/git.js'
-import { inspectActivityLog, lockHoldsPath, readStateLock, readStateCommitLock, readGitLock, gitLockView, readTextTail } from '../adapters/store.js'
-import { readJsonlSample } from '../adapters/persistence.js'
+import { inspectActivityLog, readStateLock, readStateCommitLock, readGitLock, gitLockView } from '../adapters/store.js'
 import { inspectArchive } from '../adapters/archive.js'
 import { inspectStateVersion } from '../domain/state.js'
 import { SCHEMA_VERSION } from '../domain/mission.js'
@@ -20,6 +19,7 @@ import { rosterDoctorFacts } from '../domain/integration/liveness.js'
 import { parseBaseline, surfaceLine, SURFACE_BASELINE_FILE } from '../domain/surface.js'
 import { assessHostVersion, diagnoseHostVersion, readCompatibility, resolveHostVersion } from './compatibility.js'
 import { worktreeLinkIssue, worktreeLinksCheck } from './doctor-links.js'
+import { lockHoldsCheck } from './doctor-locks.js'
 import { profileConfig } from './config.js'
 import { readOwnership } from './ownership.js'
 import { componentReport, componentSummary } from './capability-registry.js'
@@ -41,8 +41,6 @@ import { resolveBaseTip } from '../app/landing.js'
 
 const execFileAsync = promisify(execFile)
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-// #224: the bounded lock-holds window; the row costs the same on a 5 MB log as on an empty one.
-const LOCK_HOLDS_SAMPLE_BYTES = 64 * 1024
 
 /** Read the committed concept-budget baseline read-only; null when absent. */
 async function readSurfaceBaseline() {
@@ -664,31 +662,8 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
     )
   }
 
-  // #224/R229: lock-holds.jsonl is unbounded, so the row samples one 64 KiB
-  // window newest-file-first (live, then .1, .2, ...): a rotation cannot hide
-  // the percentiles behind a nearly empty live file, and the totals still come
-  // from the segment inventory, so the cost is the same on a 5 MB log.
-  const lockHoldsFile = lockHoldsPath(tower.paths)
-  const readTail = tower.deps?.store?.readTextTail ?? readTextTail
-  const log = await inspectActivityLog(lockHoldsFile, config.lockHolds ?? {}).catch(() => null)
-  const sample = await readJsonlSample(readTail, lockHoldsFile, log, LOCK_HOLDS_SAMPLE_BYTES)
-  // Chronological rows, so the last 200 are the newest holds; percentiles are
-  // about the state lock because git holds may span a merge (#93).
-  const samples = /** @type {any[]} */ (sample.rows.slice(-200))
-    .filter((hold) => hold && hold.kind !== 'git' && hold.phase !== 'git')
-    .map((hold) => hold.ms)
-    .filter((ms) => Number.isFinite(ms))
-    .sort((a, b) => a - b)
-  const liveBytes = log?.liveBytes ?? sample.live?.size ?? 0
-  const window = `sampled last ${sample.live?.bytes ?? 0} of ${liveBytes} B live + ${sample.segmentBytes} B from ${sample.segmentsRead} of ${log?.segments?.length ?? 0} rotated segment(s) (${log?.rotatedBytes ?? 0} B)`
-  const p = (q) => samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]
-  const [p50, p95] = samples.length === 0 ? [null, null] : [p(0.5), p(0.95)]
-  const problems = []
-  if (log !== null && !log.rotationEnabled) problems.push('rotation is disabled (lockHolds.maxBytes is 0)')
-  else if (log !== null && liveBytes > log.maxBytes * 2) problems.push(`${liveBytes} B live is past twice the ${log.maxBytes} B cap, so rotation is failing`)
-  if (p95 !== null && p95 > 1000) problems.push(`${p95}ms p95: a mutation is holding the state lock across slow work`)
-  const remedy = problems.length === 0 ? undefined : 'repair or raise lockHolds.maxBytes in the profile or repository configuration, or prune the log by hand; the write path itself is unaffected'
-  checks.push(check('lock-holds', problems.length === 0 ? 'pass' : 'warn', `${p50 === null ? 'no state-lock samples' : `${samples.length} state sample(s): p50 ${p50}ms, p95 ${p95}ms`} in ${window}${problems.length ? ` — ${problems.join('; ')}` : ''}`, remedy))
+  // #303: lock-holds sampling and per-operation p95 attribution live in ./doctor-locks.js (size budget).
+  checks.push(await lockHoldsCheck(tower, config))
 
   // Archive inventory (#73): size, count and the configured trigger policy.
   // A missing directory is a healthy empty archive; a corrupt file is a warn.

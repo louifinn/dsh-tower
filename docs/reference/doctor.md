@@ -250,6 +250,28 @@ it for the configured merge timeout (15 minutes by default), so a held lock is a
 failure; the holder's phase and age make a stalled tower diagnosable. `tower_inspect` with `view: "status"` returns the same
 `gitLock` object.
 
+The `lock-holds` check reads the newest bounded sample window of `dsh-tower/lock-holds.jsonl`
+(up to 200 state-lock holds inside the sampled 64 KiB tail, newest rotated segments first) and
+reports `N state sample(s): p50 <ms>, p95 <ms> in sampled last ...`. Each hold sample written at a
+lock release carries `at`, `ms`, `pid`, `op` and `phase`: `op` is the holding operation (the
+caller's explicit tool option, else the ambient tool frame, else the honest `unknown`) and `phase`
+is the caller's phase option, or `state` for the state lock. Git-mutex holds also carry `op` and
+keep their `kind`, `phase`, `budgetMs` and `waitedMs` fields, but are excluded from the state-lock
+percentiles.
+
+When the p95 can be attributed, the row names the operation holding the p95 worst case, for
+example `; p95 22463ms held by tower_teardown (mutate) across 12 samples`. Attribution is
+deterministic: the p95 tail is every sampled state hold at or above the p95 latency; every sample
+exactly at p95 must carry the same operation label, and that operation must own at least half of
+the p95 tail. The named count is the operation's total state-lock holds in the sampled window; the
+phase shown is the phase recorded on the p95 hold. If no operation meets both conditions the row
+says `; no single operation dominates` instead. Legacy samples written before attribution have no
+`op` (or carry `unknown`) and are never guessed at: if the p95 holds are all unlabelled the row says
+`p95 <ms> is unlabelled (legacy or unknown holder: no operation was recorded)`; a tie between a
+labelled and an unlabelled hold says no single operation dominates. The raw JSONL samples are
+unchanged apart from the added `op`/`phase` fields and remain readable for drill-down. Existing
+warnings still apply: rotation disabled, live log past twice its cap, or p95 above 1000 ms.
+
 `board` names the `MISSIONS.md` location (`docs.boardLocation`) and whether the `tower-board` component
 row is mounted. With the row off the check is a `warn` that says the board is not written (an existing
 board goes stale) and names the row; every state tool and gate still works.
