@@ -49,3 +49,47 @@ This repository uses two workflows together. They are not alternatives: the **Ma
 - Tower missions: `scope` is the write fence, a mission that outgrows it is re-scoped, not silently widened; the workspace lock keeps one Tower session per repository.
 - Human-only gates: npm publish/2FA, branch-protection changes, anything behind a third-party credential. Stop and hand over rather than inventing a credential path.
 - Context hygiene: keep planning in one window until tickets exist; start each implementation unit from the ticket, not from the previous unit's context.
+
+## Agent call shapes and Windows shell traps
+
+A cache of the current tool contracts and this machine's shells, one line per trap: symptom → working form. Prune an entry when its trap stops existing; add a new one in the same change that works around it. Reached from `AGENTS.md` through its `docs/agents/workflow.md` pointer.
+
+### Tower tools
+
+- Spawned child gets only the automatic role briefing (or `prompt`/`briefing` is refused as undeclared) → pass the task text in `instructions`: `tower_spawn({ missionId: "M1", instructions: "Read #313 and implement it." })`.
+
+- A reviewer is spawned as a worker → set `role: "reviewer"` explicitly (the default is `"worker"`): `tower_spawn({ missionId: "M1", role: "reviewer", instructions: "Review the branch for X." })`; the mission must be `completed`.
+
+- `tower_mission` bulk update is refused or applies the wrong form → `ids` is the lifecycle-only shorthand: `tower_mission({ ids: ["M1", "M2"], status: "paused", pause_cause: "user", note: "why" })`; for task or scope edits use `missions: [{ id: "M1", task_add: ["..."] }, ...]` (pass only one of `id`, `ids`, `missions`).
+
+- `task_add` is refused for length → pass 1–20 non-empty strings of at most 200 characters each: `tower_mission({ id: "M1", task_add: ["Write the section", "Run the docs checks"] })`; completed, merged or abandoned missions cannot take new tasks.
+
+- `tower_wait` returns `invalid-argument` for a long timeout → keep `timeoutMs` an integer from 1000 to 600000 (default 30000) and call again if needed: `tower_wait({ missionId: "M1", until: "completed", timeoutMs: 600000 })`.
+
+- `tower_finding` report is refused for missing fields → `op: "report"` requires non-empty `type` (`bug`/`improve`/`vuln`/`idea`), `title`, `summary`, `details`, `suggested_fix`: `tower_finding({ op: "report", type: "bug", title: "…", summary: "…", details: "…", suggested_fix: "…" })`.
+
+- A non-`tower` `actor` string (e.g. `"worker"`) is refused on the facade → pass `actor: { name, role }` or the literal `"tower"`; the `tower_mission` tool has no `actor` key and uses the session actor.
+
+- A worker tries to fold review notes → `fold_notes: true` is tower-only and single-mission: from the tower session call `tower_mission({ id: "M1", fold_notes: true })`, or from the facade `tower.mission({ id: "M1", fold_notes: true })` with the tower actor (or actor omitted); bulk forms and workers are refused.
+
+- `tower_teardown` rejects `missionIds`, and it has no per-mission argument → it acts on every eligible terminal worktree; keep some with the `exclude` array: preview `tower_teardown({ dry_run: true, exclude: ["M1", "M2"] })`, then `tower_teardown({ exclude: ["M1", "M2"] })`; `force: true` covers dirty worktrees (live agents are always kept).
+
+- `tower_teardown` keeps a checkout carrying an unrecorded `node_modules` junction → only the junction recorded by `spawn.nodeModules: "link"` is unlinked automatically; remove a hand-made link first with `cmd /c rmdir "<worktree>\node_modules"` (the link, not its target), then rerun teardown.
+
+- `tower_mission` rejects top-level widen flags → nest them inside `widen`: `tower_mission({ id: "M1", scope: ["docs/**"], widen: { mode: "defer-conflicts", keepStatus: true } })`; `widen` is tower-only and single-form.
+
+- `tower_mission` rejects `reason` as undeclared → use `note`: `tower_mission({ id: "M1", status: "abandoned", note: "why" })`.
+
+- A merge-gate check is needed → `tower_inspect({ view: "preflight", missionId: "M1" })`.
+
+- `tower_review.findings` is refused as prose or bare strings → pass `findings: []` for a clean verdict, or structured objects: `findings: [{ severity: "p2", file: "docs/agents/workflow.md", line: 42, requirement: "..." }]`; a later round copies an open `id` with `status: "fixed"` and a `note`.
+
+### Windows shells and `gh`
+
+- `node -e '...'` in PowerShell mangles quotes, regex, `#` or non-ASCII and may exit 1 with no message → write the script with a file-writing tool to `.git/<name>.mjs` in the main checkout, or to `"$env:TEMP\<name>.mjs"` in a linked worktree (where `.git` is a file), and run `node <path>`; keep anything with quotes, regex, `#` or non-ASCII out of `node -e`.
+
+- A bash heredoc (`<<'EOF'`) fails in PowerShell → write the multi-line text to `.git/<name>.md` in the main checkout, or `"$env:TEMP\<name>.md"` in a linked worktree, and pass the path, or use PowerShell's `@' ... '@` here-string.
+
+- `gh issue close <n> --body-file <file>` is refused (the flag does not exist on `close`) → post the file as a comment, then close: `gh issue comment <n> --body-file <path>` then `gh issue close <n> --reason completed` (for the body file, `.git/<name>.md` works in the main checkout and `"$env:TEMP\<name>.md"` in a linked worktree); a short closing comment can use `gh issue close <n> --comment "..." --reason completed`.
+
+- `gh pr view --json title,state` prints raw JSON in PowerShell, and an unquoted or multi-line `--jq` breaks → add a quoted single-line jq or parse the JSON: `gh pr view 123 --json title,state --jq '{title, state}'` or `(gh pr view 123 --json title,state | ConvertFrom-Json).title`; for checks use `gh pr checks 123 --jq '.[0].name'` (single line, quoted).
