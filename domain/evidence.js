@@ -69,6 +69,47 @@ export const NO_TESTS_RAN_REASON = 'no tests ran: the command exited 0 without e
  */
 export const NO_TEST_SUMMARY_REASON = 'no test-runner summary: the command exited 0 but printed no test count'
 
+/** Roles whose verification receipts may corroborate a completion check (#252). */
+export const RECEIPT_SOURCE_ROLES = Object.freeze(['worker', 'reviewer'])
+
+/**
+ * Whether a recorded test receipt names an acceptable source for one mission
+ * (#252): either no source at all (legacy receipts and tower_test discovery,
+ * which records no actor), or a non-empty `by`/`role` pair where a worker is
+ * the mission's owner and a reviewer is not the owner. A receipt tagged for
+ * another mission is never admissible.
+ * @param {Record<string, any>} stored
+ * @param {any} mission
+ * @param {string} missionId
+ * @returns {{ admissible: boolean, by: string | null, role: string | null, reason: string | null }}
+ */
+export function receiptSource(stored, mission, missionId) {
+  const by = typeof stored?.by === 'string' ? stored.by.trim() : ''
+  const role = typeof stored?.role === 'string' ? stored.role.trim() : ''
+  const recordedMission = typeof stored?.missionId === 'string' ? stored.missionId.trim() : ''
+  const raw = { by: by || null, role: role || null }
+  if (recordedMission && missionId && recordedMission !== missionId) {
+    return { ...raw, admissible: false, reason: `receipt belongs to mission ${recordedMission}, not ${missionId}` }
+  }
+  if (!by && !role) return { ...raw, admissible: true, reason: null }
+  if (!by || !role) return { ...raw, admissible: false, reason: 'the receipt source is incomplete (both by and role are required)' }
+  if (!RECEIPT_SOURCE_ROLES.includes(role)) {
+    return { ...raw, admissible: false, reason: `${role} ${by} is neither the mission's owning worker nor an assigned reviewer` }
+  }
+  const owner = typeof mission?.owner === 'string' ? mission.owner.trim() : ''
+  if (role === 'worker' && owner && by !== owner) {
+    return { ...raw, admissible: false, reason: `worker ${by} is not the owner of mission ${missionId} (owner: ${owner})` }
+  }
+  if (role === 'reviewer' && owner && by === owner) {
+    return { ...raw, admissible: false, reason: `reviewer ${by} is the mission's owning worker, not an assigned reviewer` }
+  }
+  return { ...raw, admissible: true, reason: null }
+}
+
+/** @param {{ by?: string | null, role?: string | null } | null} [source] */
+export function receiptSourceLabel(source) {
+  return source?.by && source?.role ? ` (${source.role} receipt by ${source.by})` : ''
+}
 /**
  * Read one `ℹ <label> N` / `# <label> N` summary line from a test runner's
  * output. Both node's spec reporter (`ℹ tests 12`) and TAP (`# tests 12`) use

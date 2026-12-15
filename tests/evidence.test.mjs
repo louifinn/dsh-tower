@@ -584,3 +584,155 @@ test('#279: verify runs a real one-test file as passed', async () => {
     removeTemp(worktree)
   }
 })
+
+// #252: the owning worker and the assigned reviewer record receipts with a
+// source (by, role) and the tip they ran on. A passing receipt at the mission
+// tip resolves the check and names its producer; a moved tip, another
+// mission, or an unacceptable source never passes.
+function verifiedReceipt(overrides = {}) {
+  return {
+    id: 'run-1',
+    missionId: 'M1',
+    name: 'tests tests/pass.test.mjs',
+    kind: 'tests',
+    command: 'node --test tests/pass.test.mjs',
+    status: 'passed',
+    ok: true,
+    exitCode: 0,
+    summary: '1 passed',
+    tests: [{ name: 'one plus one', ok: true }],
+    count: 1,
+    commit: TIP,
+    tip: TIP,
+    by: 'worker-m1',
+    role: 'worker',
+    recordedAt: 1,
+    ...overrides,
+  }
+}
+
+test('#252: a worker receipt at the tip corroborates the check and names its source', () => {
+  const mission = {
+    id: 'M1',
+    kind: 'build',
+    owner: 'worker-m1',
+    completionReport: { checks: [{ name: 'worker verification', runId: 'run-1' }] },
+    testRuns: [verifiedReceipt()],
+  }
+  assert.deepEqual(unverifiedCheckWarnings(mission, TIP), [])
+  const [row] = checkResolutions(mission, TIP)
+  assert.equal(row.state, 'passed')
+  assert.equal(row.resolution, `passed at ${TIP} (worker receipt by worker-m1)`)
+  assert.equal(row.commit, TIP)
+  assert.equal(row.runId, 'run-1')
+  assert.equal(row.by, 'worker-m1')
+  assert.equal(row.role, 'worker')
+  assert.equal(row.warning, null)
+})
+
+test('#252: a reviewer receipt at the tip corroborates the check and names the reviewer', () => {
+  const mission = {
+    id: 'M1',
+    kind: 'build',
+    owner: 'worker-m1',
+    completionReport: { checks: [{ name: 'reviewer verification', runId: 'run-1' }] },
+    testRuns: [verifiedReceipt({ by: 'reviewer-m1', role: 'reviewer' })],
+  }
+  assert.deepEqual(unverifiedCheckWarnings(mission, TIP), [])
+  const [row] = checkResolutions(mission, TIP)
+  assert.equal(row.state, 'passed')
+  assert.equal(row.resolution, `passed at ${TIP} (reviewer receipt by reviewer-m1)`)
+  assert.equal(row.by, 'reviewer-m1')
+  assert.equal(row.role, 'reviewer')
+})
+
+test('#252: a worker receipt at a moved tip is stale, not passed', () => {
+  const mission = {
+    id: 'M1',
+    kind: 'build',
+    owner: 'worker-m1',
+    completionReport: { checks: [{ name: 'worker verification', runId: 'run-1' }] },
+    testRuns: [verifiedReceipt()],
+  }
+  const warnings = unverifiedCheckWarnings(mission, NEW_TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].state, 'stale')
+  assert.equal(warnings[0].resolution, `no recorded run at ${NEW_TIP}`)
+  assert.match(warnings[0].message, new RegExp(`no recorded run at ${NEW_TIP}`))
+  assert.match(warnings[0].message, new RegExp(TIP))
+  assert.match(warnings[0].message, /worker receipt by worker-m1/)
+  assert.match(warnings[0].message, /tower_verify/)
+  assert.equal(warnings[0].by, 'worker-m1')
+  assert.equal(warnings[0].role, 'worker')
+  const [row] = checkResolutions(mission, NEW_TIP)
+  assert.equal(row.state, 'stale')
+  assert.equal(row.commit, TIP)
+  assert.notEqual(row.state, 'passed')
+})
+
+test('#252: a reviewer receipt at the old tip does not satisfy the moved tip', () => {
+  const mission = {
+    id: 'M1',
+    kind: 'build',
+    owner: 'worker-m1',
+    completionReport: { checks: [{ name: 'reviewer verification', runId: 'run-1' }] },
+    testRuns: [verifiedReceipt({ by: 'reviewer-m1', role: 'reviewer' })],
+  }
+  const warnings = unverifiedCheckWarnings(mission, NEW_TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].state, 'stale')
+  assert.equal(warnings[0].resolution, `no recorded run at ${NEW_TIP}`)
+  assert.match(warnings[0].message, /reviewer receipt by reviewer-m1/)
+  assert.equal(checkResolutions(mission, TIP)[0].state, 'passed', 'the same receipt is valid at the tip it recorded')
+  assert.equal(checkResolutions(mission, NEW_TIP)[0].state, 'stale', 'it never passes a different tip')
+})
+
+test('#252: a receipt from another mission or an unacceptable source is inadmissible, never missing-or-passed', () => {
+  const base = {
+    id: 'M1',
+    kind: 'build',
+    owner: 'worker-m1',
+    completionReport: { checks: [{ name: 'worker verification', runId: 'run-1' }] },
+  }
+  const foreignWorker = { ...base, testRuns: [verifiedReceipt({ by: 'worker-m2' })] }
+  const foreignRow = checkResolutions(foreignWorker, TIP)[0]
+  assert.equal(foreignRow.state, 'inadmissible')
+  assert.match(foreignRow.resolution, /not admissible/)
+  assert.match(foreignRow.warning, /worker-m2 is not the owner of mission M1/)
+  assert.match(foreignRow.warning, /tower_verify/)
+  assert.equal(foreignRow.by, 'worker-m2')
+  assert.equal(foreignRow.role, 'worker')
+  assert.equal(unverifiedCheckWarnings(foreignWorker, TIP)[0].state, 'inadmissible')
+
+  const otherMission = { ...base, testRuns: [verifiedReceipt({ missionId: 'M2' })] }
+  const otherRow = checkResolutions(otherMission, TIP)[0]
+  assert.equal(otherRow.state, 'inadmissible')
+  assert.match(otherRow.warning, /receipt belongs to mission M2, not M1/)
+
+  const badRole = { ...base, testRuns: [verifiedReceipt({ by: 'tower', role: 'tower' })] }
+  const badRoleRow = checkResolutions(badRole, TIP)[0]
+  assert.equal(badRoleRow.state, 'inadmissible')
+  assert.match(badRoleRow.warning, /neither the mission's owning worker nor an assigned reviewer/)
+
+  const incomplete = { ...base, testRuns: [verifiedReceipt({ by: 'worker-m1', role: '' })] }
+  const incompleteRow = checkResolutions(incomplete, TIP)[0]
+  assert.equal(incompleteRow.state, 'inadmissible')
+  assert.match(incompleteRow.warning, /source is incomplete/)
+})
+
+test('#252: a failed worker receipt at the tip fails the check and its warning names the source and both remedies', () => {
+  const mission = {
+    id: 'M1',
+    kind: 'build',
+    owner: 'worker-m1',
+    completionReport: { checks: [{ name: 'worker verification', runId: 'run-1' }] },
+    testRuns: [verifiedReceipt({ ok: false, status: 'failed', exitCode: 1, summary: '1 failed' })],
+  }
+  const warnings = unverifiedCheckWarnings(mission, TIP)
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].state, 'failed')
+  assert.equal(warnings[0].resolution, `failed at ${TIP} (worker receipt by worker-m1)`)
+  assert.match(warnings[0].message, /worker receipt by worker-m1/)
+  assert.match(warnings[0].message, /tower_verify/)
+  assert.match(warnings[0].message, /record_check/)
+})

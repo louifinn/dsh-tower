@@ -192,9 +192,11 @@ const EXPECTED_MATRIX = Object.freeze({
   tower_resource: Object.freeze({ allow: [ACTOR_ACCESS.tower] }),
   tower_import: Object.freeze({ allow: [ACTOR_ACCESS.tower] }),
   tower_test: Object.freeze({ allow: [ACTOR_ACCESS.tower, ACTOR_ACCESS.worker, ACTOR_ACCESS.survey] }),
-  // #202: reviewer-only run evidence; the worker uses tower_test, the tower reads
-  // recorded testRuns through tower_inspect.
-  tower_verify: Object.freeze({ allow: [ACTOR_ACCESS.reviewer] }),
+  // #202/#252: the mission's owning worker and its assigned reviewer record
+  // verification receipts; the handler keeps the mission-participation guard,
+  // the tower reads recorded testRuns through tower_inspect, and a survey has
+  // no worktree.
+  tower_verify: Object.freeze({ allow: [ACTOR_ACCESS.worker, ACTOR_ACCESS.reviewer] }),
   tower_reload: Object.freeze({ allow: [ACTOR_ACCESS.tower] }),
   // Session tool, not a repository-authorized tool: it keys off the calling
   // agent's session, so every access class reaches the handler's own gates.
@@ -667,6 +669,17 @@ test('authorization: unknown is denied everywhere except public rows, the two se
     // Worker and survey can reach the mission/test/app layers that own the deeper rules.
     assert.equal((await authorize('tower_mission', worker, { args: { missionId: 'M1' } })).access, ACTOR_ACCESS.worker)
     assert.equal((await authorize('tower_test', worker, { args: { missionId: 'M1' } })).access, ACTOR_ACCESS.worker)
+    // #252: the owning worker and the assigned reviewer both record receipts;
+    // the survey and the tower session stay outside the row.
+    assert.equal((await authorize('tower_verify', worker, { args: { missionId: 'M1' } })).access, ACTOR_ACCESS.worker)
+    assert.equal((await authorize('tower_verify', reviewer, { args: { missionId: 'M1' } })).access, ACTOR_ACCESS.reviewer)
+    for (const denied of [survey, actorFor(ACTOR_ACCESS.unknown), actorFor(ACTOR_ACCESS.tower)]) {
+      await assert.rejects(
+        () => authorize('tower_verify', denied, { args: { missionId: 'M1' } }),
+        (error) => assertCode(error, 'not-authorized', /owning worker or its assigned reviewer/),
+        `tower_verify denies ${denied.access}`,
+      )
+    }
     assert.equal((await authorize('tower_inbox', survey)).access, ACTOR_ACCESS.survey)
     assert.equal((await authorize('tower_finding', reviewer, { args: { id: 'F1' } })).access, ACTOR_ACCESS.reviewer)
     assert.equal((await authorize('tower_complete', reviewer, { args: { missionId: 'M1' } })).access, ACTOR_ACCESS.reviewer)

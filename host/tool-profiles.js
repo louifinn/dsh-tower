@@ -58,11 +58,11 @@ export const REPOSITORY_OPTIONAL_TOOLS = Object.freeze(['tower_reload'])
 export const ROLE_TOOLS = Object.freeze({
   tower_complete: Object.freeze(['worker', 'survey']),
   tower_review: Object.freeze(['reviewer']),
-  // #202: run evidence, not a verdict. A reviewer must be able to produce the
-  // run it cites; a worker already has tower_test and a shell in its own
-  // preset, so the tool stays off every other profile (and off the tower
-  // ladder measured by surface:check).
-  tower_verify: Object.freeze(['reviewer']),
+  // #202/#252: run evidence, not a verdict. Both the mission's owning worker
+  // and its assigned reviewer must be able to record the run they cite. The
+  // tool stays role-owned, so it is off the tower ladder measured by
+  // surface:check and off the survey presets, which have no worktree.
+  tower_verify: Object.freeze(['worker', 'reviewer']),
 })
 
 /** Actionable denial text for a role-owned tool called from the wrong profile. */
@@ -72,7 +72,7 @@ export const ROLE_DENIAL_HINTS = Object.freeze({
   tower_review:
     'tower_review is not a worker action available from this session; it belongs to assigned reviewer role sessions. Spawn a reviewer with tower_spawn({ role: "reviewer" }) after the mission is completed.',
   tower_verify:
-    'tower_verify is not available from this session; it belongs to assigned reviewer role sessions, which use it to produce the run evidence they cite. Record your own run with tower_test, or let the reviewer verify the mission after tower_complete.',
+    "tower_verify is not available from this session; it belongs to the mission's owning worker and assigned reviewer role sessions, which use it to record the run evidence they cite. Spawn a worker with tower_spawn({ role: \"worker\" }) or a reviewer with tower_spawn({ role: \"reviewer\" }); a survey session has no worktree to verify.",
 })
 
 /**

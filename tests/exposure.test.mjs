@@ -465,6 +465,11 @@ test('per-profile byte baseline: measurement is deterministic and the gate catch
   assert.equal(hostNames.length, storedProfiles['host:active'].tools)
   assert.equal(hostNames.includes('tower_complete'), false, 'role tools never enter the host ladder')
   assert.equal(hostNames.includes('tower_review'), false, 'role tools never enter the host ladder')
+  assert.equal(hostNames.includes('tower_verify'), false, 'role tools never enter the host ladder even when the worker preset mounts tower_verify (#252)')
+  assert.ok(PRESET_ALLOWS['tower-worker'].includes('tower_verify'), '#252: the owning worker mounts the shared verification runner')
+  assert.ok(PRESET_ALLOWS['tower-reviewer'].includes('tower_verify'), 'the assigned reviewer keeps the shared verification runner')
+  assert.equal(PRESET_ALLOWS['tower-survey'].includes('tower_verify'), false, 'a survey has no worktree to verify')
+  assert.equal(PRESET_ALLOWS['tower-survey-sandbox'].includes('tower_verify'), false, 'the detached survey sandbox is outside the worker+reviewer contract')
   // The all-on build surface is bigger by exactly the role tools and the six
   // optional rows; it is a build-surface figure, not a session profile.
   assert.equal(exposedNames('active', surface.names).length, storedBaseline.build.tools)

@@ -326,9 +326,10 @@ test('F189/rc.2/R321 F256-1: a PTC-only root still gets a non-empty deny mask fr
   assert.equal(result.applied, true, 'mask installed from layer names even though getAll offered only run_code')
   assert.equal(result.mode, 'deny')
   assert.ok(result.deny.length > 0, 'deny is non-empty from the global layer names')
-  for (const hidden of ['tower_spawn', 'tower_merge', 'tower_review', 'tower_verify']) {
+  for (const hidden of ['tower_spawn', 'tower_merge', 'tower_review']) {
     assert.ok(result.deny.includes(hidden), hidden + ' is denied under the PTC root')
   }
+  assert.equal(result.deny.includes('tower_verify'), false, '#252: the worker owns tower_verify under the PTC root too')
   assert.equal(result.deny.includes('run_code'), false, 'run_code is never denied')
   assert.equal(host.calls.length, 1)
   assert.deepEqual(host.calls[0].deny.includes('run_code'), false)
