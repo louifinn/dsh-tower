@@ -522,9 +522,11 @@ test('client logic stays within the #71 budget and every file at most 400 lines'
   // logic total (2,399) and client.cards.js at 400 lines.
   // #256: the native dock/overlay interaction shapes (Tooltip, Modal dialog,
   // toast actions, clipboard helper) are logic. Mode persistence and its
-  // tooltip moved to client.mode.js so dock stays at 380 and every file under
-  // the unchanged 400-line cap; the 2026-12-15 amendment moves the ceiling to
-  // 2,600 and records the measured logic total (2,547).
+  // tooltip moved to client.mode.js so every file stayed under the unchanged
+  // 400-line cap; the 2026-12-15 amendment moves the ceiling to 2,600 and
+  // records the measured logic total. R349 stays under that ceiling: the
+  // sheet-owned resting surfaces and in-dialog feedback measure 2,578
+  // (client.dock.js 390, client.styles.js 303).
   const FLOOR = 1782
   const CEILING = 2600
   const CATALOGUE = 'client.locales.js'
@@ -2407,7 +2409,7 @@ const NATIVE_DOCK_PILL = {
   padding: '1px 8px',
   border: 'none',
   borderRadius: 'var(--dsw-radius-sm)',
-  background: '0 0',
+  background: 'transparent',
   color: 'var(--dsw-alias-label-tertiary)',
   font: 'inherit',
   fontVariantNumeric: 'tabular-nums',
@@ -2447,48 +2449,530 @@ function assertToastTokens(strip) {
   assert.equal(card.props.style.lineHeight, '22px', 'the native toast line box')
 }
 
-function assertDockPill(style, what) {
-  // #256: the interactive controls keep the #197 resting pill; hover, expanded
-  // and focus states live in the injected dock-pill stylesheet, not inline.
+// #256 R349: a small CSS cascade model for the injected dock-pill sheet. The
+// repo has no DOM/CSS engine dependency, so the tests parse the shipped CSS
+// rules, match them against the rendered elements' data attributes and states,
+// and apply the normal author cascade: a non-important inline declaration
+// out-ranks every stylesheet rule. This is what catches state rules shadowed
+// by inline styles and :focus-visible gated on only one member of a comma list.
+function splitTopLevelCss(text, delimiter) {
+  const parts = []
+  let depth = 0
+  let quote = null
+  let start = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote !== null) {
+      if (ch === '\\') i += 1
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '(' || ch === '[') depth += 1
+    else if (ch === ')' || ch === ']') depth -= 1
+    else if (ch === delimiter && depth === 0) {
+      parts.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(text.slice(start).trim())
+  return parts
+}
+
+function splitSelectorParts(selector) {
+  const parts = []
+  let depth = 0
+  let quote = null
+  let current = ''
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i]
+    if (quote !== null) {
+      current += ch
+      if (ch === '\\') { current += selector[i + 1] || ''; i += 1 }
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue }
+    if (ch === '(' || ch === '[') depth += 1
+    else if (ch === ')' || ch === ']') depth -= 1
+    if (depth === 0 && /\s/.test(ch)) {
+      if (current !== '') { parts.push(current); current = '' }
+      continue
+    }
+    current += ch
+  }
+  if (current !== '') parts.push(current)
+  return parts
+}
+
+function parsePillSheet(css) {
+  const text = stripCssComments(css)
+  const rules = []
+  function parse(source, media) {
+    let i = 0
+    while (i < source.length) {
+      while (i < source.length && /\s/.test(source[i])) i += 1
+      if (i >= source.length) break
+      const start = i
+      let depth = 0
+      let quote = null
+      while (i < source.length) {
+        const ch = source[i]
+        if (quote !== null) {
+          if (ch === '\\') i += 1
+          else if (ch === quote) quote = null
+        } else if (ch === '"' || ch === "'") quote = ch
+        else if (ch === '(' || ch === '[') depth += 1
+        else if (ch === ')' || ch === ']') depth -= 1
+        else if (ch === '{' && depth === 0) break
+        i += 1
+      }
+      if (i >= source.length) break
+      const prelude = source.slice(start, i).trim()
+      let level = 1
+      let j = i + 1
+      while (j < source.length && level > 0) {
+        if (source[j] === '{') level += 1
+        else if (source[j] === '}') level -= 1
+        if (level === 0) break
+        j += 1
+      }
+      const body = source.slice(i + 1, j)
+      i = j + 1
+      if (prelude.startsWith('@media')) {
+        const hoverMedia = /^@media\s*\(\s*hover\s*:\s*hover\s*\)$/.test(prelude)
+        parse(body, hoverMedia ? 'hover' : prelude)
+      } else if (!prelude.startsWith('@')) {
+        const decls = {}
+        for (const part of splitTopLevelCss(body, ';')) {
+          const colon = part.indexOf(':')
+          if (colon > 0) decls[part.slice(0, colon).trim()] = part.slice(colon + 1).trim()
+        }
+        for (const selector of splitTopLevelCss(prelude, ',')) rules.push({ selector, decls, media })
+      }
+    }
+  }
+  parse(text, null)
+  return rules
+}
+
+function compoundMatches(compound, element, env) {
+  const attrs = element.attrs || {}
+  let i = 0
+  while (i < compound.length) {
+    const ch = compound[i]
+    if (ch === '*') { i += 1; continue }
+    if (ch === '[') {
+      let j = i + 1
+      let quote = null
+      while (j < compound.length) {
+        if (quote !== null) {
+          if (compound[j] === '\\') j += 1
+          else if (compound[j] === quote) quote = null
+        } else if (compound[j] === '"' || compound[j] === "'") quote = compound[j]
+        else if (compound[j] === ']') break
+        j += 1
+      }
+      const inner = compound.slice(i + 1, j).trim()
+      const eq = inner.indexOf('=')
+      if (eq === -1) {
+        if (!(inner in attrs)) return false
+      } else {
+        const name = inner.slice(0, eq).trim()
+        let value = inner.slice(eq + 1).trim()
+        if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value[value.length - 1] === value[0]) value = value.slice(1, -1)
+        if (attrs[name] !== value) return false
+      }
+      i = j + 1
+      continue
+    }
+    if (ch === ':') {
+      let j = i + 1
+      while (j < compound.length && /[a-zA-Z0-9_-]/.test(compound[j])) j += 1
+      const name = compound.slice(i + 1, j)
+      if (name === 'is') {
+        const open = compound.indexOf('(', j)
+        let depth = 0
+        let quote = null
+        let k = open
+        for (; k < compound.length; k += 1) {
+          const c = compound[k]
+          if (quote !== null) {
+            if (c === '\\') k += 1
+            else if (c === quote) quote = null
+          } else if (c === '"' || c === "'") quote = c
+          else if (c === '(') depth += 1
+          else if (c === ')') { depth -= 1; if (depth === 0) break }
+        }
+        const alts = splitTopLevelCss(compound.slice(open + 1, k), ',')
+        if (!alts.some((alt) => selectorMatches(alt, element, env))) return false
+        i = k + 1
+        continue
+      }
+      if (name === 'hover') {
+        if (env.hover === false || !(element.states || []).includes('hover')) return false
+        i = j
+        continue
+      }
+      if (name === 'focus-visible') {
+        if (!(element.states || []).includes('focus-visible')) return false
+        i = j
+        continue
+      }
+      return false
+    }
+    if (/[a-zA-Z]/.test(ch)) {
+      let j = i
+      while (j < compound.length && /[a-zA-Z0-9_-]/.test(compound[j])) j += 1
+      if (element.tag !== compound.slice(i, j)) return false
+      i = j
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function selectorMatches(selector, element, env) {
+  const parts = splitSelectorParts(selector.trim())
+  if (parts.length === 0) return false
+  if (!compoundMatches(parts[parts.length - 1], element, env)) return false
+  let need = parts.length - 2
+  const ancestors = element.ancestors || []
+  for (let a = ancestors.length - 1; a >= 0 && need >= 0; a -= 1) {
+    if (compoundMatches(parts[need], ancestors[a], env)) need -= 1
+  }
+  return need < 0
+}
+
+function addSpecificity(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+function compareSpecificity(a, b) {
+  for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] - b[i]
+  return 0
+}
+function selectorSpecificity(selector) {
+  let total = [0, 0, 0]
+  for (const compound of splitSelectorParts(selector.trim())) {
+    let i = 0
+    while (i < compound.length) {
+      const ch = compound[i]
+      if (ch === '[') {
+        let j = i + 1
+        while (j < compound.length && compound[j] !== ']') j += 1
+        total = addSpecificity(total, [0, 1, 0])
+        i = j + 1
+        continue
+      }
+      if (ch === ':') {
+        let j = i + 1
+        while (j < compound.length && /[a-zA-Z0-9_-]/.test(compound[j])) j += 1
+        const name = compound.slice(i + 1, j)
+        if (name === 'is') {
+          const open = compound.indexOf('(', j)
+          let depth = 0
+          let k = open
+          for (; k < compound.length; k += 1) {
+            if (compound[k] === '(') depth += 1
+            else if (compound[k] === ')') { depth -= 1; if (depth === 0) break }
+          }
+          let max = [0, 0, 0]
+          for (const alt of splitTopLevelCss(compound.slice(open + 1, k), ',')) {
+            const spec = selectorSpecificity(alt)
+            if (compareSpecificity(spec, max) > 0) max = spec
+          }
+          total = addSpecificity(total, max)
+          i = k + 1
+          continue
+        }
+        total = addSpecificity(total, [0, 1, 0])
+        i = j
+        continue
+      }
+      if (/[a-zA-Z]/.test(ch)) {
+        let j = i
+        while (j < compound.length && /[a-zA-Z0-9_-]/.test(compound[j])) j += 1
+        total = addSpecificity(total, [0, 0, 1])
+        i = j
+        continue
+      }
+      i += 1
+    }
+  }
+  return total
+}
+
+function inlineCssDeclarations(style) {
+  const decls = {}
+  if (!style || typeof style !== 'object') return decls
+  for (const key of Object.keys(style)) {
+    if (style[key] === undefined || style[key] === null) continue
+    const prop = key.replace(/[A-Z]/g, (letter) => '-' + letter.toLowerCase())
+    decls[prop] = String(style[key]).trim()
+  }
+  return decls
+}
+
+function computePillStyle(rules, element, env) {
+  const inline = inlineCssDeclarations(element.style)
+  const computed = {}
+  for (const prop of Object.keys(inline)) computed[prop] = { value: inline[prop], inline: true, spec: [1, 0, 0], order: Infinity }
+  rules.forEach((rule, order) => {
+    if (rule.media === 'hover' && env.hover === false) return
+    if (rule.media !== null && rule.media !== 'hover') return
+    if (!selectorMatches(rule.selector, element, env)) return
+    const spec = selectorSpecificity(rule.selector)
+    for (const prop of Object.keys(rule.decls)) {
+      const prev = computed[prop]
+      if (prev && prev.inline) continue
+      if (prev === undefined || compareSpecificity(spec, prev.spec) > 0 || (compareSpecificity(spec, prev.spec) === 0 && order > prev.order)) {
+        computed[prop] = { value: rule.decls[prop], inline: false, spec, order }
+      }
+    }
+  })
+  const out = {}
+  for (const prop of Object.keys(computed)) out[prop] = computed[prop].value
+  return out
+}
+
+function assertDockPill(style, what, options = {}) {
+  // #256: the interactive controls keep the #197 StatsPills geometry/tokens.
+  // With the dock-pill sheet injected the resting background/color are owned by
+  // the stylesheet, never inline (R349); without a document the inline table is
+  // the fallback so the pill still looks right where the sheet is inert.
   const base = Object.assign({}, style)
   delete base.userSelect
-  assert.deepEqual(base, NATIVE_DOCK_PILL, what + ' takes the native StatsPills pill geometry, token for token')
+  if (options.sheetOwned === true) {
+    assert.equal(style.background, undefined, what + ' leaves resting background to the injected sheet')
+    assert.equal(style.color, undefined, what + ' leaves resting color to the injected sheet')
+    assert.equal(style.outline, undefined, what + ' leaves the focus ring to the injected sheet')
+    const expected = Object.assign({}, NATIVE_DOCK_PILL)
+    delete expected.background
+    delete expected.color
+    assert.deepEqual(base, expected, what + ' takes the native StatsPills pill geometry, token for token')
+  } else {
+    assert.deepEqual(base, NATIVE_DOCK_PILL, what + ' takes the native StatsPills pill geometry, token for token')
+  }
   assert.equal(style.border, 'none', what + ' has no border at rest')
-  assert.equal(style.background, '0 0', what + ' has no resting fill')
   assert.equal(style.borderRadius, 'var(--dsw-radius-sm)', what + ' uses the native pill radius')
   assert.equal(style.fontSize, 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)')
   assert.equal(style.lineHeight, 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))')
 }
 
 function assertPillRuleSet(css) {
-  const text = stripCssComments(css)
-  const pills = '[data-tower-ui="dock-hint"],[data-tower-ui="dock"],[data-tower-ui="dock-mode"]'
-  const hover = '[data-tower-ui="dock-hint"]:hover,[data-tower-ui="dock"]:hover'
-  const actions = '[data-tower-ui="status-strip"] [data-tower-action],[data-tower-dialog-action]'
-  const focus = 'outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));outline-offset:2px'
-  assert.ok(text.includes(pills + '{cursor:pointer}'), 'the three dock pills are interactive controls')
-  assert.ok(
-    text.includes('@media (hover: hover){' + hover + '{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}'),
-    'button.pill hover fill matches the native StatsPills rule',
-  )
-  assert.ok(
-    text.includes('[data-tower-ui="dock"][aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}'),
-    'an expanded dialog pill keeps the native fill',
-  )
-  assert.ok(
-    text.includes('@media (hover: hover){[data-tower-ui="dock-mode"]:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-tertiary),var(--dsw-alias-state-business-primary) 6%);color:var(--dsw-alias-label-secondary)}}'),
-    'the mode chip takes the native PlanChip hover tint',
-  )
-  assert.ok(text.includes(pills + ':focus-visible{' + focus + '}'), 'every dock pill has the native focus ring')
-  assert.ok(text.includes('[data-tower-ui="dock-mode"] [data-tower-glyph="active"]{display:none}'), 'the action glyph is hidden at rest')
-  assert.ok(text.includes('[data-tower-ui="dock-mode"]:focus-visible [data-tower-glyph="rest"]{display:none}'), 'keyboard focus swaps the rest glyph')
-  assert.ok(text.includes('[data-tower-ui="dock-mode"]:focus-visible [data-tower-glyph="active"]{display:inline-flex}'), 'keyboard focus shows the action glyph')
-  assert.ok(text.includes('@media (hover: hover){[data-tower-ui="dock-mode"]:hover [data-tower-glyph="rest"]{display:none}}'), 'hover swaps the rest glyph')
-  assert.ok(text.includes('@media (hover: hover){[data-tower-ui="dock-mode"]:hover [data-tower-glyph="active"]{display:inline-flex}}'), 'hover shows the action glyph')
-  assert.ok(text.includes('[data-tower-ui=\"status-strip\"] [data-tower-action]' + '{cursor:pointer}'), 'toast actions are pointer controls')
-  assert.ok(text.includes('@media (hover: hover){' + '[data-tower-ui=\"status-strip\"] [data-tower-action]' + ':hover{opacity:.8}}'), 'toast actions take the native hover treatment')
-  assert.ok(text.includes(actions + ':focus-visible{' + focus + ';border-radius:var(--dsw-radius-sm)}'), 'toast and dialog actions have a focus ring')
+  const rules = parsePillSheet(css)
+  const ring = 'var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))'
+  const findRule = (selector, media) => rules.find((rule) => rule.selector === selector && rule.media === media)
+  const expectRule = (selector, media, declarations, what) => {
+    const rule = findRule(selector, media)
+    assert.ok(rule, what + ': the sheet declares ' + selector + (media ? ' under ' + media : ''))
+    for (const prop of Object.keys(declarations)) {
+      assert.equal(rule.decls[prop], declarations[prop], what + ' (' + prop + ')')
+    }
+    return rule
+  }
+  const pills = ':is([data-tower-ui="dock-hint"],[data-tower-ui="dock"],[data-tower-ui="dock-mode"])'
+  expectRule(pills, null, { cursor: 'pointer', background: 'transparent', color: 'var(--dsw-alias-label-tertiary)' }, 'the three dock pills are interactive and carry the native StatsPills resting surface')
+  expectRule('[data-tower-ui="dock-hint"]:hover', 'hover', { background: 'var(--dsw-alias-interactive-bg-hover)', color: 'var(--dsw-alias-label-secondary)' }, 'button.pill hover fill matches the native StatsPills rule')
+  expectRule('[data-tower-ui="dock"]:hover', 'hover', { background: 'var(--dsw-alias-interactive-bg-hover)', color: 'var(--dsw-alias-label-secondary)' }, 'button.pill hover fill matches the native StatsPills rule')
+  expectRule('[data-tower-ui="dock"][aria-expanded="true"]', null, { background: 'var(--dsw-alias-interactive-bg-hover)', color: 'var(--dsw-alias-label-secondary)' }, 'an expanded dialog pill keeps the native fill')
+  expectRule('[data-tower-ui="dock-mode"]:hover', 'hover', { background: 'color-mix(in srgb,var(--dsw-alias-state-business-tertiary),var(--dsw-alias-state-business-primary) 6%)', color: 'var(--dsw-alias-label-secondary)' }, 'the mode chip takes the native PlanChip hover tint')
+  const toastActions = '[data-tower-ui="status-strip"] [data-tower-action]'
+  expectRule(toastActions, null, { cursor: 'pointer', background: 'none', color: 'var(--dsw-alias-toast-action)' }, 'toast actions are pointer controls with the native Toast resting surface')
+  expectRule(toastActions + ':hover', 'hover', { opacity: '.8' }, 'toast actions take the native hover treatment')
+  // Every rule that paints an outline must itself be focus-gated. A top-level
+  // comma list with a trailing :focus-visible outlines all but the last member.
+  const ringRules = rules.filter((rule) => rule.decls.outline !== undefined)
+  assert.ok(ringRules.length >= 2, 'the sheet gates the dock-pill and action focus rings separately')
+  for (const rule of ringRules) {
+    assert.ok(rule.selector.endsWith(':focus-visible'), 'a ring selector must carry :focus-visible itself, not as a top-level list tail: ' + rule.selector)
+    assert.equal(rule.decls.outline, ring, 'every ring rule uses the native focus ring')
+    assert.equal(rule.decls['outline-offset'], '2px', 'focus ring offset is 2px')
+  }
+  const withStates = (element, states) => Object.assign({}, element, { states })
+  const pillElements = [
+    ['the dock hint', { attrs: { 'data-tower-ui': 'dock-hint' } }],
+    ['the summary pill', { attrs: { 'data-tower-ui': 'dock', 'aria-expanded': 'false' } }],
+    ['the mode chip', { attrs: { 'data-tower-ui': 'dock-mode', 'data-tower-mode': 'on' } }],
+    ['the unknown-mode chip', { attrs: { 'data-tower-ui': 'dock-mode', 'data-tower-mode': 'unknown' } }],
+  ]
+  for (const [what, element] of pillElements) {
+    const rest = computePillStyle(rules, withStates(element, []), { hover: true })
+    assert.equal(rest.outline, undefined, what + ' is not outlined at rest')
+    assert.equal(rest['outline-offset'], undefined, what + ' has no resting outline offset')
+    const focused = computePillStyle(rules, withStates(element, ['focus-visible']), { hover: true })
+    assert.equal(focused.outline, ring, what + ' has the native focus ring')
+    assert.equal(focused['outline-offset'], '2px', what + ' focus ring offset is 2px')
+  }
+  const actionElements = [
+    ['the toast Copy action', { attrs: { 'data-tower-action': 'copy' }, ancestors: [{ attrs: { 'data-tower-ui': 'status-strip' } }] }],
+    ['the toast Dismiss action', { attrs: { 'data-tower-action': 'dismiss' }, ancestors: [{ attrs: { 'data-tower-ui': 'status-strip' } }] }],
+    ['the dialog action', { attrs: { 'data-tower-dialog-action': 'copy-summary' } }],
+  ]
+  for (const [what, element] of actionElements) {
+    const rest = computePillStyle(rules, withStates(element, []), { hover: true })
+    assert.equal(rest.outline, undefined, what + ' is not outlined at rest')
+    assert.equal(rest['border-radius'], undefined, what + ' has no resting focus radius')
+    const focused = computePillStyle(rules, withStates(element, ['focus-visible']), { hover: true })
+    assert.equal(focused.outline, ring, what + ' has the native focus ring')
+    assert.equal(focused['outline-offset'], '2px', what + ' focus ring offset is 2px')
+    assert.equal(focused['border-radius'], 'var(--dsw-radius-sm)', what + ' takes the native focus radius')
+  }
+  const glyphRule = (selector, media, display, failure) => {
+    const rule = findRule(selector, media)
+    assert.ok(rule, failure + ': the sheet declares ' + selector)
+    assert.equal(rule.decls.display, display, failure)
+  }
+  glyphRule('[data-tower-ui="dock-mode"] [data-tower-glyph="active"]', null, 'none', 'the action glyph is hidden at rest')
+  glyphRule('[data-tower-ui="dock-mode"]:focus-visible [data-tower-glyph="rest"]', null, 'none', 'keyboard focus swaps the rest glyph')
+  glyphRule('[data-tower-ui="dock-mode"]:focus-visible [data-tower-glyph="active"]', null, 'inline-flex', 'keyboard focus shows the action glyph')
+  glyphRule('[data-tower-ui="dock-mode"]:hover [data-tower-glyph="rest"]', 'hover', 'none', 'hover swaps the rest glyph')
+  glyphRule('[data-tower-ui="dock-mode"]:hover [data-tower-glyph="active"]', 'hover', 'inline-flex', 'hover shows the action glyph')
 }
+
+async function withSheetDocument(fn) {
+  const tags = []
+  const previous = globalThis.document
+  globalThis.document = {
+    querySelector(selector) {
+      return tags.find((tag) => selector.includes(JSON.stringify(tag.dataset.pluginCss))) || null
+    },
+    createElement(tagName) {
+      assert.equal(tagName, 'style', 'the only created element is the module stylesheet')
+      return { dataset: {}, textContent: '' }
+    },
+    head: {
+      appendChild(node) { tags.push(node) },
+    },
+  }
+  try {
+    return await fn(tags)
+  } finally {
+    if (previous === undefined) delete globalThis.document
+    else globalThis.document = previous
+  }
+}
+
+// #256 R349: render the real controls with the dock-pill sheet injected and
+// compute their resting/hover/expanded/focus declarations through the model
+// above, using each rendered button's actual inline style. A reintroduced
+// inline background/color (or a misgrouped focus selector) reddens this.
+function assertPillCascade(bundle, tags) {
+  const { react, dock, overlay, toolviews, noticeSource } = bundle
+  const styles = bundle.materialized.get('client.styles.js')
+  const pillTag = tags.find((tag) => tag.dataset.pluginCss === styles.PILL_CSS_ID)
+  assert.ok(pillTag, 'the dock-pill sheet was injected into the document')
+  assert.equal(pillTag.textContent, styles.PILL_CSS, 'the injected tag carries the shipped dock-pill sheet')
+  assertPillRuleSet(pillTag.textContent)
+  const rules = parsePillSheet(pillTag.textContent)
+
+  const hint = react.rerender(dock, { t })
+  const chip = react.rerender(dock, { t, useChat: chatUse(chatSnapshot([commandNode('on')])) })
+  const unknown = react.rerender(dock, { t, useChat: chatUse(chatSnapshot([toolResultNode('tower_inspect', { ok: true, repoRoot: 'C:/repo' })])) })
+  const summaryProps = { t, useChat: chatUse(summarySnapshot()) }
+  let tree = react.rerender(dock, summaryProps)
+  const summaryClosed = summaryButtonUi(tree)
+  summaryClosed.props.onClick()
+  tree = react.rerender(dock, summaryProps)
+  const summaryOpen = summaryButtonUi(tree)
+  const dialog = modalNode(tree)
+  assert.ok(dialog, 'the summary dialog opens over the injected sheet')
+  const dialogAction = findNode(dialog, (node) => Boolean(node.props && node.props['data-tower-dialog-action'] === 'copy-summary'))
+  assert.ok(dialogAction, 'the dialog offers its native Copy summary action')
+  react.rerender(toolviews.get('tower_spawn'), { toolName: 'tower_spawn', phase: 'start', callId: 'call-spawn', block: { callId: 'call-spawn', name: 'tower_spawn' }, t })
+  const strip = react.rerender(overlay, { t, useTowerNotice: (selector) => selector(noticeSource.getSnapshot()) })
+  const toastCopy = findNode(strip, (node) => Boolean(node.props && node.props['data-tower-action'] === 'copy'))
+  const toastDismiss = findNode(strip, (node) => Boolean(node.props && node.props['data-tower-action'] === 'dismiss'))
+  assert.ok(toastCopy && toastDismiss, 'the strip renders both native-toast actions')
+
+  // Inline styles must not declare the colors when the sheet is injected: a
+  // non-important inline declaration out-ranks every normal author rule.
+  for (const [what, node] of [['dock hint', hint], ['mode chip', chip], ['unknown chip', unknown], ['summary pill', summaryClosed], ['open summary pill', summaryOpen]]) {
+    assertDockPill(node.props.style, what, { sheetOwned: true })
+  }
+  for (const [what, node] of [['toast Copy', toastCopy], ['toast Dismiss', toastDismiss]]) {
+    assert.equal(node.props.style.background, undefined, what + ' carries no inline background to shadow its resting/hover states')
+    assert.equal(node.props.style.color, undefined, what + ' carries no inline color to shadow its resting/hover states')
+    assert.equal(node.props.style.outline, undefined, what + ' carries no inline outline to shadow its focus ring')
+  }
+  assert.equal(dialogAction.props.style, undefined, 'the dialog Copy button is the native Button with no inline style override')
+
+  const attrsOf = (node) => {
+    const attrs = {}
+    for (const name of ['data-tower-ui', 'data-tower-mode', 'data-tower-action', 'data-tower-dialog-action', 'aria-expanded']) {
+      if (node.props[name] !== undefined) attrs[name] = String(node.props[name])
+    }
+    return attrs
+  }
+  const stripAncestor = { attrs: { 'data-tower-ui': 'status-strip' } }
+  const elements = {
+    hint: { attrs: attrsOf(hint), style: hint.props.style },
+    mode: { attrs: attrsOf(chip), style: chip.props.style },
+    unknown: { attrs: attrsOf(unknown), style: unknown.props.style },
+    summary: { attrs: attrsOf(summaryClosed), style: summaryClosed.props.style },
+    toastCopy: { attrs: attrsOf(toastCopy), ancestors: [stripAncestor], style: toastCopy.props.style },
+    toastDismiss: { attrs: attrsOf(toastDismiss), ancestors: [stripAncestor], style: toastDismiss.props.style },
+    dialogCopy: { attrs: attrsOf(dialogAction), style: dialogAction.props.style },
+  }
+  assert.equal(elements.mode.attrs['data-tower-ui'], 'dock-mode')
+  assert.equal(elements.unknown.attrs['data-tower-mode'], 'unknown')
+  assert.equal(elements.summary.attrs['aria-expanded'], 'false')
+  assert.equal(summaryOpen.props['aria-expanded'], true)
+  const computed = (name, states, overrides) => computePillStyle(rules, Object.assign({}, elements[name], overrides || {}, { states }), { hover: true })
+  const restFill = 'transparent'
+  const restLabel = 'var(--dsw-alias-label-tertiary)'
+  const hoverFill = 'var(--dsw-alias-interactive-bg-hover)'
+  const secondary = 'var(--dsw-alias-label-secondary)'
+  for (const name of ['hint', 'mode', 'unknown', 'summary']) {
+    const style = computed(name, [])
+    assert.equal(style.background, restFill, name + ' rests on the stylesheet-owned transparent pill fill (inline must not win)')
+    assert.equal(style.color, restLabel, name + ' rests on the native tertiary label (inline must not win)')
+    assert.equal(style.outline, undefined, name + ' has no resting focus outline')
+  }
+  for (const name of ['hint', 'summary']) {
+    const hovered = computed(name, ['hover'])
+    assert.equal(hovered.background, hoverFill, name + ' hover takes the native StatsPills hover fill')
+    assert.equal(hovered.color, secondary, name + ' hover steps to the secondary label')
+    assert.equal(hovered.outline, undefined, name + ' hover alone never paints the focus ring')
+  }
+  const tint = 'color-mix(in srgb,var(--dsw-alias-state-business-tertiary),var(--dsw-alias-state-business-primary) 6%)'
+  for (const name of ['mode', 'unknown']) {
+    const hovered = computed(name, ['hover'])
+    assert.equal(hovered.background, tint, name + ' hover takes the native PlanChip tint')
+    assert.equal(hovered.color, secondary, name + ' hover steps to the secondary label')
+    assert.equal(hovered.outline, undefined, name + ' hover alone never paints the focus ring')
+  }
+  const expanded = computed('summary', [], { attrs: Object.assign({}, elements.summary.attrs, { 'aria-expanded': 'true' }) })
+  assert.equal(expanded.background, hoverFill, 'an expanded summary pill keeps the native expanded fill')
+  assert.equal(expanded.color, secondary, 'an expanded summary pill keeps the secondary label')
+  assert.equal(expanded.outline, undefined, 'an expanded summary pill is not outlined without keyboard focus')
+  const ring = 'var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))'
+  for (const name of ['hint', 'mode', 'unknown', 'summary']) {
+    const focused = computed(name, ['focus-visible'])
+    assert.equal(focused.outline, ring, name + ' shows the native ring only with :focus-visible')
+    assert.equal(focused['outline-offset'], '2px', name + ' focus ring offset is 2px')
+  }
+  for (const name of ['toastCopy', 'toastDismiss']) {
+    const rest = computed(name, [])
+    assert.equal(rest.background, 'none', name + ' rests on the native Toast action transparent background')
+    assert.equal(rest.color, 'var(--dsw-alias-toast-action)', name + ' rests on the native Toast action color')
+    assert.equal(rest.outline, undefined, name + ' has no permanent resting outline')
+    assert.equal(rest['border-radius'], undefined, name + ' has no permanent resting focus radius')
+    const hovered = computed(name, ['hover'])
+    assert.equal(hovered.opacity, '.8', name + ' takes the native hover opacity')
+    assert.equal(hovered.outline, undefined, name + ' hover alone never paints the focus ring')
+    assert.equal(hovered.background, 'none', name + ' hover keeps its Toast action background')
+  }
+  const dialogRest = computed('dialogCopy', [])
+  assert.equal(dialogRest.outline, undefined, 'the dialog action is not outlined at rest')
+  assert.equal(dialogRest['border-radius'], undefined, 'the dialog action has no resting focus radius')
+  for (const name of ['toastCopy', 'toastDismiss', 'dialogCopy']) {
+    const focused = computed(name, ['focus-visible'])
+    assert.equal(focused.outline, ring, name + ' shows the native ring only with :focus-visible')
+    assert.equal(focused['outline-offset'], '2px', name + ' focus ring offset is 2px')
+    assert.equal(focused['border-radius'], 'var(--dsw-radius-sm)', name + ' takes the native focus radius')
+  }
+}
+
 function assertStripMotion(css) {
   assert.match(css, /@keyframes dsh-tower-strip-in/, 'the native entry keyframes exist')
   assert.match(css, /\.16s ease-out/, 'the native 160ms entry')
@@ -2825,6 +3309,10 @@ test('#256 mode chip is a PlanChip-style button: copy /tower off (or /tower when
   assert.equal(unknown.tag, 'button')
   assert.equal(unknown.props['data-tower-mode'], 'unknown')
   assert.equal(unknown.props.title, undefined)
+  // R349/F280-4: only the on-state chip swaps its glyph; the unknown state keeps
+  // the resting idle dot, with the injected hover tint and focus ring but no ×.
+  assert.equal(findNode(unknown, (node) => Boolean(node.props && node.props['data-tower-glyph'] !== undefined)), null, 'the unknown state keeps its resting idle dot with no action-glyph slot')
+  assert.equal(textOf(unknown).includes('×'), false, 'the unknown state never renders the × action glyph')
   assert.equal(await unknown.props.onClick(), true)
   assert.deepEqual(clipboardWrites, ['/tower off', '/tower'], 'the unknown state copies the check command')
   assert.deepEqual(noticeSource.getSnapshot().params, { command: '/tower' })
@@ -2879,11 +3367,22 @@ test('#256 summary is a DialogPill-style button: opens the native Modal dialog, 
   const copied = await copy.props.onClick()
   assert.equal(copied, true)
   assert.deepEqual(clipboardWrites, [button.props['aria-label']], 'the action copies the full summary reading')
-  assert.equal(noticeSource.getSnapshot().ok, true)
-  assert.equal(noticeSource.getSnapshot().textKey, 'strip.copiedDetails')
-  const useTowerNotice = (selector) => selector(noticeSource.getSnapshot())
-  const strip = react.rerender(overlay, { t, useTowerNotice })
-  assert.match(textOf(strip), /strip\.copiedDetails/)
+  // R349: feedback must stay readable above the Modal mask. The strip sits in
+  // the shell overlay layer (z-index 20) under the native Modal (z-index 1000),
+  // so the dialog itself announces the outcome while it remains open.
+  assert.equal(noticeSource.getSnapshot(), null, 'no strip toast is published underneath the open Modal')
+  tree = react.rerender(dock, props)
+  let openDialog = modalNode(tree)
+  assert.ok(openDialog, 'the dialog stays open so the copy feedback is readable above its mask')
+  let note = findNode(openDialog, (node) => Boolean(node.props && node.props['data-tower-dialog-note'] === 'ok'))
+  assert.ok(note, 'successful Copy announces an in-dialog confirmation')
+  assert.equal(note.tag, 'p')
+  assert.equal(note.props.role, 'status')
+  assert.equal(note.props['aria-live'], 'polite')
+  assert.equal(note.props['aria-atomic'], 'true')
+  assert.equal(textOf(note), 'strip.copiedDetails')
+  assert.equal(note.props.style, bundle.materialized.get('client.styles.js').ST.dialogNote)
+  assert.equal(note.props.style.color, 'var(--dsw-alias-label-secondary)')
 
   // Native Modal routes Escape, outside-pointer and its close button to onClose.
   const close = findNode(dialog, (node) => Boolean(node.props && node.props['data-primitives-modal-close'] !== undefined))
@@ -2900,13 +3399,50 @@ test('#256 summary is a DialogPill-style button: opens the native Modal dialog, 
   // A second open/close cycle still restores focus and resets state.
   button.props.onClick()
   tree = react.rerender(dock, props)
-  assert.ok(modalNode(tree))
+  openDialog = modalNode(tree)
+  assert.ok(openDialog)
+  assert.equal(findNode(openDialog, (node) => Boolean(node.props && node.props['data-tower-dialog-note'] !== undefined)), null, 'reopening the dialog starts without stale copy feedback')
   findNode(tree, (node) => Boolean(node.props && node.props['data-primitives-modal-close'] !== undefined)).props.onClick()
   tree = react.rerender(dock, props)
   assert.equal(modalNode(tree), null)
   assert.equal(summaryButtonUi(tree).props['aria-expanded'], false)
   assert.equal(trigger.focusCalls, 2)
 })
+test('#256 dialog Copy failure stays readable inside the open dialog with error tone and clears on reopen (R349)', async () => {
+  const bundle = await interactiveComponentsFrom({ clipboardOk: false })
+  const { react, dock, noticeSource, clipboardWrites } = bundle
+  const props = { t, useChat: chatUse(summarySnapshot()) }
+  let tree = react.rerender(dock, props)
+  const trigger = summaryButtonUi(tree)
+  trigger.props.onClick()
+  tree = react.rerender(dock, props)
+  const copy = findNode(modalNode(tree), (node) => Boolean(node.props && node.props['data-tower-dialog-action'] === 'copy-summary'))
+  assert.ok(copy, 'the dialog Copy action exists')
+  const copied = await copy.props.onClick()
+  assert.equal(copied, false, 'a refused clipboard write reports failure')
+  assert.deepEqual(clipboardWrites, [trigger.props['aria-label']], 'the native clipboard writer was still attempted once')
+  assert.equal(noticeSource.getSnapshot(), null, 'the failure is not published to the strip hidden beneath the Modal')
+  tree = react.rerender(dock, props)
+  const openDialog = modalNode(tree)
+  assert.ok(openDialog, 'the dialog stays open on copy failure so the error is readable')
+  const note = findNode(openDialog, (node) => Boolean(node.props && node.props['data-tower-dialog-note'] === 'fail'))
+  assert.ok(note, 'failed Copy announces an in-dialog error')
+  assert.equal(note.tag, 'p')
+  assert.equal(note.props.role, 'status')
+  assert.equal(note.props['aria-live'], 'polite')
+  assert.equal(textOf(note), 'strip.copyFailed')
+  assert.equal(note.props.style.color, 'var(--dsw-alias-state-error-primary)', 'the failure feedback uses the error tone')
+  // Close clears the error; reopening starts clean instead of showing stale feedback.
+  findNode(openDialog, (node) => Boolean(node.props && node.props['data-primitives-modal-close'] !== undefined)).props.onClick()
+  tree = react.rerender(dock, props)
+  assert.equal(modalNode(tree), null)
+  summaryButtonUi(tree).props.onClick()
+  tree = react.rerender(dock, props)
+  const reopened = modalNode(tree)
+  assert.ok(reopened)
+  assert.equal(findNode(reopened, (node) => Boolean(node.props && node.props['data-tower-dialog-note'] !== undefined)), null, 'reopening clears the failed copy feedback')
+})
+
 
 test('#256 status strip actions fire: Copy republishes a localized confirmation, Dismiss clears the notice, failure is reported', async () => {
   const bundle = await interactiveComponentsFrom()
@@ -2982,9 +3518,17 @@ test('#256 the new interaction copy is localized through the locale dictionaries
     assert.equal(close.props['aria-label'], dictionary['dock.dialog.close'], `${lang} dialog close label`)
     const copied = await copyButton.props.onClick()
     assert.equal(copied, true)
+    // R349: the copied confirmation is announced inside the open dialog.
+    tree = react.rerender(dock, props)
+    const note = findNode(modalNode(tree), (node) => Boolean(node.props && node.props['data-tower-dialog-note'] === 'ok'))
+    assert.ok(note, `${lang} dialog shows the copied confirmation while open`)
+    assert.ok(textOf(note).includes(dictionary['strip.copiedDetails']), `${lang} copied confirmation is localized`)
+    // Publish a real toast for the overlay actions (the dialog keeps its own feedback).
+    await hint.props.onClick()
     const useTowerNotice = (selector) => selector(noticeSource.getSnapshot())
     let strip = react.rerender(overlay, { t: seat, useTowerNotice })
-    assert.ok(textOf(strip).includes(dictionary['strip.copiedDetails']), `${lang} copied confirmation is localized`)
+    assert.ok(strip, `${lang} toast renders after the hint copies its command`)
+    assert.ok(textOf(strip).includes('/tower'), `${lang} command-copied toast is localized`)
     const copyAction = findNode(strip, (node) => Boolean(node.props && node.props['data-tower-action'] === 'copy'))
     const dismissAction = findNode(strip, (node) => Boolean(node.props && node.props['data-tower-action'] === 'dismiss'))
     assert.equal(textOf(copyAction), dictionary['strip.copy'], `${lang} toast copy action label`)
@@ -2992,7 +3536,7 @@ test('#256 the new interaction copy is localized through the locale dictionaries
     await copyAction.props.onClick()
     strip = react.rerender(overlay, { t: seat, useTowerNotice })
     assert.ok(textOf(strip).includes(dictionary['strip.copiedNotice']), `${lang} notice-copied confirmation is localized`)
-    close.props.onClick()
+    findNode(modalNode(tree), (node) => Boolean(node.props && node.props['data-primitives-modal-close'] !== undefined)).props.onClick()
     tree = react.rerender(dock, props)
     assert.equal(modalNode(tree), null)
   }
@@ -3097,16 +3641,56 @@ test('#256 the interaction wiring is load-bearing (mutated-chunk negative proof)
       },
     },
     {
-      chunk: 'client.dock.js', label: 'dialog copy action does not announce',
-      from: "return publishCopy('strip.copiedDetails', ok)", to: 'return ok === true',
-      failure: /copied notice/,
-      check: async ({ react, dock, noticeSource }) => {
+      chunk: 'client.dock.js', label: 'dialog copy in-dialog feedback removed',
+      from: "setNote(ok === true ? 'ok' : 'fail')", to: 'void 0',
+      failure: /in-dialog copy confirmation/,
+      check: async ({ react, dock }) => {
         const props = { t, useChat: chatUse(summarySnapshot()) }
         let tree = react.rerender(dock, props)
         summaryButtonUi(tree).props.onClick()
         tree = react.rerender(dock, props)
         await findNode(tree, (node) => Boolean(node.props && node.props['data-tower-dialog-action'] === 'copy-summary')).props.onClick()
-        assert.equal(noticeSource.getSnapshot() && noticeSource.getSnapshot().textKey, 'strip.copiedDetails', 'the copy action must publish a copied notice')
+        tree = react.rerender(dock, props)
+        const dialog = modalNode(tree)
+        assert.ok(dialog, 'the dialog remains open with feedback')
+        assert.ok(findNode(dialog, (node) => Boolean(node.props && node.props['data-tower-dialog-note'] === 'ok')), 'the copy action must show an in-dialog copy confirmation')
+      },
+    },
+    {
+      chunk: 'client.dock.js', label: 'dialog copy failure error tone removed',
+      from: "style: note === 'fail' ? ST.dialogNoteError : ST.dialogNote }", to: 'style: ST.dialogNote }',
+      options: { clipboardOk: false },
+      failure: /error tone/,
+      check: async ({ react, dock }) => {
+        const props = { t, useChat: chatUse(summarySnapshot()) }
+        let tree = react.rerender(dock, props)
+        summaryButtonUi(tree).props.onClick()
+        tree = react.rerender(dock, props)
+        await findNode(tree, (node) => Boolean(node.props && node.props['data-tower-dialog-action'] === 'copy-summary')).props.onClick()
+        tree = react.rerender(dock, props)
+        const note = findNode(modalNode(tree), (node) => Boolean(node.props && node.props['data-tower-dialog-note'] === 'fail'))
+        assert.ok(note, 'the failed copy shows an in-dialog error')
+        assert.equal(note.props.style.color, 'var(--dsw-alias-state-error-primary)', 'failure feedback must keep the error tone')
+      },
+    },
+    {
+      chunk: 'client.dock.js', label: 'dialog close does not reset copy feedback',
+      from: "          setOpen(false)\n          setNote(null)\n          const trigger = triggerRef.current", to: "          setOpen(false)\n          const trigger = triggerRef.current",
+      failure: /stale copy feedback/,
+      check: async ({ react, dock }) => {
+        const props = { t, useChat: chatUse(summarySnapshot()) }
+        let tree = react.rerender(dock, props)
+        summaryButtonUi(tree).props.onClick()
+        tree = react.rerender(dock, props)
+        await findNode(tree, (node) => Boolean(node.props && node.props['data-tower-dialog-action'] === 'copy-summary')).props.onClick()
+        tree = react.rerender(dock, props)
+        findNode(tree, (node) => Boolean(node.props && node.props['data-primitives-modal-close'] !== undefined)).props.onClick()
+        tree = react.rerender(dock, props)
+        summaryButtonUi(tree).props.onClick()
+        tree = react.rerender(dock, props)
+        const reopened = modalNode(tree)
+        assert.ok(reopened, 'the dialog reopens')
+        assert.equal(findNode(reopened, (node) => Boolean(node.props && node.props['data-tower-dialog-note'] !== undefined)), null, 'reopening the dialog must not show stale copy feedback')
       },
     },
     {
@@ -3179,10 +3763,70 @@ test('#256 the interaction wiring is load-bearing (mutated-chunk negative proof)
   for (const mutation of mutations) {
     const source = sources[mutation.chunk]
     assert.ok(source.includes(mutation.from), 'the negative proof anchors on ' + mutation.chunk + ': ' + mutation.label)
-    const bundle = await interactiveComponentsFrom({
+    const bundle = await interactiveComponentsFrom(Object.assign({}, mutation.options || {}, {
       chunkSources: { [mutation.chunk]: source.replace(mutation.from, mutation.to) },
-    })
+    }))
     await assert.rejects(async () => mutation.check(bundle), mutation.failure, 'mutating ' + mutation.label + ' must redden the named assertion')
+  }
+})
+test('#256 R349 the injected dock-pill sheet owns resting and hover/expanded/focus fills over inline styles', async () => {
+  await withSheetDocument(async (tags) => {
+    const bundle = await interactiveComponentsFrom()
+    assert.equal(tags.length, 3, 'all three module sheets are injected once')
+    assertPillCascade(bundle, tags)
+  })
+  // Without a document the sheet is inert: the inline table stays the fallback,
+  // so the pill and toast actions still carry their native resting surface.
+  const fallback = await interactiveComponentsFrom()
+  const fallbackStyles = fallback.materialized.get('client.styles.js')
+  const fallbackHint = fallback.react.rerender(fallback.dock, { t })
+  assertDockPill(fallbackHint.props.style, 'the hint without a document')
+  assert.equal(fallbackStyles.ST.stripAction.background, 'none', 'without the sheet the toast action keeps its inline resting background')
+  assert.equal(fallbackStyles.ST.stripAction.color, 'var(--dsw-alias-toast-action)', 'without the sheet the toast action keeps its inline resting color')
+})
+
+test('#256 R349 the cascade, resting surfaces and focus-only rings are load-bearing (mutated-chunk negative proof)', async () => {
+  const stylesSource = fs.readFileSync(path.join(CLIENT_DIR, 'client.styles.js'), 'utf8')
+  const mutations = [
+    {
+      label: 'inline pill and toast resting colors applied even with the sheet injected',
+      from: 'if (!PILL_SHEET) {', to: 'if (true) {',
+      failure: /leaves resting background to the injected sheet/,
+    },
+    {
+      label: 'resting dock-pill rule removed',
+      from: "PILL_SELECTOR + '{cursor:pointer;background:transparent;color:var(--dsw-alias-label-tertiary)}',",
+      to: "PILL_SELECTOR + '{cursor:pointer}',",
+      failure: /resting surface|transparent pill fill/,
+    },
+    {
+      label: 'pill :focus-visible ungated on a top-level comma list',
+      from: "      PILL_SELECTOR + ':focus-visible{' + PILL_FOCUS + '}',",
+      to: "      '[data-tower-ui=\"dock-hint\"],[data-tower-ui=\"dock\"],[data-tower-ui=\"dock-mode\"]:focus-visible{' + PILL_FOCUS + '}',",
+      failure: /focus-visible/,
+    },
+    {
+      label: 'action :focus-visible ungated on a top-level comma list',
+      from: "const ACTION_SELECTORS = ':is(' + TOAST_ACTIONS + ',[data-tower-dialog-action])'",
+      to: "const ACTION_SELECTORS = TOAST_ACTIONS + ',[data-tower-dialog-action]'",
+      failure: /focus-visible|resting outline/,
+    },
+    {
+      label: 'toast action resting background/color removed from the sheet',
+      from: "TOAST_ACTIONS + '{cursor:pointer;background:none;color:var(--dsw-alias-toast-action)}',",
+      to: "TOAST_ACTIONS + '{cursor:pointer}',",
+      failure: /resting surface|native Toast action transparent background/,
+    },
+  ]
+  for (const mutation of mutations) {
+    assert.ok(stylesSource.includes(mutation.from), 'the negative proof anchors on client.styles.js: ' + mutation.label)
+    const mutated = stylesSource.replace(mutation.from, mutation.to)
+    await assert.rejects(async () => {
+      await withSheetDocument(async (tags) => {
+        const bundle = await interactiveComponentsFrom({ chunkSources: { 'client.styles.js': mutated } })
+        assertPillCascade(bundle, tags)
+      })
+    }, mutation.failure, 'mutating ' + mutation.label + ' must redden the cascade assertion')
   }
 })
 // ---------------------------------------------------------------------------

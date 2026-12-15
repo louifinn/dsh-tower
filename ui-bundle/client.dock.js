@@ -265,19 +265,28 @@ window.__ModuleLoader__.load({
         const openState = React.useState(false)
         const open = openState[0]
         const setOpen = openState[1]
+        // #256: Copy feedback lives INSIDE the open Modal. Publishing only to the
+        // status strip would paint it under the native Modal mask and expire unread.
+        const copyState = React.useState(null)
+        const note = copyState[0]
+        const setNote = copyState[1]
         const triggerRef = React.useRef(null)
         function closeDialog() {
           setOpen(false)
+          setNote(null)
           const trigger = triggerRef.current
           if (trigger && typeof trigger.focus === 'function') trigger.focus()
         }
-        function copySummary() {
+        function copySummary(toStrip) {
           return copyText(primitives, label).then(function (ok) {
-            return publishCopy('strip.copiedDetails', ok)
+            if (toStrip === true) return publishCopy('strip.copiedDetails', ok)
+            setNote(ok === true ? 'ok' : 'fail')
+            return ok === true
           })
         }
         function activate() {
-          if (Modal === null) return copySummary()
+          if (Modal === null) return copySummary(true)
+          if (open) setNote(null)
           setOpen(!open)
         }
         const button = h(
@@ -306,15 +315,16 @@ window.__ModuleLoader__.load({
         }
         rows.push(h('dt', { key: 'summary-term', style: ST.dialogTerm }, translate(t, 'dock.dialog.summary')))
         rows.push(h('dd', { key: 'summary-value', style: ST.dialogValue }, text))
+        const status = note === null ? null : h('p', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-tower-dialog-note': note, style: note === 'fail' ? ST.dialogNoteError : ST.dialogNote }, translate(t, note === 'fail' ? 'strip.copyFailed' : 'strip.copiedDetails'))
         const dialog = h(
           Modal,
           {
             key: 'dialog', open: true, onClose: closeDialog,
             title: translate(t, 'dock.dialog.title'),
             closeLabel: translate(t, 'dock.dialog.close'),
-            footer: h(Button || 'button', { type: 'button', variant: 'ghost', size: 'sm', 'data-tower-dialog-action': 'copy-summary', onClick: copySummary }, translate(t, 'dock.dialog.copy')),
+            footer: h(Button || 'button', { type: 'button', variant: 'ghost', size: 'sm', 'data-tower-dialog-action': 'copy-summary', onClick: function () { return copySummary() } }, translate(t, 'dock.dialog.copy')),
           },
-          h('dl', { style: ST.dialogDetails }, rows),
+          h(React.Fragment, null, h('dl', { style: ST.dialogDetails }, rows), status),
         )
         return h(React.Fragment, null, anchor, dialog)
       }
