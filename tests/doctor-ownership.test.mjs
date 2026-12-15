@@ -2467,7 +2467,7 @@ test('#303: legacy or unknown p95 holds are reported as unlabelled, never misatt
   assert.equal(mixedTie.attribution, 'no single operation dominates')
 })
 
-test('#303: doctor attributes the p95 state-lock hold to the slower of two real withLock callers', async () => {
+test('#303: doctor attributes the p95 state-lock hold recorded from two real withLock callers', async () => {
   const { root, repo } = seedRepo()
   const { tools } = makeCtx()
   try {
@@ -2518,29 +2518,38 @@ test('#303: doctor attributes the p95 state-lock hold to the slower of two real 
     assert.ok(fast.every((hold) => hold.phase === 'state'))
     assert.ok(slow.every((hold) => hold.phase === 'mutate'))
     // The doctor's p95 is an order statistic over these samples. A loaded CI host can
-    // stall one "fast" await far past the deliberate 80 ms delays (observed once: one
-    // tower_status hold took 86 s), so assert the rank the doctor actually reports
-    // rather than requiring every fast hold to be shorter than every slow hold.
+    // stall "fast" awaits far past the deliberate 80 ms delays (observed once: one
+    // tower_status hold took 86 s; another run put a tower_status hold at the p95 rank
+    // itself), so do not assume which caller occupies the rank. Derive the expected
+    // attribution from the samples the doctor will read; the pure attribution tests
+    // above are the oracle for the dominance rule.
     const sortedState = [...stateSamples].sort((a, b) => a.ms - b.ms)
-    const p95Sample = sortedState[Math.floor(0.95 * stateSamples.length)]
-    assert.equal(
-      p95Sample.op,
-      'tower_teardown',
-      `the p95 order statistic must be a slow caller's hold, got ${p95Sample.op} at ${p95Sample.ms}ms`,
-    )
+    const p95 = sortedState[Math.floor(0.95 * stateSamples.length)].ms
+    const tail = stateSamples.filter((hold) => hold.ms >= p95)
+    const atP95 = tail.filter((hold) => hold.ms === p95)
+    const labels = new Set(atP95.map((hold) => hold.op))
 
     const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
     const row = doctor.checks.find((entry) => entry.id === 'lock-holds')
     assert.equal(row.status, 'pass')
-    assert.match(row.detail, /^60 state sample\(s\): p50 \d+ms, p95 \d+ms in sampled last \d+ of \d+ B live/)
+    assert.match(
+      row.detail,
+      new RegExp(`^60 state sample\\(s\\): p50 \\d+ms, p95 ${p95}ms in sampled last \\d+ of \\d+ B live`),
+    )
     const attributed = row.detail.match(/; p95 (\d+)ms held by ([\w-]+) \(([\w-]+)\) across (\d+) samples/)
-    assert.ok(attributed, `doctor must attribute p95, got: ${row.detail}`)
-    assert.equal(attributed[2], 'tower_teardown')
-    assert.equal(attributed[3], 'mutate')
-    assert.equal(attributed[4], '8')
-    assert.equal(Number(attributed[1]), p95Sample.ms, 'reported p95 must equal the 95th percentile of the recorded samples')
-    assert.doesNotMatch(row.detail, /held by tower_status/)
-    assert.doesNotMatch(row.detail, /no single operation dominates/)
+    const op = labels.size === 1 ? [...labels][0] : null
+    const ownedTail = op === null ? [] : tail.filter((hold) => hold.op === op)
+    if (op === null || ownedTail.length * 2 < tail.length) {
+      assert.match(row.detail, /no single operation dominates/, `no dominant label at p95: ${row.detail}`)
+    } else {
+      const representative = atP95.find((hold) => hold.op === op)
+      const total = stateSamples.filter((hold) => hold.op === op).length
+      assert.ok(attributed, `doctor must attribute p95, got: ${row.detail}`)
+      assert.equal(Number(attributed[1]), p95, 'reported p95 must equal the 95th percentile of the recorded samples')
+      assert.equal(attributed[2], op)
+      assert.equal(attributed[3], representative.phase)
+      assert.equal(Number(attributed[4]), total)
+    }
     // The raw samples stay readable on disk for drill-down.
     assert.equal(samples.length, stateSamples.length)
   } finally {
