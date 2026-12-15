@@ -48,16 +48,35 @@ import {
 } from '../domain/surface.js'
 import { ROLE_TOOLS } from '../host/tool-profiles.js'
 import { loadShippedToolSurface } from './lib/tool-surface.mjs'
-import { checkSurfaceBudget } from './lib/surface.mjs'
-import { collectProfileSurface, validateProfileBytes } from './lib/profile-surface.mjs'
+import {
+  checkDerivedSurfaceCopies,
+  checkSurfaceBudget,
+  readSurfaceFigures,
+  syncDerivedSurfaceCopies,
+  validateBuildSurface,
+} from './lib/surface.mjs'
+import { collectProfileSurface, toolBytes, validateProfileBytes } from './lib/profile-surface.mjs'
+import { surfaceFigureProblems } from './check-docs.mjs'
 import { parseArgs, runMain } from './lib/cli.mjs'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const USAGE = `usage: node scripts/surface-baseline.mjs [--root <dir>] [--json]
+const USAGE = `usage: node scripts/surface-baseline.mjs [--sync] [--root <dir>] [--json]
 
-  --root   repository root to check (default: this package)
+  --root   repository root to check or sync (default: this package)
+  --sync   regenerate the marked prose figure blocks from the stored baseline
+           figures only; never edits the baseline or invents a dated decision
   --json   print the report as JSON
   --help   print this text
+
+The stored figures in ${SURFACE_BASELINE_FILE} are the one source for the
+advertised surface: the #163 profile counts, the #164 profile byte ladder and the
+all-on build figure (build.tools, build.bytes, build.mountedTools). After a
+mission authors the baseline entry and its dated decision, run
+npm run surface:sync to propagate those stored figures into the marked prose
+blocks of README.md, README.en.md and docs/reference/surface-budget.md. The
+surface:check gate verifies the live measurement, the baseline, every derived
+block and every scanned prose figure, naming the file, expected and actual value
+when a copy disagrees.
 
 Growth is refused by default. To grow a count, update ${SURFACE_BASELINE_FILE}
 with a decision that names an existing docs/adr/ ADR, deletions that are no
@@ -159,12 +178,23 @@ export function liveSurface(root = PACKAGE_ROOT, surface = liveToolSurface()) {
     patches[file] = parseCordisPatch(fs.readFileSync(patchFile, 'utf8'))
   }
   const patch = mergeCordisPatches(patches)
+  // #340: the all-on build surface is measured here once with the profile ladder:
+  // every registered tool, including the optional capability rows, plus the
+  // default-mounted count that no session profile alone exposes.
+  let buildBytes = 0
+  for (const definition of surface.definitions.values()) buildBytes += toolBytes(definition)
+  const build = {
+    tools: surface.definitions.size,
+    bytes: buildBytes,
+    mountedTools: surface.defaultDefinitions.size,
+  }
   return {
     configKeys: config.count,
     sections: config.sections.length,
     tools: tools.length,
     components: patch.visible.length,
     profiles,
+    build,
     descriptions,
     liveNames: {
       configKeys: config.keys,
@@ -177,9 +207,9 @@ export function liveSurface(root = PACKAGE_ROOT, surface = liveToolSurface()) {
 
 function main(argv) {
   const options = parseArgs(argv, {
-    initial: { root: PACKAGE_ROOT, json: false, help: false },
-    values: { '--root': { key: 'root', parse: path.resolve } },
-    flags: { '--json': 'json', '--help': 'help', '-h': 'help' },
+    initial: { root: PACKAGE_ROOT, json: false, help: false, sync: false },
+    values: { "--root": { key: "root", parse: path.resolve } },
+    flags: { "--json": "json", "--help": "help", "-h": "help", "--sync": "sync" },
   })
   if (options.help) {
     console.log(USAGE)
@@ -190,54 +220,98 @@ function main(argv) {
     console.error(`surface: ${SURFACE_BASELINE_FILE} is missing under ${root}`)
     return 2
   }
+  // #340: sync only propagates stored baseline figures into the marked prose
+  // blocks. The baseline entry and its dated decision stay authored by the
+  // mission that moved the figure; sync never measures, re-pins or writes it.
+  if (options.sync) {
+    const changed = syncDerivedSurfaceCopies(root)
+    if (options.json) {
+      console.log(JSON.stringify({ root, synced: changed }, null, 2))
+      return 0
+    }
+    if (changed.length === 0) console.log(`surface: derived copies already match the stored figures in ${SURFACE_BASELINE_FILE}`)
+    for (const entry of changed) console.log(`surface: synced ${entry.file} (${entry.block}) from ${SURFACE_BASELINE_FILE}`)
+    return 0
+  }
   // #163/#164: measure the shipped entry once and reuse the same surface for
   // the name counts, the description budget and the per-profile byte ladder.
   const surface = liveToolSurface()
   const current = liveSurface(root, surface)
   const result = checkSurfaceBudget({ root, current })
+  let rawBaseline = null
+  let baselineReadError = null
+  try {
+    rawBaseline = readSurfaceFigures(root)
+  } catch (error) {
+    baselineReadError = String(error?.message ?? error)
+  }
   // #164: the per-profile byte baseline over the same shipped surface. Any
   // drift is a finding, so the ladder's savings and any later regrowth are
   // both gated here.
-  let profileEntry = null
-  try {
-    profileEntry = JSON.parse(fs.readFileSync(path.join(root, SURFACE_BASELINE_FILE), 'utf8')).profileBytes
-  } catch (error) {
-    profileEntry = { error: String(error?.message ?? error) }
-  }
+  const profileEntry = rawBaseline ? rawBaseline.profileBytes : { error: baselineReadError ?? "unreadable baseline" }
   const profileCurrent = collectProfileSurface(surface)
   const profileFindings = validateProfileBytes(profileEntry, profileCurrent, {
     exists: (relative) => fs.existsSync(path.join(root, relative)),
   })
   const profileOk = profileFindings.length === 0
+  // #340: the all-on build surface is stored in build.* and must match the live
+  // measurement just like the profile ladder.
+  const buildLive = current.build
+  const buildFindings = validateBuildSurface(rawBaseline?.build, buildLive)
+  const derivedFindings = rawBaseline ? checkDerivedSurfaceCopies(root, rawBaseline) : []
+  // #340: run the same prose-figure scan docs:check uses, so a stale README or
+  // reference figure also fails surface:check with file, actual and expected.
+  let proseProblems = []
+  try {
+    proseProblems = surfaceFigureProblems(root)
+  } catch (error) {
+    proseProblems = [`surface figures: ${String(error?.message ?? error)}`]
+  }
+  const proseFindings = proseProblems.map((problem) => ({ code: "surface-prose-figure", level: "error", message: problem }))
+  const allFindings = [...result.findings, ...profileFindings, ...buildFindings, ...derivedFindings, ...proseFindings]
+  const ok = result.ok && profileOk && buildFindings.length === 0 && derivedFindings.length === 0 && proseFindings.length === 0
   if (options.json) {
-    console.log(JSON.stringify({ root, current, ...result, profileBytes: { current: profileCurrent, findings: profileFindings } }, null, 2))
-    return result.ok && profileOk ? 0 : 1
+    console.log(JSON.stringify({
+      root,
+      current,
+      ...result,
+      ok,
+      profileBytes: { current: profileCurrent, findings: profileFindings },
+      build: { live: buildLive, findings: buildFindings },
+      derivedCopies: { findings: derivedFindings },
+      proseFigures: { findings: proseFindings },
+    }, null, 2))
+    return ok ? 0 : 1
   }
   console.log(`surface: ${surfaceLine(current)}`)
-  console.log(`surface: components: ${current.components} visible (${current.liveNames.components.join(', ')})`)
+  console.log(`surface: components: ${current.components} visible (${current.liveNames.components.join(", ")})`)
   const nameProfileLine = SURFACE_PROFILES.map(
     (profile) => `${profile} ${current.profiles[profile].tools} tools / ${current.profiles[profile].inputBytes} B input schema`,
-  ).join(' · ')
+  ).join(" · ")
   console.log(`surface: profiles: ${nameProfileLine}`)
   const byteProfileLine = Object.entries(profileCurrent)
     .map(([profile, value]) => `${profile} ${value.bytes} B/${value.tools}`)
-    .join(' · ')
+    .join(" · ")
   console.log(`surface: profile bytes: ${byteProfileLine}`)
+  console.log(`surface: build: ${buildLive.bytes} B / ${buildLive.tools} tools (${buildLive.mountedTools} default mounted)`)
   const longest = [...current.descriptions].sort((left, right) => right.length - left.length)[0]
   console.log(
-    `surface: descriptions: ${current.descriptions.length} tools, longest ${longest ? `${longest.length} chars (${longest.name})` : '0 chars'} · budget ${TOOL_DESCRIPTION_BUDGET}`,
+    `surface: descriptions: ${current.descriptions.length} tools, longest ${longest ? `${longest.length} chars (${longest.name})` : "0 chars"} · budget ${TOOL_DESCRIPTION_BUDGET}`,
   )
   if (result.baseline) console.log(`surface: baseline ${result.baseline.date} (${SURFACE_BASELINE_FILE})`)
   if (result.classification) {
-    const configRows = result.classification.entries.filter((entry) => entry.kind === 'config').length
-    const toolRows = result.classification.entries.filter((entry) => entry.kind === 'tools').length
+    const configRows = result.classification.entries.filter((entry) => entry.kind === "config").length
+    const toolRows = result.classification.entries.filter((entry) => entry.kind === "tools").length
     console.log(`surface: classified ${configRows} config keys and ${toolRows} tools (${SURFACE_CLASSIFICATION_FILE})`)
   }
   for (const finding of result.findings) console.log(`surface: ${finding.level} [${finding.code}] ${finding.message}`)
   for (const finding of profileFindings) console.log(`surface: ${finding.level} [${finding.code}] ${finding.message}`)
-  if (result.ok && profileOk) console.log('surface: ok — counts match the committed baseline and every entry is classified')
-  else console.log(`surface: ${result.findings.length + profileFindings.length} problem(s); growth needs an ADR or a matching deletion`)
-  return result.ok && profileOk ? 0 : 1
+  for (const finding of buildFindings) console.log(`surface: ${finding.level} [${finding.code}] ${finding.message}`)
+  for (const finding of derivedFindings) console.log(`surface: ${finding.level} [${finding.code}] ${finding.message}`)
+  for (const finding of proseFindings) console.log(`surface: ${finding.level} [${finding.code}] ${finding.message}`)
+  if (ok) console.log("surface: ok — counts match the committed baseline, the stored figures and their derived copies")
+  else console.log(`surface: ${allFindings.length} problem(s); growth needs an ADR or a matching deletion, and derived copies need npm run surface:sync`)
+  return ok ? 0 : 1
 }
 
 await runMain(import.meta.url, () => main(process.argv.slice(2)), { errorPrefix: 'surface', usage: USAGE })

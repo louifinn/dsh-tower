@@ -15,9 +15,68 @@ import { apply as applyReviewer } from '../reviewer.js'
 import { apply as applyWorker } from '../worker.js'
 import { DENY_OWNER_TOOLS } from '../domain/generated/deny-surface.js'
 import { loadShippedToolSurface } from '../scripts/lib/tool-surface.mjs'
+import { formatSurfaceFigure, readSurfaceFigures } from '../scripts/lib/surface.mjs'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+// #340: fixture needles and expected-error lists are derived from the stored
+// baseline at run time, never copied by hand. The independent live measurement
+// still runs inside surfaceFigureProblems and is what rejects a wrong figure.
+function liveSurfaceByteValues(raw) {
+  const values = new Set([raw.build.bytes])
+  for (const entry of Object.values(raw.profiles ?? {})) values.add(entry.inputBytes.value)
+  for (const entry of Object.values(raw.profileBytes?.profiles ?? {})) values.add(entry.bytes)
+  return [...values].sort((left, right) => left - right)
+}
+
+function liveSurfaceToolValues(raw) {
+  const values = new Set([raw.build.mountedTools, raw.build.tools, raw.surfaces.tools.value])
+  for (const entry of Object.values(raw.profiles ?? {})) values.add(entry.tools.value)
+  for (const entry of Object.values(raw.profileBytes?.profiles ?? {})) values.add(entry.tools)
+  return [...values].sort((left, right) => left - right)
+}
+
+function inventedBytes(raw) {
+  return Math.max(...liveSurfaceByteValues(raw)) + 100000
+}
+
+function inventedTools(raw) {
+  const values = liveSurfaceToolValues(raw)
+  let candidate = Math.max(...values) + 1
+  while (values.includes(candidate)) candidate += 1
+  return candidate
+}
+
+function recordedStructuredToolValues(raw) {
+  const values = new Set()
+  const add = (value) => { if (Number.isInteger(value)) values.add(value) }
+  for (const entry of Object.values(raw.surfaces ?? {})) {
+    add(entry.seed)
+    add(entry.value)
+    for (const decision of entry.decisions ?? []) {
+      add(decision.from)
+      add(decision.to)
+    }
+  }
+  for (const entry of Object.values(raw.profiles ?? {})) {
+    add(entry.tools?.seed)
+    add(entry.tools?.value)
+    for (const decision of entry.tools?.decisions ?? []) {
+      add(decision.from)
+      add(decision.to)
+    }
+  }
+  for (const entry of Object.values(raw.profileBytes?.profiles ?? {})) add(entry.tools)
+  return values
+}
+
+function unrecordedTool(raw) {
+  const recorded = recordedStructuredToolValues(raw)
+  let candidate = Math.max(...recorded) + 70
+  while (recorded.has(candidate)) candidate += 1
+  return candidate
+}
 
 /** Copy the checkout (without .git or dependencies) so a test may tamper with it. */
 function copyRepo(t) {
@@ -546,64 +605,88 @@ test('#191: worker/reviewer protocols and both briefings state the no-ask limita
   }
 })
 
-// #223: prose surface figures are checked against scripts/surface-baseline.json
+// #223/#340: prose surface figures are checked against scripts/surface-baseline.json
 // and the live measurement, not against the last release. Each failure names the
 // file, the line, the found figure and the expected value, so a stale page is
-// fixable without re-running a measurement.
-test('#223: the prose surface-figure gate is green on the shipped tree', () => {
+// fixable without re-running a measurement. Fixture needles and tampered values
+// are derived from the baseline at run time; no test carries a hand-maintained
+// copy of the byte list.
+test("#223: the prose surface-figure gate is green on the shipped tree", () => {
   assert.deepEqual(surfaceFigureProblems(repoRoot), [])
 })
 
-test('#223: a changed tool total in the surface ladder fails with file, line and expected value', (t) => {
+test("#223: a changed tool total in the surface ladder fails with file, line and expected value", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'reference', 'surface-budget.md')
-  const text = fs.readFileSync(page, 'utf8')
-  assert.ok(text.includes('**42,058 B / 23 tools**'))
-  fs.writeFileSync(page, text.replace('**42,058 B / 23 tools**', '**39,227 B / 24 tools**'))
+  const page = path.join(copy, "docs", "reference", "surface-budget.md")
+  const text = fs.readFileSync(page, "utf8")
+  const expectedBytes = formatSurfaceFigure(raw.build.bytes)
+  const expectedTools = raw.build.tools
+  const needle = `**${expectedBytes} B / ${expectedTools} tools**`
+  assert.ok(text.includes(needle), "the build paragraph carries the stored build figure")
+  const wrongBytes = formatSurfaceFigure(inventedBytes(raw))
+  const wrongTools = inventedTools(raw)
+  fs.writeFileSync(page, text.replace(needle, `**${wrongBytes} B / ${wrongTools} tools**`))
   const problems = surfaceFigureProblems(copy)
+  const expectedToolsList = liveSurfaceToolValues(raw).join(", ")
   assert.ok(
-    problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: unrecognised surface figure 24 tools: /.test(problem)
-      && problem.includes('18, 23')),
-    problems.join('\n'),
+    problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: unrecognised surface figure /.test(problem)
+      && problem.includes(`unrecognised surface figure ${wrongTools} tools: `)
+      && problem.includes(`expected one of ${expectedToolsList}`)),
+    problems.join("\n"),
   )
 })
 
-test('#223: a changed Chinese tool total fails with file, line and expected value', (t) => {
+test("#223: a changed Chinese tool total fails with file, line and expected value", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'zh', 'README.md')
-  const text = fs.readFileSync(page, 'utf8')
-  assert.ok(text.includes('本构建最多 23 个工具'))
-  fs.writeFileSync(page, text.replace('本构建最多 23 个工具', '本构建最多 21 个工具'))
+  const page = path.join(copy, "docs", "zh", "README.md")
+  const text = fs.readFileSync(page, "utf8")
+  const total = raw.surfaces.tools.value
+  const needle = `本构建最多 ${total} 个工具`
+  assert.ok(text.includes(needle), "the zh README states the stored build total")
+  const wrong = inventedTools(raw)
+  fs.writeFileSync(page, text.replace(needle, `本构建最多 ${wrong} 个工具`))
   const problems = surfaceFigureProblems(copy)
+  const expectedToolsList = liveSurfaceToolValues(raw).join(", ")
   assert.ok(
-    problems.some((problem) => /^docs\/zh\/README\.md:\d+: unrecognised surface figure 21 个工具: /.test(problem)
-      && problem.includes('18, 23')),
-    problems.join('\n'),
+    problems.some((problem) => /^docs\/zh\/README\.md:\d+: unrecognised surface figure /.test(problem)
+      && problem.includes(`unrecognised surface figure ${wrong} 个工具: `)
+      && problem.includes(`expected one of ${expectedToolsList}`)),
+    problems.join("\n"),
   )
 })
 
-test('#223: a labeled byte figure must match its own subject, and the message carries both numbers', (t) => {
+test("#223: a labeled byte figure must match its own subject, and the message carries both numbers", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'reference', 'surface-budget.md')
-  const text = fs.readFileSync(page, 'utf8')
-  const needle = '`preset:worker` **18,714 B / 6 tools**'
-  assert.ok(text.includes(needle))
-  fs.writeFileSync(page, text.replace(needle, '`preset:worker` **16,011 B / 6 tools**'))
+  const page = path.join(copy, "docs", "reference", "surface-budget.md")
+  const text = fs.readFileSync(page, "utf8")
+  const worker = raw.profileBytes.profiles["preset:worker"]
+  const expected = formatSurfaceFigure(worker.bytes)
+  const wrong = formatSurfaceFigure(inventedBytes(raw))
+  const needle = `\`preset:worker\` **${expected} B / ${worker.tools} tools**`
+  assert.ok(text.includes(needle), "the presets paragraph carries the stored worker bytes")
+  fs.writeFileSync(page, text.replace(needle, `\`preset:worker\` **${wrong} B / ${worker.tools} tools**`))
   const problems = surfaceFigureProblems(copy)
   assert.ok(
-    problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: 16,011 B does not match preset:worker \(expected 18714\)/.test(problem)),
-    problems.join('\n'),
+    problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: /.test(problem)
+      && problem.includes(`${wrong} B does not match preset:worker (expected ${worker.bytes})`)),
+    problems.join("\n"),
   )
 })
 
-test('#223: a brand-new unmatched byte claim fails closed', (t) => {
+test("#223: a brand-new unmatched byte claim fails closed", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
-  fs.writeFileSync(page, '# Surface notes\n\nThe all-on build advertises 24,999 B in this draft.\n')
+  const page = path.join(copy, "docs", "reference", "surface-notes.md")
+  const invented = formatSurfaceFigure(inventedBytes(raw))
+  fs.writeFileSync(page, `# Surface notes\n\nThe all-on build advertises ${invented} B in this draft.\n`)
   const problems = surfaceFigureProblems(copy)
   assert.ok(
-    problems.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: unrecognised surface figure 24,999 B: /.test(problem)),
-    problems.join('\n'),
+    problems.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: unrecognised surface figure /.test(problem)
+      && problem.includes(`unrecognised surface figure ${invented} B: `)),
+    problems.join("\n"),
   )
 })
 
@@ -611,101 +694,120 @@ test('#223: a brand-new unmatched byte claim fails closed', (t) => {
 // a hole a page could walk through: this is that hole closed, on a page the scan
 // had never before seen. Both message shapes are pinned — an unlabelled claim
 // must list the live values, a labelled one must name the subject and its value.
-test('#223: a brand-new "input bytes" claim fails closed too', (t) => {
+test("#223: a brand-new \"input bytes\" claim fails closed too", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
-  fs.writeFileSync(page, '# Surface notes\n\nThe all-on build advertises 24,999 input bytes in this draft.\n')
+  const page = path.join(copy, "docs", "reference", "surface-notes.md")
+  const invented = formatSurfaceFigure(inventedBytes(raw))
+  const expectedBytesList = liveSurfaceByteValues(raw).join(", ")
+  fs.writeFileSync(page, `# Surface notes\n\nThe all-on build advertises ${invented} input bytes in this draft.\n`)
   const problems = surfaceFigureProblems(copy)
   assert.ok(
-    problems.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: unrecognised surface figure 24,999 input bytes: /.test(problem)
-      && problem.includes('expected one of 846, 2842, 8903, 10839, 16764, 17529, 18714, 26406, 31214, 42058')),
-    problems.join('\n'),
+    problems.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: unrecognised surface figure /.test(problem)
+      && problem.includes(`unrecognised surface figure ${invented} input bytes: `)
+      && problem.includes(`expected one of ${expectedBytesList}`)),
+    problems.join("\n"),
   )
-  fs.writeFileSync(page, '# Surface notes\n\nThe tower profile advertises 24,999 input bytes in this draft.\n')
+  const towerBytes = raw.profiles.tower.inputBytes.value
+  fs.writeFileSync(page, `# Surface notes\n\nThe tower profile advertises ${invented} input bytes in this draft.\n`)
   const labelled = surfaceFigureProblems(copy)
   assert.ok(
-    labelled.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: 24,999 input bytes does not match profiles\.tower \(expected 26406\)/.test(problem)),
-    labelled.join('\n'),
+    labelled.some((problem) => /^docs\/reference\/surface-notes\.md:\d+: /.test(problem)
+      && problem.includes(`${invented} input bytes does not match profiles.tower (expected ${towerBytes})`)),
+    labelled.join("\n"),
   )
 })
 
 // A verb-first tool count ("mounts 18") carries no `tools` noun at all; before
 // this it was invisible to the scan even though it is the clearest way a page
 // states the default profile's size.
-test('#223: an invented "mounts N" tool count fails closed', (t) => {
+test("#223: an invented \"mounts N\" tool count fails closed", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
-  fs.writeFileSync(page, '# Surface notes\n\nThe default profile mounts 24 in this draft.\n')
+  const page = path.join(copy, "docs", "reference", "surface-notes.md")
+  const wrong = inventedTools(raw)
+  const expectedToolsList = liveSurfaceToolValues(raw).join(", ")
+  fs.writeFileSync(page, `# Surface notes\n\nThe default profile mounts ${wrong} in this draft.\n`)
   const problems = surfaceFigureProblems(copy)
   assert.ok(
-    problems.some((problem) => problem === 'docs/reference/surface-notes.md:3: unrecognised surface figure mounts 24: not a live surface value (expected one of 1, 2, 5, 6, 15, 18, 23); fix it, or add "<!-- tower-surface-history YYYY-MM-DD: reason -->" above it if it records history'),
-    problems.join('\n'),
+    problems.some((problem) => problem === `docs/reference/surface-notes.md:3: unrecognised surface figure mounts ${wrong}: not a live surface value (expected one of ${expectedToolsList}); fix it, or add \"<!-- tower-surface-history YYYY-MM-DD: reason -->\" above it if it records history`),
+    problems.join("\n"),
   )
 })
 
 // R208: `mounts?` accepted only the -s form, so the page's own "shipped profile
 // mounted 16" was invisible while the closing section claimed every inflection
 // was read. The tamper is the inflected spelling, not the -s one.
-test('#223: an invented "mounted N" tool count fails closed', (t) => {
+test("#223: an invented \"mounted N\" tool count fails closed", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
-  fs.writeFileSync(page, '# Surface notes\n\nThe shipped profile mounted 24 of the 21 at that point.\n')
+  const page = path.join(copy, "docs", "reference", "surface-notes.md")
+  const wrong = inventedTools(raw)
+  const expectedToolsList = liveSurfaceToolValues(raw).join(", ")
+  fs.writeFileSync(page, `# Surface notes\n\nThe shipped profile mounted ${wrong} of the 21 at that point.\n`)
   const problems = surfaceFigureProblems(copy)
   assert.ok(
-    problems.some((problem) => problem === 'docs/reference/surface-notes.md:3: unrecognised surface figure mounted 24: not a live surface value (expected one of 1, 2, 5, 6, 15, 18, 23); fix it, or add "<!-- tower-surface-history YYYY-MM-DD: reason -->" above it if it records history'),
-    problems.join('\n'),
+    problems.some((problem) => problem === `docs/reference/surface-notes.md:3: unrecognised surface figure mounted ${wrong}: not a live surface value (expected one of ${expectedToolsList}); fix it, or add \"<!-- tower-surface-history YYYY-MM-DD: reason -->\" above it if it records history`),
+    problems.join("\n"),
   )
 })
 
 // The claim on the page and the lexer must agree, or the page documents a
 // promise the gate does not keep: every verb inflection the page lists is
 // written here and must produce a figure.
-test('#223: every verb-first inflection the closing section names is actually read', (t) => {
+test("#223: every verb-first inflection the closing section names is actually read", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
-  const budget = fs.readFileSync(path.join(copy, 'docs', 'reference', 'surface-budget.md'), 'utf8')
-  const forms = ['mounts', 'mounted', 'mounting', 'registers', 'registered', 'registering', 'advertises', 'advertised', 'advertising']
+  const page = path.join(copy, "docs", "reference", "surface-notes.md")
+  const budget = fs.readFileSync(path.join(copy, "docs", "reference", "surface-budget.md"), "utf8")
+  const wrong = inventedTools(raw)
+  const forms = ["mounts", "mounted", "mounting", "registers", "registered", "registering", "advertises", "advertised", "advertising"]
   for (const form of forms) {
     assert.ok(
       budget.includes(`\`${form} N\``),
       `docs/reference/surface-budget.md must list \`${form} N\` among the scanned spellings`,
     )
-    fs.writeFileSync(page, `# Surface notes\n\nThe default profile ${form} 24 in this draft.\n`)
+    fs.writeFileSync(page, `# Surface notes\n\nThe default profile ${form} ${wrong} in this draft.\n`)
     const problems = surfaceFigureProblems(copy)
     assert.ok(
-      problems.some((problem) => new RegExp(`^docs/reference/surface-notes\\.md:3: unrecognised surface figure ${form} 24: `).test(problem)),
-      `${form} 24 was not read as a tool figure:\n${problems.join('\n')}`,
+      problems.some((problem) => problem.startsWith(`docs/reference/surface-notes.md:3: unrecognised surface figure ${form} ${wrong}: `)),
+      `${form} ${wrong} was not read as a tool figure:\n${problems.join("\n")}`,
     )
   }
 })
 
 // P2-2's hazard: a mounted count the baseline does not record cannot hide in a
-// history block. 30 is not recorded anywhere (the baseline records few values and
-// build totals, and #224 moved the live section count to 17), so it must fail there.
-test('#223: a historical mounted count the baseline does not record is refused', (t) => {
+// history block. A count above every recorded tool value is not in the baseline,
+// so it must fail there.
+test("#223: a historical mounted count the baseline does not record is refused", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
+  const page = path.join(copy, "docs", "reference", "surface-notes.md")
+  const invented = unrecordedTool(raw)
   fs.writeFileSync(
     page,
-    '# Surface notes\n\n<!-- tower-surface-history 2026-11-21: #201 added `tower_wait` -->\n\nThe shipped profile mounted 30 at that point.\n',
+    `# Surface notes\n\n<!-- tower-surface-history 2026-11-21: #201 added \`tower_wait\` -->\n\nThe shipped profile mounted ${invented} at that point.\n`,
   )
   const problems = surfaceFigureProblems(copy)
   assert.ok(
-    problems.some((problem) => /^docs\/reference\/surface-notes\.md:5: mounted 30 is neither a live surface figure nor recorded in scripts\/surface-baseline\.json; a history marker cannot protect an invented value/.test(problem)),
-    problems.join('\n'),
+    problems.some((problem) => /^docs\/reference\/surface-notes\.md:5: /.test(problem)
+      && problem.includes(`mounted ${invented} is neither a live surface figure nor recorded in scripts/surface-baseline.json; a history marker cannot protect an invented value`)),
+    problems.join("\n"),
   )
 })
 
 // The other half of the same rule: the live spelling must stay readable, so a
 // page that states the current value passes without a marker.
-test('#223: the live verb-first and "input bytes" spellings pass without a marker', (t) => {
+test("#223: the live verb-first and \"input bytes\" spellings pass without a marker", (t) => {
+  const raw = readSurfaceFigures(repoRoot)
   const copy = copyRepo(t)
-  const page = path.join(copy, 'docs', 'reference', 'surface-notes.md')
+  const page = path.join(copy, "docs", "reference", "surface-notes.md")
+  const f = formatSurfaceFigure
   fs.writeFileSync(
     page,
-    '# Surface notes\n\nThe default profile mounts 18 and the all-on schema advertises 42,058 bytes.\nThe tower profile advertises 15 tools / 26,406 input bytes.\n',
+    `# Surface notes\n\nThe default profile mounts ${raw.build.mountedTools} and the all-on schema advertises ${f(raw.build.bytes)} bytes.\nThe tower profile advertises ${raw.profiles.tower.tools.value} tools / ${f(raw.profiles.tower.inputBytes.value)} input bytes.\n`,
   )
-  fs.writeFileSync(path.join(copy, 'docs', 'zh', 'reference', 'surface-notes.md'), '# 表面笔记\n\n默认 profile 挂载 18 个工具。\n')
+  fs.writeFileSync(path.join(copy, "docs", "zh", "reference", "surface-notes.md"), `# 表面笔记\n\n默认 profile 挂载 ${raw.build.mountedTools} 个工具。\n`)
   assert.deepEqual(surfaceFigureProblems(copy), [])
 })
 

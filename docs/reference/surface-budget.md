@@ -205,6 +205,7 @@ every tool with a step-time `when` condition and subtracts the orchestration
 schemas until the session enters a rung; the admitted set is frozen for the
 step, so a hidden tool resolves exactly like a missing one. The ladder is:
 
+<!-- tower-surface-sync:start surface-budget-ladder -->
 - `off` — Tower mode off: `tower_mode` only, **846 B / 1 tool**.
 - `idle` — mode on, no state for the repository: adds `tower_init`,
   **2,842 B / 2 tools**.
@@ -212,17 +213,21 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
   15 tools** (the 18 default registered tools minus the #163 role-owned
   `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role
   session never sees).
+<!-- tower-surface-sync:end surface-budget-ladder -->
 
+<!-- tower-surface-sync:start surface-budget-build -->
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
 **42,058 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
+<!-- tower-surface-sync:end surface-budget-build -->
 
 Entering Tower mode and creating state are the only two transitions, so a
 mode-off session stops paying for 14 of the 15 host-admitted schemas and a
 mode-on session pays a prefix that stays stable for its lifetime (the
 arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
 
+<!-- tower-surface-sync:start surface-budget-presets -->
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
 is the contract, and a role is admitted by both conditions when it also owns a
 role-gated tool. Measured over the tower tools each preset advertises:
@@ -232,6 +237,7 @@ non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
 `host/tool-profiles.js` re-exports for the role predicates and the preset
 modules import directly — one table, not a copy per consumer.
+<!-- tower-surface-sync:end surface-budget-presets -->
 
 #221 adds the review note channel without adding a tool: `tower_review` gains
 an optional `notes` array (at most 10 short strings, and a note never carries a
@@ -280,21 +286,26 @@ re-measured: `tower` 15 tools / 26,395 B, `worker` 6 / 16,753 B, `host:active`
 `tower_mission` and stays 6 / 7,864 B. The all-on build surface reaches 41,033 B.
 No tool count moves.
 
+<!-- tower-surface-sync:start surface-budget-exposure-gate -->
 `scripts/surface-baseline.json` carries these as a top-level `profileBytes`
 block, measured as the UTF-8 bytes of the advertised `name`, `description` and
 `parameters` fields in fixed key order, over the surface each profile actually
-sees: the host ladder over the default host-admitted session surface (the 18
-default registered tools minus the #163/#202 role tools), the presets over
+sees: the host ladder over the default host-admitted session surface (the
+the 18 default registered tools minus the #163/#202 role tools), the presets over
 their allow-lists intersected with the mounted surface, all from the same
 shipped-surface load `surface:check` already uses, and printed as the
-`surface: profile bytes:` line. The all-on build surface is not a profile and
-is not measured here. Any drift needs a dated decision in the same block;
-growth additionally needs one that names an existing ADR under `docs/adr/`
-(`profile-bytes-growth`). `tests/exposure.test.mjs` also enforces that every
-registered tool has a phase row ("no implicit all"), that every legal mission
-transition's driving tool is exposed to the profile that owns it, and that the
-host ladder stays on the default host-admitted surface (15 tools / 31,214 B)
-rather than the 23-tool build surface (review R103).
+`surface: profile bytes:` line. The all-on build surface and the default-mounted
+count are stored top-level under `build` (`tools`, `bytes`, `mountedTools`) and
+validated against the same live measurement; they are build-surface facts, not
+session profiles. Any drift needs a dated decision in the `profileBytes` block
+(or an updated `build` entry when the build figure moves); growth additionally
+needs one that names an existing ADR under `docs/adr/` (`profile-bytes-growth`).
+`tests/exposure.test.mjs` also enforces that every registered tool has a phase
+row ("no implicit all"), that every legal mission transition's driving tool is
+exposed to the profile that owns it, and that the host ladder stays on the
+default host-admitted surface (15 tools / 31,214 B) rather than the 23-tool build
+surface (review R103).
+<!-- tower-surface-sync:end surface-budget-exposure-gate -->
 
 #121 also shrank the config surface: the seven capability `tools.expose*` keys
 and `dev.hotReload` became component rows, so config keys went 64 → 56 and
@@ -518,7 +529,31 @@ This is a measurement and a brake, not a cleanup epic. The numbers report the
 surface; they do not decide which key is bad.
 
 Enforced by: `scripts/surface-baseline.mjs` and `domain/surface.js`; tests in
-`tests/surface.test.mjs`; gate: `npm run surface:check`.
+`tests/surface.test.mjs`; gates: `npm run surface:check` and, for the component
+axis, `npm run docs:check:components`.
+
+## One stored source and `surface:sync` (#340)
+
+`scripts/surface-baseline.json` is the only stored copy of the advertised surface
+figures: the four counts under `surfaces`, the #163 name/byte profiles under
+`profiles`, the #164 byte ladder under `profileBytes`, and the all-on build facts
+under `build` (`tools`, `bytes`, `mountedTools`, plus the date of the entry).
+Tests read their expected values from it at run time and still measure the live
+surface independently; they no longer carry their own byte list. The paragraphs
+in this page, [README.md](../../README.md) and [README.en.md](../../README.en.md)
+that quote live figures sit between `tower-surface-sync:start <id>` and
+`tower-surface-sync:end <id>` markers (HTML comments) and are generated from the
+stored figures. Do not hand-edit a figure inside those markers: change the
+baseline through the normal dated decision first, then run `npm run surface:sync`
+to propagate the stored figures into every marked paragraph. Sync only rewrites
+prose from the stored values; it never edits the baseline, measures a new value
+or invents a dated decision. The mission that moves a figure still authors the
+baseline entry and its dated decision, including a re-pinned `build` entry when
+the build figure moves. `npm run surface:check` fails on any marked paragraph or
+any other scanned prose figure that disagrees with the stored figures or the live
+measurement, naming the file, line, expected and actual value. The same stored
+figures are validated against the live measurement, so a stale `build` or
+`profileBytes` entry is a gate finding even before the docs are synced.
 
 The prose in this page is checked too: `npm run docs:check` (through
 `scripts/check-docs.mjs`) rescans every current-facing markdown page — the
@@ -528,8 +563,10 @@ READMEs, CONTRIBUTING, COMPATIBILITY, GLOSSARY, PRINCIPLES, SECURITY, the
 tool totals and input-schema byte counts those pages write, and fails on a figure
 it cannot account for against
 [`scripts/surface-baseline.json`](../../scripts/surface-baseline.json) plus the
-live default-profile and all-rows-on counts.
+live default-profile and all-rows-on counts. `npm run surface:check` runs the same
+scan, so a stale README or reference figure is red at both gates.
 
+<!-- tower-surface-sync:start surface-budget-scanned-spelling -->
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
 separator, then `B`, `input bytes` or `bytes` (`42,058 B`, `26,406 input bytes`,
@@ -542,6 +579,7 @@ anything else — a page that means something else by them fails and is reworded
 which is the safe direction. Numbers that only look like a figure are not figures
 and stay unscanned: `45 tool error codes`, `45 个工具错误码`, `21 个工具形别名`,
 `28/28`, and a bare Chinese `N 个` with no 工具 after it (`21 个之中`).
+<!-- tower-surface-sync:end surface-budget-scanned-spelling -->
 
 Two forms are deliberately outside the gate. `docs/adr/**` records what a
 decision measured at the time and is never re-measured, so the ADRs' own
@@ -553,12 +591,11 @@ measurement stays readable only behind a dated
 recorded in the baseline; a fenced sample of tool output needs
 `<!-- tower-surface-sample: reason -->`.
 
-One count is measured live but never charted: **how many tools the default
-profile mounts**. `scripts/surface-baseline.json` ladders per-profile and build
-totals, not that number. A live mounted count is therefore checked against the
-live measurement, while a historical one can only be accepted because the same
-number appears somewhere on a recorded ladder — a coincidence, not a check of
-the mounted count. The page therefore writes no historical mounted count as a
-figure. Where the count matters, the derivation is written instead (`mounted all
-of the 21 except those five rows`), and the one live figure (`mounts 18`) is
-checked like any other.
+<!-- tower-surface-sync:start surface-budget-mounted-count -->
+One count is recorded alongside the build surface: **how many tools the default
+profile mounts**. `scripts/surface-baseline.json` stores it as `build.mountedTools`
+and `npm run surface:check` compares it with the live measurement, so the one live
+figure (`mounts 18`) is checked like any other. Where the count
+matters, the derivation is also written out (`mounted all of the 21 except those
+five rows`), which is why the prose repeats it instead of hiding it.
+<!-- tower-surface-sync:end surface-budget-mounted-count -->

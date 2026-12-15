@@ -131,6 +131,7 @@
     "audit:issues": "node scripts/issue-audit.mjs",
     "audit:regressions": "node scripts/regression-audit.mjs",
     "surface:check": "node scripts/surface-baseline.mjs",
+    "surface:sync": "node scripts/surface-baseline.mjs --sync",
     "deny:generate": "node scripts/generate-deny-surface.mjs",
     "deny:check": "node scripts/generate-deny-surface.mjs --check",
     "support:check": "node scripts/check-support.mjs",

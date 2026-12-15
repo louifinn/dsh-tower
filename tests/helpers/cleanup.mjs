@@ -2,7 +2,8 @@
 //
 // `fs.rmSync(root, { recursive: true, force: true })` is not deterministic on
 // Windows: Defender, the search indexer, or a Git child that has just exited can
-// still hold a handle inside the tree, and the delete fails with EPERM/EBUSY.
+// still hold a handle inside the tree, and the delete fails with EPERM/EBUSY or
+// ENOTEMPTY while that child still holds a handle inside a just-emptied tree.
 // Linux unlinks open files without complaint, which is why CI never saw it.
 //
 // This module removes a test tree with bounded backoff, and after the first
@@ -12,7 +13,8 @@
 // directory, so a typo cannot remove a checkout.
 //
 // `remove`, `rename` and `sleep` are injectable so the retry and quarantine
-// paths can be seeded on every OS (tests/cleanup.test.mjs); callers omit them.
+// paths can be seeded on every OS (tests/cleanup.test.mjs and
+// tests/cleanup-helper.test.mjs); callers omit them.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -39,7 +41,10 @@ try {
 // just-killed discovery child still held its temp tree (#F170). 60 attempts with
 // the same 500 ms cap keeps a real leak loud after roughly half a minute.
 export const CLEANUP_ATTEMPTS = 60
-export const TRANSIENT_CLEANUP_ERRORS = new Set(['EPERM', 'EBUSY', 'EACCES'])
+// ENOTEMPTY is the Windows recursive-delete race a just-exited child could raise
+// even though the tree is already logically empty (#341): retry it on the same
+// bounded budget instead of treating it as permanent on attempt 1.
+export const TRANSIENT_CLEANUP_ERRORS = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY'])
 const MAX_DELAY_MS = 500
 
 function sleepSync(ms) {
