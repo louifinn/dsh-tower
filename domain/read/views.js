@@ -517,8 +517,9 @@ export function waitTimeoutLast(observation, revision) {
 }
 
 // #300: waiting for a review verdict (pure projection over one loaded state).
-// A round belongs to the newest reviewer activation when recorded at or after
-// its start; an ended reviewer with no such round is the distinct `died` result.
+// A round belongs to the newest reviewer activation only when it is that
+// reviewer's own round on its recorded reviewCommit (when any), recorded at or
+// after its start; an ended reviewer with no such round is the distinct `died` result.
 const WAIT_VERDICT_TEXT_MAX = 300
 const WAIT_VERDICT_REASON_MAX = 600
 
@@ -539,8 +540,7 @@ function finiteWaitNumber(value) {
 
 /**
  * Bounded verdict of a reached verdict wait (#300): no findings/notes/checks.
- * @param {any} review
- * @returns {import('../../types/index.js').ReviewVerdictWaitSummary}
+ * @param {any} review @returns {import('../../types/index.js').ReviewVerdictWaitSummary}
  */
 export function reviewSummary(review) {
   return {
@@ -558,8 +558,7 @@ export function reviewSummary(review) {
 
 /**
  * Bounded copy of the reviewer roster row a verdict receipt names.
- * @param {any} row
- * @returns {import('../../types/index.js').WaitReviewerSummary}
+ * @param {any} row @returns {import('../../types/index.js').WaitReviewerSummary}
  */
 export function reviewerSummary(row) {
   /** @type {any} */
@@ -575,8 +574,7 @@ export function reviewerSummary(row) {
 
 /**
  * Bounded attempt-ledger record a verdict receipt names.
- * @param {any} attempt
- * @returns {import('../../types/index.js').WaitAttemptSummary | null}
+ * @param {any} attempt @returns {import('../../types/index.js').WaitAttemptSummary | null}
  */
 export function attemptSummary(attempt) {
   if (!attempt || typeof attempt !== 'object') return null
@@ -596,16 +594,14 @@ export function attemptSummary(attempt) {
 
 /**
  * Activation start: the newest of spawnedAt/wokeAt/reservedAt (a wake is a new turn).
- * @param {any} row
- * @returns {number}
+ * @param {any} row @returns {number}
  */
 function reviewerActivationStart(row) {
   const starts = [row?.spawnedAt, row?.wokeAt, row?.reservedAt].map(finiteWaitNumber).filter((value) => value !== null)
   return starts.length > 0 ? Math.max(...starts) : 0
 }
 
-/**
- * Newest reviewer activation for the mission; a vanished remembered row is `missing`.
+/** Newest reviewer activation for the mission; a vanished remembered row is `missing`.
  * @param {any} state @param {string} missionId @param {any} remembered @returns {any}
  */
 function currentReviewer(state, missionId, remembered) {
@@ -625,8 +621,7 @@ function currentReviewer(state, missionId, remembered) {
   return remembered && typeof remembered === 'object' ? { ...remembered, state: 'missing' } : null
 }
 
-/**
- * Attempt ledger records naming this reviewer row, oldest first.
+/** Attempt ledger records naming this reviewer row, oldest first.
  * @param {any} state @param {string} missionId @param {any} row @returns {any[]}
  */
 function reviewerAttempts(state, missionId, row) {
@@ -645,11 +640,14 @@ function reviewerAttempts(state, missionId, row) {
 
 /**
  * Pure one-poll observation for `tower_wait({ missionId, until:"verdict" })`.
- * `verdict`: a mission round recorded at or after the newest reviewer activation
- * started (including before the wait began); `died`: that reviewer has no such
- * round and its roster row is terminal or its attempt ended; `waiting`: still
- * live, or no reviewer spawned yet. `stale` is unconfirmed absence, not an
- * ending. `remembered` lets a reviewer row that vanished mid-wait report `missing`.
+ * `verdict`: a round attributable to the waited-for reviewer activation (R340:
+ * same reviewer name, recorded at/after the activation start, and stamped on the
+ * row's recorded `reviewCommit` when it has one; legacy rows without one fall
+ * back to name + time, and tower break-glass rounds never count). `died`: that
+ * reviewer has no such round and its roster row is terminal or its attempt
+ * ended; `waiting`: still live, or no reviewer spawned yet. `stale` is
+ * unconfirmed absence, not an ending. `remembered` lets a vanished reviewer
+ * row report `missing`.
  * @param {any} state @param {string} missionId @param {any} [remembered]
  * @returns {import('../../types/index.js').WaitVerdictAssessment}
  */
@@ -660,10 +658,18 @@ export function observeVerdictWait(state, missionId, remembered = null) {
     return { state: 'waiting', reviewer: null, activationAt: null, review: null, attempt: null, cause: null, reason: null, lastActivity: null }
   }
   const activationAt = reviewerActivationStart(reviewer)
+  // R340: only the watched reviewer's own round on its recorded tip can answer.
+  const recordedCommit = typeof reviewer.reviewCommit === 'string' && reviewer.reviewCommit.length > 0 ? reviewer.reviewCommit : null
   /** @type {any} */
   let verdict = null
   let verdictAt = Number.NEGATIVE_INFINITY
   for (const review of reviews) {
+    // A tower break-glass round belongs to no reviewer activation.
+    if (review.reviewerRole === 'tower') continue
+    // Identity is the roster row's name; a missing/empty name can never match.
+    if (typeof reviewer.name !== 'string' || reviewer.name.length === 0 || review.reviewer !== reviewer.name) continue
+    // On a stale tip the round is history; legacy rows without a commit fall back to identity + time.
+    if (recordedCommit !== null && review.reviewedCommit !== recordedCommit) continue
     const at = finiteWaitNumber(review.at)
     // A review without a timestamp only belongs to a legacy activation without one.
     if (at === null ? activationAt > 0 : at < activationAt) continue
@@ -714,9 +720,8 @@ export function observeVerdictWait(state, missionId, remembered = null) {
 }
 
 /**
- * Reached detail: mission summary plus the bounded verdict (#300).
- * @param {any} mission @param {import('../../types/index.js').WaitVerdictAssessment} assessment
- * @returns {import('../../types/index.js').WaitVerdictReachedDetail}
+ * Reached detail for the watched activation's own round: mission summary plus bounded verdict (#300/R340).
+ * @param {any} mission @param {import('../../types/index.js').WaitVerdictAssessment} assessment @returns {import('../../types/index.js').WaitVerdictReachedDetail}
  */
 export function verdictReachedDetail(mission, assessment) {
   return { until: 'verdict', mission: missionSummary(mission), verdict: reviewSummary(assessment.review) }
@@ -724,8 +729,7 @@ export function verdictReachedDetail(mission, assessment) {
 
 /**
  * Died detail: reviewer, cause, bounded reason and last activity; attempt when recorded (#300).
- * @param {any} mission @param {import('../../types/index.js').WaitVerdictAssessment} assessment
- * @returns {import('../../types/index.js').WaitVerdictDiedDetail}
+ * @param {any} mission @param {import('../../types/index.js').WaitVerdictAssessment} assessment @returns {import('../../types/index.js').WaitVerdictDiedDetail}
  */
 export function verdictDiedDetail(mission, assessment) {
   /** @type {any} */

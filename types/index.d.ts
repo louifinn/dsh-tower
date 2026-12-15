@@ -593,6 +593,9 @@ export interface WaitVerdictDiedDetail {
 /**
  * #300: one pure poll of the verdict wait. `waiting` is not a tool result:
  * the caller keeps polling until the budget expires and answers `timeout`.
+ * R340: `verdict` is only a round by the watched reviewer's own name, stamped
+ * on the row's recorded `reviewCommit` when it has one and recorded at/after
+ * the activation start; tower break-glass rounds never count.
  */
 export interface WaitVerdictAssessment {
   state: 'waiting' | 'verdict' | 'died'

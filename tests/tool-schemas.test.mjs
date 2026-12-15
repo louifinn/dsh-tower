@@ -928,12 +928,16 @@ test('#279: tower_test reports a zero-executed run as inconclusive, never ok', a
 // #300: the advertised wait contract names the new mode and the distinct died
 // conclusion, and the output schema validates a died receipt without turning a
 // timeout or reached value into one.
-test('#300: tower_wait advertises until:"verdict" and the died conclusion in its output contract', () => {
+test('#300/R340: tower_wait advertises until:"verdict", its attribution rule and the died conclusion in its output contract', () => {
   const wait = ToolInputs.tower_wait
   assert.deepEqual(wait.properties.until.enum, ['settled', 'completed', 'inactive', 'any-change', 'verdict'])
-  assert.match(wait.properties.until.description, /verdict \(missionId target only, rejected for agent\)/)
-  assert.match(wait.properties.until.description, /died when that reviewer ends without a verdict/)
-  assert.match(wait.properties.until.description, /timeout while it is still live/)
+  const until = wait.properties.until.description
+  assert.match(until, /verdict \(missionId target only, rejected for agent\)/)
+  assert.match(until, /newest reviewer activation's own name recorded at or after its activation/)
+  assert.match(until, /recorded reviewCommit when set \(legacy rows without one fall back to name and time\)/)
+  assert.match(until, /other reviewers, stale tips and tower break-glass rounds never satisfy it/)
+  assert.match(until, /died when that reviewer ends without such a round/)
+  assert.match(until, /timeout while it is still live/)
   assert.deepEqual(SCHEMAS.wait.properties.status.enum, ['reached', 'timeout', 'unknown', 'died'])
   assert.equal(SCHEMAS.wait.properties.status.enum.includes('reached'), true)
   const target = { missionId: 'M1' }

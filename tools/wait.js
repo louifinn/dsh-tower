@@ -1,13 +1,15 @@
 // tower_wait (#201): one bounded blocking wait for a mission or roster agent.
 // Returns exactly one conclusion — reached, timeout (with the last bounded
 // observation) or unknown (unreadable target/catalog is not a timeout). #300
-// adds until:"verdict" for a mission only: reached with the round recorded for
-// the newest reviewer activation, died when that reviewer ends without one
-// (bounded evidence), or timeout while it is still live; an agent target is
-// refused with invalid-argument. Never holds the state lock, never writes state
-// or blocks longer than one 500 ms poll; each round re-reads state.json once
-// read-only. #315: failed reads back off 250 ms doubling to a 2 s cap, never
-// past the deadline; an expired deadline answers unknown. A first read of
+// adds until:"verdict" for a mission only: reached with the watched reviewer's
+// own round recorded at/after activation and, when the row has one, on its
+// reviewCommit (R340: other reviewers, stale tips and tower break-glass rounds
+// never count), died when that reviewer ends without one (bounded evidence), or
+// timeout while it is still live; an agent target is refused with
+// invalid-argument. Never holds the state lock, never writes state or blocks
+// longer than one 500 ms poll; each round re-reads state.json once read-only.
+// #315: failed reads back off 250 ms doubling to a 2 s cap, never past the
+// deadline; an expired deadline answers unknown. A first read of
 // not-initialized/ENOENT is terminal at once (attempts:1).
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
@@ -73,7 +75,7 @@ export function registerWaitTool(ctx, deps) {
   define(ctx, {
     name: 'tower_wait',
     description:
-      'Wait for one mission or roster agent: settled (default), completed, inactive, any-change or verdict (missionId only: reached, died or timeout). Returns reached, died, timeout (last observation) or unknown. timeoutMs 1000-600000 (default 30000); never writes state. Details: docs/reference/tools.md.',
+      'Wait on a mission or roster agent: settled (default), completed, inactive, any-change or verdict (missionId only: watched reviewer\'s round, died or timeout). Returns reached, died, timeout (last seen) or unknown. timeoutMs 1000-600000 (default 30000); writes nothing. Docs: docs/reference/tools.md.',
     parameters: WaitInput,
     aliases: { missionId: ['id'] },
     output: output(SCHEMAS.wait),

@@ -1201,3 +1201,164 @@ test('#300 verdict timeout: a live reviewer that never submits times out with th
     removeTemp(root)
   }
 })
+
+
+// #300/R340: after-activation attribution. On da23d0b these cases all reached
+// because only missionId and at >= activationAt were checked; the watched
+// activation now needs its own reviewer identity and reviewed tip.
+test('#300/R340 verdict attribution: only the watched reviewer\'s own round on its recorded commit reaches', () => {
+  const T1 = '1'.repeat(40)
+  const T2 = '2'.repeat(40)
+  const T3 = '3'.repeat(40)
+  const rowA = { name: 'reviewer-a', role: 'reviewer', missionId: 'M1', state: 'retired', agentId: 'agent-a', spawnedAt: 1000, reviewCommit: T1 }
+  const rowB = { name: 'reviewer-b', role: 'reviewer', missionId: 'M1', state: 'active', agentId: 'agent-b', spawnedAt: 2000, reviewCommit: T2 }
+  const round = (overrides = {}) => ({
+    id: 'R1', seq: 1, missionId: 'M1', branch: 'tower/m1', round: 1, status: 'clean', mergeVerdict: 'merge',
+    reviewer: 'reviewer-b', reviewerRole: 'reviewer', reviewedCommit: T2, at: 2500, ...overrides,
+  })
+  const stateWith = (reviews, roster = [rowA, rowB]) => ({
+    missions: [{ id: 'M1', status: 'completed' }], roster, reviews, attempts: [],
+  })
+
+  // (a) Another reviewer posts after B activated: not B's verdict.
+  const otherReviewer = round({ id: 'R-late-a', seq: 9, reviewer: 'reviewer-a', reviewedCommit: T1, at: 2500 })
+  assert.equal(observeVerdictWait(stateWith([otherReviewer]), 'M1').state, 'waiting', 'reviewer-a is not the watched reviewer-b')
+  // ... and when B then ends without its own round, the presence of A's late round does not stop died.
+  const withBEnded = stateWith([otherReviewer], [rowA, { ...rowB, state: 'failed', outcome: 'stopped', outcomeAt: 3000 }])
+  const diedAfterOther = observeVerdictWait(withBEnded, 'M1')
+  assert.equal(diedAfterOther.state, 'died')
+  assert.equal(diedAfterOther.reviewer.name, 'reviewer-b')
+  assert.equal(diedAfterOther.review, null)
+
+  // (b) The watched reviewer posts on a stale tip that differs from its row's reviewCommit: history.
+  assert.equal(
+    observeVerdictWait(stateWith([round({ id: 'R-stale-t1', reviewedCommit: T1, at: 2500 })]), 'M1').state,
+    'waiting',
+    'reviewer-b on T1 is not the awaited verdict for its recorded T2',
+  )
+  assert.equal(
+    observeVerdictWait(stateWith([round({ id: 'R-other-tip', reviewedCommit: T3, at: 2500 })]), 'M1').state,
+    'waiting',
+    'any other tip is not the recorded reviewCommit',
+  )
+  // Same identity and commit but before the activation are still history.
+  assert.equal(
+    observeVerdictWait(stateWith([round({ id: 'R-old-own', at: 1999 })]), 'M1').state,
+    'waiting',
+    'a round before B activated never satisfies B',
+  )
+
+  // (c) The watched reviewer, at/after activation, stamped on the recorded commit: reached.
+  const own = round({ id: 'R-own', seq: 3, at: 2500, reviewedCommit: T2 })
+  const reached = observeVerdictWait(stateWith([otherReviewer, round({ id: 'R-stale', reviewedCommit: T1, at: 2400 }), own]), 'M1')
+  assert.equal(reached.state, 'verdict')
+  assert.equal(reached.review.id, 'R-own')
+  assert.equal(reached.review.reviewer, 'reviewer-b')
+  assert.equal(reached.review.reviewedCommit, T2)
+
+  // Legacy roster row without reviewCommit: identity + activation time is the fallback.
+  const legacy = { ...rowB }
+  delete legacy.reviewCommit
+  assert.equal(observeVerdictWait(stateWith([own], [rowA, legacy]), 'M1').state, 'verdict', 'legacy row has no recorded commit to compare')
+  const emptyCommit = { ...rowB, reviewCommit: '' }
+  assert.equal(observeVerdictWait(stateWith([round({ id: 'R-legacy-t1', reviewedCommit: T1, at: 2500 })], [rowA, emptyCommit]), 'M1').state, 'verdict', 'an empty reviewCommit is not a recorded commit')
+  // The legacy fallback still requires identity and activation time.
+  assert.equal(observeVerdictWait(stateWith([otherReviewer], [rowA, legacy]), 'M1').state, 'waiting', 'legacy fallback never accepts another reviewer')
+  assert.equal(
+    observeVerdictWait(stateWith([round({ id: 'R-legacy-early', at: 1999 })], [rowA, legacy]), 'M1').state,
+    'waiting',
+    'the legacy fallback still requires at >= activationAt',
+  )
+
+  // (d) Tower break-glass rounds never satisfy the reviewer wait, even on the same tip and after activation.
+  const breakGlass = round({
+    id: 'R-break-glass', reviewer: 'tower', reviewerRole: 'tower', reviewedCommit: T2, at: 2500, breakGlassReason: 'operator reviewed directly',
+  })
+  assert.equal(observeVerdictWait(stateWith([breakGlass]), 'M1').state, 'waiting', 'a tower break-glass round is not the watched reviewer activation')
+  const afterTower = observeVerdictWait(stateWith([breakGlass], [rowA, { ...rowB, state: 'failed', outcome: 'crashed', outcomeAt: 3000 }]), 'M1')
+  assert.equal(afterTower.state, 'died')
+  assert.equal(afterTower.reason.includes('reviewer-b'), true)
+  assert.equal(afterTower.review, null)
+})
+
+test('#300/R340 F268-1: a late older-reviewer T1 round never masks reviewer B dying without a T2 verdict', () => {
+  const T1 = '1'.repeat(40)
+  const T2 = '2'.repeat(40)
+  const rowA = { name: 'reviewer-a', role: 'reviewer', missionId: 'M1', state: 'retired', agentId: 'agent-a', spawnedAt: 1000, reservedAt: 1000, reviewCommit: T1 }
+  const rowB = { name: 'reviewer-b', role: 'reviewer', missionId: 'M1', state: 'active', agentId: 'agent-b', spawnedAt: 2000, reservedAt: 2000, reviewCommit: T2 }
+  const roundA1 = {
+    id: 'R1', seq: 1, missionId: 'M1', branch: 'tower/m1', round: 1, status: 'p1-1items', mergeVerdict: 'fix-then-merge',
+    reviewer: 'reviewer-a', reviewerRole: 'reviewer', reviewedCommit: T1, at: 1500,
+  }
+  // Reviewer A's late round is recorded for T1 after B activated for T2.
+  const lateA = { ...roundA1, id: 'R2', seq: 2, round: 2, status: 'clean', mergeVerdict: 'merge', reviewedCommit: T1, at: 2500 }
+  const base = { missions: [{ id: 'M1', status: 'completed' }], roster: [rowA, rowB], reviews: [roundA1, lateA], attempts: [] }
+  const early = observeVerdictWait(base, 'M1')
+  assert.equal(early.state, 'waiting', 'late A round on T1 is not B\'s verdict on T2')
+  assert.equal(early.review, null, 'the late round is not returned as the waited verdict')
+  assert.equal(early.reviewer.name, 'reviewer-b')
+
+  // B ends (crash) without ever submitting a round for T2. The wait must be died, never reached.
+  const ended = {
+    ...base,
+    roster: [rowA, { ...rowB, state: 'failed', outcome: 'crashed before submitting T2', failureReason: 'crashed before submitting T2', outcomeAt: 3000 }],
+    attempts: [
+      {
+        attemptId: 'attempt-b', missionId: 'M1', rosterName: 'reviewer-b', agentId: 'agent-b', state: 'ended',
+        cause: 'crash', startedAt: 2100, endedAt: 3200, at: 3200, lastEvent: 'child activated', message: 'session lost',
+      },
+    ],
+  }
+  const result = observeVerdictWait(ended, 'M1')
+  assert.equal(result.state, 'died', 'B died without a T2 round: the late A round must not turn this into reached')
+  assert.equal(result.review, null)
+  assert.equal(result.reviewer.name, 'reviewer-b')
+  assert.equal(result.cause, 'crash')
+  assert.equal(result.attempt.attemptId, 'attempt-b')
+  assert.match(result.reason, /reviewer reviewer-b ended without submitting a review verdict/)
+  assert.match(result.lastActivity.event, /child activated/)
+  assert.equal(result.lastActivity.at, 3200)
+})
+
+test('#300/R340 break-glass: a real tower break-glass round recorded during the activation never resolves the wait', async () => {
+  const { root, repo, tower, branch, tip } = await reviewableMission()
+  try {
+    await attachReviewer(tower, { name: 'reviewer-b', agentId: 'agent-reviewer-b', tip, branch })
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'reviewer-b', agentId: 'agent-reviewer-b' })
+    const submitted = await tower.submitReview({
+      missionId: 'M1',
+      agentId: 'tower-agent',
+      actor: { role: 'tower', name: 'tower' },
+      breakGlassReason: 'operator reviewed the recorded tip directly',
+      status: 'clean',
+      merge: 'merge',
+      findings: [],
+      decision: 'break-glass round by the tower',
+    })
+    assert.equal(submitted.review.reviewer, 'tower')
+    assert.equal(submitted.review.reviewerRole, 'tower')
+    assert.equal(submitted.review.reviewedCommit, tip)
+    const stored = (await tower.load()).reviews ?? []
+    assert.equal(stored.length, 1)
+    assert.ok(stored[0].at >= attempt.startedAt, 'the break-glass round lands at/after the watched activation')
+    // The read-only projection must keep waiting: this is not the watched reviewer's round.
+    assert.equal(observeVerdictWait(await tower.load(), 'M1').state, 'waiting')
+    let settled = false
+    const pending = waitToolFor(tower).execute({ repoRoot: repo, missionId: 'M1', until: 'verdict', timeoutMs: 8000 }, towerExec)
+    const tracked = pending.then((value) => {
+      settled = true
+      return value
+    })
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    assert.equal(settled, false, 'the break-glass round must not reach the waited reviewer activation')
+    await recordDeath(tower, { attemptId: attempt.attemptId, cause: 'crash', detail: 'reviewer-b exited without a T2 verdict', lastEvent: 'authoritative observation: missing' })
+    const result = await tracked
+    assert.equal(result.status, 'died', 'with no own round from reviewer-b, its ending is died')
+    assert.equal(result.detail.until, 'verdict')
+    assert.equal(result.detail.reviewer.name, 'reviewer-b')
+    assert.equal(result.detail.cause, 'crash')
+    assert.equal(result.detail.verdict, undefined)
+  } finally {
+    removeTemp(root)
+  }
+})

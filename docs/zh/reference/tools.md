@@ -25,7 +25,7 @@ checkout，因此 worker 不会把 Tower 状态或看板写进自己的 mission 
 角色会话，`tower_verify`（#202、#252）属于该 mission 的属主 worker 与获派 reviewer（#163 Phase 5）。
 从控制塔会话强行调用会得到可执行的 `not-authorized` 提示（指出
 `tower_spawn({role:"worker"})` 或 `tower_spawn({role:"reviewer"})` 入口），
-而不是 unknown tool。实测 profile：tower 15 个工具 / 26,635 B 输入 schema，worker 7 / 18,299 B，
+而不是 unknown tool。实测 profile：tower 15 个工具 / 26,836 B 输入 schema，worker 7 / 18,299 B，
 reviewer 6 / 8,903 B；基线记录在 `docs/reference/surface-budget.md`。
 
 ## 按 agent 的暴露掩码（0.3.x，ADR 0016）
@@ -657,11 +657,20 @@ agent 摘要（`name`、`agentId`、`role`、`missionId`、`state`），以及 m
 {"tool":"tower_wait","arguments":{"missionId":"M7","until":"verdict","timeoutMs":120000}}
 ```
 
-每轮轮询都通过同一次只读的 `state.json` 加载来读取该 mission 的 review 行、reviewer roster 行和 attempt 账本。**被等待的审查者**是该 mission 最新的 reviewer 激活：即该 mission 最新的一条 reviewer roster 行，按其激活起点（`spawnedAt`、`wokeAt`、`reservedAt` 中最新的时间；一次 wake 会开始新的激活）排序。一条 review 行属于该激活，当且仅当它属于这个 mission 且 `at` 不早于激活起点。在此之前记录的轮次——更早审查者的轮次，或针对新激活并未审查的 tip 的结论——都是历史，绝不会满足本次等待。
+每轮轮询都通过同一次只读的 `state.json` 加载来读取该 mission 的 review 行、reviewer roster 行和 attempt 账本。**被等待的审查者**是该 mission 最新的 reviewer 激活：即该 mission 最新的一条 reviewer roster 行，按其激活起点（`spawnedAt`、`wokeAt`、`reservedAt` 中最新的时间；一次 wake 会开始新的激活）排序。
+
+一条 review 轮次只有在可归属于该激活时，才属于该激活并可能满足 `until:"verdict"`（#300/R340）：
+
+- 它属于这个 mission，且其 `reviewer` 就是被等待 roster 行自己的 `name`；其他审查者迟到的轮次不是本次激活的结论；
+- 它不是控制塔破例轮次（`reviewerRole:"tower"`，reviewer 为 `"tower"`）。tower break-glass review 是控制塔对 mission 的运维结论，绝不是被等待的 reviewer 激活的结论，因此**不会**满足 `until:"verdict"`：等待会继续，审查者仍存活时最终返回 `timeout`；若审查者没有提交自己的轮次就结束，则返回 `died`；
+- 它的 `at` 不早于激活起点——在激活之前记录的轮次都是历史；且
+- 当被等待的 roster 行记录了非空 `reviewCommit`（派生的 reviewer 被绑定到的 tip）时，它的 `reviewedCommit` 必须等于该已记录的 commit。同一审查者针对过期或不同 tip 的结论属于历史，不是被等待的结论。没有 `reviewCommit` 的旧 roster 行回退为审查者身份加激活时间。
+
+当同一激活有多条可归属轮次时，取最新记录的那条。不匹配的轮次绝不会把之后审查者的死亡变成 `reached`：若被等待的审查者在没有自己可归属轮次的情况下结束，等待返回 `died`。
 
 | 结论 | 条件 | 载荷 |
 |---|---|---|
-| `reached` | 存在属于被等待激活的审查轮次：它可能在等待开始时就已经记录（第一轮轮询会立即返回它，即使 mission 已是 `completed`），也可能在等待期间出现。若同一激活期间有多条轮次，取最新记录的那条。 | `status`、`waitedMs`、`target`、`detail`：`until:"verdict"`、mission 摘要（`id`、`status`、`kind`、`owner`、`title`）以及 `verdict`——`id`、`seq`、`round`、`status`、`mergeVerdict`、`reviewer`、`reviewerRole`、`reviewedCommit`、`at`。该结论是有界的：findings、notes、checks 与 decision 正文只留在已存储的 review 行上。 |
+| `reached` | 存在可归属于被等待激活的审查轮次（审查者同名、记录时间不早于激活起点、设置了 `reviewCommit` 时 `reviewedCommit` 与之相等，且绝不是 tower break-glass 轮次）：它可能在等待开始时就已经记录（第一轮轮询会立即返回它，即使 mission 已是 `completed`），也可能在等待期间出现。若同一激活期间有多条轮次，取最新记录的那条。 | `status`、`waitedMs`、`target`、`detail`：`until:"verdict"`、mission 摘要（`id`、`status`、`kind`、`owner`、`title`）以及 `verdict`——`id`、`seq`、`round`、`status`、`mergeVerdict`、`reviewer`、`reviewerRole`、`reviewedCommit`、`at`。该结论是有界的：findings、notes、checks 与 decision 正文只留在已存储的 review 行上。 |
 | `died` | 被等待的审查者结束了，却没有为其激活提交任何轮次。证据是 attempt 账本的结束记录（该审查者的一条 `ended` attempt，且其结束时间不早于激活起点）和/或终态的 roster 行（`inactive`、`retired`、`failed`、`interrupted` 或 `missing`，包括等待期间消失的 reviewer 行）。`stale` 是未经确认的缺席而非结束，因此会继续等待。在当前激活之前记录的 attempt 结束（被唤醒审查者的旧回合）会被忽略。 | `status`、`waitedMs`、`target`、`detail`：`until:"verdict"`、mission 摘要、`reviewer`（`name`、`agentId`、`role`、`missionId`、`state`，以及该行存在的时间戳、有界 `outcome` 与已持久化的 `stalled` 标志）、`cause`（账本记录了结束时为 attempt 的终态原因，否则为 roster 状态）、`reason`（一句有界说明，点名审查者以及它为何结束）和 `lastActivity`——`{at, event, source}`：`event` 是 attempt 最后记录的事件、roster outcome 或 roster 状态。当账本记录了结束时，`attempt` 携带该 attempt 的有界账本记录（`attemptId`、`state`、`cause`、`code`、`signal`、`startedAt`、`endedAt`、`lastEvent`、`message`、`resumable`）。`died` 既不是成功也不是超时。 |
 | `timeout` | 审查者仍在运行，或尚未派生任何审查者时预算已耗尽；没有属于当前激活的轮次。 | 通常的有界 `last` 观测（revision、mission 摘要、最多五行 roster）加上 `last.reviewer`——被等待的 reviewer 行的身份、状态、时间与有界 outcome——以及已知处于 started 或 ended 的 `last.attempt`。 |
 

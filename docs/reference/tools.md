@@ -25,7 +25,7 @@ sessions, `tower_review` by reviewer role sessions, and `tower_verify` (#202, #2
 owning worker and its assigned reviewer (#163 Phase 5). Calling one from a tower session anyway fails
 with an actionable `not-authorized` hint naming the role entry (`tower_spawn({role:"worker"})` or
 `tower_spawn({role:"reviewer"})`) instead of an unknown-tool error. The measured profile surfaces are
-tower 15 tools / 26,635 B of input schema, worker 7 / 18,299 B, and reviewer 6 / 8,903 B;
+tower 15 tools / 26,836 B of input schema, worker 7 / 18,299 B, and reviewer 6 / 8,903 B;
 `docs/reference/surface-budget.md` records the baseline and every change.
 
 ## Per-agent exposure masks (0.3.x, ADR 0016)
@@ -904,14 +904,33 @@ attempt ledger, all through the same single read-only `state.json` load. The
 **waited-for reviewer** is the mission's newest reviewer activation: the latest
 reviewer roster row for the mission, ordered by its activation start (the newest
 of `spawnedAt`, `wokeAt` and `reservedAt`; a wake starts a new activation).
-A review row belongs to that activation when it is for this mission and its
-`at` is at or after the activation start. Rounds recorded before it — an
-earlier reviewer's round or a verdict for a tip the new activation did not
-review — are history and never satisfy the wait.
+
+A review round belongs to that activation — and can satisfy `until:"verdict"` —
+only when it is attributable to it (#300/R340):
+
+- it is for this mission, and its `reviewer` is the waited-for roster row's own
+  `name`; a late round from another reviewer is not this activation's verdict;
+- it is not a tower break-glass round (`reviewerRole:"tower"`, reviewer
+  `"tower"`). A tower break-glass review is an operator verdict on the mission,
+  never a verdict from the watched reviewer activation, so it does **not**
+  satisfy `until:"verdict"`: the wait keeps waiting and then times out while the
+  reviewer is live, or returns `died` if the reviewer ends without its own round;
+- its `at` is at or after the activation start — a round recorded before the
+  activation is history; and
+- when the waited-for roster row records a non-empty `reviewCommit` (the tip a
+  spawned reviewer was bound to), its `reviewedCommit` equals that recorded
+  commit. A verdict by the right reviewer on a stale or different tip is
+  history, not the awaited verdict. A legacy roster row without `reviewCommit`
+  falls back to reviewer identity plus activation time.
+
+When several rounds are attributable to the activation, the newest recorded one
+wins. A non-matching round never turns a later reviewer death into `reached`:
+if the watched reviewer ends without an attributable round of its own, the wait
+returns `died`.
 
 | Result | When | Payload |
 |---|---|---|
-| `reached` | A review round belongs to the waited-for activation: either it was already recorded when the wait started (the first poll returns it at once, even though the mission is `completed`) or it appeared during the wait. When several rounds belong to the activation, the newest recorded round wins. | `status`, `waitedMs`, `target`, `detail`: `until:"verdict"`, the mission summary (`id`, `status`, `kind`, `owner`, `title`), and `verdict` — `id`, `seq`, `round`, `status`, `mergeVerdict`, `reviewer`, `reviewerRole`, `reviewedCommit`, `at`. The verdict is bounded: findings, notes, checks and decision prose stay on the stored review. |
+| `reached` | A review round attributable to the waited-for activation (own reviewer name, at/after activation start, on its recorded `reviewCommit` when set, and never a tower break-glass round) landed: either it was already recorded when the wait started (the first poll returns it at once, even though the mission is `completed`) or it appeared during the wait. When several rounds belong to the activation, the newest recorded round wins. | `status`, `waitedMs`, `target`, `detail`: `until:"verdict"`, the mission summary (`id`, `status`, `kind`, `owner`, `title`), and `verdict` — `id`, `seq`, `round`, `status`, `mergeVerdict`, `reviewer`, `reviewerRole`, `reviewedCommit`, `at`. The verdict is bounded: findings, notes, checks and decision prose stay on the stored review. |
 | `died` | The waited-for reviewer ended without submitting a round for its activation. Evidence is the attempt ledger record ending (an `ended` attempt for this reviewer whose ending is at or after the activation start) and/or a terminal roster row (`inactive`, `retired`, `failed`, `interrupted` or `missing`, including a reviewer row that vanishes mid-wait). `stale` is an unconfirmed absence, not an ending, so it keeps waiting. An attempt ending recorded before the current activation (an old turn of a woken reviewer) is ignored. | `status`, `waitedMs`, `target`, `detail`: `until:"verdict"`, the mission summary, `reviewer` (`name`, `agentId`, `role`, `missionId`, `state`, plus the row's timestamps, bounded `outcome` and persisted `stalled` flag when present), `cause` (the attempt's terminal cause when the ledger recorded it, otherwise the roster state), `reason` (one bounded sentence naming the reviewer and why it ended), and `lastActivity` — `{at, event, source}`, where `event` is the attempt's last recorded event, the roster outcome or the roster state. `attempt` carries the bounded attempt ledger record (`attemptId`, `state`, `cause`, `code`, `signal`, `startedAt`, `endedAt`, `lastEvent`, `message`, `resumable`) when the ledger recorded the ending. `died` is neither success nor a timeout. |
 | `timeout` | The budget expired while the reviewer was still running or before any reviewer was spawned; no round belongs to the current activation. | The usual bounded `last` observation (revision, mission summary, at most five roster rows) plus `last.reviewer` — the waited-for reviewer row with its identity, state, timings and bounded outcome — and `last.attempt` when a started or ended attempt is known. |
 

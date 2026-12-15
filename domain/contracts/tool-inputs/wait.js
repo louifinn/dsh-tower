@@ -36,7 +36,7 @@ export const WaitInput = Type.Object({
   until: Type.Optional(
     enumOf(WAIT_UNTILS, {
       description:
-        'settled (default): the target rests (mission completed/merged/blocked/paused/abandoned; agent not running); completed: the mission completed or merged; inactive: no roster row of the target is running; any-change: the target changed since the first read; verdict (missionId target only, rejected for agent): reached with the review round recorded at or after the newest reviewer activation, died when that reviewer ends without a verdict, or timeout while it is still live.',
+        'settled (default): the target rests (mission completed/merged/blocked/paused/abandoned; agent not running); completed: the mission completed or merged; inactive: no roster row of the target is running; any-change: the target changed since the first read; verdict (missionId target only, rejected for agent): reached only with a round by the newest reviewer activation\'s own name recorded at or after its activation, on the row\'s recorded reviewCommit when set (legacy rows without one fall back to name and time); other reviewers, stale tips and tower break-glass rounds never satisfy it. died when that reviewer ends without such a round, or timeout while it is still live.',
     }),
   ),
   timeoutMs: Type.Optional(

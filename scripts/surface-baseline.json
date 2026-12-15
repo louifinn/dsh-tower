@@ -4,7 +4,7 @@
   "build": {
     "date": "2026-12-15",
     "tools": 23,
-    "bytes": 42300,
+    "bytes": 42501,
     "mountedTools": 18
   },
   "surfaces": {
@@ -291,7 +291,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 26635,
+        "value": 26836,
         "decisions": [
           {
             "from": 17008,
@@ -471,6 +471,13 @@
             "date": "2026-12-15",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#300: tower_wait advertises until:\"verdict\" and its three verdict outcomes. WaitInput grows by 229 advertised bytes (886 -> 1,115: the enum gains verdict and its description states the mission-only scope, reached/died/timeout semantics), so profiles.tower.inputBytes becomes 26,635 (was 26,406). tower_wait is tower-only, so profiles.worker.inputBytes, profiles.reviewer.inputBytes and every tool count stay unchanged."
+          },
+          {
+            "from": 26635,
+            "to": 26836,
+            "date": "2026-12-15",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#300/R340 (F268-1 rework): WaitInput's until description now states that verdict is satisfied only by the watched newest reviewer activation's own round (same reviewer name, at/after activation, and on the row's recorded reviewCommit when set; legacy rows without one fall back to name + time), and that other reviewers, stale tips and tower break-glass rounds never satisfy it. WaitInput grows 201 advertised bytes (1,115 -> 1,316), so profiles.tower.inputBytes becomes 26,836 (was 26,635). tower_wait's advertised description is reworded at the same 298 characters (no byte delta). tower_wait remains tower-only, so profiles.worker.inputBytes, profiles.reviewer.inputBytes and every tool count stay unchanged."
           }
         ]
       }
@@ -789,7 +796,7 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 31442
+        "bytes": 31643
       },
       "preset:worker": {
         "tools": 7,
@@ -968,6 +975,11 @@
         "date": "2026-12-15",
         "adr": "docs/adr/0004-surface-budget.md",
         "note": "#300: tower_wait advertises until:\"verdict\" with distinct reached/died/timeout outcomes. WaitInput grows 229 bytes (886 -> 1,115) while tower_wait's advertised description shrinks from 299 to 298 characters (-1), so the one profile that mounts it — host:active — grows by 228 bytes to 15 tools / 31,442 B (was 31,214). The all-on build surface becomes 42,300 B (was 42,072). host:mode-off, host:idle, preset:worker, preset:reviewer, preset:survey and preset:survey-sandbox do not mount tower_wait and are unchanged; no tool, config-key, section or component count moves."
+      },
+      {
+        "date": "2026-12-15",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#300/R340 (F268-1 rework): tower_wait's WaitInput until description names the attribution rule (watched reviewer identity, activation time, recorded reviewCommit when set, no tower break-glass rounds), growing the schema by 201 bytes (1,115 -> 1,316). The tower_wait tool description is reworded at the same 298 characters, so it adds no bytes. host:active becomes 15 tools / 31,643 B (was 31,442) and the all-on build surface becomes 42,501 B (was 42,300). host:mode-off, host:idle, preset:worker, preset:reviewer, preset:survey and preset:survey-sandbox do not mount tower_wait and are unchanged; no tool, config-key, section or component count moves."
       }
     ]
   }
