@@ -989,3 +989,86 @@ test('#300/R340: tower_wait advertises until:"verdict", its attribution rule and
   }
   assert.ok(validateJsonSchema(SCHEMAS.wait, { ...died, status: 'verdict' }).length > 0, 'an undeclared status is refused')
 })
+
+// #250: tower_inspect advertises the review projection and detailFields, the
+// advertised description names the new default inside the 300-char budget,
+// unknown projections are invalid-argument, and non-status views accept the
+// shared projection arguments without silently applying them.
+test('#250 tower_inspect advertises reviews/detailFields and rejects an unknown reviews value', async () => {
+  const inspect = ToolInputs.tower_inspect
+  assert.deepEqual(inspect.properties.reviews.enum, ['none', 'verdicts', 'full'])
+  assert.equal(inspect.properties.detailFields.type, 'array', 'detailFields is an array of detail keys')
+  assert.equal(inspect.properties.detailFields.minItems, 1)
+  assert.equal(inspect.properties.detailFields.items.minLength, 1)
+  assert.match(inspect.properties.reviews.description, /"verdicts" \(default\)/)
+  assert.match(inspect.properties.reviews.description, /"none" omits reviews but keeps reviewCount/)
+  assert.match(inspect.properties.reviews.description, /"full" returns whole review rows as before/)
+  assert.match(inspect.properties.reviews.description, /Other views and status without missionId ignore it/)
+  assert.match(inspect.properties.fields.description, /missionId detail uses detailFields/)
+  assert.match(inspect.properties.detailFields.description, /top-level keys of detail/)
+
+  const { root, repo } = makeRepo()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  const towerExec = { agent: { id: 'tower-agent' } }
+  const call = async (name, args, exec = towerExec) => {
+    const tool = tools.get(name)
+    assert.ok(tool, `${name} is registered`)
+    const value = await tool.execute(args, exec)
+    const violations = validateJsonSchema(tool.output.schema, value)
+    assert.deepEqual(violations, [], `${name} output violates its schema: ${violations.join('; ')}`)
+    return value
+  }
+  try {
+    await call('tower_init', { repoRoot: repo })
+    await call('tower_plan', { repoRoot: repo, missions: [{ title: 'Projection schema', scope: ['src/**'] }] })
+    const description = tools.get('tower_inspect').description
+    assert.ok(description.length <= 300, `tower_inspect description is ${description.length} chars; budget is 300`)
+    assert.match(description, /reviews: none\|verdicts\|full, default verdicts/)
+    assert.match(description, /one mission \[reviews: none\|verdicts\|full, default verdicts\]/)
+
+    const rejects = (extra, pattern) =>
+      assert.rejects(
+        () => tools.get('tower_inspect').execute({ repoRoot: repo, view: 'status', missionId: 'M1', ...extra }, towerExec),
+        (error) => {
+          assert.equal(error.code, 'invalid-argument')
+          assert.match(error.message, pattern)
+          return true
+        },
+      )
+    await rejects({ reviews: 'everything' }, /reviews must be one of none, verdicts, full/)
+    await rejects({ reviews: 'FULL' }, /reviews must be one of none, verdicts, full/)
+    await rejects({ reviews: '' }, /reviews must be one of none, verdicts, full/)
+    await rejects({ detailFields: [] }, /detailFields must be a non-empty array of non-empty strings/)
+    await rejects({ detailFields: [''] }, /detailFields must be a non-empty array of non-empty strings/)
+    await rejects({ detailFields: 'mission' }, /detailFields must be a non-empty array of non-empty strings/)
+
+    // The default equals the explicit verdicts mode; full still returns the old shape.
+    const defaultDetail = await call('tower_inspect', { repoRoot: repo, view: 'status', missionId: 'M1' })
+    const verdicts = await call('tower_inspect', { repoRoot: repo, view: 'status', missionId: 'M1', reviews: 'verdicts' })
+    assert.deepEqual(defaultDetail.detail, verdicts.detail)
+    assert.deepEqual(defaultDetail.detail.reviews, [])
+    assert.equal(defaultDetail.detail.reviewCount, 0)
+    const full = await call('tower_inspect', { repoRoot: repo, view: 'status', missionId: 'M1', reviews: 'full' })
+    assert.deepEqual(full.detail.reviews, [])
+    assert.equal('reviewCount' in full.detail, false)
+
+    // Non-status views accept the same arguments and ignore them; the status
+    // dashboard also ignores them because there is no mission detail.
+    const findingsPlain = await call('tower_inspect', { repoRoot: repo, view: 'findings', missionId: 'M1' })
+    const findingsProjected = await call('tower_inspect', {
+      repoRoot: repo, view: 'findings', missionId: 'M1', reviews: 'none', detailFields: ['mission'],
+    })
+    assert.deepEqual(findingsProjected, findingsPlain, 'findings ignores reviews/detailFields')
+    assert.equal('detail' in findingsProjected, false)
+    const dashboardPlain = await call('tower_inspect', { repoRoot: repo, view: 'status' })
+    const dashboardProjected = await call('tower_inspect', {
+      repoRoot: repo, view: 'status', reviews: 'full', detailFields: ['mission'],
+    })
+    assert.deepEqual(dashboardProjected.missions, dashboardPlain.missions, 'dashboard ignores reviews/detailFields')
+    assert.equal(dashboardProjected.detail, undefined)
+    assert.equal(dashboardPlain.missions.length, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
