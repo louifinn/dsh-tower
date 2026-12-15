@@ -77,6 +77,92 @@ refuses that version as `already-installed`.
 
 ## Migration notes
 
+- **2.11.2 → 2.11.3 — patch release, no migration required**: the state schema stays v5, the config
+  surface is unchanged (63 keys in 18 sections) and the registered tool count stays 23, so no config or
+  state edit is needed and a state written before 2.11.3 loads without a migration. The supported host
+  remains DSH `0.3.0-rc.2`. Restart DSH (or reload/reinstall the plugin) so the host picks up the new
+  schemas and the worker preset's added tool, and refresh the page if you use the UI. Behaviour to know
+  about:
+  - **The owning worker can record verification receipts (#252).** `tower_verify` is now authorized for
+    role `worker` as well as `reviewer` and is mounted by the worker preset, which advertises one
+    additional tool (the measured profile figures are in `docs/reference/surface-budget.md`), so a
+    mission's owning worker can run the same fixed read-only whitelist (`tests`, `tsc`, one
+    `shards` batch) its reviewer can and cite the returned `runId` in `tower_complete.checks`. Only
+    the mission's owning worker or its assigned reviewer passes the mission-participation guard; the
+    tool stays off the tower profile and the survey presets, and `tower_test` discovery is unchanged.
+    Receipts now record provenance (`by`, `role`, `agentId`, and the full worktree HEAD as both
+    `commit` and `tip`); the result row echoes `by`/`role`/`tip` and the top level carries
+    `by`/`role`. Gate and preflight check resolutions name the source — `passed at <sha> (worker
+    receipt by <name>)` or `(reviewer receipt by <name>)`, `failed at <sha> …` — and the new
+    `inadmissible` state rejects a cited receipt that belongs to another mission, comes from a worker
+    other than the owner, comes from any other role, or has only one of `by`/`role`. Legacy
+    source-less receipts and `tower_test` discovery receipts (which carry no source) stay admissible,
+    and an outside `record_check` run is unchanged. `checks-unverified` warnings remain advisory and
+    never block a merge.
+  - **`tower_wait({until:"verdict"})` waits for the watched reviewer's own round (#300).** The new mode
+    is mission-only: pass `missionId`; an `agent` target is refused with `invalid-argument`. It
+    returns `reached` only for a round attributable to the mission's newest reviewer activation (that
+    roster row's own reviewer name, recorded at or after the activation started, not a `tower`
+    break-glass round, and matching the row's recorded `reviewCommit` when it has one — legacy rows
+    without `reviewCommit` fall back to reviewer identity plus activation time). It returns `died`
+    when that reviewer ended without a round of its own (an attempt-ledger ending at or after the
+    activation, or a terminal roster row; `stale` alone is not an ending and keeps waiting), and
+    `timeout` with the usual bounded `last` observation plus `last.reviewer` (and `last.attempt`
+    when known) while the reviewer is still live or before any reviewer was spawned. `reached` and
+    `died` carry `detail` and no `last`; the verdict header is bounded (no findings, notes, checks or
+    decision bodies). The other `until` modes are unchanged and a wait still writes nothing. Limits:
+    only the newest reviewer activation is watched; another reviewer's round, a stale tip or a tower
+    break-glass verdict never satisfies the wait; and a legacy roster row without `reviewCommit` cannot
+    reject a same-name round from another tip recorded after activation.
+  - **`tower_inspect` mission status detail defaults to bounded reviews (#250).**
+    `tower_inspect({view:"status", missionId})` now defaults to `reviews:"verdicts"`: one small header
+    per linked review row (`id`, `seq`, `round`, `status`, `mergeVerdict`, `reviewer`,
+    `reviewerRole`, `reviewedCommit`, `at`), no `notes`/`findings`/`decision`/`checks` bodies,
+    plus `detail.reviewCount` (the linked review rows loaded into the detail window, newest at most
+    ten, not necessarily every historical round). `reviews:"none"` returns `reviews: []` with the
+    same `reviewCount`. Any consumer that reads review bodies from the old reply must pass
+    `reviews:"full"`, which restores the complete stored review rows and omits `reviewCount`. The
+    new `detailFields` keeps exactly the named top-level keys of `detail` after projection and the
+    turn/attempt enrichment (unknown keys are omitted); `fields` still projects only the `missions`
+    rows. Both options are accepted on every view and ignored outside `status` with `missionId`. A
+    `missionId` read enriches only that mission instead of assembling the whole index, while still
+    returning the historical numeric `archivedMissions` and `archive` view from the compact archive
+    index. `InspectInput` and `tower_inspect`'s description grow to advertise the new options (within
+    the 300-character description budget); the measured profile figures are recorded in
+    `docs/reference/surface-budget.md`.
+  - **Preflight answers `partial` with the real deterministic verdict when activity observation is
+    incomplete or spends its budget (#339).** The activity read is scoped to the mission's live roster parents and reads none
+    when it has no live rows. When the catalog read times out, a parent is unread, or the observation
+    phase exhausted the 60000 ms budget, preflight still returns `status:"partial"`, `partial:true`,
+    `phase:"activity"`, and within a bounded 15000 ms grace (inside `tower_inspect`'s declared 90000 ms
+    limit) the real `ok`, `blockers`, `order`, `cycle` (when the plan could be computed),
+    `warnings`, `checks`, `branchTip`, `baseTip`, `changedFiles` and `review`, plus
+    `unfinished`, `hint`, `elapsedMs` and `deadlineMs`. Only when the observation is incomplete (timed out or
+    parents unread) does it set `liveness:"unproven"` and append a `liveness-unproven` warning; the
+    unobserved catalog is passed as no parent proven `ok`, so live workers whose parent could not be
+    read also carry the gate's `worker-status-unknown` blocker. A complete observation that merely
+    overran the phase budget keeps its evidence usable and is still reported as partial, without the
+    liveness-unproven marker.
+    Limits: a partial result is never a clean verdict, writes no `gate.aggregate` row, and
+    `tower_merge` re-evaluates the gate itself — do not treat `ok:true` on a partial reply as approval;
+    when the state snapshot or plan did not finish, the checks/order/cycle it could not compute stay
+    empty and are named in `unfinished`.
+  - **`tower_verify` runs a real Node on Electron hosts and names failed tests (#325).** On an Electron
+    host the Node-based checks (`tests`, `shards`, `tsc`) now resolve a plain `node`/`node.exe`
+    from `PATH` (and the platform's common Node directories) instead of spawning the Electron executable;
+    only when none is installed do they fall back to `process.execPath` with `ELECTRON_RUN_AS_NODE=1`.
+    A plain Node host keeps `process.execPath`. Receipts now carry parsed per-test points
+    `tests: [{name, ok, directive?}]` and the runner's executed `count`; at most 100 points are stored,
+    with `testsTotal`/`testsTruncated` when truncated (failures are ordered first when the parsed list
+    exceeds the window). A failing run's `summary` names the failing tests in a bounded
+    `<failed> failed: <names> (+N more)` line instead of trailing assertion punctuation. If a plain
+    Node is present on `PATH`, checks run on that interpreter rather than Electron's bundled Node.
+  - **Surface sync and cleanup retries are maintainer/test tooling (#340, #341).**
+    `scripts/surface-baseline.json` is the single stored source for the gated surface figures;
+    `npm run surface:sync` regenerates the eight marked prose blocks in the READMEs and
+    `docs/reference/surface-budget.md`, and `npm run surface:check` rejects any drift. This changes no
+    runtime behaviour. `ENOTEMPTY` joins `EPERM`/`EBUSY`/`EACCES` in the bounded transient retry
+    set of the test cleanup helper, with new deterministic tests; it is internal test tooling only.
 - **2.11.1 → 2.11.2 — patch release, no migration required**: the state schema stays v5, the config
   surface is unchanged (63 keys in 18 sections) and the tool count stays 23, so no config or state edit
   is needed and a state written before 2.11.2 loads without a migration. The supported host floor moves

@@ -131,8 +131,14 @@ executed test. A check that exits `0` without executing a single test is `inconc
 check that exits `0` while printing no test-runner summary at all is `inconclusive` too (#320): the
 count is unknown, not zero. Either way the receipt keeps `exitCode: 0` and the runner's last output
 line, but `ok:false`, `inconclusive:true` and a `reason` say what happened, so a broken glob or test
-selection cannot record a green receipt for a run that ran nothing. On an Electron host the child is
-spawned with `ELECTRON_RUN_AS_NODE=1`, because `process.execPath` is the app, not Node (#320).
+selection cannot record a green receipt for a run that ran nothing. On an Electron host, `tests`, `shards` and `tsc` resolve a plain `node`/`node.exe` from
+`PATH` (and the platform's common Node directories), never the Electron executable itself; only when
+none is installed do they fall back to `process.execPath` with `ELECTRON_RUN_AS_NODE=1` (#320, #325),
+and a plain Node host keeps `process.execPath`. A test-class receipt also carries the parsed per-test
+points `tests: [{name, ok, directive?}]` and the runner's executed `count`; at most 100 points are
+stored (`testsTotal`/`testsTruncated` beyond that, failures first when the parsed list exceeds the
+window), and a failing run's `summary` names the failing tests as `<failed> failed: <names> (+N more)`
+in a bounded line instead of trailing assertion punctuation (#325).
 `timeoutMs` defaults to 120000, must be 5000–600000, and a timeout kills the whole process tree
 before it records `status: "timeout"`, with a different guarantee per platform and a bounded 2 s
 attempt either way:
