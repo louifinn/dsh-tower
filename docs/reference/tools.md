@@ -1272,23 +1272,30 @@ a cancel while it waits for the git mutex or a state lock reports the phase alon
 commit already exists the refusal is not a merge failure — running the call again reconciles and
 records it instead of merging twice; when nothing landed the intent is retained and the call is safe
 to retry. Cancellation is never reported as `tool-internal` or as a timeout. Every cancelled call
-leaves exactly one activity row of type `cancelled` in `activity.jsonl`:
-`{at, type:"cancelled", tool, phase, elapsedMs, missionId?}`. It is appended through the same
-best-effort `appendActivity` path as the spawn pre-flight rows, with one write and no state lock; it
-never changes mission status, receipts, roster or blockers. `phase` is the phase that actually
-consumed the budget — `entry` before authorization, `queue`, every spawn pre-flight phase (`open`,
-`resolve`, `observe`, `roster`, `ownership`, `services`, `provision`, `discovery`, `reserve`,
-`activate`, `record`), the merge's `state-lock`/`merge`/`git` phases, and each tool's own blocking
-phase (`wait`, `verify`, `deliver`, `discovery`, `catalog`, `state-lock`, `git-mutex`) — falling back
-to `handler` only for a generic race with no phase fact; `missionId` is present when the arguments
-name a mission. The row is activity only, never one of the 26 process-local events; a
-non-cancellation error and a call that was never cancelled write no `cancelled` row. The
-tower_inspect status projection adds `cancellationsLastHour` to every mission row (and to the
-`detail.mission` of a `missionId` reply): the count of that mission's `cancelled` rows whose `at`
-falls in the last hour, `0` when none. The status reply already carries its bounded recent-activity
-tail; when that tail has no `cancelled` row the zero count adds no read, and only a tail that names
-a cancellation triggers one bounded `readActivityTail` (at most 500 entries) to count the window.
-Rows without a mission id cannot be attributed and are not counted. An abort observed at a
+leaves exactly one wrapper-written activity row of type `cancelled` in `activity.jsonl`:
+`{at, type:"cancelled", tool, phase, elapsedMs, missionId?}`. (A cancelled `tower_send` also keeps its
+pre-existing `{type:"send", outcome:"cancelled"}` row; that row's type is `send`, not `cancelled`.) It
+is appended through the same best-effort `appendActivity` path as the spawn pre-flight rows, with
+one write and no state lock; it never changes mission status, receipts, roster or blockers. `phase` is
+the phase that actually consumed the budget — `entry` before authorization, `queue`, every spawn
+pre-flight phase (`open`, `resolve`, `observe`, `roster`, `ownership`, `services`, `provision`,
+`discovery`, `reserve`, `activate`, `record`), the merge's `state-lock`/`merge`/`git` phases, and
+each tool's own blocking phase (`wait`, `verify`, `deliver`, `discovery`, `catalog`, `state-lock`,
+`git-mutex`) — falling back to `handler` only for a generic race with no phase fact. `missionId` is
+present when the arguments genuinely name a mission: explicit `missionId` or the `mission_id` alias,
+plus `id` only on tools whose input maps it to a mission (`tower_mission`, `tower_complete`,
+`tower_inspect`, `tower_merge`, `tower_rebase`, `tower_review`, `tower_spawn`, `tower_test`,
+`tower_verify`, `tower_wait`). `tower_finding`'s `id` is the finding id, so a cancelled finding call
+is attributed only when it also supplies `missionId`/`mission_id`. The row is activity only, never
+one of the 26 process-local events; a non-cancellation error and a call that was never cancelled write
+no `cancelled` row. The tower_inspect status projection adds `cancellationsLastHour` to every mission
+row (and to the `detail.mission` of a `missionId` reply): the count of that mission's `cancelled`
+rows whose `at` falls in the last hour, `0` when none. The status reply already carries its bounded
+recent-activity tail; when that tail has no `cancelled` row the zero count adds no read, and only a
+tail that names a cancellation triggers one bounded `readActivityTail` (at most the newest 500
+entries) to count the window. The count is therefore bounded, not exhaustive: an in-window
+cancellation older than those newest 500 activity rows is not counted. Rows without a mission id
+cannot be attributed and are not counted. An abort observed at a
 phase boundary writes no state after that phase (only the wrapper's one `cancelled` activity row); one that lands after a lock was acquired but before
 the critical-section callback starts releases the lock and runs no callback, failing with the same
 `cancelled` facts (F154 item 3). A cancelled spawn that had already left the queue keeps its queue

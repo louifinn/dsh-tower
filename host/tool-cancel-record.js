@@ -20,14 +20,62 @@ export const CANCELLATION_WINDOW_MS = 60 * 60 * 1000
 export const CANCELLATION_TAIL_LIMIT = 500
 
 /**
- * The mission an argument bag names, when it names one. Raw entry-phase calls
- * have not been normalized yet, so the three accepted spellings are all read.
+ * The tools whose top-level `id` argument IS the mission id.
+ *
+ * Audited against every contract in domain/contracts/tool-inputs and every
+ * definition in tools/*.js:
+ *   - tower_mission: `id` is the canonical mission id (alias: missionId).
+ *   - tower_complete, tower_inspect, tower_merge, tower_rebase, tower_review,
+ *     tower_spawn, tower_test, tower_verify, tower_wait: `missionId` is
+ *     canonical and the tool's `aliases` map `id` -> `missionId`.
+ * Every other tool either has no `id` input or means something else by it.
+ * tower_finding is the collision: its `id` is the FINDING id (F1, F12, ...),
+ * so a cancelled finding update must never be attributed to mission "F12".
+ * tower_batch's `batchId`, tower_import's `oldId`/`newMissionId`, tower_send's
+ * message id and tower_wait's `agent` are not mission ids either. Anything not
+ * on this list reads only the explicit mission spellings `missionId` and
+ * `mission_id`; an unknown tool never guesses from `id`.
+ * @type {readonly string[]}
+ */
+export const ID_IS_MISSION_ID_TOOLS = Object.freeze([
+  'tower_complete',
+  'tower_inspect',
+  'tower_merge',
+  'tower_mission',
+  'tower_rebase',
+  'tower_review',
+  'tower_spawn',
+  'tower_test',
+  'tower_verify',
+  'tower_wait',
+])
+const ID_IS_MISSION_ID = new Set(ID_IS_MISSION_ID_TOOLS)
+
+/**
+ * The argument keys that may carry a mission id for this tool, in priority
+ * order. `missionId` (canonical) and `mission_id` (legacy alias) are explicit
+ * mission spellings everywhere; `id` is read only for the tools whose input
+ * schema or normalizer maps it to a mission id.
+ * @param {unknown} tool
+ * @returns {string[]}
+ */
+export function cancellationMissionIdKeys(tool) {
+  const name = typeof tool === 'string' ? tool.trim() : ''
+  return ID_IS_MISSION_ID.has(name) ? ['missionId', 'mission_id', 'id'] : ['missionId', 'mission_id']
+}
+
+/**
+ * The mission an argument bag names, when it names one. Tool-aware: raw
+ * entry-phase calls have not been normalized yet, so the tool's accepted
+ * mission spellings are read directly, and a generic `id` is never treated as
+ * a mission id for a tool (tower_finding) where it names another resource.
  * @param {any} args
+ * @param {unknown} tool
  * @returns {string | null}
  */
-export function cancellationMissionId(args) {
+export function cancellationMissionId(args, tool) {
   if (!args || typeof args !== 'object') return null
-  for (const key of ['missionId', 'id', 'mission_id']) {
+  for (const key of cancellationMissionIdKeys(tool)) {
     const value = args[key]
     if (typeof value === 'string' && value.trim().length > 0) return value.trim()
   }
@@ -72,7 +120,7 @@ export function cancellationRow({ tool, args, error, startedAt, now = Date.now()
     : typeof startedAt === 'number' && Number.isFinite(startedAt)
       ? Math.max(0, now - startedAt)
       : 0
-  const missionId = cancellationMissionId(args)
+  const missionId = cancellationMissionId(args, name)
   return {
     at: now,
     type: CANCELLATION_RECORD_TYPE,
@@ -180,7 +228,9 @@ export function cancellationCountsLastHour(entries, now = Date.now()) {
  * carries a bounded recent-activity tail; when it holds no cancelled row the
  * answer is the empty map with no additional read at all (the common zero
  * path). Only when that tail names a cancellation does one bounded tail read
- * count the last hour per mission.
+ * (at most CANCELLATION_TAIL_LIMIT, the newest 500 activity rows) count the
+ * last hour per mission. The count is therefore bounded, not exhaustive:
+ * in-window cancellations older than those newest 500 rows can be missed.
  * @param {any} tower
  * @param {unknown[]} recentTail
  * @param {number} [now]

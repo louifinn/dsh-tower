@@ -26,9 +26,13 @@ const { SPAWN_PREFLIGHT_PHASES } = await import('../app/spawn-deadline.js')
 const {
   CANCELLATION_TAIL_LIMIT,
   CANCELLATION_WINDOW_MS,
+  ID_IS_MISSION_ID_TOOLS,
   cancellationCountsLastHour,
+  cancellationMissionId,
+  cancellationMissionIdKeys,
   cancellationRow,
   cancellationsLastHour,
+  recordCancelledCall,
 } = await import('../host/tool-cancel-record.js')
 
 after(() => removeTemp(home))
@@ -570,12 +574,16 @@ for (const landed of [false, true]) {
           if (landed) {
             await originalGit.call(this, cwd, args, options)
             controller.abort(new Error('caller left just after the merge commit landed'))
+            // N353.2: wait past the abort so a recorded elapsedMs of ~0 can only
+            // mean the cancellation error was built without the call's start.
+            await new Promise((resolve) => setTimeout(resolve, 30))
             const after = new Error('git merge was cancelled after the commit')
             after.name = 'GitError'
             after.cancelled = true
             throw after
           }
           controller.abort(new Error('caller left during the merge hook'))
+          await new Promise((resolve) => setTimeout(resolve, 30))
           const error = new Error('git merge was cancelled')
           error.name = 'GitError'
           error.cancelled = true
@@ -593,6 +601,7 @@ for (const landed of [false, true]) {
       assert.equal(error.details?.tool, 'tower_merge')
       assert.equal(error.details?.phase, 'git')
       assert.equal(error.details?.mergeLanded, landed, 'the cancelled merge result still carries mergeLanded')
+      assert.ok(error.details?.elapsedMs >= 20, `the cancellation error carries real elapsed time (saw ${error.details?.elapsedMs})`)
       if (landed) assert.match(String(error.message), /already created commit/)
       else assert.match(String(error.message), /no merge commit exists/)
       const cancelled = (await activityRows(ctx.repo)).filter((row) => row.type === 'cancelled')
@@ -601,6 +610,7 @@ for (const landed of [false, true]) {
       assert.equal(cancelled[0].phase, 'git')
       assert.equal(cancelled[0].missionId, 'M1')
       assert.equal(typeof cancelled[0].elapsedMs, 'number')
+      assert.ok(cancelled[0].elapsedMs >= 20, `the cancelled row carries real elapsed time (saw ${cancelled[0].elapsedMs})`)
       const state = JSON.parse(fs.readFileSync((await HostTower.open(ctx.repo)).paths.state, 'utf8'))
       assert.equal(state.missions[0].status, 'completed', 'the cancelled merge did not record the merge itself')
     } finally {
@@ -624,6 +634,102 @@ test('#285: the cancelled row carries the error phase, argument mission id, and 
   assert.equal(generic.missionId, 'M2')
   assert.equal(cancellationRow({ tool: 'tower_spawn', args: { missionId: 'M1' }, error: { code: 'mission-not-found' } }), null)
   assert.equal(cancellationRow({ tool: 'tower_spawn', args: { missionId: 'M1' }, error: new Error('boom') }), null)
+})
+
+test('#285 F283-1: mission attribution is tool-aware and a finding id is never a mission id', async () => {
+  const error = { code: 'cancelled', details: { phase: 'state-lock', elapsedMs: 12 } }
+  // tower_finding.id names the finding (F12), not a mission: no guessed missionId.
+  assert.equal(cancellationMissionId({ id: 'F12' }, 'tower_finding'), null)
+  assert.equal(cancellationMissionId({ id: 'F12' }), null, 'without a tool name id is never guessed as a mission id')
+  const findingOnly = cancellationRow({ tool: 'tower_finding', args: { id: 'F12', status: 'fixed' }, error, now: 1000 })
+  assert.deepEqual(findingOnly, { at: 1000, type: 'cancelled', tool: 'tower_finding', phase: 'state-lock', elapsedMs: 12 })
+  assert.equal('missionId' in findingOnly, false, 'a finding-only cancellation carries no missionId')
+  // Supplying an explicit mission (canonical or legacy alias) attributes the real one.
+  assert.equal(
+    cancellationRow({ tool: 'tower_finding', args: { id: 'F12', status: 'fixed', missionId: 'M5' }, error, now: 1000 }).missionId,
+    'M5',
+  )
+  assert.equal(
+    cancellationRow({ tool: 'tower_finding', args: { id: 'F12', status: 'fixed', mission_id: 'M6' }, error, now: 1000 }).missionId,
+    'M6',
+  )
+  assert.equal(
+    cancellationRow({ tool: 'tower_finding', args: { id: 'F12', status: 'fixed', missionId: 'M5', mission_id: 'M6' }, error, now: 1000 }).missionId,
+    'M5',
+    'the canonical missionId wins over the legacy alias',
+  )
+
+  // The same extraction feeds recordCancelledCall, with and without an explicit mission.
+  const recorded = []
+  const open = async () => ({ appendActivity: async (row) => { recorded.push(row) } })
+  await recordCancelledCall({ tool: 'tower_finding', args: { id: 'F12', status: 'fixed' }, error, open, repoRoot: '/repo', now: 2000 })
+  await recordCancelledCall({ tool: 'tower_finding', args: { id: 'F12', status: 'fixed', missionId: 'M5' }, error, open, repoRoot: '/repo', now: 2000 })
+  await recordCancelledCall({ tool: 'tower_finding', args: { id: 'F12', status: 'fixed', mission_id: 'M6' }, error, open, repoRoot: '/repo', now: 2000 })
+  assert.equal(recorded.length, 3)
+  assert.equal('missionId' in recorded[0], false)
+  assert.equal(recorded[1].missionId, 'M5')
+  assert.equal(recorded[2].missionId, 'M6')
+
+  // Tools whose input maps id -> mission (or whose canonical mission field is id) keep attribution.
+  assert.deepEqual(
+    [...ID_IS_MISSION_ID_TOOLS].sort(),
+    ['tower_complete', 'tower_inspect', 'tower_merge', 'tower_mission', 'tower_rebase', 'tower_review', 'tower_spawn', 'tower_test', 'tower_verify', 'tower_wait'],
+  )
+  for (const tool of ID_IS_MISSION_ID_TOOLS) {
+    assert.equal(cancellationRow({ tool, args: { id: 'M3' }, error, now: 1000 }).missionId, 'M3', `${tool}: id is the mission id`)
+    assert.deepEqual(cancellationMissionIdKeys(tool), ['missionId', 'mission_id', 'id'])
+  }
+  assert.equal(cancellationRow({ tool: 'tower_inspect', args: { view: 'status', id: 'M4' }, error, now: 1000 }).missionId, 'M4')
+  assert.equal(cancellationRow({ tool: 'tower_inspect', args: { view: 'status', missionId: 'M4' }, error, now: 1000 }).missionId, 'M4')
+  assert.equal(cancellationRow({ tool: 'tower_mission', args: { missionId: 'M7', status: 'active' }, error, now: 1000 }).missionId, 'M7')
+  assert.equal(cancellationRow({ tool: 'tower_spawn', args: { id: 'M8', role: 'worker' }, error, now: 1000 }).missionId, 'M8')
+
+  // Other tools' generic-looking ids/fields are not mission ids; only explicit mission spellings count.
+  for (const shape of [
+    { tool: 'tower_batch', args: { action: 'status', batchId: 'B1' } },
+    { tool: 'tower_send', args: { to: 'worker-m1', subject: 'hi', body: 'there' } },
+    { tool: 'tower_wait', args: { agent: 'worker-m1' } },
+    { tool: 'tower_import', args: { action: 'map', oldId: 'M1', newMissionId: 'M2' } },
+    { tool: 'tower_mode', args: { id: 'M1', active: true } },
+    { tool: 'tower_finding', args: { id: 'M1', status: 'fixed' } },
+    { tool: 'some_future_tool', args: { id: 'M1' } },
+  ]) {
+    const row = cancellationRow({ tool: shape.tool, args: shape.args, error, now: 1000 })
+    assert.equal('missionId' in row, false, `${shape.tool}: ${JSON.stringify(shape.args)} names no mission`)
+  }
+  assert.equal(cancellationRow({ tool: 'tower_send', args: { to: 'worker-m1', missionId: 'M7' }, error, now: 1000 }).missionId, 'M7')
+  assert.equal(cancellationRow({ tool: 'tower_send', args: { to: 'worker-m1', mission_id: 'M7' }, error, now: 1000 }).missionId, 'M7')
+  assert.equal(cancellationRow({ tool: 'tower_wait', args: { mission_id: 'M2' }, error, now: 1000 }).missionId, 'M2')
+})
+
+test('#285 F283-1: a pre-aborted tower_finding update writes one cancelled row without a missionId and status never keys F12', async () => {
+  const { root, repo } = seedRepo('dsh-tower-cancel-finding-entry-')
+  try {
+    await initPlan(repo)
+    const before = await snapshot(repo)
+    const controller = new AbortController()
+    controller.abort(new Error('caller was already gone'))
+    const { tools } = makeHarness()
+    const error = await callTool(tools, 'tower_finding', { id: 'F12', status: 'fixed' }, {
+      agent: { id: 'tower-agent', cwd: repo },
+      signal: controller.signal,
+    }).catch((caught) => caught)
+    assert.equal(error.code, 'cancelled')
+    assert.equal(error.details?.phase, 'entry')
+    const rows = await activityRows(repo)
+    const cancelled = rows.filter((row) => row.type === 'cancelled')
+    assert.equal(cancelled.length, 1, `exactly one cancelled row (saw ${JSON.stringify(cancelled)})`)
+    assert.equal(cancelled[0].tool, 'tower_finding')
+    assert.equal(cancelled[0].phase, 'entry')
+    assert.equal('missionId' in cancelled[0], false, 'the finding id F12 is not recorded as a mission id')
+    const after = await snapshot(repo)
+    assert.equal(after.stateRaw, before.stateRaw, 'entry cancellation writes no state')
+    const status = await callTool(tools, 'tower_inspect', { repoRoot: repo, view: 'status' })
+    assert.deepEqual(status.missions.map((mission) => [mission.id, mission.cancellationsLastHour]), [['M1', 0]])
+    assert.equal(JSON.stringify(status).includes('F12'), false, 'status has no F12 key or row')
+  } finally {
+    removeTemp(root)
+  }
 })
 
 test('#285: cancellation counts only last-hour cancelled rows per mission', () => {

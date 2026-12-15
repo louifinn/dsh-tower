@@ -33,6 +33,10 @@ export function registerMergeTool(ctx, deps) {
     board: true,
     output: output(SCHEMAS.merge),
     async execute(args, exec) {
+      // #285 N353.2: the cancellation error built below computes details.elapsedMs
+      // from this start, so a git-phase cancellation records real elapsed time
+      // instead of the ~0ms between observing the cancelled child and throwing.
+      const startedAt = Date.now()
       const tower = await deps.openTower(args.repoRoot)
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'merge missions')
@@ -66,6 +70,7 @@ export function registerMergeTool(ctx, deps) {
         throw cancelledError({
           tool: 'tower_merge',
           phase: 'git',
+          startedAt,
           details: {
             mergeLanded: landed,
             newTip: result.newTip ?? null,

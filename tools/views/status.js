@@ -387,6 +387,8 @@ export async function runStatusView(ctx, args, exec, deps) {
         ])
         const filtered = status.missions.filter((mission) => mission.id === args.missionId)
         // #285: last-hour cancellations per mission; the zero path reads nothing more.
+        // The nonzero path is bounded: one read of the newest 500 activity rows,
+        // so in-window cancellations older than that tail are not counted.
         const cancellationCounts = await cancellationsLastHour(tower, status.activity)
         // #210: one bounded worktree read per mission per call — the mission row
         // and the mission detail describe the same checkout, so share the probe.
@@ -489,6 +491,8 @@ export async function runStatusView(ctx, args, exec, deps) {
       const pageIds = ids.slice(offset, offset + limit)
       const status = await tower.status({ missionIds: pageIds, includeArchived: args.includeArchived === true })
       // #285: last-hour cancellations per mission; the zero path reads nothing more.
+      // The nonzero path is bounded: one read of the newest 500 activity rows,
+      // so in-window cancellations older than that tail are not counted.
       const cancellationCounts = await cancellationsLastHour(tower, status.activity)
       let page = status.missions
       let gateObservation = null
