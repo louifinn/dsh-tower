@@ -185,6 +185,10 @@ export interface CompletionCheck {
   command?: string
   exitCode?: number
   evidence?: string
+  /** #206/#252: a recorded testRuns receipt id cited as evidence at the tip. */
+  runId?: string
+  /** #342: a recorded red-proof receipt id (mission.redProofs) returned by tower_verify {kind:"red"}. */
+  redProofId?: string
   [key: string]: unknown
 }
 
@@ -201,6 +205,53 @@ export interface CompletionReport {
    * each still-open one fixed with the merged commit and this mission id.
    */
   resolves?: string[]
+}
+
+/**
+ * #342: the base side of a red-proof receipt: the named test ran in a clean
+ * temporary checkout of the mission base commit and failed at least one named
+ * test point (a file-level load/import crash never counts).
+ */
+export interface RedProofBaseResult {
+  exitCode: number
+  status?: string
+  summary: string
+  failed: string[]
+}
+
+/**
+ * #342: the tip side of a red-proof receipt: the named test ran in the mission
+ * worktree and passed with exit code 0.
+ */
+export interface RedProofTipResult {
+  exitCode: number
+  passed: boolean
+  count?: number
+  status?: string
+  summary?: string
+}
+
+/**
+ * #342: one recorded red-proof receipt on mission.redProofs. It is stored only
+ * when the base run failed a named test and the tip run passed; admissibility
+ * additionally binds missionId, baseCommit (the mission base) and tipCommit
+ * (the branch tip it was recorded at) and the recorded source.
+ */
+export interface RedProofReceipt {
+  /** Stable per-mission id (red-N) a completion check cites as redProofId. */
+  id: string
+  missionId: string
+  test: string
+  baseCommit: string
+  tipCommit: string
+  baseResult: RedProofBaseResult
+  tipResult: RedProofTipResult
+  /** Epoch milliseconds when the receipt was recorded. */
+  at: number
+  by?: string
+  role?: string
+  agentId?: string
+  [key: string]: unknown
 }
 
 /**
@@ -330,6 +381,8 @@ export interface MissionBase {
   completionReport?: CompletionReport | null
   resolvedFindings?: ResolvedFindingsRecord | null
   testRuns?: TestRun[]
+  /** #342: red-proof receipts recorded by tower_verify {kind:"red"}; bounded, oldest dropped first. */
+  redProofs?: RedProofReceipt[]
   rebase?: RebaseRecord | null
   scopeGeneration?: number
   ownerGeneration?: number

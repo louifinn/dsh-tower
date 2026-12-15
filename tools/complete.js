@@ -31,13 +31,17 @@ export function registerCompleteTool(ctx, deps) {
       // never observe it as an active-but-unobserved row. Every other terminal
       // state still refuses before any repository-controlled work runs.
       const options = { allowStaleSelfReport: true }
-      // Validate authorization/state before executing repository-controlled
-      // test code or writing a test receipt.
+      // Validate authorization/state and every cited check (runId and redProofId;
+      // normalizeChecks/normalizeCompletionChecks are pure) before executing
+      // repository-controlled test code or writing a test receipt. Passing checks
+      // here keeps an invalid citation from triggering completion-time discovery
+      // before tower.complete validates it (F285-1).
       await tower.checkCompletion(
         {
           missionId: missionId,
           agentId,
           report: args.report,
+          checks: args.checks,
           files: args.files,
           resolves: args.resolves,
         },

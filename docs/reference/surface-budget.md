@@ -218,7 +218,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 <!-- tower-surface-sync:start surface-budget-build -->
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**43,974 B / 23 tools**, and that figure is a build-surface statement, never a
+**44,554 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 <!-- tower-surface-sync:end surface-budget-build -->
 
@@ -231,8 +231,8 @@ arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
 is the contract, and a role is admitted by both conditions when it also owns a
 role-gated tool. Measured over the tower tools each preset advertises:
-`preset:worker` **22,061 B / 7 tools**, `preset:reviewer` **11,942 B / 6**,
-`preset:survey` and `preset:survey-sandbox` **19,002 B / 5** each (the
+`preset:worker` **22,641 B / 7 tools**, `preset:reviewer` **12,178 B / 6**,
+`preset:survey` and `preset:survey-sandbox` **19,346 B / 5** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
 `host/tool-profiles.js` re-exports for the role predicates and the preset
@@ -522,7 +522,7 @@ them mandatory for every configuration.
 | `tower_spawn` | core | Starts workers and reviewers; the takeover case is `op:"takeover"` and the wait bound is `spawn.maxWaitMs` (#163 Phase 5). |
 | `tower_teardown` | core | Worktree cleanup and archiving. |
 | `tower_test` | optional | Explicit discovery; component `tower-tests`. |
-| `tower_verify` | core | Role-owned read execution for the mission's owning worker and its assigned reviewer: the fixed whitelist (node --test on tests/*.test.mjs, tsc --noEmit, one shard batch) in the mission worktree, with each result recorded in `testRuns` with its source (`by`, `role`, `tip`) (#202, #252). Role-owned, so never on the tower ladder. |
+| `tower_verify` | core | Role-owned read execution for the mission's owning worker and its assigned reviewer: the fixed whitelist (node --test on tests/*.test.mjs, tsc --noEmit, one shard batch, and the #342 red-proof kind that runs one tests/*.test.mjs file at the tip and in a clean temporary checkout of the mission base commit) in the mission worktree, with each result recorded in `testRuns` with its source (`by`, `role`, `tip`) (#202, #252); a verified red proof is stored on `mission.redProofs` as an admissible `red-N` receipt. Role-owned, so never on the tower ladder. |
 | `tower_wait` | core | One bounded blocking wait over a mission or roster agent: reached/timeout/unknown, plus verdict for a mission target with distinct reached/died/timeout outcomes, 1000–600000 ms (default 30000), tower-only (#201, #300). |
 
 ## Non-goals
@@ -584,8 +584,8 @@ scan. `docs:check` additionally checks the README tool-count headings;
 <!-- tower-surface-sync:start surface-budget-scanned-spelling -->
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`43,974 B`, `27,885 input bytes`,
-`9,952 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
+separator, then `B`, `input bytes` or `bytes` (`44,554 B`, `27,885 input bytes`,
+`10,188 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /
 `advertised N` / `advertising N`; those verbs are read as a

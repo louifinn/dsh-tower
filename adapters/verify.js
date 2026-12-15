@@ -8,14 +8,15 @@
 // a path containing a shell metacharacter can never become syntax. Output is
 // capped in memory so one noisy run cannot inflate the receipt or the state file.
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
-
 import { killProcessTree } from './process-tree.js'
 import { fs } from './store-fs.js'
 import { parseTap, testProcessEnv } from './tests.js'
 import { spawn } from './vcs-git.js'
+import { gitEnv } from './git.js'
 import { executedTestCount, testRunVerdict } from '../domain/evidence.js'
-
+import { redProofVerdict } from '../domain/evidence-red.js'
 const OUTPUT_CAP = 64 * 1024
 const SHARD_SIZE = 25
 const SUMMARY_LIMIT = 240
@@ -27,22 +28,18 @@ const TEST_NAME_LIMIT = 200
 const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
 const SPEC_RESULT = /^(\s*)([✔✖﹣])\s+(.*)$/
 const SPEC_SUMMARY = /^\s*ℹ\s+(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b/
-
 function lastLine(text) {
   const lines = String(text ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
   return lines.length > 0 ? lines[lines.length - 1].slice(0, SUMMARY_LIMIT) : ''
 }
-
 function countOf(text, pattern) {
   const match = pattern.exec(String(text ?? ''))
   return match ? Number(match[1]) : null
 }
-
 /** @param {unknown} value */
 function clipTestName(value) {
   return String(value ?? '').trim().slice(0, TEST_NAME_LIMIT)
 }
-
 /**
  * Normalize parsed test points into the recorded `{ name, ok, directive? }`
  * shape. A point that did not fail is `ok: true`; TAP SKIP/TODO points keep
@@ -66,7 +63,6 @@ function normalizeReportedTests(points) {
   }
   return tests
 }
-
 /**
  * Parse node --test's default spec reporter progress lines, e.g.
  * `  ✖ nested test (1.2ms)` or `﹣ skipped test (0.1ms) # SKIP`. Only the
@@ -104,7 +100,6 @@ function parseSpecReport(text) {
   }
   return normalizeReportedTests(points)
 }
-
 /**
  * #325: read the per-test names and statuses node --test printed. The default
  * reporter on this host is spec (✔/✖/﹣ progress lines); TAP (`--test-reporter=tap`,
@@ -123,7 +118,6 @@ export function parseReportedTests(stdout) {
   if (spec.length > 0) return spec
   return normalizeReportedTests(parseTap(text).tests)
 }
-
 /**
  * Bound the points a result carries. Order is preserved while everything fits
  * in the recorder's storage window; beyond it failures come first so a later
@@ -137,7 +131,6 @@ function boundReportedTests(tests) {
   const rest = tests.filter((test) => test.ok)
   return [...failures, ...rest].slice(0, REPORTED_TEST_LIMIT)
 }
-
 /**
  * The runner summary for a failing run: its own failure count plus the failing
  * test names parsed from the child's output, bounded to SUMMARY_LIMIT. Returns
@@ -175,7 +168,6 @@ function failedTestSummary(failed, tests, tail) {
   const available = Math.max(1, SUMMARY_LIMIT - prefix.length - more.length - tail.length)
   return `${prefix}${names[0].slice(0, available)}${more}${tail}`
 }
-
 /** The last line that is not just closing punctuation from an assertion dump. */
 function lastDetailLine(text) {
   const lines = String(text ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
@@ -185,7 +177,6 @@ function lastDetailLine(text) {
   }
   return ''
 }
-
 function summarize({ exitCode, timedOut, spawnError, truncated, timeoutMs, stdout, stderr, tests = [] }) {
   if (timedOut) return `timed out after ${timeoutMs}ms`
   if (spawnError) return `could not start the check: ${String(spawnError.message ?? spawnError).slice(0, SUMMARY_LIMIT)}`
@@ -207,7 +198,6 @@ function summarize({ exitCode, timedOut, spawnError, truncated, timeoutMs, stdou
   const headline = `exit code ${exitCode === null ? 'unknown' : exitCode}`
   return `${headline}${detail ? `: ${detail}` : ''}${truncated ? ' [output truncated]' : ''}`
 }
-
 /** @param {NodeJS.ProcessEnv | Record<string, string | undefined> | undefined} env */
 function envValue(env, name, platform) {
   if (!env || typeof env !== 'object') return undefined
@@ -215,7 +205,6 @@ function envValue(env, name, platform) {
   const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase())
   return key !== undefined && typeof env[key] === 'string' ? env[key] : undefined
 }
-
 /** PATH directories from the child environment, split for the target platform. */
 function pathDirectories(env, platform) {
   if (!env || typeof env !== 'object') return []
@@ -237,7 +226,6 @@ function pathDirectories(env, platform) {
   }
   return directories
 }
-
 /** Usual install locations searched after PATH on an Electron host. */
 function fallbackNodeDirectories(env, platform) {
   const directories = []
@@ -251,7 +239,6 @@ function fallbackNodeDirectories(env, platform) {
   }
   return directories
 }
-
 /** Whether `file` is a regular file and, on POSIX, executable. */
 function isExecutableFile(file, platform) {
   try {
@@ -262,7 +249,6 @@ function isExecutableFile(file, platform) {
     return false
   }
 }
-
 /**
  * Resolve the executable a Node-based verification check should spawn (#325).
  *
@@ -312,7 +298,6 @@ export function resolveNodeExecutable(options = {}) {
   }
   return { file: execPath, source: 'fallback' }
 }
-
 /**
  * Run one command with no shell, capturing a bounded amount of both streams and
  * killing the whole process tree on timeout.
@@ -344,7 +329,6 @@ function runProcess({ file, args, cwd, timeoutMs, signal, env = testProcessEnv()
     let closeSignal = null
     /** @type {(() => void) | null} */
     let onAbort = null
-
     const finish = () => {
       if (settled) return
       settled = true
@@ -365,7 +349,6 @@ function runProcess({ file, args, cwd, timeoutMs, signal, env = testProcessEnv()
       if (kind === 'stdout') stdout += slice
       else stderr += slice
     }
-
     try {
       child = spawn(file, args, {
         cwd,
@@ -379,7 +362,6 @@ function runProcess({ file, args, cwd, timeoutMs, signal, env = testProcessEnv()
       finish()
       return
     }
-
     timer = setTimeout(() => {
       timedOut = true
       // Not awaited: the promise resolves on the child's own "close", and the
@@ -387,7 +369,6 @@ function runProcess({ file, args, cwd, timeoutMs, signal, env = testProcessEnv()
       void killProcessTree(child)
     }, timeoutMs)
     timer.unref?.()
-
     // #245: a cancelled caller kills the child like a timeout does, and the
     // result says `aborted` so no caller can record a verdict it did not reach.
     if (signal && typeof signal.addEventListener === 'function' && !signal.aborted) {
@@ -402,7 +383,6 @@ function runProcess({ file, args, cwd, timeoutMs, signal, env = testProcessEnv()
       aborted = true
       void killProcessTree(child)
     }
-
     child.stdout?.on('data', (chunk) => collect('stdout', chunk))
     child.stderr?.on('data', (chunk) => collect('stderr', chunk))
     child.on('error', (error) => {
@@ -422,7 +402,6 @@ function runProcess({ file, args, cwd, timeoutMs, signal, env = testProcessEnv()
     })
   })
 }
-
 /** The TypeScript compiler shipped with the worktree's own dependencies. */
 function tscEntry(worktreePath) {
   const modules = path.join(worktreePath, 'node_modules')
@@ -448,14 +427,11 @@ function tscEntry(worktreePath) {
     }
   }
 }
-
 function baseResult(check, command, extra) {
   return { check, command, exitCode: null, durationMs: 0, summary: '', truncated: false, ...extra }
 }
-
 /** The summary a check reports when the caller cancelled it. */
 const CANCELLED_CHECK_SUMMARY = 'cancelled by the caller before the check finished'
-
 /**
  * #279/#320: the verdict of a test-class run, from the runner's own summary. A
  * zero exit that executed no test — or printed no summary at all, so the count
@@ -469,7 +445,6 @@ export function testRunStatus(run) {
   }
   return run.exitCode === 0 ? 'passed' : 'failed'
 }
-
 /**
  * The summary for a test-class run. An inconclusive run would otherwise read
  * `0 passed`, which is exactly the false positive #279 reports; the runner's
@@ -487,7 +462,6 @@ export function testSummary(run, timeoutMs, tests) {
   const parsed = Array.isArray(tests) ? tests : parseReportedTests(run.stdout)
   return summarize({ ...run, timeoutMs, tests: parsed })
 }
-
 /**
  * The test-class result facts shared by `runTests` and `runShard`: the parsed
  * per-test points (bounded, failures first past the storage window) and the
@@ -503,7 +477,6 @@ function reportedTestFacts(run, parsed) {
     ...(count === null ? {} : { count }),
   }
 }
-
 async function runTests(check, { worktreePath, timeoutMs, signal, nodeFile }) {
   const missing = check.files.filter((file) => !fs.existsSync(path.join(worktreePath, file)))
   const command = `node --test ${check.files.join(' ')}`
@@ -532,7 +505,6 @@ async function runTests(check, { worktreePath, timeoutMs, signal, nodeFile }) {
     ...reportedTestFacts(run, parsed),
   })
 }
-
 async function runTsc(check, { worktreePath, timeoutMs, signal, nodeFile }) {
   const resolved = tscEntry(worktreePath)
   const command = resolved.bin ? `node ${path.relative(worktreePath, resolved.bin).split(path.sep).join('/')} --noEmit` : 'node <typescript>/bin/tsc --noEmit'
@@ -558,7 +530,6 @@ async function runTsc(check, { worktreePath, timeoutMs, signal, nodeFile }) {
     truncated: run.truncated,
   })
 }
-
 async function runShard(check, { worktreePath, timeoutMs, signal, nodeFile }) {
   const files = fs.globSync('tests/*.test.mjs', { cwd: worktreePath }).map((file) => file.split(path.sep).join('/')).sort()
   const batches = []
@@ -596,7 +567,182 @@ async function runShard(check, { worktreePath, timeoutMs, signal, nodeFile }) {
     ...reportedTestFacts(run, parsed),
   })
 }
-
+/** Cleanup git calls stay tiny and run even after a cancelled/timed-out check. */
+const RED_CLEANUP_TIMEOUT_MS = 5000
+/**
+ * #342: prove one regression test red at the mission base and green at the tip.
+ * The tip runs first in the mission worktree exactly like kind "tests"; the
+ * base runs in a fresh detached temporary checkout of the mission base commit
+ * with the tip's copy of the named test file written over it (the base may not
+ * have the file at all). node_modules is linked best-effort for dependency
+ * visibility. Both children and every git command share the check's wall-clock
+ * deadline and cancellation signal; the temporary worktree is always removed
+ * in finally and the mission worktree is never modified. Only a red verdict
+ * from domain/evidence-red.js leaves outcome "red" for the recorder; a test that
+ * also passes at base is "not-red" and stores no receipt.
+ * @param {{ label: string, files: string[] }} check
+ * @param {{ worktreePath: string, timeoutMs: number, signal?: any, nodeFile: string, baseCommit?: string, nodeModulesTarget?: string, repoRoot?: string }} options
+ */
+async function runRed(check, options) {
+  const { worktreePath, timeoutMs, signal, nodeFile, baseCommit, nodeModulesTarget, repoRoot } = options
+  const file = check.files[0]
+  const started = Date.now()
+  const deadline = started + timeoutMs
+  // A small slice of the same per-check deadline is reserved for cleanup, so a
+  // red check (including its temporary worktree) never outlives timeoutMs.
+  const cleanupReserveMs = Math.min(RED_CLEANUP_TIMEOUT_MS, Math.floor(timeoutMs / 5))
+  const remaining = () => deadline - cleanupReserveMs - Date.now()
+  const cleanupLimit = () => Math.max(1, deadline - Date.now())
+  const command = 'node --test ' + file + ' (at tip, then at base ' + (baseCommit || '(unresolved)') + ')'
+  const finish = (status, summary, extra) => ({
+    ...baseResult(check.label, command, { status, summary: String(summary).slice(0, SUMMARY_LIMIT), truncated: false, durationMs: Date.now() - started, ...extra }),
+    kind: 'red',
+    files: [file],
+  })
+  const errorRed = (outcome, reason) => ({ outcome, test: file, baseCommit: baseCommit || null, tipCommit: null, baseResult: null, tipResult: null, reason })
+  if (!fs.existsSync(path.join(worktreePath, file))) {
+    const summary = 'test file not found in the mission worktree: ' + file
+    return finish('failed', summary, { tests: [], red: errorRed('tip-failed', summary) })
+  }
+  let tipBytes
+  try {
+    tipBytes = fs.readFileSync(path.join(worktreePath, file))
+  } catch (error) {
+    const summary = 'could not read the tip copy of ' + file + ': ' + String(error?.message ?? error)
+    return finish('error', summary, { tests: [], red: errorRed('error', summary) })
+  }
+  if (typeof baseCommit !== 'string' || !/^[0-9a-f]{40}$/.test(baseCommit)) {
+    const summary = 'mission records no base commit to check out for a red proof'
+    return finish('error', summary, { tests: [], red: errorRed('error', summary) })
+  }
+  /** Bounded git helper: argument array, no shell, explicit sanitized environment. */
+  const git = (args, cwd, limit, sig) => runProcess({ file: 'git', args, cwd, timeoutMs: Math.max(1, limit), signal: sig, env: gitEnv() })
+  const head = await git(['rev-parse', '--verify', 'HEAD'], worktreePath, Math.min(Math.max(1, remaining()), 10000), signal)
+  const tipCommit = head.exitCode === 0 && !head.timedOut && !head.aborted ? String(head.stdout).trim() : ''
+  if (!/^[0-9a-f]{40}$/.test(tipCommit)) {
+    const summary = 'could not read the mission worktree HEAD for the tip side of the red proof: ' + (lastLine(head.stderr) || lastLine(head.stdout) || 'git rev-parse failed')
+    return finish('error', summary, { tests: [], red: errorRed('error', summary) })
+  }
+  const tipBudget = Math.max(1, remaining())
+  const tipRaw = await runProcess({ file: nodeFile, args: ['--test', file], cwd: worktreePath, timeoutMs: tipBudget, signal })
+  const tipStatus = tipRaw.aborted ? 'cancelled' : tipRaw.timedOut ? 'timeout' : tipRaw.spawnError ? 'error' : testRunStatus(tipRaw)
+  const tipParsed = parseReportedTests(tipRaw.stdout)
+  const tipCount = executedTestCount(tipRaw.stdout)
+  const tipFact = {
+    status: tipStatus,
+    exitCode: tipRaw.exitCode ?? null,
+    passed: tipStatus === 'passed',
+    ...(Number.isInteger(tipCount) ? { count: tipCount } : {}),
+    tests: tipParsed,
+    summary: tipRaw.aborted ? CANCELLED_CHECK_SUMMARY : testSummary(tipRaw, tipBudget, tipParsed),
+    truncated: tipRaw.truncated,
+  }
+  if (tipRaw.aborted) {
+    return finish('cancelled', CANCELLED_CHECK_SUMMARY, { tests: boundReportedTests(tipParsed), red: { outcome: 'cancelled', test: file, baseCommit, tipCommit, baseResult: null, tipResult: { exitCode: tipFact.exitCode, status: tipStatus, passed: false, summary: tipFact.summary }, reason: 'cancelled by the caller' } })
+  }
+  /** @type {any} */
+  let baseFact = null
+  /** @type {{ status: string, summary: string } | null} */
+  let setupFailure = null
+  let moved = false
+  let tempRoot = ''
+  let checkout = ''
+  let linkPath = ''
+  try {
+    if (signal?.aborted) baseFact = { status: 'cancelled', exitCode: null, passed: false, tests: [], summary: CANCELLED_CHECK_SUMMARY, truncated: false }
+    else if (remaining() <= 0) baseFact = { status: 'timeout', exitCode: null, passed: false, tests: [], summary: 'timed out before the base run started', truncated: false }
+    else {
+      tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-red-'))
+      checkout = path.join(tempRoot, 'base')
+      const add = await git(['worktree', 'add', '--detach', checkout, baseCommit], worktreePath, remaining(), signal)
+      if (add.timedOut || add.aborted || add.spawnError || add.exitCode !== 0) {
+        const why = add.timedOut ? 'timed out creating the temporary base checkout' : add.aborted ? 'cancelled while creating the temporary base checkout' : 'could not create a clean detached checkout of base commit ' + baseCommit + ': ' + (lastLine(add.stderr) || lastLine(add.stdout) || 'git worktree add failed')
+        setupFailure = { status: add.timedOut ? 'timeout' : add.aborted ? 'cancelled' : 'error', summary: why }
+      } else {
+        const dest = path.join(checkout, file)
+        fs.mkdirSync(path.dirname(dest), { recursive: true })
+        fs.writeFileSync(dest, tipBytes)
+        const recorded = typeof nodeModulesTarget === 'string' && nodeModulesTarget ? nodeModulesTarget : ''
+        const fallback = repoRoot ? path.join(repoRoot, 'node_modules') : ''
+        const target = recorded && fs.existsSync(recorded) ? recorded : fallback && fs.existsSync(fallback) ? fallback : ''
+        const linkDest = path.join(checkout, 'node_modules')
+        if (target && !fs.existsSync(linkDest)) {
+          try {
+            fs.symlinkSync(path.resolve(target), linkDest, process.platform === 'win32' ? 'junction' : 'dir')
+            linkPath = linkDest
+          } catch {
+            // Best effort only: a missing optional dependency makes the base run
+            // inconclusive (load error), never red and never a false assertion.
+          }
+        }
+        if (remaining() <= 0) baseFact = { status: 'timeout', exitCode: null, passed: false, tests: [], summary: 'timed out before the base run started', truncated: false }
+        else {
+          const baseBudget = Math.max(1, remaining())
+          const raw = await runProcess({ file: nodeFile, args: ['--test', file], cwd: checkout, timeoutMs: baseBudget, signal })
+          const status = raw.aborted ? 'cancelled' : raw.timedOut ? 'timeout' : raw.spawnError ? 'error' : testRunStatus(raw)
+          const parsed = parseReportedTests(raw.stdout)
+          const count = executedTestCount(raw.stdout)
+          baseFact = { status, exitCode: raw.exitCode ?? null, passed: status === 'passed', ...(Number.isInteger(count) ? { count } : {}), tests: parsed, summary: raw.aborted ? CANCELLED_CHECK_SUMMARY : testSummary(raw, baseBudget, parsed), truncated: raw.truncated }
+        }
+        if (!setupFailure && !signal?.aborted) {
+          // A tip that moved while the proof ran would bind the receipt to the
+          // wrong commit, so the verdict is withheld as inconclusive.
+          const after = await git(['rev-parse', '--verify', 'HEAD'], worktreePath, cleanupLimit(), undefined)
+          const nowTip = after.exitCode === 0 ? String(after.stdout).trim() : ''
+          if (nowTip && nowTip !== tipCommit) moved = true
+        }
+      }
+    }
+  } catch (error) {
+    setupFailure = { status: 'error', summary: 'red-proof base checkout failed: ' + String(error?.message ?? error).slice(0, SUMMARY_LIMIT) }
+  } finally {
+    if (linkPath) {
+      try { fs.unlinkSync(linkPath) } catch { try { fs.rmdirSync(linkPath) } catch { /* the temp dir removal below still owns the checkout */ } }
+    }
+    if (tempRoot) {
+      if (checkout && fs.existsSync(checkout)) await git(['worktree', 'remove', '--force', checkout], worktreePath, cleanupLimit(), undefined)
+      try { fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 }) } catch { /* best effort; prune below still clears stale metadata */ }
+      await git(['worktree', 'prune'], worktreePath, cleanupLimit(), undefined)
+    }
+  }
+  const testsOut = boundReportedTests(tipParsed)
+  const common = { exitCode: tipFact.exitCode, durationMs: Date.now() - started, truncated: tipRaw.truncated || Boolean(baseFact?.truncated), tests: testsOut, ...(Number.isInteger(tipCount) ? { count: tipCount } : {}) }
+  const makeRed = (outcome, reason, failed = []) => ({
+    outcome,
+    test: file,
+    baseCommit,
+    tipCommit,
+    baseResult: baseFact ? { exitCode: baseFact.exitCode, status: baseFact.status, summary: baseFact.summary, failed } : null,
+    tipResult: { exitCode: tipFact.exitCode, status: tipFact.status, passed: tipFact.status === 'passed', ...(Number.isInteger(tipFact.count) ? { count: tipFact.count } : {}), summary: tipFact.summary },
+    ...(reason ? { reason } : {}),
+  })
+  if (setupFailure) {
+    const outcome = setupFailure.status === 'timeout' ? 'timeout' : setupFailure.status === 'cancelled' ? 'cancelled' : 'error'
+    return finish(setupFailure.status, setupFailure.summary, { ...common, errors: [setupFailure.summary], red: makeRed(outcome, setupFailure.summary) })
+  }
+  if (!baseFact || baseFact.status === 'cancelled') {
+    return finish('cancelled', CANCELLED_CHECK_SUMMARY, { ...common, red: makeRed('cancelled', 'cancelled by the caller') })
+  }
+  if (moved) {
+    const reason = 'the mission tip moved while the red proof ran; re-run at the current tip'
+    return finish('inconclusive', 'inconclusive: ' + reason, { ...common, inconclusive: true, reason, errors: [reason], red: makeRed('inconclusive', reason) })
+  }
+  const verdict = redProofVerdict({ test: file, tip: { exitCode: tipFact.exitCode, status: tipFact.status, tests: tipParsed }, base: { exitCode: baseFact.exitCode, status: baseFact.status, tests: baseFact.tests } })
+  if (verdict.outcome === 'red') {
+    const passes = Number.isInteger(tipFact.count) ? tipFact.count : testsOut.filter((point) => point.ok).length
+    const summary = 'red proof: base failed ' + verdict.failed.length + ' test(s) (' + verdict.failed.slice(0, 3).join(', ') + ') and tip passed ' + passes + ' test(s)'
+    return finish('passed', summary, { ...common, red: makeRed('red', verdict.reason, verdict.failed) })
+  }
+  if (verdict.outcome === 'not-red') {
+    return finish('not-red', 'not-red: ' + verdict.reason, { ...common, red: makeRed('not-red', verdict.reason) })
+  }
+  if (verdict.outcome === 'tip-failed') {
+    return finish(tipFact.status, 'tip run did not pass: ' + tipFact.summary, { ...common, red: makeRed('tip-failed', verdict.reason) })
+  }
+  const status = baseFact.status === 'timeout' ? 'timeout' : baseFact.status === 'error' ? 'error' : 'inconclusive'
+  const summary = 'inconclusive: ' + verdict.reason + ' (base: ' + baseFact.summary + '; tip: ' + tipFact.summary + ')'
+  return finish(status, summary, { ...common, ...(status === 'inconclusive' ? { inconclusive: true, reason: verdict.reason } : {}), red: makeRed('inconclusive', verdict.reason) })
+}
 /**
  * Run the validated checks sequentially in one mission worktree. A failing check
  * never stops the next one: the reviewer needs the whole picture, and each
@@ -610,12 +756,15 @@ async function runShard(check, { worktreePath, timeoutMs, signal, nodeFile }) {
  *   timeoutMs?: number,
  *   signal?: any,
  *   nodeExecutable?: string,
- *   checks: ({ label: string } & ({ kind: 'tests', files: string[] } | { kind: 'tsc' } | { kind: 'shards', batch?: number }))[],
+ *   baseCommit?: string,
+ *   nodeModulesTarget?: string,
+ *   repoRoot?: string,
+ *   checks: ({ label: string } & ({ kind: 'tests', files: string[] } | { kind: 'red', files: string[] } | { kind: 'tsc' } | { kind: 'shards', batch?: number }))[],
  * }} options
  */
 export async function runVerification(options) {
   const worktreePath = options.worktreePath
-  const timeoutMs = Number.isInteger(options.timeoutMs) ? options.timeoutMs : 120000
+  const timeoutMs = Number.isInteger(options.timeoutMs) ? Number(options.timeoutMs) : 120000
   const signal = options.signal
   const nodeFile = typeof options.nodeExecutable === 'string' && options.nodeExecutable.length > 0
     ? options.nodeExecutable
@@ -626,6 +775,7 @@ export async function runVerification(options) {
     // already reported `cancelled`, and the caller reports the catalogued error.
     if (signal?.aborted) break
     if (check.kind === 'tests') results.push({ ...(await runTests(check, { worktreePath, timeoutMs, signal, nodeFile })), kind: 'tests', files: check.files })
+    else if (check.kind === 'red') results.push({ ...(await runRed(check, { worktreePath, timeoutMs, signal, nodeFile, baseCommit: options.baseCommit, nodeModulesTarget: options.nodeModulesTarget, repoRoot: options.repoRoot })), kind: 'red', files: check.files })
     else if (check.kind === 'tsc') results.push({ ...(await runTsc(check, { worktreePath, timeoutMs, signal, nodeFile })), kind: 'tsc' })
     else if (check.kind === 'shards') results.push({ ...(await runShard(check, { worktreePath, timeoutMs, signal, nodeFile })), kind: 'shards', batch: check.batch ?? 1 })
     // The kind union is closed and validated in tools/verify.js, so this is an
@@ -636,6 +786,5 @@ export async function runVerification(options) {
   }
   return results
 }
-
 export const VERIFY_SHARD_SIZE = SHARD_SIZE
 export const VERIFY_OUTPUT_CAP = OUTPUT_CAP

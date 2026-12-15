@@ -160,6 +160,7 @@ domain/contracts/tool-inputs/wait.js
 domain/deny-owners.js
 domain/errors.js
 domain/events.js
+domain/evidence-red.js
 domain/evidence.js
 domain/exposure.js
 domain/gate.js
