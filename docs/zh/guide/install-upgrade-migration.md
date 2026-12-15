@@ -113,14 +113,14 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     的读取只为该 mission 做补全，不再组装整张索引，但仍从紧凑归档索引返回历史顶层数字
     `archivedMissions` 与 `archive` 视图。`InspectInput` 与 `tower_inspect` 的描述相应扩展以广告新选项（仍在
     300 字符的描述预算内）；实测表面数字记录在 `docs/reference/surface-budget.md`。
-  - **活动观察不完整时 preflight 返回 `partial`，但保留真正的确定性裁决（#339）。** 活动读取只覆盖该
-    mission 活着的 roster 行的父目录，没有存活行就不读。当目录读取超时、有父目录未读完，或观察耗尽
+  - **活动观察不完整或耗尽预算时 preflight 返回 `partial`，但保留真正的确定性裁决（#339）。** 活动读取只覆盖该
+    mission 活着的 roster 行的父目录，没有存活行就不读。当目录读取超时、有父目录未读完，或观察阶段耗尽
     60000 ms 预算时，preflight 仍返回 `status:"partial"`、`partial:true`、`phase:"activity"`，并在
     最多 15000 ms 的有界宽限内（仍落在 `tower_inspect` 声明的 90000 ms 内）给出真正的 `ok`、
     `blockers`、`order`、`cycle`（计划可算时）、`warnings`、`checks`、`branchTip`、`baseTip`、
-    `changedFiles`、`review`，以及 `unfinished`、`hint`、`elapsedMs`、`deadlineMs`。它设置
-    `liveness:"unproven"` 并追加 `liveness-unproven` 警告；未观察到的目录按“没有父目录被证明 ok”传入，
-    因此父目录未能读取的存活 worker 同时带门禁的 `worker-status-unknown` 阻塞。限制：部分结果永远不是
+    `changedFiles`、`review`，以及 `unfinished`、`hint`、`elapsedMs`、`deadlineMs`。只有活动观察不完整（超时或
+    父目录未读完）时才设置 `liveness:"unproven"` 并追加 `liveness-unproven` 警告；未观察到的目录按“没有父目录被证明 ok”传入，
+    因此父目录未能读取的存活 worker 同时带门禁的 `worker-status-unknown` 阻塞。一次完整但超出预算的观察仍保留可用证据并报告 partial，不会带上 liveness-unproven 标记。限制：部分结果永远不是
     干净裁决，不写 `gate.aggregate` 行，`tower_merge` 会自己重算门禁——不要把 partial 回复上的
     `ok:true` 当成批准；状态快照或计划未完成时，无法计算的检查/order/cycle 保持为空并在 `unfinished`
     中点名。

@@ -15,6 +15,7 @@
 //   { names, name, source, ok, command, exitCode, evidence, treeTip, entry }
 //
 // @ts-check
+import { isReviewerRole, isWorkerRole } from './roles.js'
 
 /** @typedef {'completionReport' | 'testRuns' | 'input'} EvidenceSource */
 /**
@@ -97,10 +98,10 @@ export function receiptSource(stored, mission, missionId) {
     return { ...raw, admissible: false, reason: `${role} ${by} is neither the mission's owning worker nor an assigned reviewer` }
   }
   const owner = typeof mission?.owner === 'string' ? mission.owner.trim() : ''
-  if (role === 'worker' && owner && by !== owner) {
+  if (isWorkerRole(role) && owner && by !== owner) {
     return { ...raw, admissible: false, reason: `worker ${by} is not the owner of mission ${missionId} (owner: ${owner})` }
   }
-  if (role === 'reviewer' && owner && by === owner) {
+  if (isReviewerRole(role) && owner && by === owner) {
     return { ...raw, admissible: false, reason: `reviewer ${by} is the mission's owning worker, not an assigned reviewer` }
   }
   return { ...raw, admissible: true, reason: null }

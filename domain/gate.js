@@ -89,8 +89,8 @@ function recordCheckRemedy(missionId, name, ok) {
  */
 function staleMessage(name, tip, oldSha, command, missionId, source = null) {
   const where = oldSha ? `at ${oldSha}${receiptSourceLabel(source)}` : 'before commits were recorded'
-  const run = command ? `command ${JSON.stringify(command)}` : 'the run'
-  return `check ${JSON.stringify(name)} has no recorded run at ${tip}; the newest recorded run (${run}) is ${where}, so it no longer counts; re-run it at the new tip and record the pass with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
+  const run = command ? `command "${command}"` : 'the run'
+  return `check "${name}" has no recorded run at ${tip}; the newest recorded run (${run}) is ${where}, so it no longer counts; re-run it at the new tip and record the pass with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
 }
 
 /**
@@ -102,7 +102,7 @@ function staleMessage(name, tip, oldSha, command, missionId, source = null) {
  */
 function failedMessage(name, commit, runId, missionId, source = null) {
   const where = commit ? `at ${commit}${receiptSourceLabel(source)}` : runId ? `(run ${runId})` : 'on record'
-  return `check ${JSON.stringify(name)} failed ${where}; the newest recorded run says ok:false, so re-run it and record the passing run with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
+  return `check "${name}" failed ${where}; the newest recorded run says ok:false, so re-run it and record the passing run with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
 }
 
 /**
@@ -113,7 +113,7 @@ function failedMessage(name, commit, runId, missionId, source = null) {
  * @param {string} missionId
  */
 function inadmissibleMessage(name, runId, reason, tipCommit, missionId) {
-  return `check ${JSON.stringify(name)} cites run ${runId}, which is not admissible evidence: ${reason}${tipCommit ? ` (read at ${tipCommit})` : ''}; only a passing run recorded at the mission tip by the owning worker or its assigned reviewer corroborates the check; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
+  return `check "${name}" cites run ${runId}, which is not admissible evidence: ${reason}${tipCommit ? ` (read at ${tipCommit})` : ''}; only a passing run recorded at the mission tip by the owning worker or its assigned reviewer corroborates the check; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
 }
 
 /**
@@ -218,7 +218,7 @@ export function checkResolutions(mission, tip = null) {
         // A citation the state no longer carries is not evidence.
         row.state = CHECK_RESOLUTION.MISSING
         row.resolution = 'no recorded run'
-        row.warning = `check ${JSON.stringify(name)} cites run ${citedRunId} but the mission records no such run${tipCommit ? ` at ${tipCommit}` : ''}; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
+        row.warning = `check "${name}" cites run ${citedRunId} but the mission records no such run${tipCommit ? ` at ${tipCommit}` : ''}; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
         rows.push(row)
         continue
       }
@@ -263,10 +263,10 @@ export function checkResolutions(mission, tip = null) {
         rows.push(row)
         continue
       }
-      const claimText = command ? `command ${JSON.stringify(command)}` : `exit code ${exitCode}`
+      const claimText = command ? `command "${command}"` : `exit code ${exitCode}`
       row.state = CHECK_RESOLUTION.MISSING
       row.resolution = 'no recorded run'
-      row.warning = `check ${JSON.stringify(name)} claims ${claimText} but has no recorded run${tipCommit ? ` at ${tipCommit}` : ''}; run it and record the pass with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
+      row.warning = `check "${name}" claims ${claimText} but has no recorded run${tipCommit ? ` at ${tipCommit}` : ''}; run it and record the pass with ${recordCheckRemedy(missionId, name, 'true')} or ${verifyRemedy(name)}`
       rows.push(row)
       continue
     }
@@ -279,7 +279,7 @@ export function checkResolutions(mission, tip = null) {
       row.by = rejected.by ?? null
       row.role = rejected.role ?? null
       row.resolution = `not admissible (${rejected.sourceReason})`
-      row.warning = `check ${JSON.stringify(name)} has a recorded run at ${rejected.commit || '(unknown tip)'} but it is not admissible: ${rejected.sourceReason}; only a passing run recorded at the mission tip by the owning worker or its assigned reviewer corroborates the check; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
+      row.warning = `check "${name}" has a recorded run at ${rejected.commit || '(unknown tip)'} but it is not admissible: ${rejected.sourceReason}; only a passing run recorded at the mission tip by the owning worker or its assigned reviewer corroborates the check; ${verifyRemedy(name)} or record the pass with ${recordCheckRemedy(missionId, name, 'true')}`
       rows.push(row)
       continue
     }

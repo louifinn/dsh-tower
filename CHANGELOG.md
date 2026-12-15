@@ -92,8 +92,8 @@
   `hint`、`elapsedMs`、`deadlineMs:60000`；活动证据不完整时额外设置 `liveness:"unproven"` 并追加
   `{code:"liveness-unproven", missionId, message, parents?}` 警告，父目录未证明 ok 的存活 worker 行同时带
   门禁的 `worker-status-unknown` 阻塞。部分结果不写 `gate.aggregate` 活动行、永远不是干净的完成裁决；
-  `tower_merge` 自己重算门禁，不把部分 preflight 当批准。没有状态快照时 `checks` 只继承门禁已有的检查，
-  `warnings` 为门禁警告加存活警告，不编造未完成的检查行。
+  `tower_merge` 自己重算门禁，不把部分 preflight 当批准。没有状态快照时 `checks` 为空数组（门禁结果本身不带 `checks`），
+  `warnings` 只保留门禁已有警告与活动证据不完整时的存活警告，不编造未完成的检查行。
 - **Windows 清理助手在有限预算内重试瞬时 `ENOTEMPTY`（#341）**：`tests/helpers/cleanup.mjs` 的瞬时清理错误
   集合加入 `ENOTEMPTY`（与 `EPERM`/`EBUSY`/`EACCES` 一样有界重试，首次瞬时失败后先隔离重命名到一个新的
   兄弟路径）；新增的 `tests/cleanup-helper.test.mjs` 用确定性的注入错误钉住瞬时集合与预算、瞬时

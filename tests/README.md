@@ -231,18 +231,7 @@ projection, `detailFields` and the single-mission archive envelope. The known sk
 POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. As before, measured totals for this release
 are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
 
-Integration defects found when the wave branches met. The full suite at the integrated base is not
-green: `tests/shape-audit.test.mjs` fails its repository-audit case because `domain/evidence.js`
-compares `role` to the string literals `'worker'` and `'reviewer'` added by #252 instead of using the
-role predicates (`[role-literal]`), and `tests/integration-2.1.test.mjs`'s `#310 tower_test: a tip
-receipt records mission and commit and clears the warning` fails because #252's `domain/gate.js`
-renders the claimed command with `JSON.stringify`, so the warning no longer contains the command text
-verbatim as that test expects. Both are code defects in merged wave work, outside release-doc scope;
-they were reported to the tower and deliberately not changed by release preparation. One release-doc
-inconsistency was corrected here: the verification whitelist prose in `docs/reference/tools.md` and
-its ZH mirror still said an Electron-host verify child always runs on `process.execPath` with
-`ELECTRON_RUN_AS_NODE=1`, which #325 superseded; both now describe plain-Node resolution, the
-fallback, per-test receipt points and the bounded failing-test summary.
+Integration defects found when the wave branches met were fixed before release. `tests/shape-audit.test.mjs` failed its repository-audit case because `domain/evidence.js` compared `role` to the string literals `'worker'` and `'reviewer'` added by #252 instead of using the role predicates (`[role-literal]`); it now imports `isWorkerRole` and `isReviewerRole` from `domain/roles.js`. `tests/integration-2.1.test.mjs`'s `#310 tower_test: a tip receipt records mission and commit and clears the warning` failed because #252's `domain/gate.js` rendered claimed commands and names with `JSON.stringify`, so missing-evidence warnings no longer contained the raw command text; the warning builders restore the raw quoted display while keeping the new source labels, `inadmissible` state and remedies. One release-doc inconsistency was corrected here: the verification whitelist prose in `docs/reference/tools.md` and its ZH mirror still said an Electron-host verify child always runs on `process.execPath` with `ELECTRON_RUN_AS_NODE=1`, which #325 superseded; both now describe plain-Node resolution, the fallback, per-test receipt points and the bounded failing-test summary. The full offline suite rerun after these fixes is recorded in the newest COMPATIBILITY row.
 
 ### 2.11.2 release evidence (2026-12-15)
 

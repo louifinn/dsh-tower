@@ -131,15 +131,18 @@ refuses that version as `already-installed`.
     the 300-character description budget); the measured profile figures are recorded in
     `docs/reference/surface-budget.md`.
   - **Preflight answers `partial` with the real deterministic verdict when activity observation is
-    incomplete (#339).** The activity read is scoped to the mission's live roster parents and reads none
-    when it has no live rows. When the catalog read times out, a parent is unread, or observation spends
-    the 60000 ms budget, preflight still returns `status:"partial"`, `partial:true`,
+    incomplete or spends its budget (#339).** The activity read is scoped to the mission's live roster parents and reads none
+    when it has no live rows. When the catalog read times out, a parent is unread, or the observation
+    phase exhausted the 60000 ms budget, preflight still returns `status:"partial"`, `partial:true`,
     `phase:"activity"`, and within a bounded 15000 ms grace (inside `tower_inspect`'s declared 90000 ms
     limit) the real `ok`, `blockers`, `order`, `cycle` (when the plan could be computed),
     `warnings`, `checks`, `branchTip`, `baseTip`, `changedFiles` and `review`, plus
-    `unfinished`, `hint`, `elapsedMs` and `deadlineMs`. It sets `liveness:"unproven"` and appends a
-    `liveness-unproven` warning; an unobserved catalog is passed as no parent proven `ok`, so live
-    workers whose parent could not be read also carry the gate's `worker-status-unknown` blocker.
+    `unfinished`, `hint`, `elapsedMs` and `deadlineMs`. Only when the observation is incomplete (timed out or
+    parents unread) does it set `liveness:"unproven"` and append a `liveness-unproven` warning; the
+    unobserved catalog is passed as no parent proven `ok`, so live workers whose parent could not be
+    read also carry the gate's `worker-status-unknown` blocker. A complete observation that merely
+    overran the phase budget keeps its evidence usable and is still reported as partial, without the
+    liveness-unproven marker.
     Limits: a partial result is never a clean verdict, writes no `gate.aggregate` row, and
     `tower_merge` re-evaluates the gate itself — do not treat `ok:true` on a partial reply as approval;
     when the state snapshot or plan did not finish, the checks/order/cycle it could not compute stay
