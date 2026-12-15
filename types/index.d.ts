@@ -500,6 +500,111 @@ export interface ReviewVerdictInput {
   notes?: string[]
 }
 
+/**
+ * #300: the conditions one bounded `tower_wait` can reach. `verdict` is a
+ * mission-target mode only: it waits for a review round belonging to the
+ * newest reviewer activation, or for that reviewer to end without one.
+ */
+export type WaitUntil = 'settled' | 'completed' | 'inactive' | 'any-change' | 'verdict'
+
+/** #300: the bounded mission identity a wait receipt carries. */
+export interface WaitMissionSummary {
+  id: string | null
+  status: string | null
+  kind: string | null
+  owner: string | null
+  title: string | null
+}
+
+/** #300: the bounded verdict a reached `until:"verdict"` wait returns. */
+export interface ReviewVerdictWaitSummary {
+  id: string | null
+  seq: number | null
+  round: number
+  status: string | null
+  mergeVerdict: MergeVerdict | null
+  reviewer: string | null
+  reviewerRole: string | null
+  reviewedCommit: string | null
+  at: number | null
+}
+
+/** #300: the bounded reviewer row a verdict-wait receipt names. */
+export interface WaitReviewerSummary {
+  name: string | null
+  agentId: string | null
+  role: Role | null
+  missionId: string | null
+  state: string | null
+  spawnedAt?: number
+  reservedAt?: number
+  wokeAt?: number
+  outcomeAt?: number
+  lastEventAt?: number
+  lastWriteAt?: number
+  edits?: number
+  commits?: number
+  /** The recorded roster outcome, bounded to 300 characters. */
+  outcome?: string
+  /** The persisted recorder flag, when the row carries one. */
+  stalled?: boolean
+  [key: string]: unknown
+}
+
+/** #300: the bounded attempt-ledger record a verdict-wait receipt names. */
+export interface WaitAttemptSummary {
+  attemptId: string | null
+  state: string | null
+  cause: DeathCause | null
+  code: string | null
+  signal: string | null
+  startedAt: number | null
+  endedAt: number | null
+  lastEvent: string | null
+  message: string | null
+  resumable: boolean | null
+}
+
+/** #300: the last recorded activity of a reviewer that ended without a verdict. */
+export interface WaitVerdictLastActivity {
+  at: number | null
+  event: string
+  source: string
+}
+
+/** #300: the reached detail of `tower_wait({ missionId, until:"verdict" })`. */
+export interface WaitVerdictReachedDetail {
+  until: 'verdict'
+  mission: WaitMissionSummary
+  verdict: ReviewVerdictWaitSummary
+}
+
+/** #300: the detail of the distinct `died` conclusion. */
+export interface WaitVerdictDiedDetail {
+  until: 'verdict'
+  mission: WaitMissionSummary
+  reviewer: WaitReviewerSummary
+  cause: string
+  reason: string
+  lastActivity: WaitVerdictLastActivity
+  attempt?: WaitAttemptSummary
+}
+
+/**
+ * #300: one pure poll of the verdict wait. `waiting` is not a tool result:
+ * the caller keeps polling until the budget expires and answers `timeout`.
+ */
+export interface WaitVerdictAssessment {
+  state: 'waiting' | 'verdict' | 'died'
+  reviewer: RosterEntry | null
+  activationAt: number | null
+  review: Review | null
+  attempt: AttemptRecord | null
+  cause: string | null
+  reason: string | null
+  lastActivity: WaitVerdictLastActivity | null
+}
+
 export interface Finding {
   id: string
   type: FindingType

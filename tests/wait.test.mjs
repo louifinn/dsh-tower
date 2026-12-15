@@ -17,6 +17,8 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { Tower } from '../host/tower.js'
 import { registerWaitTool } from '../tools/wait.js'
+import { beginAttempt, recordDeath } from '../app/attempts.js'
+import { observeVerdictWait } from '../domain/read/views.js'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -96,15 +98,86 @@ async function mutateState(tower, mutate) {
   mutate(state)
   state.revision += 1
   state.updatedAt = Date.now()
-  const temporary = `${tower.paths.state}.${process.pid}.tmp`
+  const temporary = `${tower.paths.state}.${process.pid}.${Date.now()}.tmp`
   fs.writeFileSync(temporary, JSON.stringify(state, null, 2))
-  fs.renameSync(temporary, tower.paths.state)
+  // A concurrent read-only poll can hold state.json for the instant Windows
+  // needs to replace it, so the atomic rename reports a transient EPERM/EBUSY.
+  // Retry the same rename briefly instead of failing the test fixture under load.
+  let failure = null
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    try {
+      fs.renameSync(temporary, tower.paths.state)
+      failure = null
+      break
+    } catch (error) {
+      failure = error
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)) break
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+  }
+  if (failure) {
+    try {
+      fs.rmSync(temporary, { force: true })
+    } catch {}
+    throw failure
+  }
 }
 
 /** Target one roster row through the real spawn records. */
 async function attachWorker(tower, name = 'worker-m1') {
   await tower.reserveRoster({ missionId: 'M1', name, role: 'worker', parentSessionId: 'tower-agent' })
   await tower.recordSpawn({ missionId: 'M1', name, role: 'worker', agentId: 'child-1', parentSessionId: 'tower-agent' })
+}
+
+/**
+ * A completed build mission with a real branch worktree, so a reviewer stub can
+ * submit through the real tower_review path (#300). The seed worker owns the
+ * mission and its commit is the branch tip the verdict is stamped with.
+ */
+async function reviewableMission() {
+  const { root, repo } = makeRepo()
+  const tower = await Tower.open(repo)
+  await tower.init({ towerAgentId: 'tower-agent' })
+  await tower.plan({ missions: [{ title: 'Verdict wait', scope: ['src/**'], tasks: ['wait for a verdict'] }] })
+  const provisioned = await tower.provision({ missionId: 'M1' })
+  const worktree = provisioned.worktree.path
+  fs.mkdirSync(path.join(worktree, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(worktree, 'src', 'a.txt'), 'a\n')
+  git(worktree, ['add', '-A'])
+  git(worktree, ['commit', '-m', 'M1 work'])
+  await tower.mission({ id: 'M1', status: 'active' })
+  await tower.mission({ id: 'M1', task_done: 'wait for a verdict' })
+  await tower.recordSpawn({
+    missionId: 'M1',
+    name: 'worker-m1',
+    role: 'worker',
+    agentId: 'agent-worker',
+    parentSessionId: 'tower-agent',
+    cwd: worktree,
+    branch: provisioned.worktree.branch,
+  })
+  await tower.complete({ missionId: 'M1', agentId: 'agent-worker', report: 'done' })
+  const mission = (await tower.load()).missions.find((entry) => entry.id === 'M1')
+  const tip = await tower.branchTip(mission)
+  return { root, repo, tower, worktree, branch: provisioned.worktree.branch, tip }
+}
+
+/**
+ * A reviewer roster row as tower_spawn records it, without provisioning a
+ * checkout: the wait only reads state, and the stub submits through the domain
+ * use case with the recorded review commit.
+ */
+async function attachReviewer(tower, { name = 'reviewer-m1', agentId = 'agent-review', tip, branch }) {
+  return tower.recordSpawn({
+    missionId: 'M1',
+    name,
+    role: 'reviewer',
+    agentId,
+    parentSessionId: 'tower-agent',
+    cwd: null,
+    branch: branch ?? null,
+    reviewCommit: tip,
+  })
 }
 
 function waitTool(tools) {
@@ -173,6 +246,25 @@ function countingLoad(tower) {
     async load(...args) {
       polls.calls += 1
       return load(...args)
+    },
+  }
+  return polls
+}
+
+/**
+ * Like countingLoad, but counts a poll only after its read returned. Awaiting
+ * `calls >= 1` therefore means the wait loop has already observed one state
+ * document, so a mid-wait mutation can never race ahead of the first poll.
+ */
+function observedLoad(tower) {
+  const load = tower.load.bind(tower)
+  const polls = {
+    root: tower.root,
+    calls: 0,
+    async load(...args) {
+      const state = await load(...args)
+      polls.calls += 1
+      return state
     },
   }
   return polls
@@ -427,12 +519,11 @@ test('agent settled: every settled row state reaches the default wait', async ()
 // state (settled), not an unknown target.
 test('agent settled: a row that vanishes mid-wait is reached as missing', async () => {
   const { root, repo, tower } = await seeded()
-  const { ctx, tools } = makeCtx()
-  registerTowerTools(ctx)
   try {
     await attachWorker(tower)
-    const pending = waitTool(tools).execute({ repoRoot: repo, agent: 'worker-m1', timeoutMs: 5000 }, towerExec)
-    await new Promise((resolve) => setTimeout(resolve, 700))
+    const polls = observedLoad(tower)
+    const pending = waitToolFor(polls).execute({ repoRoot: repo, agent: 'worker-m1', timeoutMs: 5000 }, towerExec)
+    while (polls.calls < 1) await new Promise((resolve) => setTimeout(resolve, 10))
     await mutateState(tower, (state) => {
       state.roster = state.roster.filter((row) => row.name !== 'worker-m1')
     })
@@ -623,12 +714,11 @@ test('any-change: returns on the first observed change after the baseline poll',
 // vanishes mid-wait is a reached change reported as `missing`, not `unknown`.
 test('any-change: a row that vanishes mid-wait is reached as missing', async () => {
   const { root, repo, tower } = await seeded()
-  const { ctx, tools } = makeCtx()
-  registerTowerTools(ctx)
   try {
     await attachWorker(tower)
-    const pending = waitTool(tools).execute({ repoRoot: repo, agent: 'worker-m1', until: 'any-change', timeoutMs: 5000 }, towerExec)
-    await new Promise((resolve) => setTimeout(resolve, 700))
+    const polls = observedLoad(tower)
+    const pending = waitToolFor(polls).execute({ repoRoot: repo, agent: 'worker-m1', until: 'any-change', timeoutMs: 5000 }, towerExec)
+    while (polls.calls < 1) await new Promise((resolve) => setTimeout(resolve, 10))
     await mutateState(tower, (state) => {
       state.roster = state.roster.filter((row) => row.name !== 'worker-m1')
     })
@@ -698,6 +788,12 @@ test('input validation: exactly one target and a bounded integer timeout', async
       () => call({ missionId: 'M1', until: 'finished' }),
       (error) => error.code === 'invalid-argument' && /until must be one of/.test(error.message),
     )
+    // #300: verdict is a mission target mode; an agent target is refused.
+    await assert.rejects(
+      () => call({ agent: 'worker-m1', until: 'verdict', timeoutMs: 1000 }),
+      (error) => error.code === 'invalid-argument' && /until:"verdict"/.test(error.message) && /missionId target/.test(error.message),
+      'until:"verdict" must be rejected for an agent target',
+    )
   } finally {
     removeTemp(root)
   }
@@ -721,6 +817,386 @@ test('a wait writes nothing and never blocks the event loop while it polls', asy
     assert.deepEqual(fs.readFileSync(tower.paths.state), stateBefore, 'state.json is byte-identical after a wait')
     const activityAfter = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity) : null
     assert.deepEqual(activityAfter, activityBefore, 'a wait appends no activity')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+
+// #300: the pure verdict-wait projection. These cases need no filesystem: the
+// resolver reads one state document and decides verdict / died / waiting.
+test('#300 verdict projection: a round from before the newest reviewer activation is history, not the awaited verdict', () => {
+  const oldRound = {
+    id: 'R1', seq: 1, missionId: 'M1', branch: 'tower/m1', round: 1, status: 'clean', mergeVerdict: 'merge',
+    reviewedCommit: '1'.repeat(40), reviewer: 'reviewer-old', reviewerRole: 'reviewer', at: 1000,
+  }
+  // A round for a different tip recorded before the current reviewer activated
+  // is still history: "wrong tip" for this wait is any round that predates the
+  // activation, regardless of its status or reviewedCommit.
+  const earlierWrongTipRound = {
+    ...oldRound, id: 'R2', seq: 2, round: 2, status: 'p1-1items', mergeVerdict: 'fix-then-merge',
+    reviewedCommit: '2'.repeat(40), at: 1900,
+  }
+  const row = { name: 'reviewer-new', role: 'reviewer', missionId: 'M1', state: 'active', agentId: 'agent-reviewer-new', spawnedAt: 2000 }
+  const state = {
+    missions: [{ id: 'M1', status: 'completed' }],
+    roster: [
+      { name: 'reviewer-old', role: 'reviewer', missionId: 'M1', state: 'retired', agentId: 'agent-old', spawnedAt: 500 },
+      row,
+    ],
+    reviews: [oldRound, earlierWrongTipRound],
+    attempts: [],
+  }
+  const waiting = observeVerdictWait(state, 'M1')
+  assert.equal(waiting.state, 'waiting', 'earlier rounds never satisfy the current activation')
+  assert.equal(waiting.reviewer.name, 'reviewer-new')
+  assert.equal(waiting.review, null)
+  assert.equal(waiting.activationAt, 2000)
+
+  // A review row for another mission never resolves this one.
+  const otherMission = observeVerdictWait(
+    { ...state, reviews: [{ ...oldRound, id: 'R9', seq: 9, missionId: 'M2', at: 2100, reviewedCommit: '3'.repeat(40) }] },
+    'M1',
+  )
+  assert.equal(otherMission.state, 'waiting')
+
+  // The new round stamped for the current activation resolves the wait with
+  // that round's own verdict and reviewedCommit.
+  const fresh = {
+    ...oldRound, id: 'R3', seq: 3, round: 3, status: 'clean', mergeVerdict: 'merge',
+    reviewedCommit: '4'.repeat(40), reviewer: 'reviewer-new', at: 2500,
+  }
+  const reached = observeVerdictWait({ ...state, reviews: [...state.reviews, fresh] }, 'M1')
+  assert.equal(reached.state, 'verdict')
+  assert.equal(reached.review.id, 'R3')
+  assert.equal(reached.review.reviewedCommit, '4'.repeat(40))
+  assert.equal(reached.review.round, 3)
+
+  // Two rounds inside one activation: the newest recorded round wins.
+  const newer = { ...fresh, id: 'R4', seq: 4, round: 4, status: 'p2-1items', mergeVerdict: 'hold', reviewedCommit: '5'.repeat(40), at: 2600 }
+  assert.equal(observeVerdictWait({ ...state, reviews: [...state.reviews, fresh, newer] }, 'M1').review.id, 'R4')
+
+  // The reviewer ends without a new round: died, never the earlier clean round
+  // and never a timeout.
+  const ended = observeVerdictWait(
+    {
+      ...state,
+      roster: [
+        state.roster[0],
+        { ...row, state: 'failed', outcome: 'crashed before submitting', failureReason: 'crashed before submitting', outcomeAt: 3000 },
+      ],
+      attempts: [
+        {
+          attemptId: 'attempt-r2', missionId: 'M1', rosterName: 'reviewer-new', agentId: 'agent-reviewer-new',
+          startedAt: 1950, endedAt: 3100, at: 3100, state: 'ended', cause: 'crash',
+          lastEvent: 'child activated', message: 'session lost', signal: null, code: null, resumable: false,
+        },
+      ],
+    },
+    'M1',
+  )
+  assert.equal(ended.state, 'died')
+  assert.equal(ended.review, null)
+  assert.equal(ended.reviewer.name, 'reviewer-new')
+  assert.equal(ended.cause, 'crash')
+  assert.equal(ended.attempt.attemptId, 'attempt-r2')
+  assert.match(ended.reason, /reviewer-new ended without submitting a review verdict/)
+  assert.match(ended.reason, /attempt attempt-r2 ended with cause crash/)
+  assert.match(ended.reason, /session lost/)
+  assert.equal(ended.lastActivity.event, 'child activated')
+  assert.equal(ended.lastActivity.source, 'attempt')
+  assert.equal(ended.lastActivity.at, 3100)
+})
+
+test('#300 verdict projection: a wake needs a new round, and an earlier ending never kills the new activation', () => {
+  const row = {
+    name: 'reviewer-r2', role: 'reviewer', missionId: 'M1', agentId: 'agent-r2', state: 'active',
+    reservedAt: 1000, spawnedAt: 3000, wokeAt: 3000, wokeFrom: 'interrupted',
+  }
+  const oldReview = {
+    id: 'R1', seq: 1, missionId: 'M1', round: 1, reviewer: 'reviewer-r2', reviewerRole: 'reviewer',
+    status: 'p1-1items', mergeVerdict: 'fix-then-merge', reviewedCommit: 'a'.repeat(40), at: 2000,
+  }
+  const oldEnded = {
+    attemptId: 'attempt-old', missionId: 'M1', rosterName: 'reviewer-r2', agentId: 'agent-r2', state: 'ended',
+    cause: 'report', startedAt: 1100, endedAt: 2000, at: 2000, lastEvent: 'spawn outcome: inactive', message: null,
+  }
+  const state = { missions: [{ id: 'M1', status: 'active' }], roster: [row], reviews: [oldReview], attempts: [oldEnded] }
+  const waiting = observeVerdictWait(state, 'M1')
+  assert.equal(waiting.state, 'waiting', 'the old round and the old report ending belong to the previous activation')
+  assert.equal(waiting.activationAt, 3000)
+  assert.equal(waiting.attempt, null, "an ended attempt from before the wake is not this activation's attempt")
+
+  // An ended attempt recorded after the wake is this activation's death, even
+  // while the roster row has not yet been updated to a terminal state.
+  const dead = observeVerdictWait(
+    {
+      ...state,
+      attempts: [
+        oldEnded,
+        {
+          attemptId: 'attempt-new', missionId: 'M1', rosterName: 'reviewer-r2', agentId: 'agent-r2', state: 'ended',
+          cause: 'quota', startedAt: 3100, endedAt: 4000, at: 4000, lastEvent: 'outcome write failed',
+          message: 'quota exhausted', code: 'insufficient-quota', resumable: true,
+        },
+      ],
+    },
+    'M1',
+  )
+  assert.equal(dead.state, 'died')
+  assert.equal(dead.cause, 'quota')
+  assert.equal(dead.attempt.attemptId, 'attempt-new')
+  assert.match(dead.reason, /quota exhausted/)
+  assert.equal(dead.lastActivity.event, 'outcome write failed')
+
+  // A round recorded after the wake wins over an ending (the verdict landed
+  // first), and the old round still does not count on its own.
+  const newReview = { ...oldReview, id: 'R2', seq: 2, round: 2, status: 'clean', mergeVerdict: 'merge', at: 5000, reviewedCommit: 'b'.repeat(40) }
+  const both = observeVerdictWait(
+    {
+      ...state,
+      reviews: [oldReview, newReview],
+      attempts: [oldEnded, { ...oldEnded, attemptId: 'attempt-new', cause: 'report', startedAt: 3100, endedAt: 4000 }],
+    },
+    'M1',
+  )
+  assert.equal(both.state, 'verdict')
+  assert.equal(both.review.id, 'R2')
+})
+
+test('#300 verdict projection: terminal roster rows die without a ledger record; stale and absence stay unconfirmed', () => {
+  const mission = [{ id: 'M1', status: 'completed' }]
+  const baseRow = {
+    name: 'reviewer-a', role: 'reviewer', missionId: 'M1', agentId: 'agent-a', state: 'inactive',
+    spawnedAt: 1000, outcome: 'finished without a verdict', outcomeAt: 2000,
+  }
+  for (const state of ['inactive', 'retired', 'failed', 'interrupted', 'missing']) {
+    const assessment = observeVerdictWait(
+      { missions: mission, roster: [{ ...baseRow, state }], reviews: [], attempts: [] },
+      'M1',
+    )
+    assert.equal(assessment.state, 'died', `${state} is terminal without a verdict`)
+    assert.equal(assessment.cause, state, 'the roster state is the cause when no attempt recorded the ending')
+    assert.equal(assessment.attempt, null)
+    assert.equal(assessment.reviewer.name, 'reviewer-a')
+    assert.match(assessment.reason, new RegExp(`roster row is ${state}`))
+    assert.match(assessment.reason, /finished without a verdict/)
+    assert.equal(assessment.lastActivity.event, 'finished without a verdict')
+    assert.equal(assessment.lastActivity.source, 'roster-outcome')
+    assert.equal(assessment.lastActivity.at, 2000)
+  }
+
+  // stale is an observation-health state, not an authoritative ending: the
+  // reviewer may still be alive (or the catalog unreadable), so the wait keeps
+  // waiting and only the budget decides the timeout.
+  const stale = observeVerdictWait(
+    { missions: mission, roster: [{ ...baseRow, state: 'stale' }], reviews: [], attempts: [] },
+    'M1',
+  )
+  assert.equal(stale.state, 'waiting')
+  assert.equal(stale.reviewer.state, 'stale')
+
+  // No reviewer has been spawned yet: wait; old review rows have no activation
+  // to belong to and never answer for one.
+  const none = observeVerdictWait(
+    { missions: mission, roster: [], reviews: [{ id: 'R1', missionId: 'M1', round: 1, status: 'clean', at: 500 }], attempts: [] },
+    'M1',
+  )
+  assert.equal(none.state, 'waiting')
+  assert.equal(none.reviewer, null)
+  assert.equal(none.activationAt, null)
+
+  // A reviewer row that vanishes mid-wait is the final `missing` ending.
+  const remembered = { ...baseRow, state: 'active' }
+  delete remembered.outcome
+  delete remembered.outcomeAt
+  const vanished = observeVerdictWait({ missions: mission, roster: [], reviews: [], attempts: [] }, 'M1', remembered)
+  assert.equal(vanished.state, 'died')
+  assert.equal(vanished.reviewer.state, 'missing')
+  assert.equal(vanished.reviewer.name, 'reviewer-a')
+  assert.match(vanished.reason, /roster row is missing/)
+  assert.equal(vanished.lastActivity.source, 'roster-state')
+})
+
+test('#300 verdict reached: a reviewer stub submitting while the wait is in flight resolves it with the bounded verdict', async () => {
+  const { root, repo, tower, branch, tip } = await reviewableMission()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  const call = (args) => waitTool(tools).execute({ repoRoot: repo, ...args }, towerExec)
+  try {
+    await attachReviewer(tower, { tip, branch })
+    let settled = false
+    const pending = call({ missionId: 'M1', until: 'verdict', timeoutMs: 8000 })
+    const tracked = pending.then((value) => {
+      settled = true
+      return value
+    })
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    assert.equal(settled, false, 'no round has been submitted yet, so the verdict wait must still be pending')
+
+    const submitted = await tower.submitReview({
+      missionId: 'M1',
+      agentId: 'agent-review',
+      status: 'clean',
+      merge: 'merge',
+      findings: [],
+      decision: 'the recorded commit is ready to merge',
+    })
+    const result = await tracked
+    assert.equal(result.status, 'reached')
+    assert.equal(result.target.missionId, 'M1')
+    assert.equal(result.detail.until, 'verdict')
+    assert.equal(result.detail.mission.id, 'M1')
+    assert.equal(result.detail.mission.status, 'completed')
+    assert.deepEqual(result.detail.verdict, {
+      id: submitted.review.id,
+      seq: submitted.review.seq,
+      round: 1,
+      status: 'clean',
+      mergeVerdict: 'merge',
+      reviewer: 'reviewer-m1',
+      reviewerRole: 'reviewer',
+      reviewedCommit: tip,
+      at: submitted.review.at,
+    })
+    assert.equal(result.detail.verdict.findings, undefined, 'the wait returns a bounded verdict, not the stored findings')
+    assert.equal(result.detail.verdict.notes, undefined)
+    assert.equal(result.last, undefined, 'a reached verdict carries no timeout observation')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#300 verdict reached: an already-answered latest round returns at the first poll even though the mission is completed', async () => {
+  const { root, repo, tower, branch, tip } = await reviewableMission()
+  try {
+    await attachReviewer(tower, { tip, branch })
+    const submitted = await tower.submitReview({
+      missionId: 'M1',
+      agentId: 'agent-review',
+      status: 'clean',
+      merge: 'merge',
+      findings: [],
+      decision: 'answered before the wait started',
+    })
+    const polls = countingLoad(tower)
+    const started = Date.now()
+    const result = await waitToolFor(polls).execute({ repoRoot: repo, missionId: 'M1', until: 'verdict', timeoutMs: 5000 }, towerExec)
+    assert.equal(result.status, 'reached')
+    assert.equal(polls.calls, 1, 'the already-answered round is observed on the first poll')
+    assert.ok(Date.now() - started < 5000, 'the wait did not sleep out its budget')
+    assert.equal(result.detail.until, 'verdict')
+    assert.equal(result.detail.mission.status, 'completed')
+    assert.equal(result.detail.verdict.id, submitted.review.id)
+    assert.equal(result.detail.verdict.round, 1)
+    assert.equal(result.detail.verdict.reviewer, 'reviewer-m1')
+    assert.equal(result.detail.verdict.reviewedCommit, tip)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#300 verdict died: a reviewer stub that stops without submitting resolves died with its named evidence, not a timeout', async () => {
+  const { root, repo, tower, branch, tip } = await reviewableMission()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  const call = (args) => waitTool(tools).execute({ repoRoot: repo, ...args }, towerExec)
+  try {
+    await attachReviewer(tower, { tip, branch })
+    const attempt = await beginAttempt(tower, { missionId: 'M1', rosterName: 'reviewer-m1', agentId: 'agent-review' })
+    let settled = false
+    const pending = call({ missionId: 'M1', until: 'verdict', timeoutMs: 8000 })
+    const tracked = pending.then((value) => {
+      settled = true
+      return value
+    })
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    assert.equal(settled, false, 'the reviewer is alive and silent: the wait is still pending, not a guessed death')
+
+    const died = await recordDeath(tower, {
+      attemptId: attempt.attemptId,
+      cause: 'crash',
+      detail: 'reviewer session exited before submitting',
+      lastEvent: 'authoritative observation: missing',
+    })
+    assert.equal(died.recorded, true)
+    const result = await tracked
+    assert.equal(result.status, 'died', 'an ended reviewer without a round is neither reached nor timeout')
+    assert.equal(result.target.missionId, 'M1')
+    assert.equal(result.detail.until, 'verdict')
+    assert.equal(result.detail.mission.id, 'M1')
+    assert.equal(result.detail.mission.status, 'completed')
+    assert.equal(result.detail.reviewer.name, 'reviewer-m1')
+    assert.equal(result.detail.reviewer.state, 'failed')
+    assert.equal(result.detail.reviewer.outcome, 'reviewer session exited before submitting')
+    assert.equal(result.detail.cause, 'crash')
+    assert.match(result.detail.reason, /reviewer reviewer-m1 ended without submitting a review verdict/)
+    assert.match(result.detail.reason, /attempt .* ended with cause crash/)
+    assert.match(result.detail.reason, /reviewer session exited before submitting/)
+    assert.deepEqual(result.detail.lastActivity, {
+      at: result.detail.attempt.endedAt,
+      event: 'authoritative observation: missing',
+      source: 'attempt',
+    })
+    assert.equal(result.detail.attempt.attemptId, attempt.attemptId)
+    assert.equal(result.detail.attempt.state, 'ended')
+    assert.equal(result.detail.attempt.cause, 'crash')
+    assert.equal(result.last, undefined, 'died carries its detail, not a timeout observation')
+    assert.equal((await tower.load()).reviews?.length ?? 0, 0, 'no verdict was ever recorded')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#300 verdict timeout: a live reviewer that never submits times out with the reviewer and open attempt, writing nothing', async () => {
+  const { root, repo, tower } = await seeded()
+  try {
+    const spawnedAt = Date.now() - 2000
+    const startedAt = spawnedAt + 100
+    await mutateState(tower, (state) => {
+      state.missions[0].status = 'completed'
+      state.missions[0].completedAt = Date.now()
+      state.roster = state.roster ?? []
+      state.roster.push({
+        name: 'reviewer-m1', role: 'reviewer', missionId: 'M1', agentId: 'agent-review', parentSessionId: 'tower-agent',
+        state: 'active', spawnedAt, reservedAt: spawnedAt, reviewCommit: 'a'.repeat(40), branch: 'tower/m1', spawnTip: null,
+      })
+      state.attempts = [
+        {
+          attemptId: 'attempt-review-live', missionId: 'M1', rosterName: 'reviewer-m1', agentId: 'agent-review',
+          startedAt, endedAt: null, state: 'started', cause: null, lastEvent: 'child activated', checkpointId: null,
+        },
+      ]
+    })
+    const stateBefore = fs.readFileSync(tower.paths.state)
+    const activityBefore = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity) : null
+    let ticked = false
+    const tick = setTimeout(() => {
+      ticked = true
+    }, 150)
+    const started = Date.now()
+    const result = await waitToolFor(tower).execute({ repoRoot: repo, missionId: 'M1', until: 'verdict', timeoutMs: 1000 }, towerExec)
+    const elapsed = Date.now() - started
+    clearTimeout(tick)
+    assert.equal(result.status, 'timeout', 'a live silent reviewer is a timeout, distinct from reached and died')
+    assert.ok(elapsed >= 1000, `the wait stayed bounded by its budget (${elapsed}ms)`)
+    assert.ok(elapsed < 8000, `the timeout did not hang (${elapsed}ms)`)
+    assert.equal(result.target.missionId, 'M1')
+    assert.equal(result.detail, undefined, 'a timeout carries no reached or died detail')
+    assert.equal(typeof result.last.revision, 'number')
+    assert.equal(result.last.mission.id, 'M1')
+    assert.equal(result.last.mission.status, 'completed')
+    assert.equal(result.last.reviewer.name, 'reviewer-m1')
+    assert.equal(result.last.reviewer.state, 'active')
+    assert.equal(result.last.reviewer.spawnedAt, spawnedAt)
+    assert.equal(result.last.attempt.attemptId, 'attempt-review-live')
+    assert.equal(result.last.attempt.state, 'started')
+    assert.equal(result.last.attempt.endedAt, null)
+    assert.equal(result.last.missions, undefined, 'no full mission table')
+    assert.equal(ticked, true, 'the poll loop yields to the event loop')
+    assert.deepEqual(fs.readFileSync(tower.paths.state), stateBefore, 'state.json is byte-identical after a verdict timeout')
+    const activityAfter = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity) : null
+    assert.deepEqual(activityAfter, activityBefore, 'a verdict wait appends no activity')
   } finally {
     removeTemp(root)
   }
