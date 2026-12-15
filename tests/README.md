@@ -24,6 +24,7 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `events.test.mjs` — #75 domain events: transitions return `{ state, events }`, the app persists then emits `tower.mission.planned/completed/reviewed/merged/abandoned` with `{ missionId, revision, at }` (+`commit` for merged), planning emits before the tool returns, failed tools emit nothing, and `tower/<tool>` remains as a tested deprecated alias.
 - `config.repo.test.mjs` — repository config layer: path, precedence, legacy keys, and invalid input codes.
 - `findings.test.mjs` — the finding lifecycle through the domain class.
+- `finding-closure.test.mjs` — #343 finding provenance and closure at merge: `tower_finding report` stamps `by`/`reportedByRole` and defaults `missionId` to the owning mission; `tower_complete.resolves` refuses unknown ids before any write, reports already-closed ids and stores `completionReport.resolves` without closing anything at completion; `tower_merge` closes each still-open declared finding with the merged commit, this mission as `resolvedBy`, `fixedAt`/`closedAt` and a mission `resolvedFindings` receipt in the same state write as the merged record — through the normal merge, the landed reconciliation and the `record:{…}` path — appending one `finding` activity row per closure; already-closed ids keep their evidence, a failed merge closes nothing, a declared mission that never merged stays open across other writes and the receipt makes the closure idempotent. It also pins explicit `fixCommit`/`resolvedBy` links with `status:"fixed"`, backfill on an already-fixed finding, refusal on a non-fixed one, clearing on reopen, legacy findings loading and later linking, list projections/filtering, and the doctor `findings` advisory for stale high-severity or merged-claimed entries (warn only, never a health failure or merge blocker).
 - `protocol.e2e.test.mjs` — drives the `Tower` class through a real temporary Git repository: init → plan → worktree → tasks → unread-inbox block → complete → finding → review → preflight → merge → teardown, plus automatic dependency for overlapping scopes and rejection of unknown dependencies.
 - `plugin.test.mjs` — loads the real `apply()` from the repository-root `index.js` against a minimal mock Cordis context: every `/tower` input form, attachment forwarding, a complete `UserMessage` reaching `agent.steer`, guard denials, the dynamic prompt section, goal pausing, `tower_mode` write gating and reason validation, and mode persistence. It points `$DSH_HOME` at a temp directory and never writes the real store.
 - `state-machine.test.mjs` — the documented mission transition table (allowed and denied) and the completion/merge entry points. The former seeded 200-step fuzz moved to `tests/property/state-machine.prop.mjs`, where fast-check shrinks a failing sequence instead of printing an unshrinkable loop.
@@ -51,12 +52,15 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `tools.test.mjs` / `tool-schemas.test.mjs` / `spawn.mock.test.mjs` — tool surface, aliases, stable error prefixes, full output-schema walk, and mock-spawn role/preset/briefing behavior.
 - `timing.test.mjs` — #271 opt-in per-call timing envelope (`diagnostics.timing`): the `{ requestedAt, completedAt, durationMs }` invariants on a `define()` result and the directly registered `tower_mode`, the byte-identical disabled path, a timed guard refusal, the shared output-contract reference, and no persistence (unchanged `state.json` bytes and activity line count). #232 pins the two documented `attachToValue` refusals (non-object result; a result that already owns `timing`), and the backwards-clock case asserts the clamped endpoint instead of a `durationMs` that only looks non-negative.
 - `cancellation.test.mjs` — #245/#246 cancellation and declared deadlines: a spawn queue wait, a catalog read (`tower_interrupt`), a state-lock wait and a git-mutex wait each stop with the catalogued `cancelled` code, name the tool and phase, and write nothing; a cancelled queue waiter releases its slot. #246 walks the real registered surface and fails if any of the 23 tools omits `timeoutMs`, declares `Infinity`, or declares a value at or below its wrapped budget, and a stand-in Host policy proves an overrun surfaces `TOOL_TIMEOUT`. `spawn-timeout.test.mjs` adds the post-activation refusal (#F134): the message says the worker WAS started, names the roster entry and `agentId`, and the row exists. #265 adds the red-first pair: an activation that dies before returning leaves a classified attempt and exactly one `agent-died` message after a restart, and the same record survives when the delayed outcome write is swallowed.
+- `cancel-record.test.mjs` — #285 cancelled-call records and counts: the runtime wrapper records an already-aborted entry, `tower_mode` entry cancellation, each spawn pre-flight/queue/merge-git/lock-wait/generic-handler race as exactly one activity-only `cancelled` row (no state lock, no mission/receipt/roster/blocker write), while a non-cancellation error and a successful call write none. Mission attribution is tool-aware: explicit `missionId`/`mission_id` everywhere, generic `id` only for tools whose `id` is a mission id, and a cancelled `tower_finding` update (its `id` is a finding id) never gets a `missionId` nor keys status by `F12`. The last-hour count includes only `cancelled` rows inside the window with a mission id; the zero-cancellation status path performs no extra read, the nonzero path reads one bounded activity tail, and `tower_inspect` status exposes `cancellationsLastHour` on every mission row and on `detail.mission`.
 - `hmr.test.mjs` / `reload.test.mjs` — the HMR bridge (availability, scheduling, error codes, CLI block editing) and the `/tower reload` + `tower_reload` wiring.
 - `regressions.test.mjs` — fixes found in the 2.0 review round: spawn limit must reject before any activation, repo-config `send.interruptDefault`/`init.snapshotDirty`, and classifier coverage for actionable refusals.
 - `discovery.test.mjs` / `batch.test.mjs` — test-discovery config/TAP/json parsing, budgets, receipts, and pure batch create/close validation.
 - `process-tree.test.mjs` / `verify.test.mjs` / `interruption.test.mjs` — the one tree kill both adapters share (`adapters/process-tree.js`, used by `tower_verify` and test discovery alike). The injected-seam cases assert the win32 ordering (`taskkill /pid <pid> /T /F` is asked for the tree **before** any direct kill, and a direct kill is only the fallback when taskkill cannot run, exits 128, or overruns the 2 s bound) and the POSIX ordering (`ps -A -o pid=,ppid=` is read **before** any signal, a setsid'd descendant found in that table is signalled by pid, an unreadable/throwing/hung `ps` degrades to the group kill plus the direct kill without rejecting, and a root that leads no group still gets the direct kill). `interruption.test.mjs` is the real-OS regression for F105: a `tower_test` discovery command whose timeout is 3 s spawns a grandchild that writes a marker immediately and a sentinel after 6 s, so the receipt must read `timed out after 3000ms` while the sentinel never appears — the marker assertion keeps the case from going vacuous, and the run must also return promptly, because a descendant that survives the kill keeps the capture pipes open. `verify.test.mjs` carries the matching F107 regression, whose fixture detaches the grandchild (`detached: true` → `setsid(2)`, a new process group the POSIX group kill cannot reach); that case fails on a Linux CI leg before the enumeration is added and passes after, which is why it is not evidence on a Windows-only run. A kill ordering that strangles either descendant fails here instead of surviving to a CI leg that never induces the timeout.
 - `verify-electron.test.mjs` — #320's host regression: a zero-exit child that prints only an Electron banner is `inconclusive` with the no-summary reason (an empty output is the same unknown), a real TAP summary still passes and a non-zero exit still fails; the test-child environment carries `ELECTRON_RUN_AS_NODE=1` on a stubbed Electron host, drops secrets through the allow-list, leaves a plain Node host untouched, and a real verify child observes the variable.
+- `red-proof.test.mjs` — #342 red-proof receipts: the pure red condition (only a named failing base test point plus a passing tip is `red`; `not-red`, load/import crash, zero tests, timeout and a moved tip never record), fixed claim phrases read only from a check's `name`/`command`/`evidence`, admissibility binding mission, base, tip and the bounded receipt shape (tampering is never verified), and the advisory `red-proof-unverified` / `red-proof-inadmissible` warnings versus a verified receipt. Real registered-tool cases run `tower_verify({kind:"red"})` at the tip and in a temporary detached base checkout, record `red-N` on `mission.redProofs` plus a `kind:"red"` `testRuns` receipt while leaving the mission worktree untouched, show that a test also passing at base is `not-red` and a base load crash is `inconclusive` (neither stores a receipt), bound the proof by its timeout, make a moved tip stale, and refuse a foreign or unknown citation. A pre-aborted invalid `redProofId` is refused before completion-time discovery runs or any state is written.
 - `leases.test.mjs` / `legacy.test.mjs` / `worktree-ownership.test.mjs` — advisory leases, DSH legacy import + audit mapping, and realpath/worktree ownership checks.
+- `worktree-links.test.mjs` — #284 recorded worktree dependency links over real repositories, junctions, spawn, doctor and teardown: an opted-in `spawn.nodeModules:"link"` creates the junction and its dependencies resolve, and one teardown removes both the link and worktree while the target sentinel survives; a hand-made `node_modules` junction is refused by an opted-in spawn and kept by teardown, never followed; a dangling hand-made junction is refused as occupied rather than overwritten; a recorded link that vanished is recreated on retry while a recorded path now holding a link to another target is refused and kept; and a recorded link whose target vanished makes doctor warn naming the mission and stale path. The default stays `"none"`.
 - `integration-2.1.test.mjs` — end-to-end 2.1: references/review exemption, discovery admission/auto checks, failing admission without a child, batch close, leases/requireLease, legacy import/map, doctor, stale watchdog gate, board location, delivery ack, `gates.requireTests`.
 - `plan-mode.test.mjs` — Tower entry clears/refuses plan mode and the pre-step keeps them mutually exclusive.
 - `ralph-stance.test.mjs` — #162 Tower/Ralph mutual exclusion: tool denial stays #161's owner-derived `mode.denyTools` default, the command-owner table shadows `/ralph` with an actionable refusal while Tower mode is active (and the pre-step listener re-mounts it after a restart), entry with a live stub loop stops and records the release (`mode.ralphPolicy:"refuse"` rejects), Ralph round agents are refused while their repository is under Tower mode (so a renamed entry point cannot restart a loop), `tower_inspect({ view: "doctor" })` reports the loop as an environment fact, and `tower_mode` exposes the policy and live counts.
@@ -179,6 +183,74 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 2.11.4 release evidence (2026-12-16)
+
+2.11.4 is the patch that makes cancellation observable, finding closure atomic at merge, recorded
+worktree links verified end to end, and red-then-green regression proof citable. Every cancelled Tower
+call now leaves exactly one activity-only `cancelled` row `{at, type:"cancelled", tool, phase, elapsedMs,
+missionId?}` written by the wrapper — at entry, in the spawn queue/pre-flight, in merge git phases, lock
+waits or a handler race — with mission attribution only from explicit mission spellings or a tool whose
+`id` is a mission id (never `tower_finding.id`); `tower_inspect` status adds the bounded
+`cancellationsLastHour` per mission and its docs qualify both the bounded tail and the pre-existing
+`tower_send` row (#285). `tower_verify` accepts `kind:"red"` for the named `tests/*.test.mjs` path,
+runs it at the tip and in a temporary detached base checkout with the tip's copy of that file, and
+records a bounded `red-N` receipt on `mission.redProofs` only when the base fails a named test and the
+tip passes; `redProof`, `redProofId` and `not-red` are returned, `tower_complete.checks[].redProofId`
+cites a receipt (invalid or foreign citations refused before discovery or writes; a stale tip is
+warned), and `red-proof-unverified` / `red-proof-inadmissible` are advisory warnings shared with
+preflight, never blockers (#342). Findings carry report provenance (`by`, `reportedByRole`, default
+`missionId`); `tower_finding list` rows are projected with the audit fields (`by`, `reportedByRole`,
+`fixedAt`, `fixCommit`, `resolvedBy`, `null` when absent; `by` falls back to `reportedBy` for legacy rows) and the `resolvedBy` filter, while `read`
+returns the stored record (absent keys stay absent); `tower_complete.resolves` declares
+fixes without closing anything, and every merge path (`tower_merge`, landed reconciliation and
+`record:{…}`) closes each still-open declared finding in the same token-checked state write as the
+merged record, stamps `fixCommit`/`resolvedBy`/`fixedAt`, stores `mission.resolvedFindings`, reports
+it in the reply and appends one `finding` activity row per closure; explicit `tower_finding update`
+links and backfill are validated, reopening clears them, and doctor's `findings` row is warn-only.
+The ledger surfaces are `tower_finding` list/read and `tower_inspect({view:"status"})`;
+`tower_inspect({view:"findings"})` remains the review-findings projection and does not read it (#343).
+State-lock samples record `op`/`phase` and doctor's `lock-holds` row names the operation holding the
+p95 when attribution is deterministic, otherwise `no single operation dominates` and never a guess for
+legacy samples (#303). Recorded `spawn.nodeModules:"link"` junctions survive or are recreated only while
+they still resolve to the recorded target, foreign/replaced/dangling occupants are refused by a retried
+spawn, doctor names the mission and path, and teardown unlinks the junction at the recorded path while
+keeping links at unrecorded paths (a junction at the recorded path swapped to another target is not yet
+detected by target — #345); the default stays `"none"` (#284). The client dock, mode chip, summary dialog and overlay toast use native interaction
+shapes in the injected `dsh-tower-ui/dock-pill.css` sheet — tooltip, dialog with in-dialog copy
+feedback and focus return, hover/focus-only ring and `×` copy action, toast Copy/Dismiss — within the
+ADR 0011 amended ceiling of 2,600 logic lines (measured 2,578) and the unchanged nine chunks (#256). The
+EN and ZH guides now state the observed uninstall route `dsh plugin --profile <profile> remove dsh-tower`
+on throwaway profiles against released 2.11.3 with the DSH 0.3.0-rc.2 CLI, and warn that manual
+`pnpm` deletion leaves `dsh.profile.bundles` stale; the `remove_bundle` refusal is source-confirmed
+only (#304). `docs/agents/workflow.md` gained the agent-facing call shapes and the Windows shell/`gh`
+traps (#313). The EN and ZH migration notes state the patch release, schema v5, the unchanged config
+surface and each user-visible change; the generated references and host pin agree.
+
+No integration defect surfaced when the wave branches met at the integrated base: the clean bounded-runner invocation passed every batch with no per-file rerun. A first launch from a stripped child environment missing `PATHEXT`/`COMSPEC` reddened `tower_test` discovery smoke cases because their PowerShell command runs `node -e`; the same command exits 0 when PowerShell receives the normal environment, so that invalid launch is not the recorded run. The clean run's measured totals are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own figures: every `tests/*.test.mjs` file for the offline suite (through
+`scripts/test-shards.mjs`; the newest COMPATIBILITY row records its batches, outcome and anything
+re-run by file) and every `tests/property/*.prop.mjs` file for the property tier, plus
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs`, `npm run docs:check`, every
+generated-reference check, `npm run support:check` and `npm run pack:check`), `npm run surface:check`,
+`npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run types:coverage`, `tsc --noEmit` and the real mount smoke on
+`@deepseek-ai/dsh@0.3.0-rc.2`. The feature-specific files include
+`tests/cancel-record.test.mjs` for the cancelled row, tool-aware attribution and bounded status count;
+`tests/red-proof.test.mjs` for the red verdict, admissibility, warnings, real tip/base runs and
+validation before completion discovery; `tests/finding-closure.test.mjs` and `tests/findings.test.mjs`
+for provenance, explicit links, `resolves` validation, atomic merge closure on every persistence path,
+idempotence and the doctor advisory; `tests/lock-kernel.test.mjs` and
+`tests/doctor-ownership.test.mjs` for lock-hold `op`/`phase` and p95 attribution;
+`tests/worktree-links.test.mjs` for the recorded-junction spawn/doctor/teardown cases;
+`tests/ui-bundle.test.mjs` for the stateful interaction wiring, cascade-aware pseudo-state model and
+in-dialog copy feedback; `tests/docs-truth.test.mjs`, `tests/tool-schemas.test.mjs` and
+`tests/types-surface.test.mjs` for the verified uninstall text, output/input schema additions and
+published types. The known skip is still the POSIX-only `TMPDIR` guard in
+`tests/live-harness.test.mjs`. As before, measured totals for this release are in the newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md).
 
 ### 2.11.3 release evidence (2026-12-15)
 

@@ -80,6 +80,90 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
+- **2.11.3 → 2.11.4 — patch release, no migration required**: the state schema stays v5; the config surface is
+  unchanged (63 keys in 18 sections), the registered tool count stays 23 and the blocker registry stays 40 codes, so
+  no config or state edit is needed and a state written before 2.11.4 loads without a migration. The supported host
+  pin remains DSH `0.3.0-rc.2` (and Node.js `>=24.9`); `0.2.2-rc.5` stays an older verified COMPATIBILITY row, not
+  the pin. Restart DSH (or reload/reinstall the plugin) so the host picks up the new tool descriptions and
+  schemas, and refresh the page if you use the UI. All new state fields are additive and optional. Behaviour to
+  know about:
+  - **Cancelled Tower calls leave one activity record and a bounded per-mission count (#285).** Every cancelled
+    call appends exactly one activity row `{at, type:"cancelled", tool, phase, elapsedMs, missionId?}`; it is
+    activity only (no state lock, mission, receipt, roster or blocker write) and is not one of the registered
+    process-local events. `missionId` comes from an explicit `missionId`/`mission_id`, plus a generic `id` only
+    for tools whose `id` is a mission id — never from `tower_finding.id`, which is a finding id.
+    `tower_inspect({view:"status"})` now adds `cancellationsLastHour` to every mission row and to
+    `detail.mission`: the count of that mission's `cancelled` rows in the last hour. The count is bounded, not
+    exhaustive — the nonzero path reads only the newest 500 activity rows, so older in-window cancellations can be
+    missed. A cancelled `tower_send` keeps its pre-existing `{type:"send", outcome:"cancelled"}` row as well;
+    that row is type `send` and is not counted.
+  - **Red-proof receipts for regression tests (#342).** `tower_verify` accepts a check with
+    `kind:"red"` and exactly one `tests/*.test.mjs` file. It runs the test at the mission tip and again in a clean
+    temporary detached worktree of the mission base commit with the tip's copy of that file, under the same
+    `timeoutMs` deadline and cancellation signal. A receipt is recorded only when the base run fails a named test
+    point and the tip run passes: it is stored on `mission.redProofs` as `red-N` (bounded to 50 entries, with at
+    most 20 bounded failing names and a one-line summary) while the test run also lands in `testRuns` with
+    `kind:"red"`. A test that also passes at base is `not-red`; a load/import crash, zero-test run or timeout is
+    `inconclusive`; neither records a receipt. `tower_verify` returns `redProofId` and `redProof`; the
+    `tower_complete` check item accepts optional `redProofId`. An unknown, foreign or inadmissible `redProofId`
+    is refused before any state write, while a stale-tip receipt is accepted as a citation and reported as
+    inadmissible. `tower_complete` now also returns advisory `warnings` (`checks-unverified`,
+    `red-proof-unverified`, `red-proof-inadmissible`), matching preflight; these are advice, never blocker codes.
+  - **Findings carry provenance and can be closed when their fixing mission merges (#343).**
+    `tower_finding report` records `by` and `reportedByRole` and defaults `missionId` to the calling mission
+    when one owns the call (`reportedBy` stays for older readers). `tower_finding list` projects each row
+    with `by`, `reportedByRole`, `fixedAt`, `fixCommit` and `resolvedBy` (`null` when absent or unfixed; `by` falls back to `reportedBy` first);
+    `tower_finding read` returns the stored record itself, so an unfixed finding has no `fixedAt`,
+    `fixCommit` or `resolvedBy` key and a legacy row keeps its original fields. `tower_finding list`
+    accepts a `resolvedBy` filter. `tower_finding update` accepts optional `fixCommit` (7–40 hex characters, stored
+    lowercase) and `resolvedBy` (a known mission id, active or archived) with `status:"fixed"`, or to backfill
+    an already-fixed finding; reopening clears them. `tower_complete` accepts optional `resolves:["F…"]`
+    (at most 100 ids): unknown ids are refused with `finding-not-found`, already-closed ones are reported and
+    skipped, and the declared ids are stored on `completionReport.resolves`. Nothing closes at completion. When
+    `tower_merge` records the mission merged — including landed reconciliation and the
+    `record:{reason, commits}` path — one token-checked state write marks each still-open declared finding
+    `fixed` with `fixCommit` (the merged commit), `resolvedBy` and `fixedAt`/`closedAt`, persists the
+    `resolvedFindings` receipt on the mission, returns `resolvedFindings` in the merge reply and appends one
+    `finding` activity row per newly closed finding. A refused or failed merge closes nothing. Doctor gains an
+    advisory-only `findings` row for open/triaged high/critical findings that are stale for more than 14 days or
+    claimed fixed by a merged mission; it never blocks a merge. The findings ledger is shown by
+    `tower_finding` list/read and `tower_inspect({view:"status"})`; `tower_inspect({view:"findings"})` remains
+    the review-findings projection and does not read the ledger.
+  - **State-lock holds name the operation that held them (#303).** New `lock-holds.jsonl` samples add `op` and
+    `phase` to the existing `at`/`ms`/`pid`; git mutex holds also carry `op` but stay out of the state-lock
+    percentiles. The doctor `lock-holds` row now attributes its p95 when one operation owns every hold exactly at
+    p95 and at least half of the p95 tail, e.g. `p95 22463ms held by tower_teardown (mutate) across 12 samples`;
+    otherwise it says `no single operation dominates`, and legacy/unlabelled samples are never guessed at. No
+    config key or state field changes.
+  - **Recorded worktree dependency links are verified end to end (#284).** The opt-in
+    `spawn.nodeModules:"link"` is unchanged and the default stays `"none"`. A retried spawn keeps the recorded
+    junction only while that path is still a link resolving to the recorded baseline target; a vanished link is
+    recreated and a foreign, replaced or dangling hand-made link is refused as occupied, never adopted. Doctor's
+    `worktree-links` warning names the mission id and stale path. Teardown unlinks the junction at the
+    recorded path (the target's contents survive) and keeps junctions at unrecorded paths; a junction at
+    the recorded path that was swapped to another existing target is not yet detected by target and is
+    unlinked as recorded (#345). No new config or state field.
+  - **UI dock, mode chip and status strip use native interaction shapes (#256).** Refresh the page after
+    upgrading. The dock hint and latest summary use native `Tooltip` behaviour; the summary opens a native modal
+    details dialog with Copy summary and its success/error feedback shown inside the dialog (reset on
+    close/reopen, focus returned to the trigger). The mode chip and unknown state are `PlanChip`-shaped buttons
+    with hover tint and a focus-visible-only ring: the on-state chip offers a `×` action that copies
+    `/tower off` (unknown copies `/tower`); it does not fabricate a Host mode change, since the Web bundle still
+    has no Client RPC for that. Overlay toasts gain Copy and Dismiss actions. The interactive states live in the
+    injected `dsh-tower-ui/dock-pill.css` sheet; the nine UI chunks, tool surface and config are unchanged. The
+    client logic budget ceiling in ADR 0011 is now 2,600 lines (measured 2,578), a maintainer budget only.
+  - **Uninstall guidance now states the verified route (#304).** Quit DSH, then run
+    `dsh plugin --profile <profile> remove dsh-tower`: on throwaway profiles with `dsh-tower` 2.11.3 and the
+    released DSH 0.3.0-rc.2 CLI this removed the dependency and `dsh.profile.bundles` entry, the installed
+    package and its lockfile entries. Deleting the dependency by hand and running `pnpm install` leaves
+    `dsh.profile.bundles` stale (DSH warns `dsh: skipping profile bundle "dsh-tower"`); see
+    [Uninstall](#uninstall). The `remove_bundle` refusal while the Host plugin is loaded is source-confirmed
+    only. This is documentation, not a runtime change.
+  - **Agent-facing call shapes and Windows shell traps are documented (#313).** `docs/agents/workflow.md` now
+    lists working `tower_spawn`, `tower_mission`, `tower_wait`, `tower_finding`, `tower_teardown` and
+    `tower_review` call shapes with the reason each trap exists, plus one line per PowerShell/`gh` trap. No
+    tool input or output changes.
+
 - **2.11.2 → 2.11.3 — patch release, no migration required**: the state schema stays v5, the config
   surface is unchanged (63 keys in 18 sections) and the registered tool count stays 23, so no config or
   state edit is needed and a state written before 2.11.3 loads without a migration. The supported host
@@ -524,8 +608,10 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     per-file children holding the capture pipes.
   - **`spawn.nodeModules` defaults to `none`.** A spawned worktree has no `node_modules` unless the
     mission is started with `spawn.nodeModules: "link"`, which creates `<worktree>/node_modules` as a
-    junction to the baseline checkout and records `{target, path, createdAt}` so teardown only ever
-    unlinks the link it created. A missing link target refuses the spawn instead of silently
+    junction to the baseline checkout and records `{target, path, createdAt}`; teardown unlinks the
+    junction at that recorded path (the target's contents survive), but that does not by itself prove Tower
+    created the link — a hand-made junction swapped in at the recorded path is still unlinked (see the
+    #345 note under 2.11.4). A missing link target refuses the spawn instead of silently
     producing an empty directory. Existing missions are unaffected; nothing is linked retroactively.
   - **Large `tower_mission` calls can be batched atomically.** `missions[]` (per-item fields) or the
     lifecycle shorthand `ids[]` apply in one state lock with one revision; `atomic` defaults to

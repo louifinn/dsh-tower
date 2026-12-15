@@ -4,6 +4,125 @@
 
 ## 未发布（Unreleased）
 
+## 2.11.4（2026-12-16）
+
+### 新增
+
+- **被取消的 Tower 调用留下结构化记录并按 mission 计数（#285）**：工具包装层把每一次被取消的调用恰好记为一条
+  `cancelled` 活动行 `{at, type:"cancelled", tool, phase, elapsedMs, missionId?}`——只写活动日志，不持状态锁，
+  不写 mission、收据、roster 或 blocker，也不属于注册的 26 个进程内事件；非取消错误不产生记录。入口守卫在被
+  拒绝的已中止调用上记录 `phase:"entry"`；`phase` 取错误自身的阻塞阶段，原始中止的 git 子进程记为 `git`，
+  通用竞态记为 `handler`；`elapsedMs` 取错误携带的耗时，缺失时回退到调用起点。`missionId` 只来自显式
+  `missionId`/`mission_id`；通用 `id` 仅在它本身就是 mission id 的工具（`tower_mission`、`tower_complete`、
+  `tower_inspect`、`tower_merge`、`tower_rebase`、`tower_review`、`tower_spawn`、`tower_test`、
+  `tower_verify`、`tower_wait`）上读取，`tower_finding` 的 `id` 是 finding id，绝不归到 mission。`tower_inspect`
+  的 `status` 投影给每个 mission 行以及带 `missionId` 的 `detail.mission` 增加 `cancellationsLastHour`（无取消
+  时为 0）：统计该 mission 最近一小时内带 mission id 的 `cancelled` 行，零值路径不额外读盘，出现取消时只读一次
+  最新的最多 500 条活动尾部，因此是**有界**计数而不是穷尽——窗口内更早的记录可能未被计入。被取消的 `tower_send`
+  仍保留原有的 `{type:"send", outcome:"cancelled"}` 行（类型是 `send`，不参与计数）。这是运行期输出与活动日志的
+  增量，不改变对外公布的工具 schema 字节数或状态 schema。
+- **红转绿的回归证明收据（#342）**：`tower_verify` 的检查联合新增 `kind:"red"`，只接受恰好一个
+  `tests/*.test.mjs` 文件，不接受 `batch`、命令或 shell 文本。它先在 mission worktree 的 tip 上运行该测试，
+  再在 mission base 提交的干净临时分离 worktree 中运行同一测试（把 tip 的那份测试文件覆盖进去，依赖链接尽力
+  而为，临时 worktree 总在 finally 中移除）；两次运行共用该检查的 `timeoutMs` 截止时间与取消信号，运行期间
+  tip 移动则判为 `inconclusive`。只有 tip 通过且 base 以非零退出并点名至少一个失败的测试点时才记录收据；测试
+  在 base 也通过是 `not-red`，base 只是加载/导入崩溃或没有具名失败点、零测试、超时都是 `inconclusive`，均不
+  记录收据。通过的红证明在 `mission.redProofs` 中保存 `{id:"red-N", missionId, test, baseCommit, tipCommit,
+  baseResult:{exitCode, summary, failed:[…]}, tipResult:{exitCode, passed, count?}, at, by, role, agentId?}`：每个
+  mission 最多保留 50 条（更旧的先丢弃），base 失败名最多 20 个（每个不超过 200 字符），摘要为单行最多
+  240 字符；同时照常写一条 `kind:"red"` 的 `testRuns` 收据。`tower_verify` 结果新增 `redProofId`（已记录时）
+  与 `redProof`（无论是否记录都带结果、两次运行与原因），`red` 检查的 `status` 还可以是 `not-red`。
+  `tower_complete.checks[]` 接受可选的 `redProofId` 来引用收据；未知 id、属于其他 mission 的 id、形状/来源/
+  base 不可采纳的收据在完成阶段任何发现运行或状态写入之前以 `invalid-argument` 拒绝，而 tip 已过期的收据仍可
+  引用，只会在 preflight 与 completion 的 `warnings[]` 中告警。文本中声称红证明（`red proof`/`fails at base`
+  等固定短语）却没有已验证收据时给出 `red-proof-unverified`，引用不可采纳时给出 `red-proof-inadmissible`
+  （`state` 可为 `stale`/`unknown`/`foreign`/`base-mismatch`/`not-red`/`malformed`/`inadmissible`）；两者都只是
+  建议性警告，绝不是 blocker code，从不进入 `blockers[]`。状态 schema 仍为 v5，`redProofs` 是可选的增量数组。
+
+### 变更
+
+- **fixing mission 可在合并时原子关闭它解决的 finding（#343）**：`tower_finding report` 现在盖来源
+  `by`（上报者名称）、`reportedByRole`（角色），`missionId` 默认取拥有该调用的 mission（显式已知的
+  `missionId` 可覆盖），历史字段 `reportedBy` 保留；`list` 的每条 finding 行经 `findingView` 投影统一带 `by`、
+  `reportedByRole`、`fixedAt`、`fixCommit`、`resolvedBy`（未修复时显示 `null`；旧记录缺 `by` 时回退到 `reportedBy`）；`read` 返回
+  存储记录本身，未修复的 finding 没有 `fixedAt`/`fixCommit`/`resolvedBy` 键，旧记录也保持原样。
+  `list` 新增 `resolvedBy` 过滤（按修复它的 mission），与既有的 `status`、`missionId`（finding 所关系的 mission）并列。
+  `tower_complete` 接受可选的 `resolves: ["F…"]`（最多 100 个 id）：未知 id 在完成阶段以 `finding-not-found`
+  拒绝，已关闭（`fixed`/`wontfix`）的 id 被报告并跳过；声明的 id 存入 `completionReport.resolves`，完成本身
+  不关闭任何 finding。只有 `tower_merge` 真正记录该 mission 已合并时，同一份带锁令牌校验的状态写入才把每个
+  仍开放的声明 finding 标为 `fixed`，盖章完整合并提交 `fixCommit`、`resolvedBy`（该 mission）与
+  `fixedAt`/`closedAt`/`updatedAt`，mission 持久化 `resolvedFindings` 收据
+  `{at, commit, closed, alreadyClosed, unknown?}`；正常合并、对已落地合并的核对记录以及
+  `record:{reason, commits}` 路径共用这一持久化网关，被拒绝或失败的合并不关闭任何东西，收据存在使后续写入
+  幂等（之后手工重开的 finding 不会被无关写入再次关闭）。合并回复携带 `resolvedFindings:{missionId,
+  mergedCommit, declared, closed:[{id,status,resolvedBy,fixCommit,fixedAt}], alreadyClosed:[{id,status}], unknown?}`，
+  每个新关闭的 finding 在写入成功后追加一条 `finding` 活动行（如 `F188 fixed (merged M252 <提交前缀>)`）。
+  `tower_finding({op:"update"})` 也可显式记录同一链接：随 `status:"fixed"` 给出 `fixCommit`（7–40 位十六进制，
+  存为小写）和/或 `resolvedBy`（必须是本仓库已知 mission，活动或已归档；否则 `mission-not-found`），也可为已
+  是 `fixed` 的 finding 补录而不再走状态边；非 fixed 的 finding 上拒绝，重开时清空这些字段。tower 与 worker
+  可变更，reviewer 只读。`doctor` 新增仅警告的 `findings` 行：列出仍为 open/triaged 的 high/critical finding 中
+  被已合并 mission 的 `resolves` 声称修复的（遗留不一致数据）或超过 14 天未更新的；它从不影响健康结论，也
+  从不阻塞合并。finding 账本由 `tower_finding` 的 `list`/`read` 与 `tower_inspect view:"status"` 展示；
+  `tower_inspect view:"findings"` 仍是 #282 的评审 finding 投影，不读取 `state.findings` 账本。
+- **dock、模式 chip 与状态条的交互形态对齐原生控件（#256）**：dock 提示与最新摘要改用原生 `Tooltip` 形态
+  （顶部、body portal、200 ms 延迟；提示支持点击固定，摘要只在被裁剪时显示），摘要成为带
+  `aria-haspopup="dialog"`/`aria-expanded` 的 `DialogPill` 形按钮，打开经 portal 的原生 `primitives.Modal`
+  详情对话框，带可用的 Copy summary 动作，关闭后焦点回到触发按钮；复制结果（成功或错误色调的失败提示，
+  `role="status"`/`aria-live="polite"`）显示在打开的对话框内部并在关闭/重开时重置，不再发隐藏的 strip
+  toast。模式 chip 与未知状态成为 `PlanChip` 形按钮：悬停着色、仅 `:focus-visible` 显示焦点环；on 状态占
+  PlanChip 大小的图标槽，悬停/聚焦时把静止圆点换成 `×` 动作图标并复制诚实可执行的 `/tower off`（未知状态
+  复制 `/tower`，保留静止的 idle 圆点、无图标槽也不换 `×`）；Web bundle 仍没有改变 Host 模式 stance 的
+  Client RPC，因此不伪造退出。overlay toast 获得原生 Toast 形的 Copy 与 Dismiss 动作，共享剪贴板助手优先用
+  原生 `primitives.writeClipboard`。交互态移到注入的第三个样式表 `dsh-tower-ui/dock-pill.css`，文档存在时
+  静止背景/前景色也由该表拥有（内联表只作无文档回退），所有 `:focus-visible` 选择器用 `:is(...)` 逐个限定，
+  修复了内联样式压过悬停/展开态以及静止时常驻轮廓的级联缺陷。九个 UI chunk 与清单不变，翻译目录 180 对键；
+  ADR 0011 的修订把客户端逻辑上限从 2,420 行调整到 2,600 行（修订后实测 2,578 行，仍受每文件 400 行与下限
+  约束；交互层由离线状态 hook、伪状态级联与负向变异测试覆盖，未做真实浏览器验证）。
+- **文档记录 agent 面向的工具调用形状与 Windows shell 陷阱（#313）**：`docs/agents/workflow.md` 新增
+  `tower_spawn`、`tower_mission`、`tower_wait`、`tower_finding`、`tower_teardown`、`tower_review` 等工作
+  形态及原因（`instructions` 与 `role:"reviewer"`、`ids` 与 `missions` 的区别、`task_add` 的长度界限、
+  `timeoutMs` 范围、report 的必填字段、actor 形状、仅 tower 可用的 `fold_notes`/`widen`、`tower_teardown` 的
+  `exclude`/`dry_run`/手工 junction 处理、用 `note` 而非 `reason`、`preflight` 检查以及结构化
+  `tower_review.findings`），并逐条给出常见调用形状笔误的正确写法；Windows shells 与 `gh` 一节说明
+  PowerShell 中 `node -e` 与 bash heredoc 的引号/正则/非 ASCII 陷阱及写临时脚本文件的办法，`gh issue close`
+  没有 `--body-file`（先 `gh issue comment --body-file` 再关闭）以及 `gh pr view`/`gh pr checks` 的 `--jq`
+  引号与单行写法。纯文档变更，不改变运行时行为。
+
+### 修复
+
+- **记录过的 worktree 依赖链接经 spawn、doctor、teardown 全链路校验（#284）**：选择加入的
+  `spawn.nodeModules: "link"` 仍把 worktree 的 `node_modules` 建为指向基线 checkout 已安装依赖的 junction
+  并记录到 `worktree.nodeModulesLink`；默认仍是 `"none"`，配置面与字段不变。spawn 现在先用 `lstat`
+  不跟随地检查链接路径：重试的 spawn 只有在记录过的路径仍是链接且解析到记录的基线目标时才沿用记录；链接
+  消失会重新创建，而占据该路径的手工/外部链接（包括悬空链接）一律按占用拒绝，绝不覆盖或认领。doctor 的
+  `worktree-links` 警告现在点名 mission id 与该陈旧链接路径（仍带原因和目标）；teardown 解除记录路径上的
+  junction（目标内容保留），未记录路径上的手工链接保留；记录路径上被换成另一个现存目标的 junction 目前
+  不会因目标不符而被识别，仍会被当作记录过的链接解除（见 #345）。`tests/worktree-links.test.mjs` 用真实仓库、真实
+  junction 与真实 teardown/doctor 覆盖：选定链接让依赖可解析且一次 teardown 同时移除链接与 worktree 而目标
+  哨兵仍在；重试 spawn 对手工/悬空/被替换的链接按占用拒绝且不触碰它们；目标消失时 doctor 点名 mission；消失的记录链接被重建。
+- **卸载路径按实测结果写进指南，并纠正包管理器删除的遗留状态（#304）**：在一次性 profile 上用发布的
+  `dsh-tower` 2.11.3 与 DSH 0.3.0-rc.2 自带的 CLI 实测（先退出 DSH）：`dsh plugin --profile <profile> remove
+  dsh-tower` 退出 0，删除 `dependencies` 与 `dsh.profile.bundles` 中的条目，删除
+  `node_modules/dsh-tower`，并让 `pnpm-lock.yaml` 不再含任何 `dsh-tower` 条目；`minimumReleaseAgeExclude`
+  里已有的排除项原样保留且无害。直接手工改 profile 再跑 `pnpm install --prefer-offline` 虽能清掉依赖文件与
+  lockfile 条目，却会留下过期的 `dsh.profile.bundles`，DSH 随后警告 `dsh: skipping profile bundle
+  "dsh-tower"`，因此指南指向会同时完成两处编辑的 CLI 路径。`remove_bundle` 在 Host 插件加载期间的
+  `bundle-in-use` 拒绝仍只是对照已安装 0.3.0-rc.2 的 `removeBundle` 源码确认（其贡献行仍有 live loader
+  条目时抛出），并非本次实测。两份 README、EN/ZH 安装升级迁移指南、运维 runbook 与 `upgrade-profile` 注释的
+  卸载说明随实测结果一起更新并撤回未经证实的 `remove_bundle` 建议；纯文档与注释变更。
+- **状态锁持有耗时归属到持锁操作，doctor 不再只报分位数（#303）**：每次释放状态锁写入的
+  `lock-holds.jsonl` 采样新增 `op` 与 `phase`（`at`、`ms`、`pid` 不变）：`op` 取调用者显式的工具选项，
+  否则取环境中的工具帧，两者都没有时诚实记为 `unknown`，绝不猜成真实工具；`phase` 取调用者的阶段选项，
+  状态锁缺省为 `state`。git 互斥锁的持有记录也带 `op` 并保留 `kind`/`phase`/`budgetMs`/`waitedMs`，但仍被排除
+  在状态锁分位数之外。doctor 的 `lock-holds` 行继续在新近有界的 64 KiB 采样窗口（最新至多 200 条状态锁
+  持有）报告 p50/p95、轮转与慢持有警告，并在能够归因时点名持有 p95 最坏情况的操作与阶段，例如
+  `p95 22463ms held by tower_teardown (mutate) across 12 samples`。归因规则确定且保守：p95 尾部是所有
+  `ms >= p95` 的状态锁采样；恰好等于 p95 的每条采样必须携带同一操作标签，且该操作至少拥有 p95 尾部的一半；
+  计数是该操作在采样窗口内的全部状态锁持有数，阶段取自 p95 那条采样。否则行文为
+  `no single operation dominates`；旧版或无标签采样绝不被猜成某操作，p95 持有全无标签时明确写出
+  `p95 <ms> is unlabelled (legacy or unknown holder: no operation was recorded)`。原始 JSONL 样本除新增
+  `op`/`phase` 外不改写，仍可逐条下钻。
+
 ## 2.11.3（2026-12-15）
 
 ### 新增
