@@ -419,10 +419,26 @@ test('#239 send returns a partial observation and still records its delivery', a
   assert.match(deliveries[0].reason, /activity is unknown/)
 })
 
-test('#239 preflight answers partial with the unread parent named', async () => {
+test('#239/#339 preflight answers partial with the unread parent named and still carries the gate verdict', async () => {
   const ctx = hangingCtx()
+  let gateInput = null
   const deps = {
-    openTower: async () => ({}),
+    openTower: async () => ({
+      evaluateGate: async (input) => {
+        gateInput = input
+        return {
+          ok: false,
+          blockers: [{ code: 'worker-status-unknown', detail: 'cannot prove agent worker-m1 is stopped: its parent catalog is unavailable' }],
+          warnings: [],
+          branchTip: null,
+          baseTip: null,
+          changedFiles: [],
+          review: null,
+        }
+      },
+      load: async () => ({ missions: [] }),
+      archiveIndex: async () => ({ ok: true, missions: [] }),
+    }),
     observeActivity: async () => partialObservation(),
     now: () => Date.now(),
   }
@@ -430,10 +446,15 @@ test('#239 preflight answers partial with the unread parent named', async () => 
   const view = await runPreflightView(ctx, { repoRoot: 'X:/repo', missionId: 'M1' }, {}, deps)
   assert.ok(Date.now() - started < 2000)
   assert.equal(view.status, 'partial')
+  assert.equal(view.partial, true)
   assert.equal(view.phase, 'activity')
   assert.equal(view.deadlineMs, 60000)
+  assert.equal(view.liveness, 'unproven')
+  assert.equal(view.blockers[0].code, 'worker-status-unknown', 'the deterministic gate verdict is filled in')
+  assert.equal(gateInput.parentStatus['parent-a'], 'unavailable: observe-timeout')
+  assert.ok(view.warnings.some((warning) => warning.code === 'liveness-unproven'))
   assert.ok(view.unfinished.some((row) => row.parent === 'parent-a' && row.check === 'activity'), 'the parent is named')
-  assert.ok(view.unfinished.some((row) => row.check === 'gate'), 'downstream checks are reported not run')
+  assert.ok(!view.unfinished.some((row) => row.check === 'gate'), 'the gate ran on the partial observation')
 })
 
 test('#239 spawn precheck details carry the unfinished parent', () => {
