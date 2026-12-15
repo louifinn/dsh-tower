@@ -141,8 +141,8 @@ test('removeTemp: removes a tree once and treats an already-missing target as a 
 })
 
 test('removeTemp: every transient Windows code retries and then succeeds', () => {
-  assert.deepEqual([...TRANSIENT_CLEANUP_ERRORS].sort(), ['EACCES', 'EBUSY', 'EPERM'])
-  for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+  assert.deepEqual([...TRANSIENT_CLEANUP_ERRORS].sort(), ['EACCES', 'EBUSY', 'ENOTEMPTY', 'EPERM'])
+  for (const code of ['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY']) {
     const root = tempDir()
     fs.writeFileSync(path.join(root, 'held.txt'), 'held\n')
     let attempts = 0
