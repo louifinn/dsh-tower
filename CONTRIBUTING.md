@@ -177,10 +177,14 @@ the push gates; CI schedules it nightly.
    mission that moves a figure authors that baseline entry and its dated decision first,
    then runs `npm run surface:sync` to regenerate the marked prose blocks in `README.md`,
    `README.en.md` and `docs/reference/surface-budget.md`. Sync only propagates stored
-   figures; it never edits the baseline or invents a decision. Do not hand-copy figures
-   into tests or edit inside the `tower-surface-sync` markers: tests read expected values
-   from the baseline at run time, and `npm run surface:check` fails on any derived or
-   scanned prose figure that disagrees, naming the file, expected and actual value.
+   figures; it never edits the baseline or invents a decision. Do not edit inside the
+   `tower-surface-sync` markers. `tests/surface.test.mjs` reads baseline-owned counts
+   from the JSON at run time; other fixture suites that still pin literals (for example
+   authorization, cancellation and mount-smoke) must be updated by hand. `npm run
+   surface:check` fails on any derived block or recognized scanned prose figure that
+   disagrees, naming the file, expected and actual value; hand-written figures outside
+   the scanner's spelling rules (some README headings and default-profile lines) are
+   not all covered — see `docs/reference/surface-budget.md` under #340.
    A visible component change also updates
    `scripts/surface-baseline.json` (`components`), `scripts/component-surface.json` and
    `docs/reference/component-surface.md` (`npm run docs:generate:components`), and must pass

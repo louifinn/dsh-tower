@@ -62,6 +62,20 @@ function documentedToolNames() {
     .sort()
 }
 
+/**
+ * Visible component names docs:generate:components writes into the generated
+ * component-surface reference (already gated by docs:check:generated:components).
+ * Reading them here keeps a component-set change from requiring a hand edit in
+ * this test while still catching a live surface that disagrees with the record.
+ */
+function documentedVisibleComponents() {
+  const page = fs.readFileSync(path.join(root, 'docs', 'reference', 'component-surface.md'), 'utf8')
+  const line = page.split(/\r?\n/).find((entry) => entry.includes('visible components:'))
+  const match = line?.match(/visible components:\s+\d+\s+\(([^)]*)\)/)
+  if (!match) throw new Error('docs/reference/component-surface.md must list the visible components in its header')
+  return [...match[1].matchAll(/`([^`]+)`/g)].map((entry) => entry[1])
+}
+
 function baselineFor(values, decisions = {}, seeds = {}) {
   return parseBaseline({
     schema: 1,
@@ -115,23 +129,10 @@ test('the live surface equals the committed baseline and is fully classified', (
   assert.equal(current.components, baseline.surfaces.components.value)
   assert.equal(current.configKeys, configSurface().count)
   // #120/#121/#133/#134/#135: the component surface is every visible row in
-  // every shipped cordis.patch.yml (root + ui-bundle).
-  assert.equal(current.components, 13)
-  assert.deepEqual(current.liveNames.components, [
-    'tower',
-    'tower-skills',
-    'tower-batch',
-    'tower-import',
-    'tower-leases',
-    'tower-tests',
-    'tower-board',
-    'tower-archive',
-    'tower-hmr',
-    'preset-tower-reviewer',
-    'tower-survey',
-    'tower-artifact',
-    'tower-ui',
-  ])
+  // every shipped cordis.patch.yml (root + ui-bundle). The count comes from the
+  // baseline above and the recorded names come from the generated component
+  // reference, so a re-pinned row set needs no hand-edited list here.
+  assert.deepEqual(current.liveNames.components, documentedVisibleComponents())
 
   const classification = fs.readFileSync(path.join(root, 'docs', 'reference', 'surface-budget.md'), 'utf8')
   const result = validateClassification(classification, current.liveNames, { baselineDate: baseline.date })
@@ -149,10 +150,10 @@ test('the live surface equals the committed baseline and is fully classified', (
 
   // #163: no advertised description may exceed the 300-character budget.
   assert.deepEqual(validateDescriptionBudget(current.descriptions), [])
-  assert.equal(current.descriptions.length, 23)
+  assert.equal(current.descriptions.length, baseline.surfaces.tools.value)
   // #118: the count covers the full registered surface, including the two tools
   // index.js registers directly, and agrees with the count docs:check derives.
-  assert.equal(current.tools, 23)
+  assert.equal(current.tools, baseline.surfaces.tools.value)
   assert.ok(current.liveNames.tools.includes('tower_mode'))
   assert.ok(current.liveNames.tools.includes('tower_mode'))
   assert.deepEqual(current.liveNames.tools, documentedToolNames())
@@ -230,6 +231,7 @@ test('the tower_inspect doctor view prints the surface counts plus the baseline 
     const dir = path.join(repo, '.git', 'dsh-tower')
     fs.mkdirSync(dir, { recursive: true })
     const current = liveSurface()
+    const stored = readBaseline(root)
     const tower = {
       root: repo,
       commonDir: path.join(repo, '.git'),
@@ -264,8 +266,8 @@ test('the tower_inspect doctor view prints the surface counts plus the baseline 
     // 60th; #224 adds lockHolds.maxBytes and lockHolds.retention as the 61st and
     // 62nd, and the lockHolds section as the 17th; #271 adds diagnostics.timing
     // as the 63rd key and the diagnostics section as the 18th.
-    assert.equal(report.surface.line, surfaceLine({ configKeys: 63, sections: 18, tools: 23 }))
-    assert.equal(current.tools, 23)
+    assert.equal(report.surface.line, surfaceLine({ configKeys: stored.surfaces.configKeys.value, sections: stored.surfaces.sections.value, tools: stored.surfaces.tools.value }))
+    assert.equal(current.tools, stored.surfaces.tools.value)
     assert.equal(current.tools, documentedToolNames().length)
     const generatedTools = fs.readFileSync(path.join(root, 'docs', 'reference', 'tools.generated.md'), 'utf8')
     assert.ok(generatedTools.includes(`> Surface: ${surfaceLine(current)} · baseline ${readBaseline(root).date}.`))

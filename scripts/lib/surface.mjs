@@ -234,7 +234,7 @@ function renderBudgetExposureGate(raw) {
     "block, measured as the UTF-8 bytes of the advertised `name`, `description` and",
     "`parameters` fields in fixed key order, over the surface each profile actually",
     "sees: the host ladder over the default host-admitted session surface (the",
-    `the ${f.build.mountedTools} default registered tools minus the #163/#202 role tools), the presets over`,
+    `${f.build.mountedTools} default registered tools minus the #163/#202 role tools), the presets over`,
     "their allow-lists intersected with the mounted surface, all from the same",
     "shipped-surface load `surface:check` already uses, and printed as the",
     "`surface: profile bytes:` line. The all-on build surface and the default-mounted",
@@ -277,8 +277,8 @@ function renderBudgetMountedCount(raw) {
     "profile mounts**. `scripts/surface-baseline.json` stores it as `build.mountedTools`",
     "and `npm run surface:check` compares it with the live measurement, so the one live",
     `figure (\`mounts ${f.build.mountedTools}\`) is checked like any other. Where the count`,
-    "matters, the derivation is also written out (`mounted all of the 21 except those",
-    "five rows`), which is why the prose repeats it instead of hiding it.",
+    `matters, the derivation is also written out (\`mounted all of the ${f.build.tools} except those`,
+    `${f.build.tools - f.build.mountedTools} optional rows\`), which is why the prose repeats it instead of hiding it.`,
   ].join("\n")
 }
 
