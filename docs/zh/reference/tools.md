@@ -684,7 +684,7 @@ agent 摘要（`name`、`agentId`、`role`、`missionId`、`state`），以及 m
 | `died` | 被等待的审查者结束了，却没有为其激活提交任何轮次。证据是 attempt 账本的结束记录（该审查者的一条 `ended` attempt，且其结束时间不早于激活起点）和/或终态的 roster 行（`inactive`、`retired`、`failed`、`interrupted` 或 `missing`，包括等待期间消失的 reviewer 行）。`stale` 是未经确认的缺席而非结束，因此会继续等待。在当前激活之前记录的 attempt 结束（被唤醒审查者的旧回合）会被忽略。 | `status`、`waitedMs`、`target`、`detail`：`until:"verdict"`、mission 摘要、`reviewer`（`name`、`agentId`、`role`、`missionId`、`state`，以及该行存在的时间戳、有界 `outcome` 与已持久化的 `stalled` 标志）、`cause`（账本记录了结束时为 attempt 的终态原因，否则为 roster 状态）、`reason`（一句有界说明，点名审查者以及它为何结束）和 `lastActivity`——`{at, event, source}`：`event` 是 attempt 最后记录的事件、roster outcome 或 roster 状态。当账本记录了结束时，`attempt` 携带该 attempt 的有界账本记录（`attemptId`、`state`、`cause`、`code`、`signal`、`startedAt`、`endedAt`、`lastEvent`、`message`、`resumable`）。`died` 既不是成功也不是超时。 |
 | `timeout` | 审查者仍在运行，或尚未派生任何审查者时预算已耗尽；没有属于当前激活的轮次。 | 通常的有界 `last` 观测（revision、mission 摘要、最多五行 roster）加上 `last.reviewer`——被等待的 reviewer 行的身份、状态、时间与有界 outcome——以及已知处于 started 或 ended 的 `last.attempt`。 |
 
-`died` 与 `reached` 携带 `detail` 而不带 `last`；`timeout` 携带 `last` 而不带 `detail`。等待仍然从不写入 state 或 activity，轮询之间不持有锁，并在下一个轮询边界响应取消。它不把轮询 `state.reviews` 作为独立服务：结论就是同一次有界等待结果的一部分，未提交就结束的审查者会被报告为 `died`，而不是静默的成功或一个只有超时的空泛回答。
+`died` 与 `reached` 携带 `detail` 而不带 `last`；`timeout` 携带 `last` 而不带 `detail`。等待在运行期间仍然从不写入 state 或 activity，轮询之间不持有锁，并在下一个轮询边界响应取消；被取消的等待只会留下包装器写入的一条 `cancelled` 活动行（见下文“取消与已声明的预算”）。它不把轮询 `state.reviews` 作为独立服务：结论就是同一次有界等待结果的一部分，未提交就结束的审查者会被报告为 `died`，而不是静默的成功或一个只有超时的空泛回答。
 
 保证：
 
@@ -912,8 +912,20 @@ Host 可以通过中止传给工具的 `exec.signal` 来取消一次已开始的
 被取消的 `tower_merge` 只在合并子进程被杀（`phase:'git'`）时才带上 `details.mergeLanded` 与末端事实；
 在 git 互斥锁或 state 锁等待中被取消只报告相位。若合并提交已经存在，该拒绝不是合并失败——再次运行调用
 会对账并记录它，而不是再合并一次；若什么都没有落地，intent 会保留，调用可以安全重试。
-取消绝不会被报告为 `tool-internal` 或超时。在相位边界观察到的中止在该 phase 之后不再写入；若中止落在
-取锁之后、临界区回调开始之前，锁会被释放、回调不会执行，报告的仍是同样的 `cancelled` 事实（F154 条目 3）。
+取消绝不会被报告为 `tool-internal` 或超时。每次被取消的调用都会在 `activity.jsonl` 中恰好留下一条类型为
+`cancelled` 的活动行：`{at, type:"cancelled", tool, phase, elapsedMs, missionId?}`。它与 spawn 预检行走同一个
+尽力而为的 `appendActivity` 路径，只有一次写入，不持有 state 锁，也绝不修改 mission 状态、回执、roster 或
+blocker。`phase` 是实际消耗预算的阶段——授权之前的 `entry`、`queue`、spawn 预检的每个阶段（`open`、
+`resolve`、`observe`、`roster`、`ownership`、`services`、`provision`、`discovery`、`reserve`、
+`activate`、`record`）、merge 的 `state-lock`/`merge`/`git` 阶段，以及各工具自己的阻塞阶段（`wait`、
+`verify`、`deliver`、`discovery`、`catalog`、`state-lock`、`git-mutex`）；只有不带相位事实的通用竞态才回退到
+`handler`。参数点名 mission 时携带 `missionId`。该行仅是活动记录，从不属于 26 个进程内事件；非取消错误和
+从未被取消的调用都不会写入 `cancelled` 行。`tower_inspect` 的 status 投影会给每个 mission 行（以及
+`missionId` 回复的 `detail.mission`）加上 `cancellationsLastHour`：该 mission 的 `at` 落在最近一小时内的
+`cancelled` 行数，没有时为 `0`。status 回复本身已带有有界的近期活动尾部；该尾部没有 `cancelled` 行时，零计数
+不会额外读取任何内容；只有尾部出现取消时，才额外执行一次有界的 `readActivityTail`（最多 500 条）来统计该
+时间窗。没有 mission id 的行无法归属，因此不计入。在相位边界观察到的中止在该 phase 之后不写入 state（仅写入
+包装器的那一条 `cancelled` 活动行）；若中止落在取锁之后、临界区回调开始之前，锁会被释放、回调不会执行，报告的仍是同样的 `cancelled` 事实（F154 条目 3）。
 已经离开队列的 spawn 被取消后仍占用队列槽位，直到被放弃的预检到达下一个 gate 并停止，因此
 `spawn.depth` 会把它计入，重试将排在它后面，而不是与它重叠。它可以从存活的回合重试；若 spawn 报告
 worker 已经启动，先查看 roster，并且不要复用同一名字。为宿主测试替身保留了鸭子类型 `{aborted:true}` 的

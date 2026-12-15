@@ -286,6 +286,8 @@ re-measured: `tower` 15 tools / 26,395 B, `worker` 6 / 16,753 B, `host:active`
 `tower_mission` and stays 6 / 7,864 B. The all-on build surface reaches 41,033 B.
 No tool count moves.
 
+#285 adds no advertised input-schema or description bytes. Recording each cancelled Tower call as one `cancelled` activity row and exposing the per-mission `cancellationsLastHour` count in the status projection are runtime activity/output behavior; the advertised surface measures `name`, `description` and `parameters` only. The baseline's `profileBytes.decisions` carries the dated no-op audit decision under [ADR 0004](../adr/0004-surface-budget.md).
+
 <!-- tower-surface-sync:start surface-budget-exposure-gate -->
 `scripts/surface-baseline.json` carries these as a top-level `profileBytes`
 block, measured as the UTF-8 bytes of the advertised `name`, `description` and

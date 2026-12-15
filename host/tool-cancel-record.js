@@ -1,0 +1,196 @@
+// #285: record every cancelled Tower call once, as activity only.
+//
+// A cancellation used to be thrown and forgotten: the error named the tool and
+// phase, but no durable row existed. This module owns the one recorder, the
+// entry guard, and the bounded status projection that counts last-hour
+// cancellations per mission. It writes one activity row through the same
+// Tower.appendActivity path the spawn pre-flight rows use — no state lock and
+// no mission, receipt, roster or blocker write. The row is activity only; it is
+// not one of the domain's registered process-local events.
+import { classifyError, isCancellationError } from '../domain/errors.js'
+import { cancelledError, isCancelled } from './tool-deadline.js'
+import { boundRepoRoot, explicitRepoRoot } from './tool-repo.js'
+import { agentCwd } from './mode-state.js'
+
+/** The activity row type; intentionally outside the 26-event domain registry. */
+export const CANCELLATION_RECORD_TYPE = 'cancelled'
+/** Only rows inside this trailing window count toward the status projection. */
+export const CANCELLATION_WINDOW_MS = 60 * 60 * 1000
+/** The bounded tail one nonzero status read inspects (the common zero path adds no read). */
+export const CANCELLATION_TAIL_LIMIT = 500
+
+/**
+ * The mission an argument bag names, when it names one. Raw entry-phase calls
+ * have not been normalized yet, so the three accepted spellings are all read.
+ * @param {any} args
+ * @returns {string | null}
+ */
+export function cancellationMissionId(args) {
+  if (!args || typeof args !== 'object') return null
+  for (const key of ['missionId', 'id', 'mission_id']) {
+    const value = args[key]
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+  }
+  return null
+}
+
+/**
+ * The phase that actually consumed the call's budget. A cancellation error from
+ * a known blocking phase carries it in details.phase (spawn pre-flight phases,
+ * queue, entry, merge's git child, lock waits, delivery, discovery); a raw
+ * aborted git child falls back to 'git', and a generic handler race to
+ * 'handler'.
+ * @param {any} error
+ * @returns {string}
+ */
+export function cancellationPhase(error) {
+  const phase = error?.details?.phase
+  if (typeof phase === 'string' && phase.trim().length > 0) return phase.trim()
+  const cause = error?.cause
+  if (cause && typeof cause === 'object' && cause.cancelled === true && (cause.name === 'GitError' || cause.code === undefined)) return 'git'
+  return 'handler'
+}
+
+/**
+ * Build the one activity row for a cancelled call, or null when the error is
+ * not a cancellation at all. A non-cancellation error must never produce a row.
+ * @param {{ tool: string, args?: any, error: any, startedAt?: number, now?: number }} input
+ * @returns {{ at: number, type: 'cancelled', tool: string, phase: string, elapsedMs: number, missionId?: string } | null}
+ */
+export function cancellationRow({ tool, args, error, startedAt, now = Date.now() }) {
+  if (!error || (error.code !== 'cancelled' && !isCancellationError(error))) return null
+  const details = error.details && typeof error.details === 'object' ? error.details : {}
+  const name = typeof tool === 'string' && tool.trim().length > 0
+    ? tool.trim()
+    : typeof details.tool === 'string' && details.tool.trim().length > 0
+      ? details.tool.trim()
+      : null
+  if (name === null) return null
+  const reported = Number(details.elapsedMs)
+  const elapsedMs = Number.isFinite(reported)
+    ? Math.max(0, reported)
+    : typeof startedAt === 'number' && Number.isFinite(startedAt)
+      ? Math.max(0, now - startedAt)
+      : 0
+  const missionId = cancellationMissionId(args)
+  return {
+    at: now,
+    type: CANCELLATION_RECORD_TYPE,
+    tool: name,
+    phase: cancellationPhase(error),
+    elapsedMs,
+    ...(missionId !== null ? { missionId } : {}),
+  }
+}
+
+/**
+ * Best-effort repository for a cancelled call: the one the call resolved, the
+ * explicit field, the session-bound repository, or the session's working
+ * directory. Returning null means no honest target is known and no row is
+ * written.
+ * @param {{ args?: any, exec?: any, repoRoot?: string | null }} input
+ * @returns {string | null}
+ */
+function recordRepoRoot({ args, exec, repoRoot }) {
+  if (typeof repoRoot === 'string' && repoRoot.trim().length > 0) return repoRoot.trim()
+  return explicitRepoRoot(args) ?? boundRepoRoot(exec?.agent) ?? agentCwd(exec?.agent) ?? null
+}
+
+/**
+ * Append exactly one cancelled row through the Tower append path. Recording is
+ * best effort: a missing repository or an append failure never replaces the
+ * cancellation error the caller already has.
+ * @param {{ tool: string, args?: any, exec?: any, repoRoot?: string | null, error: any, open: (root: string) => Promise<any>, startedAt?: number, now?: number }} input
+ * @returns {Promise<any | null>}
+ */
+export async function recordCancelledCall({ tool, args, exec, repoRoot, error, open, startedAt, now = Date.now() }) {
+  const row = cancellationRow({ tool, args, error, startedAt, now })
+  if (row === null) return null
+  const root = recordRepoRoot({ args, exec, repoRoot })
+  if (root === null || typeof open !== 'function') return null
+  try {
+    const tower = await open(root)
+    if (!tower || typeof tower.appendActivity !== 'function') return null
+    await tower.appendActivity(row)
+    return row
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Classify a thrown handler error, record one cancelled row when it is a
+ * cancellation, and return the classified error for the wrapper to throw. A
+ * non-cancellation error does no extra I/O and produces no row.
+ * @param {any} error
+ * @param {{ tool: string, args?: any, exec?: any, repoRoot?: string | null, open: (root: string) => Promise<any>, startedAt?: number, now?: number }} facts
+ * @returns {Promise<any>}
+ */
+export async function classifyAndRecordCancellation(error, facts) {
+  const classified = classifyError(error)
+  if (classified?.code === 'cancelled') {
+    await recordCancelledCall({ ...facts, error: classified, startedAt: facts.startedAt, now: facts.now })
+  }
+  return classified
+}
+
+/**
+ * The entry-phase guard: a call whose turn is already aborted still leaves one
+ * honest row naming phase 'entry' before the wrapper refuses it. It runs before
+ * argument validation or any lock; the repository is only read to locate the
+ * activity log, never state.
+ * @param {{ tool: string, args?: any, exec?: any, repoRoot?: string | null, open: (root: string) => Promise<any>, now?: number }} facts
+ * @returns {Promise<void>}
+ */
+export async function guardEntryCancellation({ tool, args, exec, repoRoot, open, now = Date.now() }) {
+  if (!isCancelled(exec?.signal)) return
+  const error = cancelledError({ tool, phase: 'entry', startedAt: now })
+  await recordCancelledCall({ tool, args, exec, repoRoot, error, open, startedAt: now, now: Date.now() })
+  throw error
+}
+
+/**
+ * Count last-hour cancelled rows per mission from a bounded activity tail.
+ * Only rows whose type is 'cancelled', whose missionId is a non-empty string,
+ * and whose timestamp falls inside [now - window, now] contribute.
+ * @param {unknown[]} entries
+ * @param {number} [now]
+ * @returns {Record<string, number>}
+ */
+export function cancellationCountsLastHour(entries, now = Date.now()) {
+  /** @type {Record<string, number>} */
+  const counts = {}
+  if (!Array.isArray(entries)) return counts
+  const cutoff = now - CANCELLATION_WINDOW_MS
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue
+    const row = /** @type {any} */ (entry)
+    if (row.type !== CANCELLATION_RECORD_TYPE) continue
+    const at = Number(row.at)
+    if (!Number.isFinite(at) || at < cutoff || at > now) continue
+    const missionId = typeof row.missionId === 'string' ? row.missionId.trim() : ''
+    if (missionId.length === 0) continue
+    counts[missionId] = (counts[missionId] ?? 0) + 1
+  }
+  return counts
+}
+
+/**
+ * The status projection's cancellation counts. The status response already
+ * carries a bounded recent-activity tail; when it holds no cancelled row the
+ * answer is the empty map with no additional read at all (the common zero
+ * path). Only when that tail names a cancellation does one bounded tail read
+ * count the last hour per mission.
+ * @param {any} tower
+ * @param {unknown[]} recentTail
+ * @param {number} [now]
+ * @returns {Promise<Record<string, number>>}
+ */
+export async function cancellationsLastHour(tower, recentTail, now = Date.now()) {
+  const tail = Array.isArray(recentTail) ? recentTail : []
+  if (!tail.some((entry) => entry && typeof entry === 'object' && /** @type {any} */ (entry).type === CANCELLATION_RECORD_TYPE)) return {}
+  const read = tower?.deps?.store?.readActivityTail
+  if (typeof read !== 'function') return {}
+  const deeper = await read(tower.paths.activity, CANCELLATION_TAIL_LIMIT)
+  return cancellationCountsLastHour(deeper, now)
+}

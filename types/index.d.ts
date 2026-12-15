@@ -914,6 +914,11 @@ export interface MissionSummary {
   execution?: MissionExecution
   /** #268: text of the in-progress task, or null; status view only. */
   taskInProgress?: string | null
+  /**
+   * #285: cancelled Tower calls in the last hour attributed to this mission;
+   * tower_inspect status view only (0 when no cancellation is in the window).
+   */
+  cancellationsLastHour?: number
   updatedAt?: number
 }
 

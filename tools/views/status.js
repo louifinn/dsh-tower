@@ -23,6 +23,7 @@ import { archiveView } from '../../app/archive.js'
 import { recentTurns } from '../../app/turns.js'
 import { reviewPolicyView } from '../../domain/integration/review.js'
 import { observationSummary } from '../../host/tool-observers.js'
+import { cancellationsLastHour } from '../../host/tool-cancel-record.js'
 
 /** #207: the bounded activity tail one agent-status call may scan. */
 const STATUS_ACTIVITY_TAIL = 200
@@ -385,6 +386,8 @@ export async function runStatusView(ctx, args, exec, deps) {
           tower.missionDetail(args.missionId, { reviews }),
         ])
         const filtered = status.missions.filter((mission) => mission.id === args.missionId)
+        // #285: last-hour cancellations per mission; the zero path reads nothing more.
+        const cancellationCounts = await cancellationsLastHour(tower, status.activity)
         // #210: one bounded worktree read per mission per call — the mission row
         // and the mission detail describe the same checkout, so share the probe.
         const diagnostics = await worktreeDiagnostics(tower, detail?.mission ?? filtered[0])
@@ -392,7 +395,7 @@ export async function runStatusView(ctx, args, exec, deps) {
         const missions = (Object.keys(diagnostics).length > 0
           ? filtered.map((mission) => ({ ...mission, ...diagnostics }))
           : filtered
-        ).map((mission) => withExecution(mission, tasksById))
+        ).map((mission) => ({ ...withExecution(mission, tasksById), cancellationsLastHour: cancellationCounts[mission.id] ?? 0 }))
         // #295: the mission detail carries the newest turns for that mission,
         // projected to a small read-only window: who produced the work, when the
         // turn opened and how it ended are facts the completion cannot restate.
@@ -444,6 +447,7 @@ export async function runStatusView(ctx, args, exec, deps) {
               ...enrichedDetail.mission,
               execution: running ? 'executing' : 'idle',
               taskInProgress: running ? running.text : null,
+              cancellationsLastHour: cancellationCounts[args.missionId] ?? 0,
             },
           }
         }
@@ -484,6 +488,8 @@ export async function runStatusView(ctx, args, exec, deps) {
       const limit = statusPageLimit(args.limit)
       const pageIds = ids.slice(offset, offset + limit)
       const status = await tower.status({ missionIds: pageIds, includeArchived: args.includeArchived === true })
+      // #285: last-hour cancellations per mission; the zero path reads nothing more.
+      const cancellationCounts = await cancellationsLastHour(tower, status.activity)
       let page = status.missions
       let gateObservation = null
       if (args.includeGate === true) {
@@ -513,7 +519,7 @@ export async function runStatusView(ctx, args, exec, deps) {
       const result = {
         ...status,
         missions: projectFields(
-          await withWorktreeDiagnostics(tower, page.map((mission) => withExecution(mission, tasksById))),
+          await withWorktreeDiagnostics(tower, page.map((mission) => ({ ...withExecution(mission, tasksById), cancellationsLastHour: cancellationCounts[mission.id] ?? 0 }))),
           args.fields,
         ),
         total,

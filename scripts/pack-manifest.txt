@@ -236,6 +236,7 @@ host/ralph-release.js
 host/ralph-stance.js
 host/session-tools.js
 host/tasks-command.js
+host/tool-cancel-record.js
 host/tool-capabilities.js
 host/tool-deadline.js
 host/tool-inbox.js
