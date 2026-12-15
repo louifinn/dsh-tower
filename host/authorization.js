@@ -100,14 +100,16 @@ export const AUTHORIZATION_MATRIX = Object.freeze({
         ? 'reviewers may not run test discovery'
         : `tower_test requires a registered roster agent or the tower${ownerRemedy(actor)}`,
   }),
-  // #202: the run-evidence counterpart of tower_review. Only the assigned
-  // reviewer runs it: the worker already has tower_test and a shell in its own
-  // preset, and an ordinary tower session reads recorded runs through
-  // tower_inspect instead of re-running them.
+  // #202/#252: the run-evidence counterpart of tower_complete/tower_review.
+  // The mission's owning worker and its assigned reviewer record receipts with
+  // the same bounded runner; tools/verify.js still requires mission
+  // participation, so an unrelated worker or reviewer cannot verify another
+  // mission's worktree. A tower session reads recorded runs through
+  // tower_inspect instead of re-running them, and a survey has no worktree.
   tower_verify: Object.freeze({
-    allow: Object.freeze([A.reviewer]),
+    allow: Object.freeze([A.worker, A.reviewer]),
     denial: (actor) =>
-      `only an assigned reviewer may run the read-only verification whitelist; ${actor.name} is ${actor.role}`,
+      `only the mission's owning worker or its assigned reviewer may run the read-only verification whitelist; ${actor.name} is ${actor.role}`,
   }),
   // tower_reload is repository-optional (#163): the tool may run without a
   // repository so a broken profile can still be reloaded. That contract is tool

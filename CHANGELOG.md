@@ -4,6 +4,102 @@
 
 ## 未发布（Unreleased）
 
+## 2.11.3（2026-12-15）
+
+### 新增
+
+- **`tower_wait({until:"verdict"})`：有界等待一条评审裁决（#300）**：新增 mission 专用的 `until:"verdict"`
+  （`agent` 目标以 `invalid-argument` 拒绝；`settled`/`completed`/`inactive`/`any-change` 原有模式不变）。
+  `reached` 只认被等待的评审者——该 mission 最新的 reviewer 激活（按 `spawnedAt`/`wokeAt`/`reservedAt`
+  的最新起点排序，唤醒算一次新激活）——自己的轮次：同一 mission、`reviewer` 等于该 roster 行自己的
+  `name`、`at` 不早于激活起点、不是 `reviewerRole:"tower"` 的 break-glass 轮次，且在该行记录了非空
+  `reviewCommit` 时 `reviewedCommit` 必须与之相等；没有 `reviewCommit` 的旧 roster 行退化为评审者身份 +
+  激活时间。多个匹配轮次取最新记录的一轮；等待开始前已记录的裁决在首次轮询即返回（即使 mission 已是
+  `completed`）。被等待的评审者结束却没有属于自己的裁决时返回 `died`：证据是尝试账本中结束时间不早于
+  激活起点的 `ended` 尝试，和/或已终止的 roster 行（`inactive`/`retired`/`failed`/`interrupted`/
+  `missing`，等待中消失的行按 `missing`）；`stale` 不是确认的结束，继续等待；早于当前激活的旧尝试
+  结束被忽略。评审者仍存活或尚未 spawn 而预算到期时返回 `timeout`。`reached`/`died` 携带 `detail`
+  （mission 摘要加有界的 `verdict` 裁决头，或 `reviewer`/`cause`/`reason`/`lastActivity` 及账本有记录时的
+  `attempt`）；`timeout` 携带 `last`（含 `last.reviewer`，已知时 `last.attempt`）。等待仍只读、不持锁、
+  不写 state 或 activity。`WaitInput` 最终为 1,316 B（#300 与 R340 两轮描述共 +430 B），`tower_wait`
+  仍只挂在 tower profile 与 `host:active`，worker/reviewer/survey preset 不挂载它。
+- **任务所有者 worker 也能记录验证收据（#252）**：`tower_verify` 的授权角色从仅 reviewer 扩为
+  `worker` + `reviewer`，worker preset 的 allow-list 与 `ROLE_TOOLS` 加入该工具（worker profile 从 6 个
+  工具变为 7 个，并多出 1,535 B 的 `VerifyInput`）；工具仍由 mission-participation 守卫限制为该 mission 的
+  参与者可调用（所有者 worker 或被指派的 reviewer，其他 worker/reviewer 被拒绝），也仍不在 tower profile
+  与 survey preset 上暴露，白名单仍只有 `tests`/`tsc`/`shards` 三种只读检查。收据写入
+  `mission.testRuns` 时盖章 `by`/`role`/`agentId`，并把同一完整 worktree HEAD sha 同时写入 `commit` 与
+  `tip`；工具结果行回显 `by`/`role`/`tip`，顶层带 `by`/`role`，来源字段由记录者（调用者）写入，调用方
+  无法传入冲突的 `by`/`role`。门禁的检查解析行新增 `by`/`role`，裁决措辞区分为
+  `passed at <sha> (worker receipt by <name>)` / `(reviewer receipt by <name>)`、`failed at <sha> …`、
+  `no recorded run` / `no recorded run at <tip>`，以及新增的 `inadmissible` 状态：只有属于本 mission、
+  在 mission tip 上通过、来源为所有者 worker 或（非所有者的）reviewer 的收据才能佐证检查；属于其他
+  mission 的收据、非所有者 worker、其他角色、只有 `by` 或只有 `role` 的残缺来源，以及来源不可采纳的
+  收据一律 `inadmissible` 并给出原因与补救命令。旧版无来源收据与 `tower_test` 发现收据（本来就不带来源
+  字段）保持可采纳，外部 `record_check` 运行不变；`checks-unverified` 仍只是建议、不阻塞合并。
+
+### 变更
+
+- **`tower_inspect({view:"status",missionId})` 的评审默认改为有界的 `reviews:"verdicts"`（#250）**：默认每个
+  关联评审行只保留裁决小头 `{id, seq, round, status, mergeVerdict, reviewer, reviewerRole, reviewedCommit, at}`，
+  不再携带 `notes`/`findings`/`decision`/`checks` 等正文字段；`reviews:"none"` 返回 `reviews: []`。
+  `verdicts` 与 `none` 都在 `detail` 上附带 `reviewCount`：已加载进 detail 窗口的关联评审行数（最多最新
+  十轮，不代表历史上全部轮次）。`reviews:"full"` 返回与之前相同的完整评审行数组，且不出现
+  `reviewCount`。新增 `detailFields`：在评审投影与 `turns`/`attempts`/worktree 诊断/任务执行状态等补全
+  之后，按顶层键裁剪 `detail`（未知键省略）；`fields` 仍然只裁剪 `missions` 行，两者不跨层。`reviews`
+  与 `detailFields` 在所有 view 上都被接受，但只在 `status` + `missionId` 生效。带 `missionId` 的读取只为
+  被请求的那个 mission 做补全，仍读取紧凑归档索引以保留历史顶层数字 `archivedMissions` 与 `archive`
+  视图（索引不可读时保留原有诊断），绝不再调用组装整张 mission 索引的 `status()`；归档 mission 的
+  detail 遵循同一套投影规则。`InspectInput` 增加 683 B，`tower_inspect` 的工具描述改为 300 字符以在预算内
+  点名新默认值。
+- **表面数字只存一处，派生副本由工具同步（#340）**：`scripts/surface-baseline.json` 是 profile 阶梯、
+  all-on 构建表面与默认挂载数等受门禁约束数字的唯一存储来源；`tests/surface.test.mjs` 在运行时从该 JSON
+  读取基线拥有的期望值与构建事实，可见组件名改读生成的组件面参考；`npm run surface:sync` 重新生成
+  `README.md`、`README.en.md`、`docs/reference/surface-budget.md` 中八个带标记的说明块；
+  `npm run surface:check` 拒绝任何与基线不一致的派生块或可识别的扫描说明，并点名文件、期望值与实际值。
+  同步从不修改基线，也不发明带日期的决定。覆盖范围仅限这些标记块与可识别的单行写法：README 标题里的
+  默认 profile 计数、部分英文/中文默认 profile 计数等手写文案并非全部由同步器生成或被扫描（详见
+  `docs/reference/surface-budget.md`）。这是维护者测试/文档工具，不改变运行时行为；其他 fixture 测试仍
+  固定各自的字面量。
+- **2.11.3 的表面实测**：最终 `profiles.tower.inputBytes` 为 27,519 B、worker 18,982 B、reviewer 9,586 B
+  （`tower_wait` 的 `WaitInput` 1,316 B；`InspectInput` 的 683 B 增长落在所有挂载它的 profile；最长的
+  工具描述为 300 字符）；`host:active` 为 15 个工具 / 32,366 B，all-on 构建表面为 23 个工具 / 43,224 B
+  （默认挂载 18 个）。配置面仍为 63 个键 / 18 个 section，注册工具 23 个，可见组件 13 个，状态 schema 仍为
+  v5，本版没有新增配置键或状态迁移。
+
+### 修复
+
+- **Electron 宿主上 `tower_verify` 改用真正的 Node 运行，并在收据中点名失败的测试（#325）**：在 Electron
+  宿主上，Node 类检查（`tests`、`shards` 与 `tsc`）不再继承 Electron 自带的 Node，而是先从 `PATH`
+  （含各平台常见 Node 安装目录）解析一个独立于宿主可执行文件的真实 `node`/`node.exe`；找不到时才回退到
+  `process.execPath`，并沿用已有的 `ELECTRON_RUN_AS_NODE=1` 子进程环境。普通 Node 宿主仍使用
+  `process.execPath`。`node --test` 的 spec 与 TAP 输出现在解析出每个测试点 `{name, ok, directive?}`
+  写入收据的 `tests`（runner 自己报告的执行总数写入 `count`；无汇总时计数仍为未知而不是零）；适配器在
+  测试点多于存储上限时把失败点排在前面，收据最终只保留前 100 个点，超出时标 `testsTotal` 与
+  `testsTruncated`。失败运行的 `summary` 从断言转储末尾的 `}` 改为有界的
+  `<失败数> failed: <失败测试名…> (+N more)`（整句 240 字符内，单个测试名截到 200 字符）；解析不到失败名时
+  才回退到旧的最后一行细节。`tests/verify-electron.test.mjs` 用真实子进程与注入的 `nodeExecutable` 钉住
+  可执行文件解析、Electron 宿主上失败测试名的记录、通过运行的计数与测试名、spec/TAP 解析（含嵌套与跳过）
+  以及缺失运行时的诚实报告。
+- **活动观察超时不再吞掉 preflight 的确定性裁决（#339）**：`tower_inspect({view:"preflight",missionId})` 的
+  活动读取只覆盖该 mission 活着的 roster 行的父目录（没有存活行就不读任何父目录），不再被无关的挂起父
+  目录耗光预算。当活动读取仍超时、有父目录未读完（或完整读取耗尽了 60000 ms 预算）时，preflight 保留
+  `status:"partial"`、`partial:true`，并在活动预算之后最多 15000 ms 的有界宽限内（总时长仍落在
+  `tower_inspect` 声明的 90000 ms 内）评估真正的合并门禁与从状态快照可算出的有序计划；未观察到的目录按
+  “没有父目录被证明 ok”传入，绝不当作干净。部分结果保留真实的 `ok`、`blockers`（计划可用时为有序计划的
+  阻塞项，否则为门禁阻塞项）、`order`、`cycle`、`warnings`、`checks`、`branchTip`、`baseTip`、
+  `changedFiles`、`review`，可用时带 `archived`，并带 `phase`、`unfinished`（未完成的检查及原因）、
+  `hint`、`elapsedMs`、`deadlineMs:60000`；活动证据不完整时额外设置 `liveness:"unproven"` 并追加
+  `{code:"liveness-unproven", missionId, message, parents?}` 警告，父目录未证明 ok 的存活 worker 行同时带
+  门禁的 `worker-status-unknown` 阻塞。部分结果不写 `gate.aggregate` 活动行、永远不是干净的完成裁决；
+  `tower_merge` 自己重算门禁，不把部分 preflight 当批准。没有状态快照时 `checks` 为空数组（门禁结果本身不带 `checks`），
+  `warnings` 只保留门禁已有警告与活动证据不完整时的存活警告，不编造未完成的检查行。
+- **Windows 清理助手在有限预算内重试瞬时 `ENOTEMPTY`（#341）**：`tests/helpers/cleanup.mjs` 的瞬时清理错误
+  集合加入 `ENOTEMPTY`（与 `EPERM`/`EBUSY`/`EACCES` 一样有界重试，首次瞬时失败后先隔离重命名到一个新的
+  兄弟路径）；新增的 `tests/cleanup-helper.test.mjs` 用确定性的注入错误钉住瞬时集合与预算、瞬时
+  `ENOTEMPTY` 重试后成功删除、隔离重命名成功与被拒时继续原地重试、预算耗尽时报告原路径与错误码，以及
+  非瞬时错误首次即失败且不重命名不睡眠。这只是测试内部工具，不改变产品行为。
+
 ## 2.11.2（2026-12-15）
 
 ### 新增

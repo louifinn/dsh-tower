@@ -432,6 +432,10 @@ const SCHEMAS = {
     {
       ok: S.bool,
       missionId: S.str,
+      // #252: the actor that recorded these receipts and the tip they bind to.
+      by: S.str,
+      role: S.str,
+      tip: S.str,
       treeTip: S.any,
       checks: S.arr(
         S.obj(
@@ -447,6 +451,9 @@ const SCHEMAS = {
             inconclusive: S.bool,
             reason: S.str,
             runId: S.str,
+            by: S.str,
+            role: S.str,
+            tip: S.str,
           },
           ['check', 'kind', 'command', 'status', 'durationMs', 'summary', 'truncated', 'runId'],
         ),
@@ -468,11 +475,16 @@ const SCHEMAS = {
   // value carries and the view-specific fields stay additive.
   inspect: S.obj({ view: S.str }, ['view']),
   // #201: a bounded wait always concludes. `target` names what was watched;
-  // `detail` describes a reached condition, `last` the final observation of a
-  // timeout (a bounded summary, never a full table), and `reason` an unknown.
+  // `detail` describes a reached condition (for #300 `verdict`: the bounded
+  // review round) or a #300 `died` reviewer ending (reviewer, cause, reason,
+  // lastActivity and the attempt when the ledger recorded it), `last` the final
+  // observation of a timeout (a bounded summary, never a full table; a verdict
+  // timeout also names the reviewer row and attempt it watched), and `reason`
+  // an unknown. `died` is deliberately not `reached` and not a bare timeout:
+  // the reviewer attempt ended without submitting a round.
   wait: S.obj(
     {
-      status: { type: 'string', enum: ['reached', 'timeout', 'unknown'] },
+      status: { type: 'string', enum: ['reached', 'timeout', 'unknown', 'died'] },
       waitedMs: S.int,
       target: S.obj({ missionId: S.str, agent: S.str }),
       detail: S.obj(),

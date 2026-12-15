@@ -37,6 +37,29 @@ async function worktreeHead(tower, mission) {
   }
 }
 
+/**
+ * #252: the provenance fields a receipt carries when its caller names the
+ * actor that produced it. The fields are optional strings; an absent source
+ * (legacy receipts and tower_test discovery, which records no actor) is kept
+ * as-is rather than invented.
+ * @param {unknown} value
+ * @returns {{ by?: string, role?: string, agentId?: string } | null}
+ */
+function receiptSource(value) {
+  if (!value || typeof value !== 'object') return null
+  const raw = /** @type {Record<string, any>} */ (value)
+  const byRaw = typeof raw.by === 'string' ? raw.by : typeof raw.name === 'string' ? raw.name : ''
+  const by = byRaw.trim()
+  const role = typeof raw.role === 'string' ? raw.role.trim() : ''
+  const agentId = typeof raw.agentId === 'string' ? raw.agentId.trim() : ''
+  if (!by && !role && !agentId) return null
+  return {
+    ...(by ? { by } : {}),
+    ...(role ? { role } : {}),
+    ...(agentId ? { agentId } : {}),
+  }
+}
+
 /** @param {any} mission @returns {string[]} */
 function declaredCheckNames(mission) {
   const checks = Array.isArray(mission?.completionReport?.checks) ? mission.completionReport.checks : []
@@ -65,11 +88,25 @@ export async function recordTestRun(tower, input = {}) {
     const receiptId = supplied || `run-${highest + 1}`
     // #310: a receipt is evidence for one commit. Record the worktree HEAD at
     // run time (the git adapter, not a child process) unless the caller already
-    // named the commit the run happened on.
-    const recordedCommit = commitOf(input.receipt?.commit) || await worktreeHead(tower, mission)
-    const rawReceipt = { id: receiptId, missionId: mission.id, ...input.receipt, recordedAt: Date.now() }
+    // named the commit the run happened on. #252 keeps `commit` as the
+    // compatibility field and writes the same sha to `tip`.
+    const recordedCommit =
+      commitOf(input.receipt?.commit) || commitOf(input.receipt?.tip) || await worktreeHead(tower, mission)
+    // #252: the receipt names its source (by, role) when the caller supplies an
+    // actor; the caller cannot smuggle a conflicting value past it.
+    const source = receiptSource(input.source ?? input.actor)
+    const rawReceipt = {
+      id: receiptId,
+      missionId: mission.id,
+      ...input.receipt,
+      ...(source ?? {}),
+      recordedAt: Date.now(),
+    }
     rawReceipt.missionId = mission.id
-    if (recordedCommit) rawReceipt.commit = recordedCommit
+    if (recordedCommit) {
+      rawReceipt.commit = recordedCommit
+      rawReceipt.tip = recordedCommit
+    }
     // Keep state bounded even when a repository reports a huge suite.
     const tests = Array.isArray(rawReceipt.tests) ? rawReceipt.tests : []
     const receipt = tests.length > 100

@@ -3,6 +3,7 @@
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { InspectInput } from '../domain/contracts/tool-inputs/index.js'
+import { INSPECT_REVIEW_PROJECTIONS } from '../domain/contracts/tool-inputs/inspect.js'
 import { legacyReviewFindings, reviewFindings } from '../domain/missions/review.js'
 import { INSPECT_VIEW, INSPECT_VIEWS } from '../domain/vocabulary.js'
 import { runDiffView } from './views/diff.js'
@@ -16,8 +17,10 @@ import { runStatusView } from './views/status.js'
 // #207: status and roster also take `agent`/`tail` for one agent's bounded
 // activity, so the advertised line names that mode without the whole table.
 // #301: preflight answers partial at its own budget, so the line says so.
+// #250: a missionId status detail returns review verdicts by default; the
+// advertised line names the reviews projection inside the 300-char budget.
 export const INSPECT_DESCRIPTION =
-  'Read-only Tower views: status (dashboard, one mission, or one agent), roster (live activity, or one history), diff (mission patch), preflight (merge gate; 60s budget, may be partial), findings (ids, open and closed), doctor (health). Never writes state or git.'
+  'Read-only Tower views: status (dashboard, one mission [reviews: none|verdicts|full, default verdicts], or one agent), roster (live activity/history), diff (mission patch), preflight (merge gate; 60s budget, may be partial), findings (ids, open and closed), doctor (health); never writes state or git.'
 
 const AGENT_VIEWS = /** @type {Set<string>} */ (new Set([INSPECT_VIEW.status, INSPECT_VIEW.roster]))
 const MISSION_VIEWS = /** @type {Set<string>} */ (
@@ -81,6 +84,7 @@ export function registerInspectTool(ctx, deps) {
     aliases: {
       missionId: ['id', 'mission_id'],
       includeGate: ['include_gate'],
+      detailFields: ['detail_fields'],
       includeArchived: ['include_archived'],
       maxBytes: ['max_bytes'],
       sinceRevision: ['since_revision'],
@@ -117,6 +121,26 @@ export function registerInspectTool(ctx, deps) {
       }
       if (args.tail !== undefined && (!Number.isInteger(args.tail) || args.tail < 1 || args.tail > 50)) {
         throw new TowerToolError('invalid-argument', 'tower_inspect tail must be an integer between 1 and 50')
+      }
+      // #250: the review projection is a closed enum, refused before any view
+      // runs. It is accepted on every view (only status with missionId uses it)
+      // so a caller can pass the same projection arguments across views.
+      if (args.reviews !== undefined && !INSPECT_REVIEW_PROJECTIONS.includes(args.reviews)) {
+        throw new TowerToolError(
+          'invalid-argument',
+          `tower_inspect reviews must be one of ${INSPECT_REVIEW_PROJECTIONS.join(', ')}`,
+        )
+      }
+      if (
+        args.detailFields !== undefined &&
+        (!Array.isArray(args.detailFields) ||
+          args.detailFields.length === 0 ||
+          args.detailFields.some((field) => typeof field !== 'string' || field.length === 0))
+      ) {
+        throw new TowerToolError(
+          'invalid-argument',
+          'tower_inspect detailFields must be a non-empty array of non-empty strings',
+        )
       }
     },
     async execute(args, exec, actor) {

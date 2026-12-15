@@ -4,6 +4,8 @@
 // tables and the shipped tool surface rather than by sampling.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   EXPOSURE_TABLE,
   PRESET_ALLOWS,
@@ -17,11 +19,14 @@ import {
 import { SHAPES, SHAPE_KINDS } from '../domain/shapes/index.js'
 import { createExposureGate, installExposureGate } from '../host/exposure.js'
 import { loadShippedToolSurface } from '../scripts/lib/tool-surface.mjs'
+import { readSurfaceFigures } from '../scripts/lib/surface.mjs'
 import { collectProfileSurface, hostAdmittedNames, profileToolNames, toolBytes, validateProfileBytes } from '../scripts/lib/profile-surface.mjs'
 import { __testResetToolSurface, define } from '../host/tool-runtime.js'
 
 // #163 Phase 4 merged tower_control into tower_mode, so the mode-off
 // affordance is one tool (read, enter/leave and takeover in one schema).
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
 const ENTRY_TOOLS = ['tower_mode']
 const IDLE_TOOLS = ['tower_init', 'tower_mode']
 
@@ -441,36 +446,33 @@ test('per-profile byte baseline: measurement is deterministic and the gate catch
     defaultDefinitions: new Map([...surface.defaultDefinitions].reverse()),
   })
   assert.deepEqual(first, second, 'profile bytes depend on iteration order')
-  // The host ladder is measured over the default host-admitted surface: the 18
-  // mounted tools minus the three #163/#202 role-owned tools, not the 23-tool
-  // all-on build surface (#202 adds tower_verify; R103, #201 and R185
-  // re-measured 2026-11-21; #215/#216 re-measured the bulk tower_mission schema
-  // on 2026-11-22, #217 the tower_plan dry_run/key schema on the same day, and
-  // #219 the single-form widen object on 2026-11-25, #222 the optional
-  // tower_complete files array and #221 the review note channel on the same day).
-  assert.deepEqual(first['host:mode-off'], { tools: 1, bytes: 846 })
-  // #286/#239 re-measured the idle rung on 2026-12-02: InitInput now advertises
-  // the adopt operator action (retireUnreadable plus its retire_unreadable alias
-  // and the confirm literal), which grows the two-tool idle set by 657 bytes.
-  assert.deepEqual(first['host:idle'], { tools: 2, bytes: 2842 })
-  // #248 re-measured the host ladder on 2026-11-28: the tower_merge description
-  // now names the record channel, which grew the active profile by 550 bytes.
-  // #286/#239 re-measured it again on 2026-12-02 with the same 657-byte InitInput
-  // growth: the active rung is 27,406 B. #301 adds tower_inspect's plan field
-  // (+170) and its budget sentence (+14): 27,590 B. The 2026-12-12 wave moves it
-  // twice more: #310 advertises tower_mission's optional record_check object
-  // (+1,596 advertised schema bytes) and #268 advertises its task_start/task_stop
-  // fields (+884), so the active rung is 31,217 B; #319 then rewrites
-  // tower_interrupt's description (+6) and the rung is 31,223 B. Every growth
-  // carries a dated ADR 0004 decision in scripts/surface-baseline.json.
-  assert.deepEqual(first['host:active'], { tools: 15, bytes: 31214 })
+  // #340: the expected figures are read from scripts/surface-baseline.json at
+  // run time; `first` above is measured independently from the shipped surface.
+  // The host ladder is measured over the default host-admitted surface (the
+  // mounted tools minus the #163/#202 role-owned tools), never the all-on build
+  // surface; every stored profile must equal the live measurement.
+  const storedBaseline = readSurfaceFigures(repoRoot)
+  const storedProfiles = storedBaseline.profileBytes.profiles
+  assert.deepEqual(Object.keys(first).sort(), Object.keys(storedProfiles).sort())
+  for (const [profile, expected] of Object.entries(storedProfiles)) {
+    assert.deepEqual(
+      first[profile],
+      { tools: expected.tools, bytes: expected.bytes },
+      `${profile} must equal the stored baseline figures`,
+    )
+  }
   const hostNames = hostAdmittedNames(surface)
-  assert.equal(hostNames.length, 15)
+  assert.equal(hostNames.length, storedProfiles['host:active'].tools)
   assert.equal(hostNames.includes('tower_complete'), false, 'role tools never enter the host ladder')
   assert.equal(hostNames.includes('tower_review'), false, 'role tools never enter the host ladder')
+  assert.equal(hostNames.includes('tower_verify'), false, 'role tools never enter the host ladder even when the worker preset mounts tower_verify (#252)')
+  assert.ok(PRESET_ALLOWS['tower-worker'].includes('tower_verify'), '#252: the owning worker mounts the shared verification runner')
+  assert.ok(PRESET_ALLOWS['tower-reviewer'].includes('tower_verify'), 'the assigned reviewer keeps the shared verification runner')
+  assert.equal(PRESET_ALLOWS['tower-survey'].includes('tower_verify'), false, 'a survey has no worktree to verify')
+  assert.equal(PRESET_ALLOWS['tower-survey-sandbox'].includes('tower_verify'), false, 'the detached survey sandbox is outside the worker+reviewer contract')
   // The all-on build surface is bigger by exactly the role tools and the six
   // optional rows; it is a build-surface figure, not a session profile.
-  assert.equal(exposedNames('active', surface.names).length, 23)
+  assert.equal(exposedNames('active', surface.names).length, storedBaseline.build.tools)
   assert.ok(first['host:mode-off'].bytes < first['host:active'].bytes)
   // Drift and growth findings.
   const stale = validateProfileBytes(

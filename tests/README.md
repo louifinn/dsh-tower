@@ -15,7 +15,8 @@ npm test
 
 The offline suites are grouped by concern; each file runs as its own process with real temporary Git repositories and cleans them up:
 
-- `cleanup.test.mjs` — the shared teardown helper: bounded retry/backoff for `EPERM`/`EBUSY`/`EACCES`, the quarantine rename after the first transient failure, the `os.tmpdir()` isolation guard, and a seeded real Windows `FileShare.None` handle that must be released before the tree can be removed (declared with `skip:` off Windows, so Linux reports it as `# SKIP`). It also covers `tower_teardown`'s mission-worktree removal with the same bounded retry (the decision reports `attempts`; a permanent failure keeps the mission record and the final error), its `exclude` reporting (matched ids stay protected, unmatched ids appear in `unmatchedExclude` with a `keep` decision whose reason is `exclude did not match any mission`), and its explicit `orphans: true` sweep (#185): git worktrees under the root that no mission, sandbox or review row references get one decision each, only clean checkouts are removed (a dirty one is kept, a registration whose directory is gone is pruned), and the main checkout, every state-referenced path and every path outside the root are always kept. A normal teardown never looks at them, and a `dry_run` previews the decisions without removing or pruning anything. It also pins the #261 removal batch: the decision list is identical to a serial run over the same fixture, a failing candidate keeps only itself and never aborts its siblings, four removals are recorded in one `writeState` call and one revision bump, and a revision that landed mid-batch fails closed with `stale-base` without clobbering it.
+- `cleanup.test.mjs` — the shared teardown helper: bounded retry/backoff for `EPERM`/`EBUSY`/`EACCES`/`ENOTEMPTY`, the quarantine rename after the first transient failure, the `os.tmpdir()` isolation guard, and a seeded real Windows `FileShare.None` handle that must be released before the tree can be removed (declared with `skip:` off Windows, so Linux reports it as `# SKIP`). It also covers `tower_teardown`'s mission-worktree removal with the same bounded retry (the decision reports `attempts`; a permanent failure keeps the mission record and the final error), its `exclude` reporting (matched ids stay protected, unmatched ids appear in `unmatchedExclude` with a `keep` decision whose reason is `exclude did not match any mission`), and its explicit `orphans: true` sweep (#185): git worktrees under the root that no mission, sandbox or review row references get one decision each, only clean checkouts are removed (a dirty one is kept, a registration whose directory is gone is pruned), and the main checkout, every state-referenced path and every path outside the root are always kept. A normal teardown never looks at them, and a `dry_run` previews the decisions without removing or pruning anything. It also pins the #261 removal batch: the decision list is identical to a serial run over the same fixture, a failing candidate keeps only itself and never aborts its siblings, four removals are recorded in one `writeState` call and one revision bump, and a revision that landed mid-batch fails closed with `stale-base` without clobbering it.
+- `cleanup-helper.test.mjs` — #341 deterministic seeded-error cases for the shared teardown helper: `ENOTEMPTY` is in `TRANSIENT_CLEANUP_ERRORS` beside `EPERM`/`EBUSY`/`EACCES` with the bounded attempt budget; `removeTemp` retries a transient `ENOTEMPTY` with linear backoff and then removes the tree; the first transient failure moves the tree to a fresh sibling quarantine name and deletes the sibling, not the original path; a refused quarantine rename keeps retrying in place; persistent `ENOTEMPTY` exhausts the bounded attempts and reports the original path, attempt count and errno while keeping the errno as `cause`; and a non-transient code (`EIO`) still fails on the first attempt without renaming or sleeping. The real Windows `FileShare.None` handle remains in `cleanup.test.mjs`.
 - `unit.test.mjs` — pure helpers: scope overlap, scope validation, printable-Unicode titles (NFC, 120-character bound), glob matching.
 - `unicode-titles.test.mjs` — a non-ASCII title round-trips `tower_plan` → state → `tower_inspect` with `view: "status"` → `MISSIONS.md` → briefing, the board table stays aligned, and invisible/over-long titles are rejected.
 - `platform.test.mjs` — the platform branches, asserted on every OS: win32 path case folding (`isInside`), the `pwsh`/`bash` discovery shell (`shellSpec`), the transient rename/unlink retry loops via injected syscalls, and worktree path identity (`compareKey`). The one real-Windows case (renaming over an open destination) is declared with `skip:` so Linux reports it as `# SKIP` rather than dropping it.
@@ -87,7 +88,9 @@ The offline suites are grouped by concern; each file runs as its own process wit
 > concurrently on purpose (default 4 at a time), reports which failures vanish when re-run alone, and is wired as
 > a schedule-only job — never a PR gate. See `docs/reference/testing.md` for both workflows.
 
-All temporary repositories and state are created under the OS temp directory and cleaned up automatically. Teardown goes through `tests/helpers/cleanup.mjs`: it retries transient `EPERM`/`EBUSY`/`EACCES` failures with bounded backoff, moves the tree to a fresh sibling name after the first one, and refuses any target that is not a strict child of `os.tmpdir()`. Do not delete a test-owned tree directly — Windows can still hold a handle after the test that created it has finished, and a bare recursive delete turns a green suite red at random. The retry path is proven by `tests/cleanup.test.mjs`, including a real Windows handle.
+All temporary repositories and state are created under the OS temp directory and cleaned up automatically. Teardown goes through `tests/helpers/cleanup.mjs`: it retries transient `EPERM`/`EBUSY`/`EACCES`/`ENOTEMPTY` failures with bounded backoff, moves the tree to a fresh sibling name after the first one, and refuses any target that is not a strict child of `os.tmpdir()`. Do not delete a test-owned tree directly — Windows can still hold a handle after the test that created it has finished, and a bare recursive delete turns a green suite red at random. The retry path is proven by `tests/cleanup.test.mjs`, including a real Windows handle, and the seeded `ENOTEMPTY` cases (transient retry, persistent budget, first-attempt non-transient failure, and quarantine rename) are pinned deterministically in `tests/cleanup-helper.test.mjs` (#341).
+
+Surface figures (#340) are stored once in `scripts/surface-baseline.json`: the profile ladder, all-on build facts and default-mounted count live there, `tests/surface.test.mjs` reads its baseline-owned expected values from the JSON at run time while still measuring the live surface, and `npm run surface:sync` regenerates the eight marked prose blocks in `README.md`, `README.en.md` and `docs/reference/surface-budget.md`. `npm run surface:check` rejects any derived block or recognized scanned prose figure that disagrees with the baseline, naming the file, expected and actual value; sync never edits the baseline or invents a dated decision. Coverage is limited to those blocks and recognized spellings: hand-written README headings/default-profile counts are not all synced or scanned (details in `docs/reference/surface-budget.md`).
 
 Review fixtures follow `tower_review`'s structured contract (#282): a clean verdict submits `findings: []`, and a p1/p2 submits one `{severity, requirement, file?, line?}` object per finding. Tower assigns the `F<mission>-<n>` id; a later round copies every id still open to close it, so a fixture that submits a follow-up verdict carries the id rather than restating the prose. A fixture that writes state directly, rather than going through `tower_review`, may keep the pre-#282 prose string to prove the store still reads it as `findingsLegacy`; that row is marked as a legacy record in a comment.
 
@@ -176,6 +179,59 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 2.11.3 release evidence (2026-12-15)
+
+2.11.3 is the patch that makes verification evidence attributable and waiting for a review verdict
+bounded. The owning worker may now call `tower_verify` — the fixed read-only whitelist and the
+mission-participation guard are unchanged — and each receipt records `by`/`role`/`agentId` plus the
+same full worktree HEAD in `commit` and `tip`; check resolution names the recorded source and adds
+`inadmissible` for receipts from another mission, a non-owner worker, another role or an incomplete
+source, while legacy source-less receipts and `tower_test` receipts stay admissible (#252). On an
+Electron host the verifier runs the Node-based checks on a real plain Node when one is installed and
+only falls back to `process.execPath` with `ELECTRON_RUN_AS_NODE=1` otherwise; receipts carry parsed
+per-test points and a bounded failing-test summary instead of trailing assertion punctuation (#325).
+`tower_wait({until:"verdict"})` is mission-only and returns `reached` only for the watched newest
+reviewer activation's own round (same reviewer name, at or after activation, not a tower break-glass
+round, and matching the row's recorded `reviewCommit` when it has one — legacy rows without one fall
+back to identity plus activation time), `died` when that reviewer ends without its own verdict, or
+`timeout` with the reviewer (and attempt) evidence while it is still live (#300). Preflight scopes
+activity to the mission's live roster parents and, when observation times out or is incomplete, still
+returns `status:"partial"` with the real deterministic gate verdict, ordered plan and checks,
+`liveness:"unproven"` and the `liveness-unproven` warning inside a bounded grace (#339).
+`tower_inspect({view:"status",missionId})` now defaults to `reviews:"verdicts"` (bounded headers plus
+`reviewCount`), supports `none` and `full`, projects top-level `detailFields`, and enriches only the
+requested mission while preserving the numeric `archivedMissions` and `archive` envelope (#250).
+`scripts/surface-baseline.json` is the single stored source for the gated surface figures, with
+`surface:sync` regenerating the marked prose blocks and `surface:check` rejecting drift; the test
+cleanup helper retries transient `ENOTEMPTY` within its bounded budget (#340, #341). The EN and ZH
+migration notes state the patch release, schema v5, the unchanged config surface and each user-visible
+change; the generated references and the host pin agree.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own figures: every `tests/*.test.mjs` file for the offline suite (through
+`scripts/test-shards.mjs`; the newest COMPATIBILITY row records its batches, outcome and anything
+re-run by file) and every `tests/property/*.prop.mjs` file for the property tier, plus
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs`, `npm run docs:check`, every
+generated-reference check, `npm run support:check` and `npm run pack:check`), `npm run surface:check`,
+`npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run types:coverage`, `tsc --noEmit` and the real mount smoke on
+`@deepseek-ai/dsh@0.3.0-rc.2`. The feature-specific files include
+`tests/verify-electron.test.mjs` and `tests/verify.test.mjs` for plain-Node resolution, per-test
+receipt points, failing-test summaries and worker provenance receipts;
+`tests/preflight-budget.test.mjs` and `tests/observe-bounded.test.mjs` for the partial verdict and
+mission-scoped observation; `tests/surface.test.mjs`, `tests/docs-truth.test.mjs`,
+`tests/exposure.test.mjs`, `tests/cleanup.test.mjs` and the new `tests/cleanup-helper.test.mjs` for
+the stored surface source, derived prose, transient cleanup retries and the seeded `ENOTEMPTY`
+cases; `tests/authorization.test.mjs`, `tests/presets.test.mjs`, `tests/preset-allow-rc2.test.mjs`,
+`tests/tool-masks-preset.test.mjs`, `tests/evidence.test.mjs` and `tests/tool-schemas.test.mjs` for
+the worker `tower_verify` grant, receipt admissibility and tool schemas; `tests/wait.test.mjs` for
+verdict attribution, death and timeout; and `tests/status.test.mjs` for the bounded review
+projection, `detailFields` and the single-mission archive envelope. The known skip is still the
+POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. As before, measured totals for this release
+are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+
+Integration defects found when the wave branches met were fixed before release. `tests/shape-audit.test.mjs` failed its repository-audit case because `domain/evidence.js` compared `role` to the string literals `'worker'` and `'reviewer'` added by #252 instead of using the role predicates (`[role-literal]`); it now imports `isWorkerRole` and `isReviewerRole` from `domain/roles.js`. `tests/integration-2.1.test.mjs`'s `#310 tower_test: a tip receipt records mission and commit and clears the warning` failed because #252's `domain/gate.js` rendered claimed commands and names with `JSON.stringify`, so missing-evidence warnings no longer contained the raw command text; the warning builders restore the raw quoted display while keeping the new source labels, `inadmissible` state and remedies. One release-doc inconsistency was corrected here: the verification whitelist prose in `docs/reference/tools.md` and its ZH mirror still said an Electron-host verify child always runs on `process.execPath` with `ELECTRON_RUN_AS_NODE=1`, which #325 superseded; both now describe plain-Node resolution, the fallback, per-test receipt points and the bounded failing-test summary. The full offline suite rerun after these fixes is recorded in the newest COMPATIBILITY row.
 
 ### 2.11.2 release evidence (2026-12-15)
 

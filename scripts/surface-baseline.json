@@ -1,6 +1,12 @@
 {
   "schema": 1,
   "date": "2026-11-12",
+  "build": {
+    "date": "2026-12-15",
+    "tools": 23,
+    "bytes": 43224,
+    "mountedTools": 18
+  },
   "surfaces": {
     "configKeys": {
       "seed": 64,
@@ -285,7 +291,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 26406,
+        "value": 27519,
         "decisions": [
           {
             "from": 17008,
@@ -458,6 +464,27 @@
             "date": "2026-12-13",
             "adr": "docs/adr/0014-structured-review-findings.md",
             "note": "#282/#314: tower_inspect's view enum gains `findings` (the structured-findings projection), so InspectInput grows 11 advertised bytes wherever it is mounted and profiles.tower.inputBytes becomes 26,406 (was 26,395). tower_review is not in the tower profile, so the ReviewInput rewrite does not move this profile; the tool count stays 15."
+          },
+          {
+            "from": 26406,
+            "to": 26635,
+            "date": "2026-12-15",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#300: tower_wait advertises until:\"verdict\" and its three verdict outcomes. WaitInput grows by 229 advertised bytes (886 -> 1,115: the enum gains verdict and its description states the mission-only scope, reached/died/timeout semantics), so profiles.tower.inputBytes becomes 26,635 (was 26,406). tower_wait is tower-only, so profiles.worker.inputBytes, profiles.reviewer.inputBytes and every tool count stay unchanged."
+          },
+          {
+            "from": 26635,
+            "to": 26836,
+            "date": "2026-12-15",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#300/R340 (F268-1 rework): WaitInput's until description now states that verdict is satisfied only by the watched newest reviewer activation's own round (same reviewer name, at/after activation, and on the row's recorded reviewCommit when set; legacy rows without one fall back to name + time), and that other reviewers, stale tips and tower break-glass rounds never satisfy it. WaitInput grows 201 advertised bytes (1,115 -> 1,316), so profiles.tower.inputBytes becomes 26,836 (was 26,635). tower_wait's advertised description is reworded at the same 298 characters (no byte delta). tower_wait remains tower-only, so profiles.worker.inputBytes, profiles.reviewer.inputBytes and every tool count stay unchanged."
+          },
+          {
+            "from": 26836,
+            "to": 27519,
+            "date": "2026-12-15",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#250: InspectInput advertises the optional `reviews` projection (`none`/`verdicts`/`full`; verdicts is the default for tower_inspect status with missionId) and `detailFields` (top-level detail keys), and the `fields` description now says it projects only the missions rows. The one advertised schema grows 683 bytes, so profiles.tower.inputBytes becomes 27,519 (was 26,836). tower_inspect's advertised description is rewritten at 300 characters to name the new default inside the budget; that text is measured by profileBytes/build, not inputBytes. The tool count stays 15 and no other tower schema moves."
           }
         ]
       }
@@ -465,7 +492,7 @@
     "worker": {
       "tools": {
         "seed": 8,
-        "value": 6,
+        "value": 7,
         "decisions": [
           {
             "from": 8,
@@ -484,12 +511,19 @@
             "to": 6,
             "date": "2026-11-12",
             "note": "#163 Phase 4: tower_findings folds into tower_finding."
+          },
+          {
+            "from": 6,
+            "to": 7,
+            "date": "2026-12-15",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#252: the owning worker mounts tower_verify in its preset allow-list, the same bounded read-only whitelist its reviewer already uses, so it can record verification receipts for its own completion checks. profiles.worker.tools becomes 7 (was 6); tower, reviewer and survey tool counts do not move, and the tool remains role-owned so the host ladder still excludes it."
           }
         ]
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 16764,
+        "value": 18982,
         "decisions": [
           {
             "from": 8159,
@@ -624,6 +658,20 @@
             "date": "2026-12-13",
             "adr": "docs/adr/0014-structured-review-findings.md",
             "note": "#282/#314: the worker preset mounts tower_inspect, whose view enum gains `findings` (+11 advertised bytes). profiles.worker.inputBytes becomes 16,764 (was 16,753). tower_review is not in the worker preset, so the ReviewInput rewrite does not move it; the tool count stays 6."
+          },
+          {
+            "from": 16764,
+            "to": 18299,
+            "date": "2026-12-15",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#252: mounting tower_verify in the worker preset adds its VerifyInput schema (1,535 advertised bytes) to the worker profile, so profiles.worker.inputBytes becomes 18,299 (was 16,764). The schema itself is unchanged; tower and reviewer advertised input bytes do not move."
+          },
+          {
+            "from": 18299,
+            "to": 18982,
+            "date": "2026-12-15",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#250: the worker preset mounts tower_inspect, whose InspectInput grows 683 advertised bytes with the `reviews` projection and `detailFields` (plus the clarified `fields` description), so profiles.worker.inputBytes becomes 18,982 (was 18,299). The tool count stays 7 and no other worker schema moves."
           }
         ]
       }
@@ -661,7 +709,7 @@
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 8903,
+        "value": 9586,
         "decisions": [
           {
             "from": 5871,
@@ -744,13 +792,20 @@
             "date": "2026-12-13",
             "adr": "docs/adr/0014-structured-review-findings.md",
             "note": "#282/#314: ReviewInput's `findings` becomes an advertised array of structured finding objects (severity, optional id/file/line, requirement, optional status/note) whose nested object and descriptions grow the one mounted review schema by 1,028 bytes, and InspectInput's view enum gains `findings` (+11). profiles.reviewer.inputBytes becomes 8,903 (was 7,864). The tool count stays 6 and no other reviewer schema moves."
+          },
+          {
+            "from": 8903,
+            "to": 9586,
+            "date": "2026-12-15",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#250: the reviewer preset mounts tower_inspect, whose InspectInput grows 683 advertised bytes with the `reviews` projection and `detailFields` (plus the clarified `fields` description), so profiles.reviewer.inputBytes becomes 9,586 (was 8,903). The tool count stays 6 and no other reviewer schema moves."
           }
         ]
       }
     }
   },
   "profileBytes": {
-    "date": "2026-12-12",
+    "date": "2026-12-15",
     "profiles": {
       "host:mode-off": {
         "tools": 1,
@@ -762,23 +817,23 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 31214
+        "bytes": 32366
       },
       "preset:worker": {
-        "tools": 6,
-        "bytes": 18714
+        "tools": 7,
+        "bytes": 21311
       },
       "preset:reviewer": {
         "tools": 6,
-        "bytes": 10839
+        "bytes": 11576
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 17529
+        "bytes": 18252
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 17529
+        "bytes": 18252
       }
     },
     "decisions": [
@@ -930,7 +985,27 @@
       {
         "date": "2026-12-13",
         "adr": "docs/adr/0014-structured-review-findings.md",
-        "note": "#282/#314: ReviewInput advertises the structured findings array and tower_inspect advertises the findings view. Every profile that mounts tower_inspect grows by 11 bytes: host:active becomes 15 tools / 31,214 B (was 31,223), preset:worker 6 / 18,714 (was 18,723), preset:survey and preset:survey-sandbox 5 / 17,529 each (was 17,538). preset:reviewer additionally mounts tower_review, whose ReviewInput grows 1,028 bytes: it becomes 6 / 10,839 (was 9,820). Mode-off and idle mount neither tool and are unchanged; the all-on build surface becomes 42,058 B (was 41,039 B, itself 41,033 after #268 plus #319\u2019s +6 description bytes); tower_inspect's description now names all six views in 260 characters, which is why host:active ends 20 bytes below the first measurement of this change. No tool, config-key, section or component count moves."
+        "note": "#282/#314: ReviewInput advertises the structured findings array and tower_inspect advertises the findings view. Every profile that mounts tower_inspect grows by 11 bytes: host:active becomes 15 tools / 31,214 B (was 31,223), preset:worker 6 / 18,714 (was 18,723), preset:survey and preset:survey-sandbox 5 / 17,529 each (was 17,538). preset:reviewer additionally mounts tower_review, whose ReviewInput grows 1,028 bytes: it becomes 6 / 10,839 (was 9,820). Mode-off and idle mount neither tool and are unchanged; the all-on build surface becomes 42,058 B (was 41,039 B, itself 41,033 after #268 plus #319’s +6 description bytes); tower_inspect's description now names all six views in 260 characters, which is why host:active ends 20 bytes below the first measurement of this change. No tool, config-key, section or component count moves."
+      },
+      {
+        "date": "2026-12-15",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#252: tower_verify becomes owned by the mission's worker as well as its assigned reviewer, and its description now says so (285 chars, +14 bytes). preset:worker gains the whole advertised tool (name, description and VerifyInput): 7 tools / 20,588 B (was 6 / 18,714 B). preset:reviewer mounts the same tool, so the description delta moves it 6 / 10,853 B (was 6 / 10,839 B). The all-on build surface becomes 42,072 B (was 42,058 B) and build.date moves with it. Mode-off, idle, host:active and both survey presets do not mount tower_verify and are unchanged; tower_verify stays in ROLE_TOOLS, so the host ladder still excludes it."
+      },
+      {
+        "date": "2026-12-15",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#300: tower_wait advertises until:\"verdict\" with distinct reached/died/timeout outcomes. WaitInput grows 229 bytes (886 -> 1,115) while tower_wait's advertised description shrinks from 299 to 298 characters (-1), so the one profile that mounts it — host:active — grows by 228 bytes to 15 tools / 31,442 B (was 31,214). The all-on build surface becomes 42,300 B (was 42,072). host:mode-off, host:idle, preset:worker, preset:reviewer, preset:survey and preset:survey-sandbox do not mount tower_wait and are unchanged; no tool, config-key, section or component count moves."
+      },
+      {
+        "date": "2026-12-15",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#300/R340 (F268-1 rework): tower_wait's WaitInput until description names the attribution rule (watched reviewer identity, activation time, recorded reviewCommit when set, no tower break-glass rounds), growing the schema by 201 bytes (1,115 -> 1,316). The tower_wait tool description is reworded at the same 298 characters, so it adds no bytes. host:active becomes 15 tools / 31,643 B (was 31,442) and the all-on build surface becomes 42,501 B (was 42,300). host:mode-off, host:idle, preset:worker, preset:reviewer, preset:survey and preset:survey-sandbox do not mount tower_wait and are unchanged; no tool, config-key, section or component count moves."
+      },
+      {
+        "date": "2026-12-15",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "note": "#250: tower_inspect's InspectInput grows 683 advertised bytes (the `reviews` projection enum, `detailFields` array and the clarified `fields` description) and its advertised description grows 40 bytes (260 -> 300 characters) to name verdicts as the missionId detail default inside the 300-char budget. Every profile that mounts tower_inspect grows 723 bytes: host:active becomes 15 tools / 32,366 B (was 31,643), preset:worker 7 / 21,311 B (was 20,588), preset:reviewer 6 / 11,576 B (was 10,853), preset:survey and preset:survey-sandbox 5 / 18,252 B each (was 17,529). host:mode-off and host:idle do not mount tower_inspect and are unchanged. The all-on build surface becomes 43,224 B (was 42,501). No tool, config-key, section or component count moves."
       }
     ]
   }

@@ -54,8 +54,8 @@ test('reviewer preset: read-only surface with diff and review', () => {
   for (const denied of ['write', 'edit', 'pwsh', 'tower_mission', 'tower_complete']) {
     assert.equal(state.allow.includes(denied), false, `reviewer must not allow ${denied}`)
   }
-  // #202: the reviewer's only execution surface is the fixed read-only
-  // whitelist behind tower_verify — no shell, and the worker never gets it.
+  // #202/#252: the reviewer's only execution surface is the fixed read-only
+  // whitelist behind tower_verify; the owning worker shares that same runner.
   for (const allowed of ['read', 'glob', 'grep', 'tower_inspect', 'tower_verify', 'tower_review', 'skill']) {
     assert.ok(state.allow.includes(allowed), `reviewer should allow ${allowed}`)
   }
@@ -64,17 +64,17 @@ test('reviewer preset: read-only surface with diff and review', () => {
   assert.doesNotMatch(state.section.text, /Commit your work/)
 })
 
-test('worker preset: the reviewer verification tool stays out of its allow-list (#202)', () => {
+test('worker preset: the owning worker records receipts with the shared verification tool (#202, #252)', () => {
   const { ctx, state } = mockCtx()
   worker.apply(ctx)
-  assert.equal(state.allow.includes('tower_verify'), false, 'a worker keeps its own shell and tower_test, not the reviewer whitelist')
+  assert.equal(state.allow.includes('tower_verify'), true, 'the mission worker runs the same bounded read-only whitelist as its reviewer')
   assert.equal(state.allow.includes('tower_review'), false, 'workers still cannot review their own work')
 })
 
 test('survey preset: read-only surface that can still acknowledge the inbox (#148)', () => {
   const { ctx, state } = mockCtx()
   survey.apply(ctx)
-  for (const denied of ['write', 'edit', 'pwsh', 'tower_spawn', 'tower_merge', 'tower_rebase', 'tower_review']) {
+  for (const denied of ['write', 'edit', 'pwsh', 'tower_spawn', 'tower_merge', 'tower_rebase', 'tower_review', 'tower_verify']) {
     assert.equal(state.allow.includes(denied), false, `survey must not allow ${denied}`)
   }
   for (const allowed of [

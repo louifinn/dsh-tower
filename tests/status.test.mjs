@@ -15,6 +15,9 @@ import { Tower } from '../host/tower.js'
 import { boardMarkdown } from '../domain/report.js'
 import { parseNumstat } from '../domain/read/views.js'
 import { validateJsonSchema } from './schema-validator.mjs'
+import { sweepArchive } from '../app/archive.js'
+import { validateState } from '../domain/state.js'
+import { writeJsonAtomic } from '../adapters/store.js'
 
 const exec = { agent: { id: 'tower-status' } }
 
@@ -564,4 +567,365 @@ test('parseNumstat: binary counts become null and tabbed paths stay intact', () 
       { path: 'dir/with\ttab.txt', added: 1, deleted: 2 },
     ],
   )
+})
+
+// #250: a realistic mission with three review rounds of multi-KB prose. The
+// stored rows carry the fields a real reviewRecord() writes (decision, checks,
+// notes with full text and structured findings), so projecting them away is
+// measured against actual payloads rather than tiny placeholders.
+
+function reviewRounds(missionId, prose) {
+  const now = 1_790_000_000_000
+  return [1, 2, 3].map((round) => {
+    const at = now - (3 - round) * 60_000
+    const clean = round === 3
+    return {
+      id: `R${round}`,
+      seq: round,
+      missionId,
+      branch: 'tower/m1-review',
+      round,
+      status: clean ? 'clean' : 'p1-1items',
+      mergeVerdict: clean ? 'merge' : 'fix-then-merge',
+      reviewedCommit: 'c'.repeat(40),
+      at,
+      reviewer: 'reviewer-1',
+      reviewerRole: 'reviewer',
+      decision: `Round ${round} decision: ${prose}`,
+      checks: ['diff', 'unit tests'],
+      notes: [
+        {
+          id: `N${round}.1`,
+          reviewId: `R${round}`,
+          round,
+          reviewer: 'reviewer-1',
+          at,
+          text: `Round ${round} note: ${prose}`,
+          state: 'open',
+        },
+      ],
+      findings: clean
+        ? []
+        : [
+            {
+              id: `F${round}-1`,
+              severity: 'p1',
+              file: 'src/a.txt',
+              line: round,
+              requirement: `Round ${round} requirement: ${prose}`,
+              status: 'fixed',
+              note: `Round ${round} fix note: ${prose}`,
+            },
+          ],
+    }
+  })
+}
+
+test('#250 missionId detail returns verdict headers by default, none keeps the count, full keeps prose and detailFields projects detail keys', async () => {
+  const { root, repo } = seedRepo('dsh-tower-status-reviews-')
+  const { tools } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [{ title: 'Review projection', scope: ['src/**'], tasks: ['implement'] }],
+    })
+    const tower = await Tower.open(repo)
+    const state = await tower.load()
+    const prose = 'review-prose-'.repeat(320)
+    state.reviews = reviewRounds('M1', prose)
+    validateState(state, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, state)
+
+    const headerKeys = ['at', 'id', 'mergeVerdict', 'reviewedCommit', 'reviewer', 'reviewerRole', 'round', 'seq', 'status']
+
+    // Default: one small verdict header per round, newest first, no prose.
+    const defaultDetail = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1' })
+    assert.equal(defaultDetail.detail.reviewCount, 3)
+    assert.deepEqual(defaultDetail.detail.reviews.map((review) => review.id), ['R3', 'R2', 'R1'])
+    for (const header of defaultDetail.detail.reviews) {
+      assert.deepEqual(Object.keys(header).sort(), headerKeys)
+      for (const proseKey of ['notes', 'findings', 'decision', 'checks', 'breakGlassReason']) {
+        assert.equal(proseKey in header, false, `verdict header must not carry ${proseKey}`)
+      }
+    }
+    assert.deepEqual(defaultDetail.detail.reviews[0], {
+      id: 'R3',
+      seq: 3,
+      round: 3,
+      status: 'clean',
+      mergeVerdict: 'merge',
+      reviewer: 'reviewer-1',
+      reviewerRole: 'reviewer',
+      reviewedCommit: 'c'.repeat(40),
+      at: 1_790_000_000_000,
+    })
+    assert.doesNotMatch(JSON.stringify(defaultDetail.detail.reviews), /review-prose-/)
+
+    const explicitVerdicts = await call(tools, 'tower_inspect', {
+      view: 'status', repoRoot: repo, missionId: 'M1', reviews: 'verdicts',
+    })
+    assert.deepEqual(explicitVerdicts.detail, defaultDetail.detail, 'verdicts is the documented default')
+
+    // The bounded reply is under the 8 KB ceiling, both the review block and
+    // the whole tool result. The ceiling is pinned here so prose cannot creep
+    // back into the default detail silently.
+    const verdictReviewBytes = Buffer.byteLength(JSON.stringify(defaultDetail.detail.reviews), 'utf8')
+    const verdictResultBytes = Buffer.byteLength(JSON.stringify(defaultDetail), 'utf8')
+    assert.ok(verdictReviewBytes < 8 * 1024, `detail.reviews under verdicts is ${verdictReviewBytes} bytes, must stay < 8192`)
+    assert.ok(verdictResultBytes < 8 * 1024, `whole verdicts result is ${verdictResultBytes} bytes, must stay < 8192`)
+
+    // none: no review entries at all, still knows there were three rounds.
+    const none = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1', reviews: 'none' })
+    assert.deepEqual(none.detail.reviews, [])
+    assert.equal(none.detail.reviewCount, 3)
+    const noneResultBytes = Buffer.byteLength(JSON.stringify(none), 'utf8')
+    const noneReviewBytes = Buffer.byteLength(JSON.stringify(none.detail.reviews), 'utf8')
+    assert.ok(noneReviewBytes < verdictReviewBytes, `none reviews ${noneReviewBytes} must be smaller than verdicts ${verdictReviewBytes}`)
+    assert.ok(noneResultBytes < verdictResultBytes, `none result ${noneResultBytes} must be smaller than verdicts ${verdictResultBytes}`)
+    assert.doesNotMatch(JSON.stringify(none), /review-prose-/)
+
+    // full: the previous complete review rows and prose, and no new reviewCount.
+    const full = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1', reviews: 'full' })
+    assert.equal(full.detail.reviewCount, undefined, 'full keeps the old detail shape')
+    assert.equal(full.detail.reviews.length, 3)
+    const fullBytes = Buffer.byteLength(JSON.stringify(full), 'utf8')
+    assert.ok(fullBytes > 8 * 1024, `full result is ${fullBytes} bytes and must still carry the prose`)
+    assert.ok(fullBytes > verdictResultBytes)
+    const oldFull = await tower.missionDetail('M1')
+    assert.deepEqual(full.detail.reviews, oldFull.reviews, 'full is byte-equivalent (deep equal) to the previous tower.missionDetail rows')
+    const fullByRound = Object.fromEntries(full.detail.reviews.map((review) => [review.id, review]))
+    assert.equal(fullByRound.R1.decision, `Round 1 decision: ${prose}`)
+    assert.equal(fullByRound.R1.notes[0].text, `Round 1 note: ${prose}`)
+    assert.equal(fullByRound.R1.findings[0].requirement, `Round 1 requirement: ${prose}`)
+    assert.equal(fullByRound.R1.checks[0], 'diff')
+
+    // detailFields selects top-level detail keys after projection; unknown keys
+    // are omitted and fields still projects only the missions rows.
+    const projected = await call(tools, 'tower_inspect', {
+      view: 'status',
+      repoRoot: repo,
+      missionId: 'M1',
+      detailFields: ['mission', 'reviewCount', 'doesNotExist'],
+      fields: ['id', 'status'],
+    })
+    assert.deepEqual(Object.keys(projected.detail).sort(), ['mission', 'reviewCount'])
+    assert.equal(projected.detail.reviewCount, 3)
+    assert.equal(projected.detail.reviews, undefined)
+    assert.equal(projected.detail.mission.id, 'M1')
+    assert.deepEqual(Object.keys(projected.missions[0]).sort(), ['id', 'status'])
+
+    // detailFields composes with the projection: ask for the full reviews only.
+    const onlyFullReviews = await call(tools, 'tower_inspect', {
+      view: 'status', repoRoot: repo, missionId: 'M1', reviews: 'full', detailFields: ['reviews'],
+    })
+    assert.deepEqual(Object.keys(onlyFullReviews.detail), ['reviews'])
+    assert.equal(onlyFullReviews.detail.reviews[0].decision, `Round 3 decision: ${prose}`)
+
+    // fields alone never silently lands on detail, and detailFields alone never
+    // changes the missions rows projection semantics.
+    const rowsOnly = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1', fields: ['id'] })
+    assert.deepEqual(Object.keys(rowsOnly.missions[0]), ['id'])
+    assert.equal(rowsOnly.detail.reviewCount, 3)
+    assert.equal(rowsOnly.detail.reviews.length, 3)
+    assert.equal(rowsOnly.detail.mission.id, 'M1')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#250 archived mission detail applies the same review projection', async () => {
+  const { root, repo } = seedRepo('dsh-tower-status-reviews-archived-')
+  const { tools } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [{ title: 'Archived review projection', scope: ['src/**'], tasks: ['implement'] }],
+    })
+    const tower = await Tower.open(repo)
+    const state = await tower.load()
+    const prose = 'archived-prose-'.repeat(320)
+    const old = Date.now() - 60 * 24 * 60 * 60 * 1000
+    Object.assign(state.missions[0], { status: 'merged', mergedAt: old, updatedAt: old, owner: 'worker-m1' })
+    state.reviews = reviewRounds('M1', prose)
+    validateState(state, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, state)
+    const swept = await sweepArchive(tower, state)
+    assert.deepEqual(swept.archived, ['M1'], 'fixture must really move M1 into the archive')
+    validateState(state, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, state)
+
+    const defaultDetail = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1' })
+    assert.equal(defaultDetail.detail.archived, true)
+    assert.equal(defaultDetail.detail.reviewCount, 3)
+    assert.deepEqual(defaultDetail.detail.reviews.map((review) => review.id), ['R3', 'R2', 'R1'])
+    assert.equal(defaultDetail.detail.reviews[0].status, 'clean')
+    assert.equal(defaultDetail.detail.reviews[0].mergeVerdict, 'merge')
+    assert.equal(defaultDetail.detail.reviews[0].reviewer, 'reviewer-1')
+    assert.equal(defaultDetail.detail.reviews[0].reviewedCommit, 'c'.repeat(40))
+    assert.doesNotMatch(JSON.stringify(defaultDetail.detail.reviews), /archived-prose-/)
+    assert.equal(defaultDetail.missions[0].archived, true)
+
+    const none = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1', reviews: 'none' })
+    assert.deepEqual(none.detail.reviews, [])
+    assert.equal(none.detail.reviewCount, 3)
+    assert.equal(none.detail.archived, true)
+
+    const full = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1', reviews: 'full' })
+    assert.equal(full.detail.reviewCount, undefined)
+    assert.equal(full.detail.reviews.length, 3)
+    assert.equal(full.detail.reviews[0].decision, `Round 3 decision: ${prose}`)
+    assert.equal(full.detail.reviews[0].notes[0].text, `Round 3 note: ${prose}`)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#250 a hot mission status detail reads one mission and never assembles the whole index', async () => {
+  const { root, repo } = seedRepo('dsh-tower-status-single-')
+  const { tools } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [
+        { title: 'Single read one', scope: ['src/**'] },
+        { title: 'Single read two', scope: ['lib/**'] },
+      ],
+    })
+    const tower = await Tower.open(repo)
+    // Same envelope fields as the old status({missionIds:[id]}) row source.
+    const single = await tower.missionStatus('M1')
+    const legacy = await tower.status({ missionIds: ['M1'] })
+    assert.deepEqual(single.missions, legacy.missions, 'the single-mission row is the same enriched row')
+    assert.equal(single.missions.length, 1)
+    assert.equal(single.revision, legacy.revision)
+    assert.deepEqual(single.counts, legacy.counts)
+    assert.deepEqual(single.gitLock, legacy.gitLock)
+    assert.equal(single.head, legacy.head)
+    assert.equal(single.statePath, legacy.statePath)
+    assert.equal(typeof single.archivedMissions, 'number', 'the historical numeric archive count is preserved')
+    assert.equal(single.archivedMissions, legacy.archivedMissions)
+    assert.deepEqual(single.archive, legacy.archive, 'the historical archive view is preserved')
+    assert.equal(single.archive.count, 0)
+
+    // host.Tower extends the app Tower facade, so the methods live one prototype up.
+    const towerProto = Object.getPrototypeOf(Tower.prototype)
+    const originalStatus = towerProto.status
+    const originalArchiveIndex = towerProto.archiveIndex
+    const originalEnriched = towerProto.enrichedMissions
+    let statusCalls = 0
+    let archiveIndexCalls = 0
+    const enrichedOnly = []
+    towerProto.status = async function patchedStatus(...args) {
+      statusCalls += 1
+      return originalStatus.apply(this, args)
+    }
+    towerProto.archiveIndex = async function patchedArchiveIndex(...args) {
+      archiveIndexCalls += 1
+      return originalArchiveIndex.apply(this, args)
+    }
+    towerProto.enrichedMissions = async function patchedEnriched(state, onlyIds) {
+      enrichedOnly.push(...(Array.isArray(onlyIds) ? onlyIds : []))
+      return originalEnriched.call(this, state, onlyIds)
+    }
+    try {
+      const detail = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1' })
+      assert.equal(detail.missionId, 'M1')
+      assert.equal(detail.detail.mission.id, 'M1')
+      assert.deepEqual(detail.missions.map((mission) => mission.id), ['M1'])
+      assert.equal(detail.counts.planned, 2, 'status counts still describe the whole state')
+      assert.equal(statusCalls, 0, 'the missionId branch must not call the whole-index status() path')
+      assert.equal(archiveIndexCalls, 1, 'a hot mission read makes one compact archive-index summary read for its envelope')
+      assert.equal(detail.archivedMissions, 0, 'the tool reply keeps the historical numeric archive count')
+      assert.deepEqual(detail.archive, { count: 0, years: [], file: single.archive.file, present: false, unreadable: false }, 'the tool reply keeps the archive view')
+      assert.deepEqual(enrichedOnly, ['M1'], 'only the requested mission is enriched')
+
+      // The dashboard path is unchanged: it still pages through status() and
+      // reads the archive index for its archive view.
+      const dashboard = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo })
+      assert.equal(dashboard.total, 2)
+      assert.equal(dashboard.missions.length, 2)
+      assert.ok(statusCalls >= 1, 'the dashboard still uses status()')
+      assert.ok(archiveIndexCalls > 1, 'the dashboard still reports the archive view')
+      assert.equal(dashboard.archive.count, 0)
+    } finally {
+      towerProto.status = originalStatus
+      towerProto.archiveIndex = originalArchiveIndex
+      towerProto.enrichedMissions = originalEnriched
+    }
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #250/R342 F269-1: the single-mission path keeps the cheap enrichment (only
+// the requested hot mission, never whole-index status()) but must still return
+// the historical top-level envelope: archivedMissions is a number and archive
+// is the archiveIndex view, even when the archive actually holds missions.
+test('#250/R342 hot mission detail preserves the historical archive envelope beside a non-empty archive', async () => {
+  const { root, repo } = seedRepo('dsh-tower-status-single-envelope-')
+  const { tools } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', {
+      repoRoot: repo,
+      missions: [
+        { title: 'Hot mission with reviews', scope: ['src/**'] },
+        { title: 'Archived mission beside it', scope: ['lib/**'] },
+      ],
+    })
+    const tower = await Tower.open(repo)
+    const state = await tower.load()
+    const prose = 'envelope-prose-'.repeat(320)
+    const old = Date.now() - 60 * 24 * 60 * 60 * 1000
+    const archivedMission = state.missions.find((mission) => mission.id === 'M2')
+    Object.assign(archivedMission, { status: 'merged', mergedAt: old, updatedAt: old, owner: 'worker-m2' })
+    state.reviews = reviewRounds('M1', prose)
+    validateState(state, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, state)
+    const swept = await sweepArchive(tower, state)
+    assert.deepEqual(swept.archived, ['M2'], 'fixture must move M2 into the archive and leave M1 hot')
+    validateState(state, tower.paths.state)
+    await writeJsonAtomic(tower.paths.state, state)
+    assert.deepEqual(state.missions.map((mission) => mission.id), ['M1'])
+
+    const single = await tower.missionStatus('M1')
+    const legacy = await tower.status({ missionIds: ['M1'] })
+    assert.equal(typeof single.archivedMissions, 'number', 'archivedMissions is the historical number, never null for a readable archive')
+    assert.equal(single.archivedMissions, 1)
+    assert.equal(single.archivedMissions, legacy.archivedMissions, 'archivedMissions matches the historical status() reply')
+    assert.deepEqual(single.archive, legacy.archive, 'archive view matches the historical status() reply')
+    assert.equal(single.archive.count, 1)
+    assert.equal(single.archive.present, true)
+    assert.deepEqual(single.missions, legacy.missions, 'the hot mission row matches status({missionIds})')
+    assert.deepEqual(single.missions.map((mission) => mission.id), ['M1'], 'a hot mission read never adds the archived M2 row')
+
+    // Every reviews mode keeps that envelope; full is the previous reply:
+    // numeric archivedMissions + archive object, plus the complete review rows.
+    const toolEnvelope = async (reviews) => {
+      const reply = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1', ...(reviews ? { reviews } : {}) })
+      assert.equal(reply.archivedMissions, 1, `${reviews ?? 'default'} keeps numeric archivedMissions`)
+      assert.deepEqual(reply.archive, legacy.archive, `${reviews ?? 'default'} keeps the archive view`)
+      assert.deepEqual(reply.missions.map((mission) => mission.id), ['M1'], `${reviews ?? 'default'} keeps only the hot mission row`)
+      return reply
+    }
+    const defaultReply = await toolEnvelope(undefined)
+    assert.equal(defaultReply.detail.reviewCount, 3)
+    assert.equal(defaultReply.detail.reviews.length, 3)
+    const noneReply = await toolEnvelope('none')
+    assert.deepEqual(noneReply.detail.reviews, [])
+    assert.equal(noneReply.detail.reviewCount, 3)
+    const fullReply = await toolEnvelope('full')
+    assert.equal(typeof fullReply.archivedMissions, 'number')
+    assert.equal(fullReply.archive.count, 1)
+    assert.equal('reviewCount' in fullReply.detail, false)
+    assert.equal(fullReply.detail.reviews.length, 3)
+    assert.equal(fullReply.detail.reviews[0].decision, `Round 3 decision: ${prose}`)
+    assert.equal(fullReply.detail.reviews[0].notes[0].text, `Round 3 note: ${prose}`)
+    assert.doesNotMatch(JSON.stringify(defaultReply.detail.reviews), /envelope-prose-/)
+  } finally {
+    removeTemp(root)
+  }
 })

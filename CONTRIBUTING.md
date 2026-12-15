@@ -171,7 +171,21 @@ the push gates; CI schedules it nightly.
    reports no failure; a `Regression test:` path must exist.
 9. If you added a config key or tool, `scripts/surface-baseline.json` and
    [docs/reference/surface-budget.md](docs/reference/surface-budget.md) are updated in the
-   same PR, and `npm run surface:check` passes. A visible component change also updates
+   same PR, and `npm run surface:check` passes. Advertised surface figures have one stored
+   source: the dated entries in `scripts/surface-baseline.json` (`surfaces`, `profiles`,
+   `profileBytes`, and `build` for the all-on build figure and default-mounted count). A
+   mission that moves a figure authors that baseline entry and its dated decision first,
+   then runs `npm run surface:sync` to regenerate the marked prose blocks in `README.md`,
+   `README.en.md` and `docs/reference/surface-budget.md`. Sync only propagates stored
+   figures; it never edits the baseline or invents a decision. Do not edit inside the
+   `tower-surface-sync` markers. `tests/surface.test.mjs` reads baseline-owned counts
+   from the JSON at run time; other fixture suites that still pin literals (for example
+   authorization, cancellation and mount-smoke) must be updated by hand. `npm run
+   surface:check` fails on any derived block or recognized scanned prose figure that
+   disagrees, naming the file, expected and actual value; hand-written figures outside
+   the scanner's spelling rules (some README headings and default-profile lines) are
+   not all covered — see `docs/reference/surface-budget.md` under #340.
+   A visible component change also updates
    `scripts/surface-baseline.json` (`components`), `scripts/component-surface.json` and
    `docs/reference/component-surface.md` (`npm run docs:generate:components`), and must pass
    `npm run docs:check:components`. A new visible capability row also ships its own

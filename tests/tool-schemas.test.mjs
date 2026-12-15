@@ -232,6 +232,21 @@ test('every tool output satisfies its declared schema across a full mission', as
     assert.equal(reviewer.preset, 'tower-reviewer')
     assert.equal(activations.length, 2)
     const reviewerExec = { agent: { id: reviewer.agentId } }
+    // #300: the mission is already completed, but a verdict wait is resolved by
+    // the reviewer's round, not by the mission status. This stub activation has
+    // already ended without submitting, so the wait concludes the distinct
+    // `died` outcome with the reviewer named — never "reached" and never a bare
+    // timeout.
+    const noVerdict = await call('tower_wait', { repoRoot: repo, missionId, until: 'verdict', timeoutMs: 1000 })
+    assert.equal(noVerdict.status, 'died')
+    assert.equal(noVerdict.detail.until, 'verdict')
+    assert.equal(noVerdict.detail.mission.status, 'completed')
+    assert.equal(noVerdict.detail.reviewer.name, reviewer.name)
+    assert.equal(noVerdict.detail.reviewer.role, 'reviewer')
+    assert.match(noVerdict.detail.reason, new RegExp(`reviewer ${reviewer.name} ended without submitting a review verdict`))
+    assert.equal(typeof noVerdict.detail.cause, 'string')
+    assert.equal(typeof noVerdict.detail.lastActivity.event, 'string')
+    assert.equal(noVerdict.last, undefined)
     // #202: the reviewer produces run evidence through the same read-only
     // whitelist the shipped tool advertises; this walk validates the output
     // shape (the worktree has no node_modules here, so tsc is unavailable and
@@ -253,6 +268,18 @@ test('every tool output satisfies its declared schema across a full mission', as
       },
       reviewerExec,
     )
+    // #300: the round the reviewer just submitted is newer than its activation,
+    // so the same completed mission now answers the verdict wait at once.
+    const answered = await call('tower_wait', { repoRoot: repo, missionId, until: 'verdict', timeoutMs: 1000 })
+    assert.equal(answered.status, 'reached')
+    assert.equal(answered.detail.until, 'verdict')
+    assert.equal(answered.detail.mission.status, 'completed')
+    assert.equal(answered.detail.verdict.status, 'clean')
+    assert.equal(answered.detail.verdict.mergeVerdict, 'merge')
+    assert.equal(answered.detail.verdict.round, 1)
+    assert.equal(answered.detail.verdict.reviewer, reviewer.name)
+    assert.equal(typeof answered.detail.verdict.reviewedCommit, 'string')
+    assert.equal(answered.detail.verdict.findings, undefined, 'the wait verdict is bounded')
     await call('tower_inspect', { repoRoot: repo, view: 'status', missionId })
     const merged = await call('tower_merge', { repoRoot: repo, missionId })
     assert.equal(merged.ok, true)
@@ -893,6 +920,154 @@ test('#279: tower_test reports a zero-executed run as inconclusive, never ok', a
     assert.equal(value.receipt.inconclusive, true)
     assert.equal(value.receipt.commands.find((command) => command.id === 'zero').stdoutTail, '# fail 0')
     assertLosslessJson('tower_test', value)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #300: the advertised wait contract names the new mode and the distinct died
+// conclusion, and the output schema validates a died receipt without turning a
+// timeout or reached value into one.
+test('#300/R340: tower_wait advertises until:"verdict", its attribution rule and the died conclusion in its output contract', () => {
+  const wait = ToolInputs.tower_wait
+  assert.deepEqual(wait.properties.until.enum, ['settled', 'completed', 'inactive', 'any-change', 'verdict'])
+  const until = wait.properties.until.description
+  assert.match(until, /verdict \(missionId target only, rejected for agent\)/)
+  assert.match(until, /newest reviewer activation's own name recorded at or after its activation/)
+  assert.match(until, /recorded reviewCommit when set \(legacy rows without one fall back to name and time\)/)
+  assert.match(until, /other reviewers, stale tips and tower break-glass rounds never satisfy it/)
+  assert.match(until, /died when that reviewer ends without such a round/)
+  assert.match(until, /timeout while it is still live/)
+  assert.deepEqual(SCHEMAS.wait.properties.status.enum, ['reached', 'timeout', 'unknown', 'died'])
+  assert.equal(SCHEMAS.wait.properties.status.enum.includes('reached'), true)
+  const target = { missionId: 'M1' }
+  const mission = { id: 'M1', status: 'completed', kind: 'build', owner: 'worker-m1', title: 'wait' }
+  const reached = {
+    status: 'reached',
+    waitedMs: 4,
+    target,
+    detail: {
+      until: 'verdict',
+      mission,
+      verdict: {
+        id: 'R1', seq: 1, round: 1, status: 'clean', mergeVerdict: 'merge', reviewer: 'reviewer-m1',
+        reviewerRole: 'reviewer', reviewedCommit: 'a'.repeat(40), at: 123,
+      },
+    },
+  }
+  const died = {
+    status: 'died',
+    waitedMs: 12,
+    target,
+    detail: {
+      until: 'verdict',
+      mission,
+      reviewer: { name: 'reviewer-m1', agentId: 'agent-review', role: 'reviewer', missionId: 'M1', state: 'failed', spawnedAt: 100, outcome: 'crashed', outcomeAt: 200 },
+      cause: 'crash',
+      reason: 'reviewer reviewer-m1 ended without submitting a review verdict: attempt attempt-1 ended with cause crash',
+      lastActivity: { at: 250, event: 'child activated', source: 'attempt' },
+      attempt: {
+        attemptId: 'attempt-1', state: 'ended', cause: 'crash', code: null, signal: null,
+        startedAt: 90, endedAt: 250, lastEvent: 'child activated', message: null, resumable: false,
+      },
+    },
+  }
+  const timeout = {
+    status: 'timeout',
+    waitedMs: 1000,
+    target,
+    last: {
+      revision: 7,
+      mission,
+      roster: [{ name: 'reviewer-m1', agentId: 'agent-review', role: 'reviewer', missionId: 'M1', state: 'active' }],
+      reviewer: { name: 'reviewer-m1', agentId: 'agent-review', role: 'reviewer', missionId: 'M1', state: 'active', spawnedAt: 100 },
+      attempt: { attemptId: 'attempt-1', state: 'started', cause: null, code: null, signal: null, startedAt: 90, endedAt: null, lastEvent: 'child activated', message: null, resumable: null },
+    },
+  }
+  for (const value of [reached, died, timeout]) {
+    assert.deepEqual(validateJsonSchema(SCHEMAS.wait, value), [], `${value.status} must satisfy SCHEMAS.wait`)
+  }
+  assert.ok(validateJsonSchema(SCHEMAS.wait, { ...died, status: 'verdict' }).length > 0, 'an undeclared status is refused')
+})
+
+// #250: tower_inspect advertises the review projection and detailFields, the
+// advertised description names the new default inside the 300-char budget,
+// unknown projections are invalid-argument, and non-status views accept the
+// shared projection arguments without silently applying them.
+test('#250 tower_inspect advertises reviews/detailFields and rejects an unknown reviews value', async () => {
+  const inspect = ToolInputs.tower_inspect
+  assert.deepEqual(inspect.properties.reviews.enum, ['none', 'verdicts', 'full'])
+  assert.equal(inspect.properties.detailFields.type, 'array', 'detailFields is an array of detail keys')
+  assert.equal(inspect.properties.detailFields.minItems, 1)
+  assert.equal(inspect.properties.detailFields.items.minLength, 1)
+  assert.match(inspect.properties.reviews.description, /"verdicts" \(default\)/)
+  assert.match(inspect.properties.reviews.description, /"none" omits reviews but keeps reviewCount/)
+  assert.match(inspect.properties.reviews.description, /"full" returns whole review rows as before/)
+  assert.match(inspect.properties.reviews.description, /Other views and status without missionId ignore it/)
+  assert.match(inspect.properties.fields.description, /missionId detail uses detailFields/)
+  assert.match(inspect.properties.detailFields.description, /top-level keys of detail/)
+
+  const { root, repo } = makeRepo()
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  const towerExec = { agent: { id: 'tower-agent' } }
+  const call = async (name, args, exec = towerExec) => {
+    const tool = tools.get(name)
+    assert.ok(tool, `${name} is registered`)
+    const value = await tool.execute(args, exec)
+    const violations = validateJsonSchema(tool.output.schema, value)
+    assert.deepEqual(violations, [], `${name} output violates its schema: ${violations.join('; ')}`)
+    return value
+  }
+  try {
+    await call('tower_init', { repoRoot: repo })
+    await call('tower_plan', { repoRoot: repo, missions: [{ title: 'Projection schema', scope: ['src/**'] }] })
+    const description = tools.get('tower_inspect').description
+    assert.ok(description.length <= 300, `tower_inspect description is ${description.length} chars; budget is 300`)
+    assert.match(description, /reviews: none\|verdicts\|full, default verdicts/)
+    assert.match(description, /one mission \[reviews: none\|verdicts\|full, default verdicts\]/)
+
+    const rejects = (extra, pattern) =>
+      assert.rejects(
+        () => tools.get('tower_inspect').execute({ repoRoot: repo, view: 'status', missionId: 'M1', ...extra }, towerExec),
+        (error) => {
+          assert.equal(error.code, 'invalid-argument')
+          assert.match(error.message, pattern)
+          return true
+        },
+      )
+    await rejects({ reviews: 'everything' }, /reviews must be one of none, verdicts, full/)
+    await rejects({ reviews: 'FULL' }, /reviews must be one of none, verdicts, full/)
+    await rejects({ reviews: '' }, /reviews must be one of none, verdicts, full/)
+    await rejects({ detailFields: [] }, /detailFields must be a non-empty array of non-empty strings/)
+    await rejects({ detailFields: [''] }, /detailFields must be a non-empty array of non-empty strings/)
+    await rejects({ detailFields: 'mission' }, /detailFields must be a non-empty array of non-empty strings/)
+
+    // The default equals the explicit verdicts mode; full still returns the old shape.
+    const defaultDetail = await call('tower_inspect', { repoRoot: repo, view: 'status', missionId: 'M1' })
+    const verdicts = await call('tower_inspect', { repoRoot: repo, view: 'status', missionId: 'M1', reviews: 'verdicts' })
+    assert.deepEqual(defaultDetail.detail, verdicts.detail)
+    assert.deepEqual(defaultDetail.detail.reviews, [])
+    assert.equal(defaultDetail.detail.reviewCount, 0)
+    const full = await call('tower_inspect', { repoRoot: repo, view: 'status', missionId: 'M1', reviews: 'full' })
+    assert.deepEqual(full.detail.reviews, [])
+    assert.equal('reviewCount' in full.detail, false)
+
+    // Non-status views accept the same arguments and ignore them; the status
+    // dashboard also ignores them because there is no mission detail.
+    const findingsPlain = await call('tower_inspect', { repoRoot: repo, view: 'findings', missionId: 'M1' })
+    const findingsProjected = await call('tower_inspect', {
+      repoRoot: repo, view: 'findings', missionId: 'M1', reviews: 'none', detailFields: ['mission'],
+    })
+    assert.deepEqual(findingsProjected, findingsPlain, 'findings ignores reviews/detailFields')
+    assert.equal('detail' in findingsProjected, false)
+    const dashboardPlain = await call('tower_inspect', { repoRoot: repo, view: 'status' })
+    const dashboardProjected = await call('tower_inspect', {
+      repoRoot: repo, view: 'status', reviews: 'full', detailFields: ['mission'],
+    })
+    assert.deepEqual(dashboardProjected.missions, dashboardPlain.missions, 'dashboard ignores reviews/detailFields')
+    assert.equal(dashboardProjected.detail, undefined)
+    assert.equal(dashboardPlain.missions.length, 1)
   } finally {
     removeTemp(root)
   }

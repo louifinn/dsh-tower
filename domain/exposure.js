@@ -88,10 +88,10 @@ export const EXPOSURE_TABLE = Object.freeze({
   tower_finding: { off: false, idle: false, active: true },
   tower_complete: { off: false, idle: false, active: true },
   tower_review: { off: false, idle: false, active: true },
-  // active: reviewer-only whitelisted execution with recorded evidence (#202).
-  // The reviewer preset owns it; the host ladder never advertises it (it is a
-  // ROLE_TOOLS entry), and an ordinary tower session reading a mission uses
-  // tower_inspect instead.
+  // active: role-owned whitelisted execution with recorded evidence (#202,
+  // #252). The owning worker and the assigned reviewer presets mount it; the
+  // host ladder never advertises it (it is a ROLE_TOOLS entry), and an
+  // ordinary tower session reading a mission uses tower_inspect instead.
   tower_verify: { off: false, idle: false, active: true },
   // active: integration and recovery (stable across the rung: `recover` is
   // the escape hatch, never worth a cache bounce — #164 §5)
@@ -235,6 +235,10 @@ export const PRESET_ALLOWS = Object.freeze({
     'pwsh',
     'tower_mission',
     'tower_inspect',
+    // #252: the owning worker records verification receipts with the same
+    // bounded, read-only runner the reviewer uses, so its tower_complete
+    // checks cite runIds preflight can corroborate at the mission tip.
+    'tower_verify',
     'tower_send',
     'tower_inbox',
     'tower_complete',

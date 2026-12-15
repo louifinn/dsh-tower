@@ -46,7 +46,7 @@ function fail(message, code = 'invalid-argument') {
 }
 
 import { boardMarkdown } from '../domain/report.js'
-import { diff, enrichedMissionsFor, loadState, missionDetail, resolveBranchTip, status } from './read.js'
+import { diff, enrichedMissionsFor, loadState, missionDetail, missionStatus, resolveBranchTip, status } from './read.js'
 import { evaluateGate } from './gate.js'
 import { submitReview } from './review.js'
 import { teardown } from './teardown.js'
@@ -724,10 +724,10 @@ export class Tower {
     return submitReview(this, input)
   }
 
-  /** Full detail for one mission, including reviews, findings and recent activity. */
-  async missionDetail(missionId) {
-    return missionDetail(this, missionId)
-  }
+  /** Full detail for one mission; #250 options.reviews projects review bodies (default full). */
+  async missionDetail(missionId, options = {}) { return missionDetail(this, missionId, options) }
+  /** #250: single-mission status envelope; no whole-index assembly. */
+  async missionStatus(missionId) { return missionStatus(this, missionId) }
 
   /**
    * Human-readable mission board (markdown) for the current state.

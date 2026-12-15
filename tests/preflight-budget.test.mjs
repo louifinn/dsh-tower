@@ -14,6 +14,8 @@ import { PREFLIGHT_BUDGET_MS, runPreflightView } from '../tools/views/preflight.
 import { deadlineFor } from '../host/tool-deadline.js'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
+import { observeActivity } from '../host/tool-observers.js'
+import { mergeGateBlockers } from '../domain/gate.js'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -99,18 +101,27 @@ afterEach(() => {
   __testResetComponentRegistry()
 })
 
-test('#301: a catalog that never answers returns a partial result inside the budget', async () => {
+test('#301/#339: a catalog that never answers still returns the gate verdict inside the budget', async () => {
   mock.timers.enable({ apis: ['setTimeout'] })
   const startedAt = Date.now()
+  let gateInput = null
+  let activityOptions = null
+  let gateCalls = 0
   const resultPromise = runPreflightView(
     {},
     { repoRoot: '/repo', missionId: 'M1' },
     {},
     fakeDeps({
-      activity: () => new Promise(() => {}),
-      gate: async () => {
-        throw new Error('the gate must not start once the budget is gone')
+      activity: (...args) => {
+        activityOptions = args[2]
+        return new Promise(() => {})
       },
+      gate: async (input) => {
+        gateCalls += 1
+        gateInput = input
+        return gateWithBlocker
+      },
+      state: async () => stateWithDependency,
     }),
   )
   await new Promise((resolve) => setImmediate(resolve))
@@ -118,15 +129,27 @@ test('#301: a catalog that never answers returns a partial result inside the bud
   const result = await resultPromise
   const wallMs = Date.now() - startedAt
 
+  assert.equal(gateCalls, 1, 'the deterministic gate still runs after the activity read times out')
+  assert.deepEqual(activityOptions.missions, ['M1'], 'preflight scopes the catalog observation to its mission')
+  assert.deepEqual(gateInput.parentStatus, {}, 'an unobserved catalog proves no parent ok, so liveness is unknown')
   assert.equal(result.status, 'partial')
   assert.equal(result.partial, true)
-  assert.equal(result.ok, false, 'a partial result with no gate verdict is not clean')
+  assert.equal(result.ok, false, 'a partial result is not clean')
   assert.equal(result.phase, 'activity')
-  assert.deepEqual(result.blockers, [])
+  assert.equal(result.liveness, 'unproven')
+  assert.deepEqual(
+    result.blockers.map((blocker) => blocker.code),
+    ['deps-unmerged'],
+    'the deterministic blocker survives the activity timeout with its resolution',
+  )
+  assert.ok(Array.isArray(result.blockers[0].resolution) && result.blockers[0].resolution.length > 0)
+  assert.ok(result.warnings.some((warning) => warning.code === 'liveness-unproven'), 'liveness is named unproven')
+  assert.deepEqual(result.order.map((step) => step.missionId), ['M9'], 'the ordered plan is computed too')
+  assert.equal(result.cycle, null)
   assert.deepEqual(
     result.unfinished.map((entry) => entry.check),
-    ['activity', 'gate', 'state', 'plan'],
-    'the phase that timed out and every check it prevented are named',
+    ['activity'],
+    'the phase that timed out is named; gate, state and plan finished in the verdict grace',
   )
   assert.match(result.unfinished[0].reason, /did not finish inside the 60000ms preflight budget/)
   assert.match(result.hint, /plan:false/)
@@ -134,6 +157,190 @@ test('#301: a catalog that never answers returns a partial result inside the bud
   assert.equal(result.elapsedMs, PREFLIGHT_BUDGET_MS)
   assert.equal(result.deadlineMs, PREFLIGHT_BUDGET_MS)
   assert.ok(wallMs < 2000, `the test must not wait for a real 60 s timer (took ${wallMs}ms)`)
+})
+
+test('#339: an unobserved catalog turns a clean-looking mission into a real liveness blocker', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const roster = [
+    { name: 'worker-m1', missionId: 'M1', agentId: 'agent-m1', parentSessionId: 'parent-m1', state: 'active' },
+  ]
+  const resultPromise = runPreflightView(
+    {},
+    { repoRoot: '/repo', missionId: 'M1' },
+    {},
+    fakeDeps({
+      activity: () => new Promise(() => {}),
+      gate: async (input) => {
+        const blockers = mergeGateBlockers({
+          mission: { id: 'M1', kind: 'build', status: 'completed', deps: [] },
+          roster,
+          branch: 'tower/m1',
+          branchTip: 'abc123',
+          review: null,
+          config: { review: { mode: 'optional' } },
+          activity: input.activity,
+          parentStatus: input.parentStatus,
+          inactiveStates: ['retired', 'failed', 'interrupted', 'missing', 'stale', 'inactive'],
+        })
+        return {
+          ok: blockers.length === 0,
+          blockers,
+          warnings: [],
+          branchTip: 'abc123',
+          baseTip: 'def456',
+          changedFiles: [],
+          review: null,
+          mission: { id: 'M1', deps: [] },
+        }
+      },
+      state: async () => ({ missions: [{ id: 'M1', status: 'completed', kind: 'build', deps: [] }], roster }),
+    }),
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  mock.timers.tick(PREFLIGHT_BUDGET_MS)
+  const result = await resultPromise
+
+  assert.equal(result.status, 'partial')
+  assert.equal(result.liveness, 'unproven')
+  assert.ok(
+    result.blockers.some((blocker) => blocker.code === 'worker-status-unknown'),
+    'the real merge-gate liveness rule refuses an unproven stopped worker',
+  )
+  assert.equal(result.ok, false, 'the timeout never looks like a clean gate')
+  assert.ok(result.warnings.some((warning) => warning.code === 'liveness-unproven'))
+})
+
+test('#339: a partial activity observation still carries deterministic blockers and warnings', async () => {
+  const parent = 'parent-hang'
+  const gateInputs = []
+  const partialObservation = {
+    activity: {},
+    parentStatus: { [parent]: 'unavailable: observe-timeout' },
+    parentAuthoritative: { [parent]: false },
+    catalog: { [parent]: { status: 'unavailable: observe-timeout', authoritative: false, descendants: null } },
+    parents: 1,
+    timedOut: 1,
+    deadlineMs: 20000,
+    budgetMs: 30000,
+    unfinished: [{ parent, reason: 'deadline', elapsedMs: 20000 }],
+    elapsedMs: 20000,
+  }
+  const result = await runPreflightView(
+    {},
+    { repoRoot: '/repo', missionId: 'M1' },
+    {},
+    fakeDeps({
+      activity: async () => partialObservation,
+      gate: async (input) => {
+        gateInputs.push(input)
+        return {
+          ...gateWithBlocker,
+          ok: false,
+          blockers: [
+            dependencyBlocker,
+            { code: 'worker-status-unknown', detail: 'cannot prove worker-m1 is stopped: its parent catalog is unavailable' },
+          ],
+          warnings: [{ code: 'review-notes-open', missionId: 'M1', message: 'open review notes remain' }],
+        }
+      },
+      state: async () => stateWithDependency,
+    }),
+  )
+
+  assert.equal(gateInputs.length, 1, 'the gate ran on the observation that was available')
+  assert.equal(gateInputs[0].parentStatus[parent], 'unavailable: observe-timeout')
+  assert.equal(result.status, 'partial')
+  assert.equal(result.partial, true)
+  assert.equal(result.phase, 'activity')
+  assert.equal(result.liveness, 'unproven')
+  assert.deepEqual(result.blockers.map((blocker) => blocker.code), ['deps-unmerged', 'worker-status-unknown'])
+  assert.ok(result.warnings.some((warning) => warning.code === 'liveness-unproven'))
+  assert.ok(result.warnings.some((warning) => warning.code === 'review-notes-open'), 'gate warnings are kept')
+  assert.ok(result.unfinished.some((row) => row.check === 'activity' && row.parent === parent))
+  assert.ok(!result.unfinished.some((row) => row.check === 'gate'), 'the gate is not reported as skipped')
+  assert.ok(result.order.some((step) => step.missionId === 'M9'), 'the dependency is ordered before the mission')
+  assert.ok(result.order.some((step) => step.action === 'verify-worker-stopped'), 'the unknown worker has its own step')
+})
+
+/** A ctx whose catalog counts every parent it is asked about. */
+function countingCatalogCtx(read) {
+  const reads = []
+  return {
+    reads,
+    get(name) {
+      if (name !== 'subagents') return undefined
+      return {
+        listDescendants(parent) {
+          reads.push(parent)
+          return read(parent)
+        },
+      }
+    },
+  }
+}
+
+function scopedTower(roster) {
+  const gateInputs = []
+  return {
+    gateInputs,
+    async rosterView() {
+      return { revision: 1, roster, missions: [] }
+    },
+    async evaluateGate(input) {
+      gateInputs.push(input)
+      return gateWithBlocker
+    },
+    async load() {
+      return { revision: 1, roster, missions: stateWithDependency.missions, reviews: [] }
+    },
+    async archiveIndex() {
+      return { ok: true, missions: [] }
+    },
+  }
+}
+
+test('#339: preflight reads only its mission live parent catalog, never an unrelated hanging parent', async () => {
+  const roster = [
+    { name: 'worker-m1', missionId: 'M1', agentId: 'agent-m1', parentSessionId: 'parent-m1', state: 'active' },
+    { name: 'worker-m2', missionId: 'M2', agentId: 'agent-m2', parentSessionId: 'parent-hang', state: 'active' },
+  ]
+  const ctx = countingCatalogCtx((parent) => (parent === 'parent-hang' ? new Promise(() => {}) : Promise.resolve([])))
+  const tower = scopedTower(roster)
+  const started = Date.now()
+  const result = await runPreflightView(ctx, { repoRoot: '/repo', missionId: 'M1' }, {}, {
+    openTower: async () => tower,
+    observeActivity,
+  })
+
+  assert.deepEqual(ctx.reads, ['parent-m1'], 'only the parent of M1 live rows is requested')
+  assert.ok(Date.now() - started < 2000, 'the hanging parent of another mission never delays preflight')
+  assert.equal(result.status, 'complete', 'an answered empty catalog is complete evidence, not a timeout')
+  assert.equal(result.partial, undefined)
+  assert.equal(result.liveness, undefined)
+  assert.equal(tower.gateInputs[0].parentStatus['parent-m1'], 'ok')
+  assert.equal(tower.gateInputs[0].parentStatus['parent-hang'], undefined)
+  assert.deepEqual(result.blockers.map((blocker) => blocker.code), ['deps-unmerged'])
+})
+
+test('#339: a mission with no live roster rows finishes without reading any parent catalog', async () => {
+  const roster = [
+    { name: 'worker-m1', missionId: 'M1', agentId: 'agent-m1', parentSessionId: 'parent-m1', state: 'retired' },
+    { name: 'worker-m2', missionId: 'M2', agentId: 'agent-m2', parentSessionId: 'parent-hang', state: 'active' },
+  ]
+  const ctx = countingCatalogCtx(() => new Promise(() => {}))
+  const tower = scopedTower(roster)
+  const started = Date.now()
+  const result = await runPreflightView(ctx, { repoRoot: '/repo', missionId: 'M1' }, {}, {
+    openTower: async () => tower,
+    observeActivity,
+  })
+
+  assert.deepEqual(ctx.reads, [], 'no catalog is read when the mission has no live roster rows')
+  assert.ok(Date.now() - started < 2000)
+  assert.equal(result.status, 'complete')
+  assert.equal(result.partial, undefined)
+  assert.deepEqual(tower.gateInputs[0].parentStatus, {})
+  assert.deepEqual(result.blockers.map((blocker) => blocker.code), ['deps-unmerged'])
 })
 
 test('#301: a slow check that finishes keeps its verdict and names only the checks it skipped', async () => {

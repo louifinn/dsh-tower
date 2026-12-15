@@ -93,8 +93,8 @@ function makeCtx() {
 
 /**
  * A completed mission with a committed `tests/pass.test.mjs`, a slow test for
- * the timeout case, and a live reviewer session — the only actor the capability
- * table admits to tower_verify.
+ * the timeout case, and a live owning worker plus assigned reviewer — the two
+ * actors the capability table admits to tower_verify (#252).
  */
 async function makeVerificationFixture() {
   const { root, repo } = makeRepo()
@@ -172,7 +172,12 @@ async function makeVerificationFixture() {
     tools,
     call,
     towerExec,
+    worker,
+    reviewer,
+    otherWorker,
+    otherReviewer,
     workerExec,
+    otherWorkerExec,
     reviewerExec,
     missionId,
     worktree,
@@ -231,10 +236,26 @@ test('a reviewer runs the whitelist and every check records its own runId', asyn
     assert.deepEqual(mission.testRuns.map((run) => run.id), [testsCheck.runId, tscCheck.runId, shardCheck.runId])
     assert.equal(mission.testRuns[0].status, 'passed')
     assert.equal(mission.testRuns[0].ok, true)
+    // #325: the passing receipt records the runner's own per-test points and
+    // executed count, not the old hard-coded empty list.
+    assert.deepEqual(mission.testRuns[0].tests, [{ name: 'one plus one', ok: true }])
+    assert.equal(mission.testRuns[0].count, 1)
     assert.equal(mission.testRuns[1].status, 'unavailable')
     assert.equal(mission.testRuns[1].ok, false)
     assert.equal(mission.testRuns[2].status, 'failed')
     assert.equal(mission.testRuns[2].batch, 99)
+    // #252: every receipt records who produced it and the worktree tip it ran on.
+    const tip = git(fixture.worktree, ['rev-parse', 'HEAD'])
+    for (const [index, run] of mission.testRuns.entries()) {
+      assert.equal(run.by, fixture.reviewer.name, 'the reviewer is recorded as the receipt source')
+      assert.equal(run.role, 'reviewer')
+      assert.equal(run.agentId, fixture.reviewer.agentId)
+      assert.equal(run.commit, tip)
+      assert.equal(run.tip, tip)
+      assert.equal(value.checks[index].by, fixture.reviewer.name)
+      assert.equal(value.checks[index].role, 'reviewer')
+      assert.equal(value.checks[index].tip, tip)
+    }
   } finally {
     removeTemp(fixture.root)
   }
@@ -533,6 +554,10 @@ test('an assigned reviewer still verifies, and its receipt lands on its own miss
     const [receipt] = mission.testRuns
     assert.equal(receipt.id, value.checks[0].runId, 'the returned runId is the stored receipt id')
     assert.equal(receipt.status, 'passed')
+    assert.equal(receipt.by, fixture.reviewer.name, 'the receipt names the assigned reviewer')
+    assert.equal(receipt.role, 'reviewer')
+    assert.equal(receipt.commit, git(fixture.worktree, ['rev-parse', 'HEAD']))
+    assert.equal(receipt.tip, receipt.commit)
     assert.equal((await readMission(fixture.repo, fixture.otherMissionId)).testRuns.length, 0, 'the run did not land on a neighbouring mission')
 
     // The neighbour's own reviewer is confined to its own mission in exactly the
@@ -555,32 +580,231 @@ test('an assigned reviewer still verifies, and its receipt lands on its own miss
   }
 })
 
-test('the capability table admits the reviewer role only', async () => {
+test('#252: the capability table admits the owning worker and the assigned reviewer', async () => {
   const fixture = await makeVerificationFixture()
   try {
     assert.ok(PRESET_ALLOWS['tower-reviewer'].includes('tower_verify'))
-    assert.equal(PRESET_ALLOWS['tower-worker'].includes('tower_verify'), false)
+    assert.ok(PRESET_ALLOWS['tower-worker'].includes('tower_verify'), 'the owning worker shares the bounded runner')
     assert.equal(roleAllowsTool({ session: { header: { agentPreset: 'tower-reviewer' } } }, 'tower_verify'), true)
-    assert.equal(roleAllowsTool({ session: { header: { agentPreset: 'tower-worker' } } }, 'tower_verify'), false)
+    assert.equal(roleAllowsTool({ session: { header: { agentPreset: 'tower-worker' } } }, 'tower_verify'), true)
+    assert.equal(roleAllowsTool({ session: { header: { agentPreset: 'tower-survey' } } }, 'tower_verify'), false)
 
+    await assert.rejects(
+      () =>
+        fixture.call('tower_verify', { repoRoot: fixture.repo, missionId: fixture.missionId, checks: [{ kind: 'tsc' }] }, fixture.towerExec),
+      (error) => error.code === 'not-authorized' && /owning worker or its assigned reviewer/.test(error.message),
+      'an ordinary tower session is neither the owning worker nor the reviewer',
+    )
+    const mission = await readMission(fixture.repo, fixture.missionId)
+    assert.equal(mission.testRuns.length, 0, 'denied calls record nothing')
+  } finally {
+    removeTemp(fixture.root)
+  }
+})
+
+test('#325: a failing test is named in the recorded receipt and its summary, not a trailing brace', async () => {
+  const fixture = await makeVerificationFixture()
+  try {
+    fs.writeFileSync(
+      path.join(fixture.worktree, 'tests', 'fail.test.mjs'),
+      [
+        "import test from 'node:test'",
+        "import assert from 'node:assert/strict'",
+        "test('the broken expectation', () => assert.equal(1, 2))",
+        "test('the healthy control', () => assert.equal(2, 2))",
+        '',
+      ].join('\n'),
+    )
+    const value = await fixture.call(
+      'tower_verify',
+      { repoRoot: fixture.repo, missionId: fixture.missionId, checks: [{ kind: 'tests', files: ['tests/fail.test.mjs'] }] },
+      fixture.reviewerExec,
+    )
+    assert.equal(value.ok, false)
+    assert.equal(value.checks.length, 1)
+    const check = value.checks[0]
+    assert.equal(check.status, 'failed')
+    assert.equal(check.exitCode, 1)
+    assert.equal(check.summary, '1 failed: the broken expectation')
+    assert.equal(check.summary.endsWith('}'), false, 'the assertion dump brace never becomes the summary')
+
+    const mission = await readMission(fixture.repo, fixture.missionId)
+    assert.equal(mission.testRuns.length, 1)
+    const [receipt] = mission.testRuns
+    assert.equal(receipt.status, 'failed')
+    assert.equal(receipt.ok, false)
+    assert.equal(receipt.summary, check.summary)
+    assert.equal(receipt.error, check.summary)
+    assert.equal(receipt.count, 2, 'two tests really executed')
+    assert.ok(Array.isArray(receipt.tests), 'the receipt carries per-test points')
+    const failed = receipt.tests.find((entry) => entry.name === 'the broken expectation')
+    const passed = receipt.tests.find((entry) => entry.name === 'the healthy control')
+    assert.ok(failed, 'the failing test name is recorded')
+    assert.equal(failed.ok, false)
+    assert.ok(passed, 'the passing control is recorded too')
+    assert.equal(passed.ok, true)
+
+    // The recorded receipt is evidence of a failure, not a hollow pass: an
+    // inconclusive-looking empty receipt cannot be confused with this one.
+    assert.equal(receipt.tests.filter((entry) => entry.ok === false).length, 1)
+  } finally {
+    removeTemp(fixture.root)
+  }
+})
+
+test('#252: the owning worker records a verification receipt, cites it on tower_complete, and preflight clears the warning', async () => {
+  const fixture = await makeVerificationFixture()
+  try {
+    const reopen = () => fixture.call('tower_mission', { repoRoot: fixture.repo, missionId: fixture.missionId, status: 'active' })
+    // N = 1 before the worker records a receipt: the completion claims the
+    // command, but no test run at the tip corroborates it yet.
+    await reopen()
+    await fixture.call(
+      'tower_complete',
+      {
+        repoRoot: fixture.repo,
+        missionId: fixture.missionId,
+        report: 'claim before worker verification',
+        checks: [{ name: 'worker verification', command: 'node --test tests/pass.test.mjs', exitCode: 0 }],
+      },
+      fixture.workerExec,
+    )
+    const before = await fixture.call('tower_inspect', { repoRoot: fixture.repo, missionId: fixture.missionId, view: 'preflight' })
+    const beforeWarnings = before.warnings.filter((entry) => entry.code === 'checks-unverified')
+    assert.equal(beforeWarnings.length, 1, JSON.stringify(before.warnings))
+    assert.equal(beforeWarnings[0].check, 'worker verification')
+    assert.equal(beforeWarnings[0].state, 'missing')
+    const tip = before.branchTip
+    assert.match(String(tip), /^[0-9a-f]{40}$/)
+
+    await reopen()
+    const verified = await fixture.call(
+      'tower_verify',
+      { repoRoot: fixture.repo, missionId: fixture.missionId, checks: [{ kind: 'tests', files: ['tests/pass.test.mjs'] }] },
+      fixture.workerExec,
+    )
+    assert.equal(verified.ok, true, JSON.stringify(verified))
+    assert.equal(verified.by, fixture.worker.name)
+    assert.equal(verified.role, 'worker')
+    const runId = verified.checks[0].runId
+    assert.equal(runId, 'run-1')
+    assert.equal(verified.checks[0].by, fixture.worker.name)
+    assert.equal(verified.checks[0].role, 'worker')
+    assert.equal(verified.checks[0].tip, tip)
+
+    const recorded = await readMission(fixture.repo, fixture.missionId)
+    const receipt = recorded.testRuns.find((run) => run.id === runId)
+    assert.ok(receipt, 'the worker receipt is stored on its own mission')
+    assert.equal(receipt.by, fixture.worker.name)
+    assert.equal(receipt.role, 'worker')
+    assert.equal(receipt.agentId, fixture.worker.agentId)
+    assert.equal(receipt.commit, tip)
+    assert.equal(receipt.tip, tip)
+    assert.equal(receipt.ok, true)
+    assert.equal((await readMission(fixture.repo, fixture.otherMissionId)).testRuns.length, 0, 'the receipt stays on the owning mission')
+
+    await fixture.call(
+      'tower_complete',
+      {
+        repoRoot: fixture.repo,
+        missionId: fixture.missionId,
+        report: 'completed citing the owning worker receipt',
+        checks: [{ name: 'worker verification', runId }],
+      },
+      fixture.workerExec,
+    )
+    const after = await fixture.call('tower_inspect', { repoRoot: fixture.repo, missionId: fixture.missionId, view: 'preflight' })
+    assert.deepEqual(after.warnings.filter((entry) => entry.code === 'checks-unverified'), [], 'N=1 drops to zero checks-unverified warnings')
+    const row = after.checks.find((entry) => entry.name === 'worker verification')
+    assert.ok(row, JSON.stringify(after.checks))
+    assert.equal(row.state, 'passed')
+    assert.equal(row.resolution, `passed at ${tip} (worker receipt by ${fixture.worker.name})`)
+    assert.equal(row.by, fixture.worker.name)
+    assert.equal(row.role, 'worker')
+    assert.equal(row.commit, tip)
+    assert.equal(row.runId, runId)
+    assert.equal(after.branchTip, tip)
+    assert.equal(after.ok, true)
+  } finally {
+    removeTemp(fixture.root)
+  }
+})
+
+test('#252: a worker recorded on one mission cannot verify another mission', async () => {
+  const fixture = await makeVerificationFixture()
+  try {
     await assert.rejects(
       () =>
         fixture.call(
           'tower_verify',
           { repoRoot: fixture.repo, missionId: fixture.missionId, checks: [{ kind: 'tests', files: ['tests/pass.test.mjs'] }] },
-          fixture.workerExec,
+          fixture.otherWorkerExec,
         ),
-      (error) => error.code === 'not-authorized' && /assigned reviewer/.test(error.message),
-      'a worker session cannot run reviewer verification',
+      (error) =>
+        error.code === 'not-authorized' &&
+        /does not participate in mission/.test(error.message) &&
+        error.message.includes(fixture.missionId) &&
+        error.message.includes(fixture.otherMissionId),
+      'a worker bound to another mission is refused by the mission-participation guard',
     )
-    await assert.rejects(
-      () =>
-        fixture.call('tower_verify', { repoRoot: fixture.repo, missionId: fixture.missionId, checks: [{ kind: 'tsc' }] }, fixture.towerExec),
-      (error) => error.code === 'not-authorized',
-      'an ordinary tower session is not a reviewer either',
+    assert.equal((await readMission(fixture.repo, fixture.missionId)).testRuns.length, 0, 'the refused call took no receipt on the target mission')
+    assert.equal((await readMission(fixture.repo, fixture.otherMissionId)).testRuns.length, 0, 'the refused call took no receipt on the caller mission either')
+  } finally {
+    removeTemp(fixture.root)
+  }
+})
+
+test('#252: a reviewer receipt at the old tip does not satisfy a claim about the moved tip', async () => {
+  const fixture = await makeVerificationFixture()
+  try {
+    const oldTip = git(fixture.worktree, ['rev-parse', 'HEAD'])
+    const reviewed = await fixture.call(
+      'tower_verify',
+      { repoRoot: fixture.repo, missionId: fixture.missionId, checks: [{ kind: 'tests', files: ['tests/pass.test.mjs'] }] },
+      fixture.reviewerExec,
     )
-    const mission = await readMission(fixture.repo, fixture.missionId)
-    assert.equal(mission.testRuns.length, 0, 'denied calls record nothing')
+    assert.equal(reviewed.ok, true, JSON.stringify(reviewed))
+    const runId = reviewed.checks[0].runId
+    assert.equal(reviewed.checks[0].tip, oldTip)
+    assert.equal(reviewed.checks[0].by, fixture.reviewer.name)
+    assert.equal(reviewed.checks[0].role, 'reviewer')
+    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId: fixture.missionId, status: 'active' })
+    await fixture.call(
+      'tower_complete',
+      {
+        repoRoot: fixture.repo,
+        missionId: fixture.missionId,
+        report: 'completed citing the reviewer receipt at the old tip',
+        checks: [{ name: 'reviewer verification', runId }],
+      },
+      fixture.workerExec,
+    )
+    const clean = await fixture.call('tower_inspect', { repoRoot: fixture.repo, missionId: fixture.missionId, view: 'preflight' })
+    assert.deepEqual(clean.warnings.filter((entry) => entry.code === 'checks-unverified'), [])
+    const cleanRow = clean.checks.find((entry) => entry.name === 'reviewer verification')
+    assert.equal(cleanRow.state, 'passed')
+    assert.equal(cleanRow.resolution, `passed at ${oldTip} (reviewer receipt by ${fixture.reviewer.name})`)
+    assert.equal(cleanRow.commit, oldTip)
+    assert.equal(cleanRow.by, fixture.reviewer.name)
+    assert.equal(cleanRow.role, 'reviewer')
+
+    git(fixture.worktree, ['commit', '--allow-empty', '-m', 'move the tip past the reviewer receipt'])
+    const moved = await fixture.call('tower_inspect', { repoRoot: fixture.repo, missionId: fixture.missionId, view: 'preflight' })
+    assert.notEqual(moved.branchTip, oldTip)
+    const warning = moved.warnings.find((entry) => entry.code === 'checks-unverified')
+    assert.ok(warning, JSON.stringify(moved.warnings))
+    assert.equal(warning.check, 'reviewer verification')
+    assert.equal(warning.state, 'stale')
+    assert.equal(warning.resolution, `no recorded run at ${moved.branchTip}`)
+    assert.match(warning.message, new RegExp(`no recorded run at ${moved.branchTip}`))
+    assert.match(warning.message, new RegExp(oldTip))
+    assert.match(warning.message, /reviewer receipt by/)
+    const movedRow = moved.checks.find((entry) => entry.name === 'reviewer verification')
+    assert.equal(movedRow.state, 'stale', 'a moved tip is never passed')
+    assert.equal(movedRow.commit, oldTip, 'the stale row keeps the tip the receipt actually ran on')
+    assert.notEqual(movedRow.state, 'passed')
+    assert.equal(moved.ok, true, 'a stale receipt is advisory, never a blocker')
+    assert.equal(moved.blockers.some((blocker) => blocker.code === 'checks-unverified'), false)
   } finally {
     removeTemp(fixture.root)
   }

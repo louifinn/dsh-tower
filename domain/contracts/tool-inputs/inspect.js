@@ -3,6 +3,9 @@
 import { INSPECT_VIEWS, STATUS_FORMATS } from '../../vocabulary.js'
 import { Type, enumOf } from './shared.js'
 
+/** #250: how much of each review row a missionId status detail returns. */
+export const INSPECT_REVIEW_PROJECTIONS = Object.freeze(['none', 'verdicts', 'full'])
+
 export const InspectInput = Type.Object({
   view: enumOf(INSPECT_VIEWS, { description: 'View to return.' }),
   missionId: Type.Optional(Type.String({ description: 'Mission id for diff/preflight and status detail.' })),
@@ -14,7 +17,9 @@ export const InspectInput = Type.Object({
   format: Type.Optional(enumOf(STATUS_FORMATS, { description: 'Status: "markdown" returns the board.' })),
   checks: Type.Optional(Type.Boolean({ description: 'Doctor: only the check rows, without the diagnostics.' })),
   compact: Type.Optional(Type.Boolean({ description: 'Doctor: only {ok, checks}; pass rows keep {id,status}, others add detail. Status/roster with agent: only the agent identity {name,role,missionId,state} (status also mission id/status/kind).' })),
-  fields: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: 'Status: keep exactly these keys.' })),
+  fields: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: 'Status: keep exactly these keys of each missions row; missionId detail uses detailFields.' })),
+  reviews: Type.Optional(enumOf(INSPECT_REVIEW_PROJECTIONS, { description: 'Status with missionId: review projection. "verdicts" (default) returns one small verdict header per round; "none" omits reviews but keeps reviewCount; "full" returns whole review rows as before. Other views and status without missionId ignore it.' })),
+  detailFields: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: 'Status with missionId: keep exactly these top-level keys of detail after projection (e.g. ["mission","reviewCount"]); unknown keys are omitted. fields still projects only the missions rows.' })),
   sinceRevision: Type.Optional(Type.Integer({ minimum: 0, description: "Status: mission rows and the roster count only, filtered by spawn/interrupt/roster stamps after this revision (0 = all); roster rows come from the roster view's agent/tail, which ignores this. Plan/mission/complete/merge/review/worktree writes and tower_test receipts are unstamped and omitted (testRuns appear only in missionId detail)." })),
   agent: Type.Optional(Type.String({ minLength: 1, description: 'Status/roster: one roster agent, by name or agent id; with agent these views return only that agent plus bounded activity.' })),
   tail: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: 'Status/roster: with agent, the newest N activity summaries (default 5, max 50); roster without agent keeps the newest N rows.' })),
