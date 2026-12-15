@@ -143,7 +143,12 @@ export function registerVerifyTool(ctx, deps) {
             durationMs: result.durationMs,
             summary: result.summary,
             truncated: result.truncated,
-            tests: [],
+            // #325: per-test names/status parsed from the child's report; a
+            // non-test check (tsc) or a run with no parseable points records [].
+            tests: Array.isArray(result.tests) ? result.tests : [],
+            // The runner's own executed count, when it printed one. Absent when
+            // unknown (#320): an unknown count is never recorded as zero.
+            ...(Number.isInteger(result.count) ? { count: result.count } : {}),
             ...(result.files ? { files: result.files } : {}),
             ...(result.kind === 'shards' ? { batch: result.batch ?? 1 } : {}),
             ...(result.status === 'passed' ? {} : { error: result.summary }),
