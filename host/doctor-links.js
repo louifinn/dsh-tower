@@ -43,7 +43,7 @@ export async function worktreeLinkIssue(missionId, worktree) {
 }
 
 /**
- * @param {Array<{ path: string, target?: string, reason: string }>} linkIssues
+ * @param {Array<{ missionId?: string, path: string, target?: string, reason: string }>} linkIssues
  * @returns {{ id: string, status: string, detail: string, action?: string }}
  */
 export function worktreeLinksCheck(linkIssues) {
@@ -51,10 +51,13 @@ export function worktreeLinksCheck(linkIssues) {
     return { id: 'worktree-links', status: 'pass', detail: 'no dangling or unrecorded worktree links' }
   }
   const first = linkIssues[0]
+  // #284: the warning must name the mission and the stale link path, not only
+  // the path (which already carries the mission id on disk) or the target.
+  const where = (first.missionId ? `mission ${first.missionId} at ` : '') + first.path
   return {
     id: 'worktree-links',
     status: 'warn',
-    detail: `${linkIssues.length} worktree node_modules link(s) need attention: ${first.path} (${first.reason}${first.target ? `; target ${first.target}` : ''})`,
+    detail: `${linkIssues.length} worktree node_modules link(s) need attention: ${where} (${first.reason}${first.target ? `; target ${first.target}` : ''})`,
     action:
       'run the worktree teardown step to unlink a recorded link without touching its target; remove an unrecorded or replaced link by hand (delete the link, never its target)',
   }
