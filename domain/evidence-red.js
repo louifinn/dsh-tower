@@ -17,6 +17,10 @@ export const RED_TEST_FILE = /^tests\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*\.test\
 export const MAX_RED_PROOFS = 50
 /** Bounded failed-name list carried by a baseResult summary receipt. */
 export const MAX_FAILED_NAMES = 20
+/** Each recorded failing test name is bounded to 200 characters. */
+export const MAX_FAILED_NAME_CHARS = 200
+/** The recorded base-run summary is one line of at most 240 characters. */
+export const MAX_SUMMARY_CHARS = 240
 const CLAIM_TEXT_LIMIT = 120
 
 /** Advisory warning codes; neither is a blocker code. */
@@ -115,7 +119,7 @@ export function failedTestNames(tests, file) {
     if (!isPlainObject(point) || point.ok !== false) continue
     const name = textOf(point.name).replace(/\\/g, '/').replace(/^\.\//, '')
     if (!name || synthetic.has(name) || names.includes(name)) continue
-    names.push(name.slice(0, 200))
+    names.push(name.slice(0, MAX_FAILED_NAME_CHARS))
     if (names.length >= MAX_FAILED_NAMES) break
   }
   return names
@@ -162,8 +166,11 @@ export function redProofVerdict({ test, tip, base }) {
 
 /**
  * Whether a stored object has the red receipt shape: one test file, full base
- * and tip commits, a non-zero base run naming failing tests, and a passing
- * zero-exit tip run. A non-red receipt is never admissible.
+ * and tip commits, a non-zero base run naming 1..20 failing tests (each at most
+ * 200 characters, with a single-line summary of at most 240 characters), and a
+ * passing zero-exit tip run (at least one executed test when counted). The
+ * bounds are enforced here, not only by tower_verify, so a stored or tampered
+ * receipt outside them is never admissible.
  * @param {unknown} receipt
  * @returns {boolean}
  */
@@ -176,9 +183,9 @@ export function isRedProofReceipt(receipt) {
   const base = r.baseResult
   const tip = r.tipResult
   if (!Number.isInteger(base.exitCode) || base.exitCode === 0) return false
-  if (!Array.isArray(base.failed) || base.failed.length === 0) return false
-  if (!base.failed.every((name) => typeof name === 'string' && name.trim().length > 0)) return false
-  if (typeof base.summary !== 'string') return false
+  if (!Array.isArray(base.failed) || base.failed.length === 0 || base.failed.length > MAX_FAILED_NAMES) return false
+  if (!base.failed.every((name) => typeof name === 'string' && name.trim().length > 0 && name.length <= MAX_FAILED_NAME_CHARS)) return false
+  if (typeof base.summary !== 'string' || base.summary.length > MAX_SUMMARY_CHARS || /[\r\n]/.test(base.summary)) return false
   if (!Number.isInteger(tip.exitCode) || tip.exitCode !== 0) return false
   if (tip.passed !== true) return false
   if (tip.count !== undefined && (!Number.isInteger(tip.count) || tip.count < 1)) return false

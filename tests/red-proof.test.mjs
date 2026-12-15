@@ -264,6 +264,13 @@ test('#342 admissibility binds mission, base, tip and the red shape; tampering i
 
   const notRed = receipt({ baseResult: { exitCode: 0, summary: '1 passed', failed: [] } })
   assert.equal(isRedProofReceipt(notRed), false)
+  const atBounds = receipt({ baseResult: { exitCode: 1, summary: 'x'.repeat(240), failed: Array.from({ length: 20 }, () => 'x'.repeat(200)) } })
+  assert.equal(isRedProofReceipt(atBounds), true, 'the guards accept exactly 20 names of 200 chars and a 240-char summary')
+  assert.equal(isRedProofReceipt(receipt({ baseResult: { ...receipt().baseResult, failed: Array.from({ length: 21 }, (_, index) => 'fails ' + index) } })), false, 'more than 20 failed names is outside the receipt shape')
+  assert.equal(isRedProofReceipt(receipt({ baseResult: { ...receipt().baseResult, failed: ['x'.repeat(201)] } })), false, 'a failed name over 200 characters is outside the receipt shape')
+  assert.equal(isRedProofReceipt(receipt({ baseResult: { ...receipt().baseResult, summary: 'x'.repeat(241) } })), false, 'a summary over 240 characters is outside the receipt shape')
+  assert.equal(isRedProofReceipt(receipt({ baseResult: { ...receipt().baseResult, summary: 'line one\nline two' } })), false, 'a multi-line summary is outside the receipt shape')
+  assert.equal(isRedProofReceipt(receipt({ tipResult: { exitCode: 0, passed: true, count: 0 } })), false, 'a recorded count below one is not green')
   assert.equal(redProofAdmissibility(notRed, mission, TIP).state, 'not-red')
 
   const wrongBase = receipt({ baseCommit: OTHER_BASE })
@@ -667,6 +674,114 @@ test('#342 a red check is bounded by its timeout and a timed-out proof records n
     assert.equal(mission.testRuns[0].kind, 'red')
     assert.equal(mission.testRuns[0].ok, false)
     assert.deepEqual(redTemps(), beforeTemps, 'a timed-out proof leaves no temporary checkout')
+  } finally {
+    removeTemp(fixture.root)
+  }
+})
+
+// F285-1: an invalid redProofId must be refused before completion-time test
+// discovery runs or any state write happens. With tests.admission "complete"
+// and a worktree tower.testDiscovery command, the unfixed tool ran discovery
+// (recording a testRuns receipt) before tower.complete validated the citation.
+test('#342 an invalid redProofId is refused before completion-time discovery runs or writes state', async () => {
+  const fixture = await makeRedFixture({ withOther: true })
+  try {
+    // Completion-time discovery is configured in the repository config, and a
+    // passing TAP command in the worktree package.json would leave a marker
+    // file and a testRuns receipt behind if it ever ran.
+    const configDir = path.join(fixture.repo, '.git', 'dsh-tower')
+    fs.mkdirSync(configDir, { recursive: true })
+    fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ tests: { admission: 'complete' } }))
+    const markerName = 'discovery-ran.txt'
+    const marker = path.join(fixture.worktree, markerName)
+    // A standalone script avoids shell quoting; PowerShell needs its call
+    // operator to run a quoted executable path (same pattern as cancellation).
+    const probeScript = 'discovery-probe.mjs'
+    const probeCommand = process.platform === 'win32'
+      ? `& "${process.execPath}" ${probeScript}`
+      : `"${process.execPath}" ${probeScript}`
+    fs.writeFileSync(
+      path.join(fixture.worktree, probeScript),
+      "import fs from 'node:fs'\nfs.writeFileSync('" + markerName + "', 'ran')\nconsole.log('ok 1 - discovery ran')\nconsole.log('1..1')\n",
+    )
+    fs.writeFileSync(
+      path.join(fixture.worktree, 'package.json'),
+      JSON.stringify({
+        name: 'red-proof-fixture',
+        version: '1.0.0',
+        tower: {
+          testDiscovery: {
+            version: 1,
+            commands: [{ id: 'admission-smoke', command: probeCommand, format: 'node-tap' }],
+          },
+        },
+      }),
+    )
+    git(fixture.worktree, ['add', 'package.json', probeScript])
+    git(fixture.worktree, ['commit', '-m', 'configure completion-time test discovery'])
+    const tipWithDiscovery = git(fixture.worktree, ['rev-parse', 'HEAD'])
+
+    // A real foreign-mission receipt: the other mission proves its own test red.
+    const foreign = await fixture.call(
+      'tower_verify',
+      { repoRoot: fixture.repo, missionId: fixture.otherMissionId, checks: [{ kind: 'red', files: ['tests/m2.test.mjs'] }] },
+      fixture.other.workerExec,
+    )
+    assert.equal(foreign.ok, true, JSON.stringify(foreign))
+    assert.equal(foreign.checks[0].redProofId, 'red-1')
+
+    // An own-mission receipt that is stored but does not record a red run (base
+    // exited 0): the citation must be refused as inadmissible.
+    const stateFile = (await Tower.open(fixture.repo)).paths.state
+    const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    const ownMission = raw.missions.find((entry) => entry.id === fixture.missionId)
+    ownMission.redProofs = [{
+      id: 'red-7',
+      missionId: fixture.missionId,
+      test: 'tests/add.test.mjs',
+      baseCommit: fixture.baseCommit,
+      tipCommit: tipWithDiscovery,
+      baseResult: { exitCode: 0, summary: '1 passed', failed: [] },
+      tipResult: { exitCode: 0, passed: true, count: 1 },
+      at: Date.now(),
+      by: fixture.worker.name,
+      role: 'worker',
+      agentId: fixture.worker.agentId,
+    }]
+    fs.writeFileSync(stateFile, JSON.stringify(raw))
+
+    const before = await (await Tower.open(fixture.repo)).load()
+    const beforeMission = before.missions.find((entry) => entry.id === fixture.missionId)
+    const runsBefore = (beforeMission.testRuns ?? []).length
+    const reportBefore = JSON.stringify(beforeMission.completionReport ?? null)
+    assert.equal(fs.existsSync(marker), false, 'no discovery marker exists before the call')
+
+    const complete = (checks) => fixture.call(
+      'tower_complete',
+      { repoRoot: fixture.repo, missionId: fixture.missionId, report: 'invalid red-proof citation', checks },
+      fixture.workerExec,
+    )
+    const cases = [
+      { label: 'empty', id: '   ', pattern: /redProofId must be a non-empty string/ },
+      { label: 'unknown', id: 'red-99', pattern: /redProofId "red-99" is not a recorded red-proof receipt/ },
+      { label: 'foreign', id: 'red-1', pattern: new RegExp('redProofId "red-1" belongs to mission ' + fixture.otherMissionId + ', not ' + fixture.missionId) },
+      { label: 'inadmissible', id: 'red-7', pattern: /redProofId "red-7" is not admissible: receipt red-7 does not record a red run/ },
+    ]
+    for (const entry of cases) {
+      await assert.rejects(
+        () => complete([{ name: 'regression ' + entry.label, redProofId: entry.id }]),
+        (error) => error.code === 'invalid-argument' && entry.pattern.test(error.message),
+        entry.label + ' redProofId is refused with invalid-argument',
+      )
+      assert.equal(fs.existsSync(marker), false, entry.label + ': completion-time discovery did not run')
+      const after = await (await Tower.open(fixture.repo)).load()
+      const afterMission = after.missions.find((item) => item.id === fixture.missionId)
+      assert.equal(after.revision, before.revision, entry.label + ': rejected citation leaves the state revision unchanged')
+      assert.equal((afterMission.testRuns ?? []).length, runsBefore, entry.label + ': rejected citation records no testRuns receipt')
+      assert.equal(afterMission.status, 'active', entry.label + ': the mission stays active')
+      assert.equal(JSON.stringify(afterMission.completionReport ?? null), reportBefore, entry.label + ': no completion report is written')
+      assert.deepEqual(afterMission.redProofs.map((item) => item.id), ['red-7'], entry.label + ': no red-proof receipt is added')
+    }
   } finally {
     removeTemp(fixture.root)
   }

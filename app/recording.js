@@ -170,7 +170,7 @@ export async function recordRedProof(tower, input = {}) {
       tipCommit,
       baseResult: {
         exitCode: Number.isInteger(base.exitCode) ? base.exitCode : null,
-        summary: typeof base.summary === 'string' ? base.summary.slice(0, 400) : '',
+        summary: typeof base.summary === 'string' ? base.summary.replace(/[\r\n]+/g, ' ').slice(0, 240) : '',
         failed: Array.isArray(base.failed) ? base.failed.filter((/** @type {unknown} */ name) => typeof name === 'string' && name.trim()).map((/** @type {string} */ name) => name.slice(0, 200)).slice(0, 20) : [],
       },
       tipResult: {
