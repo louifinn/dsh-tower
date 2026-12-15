@@ -4,6 +4,7 @@ import { TowerToolError, classifyError } from '../../domain/errors.js'
 import { SCHEMA_VERSION } from '../../domain/mission.js'
 import { inspectStateVersion } from '../../domain/state.js'
 import { StatusInput } from '../../domain/contracts/tool-inputs/index.js'
+import { INSPECT_REVIEW_PROJECTIONS } from '../../domain/contracts/tool-inputs/inspect.js'
 import {
   PARENT_STATUS_OK,
   ROSTER_ACTIVITY,
@@ -67,6 +68,19 @@ function withExecution(mission, tasksById) {
   }
 }
 
+/**
+ * #250: `detailFields` selects top-level keys of the missionId detail after all
+ * enrichment (turns, attempts, execution, projected reviews). Unknown keys are
+ * omitted just like `fields`, so a caller may ask for a superset; `fields`
+ * itself keeps projecting only the `missions` rows.
+ * @param {any} detail
+ * @param {unknown} detailFields
+ * @returns {any}
+ */
+function projectDetailFields(detail, detailFields) {
+  if (!detail || typeof detail !== 'object' || !Array.isArray(detailFields) || detailFields.length === 0) return detail
+  return projectFields([detail], detailFields)[0]
+}
 /** @param {any} state @returns {Map<string, any[]>} */
 function tasksByMission(state) {
   return new Map((state?.missions ?? []).map((mission) => [mission.id, mission.tasks]))
@@ -359,9 +373,16 @@ export async function runStatusView(ctx, args, exec, deps) {
         ...spawnQueueView(tower.root),
       }
       if (args.missionId) {
+        // #250: the mission detail defaults to the bounded verdict projection;
+        // `full` returns the complete review rows as before, `none` omits them
+        // while keeping reviewCount. The single-mission status path enriches
+        // only this mission and never assembles the whole mission index; it
+        // still reads the compact archive index so the reply keeps the
+        // historical numeric archivedMissions and archive view (#250/R342).
+        const reviews = INSPECT_REVIEW_PROJECTIONS.includes(args.reviews) ? args.reviews : 'verdicts'
         const [status, detail] = await Promise.all([
-          tower.status({ missionIds: [args.missionId] }),
-          tower.missionDetail(args.missionId),
+          tower.missionStatus(args.missionId),
+          tower.missionDetail(args.missionId, { reviews }),
         ])
         const filtered = status.missions.filter((mission) => mission.id === args.missionId)
         // #210: one bounded worktree read per mission per call — the mission row
@@ -430,7 +451,7 @@ export async function runStatusView(ctx, args, exec, deps) {
           ...status,
           missions: projectFields(missions, args.fields),
           missionId: args.missionId,
-          detail: enrichedDetail,
+          detail: projectDetailFields(enrichedDetail, args.detailFields),
           boardPath,
           mode,
           spawn,

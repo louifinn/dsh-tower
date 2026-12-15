@@ -209,7 +209,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 - `off` — Tower mode off: `tower_mode` only, **846 B / 1 tool**.
 - `idle` — mode on, no state for the repository: adds `tower_init`,
   **2,842 B / 2 tools**.
-- `active` — mode on, state exists: the default host-admitted set, **31,643 B /
+- `active` — mode on, state exists: the default host-admitted set, **32,366 B /
   15 tools** (the 18 default registered tools minus the #163 role-owned
   `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role
   session never sees).
@@ -218,7 +218,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 <!-- tower-surface-sync:start surface-budget-build -->
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**42,501 B / 23 tools**, and that figure is a build-surface statement, never a
+**43,224 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 <!-- tower-surface-sync:end surface-budget-build -->
 
@@ -231,8 +231,8 @@ arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
 is the contract, and a role is admitted by both conditions when it also owns a
 role-gated tool. Measured over the tower tools each preset advertises:
-`preset:worker` **20,588 B / 7 tools**, `preset:reviewer` **10,853 B / 6**,
-`preset:survey` and `preset:survey-sandbox` **17,529 B / 5** each (the
+`preset:worker` **21,311 B / 7 tools**, `preset:reviewer` **11,576 B / 6**,
+`preset:survey` and `preset:survey-sandbox` **18,252 B / 5** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
 `host/tool-profiles.js` re-exports for the role predicates and the preset
@@ -303,7 +303,7 @@ needs one that names an existing ADR under `docs/adr/` (`profile-bytes-growth`).
 `tests/exposure.test.mjs` also enforces that every registered tool has a phase
 row ("no implicit all"), that every legal mission transition's driving tool is
 exposed to the profile that owns it, and that the host ladder stays on the
-default host-admitted surface (15 tools / 31,643 B) rather than the 23-tool build
+default host-admitted surface (15 tools / 32,366 B) rather than the 23-tool build
 surface (review R103).
 <!-- tower-surface-sync:end surface-budget-exposure-gate -->
 
@@ -582,8 +582,8 @@ scan. `docs:check` additionally checks the README tool-count headings;
 <!-- tower-surface-sync:start surface-budget-scanned-spelling -->
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`42,501 B`, `26,836 input bytes`,
-`8,903 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
+separator, then `B`, `input bytes` or `bytes` (`43,224 B`, `27,519 input bytes`,
+`9,586 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /
 `advertised N` / `advertising N`; those verbs are read as a

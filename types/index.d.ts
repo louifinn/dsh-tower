@@ -529,6 +529,32 @@ export interface ReviewVerdictWaitSummary {
   at: number | null
 }
 
+/**
+ * #250: how much of each review row `tower_inspect` status with `missionId`
+ * returns. `verdicts` (the tool default) keeps one ReviewVerdictHeader per
+ * round, `none` keeps only `reviewCount`, and `full` returns the complete
+ * stored review rows as before.
+ */
+export type ReviewProjection = 'none' | 'verdicts' | 'full'
+
+/**
+ * #250: the bounded per-round verdict header a `verdicts` mission detail
+ * returns. It is the same shape as a reached verdict wait: no notes, findings
+ * or decision prose.
+ */
+export type ReviewVerdictHeader = ReviewVerdictWaitSummary
+
+/**
+ * #250: `tower_inspect` status with `missionId`: `detailFields` selects
+ * top-level keys of the detail after projection, while `fields` keeps
+ * projecting only the `missions` rows. `reviews` is accepted on every view and
+ * ignored outside status detail.
+ */
+export interface InspectMissionDetailProjection {
+  fields?: string[]
+  detailFields?: string[]
+  reviews?: ReviewProjection
+}
 /** #300: the bounded reviewer row a verdict-wait receipt names. */
 export interface WaitReviewerSummary {
   name: string | null

@@ -2,7 +2,8 @@
 import { TowerToolError } from '../domain/errors.js'
 import { isReviewerRole } from '../domain/roles.js'
 import { assertActionSupported } from '../domain/shapes/index.js'
-import { diffView, missionDetailView, statusView } from '../domain/read/views.js'
+import { diffView, missionDetailView, reviewSummary, statusView } from '../domain/read/views.js'
+import { INSPECT_REVIEW_PROJECTIONS } from '../domain/contracts/tool-inputs/inspect.js'
 import { latestReviewForMission, missionsToEnrich } from '../domain/read/enrichedMissions.js'
 import { archiveView, archivedSummary } from './archive.js'
 import { enrichedMissions as enrichMissions } from './enrichedMissions.js'
@@ -11,6 +12,43 @@ import { resolveLegacySurveyRead } from './sharedCheckout.js'
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
+}
+
+/**
+ * #250: resolve the review projection of a mission detail. `full` is the
+ * historical shape and stays the default for direct missionDetail callers; the
+ * tower_inspect status view passes its own `verdicts` default explicitly.
+ * @param {unknown} [value]
+ * @returns {'none' | 'verdicts' | 'full'}
+ */
+export function reviewProjection(value = 'full') {
+  if (INSPECT_REVIEW_PROJECTIONS.includes(/** @type {any} */ (value))) {
+    return /** @type {'none' | 'verdicts' | 'full'} */ (value)
+  }
+  throw new TowerToolError('invalid-argument', `reviews must be one of ${INSPECT_REVIEW_PROJECTIONS.join(', ')}`)
+}
+
+/**
+ * #250: project the review bodies of one mission detail. `full` returns the
+ * exact previous array; `verdicts` keeps only the small verdict header of each
+ * review row (the same bounded shape tower_wait's verdict receipt names) and
+ * `none` keeps no review entries at all. Both bounded modes carry reviewCount,
+ * the number of linked review rows loaded into the detail window (the newest
+ * up to ten), not necessarily every round ever recorded; it lets a caller still
+ * see how many reviews the reply covers. `full` is untouched (no reviewCount)
+ * so the old reply is preserved byte-for-byte modulo key order.
+ * @param {any} detail
+ * @param {'none' | 'verdicts' | 'full'} mode
+ * @returns {any}
+ */
+function projectReviewDetail(detail, mode) {
+  if (!detail || typeof detail !== 'object' || mode === 'full') return detail
+  const reviews = Array.isArray(detail.reviews) ? detail.reviews : []
+  return {
+    ...detail,
+    reviews: mode === 'none' ? [] : reviews.map((review) => reviewSummary(review)),
+    reviewCount: reviews.length,
+  }
 }
 
 // #240: one state load per read-only tool call. Every view in a tower_inspect
@@ -194,11 +232,12 @@ async function reviewerBinding(tower, state, mission, actor) {
  * state.json with it. An unreadable archive is a diagnostic, never a throw:
  * `tower_status` must keep rendering the hot state.
  */
-export async function missionDetail(tower, missionId) {
+export async function missionDetail(tower, missionId, options = {}) {
+  const reviews = reviewProjection(options.reviews)
   const state = await tower.load()
   const mission = state.missions.find((entry) => entry.id === missionId)
   const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 200)
-  if (mission) return missionDetailView({ state, mission, activity })
+  if (mission) return projectReviewDetail(missionDetailView({ state, mission, activity }), reviews)
 
   const archived = await tower.archivedMission(missionId)
   if (archived.ok && archived.entry) {
@@ -208,33 +247,83 @@ export async function missionDetail(tower, missionId) {
     for (const finding of [...(entry.findings ?? []), ...hotFindings]) {
       if (finding && typeof finding.id === 'string') byId.set(finding.id, finding)
     }
-    return {
-      ...missionDetailView({
-        state: /** @type {any} */ ({ reviews: entry.reviews ?? [], findings: [...byId.values()] }),
-        mission: /** @type {any} */ (entry.mission),
-        activity,
-      }),
-      archived: true,
-      archivedAt: entry.archivedAt,
-      archivedYear: entry.archivedYear,
-      branch: entry.branch ?? null,
-    }
+    return projectReviewDetail(
+      {
+        ...missionDetailView({
+          state: /** @type {any} */ ({ reviews: entry.reviews ?? [], findings: [...byId.values()] }),
+          mission: /** @type {any} */ (entry.mission),
+          activity,
+        }),
+        archived: true,
+        archivedAt: entry.archivedAt,
+        archivedYear: entry.archivedYear,
+        branch: entry.branch ?? null,
+      },
+      reviews,
+    )
   }
   if (archived.unreadable) {
-    return {
-      archived: true,
-      archivedAt: null,
-      branch: null,
-      mission: null,
-      reviews: [],
-      findings: [],
-      activity: [],
-      error: archived.error ?? `tower archive is unreadable; mission ${missionId} cannot be loaded`,
-    }
+    return projectReviewDetail(
+      {
+        archived: true,
+        archivedAt: null,
+        branch: null,
+        mission: null,
+        reviews: [],
+        findings: [],
+        activity: [],
+        error: archived.error ?? `tower archive is unreadable; mission ${missionId} cannot be loaded`,
+      },
+      reviews,
+    )
   }
   return fail(`unknown mission "${missionId}"`, 'mission-not-found')
 }
 
+/**
+ * #250/R342: the single-mission status path behind tower_inspect's missionId
+ * branch. It returns the same status envelope as status({ missionIds: [id] })
+ * — counts, activity tail, git lock, HEAD view, the top-level numeric
+ * `archivedMissions`/`archive` view from the compact archive index, and the
+ * enriched row for the requested mission — while enriching only that one
+ * mission and never calling the whole-index status() path or building,
+ * modifying or writing the archive index. The compact archive index is read
+ * once for every missionId call: a hot (active) mission is deduped exactly like
+ * status()'s activeIds filter, so its `missions` array holds only the requested
+ * enriched row and no archived summary rows; a non-hot/archived mission gets
+ * its `archivedSummary(entry)` row when the index is readable. An unreadable
+ * archive yields `archivedMissions: null` and `archive.unreadable: true` with
+ * the same diagnostic as status().
+ */
+export async function missionStatus(tower, missionId) {
+  const state = await tower.load()
+  const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 12)
+  const gitLock = tower.deps.store.gitLockView(await tower.deps.store.readGitLock(tower.paths))
+  // The compact archive/index.json summary is one small read, exactly what
+  // status() already does for the historical envelope; it is never rebuilt or
+  // modified here. Unrelated mission rows are not enriched.
+  const index = await tower.archiveIndex()
+  const missions = await tower.enrichedMissions(state, [missionId])
+  const { head, headDetached } = await tower.currentHeadView()
+  const hot = state.missions.some((mission) => mission.id === missionId)
+  if (!hot && index.ok) {
+    const entry = index.missions.find((candidate) => candidate.id === missionId)
+    if (entry) missions.push(archivedSummary(entry))
+  }
+  return statusView({
+    state,
+    statePath: tower.paths.state,
+    activity,
+    unreadTower: tower.unreadFor(state, 'tower').length,
+    config: tower.config,
+    missions,
+    archivedMissions: index.ok ? index.missions.length : null,
+    archive: archiveView(index),
+    gitLock,
+    head,
+    headDetached,
+  })
+}
 export async function status(tower, input = {}) {
   const state = await tower.load()
   const activity = await tower.deps.store.readActivityTail(tower.paths.activity, 12)
