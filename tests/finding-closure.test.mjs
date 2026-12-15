@@ -323,7 +323,13 @@ test('#343 a failed merge leaves declared findings open and writes no closure', 
     // intent is recorded: nothing is merged and nothing may close.
     const hookDir = path.join(root, 'hooks');
     fs.mkdirSync(hookDir, { recursive: true });
-    fs.writeFileSync(path.join(hookDir, 'pre-merge-commit'), '#!/bin/sh\necho refused by test hook >&2\nexit 1\n');
+    const hook = path.join(hookDir, 'pre-merge-commit');
+    fs.writeFileSync(hook, '#!/bin/sh\necho refused by test hook >&2\nexit 1\n');
+    try {
+      fs.chmodSync(hook, 0o755);
+    } catch {
+      // Windows has no executable bit; Git for Windows still runs shell hooks.
+    }
     git(repo, ['config', 'core.hooksPath', hookDir.replace(/\\/g, '/')]);
     const merged = await call(tools, 'tower_merge', { repoRoot: repo, missionId });
     assert.equal(merged.ok, false, JSON.stringify(merged));
