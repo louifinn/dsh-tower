@@ -1,0 +1,431 @@
+// Verification for #284: recorded worktree dependency links (#218/F100).
+//
+// The shipped design is opt-in: spawn.nodeModules defaults to "none" and
+// "link" creates <worktree>/node_modules as a junction to the baseline
+// checkout's node_modules, recorded as worktree.nodeModulesLink. These tests
+// pin the issue's acceptance criteria end to end (real spawn, real junction,
+// real teardown/doctor), plus the retry path that reuses a recorded link.
+//
+// Run with: node --test tests/worktree-links.test.mjs
+import test, { afterEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { removeTemp } from './helpers/cleanup.mjs'
+
+import { registerTowerTools } from '../host/tool-registry.js'
+import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
+import { Tower } from '../host/tower.js'
+
+const ORIGINAL_DSH_HOME = process.env.DSH_HOME
+
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+}
+
+function makeRepo(prefix = 'dsh-tower-links-') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const repo = path.join(root, 'repo')
+  const home = path.join(root, 'home')
+  fs.mkdirSync(repo)
+  fs.mkdirSync(home)
+  process.env.DSH_HOME = home
+  git(repo, ['init'])
+  git(repo, ['config', 'user.email', 'tower@test'])
+  git(repo, ['config', 'user.name', 'Tower Test'])
+  git(repo, ['config', 'core.autocrlf', 'false'])
+  fs.writeFileSync(path.join(repo, 'README.md'), 'seed\n')
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-m', 'seed'])
+  return { root, repo, home }
+}
+
+function writeRepoConfig(repo, value) {
+  const file = path.join(repo, '.git', 'dsh-tower', 'config.json')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, JSON.stringify(value))
+}
+
+function makeCtx() {
+  __testResetComponentRegistry()
+  registerComponent('tower-board')
+  const tools = new Map()
+  const activations = []
+  let childSeq = 0
+  let failNextActivation = false
+  const subagents = {
+    list: () => ['spawn'],
+    startActivation: async (input) => {
+      if (failNextActivation) {
+        failNextActivation = false
+        throw new Error('activation channel closed')
+      }
+      childSeq += 1
+      const childId = 'child-' + childSeq
+      activations.push({ ...input, childId })
+      return {
+        childId,
+        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }], diagnostic: null }),
+      }
+    },
+    sendMessage: async () => {},
+    listDescendants: async () => [],
+    interrupt: () => {},
+  }
+  const agentPresets = { list: async () => [{ id: 'tower-worker' }, { id: 'tower-reviewer' }] }
+  const ctx = {
+    effect(fn) {
+      const dispose = fn()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    get(name) {
+      if (name === 'subagents') return subagents
+      if (name === 'agentPresets') return agentPresets
+      return undefined
+    },
+    emit() {},
+    tools: {
+      register: (definition) => (tools.set(definition.name, definition), () => {}),
+      guard: () => () => {},
+      restrict() {},
+    },
+    systemPrompt: { section() {} },
+    inject(_deps, callback) {
+      callback(ctx)
+    },
+  }
+  registerTowerTools(ctx)
+  return { ctx, tools, activations, failNextActivation: () => { failNextActivation = true } }
+}
+
+async function call(tools, name, args) {
+  const tool = tools.get(name)
+  assert.ok(tool, name + ' is registered')
+  return tool.execute(args, { agent: { id: 'tower-agent' } })
+}
+
+function seedDependencies(dir) {
+  const target = path.join(dir, 'node_modules')
+  fs.mkdirSync(target, { recursive: true })
+  fs.writeFileSync(path.join(target, 'sentinel.txt'), 'keep\n')
+  return target
+}
+
+function makeJunction(target, linkPath) {
+  if (process.platform === 'win32') fs.symlinkSync(target, linkPath, 'junction')
+  else fs.symlinkSync(target, linkPath, 'dir')
+}
+
+// Never recurse through a junction in cleanup: remove only the link itself.
+function unlinkJunction(linkPath) {
+  if (!linkPath) return
+  let info = null
+  try {
+    info = fs.lstatSync(linkPath)
+  } catch {
+    return
+  }
+  if (!info.isSymbolicLink()) return
+  if (process.platform === 'win32') {
+    const result = spawnSync('cmd.exe', ['/d', '/c', 'rmdir', linkPath], { encoding: 'utf8', windowsHide: true })
+    if (result.status !== 0) {
+      throw new Error('could not remove junction ' + linkPath + ': ' + String(result.stderr || result.stdout || ''))
+    }
+    return
+  }
+  fs.unlinkSync(linkPath)
+}
+
+function editState(tower, mutate) {
+  const state = JSON.parse(fs.readFileSync(tower.paths.state, 'utf8'))
+  mutate(state)
+  state.revision += 1
+  state.updatedAt = Date.now()
+  fs.writeFileSync(tower.paths.state, JSON.stringify(state, null, 2) + '\n')
+}
+
+/** Mark a really spawned mission merged and clear its finished roster rows, as a merge leaves it. */
+function markMerged(tower, missionId) {
+  editState(tower, (state) => {
+    const record = state.missions.find((entry) => entry.id === missionId)
+    record.status = 'merged'
+    record.mergedCommit = 'a'.repeat(40)
+    record.mergedAt = Date.now()
+    record.updatedAt = record.mergedAt
+    state.roster = []
+  })
+}
+
+afterEach(() => {
+  __testResetComponentRegistry()
+  if (ORIGINAL_DSH_HOME === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = ORIGINAL_DSH_HOME
+})
+
+test('#284 AC1/AC3: an opted-in spawn link resolves dependencies, and one teardown removes the link and worktree while the target sentinel survives', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const harness = makeCtx()
+  const { tools, activations } = harness
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Linked worktree', scope: ['README.md'] }] })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+
+    assert.equal(activations.length, 1, 'the linked worktree is handed to the worker')
+    linkPath = path.join(report.worktree.path, 'node_modules')
+    assert.deepEqual(report.nodeModulesLink, { target, path: linkPath, createdAt: report.nodeModulesLink.createdAt })
+    assert.equal(typeof report.nodeModulesLink.createdAt, 'number')
+
+    const tower = await Tower.open(repo)
+    const spawned = await tower.load()
+    const mission = spawned.missions.find((entry) => entry.id === 'M1')
+    assert.deepEqual(mission.worktree.nodeModulesLink, { target, path: linkPath, createdAt: report.nodeModulesLink.createdAt })
+    const row = spawned.roster.find((entry) => entry.name === 'worker-m1')
+    assert.deepEqual(row.nodeModulesLink, mission.worktree.nodeModulesLink, 'the roster row records the same link')
+
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'node_modules is a link, not a copied directory')
+    assert.equal(fs.realpathSync.native(linkPath), fs.realpathSync.native(target))
+    assert.equal(fs.readFileSync(path.join(linkPath, 'sentinel.txt'), 'utf8'), 'keep\n', 'the baseline dependency target resolves inside the worktree')
+
+    markMerged(tower, 'M1')
+    const torn = await call(tools, 'tower_teardown', { repoRoot: repo, force: true, full: true })
+
+    assert.deepEqual(torn.removed, ['M1'], 'one teardown call removes the linked worktree')
+    const decision = torn.decisions.find((entry) => entry.missionId === 'M1')
+    assert.equal(decision.action, 'removed')
+    assert.deepEqual(decision.nodeModulesLink, { action: 'removed', path: linkPath, target })
+    assert.equal(fs.existsSync(linkPath), false, 'the recorded link was removed')
+    assert.equal(fs.existsSync(report.worktree.path), false, 'the worktree directory was removed')
+    assert.equal(fs.readFileSync(path.join(target, 'sentinel.txt'), 'utf8'), 'keep\n', 'the link target and its sentinel survive removal')
+
+    const after = await tower.load()
+    assert.equal(typeof after.missions.find((entry) => entry.id === 'M1').worktreeRemovedAt, 'number')
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    assert.equal(doctor.checks.find((entry) => entry.id === 'worktree-links').status, 'pass')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#284 AC2: a hand-made node_modules junction is refused by an opted-in spawn and kept by teardown, never followed', async () => {
+  const { root, repo } = makeRepo()
+  const baseline = seedDependencies(repo)
+  const foreign = seedDependencies(root)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools, activations } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Hand-made link', scope: ['README.md'] }] })
+    const tower = await Tower.open(repo)
+    const provisioned = await tower.provision({ missionId: 'M1', worktreeRoot })
+    linkPath = path.join(provisioned.worktree.path, 'node_modules')
+    makeJunction(foreign, linkPath)
+
+    await assert.rejects(
+      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true }),
+      (error) => {
+        assert.equal(error.code, 'invalid-argument')
+        assert.match(error.message, /already exists and is not the link this repository recorded/)
+        assert.match(error.message, /delete the link, not its target/)
+        return true
+      },
+    )
+    assert.equal(activations.length, 0, 'the occupied path blocks spawn before any child starts')
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the hand-made junction is kept')
+    assert.equal(fs.realpathSync.native(linkPath), fs.realpathSync.native(foreign), 'it still points where its maker pointed it')
+    assert.equal(fs.readFileSync(path.join(linkPath, 'sentinel.txt'), 'utf8'), 'keep\n')
+    assert.equal(fs.readFileSync(path.join(foreign, 'sentinel.txt'), 'utf8'), 'keep\n', 'the hand-made link target survives the refused spawn')
+    assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n')
+
+    const refused = await tower.load()
+    assert.deepEqual(refused.roster ?? [], [], 'the refused spawn records no reservation')
+    const mission = refused.missions.find((entry) => entry.id === 'M1')
+    assert.equal(mission.worktree.nodeModulesLink, undefined, 'the hand-made link is never adopted as a recorded link')
+
+    markMerged(tower, 'M1')
+    const torn = await call(tools, 'tower_teardown', { repoRoot: repo, force: true, full: true })
+
+    assert.deepEqual(torn.removed, [], 'the checkout holding an unrecorded link is not removed')
+    const decision = torn.decisions.find((entry) => entry.missionId === 'M1')
+    assert.equal(decision.action, 'keep')
+    assert.match(decision.reason, /unrecorded link or junction kept in place; teardown never follows or deletes a link it did not create/)
+    assert.equal(fs.existsSync(provisioned.worktree.path), true, 'the checkout is kept')
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the hand-made junction is still there')
+    assert.equal(fs.readFileSync(path.join(foreign, 'sentinel.txt'), 'utf8'), 'keep\n', 'its target sentinel survives teardown')
+    assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n')
+    const kept = await tower.load()
+    assert.equal(kept.missions.find((entry) => entry.id === 'M1').worktreeRemovedAt, undefined)
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#284 AC2: a dangling hand-made junction is refused as an occupied path, not overwritten or followed', async () => {
+  const { root, repo } = makeRepo()
+  seedDependencies(repo)
+  const foreign = seedDependencies(root)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools, activations } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Dangling hand-made link', scope: ['README.md'] }] })
+    const tower = await Tower.open(repo)
+    const provisioned = await tower.provision({ missionId: 'M1', worktreeRoot })
+    linkPath = path.join(provisioned.worktree.path, 'node_modules')
+    makeJunction(foreign, linkPath)
+    fs.rmSync(foreign, { recursive: true, force: true })
+    assert.equal(fs.existsSync(linkPath), false, 'a path-following existence check cannot see a dangling junction')
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'lstat still sees the dangling junction')
+
+    await assert.rejects(
+      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true }),
+      (error) => {
+        assert.equal(error.code, 'invalid-argument')
+        assert.match(error.message, /already exists and is not the link this repository recorded/)
+        return true
+      },
+    )
+    assert.equal(activations.length, 0)
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the dangling hand-made junction is kept, not overwritten')
+    const state = await tower.load()
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink, undefined)
+    assert.deepEqual(state.roster ?? [], [])
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#284 AC4: doctor warns naming the mission and stale path when a recorded link target vanished', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Dangling recorded link', scope: ['README.md'] }] })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    linkPath = path.join(report.worktree.path, 'node_modules')
+
+    const healthy = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    assert.equal(healthy.checks.find((entry) => entry.id === 'worktree-links').status, 'pass', 'a recorded link with its target present is clean')
+
+    // The baseline install is removed out of band; the recorded junction dangles.
+    fs.rmSync(target, { recursive: true, force: true })
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the dangling junction remains on disk')
+
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const dangling = doctor.checks.find((entry) => entry.id === 'worktree-links')
+    assert.equal(dangling.status, 'warn')
+    assert.match(dangling.detail, /\bmission M1\b/, 'the warning names the mission, not only its checkout path')
+    assert.ok(dangling.detail.includes(linkPath), 'the warning names the stale link path')
+    assert.ok(dangling.detail.includes(target), 'the warning names the vanished target')
+    assert.match(dangling.detail, /dangling/)
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'doctor reports the dangling link without removing or following it')
+    const state = await (await Tower.open(repo)).load()
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink.target, target)
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#284 retry: a recorded link that vanished is recreated instead of reported as still linked', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const harness = makeCtx()
+  const { tools } = harness
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Retry missing link', scope: ['README.md'] }] })
+    harness.failNextActivation()
+    await assert.rejects(
+      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot }),
+      /activation channel closed/,
+    )
+    const tower = await Tower.open(repo)
+    const recorded = (await tower.load()).missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink
+    linkPath = recorded.path
+    assert.equal(recorded.target, target)
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true)
+
+    unlinkJunction(linkPath)
+    assert.equal(fs.existsSync(linkPath), false, 'the recorded link was removed outside Tower')
+
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    assert.equal(report.nodeModulesLink.target, target)
+    assert.equal(report.nodeModulesLink.path, linkPath)
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the retry recreates the vanished link')
+    assert.equal(fs.readFileSync(path.join(linkPath, 'sentinel.txt'), 'utf8'), 'keep\n', 'dependencies resolve again through the recreated link')
+    const after = await tower.load()
+    assert.equal(after.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink.path, linkPath)
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    assert.equal(doctor.checks.find((entry) => entry.id === 'worktree-links').status, 'pass')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#284 retry: a recorded path now holding a hand-made link to another target is refused and kept', async () => {
+  const { root, repo } = makeRepo()
+  const baseline = seedDependencies(repo)
+  const foreign = seedDependencies(root)
+  fs.writeFileSync(path.join(foreign, 'sentinel.txt'), 'foreign\n')
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const harness = makeCtx()
+  const { tools } = harness
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Retry replaced link', scope: ['README.md'] }] })
+    harness.failNextActivation()
+    await assert.rejects(
+      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot }),
+      /activation channel closed/,
+    )
+    const tower = await Tower.open(repo)
+    const recorded = (await tower.load()).missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink
+    linkPath = recorded.path
+    unlinkJunction(linkPath)
+    makeJunction(foreign, linkPath)
+
+    await assert.rejects(
+      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true }),
+      (error) => {
+        assert.equal(error.code, 'invalid-argument')
+        assert.match(error.message, /already exists and is not the link this repository recorded/)
+        return true
+      },
+    )
+    assert.equal(harness.activations.length, 0, 'a hand-made replacement is not handed to a child as Tower\'s recorded link')
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the hand-made replacement is kept')
+    assert.equal(fs.realpathSync.native(linkPath), fs.realpathSync.native(foreign))
+    assert.equal(fs.readFileSync(path.join(linkPath, 'sentinel.txt'), 'utf8'), 'foreign\n')
+    assert.equal(fs.readFileSync(path.join(foreign, 'sentinel.txt'), 'utf8'), 'foreign\n', 'the hand-made target survives')
+    assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n')
+    const state = await tower.load()
+    assert.equal(state.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink.target, baseline, 'the old record is not rewritten to adopt the replacement')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
