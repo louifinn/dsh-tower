@@ -118,10 +118,10 @@ window.__ModuleLoader__.load({
         whiteSpace: 'nowrap',
       },
       rowError: { color: 'var(--dsw-alias-state-error-primary)' },
-      // A non-interactive status stays a plain label (dot + text): the hint,
-      // the summary and the mode chip share the native pill geometry and never
-      // render a border, a fill or a hover treatment.
-      hint: Object.assign({}, dockPill, { userSelect: 'none' }),
+      // #256: the hint, summary and mode chip are now native button pills. The
+      // resting look stays the #197 StatsPills geometry (no border, no fill);
+      // hover, expanded and focus states live in the injected dock-pill sheet.
+      hint: dockPill,
       dock: dockPill,
       dockTool: { color: 'var(--dsw-alias-label-secondary)', flex: 'none' },
       dockText: {
@@ -168,9 +168,21 @@ window.__ModuleLoader__.load({
         textOverflow: 'ellipsis',
         whiteSpace: 'nowrap',
       },
-      modeChip: Object.assign({}, dockPill, { userSelect: 'none' }),
+      modeChip: dockPill,
       modeChipLabel: { color: 'var(--dsw-alias-label-primary)' },
       modeChipOn: { color: 'var(--dsw-alias-state-success-primary)' },
+      // #256: the PlanChip-style glyph slot. Rest is the #197 tone dot; hover or
+      // keyboard focus swaps it for the action glyph through the injected sheet.
+      modeGlyph: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none', width: '6px', height: '14px' },
+      modeGlyphAction: { alignItems: 'center', justifyContent: 'center', width: '14px', margin: '0 -4px', fontSize: '14px', lineHeight: '1', color: 'currentColor' },
+      // Native Toast action text: click-through banner, only the action takes
+      // the pointer; hover/focus states are in the injected sheet.
+      stripAction: { pointerEvents: 'auto', display: 'inline', padding: 0, border: 0, background: 'none', color: 'var(--dsw-alias-toast-action)', font: 'inherit', cursor: 'pointer', marginInline: '3px', whiteSpace: 'nowrap' },
+      // The Tower details dialog body reuses the native stat-dialog detail grid
+      // inside the primitives Modal chrome (title, close, focus return are native).
+      dialogDetails: { display: 'grid', gridTemplateColumns: 'minmax(76px, auto) minmax(0, 1fr)', gap: '6px 16px', margin: 0, color: 'var(--dsw-alias-label-tertiary)' },
+      dialogTerm: { minWidth: 0, margin: 0 },
+      dialogValue: { minWidth: 0, margin: 0, color: 'var(--dsw-alias-label-secondary)', textAlign: 'right', overflowWrap: 'anywhere' },
     }
     function dotStyle(tone) {
       return {
@@ -233,9 +245,37 @@ window.__ModuleLoader__.load({
       '@media (hover: hover){' + TOOL_CARD_FILE + ':hover{color:var(--dsw-alias-label-primary);text-decoration:underline}}',
       TOOL_CARD_FILE + ':focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));outline-offset:3px}',
     ].join('\n')
+    // #256: interactive states cannot live in inline styles. The dock pill
+    // buttons copy the native StatsPills `button.pill` hover/expanded fills and
+    // the PlanChip focus ring + hover/focus glyph swap; the toast action text and
+    // the dialog's copy button use the native toast-action/focus tokens. Scoped
+    // by the data attributes the rendered controls already carry.
+    const PILL_CSS_ID = 'dsh-tower-ui/dock-pill.css'
+    const PILL_SELECTOR = '[data-tower-ui="dock-hint"],[data-tower-ui="dock"],[data-tower-ui="dock-mode"]'
+    const PILL_HOVER = '[data-tower-ui="dock-hint"]:hover,[data-tower-ui="dock"]:hover'
+    const PILL_OPEN = '[data-tower-ui="dock"][aria-expanded="true"]'
+    const PILL_FOCUS = 'outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));outline-offset:2px'
+    const TOAST_ACTIONS = '[data-tower-ui="status-strip"] [data-tower-action]'
+    const ACTION_SELECTORS = TOAST_ACTIONS + ',[data-tower-dialog-action]'
+    const PILL_CSS = [
+      PILL_SELECTOR + '{cursor:pointer}',
+      '@media (hover: hover){' + PILL_HOVER + '{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}',
+      PILL_OPEN + '{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
+      '@media (hover: hover){[data-tower-ui="dock-mode"]:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-tertiary),var(--dsw-alias-state-business-primary) 6%);color:var(--dsw-alias-label-secondary)}}',
+      PILL_SELECTOR + ':focus-visible{' + PILL_FOCUS + '}',
+      '[data-tower-ui="dock-mode"] [data-tower-glyph="active"]{display:none}',
+      '[data-tower-ui="dock-mode"]:focus-visible [data-tower-glyph="rest"]{display:none}',
+      '[data-tower-ui="dock-mode"]:focus-visible [data-tower-glyph="active"]{display:inline-flex}',
+      '@media (hover: hover){[data-tower-ui="dock-mode"]:hover [data-tower-glyph="rest"]{display:none}}',
+      '@media (hover: hover){[data-tower-ui="dock-mode"]:hover [data-tower-glyph="active"]{display:inline-flex}}',
+      TOAST_ACTIONS + '{cursor:pointer}',
+      '@media (hover: hover){' + TOAST_ACTIONS + ':hover{opacity:.8}}',
+      ACTION_SELECTORS + ':focus-visible{' + PILL_FOCUS + ';border-radius:var(--dsw-radius-sm)}',
+    ].join('\n')
     injectStyle(STRIP_CSS_ID, STRIP_CSS)
     injectStyle(TOOL_CARD_CSS_ID, TOOL_CARD_CSS)
+    injectStyle(PILL_CSS_ID, PILL_CSS)
 
-    return { TONE, ST, dotStyle, STRIP_CLASS, STRIP_CSS, STRIP_CSS_ID, TOOL_CARD_CSS, TOOL_CARD_CSS_ID }
+    return { TONE, ST, dotStyle, STRIP_CLASS, STRIP_CSS, STRIP_CSS_ID, TOOL_CARD_CSS, TOOL_CARD_CSS_ID, PILL_CSS, PILL_CSS_ID }
   },
 })

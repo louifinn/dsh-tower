@@ -170,6 +170,75 @@ legacy prose keeps its first-line warn row. `client.cards.js` is exactly at
 the per-file cap, so the next change to the card models is again a deliberate
 budget decision (split or compaction), as the #195 amendment anticipated.
 
+## Amendment 2026-12-15 (#256): native interaction shapes for the dock, mode chip and status strip
+
+**Context.** #256 turns the three composer-adjacent surfaces and the overlay
+strip from inert `div`/UA-`title` labels into real controls: the dock hint and
+latest summary get the primitives `Tooltip` (top side, body portal, 200 ms
+delay, `openOnClick` pin for the hint, `onlyWhenClipped` reading for the
+summary); the summary is a `DialogPill`-shaped `<button>` with
+`aria-haspopup="dialog"` / `aria-expanded` opening a portaled native
+`primitives.Modal` details dialog with a working Copy summary action and focus
+return to the trigger; the mode chip / unknown state are `PlanChip`-shaped
+buttons with hover/focus tints, focus ring and a rest-dot -> action-glyph swap
+whose honest action copies `/tower off` (or `/tower`) because the Web bundle
+still has no Client RPC for the Host stance; the overlay toast gets native
+Toast-shaped Copy and Dismiss actions; a shared clipboard helper prefers the
+native `primitives.writeClipboard`. The interactive pseudo-states live in a
+third injected stylesheet, `dsh-tower-ui/dock-pill.css` (hover, expanded,
+`:focus-visible`, glyph swap, action hover/focus); the inline `ST` table keeps
+only the resting #197 geometry/tokens and static dialog-grid declarations.
+
+**Decision.** The 2,420 ceiling moves to 2,600. The measured logic total is
+**2,547** lines: `client.cards.js` 400, `client.denied.js` 204,
+`client.dock.js` 380, `client.helpers.js` 336, `client.js` 344,
+`client.mode.js` 281, `client.overlay.js` 87, `client.styles.js` 282,
+`client.toolview.js` 230, `index.js` 3 — 53 lines (~2.1%) of headroom, the same
+feature-sized margin the #195 amendment used. To keep every file under the
+unchanged 400-line cap, the mode snapshot persistence and tooltip formatting
+moved from `client.dock.js` to `client.mode.js` (behaviour unchanged), and the
+clipboard fallback lives in `client.helpers.js`. The 1,782 floor, the
+400-line per-file cap, the nine-chunk list and the data exclusion are
+unchanged; no new shipped file or chunk was added (the pack manifest stays at
+392 files, the manifest file itself untouched). The catalogue grows from 168 to
+**180** key pairs (12 #256 interaction strings in both `en` and `zh`; 229
+lines), still inside the 133-key floor, 260-key ceiling, 240-character value cap
+(longest value remains 162) and no-executable-construct guard. The existing
+`scripts/check-components.mjs` command allowlist is unchanged: new command
+copy interpolates `{command}` in code instead of adding literal `/tower`
+strings, so no gate outside this mission's scope had to change.
+
+**Consequences.** The logic ratchet still binds: 53 lines remain before the next
+deliberate budget decision, and `client.cards.js` stays exactly at its 400-line
+cap while `client.dock.js` has 20 lines before the per-file cap. The interaction
+layer is testable as shipped output: 60 tests pass, including stateful-hook
+interaction tests for keyboard-reachable buttons, Tooltip props, dialog
+open/close, copy action, toast copy/dismiss and focus return, plus 15 new
+mutated-chunk negative proofs (17 new; removing each click handler, `aria-haspopup`/
+`aria-expanded`, Tooltip portal/openOnClick, copy publish, dismiss, localized
+toast branch, hover fill, focus-ring offset or glyph-swap rule reddens the named
+assertion; seven existing style proofs remain). The native `DialogPill` is an
+internal `StatsPills` component and its body portal needs `react-dom`; neither
+is a static-table word the entry may require, so the dialog uses the native
+`primitives.Modal` portal and the resting pill stays #197-exact. The overlay
+keeps its #196 geometry/motion and native Toast action shape rather than
+swapping to `primitives.Toast`, which would replace the pinned toast tokens and
+role with a body-portaled `role="alert"`. Live browser verification was not
+run from the offline worktree; the native contracts were read from the
+installed bundles' sources (`StatsPills.tsx/.module.css`, `stat-dialog.ts/
+.module.css`, `PlanModeControl.tsx/.module.css`, primitives `Tooltip.tsx`,
+`Modal.tsx`, `Button.tsx`, `Toast.tsx/.module.css`, `clipboard.ts`).
+
+**Rejected alternatives.** Keeping the UA `title` labels or a non-interactive
+chip (the issue's bug); faking the mode exit through `inputActions.submit()`
+(would clobber the composer draft) or adding a Host RPC here (explicit
+non-goal); requiring `react-dom` to copy `DialogPill`'s portal verbatim (not a
+declared module-table word); adding a new interaction chunk or helper file (the
+nine-chunk list and pack manifest are pinned); raising the 400-line cap or
+excluding the interaction CSS/helpers from the ratchet (relaxes #71 for every
+file); deleting comments to squeeze 145 feature lines under 2,420 (hides the
+cost of a required native affordance).
+
 ## Consequences
 
 - A new user-facing string no longer has to pay for itself by deleting code or
