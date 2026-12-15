@@ -28,9 +28,10 @@ import {
   readCompatibility,
   resolveHostVersion,
 } from '../host/compatibility.js'
-import { writeJsonAtomic, lockHoldsPath, stateCommitLockPath } from '../adapters/store.js'
+import { writeJsonAtomic, lockHoldsPath, stateCommitLockPath, withCallContext, withLock } from '../adapters/store.js'
 import { createStorePort } from '../adapters/store-fs.js'
 import { FOREIGN_CAPABILITIES, foreignCapabilityStatus, orphanWorktreeCheck } from '../host/doctor-acceptance.js'
+import { attributeLockHolds } from '../host/doctor-locks.js'
 import { createDefaultDeps } from '../adapters/default.js'
 import { validateState } from '../domain/state.js'
 import { workspaceLockPath } from '../adapters/workspaceLock.js'
@@ -2194,6 +2195,9 @@ test('doctor reports a healthy rotated lock-hold log without warning (#224)', as
     assert.equal(row.status, 'pass')
     assert.match(row.detail, /1 state sample\(s\): p50 8ms, p95 8ms/)
     assert.match(row.detail, /sampled last \d+ of \d+ B live/)
+    // #303: an old sample without op/phase stays unlabelled, never misattributed.
+    assert.match(row.detail, /; p95 8ms is unlabelled \(legacy or unknown holder: no operation was recorded\)/)
+    assert.doesNotMatch(row.detail, /held by/)
     assert.equal(row.action, undefined)
   } finally {
     removeTemp(root)
@@ -2370,6 +2374,167 @@ test('#287 doctor: dead-attempts warns only without a replacement and mission mo
     doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
     check = doctor.checks.find((entry) => entry.id === 'dead-attempts')
     assert.equal(check.status, 'pass')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #303: the lock-hold samples carry ms but no operation. These tests pin the
+// deterministic attribution rule and its honest refusals; the doctor row keeps
+// the existing p50/p95 numbers and the raw bounded sample accounting.
+test('#303: a dominant operation holding the p95 worst case is named with its phase and sample count', () => {
+  const rows = [
+    ...Array.from({ length: 18 }, () => ({ ms: 5, op: 'tower_status', phase: 'state' })),
+    { ms: 900, op: 'tower_teardown', phase: 'mutate' },
+    { ms: 800, op: 'tower_teardown', phase: 'mutate' },
+    // Git holds are not state-lock samples and must not move p50/p95 or attribution.
+    { ms: 99999, op: 'tower_merge', phase: 'merge', kind: 'git' },
+  ]
+  const summary = attributeLockHolds(rows)
+  assert.equal(summary.count, 20)
+  assert.equal(summary.p50, 5)
+  assert.equal(summary.p95, 900)
+  assert.equal(summary.attribution, 'p95 900ms held by tower_teardown (mutate) across 2 samples')
+  // The p95 tail is every sample at or above 900 ms: only that one hold here.
+  assert.deepEqual(summary.holder, { op: 'tower_teardown', phase: 'mutate', samples: 2, tailSamples: 1, tailSize: 1 })
+})
+
+test('#303: p95 attribution uses the p95 tail, so fast-caller jitter does not dilute a dominant slow operation', () => {
+  const rows = [
+    ...Array.from({ length: 40 }, (_, index) => ({ ms: 1 + (index % 17), op: 'tower_status', phase: 'state' })),
+    ...Array.from({ length: 5 }, () => ({ ms: 500, op: 'tower_teardown', phase: 'mutate' })),
+  ]
+  const summary = attributeLockHolds(rows)
+  assert.equal(summary.count, 45)
+  assert.equal(summary.p95, 500)
+  assert.equal(summary.attribution, 'p95 500ms held by tower_teardown (mutate) across 5 samples')
+})
+
+test('#303: p95 attribution reports when no single operation dominates the p95 tail', () => {
+  // The p95 value (200 ms) is held only by tower_a, but four tower_b holds are
+  // worse, so tower_a owns only 1/5 of the p95 tail: no single operation dominates.
+  const minority = [
+    ...Array.from({ length: 95 }, () => ({ ms: 5, op: 'tower_status', phase: 'state' })),
+    { ms: 200, op: 'tower_a', phase: 'slow' },
+    ...Array.from({ length: 4 }, () => ({ ms: 500, op: 'tower_b', phase: 'slow' })),
+  ]
+  const split = attributeLockHolds(minority)
+  assert.equal(split.p50, 5)
+  assert.equal(split.p95, 200)
+  assert.equal(split.holder, null)
+  assert.equal(split.attribution, 'no single operation dominates')
+
+  // Two operations tie at the p95 latency itself: never pick one arbitrarily.
+  const tied = [
+    ...Array.from({ length: 18 }, () => ({ ms: 5, op: 'tower_status', phase: 'state' })),
+    { ms: 900, op: 'tower_a', phase: 'slow' },
+    { ms: 900, op: 'tower_b', phase: 'mutate' },
+  ]
+  const tie = attributeLockHolds(tied)
+  assert.equal(tie.p95, 900)
+  assert.equal(tie.holder, null)
+  assert.equal(tie.attribution, 'no single operation dominates')
+})
+
+test('#303: legacy or unknown p95 holds are reported as unlabelled, never misattributed', () => {
+  const legacyP95 = [
+    ...Array.from({ length: 19 }, () => ({ ms: 5, op: 'tower_status', phase: 'state' })),
+    { at: 1, ms: 900, pid: 1, phase: 'state-lock' },
+  ]
+  const legacy = attributeLockHolds(legacyP95)
+  assert.equal(legacy.p50, 5)
+  assert.equal(legacy.p95, 900)
+  assert.equal(legacy.holder, null)
+  assert.match(legacy.attribution, /^p95 900ms is unlabelled \(legacy or unknown holder: no operation was recorded\)$/)
+  assert.doesNotMatch(legacy.attribution, /tower_status|held by/)
+
+  // A new writer outside any tool frame records the honest 'unknown': it is
+  // also unlabelled, never turned into an operation name.
+  const unknown = attributeLockHolds([
+    ...Array.from({ length: 19 }, () => ({ ms: 5, op: 'tower_status', phase: 'state' })),
+    { ms: 900, op: 'unknown', phase: 'state' },
+  ])
+  assert.equal(unknown.holder, null)
+  assert.match(unknown.attribution, /unlabelled/)
+
+  // Legacy and labelled samples tied at p95: not enough to name the labelled one.
+  const mixedTie = attributeLockHolds([
+    ...Array.from({ length: 18 }, () => ({ ms: 5, op: 'tower_status', phase: 'state' })),
+    { ms: 900, op: 'tower_teardown', phase: 'mutate' },
+    { ms: 900, pid: 1, phase: 'state-lock' },
+  ])
+  assert.equal(mixedTie.holder, null)
+  assert.equal(mixedTie.attribution, 'no single operation dominates')
+})
+
+test('#303: doctor attributes the p95 state-lock hold to the slower of two real withLock callers', async () => {
+  const { root, repo } = seedRepo()
+  const { tools } = makeCtx()
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo }, OWNER)
+    const tower = await Tower.open(repo)
+    // Start from an empty telemetry file: tower_init's own holds are not part of
+    // this controlled fixture.
+    fs.rmSync(lockHoldsPath(tower.paths), { force: true })
+    const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    // 52 fast holds plus 8 slow holds: n=60 and the p95 order statistic is the
+    // 6th-slowest hold, which can only come from the slow caller (>=80 ms vs a
+    // few ms for the fast caller). Same lock, same repo, real withLock releases.
+    for (let index = 0; index < 52; index += 1) {
+      await withCallContext({ tool: 'tower_status' }, () => withLock(tower.paths, async () => index))
+    }
+    for (let index = 0; index < 8; index += 1) {
+      await withCallContext({ tool: 'tower_teardown' }, () =>
+        withLock(
+          tower.paths,
+          async () => {
+            await delay(80)
+            return index
+          },
+          { phase: 'mutate' },
+        ))
+    }
+
+    const samples = fs
+      .readFileSync(lockHoldsPath(tower.paths), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    const stateSamples = samples.filter((hold) => hold.kind !== 'git')
+    assert.equal(stateSamples.length, 60, 'every withLock release wrote one state-lock sample')
+    for (const hold of stateSamples) {
+      assert.equal(typeof hold.at, 'number')
+      assert.equal(hold.pid, process.pid)
+      assert.ok(Number.isFinite(hold.ms) && hold.ms >= 0)
+      assert.equal(typeof hold.op, 'string')
+      assert.ok(hold.op.length > 0, 'every state sample names its operation')
+      assert.equal(typeof hold.phase, 'string')
+      assert.ok(hold.phase.length > 0, 'every state sample names its phase')
+    }
+    const fast = stateSamples.filter((hold) => hold.op === 'tower_status')
+    const slow = stateSamples.filter((hold) => hold.op === 'tower_teardown')
+    assert.equal(fast.length, 52)
+    assert.equal(slow.length, 8)
+    assert.ok(fast.every((hold) => hold.phase === 'state'))
+    assert.ok(slow.every((hold) => hold.phase === 'mutate'))
+    const slowestFast = Math.max(...fast.map((hold) => hold.ms))
+    const fastestSlow = Math.min(...slow.map((hold) => hold.ms))
+    assert.ok(fastestSlow > slowestFast, `slow holds (min ${fastestSlow}ms) must outlast fast holds (max ${slowestFast}ms)`)
+
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const row = doctor.checks.find((entry) => entry.id === 'lock-holds')
+    assert.equal(row.status, 'pass')
+    assert.match(row.detail, /^60 state sample\(s\): p50 \d+ms, p95 \d+ms in sampled last \d+ of \d+ B live/)
+    const attributed = row.detail.match(/; p95 (\d+)ms held by ([\w-]+) \(([\w-]+)\) across (\d+) samples/)
+    assert.ok(attributed, `doctor must attribute p95, got: ${row.detail}`)
+    assert.equal(attributed[2], 'tower_teardown')
+    assert.equal(attributed[3], 'mutate')
+    assert.equal(attributed[4], '8')
+    assert.ok(Number(attributed[1]) >= fastestSlow, 'reported p95 must be a slow caller\'s hold')
+    assert.doesNotMatch(row.detail, /held by tower_status/)
+    assert.doesNotMatch(row.detail, /no single operation dominates/)
+    // The raw samples stay readable on disk for drill-down.
+    assert.equal(samples.length, stateSamples.length)
   } finally {
     removeTemp(root)
   }

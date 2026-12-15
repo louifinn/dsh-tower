@@ -218,6 +218,7 @@ host/compatibility.js
 host/config.js
 host/doctor-acceptance.js
 host/doctor-links.js
+host/doctor-locks.js
 host/doctor.js
 host/exposure.js
 host/hmr.js

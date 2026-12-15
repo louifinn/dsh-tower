@@ -111,6 +111,26 @@ takeover 会 fail closed，而不会把不可读的模式存储误判为属主�
 因此“被持有”是 `warn` 而不是失败；持有者的阶段与时长让卡住的控制塔可被诊断。`tower_inspect` 的 `view: "status"` 视图 返回同一个
 `gitLock` 对象。
 
+`lock-holds` 检查读取 `dsh-tower/lock-holds.jsonl` 最新的有界采样窗口（在采样的 64 KiB 尾部内最多
+200 条 state 锁持有记录，跨轮转分段从新到旧读取），并报告
+`N state sample(s): p50 <ms>, p95 <ms> in sampled last ...`。锁释放时写出的每条持有记录都包含
+`at`、`ms`、`pid`、`op` 与 `phase`：`op` 是持有该锁的操作（调用方显式的 tool 选项，否则取环境
+tool 帧，两者都没有时如实记为 `unknown`）；state 锁的 `phase` 取调用方的 phase 选项，缺省为
+`state`。git 互斥锁的持有记录同样带有 `op`，并保留原有的 `kind`、`phase`、`budgetMs` 与
+`waitedMs` 字段，但不计入 state 锁的百分位。
+
+当 p95 可以归因时，该行会点名持有 p95 最坏情况的操作，例如
+`; p95 22463ms held by tower_teardown (mutate) across 12 samples`。归因规则是确定性的：p95 尾部
+是采样中所有延迟大于或等于 p95 的 state 锁持有记录；延迟恰好等于 p95 的每条记录必须带有同一个
+操作标签，并且该操作必须拥有 p95 尾部中至少一半的记录。句中的计数是该操作在采样窗口内全部
+state 锁持有记录数；括号中的 phase 取自 p95 那条记录。若没有操作同时满足这两个条件，该行改写
+`; no single operation dominates`。归因功能之前写出的旧记录没有 `op`（或为 `unknown`），doctor
+绝不猜测：若 p95 记录全部没有标签，该行写
+`p95 <ms> is unlabelled (legacy or unknown holder: no operation was recorded)`；带标签与不带标签
+的记录在 p95 处打平则写 no single operation dominates。原始 JSONL 记录除新增的 `op`/`phase`
+字段外保持不变，仍可直接读取以进一步排查。原有告警仍适用：轮转被禁用、活动日志超过上限的两倍，
+或 p95 超过 1000 ms。
+
 `board` 报告 `MISSIONS.md` 位置（`docs.boardLocation`）以及 `tower-board` 组件行是否挂载。该行关闭时
 检查为 `warn`，说明看板不会被写出（已有看板会变陈旧）并指出该行名；所有状态工具与门禁仍然工作。
 
