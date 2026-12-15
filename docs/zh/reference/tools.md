@@ -25,8 +25,8 @@ checkout，因此 worker 不会把 Tower 状态或看板写进自己的 mission 
 角色会话，`tower_verify`（#202、#252）属于该 mission 的属主 worker 与获派 reviewer（#163 Phase 5）。
 从控制塔会话强行调用会得到可执行的 `not-authorized` 提示（指出
 `tower_spawn({role:"worker"})` 或 `tower_spawn({role:"reviewer"})` 入口），
-而不是 unknown tool。实测 profile：tower 15 个工具 / 27,519 B 输入 schema，worker 7 / 18,982 B，
-reviewer 6 / 9,586 B；基线记录在 `docs/reference/surface-budget.md`。
+而不是 unknown tool。实测 profile：tower 15 个工具 / 27,885 B 输入 schema，worker 7 / 20,312 B，
+reviewer 6 / 10,188 B；基线记录在 `docs/reference/surface-budget.md`。
 
 ## 按 agent 的暴露掩码（0.3.x，ADR 0016）
 
@@ -96,7 +96,7 @@ DSH 0.3.x 的 `ctx.tools.register` 只接收工具本身，静默丢弃第二个
 ## 验证白名单（#202、#252）
 
 reviewer preset 没有 shell，而没有白名单的 worker 只能记录自己声明的 discovery 命令，因此检查原本
-只能复述文字。`tower_verify` 给该 mission 的属主 worker 与获派 reviewer 三件可在 mission worktree
+只能复述文字。`tower_verify` 给该 mission 的属主 worker 与获派 reviewer 四件可在 mission worktree
 中执行的只读检查——没有命令字符串、没有 shell，也没有任意参数列表：
 
 | `kind` | 执行内容 | 参数 |
@@ -104,10 +104,12 @@ reviewer preset 没有 shell，而没有白名单的 worker 只能记录自己�
 | `tests` | `node --test <files>` | `files`：1–30 个仓库相对的 `tests/*.test.mjs` 路径；绝对路径、`..` 段和 shell 文本都会在执行前被拒绝 |
 | `tsc` | 用 worktree 自己的 `typescript` 运行 `--noEmit` | 无 |
 | `shards` | 对默认 25 文件分片计划的某一批运行 `node --test` | `batch`：1 起的批次号（默认 1）；它不会跑完整套件 |
+| `red` | #342：把 `node --test <单个文件>` 跑两遍——先在 mission worktree 的末端跑，再在一个干净的、以 detached 方式临时检出的 mission 基线提交里跑，并把末端版本的该测试文件覆盖进去 | `files`：恰好一个仓库相对的 `tests/*.test.mjs` 路径；没有 `batch`、没有命令、没有 shell。两次运行共享该检查的 `timeoutMs` 截止时间与取消信号；临时检出总会被清理 |
 
 ```
 tower_verify({missionId:"M7", checks:[
   {kind:"tests", files:["tests/verify.test.mjs"]},
+  {kind:"red", files:["tests/regression.test.mjs"]},
   {kind:"tsc"},
 ], timeoutMs:120000})
 ```
@@ -115,7 +117,7 @@ tower_verify({missionId:"M7", checks:[
 每个检查依次在 mission worktree 中运行，并以各自的 `runId` 与来源记录进 `mission.testRuns`。结果行是
 `{check, kind, command, status, exitCode, durationMs, summary, truncated, runId, by, role, tip}`
 （记录到来源时包含 `by`、`role` 与 `tip`），顶层结果也带 `by` 与 `role`；`status` 为
-`passed`、`failed`、`inconclusive`、`timeout`、`error` 或 `unavailable`。test 类检查只有在 runner
+`passed`、`failed`、`inconclusive`、`timeout`、`error` 或 `unavailable`，而 `red` 检查的测试若在基线也通过则为 `not-red`。`red` 检查还携带 `redProofId`（记录了回执时）与 `redProof`（结果以及两次运行的详情，无论是否记录回执）。test 类检查只有在 runner
 自己的汇总报告至少执行了一个测试时才是 `passed`。以 `0` 退出却一个测试都没执行，记为 `inconclusive`
 （#279）；以 `0` 退出却完全没有打印 test-runner 汇总，同样记为 `inconclusive`（#320）：计数是未知，
 而不是零。两种情况下收据都保留 `exitCode: 0` 与 runner 的最后一行输出，但以 `ok:false`、
@@ -142,8 +144,18 @@ tower_verify({missionId:"M7", checks:[
   安装依赖，或用 M166 的 `spawn.nodeModules: "link"` 启动。该工具是只读的：不改变 mission 状态，除了 run
   收据之外不写任何东西。
 
-证据是可引用的编号，不是自由文本。`tower_complete` 的 checks 支持 `{name, runId}`，
-`normalizeChecks` 会拒绝不在该 mission `testRuns` 中的 `runId`；reviewer 可以在 `tower_review`
+### 红证回执（#342）
+
+红证（red proof）是这样一个 A/B 声称：某个指定的回归测试在 mission 基线提交上失败，而在末端通过。`tower_verify({checks:[{kind:"red", files:["tests/regression.test.mjs"]}]})` 用与 `tests` 相同的纯 Node runner、相同的超时与取消纪律把这个测试跑两次，绝不接受命令字符串，也绝不经过 shell。末端那次在 mission worktree 中运行。基线那次在一个全新的、detached 的临时 `git worktree` 中运行，该 worktree 检出的是 mission 记录的基线提交——`worktree.baseCommit`，即 provisioning 时的分叉点（缺失时回退到 `mission.baseCommit`，rebase 不会推进它）——并用末端版本的该测试文件覆盖进去，所以基线提交本身不需要包含这个文件。临时检出会尽力获得 `node_modules` 可见性：使用记录在 `worktree.nodeModulesLink` 中的目标，缺失时使用仓库根目录的 `node_modules`。缺少可选依赖会在基线表现为加载失败，这属于不确定（inconclusive），绝不是 red。两次子进程运行与每一步 git 命令共享同一个每检查 `timeoutMs` 截止时间（默认 120000，范围 5000–600000）与取消信号；超时会像其他 kind 一样杀掉进程树。同一截止时间中会预留一小段（`min(5000 毫秒, timeoutMs/5)`）用于清理，因此两次运行连同清理的总耗时绝不会超过配置的 `timeoutMs`；末端运行会被告知它实际拿到的预算。`finally` 中的清理会移除依赖链接、临时 worktree 及其目录并清理陈旧元数据；mission worktree 只被末端那次运行读取，绝不会被修改或清理。
+
+red 判定是精确的。只有末端运行为 `passed`（退出码 0、runner 报告至少执行了一个测试、且没有解析出的失败测试点）**并且** 基线运行以非零退出、且从 runner 输出中解析出至少一个具名失败测试点时，才是 **red**。Node 在整个文件加载崩溃时打印的合成文件级测试点不算失败测试，因此没有具名失败测试的加载/导入崩溃是 `inconclusive`，绝不是 red。在基线也通过的测试（基线退出码 0）报告为 `not-red`：`status:"not-red"`、`ok:false`，不保存任何回执。末端不为绿的检查按情况以 `failed`、`inconclusive`、`timeout` 或 `error` 结束（`redProof.outcome` 为 `tip-failed`、`inconclusive` 或该运行状态）；只有 `red` 结果会记录回执，也只有通过核验的证明会让该检查成为 `passed`。两次运行都会在工具输出的 `check.redProof = {outcome, recorded, test, baseCommit, tipCommit, baseResult:{exitCode, status, summary, failed}, tipResult:{exitCode, status, passed, count?, summary}, reason?, receipt?}` 中返回；`baseResult.failed` 列出有界的失败测试名，summary 是裁剪后的单行，绝不保存 TAP 流。
+
+只有 red 结果会被保存到 mission 的 `mission.redProofs`（上限 50 条，先丢弃最旧的；state schema 保持 v5，没有这个可选数组的旧状态仍然有效）。回执形状为 `{id:"red-N", missionId, test, baseCommit, tipCommit, baseResult:{exitCode, summary, failed:[names]}, tipResult:{exitCode, passed, count?}, at, by, role, agentId?}`，稳定、按 mission 递增的 id 作为 `redProofId` 返回。末端那次运行同时作为普通 `testRuns` 回执记录：`kind:"red"`、自己的 `runId`、相同的 `by`/`role`/`agentId` 来源以及 worktree 的 `commit`/`tip`；`not-red` 或 `inconclusive` 的尝试在其中的 `ok:false`，只能作为一次失败尝试被引用。来源（`by` 与 `role`）是必需的。
+
+回执只有在全部绑定都成立时才算已核验：`missionId` 是本 mission；来源符合与其他回执相同的属主 worker／获派 reviewer 规则；形状是 red；`baseCommit` 等于 mission 基线提交；`tipCommit` 等于 mission 当前分支末端。其他状态都不可采信：`stale`（末端已越过 `tipCommit`）、`foreign`（其他 mission 的回执）、`base-mismatch`、`inadmissible`（来源不合法）、`not-red` 或 `malformed`（被篡改或非 red 的记录），以及被引用的 id 在本 mission 没有记录时的 `unknown`。陈旧的回执永远不能重新变成已核验；必须在新的末端重跑证明。
+
+证据是可引用的编号，不是自由文本。`tower_complete` 的 checks 支持 `{name, runId, redProofId?}`，
+`normalizeChecks` 会拒绝不在该 mission `testRuns` 中的 `runId`；`tower_complete` 还会拒绝不是本 mission 已记录红证回执的 `redProofId`：未知 id、其他 mission 的 id（并点明所属 mission）、或形状／来源／基线不可采信的回执，都会在任何状态写入之前以 `invalid-argument` 拒绝。末端已移动的 id 会被接受为引用并收到警告，绝不会被静默当作已核验。reviewer 可以在 `tower_review`
 的 checks 中引用同一个 id（例如 `checks: ["run-3"]`，因为 review 的 checks 是字符串列表）。
 只有该 mission 的属主 worker 与获派 reviewer 能调用 `tower_verify`；无关的 worker 或 reviewer 会被
 mission-participation 守卫拒绝，控制塔 profile 不挂载该工具，survey 没有 worktree。worker 仍用自己的
@@ -159,6 +171,15 @@ mission-participation 守卫拒绝，控制塔 profile 不挂载该工具，surv
 `record_check` 运行与没有来源的旧回执保留 `passed at <sha>`、`failed at <sha>`、`no recorded run` 与
 `no recorded run at <tip>` 解析。每条 `checks-unverified` 警告在回执带来源时点明来源，并指向
 `record_check`、`tower_verify` 或 `tower_test`；警告仍只是提示，绝不阻塞合并。
+
+### 红证警告：声称与回执（#342）
+
+当检查声称 red 或引用回执时，每条 completion-check 解析行都会带上可选的 `redProof` 维度：`{state, code, warning, receiptId?, test?, baseCommit?, tipCommit?, reason?}`。既声称 red、又引用当前末端已核验回执的检查为 `state:"verified"`，**没有任何警告**；如果它没有其他 run 证据，则解析为 `passed`，`resolution:"verified red proof <id>: <test> fails at base <base12> and passes at <tip>"`。即使没有 red 措辞，只要引用了 id 也会被核验。其余情况由两个提示性警告码承担——它们不是 blocker 码，也绝不进入 `blockers[]`：
+
+- `red-proof-unverified`（`state:"claimed-unverified"`）：检查的 `name`、`command` 或 `evidence` 命中固定短语——`red proof`/`red-proof`/`redproof`、`fails at base`/`fails at the base commit`/`fails on base`（以及 `failing` 变体）、`fails without the fix`/`change`/`patch`、`red at base`、`red -> green`/`red to green`/`red→green`——且没有引用 `redProofId`。警告点明检查、引用该声称，并指向 `tower_verify {kind:"red"}` 与返回的 `redProofId`。
+- `red-proof-inadmissible`（`state:"stale"`、`"unknown"`、`"foreign"`、`"base-mismatch"`、`"not-red"`、`"malformed"` 或 `"inadmissible"`）：引用的 `redProofId` 在本 mission 没有记录，或回执不可采信。警告点明检查与回执 id 并给出原因（陈旧的会同时给出记录时的末端与当前末端）以及重跑补救。
+
+`tower_complete` 在回复的 `warnings[]` 数组中返回按完成时分支末端解析的同样警告（包括 `checks-unverified` 与红证警告码）；`tower_inspect({view:"preflight"})` 按 `branchTip` 重新解析每条声明的检查，并用绑定末端的行替换这些未绑定末端的警告，所以末端移动后警告会重新出现。preflight 与 completion 都通过 `checks[].redProof` 暴露状态，从而把“声称但未核验的红证”与“已核验回执”区分开。与 `checks-unverified` 一样，红证警告绝不阻塞合并。
 
 `tower_mission` 使用 `id`（别名 `missionId`）；其他所有 mission 级工具使用 `missionId`
 （别名 `id`）。其他输入别名：`task_done`/`taskDone`、`task_drop`/`taskDrop`、
@@ -236,11 +257,11 @@ checkout 会按路径单独清理。该释放最多等待两秒：若 unwind 仍
 `tower_inspect({view:"status"})` 以 `spawn.depth` 与 `spawn.oldestWaitMs` 报告实时队列。`wait:true` 超时会在报告里返回 `timedOut:true` 与 `timeoutMs`，并写入一条活动日志；它绝不改变 roster 行（子代理可能仍在运行，仍可被 takeover）。预检中的一次测试发现运行由 `tests.timeoutMs` 累计约束。同一个 mission 的前任只在存活判定为 `live` 时被拒绝。`quiet` 的前任会拒绝普通 spawn；传入 `op:"takeover"` 替换它，并以一条活动记录写下这次 takeover。`gone` 或 `unknown` 的前任不会阻塞：spawn 继续，退休前一行，并追加一条点名其判定的活动记录——内部 takeover 只是记账，不代表声称该 agent 已应答。默认回复是放置摘要：报告中的小字段（`name`、`agentId`、`role`、`missionId`、`preset`、`provider`、`worktree`、`nodeModulesLink`、`sandbox`、`created` 等）、`rosterEntry` 与 `activation:{childId}`；`wait:true` 的回复还会带上子代理的 `output`、`stopReason`、`timedOut`、`timeoutMs` 与 `diagnostic`，`full:true` 则额外给出 report 专属字段（`maxDepth`、`agentOptions`）并原样返回 receipt。 |
 | `tower_send` | `to`、`subject`、`body`、`scope?`、`interrupt?`、`wake?`、`consentRef?` | 向 roster 名称、`tower` 或 `all` 发送持久消息。运行中的 roster agent 会被 steer 进当前回合；已停止的 agent 会保留消息，等下次运行时读取。`interrupt:true`（仅 tower）先停止运行中的回合再投递；它绝不终止所有权：该行保持存活并仍归原 owner，回合停止记录为 `turnInterruptedAt`/`turnInterruptReason` 以及一条 `turn interrupted: …` 活动日志——只有 `tower_interrupt` 会记录 `state:"interrupted"`。`wake:true` 为已停止的 agent 启动新回合；一旦回合启动，它会修复该行（`state:"active"`、新的 `spawnedAt`、`wokeAt`/`wokeFrom`、清空终止性结果字段），使 precheck、watchdog 与 `tower_inspect` 都能看到新回合；若该 agent 无法恢复，则抛出 `agent-not-resumable`，且该行保持不变。无法观测的活动状态（目录报错或返回空列表）绝不会被当成已停止：当该行仍存活时，`wake:true` 返回 `woke:false` 并说明未声称唤醒；当该行已非存活（`inactive`、`retired`、`failed`、`interrupted`、`missing`、`stale`）时，会在投递前拒绝该目标的唤醒并返回 `pushed:false`，消息仍留在收件箱排队、该行保持不变，等目录恢复后即可重试（`tower_inspect` 的 roster 视图可查看该行）；显式 `interrupt:true` 仍会尝试并如实回报，而不是被静默跳过。当调用方显式传入 `interrupt:true`（仅限塔）、或仓库配置设置 `send.interruptDefault: true` 时，会刻意跳过这次唤醒拒绝：这属于显式中断而非被拒绝的唤醒，因此该组合是有意设计而不是缺陷（N225.1）。每个目标的投递都受 `SEND_DELIVERY_DEADLINE_MS`（20000 毫秒，模块常量，不是配置项）与调用方的取消信号共同约束。某个目标的宿主在预算内没有应答，不会拖住整个调用或广播中的其他目标：它的回执为 `{target, pushed:false, interrupted:false, woke:false, delivered:false, timedOut:true, reason, details:{deadlineMs, waitedMs, phase:"deliver"}}`——消息仍持久化在该 agent 的收件箱中，roster 行不会被修复，也不会为该目标声称唤醒或回合停止。投递只是未确认，并非被证伪：调用返回后宿主仍可能送达该消息，因此在派生替代者之前先读取 roster（参见英文 runbook 的 “A wake that does not answer” 一节）。每个超时都会写入一条 `type:"send"`、`phase:"deliver"` 的活动日志。若调用方的信号在投递期间中止，调用会在 `recordDelivery` 之前以目录化的 `cancelled` 失败，并带有 `details.phase:"deliver"`，同时写入一条对应的活动日志。`consentRef` 记录用于审计。受 `send.maxPerMinute` 限速。 |
 | `tower_inbox` | `limit?`、`include_read?` | 读取并确认发给调用者的消息；回复报告 `counts {pending, deadLetter, total}` 并标记返回的死信；`pending` 只统计仍需要决定的消息，而不是普通的子代理完成（#333）；未读消息会阻止 `tower_complete`。确认以每位读者的 `ackAt` 持久保存（#253）。 |
-| `tower_complete` | `missionId`（别名 `id`）、`report`、`checks?`、`files?` | worker 报告完成（mission 变为 `completed`，可进入 preflight 与可选审查）。要求当前 owner、无未完成或进行中的任务/blocker、≥1 个提交、无未读消息；artifact mission 还要求全部声明的交付物都出现在已提交的末端。若仍有任务处于 `in_progress`，则以 `tasks-in-progress` gate blocker 拒绝（错误为 `invalid-transition`，`details.blockers` 携带该代码），直到用 `task_done` 完成它或用 `task_stop` 退回 `open`；mission 保持当前状态。`report` 受 `gates.maxReportBytes`（默认 32768 UTF-8 字节）硬上限约束：超限会以 `invalid-argument` 拒绝并给出 `nextAction`（把全文写进 mission worktree 的文件），绝不截断；存储时会记录 `reportBytes`。`checks` 记录 `{name, runId?, command?, exitCode?, evidence?}` 证据：`runId` 指向本 mission `testRuns` 中的回执（由 `tower_test` 的 discovery 或 `tower_verify` 产生），未知或属于其他 mission 的 id 会在任何状态写入之前以 `invalid-argument` 拒绝；属主 worker 可以在引用前用 `tower_verify` 记录验证回执（#252）。`command`/`exitCode` 声称或引用的回执在当前分支末端没有任何可采信的通过 run 佐证时，preflight 会给出提示性 `checks-unverified` 警告并附解析（`passed at <sha>`，有来源时带来源后缀；`failed`；`no recorded run`；`no recorded run at <tip>`；或 `not admissible`），而不是 blocker；被引用的回执只有在它是本 mission 在末端记录的通过 run、且由属主 worker 或获派 reviewer 产生时才通过；外部运行用 `tower_mission({id, record_check})` 记录，末端移动（rebase）后警告会重新出现。`gates.requireChecks` 可以强制要求 checks。配置了测试发现时还会自动运行并添加 `tests` 检查；失败会抛出 `[tower:tests-failed]`。若该 mission 的 worker 已经停止——该行状态为 `retired`、`failed`、`interrupted`、`missing` 或 `stale`——则以 `[tower:invalid-transition]` 拒绝，消息为 `agent <name> is <state>; a stopped worker cannot report completion`，绝不会被静默接受。这条拒绝带有 `nextAction`（渲染为 `— next: …`），指明受支持的路径：在同一个 mission 上 spawn 一个短命的记账 worker，重新跑门禁并调用 `tower_complete`；绝不手工把状态设为 `completed`，因为手工设置的完成不会记录 report、checks 与证据（#232）。当死掉的行带有 `residue` 时，`nextAction` 会引用它（`the stopped worker left 3 file(s) changed on <branch>`）。`files` 是 worker 自己声明的、它碰过哪些路径（1–500 个仓库相对路径，每个 ≤400 字符，去重并排序）。它只是声明，不是权威：记录的 footprint 由完成时的分支 diff 推导。该 diff 以已记录基线与 mission 分支末端的 merge base 为锚点——与 `tower_inspect({ view: "preflight" })` 使用同一锚点——因此当其他 mission 落地后又被 rebase 的分支只会报告它自己的文件，绝不会把 rebase 重放到其下的基线侧路径算进来。存储的 report 带有 `footprint: {scope, scopeGeneration, widenAt, widenedTo, changed, insideScope, outsideScope, declared, mismatch, mismatchNote}`。`changed` 是 diff 与声明的并集，因此 worker 声明过但从未提交的文件仍会被点名；`insideScope`/`outsideScope` 用完成时的 mission 围栏、按该 checkout 检测到的大小写比较模式切分这个并集，因此记录与合并门禁不可能给出相反结论（只读形态会把全部路径放进 outsideScope）；`declared` 回显归一化后的声明；`widenAt` 是抬高 `scopeGeneration` 的那次 widen 活动记录的 `at` 时间戳，从未 widen 时为 `null`；当 `scopeGeneration > 1` 时 `widenedTo` 是完成时的 scope，否则为 `null`，这样后来的读者能区分计划内的围栏与 widen 后的围栏。声明与 diff 的不一致绝不会导致拒绝：`mismatch` 列出 `<file> (declared, absent from the branch diff)` 与 `<file> (changed, not declared)`（只有在存在声明时才产生），`mismatchNote` 用一句话重复它们。diff 无法读取时 footprint 会被省略，因为 git 失败绝不会让完成被拒绝。当完成落在围栏之外时，`tower_inspect` 的 `preflight` 视图会在 `out-of-scope` blocker 的 `detail` 中点名这些路径，并把完整列表放在 `blocker.details.outsideScope` 中。reviewer 简报只有在存在内容时才渲染 outside-scope 切分、mismatch 说明与 widen 说明，因此围栏内的完成不会给提示词增加噪音。footprint 搭载在既有的 `tower.mission.completed` 事件（`{missionId, revision, at}`）上；本次发布不为它新增事件。 测试发现为一次累计运行，由 `tests.timeoutMs` 约束，之后才写回执并获取完成锁。 |
+| `tower_complete` | `missionId`（别名 `id`）、`report`、`checks?`、`files?`、`resolves?` | worker 报告完成（mission 变为 `completed`，可进入 preflight 与可选审查）。要求当前 owner、无未完成或进行中的任务/blocker、≥1 个提交、无未读消息；artifact mission 还要求全部声明的交付物都出现在已提交的末端。若仍有任务处于 `in_progress`，则以 `tasks-in-progress` gate blocker 拒绝（错误为 `invalid-transition`，`details.blockers` 携带该代码），直到用 `task_done` 完成它或用 `task_stop` 退回 `open`；mission 保持当前状态。`report` 受 `gates.maxReportBytes`（默认 32768 UTF-8 字节）硬上限约束：超限会以 `invalid-argument` 拒绝并给出 `nextAction`（把全文写进 mission worktree 的文件），绝不截断；存储时会记录 `reportBytes`。`checks` 记录 `{name, runId?, redProofId?, command?, exitCode?, evidence?}` 证据：`runId` 指向本 mission `testRuns` 中的回执（由 `tower_test` 的 discovery 或 `tower_verify` 产生），未知或属于其他 mission 的 id 会在任何状态写入之前以 `invalid-argument` 拒绝；属主 worker 可以在引用前用 `tower_verify` 记录验证回执（#252）。`redProofId`（#342）指向 `mission.redProofs` 中由 `tower_verify({kind:"red"})` 返回的已记录红证回执：未知 id、其他 mission 的 id，或形状／来源／mission 基线不可采信的回执，都会在任何状态写入之前以 `invalid-argument` 拒绝；来自旧末端的回执会被接受为引用并报告为不可采信／stale。检查的 `name`、`command` 或 `evidence` 声称红证而没有已核验回执时，会得到 `red-proof-unverified` 警告（引用有问题时为 `red-proof-inadmissible`）；绑定在当前分支末端的已核验回执不产生红证警告。回复的 `warnings[]` 携带这些提示性警告以及 `checks-unverified`，按完成时的末端解析，且绝不把它们变成 blocker。红证回执、精确判定与警告规则见[红证回执](#红证回执342)与[红证警告](#红证警告声称与回执342)。`command`/`exitCode` 声称或引用的回执在当前分支末端没有任何可采信的通过 run 佐证时，preflight 会给出提示性 `checks-unverified` 警告并附解析（`passed at <sha>`，有来源时带来源后缀；`failed`；`no recorded run`；`no recorded run at <tip>`；或 `not admissible`），而不是 blocker；被引用的回执只有在它是本 mission 在末端记录的通过 run、且由属主 worker 或获派 reviewer 产生时才通过；外部运行用 `tower_mission({id, record_check})` 记录，末端移动（rebase）后警告会重新出现。`gates.requireChecks` 可以强制要求 checks。配置了测试发现时还会自动运行并添加 `tests` 检查；失败会抛出 `[tower:tests-failed]`。若该 mission 的 worker 已经停止——该行状态为 `retired`、`failed`、`interrupted`、`missing` 或 `stale`——则以 `[tower:invalid-transition]` 拒绝，消息为 `agent <name> is <state>; a stopped worker cannot report completion`，绝不会被静默接受。这条拒绝带有 `nextAction`（渲染为 `— next: …`），指明受支持的路径：在同一个 mission 上 spawn 一个短命的记账 worker，重新跑门禁并调用 `tower_complete`；绝不手工把状态设为 `completed`，因为手工设置的完成不会记录 report、checks 与证据（#232）。当死掉的行带有 `residue` 时，`nextAction` 会引用它（`the stopped worker left 3 file(s) changed on <branch>`）。`files` 是 worker 自己声明的、它碰过哪些路径（1–500 个仓库相对路径，每个 ≤400 字符，去重并排序）。它只是声明，不是权威：记录的 footprint 由完成时的分支 diff 推导。该 diff 以已记录基线与 mission 分支末端的 merge base 为锚点——与 `tower_inspect({ view: "preflight" })` 使用同一锚点——因此当其他 mission 落地后又被 rebase 的分支只会报告它自己的文件，绝不会把 rebase 重放到其下的基线侧路径算进来。存储的 report 带有 `footprint: {scope, scopeGeneration, widenAt, widenedTo, changed, insideScope, outsideScope, declared, mismatch, mismatchNote}`。`changed` 是 diff 与声明的并集，因此 worker 声明过但从未提交的文件仍会被点名；`insideScope`/`outsideScope` 用完成时的 mission 围栏、按该 checkout 检测到的大小写比较模式切分这个并集，因此记录与合并门禁不可能给出相反结论（只读形态会把全部路径放进 outsideScope）；`declared` 回显归一化后的声明；`widenAt` 是抬高 `scopeGeneration` 的那次 widen 活动记录的 `at` 时间戳，从未 widen 时为 `null`；当 `scopeGeneration > 1` 时 `widenedTo` 是完成时的 scope，否则为 `null`，这样后来的读者能区分计划内的围栏与 widen 后的围栏。声明与 diff 的不一致绝不会导致拒绝：`mismatch` 列出 `<file> (declared, absent from the branch diff)` 与 `<file> (changed, not declared)`（只有在存在声明时才产生），`mismatchNote` 用一句话重复它们。diff 无法读取时 footprint 会被省略，因为 git 失败绝不会让完成被拒绝。当完成落在围栏之外时，`tower_inspect` 的 `preflight` 视图会在 `out-of-scope` blocker 的 `detail` 中点名这些路径，并把完整列表放在 `blocker.details.outsideScope` 中。reviewer 简报只有在存在内容时才渲染 outside-scope 切分、mismatch 说明与 widen 说明，因此围栏内的完成不会给提示词增加噪音。footprint 搭载在既有的 `tower.mission.completed` 事件（`{missionId, revision, at}`）上；本次发布不为它新增事件。 测试发现为一次累计运行，由 `tests.timeoutMs` 约束，之后才写回执并获取完成锁。`resolves`（可选，至多 100 个 finding id，如 `["F188"]`）声明本 mission 解决哪些 finding（#343）。id 此时即对本仓库账本校验：未知 id 在任何写入前以 `finding-not-found` 点名拒绝，已关闭 id 被容忍并报告。声明保存在 `completionReport.resolves` 上；完成时不关闭任何 finding——它们保持 open，直到 `tower_merge` 把本 mission 记为 merged，并在同一次 state 写入中把每个仍 open 的 finding 标为 `fixed`、写入合并提交、时间与 `resolvedBy`。给出 `resolves` 时回复带 `resolves: {declared, pending, alreadyClosed:[{id,status}]}`。见[合并时闭合 finding（#343）](#合并时闭合-finding343)。 |
 | `tower_interrupt` | `to?`（roster 名称）、`agentId?`、`reason?` | 通过 `subagents.interrupt` 中断一个运行中的 roster agent，并记录 `state:"interrupted"`——但只能基于证据。目录读取先判定存活状态（#287）：`live` 保持 #287 之前的行为；`quiet` 会投递停止请求，但只记录 `turnInterruptedAt`/`turnInterruptReason` 与一条 `turn interrupted (unconfirmed): …` 活动日志，绝不写入终止性的 `interrupted` 状态、也绝不关闭 attempt，回执为 `{ok:true, interrupted:false, requested:true, reason, details:{liveness}, note}` 并说明停止无法确认；`gone` 会退休该行，而不是让它继续 `active`：判定通过 adopt 路径自己的退休写入器（`tower.markRetired`，一次状态写入）落地，回执为 `{ok:true, interrupted:false, retired:true, entry, reason, details:{liveness, retired}, nextAction}`；已经处于终止状态的行会以 `retired:false` 报告且不会被重写。目录读取超时属于弱证据，因此走 `quiet` 路径而不是拒绝。只有 `unknown` 会以 `invalid-argument`、`details.liveness` 与补救建议拒绝，且不写入任何状态。首次等待之前，调用会以不占状态锁的方式追加恰好一条 `interrupt.requested` 活动记录（目标、原因、执行者）；它只是证据而非闩锁，停止落地由常规的 interrupt/adopt 记录承载。整条路径有界：`tower_interrupt` 的声明预算（120000 毫秒）减去 15000 毫秒缓冲，构成 roster 读取、目录读取、停止与状态写入共享的唯一绝对截止时间；超时会返回 `{ok:false, interrupted:false, pending:true, requested, reason, details:{budgetMs, declaredBudgetMs, waitedMs, phase}, nextAction}`，绝不会是裸的宿主超时。`requested:true` 表示停止已经投递、只是状态写入未完成；`nextAction` 会说明重试或让下一次 `tower_spawn`/reconcile 退休该行。弱证据绝不会变成 `interrupted` 状态；`tower_send({interrupt:true})` 仍只是停止回合。 |
-| `tower_finding` | `op?`（`report` / `list` 默认 / `update`）、`id?`、`status?`、`note?`、过滤（`type?`、`severity?`、`missionId?`、`open?`、`limit?`）、`title?`、`summary?`、`details?`、`suggested_fix?`、`location?` | 一个 finding 生命周期（#163 Phase 4）。`report` 需要 `type`（bug/improve/vuln/idea）、`title`、`summary`、`details`、`suggested_fix`，新 finding 初始为 `open`；`list` 按 `id` 或过滤条件读取/列出；`update` 需要 `id` 加 `status`/`note`，状态为 `open → triaged → fixed`/`wontfix`，允许重新打开。只有控制塔或 worker 能修改；reviewer 只能列出/读取。 |
+| `tower_finding` | `op?`（`report` / `list` 默认 / `update`）、`id?`、`status?`、`note?`、`fixCommit?`、`resolvedBy?`、过滤（`type?`、`severity?`、`missionId?`、`resolvedBy?`、`open?`、`limit?`）、`title?`、`summary?`、`details?`、`suggested_fix?`、`location?` | 一个 finding 生命周期（#163 Phase 4；来源与修复链接 #343）。`report` 需要 `type`（bug/improve/vuln/idea）、`title`、`summary`、`details`、`suggested_fix`，新 finding 初始为 `open`。来源记录报告者：`by` 与 `reportedByRole`（并保留历史字段 `reportedBy`），当调用属于某个 mission 时 `missionId` 默认取该 mission；显式给出的已知 `missionId` 优先。`list` 按 `id` 读取单条，或按 `status`（`open`/`triaged`/`fixed`/`wontfix`/`all`）、`type`、`severity`、`missionId`（finding 涉及的 mission）与 `resolvedBy`（修复它的 mission）过滤；列表行携带审计字段。`update` 需要 `id` 加上 `status`、`note`、`fixCommit` 和/或 `resolvedBy`；状态为 `open → triaged → fixed`/`wontfix`，允许重新打开。标为 `fixed` 时会写入 `fixedAt` 与 `closedAt`，并可同时给出显式链接：`fixCommit` 为 7–40 位十六进制字符（按小写存储），`resolvedBy` 必须是已知 mission（否则 `mission-not-found`）。`fixCommit`/`resolvedBy` 也可以在没有状态边的情况下回填到已经 fixed 的 finding，但对未 fixed 的 finding 会被拒绝；重新打开会清除 `closedAt`、`fixedAt`、`fixCommit` 与 `resolvedBy`。只有控制塔或 worker 能修改；reviewer 只能列出/读取。见[合并时闭合 finding（#343）](#合并时闭合-finding343)。 |
 | `tower_review` | `missionId`（别名 `id`）、`status`（`clean`/`p1-Nitems`/`p2-Nitems`）、`merge`（`merge`/`fix-then-merge`/`hold`）、`findings`、`decision`、`checks?`、`notes?`（≤10 条，每条 ≤400 字符）、`breakGlassReason?` | 绑定当前 tip 的 reviewer 结论。`findings` 必须是结构化 finding 对象数组——`severity`（`p1`/`p2`/`p3`）、可选 `id`、`file`/`line`、`requirement`、可选 `status`（`open`/`fixed`/`wontfix`）与 `note`——`checks` 必须是每项非空的字符串数组。Tower 分配 `F<mission>-<n>` 形式的 id：新 finding 省略 `id` 并以 `open` 开始；后续轮次必须携带每个仍 open 的 id 并用 `fixed` 关闭（或 `wontfix` 加说明）；clean 结论要求所有 finding 都已关闭。散文 findings 会以形状示例被拒绝；#314 的拒绝方式已被结构化数组取代（#282）。reviewer 必须是获派的 reviewer（或由控制塔使用 break-glass）。`review.mode:off` 时不注册；仓库层为 `off` 时提交会以 `[tower:review-disabled]` 被拒绝。非 clean 结论使 mission 回到 active 后，其他 route 仍可为同一 reviewed tip 提交结论：追加到同一轮（`appended:true`），不再改变状态；tip 已移动时会被明确拒绝。同一轮内以记录顺序（`seq` 最大）最新的结论为准，merge gate、已落地合并检测、status 与 briefing 使用同一规则：同一轮中较晚的 clean 结论会取代较早的非 clean 结论。`notes` 是非阻塞通道：一组记录在 review 行上的简短观察，永远不属于 `findings`、不构成状态、也不构成 blocker——它不改变结论、mission 状态或 `ok`，preflight 只把它们计入一条建议性 `review-notes-open` warning——`clean` + `merge` 的结论可以携带 note 并照常合并。详见[阻塞性 finding、review note 与 filed finding](#阻塞性-findingreview-note-与-filed-finding)。 |
-| `tower_merge` | `missionId`（别名 `id`）、`timeoutMs?`（别名 `timeout_ms`）、`full?` | 门禁全绿后合并。若合并提交已落地则记录（`reconciled`）；若命令失败但提交已存在则恢复（`recoveredFromFailure`）；区分 `merge-hook-failed` 与 `merge-conflict`。默认回复是提交事实（`mergedCommit`、`baseTip`、`branchTip`、`parents` 等）；`full:true` 额外返回 mission 摘要与已记录的 `merged` 标记。 |
+| `tower_merge` | `missionId`（别名 `id`）、`timeoutMs?`（别名 `timeout_ms`）、`full?` | 门禁全绿后合并。若合并提交已落地则记录（`reconciled`）；若命令失败但提交已存在则恢复（`recoveredFromFailure`）；区分 `merge-hook-failed` 与 `merge-conflict`。默认回复是提交事实（`mergedCommit`、`baseTip`、`branchTip`、`parents` 等）；`full:true` 额外返回 mission 摘要与已记录的 `merged` 标记。若 mission 的完成报告声明了 `resolves`，记录 merged mission 的同一次 state 写入会把每个仍 open 的已声明 finding 标为 `fixed`，写入 `fixCommit`（合并提交）、`resolvedBy`（本 mission）与 `fixedAt`/`closedAt`；回复带 `resolvedFindings: {missionId, mergedCommit, declared, closed:[{id,status,resolvedBy,fixCommit,fixedAt}], alreadyClosed:[{id,status}], unknown?}`。已关闭的 finding 会被报告并保留原证据，绝不让合并失败。被拒绝或失败的合并不关闭任何 finding；从未合并的声明 mission 让其 finding 保持 open。`record` 路径与 reconcile 已落地合并同样闭合。见[合并时闭合 finding（#343）](#合并时闭合-finding343)。 |
 | `tower_rebase` | `missionId`（别名 `id`）、`externalTip?`、`adoptTip?`、`continue?`、`abort?` | 在 worktree 内把分支 rebase 到基线。判定依据是分支真实的 `HEAD`，而不是记录中的 tip：每次判定分支 tip 的回复都带 `recordedTip`、`recordedBase`、`actualTip`、`actualMergeBase` 与 `baseTip`，记录中的 tip 已偏离真实 tip（分支被外部改写，或真实 tip 不再包含记录中的 tip）时返回 `status:"externalTip"`、`externalTip:true` 和一条指向 `adoptTip` 的 `hint`——这种情况永远不会是 `alreadyUpToDate`。若记录中的 tip 确实是真实 tip 的祖先（分支只是在其之上前进），则不需要为记录本身 rebase：基线尚未包含时调用照常把它 rebase 到基线；基线已包含时回答 `externalTip` 且 `needsRebase:false`——绝不会是 `alreadyUpToDate`，因为该 tip 已不是被评审的提交。`externalTip:true` 是同一比较的只读形式（记录一致时 `externalTip:false`，绝不执行 rebase）。`adoptTip:true` 在一次状态写入中把真实 tip 重新记录为新 tip（`mission.rebase = {at, oldTip: recordedTip ?? actualTip, newTip: actualTip, baseTip}`），清除 `rebase-conflict` blocker 并返回 `status:"adopted"`；下一次调用才会做真实比较。冲突仍会中止 git rebase（worktree 保持干净）、阻塞 mission，并记录 `mission.rebase = {at, oldTip, newTip: null, baseTip, conflict: {paths, base, ours, theirs}}`；同一组事实同时出现在结果的 `conflict` 与 `blockers[0].details` 中，三个 sha 读自未合并索引（某一 stage 不存在时为 `null`，例如 add/add 冲突没有 stage 1）。`continue:true` 结束该冲突——rebase 仍在进行时执行编辑器被抑制的 `git rebase --continue`，或接受操作者已在外部完成的分支——返回 `status:"continued"`；由于回放在冲突处停下，解决后的 tip 已在评审之后改动代码，因此记录带有 `conflictResolved:true`、`reviewWaived` 为 `false`，陈旧 tip 门禁仍要求重新评审——只有无冲突的 rebase 才会豁免重审。再次冲突会重新报告事实并让 mission 保持阻塞。`abort:true` 执行 `git rebase --abort`，恢复 rebase 前的 tip，删除冲突事实与 blocker、保留 `newTip: null` 的记录，返回 `status:"aborted"`。四个开关互斥（`invalid-argument`）；worker 运行中或 worktree 脏时拒绝（`continue`/`abort` 是例外，因为冲突必然使 worktree 变脏）。分支已包含在基线中时返回 `alreadyMerged` 且保持分支不动；只有真实 tip 已包含基线、且没有记录过 tip 或记录正好是真实 tip 时才回答 `alreadyUpToDate`。 |
 | `tower_teardown` | `force?`、`exclude?`、`orphans?`、`dry_run?`（别名 `dryRun`）、`full?` | 移除符合条件的 merged/abandoned worktree 与分支；运行中的 agent 始终保留。存活判定只依据本次调用真正掌握的观测证据，并遵循 #242 的 fail-closed 规则（#287）：判定为 `live`、`quiet` 或 `unknown` 的行会保留其 worktree，决策原因点名该判定；只有 `gone` 会被移除。当 subagent 目录无法读取（报错，或返回空列表）时，仍处于存活状态（`reserved`/`active`）的 roster 行属于 `quiet`/`unknown`，保留其 worktree，决策原因点名目录读取失败；权威读取报告该行 `inactive`/`missing` 或未列出该 agent 时为 `gone`，允许移除。landed 判定会依次用 `refs/heads/<base>`、已记录的 `baseCommit` 锚点、`baseTag`、`refs/remotes/origin/<base>` 解析记录的 base：base 分支名已删除但记录锚点仍存在时，已完成的 mission 仍会得到 `record it first`（先记录合并）而不是被当作分支缺失；只有完全无法解析 base 才会抛出 `git-failed`。每次移除对临时锁（EPERM/EBUSY/EACCES）最多重试三次，决策中带有 `attempts`；永久失败会保留 mission 记录并报告最终错误。各候选相互独立，移除通过固定四条泳道的池执行（命名常量 `TEARDOWN_CONCURRENCY`，绝不使用无界的 `Promise.all`）：单个候选失败只保留它自己，决策顺序始终与 mission 顺序一致。所有成功移除在同一个状态锁下只提交一次，写入前重新校验 revision，因此 N 个移除只写一次 `state.json`；若 revision 在批次中途变化，调用会以 `[tower:stale-base]` 失败关闭，重跑即可记录已被移除的检出。最后一次归档扫描在 `tower-archive` 组件行挂载时按 `archive` 策略执行，`archived` 列出被归档的 mission id。`dry_run` 不写入任何内容，并返回 `archivePreview`（`{missions: [{missionId, reason}], year}`），它由同一策略输入计算，并按本次运行计划完成的 worktree 移除与 detached sandbox 清理后的状态投影，因此在清理成功的前提下，相同输入的真实运行会归档同一批 id。`orphans: true` 显式启用对配置 root 下、没有任何 mission/sandbox/review 记录引用的 git worktree 的清扫（#185）：每个 git 登记项各得到一条决策，只移除干净的检出（脏检出保留，目录已消失的登记会被 prune），主检出、所有被 state 引用的路径以及 root 之外的路径始终保留。报告为 `orphanWorktrees: {root, decisions, removed, pruned, leftovers, leftoversRemoved, leftoversReleased}`，dry run 只预览、不移除也不 prune。不传 `orphans` 的调用从不查看这些检出。已登记的 `node_modules` junction（`spawn.nodeModules:"link"`）会在 git 移除前被 unlink，其目标绝不会被触碰；工作树顶层出现未登记的链接或 junction 时，整个检出会以 `keep` 决策保留，并在 `links` 中给出原因（teardown 绝不跟随或删除不是自己创建的链接）。移除后，顶层残留项会在不递归的前提下处理：登记过的链接被 unlink，未登记的链接与文件保留，只删除已证明为空的目录；每个结果列在 `residuals` 中，被删除的登记链接列在 `nodeModulesLink` 中。同一次清扫也会删除 git 已不再登记的 review checkout 空壳：root 下直属目录只有在为空、或其中每一项都是规范目标位于仓库内或工作树根内的链接时（即 `spawn.nodeModules:"link"` 留下的形态）才可移除。这类链接只会被 unlink、绝不跟随，其目标不受影响；其他任何项（真实文件、目录，或指向别处的链接）都会保留该空壳，并在原因中点名该项。`leftoversReleased` 统计因 `worktreeRemovedAt` 标记被释放给清扫的已登记 worktree 路径，因此 `leftovers` 为空时语义不含糊。未匹配任何 mission 或 roster 行的 `exclude` id 会出现在 `unmatchedExclude` 中，并附带 `keep` 决策（原因为 `exclude did not match any mission`）。不会删除任何数据；`archive.afterDays:0` 会立即归档刚拆除的 mission。默认回复是 `{ok, dryRun, removed, counts, decisions}`：决策为单行 `{missionId, action, reason, branch?, repaired?}`，`orphanWorktrees` 摘要为单行加计数，绝不含 checkout 路径；`full:true` 原样返回决策对象（checkout 路径、`attempts`、`residuals`、链接目标）。 |
 | `tower_mode` | `active?`（`true`/`false`/`"takeover"`）、`reason?`、`authorization?` | 不传 `active`：报告模式、最近修改、被暂停的 goal、被拒绝的工具、store 路径、插件版本、HMR 可用性、workspace 锁持有者，以及进入策略所依据的 Ralph 姿态（`ralph: {policy, runs, rounds, liveRounds, detail}`）。传 `active`：`true` 进入、`false` 退出、`"takeover"` 在获得用户明确批准后从已停用的属主转移仓库所有权。写操作需要非空 `reason` 且 `mode.allowAgentControl:true`；`takeover` 还必须提供 `authorization`（记录在活动条目上的审计引用）。进入时如有活跃 Ralph 循环：默认 `mode.ralphPolicy:"stop"` 会释放循环并在结果中报告 `ralphReleased`，设为 `"refuse"` 时以 `[tower:invalid-transition]` 拒绝进入。 |
@@ -684,7 +705,7 @@ agent 摘要（`name`、`agentId`、`role`、`missionId`、`state`），以及 m
 | `died` | 被等待的审查者结束了，却没有为其激活提交任何轮次。证据是 attempt 账本的结束记录（该审查者的一条 `ended` attempt，且其结束时间不早于激活起点）和/或终态的 roster 行（`inactive`、`retired`、`failed`、`interrupted` 或 `missing`，包括等待期间消失的 reviewer 行）。`stale` 是未经确认的缺席而非结束，因此会继续等待。在当前激活之前记录的 attempt 结束（被唤醒审查者的旧回合）会被忽略。 | `status`、`waitedMs`、`target`、`detail`：`until:"verdict"`、mission 摘要、`reviewer`（`name`、`agentId`、`role`、`missionId`、`state`，以及该行存在的时间戳、有界 `outcome` 与已持久化的 `stalled` 标志）、`cause`（账本记录了结束时为 attempt 的终态原因，否则为 roster 状态）、`reason`（一句有界说明，点名审查者以及它为何结束）和 `lastActivity`——`{at, event, source}`：`event` 是 attempt 最后记录的事件、roster outcome 或 roster 状态。当账本记录了结束时，`attempt` 携带该 attempt 的有界账本记录（`attemptId`、`state`、`cause`、`code`、`signal`、`startedAt`、`endedAt`、`lastEvent`、`message`、`resumable`）。`died` 既不是成功也不是超时。 |
 | `timeout` | 审查者仍在运行，或尚未派生任何审查者时预算已耗尽；没有属于当前激活的轮次。 | 通常的有界 `last` 观测（revision、mission 摘要、最多五行 roster）加上 `last.reviewer`——被等待的 reviewer 行的身份、状态、时间与有界 outcome——以及已知处于 started 或 ended 的 `last.attempt`。 |
 
-`died` 与 `reached` 携带 `detail` 而不带 `last`；`timeout` 携带 `last` 而不带 `detail`。等待仍然从不写入 state 或 activity，轮询之间不持有锁，并在下一个轮询边界响应取消。它不把轮询 `state.reviews` 作为独立服务：结论就是同一次有界等待结果的一部分，未提交就结束的审查者会被报告为 `died`，而不是静默的成功或一个只有超时的空泛回答。
+`died` 与 `reached` 携带 `detail` 而不带 `last`；`timeout` 携带 `last` 而不带 `detail`。等待在运行期间仍然从不写入 state 或 activity，轮询之间不持有锁，并在下一个轮询边界响应取消；被取消的等待只会留下包装器写入的一条 `cancelled` 活动行（见下文“取消与已声明的预算”）。它不把轮询 `state.reviews` 作为独立服务：结论就是同一次有界等待结果的一部分，未提交就结束的审查者会被报告为 `died`，而不是静默的成功或一个只有超时的空泛回答。
 
 保证：
 
@@ -860,6 +881,51 @@ tower_mission({ id: "M42", fold_notes: true })
 fold 出来的任务文本上限 200 字符，被截断时以 `…` 标记，长 note 是可见地裁剪而不是悄悄丢弃。
 发版准备 mission 因此可以引用 `folded N review notes into the task list` 作为完成证据。
 
+## 合并时闭合 finding（#343）
+
+finding 由证据关闭，而不是靠事后记得更新。修复 mission 用 `tower_complete({ resolves: ["F188", ...] })`
+声明它解决哪些 finding；这些 id 在完成准入时对本仓库的 finding 账本校验，并存入
+`mission.completionReport.resolves`。未知 id 会在任何 state/activity 写入之前以 `finding-not-found`
+点名拒绝；账本属于单个仓库，所以另一个仓库的 id 在这里就是未知 id。已关闭的 id（`fixed` 或
+`wontfix`）被容忍并报告在完成结果的 `resolves.alreadyClosed` 中；仍处于 open/triaged 的 id 是
+`resolves.pending`。完成本身绝不关闭任何 finding：从未合并的 mission 让其声明的 finding 保持 open，
+普通 state 写入也不会碰它。
+
+`tower_merge` 负责闭合声明的 finding。闭合应用在与 merged mission 记录相同的 state 草稿上，并由同一次
+state 写入（因此同一个 revision）在合并的 state 锁内持久化：每个仍 open/triaged 的 finding 变为
+`fixed`，`fixCommit` 为完整合并提交、`resolvedBy` 为合并的 mission id、`fixedAt`/`closedAt`/`updatedAt`
+为合并时间戳。git 步骤失败、hook 拒绝提交或门禁拒绝的合并不触碰 finding；不存在一个可能与合并记录不一致的
+更早或更晚的闭合写入。持久化的 mission 携带 `resolvedFindings` 回执
+（`{at, commit, closed, alreadyClosed, unknown?}`）；它使闭合幂等，并保证之后被手动重新打开的 finding
+不会被无关的 state 写入悄悄再次关闭。reconcile 已落地合并以及控制塔 `record:{reason,commits}` 路径都经过
+同一个持久化入口，因此同样会闭合声明的 finding。已关闭的 id 出现在合并结果的
+`resolvedFindings.alreadyClosed` 中，保留原有证据，绝不会让合并失败。每个新闭合的 finding 在写入成功后
+追加一条 `finding` 活动记录，例如 `F188 fixed (merged M252 <合并提交前缀>)`，与合并活动记录并列。
+
+`tower_finding({ op: "update" })` 也可以手动记录同样的链接，这也是为陈旧条目回填的途径：`id` 加上
+`status:"fixed"`，可选 `fixCommit`（7–40 位十六进制字符，按小写存储）与 `resolvedBy`（已知 mission id，回填时可指向已归档的已合并 mission；否则
+`mission-not-found`）。`fixCommit`/`resolvedBy` 也可以在不需要状态边的情况下补写到一个已经
+fixed 的 finding 上，但对未 fixed 的 finding 会被拒绝。重新打开（`status:"open"`）会清除
+`closedAt`、`fixedAt`、`fixCommit` 与 `resolvedBy`。
+
+每次 report 都携带来源：`by` 是报告者名称，`reportedByRole` 是其角色，`missionId` 在调用属于某个
+mission 时默认取该 mission（显式给出的已知 `missionId` 优先）。历史字段 `reportedBy` 仍会写入。
+所有这些字段都是 state schema v5 上的可选新增；#343 之前写入的 finding 与报告原样加载，列表行对缺失的
+链接字段显示 `null`。`tower_finding({ op: "list" })` 按 `status`（包括 `open`）、`missionId`
+（finding 涉及的 mission）与 `resolvedBy`（修复它的 mission）过滤，因此复盘可以问“还有什么 open”
+“哪些涉及 M1”或“M252 关闭了什么”。
+
+`tower_inspect({ view: "findings", missionId })` 是 #282 的 review-finding 投影（某个 mission 的结构化
+review finding，带 `openedRound`/`closedRound`），不是这个账本。账本的读取面是 `tower_finding` 的
+list/read、`tower_inspect` 的 `status` 面板与 mission 详情（计数与 `recentFindings`/`findings` 读取
+同一份 state）以及下面的 doctor 行；它们立即反映合并闭合。
+
+`tower_inspect({ view: "doctor" })` 新增一条仅警告的 `findings` 行：针对仍为 `open` 或 `triaged`，且
+（a）被某个已合并 mission 的 `resolves` 列表或持久回执声明修复却仍未关闭（历史不一致数据），或（b）陈旧：
+超过 14 天没有更新（从 `updatedAt` 起算，缺失时退回 `at`）的 high/critical finding。该行最多点名五条
+finding，给出 severity、status 与原因（claimed by a merged mission，或 stale N days）；没有时为 pass，
+且绝不报告 `fail`：健康状态与合并结果都不依赖它。其 action 指向上面的回填 update。
+
 ## workspace 锁
 
 当 `mode.workspaceLock:true` 时（随包 patch 开启），Tower 模式会话的第一次仓库级 Tower 工具调用会
@@ -912,8 +978,25 @@ Host 可以通过中止传给工具的 `exec.signal` 来取消一次已开始的
 被取消的 `tower_merge` 只在合并子进程被杀（`phase:'git'`）时才带上 `details.mergeLanded` 与末端事实；
 在 git 互斥锁或 state 锁等待中被取消只报告相位。若合并提交已经存在，该拒绝不是合并失败——再次运行调用
 会对账并记录它，而不是再合并一次；若什么都没有落地，intent 会保留，调用可以安全重试。
-取消绝不会被报告为 `tool-internal` 或超时。在相位边界观察到的中止在该 phase 之后不再写入；若中止落在
-取锁之后、临界区回调开始之前，锁会被释放、回调不会执行，报告的仍是同样的 `cancelled` 事实（F154 条目 3）。
+取消绝不会被报告为 `tool-internal` 或超时。每次被取消的调用都由包装器在 `activity.jsonl` 中恰好写入一条类型为
+`cancelled` 的活动行：`{at, type:"cancelled", tool, phase, elapsedMs, missionId?}`。（被取消的 `tower_send` 还会保留其
+原有的 `{type:"send", outcome:"cancelled"}` 行；该行的类型是 `send`，不是 `cancelled`。）它与 spawn 预检行走同一个
+尽力而为的 `appendActivity` 路径，只有一次写入，不持有 state 锁，也绝不修改 mission 状态、回执、roster 或
+blocker。`phase` 是实际消耗预算的阶段——授权之前的 `entry`、`queue`、spawn 预检的每个阶段（`open`、
+`resolve`、`observe`、`roster`、`ownership`、`services`、`provision`、`discovery`、`reserve`、
+`activate`、`record`）、merge 的 `state-lock`/`merge`/`git` 阶段，以及各工具自己的阻塞阶段（`wait`、
+`verify`、`deliver`、`discovery`、`catalog`、`state-lock`、`git-mutex`）；只有不带相位事实的通用竞态才回退到
+`handler`。`missionId` 只在参数确实点名 mission 时携带：显式的 `missionId` 或 `mission_id` 别名，以及仅在输入把
+`id` 映射为 mission 的工具上的 `id`（`tower_mission`、`tower_complete`、`tower_inspect`、`tower_merge`、
+`tower_rebase`、`tower_review`、`tower_spawn`、`tower_test`、`tower_verify`、`tower_wait`）。`tower_finding` 的
+`id` 是 finding id，因此被取消的 finding 调用只有在同时提供 `missionId`/`mission_id` 时才归属 mission。该行仅是
+活动记录，从不属于 26 个进程内事件；非取消错误和从未被取消的调用都不会写入 `cancelled` 行。`tower_inspect` 的
+status 投影会给每个 mission 行（以及 `missionId` 回复的 `detail.mission`）加上 `cancellationsLastHour`：该
+mission 的 `at` 落在最近一小时内的 `cancelled` 行数，没有时为 `0`。status 回复本身已带有有界的近期活动尾部；
+该尾部没有 `cancelled` 行时，零计数不会额外读取任何内容；只有尾部出现取消时，才额外执行一次有界的
+`readActivityTail`（最多读取最新的 500 条）来统计该时间窗。因此该计数是有界的而非穷尽的：最近一小时内、但早于
+这最新 500 条活动行的取消不会被计入。没有 mission id 的行无法归属，因此不计入。在相位边界观察到的中止在该 phase 之后不写入 state（仅写入
+包装器的那一条 `cancelled` 活动行）；若中止落在取锁之后、临界区回调开始之前，锁会被释放、回调不会执行，报告的仍是同样的 `cancelled` 事实（F154 条目 3）。
 已经离开队列的 spawn 被取消后仍占用队列槽位，直到被放弃的预检到达下一个 gate 并停止，因此
 `spawn.depth` 会把它计入，重试将排在它后面，而不是与它重叠。它可以从存活的回合重试；若 spawn 报告
 worker 已经启动，先查看 roster，并且不要复用同一名字。为宿主测试替身保留了鸭子类型 `{aborted:true}` 的

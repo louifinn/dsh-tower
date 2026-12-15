@@ -185,6 +185,10 @@ export interface CompletionCheck {
   command?: string
   exitCode?: number
   evidence?: string
+  /** #206/#252: a recorded testRuns receipt id cited as evidence at the tip. */
+  runId?: string
+  /** #342: a recorded red-proof receipt id (mission.redProofs) returned by tower_verify {kind:"red"}. */
+  redProofId?: string
   [key: string]: unknown
 }
 
@@ -195,6 +199,59 @@ export interface CompletionReport {
   by?: string
   at?: number
   checks?: CompletionCheck[]
+  /**
+   * #343: finding ids the mission declared resolved at tower_complete. They stay
+   * open until tower_merge records this mission as merged; that write stamps
+   * each still-open one fixed with the merged commit and this mission id.
+   */
+  resolves?: string[]
+}
+
+/**
+ * #342: the base side of a red-proof receipt: the named test ran in a clean
+ * temporary checkout of the mission base commit and failed at least one named
+ * test point (a file-level load/import crash never counts).
+ */
+export interface RedProofBaseResult {
+  exitCode: number
+  status?: string
+  summary: string
+  failed: string[]
+}
+
+/**
+ * #342: the tip side of a red-proof receipt: the named test ran in the mission
+ * worktree and passed with exit code 0.
+ */
+export interface RedProofTipResult {
+  exitCode: number
+  passed: boolean
+  count?: number
+  status?: string
+  summary?: string
+}
+
+/**
+ * #342: one recorded red-proof receipt on mission.redProofs. It is stored only
+ * when the base run failed a named test and the tip run passed; admissibility
+ * additionally binds missionId, baseCommit (the mission base) and tipCommit
+ * (the branch tip it was recorded at) and the recorded source.
+ */
+export interface RedProofReceipt {
+  /** Stable per-mission id (red-N) a completion check cites as redProofId. */
+  id: string
+  missionId: string
+  test: string
+  baseCommit: string
+  tipCommit: string
+  baseResult: RedProofBaseResult
+  tipResult: RedProofTipResult
+  /** Epoch milliseconds when the receipt was recorded. */
+  at: number
+  by?: string
+  role?: string
+  agentId?: string
+  [key: string]: unknown
 }
 
 /**
@@ -291,6 +348,19 @@ export interface MissionAcceptance {
  * declare which document dimensions a kind owns; the state schema v4 union and
  * `domain/state/semantics.js` enforce the same split at runtime.
  */
+/**
+ * #343: persisted receipt that a merged mission's declared findings were closed
+ * in the same state write as the merged record. Its presence makes the merge
+ * closure idempotent, so a later manual reopen is never silently undone.
+ */
+export interface ResolvedFindingsRecord {
+  at: number
+  commit: string
+  closed: string[]
+  alreadyClosed: Array<{ id: string; status: 'fixed' | 'wontfix' }>
+  unknown?: string[]
+}
+
 export interface MissionBase {
   id: string
   title: string
@@ -309,7 +379,10 @@ export interface MissionBase {
   owner?: string | null
   notes?: string[]
   completionReport?: CompletionReport | null
+  resolvedFindings?: ResolvedFindingsRecord | null
   testRuns?: TestRun[]
+  /** #342: red-proof receipts recorded by tower_verify {kind:"red"}; bounded, oldest dropped first. */
+  redProofs?: RedProofReceipt[]
   rebase?: RebaseRecord | null
   scopeGeneration?: number
   ownerGeneration?: number
@@ -644,9 +717,16 @@ export interface Finding {
   missionId?: string | null
   branch?: string | null
   reportedBy?: string | null
+  /** #343: provenance — the reporting actor's name and role (additive, optional). */
+  by?: string | null
+  reportedByRole?: string | null
   at?: number | null
   updatedAt?: number | null
   closedAt?: number | null
+  /** #343: when the finding was marked fixed, and the commit/mission that fixed it. */
+  fixedAt?: number | null
+  fixCommit?: string | null
+  resolvedBy?: string | null
   summary?: string
   details?: string
   suggestedFix?: string
@@ -914,6 +994,11 @@ export interface MissionSummary {
   execution?: MissionExecution
   /** #268: text of the in-progress task, or null; status view only. */
   taskInProgress?: string | null
+  /**
+   * #285: cancelled Tower calls in the last hour attributed to this mission;
+   * tower_inspect status view only (0 when no cancellation is in the window).
+   */
+  cancellationsLastHour?: number
   updatedAt?: number
 }
 
@@ -938,9 +1023,15 @@ export interface FindingSummary {
   missionId: string | null
   branch: string | null
   reportedBy: string | null
+  /** #343: provenance and fix-link audit fields (null on records that predate them). */
+  by?: string | null
+  reportedByRole?: string | null
   at: number | null
   updatedAt: number | null
   closedAt: number | null
+  fixedAt?: number | null
+  fixCommit?: string | null
+  resolvedBy?: string | null
 }
 
 /**

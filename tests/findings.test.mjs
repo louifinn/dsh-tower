@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
+import { writeArchiveEntries } from '../adapters/archive.js'
 
 import { Tower } from '../host/tower.js'
 import { FINDING_STATUSES, FINDING_TRANSITIONS } from '../app/tower.js'
@@ -184,3 +185,126 @@ test('finding lifecycle: transitions table is a closed graph over the status set
     for (const target of targets) assert.ok(FINDING_STATUSES.includes(target), target)
   }
 })
+
+test('#343 finding provenance: reportedBy fallback, explicit by/role, and list fields', async () => {
+  const { root, tower } = await makeTower();
+  try {
+    const legacy = await fileFinding(tower);
+    assert.equal(legacy.by, 'reviewer-1', 'an older direct caller still gets a by derived from reportedBy');
+    assert.equal(legacy.reportedBy, 'reviewer-1');
+    assert.equal(legacy.reportedByRole, undefined);
+    const rich = await tower.addFinding({
+      type: 'improve',
+      title: 'worker filed',
+      summary: 's',
+      details: 'd',
+      suggested_fix: 'f',
+      by: 'worker-1',
+      reportedByRole: 'worker',
+      reportedBy: 'worker-1',
+      missionId: 'M1',
+    });
+    assert.equal(rich.by, 'worker-1');
+    assert.equal(rich.reportedByRole, 'worker');
+    const list = await tower.findings({ missionId: 'M1' });
+    const row = list.findings.find((entry) => entry.id === rich.id);
+    assert.equal(row.by, 'worker-1');
+    assert.equal(row.reportedByRole, 'worker');
+    assert.equal(row.fixCommit, null);
+    assert.equal(row.resolvedBy, null);
+    assert.equal(list.findings.find((entry) => entry.id === legacy.id).by, 'reviewer-1');
+  } finally {
+    removeTemp(root);
+  }
+});
+
+test('#343 finding fix links: validated update, resolvedBy filter, backfill and reopen cleanup', async () => {
+  const { root, tower } = await makeTower();
+  try {
+    const finding = await fileFinding(tower);
+    const towerActor = { name: 'tower', role: 'tower' };
+    await assert.rejects(
+      () => tower.findings({ id: 'F1', status: 'fixed', resolvedBy: 'M404', actor: towerActor }),
+      (error) => error.code === 'mission-not-found' && /M404/.test(error.message),
+    );
+    await assert.rejects(
+      () => tower.findings({ id: 'F1', status: 'fixed', fixCommit: 'xyz', actor: towerActor }),
+      /fixCommit must be a hexadecimal commit sha/,
+    );
+    await assert.rejects(
+      () => tower.findings({ id: 'F1', fixCommit: 'abcdef1', actor: towerActor }),
+      /pass status: "fixed"/,
+    );
+    const untouched = await tower.findings({ id: 'F1' })
+    assert.equal(untouched.finding.status, 'open');
+    assert.equal(untouched.finding.fixCommit, undefined);
+
+    const fixed = await tower.findings({ id: 'F1', status: 'fixed', fixCommit: 'ABCDEF1234', resolvedBy: 'M1', actor: towerActor });
+    assert.equal(fixed.finding.status, 'fixed');
+    assert.equal(fixed.finding.fixCommit, 'abcdef1234');
+    assert.equal(fixed.finding.resolvedBy, 'M1');
+    assert.equal(fixed.finding.fixedAt, fixed.finding.closedAt);
+    assert.equal(fixed.finding.fixedAt, fixed.finding.updatedAt);
+
+    const byResolver = await tower.findings({ resolvedBy: 'M1' });
+    assert.deepEqual(byResolver.findings.map((entry) => entry.id), ['F1']);
+    assert.equal(byResolver.findings[0].fixCommit, 'abcdef1234');
+    assert.equal(byResolver.findings[0].resolvedBy, 'M1');
+    const open = await tower.findings({ status: 'open' });
+    assert.equal(open.filtered, 0);
+    assert.equal(open.counts.fixed, 1);
+
+    // Backfill the full commit on an already-fixed finding: no status edge needed.
+    const full = 'a'.repeat(40);
+    const backfilled = await tower.findings({ id: 'F1', fixCommit: full, actor: towerActor });
+    assert.equal(backfilled.finding.status, 'fixed');
+    assert.equal(backfilled.finding.fixCommit, full);
+    assert.equal(backfilled.finding.resolvedBy, 'M1');
+
+    // Reopening clears the closure and link evidence.
+    const reopened = await tower.findings({ id: 'F1', status: 'open', actor: towerActor });
+    assert.equal(reopened.finding.status, 'open');
+    assert.equal(reopened.finding.closedAt, undefined);
+    assert.equal(reopened.finding.fixedAt, undefined);
+    assert.equal(reopened.finding.fixCommit, undefined);
+    assert.equal(reopened.finding.resolvedBy, undefined);
+  } finally {
+    removeTemp(root);
+  }
+});
+
+test('#343 backfill: resolvedBy may name a merged mission already archived out of state.missions', async () => {
+  const { root, tower } = await makeTower();
+  try {
+    await fileFinding(tower);
+    const now = Date.now();
+    const archived = await writeArchiveEntries(tower.deps.store, tower.paths, {
+      entries: [{
+        id: 'M252', kind: 'build', status: 'merged', title: 'archived fixer', scope: ['src/**'], deps: [],
+        mergedCommit: 'a'.repeat(40), mergedAt: now - 1000, archivedAt: now, archivedYear: 2026,
+        mission: {
+          id: 'M252', kind: 'build', status: 'merged', title: 'archived fixer', scope: ['src/**'], deps: [], tasks: [], notes: [],
+          mergedCommit: 'a'.repeat(40), mergedAt: now - 1000, updatedAt: now,
+        },
+        reviews: [], findings: [],
+      }],
+      now,
+    });
+    assert.equal(archived.ok, true, JSON.stringify(archived));
+    assert.equal((await tower.load()).missions.some((mission) => mission.id === 'M252'), false, 'M252 is only in the archive');
+    const probe = await tower.archivedMission('M252');
+    assert.equal(probe.ok, true, JSON.stringify(probe));
+    const fixed = await tower.findings({
+      id: 'F1', status: 'fixed', fixCommit: 'abc1234', resolvedBy: 'M252', actor: { name: 'tower', role: 'tower' },
+    });
+    assert.equal(fixed.finding.status, 'fixed');
+    assert.equal(fixed.finding.resolvedBy, 'M252');
+    assert.equal(fixed.finding.fixCommit, 'abc1234');
+    await assert.rejects(
+      () => tower.findings({ id: 'F1', fixCommit: 'abc1234', resolvedBy: 'M404', actor: { name: 'tower', role: 'tower' } }),
+      (error) => error.code === 'mission-not-found',
+    );
+  } finally {
+    removeTemp(root);
+  }
+});

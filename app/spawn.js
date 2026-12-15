@@ -476,6 +476,56 @@ export function notResumableFailure(targets, messageId) {
   )
 }
 
+/** Case-folded comparison for canonical paths on Windows. */
+function sameResolvedPath(left, right) {
+  const a = path.resolve(left)
+  const b = path.resolve(right)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/**
+ * lstat the recorded link path without following it. `known: false` means the
+ * store exposes no lstat (or refused the probe), so the caller falls back to the
+ * path-following `exists()` capability.
+ * @param {any} store
+ * @param {string} linkPath
+ * @returns {Promise<{ known: boolean, exists: boolean, link: boolean }>}
+ */
+async function inspectLinkEntry(store, linkPath) {
+  if (typeof store.lstat !== 'function') return { known: false, exists: false, link: false }
+  try {
+    const info = await store.lstat(linkPath)
+    return {
+      known: true,
+      exists: info !== null && info !== undefined,
+      link: typeof info?.isSymbolicLink === 'function' && info.isSymbolicLink() === true,
+    }
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return { known: true, exists: false, link: false }
+    return { known: false, exists: false, link: false }
+  }
+}
+
+/**
+ * A retried spawn may find the link an earlier attempt recorded. It is still
+ * that link only while it resolves to the recorded baseline target; a missing
+ * link is recreated, and anything else at the path is refused, never adopted.
+ * @param {any} tower
+ * @param {string} linkPath
+ * @param {string} target
+ * @returns {Promise<boolean>}
+ */
+async function recordedLinkStillResolves(tower, linkPath, target) {
+  const resolve = tower.deps?.ownership?.canonicalPath
+  if (typeof resolve !== 'function') return true
+  try {
+    const [actual, expected] = await Promise.all([resolve(linkPath), resolve(target)])
+    return sameResolvedPath(actual, expected)
+  } catch {
+    return false
+  }
+}
+
 /**
  * #218: `spawn.nodeModules: "link"` gives a worktree the baseline checkout's
  * installed dependencies without a second install. The link is recorded on the
@@ -486,6 +536,11 @@ export function notResumableFailure(targets, messageId) {
  * A junction is used on Windows: it needs no symlink privilege and survives the
  * cross-volume case. The target must already exist — refusing with a remedy is
  * better than a worktree whose commands fail with a confusing module error.
+ *
+ * #284: the entry at the link path is read with lstat, so a dangling or foreign
+ * link there is refused as occupied instead of being overwritten or adopted. A
+ * retried spawn keeps its recorded link only when that exact link still resolves
+ * to the recorded target; a vanished link is created again.
  * @param {any} tower
  * @param {any} state
  * @param {any} mission
@@ -518,17 +573,29 @@ async function linkWorktreeDependencies(tower, state, mission, entry, now) {
       },
     )
   }
+  const entryNow = await inspectLinkEntry(store, linkPath)
   const registered = worktree.nodeModulesLink
-  if (registered && registered.target === target && registered.path === linkPath) {
-    // A retried spawn may find the link it already created; keep the record.
-    entry.nodeModulesLink = { target, path: linkPath, createdAt: registered.createdAt ?? now }
-    return entry.nodeModulesLink
+  const recorded =
+    registered && registered.target === target && registered.path === linkPath
+      ? { target, path: linkPath, createdAt: registered.createdAt ?? now }
+      : null
+  if (recorded) {
+    // A retried spawn may find the link it already created; keep the record
+    // only while that link is still present and resolves to the recorded target.
+    // A store without lstat keeps the recorded fact as before; otherwise a gone
+    // link falls through and is created again, and any other occupant is refused.
+    if (!entryNow.known || (entryNow.exists && entryNow.link && (await recordedLinkStillResolves(tower, linkPath, target)))) {
+      entry.nodeModulesLink = recorded
+      return entry.nodeModulesLink
+    }
   }
-  let occupied = false
-  try {
-    occupied = await store.exists(linkPath)
-  } catch {
-    occupied = false
+  let occupied = entryNow.exists
+  if (!entryNow.known) {
+    try {
+      occupied = await store.exists(linkPath)
+    } catch {
+      occupied = false
+    }
   }
   if (occupied) {
     throw new TowerToolError(

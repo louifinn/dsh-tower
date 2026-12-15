@@ -141,8 +141,9 @@ export const CompleteInput = Type.Object({
         exitCode: Type.Optional(Type.Integer({ description: 'Observed exit code.' })),
         evidence: Type.Optional(Type.String({ description: 'Short evidence line/log reference.' })),
         runId: Type.Optional(Type.String({ description: 'Id of a recorded test run (an entry in testRuns, e.g. run-3) returned by tower_test or tower_verify.' })),
+        redProofId: Type.Optional(Type.String({ description: 'Id of a recorded red-proof receipt (an entry in mission.redProofs, e.g. red-1) returned by tower_verify {kind:"red"}: the named test failed at the mission base commit and passed at the tip. Unknown or foreign ids are refused; a stale tip is warned, never silently verified.' })),
       }, { additionalProperties: false }),
-      { description: 'Optional evidence ledger entries: {name, command?, exitCode?, evidence?}.' },
+      { description: 'Optional evidence ledger entries: {name, command?, exitCode?, evidence?, runId?, redProofId?}.' },
     ),
   ),
   files: Type.Optional(
@@ -150,6 +151,16 @@ export const CompleteInput = Type.Object({
       maxItems: 500,
       description:
         'Repository-relative paths you touched. A claim, not the authority: the footprint is derived from the branch diff and a disagreement is recorded as a mismatch note, never a refusal.',
+    }),
+  ),
+  // #343: the finding ids this mission resolves. Validated when completing
+  // (unknown ids are refused before any write); each still-open one becomes
+  // fixed with the merged commit only when tower_merge records this mission.
+  resolves: Type.Optional(
+    Type.Array(Type.String({ minLength: 1 }), {
+      maxItems: 100,
+      description:
+        'Finding ids this mission resolves, e.g. ["F188"]. Unknown ids are refused now with finding-not-found; already-closed ids are reported and skipped. Open ones become fixed with the merged commit and time plus resolvedBy only when tower_merge records this mission, never at completion.',
     }),
   ),
 }, { additionalProperties: false })

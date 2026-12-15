@@ -14,7 +14,9 @@
 // Besides React, the entry resolves exactly one more browser module-table word:
 // the Web shell's `@deepseek-ai/dsh-client-ui-primitives` namespace (declared as
 // a `dsh.client.external` static-table name), which supplies the native
-// `DisclosureRow` the tool cards render. Theme references stay on
+// `DisclosureRow` the tool cards render plus the `Tooltip`, `Modal`, `Button`
+// and clipboard primitive the dock/overlay interaction shapes use (#256).
+// Theme references stay on
 // `--dsw-alias-*` tokens, and `window.__TOWER_UI_DIAG__` is a read-only test
 // seam (not DOM, no state).
 window.__ModuleLoader__.load({

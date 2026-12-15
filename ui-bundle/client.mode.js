@@ -136,6 +136,70 @@ window.__ModuleLoader__.load({
       lastReason: null,
       source: null,
     }
+    // #256: the mode snapshot persistence and its tooltip copy moved here from
+    // the dock so the dock chunk stays within its 400-line split target while
+    // the interactive surfaces are added. Behaviour is unchanged.
+    const STORED_MODE_KEYS = ['on', 'denied', 'repo', 'lock', 'lastBy', 'lastReason', 'at']
+    const STORED_MODE_MAX = 4096, STORED_MODE_TTL = 7 * 24 * 60 * 60 * 1000
+    function modeStorageKey(sessionId) {
+      return 'dsh-tower-ui:mode:' + String(sessionId)
+    }
+    function isPlain(value) {
+      return value !== null && typeof value === 'object' && !Array.isArray(value)
+    }
+    // localStorage is browser-global and can hold foreign or corrupted data.
+    // Validate the whole snapshot; anything unexpected is discarded.
+    function normalizeStoredMode(value) {
+      if (!isPlain(value) || Object.keys(value).length !== STORED_MODE_KEYS.length || Object.keys(value).some((key) => !STORED_MODE_KEYS.includes(key))) return null
+      if (typeof value.on !== 'boolean' || typeof value.at !== 'number' || !Number.isFinite(value.at) || value.at <= 0 || value.at > Date.now() + 300000) return null
+      const text = (entry, max) => (entry == null ? null : typeof entry === 'string' && entry.length > 0 && entry.length <= max ? entry : undefined)
+      const repo = text(value.repo, 256), lastBy = text(value.lastBy, 256), lastReason = text(value.lastReason, 1024)
+      if ([repo, lastBy, lastReason].includes(undefined)) return null
+      const denied = value.denied == null ? null : Array.isArray(value.denied) && value.denied.length <= 64 && value.denied.every((entry) => typeof entry === 'string' && entry.length > 0 && entry.length <= 128) ? value.denied.slice() : undefined
+      if (denied === undefined) return null
+      const lock = value.lock == null ? null : isPlain(value.lock) && Object.keys(value.lock).every((key) => key === 'enabled' || key === 'held') && typeof value.lock.enabled === 'boolean' && typeof value.lock.held === 'boolean' ? { enabled: value.lock.enabled, held: value.lock.held } : undefined
+      if (lock === undefined) return null
+      return { on: value.on, denied, repo, lock, lastBy, lastReason, at: value.at }
+    }
+    function readStoredMode(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return null
+      try {
+        const raw = globalThis.localStorage && globalThis.localStorage.getItem(modeStorageKey(sessionId))
+        if (typeof raw !== 'string' || raw.length === 0 || raw.length > STORED_MODE_MAX) return null
+        const stored = normalizeStoredMode(JSON.parse(raw))
+        return stored !== null && Date.now() - stored.at <= STORED_MODE_TTL ? stored : null
+      } catch {
+        return null
+      }
+    }
+    function writeStoredMode(sessionId, current) {
+      if (typeof sessionId !== 'string' || sessionId === '') return
+      try {
+        if (!globalThis.localStorage) return
+        if (current.known === true && (current.on === true || current.on === false)) {
+          const serialized = JSON.stringify({
+            on: current.on,
+            denied: current.denied ?? null,
+            repo: current.repo ?? null,
+            lock: current.lock ?? null,
+            lastBy: current.lastBy ?? null,
+            lastReason: current.lastReason ?? null,
+            at: Date.now(),
+          })
+          if (serialized.length <= STORED_MODE_MAX) globalThis.localStorage.setItem(modeStorageKey(sessionId), serialized)
+        }
+      } catch {
+        // storage is best effort; the history-derived model remains the source
+      }
+    }
+    function modeTooltip(translate, t, modeModel) {
+      const parts = [translate(t, 'dock.mode.tooltip')]
+      if (modeModel.source === 'stored') parts.push(translate(t, 'dock.mode.lastKnown'))
+      if (typeof modeModel.repo === 'string' && modeModel.repo !== '') parts.push(translate(t, 'dock.mode.repo', { repo: modeModel.repo }))
+      if (isPlain(modeModel.lock)) parts.push(translate(t, modeModel.lock.held === true ? 'dock.mode.lockHeld' : 'dock.mode.lockFree'))
+      if (typeof modeModel.lastBy === 'string' && modeModel.lastBy !== '') parts.push(translate(t, 'dock.mode.lastBy', { by: modeModel.lastBy }))
+      return parts.join(translate(t, 'card.sep'))
+    }
     function createModeStore(diagnostics, helpers) {
       const { isPlainObject } = helpers
       // All mutable client state lives in this closure, never at module scope
@@ -208,9 +272,9 @@ window.__ModuleLoader__.load({
         notifyMode()
       }
 
-      return { nextDockWriter, modeSnapshot, subscribeMode, publishMode, clearMode, sameMode }
+      return { nextDockWriter, modeSnapshot, subscribeMode, publishMode, clearMode, sameMode, readStoredMode, writeStoredMode, modeTooltip }
     }
 
-    return { EMPTY_MODE, towerCommandAction, repoNameOf, modeModelFromLegacy, createModeStore }
+    return { EMPTY_MODE, towerCommandAction, repoNameOf, modeModelFromLegacy, createModeStore, modeStorageKey, normalizeStoredMode, readStoredMode, writeStoredMode, modeTooltip }
   },
 })

@@ -160,6 +160,7 @@ domain/contracts/tool-inputs/wait.js
 domain/deny-owners.js
 domain/errors.js
 domain/events.js
+domain/evidence-red.js
 domain/evidence.js
 domain/exposure.js
 domain/gate.js
@@ -218,6 +219,7 @@ host/compatibility.js
 host/config.js
 host/doctor-acceptance.js
 host/doctor-links.js
+host/doctor-locks.js
 host/doctor.js
 host/exposure.js
 host/hmr.js
@@ -235,6 +237,7 @@ host/ralph-release.js
 host/ralph-stance.js
 host/session-tools.js
 host/tasks-command.js
+host/tool-cancel-record.js
 host/tool-capabilities.js
 host/tool-deadline.js
 host/tool-inbox.js

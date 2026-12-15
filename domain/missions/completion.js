@@ -266,10 +266,14 @@ export function assertCompletionInbox({ mission, worker, unread }) {
  * (a completion is never refused because the diff was unreadable), so the
  * historical report shape is unchanged for every caller that has no footprint.
  *
- * @param {{ report: string, worker: RosterEntry, checks: any[], now: number, maxReportBytes?: number, footprint?: any }} params
+ * #343: `resolves` is the validated list of finding ids the mission declared
+ * resolved. It is stored on the report and omitted when empty, so historical
+ * reports keep their exact shape; only tower_merge turns it into closures.
+ *
+ * @param {{ report: string, worker: RosterEntry, checks: any[], now: number, maxReportBytes?: number, footprint?: any, resolves?: string[] }} params
  * @returns {any}
  */
-export function completionReport({ report, worker, checks, now, maxReportBytes, footprint }) {
+export function completionReport({ report, worker, checks, now, maxReportBytes, footprint, resolves }) {
   const text = report.trim()
   // The published CompletionReport type does not name `footprint` yet
   // (types/index.d.ts is outside this mission's fence); widen locally instead.
@@ -281,6 +285,7 @@ export function completionReport({ report, worker, checks, now, maxReportBytes, 
     checks,
   })
   if (footprint) stored.footprint = footprint
+  if (Array.isArray(resolves) && resolves.length > 0) stored.resolves = [...resolves]
   return stored
 }
 

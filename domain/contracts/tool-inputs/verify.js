@@ -7,7 +7,7 @@
 // before anything executes.
 import { Type, enumOf } from './shared.js'
 
-export const VERIFY_KINDS = ['tests', 'tsc', 'shards']
+export const VERIFY_KINDS = ['tests', 'tsc', 'shards', 'red']
 export const VERIFY_DEFAULT_TIMEOUT_MS = 120000
 export const VERIFY_MIN_TIMEOUT_MS = 5000
 export const VERIFY_MAX_TIMEOUT_MS = 600000
@@ -20,14 +20,14 @@ export const VerifyInput = Type.Object({
     Type.Object({
       kind: enumOf(VERIFY_KINDS, {
         description:
-          'Whitelisted read-only check: "tests" runs node --test on the listed files, "tsc" runs the worktree TypeScript compiler with --noEmit, "shards" runs one batch of the tests/*.test.mjs shard plan.',
+          'Whitelisted read-only check: "tests" runs node --test on the listed files, "tsc" runs the worktree TypeScript compiler with --noEmit, "shards" runs one batch of the tests/*.test.mjs shard plan, "red" runs ONE tests/*.test.mjs file at the tip and in a clean detached checkout of the mission base commit, recording a red-proof receipt (base fails a named test, tip passes) only when the proof is red.',
       }),
       files: Type.Optional(
         Type.Array(Type.String({ minLength: 1 }), {
           minItems: 1,
           maxItems: VERIFY_MAX_FILES,
           description:
-            'tests only: 1-30 repository-relative paths under tests/ ending in .test.mjs. No absolute path, no ".." segment, and no shell text: a path that does not match the rule is rejected before anything runs.',
+            'tests: 1-30 repository-relative paths under tests/ ending in .test.mjs; red: exactly one such file. No absolute path, no ".." segment, and no shell text: a path that does not match the rule is rejected before anything runs.',
         }),
       ),
       batch: Type.Optional(

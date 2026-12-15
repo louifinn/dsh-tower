@@ -1,6 +1,7 @@
 // State recording use cases for test receipts and imported legacy snapshots.
 import { TowerToolError } from '../domain/errors.js'
 import { checkResolutions } from '../domain/gate.js'
+import { MAX_RED_PROOFS, isRedProofReceipt, missionBaseCommit } from '../domain/evidence-red.js'
 import { validateState } from '../domain/state.js'
 
 /** A receipt binds to a full lowercase sha; anything else is not evidence (#310). */
@@ -127,6 +128,83 @@ export async function recordTestRun(tower, input = {}) {
       type: 'test',
       missionId: mission.id,
       text: receipt.ok === true ? `passed ${receipt.tests?.length ?? 0} test(s)` : `failed: ${String(receipt.error ?? 'unknown').slice(0, 200)}`,
+    })
+    return receipt
+  })
+}
+
+/**
+ * #342: record a red-proof receipt. The caller (tower_verify's red kind) has
+ * already run the named test at the mission tip and in a clean temporary
+ * checkout of the mission base. This transaction re-checks that the receipt is
+ * a red one (base failed a named test and the tip passed), binds it to this
+ * mission, its recorded base commit and the tip that ran, assigns the stable
+ * per-mission id red-N, keeps the ledger bounded and writes it once.
+ * @param {any} tower
+ * @param {any} input
+ */
+export async function recordRedProof(tower, input = {}) {
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const mission = state.missions.find((entry) => entry.id === input.missionId)
+    if (!mission) fail(`unknown mission "${input.missionId}"`)
+    const source = receiptSource(input.source ?? input.actor)
+    if (!source || !source.by || !source.role) fail('a red-proof receipt needs an attributable source (by and role)')
+    const test = typeof input.test === 'string' ? input.test.trim() : ''
+    if (!/^tests\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*\.test\.mjs$/.test(test)) {
+      fail('red-proof test must be one tests/*.test.mjs path')
+    }
+    const baseCommit = commitOf(input.baseCommit)
+    const tipCommit = commitOf(input.tipCommit)
+    if (!baseCommit || !tipCommit) fail('red-proof receipts bind to full lowercase base and tip commit shas')
+    const missionBase = missionBaseCommit(mission)
+    if (!missionBase || baseCommit !== missionBase) {
+      fail(`red-proof baseCommit ${baseCommit} is not the base of mission ${mission.id} (${missionBase || 'none recorded'})`)
+    }
+    const base = input.baseResult && typeof input.baseResult === 'object' ? input.baseResult : {}
+    const tip = input.tipResult && typeof input.tipResult === 'object' ? input.tipResult : {}
+    const draft = {
+      missionId: mission.id,
+      test,
+      baseCommit,
+      tipCommit,
+      baseResult: {
+        exitCode: Number.isInteger(base.exitCode) ? base.exitCode : null,
+        summary: typeof base.summary === 'string' ? base.summary.replace(/[\r\n]+/g, ' ').slice(0, 240) : '',
+        failed: Array.isArray(base.failed) ? base.failed.filter((/** @type {unknown} */ name) => typeof name === 'string' && name.trim()).map((/** @type {string} */ name) => name.slice(0, 200)).slice(0, 20) : [],
+      },
+      tipResult: {
+        exitCode: Number.isInteger(tip.exitCode) ? tip.exitCode : null,
+        passed: tip.passed === true,
+        ...(Number.isInteger(tip.count) ? { count: tip.count } : {}),
+      },
+    }
+    if (!isRedProofReceipt(draft)) {
+      fail('refusing to record a non-red receipt: the base run must fail a named test and the tip run must pass')
+    }
+    const record = /** @type {any} */ (mission)
+    if (!Array.isArray(record.redProofs)) record.redProofs = []
+    const highest = record.redProofs.reduce((max, entry) => {
+      const match = /^red-(\d+)$/.exec(String(entry?.id ?? ''))
+      return match ? Math.max(max, Number(match[1])) : max
+    }, 0)
+    const receipt = {
+      id: `red-${highest + 1}`,
+      ...draft,
+      at: Date.now(),
+      ...(source ?? {}),
+    }
+    record.redProofs.push(receipt)
+    if (record.redProofs.length > MAX_RED_PROOFS) record.redProofs = record.redProofs.slice(-MAX_RED_PROOFS)
+    state.revision += 1
+    state.updatedAt = Date.now()
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    await tower.appendActivity({
+      at: Date.now(),
+      type: 'test',
+      missionId: mission.id,
+      text: `red proof ${receipt.id}: ${test} failed at base ${baseCommit.slice(0, 12)} and passed at tip ${tipCommit.slice(0, 12)}`,
     })
     return receipt
   })

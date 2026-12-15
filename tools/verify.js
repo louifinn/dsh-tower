@@ -1,17 +1,15 @@
 // tower_verify: role-owned, whitelist-only read execution with recorded
 // evidence (#202, #252).
 //
-// A reviewer preset has no shell, and a worker could only record its declared
-// discovery command, so neither could produce a verifiable receipt for the
-// checks it cites. This tool gives the mission's owning worker and its assigned
-// reviewer exactly three read-only things to run in the mission worktree —
-// node --test on tests/*.test.mjs files, tsc --noEmit, and one batch of the
-// shard plan — and records every result in mission.testRuns with its source
-// (by, role, tip), where tower_complete and tower_review checks can cite the
-// runId. There is no command string and no shell: tools/verify.js validates the
-// closed shape before adapters/verify.js spawns an argument array.
+// A preset has no shell, so this tool gives the mission's owning worker and
+// its assigned reviewer a closed read-only whitelist in the mission worktree —
+// node --test on tests/*.test.mjs files, tsc --noEmit, one shard batch, and
+// #342 red: one test run at the tip and at the mission base in a clean
+// temporary checkout. Every result is recorded in mission.testRuns with its
+// source (by, role, tip); a verified red proof also records mission.redProofs.
+// There is no command string and no shell: tools/verify.js validates the closed
+// shape before adapters/verify.js spawns an argument array.
 import path from 'node:path'
-
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import {
@@ -23,15 +21,11 @@ import {
   VerifyInput,
 } from '../domain/contracts/tool-inputs/verify.js'
 import { asCancelled, assertNotCancelled, cancelledError } from '../host/tool-deadline.js'
-
+import { missionBaseCommit, redProofReport } from '../domain/evidence-red.js'
 const WHITELIST =
-  'tower_verify only runs the fixed read-only whitelist: {kind:"tests", files:["tests/<name>.test.mjs"]}, {kind:"tsc"}, or {kind:"shards", batch:1}'
+  'tower_verify only runs the fixed read-only whitelist: {kind:"tests", files:["tests/<name>.test.mjs"]}, {kind:"tsc"}, {kind:"shards", batch:1}, or {kind:"red", files:[one tests/<name>.test.mjs]}'
 const TEST_FILE = /^tests\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*\.test\.mjs$/
-
-function refuse(message) {
-  throw new TowerToolError('invalid-argument', `${message}; ${WHITELIST}`)
-}
-
+function refuse(message) { throw new TowerToolError('invalid-argument', `${message}; ${WHITELIST}`) }
 /** Validate one `tests` file reference and prove it stays inside the worktree. */
 function testFile(file, worktreePath) {
   if (typeof file !== 'string' || file !== file.trim() || file.length === 0) refuse('every tests file must be a non-empty relative path')
@@ -43,11 +37,16 @@ function testFile(file, worktreePath) {
   if (!resolved.startsWith(worktreePath + path.sep)) refuse(`"${file}" escapes the mission worktree`)
   return file
 }
-
 /** Validate the closed check union; returns the normalized check the adapter runs. */
 function normalizeCheck(raw, index, worktreePath) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) refuse(`checks[${index}] must be an object`)
   const kind = raw.kind
+  if (kind === 'red') {
+    if (raw.batch !== undefined) refuse(`checks[${index}]: batch belongs to kind "shards", not "red"`)
+    if (!Array.isArray(raw.files) || raw.files.length !== 1) refuse(`checks[${index}]: kind "red" needs exactly one test file`)
+    const file = testFile(raw.files[0], worktreePath)
+    return { kind, files: [file], label: `red ${file}` }
+  }
   if (kind === 'tests') {
     if (raw.batch !== undefined) refuse(`checks[${index}]: batch belongs to kind "shards", not "tests"`)
     if (!Array.isArray(raw.files) || raw.files.length === 0) refuse(`checks[${index}]: kind "tests" needs files`)
@@ -68,15 +67,11 @@ function normalizeCheck(raw, index, worktreePath) {
   }
   refuse(`checks[${index}]: unknown kind ${JSON.stringify(kind)}`)
 }
-
 function timeoutOf(raw) {
   if (raw === undefined) return VERIFY_DEFAULT_TIMEOUT_MS
-  if (!Number.isInteger(raw) || raw < VERIFY_MIN_TIMEOUT_MS || raw > VERIFY_MAX_TIMEOUT_MS) {
-    refuse(`timeoutMs must be an integer between ${VERIFY_MIN_TIMEOUT_MS} and ${VERIFY_MAX_TIMEOUT_MS}`)
-  }
+  if (!Number.isInteger(raw) || raw < VERIFY_MIN_TIMEOUT_MS || raw > VERIFY_MAX_TIMEOUT_MS) refuse(`timeoutMs must be an integer between ${VERIFY_MIN_TIMEOUT_MS} and ${VERIFY_MAX_TIMEOUT_MS}`)
   return raw
 }
-
 /**
  * @param {any} ctx
  * @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, requireKnownActor: any, requireMissionParticipant: any, runVerification: any }} deps
@@ -118,7 +113,7 @@ export function registerVerifyTool(ctx, deps) {
       assertNotCancelled(exec?.signal, cancelled)
       let results
       try {
-        results = await runVerification({ worktreePath: worktree.path, checks, timeoutMs, signal: exec?.signal })
+        results = await runVerification({ worktreePath: worktree.path, checks, timeoutMs, signal: exec?.signal, baseCommit: missionBaseCommit(context.mission), nodeModulesTarget: worktree.nodeModulesLink?.target, repoRoot: tower.root })
       } catch (error) {
         // #245 R233 F2: a child that aborted and escaped its own status array
         // must still surface as `cancelled`, never as an unexpected failure.
@@ -133,14 +128,13 @@ export function registerVerifyTool(ctx, deps) {
         })
       }
       const checksOut = []
+      // #252/#342: every receipt names who produced it; the owning worker and
+      // the assigned reviewer share this bounded runner.
+      const source = { by: actor.name, role: actor.role, ...(typeof actor.agentId === 'string' && actor.agentId ? { agentId: actor.agentId } : {}) }
       for (const result of results) {
         const stored = await tower.recordTestRun({
           missionId: args.missionId,
-          // #252: the receipt names who produced it. The owning worker and the
-          // assigned reviewer share this bounded runner; the gate can then tell
-          // a worker's receipt at the tip from missing evidence or an
-          // inadmissible source.
-          source: { by: actor.name, role: actor.role, ...(typeof actor.agentId === 'string' && actor.agentId ? { agentId: actor.agentId } : {}) },
+          source,
           receipt: {
             ok: result.status === 'passed',
             status: result.status,
@@ -165,6 +159,13 @@ export function registerVerifyTool(ctx, deps) {
             ...(result.status === 'inconclusive' ? { inconclusive: true, reason: result.summary } : {}),
           },
         })
+        let redReceipt = null
+        if (result.kind === 'red' && result.red?.outcome === 'red' && result.status === 'passed') {
+          redReceipt = await tower.recordRedProof({ missionId: args.missionId, source, test: result.red.test, baseCommit: result.red.baseCommit, tipCommit: result.red.tipCommit, baseResult: result.red.baseResult, tipResult: result.red.tipResult })
+        }
+        const redOut = result.kind === 'red' && result.red
+          ? { ...(redReceipt ? { redProofId: redReceipt.id } : {}), redProof: redProofReport({ outcome: result.red.outcome, reason: result.red.reason, test: result.red.test, baseCommit: result.red.baseCommit, tipCommit: result.red.tipCommit, base: result.red.baseResult, tip: result.red.tipResult, receipt: redReceipt }) }
+          : {}
         checksOut.push({
           check: result.check,
           kind: result.kind,
@@ -181,6 +182,7 @@ export function registerVerifyTool(ctx, deps) {
           ...(stored.by ? { by: stored.by } : {}),
           ...(stored.role ? { role: stored.role } : {}),
           ...(stored.tip ? { tip: stored.tip } : {}),
+          ...redOut,
         })
       }
       return {

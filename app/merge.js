@@ -53,7 +53,7 @@ import {
   staleBaseResult,
 } from '../domain/integration/merge.js'
 import { latestReview, reviewsForBranch } from '../domain/integration/review.js'
-import { appendActivityAfterGit, writeMergeRecord, writeStateAfterGit } from './merge-write.js'
+import { appendActivityAfterGit, baseFallbackWarning, writeMergeRecord, writeStateAfterGit } from './merge-write.js'
 import { findLandedMerge, observeRecordFacts, observeUnrecordedLanding, applyLandedRecordWrite } from './merge-record.js'
 import { overwrittenPaths, staleBaseBlocker } from '../domain/integration/gate.js'
 import { changedPaths, dirtyPaths } from './gate.js'
@@ -194,7 +194,7 @@ async function applyLandedMergeReconcile(tower, stateRevision, missionId, observ
     state.revision += 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
-    await tower.writeState(state, held)
+    const closureReports = await tower.writeState(state, held)
     // #228: the merge this reconciles is already in Git and the record is
     // committed above; a refused append must not read like a failed merge.
     await appendActivityAfterGit(
@@ -208,7 +208,7 @@ async function applyLandedMergeReconcile(tower, stateRevision, missionId, observ
       `the merge commit ${observed.mergedCommit.slice(0, 12)} was already in Git and the mission record is committed; only the reconcile activity line could not be appended`,
     )
     tower.emitEvents(applied.events, { revision: state.revision, at: now })
-    return { result: landedMergeResult(observed) }
+    return { result: { ...landedMergeResult(observed), ...(closureReports?.length ? { resolvedFindings: closureReports[0] } : {}) } }
   })
 }
 
@@ -321,7 +321,8 @@ async function prepareFromState(tower, input, deps) {
       if ('measured' in decision) {
         const applied = await applyLandedRecordWrite(tower, state.revision, mission.id, decision.measured)
         if ('retry' in applied) return applied
-        return applied
+        const closedByRecord = /** @type {any} */ (tower).lastFindingClosures?.find((report) => report.missionId === mission.id)
+        return closedByRecord && applied?.result ? { ...applied, result: { ...applied.result, resolvedFindings: closedByRecord } } : applied
       }
     }
   }
@@ -374,23 +375,6 @@ async function prepareFromState(tower, input, deps) {
     timeoutMs: Math.min(mergeTimeoutMs(input.timeoutMs, tower.config), MERGE_WINDOW_CEILING_MS),
     maxBuffer: tower.config.merge.maxBufferBytes || MERGE_MAX_BUFFER,
   }
-}
-
-/**
- * The success-path note that says the base commit came from a fallback rather
- * than the recorded branch name (#249). The merge still succeeded; the note is
- * the "which step answered" evidence and names the write that makes the record
- * whole again.
- * @param {{ base: string, source: string, commit: string }} resolution
- * @returns {string}
- */
-function baseFallbackWarning(resolution) {
-  return (
-    `base "${resolution.base}" was resolved from ${resolution.source} (${resolution.commit.slice(0, 12)}) ` +
-    `because the recorded ref no longer names a local branch; the merge is still valid. Recreate the branch ` +
-    `with git branch ${resolution.base} ${resolution.commit}, then run tower_init({ base: "${resolution.base}", ` +
-    `reanchor: true }) when no mission is in flight to record the anchor again`
-  )
 }
 
 /**
@@ -645,7 +629,7 @@ async function commitMerge(tower, plan, recorded, outcome, signal) {
       state.revision += 1
       state.updatedAt = now
       validateState(state, tower.paths.state)
-      await writeMergeRecord(tower, state, held, outcome.newTip)
+      const resolvedFindings = await writeMergeRecord(tower, state, held, outcome.newTip)
       // #228: the state record is committed by now. A refused append must say
       // the merge landed and only its activity line is missing — "the previous
       // activity document is unchanged" alone reads like the merge failed.
@@ -672,6 +656,7 @@ async function commitMerge(tower, plan, recorded, outcome, signal) {
         baseTip: recorded.intent.baseTip,
         branchTip: recorded.intent.branchTip,
         parents: outcome.parents,
+        ...(resolvedFindings ? { resolvedFindings } : {}),
         ...(warnings.length > 0 ? { warnings, ...(outcome.warnings.length > 0 ? { recoveredFromFailure: true } : {}) } : {}),
       }
     }

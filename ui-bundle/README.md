@@ -1,26 +1,26 @@
 # Tower UI (optional Client bundle)
 
-An **optional** Web Client bundle for the Host `dsh-tower` plugin. It never touches Tower state directly: everything it renders is derived from the conversation the user is already looking at, or from the tool results already in that conversation. There is no Host → Client remote channel, no `host.call`, no iframe, and no import of Harness Client packages. The only DOM write is the guarded, tagged `<style>` that the native static-bundle convention injects at chunk materialization for the notification motion rules (#196); it never reads or mutates app markup. The browser module-table words it resolves are `react` and the Web shell's `@deepseek-ai/dsh-client-ui-primitives` namespace — a static-table name declared in `dsh.client.external`, not an installed package.
+An **optional** Web Client bundle for the Host `dsh-tower` plugin. It never touches Tower state directly: everything it renders is derived from the conversation the user is already looking at, or from the tool results already in that conversation. There is no Host → Client remote channel, no `host.call`, no iframe, and no import of Harness Client packages. The only DOM write is the guarded, tagged `<style>` injection the native static-bundle convention uses at chunk materialization (notification motion #196, tool-card controls #254/#255, dock-pill interaction states #256); it never reads or mutates app markup. Clipboard writes go through the native `primitives.writeClipboard` (or the async Clipboard API), never a DOM selection hack. The browser module-table words it resolves are `react` and the Web shell's `@deepseek-ai/dsh-client-ui-primitives` namespace — a static-table name declared in `dsh.client.external`, not an installed package.
 
 Version: **0.2.2** (private, not published). The Host plugin version is unchanged.
 
-This revision fixes GitHub **#11** (persistent, history-derived Tower-mode indicator in the composer dock), **#12** (mode-aware denied-tool rows: a native tool row with the localized explanation on expand), **#195** (Tower tool cards keep the native tool-row affordances: file links, inspect, image previews, and no fixed row-count truncation), **#196** (the `shell.overlay` strip is the native top-center toast surface, not a bottom-center card over the composer), and **#197** (the composer dock chip is the native `StatsPills` pill, not a bordered control-shaped pill).
+This revision fixes GitHub **#11** (persistent, history-derived Tower-mode indicator in the composer dock), **#12** (mode-aware denied-tool rows: a native tool row with the localized explanation on expand), **#195** (Tower tool cards keep the native tool-row affordances: file links, inspect, image previews, and no fixed row-count truncation), **#196** (the `shell.overlay` strip is the native top-center toast surface, not a bottom-center card over the composer), **#197** (the composer dock chip is the native `StatsPills` pill, not a bordered control-shaped pill), and **#256** (the dock hint/summary, mode chip and status strip adopt the native `Tooltip`, dialog-button, `PlanChip` and Toast-action interaction shapes on top of that resting geometry).
 
 ## What it registers
 
 | Surface | Slot | Registration | Data source |
 |---|---|---|---|
 | Tower tool cards | `tool.call.toolview` (keyed, session) | 9 entries, one per `TOOL_NAMES` key in `ui-bundle/client.helpers.js`: `tower_inspect` (status/roster/diff/preflight/findings/doctor views), `tower_spawn`, `tower_mission`, `tower_complete`, `tower_review`, `tower_merge`, `tower_teardown`, `tower_interrupt`, `tower_batch` | The Chat tool-call tree's owner props: `toolName`, `phase` (`preparing` / `start` / `result`), `block` (streaming start block or settled `tool/result` block), `callId`, plus the native affine props the card wires one-for-one: `useDisclosure()` (`{ expanded, toggle }`), `openFile(path, { line }?)`, `inspect()`, `loadImage(attachment)`. The card renders the primitives `DisclosureRow`, so collapsed it is the host tool row; the other three props drive the file-link, inspect and image affordances documented below. |
-| Composer dock | `conversation.composer.dock` (list, session) | `id: "tower-hint"`, `order: 6` | `useChat` standard selector hook (the durable Chat legacy slice). In Tower mode: a `Tower · on` status label. Otherwise, a Tower tool result in the conversation: a compact latest-status line. Otherwise: the static `/tower` hint. Every state uses the native `StatsPills` pill geometry (#197): borderless, transparent, `--dsw-radius-sm`, the appearance-scaled caption type, a 6 px dot plus text. |
+| Composer dock | `conversation.composer.dock` (list, session) | `id: "tower-hint"`, `order: 6` | `useChat` standard selector hook (the durable Chat legacy slice). In Tower mode: a `Tower · on` `PlanChip`-style button. Otherwise, a Tower tool result: a `DialogPill`-style button opening the result details dialog. Otherwise: a `/tower` hint button. Every state keeps the native `StatsPills` pill geometry (#197) and adds native interaction shapes (#256): primitives `Tooltip` (top, portal, 200 ms, click/tap pin for the hint and chip), dialog button with a native `primitives.Modal` details panel plus Copy summary, and an honest copy-command action for the hint/chip. |
 | Denied-tool rows | `tool.call.toolview` (keyed, session) | dynamic entries for the Tower-mode deny list, `priority: -10`, plus `update_goal`; each renders the primitives `DisclosureRow` with a friendly localized tool name and the M117 io-card explanation on expand | The same history-derived Tower mode. Registered only while the displayed session is in Tower mode and disposed when it leaves, so the native toolviews (priority 0) return. |
-| Overlay status strip | `shell.overlay` (list, root) | `id: "tower-status-strip"`, `order: 20` | The overlay slot is root-scoped, so it receives no chat hooks. The chat-driven toolview components publish a start/result notice into a module-local observable that this entry injects as `useTowerNotice`; a single timer auto-dismisses it after 4.5 s and is disposed by `ctx.effect`. |
+| Overlay status strip | `shell.overlay` (list, root) | `id: "tower-status-strip"`, `order: 20` | The overlay slot is root-scoped, so it receives no chat hooks. The chat-driven toolview components publish a start/result notice into a module-local observable that this entry injects as `useTowerNotice`; a single timer auto-dismisses it after 4.5 s and is disposed by `ctx.effect`. A notice is the native Toast action shape (#256): localized Copy and Dismiss buttons; Copy republishes a localized confirmation/failure and Dismiss clears the observable immediately. |
 | Locale | Client locale service | namespace `tower-ui` (`en`, `zh`) | Bound `t` seats come from each registration's `locale` option. |
 
 The cards reuse the native row chrome instead of building their own: a collapsed Tower card is the host tool row (primitives icon, localized tool label, one-line headline, hover chevron), and the curated detail — mission status/counts, task checklist progress, blockers, roster live/stale counts, review verdict and its structured findings rows (id, severity/status, location, requirement, optional short note), merge/preflight state, and check/test evidence (exit codes included) — is rendered only while the row is expanded. All of it is rendered as React elements with inline styles; **theme references are restricted to `--dsw-alias-*` tokens plus the native non-alias tokens the host surfaces themselves use** (`--dsw-radius-lg`, `--dsw-radius-sm`, `--dsw-shadow-lv3`, `--dsw-font-markdown-code-block-small`), so light/dark and token renames degrade gracefully. The dynamic denied-tool rows follow the same contract: collapsed they are the native row (primitives icon, friendly localized name, the native 2 px separator dot and one warn-toned line), and the localized reason / next step exist only in the expanded io-card — the raw Host denial sentence is never rendered.
 
 The `tower_review` card renders structured findings (#326): every usable object in the result's `review.findings` array is one compact row — `<id> [<severity>/<status>] <file>:<line> — <requirement>` — carrying the id, localized severity/status labels (`p1`/`p2`/`p3`; `open`/`fixed`/`wontfix`), the location when the finding names a file (`file:line`, `file` alone when no line is set, omitted when no file is set), the requirement, and a shortened `note` suffix when one is present (required for `wontfix`). Open rows carry the warning tone; `fixed` and `wontfix` rows are ordinary detail rows. Legacy rounds whose `findings` is still a prose string keep the first-line warning row and the `none`/empty skip unchanged. Malformed entries are skipped (non-objects, objects with neither a string id nor a string requirement) or degrade to `?` placeholders instead of throwing; the eight new labels live in `client.locales.js` under both `en` and `zh`. This is client-only: no tool description, schema, exported surface or host wire shape changed (#326; ADR 0014).
 
-The overlay strip is `pointer-events: none` end-to-end, uses `role="status"` / `aria-live="polite"`, and follows the native toast contract: fixed top-center (`top: 40px`), the toast radius/background/label tokens, the native 14 px/22 px type, `--dsw-shadow-lv3`, the native `min(640px, calc(100vw - 48px))` width, and the native 160 ms entry plus hold-then-fade motion. It never sits over the composer and declares no `z-index` of its own — the shell overlay layer owns the stacking order (#196).
+The overlay strip uses `role="status"` / `aria-live="polite"` and follows the native toast contract: fixed top-center (`top: 40px`), the toast radius/background/label tokens, the native 14 px/22 px type, `--dsw-shadow-lv3`, the native `min(640px, calc(100vw - 48px))` width, and the native 160 ms entry plus hold-then-fade motion. Its wrapper and banner surface stay `pointer-events: none` (click-through), while the localized Copy/Dismiss action buttons alone take the pointer and are keyboard focusable (#196/#256). It never sits over the composer and declares no `z-index` of its own — the shell overlay layer owns the stacking order.
 
 ## Source layout (#71)
 
@@ -38,13 +38,13 @@ no chunk reaches the Host or another chunk.
 | `client.js` | entry: diagnostics, module-table resolution (`react` + primitives), `apply`, the five registrations |
 | `client.toolview.js` | toolview card: lifecycle + the native `DisclosureRow` card |
 | `client.cards.js` | the per-tool card models behind the card |
-| `client.dock.js` | composer dock: mode chip, unknown state, latest summary |
-| `client.mode.js` | history-derived mode model + observable |
+| `client.dock.js` | composer dock: interactive hint, `PlanChip`-style mode/unknown buttons, `DialogPill`-style latest summary + native Modal details dialog |
+| `client.mode.js` | history-derived mode model + observable, per-session snapshot persistence and tooltip formatting (#256 moved here to keep dock under 400 lines) |
 | `client.denied.js` | mode-aware denied rows: native `DisclosureRow` + io-card explanation |
-| `client.overlay.js` | transient `shell.overlay` status strip + notice store |
+| `client.overlay.js` | transient `shell.overlay` status strip with native Toast-shaped Copy/Dismiss actions + notice store |
 | `client.locales.js` | `en`/`zh` dictionaries and the `t`-seat helpers |
-| `client.styles.js` | the `--dsw-alias-*` inline style table (headline/summary helpers) |
-| `client.helpers.js` | tool vocabulary + defensive payload helpers |
+| `client.styles.js` | the `--dsw-alias-*` inline style table plus three injected module stylesheets (toast motion, tool-card controls, dock-pill resting surfaces and interaction states #256) |
+| `client.helpers.js` | tool vocabulary + defensive payload helpers + native-clipboard helper (#256) |
 | `index.js` | Host half (empty `apply`) |
 
 ## Native tool-row contract
@@ -194,7 +194,7 @@ error token and the localized error line in a single-section io-card.
 `client.styles.js` therefore carries no `denyCard`, `denyLabel` or `denyHint`;
 only the native row and io-card tokens remain.
 
-## Native notification surface (#196)
+## Native notification surface (#196/#256)
 
 `shell.overlay` renders inside the shell's overlay layer (`[data-shell-overlay]`,
 `position:absolute; inset:0; z-index:20; pointer-events:none`), so the strip is
@@ -208,37 +208,73 @@ The strip now mirrors `Toast.module.css`:
 | `stripWrap` | `position:fixed; top:40px; left:50%; transform:translateX(-50%); width:max-content; max-width:min(640px, calc(100vw - 48px)); pointer-events:none` — no `bottom`, no `z-index` |
 | `stripCard` | `pointer-events:none; display:flex; align-items:center; gap:10px; max-width:100%; min-width:0; padding:12px 16px; border:none; border-radius:var(--dsw-radius-lg); background:var(--dsw-alias-toast-bg); color:var(--dsw-alias-toast-label); font-size:14px; line-height:22px; box-shadow:var(--dsw-shadow-lv3); overflow:hidden` |
 | `stripText` | `min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap` (the notice never widens the page) |
+| `stripAction` (#256) | `pointer-events:auto; display:inline; padding:0; border:0; font:inherit; cursor:pointer; margin-inline:3px; white-space:nowrap` — the native Toast `.action` geometry and pointer ownership: the banner surface stays click-through and only the action text takes the pointer. When the dock-pill sheet is installed its resting `background:none; color:var(--dsw-alias-toast-action)` live in that sheet (not inline, so hover/focus can win); without a `document` the inline table keeps the same resting values as a fallback |
 
 Motion lives in a module stylesheet, because inline styles cannot carry
 `@keyframes` or `@media`: `.dsh-tower-status-strip` gets the native
 `in .16s ease-out` entry plus the `fade 1s ease var(--dsh-toast-hold, 3s)
 forwards` exit. Under `prefers-reduced-motion: reduce` the entry and its
 translate are dropped and only the opacity fade remains — the native
-`Toast.module.css` rule; the strip is not interactive, so nothing depends on the
-motion. The stylesheet is injected from the `client.styles.js` factory as a
+`Toast.module.css` rule. Motion is decorative: the action buttons stay at full
+opacity and remain keyboard reachable. The stylesheet is injected from the
+`client.styles.js` factory as a
 `<style data-plugin="dsh-tower-ui" data-plugin-css="dsh-tower-ui/status-strip.css">`
-through the same `injectStyle` helper that adds the #254/#255 control sheet.
-The helper returns early when `typeof document === 'undefined'` and is
-idempotent by `data-plugin-css`. This is the same static-bundle convention the
-shell's own chunks use (the Module Loader has no `styles` service for factory
-bundles; that closure is only passed to dynamic Cordis packages). Without a
-`document` (SSR/tests) both sheets are inert: the inline layout still renders
-and no motion or control state is applied. The overlay layer's own z-index is
-the stacking decision; no local level is needed or recorded.
+through the same `injectStyle` helper that adds the #254/#255 control sheet and
+the #256 dock-pill interaction sheet. The helper returns early when
+`typeof document === 'undefined'` and is idempotent by `data-plugin-css`. This
+is the same static-bundle convention the shell's own chunks use (the Module
+Loader has no `styles` service for factory bundles; that closure is only passed
+to dynamic Cordis packages). Without a `document` (SSR/tests) all three sheets
+are inert: the inline layout still renders (including the inline resting fallback
+for the dock pills and toast actions) and no motion or interaction state is applied. The overlay layer's own z-index is the stacking decision; no local
+level is needed or recorded.
 
-## Composer dock pill (#197)
+### Toast actions (#256)
 
-The dock is not a control: the mode chip, the latest-result summary and the
-static hint are status labels. They all take the native `StatsPills` pill
-(`StatsPills.module.css`) instead of the previous bordered 999 px chip:
+The installed primitives `Toast.tsx` renders inline `actions` as plain buttons
+inside the click-through banner, each press owned by the caller. The hand-rolled
+overlay strip keeps the #196 geometry/tokens/motion and adopts that same action
+shape instead of swapping to `primitives.Toast` (which would replace the pinned
+surface with a body-portaled `role="alert"`):
+
+- **Copy** (`data-tower-action="copy"`, localized `strip.copy`): writes the
+  rendered notice text through `helpers.copyText`, which prefers the native
+  `primitives.writeClipboard` and falls back to the async Clipboard API. Success
+  republishes a localized `strip.copiedNotice` toast; failure republishes
+  `strip.copyFailed` with the error tone (`ok:false`). The timer is restarted by
+  the normal `publishNotice` path.
+- **Dismiss** (`data-tower-action="dismiss"`, localized `strip.dismiss`): clears
+  the observable immediately (`overlay.setNotice(null)`) rather than waiting for
+  the 4.5 s timer; the existing effect cleanup remains the safety net.
+
+`role="status"`, `aria-live="polite"`, `aria-atomic="true"` and the main
+notice text stay on the strip; the two actions are separate real `<button
+type="button">` elements with their own localized accessible labels. Their
+resting `background:none; color:var(--dsw-alias-toast-action)`, hover opacity
+and focus-only `:focus-visible` ring live in the injected
+`dsh-tower-ui/dock-pill.css` sheet (the inline `stripAction` keeps those resting
+values only as the no-document fallback).
+## Composer dock pill (#197/#256)
+
+#197 fixed the resting look of the hint, the latest-result summary and the mode
+chip to the native `StatsPills` pill (`StatsPills.module.css`) instead of the
+previous bordered 999 px chip. #256 keeps that resting appearance unchanged and
+turns all three into real controls with the interaction shapes their native
+counterparts use. The inline `ST` table owns the resting geometry and the inner
+label hierarchy. When a `document` exists, the injected
+`dsh-tower-ui/dock-pill.css` also owns the buttons' resting `background` and
+`color` as well as every hover/expanded/focus fill: non-important inline
+`background`/`color` would out-rank those normal author rules (the R349 cascade
+bug). Without a `document` the sheet is inert and the inline table carries the
+same resting surface as a fallback:
 
 | Rule | Value |
 | --- | --- |
 | box | `box-sizing:border-box; display:inline-flex; align-items:center; gap:6px; padding:1px 8px; max-width:100%; min-width:0` |
-| surface | `border:none; background:0 0; border-radius:var(--dsw-radius-sm); color:var(--dsw-alias-label-tertiary)` |
+| surface (sheet-owned; inline fallback without a document) | `border:none; border-radius:var(--dsw-radius-sm); background:transparent; color:var(--dsw-alias-label-tertiary)` — declared by `dsh-tower-ui/dock-pill.css` for `[data-tower-ui="dock-hint"]`, `[data-tower-ui="dock"]` and `[data-tower-ui="dock-mode"]` when injected, and inlined with the same values only when no `document` exists |
 | type | `font:inherit; font-variant-numeric:tabular-nums; font-size:calc(var(--dsh-content-font-size-secondary, 13px) - 1px); line-height:calc(20px + var(--dsh-content-font-delta-secondary, 0px)); white-space:nowrap` |
-| status glyph | a 6 px tone dot (`dotStyle`), never an icon-button; the mode label keeps its success token, the summary keeps its tool/secondary + text/tertiary hierarchy |
-| interaction | none: no click handler, no hover fill, no focus target. `--dsw-alias-interactive-bg-hover` is deliberately unused — the native hover rule applies only to a `button.pill`, and this surface stays a label. The tooltip carries the actionable hint. |
+| rest glyph | the hint keeps `⌘`; the on-state mode chip keeps the 6 px success-tone dot (`data-tower-glyph="rest"`, never an icon at rest) with the PlanChip-sized inline-flex glyph slot whose action glyph (`data-tower-glyph="active"`, `×`) is hidden at rest and swapped in on hover or `:focus-visible`; the summary keeps its tool/secondary + text/tertiary hierarchy. The unknown-state chip keeps its 6 px idle-tone dot with no `data-tower-glyph` slot and no `×` swap. |
+| interaction (#256) | injected `dsh-tower-ui/dock-pill.css`, not inline, owns the resting `background:transparent;color:var(--dsw-alias-label-tertiary)` of all three pills and `cursor:pointer` on them, plus the states: the hint and summary take the native `button.pill:hover` fill `--dsw-alias-interactive-bg-hover` + `--dsw-alias-label-secondary` (the expanded summary at `[aria-expanded="true"]` keeps that fill); the mode chip takes the PlanChip hover tint `color-mix(in srgb,var(--dsw-alias-state-business-tertiary),var(--dsw-alias-state-business-primary) 6%)` + `--dsw-alias-label-secondary`, and the unknown-state chip shares that tint because it carries the same `data-tower-ui="dock-mode"`; all three pills take the native focus ring `outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:2px` only while `:focus-visible`. The PlanChip-style hover/focus rest-dot → `×` glyph swap applies to the on-state chip only; the unknown state keeps its idle dot with no glyph swap. Native Toast actions get their resting `background:none;color:var(--dsw-alias-toast-action)` from the same sheet, hover opacity and a focus-only ring; the dialog action (native `primitives.Button`) gets only the focus-only ring/radius. Every selector list is wrapped in `:is(...)` before `:focus-visible`, so each member is gated and no control is outlined at rest. |
 
 A narrow composer width cannot wrap the row: the pill caps at `max-width:100%`
 with `min-width:0`, the dot and tool label are `flex:none`, and the single
@@ -246,26 +282,87 @@ summary-text child owns `min-width:0; overflow:hidden; text-overflow:ellipsis;
 white-space:nowrap`. The summary uses the same native type scale as its
 `activity`/`usage` neighbours.
 
-The client tier is gated by `scripts/architecture.mjs` like any other source
-root: `client-no-node` (no `node:*` imports; DOM globals are fine),
-`client-size` (800-line ceiling per file) and `client-ambient` (no module-level
-`let`; state lives in the `create*` closure), each with a seeded fixture in
-`tests/architecture.test.mjs`. Every client source file stays under 400 lines
-and the split-size ratchet measures client **logic** — the sum of
-`ui-bundle/*.js` excluding the translation catalogue `client.locales.js` —
-against the pre-split 1,980-line `client.js` (#71): the 1,782-line floor and the
-400-line per-file target are unchanged, while ADR 0011's 2026-11-19 #195
-amendment raised the ceiling from 2,178 to 2,420; the 2026-11-28 #254/#255
-amendment records the stylesheet extraction, and the 2026-12-14 #326 amendment
-records structured review findings rendering on the review card (today 2,399
-logic lines, so 21 remain before the next deliberate budget decision; the new
-branch fits under the unchanged cap with `client.cards.js` at 400 of its 400
-lines). The catalogue is data, not logic: `tests/ui-bundle.test.mjs` guards it
-with en/zh key-set parity, a 133-key floor and 260-key ceiling, non-empty
-string values of at most 240 characters, and a no-executable-construct check on
-the catalogue region (the catalogue holds 168 key pairs today, eight of them added by #326). See
-[ADR 0011](../docs/adr/0011-client-budget-covers-logic-not-locale-data.md).
+### Native interaction shapes (#256)
 
+The contracts were read from the installed DSH client bundle sources:
+`dsh-client-ui-chat/src/client/chat/StatsPills.tsx` (`PlainPill`,
+`DialogPill`, `FULL_READING_TOOLTIP`), its `StatsPills.module.css` and
+`stat-dialog.ts`/`.module.css`; `dsh-client-ui-plan/src/client/PlanModeControl.tsx`
+and its module CSS; `dsh-client-ui-workspace/src/client/toast/Toast.tsx` for how
+actions are passed to the primitives Toast; and the primitives
+`Tooltip.tsx`, `Modal.tsx`, `Button.tsx`, `Toast.tsx`/`.module.css`,
+`useModalLayer.ts`, `clipboard.ts`. The entry still resolves only `react` and
+the declared `@deepseek-ai/dsh-client-ui-primitives` static-table word; it does
+not invent a `react-dom` import. `createPortal`/`DialogPill` are internal to the
+native packages, so the summary dialog uses the native `primitives.Modal`
+portal instead of copy-pasting `DialogPill`; the strip keeps its #196 native
+Toast styling and adopts the Toast action shape rather than using
+`primitives.Toast` directly.
+
+| Tower surface | Native counterpart | Tower shape (#256) |
+| --- | --- | --- |
+| Dock hint (`data-tower-ui="dock-hint"`) | `StatsPills` `PlainPill` + primitives `Tooltip` | A real `<button type="button">` with the localized `dock.hint.title` as its `aria-label`, wrapped in `primitives.Tooltip` with `{ side:'top', portal:true, delayMs:200, openOnClick:true }` and `onlyWhenClipped:false` (the hint is actionable copy, always shown). Hover/focus shows the native bubble; click or touch tap pins it (`openOnClick`) and the button's own `onClick` copies the `/tower` command to the clipboard and publishes the localized `strip.copiedCommand` / `strip.copyFailed` toast. No UA `title` attribute. |
+| Latest summary (`data-tower-ui="dock"`) | `StatsPills` `DialogPill` + primitives `Tooltip`, `Modal`, `Button` | A real `<button type="button">` carrying `aria-haspopup="dialog"`, `aria-expanded`, and an `aria-label` equal to the full reading. The `Tooltip` uses `{ side:'top', portal:true, delayMs:200, onlyWhenClipped:true, disabled:open }` — the reading tooltip shows only while the pill is clipped and the dialog is closed, exactly like `FULL_READING_TOOLTIP`. Clicking toggles a details dialog rendered by the native `primitives.Modal`: portaled body dialog, `role="dialog"`, `aria-modal="true"`, localized title/close label, native Escape/outside-pointer close and focus trap, and focus return to the trigger (our close handler also explicitly refocuses the trigger). The body reuses the native stat-dialog detail grid (`<dl>`: Tool, Outcome when toned, Summary) inside the native Modal chrome; the footer is a native `primitives.Button` that copies the full reading; while the dialog stays open, the outcome is announced inside the dialog as a localized `role="status"` / `aria-live="polite"` line (`strip.copiedDetails` in the secondary tone on success, the error-toned `strip.copyFailed` on failure) so it remains readable above the Modal mask (the Tower strip paints in the shell overlay layer, beneath the Modal) and resets when the dialog closes or reopens. No strip notice is published underneath the open Modal. If the shell has no primitives word (`Modal` absent), the button degrades to copying the summary and publishing the strip toast instead of opening a fake dialog. |
+| Mode chip / unknown (`data-tower-ui="dock-mode"`) | `PlanChip` in `PlanModeControl.tsx` | A real `<button type="button">` with `aria-label` equal to the localized actionable tooltip (the same string the native `Tooltip` shows with `{ side:'top', portal:true, delayMs:200, openOnClick:true }`, always shown), `aria-live="polite"`/`aria-atomic="true"`, and the injected hover tint and focus ring. The on-state chip renders the PlanChip-sized glyph slot and swaps its 6 px success-tone rest dot for the `×` action glyph on hover or `:focus-visible`; the unknown-state chip carries the same `data-tower-ui="dock-mode"` hover tint and focus ring but keeps its resting 6 px idle-tone dot with no `data-tower-glyph` slot and no `×` swap. The on-state `onClick` copies `/tower off`; the unknown-state button copies `/tower`; either publishes the localized toast confirmation. It never calls `inputActions.submit()`, never overwrites the composer draft and never pretends to toggle the Host stance (see the residual gap below). |
+| Overlay strip actions (#196/#256) | primitives `Toast` `actions` / `onDone` | The strip stays the #196 native-toast surface; Copy and Dismiss are real localized `<button type="button">` actions inside it (see the notification section above). |
+
+**Exit-click gap (deferred by #256).** The native `PlanChip` calls a host
+`exitPlanMode` callback on click. Tower has no Host -> Client channel for the
+stance, and the only standard composer affordance the bundle sees
+(`inputActions.submit`) would submit and clobber the user's draft. The mode chip
+is therefore a real, keyboard-focusable, hover/focus-responsive button whose
+honest action copies the `/tower off` command the tooltip already asks the user
+to run (the unknown chip copies `/tower`). Actually toggling Tower mode from the
+chip needs a separately reviewed Host->Client path or a draft-safe input action;
+it is not faked here. The Host `tower_mode` tool (`active: true|false` with a
+non-empty reason, plus `authorization` when needed) remains the supported path.
+
+**Stylesheet / props split.** `ST` in `client.styles.js` owns the static layout
+and geometry: the #197 pill geometry, the mode glyph slot widths, the native
+Toast action geometry and pointer ownership (`stripAction`), the stat-dialog
+detail grid inside the Modal (`dialogDetails`/`dialogTerm`/`dialogValue`), and
+the in-dialog copy status lines (`dialogNote`/`dialogNoteError`). When a
+`document` exists, the third injected module stylesheet
+`dsh-tower-ui/dock-pill.css` owns the resting `background`/`color` of the pill
+buttons and toast actions AND the stateful rules inline styles cannot express:
+hover/expanded pill fills, `@media (hover: hover)` guards, `:focus-visible`
+rings, the on-state mode glyph swap, and toast/dialog action hover and focus
+states. The inline table deliberately omits `background`/`color` for those
+controls while the sheet is installed (an inline declaration would beat the
+sheet); without a `document` it falls back to the same resting values. Every
+selector list in the sheet is wrapped in `:is(...)` before `:focus-visible`, so
+the focus ring is painted only in the `:focus-visible` state for every member.
+Its selectors are the rendered `data-tower-ui`, `aria-expanded`,
+`data-tower-glyph` and `data-tower-action` attributes, so selector drift is
+caught by tests. `client.dock.js` renders the controls (accessibility, click
+handlers, Tooltip props, Modal props, in-dialog copy status) and
+`client.mode.js` keeps mode persistence and tooltip formatting;
+`client.helpers.js` carries the clipboard helper.
+
+**Budget.** The client tier is gated by `scripts/architecture.mjs` like any other
+source root: `client-no-node`, `client-size` (800-line ceiling per file) and
+`client-ambient`, each with a seeded fixture in `tests/architecture.test.mjs`.
+Every client source file stays under 400 lines and the split-size ratchet
+measures client **logic** — the sum of `ui-bundle/*.js` excluding the
+translation catalogue `client.locales.js` — against the pre-split 1,980-line
+`client.js` (#71): the 1,782-line floor and the 400-line per-file target are
+unchanged, while ADR 0011's 2026-11-19 #195 amendment raised the ceiling from
+2,178 to 2,420; the 2026-11-28 #254/#255 amendment records the stylesheet
+extraction, the 2026-12-14 #326 amendment records structured review findings
+rendering, and the 2026-12-15 #256 amendment records the native interaction
+shapes; the R349 rework stays under the same ceiling and records sheet-owned
+resting surfaces and in-dialog copy status (styles 303, dock 390). The ceiling is
+now 2,600 and today's logic total is 2,578 (22 lines of headroom):
+`client.cards.js` 400, `client.denied.js` 204, `client.dock.js` 390,
+`client.helpers.js` 336, `client.js` 344, `client.mode.js` 281,
+`client.overlay.js` 87, `client.styles.js` 303, `client.toolview.js` 230,
+`index.js` 3. The nine-chunk list and shipped file set are unchanged (pack
+manifest untouched). The catalogue is data, not logic: `tests/ui-bundle.test.mjs`
+guards it with en/zh key-set parity, a 133-key floor and 260-key ceiling,
+non-empty string values of at most 240 characters, and a
+no-executable-construct check on the catalogue region. It holds 180 key pairs
+today (12 added by #256, 229 lines, longest value still 162 characters). See
+[ADR 0011](../docs/adr/0011-client-budget-covers-logic-not-locale-data.md).
 ## Persistent Tower-mode indicator (#11)
 
 Tower mode is a Host-side session stance and there is no Client RPC for it. The dock derives it from the durable session history that the Chat projection exposes in `useChat(snapshot.legacy)`:
@@ -275,7 +372,7 @@ Tower mode is a Host-side session stance and there is no Client RPC for it. The 
 
 The last recognized event wins. A page refresh re-derives the same stance from the loaded history; when that history window no longer contains a mode event, the dock falls back to a browser-local last-known value for the same session and labels it as such. An old value expires after seven days and never drives the denied-tool shadowing by itself.
 
-While the mode is on the dock shows a `Tower · on` chip with `role="status"` / `aria-live="polite"`, and its tooltip carries the actionable hint plus, when known, the repository basename, workspace-lock state (`held`/`free`), and who changed the mode last. The chip is **deliberately non-interactive**: the only existing standard affordance is `inputActions.setDraft` + `inputActions.submit`, which submits the composer draft and would clobber what the user is typing. The tooltip tells the user to run `/tower off`; the bundle itself does not toggle the mode (the model's supported path is the Host `tower_mode` tool with `active: true|false` and a non-empty `reason` — plus `authorization` for a takeover — when `allowAgentControl` is enabled).
+While the mode is on the dock shows a `Tower · on` button styled like the native `PlanChip` (#256): `<button type="button">` with `aria-label` equal to the actionable tooltip text plus, when known, the repository basename, workspace-lock state (`held`/`free`), and who changed the mode last. The tooltip is the native primitives `Tooltip` (top, body portal, 200 ms, `openOnClick` pin) and the button also keeps `aria-live="polite"` / `aria-atomic="true"`. Hover and `:focus-visible` apply the injected focus ring/tint and, on this on-state chip only, swap the rest dot for the `×` action glyph; the unknown-state chip takes the same tint and focus ring but keeps its idle dot without `×`. Clicking is a real action, but it is **not a Host toggle**: it copies `/tower off` (the unknown-state chip copies `/tower`) and confirms through the overlay toast. The bundle itself does not change the stance (the model's supported path is the Host `tower_mode` tool with `active: true|false` and a non-empty `reason` — plus `authorization` for a takeover — when `allowAgentControl` is enabled); the residual exit-click difference from `PlanChip` is recorded above.
 
 ## Mode-aware denied-tool rows (#12)
 
@@ -290,17 +387,48 @@ Those entries register with `priority: -10`. The slot core renders the lowest pr
 
 ## Accessibility and persisted state contract
 
-The bundle is mostly a status surface; the tool cards reuse the host's native
-disclosure row, so their keyboard and ARIA behaviour is the host's rather than a
-second implementation. The rest is non-interactive, and the minimum contract is
+The tool cards reuse the host's native `DisclosureRow`, so their keyboard and
+ARIA behaviour is the host's rather than a second implementation; the dock and
+overlay controls (#256) use native `<button>` semantics, the host's primitives
+`Tooltip`/`Modal`/`Button`, and injected focus rings. The minimum contract is
 deliberately small and test-enforced in `tests/ui-bundle.test.mjs`:
 
-- **Dock chip / unknown state**: `role="status"`, `aria-live="polite"`,
-  `aria-atomic="true"`, and an `aria-label` carrying the same text as the
-  tooltip. The chip is non-interactive on purpose (see above), so it has no
-  focus target and no click handler.
-- **Dock summary**: `role="status"`, `aria-live="polite"`, `aria-atomic="true"`,
-  and an `aria-label` with the tool label plus the localized summary text.
+- **Dock hint**: a native `<button type="button" data-tower-ui="dock-hint">`
+  (Tab focusable; Enter/Space activation is the browser's native button
+  behavior) with `aria-label` equal to the localized `dock.hint.title` and no
+  UA `title`. It is wrapped in the primitives `Tooltip` with `side:"top"`,
+  `portal:true`, `delayMs:200`, `openOnClick:true` (hover/focus reading;
+  click/tap pin) so touch and keyboard reach the same actionable copy. The
+  click action copies `/tower` and publishes the localized toast confirmation.
+- **Dock chip / unknown state**: two states of one native `<button type="button"
+  data-tower-ui="dock-mode">` shape with implicit button role (no `role="status"`
+  override), `aria-live="polite"`, `aria-atomic="true"`, and an `aria-label`
+  carrying the same localized text as the native `Tooltip` (top, portal,
+  200 ms, `openOnClick:true`; no `title` attribute). Both have a real click
+  handler (`/tower off` when on, `/tower` when unknown), sheet-owned resting
+  colors, the injected hover tint and a focus-only `:focus-visible` ring. The
+  on-state chip renders the 6 px success-tone rest dot plus the PlanChip-sized
+  action glyph and swaps to `×` on hover/`:focus-visible`; the unknown-state
+  chip keeps its 6 px idle-tone dot, emits no `data-tower-glyph` slot and never
+  swaps to `×`.
+- **Dock summary**: a native `<button type="button" data-tower-ui="dock">`
+  with `aria-haspopup="dialog"`, `aria-expanded` (toggled by the click), an
+  `aria-label` equal to the full reading tooltip (top, portal, 200 ms,
+  `onlyWhenClipped:true`, disabled while open), plus `aria-live="polite"` /
+  `aria-atomic="true"`. Activating it opens the portaled native `primitives.Modal`
+  dialog: `role="dialog"`, `aria-modal="true"`, localized `aria-label` title and
+  close-button label, Escape and outside-pointer close routed to the same
+  `onClose`, focus trapped inside and returned to the trigger on close (native
+  `useModalLayer`, reinforced by our explicit trigger focus). The dialog's `<dl>`
+  rows (Tool, Outcome when toned, Summary) use localized labels; its footer Copy
+  summary button is a native primitives `Button` that fires a real clipboard
+  write and, while the dialog remains open, reports the outcome inside the
+  dialog as a visible status paragraph (`role="status"`, `aria-live="polite"`):
+  `strip.copiedDetails` in the secondary tone on success, the error-toned
+  `strip.copyFailed` on failure. That feedback sits above the Modal mask (the
+  overlay strip layer cannot) and resets on close/reopen. A shell without the
+  primitives word gets the plain button that copies the summary and publishes
+  the strip toast instead of a dead dialog.
 - **Tool cards**: the chrome is the native primitives `DisclosureRow` — same row
   geometry, icon, title shimmer and hover chevron as the host tool row. A
   settled card with curated detail expands on click, Enter or Space, with the
@@ -314,8 +442,12 @@ deliberately small and test-enforced in `tests/ui-bundle.test.mjs`:
   and the reason/next-step body exists only while open. A running blocked row
   is not expandable.
 - **Overlay strip**: `role="status"`, `aria-live="polite"`,
-  `aria-atomic="true"`, `aria-label` equal to the notice text, and
-  `pointer-events: none` end-to-end.
+  `aria-atomic="true"`, `aria-label` equal to the main notice text. The wrapper
+  and banner surface are `pointer-events: none`; the two localized Copy/Dismiss
+  buttons (`data-tower-action`, real `<button type="button">`, `aria-label`
+  present) alone take `pointer-events: auto`, have hover/focus states from the
+  injected sheet, and fire real actions (clipboard confirmation/failure toast;
+  immediate observable dismissal).
 - **Review-policy settings control** (root `client.js`, native radios): the
   section is a labelled group with a heading, the radiogroup is named by the
   heading and described by the intro, each input is labelled and described by
@@ -326,7 +458,6 @@ deliberately small and test-enforced in `tests/ui-bundle.test.mjs`:
   dynamic insertion is announced instead of silently appearing beside the
   "Saved." status. Keyboard and focus behaviour is the browser's native radio
   group; nothing is implemented with a div that only looks interactive.
-
 The dock stores a last-known mode per browser session. It validates the whole
 snapshot before display (plain object, exact keys, boolean `on`, bounded text,
 `denied` and `lock` shapes, a sane timestamp, and a 4 KiB raw cap) and discards
@@ -356,7 +487,7 @@ mounted are recorded in [COMPATIBILITY.md](../COMPATIBILITY.md) rather than repe
 - Locale: `ctx.locale.register(ns, { en, zh })`, dictionaries are flat `key → template` maps with `{param}` interpolation; a slot declaration's `locale` option supplies the bound `t` seat.
 - The bundle's `dsh.client.inject` orders activation after `ui-conversation` and `ui-tool`, the two packages that declare the slots it targets, and `dsh.client.external` names the primitives static-table word. `ctx.slots.inject` only installs a registration while its owner declaration exists; each injection is guarded and reported in diagnostics instead of crashing the whole Client half.
 
-Automated offline coverage: `tests/ui-bundle.test.mjs` loads `client.js` through a fake `window.__ModuleLoader__` (and each split chunk through the same loader when the entry calls `require.async`), seeds a fake primitives namespace whose `DisclosureRow` renders `open && children` like the host's, asserts the 9 `TOOL_NAMES` keys / dock id / overlay id, en–zh dictionary parity, theme-token discipline, every file's loader format and the split-size budget, and renders every card plus the dock/overlay components with fake hooks. The #196/#197/#254/#255 contract tests pin the native notification surface (top-center at 40 px, toast tokens, 14 px/22 px type, the lv3 shadow, no local z-index), the two injected module stylesheets (the 160 ms entry / hold-then-fade motion with its reduced-motion branch, and the tool-card controls) with a single two-tag injection guard, the #254 inspect pill's native 11 px/16 px hover/focus/hover:none rule set and the #255 file target's dotted 1 px/3 px underline/focus-ring declarations (comments stripped, so a comment cannot satisfy a clause), the native `StatsPills` dock pill (hint, mode chip, latest summary, narrow-width single line), and seven mutated-chunk negative proofs that redden the named assertion when a token, the radius, the motion, the no-z-index rule, a control selector, the 100 ms reveal transition or the 3 px underline offset is reverted. The tool-card tests drive the host `useDisclosure()` seat: a collapsed card asserts `open: false` with no curated body, clicking the row routes through the supplied toggle, an expanded card renders the curated rows, and the expanded surface test pins the native io-card rule set, the per-row `ioSection`/`ioLabel`/`ioText` structure, `data-error` on error rows, an `ioDivider` between adjacent sections, and no card while collapsed. Every card keeps its `data-tower-*` attributes, and a shell without the primitives word registers no toolviews at all. The denied-row tests drive the same seat: collapsed they assert the native row (no card node), the warn summary and the friendly localized names for every default denied tool (no wire id, no raw Host sentence in visible copy); expanded they assert one io-card with exactly two reason/next-step ioSections and an ioDivider between them; running and ordinary-result/error fallbacks render the same native row, and an unknown tool keeps its own name. It also drives fake chat history through the dock to assert the off hint, the on chip (including refresh re-derivation), `tower_mode`/command updates, dynamic registration for default and configured deny lists, disposal on mode off, `update_goal`, and locale parity — no browser required. The #195 tests pin the four affordances and their absence: all 13 curated rows of a 12-file preflight inside the 260 px `bodyScroll`; file links only with `openFile` (native argument shape and click isolation); the inspect pill only with `inspect` (including a rows-free result); image preview through `loadImage` (peek first paint, pending loading text, missing-loader warning, and no loader call for a non-image result); and a mutated-chunk negative proof that deletes each wiring in turn and requires the named assertion to redden.
+Automated offline coverage: `tests/ui-bundle.test.mjs` loads `client.js` through a fake `window.__ModuleLoader__` (and each split chunk through the same loader when the entry calls `require.async`), seeds a fake primitives namespace whose `DisclosureRow` renders `open && children` like the host's and whose `Tooltip`/`Modal`/`Button`/`writeClipboard` record or emulate the #256 interaction contract, asserts the 9 `TOOL_NAMES` keys / dock id / overlay id, en–zh dictionary parity, theme-token discipline, every file's loader format and the split-size budget, and renders every card plus the dock/overlay components with fake hooks. The #196/#197/#254/#255 contract tests pin the native notification surface (top-center at 40 px, toast tokens, 14 px/22 px type, the lv3 shadow, no local z-index), all three injected module stylesheets (the 160 ms entry / hold-then-fade motion with its reduced-motion branch, the tool-card controls, and the #256 dock-pill resting/hover/expanded/focus-only/glyph/action rules) with a single three-tag injection guard, the #254 inspect pill's native 11 px/16 px hover/focus/hover:none rule set and the #255 file target's dotted 1 px/3 px underline/focus-ring declarations (comments stripped, so a comment cannot satisfy a clause), the native `StatsPills` resting pill (hint, mode chip, latest summary, narrow-width single line) and seven mutated-chunk negative proofs that redden the named assertion when a token, the radius, the motion, the no-z-index rule, a control selector, the 100 ms reveal transition or the 3 px underline offset is reverted. The #256 tests add 9 tests (63 total): a stateful-hook fake drives real clicks through open/close/action states. They pin the hint as a keyboard-reachable button with the native `Tooltip` contract (top, portal, 200 ms, `openOnClick` pin, no `title`) and a copy action that publishes a toast; the mode chip/unknown state as `PlanChip`-style buttons with the hover tint and focus-only ring (the on-state chip swaps its rest dot for `×`; the unknown state keeps its idle dot with no glyph slot), honest `/tower off` or `/tower` copy actions, and failure feedback when the clipboard refuses; the summary as a `DialogPill`-style button (`aria-haspopup`, `aria-expanded`, clipped reading tooltip) that opens the native Modal dialog, renders localized Tool/Outcome/Summary rows, copies the full reading through its native Button action, keeps the dialog open while announcing success or error-toned failure in a visible `role="status"` in-dialog paragraph (never a toast hidden beneath the Modal), clears that feedback on close/reopen, closes through the Modal close control and returns focus to the trigger across repeated cycles; the toast Copy/Dismiss actions (republished confirmation, immediate dismissal, error-tone copy failure); and en/zh localized labels for every new interaction string. Twenty-four new mutated-chunk negative proofs: the 19 in the interaction-wiring proof remove each click handler, `aria-haspopup`/`aria-expanded`, Tooltip portal/openOnClick, in-dialog copy feedback/error tone/reset, dismiss, localized toast branch, hover fill, PlanChip hover tint, focus-ring offset or hover/focus glyph-swap rule; the 5 in the R349 cascade proof reintroduce inline pill/toast colors, drop the sheet's resting pill or toast-action rule, or ungate `:focus-visible` on a top-level comma list, and each requires the named assertion to redden. The R349 cascade-aware tests inject the shipped dock-pill sheet into a fake document, parse its rules and compute resting/hover/expanded/`:focus-visible` declarations against each rendered button's actual inline style (an inline declaration wins in the model, as in CSS): sheet-installed controls must carry no inline `background`/`color`/`outline`, resting/hover/expanded fills must resolve to the native tokens, and focus rings must appear only with `:focus-visible` for every pill, toast action and dialog action. The tool-card tests drive the host `useDisclosure()` seat: a collapsed card asserts `open: false` with no curated body, clicking the row routes through the supplied toggle, an expanded card renders the curated rows, and the expanded surface test pins the native io-card rule set, the per-row `ioSection`/`ioLabel`/`ioText` structure, `data-error` on error rows, an `ioDivider` between adjacent sections, and no card while collapsed. Every card keeps its `data-tower-*` attributes, and a shell without the primitives word registers no toolviews at all. The denied-row tests drive the same seat: collapsed they assert the native row (no card node), the warn summary and the friendly localized names for every default denied tool (no wire id, no raw Host sentence in visible copy); expanded they assert one io-card with exactly two reason/next-step ioSections and an ioDivider between them; running and ordinary-result/error fallbacks render the same native row, and an unknown tool keeps its own name. It also drives fake chat history through the dock to assert the hint, the on chip (including refresh re-derivation and per-session persistence), `tower_mode`/command updates, dynamic registration for default and configured deny lists, disposal on mode off, `update_goal`, and locale parity — no browser required. The #195 tests pin the four affordances and their absence: all 13 curated rows of a 12-file preflight inside the 260 px `bodyScroll`; file links only with `openFile` (native argument shape and click isolation); the inspect pill only with `inspect` (including a rows-free result); image preview through `loadImage` (peek first paint, pending loading text, missing-loader warning, and no loader call for a non-image result); and a mutated-chunk negative proof that deletes each wiring in turn and requires the named assertion to redden. `tests/locale-copy.test.mjs` (20 tests) also passes: the new copy uses interpolated commands and stays inside the existing `CLIENT_COMMAND_KEYS` allowlist.
 
 Live/browser verification is **opt-in** (`tests/live/ui-slots.cjs`) because it needs an isolated profile with the bundle installed. From a teammate/subagent session the Client `Slots` inspect query times out by design (the page answers only the agent whose session it displays), so this phase did not run a live inspection; the source-level contract above is the evidence. When the script runs against an installed profile it binds a session with a bare `/tower` command and asserts, through the read-only `window.__TOWER_UI_DIAG__` report, that apply() ran without errors, that all 9 `TOOL_NAMES` toolview keys and the dock/overlay entries registered, that the dock outlet is visible, and — since the bind command turns the Host mode on — that the history-derived `Tower · on` chip rendered (#11). The chip can be inspected visually in the same run (`data-tower-ui="dock-mode"`).
 
@@ -402,11 +533,13 @@ Without HMR a bundle that has been running since process start may need a DSH re
 
 ## Known limitations
 
-- **No live Host state / no new RPC.** The mode chip is inferred from the **loaded history window** of the displayed session. If the `/tower on` command (or a `tower_mode` result) sits outside that window, the dock falls back to the static hint and the mode-aware rows are not registered; a later `/tower`, `tower_mode`, or pre-2.9.0 control result corrects it. The dock summary is likewise the latest visible Tower tool result, not a dashboard, and does not poll.
+- **No live Host state / no new RPC.** The mode chip is inferred from the **loaded history window** of the displayed session. If the `/tower on` command (or a `tower_mode` result) sits outside that window, the dock falls back to the hint button and the mode-aware rows are not registered; a later `/tower`, `tower_mode`, or pre-2.9.0 control result corrects it. The dock summary is likewise the latest visible Tower tool result, not a dashboard, and does not poll.
 - **Mode-driven registration is slot-global.** The dock follows the displayed session. While that session is in Tower mode, the denied-tool shadow entries also apply to other sessions' rows for those tools (they render the native fallback row); leaving the mode disposes them globally and restores the native views.
 - **A custom `mode.denyTools` list needs a `tower_mode` result in the visible history.** The dock learns `deniedWhileActive` only from a `tower_mode` output; if the mode was inferred from `/tower on` alone (or the `tower_mode` result is outside the loaded window), the bundle shadows the default list instead, and a custom denied tool falls back to the native error row until a `tower_mode` output appears.
-- **The on-chip is not a button.** `inputActions.submit()` submits the composer draft, so programmatically sending `/tower off` would overwrite the user's draft; the actionable tooltip asks the user to run it. There is no click handler and no automatic toggle from the bundle; the Host `tower_mode` tool (a write with `active`) remains the model's supported path.
-- **The overlay is root-scoped.** It cannot read chat state directly, so a result that lands while every Tower toolview is unmounted (for example the user switches sessions before the result renders) shows no strip. The strip itself carries no actionable content by design.
+- **The on-chip copies the exit command instead of exiting (#256).** The on-state chip is now a real `PlanChip`-style button with hover/focus states and a rest-dot → `×` glyph swap (the unknown-state chip keeps its idle dot), but Tower has no Host→Client RPC for the stance and `inputActions.submit()` would submit and overwrite the composer draft. Its click therefore copies `/tower off` (unknown state: `/tower`) and shows a toast; it never silently toggles anything. Actual one-click exit needs a separately reviewed Host→Client path or draft-safe composer action; the Host `tower_mode` tool (a write with `active`) remains the model's supported path.
+- **The overlay is root-scoped.** It cannot read chat state directly, so a result that lands while every Tower toolview is unmounted (for example the user switches sessions before the result renders) shows no strip. The strip's only actions are Copy (current notice text) and Dismiss (#256); it offers no Host action/undo of its own.
+- **The summary details dialog is the native primitives `Modal`, not `DialogPill`'s anchored popover.** `DialogPill` is internal to the installed chat bundle and positions a `react-dom` `createPortal` panel with CSS anchor positioning; `react-dom` is not a static-table word this entry may require. The Tower dialog therefore uses the shell's exported native `Modal` primitives (body portal, `role="dialog"`, `aria-modal`, Escape/outside-pointer close, focus trap and focus return) with the native stat-dialog detail grid inside; the resting pill and Tooltip geometry still match #197/`StatsPills`. A shell without the primitives word degrades to a plain summary button that copies the reading rather than opening a dead dialog.
+- **The overlay keeps its #196 hand-rolled native-toast surface rather than `primitives.Toast`.** That preserves the test-pinned status role, top-center offset, tokens and injected motion; #256 adds the primitives Toast's inline action shape (Copy/Dismiss) on top. The mode chip copies commands only while the async Clipboard API or native `primitives.writeClipboard` is available; otherwise the strip toast (or, for the summary Copy action, the visible in-dialog error line) announces the localized clipboard-unavailable failure.
 - A tool result whose payload is not JSON (older/foreign shape) renders as a plain one-line summary rather than a card; errors render as a localized error row, with the error line in a one-section io-card on expand.
 - **Image previews depend on the host `loadImage`.** A result that declares image content renders through the loader (with localized loading/failed text while it settles); a shell that does not pass `loadImage` gets the localized unavailable row instead of an image, and the bundle never inlines the attachment bytes.
 - Client bundle updates are not auto-rebuilt: edit → reconcile/link → **refresh the page**. Profile patch or manifest changes may need a restart.

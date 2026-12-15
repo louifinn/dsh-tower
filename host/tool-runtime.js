@@ -6,7 +6,7 @@
 // `tool-capabilities.js`, the cross-cutting observers in `tool-observers.js`,
 // and `tool-registry.js` re-exports the stable public names.
 import { Tower } from '../app/tower.js'
-import { TowerToolError, classifyError } from '../domain/errors.js'
+import { TowerToolError } from '../domain/errors.js'
 import { DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS } from '../domain/config/schema.js'
 import { evaluateExposure, exposureWhen, resetExposureMemo } from './exposure.js'
 import { ensureToolMasks } from './tool-masks.js'
@@ -23,6 +23,7 @@ import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool
 import { timedTool } from './tool-timing.js'
 import { inboxNoteTool, readInboxState, recordInboxCall } from './tool-inbox.js'
 import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
+import { classifyAndRecordCancellation, guardEntryCancellation } from './tool-cancel-record.js'
 import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
 import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } from './tool-observers.js'
 import { createDefaultDeps } from '../adapters/default.js'
@@ -308,6 +309,7 @@ export async function authorizeSessionCall(name, exec, repoRoot) {
     tower = null; actor = anonymousActor(exec)
   }
   await authorize(name, actor, { args: {}, tower })
+  if (isCancelled(exec?.signal)) await guardEntryCancellation({ tool: name, args: {}, exec, repoRoot, open: openTower })
   return actor
 }
 
@@ -652,7 +654,7 @@ export function define(ctx, definition) {
       async execute(args, exec) {
         // #245 R234 P2-3: a call that begins after its turn was aborted must
         // not do work; the cleanup paths inside a live call are not affected.
-        if (isCancelled(exec?.signal)) throw cancelledError({ tool: rest.name, phase: 'entry', startedAt: Date.now() })
+        await guardEntryCancellation({ tool: rest.name, args, exec, open: openTower })
         const normalized = normalizeToolArgs(args, aliases)
         if (requiresMissionId) {
           const id = normalized.missionId
@@ -704,9 +706,7 @@ export function define(ctx, definition) {
               // their own AsyncLocalStorage frame.
               return withHandlerFrame(callFrame, exec, () => execute(normalized, exec, actor))
             })
-          } catch (error) {
-            throw classifyError(error)
-          }
+          } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: normalized.repoRoot, open: openTower }) }
           if (typeof normalized.repoRoot === 'string') watchRepo(normalized.repoRoot)
           const event = rest.name.startsWith('tower_') ? rest.name.slice('tower_'.length) : null
           if (event) {

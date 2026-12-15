@@ -170,6 +170,115 @@ legacy prose keeps its first-line warn row. `client.cards.js` is exactly at
 the per-file cap, so the next change to the card models is again a deliberate
 budget decision (split or compaction), as the #195 amendment anticipated.
 
+## Amendment 2026-12-15 (#256): native interaction shapes for the dock, mode chip and status strip
+
+**Context.** #256 turns the three composer-adjacent surfaces and the overlay
+strip from inert `div`/UA-`title` labels into real controls: the dock hint and
+latest summary get the primitives `Tooltip` (top side, body portal, 200 ms
+delay, `openOnClick` pin for the hint, `onlyWhenClipped` reading for the
+summary); the summary is a `DialogPill`-shaped `<button>` with
+`aria-haspopup="dialog"` / `aria-expanded` opening a portaled native
+`primitives.Modal` details dialog with a working Copy summary action and focus
+return to the trigger; the mode chip / unknown state are `PlanChip`-shaped
+buttons with hover tint and a focus-only ring whose honest action copies
+`/tower off` (or `/tower`) because the Web bundle still has no Client RPC for
+the Host stance. Only the on-state chip renders the PlanChip-sized glyph slot
+and swaps its rest dot for the `×` action glyph on hover/`:focus-visible`; the
+unknown state keeps its resting idle-tone dot with no glyph slot and no `×`
+swap. The overlay toast gets native Toast-shaped Copy and Dismiss actions; a
+shared clipboard helper prefers the native `primitives.writeClipboard`.
+
+The interactive pseudo-states live in a third injected stylesheet,
+`dsh-tower-ui/dock-pill.css`. Review round R349 corrected two cascade defects
+in the first implementation. (1) The three dock buttons and the toast actions
+carried inline `background`/`color`, which out-rank every normal author rule,
+so the sheet's hover and expanded fills never rendered. When a `document`
+exists the sheet now owns the resting backgrounds/colors too; the inline table
+emits them only as the no-document fallback. (2) Comma-separated selector
+strings had `:focus-visible` appended to the whole list, outlining the hint,
+summary and toast actions permanently at rest. Every list is now wrapped in
+`:is(...)` before `:focus-visible`, so each member is gated on its own state.
+R349 also moved the summary Copy outcome inside the open dialog: the strip
+paints in the shell overlay layer beneath the native Modal mask, so the dialog
+now shows a visible `role="status"` / `aria-live="polite"` line
+(`strip.copiedDetails`, or the error-toned `strip.copyFailed`) until
+close/reopen, and publishes no hidden strip toast. The inline `ST` table keeps
+the static geometry/tokens, dialog grid and status-line styles (plus the
+no-document resting fallback).
+
+**Decision.** The 2,420 ceiling moves to 2,600. After the R349 rework the
+measured logic total is **2,578** lines: `client.cards.js` 400,
+`client.denied.js` 204, `client.dock.js` 390, `client.helpers.js` 336,
+`client.js` 344, `client.mode.js` 281, `client.overlay.js` 87,
+`client.styles.js` 303, `client.toolview.js` 230, `index.js` 3 — 22 lines
+(~0.85%) of headroom. The original implementation measured 2,547 (53 lines);
+R349 spends 31 lines: 21 in `client.styles.js` for sheet-owned resting
+surfaces, in-dialog notes and the corrected selectors, and 10 in
+`client.dock.js` for the in-dialog feedback state. To keep every file under
+the unchanged 400-line cap, the mode snapshot persistence and tooltip
+formatting moved from `client.dock.js` to `client.mode.js` (behaviour
+unchanged), and the clipboard fallback lives in `client.helpers.js`. The
+1,782 floor, the 400-line per-file cap, the nine-chunk list and the data
+exclusion are unchanged; no new shipped file or chunk was added (the pack
+manifest stays at 392 files, the manifest file itself untouched). The
+catalogue is unchanged by R349 (it reuses the existing `strip.copiedDetails` /
+`strip.copyFailed` strings) and holds **180** key pairs (12 #256 interaction
+strings in both `en` and `zh`; 229 lines), still inside the 133-key floor,
+260-key ceiling, 240-character value cap (longest value remains 162) and
+no-executable-construct guard. The existing `scripts/check-components.mjs`
+command allowlist is unchanged: new command copy interpolates `{command}` in
+code instead of adding literal `/tower` strings, so no gate outside this
+mission's scope had to change.
+
+**Consequences.** The logic ratchet still binds: 22 lines remain before the
+next deliberate budget decision, `client.cards.js` stays exactly at its
+400-line cap, `client.dock.js` is 390 (10 lines before the per-file cap) and
+`client.styles.js` is 303. The interaction layer is testable as shipped
+output: 63 tests pass, including stateful-hook interaction tests for
+keyboard-reachable buttons, Tooltip props, dialog open/close, Copy success
+and error-toned failure inside the open dialog, reset on close/reopen, toast
+copy/dismiss and focus return. The R349 cascade-aware tests inject the real
+dock-pill sheet into a fake document, parse its rules and compute
+resting/hover/expanded/`:focus-visible` declarations against each rendered
+button's actual inline style (inline wins in the model, as in CSS):
+sheet-active buttons must carry no inline `background`/`color`/`outline`,
+resting and state fills must resolve to the native tokens, and rings must
+apply only in `:focus-visible` for every pill, toast action and dialog action.
+There are **24 new mutated-chunk negative proofs** in the #256 tests: 19 in
+the interaction-wiring proof (removing each click handler, `aria-haspopup`/
+`aria-expanded`, Tooltip portal/openOnClick, in-dialog feedback, failure error
+tone, reset on close, dismiss, localized toast branch, hover fill, PlanChip
+hover tint, focus-ring offset or hover/focus glyph-swap rule) and 5 in the
+R349 cascade proof (reapplying inline pill/toast colors with the sheet active,
+dropping the resting pill or toast-action rule, or ungating `:focus-visible`
+on a top-level comma list); each reddens the named assertion. Seven existing
+style proofs remain. The native `DialogPill` is an internal `StatsPills`
+component and its body portal needs `react-dom`; neither is a static-table
+word the entry may require, so the dialog uses the native `primitives.Modal`
+portal and the resting pill stays #197-exact. The overlay keeps its #196
+geometry/motion and native Toast action shape rather than swapping to
+`primitives.Toast`, which would replace the pinned toast tokens and role with
+a body-portaled `role="alert"`. Live browser verification was not run from
+the offline worktree; the native contracts were read from the installed
+bundles' sources (`StatsPills.tsx/.module.css`, `stat-dialog.ts/.module.css`,
+`PlanModeControl.tsx/.module.css`, primitives `Tooltip.tsx`, `Modal.tsx`,
+`Button.tsx`, `Toast.tsx/.module.css`, `clipboard.ts`) and the cascade is
+covered by the offline model, not a rendered browser.
+
+**Rejected alternatives.** Keeping the UA `title` labels or a non-interactive
+chip (the issue's bug); leaving inline `background`/`color` on the pill
+buttons and trying to out-rank them with `!important` (fragile specificity and
+it breaks the token layer split) or by raising the strip above the Modal
+(forbidden by the #196 stacking contract and still expired under the modal's
+focus trap); faking the mode exit through `inputActions.submit()` (would
+clobber the composer draft) or adding a Host RPC here (explicit non-goal);
+requiring `react-dom` to copy `DialogPill`'s portal verbatim (not a declared
+module-table word); adding a new interaction chunk or helper file (the
+nine-chunk list and pack manifest are pinned); raising the 400-line cap or
+excluding the interaction CSS/helpers from the ratchet (relaxes #71 for every
+file); deleting comments to squeeze 145 feature lines under 2,420 (hides the
+cost of a required native affordance).
+
 ## Consequences
 
 - A new user-facing string no longer has to pay for itself by deleting code or

@@ -66,13 +66,86 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
    符合预期。
 4. 既有 mission state 保持兼容：本补丁不改变状态 schema。
 
-不要用 `plugin_manager` 升级。`remove_bundle dsh-tower` 会返回 `bundle-in-use`，因为它读取的是运行
-中的 loader，而 loader 仍为 `tower-host` 行提供该 bundle——这一行不在 `list_plugins` 中，也无法
-寻址：`set_plugin tower-host` 返回 `unknown-plugin`，`set_plugin include:tower-host` 返回
-`unaddressable`，在 patch 行写 `disabled: true` 也不会改变 loader 的答案。bundle 仍安装时，
-`install_bundle dsh-tower@<version>` 会以 `already-installed` 拒绝该版本。
+不要用 `plugin_manager` 升级，Host 插件加载期间也不要用它卸载。`remove_bundle dsh-tower` 会返回
+`bundle-in-use`，因为它读取的是运行中的 loader，而 loader 仍为 `tower-host` 行提供该 bundle——
+这一行不在 `list_plugins` 中，也无法寻址：`set_plugin tower-host` 返回 `unknown-plugin`，
+`set_plugin include:tower-host` 返回 `unaddressable`，在 patch 行写 `disabled: true` 也不会改变
+loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑（它贡献的 row 仍有 live loader 条目时，
+`removeBundle` 会抛出 `bundle-in-use`）。bundle 仍安装时，
+`install_bundle dsh-tower@<version>` 会以 `already-installed` 拒绝该版本。要卸载，请先退出 DSH，
+使用[卸载](#卸载)中的 CLI 路径。
 
 ## 迁移说明
+
+- **2.11.3 → 2.11.4 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
+  section），注册工具数仍为 23，blocker 注册表仍为 40 个 code，因此不需要任何配置或状态迁移，2.11.4 之前写下的
+  状态可直接加载。支持的宿主 pin 仍是 DSH `0.3.0-rc.2`（Node.js `>=24.9`）；`0.2.2-rc.5` 只是更早的
+  COMPATIBILITY 已验证行，不再是 pin。重启 DSH（或重载/重装插件）让宿主加载新的工具描述与 schema；使用 UI 时
+  请刷新页面。所有新增状态字段都是可选增量。需要注意的行为变化：
+  - **被取消的 Tower 调用留下一条活动记录，并按 mission 给出有界计数（#285）。** 每次被取消的调用恰好追加一条
+    活动行 `{at, type:"cancelled", tool, phase, elapsedMs, missionId?}`；它只写活动日志（不持状态锁，不写
+    mission、收据、roster 或 blocker），也不属于注册的进程内事件。`missionId` 来自显式的
+    `missionId`/`mission_id`，通用 `id` 只对 `id` 本身是 mission id 的工具读取——`tower_finding.id` 是
+    finding id，绝不会被当作 mission。`tower_inspect({view:"status"})` 给每个 mission 行和 `detail.mission`
+    增加 `cancellationsLastHour`：该 mission 最近一小时内 `cancelled` 行的数量。该计数是**有界**的而非穷尽：
+    非零路径只读最新的 500 条活动行，窗口内更早的取消可能未计入。被取消的 `tower_send` 仍保留原有的
+    `{type:"send", outcome:"cancelled"}` 行；它的类型是 `send`，不参与计数。
+  - **回归测试的红转绿证明收据（#342）。** `tower_verify` 接受 `kind:"red"` 的检查，只允许恰好一个
+    `tests/*.test.mjs` 文件。它先在 mission tip 上运行该测试，再在 mission base 提交的干净临时分离 worktree
+    中（用 tip 的那份测试文件覆盖）运行同一测试，两次运行共用该检查的 `timeoutMs` 截止时间与取消信号。只有
+    base 运行点名失败的测试点且 tip 运行通过时才记录收据：它作为 `red-N` 存在 `mission.redProofs`（最多
+    50 条，失败名最多 20 个且有界，摘要为单行），同时该次运行照常写入 `testRuns` 并标 `kind:"red"`。在 base
+    也通过的测试是 `not-red`；加载/导入崩溃、零测试运行或超时是 `inconclusive`，二者都不记录收据。
+    `tower_verify` 返回 `redProofId` 与 `redProof`；`tower_complete` 的检查项接受可选的 `redProofId`。
+    未知、属于其他 mission 或不可采纳的 `redProofId` 在任何状态写入之前被拒绝，而 tip 已过期的收据仍可引用，
+    只在报告中视为不可采纳。`tower_complete` 现在也返回与 preflight 一致的提示性 `warnings`
+    （`checks-unverified`、`red-proof-unverified`、`red-proof-inadmissible`）；它们只是建议，绝不是 blocker
+    code。
+  - **finding 记录来源，并可由修复它的 mission 在合并时关闭（#343）。** `tower_finding report` 记录 `by` 与
+    `reportedByRole`，并在调用归属于某 mission 时让 `missionId` 默认取该 mission（`reportedBy` 为旧读者保留）。
+    `tower_finding list` 的每条 finding 行经投影新增 `by`、`reportedByRole`、`fixedAt`、`fixCommit` 与
+    `resolvedBy`（未修复时为 `null`；旧记录缺 `by` 时回退到 `reportedBy`）；`tower_finding read` 返回存储记录本身，未修复的 finding 没有
+    `fixedAt`/`fixCommit`/`resolvedBy` 键，旧记录保留原字段。`tower_finding list` 新增 `resolvedBy` 过滤。
+    `tower_finding update` 接受可选的
+    `fixCommit`（7–40 位十六进制，存为小写）与 `resolvedBy`（已知 mission id，活动或已归档），可随
+    `status:"fixed"` 给出，也可为已 fixed 的 finding 补录；重开时清空。`tower_complete` 接受可选的
+    `resolves:["F…"]`（最多 100 个 id）：未知 id 以 `finding-not-found` 拒绝，已关闭的 id 被报告并跳过，
+    声明的 id 存入 `completionReport.resolves`。完成阶段不关闭任何 finding。只有 `tower_merge` 记录该
+    mission 已合并时——包括对已落地合并的核对记录与 `record:{reason, commits}` 路径——同一份带令牌校验的状态
+    写入才把每个仍开放的声明 finding 标为 `fixed`，盖章 `fixCommit`（合并提交）、`resolvedBy` 与
+    `fixedAt`/`closedAt`，在 mission 上持久化 `resolvedFindings` 收据，在合并回复中返回
+    `resolvedFindings`，并为每个新关闭的 finding 追加一条 `finding` 活动行。被拒绝或失败的合并不关闭任何
+    finding。doctor 新增仅提示的 `findings` 行，列出仍为 open/triaged 且超过 14 天未更新、或被已合并 mission
+    声称已修复的 high/critical finding；它绝不阻塞合并。finding 账本由 `tower_finding` 的 list/read 与
+    `tower_inspect({view:"status"})` 展示；`tower_inspect({view:"findings"})` 仍是评审 finding 投影，不读
+    该账本。
+  - **状态锁持有记录点名持锁的 operation（#303）。** `lock-holds.jsonl` 的新采样在原有 `at`/`ms`/`pid`
+    之外新增 `op` 与 `phase`；git 互斥锁持有也带 `op`，但仍被排除在状态锁分位数之外。doctor 的
+    `lock-holds` 行现在能在归因成立时点名 p95 持有者——恰好位于 p95 的每条采样必须同一 operation，且它至少
+    拥有 p95 尾部的一半，例如 `p95 22463ms held by tower_teardown (mutate) across 12 samples`；否则行文为
+    `no single operation dominates`，旧版或无标签采样绝不被猜测。没有配置键或状态字段变化。
+  - **记录过的 worktree 依赖链接得到端到端校验（#284）。** 选择加入的 `spawn.nodeModules:"link"` 不变，
+    默认仍是 `"none"`。重试的 spawn 只在记录的路径仍是链接且解析到记录的基线目标时才沿用该 junction；消失的
+    链接会重建，而外部、被替换或悬空的手工链接按占用拒绝，绝不认领。doctor 的 `worktree-links` 警告点名
+    mission id 与陈旧路径；teardown 解除记录路径上的 junction（目标内容保留），未记录路径上的手工链接保留；
+    记录路径上被换成另一个现存目标的 junction 目前不会因目标不符而被识别，仍会被当作记录过的链接解除（#345）。
+    没有新的配置或状态字段。
+  - **UI 的 dock、模式 chip 与状态条采用原生交互形态（#256）。** 升级后请刷新页面。dock 提示与最新摘要使用
+    原生 `Tooltip` 行为；摘要打开原生模态详情对话框，带 Copy summary，成功/失败反馈显示在对话框内部（关闭/
+    重开时重置，焦点回到触发按钮）。模式 chip 与未知状态是 `PlanChip` 形按钮，带悬停着色与仅
+    `:focus-visible` 的焦点环：on 状态芯片提供复制 `/tower off` 的 `×` 动作（未知状态复制 `/tower`）；
+    它不伪造 Host 模式切换，因为 Web bundle 仍没有为此提供 Client RPC。overlay toast 获得 Copy 与 Dismiss
+    动作。交互态位于注入的 `dsh-tower-ui/dock-pill.css` 样式表；九个 UI chunk、工具面与配置都未变。ADR 0011
+    的客户端逻辑预算上限现为 2,600 行（实测 2,578 行），只是维护者预算。
+  - **卸载指南现在写明已实测的路径（#304）。** 先退出 DSH，再运行
+    `dsh plugin --profile <profile> remove dsh-tower`：在一次性 profile 上用 `dsh-tower` 2.11.3 与已发布的
+    DSH 0.3.0-rc.2 CLI 实测，该命令删除依赖与 `dsh.profile.bundles` 条目、已安装包以及其 lockfile 条目。
+    手工删除依赖再运行 `pnpm install` 会留下过期的 `dsh.profile.bundles`（DSH 警告
+    `dsh: skipping profile bundle "dsh-tower"`）；见[卸载](#卸载)。Host 插件加载期间 `remove_bundle` 的拒绝
+    只经源码确认。这是文档变更，不是运行时变更。
+  - **记录了面向 agent 的调用形状与 Windows shell 陷阱（#313）。** `docs/agents/workflow.md` 现在列出可用的
+    `tower_spawn`、`tower_mission`、`tower_wait`、`tower_finding`、`tower_teardown`、`tower_review`
+    调用形状及每条陷阱背后的原因，并逐行记录 PowerShell/`gh` 陷阱。没有工具输入或输出变化。
 
 - **2.11.2 → 2.11.3 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
   section），注册工具数仍为 23，因此不需要任何配置或状态迁移，2.11.3 之前写下的状态可直接加载。支持的
@@ -256,8 +329,8 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     手工解决，因此 `reviewWaived` 为 `false`，合并门禁要求新的审查。四个模式互斥。
 - **2.9.12 → 2.9.13 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   不需要任何配置或状态迁移。升级后的 state 可能新增一个 `turns` 数组（回合账本）；它是增量可选字段，
-  2.9.13 之前写下的状态可直接加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，卸载路径仍未验证（#304），
-  需要重启（或重装插件）才能加载新 bundle。
+  2.9.13 之前写下的状态可直接加载，无需迁移。Host 下限仍是 `0.2.2-rc.5`，需要重启（或重装插件）才能
+  加载新 bundle。2.9.13 发布时卸载路径尚未验证；#304 已验证的 CLI 路径见[卸载](#卸载)。
   - **preflight 有自己的预算，可能返回 `partial`（#301）。** `tower_inspect` 的 preflight 最多花 60 秒，
     之后返回 `status:"partial"`、`unfinished` 中未完成的检查以及一条 `hint`，而不是在宿主的 120 秒调用
     上限处被杀掉、什么都不返回。传 `plan:false` 可跳过解析计划，或等慢检查结束后重跑；partial 明确不是
@@ -282,7 +355,9 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     直接运行随包带来的副本：
     `node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir>
     --version 2.9.13 --apply`。
-  - **卸载路径仍未验证（#304）。** 只有在加载中的 Host 释放 bundle 后才可移除；参见[卸载](#卸载)。
+  - **通过 CLI 卸载，不要用 `remove_bundle`（#304）。** 退出 DSH 后运行
+    `dsh plugin --profile <profile> remove dsh-tower`，它会移除依赖、`node_modules` 中的目录及
+    `dsh.profile.bundles` 中的选择项，无需经过运行中的插件管理器；参见[卸载](#卸载)。
 - **2.9.11 → 2.9.12 —— 补丁版本，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   不需要任何配置或状态迁移。升级后的 state 可能新增一个可选的 `attempts` 数组（尝试账本）；它是增量
   可选字段，与本次发布读取的 roster 字段一样。Host 下限仍是 `0.2.2-rc.5`；需要重启（或重装插件）才能
@@ -410,7 +485,7 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
     超时后不会再有 `node --test` 的逐文件子进程占着管道。
   - **`spawn.nodeModules` 默认为 `none`。** 除非以 `spawn.nodeModules: "link"` 启动 mission，
     派生出的 worktree 没有 `node_modules`；`link` 会把 `<worktree>/node_modules` 建成指向基线检出
-    的 junction，并记录 `{target, path, createdAt}`，使 teardown 只断开自己建的链接。链接目标
+    的 junction，并记录 `{target, path, createdAt}`，teardown 会断开该记录路径上的 junction（目标内容保留），但这本身并不证明链接一定由 Tower 创建——记录路径上被手工换成其他目标的 junction 仍会被解除（见 2.11.4 下关于 #345 的说明）。链接目标
     不存在时 spawn 会被拒绝，而不是悄悄留下一个空目录。既有 mission 不受影响，不会追溯补链。
   - **大批量 `tower_mission` 可以原子地批处理。** `missions[]`（逐项字段）或生命周期简写
     `ids[]` 在同一把 state 锁内生效、只推进一次 revision；`atomic` 默认为 `true`，任何一项非法
@@ -689,14 +764,28 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 卸载
 
-**2.9.13 未验证此路径。** 在 2.9.12 上，插件加载期间该命令会以 `bundle-in-use` 拒绝：检查读的是
-live loader，而它指向的 `tower-host` 行既不在 `list_plugins` 里，也无法用 `set_plugin` 寻址；随后
-再执行 `install_bundle` 会报 `already-installed`。在 #304 记录可用路径之前，不要依赖下面的片段；
-其后的 state 与 worktree 说明仍然成立。
+先退出 DSH，再用 DSH CLI 从 profile 移除包：
 
-```text
-plugin_manager({ action: "remove_bundle", target: "dsh-tower" })
+```bash
+dsh plugin --profile <profile> remove dsh-tower
 ```
 
-重启 DSH。`<git-common-dir>/dsh-tower/` 下的 mission state 与
+该路径已在随 Desktop 发布的 DSH 0.3.0-rc.2 CLI（自带 pnpm 11.28.5）上，用 `dsh-tower` 2.11.3 在一次性
+临时 profile 上实测：命令退出码为 0，从 `<profile>/package.json` 的 `dependencies` 和
+`dsh.profile.bundles` 中移除了 `dsh-tower`，删除了 `<profile>/node_modules/dsh-tower`，且
+`pnpm-lock.yaml` 不再包含任何 `dsh-tower` 条目。`<profile>/pnpm-workspace.yaml` 的
+`minimumReleaseAgeExclude` 中已有的 `dsh-tower@…` 项会保留，它无害。命令结束后重新启动 DSH。
+
+等价的包管理器做法——从 `<profile>/package.json` 删除 `dsh-tower` 依赖，再在 profile 中运行
+`pnpm install --prefer-offline`——同样会移除 `node_modules/dsh-tower` 及其 lockfile 条目，但不会改写
+`dsh.profile.bundles`。在同时删除该条目之前，DSH 组装 profile 时会警告
+`dsh: skipping profile bundle "dsh-tower"`。上面的 CLI 命令会替你完成这两处修改。
+
+Host 插件加载期间不要用 `plugin_manager({ action: "remove_bundle", target: "dsh-tower" })` 卸载。
+2.9.12 上该调用会以 `bundle-in-use` 拒绝：检查读取的是 live loader，而它指向的 `tower-host` 行既不在
+`list_plugins` 里，也无法用 `set_plugin` 寻址；随后再执行 `install_bundle` 会报 `already-installed`。
+已安装的 DSH 0.3.0-rc.2 插件管理器仍在 `removeBundle` 中保留这一拒绝路径：当它贡献的 row 仍有 live
+loader 条目时抛出 `bundle-in-use`。
+
+`<git-common-dir>/dsh-tower/` 下的 mission state 与
 `<主检出父目录>/.dsh-tower-worktrees/` 下的 worktree 会保留；确认没有活跃 mission 后再手工清理。

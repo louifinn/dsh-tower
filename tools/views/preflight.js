@@ -1,6 +1,7 @@
 // tower_inspect view: preflight — read-only merge gate digest.
 import { CHECK_RESOLUTION, UNVERIFIED_CHECK_WARNING, checkResolutions, resolutionPlan } from '../../domain/gate.js'
 import { PreflightInput } from '../../domain/contracts/tool-inputs/index.js'
+import { RED_PROOF_WARNING } from '../../domain/evidence-red.js'
 
 /**
  * #301: the Host kills a tool call at 120000ms (the 60000ms state-lock budget
@@ -182,17 +183,34 @@ function tipBoundChecks(state, missionId, gate) {
   const mission = missions.find((entry) => entry && entry.id === missionId)
   if (!mission) return { checks: [], warnings: gate?.warnings ?? [] }
   const checks = checkResolutions(mission, gate?.branchTip ?? null)
-  const warnings = (gate?.warnings ?? []).filter((warning) => warning?.code !== UNVERIFIED_CHECK_WARNING)
+  // Drop the gate's unbound advisory rows and re-add them tip-bound below,
+  // including the red-proof dimension (#342).
+  const replaced = new Set([UNVERIFIED_CHECK_WARNING, RED_PROOF_WARNING.CLAIM, RED_PROOF_WARNING.INADMISSIBLE])
+  const warnings = (gate?.warnings ?? []).filter((warning) => !replaced.has(warning?.code))
   for (const row of checks) {
-    if (!row.warning) continue
+    if (row.warning) {
+      warnings.push({
+        code: UNVERIFIED_CHECK_WARNING,
+        missionId,
+        check: row.name,
+        message: row.warning,
+        state: row.state,
+        resolution: row.resolution,
+        commit: row.commit,
+      })
+    }
+    const red = /** @type {any} */ (row).redProof
+    if (!red || !red.warning) continue
     warnings.push({
-      code: UNVERIFIED_CHECK_WARNING,
+      code: red.code ?? RED_PROOF_WARNING.INADMISSIBLE,
       missionId,
       check: row.name,
-      message: row.warning,
-      state: row.state,
-      resolution: row.resolution,
-      commit: row.commit,
+      message: red.warning,
+      state: red.state,
+      resolution: `red proof ${red.state}`,
+      ...(red.receiptId ? { redProofId: red.receiptId } : {}),
+      ...(red.test ? { test: red.test } : {}),
+      ...(red.reason ? { reason: red.reason } : {}),
     })
   }
   return { checks, warnings }

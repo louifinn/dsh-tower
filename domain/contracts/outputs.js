@@ -56,6 +56,9 @@ const missionSummarySchema = S.obj({
   mergedCommit: S.any,
   mergedAt: S.any,
   updatedAt: S.any,
+  // #285: tower_inspect status adds last-hour cancellations per mission; other
+  // mission summaries omit it and stay valid because the property is optional.
+  cancellationsLastHour: S.int,
 })
 const findingSummarySchema = S.obj({
   id: S.str,
@@ -67,9 +70,15 @@ const findingSummarySchema = S.obj({
   missionId: S.any,
   branch: S.any,
   reportedBy: S.any,
+  // #343: provenance (by actor + role) and the fix-link audit fields.
+  by: S.any,
+  reportedByRole: S.any,
   at: S.any,
   updatedAt: S.any,
   closedAt: S.any,
+  fixedAt: S.any,
+  fixCommit: S.any,
+  resolvedBy: S.any,
 })
 
 const planWarningSchema = S.obj({
@@ -153,7 +162,8 @@ const SCHEMAS = {
       config: S.obj({ path: S.any, repoConfigPresent: S.bool, spawn: S.obj() }),
       activityLog: S.obj({ maxBytes: S.any, retention: S.any }),
       recentFindings: S.arr(S.obj()),
-      missions: S.arr(S.obj()),
+      // #285: every status mission row carries cancellationsLastHour (0 when none).
+      missions: S.arr(S.obj({ ...missionSummarySchema.properties, cancellationsLastHour: S.int })),
       activity: S.arr(S.obj()),
       gitLock: S.obj({ held: S.bool, pid: S.any, phase: S.any, heldMs: S.any }),
       mode: S.any,
@@ -239,7 +249,23 @@ const SCHEMAS = {
     },
     ['reader', 'messages', 'pageSize', 'unreadRemaining'],
   ),
-  complete: S.obj({ mission: S.obj(), commits: S.int, unread: S.int }, ['mission', 'commits', 'unread']),
+  complete: S.obj(
+    {
+      mission: S.obj(),
+      commits: S.int,
+      unread: S.int,
+      // #342: advisory evidence warnings after completion (same codes as preflight:
+      // checks-unverified, red-proof-unverified, red-proof-inadmissible).
+      warnings: S.arr(S.obj()),
+      // #343: present only when tower_complete was given `resolves`.
+      resolves: S.obj({
+        declared: S.arr(S.str),
+        pending: S.arr(S.str),
+        alreadyClosed: S.arr(S.obj({ id: S.str, status: S.str })),
+      }),
+    },
+    ['mission', 'commits', 'unread'],
+  ),
   finding: S.obj(
     {
       id: S.str,
@@ -254,10 +280,16 @@ const SCHEMAS = {
       missionId: S.any,
       branch: S.any,
       reportedBy: S.any,
+      // #343: provenance (by actor + role) and the fix-link audit fields.
+      by: S.any,
+      reportedByRole: S.any,
       at: S.any,
       status: S.str,
       updatedAt: S.any,
       closedAt: S.any,
+      fixedAt: S.any,
+      fixCommit: S.any,
+      resolvedBy: S.any,
       notes: S.arr(S.obj()),
     },
     ['id', 'type', 'title', 'summary', 'details', 'suggested_fix', 'status'],
@@ -311,6 +343,17 @@ const SCHEMAS = {
       reason: S.any,
       commits: S.any,
       review: S.any,
+      // #343: findings the merged mission declared resolved, closed in the same
+      // state write as the merged record; already-closed ids are reported here.
+      resolvedFindings: S.obj({
+        missionId: S.str,
+        mergedCommit: S.str,
+        at: S.int,
+        declared: S.arr(S.str),
+        closed: S.arr(S.obj({ id: S.str, status: S.str, resolvedBy: S.str, fixCommit: S.str, fixedAt: S.int })),
+        alreadyClosed: S.arr(S.obj({ id: S.str, status: S.str })),
+        unknown: S.arr(S.str),
+      }),
       // #290: full:true only — the mission summary and the recorded merge.
       mission: S.obj(),
       merged: S.obj(),
@@ -443,7 +486,7 @@ const SCHEMAS = {
             check: S.str,
             kind: S.str,
             command: S.str,
-            status: { type: 'string', enum: ['passed', 'failed', 'inconclusive', 'timeout', 'error', 'unavailable'] },
+            status: { type: 'string', enum: ['passed', 'failed', 'not-red', 'inconclusive', 'timeout', 'error', 'unavailable'] },
             exitCode: { oneOf: [S.int, { type: 'null' }] },
             durationMs: S.int,
             summary: S.str,
@@ -454,6 +497,19 @@ const SCHEMAS = {
             by: S.str,
             role: S.str,
             tip: S.str,
+            // #342: present for kind "red": the verified receipt id and both runs.
+            redProofId: S.str,
+            redProof: S.obj({
+              outcome: S.str,
+              recorded: S.bool,
+              test: S.str,
+              baseCommit: S.any,
+              tipCommit: S.any,
+              baseResult: S.any,
+              tipResult: S.any,
+              reason: S.str,
+              receipt: S.obj(),
+            }),
           },
           ['check', 'kind', 'command', 'status', 'durationMs', 'summary', 'truncated', 'runId'],
         ),
