@@ -2531,11 +2531,38 @@ test('#303: doctor attributes the p95 state-lock hold recorded from two real wit
 
     const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
     const row = doctor.checks.find((entry) => entry.id === 'lock-holds')
-    assert.equal(row.status, 'pass')
+    // #352: lock-holds is 'warn' exactly when the recorded p95 exceeds 1000 ms,
+    // otherwise 'pass'. A loaded CI host can stall "fast" holds past that
+    // threshold (three release 2.11.5 failures), so a hardcoded 'pass' here is a
+    // flaky test. Derive the expected status from the observed samples instead;
+    // the test stays load-bearing in both directions:
+    //   - slow run (p95 > 1000): red unless the doctor really returns 'warn' and
+    //     the detail names this p95 as the slow-mutation problem;
+    //   - fast run (p95 <= 1000): red if the doctor returns 'warn' or leaks the
+    //     slow-mutation warning into a passing row.
+    // Attribution is still asserted from the samples below in either case.
+    const expectedStatus = p95 > 1000 ? 'warn' : 'pass'
+    assert.equal(
+      row.status,
+      expectedStatus,
+      `lock-holds status must follow recorded p95 ${p95}ms across the 1000ms threshold: ${row.detail}`,
+    )
     assert.match(
       row.detail,
       new RegExp(`^60 state sample\\(s\\): p50 \\d+ms, p95 ${p95}ms in sampled last \\d+ of \\d+ B live`),
     )
+    if (expectedStatus === 'warn') {
+      assert.ok(
+        row.detail.includes(`${p95}ms p95: a mutation is holding the state lock across slow work`),
+        `p95 over 1000ms must warn with the recorded value, got: ${row.detail}`,
+      )
+    } else {
+      assert.doesNotMatch(
+        row.detail,
+        /\d+ms p95: a mutation is holding the state lock across slow work/,
+        `p95 at or below 1000ms must not carry the slow-mutation warning, got: ${row.detail}`,
+      )
+    }
     const attributed = row.detail.match(/; p95 (\d+)ms held by ([\w-]+) \(([\w-]+)\) across (\d+) samples/)
     const op = labels.size === 1 ? [...labels][0] : null
     const ownedTail = op === null ? [] : tail.filter((hold) => hold.op === op)
