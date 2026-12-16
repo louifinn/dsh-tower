@@ -8,7 +8,15 @@ import { TASK_STATUSES } from '../missions/lifecycle.js'
 import { ROSTER_INACTIVE_STATES } from '../roster.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
 import { isAcceptanceRecord } from '../shapes/artifact.js'
-import { ATTEMPT_STATES, isTerminalDeathCause, REVIEW_FINDING_SEVERITIES, REVIEW_FINDING_STATUSES } from '../vocabulary.js'
+import {
+  ATTEMPT_STATES,
+  WIDEN_REQUEST_LIMIT,
+  WIDEN_REQUEST_ROLES,
+  WIDEN_REQUEST_STATUSES,
+  isTerminalDeathCause,
+  REVIEW_FINDING_SEVERITIES,
+  REVIEW_FINDING_STATUSES,
+} from '../vocabulary.js'
 import {
   TURN_OUTCOMES,
   TURN_REASONS,
@@ -164,6 +172,118 @@ function assertCheckRuns(mission, where) {
       && typeof run.recordedAt === 'number' && Number.isFinite(run.recordedAt)
       && (run.detail === undefined || (typeof run.detail === 'string' && run.detail.length <= 4000))
     if (!valid) fail(`mission ${mission.id} has an invalid checkRuns entry${where}`)
+  }
+}
+
+/**
+ * #251: bounded widen-request history. Legacy missions carry none; when
+ * present every record must be a readable request with a known status and a
+ * matching resolution outcome. Pending records carry no resolution fields,
+ * resolved ones carry resolvedAt/resolvedBy/outcome, and ids are unique.
+ * @param {Record<string, any>} mission
+ * @param {string} where
+ * @returns {void}
+ */
+function assertWidenRequests(mission, where) {
+  const requests = mission.widenRequests
+  if (mission.widenRequestSeq !== undefined) {
+    if (!Number.isInteger(mission.widenRequestSeq) || mission.widenRequestSeq < 0) {
+      fail('mission ' + mission.id + ' has invalid widenRequestSeq' + where)
+    }
+  }
+  if (requests === undefined) return
+  if (!Array.isArray(requests)) fail('mission ' + mission.id + ' has invalid widenRequests' + where)
+  if (requests.length > WIDEN_REQUEST_LIMIT) {
+    fail('mission ' + mission.id + ' carries more than ' + WIDEN_REQUEST_LIMIT + ' widen requests' + where)
+  }
+  if (requests.length > 0 && mission.widenRequestSeq === undefined) {
+    fail('mission ' + mission.id + ' carries widen requests without widenRequestSeq' + where)
+  }
+  const shape = shapeFor(mission.kind)
+  if (!shape.reach.ownsPaths && requests.length > 0) {
+    fail('mission ' + mission.id + ' is a ' + shape.kind + ' and may not carry widen requests' + where)
+  }
+  const ids = new Set()
+  for (const request of requests) {
+    if (!isPlainObject(request)) fail('mission ' + mission.id + ' has an invalid widen request record' + where)
+    if (typeof request.id !== 'string' || !/^wreq-.+-\d+$/.test(request.id)) {
+      fail('mission ' + mission.id + ' widen request has invalid id ' + String(request.id) + where)
+    }
+    if (ids.has(request.id)) fail('mission ' + mission.id + ' repeats widen request id ' + request.id + where)
+    ids.add(request.id)
+    const scope = request.scope
+    const validList = (/** @type {unknown} */ list) =>
+      Array.isArray(list) && list.every((entry) => typeof entry === 'string' && entry.trim().length > 0 && entry === entry.trim())
+    let scopeValid = false
+    if (Array.isArray(scope)) {
+      scopeValid = scope.length > 0 && validList(scope)
+    } else if (isPlainObject(scope)) {
+      const keys = Object.keys(scope)
+      scopeValid = keys.length > 0 && keys.every((key) => key === 'add' || key === 'remove')
+      if (scopeValid) {
+        for (const key of keys) if (!validList(scope[key])) scopeValid = false
+        const add = Array.isArray(scope.add) ? scope.add : []
+        const remove = Array.isArray(scope.remove) ? scope.remove : []
+        if (add.length === 0 && remove.length === 0) scopeValid = false
+        if (add.some((entry) => remove.includes(entry))) scopeValid = false
+      }
+    }
+    if (!scopeValid) fail('widen request ' + request.id + ' has an invalid scope shape' + where)
+    if (typeof request.reason !== 'string' || request.reason.trim().length === 0) {
+      fail('widen request ' + request.id + ' has an invalid reason' + where)
+    }
+    if (typeof request.requestedBy !== 'string' || request.requestedBy.trim().length === 0) {
+      fail('widen request ' + request.id + ' has an invalid requestedBy' + where)
+    }
+    if (!WIDEN_REQUEST_ROLES.includes(request.requestedRole)) {
+      fail('widen request ' + request.id + ' has unknown requestedRole ' + String(request.requestedRole) + where)
+    }
+    if (typeof request.requestedAt !== 'number' || !Number.isFinite(request.requestedAt)) {
+      fail('widen request ' + request.id + ' has invalid requestedAt' + where)
+    }
+    if (request.allowMissingScope !== undefined && typeof request.allowMissingScope !== 'boolean') {
+      fail('widen request ' + request.id + ' has invalid allowMissingScope' + where)
+    }
+    if (!WIDEN_REQUEST_STATUSES.includes(request.status)) {
+      fail('widen request ' + request.id + ' has unknown status ' + String(request.status) + where)
+    }
+    if (request.status === 'pending') {
+      for (const field of ['resolvedAt', 'resolvedBy', 'outcome']) {
+        if (request[field] !== undefined) {
+          fail('pending widen request ' + request.id + ' may not carry ' + field + where)
+        }
+      }
+      continue
+    }
+    if (typeof request.resolvedAt !== 'number' || !Number.isFinite(request.resolvedAt)) {
+      fail('widen request ' + request.id + ' has invalid resolvedAt' + where)
+    }
+    if (typeof request.resolvedBy !== 'string' || request.resolvedBy.trim().length === 0) {
+      fail('widen request ' + request.id + ' has invalid resolvedBy' + where)
+    }
+    const outcome = request.outcome
+    if (!isPlainObject(outcome)) fail('widen request ' + request.id + ' has no resolution outcome' + where)
+    if (outcome.decision !== request.status) {
+      fail('widen request ' + request.id + ' outcome decision does not match status ' + request.status + where)
+    }
+    if (request.status === 'approved') {
+      for (const field of ['added', 'removed', 'deferred', 'restored']) {
+        if (!validList(outcome[field] ?? [])) {
+          fail('widen request ' + request.id + ' has invalid outcome.' + field + where)
+        }
+      }
+      if (!Array.isArray(outcome.scopeAfter) || outcome.scopeAfter.length === 0 || !validList(outcome.scopeAfter)) {
+        fail('widen request ' + request.id + ' has invalid outcome.scopeAfter' + where)
+      }
+      if (typeof outcome.statusKept !== 'boolean' || typeof outcome.statusAfter !== 'string') {
+        fail('widen request ' + request.id + ' has invalid status outcome' + where)
+      }
+      if (!Number.isInteger(outcome.scopeGenerationAfter) || outcome.scopeGenerationAfter < 1) {
+        fail('widen request ' + request.id + ' has invalid outcome.scopeGenerationAfter' + where)
+      }
+    } else if (outcome.scopeChanged !== false) {
+      fail('declined widen request ' + request.id + ' must record scopeChanged:false' + where)
+    }
   }
 }
 
@@ -328,6 +448,7 @@ export function assertStateSemantics(state, where) {
     assertMissionShapeFields(mission, where)
     assertWorktreeRecord(mission, where)
     assertCheckRuns(mission, where)
+    assertWidenRequests(mission, where)
     assertFindingClosureFields(mission, where)
     const runningTask = assertMissionTasks(mission, where)
     if (runningTask !== null && shape.isTerminal(mission.status)) {

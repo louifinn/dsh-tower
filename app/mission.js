@@ -7,6 +7,178 @@ import { validateState } from '../domain/state.js'
 import { fullMission } from '../domain/summary.js'
 import { sweepArchive } from './archive.js'
 import { cleanupSandbox } from './sandbox.js'
+import path from 'node:path'
+import { directoryScopeCandidate, expandScopeDirectories, scopePrefixDirectory, validateScopeEntries } from '../domain/scope.js'
+import { appendStateMessage } from '../domain/collab/messages.js'
+import { ROLE, isReviewerRole, isWorkerRole } from '../domain/vocabulary.js'
+import {
+  declinedWidenOutcome,
+  describeRequestedScope,
+  findWidenRequest,
+  normalizeRequestedScope,
+  normalizeResolveWidenInput,
+  normalizeWidenRequestInput,
+  planWidenApproval,
+  recordWidenRequest,
+  requestedValidationEntries,
+  widenRequestTowerMessage,
+  widenResolutionMessage,
+} from '../domain/missions/widen.js'
+/**
+ * F18: the bare scope entries of one plan or widening input that name a
+ * directory in the planning checkout. `plan`/`mission` expand those entries
+ * into `dir/**` before planning; a bare path that is not a directory stays
+ * literal (an existing file, or a file a mission will create). The probe is
+ * best effort: a missing path or any store failure leaves the entry literal
+ * instead of failing the plan. `stat` is declared on StorePort to return
+ * `{ mtimeMs, isDirectory() }` (#F70), so this reads a capability the port
+ * promises; a store that still returns a foreign shape fails open here.
+ * @param {any} tower
+ * @param {unknown} scope
+ * @returns {Promise<Set<string>>}
+ */
+export async function plannedDirectorySet(tower, scope) {
+  const directories = new Set()
+  if (!Array.isArray(scope)) return directories
+  const probed = new Set()
+  for (const raw of scope) {
+    const candidate = directoryScopeCandidate(raw)
+    if (candidate === null || candidate.trailing || candidate.value === '.') continue
+    if (probed.has(candidate.value)) continue
+    probed.add(candidate.value)
+    try {
+      const info = await tower.deps.store.stat(path.join(tower.root, candidate.value))
+      if (info.isDirectory()) directories.add(candidate.value)
+    } catch {
+      // Missing or unreadable paths are not directories: keep the entry literal.
+    }
+  }
+  return directories
+}
+
+/**
+ * #200: the tracked files of this checkout, in `git ls-files -z` order, or
+ * `null` when the listing cannot be trusted (not a repository, a git failure,
+ * or an empty index). Presence validation runs only on a trustworthy list: an
+ * unreadable checkout keeps planning, exactly as an unprobeable directory keeps
+ * an entry literal (F70).
+ * @param {any} tower
+ * @returns {Promise<string[] | null>}
+ */
+export async function trackedPathList(tower) {
+  let output
+  try {
+    output = await tower.deps.vcs.git(tower.root, ['ls-files', '-z'])
+  } catch {
+    return null
+  }
+  if (typeof output !== 'string') return null
+  const paths = output.split('\0').filter((entry) => entry.length > 0)
+  return paths.length > 0 ? paths : null
+}
+
+/**
+ * #200: the directories that prove an entry is in known territory: the F18
+ * planned directories, plus each entry's anchor directory when it exists on
+ * disk. The second set is what catches a glob that matches only ignored or
+ * untracked files (`dist/*.js` with a checked-out but ignored `dist/`), without
+ * treating a tree the mission is about to create as known (`src/**` in a
+ * README-only checkout).
+ * @param {any} tower
+ * @param {unknown} scope
+ * @returns {Promise<Set<string>>}
+ */
+export async function scopeDirectories(tower, scope) {
+  const directories = await plannedDirectorySet(tower, scope)
+  if (!Array.isArray(scope)) return directories
+  for (const raw of scope) {
+    const directory = scopePrefixDirectory(raw)
+    if (directory.length === 0 || directories.has(directory)) continue
+    try {
+      const info = await tower.deps.store.stat(path.join(tower.root, directory))
+      if (info.isDirectory()) directories.add(directory)
+    } catch {
+      // A missing anchor directory is a tree the mission will create; no probe.
+    }
+  }
+  return directories
+}
+
+/**
+ * #205: whether this update edits a planned mission's fence. The scope check
+ * runs before the locked update, so a missing state or mission is not this
+ * helper's failure to report: it just falls back to the widening label.
+ * @param {any} tower
+ * @param {unknown} id
+ * @returns {Promise<boolean>}
+ */
+export async function plannedScopeEdit(tower, id) {
+  if (typeof id !== 'string') return false
+  try {
+    const state = await tower.load()
+    const mission = state.missions.find((entry) => entry.id === id)
+    return mission?.status === 'planned'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * #200: the one `invalid-argument` for the first unverifiable entry. The
+ * message names the entry, the nearest existing prefix, and up to five tracked
+ * files in the same directory; the next action depends on the operation that
+ * asked: planning and a planned edit may accept a future path through
+ * `allowMissingScope: true`, and since #205 a widening may too.
+ * @param {import('../domain/scope.js').ScopeEntryProblem[]} problems
+ * @param {'plan' | 'widen'} operation
+ * @returns {never}
+ */
+function failScopeEntries(problems, operation, prefix = '') {
+  const first = problems[0]
+  const parts = [`${prefix}no tracked file matches "${first.entry}"`]
+  if (first.closestPrefix.length > 0) parts.push(`nearest existing prefix "${first.closestPrefix}"`)
+  if (first.candidates.length > 0) parts.push(`tracked files there: ${first.candidates.join(', ')}`)
+  if (problems.length > 1) {
+    const more = problems.length - 1
+    parts.push(`${more} more scope ${more === 1 ? 'entry matches' : 'entries match'} no tracked file`)
+  }
+  throw new TowerToolError('invalid-argument', parts.join('; '), {
+    nextAction: scopeNextAction(first, operation),
+    details: { operation, problems },
+  })
+}
+
+/**
+ * #200: the recommendation a caller can actually carry out. Both planning and
+ * a widening accept a future path through `allowMissingScope: true` (#205); the
+ * tracking rule is the same for a planned edit, which also reports operation
+ * `plan`.
+ * @param {import('../domain/scope.js').ScopeEntryProblem} first
+ * @param {'plan' | 'widen'} operation
+ * @returns {string}
+ */
+function scopeNextAction(first, operation) {
+  const tracked =
+    first.candidates.length > 0
+      ? `a tracked path such as "${first.candidates[0]}"`
+      : `a tracked path${first.closestPrefix.length > 0 ? ` under "${first.closestPrefix}"` : ''}`
+  if (operation === 'widen') {
+    return `use ${tracked} or an existing directory; to widen to a path that does not exist yet, pass allowMissingScope: true, or declare the future path in the original plan`
+  }
+  return `use ${tracked}, or pass allowMissingScope: true to accept a path a mission will create`
+}
+
+/**
+ * @param {string[]} scope
+ * @param {string[]} trackedPaths
+ * @param {ReadonlySet<string>} directories
+ * @param {'plan' | 'widen'} operation
+ */
+export function assertScopeEntries(scope, trackedPaths, directories, operation, prefix = '') {
+  const problems = validateScopeEntries(scope, { trackedPaths, directories })
+  if (problems.length > 0) failScopeEntries(problems, operation, prefix)
+}
+
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
 }
@@ -32,7 +204,290 @@ function planNoteFold({ mission, state, actor, now }) {
   return plan
 }
 
+/**
+ * #251: normalize one request payload and run the same directory expansion and
+ * tracked-file presence check a widen uses. A path that matches no tracked file
+ * is refused here for the requester, and again with the request id at approval
+ * (the checkout or the request may have gone stale between the two calls).
+ * @param {any} tower
+ * @param {unknown} raw
+ * @param {string} [where]
+ */
+export async function prepareWidenRequest(tower, raw, where = 'widen request') {
+  const normalized = normalizeWidenRequestInput(raw, where)
+  if (Array.isArray(normalized.scope)) {
+    const directories = await scopeDirectories(tower, normalized.scope)
+    if (normalized.allowMissingScope !== true) {
+      const trackedPaths = await trackedPathList(tower)
+      if (trackedPaths !== null) assertScopeEntries(normalized.scope, trackedPaths, directories, 'widen')
+    }
+    const expanded = normalizeRequestedScope(expandScopeDirectories(normalized.scope, { directories }), {
+      where: where + '.scope',
+    })
+    return { ...normalized, scope: expanded }
+  }
+  const add = Array.isArray(normalized.scope.add) ? normalized.scope.add : []
+  if (add.length === 0) return normalized
+  const directories = await scopeDirectories(tower, add)
+  if (normalized.allowMissingScope !== true) {
+    const trackedPaths = await trackedPathList(tower)
+    if (trackedPaths !== null) assertScopeEntries(add, trackedPaths, directories, 'widen')
+  }
+  const expandedAdd = /** @type {string[]} */ (
+    normalizeRequestedScope(expandScopeDirectories(add, { directories }), { where: where + '.scope.add' })
+  )
+  return { ...normalized, scope: { ...normalized.scope, add: expandedAdd } }
+}
+
+/**
+ * #251: record one pending widen request for a worker. The request writes the
+ * mission's request ledger only: no scope, scopeGeneration, status, deferred
+ * flag or owner moves, and no activity transition starts. The tower is
+ * notified in the same revision through its inbox; tower_inspect status counts
+ * the pending queue.
+ * @param {any} tower
+ * @param {any} input
+ */
+export async function requestWidenUpdate(tower, input) {
+  const actor = normalizeActor(input.actor) ?? { name: ROLE.tower, role: ROLE.tower }
+  if (!isWorkerRole(actor.role)) {
+    if (isReviewerRole(actor.role)) {
+      fail(
+        'tower_mission request is worker-only; a reviewer attaches request to tower_review, and only the tower resolves requests with resolveWiden',
+        'not-authorized',
+      )
+    }
+    fail(
+      'only a worker may request a widen; the tower approves or declines with resolveWiden (' + String(actor.name) + ' is ' + String(actor.role) + ')',
+      'not-authorized',
+    )
+  }
+  const allowed = new Set(['id', 'actor', 'request'])
+  const extra = Object.keys(input).filter((key) => !allowed.has(key) && input[key] !== undefined)
+  if (extra.length > 0) {
+    fail(
+      'tower_mission request is only available on the single-mission form and cannot be combined with other updates (' + extra.join(', ') + ')',
+    )
+  }
+  const missionId = typeof input.id === 'string' ? input.id.trim() : input.id
+  if (typeof missionId !== 'string' || missionId.length === 0) fail('tower_mission requires id')
+  const prepared = await prepareWidenRequest(tower, input.request, 'tower_mission request')
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const mission = state.missions.find((entry) => entry.id === missionId)
+    if (!mission) fail('unknown mission "' + missionId + '"', 'mission-not-found')
+    if (mission.owner && mission.owner !== actor.name) {
+      fail('worker ' + actor.name + ' does not own mission ' + mission.id + ' (owner: ' + mission.owner + ')', 'not-authorized')
+    }
+    const now = Date.now()
+    const requester = { name: typeof actor.name === 'string' ? actor.name : '', role: String(actor.role) }
+    const request = recordWidenRequest({ mission, state, input: prepared, actor: requester, now })
+    const notice = appendStateMessage(state, widenRequestTowerMessage(mission.id, request), now)
+    state.revision += 1
+    state.updatedAt = now
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    await tower.appendActivity({
+      at: now,
+      type: 'mission',
+      missionId: mission.id,
+      text: 'widen request ' + request.id + ' pending by ' + request.requestedBy + ' (' + request.requestedRole + '): ' +
+        describeRequestedScope(request.scope) + '; reason: ' + request.reason,
+    })
+    return {
+      ok: true,
+      revision: state.revision,
+      mission: fullMission(mission),
+      request,
+      requestId: request.id,
+      status: 'pending',
+      changed: ['request'],
+      messageId: notice.id,
+    }
+  })
+}
+
+/**
+ * #251: one tower call resolves one pending widen request atomically.
+ * Approval applies the requested paths and neighbour choreography in one state
+ * revision and leaves no deferral behind; decline records the outcome without
+ * changing scope. Repeating the same decision is idempotent and writes nothing.
+ * dryRun returns the computed change without a write or revision bump.
+ * @param {any} tower
+ * @param {any} input
+ */
+export async function resolveWidenUpdate(tower, input) {
+  const resolve = normalizeResolveWidenInput(input.resolveWiden)
+  const actor = normalizeActor(input.actor) ?? { name: ROLE.tower, role: ROLE.tower }
+  if (!isTowerRole(actor.role)) {
+    fail('only the tower can resolve widen request ' + resolve.requestId + '; ' + String(actor.name) + ' is ' + String(actor.role), 'not-authorized')
+  }
+  const allowed = new Set(['id', 'actor', 'resolveWiden'])
+  const extra = Object.keys(input).filter((key) => !allowed.has(key) && input[key] !== undefined)
+  if (extra.length > 0) {
+    fail(
+      'tower_mission resolveWiden (' + resolve.requestId + ') is one atomic single-mission call and cannot be combined with other updates (' + extra.join(', ') + ')',
+    )
+  }
+  const missionId = typeof input.id === 'string' ? input.id.trim() : input.id
+  if (typeof missionId !== 'string' || missionId.length === 0) fail('tower_mission requires id')
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const mission = state.missions.find((entry) => entry.id === missionId)
+    if (!mission) fail('unknown mission "' + missionId + '" for widen request ' + resolve.requestId, 'mission-not-found')
+    const request = findWidenRequest(mission, resolve.requestId)
+    const decision = resolve.approve ? 'approved' : 'declined'
+    if (request.status !== 'pending') {
+      if (request.status === decision) {
+        return {
+          ok: true,
+          revision: state.revision,
+          mission: fullMission(mission),
+          request,
+          requestId: request.id,
+          status: request.status,
+          alreadyResolved: true,
+          changed: [],
+          outcome: request.outcome ?? null,
+        }
+      }
+      fail(
+        'widen request ' + request.id + ' for mission ' + missionId + ' is already ' + request.status +
+          '; it cannot now be ' + decision,
+      )
+    }
+    if (!resolve.approve) {
+      const outcome = declinedWidenOutcome()
+      if (resolve.dryRun) {
+        return {
+          ok: true,
+          revision: state.revision,
+          mission: fullMission(mission),
+          requestId: request.id,
+          status: 'declined',
+          alreadyResolved: false,
+          dryRun: true,
+          changed: [],
+          outcome,
+        }
+      }
+      const now = Date.now()
+      request.status = 'declined'
+      request.resolvedAt = now
+      request.resolvedBy = actor.name ?? ROLE.tower
+      request.outcome = outcome
+      mission.updatedAt = now
+      const notice = appendStateMessage(state, widenResolutionMessage(mission.id, request, outcome), now)
+      state.revision += 1
+      state.updatedAt = now
+      validateState(state, tower.paths.state)
+      await tower.writeState(state, held)
+      await tower.appendActivity({
+        at: now,
+        type: 'mission',
+        missionId: mission.id,
+        text: 'widen request ' + request.id + ' declined by ' + request.resolvedBy + '; scope unchanged',
+      })
+      return {
+        ok: true,
+        revision: state.revision,
+        mission: fullMission(mission),
+        request,
+        requestId: request.id,
+        status: 'declined',
+        alreadyResolved: false,
+        changed: [],
+        outcome,
+        messageId: notice.id,
+      }
+    }
+    const outcome = planWidenApproval({ mission, state, request, mode: resolve.mode })
+    if (request.allowMissingScope !== true) {
+      const entries = requestedValidationEntries(request.scope)
+      if (entries.length > 0) {
+        const directories = await scopeDirectories(tower, entries)
+        const trackedPaths = await trackedPathList(tower)
+        if (trackedPaths !== null) {
+          assertScopeEntries(entries, trackedPaths, directories, 'widen', 'widen request ' + request.id + ' cannot be approved: ')
+        }
+      }
+    }
+    const widen = {
+      mode: outcome.mode,
+      deferred: [...outcome.deferred],
+      restored: [...outcome.restored],
+      statusKept: outcome.statusKept,
+    }
+    if (resolve.dryRun) {
+      return {
+        ok: true,
+        revision: state.revision,
+        mission: fullMission(mission),
+        requestId: request.id,
+        status: 'approved',
+        alreadyResolved: false,
+        dryRun: true,
+        changed: [],
+        outcome,
+        widen,
+        scope: [...outcome.scopeAfter],
+        conflicts: outcome.conflicts.map((entry) => ({ ...entry })),
+        deferred: [...outcome.deferred],
+        restored: [...outcome.restored],
+        statusKept: outcome.statusKept,
+      }
+    }
+    const now = Date.now()
+    mission.scope = [...outcome.scopeAfter]
+    mission.scopeGeneration = outcome.scopeGenerationAfter
+    mission.updatedAt = now
+    request.status = 'approved'
+    request.resolvedAt = now
+    request.resolvedBy = actor.name ?? ROLE.tower
+    request.outcome = outcome
+    const notice = appendStateMessage(state, widenResolutionMessage(mission.id, request, outcome), now)
+    state.revision += 1
+    state.updatedAt = now
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    const addedText = outcome.added.length > 0 ? '; added ' + outcome.added.join(', ') : ''
+    const removedText = outcome.removed.length > 0 ? '; removed ' + outcome.removed.join(', ') : ''
+    const choreography = outcome.deferred.length > 0
+      ? '; temporarily deferred and restored ' + outcome.deferred.join(', ')
+      : ''
+    await tower.appendActivity({
+      at: now,
+      type: 'mission',
+      missionId: mission.id,
+      text: 'widen request ' + request.id + ' approved by ' + request.resolvedBy + '; scope widened' + addedText + removedText +
+        '; scopeGeneration=' + mission.scopeGeneration + '; status kept ' + mission.status + choreography,
+    })
+    return {
+      ok: true,
+      revision: state.revision,
+      mission: fullMission(mission),
+      request,
+      requestId: request.id,
+      status: 'approved',
+      alreadyResolved: false,
+      changed: ['scope'],
+      outcome,
+      widen,
+      messageId: notice.id,
+    }
+  })
+}
+
 export async function updateMission(tower, input = {}) {
+  /** @type {Record<string, any>} */
+  const rawInput = /** @type {any} */ (input)
+  if (rawInput && typeof rawInput === 'object') {
+    if (rawInput.request !== undefined && rawInput.resolveWiden !== undefined) {
+      fail('tower_mission accepts request or resolveWiden, not both')
+    }
+    if (rawInput.request !== undefined) return requestWidenUpdate(tower, rawInput)
+    if (rawInput.resolveWiden !== undefined) return resolveWidenUpdate(tower, rawInput)
+  }
   const missionId = typeof input.id === 'string' ? input.id.trim() : input.id
   if (typeof missionId !== 'string' || missionId.length === 0) fail('tower_mission requires id')
   // #221: `fold_notes` is a single-mission action: the fold records who folded

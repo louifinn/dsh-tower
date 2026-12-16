@@ -59,6 +59,9 @@ const BuildMissionSchema = Type.Object(
     reviewPolicy: Type.Optional(Type.String()),
     testRuns: Type.Optional(Type.Array(Type.Unknown())),
     worktree: Type.Optional(Type.Union([WorktreeSchema, Type.Null()])),
+    // #251: bounded pending/resolved widen-request history (optional, state v5).
+    widenRequests: Type.Optional(Type.Array(Type.Unknown())),
+    widenRequestSeq: Type.Optional(NonNegativeInteger),
     // A build mission reads a base and writes a branch; it never carries the
     // survey fingerprint, a detached survey sandbox, the artifact deliverables
     // or a human acceptance record.
@@ -94,6 +97,9 @@ const SurveyMissionSchema = Type.Object(
     // A survey owns neither the artifact deliverables nor an acceptance record.
     artifacts: Type.Optional(Type.Never()),
     acceptance: Type.Optional(Type.Never()),
+    // A survey owns no scope paths, so it cannot carry widen requests.
+    widenRequests: Type.Optional(Type.Never()),
+    widenRequestSeq: Type.Optional(Type.Never()),
   },
   optional,
 )
@@ -112,6 +118,9 @@ const ArtifactMissionSchema = Type.Object(
     // #159 D2: the declared deliverables. Every path is concrete, inside the
     // scope, and must be committed at the branch tip before completion.
     artifacts: Type.Array(Type.String()),
+    // #251: bounded widen-request history (optional, state v5).
+    widenRequests: Type.Optional(Type.Array(Type.Unknown())),
+    widenRequestSeq: Type.Optional(NonNegativeInteger),
     // #159 D3: the human acceptance record that replaces the review. Absent
     // until a human accepts the whole committed tip.
     acceptance: Type.Optional(Type.Object({}, optional)),

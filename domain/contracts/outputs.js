@@ -129,6 +129,20 @@ const SCHEMAS = {
       missions: S.arr(S.obj()),
       results: S.arr(S.obj()),
       sandboxCleanup: S.obj(),
+      // #251: request records one pending widen; resolveWiden reports its outcome.
+      ok: S.bool,
+      request: S.obj(),
+      requestId: S.str,
+      status: S.str,
+      alreadyResolved: S.bool,
+      dryRun: S.bool,
+      outcome: S.any,
+      widen: S.obj(),
+      scope: S.arr(S.str),
+      conflicts: S.arr(S.obj()),
+      deferred: S.arr(S.str),
+      restored: S.arr(S.str),
+      statusKept: S.bool,
     },
     ['revision'],
   ),
@@ -172,6 +186,8 @@ const SCHEMAS = {
       towerAgentId: S.any,
       ownerMissing: S.bool,
       ownership: S.any,
+      // #251: pending widen requests across missions (count + oldest age).
+      pendingWidenRequests: S.obj({ count: S.int, oldestAgeMs: S.int }, ['count', 'oldestAgeMs']),
     },
     ['repoRoot', 'commonDir', 'statePath', 'base', 'revision', 'counts', 'missions', 'activity'],
   ),
@@ -246,6 +262,9 @@ const SCHEMAS = {
       // whose target row is terminal, so they are visible instead of silently
       // pending forever.
       counts: S.obj({ pending: S.int, deadLetter: S.int, total: S.int }, ['pending', 'deadLetter', 'total']),
+      // #251: bounded wait facts (0/false for a non-waiting read).
+      waitedMs: S.int,
+      timedOut: S.bool,
     },
     ['reader', 'messages', 'pageSize', 'unreadRemaining'],
   ),
@@ -306,7 +325,7 @@ const SCHEMAS = {
     ['counts', 'total'],
   ),
   review: S.obj(
-    { review: S.obj(), branchTip: S.str, missionStatus: S.str, round: S.int, appended: S.bool, reviewerRounds: S.int },
+    { review: S.obj(), branchTip: S.str, missionStatus: S.str, round: S.int, appended: S.bool, reviewerRounds: S.int, request: S.obj() },
     ['review', 'branchTip', 'missionStatus', 'round', 'reviewerRounds'],
   ),
   preflight: S.obj(

@@ -11,6 +11,7 @@ import { normalizeScope, scopesOverlap } from '../scope.js'
 import { shapeFor } from '../shapes/index.js'
 import { acceptanceRecord } from '../shapes/artifact.js'
 import { isReviewerRole, isWorkerRole } from '../vocabulary.js'
+import { isAdditiveScope, normalizeAdditiveScope, pendingWidenRequestId } from './widen.js'
 import { TASK_STATUSES, applyTaskEdits, inProgressTask, missionExecution, normalizeTaskAdd } from './tasks.js'
 
 export { TASK_STATUSES, inProgressTask, missionExecution }
@@ -70,18 +71,37 @@ export function assertMissionActor(mission, actor, input) {
     fail(`worker ${actor.name} does not own mission ${mission.id} (owner: ${mission.owner})`, 'not-authorized')
   }
   if (workerRequest) {
+    // #251: a pending widen request is not approval. A worker trying to act
+    // through it is refused with the request id, so the refusal names the
+    // request that still has to be resolved by the tower.
+    const pendingWiden = pendingWidenRequestId(mission)
+    const pendingScopeRefusal = pendingWiden === null
+      ? ''
+      : ' while widen request ' + pendingWiden + ' is pending; the tower must approve it with tower_mission resolveWiden'
     if (input.status !== undefined) {
       fail('only the tower can change mission status directly; workers report completion with tower_complete', 'not-authorized')
     }
-    if (input.scope !== undefined) fail('only the tower can change mission scope', 'not-authorized')
+    if (input.scope !== undefined) {
+      fail(pendingWiden === null
+        ? 'only the tower can change mission scope'
+        : 'request ' + pendingWiden + ' is pending for mission ' + mission.id + '; only the tower can approve it with resolveWiden (a worker cannot change mission scope directly)', 'not-authorized')
+    }
     if (input.clear_blockers === true) fail('only the tower can clear blockers', 'not-authorized')
     // `deferred` hides a mission from the widen overlap check, so it is an
     // ordering decision the tower owns even on the worker's own mission: a
     // worker must not take its mission out of the tower's gate (#205).
-    if (input.deferred !== undefined) fail('only the tower can defer a mission', 'not-authorized')
+    if (input.deferred !== undefined) {
+      fail(pendingWiden === null
+        ? 'only the tower can defer a mission'
+        : 'only the tower can defer a mission' + pendingScopeRefusal, 'not-authorized')
+    }
     // #219: a widen decision can defer neighbours in the same call, so it is the
     // same tower-only ordering power as `deferred` itself.
-    if (input.widen !== undefined) fail('only the tower can decide widen behaviour', 'not-authorized')
+    if (input.widen !== undefined) {
+      fail(pendingWiden === null
+        ? 'only the tower can decide widen behaviour'
+        : 'only the tower can decide widen behaviour' + pendingScopeRefusal, 'not-authorized')
+    }
     if (input.pause_cause !== undefined || input.authorization !== undefined) {
       fail('only the tower can record pause/authorization metadata', 'not-authorized')
     }
@@ -267,6 +287,14 @@ export function normalizeMissionBatch(input = {}) {
   const hasMissions = value.missions !== undefined
   const hasIds = value.ids !== undefined
   const forms = [value.id !== undefined, hasMissions, hasIds].filter(Boolean).length
+  // #251: request/resolveWiden are single-mission actions, never bulk fields.
+  if (hasMissions || hasIds) {
+    for (const key of ['request', 'resolveWiden']) {
+      if (value[key] !== undefined) {
+        fail('tower_mission ' + key + ' is only available on the single-mission form and cannot be combined with missions or ids')
+      }
+    }
+  }
   if (forms > 1) fail('tower_mission accepts id, missions, or ids — not more than one')
   if (value.atomic !== undefined && typeof value.atomic !== 'boolean') fail('tower_mission atomic must be a boolean')
   const atomic = value.atomic === undefined ? true : value.atomic
@@ -636,7 +664,29 @@ function planScopePatch({ mission, state, input, shape, statusBefore, widen, res
   if (!plannedEdit && !['active', 'completed'].includes(mission.status)) {
     fail(`scope can only be edited for planned, widened for active or completed missions, not ${mission.status}`)
   }
-  const scope = normalizeScope(input.scope)
+  // #251: direct tower edits accept the additive {add, remove} shape too; an
+  // omitted side leaves the existing scope paths alone, a remove of an absent
+  // path is refused rather than silently ignored, and a removal may never
+  // empty the fence.
+  let scope
+  if (isAdditiveScope(input.scope)) {
+    const patch = normalizeAdditiveScope(input.scope)
+    const next = normalizeScope(mission.scope ?? [], { allowEmpty: true })
+    for (const entry of patch.remove ?? []) {
+      const index = next.indexOf(entry)
+      if (index < 0) {
+        fail('scope remove "' + entry + '" is not in mission ' + mission.id + '\'s current scope (' + (next.join(', ') || 'none') + ')')
+      }
+      next.splice(index, 1)
+    }
+    for (const entry of patch.add ?? []) {
+      if (!next.includes(entry)) next.push(entry)
+    }
+    if (next.length === 0) fail('mission ' + mission.id + ' scope must not be empty after removals')
+    scope = normalizeScope(next)
+  } else {
+    scope = normalizeScope(input.scope)
+  }
   const others = state.missions.filter((entry) => {
     if (entry.id === mission.id) return false
     // #205: a paused mission is stopped and a deferred mission has stepped out

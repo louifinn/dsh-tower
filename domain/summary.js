@@ -69,6 +69,9 @@ function fullMission(mission) {
     reviewPolicy: mission.reviewPolicy ?? 'required-clean',
     reviewExemptionReason: mission.reviewExemptionReason ?? '',
     testRuns: mission.testRuns ?? [],
+    // #251: bounded request history so the tower can inspect every pending
+    // request (and its outcome) from a mission reply or status detail.
+    widenRequests: mission.widenRequests ?? [],
   }
 }
 
@@ -109,7 +112,7 @@ function countFindings(findings) {
 }
 
 /** The stable order of the change tokens `tower_mission` reports by default. */
-const CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes']
+const CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request']
 
 /**
  * #290: name what one `tower_mission` call touched, without returning the
@@ -132,6 +135,7 @@ export function changedTokens(fields) {
   if (has('authorization')) touched.add('authorization')
   if (has('accept') || has('accept_note')) touched.add('accept')
   if (has('fold_notes')) touched.add('folded_notes')
+  if (has('request')) touched.add('request')
   return CHANGE_ORDER.filter((token) => touched.has(token))
 }
 
@@ -166,7 +170,7 @@ function missionChangedDetail(mission, changed) {
  */
 export function missionUpdateSummary(result, changed) {
   const summary = { revision: result.revision, mission: missionChangedDetail(result.mission, changed), changed }
-  for (const key of ['accepted', 'cancelled', 'widen', 'sandboxCleanup']) {
+  for (const key of ['accepted', 'cancelled', 'widen', 'sandboxCleanup', 'ok', 'request', 'requestId', 'status', 'alreadyResolved', 'dryRun', 'outcome', 'scope', 'conflicts', 'deferred', 'restored', 'statusKept']) {
     if (result[key] !== undefined) summary[key] = result[key]
   }
   return summary

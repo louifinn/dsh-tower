@@ -517,7 +517,13 @@ test('tower_mission bulk form is a closed schema, not an unknown-field escape ha
   )
   // Human acceptance remains a single-mission action: the bulk item schema
   // carries every other per-mission field and nothing more.
-  const expected = singleFields.filter((key) => !['accept', 'accept_note'].includes(key))
+  // #251: request and resolveWiden are single-mission actions like acceptance,
+  // so the bulk item schema carries neither while the single form advertises both.
+  assert.ok(parameters.properties.request, 'the single form advertises request')
+  assert.ok(parameters.properties.resolveWiden, 'the single form advertises resolveWiden')
+  assert.equal(parameters.properties.missions.items.properties.request, undefined)
+  assert.equal(parameters.properties.missions.items.properties.resolveWiden, undefined)
+  const expected = singleFields.filter((key) => !['accept', 'accept_note', 'request', 'resolveWiden'].includes(key))
   assert.equal(parameters.properties.missions.items.properties.full, undefined)
   assert.deepEqual(Object.keys(parameters.properties.missions.items.properties).sort(), expected.sort())
 })
@@ -581,6 +587,7 @@ test('tower_review advertises a structured findings array and refuses prose (#28
     'merge',
     'missionId',
     'notes',
+    'request',
     'status',
   ])
   assert.equal(review.properties.checks.type, 'array')

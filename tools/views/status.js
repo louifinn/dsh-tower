@@ -16,6 +16,7 @@ import {
 } from '../../domain/vocabulary.js'
 import { isTerminal } from '../../domain/shapes/index.js'
 import { inProgressTask } from '../../domain/missions/lifecycle.js'
+import { pendingWidenRequestsView } from '../../domain/missions/widen.js'
 import { deriveLiveness } from '../../domain/integration/liveness.js'
 import { agentRowSummary, compactAgentSummary, compactMissionSummary, projectFields, rowChangedSince, selectAgentActivity } from '../../domain/read/views.js'
 import { rosterEntryStale } from '../../domain/collab/roster.js'
@@ -135,6 +136,7 @@ async function degradedStatus(tower, args, { error, components, boardPath, mode,
     statePath: tower.paths.state,
     base,
     head,
+    pendingWidenRequests: { count: 0, oldestAgeMs: 0 },
     headDetached,
     ...(head !== null && head !== base
       ? { baseWarning: baseMismatchMessage({ base, head, detached: headDetached, action: 'tower_plan and tower_spawn' }) }
@@ -458,6 +460,7 @@ export async function runStatusView(ctx, args, exec, deps) {
           missions: projectFields(missions, args.fields),
           missionId: args.missionId,
           detail: projectDetailFields(enrichedDetail, args.detailFields),
+          pendingWidenRequests: pendingWidenRequestsView(statusState.missions, Date.now()),
           boardPath,
           mode,
           spawn,
@@ -530,6 +533,7 @@ export async function runStatusView(ctx, args, exec, deps) {
         offset,
         limit,
         nextOffset: offset + page.length < total ? offset + page.length : null,
+        pendingWidenRequests: pendingWidenRequestsView(state.missions, Date.now()),
         boardPath,
         mode,
         spawn,
