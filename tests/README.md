@@ -60,7 +60,8 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `verify-electron.test.mjs` — #320's host regression: a zero-exit child that prints only an Electron banner is `inconclusive` with the no-summary reason (an empty output is the same unknown), a real TAP summary still passes and a non-zero exit still fails; the test-child environment carries `ELECTRON_RUN_AS_NODE=1` on a stubbed Electron host, drops secrets through the allow-list, leaves a plain Node host untouched, and a real verify child observes the variable.
 - `red-proof.test.mjs` — #342 red-proof receipts: the pure red condition (only a named failing base test point plus a passing tip is `red`; `not-red`, load/import crash, zero tests, timeout and a moved tip never record), fixed claim phrases read only from a check's `name`/`command`/`evidence`, admissibility binding mission, base, tip and the bounded receipt shape (tampering is never verified), and the advisory `red-proof-unverified` / `red-proof-inadmissible` warnings versus a verified receipt. Real registered-tool cases run `tower_verify({kind:"red"})` at the tip and in a temporary detached base checkout, record `red-N` on `mission.redProofs` plus a `kind:"red"` `testRuns` receipt while leaving the mission worktree untouched, show that a test also passing at base is `not-red` and a base load crash is `inconclusive` (neither stores a receipt), bound the proof by its timeout, make a moved tip stale, and refuse a foreign or unknown citation. A pre-aborted invalid `redProofId` is refused before completion-time discovery runs or any state is written.
 - `leases.test.mjs` / `legacy.test.mjs` / `worktree-ownership.test.mjs` — advisory leases, DSH legacy import + audit mapping, and realpath/worktree ownership checks.
-- `worktree-links.test.mjs` — #284 recorded worktree dependency links over real repositories, junctions, spawn, doctor and teardown: an opted-in `spawn.nodeModules:"link"` creates the junction and its dependencies resolve, and one teardown removes both the link and worktree while the target sentinel survives; a hand-made `node_modules` junction is refused by an opted-in spawn and kept by teardown, never followed; a dangling hand-made junction is refused as occupied rather than overwritten; a recorded link that vanished is recreated on retry while a recorded path now holding a link to another target is refused and kept; and a recorded link whose target vanished makes doctor warn naming the mission and stale path. The default stays `"none"`.
+- `worktree-links.test.mjs` — #284 recorded worktree dependency links over real repositories, junctions, spawn, doctor and teardown: an opted-in `spawn.nodeModules:"link"` creates the junction and its dependencies resolve, and one teardown removes both the link and worktree while the target sentinel survives; a hand-made `node_modules` junction is refused by an opted-in spawn and kept by teardown, never followed; a dangling hand-made junction is refused as occupied rather than overwritten; a recorded link that vanished is recreated on retry while a recorded path now holding a link to another target is refused and kept; and a recorded link whose target vanished makes doctor warn naming the mission and stale path. #345 adds target-identity verification over real links: a recorded junction retargeted to a hand-made link or left dangling warns in doctor and is kept by teardown and residual settlement (an intact recorded junction is still unlinked), doctor reports `retargeted`/`unverifiable` and fails closed without a usable resolver, rollback keeps a retargeted recorded junction (`tests/provision.test.mjs`), and teardown/residual settlement fail closed when top-level inspection is unavailable or loses `readdir`/`lstat` instead of assuming there is no link. The default stays `"none"`.
+- `widen-requests.test.mjs` — #251 pending widen requests and atomic resolution: a worker request records one pending `wreq-…` entry without changing scope, generation, status or activity transitions and notifies the tower; `resolveWiden` approves across conflicting planned/active neighbours in one revision with no surviving deferrals, refuses by mode, declines without touching scope, names the request id on refusals, is idempotent for a repeated decision and rejects a conflicting one; direct additive `scope` preserves unlisted paths and validates removes and shapes; `dryRun` previews without a write; an `allowMissingScope` approval records one `scope.unverified` row only for actually added paths while unflagged approval re-validates tracked paths; a reviewer `request` lands with its verdict in the same revision; `tower_inbox({minWaitMs})` wakes on the widen outcome in one worker turn and reports a bounded timeout without writes; the request ledger stays bounded without dropping pending records and corrupt records fail `state-corrupt`.
 - `integration-2.1.test.mjs` — end-to-end 2.1: references/review exemption, discovery admission/auto checks, failing admission without a child, batch close, leases/requireLease, legacy import/map, doctor, stale watchdog gate, board location, delivery ack, `gates.requireTests`.
 - `plan-mode.test.mjs` — Tower entry clears/refuses plan mode and the pre-step keeps them mutually exclusive.
 - `ralph-stance.test.mjs` — #162 Tower/Ralph mutual exclusion: tool denial stays #161's owner-derived `mode.denyTools` default, the command-owner table shadows `/ralph` with an actionable refusal while Tower mode is active (and the pre-step listener re-mounts it after a restart), entry with a live stub loop stops and records the release (`mode.ralphPolicy:"refuse"` rejects), Ralph round agents are refused while their repository is under Tower mode (so a renamed entry point cannot restart a loop), `tower_inspect({ view: "doctor" })` reports the loop as an environment fact, and `tower_mode` exposes the policy and live counts.
@@ -183,6 +184,69 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 2.11.5 release evidence (2026-12-16)
+
+2.11.5 is the patch that adds pending widen requests with one-call atomic resolution and target-checks
+recorded worktree dependency links. A worker may record one pending request on its own build or artifact
+mission with `tower_mission({id, request:{scope, reason, allowMissingScope?}})`, and an assigned reviewer
+may attach the same `request` to its `tower_review` verdict in the same revision; the request validates
+scope shape, reason, directory expansion and tracked-file presence, is recorded as `wreq-<mission>-<n>`
+in the bounded per-mission `widenRequests` ledger (resolved records pruned oldest first, pending never
+dropped), changes no scope/generation/status/deferral/owner, notifies the tower inbox and refuses the
+worker's own scope/widen/deferred/resolveWiden attempts naming the pending id (#251).
+`tower_mission({id, resolveWiden:{requestId, approve, mode?, status?, dryRun?}})` is tower-only and
+single-mission: `approve:false` records `declined` with `resolvedAt`/`resolvedBy`/`outcome` without
+touching scope; `approve:true` applies the requested paths (a full list means add; `{add,remove}` is
+explicit), increments `scopeGeneration` once, keeps the mission status, defaults to `mode:"defer-conflicts"`
+(conflicting planned/active/blocked path-owning neighbours are yielded and restored in the same revision
+with no surviving deferral) or refuses on any conflict with `mode:"refuse"`, re-validates tracked paths
+unless the request carried `allowMissingScope:true`, and appends one `scope.unverified` row naming only
+paths actually added when that flag was relied on; `dryRun` returns the computed outcome without writes;
+repeating a decision is idempotent and a conflicting later decision is refused naming the request;
+approval and decline enqueue one result message to the requester in the same transaction (#251). Direct
+tower `scope` edits accept the additive `{add, remove}` shape alongside the full array,
+`tower_inspect({view:"status"})` reports top-level `pendingWidenRequests:{count, oldestAgeMs}` and status
+detail carries the bounded `widenRequests` history, and `tower_inbox({minWaitMs})` waits bounded
+(0–60000 ms, default 0) without the state lock by read-only polling, returning `waitedMs`/`timedOut` and
+writing nothing on timeout (#251). State schema stays v5 with optional `widenRequests`/`widenRequestSeq`
+on build and artifact missions; there are no new tools, config keys, error codes or blocker codes.
+Doctor's `worktree-links` check now verifies a recorded `node_modules` link's canonical target against its
+record — `retargeted` names the mission, path, recorded target and actual target, while `unverifiable`
+fails closed as a warning when resolution is unavailable or fails — and teardown, residual settlement and
+provision rollback keep a retargeted or unverifiable recorded link as unrecorded instead of unlinking it;
+teardown and residual settlement also fail closed on unavailable or unreadable top-level inspection (#345).
+The EN and ZH migration notes state the patch release, schema v5, the unchanged config/tool/component/blocker
+surface and each user-visible change; the generated references and host pin agree.
+
+The pre-merge follow-up on the #251 branch (`ce4422d`) records the `scope.unverified` activity row on an
+`allowMissingScope` approval listing only the newly added entries; the #251 test file pins that audit row,
+the request ledger bound, reviewer attachment, additive scope, idempotent/declined/dry-run resolution and
+the bounded inbox wake. The release gates surfaced no integration defect in merged code. The real mount
+smoke passed on its first attempt. The single bounded offline suite invocation completed all seven
+batches; one known load-sensitive timing case in `tests/spawn-timeout.test.mjs` (listed in
+`scripts/stress.mjs` under `LOAD_SENSITIVE_FILES`) expected the preflight deadline to land in `activate`,
+but under load it fired in `provision`, failing its batch. Re-running that file alone in the normal
+environment passed, so its result is counted at the isolated green rerun; every other batch and file
+passed, and the newest COMPATIBILITY row records the invocation's raw and counted totals. The full
+static chain and `npm run release:prepublish` also ran from this release worktree.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own figures: every `tests/*.test.mjs` file for the offline suite (through
+`scripts/test-shards.mjs`; the newest COMPATIBILITY row records its batches, outcome and anything
+re-run by file) and every `tests/property/*.prop.mjs` file for the property tier, plus
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs`, `npm run docs:check`, every
+generated-reference check, `npm run support:check` and `npm run pack:check`), `npm run surface:check`,
+`npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run types:coverage`, `tsc --noEmit` and the real mount smoke on
+`@deepseek-ai/dsh@0.3.0-rc.2`. The feature-specific files include `tests/widen-requests.test.mjs` for
+pending requests, reviewer attachment, additive scope, atomic approval across neighbours, decline,
+idempotence, dry-run, `allowMissingScope` audit, bounded inbox wake and ledger bounds, and
+`tests/worktree-links.test.mjs` plus `tests/provision.test.mjs` for retargeted and dangling recorded links
+kept by teardown, residual settlement and rollback, doctor's `retargeted`/`unverifiable` warnings and
+fail-closed inspection. The known skip is still the POSIX-only `TMPDIR` guard in
+`tests/live-harness.test.mjs`. As before, measured totals for this release are in the newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md).
 
 ### 2.11.4 release evidence (2026-12-16)
 
