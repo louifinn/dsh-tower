@@ -77,6 +77,53 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 
 ## 迁移说明
 
+- **2.11.4 → 2.11.5 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
+  注册工具数仍为 23，组件面未变，blocker 注册表仍为 40 个 code，因此不需要任何配置或状态迁移，2.11.4 之前写下的
+  状态可直接加载。支持的宿主 pin 仍是 DSH `0.3.0-rc.2`（Node.js `>=24.9`）；`0.2.2-rc.5` 只是更早的
+  COMPATIBILITY 已验证行，不再是 pin。重启 DSH（或重载/重装插件）让宿主加载新的工具描述与 schema；使用 UI 时
+  请刷新页面。所有新增状态字段都是可选增量。需要注意的行为变化：
+  - **待处理的 widen 请求与单次调用 `resolveWiden`（#251）。** worker 可用
+    `tower_mission({ id, request: { scope, reason, allowMissingScope? } })` 为自己的 build 或 artifact mission
+    申请更宽范围；已指派的 reviewer 可在 `tower_review` 裁决中附带同一 `request`，请求与裁决落在同一 revision。
+    请求写入前校验范围形状、非空 `reason`、目录展开与已跟踪文件存在性（`allowMissingScope:true` 时跳过后者），
+    以 `pending` 状态存入有界的 `mission.widenRequests` 台账：每 mission 最多 50 条，已裁决记录按最旧优先裁剪，
+    待处理记录绝不丢弃，全部待处理时拒绝新请求；请求 id 为 `wreq-<mission>-<n>`，永不复用。请求不改变 `scope`、
+    `scopeGeneration`、状态、`deferred` 或 owner，只写一个 revision、追加一条 `mission` 活动行并向 `tower` 收件箱
+    投递点名请求 id 的消息。请求待处理期间，worker 再尝试 `scope`、`widen`、`deferred` 或 `resolveWiden` 会被拒绝，
+    并点名该请求 id。tower 用 `tower_mission({ id, resolveWiden: { requestId, approve, mode?, status?, dryRun? } })`
+    原子裁决（仅 tower、仅单 mission，不能与其它更新合并）。`approve:false` 记录 `declined`、`resolvedAt`、
+    `resolvedBy` 与 `outcome:{decision:"declined", scopeChanged:false}`，不改范围、代次、状态或任何邻居。
+    `approve:true` 应用请求的路径（完整数组按新增处理并保留现有范围，`{add, remove}` 显式增删），`scopeGeneration`
+    加一且保持原状态：planned 仍为 planned、active 仍为 active、completed 仍为 completed（`status:"keepStatus"`
+    为默认且唯一取值）。默认 `mode:"defer-conflicts"` 在同一 revision 内临时让出所有冲突的 planned/active/blocked
+    路径所有者并当场恢复，不留下 `deferred` 标志、`deferralsCreated` 或第二次恢复调用；`mode:"refuse"` 在任一冲突时
+    点名全部冲突邻居并拒绝。未带 `allowMissingScope:true` 的审批会重新校验已跟踪文件存在性；依赖该标志的审批只为
+    实际新增的路径追加一条 `scope.unverified` 活动行。`dryRun:true` 执行相同校验并返回计算出的 `outcome` 与顶层字段，
+    不写状态、不升 revision、不投递消息也不写活动。未知请求 id 被拒绝并点名；对已裁决请求重复同一决定幂等返回
+    （不写状态、不升 revision、不投消息也不写活动），相反的后续决定被拒绝并点名请求 id 与当前状态。批准或拒绝均在
+    同一事务内向请求者投递一条来自 `tower` 的结果消息，使有界收件箱等待随裁决结果醒来。
+  - **加法式 `scope`、待处理队列摘要与有界收件箱等待（#251）。** tower 直接编辑 `scope` 时除历史完整数组外还接受
+    `{ add?: string[], remove?: string[] }`。加法形式以当前存储范围为基础，只删除 `remove` 点名的现有条目并追加
+    `add` 中尚未存在的新条目；未知键、空对象、`{add:[],remove:[]}`、同一路径同时出现在两个列表、删除不存在的条目
+    或删除后范围为空均以 `invalid-argument` 拒绝且不写入。`add` 适用相同的目录展开与已跟踪文件校验
+    （`allowMissingScope:true` 可接受未验证路径）；planned mission 保持 `planned`，active 或 completed 则扩展范围。
+    对 widen 请求，完整数组表示批准时要新增的路径（保留当前范围），`{add, remove}` 显式给出增删。
+    `tower_inspect({view:"status"})` 在仪表盘与单 mission 回复顶层新增 `pendingWidenRequests:{count, oldestAgeMs}`
+    （无待处理时均为 0），带 `missionId` 的状态详情还返回该 mission 有界的请求历史 `detail.mission.widenRequests`。
+    `tower_inbox` 新增可选整数 `minWaitMs`（0–60000，默认 0）：大于 0 且调用者没有未读邮件时，在不持有状态锁的
+    情况下只读轮询（约每 25 ms）直到新邮件到达或超时；每次收件箱回复现在都另外携带 `waitedMs` 与 `timedOut`
+    （收到邮件或未请求等待时 `timedOut` 为 `false`）。超时不写任何内容，只有实际返回的消息照旧被确认。
+    没有新增工具、配置键、错误码或 blocker code；`widenRequests` 与 `widenRequestSeq` 是 build 与 artifact mission
+    上可选的 state v5 增量字段（survey 不携带）。
+  - **记录过的 worktree 依赖链接按实际目标校验（#345）。** 使用 `spawn.nodeModules:"link"` 时，doctor 的
+    `worktree-links` 检查现在比较链接解析后的规范目标与记录的 `target`（Windows 上大小写折叠）。不一致报告为
+    `retargeted` 警告，点名 mission、记录路径、记录目标与实际目标；规范路径解析器不可用或解析失败则为 `unverifiable`
+    警告（失败关闭）。既有的 `dangling`、`missing`、`replaced` 与 `unrecorded` 读取不变；doctor 从不创建或删除链接。
+    teardown、残留清理与 provision 回滚只有在规范目标仍与记录的 `target` 匹配时才解除记录链接；被改指向其它目标的
+    retargeted 记录链接或无法验证身份的记录链接一律保留原处并按未记录链接处理，因此持有它们的 checkout 也会连同原因
+    一起保留。顶层目录枚举或 `lstat` 不可用、失败（`ENOENT`/`ENOTDIR` 之外）时 teardown 同样失败关闭：保留 checkout
+    并点名无法检查的条目或路径，不再假定其中没有链接；残留清理保留未知或不可检查的条目。默认仍是 `"none"`。
+
 - **2.11.3 → 2.11.4 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个
   section），注册工具数仍为 23，blocker 注册表仍为 40 个 code，因此不需要任何配置或状态迁移，2.11.4 之前写下的
   状态可直接加载。支持的宿主 pin 仍是 DSH `0.3.0-rc.2`（Node.js `>=24.9`）；`0.2.2-rc.5` 只是更早的
