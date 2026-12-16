@@ -232,7 +232,9 @@ git 记录在 worktree root **之外** 的检出属于其他工具，不属于 T
 未登记的链接。doctor 从不跟随、创建或删除链接。teardown 只在现有链接的规范化目标仍与记录目标一致时
 才删除该登记链接；目标不匹配或无法验证的链接会被当作未登记链接保留，绝不会被删除；含未登记链接的
 检出也会保留，因此这条告警能解释检出为何被留下；通过时的 detail 为
-`no dangling or unrecorded worktree links`。
+`no dangling or unrecorded worktree links`。若 store 无法枚举检出顶层条目或对某个条目执行 lstat
+（`readdir`/`lstat` 不可用，或失败原因不是 `ENOENT`/`ENOTDIR`），teardown 同样按 fail-closed
+处理：保留检出并报告无法检查的条目或路径，而不是假定它不是链接。
 
 位于 mission 待 provision 路径上的检出会被报告为 in flight，而不会被当作未登记的缺陷：当一个
 尚无 worktree 记录的 mission 仍可能开始 provision（planned、active、paused 或 blocked）时，该检查

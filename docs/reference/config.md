@@ -85,7 +85,10 @@ already exist: a missing target refuses the spawn with `invalid-argument` and a 
 existing unrecorded path is refused rather than overwritten. Teardown unlinks the recorded link only
 while its canonical resolved target still matches the recorded `target` (never its target or any
 directory); a link whose resolved target differs or cannot be verified is treated as unrecorded and
-kept. `tower_inspect({view:"doctor"})` reports a dangling, missing, replaced, retargeted, unverifiable
+kept. If top-level inspection is unavailable or unreadable (missing or throwing `readdir`/`lstat`, or
+an entry `lstat` failure other than `ENOENT`/`ENOTDIR`), teardown fails closed and keeps the checkout
+with the uninspectable entry or path named. `tower_inspect({view:"doctor"})` reports a dangling,
+missing, replaced, retargeted, unverifiable
 or unrecorded link under the `worktree-links` check. Because the link resolves to
 the baseline install, the worktree sees the same dependency versions without a second install; a
 worker that must install its own dependencies should keep `none`.

@@ -72,6 +72,8 @@ agent；需要中断时请显式传 `interrupt:true`。生成页中的其他值�
 已经存在：目标缺失会以 `invalid-argument` 拒绝 spawn 并给出补救建议；若该路径已被占用但未登记，
 也会拒绝而不是覆盖。teardown 只在现有链接规范化解析后的目标仍与记录的 `target` 一致时才删除该登记
 链接（绝不删除其目标或任何目录）；解析出的目标不同或无法验证的链接会被视为未登记并保留。
+如果无法检查顶层条目（`readdir` 或 `lstat` 缺失或抛出错误，或某个条目的 `lstat` 抛出
+`ENOENT`/`ENOTDIR` 以外的错误），teardown 会按 fail-closed 处理，保留检出并写出无法检查的条目或路径。
 `tower_inspect({view:"doctor"})` 的 `worktree-links` 检查会报告悬挂、缺失、被替换、目标被改写
 （retargeted）、无法验证或未登记的链接。由于链接直接指向
 基线安装，工作树无需二次安装即可看到相同版本的依赖；需要自行安装依赖的 worker 应保持 `none`。

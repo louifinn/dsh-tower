@@ -471,7 +471,10 @@ and an unrecorded link sits at `<worktree>/node_modules`. Doctor never follows, 
 link. Teardown unlinks the recorded link only while its canonical target still matches the recorded
 target; a retargeted or unverifiable link is treated as unrecorded and kept, never unlinked, and a
 checkout holding an unrecorded link is kept, so this warning explains why a checkout stayed behind;
-the pass reading is `no dangling or unrecorded worktree links`.
+the pass reading is `no dangling or unrecorded worktree links`. If the store cannot enumerate the
+checkout's top-level entries or lstat one of them (`readdir`/`lstat` unavailable, or a failure other
+than `ENOENT`/`ENOTDIR`), teardown also fails closed: it keeps the checkout and reports the
+uninspectable entry or path instead of assuming it is not a link.
 
 A checkout at the path a mission is expected to provision is reported as in flight, never as an
 unrecorded defect: while a mission with no recorded worktree can still start a provision (planned,
