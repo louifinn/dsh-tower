@@ -476,21 +476,35 @@ export function notResumableFailure(targets, messageId) {
   )
 }
 
-/** Case-folded comparison for canonical paths on Windows. */
-function sameResolvedPath(left, right) {
-  const a = path.resolve(left)
-  const b = path.resolve(right)
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+/**
+ * #345: canonical identity of the link at a recorded path against the recorded
+ * target. Only `match` (same canonical path, case-folded on Windows) proves the
+ * link is Tower's own; `mismatch` and `unverifiable` keep it, never unlink it.
+ * @param {((value: string) => Promise<string>) | null | undefined} resolve @param {string} linkPath @param {string} target
+ * @returns {Promise<{ status: 'match' | 'mismatch' | 'unverifiable', actual?: string, expected?: string, error?: string }>}
+ */
+export async function linkTargetIdentity(resolve, linkPath, target) {
+  if (typeof resolve !== 'function') return { status: 'unverifiable', error: 'the canonical-path resolver is unavailable' }
+  try {
+    const [actual, expected] = await Promise.all([resolve(linkPath), resolve(target)])
+    const a = path.resolve(actual)
+    const b = path.resolve(expected)
+    const same = process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+    return same ? { status: 'match', actual, expected } : { status: 'mismatch', actual, expected }
+  } catch (error) {
+    return { status: 'unverifiable', error: String(error?.message ?? error).slice(0, 160) }
+  }
 }
 
-/**
- * lstat the recorded link path without following it. `known: false` means the
- * store exposes no lstat (or refused the probe), so the caller falls back to the
- * path-following `exists()` capability.
- * @param {any} store
- * @param {string} linkPath
- * @returns {Promise<{ known: boolean, exists: boolean, link: boolean }>}
- */
+/** #345: why a recorded link whose target identity is not `match` is kept. */
+export function linkTargetKeepReason(identity, target) {
+  if (identity.status === 'mismatch') {
+    return `retargeted node_modules link kept in place: it resolves to ${identity.actual} instead of the recorded target ${identity.expected ?? target}, so it is treated as unrecorded`
+  }
+  return `recorded node_modules link kept in place: its target could not be verified against the recorded target ${target} (${identity.error ?? 'canonical path unavailable'}), so it is treated as unrecorded`
+}
+
+/** lstat the recorded link path without following it; `known: false` means the store exposes no lstat (or refused the probe), so the caller falls back to `exists()`. @param {any} store @param {string} linkPath @returns {Promise<{ known: boolean, exists: boolean, link: boolean }>} */
 async function inspectLinkEntry(store, linkPath) {
   if (typeof store.lstat !== 'function') return { known: false, exists: false, link: false }
   try {
@@ -506,46 +520,23 @@ async function inspectLinkEntry(store, linkPath) {
   }
 }
 
-/**
- * A retried spawn may find the link an earlier attempt recorded. It is still
- * that link only while it resolves to the recorded baseline target; a missing
- * link is recreated, and anything else at the path is refused, never adopted.
- * @param {any} tower
- * @param {string} linkPath
- * @param {string} target
- * @returns {Promise<boolean>}
- */
+/** A retried spawn keeps a recorded link only while it still resolves to the recorded target; a missing link is recreated and anything else is refused, never adopted. @param {any} tower @param {string} linkPath @param {string} target @returns {Promise<boolean>} */
 async function recordedLinkStillResolves(tower, linkPath, target) {
   const resolve = tower.deps?.ownership?.canonicalPath
   if (typeof resolve !== 'function') return true
-  try {
-    const [actual, expected] = await Promise.all([resolve(linkPath), resolve(target)])
-    return sameResolvedPath(actual, expected)
-  } catch {
-    return false
-  }
+  return (await linkTargetIdentity(resolve, linkPath, target)).status === 'match'
 }
 
 /**
- * #218: `spawn.nodeModules: "link"` gives a worktree the baseline checkout's
- * installed dependencies without a second install. The link is recorded on the
- * worktree (and copied to the roster row) before the reservation is persisted:
- * teardown may only remove a link whose `{target, path}` matches that record,
- * so a link a worker created by hand is never treated as the tool's own.
- *
- * A junction is used on Windows: it needs no symlink privilege and survives the
- * cross-volume case. The target must already exist — refusing with a remedy is
- * better than a worktree whose commands fail with a confusing module error.
- *
- * #284: the entry at the link path is read with lstat, so a dangling or foreign
- * link there is refused as occupied instead of being overwritten or adopted. A
- * retried spawn keeps its recorded link only when that exact link still resolves
- * to the recorded target; a vanished link is created again.
- * @param {any} tower
- * @param {any} state
- * @param {any} mission
- * @param {any} entry
- * @param {number} now
+ * #218/#345: `spawn.nodeModules: "link"` gives a worktree the baseline checkout's
+ * installed dependencies without a second install; the junction is recorded as
+ * `{target, path}` before the reservation commits so teardown/doctor can prove a
+ * link is Tower's own. The target must already exist; a junction needs no
+ * symlink privilege on Windows and survives the cross-volume case. The link
+ * path is read with lstat, so a dangling or foreign link is refused as occupied
+ * instead of being overwritten or adopted; a retried spawn keeps its recorded
+ * link only while that exact link resolves to the recorded target.
+ * @param {any} tower @param {any} state @param {any} mission @param {any} entry @param {number} now
  * @returns {Promise<{ target: string, path: string, createdAt: number } | null>}
  */
 async function linkWorktreeDependencies(tower, state, mission, entry, now) {

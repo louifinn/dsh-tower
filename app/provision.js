@@ -15,7 +15,7 @@ import path from 'node:path'
 import { validateState } from '../domain/state.js'
 import { TowerToolError } from '../domain/errors.js'
 import { provisioningFor } from '../domain/shapes/index.js'
-import { releaseRosterReservation } from './spawn.js'
+import { linkTargetIdentity, linkTargetKeepReason, releaseRosterReservation } from './spawn.js'
 import { cleanupSandbox } from './sandbox.js'
 import { resolveBaseTip } from './landing.js'
 import {
@@ -322,15 +322,26 @@ async function unlinkRecordedDependencyLink(tower, worktree) {
   let info = null
   try {
     info = await store.lstat(registration.path)
-  } catch {
-    // The link is already gone (or the checkout never had one): nothing to do.
-    return { ok: true }
+  } catch (error) {
+    // A link that is already gone (ENOENT/ENOTDIR) needs nothing; an unreadable
+    // one is kept rather than passed to the recursive git removal (fail closed).
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return { ok: true }
+    return {
+      ok: false,
+      reason: `the recorded dependency link ${registration.path} could not be inspected: ${String(error?.message ?? error).slice(0, 160)}`,
+    }
   }
   if (!info || info.isSymbolicLink?.() !== true) return { ok: true }
   const resolved = path.resolve(registration.path)
   const expected = path.resolve(worktree.path, 'node_modules')
   if (resolved !== expected) {
     return { ok: false, reason: `the recorded dependency link ${resolved} is not inside ${worktree.path}` }
+  }
+  // #345: only unlink when the link provably resolves to the recorded target;
+  // a retargeted or unresolvable/dangling link is kept and the record survives.
+  const identity = await linkTargetIdentity(tower.deps?.ownership?.canonicalPath, registration.path, registration.target)
+  if (identity.status !== 'match') {
+    return { ok: false, reason: linkTargetKeepReason(identity, registration.target) }
   }
   try {
     await store.unlink(registration.path)

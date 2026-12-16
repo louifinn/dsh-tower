@@ -18,6 +18,9 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
+import { worktreeLinkIssue, worktreeLinksCheck } from '../host/doctor-links.js'
+import { prepareLinkSafeRemoval, settleResidualWorktree } from '../app/reviewCheckout.js'
+import { createDefaultDeps } from '../adapters/default.js'
 
 const ORIGINAL_DSH_HOME = process.env.DSH_HOME
 
@@ -424,6 +427,379 @@ test('#284 retry: a recorded path now holding a hand-made link to another target
     assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n')
     const state = await tower.load()
     assert.equal(state.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink.target, baseline, 'the old record is not rewritten to adopt the replacement')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345: a recorded link retargeted to a hand-made junction warns in doctor and is kept by teardown', async () => {
+  const { root, repo } = makeRepo()
+  const baseline = seedDependencies(repo)
+  const foreign = seedDependencies(root)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Retargeted recorded link', scope: ['README.md'] }] })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    linkPath = path.join(report.worktree.path, 'node_modules')
+    const tower = await Tower.open(repo)
+    const recorded = (await tower.load()).missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink
+    assert.deepEqual({ target: recorded.target, path: recorded.path }, { target: baseline, path: linkPath })
+
+    // Replace Tower's recorded junction with a hand-made junction to another
+    // existing directory while the record still names the baseline target.
+    unlinkJunction(linkPath)
+    makeJunction(foreign, linkPath)
+    assert.equal(fs.realpathSync.native(linkPath), fs.realpathSync.native(foreign))
+
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const linkCheck = doctor.checks.find((entry) => entry.id === 'worktree-links')
+
+    markMerged(tower, 'M1')
+    const torn = await call(tools, 'tower_teardown', { repoRoot: repo, force: true, full: true })
+    const decision = torn.decisions.find((entry) => entry.missionId === 'M1')
+    const linkStillPresent = fs.existsSync(linkPath) && fs.lstatSync(linkPath).isSymbolicLink()
+    const actual = fs.realpathSync.native(foreign)
+
+    assert.deepEqual(
+      { status: linkCheck.status, kept: linkStillPresent },
+      { status: 'warn', kept: true },
+      'doctor warns about the retargeted link and teardown keeps it instead of unlinking it as recorded',
+    )
+    assert.match(linkCheck.detail, /\bmission M1\b/, 'the warning names the mission')
+    assert.ok(linkCheck.detail.includes(linkPath), 'the warning names the recorded link path')
+    assert.match(linkCheck.detail, /retargeted/)
+    assert.ok(linkCheck.detail.includes(actual), 'the warning names the actual target')
+    assert.deepEqual(torn.removed, [], 'teardown refuses a worktree whose recorded link was retargeted')
+    assert.equal(decision?.action, 'keep')
+    assert.match(String(decision?.reason), /retargeted|unrecorded/)
+    assert.equal(fs.realpathSync.native(linkPath), actual, 'the kept junction still points at its maker target')
+    assert.equal(fs.readFileSync(path.join(foreign, 'sentinel.txt'), 'utf8'), 'keep\n', 'the foreign target survives teardown')
+    assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n', 'the baseline target is untouched')
+    assert.equal(fs.existsSync(report.worktree.path), true, 'the checkout is kept')
+    const after = await tower.load()
+    assert.equal(after.missions.find((entry) => entry.id === 'M1').worktreeRemovedAt, undefined)
+    assert.deepEqual(after.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink, recorded, 'the record is not rewritten')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345: a dangling recorded link is kept by teardown because its identity cannot be proven', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Dangling recorded link teardown', scope: ['README.md'] }] })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    linkPath = path.join(report.worktree.path, 'node_modules')
+    const tower = await Tower.open(repo)
+    fs.rmSync(target, { recursive: true, force: true })
+    markMerged(tower, 'M1')
+    const torn = await call(tools, 'tower_teardown', { repoRoot: repo, force: true, full: true })
+    const decision = torn.decisions.find((entry) => entry.missionId === 'M1')
+    assert.deepEqual(torn.removed, [], 'an unprovable dangling link keeps the checkout so git never recurses through it')
+    assert.equal(decision.action, 'keep')
+    assert.match(String(decision.reason), /could not be verified/)
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the dangling recorded junction is not unlinked')
+    assert.equal(fs.existsSync(report.worktree.path), true, 'the checkout is kept')
+    const after = await tower.load()
+    assert.equal(after.missions.find((entry) => entry.id === 'M1').worktreeRemovedAt, undefined)
+    assert.equal(after.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink.target, target, 'the record survives')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345: a recorded link path replaced by a real directory still reports replaced and is not unlinked as a link', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Replaced recorded link', scope: ['README.md'] }] })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    linkPath = path.join(report.worktree.path, 'node_modules')
+    const tower = await Tower.open(repo)
+    unlinkJunction(linkPath)
+    fs.mkdirSync(linkPath)
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), false)
+
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const check = doctor.checks.find((entry) => entry.id === 'worktree-links')
+    assert.equal(check.status, 'warn')
+    assert.match(check.detail, /replaced/)
+    assert.match(check.detail, /\bmission M1\b/)
+    assert.ok(check.detail.includes(linkPath))
+
+    markMerged(tower, 'M1')
+    const torn = await call(tools, 'tower_teardown', { repoRoot: repo, force: true, full: true })
+    const decision = torn.decisions.find((entry) => entry.missionId === 'M1')
+    assert.deepEqual(torn.removed, ['M1'])
+    assert.equal(decision.action, 'removed')
+    assert.equal(decision.nodeModulesLink, undefined, 'a real directory is not unlinked as the recorded dependency link')
+    assert.equal(fs.existsSync(linkPath), false, 'git removes the checkout with the ordinary directory')
+    assert.equal(fs.existsSync(report.worktree.path), false)
+    assert.equal(fs.readFileSync(path.join(target, 'sentinel.txt'), 'utf8'), 'keep\n', 'the recorded target is untouched')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345: residual settlement keeps a retargeted recorded junction and still unlinks an intact one', async () => {
+  const { root, repo } = makeRepo()
+  const baseline = seedDependencies(repo)
+  const foreign = seedDependencies(root)
+  const tower = await Tower.open(repo)
+  const retargetDir = path.join(root, 'residual-retarget')
+  const intactDir = path.join(root, 'residual-intact')
+  fs.mkdirSync(retargetDir)
+  fs.mkdirSync(intactDir)
+  const retargetLink = path.join(retargetDir, 'node_modules')
+  const intactLink = path.join(intactDir, 'node_modules')
+  const record = (linkPath) => ({ target: baseline, path: linkPath, createdAt: 1 })
+  try {
+    makeJunction(foreign, retargetLink)
+    makeJunction(baseline, intactLink)
+    const blocked = await settleResidualWorktree(tower, retargetDir, { path: retargetDir, nodeModulesLink: record(retargetLink) })
+    const keptRow = blocked.decisions.find((entry) => entry.name === 'node_modules')
+    assert.equal(keptRow.action, 'kept')
+    assert.match(keptRow.reason, /retargeted/)
+    assert.equal(fs.lstatSync(retargetLink).isSymbolicLink(), true)
+    assert.equal(fs.realpathSync.native(retargetLink), fs.realpathSync.native(foreign))
+    assert.equal(fs.readFileSync(path.join(foreign, 'sentinel.txt'), 'utf8'), 'keep\n')
+
+    const settled = await settleResidualWorktree(tower, intactDir, { path: intactDir, nodeModulesLink: record(intactLink) })
+    assert.equal(settled.decisions.find((entry) => entry.name === 'node_modules').action, 'removed')
+    assert.equal(fs.existsSync(intactLink), false, 'the intact recorded link is unlinked')
+    assert.equal(fs.existsSync(intactDir), false, 'the emptied residual shell is removed')
+    assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n', 'the target contents survive')
+  } finally {
+    unlinkJunction(retargetLink)
+    unlinkJunction(intactLink)
+    removeTemp(root)
+  }
+})
+
+test('#345: worktreeLinkIssue fails closed without a usable resolver and reports retargeted identity', async () => {
+  const { root, repo } = makeRepo()
+  const baseline = seedDependencies(repo)
+  const tree = path.join(root, 'tree')
+  const foreign = path.join(root, 'foreign')
+  fs.mkdirSync(tree)
+  fs.mkdirSync(foreign)
+  fs.writeFileSync(path.join(foreign, 'sentinel.txt'), 'foreign\n')
+  const linkPath = path.join(tree, 'node_modules')
+  const worktree = { path: tree, nodeModulesLink: { target: baseline, path: linkPath, createdAt: 1 } }
+  const canonicalPath = async (value) => fs.realpathSync.native(value)
+  try {
+    makeJunction(baseline, linkPath)
+    const unavailable = await worktreeLinkIssue('M1', worktree)
+    assert.equal(unavailable.reason, 'unverifiable', 'a missing resolver never passes a recorded link')
+    assert.equal(unavailable.path, linkPath)
+    assert.equal(unavailable.target, baseline)
+    const failed = await worktreeLinkIssue('M1', worktree, async () => { throw new Error('probe unavailable') })
+    assert.equal(failed.reason, 'unverifiable', 'a failed resolution never passes a recorded link')
+    assert.equal(await worktreeLinkIssue('M1', worktree, { canonicalPath }), null, 'an intact recorded link resolves cleanly')
+
+    unlinkJunction(linkPath)
+    makeJunction(foreign, linkPath)
+    const retargeted = await worktreeLinkIssue('M1', worktree, canonicalPath)
+    assert.equal(retargeted.reason, 'retargeted')
+    assert.equal(retargeted.target, baseline)
+    assert.equal(retargeted.actual, fs.realpathSync.native(foreign))
+    const check = worktreeLinksCheck([retargeted])
+    assert.equal(check.status, 'warn')
+    assert.match(check.detail, /\bmission M1\b/)
+    assert.ok(check.detail.includes(linkPath))
+    assert.ok(check.detail.includes(baseline))
+    assert.ok(check.detail.includes(retargeted.actual))
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+
+test('#345/F287-1: prepareLinkSafeRemoval fails closed when top-level inspection is unavailable or unreadable', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  const worktreeDir = path.join(root, 'worktree-uninspectable')
+  fs.mkdirSync(worktreeDir)
+  const linkPath = path.join(worktreeDir, 'node_modules')
+  const worktree = { path: worktreeDir, nodeModulesLink: { target, path: linkPath, createdAt: 1 } }
+  const base = createDefaultDeps()
+  const canonicalPath = async (value) => fs.realpathSync.native(value)
+  const towerFor = (store) => ({ deps: { store, ownership: { canonicalPath } } })
+  const denied = () => Object.assign(new Error('synthetic EACCES'), { code: 'EACCES' })
+  const { lstat: _lstat, ...storeWithoutLstat } = base.store
+  const { readdir: _readdir, ...storeWithoutReaddir } = base.store
+  let unlinkCalls = 0
+  const spyUnlink = (store) => ({
+    ...store,
+    unlink: async (value) => {
+      unlinkCalls += 1
+      return base.store.unlink(value)
+    },
+  })
+  try {
+    makeJunction(target, linkPath)
+    const scenarios = [
+      { label: 'lstat throws EACCES', store: spyUnlink({ ...base.store, lstat: async () => { throw denied() } }), namesEntry: true },
+      { label: 'store lacks lstat', store: spyUnlink(storeWithoutLstat), namesEntry: true },
+      { label: 'readdir throws EACCES', store: spyUnlink({ ...base.store, readdir: async () => { throw denied() } }), namesEntry: false },
+      { label: 'store lacks readdir', store: spyUnlink(storeWithoutReaddir), namesEntry: false },
+    ]
+    for (const scenario of scenarios) {
+      const plan = await prepareLinkSafeRemoval(towerFor(scenario.store), worktree)
+      assert.equal(plan.blocked, true, scenario.label + ': prepareLinkSafeRemoval fails closed instead of returning blocked:false')
+      assert.equal(plan.link, null, scenario.label + ': no link is treated as removed')
+      assert.ok(plan.kept.length > 0, scenario.label + ': a kept reason is reported')
+      const detail = plan.kept.map((row) => row.name + ': ' + row.reason).join(' | ')
+      assert.ok(plan.kept.every((row) => typeof row.reason === 'string' && row.reason.length > 0), scenario.label + ': every kept row has a reason')
+      if (scenario.namesEntry) {
+        assert.match(detail, /node_modules/, scenario.label + ': the kept reason names the entry')
+        assert.ok(detail.includes(linkPath), scenario.label + ': the kept reason names the entry path')
+      } else {
+        assert.ok(detail.includes(worktreeDir), scenario.label + ': the kept reason names the uninspectable directory path')
+      }
+      assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, scenario.label + ': the recorded junction is still on disk')
+      assert.equal(fs.readFileSync(path.join(target, 'sentinel.txt'), 'utf8'), 'keep\n', scenario.label + ': the target contents survive')
+    }
+    assert.equal(unlinkCalls, 0, 'no failing inspection reaches store.unlink')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345/F287-1: real teardown starts no git worktree removal when top-level inspection fails or loses lstat/readdir', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Uninspectable recorded link', scope: ['README.md'] }] })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    linkPath = path.join(report.worktree.path, 'node_modules')
+    const tower = await Tower.open(repo)
+    markMerged(tower, 'M1')
+    const denied = () => Object.assign(new Error('synthetic EACCES'), { code: 'EACCES' })
+    const { lstat: _lstat, ...storeWithoutLstat } = createDefaultDeps().store
+    const { readdir: _readdir, ...storeWithoutReaddir } = createDefaultDeps().store
+    const scenarios = [
+      { label: 'lstat throws EACCES', namesEntry: true, patch: (store) => ({ ...store, lstat: async () => { throw denied() } }) },
+      { label: 'store lacks lstat', namesEntry: true, patch: () => storeWithoutLstat },
+      { label: 'readdir throws EACCES', namesEntry: false, patch: (store) => ({ ...store, readdir: async () => { throw denied() } }) },
+      { label: 'store lacks readdir', namesEntry: false, patch: () => storeWithoutReaddir },
+    ]
+    for (const scenario of scenarios) {
+      const deps = createDefaultDeps()
+      const store = scenario.patch(deps.store)
+      const customTower = await Tower.open(repo, { ...deps, store })
+      const gitCalls = []
+      const realGit = customTower.git.bind(customTower)
+      customTower.git = async (cwd, args, options) => {
+        gitCalls.push([...args])
+        return realGit(cwd, args, options)
+      }
+      const torn = await customTower.teardown({ force: true })
+      const removalsStarted = gitCalls.filter((args) => args[0] === 'worktree' && args[1] === 'remove')
+      assert.deepEqual(removalsStarted, [], scenario.label + ': no git worktree remove is started')
+      assert.deepEqual(torn.removed, [], scenario.label + ': nothing is reported removed')
+      const decision = torn.decisions.find((entry) => entry.missionId === 'M1')
+      assert.equal(decision?.action, 'keep', scenario.label + ': the mission is kept')
+      assert.match(String(decision?.reason), /no worktree was removed/, scenario.label + ': the keep reason explains no removal happened')
+      if (scenario.namesEntry) {
+        assert.match(String(decision?.reason), /node_modules/, scenario.label + ': the keep reason names the recorded entry')
+      } else {
+        assert.ok(String(decision?.reason).includes(report.worktree.path), scenario.label + ': the keep reason names the uninspectable checkout path')
+      }
+      assert.match(String(decision?.reason), /could not inspect|does not expose/, scenario.label + ': the keep reason explains the failed inspection')
+      assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, scenario.label + ': the recorded junction is still on disk')
+      assert.equal(fs.existsSync(report.worktree.path), true, scenario.label + ': the checkout is kept')
+      assert.equal(fs.readFileSync(path.join(target, 'sentinel.txt'), 'utf8'), 'keep\n', scenario.label + ': the target contents survive')
+      const state = await tower.load()
+      assert.equal(state.missions.find((entry) => entry.id === 'M1').worktreeRemovedAt, undefined, scenario.label + ': state is not stamped removed')
+    }
+    // Sanity: with the real store intact the same recorded link is still removable.
+    const healthy = await (await Tower.open(repo)).teardown({ force: true })
+    assert.deepEqual(healthy.removed, ['M1'], 'an intact recorded link is still removable after the fail-closed attempts')
+    assert.equal(fs.existsSync(linkPath), false, 'the intact recorded link was unlinked')
+    assert.equal(fs.existsSync(report.worktree.path), false, 'the checkout was removed')
+    assert.equal(fs.readFileSync(path.join(target, 'sentinel.txt'), 'utf8'), 'keep\n', 'the target contents survive the successful teardown')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345/F287-1: settleResidualWorktree keeps unknown/uninspectable entries and reports unavailable inspection', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  const residualDir = path.join(root, 'residual-uninspectable')
+  fs.mkdirSync(residualDir)
+  const linkPath = path.join(residualDir, 'node_modules')
+  const worktree = { path: residualDir, nodeModulesLink: { target, path: linkPath, createdAt: 1 } }
+  const base = createDefaultDeps()
+  const canonicalPath = async (value) => fs.realpathSync.native(value)
+  const towerFor = (store) => ({ deps: { store, ownership: { canonicalPath } } })
+  const denied = () => Object.assign(new Error('synthetic EACCES'), { code: 'EACCES' })
+  const { lstat: _lstat, ...storeWithoutLstat } = base.store
+  const { readdir: _readdir, ...storeWithoutReaddir } = base.store
+  try {
+    makeJunction(target, linkPath)
+    // Per-entry lstat failure: the unknown entry is kept, never treated as an ordinary file or unlinked.
+    const deniedEntry = await settleResidualWorktree(towerFor({ ...base.store, lstat: async () => { throw denied() } }), residualDir, worktree)
+    const deniedRow = deniedEntry.decisions.find((row) => row.name === 'node_modules')
+    assert.equal(deniedRow?.action, 'kept')
+    assert.match(String(deniedRow?.reason), /could not inspect/)
+    assert.ok(String(deniedRow?.reason).includes(linkPath), 'the reason names the uninspectable entry path')
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the junction is kept')
+    // Missing lstat capability: with entries present, settle reports kept rows instead of claiming clean.
+    const noLstat = await settleResidualWorktree(towerFor(storeWithoutLstat), residualDir, worktree)
+    assert.equal(noLstat.available, false)
+    const noLstatRow = noLstat.decisions.find((row) => row.name === 'node_modules')
+    assert.equal(noLstatRow?.action, 'kept')
+    assert.ok(String(noLstatRow?.reason).includes(linkPath), 'missing lstat keeps the named entry with its path')
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the junction is kept without lstat')
+    // readdir failure / missing: unavailable inspection never returns an empty clean decision list.
+    for (const scenario of [
+      { label: 'readdir throws EACCES', store: { ...base.store, readdir: async () => { throw denied() } } },
+      { label: 'store lacks readdir', store: storeWithoutReaddir },
+    ]) {
+      const result = await settleResidualWorktree(towerFor(scenario.store), residualDir, worktree)
+      assert.equal(result.available, false, scenario.label + ': reports unavailable')
+      assert.ok(result.decisions.length > 0, scenario.label + ': does not claim success by omission')
+      assert.ok(result.decisions.every((row) => row.action === 'kept'), scenario.label + ': rows are kept')
+      assert.ok(result.decisions.some((row) => String(row.reason).includes(residualDir)), scenario.label + ': kept reason names the uninspectable directory')
+      assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, scenario.label + ': the junction survives')
+    }
+    // A residual shell already gone after git removal is genuinely empty, not unknown.
+    const gone = await settleResidualWorktree(towerFor(base.store), path.join(root, 'residual-already-gone'), null)
+    assert.deepEqual(gone, { available: true, decisions: [] })
+    // An intact recorded link still unlinks through settle while the target's contents survive.
+    const settled = await settleResidualWorktree(towerFor(base.store), residualDir, worktree)
+    assert.equal(settled.decisions.find((row) => row.name === 'node_modules')?.action, 'removed')
+    assert.equal(fs.existsSync(linkPath), false)
+    assert.equal(fs.readFileSync(path.join(target, 'sentinel.txt'), 'utf8'), 'keep\n')
   } finally {
     unlinkJunction(linkPath)
     removeTemp(root)
