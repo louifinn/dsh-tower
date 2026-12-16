@@ -13,7 +13,7 @@ export function registerReviewTool(ctx, deps) {
   define(ctx, {
     name: 'tower_review',
     description:
-      'Submit a review verdict bound to the current tip: status clean|p1-N|p2-N, merge merge|fix-then-merge|hold. Non-clean returns the mission to active; only clean + merge approves. Reviewers are capped per branch; breakGlassReason is tower-only. Unregistered when review.mode is off.',
+      'Submit a review verdict bound to the current tip: status clean|p1-N|p2-N, merge merge|fix-then-merge|hold. Non-clean returns the mission to active; only clean + merge approves. Review cap per branch; breakGlassReason tower-only; request records a pending widen request. Off when review.mode is off.',
     parameters: ReviewInput,
     aliases: {"missionId":["id"]},
     roles: ['reviewer'],
@@ -43,6 +43,7 @@ export function registerReviewTool(ctx, deps) {
         notes: args.notes,
         decision: args.decision,
         breakGlassReason: args.breakGlassReason,
+        request: args.request,
       })
     },
   })

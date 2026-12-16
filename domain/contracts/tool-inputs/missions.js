@@ -13,6 +13,9 @@ import {
   REVIEW_FINDING_STATUSES,
   REVIEW_POLICIES,
   STATUS_FORMATS,
+  WIDEN_REQUEST_STATUSES,
+  WIDEN_RESOLVE_MODES,
+  WIDEN_RESOLVE_STATUSES,
 } from '../../vocabulary.js'
 import { Type, enumOf } from './shared.js'
 
@@ -37,6 +40,71 @@ export const PlanInput = Type.Object({
   dry_run: Type.Optional(Type.Boolean({ description: 'Preview the plan without creating missions, writing state, or bumping the revision: returns per-mission wouldBeId, resolved deps, overlaps, and every problem found. A real failed plan reports the same complete problem set.' })),
 }, { additionalProperties: false })
 
+// #251: scope accepts the historical full array or the additive {add, remove}
+// shape (add appends without restating existing paths; remove names paths the
+// stored scope already has and never silently drops others).
+const ScopeEditInput = Type.Union(
+  [
+    Type.Array(Type.String(), {
+      description: 'Full replacement list of relative globs for a direct tower edit/widen; a planned mission edits its fence, active/completed widens.',
+    }),
+    Type.Object(
+      {
+        add: Type.Optional(Type.Array(Type.String(), { description: 'Relative globs to append; existing scope paths stay.' })),
+        remove: Type.Optional(Type.Array(Type.String(), { description: 'Existing scope paths to remove by exact normalized entry; removing an absent path is refused.' })),
+      },
+      { additionalProperties: false, description: 'Additive scope patch; at least one of add/remove must name a path.' },
+    ),
+  ],
+  { description: 'Scope globs as a full list or {add, remove}. The additive form never drops unlisted paths.' },
+)
+
+const RequestScopeInput = Type.Union(
+  [
+    Type.Array(Type.String(), {
+      description: 'Paths to add to the mission scope on approval; existing scope paths are preserved.',
+    }),
+    Type.Object(
+      {
+        add: Type.Optional(Type.Array(Type.String(), { description: 'Relative globs to add on approval.' })),
+        remove: Type.Optional(Type.Array(Type.String(), { description: 'Existing stored scope paths to remove on approval.' })),
+      },
+      { additionalProperties: false, description: 'Additive requested scope; at least one of add/remove must name a path.' },
+    ),
+  ],
+  { description: 'Requested change: a non-empty list of paths to add, or {add, remove}.' },
+)
+
+const WidenRequestInput = Type.Object(
+  {
+    scope: RequestScopeInput,
+    reason: Type.String({ minLength: 1, description: 'Why the mission needs the wider scope.' }),
+    allowMissingScope: Type.Optional(
+      Type.Boolean({ description: 'Accept requested paths that match no tracked file yet (recorded unverified on approval).' }),
+    ),
+  },
+  { additionalProperties: false, description: 'One pending widen request payload; records no scope change by itself.' },
+)
+
+const ResolveWidenInput = Type.Object(
+  {
+    requestId: Type.String({ minLength: 1, description: 'Pending request id, e.g. wreq-M1-1.' }),
+    approve: Type.Boolean({ description: 'true applies the requested paths atomically; false declines and changes no scope.' }),
+    mode: Type.Optional(
+      enumOf(WIDEN_RESOLVE_MODES, {
+        description: 'Approval conflict policy: defer-conflicts (default) temporarily yields planned/active/blocked conflicting neighbours and restores them in the same call; refuse fails on any conflict.',
+      }),
+    ),
+    status: Type.Optional(
+      enumOf(WIDEN_RESOLVE_STATUSES, { description: 'keepStatus (default): approval keeps the mission status (planned, active or completed).' }),
+    ),
+    dryRun: Type.Optional(
+      Type.Boolean({ description: 'Preview the computed scope change, conflicts and status effect without writing state or bumping revision.' }),
+    ),
+  },
+  { additionalProperties: false, description: 'Tower only, single form: atomically approve or decline one pending widen request in one state revision.' },
+)
+
 // The per-mission fields shared by the single form and a bulk item. A bulk item
 // additionally requires `id`. Human acceptance (`accept`/`accept_note`) stays a
 // single-mission action: it goes through the DSH approval channel once.
@@ -51,7 +119,7 @@ const missionFields = {
   task_add: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 20, description: 'Append 1–20 non-empty task strings (max 200 characters) at the task-list tail as open tasks; refused on completed, merged, or abandoned missions.' })),
   task_start: Type.Optional(Type.String({ description: 'Start the first task containing this text (open -> in_progress). At most one task per mission is in progress: a second start is refused naming the running task. Finish it with task_done, or task_stop it back to open.' })),
   task_stop: Type.Optional(Type.String({ description: 'Return the in-progress task to open; the text must match that task (first task containing it). Refused when no task is in progress.' })),
-  scope: Type.Optional(Type.Array(Type.String(), { description: 'Tower only: replacement scope globs. A planned mission edits its fence and keeps planned-edit order; an active or completed one widens and starts; bumps scopeGeneration.' })),
+  scope: Type.Optional(ScopeEditInput),
   allowMissingScope: Type.Optional(Type.Boolean({ description: 'With scope: accept entries matching no tracked file yet, for paths this mission will create; recorded as one scope.unverified activity entry, not stored on the mission.' })),
   deferred: Type.Optional(Type.Boolean({ description: 'Tower only: step a planned or active mission that owns paths (build or artifact) out of the overlap check; pass false to rejoin. It never blocks another mission from widening.' })),
   widen: Type.Optional(Type.Object({
@@ -71,6 +139,13 @@ const missionFields = {
     commit: Type.Optional(Type.String({ description: 'Full 40-character lowercase sha the check ran on; defaults to the mission branch tip. A run recorded at an older commit never passes the moved tip.' })),
     detail: Type.Optional(Type.String({ maxLength: 4000, description: 'Optional evidence line (the CI job id, the hand-gate note).' })),
   }, { additionalProperties: false, description: 'Single form only: record a check run performed outside Tower against a commit; a name the completion report never declared is refused.' })),
+}
+
+// #251: single-mission request/resolve inputs. They stay out of missionFields
+// so neither appears in the bulk item schema.
+const widenRequestFields = {
+  request: Type.Optional(WidenRequestInput),
+  resolveWiden: Type.Optional(ResolveWidenInput),
 }
 
 const acceptanceFields = {
@@ -104,6 +179,7 @@ export const MissionInput = Type.Object({
   id: Type.Optional(Type.String({ description: 'Mission id, e.g. M1 (canonical; alias: missionId). Pass exactly one of id, missions, or ids.' })),
   ...missionFields,
   ...acceptanceFields,
+  ...widenRequestFields,
   missions: Type.Optional(Type.Array(
     Type.Object({ id: Type.String({ description: 'Mission id, e.g. M1.' }), ...missionFields }, { additionalProperties: false }),
     { minItems: 1, description: 'Bulk form: update several missions in one call, each item carrying an id plus the same per-mission fields as the single form. Mutually exclusive with id and ids.' },
@@ -208,6 +284,18 @@ export const ReviewInput = Type.Object({
   })),
   decision: Type.String({ description: 'The reasoning behind your verdict.' }),
   breakGlassReason: Type.Optional(Type.String({ description: 'Tower-only exceptional self-review: why no independent reviewer was used.' })),
+  request: Type.Optional(
+    Type.Object(
+      {
+        scope: RequestScopeInput,
+        reason: Type.String({ minLength: 1, description: 'Why the reviewed mission needs the wider scope.' }),
+        allowMissingScope: Type.Optional(
+          Type.Boolean({ description: 'Accept requested paths that match no tracked file yet (recorded unverified on approval).' }),
+        ),
+      },
+      { additionalProperties: false, description: 'Optional pending widen request recorded on the mission alongside this verdict; the verdict still lands.' },
+    ),
+  ),
 }, { additionalProperties: false })
 
 export const PreflightInput = Type.Object({

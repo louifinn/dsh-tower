@@ -47,6 +47,13 @@ export const SendInput = Type.Object({
 export const InboxInput = Type.Object({
   limit: Type.Optional(Type.Number({ description: 'Max messages to return (default 20), newest first.' })),
   include_read: Type.Optional(Type.Boolean({ description: 'Include previously acknowledged messages for history lookup.' })),
+  minWaitMs: Type.Optional(
+    Type.Integer({
+      minimum: 0,
+      maximum: 60000,
+      description: 'Bounded wait (0-60000ms, default 0): when you have no unread mail, poll without holding the state lock until mail arrives for you or this elapses; returns waitedMs and timedOut. Wakes on a widen request outcome.',
+    }),
+  ),
 }, { additionalProperties: false })
 
 export const AdoptInput = Type.Object({

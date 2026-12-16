@@ -31,6 +31,20 @@ export const MISSION_KINDS = SHAPE_KINDS
 /** @type {readonly string[]} */
 export const REVIEW_POLICIES = ['required-clean', 'none']
 
+// #251: pending widen requests on a mission. The bounded history and status
+// vocabulary live here so contracts, semantics and the pure request policy
+// share one declaration (no new error/blocker codes or config keys).
+/** @type {readonly string[]} */
+export const WIDEN_REQUEST_STATUSES = Object.freeze(['pending', 'approved', 'declined'])
+/** @type {readonly string[]} */
+export const WIDEN_REQUEST_ROLES = Object.freeze(['worker', 'reviewer'])
+/** @type {readonly string[]} */
+export const WIDEN_RESOLVE_MODES = Object.freeze(['defer-conflicts', 'refuse'])
+/** @type {readonly string[]} */
+export const WIDEN_RESOLVE_STATUSES = Object.freeze(['keepStatus'])
+/** Maximum request records kept per mission; resolved records are pruned first. */
+export const WIDEN_REQUEST_LIMIT = 50
+
 // Roster actors (the caller resolved by actorFor) and createable agent roles.
 // One definition lives in domain/roles.js so roster/vocabulary have no cycle.
 import { ROLE } from './roles.js'

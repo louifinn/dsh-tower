@@ -25,7 +25,7 @@ export function registerInboxTool(ctx, deps) {
   define(ctx, {
     name: 'tower_inbox',
     description:
-      'Read your tower inbox: messages addressed to you plus broadcasts, newest first. Only returned messages are acknowledged; the result reports unreadRemaining, so keep reading until it reaches 0. Set include_read for history. Unread messages block tower_complete.',
+      'Read your inbox: messages to you plus broadcasts, newest first. Only returned mail is acknowledged; reports unreadRemaining, so keep reading until 0. include_read adds history. minWaitMs waits bounded for new mail or a widen outcome; reports waitedMs/timedOut. Unread mail blocks tower_complete.',
     parameters: InboxInput,
     aliases: {"include_read":["includeRead"]},
     output: output(SCHEMAS.inbox),
@@ -40,7 +40,12 @@ export function registerInboxTool(ctx, deps) {
       // or reviewer reads only messages addressed to its own roster name.
       const reader = isTowerRole(actor.role) ? ROLE.tower : actor.name
       const tower = await deps.openTower(args.repoRoot)
-      return tower.inbox({ reader, limit: args.limit, includeRead: args.include_read === true })
+      return tower.inbox({
+        reader,
+        limit: args.limit,
+        includeRead: args.include_read === true,
+        ...(args.minWaitMs !== undefined ? { minWaitMs: args.minWaitMs } : {}),
+      })
     },
   })
 }
