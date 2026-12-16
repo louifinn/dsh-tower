@@ -27,6 +27,12 @@ alternatives, Date and Status.
 | [0014](0014-structured-review-findings.md) | Review findings carry ids, and closure is explicit | 2026-12-13 |
 | [0015](0015-child-inbox-note.md) | A child's inbox note rides on its next tool result | 2026-12-13 |
 | [0016](0016-scoped-tool-exposure.md) | On a registry host, exposure is a per-agent scope mask | 2026-12-14 |
+| [0017](0017-latency-slos-and-perf-gate.md) | Latency SLOs, a fixture-matrix benchmark and a dual performance gate | 2026-12-16 |
+| [0018](0018-autonomous-mission-dag-scheduler.md) | An autonomous mission-DAG scheduler with live hot editing | 2026-12-16 |
+| [0019](0019-spawn-context-inheritance-and-checkpoints.md) | Spawn context inheritance and Tower-assigned checkpoints | 2026-12-16 |
+| [0020](0020-tower-owned-forge-and-pr-landing.md) | A Tower-owned forge port and a first-class PR landing mode | 2026-12-16 |
+| [0021](0021-plan-auto-review.md) | An adversarial plan auto-review with a human revise loop | 2026-12-16 |
+| [0022](0022-tower-section-in-the-native-session-panel.md) | A Tower section inside the native session-panel card | 2026-12-16 |
 
 ## Template
 
