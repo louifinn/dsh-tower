@@ -1,8 +1,8 @@
 # ADR 0021: An adversarial plan auto-review with a human revise loop
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-16
-- Deciders: Tower owner (grilling 2026-11-30; acceptance of this record pending); proposed by the Tower lead
+- Deciders: Tower owner (accepted 2026-12-16; grilled 2026-11-30); proposed by the Tower lead
 - Ref: #267
 
 ## Context
@@ -23,6 +23,8 @@ suggestions; on needs-human the human decides pass / revise / reject, a revise
 may carry the human's own opinion, and the revised plan re-enters review.
 
 ## Decision
+
+Accepted by the Tower owner on 2026-12-16 after reading the complete draft; this record is the decision.
 
 The owner's 2026-11-30 grilling decisions, combined with the proposed design in
 #267, settle the contract as follows.

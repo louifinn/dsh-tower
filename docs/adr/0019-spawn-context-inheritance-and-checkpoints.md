@@ -1,8 +1,8 @@
 # ADR 0019: Spawn context inheritance and tower-assigned checkpoints
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-16
-- Deciders: Tower owner (grilling 2026-12-16; acceptance of this record pending); proposed by the Tower lead
+- Deciders: Tower owner (accepted 2026-12-16; grilled 2026-12-16); proposed by the Tower lead
 - Ref: #264
 
 ## Context
@@ -24,6 +24,8 @@ continuation and fork primitives, but Tower has not adopted them for worker
 spawning.
 
 ## Decision
+
+Accepted by the Tower owner on 2026-12-16 after reading the complete draft; this record is the decision.
 
 The owner's 2026-12-16 grilling answers settle the contract as follows.
 

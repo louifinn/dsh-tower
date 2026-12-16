@@ -1,8 +1,8 @@
 # ADR 0022: A Tower section inside the native session-panel card
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-16
-- Deciders: Tower owner (grilling 2026-12-16; acceptance of this record pending); proposed by the Tower lead
+- Deciders: Tower owner (accepted 2026-12-16; grilled 2026-12-16); proposed by the Tower lead
 - Ref: #269, #276, #263, #268
 
 ## Context
@@ -26,6 +26,8 @@ styled in line with the other native UI elements; sessions without Tower mode
 hide the Tower section and keep the pure native state and layout.
 
 ## Decision
+
+Accepted by the Tower owner on 2026-12-16 after reading the complete draft; this record is the decision.
 
 The owner's 2026-12-16 grilling answers settle the contract as follows.
 

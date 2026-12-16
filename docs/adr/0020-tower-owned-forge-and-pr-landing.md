@@ -1,8 +1,8 @@
 # ADR 0020: A Tower-owned forge port and a first-class PR landing mode
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-16
-- Deciders: Tower owner (grilling 2026-11-30; acceptance of this record pending); proposed by the Tower lead
+- Deciders: Tower owner (accepted 2026-12-16; grilled 2026-11-30); proposed by the Tower lead
 - Ref: #266
 
 ## Context
@@ -24,6 +24,8 @@ head-SHA guard, optional review submission, adaptive polling). Tower state has
 no PR identity and no rule for reconciling a PR merged outside Tower.
 
 ## Decision
+
+Accepted by the Tower owner on 2026-12-16 after reading the complete draft; this record is the decision.
 
 The owner's 2026-11-30 grilling decisions, combined with the proposed design in
 #266, settle the contract as follows.

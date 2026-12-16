@@ -1,8 +1,8 @@
 # ADR 0018: An autonomous mission-DAG scheduler with live hot editing
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-16
-- Deciders: Tower owner (grilling 2026-11-30; acceptance of this record pending); proposed by the Tower lead
+- Deciders: Tower owner (accepted 2026-12-16; grilled 2026-11-30); proposed by the Tower lead
 - Ref: #263
 
 ## Context
@@ -23,6 +23,8 @@ inserting an urgent mission or rewiring a dependency means abandoning and
 re-planning instead of an atomic edit.
 
 ## Decision
+
+Accepted by the Tower owner on 2026-12-16 after reading the complete draft; this record is the decision.
 
 The owner's 2026-11-30 grilling decisions, recorded in #263, with the design
 proposal in the same issue, settle the scheduler contract as follows.

@@ -1,8 +1,8 @@
 # ADR 0017: Latency SLOs, a fixture-matrix benchmark and a dual performance gate
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-16
-- Deciders: Tower owner (grilling 2026-12-16; acceptance of this record pending); proposed by the Tower lead
+- Deciders: Tower owner (accepted 2026-12-16; grilled 2026-12-16); proposed by the Tower lead
 - Ref: #272, #347, #348, #349, #259, #260, #262
 
 ## Context
@@ -28,6 +28,8 @@ enough to drive optimization and a gate that fails reliably without pretending
 a shared runner is a quiet lab.
 
 ## Decision
+
+Accepted by the Tower owner on 2026-12-16 after reading the complete draft; this record is the decision.
 
 The owner adopted the #272 SLO model in the 2026-12-16 grilling round. `#272`
 stays the umbrella issue; its executable slices are separate issues.
