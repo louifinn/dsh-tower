@@ -462,6 +462,18 @@ export async function resolveWidenUpdate(tower, input) {
       text: 'widen request ' + request.id + ' approved by ' + request.resolvedBy + '; scope widened' + addedText + removedText +
         '; scopeGeneration=' + mission.scopeGeneration + '; status kept ' + mission.status + choreography,
     })
+    // #251: an approval that relied on allowMissingScope:true still owes the
+    // unverified-scope audit row. Name only the entries the approval actually
+    // added (outcome.added), so removals and paths the mission already owned
+    // are not reported as newly accepted without proof.
+    if (request.allowMissingScope === true && outcome.added.length > 0) {
+      await tower.appendActivity({
+        at: now,
+        type: 'scope.unverified',
+        missionId: mission.id,
+        text: 'accepted unverified scope: ' + outcome.added.join(', '),
+      })
+    }
     return {
       ok: true,
       revision: state.revision,

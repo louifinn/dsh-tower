@@ -728,6 +728,138 @@ test('#251 additive scope preserves paths, validates removes and shapes, and res
   }
 })
 
+test('#251 resolveWiden approval with allowMissingScope records one unverified audit row while unflagged approval still re-validates tracked paths', async () => {
+  const futurePath = 'src/future/new.txt'
+  const ws = await workspace(
+    'dsh-tower-widen-unverified-',
+    [{ title: 'Target', scope: ['src/a/**', 'README.md'] }],
+    [{ missionId: 'M1', name: 'worker-1' }],
+  )
+  const { root, repo, tools, tower } = ws
+  try {
+    // The path is tracked when the unflagged request is recorded, then leaves
+    // the index before the tower decides. Approval must re-validate instead of
+    // trusting the request-time check, and a refusal must change nothing.
+    fs.mkdirSync(path.dirname(path.join(repo, futurePath)), { recursive: true })
+    fs.writeFileSync(path.join(repo, futurePath), 'future\n')
+    git(repo, ['add', '--', futurePath])
+
+    const unflagged = await call(
+      tools,
+      'tower_mission',
+      { repoRoot: repo, id: 'M1', request: { scope: [futurePath], reason: 'need future path' } },
+      workerExec('worker-1'),
+    )
+    assert.equal(unflagged.status, 'pending')
+    assert.equal(unflagged.request.allowMissingScope, undefined)
+
+    git(repo, ['rm', '--cached', '-f', '--quiet', '--', futurePath])
+    const beforeRefusal = await tower.load()
+    const bytesBeforeRefusal = fs.readFileSync(stateFile(repo))
+    const activityBeforeRefusal = activityRows(repo)
+
+    await assert.rejects(
+      () =>
+        call(
+          tools,
+          'tower_mission',
+          { repoRoot: repo, id: 'M1', resolveWiden: { requestId: unflagged.requestId, approve: true } },
+          towerExec,
+        ),
+      (error) =>
+        error.code === 'invalid-argument' &&
+        error.message.includes(unflagged.requestId) &&
+        /no tracked file matches "src\/future\/new\.txt"/.test(error.message),
+    )
+    const afterRefusal = await tower.load()
+    assert.equal(afterRefusal.revision, beforeRefusal.revision, 'a failed unflagged approval writes nothing')
+    assert.deepEqual(fs.readFileSync(stateFile(repo)), bytesBeforeRefusal, 'a failed unflagged approval leaves state byte-identical')
+    assert.equal(activityRows(repo).length, activityBeforeRefusal.length, 'a failed unflagged approval appends no activity')
+    const pendingMission = missionOf(afterRefusal, 'M1')
+    assert.equal(pendingMission.widenRequests.find((entry) => entry.id === unflagged.requestId).status, 'pending')
+    assert.deepEqual(pendingMission.scope, ['src/a/**', 'README.md'])
+    assert.equal(pendingMission.scopeGeneration, missionOf(beforeRefusal, 'M1').scopeGeneration)
+    assert.equal(activityRows(repo).filter((entry) => entry.type === 'scope.unverified').length, 0)
+
+    // The same missing path succeeds when the request explicitly carried
+    // allowMissingScope:true. The additive request also removes a path, so the
+    // audit row must name only the newly accepted path, not the removal.
+    const flagged = await call(
+      tools,
+      'tower_mission',
+      {
+        repoRoot: repo,
+        id: 'M1',
+        request: {
+          scope: { add: [futurePath], remove: ['README.md'] },
+          reason: 'need future path',
+          allowMissingScope: true,
+        },
+      },
+      workerExec('worker-1'),
+    )
+    assert.equal(flagged.status, 'pending')
+    assert.equal(flagged.request.allowMissingScope, true)
+
+    const activityBeforeDryRun = activityRows(repo)
+    const dry = await call(
+      tools,
+      'tower_mission',
+      { repoRoot: repo, id: 'M1', resolveWiden: { requestId: flagged.requestId, approve: true, dryRun: true } },
+      towerExec,
+    )
+    assert.equal(dry.dryRun, true)
+    assert.deepEqual(dry.outcome.added, [futurePath])
+    assert.deepEqual(dry.outcome.removed, ['README.md'])
+    assert.equal(activityRows(repo).length, activityBeforeDryRun.length, 'a flagged dryRun appends no activity, including no scope.unverified row')
+    assert.equal(
+      missionOf(await tower.load(), 'M1').widenRequests.find((entry) => entry.id === flagged.requestId).status,
+      'pending',
+    )
+
+    const approved = await call(
+      tools,
+      'tower_mission',
+      { repoRoot: repo, id: 'M1', resolveWiden: { requestId: flagged.requestId, approve: true } },
+      towerExec,
+    )
+    assert.equal(approved.status, 'approved')
+    assert.deepEqual(approved.outcome.added, [futurePath])
+    assert.deepEqual(approved.mission.scope, ['src/a/**', futurePath])
+    const afterApproval = await tower.load()
+    assert.equal(
+      missionOf(afterApproval, 'M1').widenRequests.find((entry) => entry.id === flagged.requestId).status,
+      'approved',
+    )
+    const newActivity = activityRows(repo).slice(activityBeforeDryRun.length)
+    assert.equal(newActivity.length, 2, 'approval appends the mission activity and exactly one scope.unverified row')
+    const missionRows = newActivity.filter((entry) => entry.type === 'mission')
+    assert.equal(missionRows.length, 1, 'the existing mission activity row is preserved')
+    assert.equal(missionRows[0].missionId, 'M1')
+    assert.match(missionRows[0].text, new RegExp(flagged.requestId))
+    assert.match(missionRows[0].text, /approved/)
+    const unverifiedRows = newActivity.filter((entry) => entry.type === 'scope.unverified')
+    assert.equal(unverifiedRows.length, 1)
+    assert.equal(unverifiedRows[0].missionId, 'M1')
+    assert.equal(unverifiedRows[0].text, 'accepted unverified scope: ' + futurePath)
+    assert.equal(activityRows(repo).filter((entry) => entry.type === 'scope.unverified').length, 1)
+
+    // Repeating the same approval is idempotent and appends no second row.
+    const activityAfterApproval = activityRows(repo)
+    const repeated = await call(
+      tools,
+      'tower_mission',
+      { repoRoot: repo, id: 'M1', resolveWiden: { requestId: flagged.requestId, approve: true } },
+      towerExec,
+    )
+    assert.equal(repeated.alreadyResolved, true)
+    assert.equal(activityRows(repo).length, activityAfterApproval.length, 'idempotent approval appends no activity')
+    assert.equal(activityRows(repo).filter((entry) => entry.type === 'scope.unverified').length, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('#251 tower_review request keeps the verdict, counts the pending request, and is approved in one call', async () => {
   const { root, repo } = seedRepo('dsh-tower-widen-review-')
   const { ctx, tools } = makeCtx()
