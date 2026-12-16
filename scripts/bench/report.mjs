@@ -1,0 +1,507 @@
+// Pure report, coverage, Markdown and committed-baseline helpers for #347.
+//
+// Nothing in this module performs I/O, reads a clock or measures anything: it
+// turns already-measured envelope samples into the JSON report, the Markdown
+// rendering and the comparable baseline format #348 can consume later.
+import { QUANTILE_METHOD, summarizeSamples } from './stats.mjs'
+
+export const REPORT_SCHEMA = 'dsh-tower.bench-tools.report'
+export const REPORT_VERSION = 1
+export const BASELINE_SCHEMA = 'dsh-tower.bench-tools.baseline'
+export const BASELINE_VERSION = 1
+export const HARNESS_VERSION = 1
+export const ENVELOPE_SAMPLE_FIELD =
+  'diagnostics.timing envelope durationMs (the #271 envelope exposes requestedAt, completedAt, durationMs; no waitMs or phases fields at this commit)'
+
+const FLAG_NAMES = Object.freeze(['truncated', 'degraded', 'budgetExceeded'])
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value))
+}
+
+/**
+ * Classify one real tool result's degradation signals.
+ *  - truncated: a capped payload (diff `truncated`, receipt `testsTruncated`).
+ *  - degraded: a degraded fallback result (status `stateError`, explicit
+ *    `degraded`, or a partial catalog observation).
+ *  - budgetExceeded: preflight answered `status:"partial"` / `partial:true` at
+ *    its own budget, or an explicit `budgetExceeded`.
+ * @param {any} result
+ * @returns {{ truncated: boolean, degraded: boolean, budgetExceeded: boolean }}
+ */
+export function classifyResultFlags(result) {
+  const value = result && typeof result === 'object' ? result : {}
+  const truncated = value.truncated === true || value.patchTruncated === true || value.testsTruncated === true
+  const degraded =
+    value.degraded === true ||
+    typeof value.stateError === 'string' ||
+    value.observation?.partial === true
+  const budgetExceeded =
+    value.budgetExceeded === true ||
+    value.budget_exceeded === true ||
+    value.partial === true ||
+    value.status === 'partial'
+  return { truncated, degraded, budgetExceeded }
+}
+
+/**
+ * Build one measured row from envelope durationMs samples and their result flags.
+ * @param {{ fixture: string, tool: string, view?: string | null, variant: string, samplesMs: number[], flags: Array<{truncated:boolean,degraded:boolean,budgetExceeded:boolean}> }} input
+ */
+export function buildRow({ fixture, tool, view = null, variant, samplesMs, flags }) {
+  const stats = summarizeSamples(samplesMs)
+  if (!Array.isArray(flags) || flags.length !== samplesMs.length) {
+    throw new TypeError(`row ${fixture}/${tool}/${variant}: every measured sample needs one result flag record`)
+  }
+  const flagCounts = { truncated: 0, degraded: 0, budgetExceeded: 0 }
+  for (const entry of flags) {
+    for (const name of FLAG_NAMES) if (entry?.[name] === true) flagCounts[name] += 1
+  }
+  return {
+    fixture,
+    tool,
+    view: view ?? null,
+    variant,
+    calls: stats.calls,
+    stats: { p50: stats.p50, p95: stats.p95, p99: stats.p99, min: stats.min, max: stats.max },
+    samplesMs: [...samplesMs],
+    flags: {
+      truncated: flagCounts.truncated > 0,
+      degraded: flagCounts.degraded > 0,
+      budgetExceeded: flagCounts.budgetExceeded > 0,
+    },
+    flagCounts,
+  }
+}
+
+/** Stable identity of one measured row. */
+export function rowKey(row) {
+  return `${row.fixture}|${row.tool}|${row.view ?? '-'}|${row.variant}`
+}
+
+/**
+ * Compute coverage completeness problems for a set of measured rows, blocking
+ * rows, N/A entries and registered tools/views. Returns [] only when every
+ * registered tool is accounted for exactly once and every registered
+ * tower_inspect view is measured or explicitly explained.
+ * @param {{
+ *   registeredTools: string[],
+ *   rows: Array<{tool:string, fixture?:string, view?:string|null, variant?:string}>,
+ *   blockingRows: Array<{tool:string}>,
+ *   naTools: Array<{tool:string, reason:string}>,
+ *   registeredViews: string[],
+ *   viewNa: Array<{view:string, reason:string}>,
+ * }} input
+ */
+export function coverageProblems({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa }) {
+  const problems = []
+  const registered = new Set(registeredTools)
+  const measured = new Set(rows.map((row) => row.tool))
+  const blocking = new Set(blockingRows.map((row) => row.tool))
+  const na = new Map()
+  for (const entry of naTools) {
+    if (!entry || typeof entry.tool !== 'string' || typeof entry.reason !== 'string' || entry.reason.trim().length === 0) {
+      problems.push(`N/A tool entry needs a tool name and a non-empty reason: ${JSON.stringify(entry)}`)
+      continue
+    }
+    if (na.has(entry.tool)) problems.push(`tool ${entry.tool} has more than one N/A entry`)
+    if (measured.has(entry.tool)) problems.push(`tool ${entry.tool} is both measured and listed N/A`)
+    if (blocking.has(entry.tool)) problems.push(`tool ${entry.tool} is both blocking-separate and listed N/A`)
+    if (!registered.has(entry.tool)) problems.push(`N/A entry names unregistered tool ${entry.tool}`)
+    na.set(entry.tool, entry.reason)
+  }
+  for (const tool of measured) {
+    if (!registered.has(tool)) problems.push(`measured tool ${tool} is not registered`)
+    if (blocking.has(tool)) problems.push(`tool ${tool} is both measured in the call SLO and reported as blocking-separate`)
+  }
+  for (const tool of blocking) {
+    if (!registered.has(tool)) problems.push(`blocking tool ${tool} is not registered`)
+  }
+  for (const tool of [...registered].sort()) {
+    const count = (measured.has(tool) ? 1 : 0) + (blocking.has(tool) ? 1 : 0) + (na.has(tool) ? 1 : 0)
+    if (count === 0) problems.push(`registered tool ${tool} has no measured row and no N/A entry with a reason`)
+    if (count > 1) problems.push(`registered tool ${tool} is accounted for ${count} times`)
+  }
+  if (rows.length === 0) problems.push('no measured rows were recorded')
+  const registeredViewSet = new Set(registeredViews)
+  const measuredViews = new Set(rows.filter((row) => row.tool === 'tower_inspect' && row.view).map((row) => row.view))
+  const naViews = new Set()
+  for (const entry of viewNa) {
+    if (!entry || typeof entry.view !== 'string' || typeof entry.reason !== 'string' || entry.reason.trim().length === 0) {
+      problems.push(`N/A view entry needs a view name and a non-empty reason: ${JSON.stringify(entry)}`)
+      continue
+    }
+    if (naViews.has(entry.view)) problems.push(`view ${entry.view} has more than one N/A entry`)
+    if (measuredViews.has(entry.view)) problems.push(`view ${entry.view} is both measured and listed N/A`)
+    naViews.add(entry.view)
+  }
+  for (const view of measuredViews) {
+    if (!registeredViewSet.has(view)) problems.push(`measured tower_inspect view ${view} is not registered`)
+  }
+  for (const view of registeredViewSet) {
+    if (!measuredViews.has(view) && !naViews.has(view)) {
+      problems.push(`registered tower_inspect view ${view} is neither measured nor explained as N/A`)
+    }
+  }
+  for (const view of naViews) {
+    if (registeredViewSet.has(view)) problems.push(`registered tower_inspect view ${view} is listed N/A; it must be measured or the reason must say it is not registered`)
+  }
+  return problems
+}
+
+/**
+ * Build the coverage block embedded in the report.
+ */
+export function coverageSummary({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa }) {
+  const problems = coverageProblems({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa })
+  const measuredTools = [...new Set(rows.map((row) => row.tool))].sort()
+  const blockingTools = [...new Set(blockingRows.map((row) => row.tool))].sort()
+  const measuredViews = [...new Set(rows.filter((row) => row.tool === 'tower_inspect' && row.view).map((row) => row.view))].sort()
+  return {
+    registeredTools: [...new Set(registeredTools)].sort(),
+    measuredTools,
+    blockingTools,
+    na: naTools.map(({ tool, reason }) => ({ tool, reason })).sort((a, b) => a.tool.localeCompare(b.tool)),
+    inspectViews: {
+      registered: [...new Set(registeredViews)].sort(),
+      measured: measuredViews,
+      na: viewNa.map(({ view, reason }) => ({ view, reason })),
+    },
+    problems,
+  }
+}
+
+/**
+ * Assemble the full JSON report document from already-measured parts.
+ */
+export function buildReport({ meta, fixtures, rows, blocking = [], slowDisk = null, coverage }) {
+  if (!meta || typeof meta !== 'object') throw new TypeError('report meta is required')
+  if (!Array.isArray(fixtures) || !Array.isArray(rows) || !Array.isArray(blocking)) {
+    throw new TypeError('report fixtures, rows and blocking must be arrays')
+  }
+  if (!coverage || typeof coverage !== 'object') throw new TypeError('report coverage is required')
+  return {
+    schema: REPORT_SCHEMA,
+    version: REPORT_VERSION,
+    meta: { harnessVersion: HARNESS_VERSION, fixtureVersion: meta.fixtureVersion ?? null, ...meta },
+    fixtures: clone(fixtures),
+    rows: clone(rows),
+    blocking: clone(blocking),
+    slowDisk: slowDisk === null ? null : clone(slowDisk),
+    coverage: clone(coverage),
+  }
+}
+
+function flagLabel(row, name) {
+  if (!row.flags?.[name]) return 'no'
+  return `yes (${row.flagCounts?.[name] ?? '?'}/${row.calls})`
+}
+
+function escapeCell(value) {
+  return String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
+}
+
+function table(headers, rows) {
+  const lines = [`| ${headers.join(' | ')} |`, `| ${headers.map(() => '---').join(' | ')} |`]
+  for (const cells of rows) lines.push(`| ${cells.map(escapeCell).join(' | ')} |`)
+  return lines.join('\n')
+}
+
+function callTable(rows) {
+  return table(
+    ['Fixture', 'Tool', 'View', 'Variant', 'Calls', 'p50 ms', 'p95 ms', 'p99 ms', 'min ms', 'max ms', 'truncated', 'degraded', 'budget-exceeded'],
+    rows.map((row) => [
+      row.fixture,
+      row.tool,
+      row.view ?? '—',
+      row.variant,
+      row.calls,
+      row.stats.p50,
+      row.stats.p95,
+      row.stats.p99,
+      row.stats.min,
+      row.stats.max,
+      flagLabel(row, 'truncated'),
+      flagLabel(row, 'degraded'),
+      flagLabel(row, 'budgetExceeded'),
+    ]),
+  )
+}
+
+/**
+ * Render the JSON report as human-readable Markdown. Every value comes from the
+ * report object, so JSON and Markdown cannot disagree.
+ * @param {any} report
+ * @returns {string}
+ */
+export function renderMarkdown(report) {
+  const lines = []
+  lines.push('# Tower tool-latency benchmark (#347)')
+  lines.push('')
+  lines.push('Developer-only measurement report. Latencies are measured `durationMs` samples from the real registered Tower handlers with `diagnostics.timing` enabled; nothing is estimated or post-processed. `tower_wait` is intentionally blocking and is reported separately, outside the call SLO rows.')
+  lines.push('')
+  lines.push('## Metadata (not baseline data)')
+  lines.push('')
+  const meta = report.meta ?? {}
+  const params = meta.parameters ?? {}
+  lines.push(
+    table(
+      ['Field', 'Value'],
+      [
+        ['Generated at', meta.generatedAt ?? '—'],
+        ['Report schema', `${report.schema} v${report.version}`],
+        ['Harness version', meta.harnessVersion ?? '—'],
+        ['Fixture version', meta.fixtureVersion ?? '—'],
+        ['Source commit', meta.source?.commit ?? '—'],
+        ['Source dirty', meta.source?.dirty === true ? 'yes' : 'no'],
+        ['Node', meta.environment?.node ?? '—'],
+        ['Platform', meta.environment?.platform ?? '—'],
+        ['Arch', meta.environment?.arch ?? '—'],
+        ['Fixtures selected', (params.fixtures ?? []).join(', ') || '—'],
+        ['Repetitions (measured calls per row)', params.repetitions ?? '—'],
+        ['Warm-up calls per row (discarded)', params.warmup ?? '—'],
+        ['Slow-disk delay (ms per wrapped I/O)', params.slowDiskDelayMs ?? '—'],
+        ['Quantile rule', params.quantileMethod ?? QUANTILE_METHOD],
+        ['Timing source', params.timingEnvelope ?? 'diagnostics.timing'],
+        ['Sample field', params.sample ?? '—'],
+      ],
+    ),
+  )
+  lines.push('')
+  lines.push('## Fixtures')
+  lines.push('')
+  lines.push('### Declared shapes and exact sizes')
+  lines.push('')
+  lines.push(
+    table(
+      ['Fixture', 'Missions', 'Tasks/mission', 'Total tasks', 'Active worktrees', 'Merged', 'Completed', 'Planned', 'Roster entries', 'Review rounds', 'Review findings', 'Injected activity lines', 'Diff files', 'Diff bytes/file', 'Diff added bytes', 'Injection delay ms'],
+      report.fixtures.map((fixture) => {
+        const shape = fixture.shape
+        return [
+          fixture.id,
+          shape.missions,
+          shape.tasksPerMission,
+          shape.totalTasks,
+          shape.activeWorktrees,
+          shape.mergedMissions,
+          shape.completedMissions,
+          shape.plannedMissions,
+          shape.rosterEntries,
+          shape.reviewRounds,
+          shape.reviewFindings,
+          shape.activityLines,
+          shape.diff.files,
+          shape.diff.bytesPerFile,
+          shape.diff.addedBytes,
+          shape.injection ? shape.injection.delayMs : '—',
+        ]
+      }),
+    ),
+  )
+  lines.push('')
+  lines.push('### Built repositories (actual sizes recorded from the temporary fixture)')
+  lines.push('')
+  lines.push(
+    table(
+      ['Fixture', 'state.json bytes', 'Activity bytes', 'Activity lines total', 'Tasks', 'Reviews', 'Stored review findings', 'Roster entries', 'Linked worktrees', 'Base commit', 'Diff branch tip', 'Diff added bytes'],
+      report.fixtures.map((fixture) => {
+        const actual = fixture.actual
+        return [
+          fixture.id,
+          actual.stateBytes,
+          actual.activityBytes,
+          actual.activityLinesTotal,
+          actual.tasks,
+          actual.reviews,
+          actual.reviewFindings,
+          actual.rosterEntries,
+          actual.linkedWorktrees,
+          actual.baseCommit,
+          actual.diffBranchTip,
+          actual.diffAddedBytes,
+        ]
+      }),
+    ),
+  )
+  lines.push('')
+  lines.push('## Call SLO rows')
+  lines.push('')
+  lines.push(`Quantile rule: **${params.quantileMethod ?? QUANTILE_METHOD}** — sort the measured samples ascending, rank = ceil(q / 100 × n), take the sample at that 1-based rank. Stats are milliseconds as measured by the #271 timing envelope. Flags show whether any measured call in the row returned that condition, with the count over calls.`)
+  lines.push('')
+  lines.push(report.rows.length > 0 ? callTable(report.rows) : '_No measured rows._')
+  lines.push('')
+  lines.push('## Blocking tool: tower_wait (excluded from the call SLO)')
+  lines.push('')
+  lines.push('`tower_wait` intentionally blocks while it polls. It is sampled separately on an already-completed mission so this harness stays bounded, and it is never aggregated into the call SLO rows above.')
+  lines.push('')
+  lines.push(report.blocking.length > 0 ? callTable(report.blocking) : '_Not sampled in this run._')
+  lines.push('')
+  lines.push('## Slow-disk injection self-check')
+  lines.push('')
+  if (report.slowDisk) {
+    const check = report.slowDisk
+    lines.push(
+      table(
+        ['Field', 'Value'],
+        [
+          ['Fixture', check.fixture ?? 'injected-slow-disk'],
+          ['Seam', check.seam ?? '—'],
+          ['Result', check.ok ? 'PASS' : 'FAIL'],
+          ['Reason', check.reason ?? '—'],
+          ['Configured delay ms per I/O', check.delayMs],
+          ['Wrapped StorePort hits', check.hits],
+          ['Minimum hits per injected probe', check.minHitsPerProbe ?? '—'],
+          ['Measured in-shim delay ms (all probes)', check.measuredDelayMs ?? '—'],
+          ['Nominal delay ms (configured × hits)', check.nominalDelayMs ?? '—'],
+          ['Required minimum measured delay ms', check.requiredMeasuredDelayMs ?? '—'],
+          ['Probe samples (envelope ms / hits / in-shim ms)', (check.injectedSamples ?? []).map((sample) => `${sample.durationMs} / ${sample.hits} / ${sample.delayedMs}`).join('; ') || '—'],
+        ],
+      ),
+    )
+  } else {
+    lines.push('_The injected-slow-disk fixture was not selected in this run, so no injection self-check ran._')
+  }
+  lines.push('')
+  lines.push('## Coverage')
+  lines.push('')
+  const coverage = report.coverage ?? {}
+  lines.push(`- Registered tower tools (${(coverage.registeredTools ?? []).length}): ${(coverage.registeredTools ?? []).map((name) => `\`${name}\``).join(', ')}`)
+  lines.push(`- Measured in the call SLO (${(coverage.measuredTools ?? []).length}): ${(coverage.measuredTools ?? []).map((name) => `\`${name}\``).join(', ') || '—'}`)
+  lines.push(`- Reported separately as intentionally blocking (${(coverage.blockingTools ?? []).length}): ${(coverage.blockingTools ?? []).map((name) => `\`${name}\``).join(', ') || '—'}`)
+  if (Array.isArray(coverage.problems) && coverage.problems.length > 0) {
+    lines.push(`- Coverage problems: ${coverage.problems.map((problem) => escapeCell(problem)).join('; ')}`)
+  }
+  lines.push('')
+  lines.push('### Tools not measured (N/A)')
+  lines.push('')
+  lines.push(
+    (coverage.na ?? []).length > 0
+      ? table(['Tool', 'Reason'], coverage.na.map((entry) => [entry.tool, entry.reason]))
+      : '_None._',
+  )
+  lines.push('')
+  lines.push('### tower_inspect views')
+  lines.push('')
+  const views = coverage.inspectViews ?? {}
+  lines.push(`- Registered views (${(views.registered ?? []).length}): ${(views.registered ?? []).map((view) => `\`${view}\``).join(', ') || '—'}`)
+  lines.push(`- Measured views (${(views.measured ?? []).length}): ${(views.measured ?? []).map((view) => `\`${view}\``).join(', ') || '—'}`)
+  lines.push('')
+  lines.push(
+    (views.na ?? []).length > 0
+      ? table(['View', 'Reason'], views.na.map((entry) => [entry.view, entry.reason]))
+      : '_No registered view is N/A._',
+  )
+  lines.push('')
+  return `${lines.join('\n')}\n`
+}
+
+/**
+ * Serialize the full report as pretty JSON.
+ */
+export function serializeReport(report) {
+  return `${JSON.stringify(report, null, 2)}\n`
+}
+
+function requireRowShape(row, where) {
+  if (!row || typeof row !== 'object') throw new Error(`${where}: row is not an object`)
+  if (typeof row.fixture !== 'string' || typeof row.tool !== 'string' || typeof row.variant !== 'string') {
+    throw new Error(`${where}: row needs string fixture, tool and variant`)
+  }
+  if (!Number.isInteger(row.calls) || row.calls <= 0) throw new Error(`${where}: row calls must be a positive integer`)
+  if (!row.stats || typeof row.stats !== 'object' || !['p50', 'p95', 'p99'].every((key) => typeof row.stats[key] === 'number')) {
+    throw new Error(`${where}: row needs numeric p50/p95/p99 stats`)
+  }
+  if (!Array.isArray(row.samplesMs) || row.samplesMs.length !== row.calls) {
+    throw new Error(`${where}: row samplesMs must hold exactly one measured sample per call`)
+  }
+  for (const name of FLAG_NAMES) {
+    if (typeof row.flags?.[name] !== 'boolean') throw new Error(`${where}: row flags.${name} must be boolean`)
+  }
+}
+
+/**
+ * Extract the committed baseline document from a full report. Volatile
+ * timestamps (generatedAt) and machine environment (node/platform/arch) live in
+ * the full report's metadata only and never enter the baseline data. Clone
+ * provenance names the source commit without making it measurement data.
+ * @param {any} report
+ */
+export function toBaseline(report) {
+  if (!report || report.schema !== REPORT_SCHEMA || report.version !== REPORT_VERSION) {
+    throw new Error(`cannot build a baseline from an unknown report (expected ${REPORT_SCHEMA} v${REPORT_VERSION})`)
+  }
+  if (!Array.isArray(report.fixtures) || !Array.isArray(report.rows) || !Array.isArray(report.blocking)) {
+    throw new Error('cannot build a baseline: report fixtures, rows and blocking must be arrays')
+  }
+  for (const [index, row] of report.rows.entries()) requireRowShape(row, `rows[${index}]`)
+  for (const [index, row] of report.blocking.entries()) requireRowShape(row, `blocking[${index}]`)
+  if (!report.meta || typeof report.meta !== 'object' || !report.meta.parameters) {
+    throw new Error('cannot build a baseline: report meta.parameters is required')
+  }
+  const params = report.meta.parameters
+  const baseline = {
+    schema: BASELINE_SCHEMA,
+    version: BASELINE_VERSION,
+    provenance: {
+      harnessVersion: report.meta.harnessVersion ?? null,
+      fixtureVersion: report.meta.fixtureVersion ?? null,
+      sourceCommit: report.meta.source?.commit ?? null,
+      sourceDirty: report.meta.source?.dirty === true,
+    },
+    measurement: {
+      repetitions: params.repetitions ?? null,
+      warmup: params.warmup ?? null,
+      slowDiskDelayMs: params.slowDiskDelayMs ?? null,
+      quantileMethod: params.quantileMethod ?? QUANTILE_METHOD,
+      timingEnvelope: params.timingEnvelope ?? 'diagnostics.timing',
+      sample: params.sample ?? ENVELOPE_SAMPLE_FIELD,
+      fixtures: [...(params.fixtures ?? [])],
+    },
+    fixtures: clone(report.fixtures),
+    rows: clone(report.rows),
+    blocking: clone(report.blocking),
+    slowDisk: report.slowDisk == null ? null : clone(report.slowDisk),
+    coverage: clone(report.coverage),
+  }
+  return baseline
+}
+
+/** Serialize a report as the committed-format baseline JSON text. */
+export function serializeBaseline(report) {
+  return `${JSON.stringify(toBaseline(report), null, 2)}\n`
+}
+
+/**
+ * Parse and validate committed-format baseline JSON text. Throws a descriptive
+ * error for non-JSON, a foreign schema/version or a malformed row.
+ * @param {string} text
+ */
+export function parseBaseline(text) {
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    throw new Error(`baseline is not valid JSON: ${error?.message ?? error}`)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('baseline must be a JSON object')
+  if (parsed.schema !== BASELINE_SCHEMA) {
+    throw new Error(`baseline schema must be ${BASELINE_SCHEMA} (got ${JSON.stringify(parsed.schema)})`)
+  }
+  if (parsed.version !== BASELINE_VERSION) {
+    throw new Error(`baseline version must be ${BASELINE_VERSION} (got ${JSON.stringify(parsed.version)})`)
+  }
+  for (const key of ['provenance', 'measurement', 'fixtures', 'rows', 'blocking', 'coverage']) {
+    if (!Object.hasOwn(parsed, key)) throw new Error(`baseline is missing ${key}`)
+  }
+  if (!Array.isArray(parsed.fixtures) || !Array.isArray(parsed.rows) || !Array.isArray(parsed.blocking)) {
+    throw new Error('baseline fixtures, rows and blocking must be arrays')
+  }
+  if (!parsed.measurement || typeof parsed.measurement !== 'object') throw new Error('baseline measurement must be an object')
+  if (!parsed.coverage || typeof parsed.coverage !== 'object') throw new Error('baseline coverage must be an object')
+  for (const [index, row] of parsed.rows.entries()) requireRowShape(row, `baseline rows[${index}]`)
+  for (const [index, row] of parsed.blocking.entries()) requireRowShape(row, `baseline blocking[${index}]`)
+  if (Object.hasOwn(parsed, 'generatedAt') || Object.hasOwn(parsed.measurement, 'generatedAt')) {
+    throw new Error('baseline must not carry volatile generatedAt data')
+  }
+  return parsed
+}

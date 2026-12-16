@@ -1,0 +1,765 @@
+// #347: deterministic tests for the developer-only tool-latency benchmark
+// harness. These tests never assert a wall-clock duration and never require a
+// particular machine speed: statistics, report rendering, baseline format,
+// coverage and the slow-disk self-check are driven by known samples and a fake
+// clock. One integration case builds the tiny fixture with real local git and
+// pins its deterministic seed commit.
+import test, { after } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { removeTemp } from './helpers/cleanup.mjs'
+import { QUANTILE_METHOD, median, percentile, summarizeSamples } from '../scripts/bench/stats.mjs'
+import {
+  BASELINE_SCHEMA,
+  BASELINE_VERSION,
+  ENVELOPE_SAMPLE_FIELD,
+  HARNESS_VERSION,
+  REPORT_SCHEMA,
+  REPORT_VERSION,
+  buildReport,
+  buildRow,
+  classifyResultFlags,
+  coverageProblems,
+  coverageSummary,
+  parseBaseline,
+  renderMarkdown,
+  serializeBaseline,
+  serializeReport,
+  toBaseline,
+} from '../scripts/bench/report.mjs'
+import {
+  BASE_SHAPES,
+  FIXTURE_DEFINITIONS,
+  FIXTURE_IDS,
+  FIXTURE_VERSION,
+  SLOW_DISK_DELAY_MS,
+  SLOW_DISK_SEAM,
+  buildFixture,
+  createSlowDiskStore,
+  distributeCounts,
+  evaluateSlowDiskInjection,
+  fixtureDefinition,
+  removeFixture,
+  shapeForFixture,
+} from '../scripts/bench/fixtures.mjs'
+import { BENCH_CASES, BLOCKING_CASES, NA_INSPECT_VIEWS, NA_TOOLS, runBenchmark } from '../scripts/bench/runner.mjs'
+import { benchDeps, createBenchHarness, resetBenchTiming } from '../scripts/bench/harness.mjs'
+import { INSPECT_VIEWS } from '../domain/vocabulary.js'
+import { UsageError } from '../scripts/lib/cli.mjs'
+import { USAGE, parseCli } from '../scripts/bench-tools.mjs'
+import { validateJsonSchema } from './schema-validator.mjs'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+// Load the real shipped build surface (23 tools including the Host-entry
+// tower_mode) against a throwaway DSH_HOME so the test never touches the real store.
+const DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bench-tools-home-'))
+process.env.DSH_HOME = DSH_HOME
+const { loadShippedToolSurface } = await import('../scripts/lib/tool-surface.mjs')
+const shipped = loadShippedToolSurface()
+const REGISTERED_TOOLS = [...shipped.names].sort()
+shipped.dispose()
+after(() => {
+  resetBenchTiming()
+  removeTemp(DSH_HOME)
+})
+
+function cleanFlags() {
+  return { truncated: false, degraded: false, budgetExceeded: false }
+}
+
+test('stats: nearest-rank p50/p95/p99 from known measured samples', () => {
+  assert.equal(QUANTILE_METHOD, 'nearest-rank')
+  assert.equal(percentile([5, 1, 4, 2, 3], 50), 3)
+  assert.equal(percentile([5, 1, 4, 2, 3], 95), 5)
+  assert.equal(percentile([5, 1, 4, 2, 3], 99), 5)
+  // Even count: nearest-rank picks the 2nd of 4 for p50 (the lower median).
+  assert.deepEqual(summarizeSamples([10, 20, 30, 40]), { calls: 4, min: 10, p50: 20, p95: 40, p99: 40, max: 40 })
+  const hundred = Array.from({ length: 100 }, (_, index) => index + 1)
+  assert.deepEqual(summarizeSamples(hundred), { calls: 100, min: 1, p50: 50, p95: 95, p99: 99, max: 100 })
+  assert.deepEqual(summarizeSamples([7]), { calls: 1, min: 7, p50: 7, p95: 7, p99: 7, max: 7 })
+  // Zero millisecond envelopes are real measured samples and stay in the math.
+  assert.deepEqual(summarizeSamples([0, 0, 1]), { calls: 3, min: 0, p50: 0, p95: 1, p99: 1, max: 1 })
+  assert.equal(median([9, 1, 5, 3]), 3)
+  // summarizeSamples sorts a copy and leaves the measured order intact.
+  const samples = [5, 1, 4, 2, 3]
+  summarizeSamples(samples)
+  assert.deepEqual(samples, [5, 1, 4, 2, 3])
+})
+
+test('stats: invalid sample lists and quantiles fail loudly', () => {
+  assert.throws(() => summarizeSamples([]), /non-empty array/)
+  assert.throws(() => summarizeSamples([1, -1]), /finite non-negative/)
+  assert.throws(() => summarizeSamples([1, Number.NaN]), /finite non-negative/)
+  assert.throws(() => summarizeSamples([1, Number.POSITIVE_INFINITY]), /finite non-negative/)
+  assert.throws(() => percentile([1, 2], 0), /RangeError|in \(0, 100\]/)
+  assert.throws(() => percentile([1, 2], 100.1), /in \(0, 100\]/)
+  assert.throws(() => percentile([1, 2], Number.NaN), /in \(0, 100\]/)
+})
+
+test('result flags classify truncated, degraded and budget-exceeded results', () => {
+  assert.deepEqual(classifyResultFlags({}), { truncated: false, degraded: false, budgetExceeded: false })
+  assert.deepEqual(classifyResultFlags({ truncated: true, patch: 'x' }), {
+    truncated: true,
+    degraded: false,
+    budgetExceeded: false,
+  })
+  assert.equal(classifyResultFlags({ testsTruncated: true }).truncated, true)
+  assert.equal(classifyResultFlags({ patchTruncated: true }).truncated, true)
+  assert.equal(classifyResultFlags({ stateError: '[tower:state-corrupt] bad state' }).degraded, true)
+  assert.equal(classifyResultFlags({ degraded: true }).degraded, true)
+  assert.equal(classifyResultFlags({ observation: { partial: true } }).degraded, true)
+  assert.equal(classifyResultFlags({ status: 'partial', partial: true }).budgetExceeded, true)
+  assert.equal(classifyResultFlags({ budgetExceeded: true }).budgetExceeded, true)
+  assert.equal(classifyResultFlags({ observation: { partial: false } }).degraded, false)
+  assert.equal(classifyResultFlags(null).truncated, false)
+})
+
+test('buildRow keeps measured samples and aggregates any-result flags with counts', () => {
+  const row = buildRow({
+    fixture: 'small',
+    tool: 'tower_inspect',
+    view: 'diff',
+    variant: 'patch',
+    samplesMs: [9, 4, 12, 7],
+    flags: [
+      { truncated: false, degraded: false, budgetExceeded: false },
+      { truncated: true, degraded: false, budgetExceeded: false },
+      { truncated: false, degraded: true, budgetExceeded: false },
+      { truncated: false, degraded: false, budgetExceeded: true },
+    ],
+  })
+  assert.equal(row.fixture, 'small')
+  assert.equal(row.view, 'diff')
+  assert.equal(row.calls, 4)
+  assert.deepEqual(row.samplesMs, [9, 4, 12, 7], 'raw measured samples are preserved in measured order')
+  assert.deepEqual(row.stats, { p50: 7, p95: 12, p99: 12, min: 4, max: 12 })
+  assert.deepEqual(row.flags, { truncated: true, degraded: true, budgetExceeded: true })
+  assert.deepEqual(row.flagCounts, { truncated: 1, degraded: 1, budgetExceeded: 1 })
+  assert.throws(
+    () => buildRow({ fixture: 'small', tool: 'tower_finding', variant: 'list', samplesMs: [1, 2], flags: [cleanFlags()] }),
+    /one result flag record/,
+  )
+})
+
+test('fixtures: six exact deterministic shapes with consistent arithmetic', () => {
+  assert.deepEqual(FIXTURE_IDS, ['small', 'medium', 'large', 'many-worktree', 'large-diff', 'injected-slow-disk'])
+  assert.equal(FIXTURE_DEFINITIONS.length, 6)
+  const shapes = Object.fromEntries(FIXTURE_IDS.map((id) => [id, shapeForFixture(fixtureDefinition(id))]))
+  for (const id of FIXTURE_IDS) {
+    const shape = shapes[id]
+    assert.equal(
+      shape.activeWorktrees + shape.mergedMissions + shape.completedMissions + shape.plannedMissions,
+      shape.missions,
+      `${id}: status counts add up to missions`,
+    )
+    assert.equal(shape.totalTasks, shape.missions * shape.tasksPerMission)
+    assert.equal(shape.diff.addedBytes, shape.diff.files * shape.diff.bytesPerFile)
+    assert.ok(shape.reviewRounds >= shape.mergedMissions, `${id}: merged reviews fit in review rounds`)
+    assert.ok(shape.reviewFindings >= shape.reviewRounds - shape.mergedMissions, `${id}: finding rounds get at least one finding`)
+  }
+  for (const id of ['small', 'medium', 'large', 'many-worktree', 'large-diff']) {
+    assert.equal(shapes[id].injection, undefined, `${id}: only the injected fixture carries an injection`)
+  }
+  assert.deepEqual(BASE_SHAPES.small, {
+    missions: 4,
+    tasksPerMission: 2,
+    activeWorktrees: 1,
+    mergedMissions: 1,
+    completedMissions: 1,
+    plannedMissions: 1,
+    rosterEntries: 2,
+    reviewRounds: 3,
+    reviewFindings: 2,
+    activityLines: 10,
+    diff: { files: 1, bytesPerFile: 96 },
+  })
+  assert.equal(shapes.small.totalTasks, 8)
+  assert.equal(shapes.medium.diff.addedBytes, 10 * 1024)
+  assert.equal(shapes.large.totalTasks, 480)
+  assert.equal(shapes['many-worktree'].activeWorktrees, 20)
+  assert.ok(shapes['large-diff'].diff.addedBytes > 64 * 1024, 'large-diff added bytes exceed the 64 KiB patch cap')
+  for (const id of ['small', 'medium', 'large', 'many-worktree']) {
+    assert.ok(shapes[id].diff.addedBytes < 64 * 1024, `${id}: diff stays under the patch cap`)
+  }
+  const slow = shapes['injected-slow-disk']
+  const medium = shapes.medium
+  assert.deepEqual({ ...slow, injection: undefined }, { ...medium, injection: undefined })
+  assert.equal(slow.injection.delayMs, SLOW_DISK_DELAY_MS)
+  assert.equal(slow.injection.delayMs, 10)
+  assert.equal(slow.injection.seam, SLOW_DISK_SEAM)
+  assert.match(slow.injection.seam, /StorePort/)
+  assert.ok(slow.injection.wrappedMethods.includes('readJson'))
+  assert.ok(!slow.injection.wrappedMethods.includes('pathsFor'), 'synchronous pure helpers stay unwrapped')
+  assert.equal(shapeForFixture(fixtureDefinition('injected-slow-disk'), { slowDiskDelayMs: 25 }).injection.delayMs, 25)
+})
+
+test('fixtures: finding distribution is exact and balanced', () => {
+  for (const [total, buckets] of [[2, 2], [12, 5], [72, 22], [1, 3], [0, 4]]) {
+    const counts = distributeCounts(total, buckets)
+    assert.equal(counts.length, buckets)
+    assert.equal(counts.reduce((sum, value) => sum + value, 0), total)
+    assert.ok(Math.max(...counts) - Math.min(...counts) <= 1)
+  }
+  assert.throws(() => distributeCounts(1, 0), /positive integer/)
+  assert.throws(() => distributeCounts(-1, 2), /non-negative/)
+})
+
+test('slow-disk self-check passes for effective measured shim evidence', () => {
+  const result = evaluateSlowDiskInjection({
+    delayMs: 10,
+    injected: [
+      { durationMs: 150, hits: 5, delayedMs: 52 },
+      { durationMs: 165, hits: 5, delayedMs: 58 },
+    ],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.reason, null)
+  assert.equal(result.delayMs, 10)
+  assert.equal(result.hits, 10)
+  assert.equal(result.minHitsPerProbe, 5)
+  assert.equal(result.measuredDelayMs, 110)
+  assert.equal(result.nominalDelayMs, 100)
+  assert.equal(result.requiredMeasuredDelayMs, 25)
+  assert.deepEqual(result.injectedSamples, [
+    { durationMs: 150, hits: 5, delayedMs: 52 },
+    { durationMs: 165, hits: 5, delayedMs: 58 },
+  ])
+})
+
+test('slow-disk self-check fails for a no-op or ineffective injection', () => {
+  const noOpDelay = evaluateSlowDiskInjection({
+    delayMs: 0,
+    injected: [{ durationMs: 100, hits: 5, delayedMs: 50 }],
+  })
+  assert.equal(noOpDelay.ok, false)
+  assert.match(noOpDelay.reason, /no-op injection/)
+
+  const neverEngaged = evaluateSlowDiskInjection({
+    delayMs: 10,
+    injected: [{ durationMs: 50, hits: 0, delayedMs: 0 }],
+  })
+  assert.equal(neverEngaged.ok, false)
+  assert.match(neverEngaged.reason, /never engaged/)
+
+  // A shim that only increments a hit counter and returns without waiting.
+  const counterOnly = evaluateSlowDiskInjection({
+    delayMs: 10,
+    injected: [{ durationMs: 7, hits: 5, delayedMs: 0 }],
+  })
+  assert.equal(counterOnly.ok, false)
+  assert.match(counterOnly.reason, /injection ineffective: probe 1 measured only 0ms of real in-shim delay/)
+
+  // A shim whose awaited sleep is far shorter than the configured delay.
+  const tooShort = evaluateSlowDiskInjection({
+    delayMs: 10,
+    injected: [{ durationMs: 20, hits: 5, delayedMs: 10 }],
+  })
+  assert.equal(tooShort.ok, false)
+  assert.match(tooShort.reason, /below the required 25ms/)
+
+  // Claimed shim wait that the returned measured envelope does not contain.
+  const envelopeMiss = evaluateSlowDiskInjection({
+    delayMs: 10,
+    injected: [{ durationMs: 20, hits: 5, delayedMs: 100 }],
+  })
+  assert.equal(envelopeMiss.ok, false)
+  assert.match(envelopeMiss.reason, /does not contain/)
+
+  assert.equal(evaluateSlowDiskInjection({ delayMs: 10, injected: [] }).ok, false)
+  assert.equal(evaluateSlowDiskInjection({ delayMs: 10, injected: [{ durationMs: 20, hits: 5, delayedMs: -1 }] }).ok, false)
+})
+
+test('slow-disk shim wraps the StorePort seam, measures its wait on a fake clock, and no-ops fail', async () => {
+  const base = Object.freeze({
+    pathsFor: () => '/repo/.git',
+    stateLockToken: () => null,
+    volumeOf: (file) => `vol:${file}`,
+    readJson: async (file) => ({ file }),
+    stat: async (file) => ({ size: file.length }),
+    readText: async () => 'text',
+  })
+  let clock = 0
+  const sleeps = []
+  const slow = createSlowDiskStore(base, {
+    delayMs: 10,
+    now: () => clock,
+    sleep: async (ms) => {
+      sleeps.push(ms)
+      clock += ms
+    },
+  })
+  // Pure/synchronous helpers stay synchronous and unwrapped.
+  assert.equal(slow.store.pathsFor(), '/repo/.git')
+  assert.equal(slow.store.stateLockToken(), null)
+  assert.equal(slow.store.volumeOf('x'), 'vol:x')
+  assert.deepEqual(await slow.store.readJson('state.json'), { file: 'state.json' })
+  assert.deepEqual(await slow.store.stat('abcd'), { size: 4 })
+  assert.equal(await slow.store.readText(), 'text')
+  assert.deepEqual(sleeps, [10, 10, 10])
+  assert.equal(slow.counter.hits, 3)
+  assert.equal(slow.counter.delayedMs, 30)
+  assert.equal(slow.counter.callsByMethod.readJson, 1)
+  assert.equal(slow.counter.callsByMethod.stat, 1)
+  assert.equal(slow.counter.callsByMethod.readText, 1)
+  const effective = evaluateSlowDiskInjection({
+    delayMs: 10,
+    injected: [{ durationMs: 60, hits: 3, delayedMs: 30 }],
+  })
+  assert.equal(effective.ok, true)
+
+  // Zero-delay shim: counts hits but never waits, exactly a no-op injection.
+  const zero = createSlowDiskStore(base, {
+    delayMs: 0,
+    sleep: async () => {
+      throw new Error('zero delay must not sleep')
+    },
+  })
+  await zero.store.readJson('state.json')
+  await zero.store.stat('abcd')
+  assert.equal(zero.counter.hits, 2)
+  assert.equal(zero.counter.delayedMs, 0)
+  const zeroCheck = evaluateSlowDiskInjection({
+    delayMs: 0,
+    injected: [{ durationMs: 5, hits: 2, delayedMs: 0 }],
+  })
+  assert.equal(zeroCheck.ok, false)
+  assert.match(zeroCheck.reason, /no-op injection/)
+
+  // Configured delay but an awaited sleep that returns immediately with no time passing.
+  const ineffective = createSlowDiskStore(base, { delayMs: 10, now: () => 0, sleep: async () => {} })
+  await ineffective.store.readJson('state.json')
+  assert.equal(ineffective.counter.hits, 1)
+  assert.equal(ineffective.counter.delayedMs, 0)
+  const ineffectiveCheck = evaluateSlowDiskInjection({
+    delayMs: 10,
+    injected: [{ durationMs: 5, hits: 1, delayedMs: ineffective.counter.delayedMs }],
+  })
+  assert.equal(ineffectiveCheck.ok, false)
+  assert.match(ineffectiveCheck.reason, /injection ineffective/)
+
+  assert.throws(() => createSlowDiskStore(base, { delayMs: -1 }), /finite non-negative/)
+  assert.throws(() => createSlowDiskStore(null), /requires a store port/)
+})
+
+test('coverage: every registered tool and every registered tower_inspect view is accounted for', () => {
+  assert.equal(REGISTERED_TOOLS.length, 23)
+  const harness = createBenchHarness(benchDeps(), { timing: false })
+  const live = [...new Set([...harness.registeredTools, 'tower_mode'])].sort()
+  assert.deepEqual(live, REGISTERED_TOOLS, 'the shipped surface oracle and the harness registration agree')
+
+  const rows = BENCH_CASES.map((benchCase) => ({ fixture: 'small', tool: benchCase.tool, view: benchCase.view, variant: benchCase.variant }))
+  const blockingRows = BLOCKING_CASES.map((benchCase) => ({ fixture: 'small', tool: benchCase.tool, view: benchCase.view, variant: benchCase.variant }))
+  const input = {
+    registeredTools: REGISTERED_TOOLS,
+    rows,
+    blockingRows,
+    naTools: NA_TOOLS,
+    registeredViews: INSPECT_VIEWS,
+    viewNa: NA_INSPECT_VIEWS,
+  }
+  assert.deepEqual(coverageProblems(input), [])
+  const coverage = coverageSummary(input)
+  assert.deepEqual(coverage.problems, [])
+  assert.deepEqual(coverage.registeredTools, REGISTERED_TOOLS)
+  assert.deepEqual(coverage.measuredTools, ['tower_batch', 'tower_finding', 'tower_import', 'tower_inspect', 'tower_recover', 'tower_resource'])
+  assert.deepEqual(coverage.blockingTools, ['tower_wait'])
+  assert.equal(coverage.blockingTools.includes('tower_inspect'), false)
+  assert.ok(!coverage.measuredTools.includes('tower_wait'), 'tower_wait is never in the call SLO measured list')
+  assert.deepEqual(coverage.inspectViews.registered, [...INSPECT_VIEWS].sort())
+  assert.deepEqual(coverage.inspectViews.measured, [...INSPECT_VIEWS].sort())
+  assert.equal(coverage.inspectViews.registered.length, 6)
+  assert.deepEqual(coverage.inspectViews.na.map((entry) => entry.view), ['plan'])
+  assert.equal(coverage.na.length, 16)
+  assert.ok(coverage.na.every((entry) => entry.reason.trim().length > 0))
+  assert.ok(BENCH_CASES.every((benchCase) => benchCase.tool !== 'tower_wait'))
+  assert.deepEqual(BLOCKING_CASES.map((benchCase) => benchCase.tool), ['tower_wait'])
+
+  // Mutation 1: drop tower_finding from the rows — the missing tool is named.
+  const missingTool = coverageProblems({ ...input, rows: rows.filter((row) => row.tool !== 'tower_finding') })
+  assert.ok(missingTool.includes('registered tool tower_finding has no measured row and no N/A entry with a reason'))
+  // Mutation 2: a measured row for an unregistered tool.
+  const unknownTool = coverageProblems({ ...input, rows: [...rows, { fixture: 'small', tool: 'tower_ghost', view: null, variant: 'x' }] })
+  assert.ok(unknownTool.includes('measured tool tower_ghost is not registered'))
+  // Mutation 3: N/A entry without a reason.
+  const reasonless = coverageProblems({ ...input, naTools: [...NA_TOOLS, { tool: 'tower_finding', reason: ' ' }], rows: rows.filter((row) => row.tool !== 'tower_finding') })
+  assert.ok(reasonless.some((problem) => /needs a tool name and a non-empty reason/.test(problem)))
+  // Mutation 4: drop the diff view row — the registered view is named.
+  const missingView = coverageProblems({ ...input, rows: rows.filter((row) => row.view !== 'diff') })
+  assert.ok(missingView.includes('registered tower_inspect view diff is neither measured nor explained as N/A'))
+  // Mutation 5: call a registered view N/A instead of measuring it.
+  const naRegisteredView = coverageProblems({
+    ...input,
+    rows: rows.filter((row) => row.view !== 'diff'),
+    viewNa: [...NA_INSPECT_VIEWS, { view: 'diff', reason: 'skipped' }],
+  })
+  assert.ok(naRegisteredView.includes('registered tower_inspect view diff is listed N/A; it must be measured or the reason must say it is not registered'))
+  // Mutation 6: tower_wait mistakenly included in the call SLO as well as blocking.
+  const waitInSlo = coverageProblems({
+    ...input,
+    rows: [...rows, { fixture: 'small', tool: 'tower_wait', view: null, variant: 'completed-mission' }],
+  })
+  assert.ok(waitInSlo.includes('tool tower_wait is both measured in the call SLO and reported as blocking-separate'))
+})
+
+function syntheticFixture(id) {
+  const shape = shapeForFixture(fixtureDefinition(id))
+  return {
+    id,
+    shape,
+    actual: {
+      stateBytes: 1000 + shape.missions,
+      activityBytes: 500 + shape.activityLines,
+      activityLinesTotal: shape.activityLines + 6,
+      missions: shape.missions,
+      tasks: shape.totalTasks,
+      reviews: shape.reviewRounds,
+      reviewFindings: shape.reviewFindings,
+      rosterEntries: shape.rosterEntries,
+      linkedWorktrees: shape.activeWorktrees,
+      baseCommit: id === 'small' ? '1'.repeat(40) : '2'.repeat(40),
+      diffBranchTip: id === 'small' ? '3'.repeat(40) : '4'.repeat(40),
+      diffAddedBytes: shape.diff.addedBytes,
+    },
+  }
+}
+
+function syntheticReport() {
+  const fixtures = ['small', 'injected-slow-disk'].map(syntheticFixture)
+  const rows = []
+  for (const [fixtureIndex, fixture] of fixtures.entries()) {
+    for (const [caseIndex, benchCase] of BENCH_CASES.entries()) {
+      const samples = [4 + fixtureIndex + caseIndex, 5 + fixtureIndex + caseIndex, 6 + fixtureIndex + caseIndex, 100 + caseIndex]
+      const flags = samples.map(() => cleanFlags())
+      if (benchCase.view === 'diff') flags[0] = { truncated: true, degraded: false, budgetExceeded: false }
+      rows.push(
+        buildRow({
+          fixture: fixture.id,
+          tool: benchCase.tool,
+          view: benchCase.view,
+          variant: benchCase.variant,
+          samplesMs: samples,
+          flags,
+        }),
+      )
+    }
+  }
+  const blocking = fixtures.map((fixture) =>
+    buildRow({
+      fixture: fixture.id,
+      tool: 'tower_wait',
+      view: null,
+      variant: 'completed-mission',
+      samplesMs: [2, 3, 4, 5],
+      flags: [cleanFlags(), cleanFlags(), cleanFlags(), cleanFlags()],
+    }),
+  )
+  const coverage = coverageSummary({
+    registeredTools: REGISTERED_TOOLS,
+    rows,
+    blockingRows: blocking,
+    naTools: NA_TOOLS,
+    registeredViews: INSPECT_VIEWS,
+    viewNa: NA_INSPECT_VIEWS,
+  })
+  assert.deepEqual(coverage.problems, [])
+  const slowDisk = {
+    fixture: 'injected-slow-disk',
+    seam: SLOW_DISK_SEAM,
+    ...evaluateSlowDiskInjection({
+      delayMs: 10,
+      injected: [
+        { durationMs: 150, hits: 5, delayedMs: 60 },
+        { durationMs: 160, hits: 5, delayedMs: 62 },
+      ],
+    }),
+  }
+  assert.equal(slowDisk.ok, true)
+  return buildReport({
+    meta: {
+      fixtureVersion: FIXTURE_VERSION,
+      generatedAt: '2026-01-02T03:04:05.678Z',
+      harness: 'scripts/bench-tools.mjs',
+      source: { commit: 'c'.repeat(40), dirty: false },
+      environment: { node: 'v-test-node', platform: 'test-os', arch: 'test-arch' },
+      parameters: {
+        fixtures: ['small', 'injected-slow-disk'],
+        repetitions: 4,
+        warmup: 1,
+        slowDiskDelayMs: 10,
+        quantileMethod: QUANTILE_METHOD,
+        timingEnvelope: 'diagnostics.timing',
+        sample: ENVELOPE_SAMPLE_FIELD,
+      },
+    },
+    fixtures,
+    rows,
+    blocking,
+    slowDisk,
+    coverage,
+  })
+}
+
+test('report: JSON structure, Markdown rendering and flags stay consistent', () => {
+  const report = syntheticReport()
+  assert.equal(report.schema, REPORT_SCHEMA)
+  assert.equal(report.version, REPORT_VERSION)
+  assert.equal(report.meta.harnessVersion, HARNESS_VERSION)
+  assert.equal(report.rows.length, 2 * BENCH_CASES.length)
+  assert.equal(report.blocking.length, 2)
+  assert.deepEqual(JSON.parse(serializeReport(report)), report)
+  assert.equal(report.slowDisk.ok, true)
+
+  const markdown = renderMarkdown(report)
+  assert.match(markdown, /^# Tower tool-latency benchmark \(#347\)/)
+  assert.match(markdown, /## Metadata \(not baseline data\)/)
+  assert.ok(markdown.includes('2026-01-02T03:04:05.678Z'))
+  assert.ok(markdown.includes('nearest-rank'))
+  assert.ok(markdown.includes(REPORT_SCHEMA))
+  assert.ok(markdown.includes(ENVELOPE_SAMPLE_FIELD))
+  // Fixture shapes and recorded built sizes are rendered from the report.
+  for (const fixture of report.fixtures) {
+    const shape = fixture.shape
+    const actual = fixture.actual
+    assert.ok(markdown.includes(`| ${fixture.id} | ${shape.missions} | ${shape.tasksPerMission} | ${shape.totalTasks} |`))
+    assert.ok(markdown.includes(`| ${fixture.id} | ${actual.stateBytes} | ${actual.activityBytes} | ${actual.activityLinesTotal} |`))
+    assert.ok(markdown.includes(actual.baseCommit))
+    assert.ok(markdown.includes(actual.diffBranchTip))
+  }
+  // Every measured row appears in the call SLO table with the same JSON numbers.
+  for (const row of report.rows) {
+    const flag = (name) => (row.flags[name] ? `yes (${row.flagCounts[name]}/${row.calls})` : 'no')
+    const line = `| ${[
+      row.fixture,
+      row.tool,
+      row.view ?? '—',
+      row.variant,
+      row.calls,
+      row.stats.p50,
+      row.stats.p95,
+      row.stats.p99,
+      row.stats.min,
+      row.stats.max,
+      flag('truncated'),
+      flag('degraded'),
+      flag('budgetExceeded'),
+    ].join(' | ')} |`
+    assert.ok(markdown.includes(line), `Markdown is missing measured row: ${line}`)
+  }
+  const diffRow = report.rows.find((row) => row.fixture === 'small' && row.view === 'diff')
+  assert.equal(diffRow.flags.truncated, true)
+  assert.equal(diffRow.flagCounts.truncated, 1)
+  assert.ok(markdown.includes('| small | tower_inspect | diff | patch | 4 |'), 'diff row exists in Markdown')
+  assert.ok(markdown.includes('yes (1/4)'), 'truncated flag renders with its count')
+  assert.equal(classifyResultFlags({ partial: true, status: 'partial' }).budgetExceeded, true)
+
+  // tower_wait rows live only in the separate blocking section, never in the call SLO.
+  const blockingAt = markdown.indexOf('## Blocking tool: tower_wait (excluded from the call SLO)')
+  assert.ok(blockingAt > 0)
+  const beforeBlocking = markdown.slice(0, blockingAt)
+  const afterBlocking = markdown.slice(blockingAt)
+  assert.ok(!beforeBlocking.includes('| tower_wait |'), 'tower_wait is excluded from the call SLO table')
+  for (const row of report.blocking) {
+    // Samples [2,3,4,5]: nearest-rank p50 = 3 (lower median), p95 = p99 = 5, min 2, max 5.
+    assert.ok(afterBlocking.includes(`| ${row.fixture} | tower_wait | — | completed-mission | 4 | 3 | 5 | 5 | 2 | 5 | no | no | no |`))
+  }
+  // Slow-disk self-check and coverage are rendered from the same JSON.
+  assert.ok(markdown.includes('| Result | PASS |'))
+  assert.ok(markdown.includes('| Measured in-shim delay ms (all probes) | 122 |'))
+  assert.ok(markdown.includes('| Nominal delay ms (configured × hits) | 100 |'))
+  assert.ok(markdown.includes('### Tools not measured (N/A)'))
+  assert.ok(markdown.includes('### tower_inspect views'))
+  for (const entry of report.coverage.na) assert.ok(markdown.includes(`| ${entry.tool} | ${entry.reason} |`))
+  for (const entry of report.coverage.inspectViews.na) assert.ok(markdown.includes(`| ${entry.view} | ${entry.reason} |`))
+  for (const view of INSPECT_VIEWS) assert.ok(afterBlocking.includes(`\`${view}\``))
+})
+
+test('baseline: committed format strips volatile metadata and round-trips through parseBaseline', () => {
+  const report = syntheticReport()
+  const baseline = toBaseline(report)
+  assert.equal(baseline.schema, BASELINE_SCHEMA)
+  assert.equal(baseline.version, BASELINE_VERSION)
+  assert.equal(BASELINE_SCHEMA, 'dsh-tower.bench-tools.baseline')
+  assert.equal(REPORT_SCHEMA, 'dsh-tower.bench-tools.report')
+  assert.deepEqual(Object.keys(baseline), ['schema', 'version', 'provenance', 'measurement', 'fixtures', 'rows', 'blocking', 'slowDisk', 'coverage'])
+  assert.deepEqual(baseline.provenance, {
+    harnessVersion: HARNESS_VERSION,
+    fixtureVersion: FIXTURE_VERSION,
+    sourceCommit: 'c'.repeat(40),
+    sourceDirty: false,
+  })
+  assert.equal(baseline.measurement.repetitions, 4)
+  assert.equal(baseline.measurement.warmup, 1)
+  assert.equal(baseline.measurement.slowDiskDelayMs, 10)
+  assert.equal(baseline.measurement.quantileMethod, QUANTILE_METHOD)
+  assert.equal(baseline.measurement.timingEnvelope, 'diagnostics.timing')
+  assert.deepEqual(baseline.measurement.fixtures, ['small', 'injected-slow-disk'])
+  assert.deepEqual(baseline.rows, report.rows)
+  assert.deepEqual(baseline.blocking, report.blocking)
+  assert.deepEqual(baseline.fixtures, report.fixtures)
+  assert.deepEqual(baseline.slowDisk, report.slowDisk)
+  assert.deepEqual(baseline.coverage, report.coverage)
+
+  const text = serializeBaseline(report)
+  assert.ok(text.endsWith('\n'))
+  // Volatile timestamp and machine environment stay in report metadata only.
+  assert.ok(!text.includes(report.meta.generatedAt))
+  assert.ok(!text.includes('v-test-node'))
+  assert.ok(!text.includes('test-os'))
+  assert.ok(!text.includes('test-arch'))
+  const keys = new Set()
+  const walk = (value) => {
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry)
+      return
+    }
+    if (value && typeof value === 'object') {
+      for (const [key, entry] of Object.entries(value)) {
+        keys.add(key)
+        walk(entry)
+      }
+    }
+  }
+  walk(baseline)
+  for (const forbidden of ['generatedAt', 'environment', 'node', 'platform', 'arch', 'harness']) {
+    assert.ok(!keys.has(forbidden), `baseline must not carry ${forbidden}`)
+  }
+  const parsed = parseBaseline(text)
+  assert.deepEqual(parsed, baseline)
+  assert.deepEqual(parseBaseline(serializeBaseline(report)), baseline)
+  // Independent parse of the plain serialized report still exposes the metadata.
+  assert.equal(JSON.parse(serializeReport(report)).meta.generatedAt, '2026-01-02T03:04:05.678Z')
+
+  assert.throws(() => parseBaseline('{not json'), /not valid JSON/)
+  assert.throws(() => parseBaseline(JSON.stringify({ ...baseline, schema: 'other' })), /baseline schema must be/)
+  assert.throws(() => parseBaseline(JSON.stringify({ ...baseline, version: 99 })), /baseline version must be/)
+  const missingRows = { ...baseline }
+  delete missingRows.rows
+  assert.throws(() => parseBaseline(JSON.stringify(missingRows)), /missing rows/)
+  const badRow = structuredClone(baseline)
+  badRow.rows[0].calls = 0
+  assert.throws(() => parseBaseline(JSON.stringify(badRow)), /calls must be a positive integer/)
+  const badSamples = structuredClone(baseline)
+  badSamples.rows[0].samplesMs = []
+  assert.throws(() => parseBaseline(JSON.stringify(badSamples)), /one measured sample per call/)
+  assert.throws(() => parseBaseline(JSON.stringify({ ...baseline, generatedAt: 'x' })), /must not carry volatile generatedAt/)
+  assert.throws(() => toBaseline({ schema: 'other', version: 1 }), /unknown report/)
+})
+
+test('CLI: flags parse deterministically and invalid usage is refused', () => {
+  const defaults = parseCli([])
+  assert.deepEqual(defaults, {
+    help: false,
+    json: null,
+    md: null,
+    baseline: null,
+    fixtures: [...FIXTURE_IDS],
+    repetitions: 15,
+    warmup: 2,
+    slowDiskDelayMs: 10,
+  })
+  const parsed = parseCli([
+    '--json=out/report.json',
+    '--md', 'out/report.md',
+    '--baseline', 'out/baseline.json',
+    '--fixtures', 'small,large-diff',
+    '--reps', '3',
+    '--warmup', '0',
+    '--slow-disk-ms', '25',
+  ])
+  assert.deepEqual(parsed, {
+    help: false,
+    json: 'out/report.json',
+    md: 'out/report.md',
+    baseline: 'out/baseline.json',
+    fixtures: ['small', 'large-diff'],
+    repetitions: 3,
+    warmup: 0,
+    slowDiskDelayMs: 25,
+  })
+  assert.equal(parseCli(['--help']).help, true)
+  assert.equal(parseCli(['-h']).help, true)
+  assert.throws(() => parseCli(['--unknown']), UsageError)
+  assert.throws(() => parseCli(['--reps', '0']), /positive integer/)
+  assert.throws(() => parseCli(['--warmup', '-1']), /non-negative integer/)
+  assert.throws(() => parseCli(['--reps', '1.5']), /positive integer/)
+  assert.throws(() => parseCli(['--slow-disk-ms', 'fast']), /non-negative integer/)
+  assert.throws(() => parseCli(['--fixtures', 'tiny']), /unknown fixture "tiny"/)
+  assert.throws(() => parseCli(['--fixtures', 'small,small']), /listed more than once/)
+  assert.throws(() => parseCli(['--fixtures', '']), /must list at least one/)
+  assert.throws(() => parseCli(['--json', 'same.out', '--md', 'same.out']), /same output file/)
+  assert.throws(() => parseCli(['--md']), /--md needs a value/)
+  assert.match(USAGE, /--json <path>/)
+  assert.match(USAGE, /--baseline <path>/)
+  assert.match(USAGE, /Developer-only, opt-in/)
+  assert.equal(typeof runBenchmark, 'function')
+})
+
+test('packaging: the harness is developer-only, outside npm test/check and the shipped tarball', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  assert.equal(pkg.scripts['bench:tools'], 'node scripts/bench-tools.mjs')
+  assert.ok(pkg.files.includes('!scripts/bench-tools.mjs'))
+  assert.ok(pkg.files.includes('!scripts/bench/**'))
+  const manifest = fs.readFileSync(path.join(ROOT, 'scripts', 'pack-manifest.txt'), 'utf8').split('\n').filter(Boolean)
+  assert.ok(!manifest.includes('scripts/bench-tools.mjs'), 'bench entry is not in the shipped pack manifest')
+  assert.ok(manifest.every((file) => !file.startsWith('scripts/bench/')), 'bench helpers are not in the shipped pack manifest')
+  // No normal gate chain invokes the benchmark, and no CI workflow references it.
+  for (const [name, command] of Object.entries(pkg.scripts)) {
+    if (name === 'bench:tools') continue
+    assert.ok(!command.includes('bench:tools') && !command.includes('bench-tools'), `script ${name} must not invoke the benchmark`)
+  }
+  for (const gate of ['test', 'check', 'release:prepublish', 'release:check', 'test:shards', 'test:stress']) {
+    assert.equal(typeof pkg.scripts[gate], 'string')
+    assert.ok(!pkg.scripts[gate].includes('bench'), `${gate} must not reference the benchmark`)
+  }
+  const workflows = path.join(ROOT, '.github', 'workflows')
+  if (fs.existsSync(workflows)) {
+    for (const file of fs.readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name))) {
+      const text = fs.readFileSync(path.join(workflows, file), 'utf8')
+      assert.ok(!text.includes('bench:tools') && !text.includes('bench-tools'), `${file} must not invoke the benchmark`)
+    }
+  }
+})
+
+test('fixtures: the small fixture builds a deterministic local repository matching its declared sizes', async () => {
+  const definition = fixtureDefinition('small')
+  const fixture = await buildFixture(definition)
+  try {
+    const shape = shapeForFixture(definition)
+    const actual = fixture.actual
+    assert.deepEqual(fixture.shape, shape)
+    assert.equal(actual.missions, shape.missions)
+    assert.equal(actual.tasks, shape.totalTasks)
+    assert.equal(actual.reviews, shape.reviewRounds)
+    assert.equal(actual.reviewFindings, shape.reviewFindings)
+    assert.equal(actual.rosterEntries, shape.rosterEntries)
+    assert.equal(actual.linkedWorktrees, shape.activeWorktrees)
+    assert.equal(actual.diffAddedBytes, shape.diff.addedBytes)
+    assert.ok(actual.stateBytes > 0)
+    assert.ok(actual.activityBytes > 0)
+    assert.ok(actual.activityLinesTotal >= shape.activityLines)
+    // Fixed git config, fixed author/committer dates and fixed file content make
+    // the seed commit reproducible across runs and machines.
+    assert.equal(actual.baseCommit, 'b80161c8d5836f43edce19df962f93b8fdec6c40')
+    assert.match(actual.diffBranchTip, /^[0-9a-f]{40}$/)
+    // The real handler can load and project the patched state.
+    const harness = createBenchHarness(benchDeps(), { timing: false })
+    resetBenchTiming()
+    const status = await harness.tools.get('tower_inspect').execute({ repoRoot: fixture.repo, view: 'status' }, { agent: { id: 'tower-bench' } })
+    assert.equal(status.stateError, undefined)
+    assert.equal(status.missions.length, shape.missions)
+    assert.equal(status.counts.active, shape.activeWorktrees)
+    assert.equal(status.counts.merged, shape.mergedMissions)
+    assert.equal(status.counts.completed, shape.completedMissions)
+    assert.equal(status.counts.planned, shape.plannedMissions)
+    assert.ok(status.missions.some((mission) => mission.id === fixture.missionIds.diff))
+    // The response still matches its declared output contract.
+    const tool = harness.tools.get('tower_inspect')
+    assert.deepEqual(validateJsonSchema(tool.output.schema, status), [])
+  } finally {
+    removeFixture(fixture)
+  }
+})
