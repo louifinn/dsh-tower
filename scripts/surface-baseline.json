@@ -4,7 +4,7 @@
   "build": {
     "date": "2026-12-16",
     "tools": 23,
-    "bytes": 44554,
+    "bytes": 49085,
     "mountedTools": 18
   },
   "surfaces": {
@@ -291,7 +291,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 27885,
+        "value": 31244,
         "decisions": [
           {
             "from": 17008,
@@ -492,6 +492,13 @@
             "date": "2026-12-16",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#343: tower_finding's FindingInput advertises optional fixCommit and resolvedBy (the explicit fix link, and resolvedBy as a list filter) plus the widened op description, +366 advertised bytes wherever tower_finding is mounted: profiles.tower.inputBytes becomes 27,885 (was 27,519). tower_complete is role-owned and absent from the tower profile, so nothing else moves; the tool count stays 15."
+          },
+          {
+            "from": 27885,
+            "to": 31244,
+            "date": "2026-12-16",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#251: tower_mission advertises the worker-only request payload ({scope, reason, allowMissingScope?}), the tower-only resolveWiden object (requestId, approve, mode, status, dryRun) and the additive {add, remove} scope shape, while tower_inbox advertises minWaitMs (0-60000) and its description names waitedMs/timedOut. profiles.tower.inputBytes becomes 31,244 (was 27,885, +3,359). The tool count stays 15."
           }
         ]
       }
@@ -530,7 +537,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 20312,
+        "value": 23671,
         "decisions": [
           {
             "from": 8159,
@@ -693,6 +700,13 @@
             "date": "2026-12-16",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#342: the worker preset mounts both tower_verify (+236 advertised bytes: the VerifyInput kind enum gains \"red\" with its description and the files description names the exact-one-file red rule) and tower_complete (+344: optional redProofId plus the checks item description), so profiles.worker.inputBytes becomes 20,312 (was 19,732). The tool count stays 7 and no other worker schema moves."
+          },
+          {
+            "from": 20312,
+            "to": 23671,
+            "date": "2026-12-16",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#251: the worker preset mounts the same growing tower_mission and tower_inbox schemas as the tower profile (request, resolveWiden, additive scope, minWaitMs, waitedMs/timedOut copy), so profiles.worker.inputBytes becomes 23,671 (was 20,312, +3,359). The tool count stays 7."
           }
         ]
       }
@@ -730,7 +744,7 @@
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 10188,
+        "value": 11562,
         "decisions": [
           {
             "from": 5871,
@@ -834,6 +848,13 @@
             "date": "2026-12-16",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#342: the reviewer preset mounts tower_verify, whose VerifyInput grows 236 advertised bytes with the \"red\" kind, its description and the files rule for red: profiles.reviewer.inputBytes becomes 10,188 (was 9,952). The tool count stays 6 and no other reviewer schema moves; tower_complete is not mounted here."
+          },
+          {
+            "from": 10188,
+            "to": 11562,
+            "date": "2026-12-16",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#251: the reviewer preset mounts tower_review, whose ReviewInput now advertises the optional request payload ({scope, reason, allowMissingScope?}), and tower_inbox, whose InboxInput/description grow with minWaitMs and waitedMs/timedOut. profiles.reviewer.inputBytes becomes 11,562 (was 10,188, +1,374). The tool count stays 6."
           }
         ]
       }
@@ -852,23 +873,23 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 32732
+        "bytes": 36157
       },
       "preset:worker": {
         "tools": 7,
-        "bytes": 22641
+        "bytes": 26066
       },
       "preset:reviewer": {
         "tools": 6,
-        "bytes": 12178
+        "bytes": 13606
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 19346
+        "bytes": 22771
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 19346
+        "bytes": 22771
       }
     },
     "decisions": [
@@ -1062,6 +1083,13 @@
         "from": 43974,
         "to": 44554,
         "note": "#342: tower_verify advertises the red-proof kind and tower_complete advertises the optional redProofId citation on its checks. VerifyInput grows 236 advertised bytes (the kind enum gains \"red\" plus its description, and the files description names the exact-one-file rule for red), and CompleteInput grows 344 advertised bytes (the optional redProofId description plus the checks item description naming it). The tower profile mounts neither role-owned tool and is unchanged at 15 tools / 27,885 B; host:mode-off, host:idle and host:active are unchanged at 846 / 2,842 / 32,732 B. The worker preset mounts both: 7 tools / 20,312 B input schema (was 19,732; +580) and 22,641 B on the full profile-bytes ladder (was 22,061; +580). The reviewer preset mounts tower_verify only: 6 tools / 10,188 B (was 9,952; +236) and 12,178 B on the ladder (was 11,942; +236). The survey and survey-sandbox presets mount tower_complete only: 5 tools / 19,346 B each (was 19,002; +344 on both measures). The all-on build surface becomes 44,554 B (was 43,974; +580), with build.date 2026-12-16. No tool, config-key, section or component count moves: the kind is a new enum member on the existing verify check schema and redProofId is optional, and the state schema stays v5 with redProofs optional on the mission."
+      },
+      {
+        "date": "2026-12-16",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "from": 44554,
+        "to": 49085,
+        "note": "#251: widen requests, atomic resolveWiden, additive scope, reviewer-side request and bounded inbox wait grow only existing tool schemas and descriptions. profiles.tower.inputBytes 27,885 -> 31,244; profiles.worker.inputBytes 20,312 -> 23,671; profiles.reviewer.inputBytes 10,188 -> 11,562. Full profile-bytes ladder: host:active 15 tools / 36,157 B (was 32,732), preset:worker 7 / 26,066 B (was 22,641), preset:reviewer 6 / 13,606 B (was 12,178), preset:survey and preset:survey-sandbox 5 / 22,771 B each (was 19,346). host:mode-off and host:idle are unchanged at 846 / 2,842 B because they mount neither tower_mission, tower_review nor tower_inbox. The all-on build surface becomes 49,085 B (was 44,554; +4,531). No tool, config-key, section or component count moves; the state schema stays v5 with optional widenRequests/widenRequestSeq and no new error or blocker codes."
       }
     ]
   }

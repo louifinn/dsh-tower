@@ -17,7 +17,7 @@ import {
  * @param {any} args
  * @returns {string[]}
  */
-const MISSION_CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes']
+const MISSION_CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request']
 function missionChanged(args) {
   const tokens = changedTokens(args)
   if (args.task_start === undefined && args.task_stop === undefined) return tokens
@@ -36,7 +36,7 @@ export function registerMissionTool(ctx, deps) {
   define(ctx, {
     name: 'tower_mission',
     description:
-      'Update one mission (id) or many (missions:[{id,...}], or ids shorthand for lifecycle-only fields). Status, note, blocker, tasks, scope edit/widen, defer (tower only), or human-approved accept (single form only). Bulk atomic defaults true; merged only by tower_merge.',
+      'Update one mission (id) or many (missions/ids shorthand). Status, note, blocker, tasks, scope edit/widen (full or {add,remove}), defer, accept; worker request records a pending widen request, tower resolveWiden approves/declines it atomically. Bulk atomic default true; merges only by tower_merge.',
     parameters: MissionInput,
     aliases: {"id":["missionId"],"task_done":["taskDone"],"task_drop":["taskDrop"],"task_drop_reason":["taskDropReason"],"task_add":["taskAdd"],"clear_blockers":["clearBlockers"]},
     board: true,
@@ -49,6 +49,23 @@ export function registerMissionTool(ctx, deps) {
       // the mission objects this tool returned before the split.
       const full = args.full === true
       const changed = missionChanged(args)
+      // #251: request and resolveWiden are single-purpose single-mission actions;
+      // refuse any companion mutation before accept can prompt or any write.
+      const widenAction = args.request !== undefined || args.resolveWiden !== undefined
+      if (widenAction) {
+        if (args.request !== undefined && args.resolveWiden !== undefined) {
+          throw new TowerToolError('invalid-argument', 'tower_mission accepts request or resolveWiden, not both')
+        }
+        const allowed = new Set(['repoRoot', 'id', 'missionId', 'actor', 'request', 'resolveWiden', 'full'])
+        const companions = Object.keys(args).filter((key) => !allowed.has(key) && args[key] !== undefined)
+        if (companions.length > 0) {
+          throw new TowerToolError(
+            'invalid-argument',
+            'tower_mission ' + (args.request !== undefined ? 'request' : 'resolveWiden') +
+              ' is only available on the single-mission form and cannot be combined with other updates (' + companions.join(', ') + ')',
+          )
+        }
+      }
       // #159 D3: acceptance is the one update that must pass through the human
       // approval channel before it may touch state. The ask resolves the tip,
       // shows the deliverables, and only a human selection of the accept
@@ -156,9 +173,14 @@ export function registerMissionTool(ctx, deps) {
         missions: args.missions,
         ids: args.ids,
         atomic: args.atomic,
+        request: args.request,
+        resolveWiden: args.resolveWiden,
         ...(accept !== undefined ? { accept } : {}),
       })
       if (full) return result
+      if (widenAction) {
+        return missionUpdateSummary(result, Array.isArray(result.changed) ? result.changed : changed)
+      }
       // #290: a bulk item names its own fields; the ids shorthand applies the
       // top-level lifecycle fields to every id.
       if (args.missions !== undefined || args.ids !== undefined) {

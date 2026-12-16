@@ -24,8 +24,9 @@ export { MISSION_STATUSES, SCHEMA_VERSION, MERGE_VERDICTS, FINDING_TYPES, FINDIN
 import { TowerToolError } from '../domain/errors.js'
 import { buildMissionEvent } from '../domain/events.js'
 import { normalizeMissionBatch } from '../domain/missions/lifecycle.js'
+import { isAdditiveScope, normalizeAdditiveScope } from '../domain/missions/widen.js'
 import { plan } from './plan.js'
-import { assertBaseCheckout, readHeadView, updateMission, updateMissionBatch } from './mission.js'
+import { assertBaseCheckout, assertScopeEntries, plannedScopeEdit, readHeadView, requestWidenUpdate, resolveWidenUpdate, scopeDirectories, trackedPathList, updateMission, updateMissionBatch } from './mission.js'
 import { checkCompletion, complete } from './checkCompletion.js'
 import { missionContext } from './missionContext.js'
 import { writeBoard, boardFile } from './board.js'
@@ -62,176 +63,6 @@ import { createBatch, closeBatch, abandonBatch, batchStatus } from './batch.js'
 import { recordRosterObservations, reconcileObservedInactive, markRetired, markMissing, sweepRoster, unreadFor } from './roster.js'
 export { validateState } from '../domain/state.js'
 
-/**
- * F18: the bare scope entries of one plan or widening input that name a
- * directory in the planning checkout. `plan`/`mission` expand those entries
- * into `dir/**` before planning; a bare path that is not a directory stays
- * literal (an existing file, or a file a mission will create). The probe is
- * best effort: a missing path or any store failure leaves the entry literal
- * instead of failing the plan. `stat` is declared on StorePort to return
- * `{ mtimeMs, isDirectory() }` (#F70), so this reads a capability the port
- * promises; a store that still returns a foreign shape fails open here.
- * @param {Tower} tower
- * @param {unknown} scope
- * @returns {Promise<Set<string>>}
- */
-async function plannedDirectorySet(tower, scope) {
-  const directories = new Set()
-  if (!Array.isArray(scope)) return directories
-  const probed = new Set()
-  for (const raw of scope) {
-    const candidate = directoryScopeCandidate(raw)
-    if (candidate === null || candidate.trailing || candidate.value === '.') continue
-    if (probed.has(candidate.value)) continue
-    probed.add(candidate.value)
-    try {
-      const info = await tower.deps.store.stat(path.join(tower.root, candidate.value))
-      if (info.isDirectory()) directories.add(candidate.value)
-    } catch {
-      // Missing or unreadable paths are not directories: keep the entry literal.
-    }
-  }
-  return directories
-}
-
-/**
- * #200: the tracked files of this checkout, in `git ls-files -z` order, or
- * `null` when the listing cannot be trusted (not a repository, a git failure,
- * or an empty index). Presence validation runs only on a trustworthy list: an
- * unreadable checkout keeps planning, exactly as an unprobeable directory keeps
- * an entry literal (F70).
- * @param {Tower} tower
- * @returns {Promise<string[] | null>}
- */
-async function trackedPathList(tower) {
-  let output
-  try {
-    output = await tower.deps.vcs.git(tower.root, ['ls-files', '-z'])
-  } catch {
-    return null
-  }
-  if (typeof output !== 'string') return null
-  const paths = output.split('\0').filter((entry) => entry.length > 0)
-  return paths.length > 0 ? paths : null
-}
-
-/**
- * #200: the directories that prove an entry is in known territory: the F18
- * planned directories, plus each entry's anchor directory when it exists on
- * disk. The second set is what catches a glob that matches only ignored or
- * untracked files (`dist/*.js` with a checked-out but ignored `dist/`), without
- * treating a tree the mission is about to create as known (`src/**` in a
- * README-only checkout).
- * @param {Tower} tower
- * @param {unknown} scope
- * @returns {Promise<Set<string>>}
- */
-async function scopeDirectories(tower, scope) {
-  const directories = await plannedDirectorySet(tower, scope)
-  if (!Array.isArray(scope)) return directories
-  for (const raw of scope) {
-    const directory = scopePrefixDirectory(raw)
-    if (directory.length === 0 || directories.has(directory)) continue
-    try {
-      const info = await tower.deps.store.stat(path.join(tower.root, directory))
-      if (info.isDirectory()) directories.add(directory)
-    } catch {
-      // A missing anchor directory is a tree the mission will create; no probe.
-    }
-  }
-  return directories
-}
-
-/**
- * #205: whether this update edits a planned mission's fence. The scope check
- * runs before the locked update, so a missing state or mission is not this
- * helper's failure to report: it just falls back to the widening label.
- * @param {Tower} tower
- * @param {unknown} id
- * @returns {Promise<boolean>}
- */
-async function plannedScopeEdit(tower, id) {
-  if (typeof id !== 'string') return false
-  try {
-    const state = await tower.load()
-    const mission = state.missions.find((entry) => entry.id === id)
-    return mission?.status === 'planned'
-  } catch {
-    return false
-  }
-}
-
-/**
- * #200: the one `invalid-argument` for the first unverifiable entry. The
- * message names the entry, the nearest existing prefix, and up to five tracked
- * files in the same directory; the next action depends on the operation that
- * asked: planning and a planned edit may accept a future path through
- * `allowMissingScope: true`, and since #205 a widening may too.
- * @param {import('../domain/scope.js').ScopeEntryProblem[]} problems
- * @param {'plan' | 'widen'} operation
- * @returns {never}
- */
-function failScopeEntries(problems, operation) {
-  const first = problems[0]
-  const parts = [`no tracked file matches "${first.entry}"`]
-  if (first.closestPrefix.length > 0) parts.push(`nearest existing prefix "${first.closestPrefix}"`)
-  if (first.candidates.length > 0) parts.push(`tracked files there: ${first.candidates.join(', ')}`)
-  if (problems.length > 1) {
-    const more = problems.length - 1
-    parts.push(`${more} more scope ${more === 1 ? 'entry matches' : 'entries match'} no tracked file`)
-  }
-  throw new TowerToolError('invalid-argument', parts.join('; '), {
-    nextAction: scopeNextAction(first, operation),
-    details: { operation, problems },
-  })
-}
-
-/**
- * #200: the recommendation a caller can actually carry out. Both planning and
- * a widening accept a future path through `allowMissingScope: true` (#205); the
- * tracking rule is the same for a planned edit, which also reports operation
- * `plan`.
- * @param {import('../domain/scope.js').ScopeEntryProblem} first
- * @param {'plan' | 'widen'} operation
- * @returns {string}
- */
-function scopeNextAction(first, operation) {
-  const tracked =
-    first.candidates.length > 0
-      ? `a tracked path such as "${first.candidates[0]}"`
-      : `a tracked path${first.closestPrefix.length > 0 ? ` under "${first.closestPrefix}"` : ''}`
-  if (operation === 'widen') {
-    return `use ${tracked} or an existing directory; to widen to a path that does not exist yet, pass allowMissingScope: true, or declare the future path in the original plan`
-  }
-  return `use ${tracked}, or pass allowMissingScope: true to accept a path a mission will create`
-}
-
-/**
- * @param {string[]} scope
- * @param {string[]} trackedPaths
- * @param {ReadonlySet<string>} directories
- * @param {'plan' | 'widen'} operation
- */
-function assertScopeEntries(scope, trackedPaths, directories, operation) {
-  const problems = validateScopeEntries(scope, { trackedPaths, directories })
-  if (problems.length > 0) failScopeEntries(problems, operation)
-}
-
-/**
- * F18: a fresh plan input with directory-shaped scope entries expanded to
- * explicit subtree globs. Invalid shapes are passed through untouched so the
- * domain reports the same error as before.
- *
- * #200: before expansion, each mission's scope is checked against the tracked
- * files (see `validateScopeEntries`), so an entry that names no file fails
- * before a mission is created. A mission may skip the check with
- * `allowMissingScope: true` (and `Tower.plan` accepts it top-level for direct
- * callers, though the tool forwards only the per-mission field); the accepted
- * entries are recorded afterwards by `recordUnverifiedPlanScope`.
- * @param {Tower} tower
- * @param {any} input
- * @returns {Promise<{ input: any, problems: Array<Record<string, any>> }>}
- */
 async function inspectPlanInput(tower, input) {
   if (!input || typeof input !== 'object' || !Array.isArray(input.missions)) return { input, problems: [] }
   const allowMissing = input.allowMissingScope === true
@@ -287,6 +118,56 @@ async function recordUnverifiedPlanScope(tower, input, result) {
       ...(created?.id ? { missionId: created.id } : {}),
       text: `accepted unverified scope: ${requested.scope.join(', ')}`,
     })
+  }
+}
+
+/**
+ * #251: prepare a direct tower_mission scope input (full array or additive
+ * {add, remove}) with the same directory expansion and tracked-file presence
+ * check. Additive removes need no probe: they must already be in the mission's
+ * stored scope, which the domain verifies.
+ * @param {any} tower
+ * @param {unknown} id
+ * @param {unknown} rawScope
+ * @param {unknown} allowMissingScope
+ */
+export async function prepareScopePatch(tower, id, rawScope, allowMissingScope) {
+  if (Array.isArray(rawScope)) {
+    const directories = await scopeDirectories(tower, rawScope)
+    const plannedEdit = await plannedScopeEdit(tower, id)
+    if (allowMissingScope !== true) {
+      const trackedPaths = await trackedPathList(tower)
+      if (trackedPaths !== null) {
+        assertScopeEntries(rawScope, trackedPaths, directories, plannedEdit ? 'plan' : 'widen')
+      }
+    }
+    return {
+      additive: false,
+      patch: expandScopeDirectories(rawScope, { directories }),
+      entries: rawScope,
+      plannedEdit,
+    }
+  }
+  if (!isAdditiveScope(rawScope)) return null
+  const normalized = normalizeAdditiveScope(rawScope, { where: 'tower_mission scope' })
+  const entries = normalized.add ?? []
+  const plannedEdit = await plannedScopeEdit(tower, id)
+  let expandedAdd = entries
+  if (entries.length > 0) {
+    const directories = await scopeDirectories(tower, entries)
+    if (allowMissingScope !== true) {
+      const trackedPaths = await trackedPathList(tower)
+      if (trackedPaths !== null) {
+        assertScopeEntries(entries, trackedPaths, directories, plannedEdit ? 'plan' : 'widen')
+      }
+    }
+    expandedAdd = /** @type {string[]} */ (expandScopeDirectories(entries, { directories }))
+  }
+  return {
+    additive: true,
+    patch: { ...normalized, ...(normalized.add !== undefined ? { add: expandedAdd } : {}) },
+    entries,
+    plannedEdit,
   }
 }
 
@@ -495,25 +376,27 @@ export class Tower {
   }
 
   async mission(input = {}) {
+    /** @type {Record<string, any>} */
+    const rawInput = /** @type {any} */ (input)
+    if (rawInput && typeof rawInput === 'object') {
+      if (rawInput.request !== undefined && rawInput.resolveWiden !== undefined) {
+        fail('tower_mission accepts request or resolveWiden, not both')
+      }
+      if (rawInput.request !== undefined) return requestWidenUpdate(this, rawInput)
+      if (rawInput.resolveWiden !== undefined) return resolveWidenUpdate(this, rawInput)
+    }
     // #216: the bulk form is normalized and validated before any write. Scope
     // entries on a bulk item get the same directory expansion and tracked-file
     // check as the single form, item by item.
     const batch = normalizeMissionBatch(input)
     if (batch) {
       for (const item of batch.items) {
-        if (!Array.isArray(item.fields.scope)) continue
-        const directories = await scopeDirectories(this, item.fields.scope)
-        const plannedEdit = await plannedScopeEdit(this, item.id)
-        if (item.fields.allowMissingScope !== true) {
-          const trackedPaths = await trackedPathList(this)
-          if (trackedPaths !== null) {
-            assertScopeEntries(item.fields.scope, trackedPaths, directories, plannedEdit ? 'plan' : 'widen')
-          }
-        }
-        item.unverified = item.fields.allowMissingScope === true && item.fields.scope.length > 0
-          ? { plannedEdit, scope: [...item.fields.scope] }
+        const prepared = await prepareScopePatch(this, item.id, item.fields.scope, item.fields.allowMissingScope)
+        if (!prepared) continue
+        item.unverified = item.fields.allowMissingScope === true && prepared.entries.length > 0
+          ? { plannedEdit: prepared.plannedEdit, scope: [...prepared.entries] }
           : null
-        item.fields = { ...item.fields, scope: expandScopeDirectories(item.fields.scope, { directories }) }
+        item.fields = { ...item.fields, scope: prepared.patch }
       }
       const result = await updateMissionBatch(this, {
         atomic: batch.atomic,
@@ -542,22 +425,17 @@ export class Tower {
     // rejection names the planning operation the same entries would face in
     // `tower_plan`; both operations accept `allowMissingScope`.
     const update = /** @type {any} */ (input)
-    if (update && typeof update === 'object' && Array.isArray(update.scope)) {
-      const directories = await scopeDirectories(this, update.scope)
-      const plannedEdit = await plannedScopeEdit(this, update.id)
-      if (update.allowMissingScope !== true) {
-        const trackedPaths = await trackedPathList(this)
-        if (trackedPaths !== null) {
-          assertScopeEntries(update.scope, trackedPaths, directories, plannedEdit ? 'plan' : 'widen')
-        }
-      }
-      const result = await updateMission(this, { ...update, scope: expandScopeDirectories(update.scope, { directories }) })
-      if (update.allowMissingScope === true && update.scope.length > 0) {
+    const prepared = update && typeof update === 'object'
+      ? await prepareScopePatch(this, update.id, update.scope, update.allowMissingScope)
+      : null
+    if (prepared) {
+      const result = await updateMission(this, { ...update, scope: prepared.patch })
+      if (update.allowMissingScope === true && prepared.entries.length > 0) {
         await this.appendActivity({
           at: Date.now(),
           type: 'scope.unverified',
           missionId: result.mission.id,
-          text: `${plannedEdit ? 'edited' : 'widened'} to unverified scope: ${update.scope.join(', ')}`,
+          text: (prepared.plannedEdit ? 'edited' : 'widened') + ' to unverified scope: ' + prepared.entries.join(', '),
         })
       }
       return result
@@ -684,8 +562,40 @@ export class Tower {
     return recordDelivery(this, messageId, results)
   }
 
-  async inbox(input) {
-    return inbox(this, input)
+  async inbox(input = {}) {
+    // #251: bounded wait for unread mail. The wait holds no state lock: it
+    // polls the read-only state every 25ms until mail arrives or the deadline.
+    // The ordinary inbox call below still owns acknowledgement and its write;
+    // a timed-out wait writes nothing. A resolved widen request enqueues one
+    // result message to the requester, so this wakes with the outcome.
+    const minWaitMs = input?.minWaitMs
+    if (minWaitMs !== undefined && (!Number.isInteger(minWaitMs) || minWaitMs < 0 || minWaitMs > 60000)) {
+      fail('tower_inbox minWaitMs must be an integer between 0 and 60000')
+    }
+    const wait = minWaitMs ?? 0
+    const started = Date.now()
+    let result = await inbox(this, input)
+    if (wait > 0 && result.messages.length === 0) {
+      const deadline = started + wait
+      while (Date.now() < deadline) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+        await new Promise((resolve) => setTimeout(resolve, Math.min(25, remaining)))
+        let state
+        try {
+          state = await this.load({ persist: false })
+        } catch {
+          continue
+        }
+        if (this.unreadFor(state, input.reader).length > 0) {
+          result = await inbox(this, input)
+          if (result.messages.length > 0) break
+        }
+      }
+    }
+    const waitedMs = Math.max(0, Date.now() - started)
+    const timedOut = wait > 0 && result.messages.length === 0
+    return { ...result, waitedMs, timedOut }
   }
 
   async checkCompletion(input, options = {}) {

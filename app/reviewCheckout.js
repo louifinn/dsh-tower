@@ -20,6 +20,7 @@ import { sandboxPath, worktreePath } from '../domain/integration/provision.js'
 import { shapeFor } from '../domain/shapes/index.js'
 import { removeSandbox } from './sandbox.js'
 import { resolveCheckoutRoot } from './provision.js'
+import { linkTargetIdentity, linkTargetKeepReason } from './spawn.js'
 
 /**
  * @param {string} message
@@ -350,10 +351,9 @@ export async function removeEmptyDirectory(store, dir) {
   }
 }
 
-// #227: a leftover shell can hold the `node_modules` junction `spawn.nodeModules:
-// "link"` creates, and `readdir` counts it as an entry. Such a link may be
-// unlinked when its canonical target proves it points inside the repository or the
-// worktree root; any other entry keeps the shell and is named. No link is followed.
+// #227: a leftover shell can hold a `spawn.nodeModules:"link"` junction. Such a
+// link is unlinked only when its canonical target is inside the repository or the
+// worktree root; any other entry keeps the shell and is named. Never followed.
 const LEFTOVER_LINK_REASON = 'leftover directory holding only dependency links'
 const LEFTOVER_LINK_REMOVED_REASON = `${LEFTOVER_LINK_REASON}; the links were unlinked and their targets were not touched`
 const DIRECTORY_LINK_REMOVAL_UNSUPPORTED = 'the store does not expose link removal'
@@ -370,12 +370,9 @@ function leftoverScanContext(tower, state = null) {
 
 /**
  * #227: decide what one leftover directory is. Empty is removable, and so is a
- * directory whose every entry is a link whose canonical target is strictly
- * inside the repository or the worktree root; `links` then names what may be
- * unlinked. Otherwise `detail` names every blocking entry.
- * @param {any} store
- * @param {string} root worktree root; a link into it is Tower's own tree too
- * @param {string} dir
+ * directory whose every entry is a link resolving strictly inside the repository
+ * or root; otherwise `detail` names every blocking entry.
+ * @param {any} store @param {string} root worktree root @param {string} dir
  * @param {{ repositoryRoot?: string | null, resolveLinkTarget?: ((value: string) => Promise<string>) | null }} [context]
  * @returns {Promise<{ removable: boolean, detail: string, links: Array<{ name: string, path: string, target: string }> }>}
  */
@@ -451,42 +448,51 @@ function registeredNodeModulesLink(worktree) {
   return { linkPath, target: record.target, createdAt: record.createdAt }
 }
 
+/** @param {unknown} error @returns {string} */
+function errorText(error) { return String(/** @type {any} */ (error)?.message ?? error).slice(0, 160) }
+
+/** @param {string} name @param {string} entryPath @param {string} unknownReason */
+function unknownEntry(name, entryPath, unknownReason) { return { name, path: entryPath, link: false, directory: false, unknown: true, unknownReason } }
+
 /**
- * The direct children of one directory with their link/type fact. `null` means
- * the store cannot enumerate/lstat, so the caller keeps today's behavior rather
- * than guessing (the real fs store always exposes both).
- * @param {any} tower
- * @param {string} dir
- * @returns {Promise<Array<{ name: string, path: string, link: boolean, directory: boolean }> | null>}
+ * Direct children with their link/type fact, or why they could not be read. #345/F287-1: unavailable capabilities or failed reads never mean "no links here"; an entry whose lstat fails for any reason other than ENOENT/ENOTDIR is marked `unknown`.
+ * @param {any} tower @param {string} dir @returns {Promise<{ available: boolean, missing: boolean, reason: string | null, entries: any[] }>}
  */
 async function inspectWorktreeTopLevel(tower, dir) {
-  const store = tower.deps.store
-  if (typeof store.readdir !== 'function') return null
-  let names
-  try {
-    names = await store.readdir(dir)
-  } catch {
-    return null
+  const store = tower.deps?.store
+  if (typeof store?.readdir !== 'function') {
+    return { available: false, missing: false, reason: 'the store does not expose directory enumeration (readdir is unavailable)', entries: [] }
   }
+  let names
+  try { names = await store.readdir(dir) } catch (error) {
+    const code = String(error?.code ?? '')
+    return { available: false, missing: code === 'ENOENT' || code === 'ENOTDIR', reason: `could not read the top-level entries of ${dir}: ${errorText(error)}`, entries: [] }
+  }
+  const lstatAvailable = typeof store.lstat === 'function'
   const entries = []
   for (const name of [...names].sort()) {
     const entryPath = path.join(dir, name)
-    let info = null
-    if (typeof store.lstat === 'function') {
-      try {
-        info = await store.lstat(entryPath)
-      } catch {
-        info = null
-      }
+    if (!lstatAvailable) { entries.push(unknownEntry(name, entryPath, `the store does not expose lstat for ${entryPath}`)); continue }
+    let info
+    try { info = await store.lstat(entryPath) } catch (error) {
+      const code = String(error?.code ?? '')
+      // A child that vanished between readdir and lstat is absent, not unknown.
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue
+      entries.push(unknownEntry(name, entryPath, `lstat failed for ${entryPath}: ${errorText(error)}`))
+      continue
     }
-    entries.push({
-      name,
-      path: entryPath,
-      link: typeof info?.isSymbolicLink === 'function' && info.isSymbolicLink() === true,
-      directory: typeof info?.isDirectory === 'function' && info.isDirectory() === true,
-    })
+    if (info === null || info === undefined) { entries.push(unknownEntry(name, entryPath, `lstat returned no entry for ${entryPath}`)); continue }
+    try {
+      if (typeof info.isSymbolicLink !== 'function' || typeof info.isDirectory !== 'function') throw new Error('lstat result cannot classify a link or directory')
+      entries.push({ name, path: entryPath, link: info.isSymbolicLink() === true, directory: info.isDirectory() === true })
+    } catch (error) {
+      entries.push(unknownEntry(name, entryPath, `could not classify ${entryPath}: ${errorText(error)}`))
+    }
   }
-  return entries
+  if (!lstatAvailable) {
+    return { available: false, missing: false, reason: 'the store does not expose lstat, so top-level entries cannot be classified', entries }
+  }
+  return { available: true, missing: false, reason: null, entries }
 }
 
 /** @param {string} left @param {string} right */
@@ -499,99 +505,94 @@ function sameEntryPath(left, right) {
 }
 
 /**
- * Unlink the recorded `node_modules` link just before the checkout removal, and
- * refuse the removal when any OTHER link/junction sits at the top level: git's
- * recursive delete must never walk through a link Tower cannot prove it owns.
- * @param {any} tower
- * @param {{ path: string, nodeModulesLink?: any }} worktree
- * @returns {Promise<{ available: boolean, blocked: boolean, link: any, kept: Array<{ name: string, reason: string }> }>}
+ * Unlink the recorded `node_modules` link just before checkout removal; refuse removal for any
+ * OTHER link, a recorded link whose target identity is not `match` (#345), or an unavailable or
+ * unreadable top-level inspection (#345/F287-1, fail closed).
+ * @param {any} tower @param {{ path: string, nodeModulesLink?: any }} worktree
+ * @returns {Promise<{ available: boolean, blocked: boolean, link: any, kept: Array<{ name: string, path?: string, reason: string }> }>}
  */
 export async function prepareLinkSafeRemoval(tower, worktree) {
-  const entries = await inspectWorktreeTopLevel(tower, worktree.path)
-  if (entries === null) return { available: false, blocked: false, link: null, kept: [] }
+  const inspection = await inspectWorktreeTopLevel(tower, worktree.path)
+  if (!inspection.available) {
+    const kept = inspection.entries.length > 0
+      ? inspection.entries.map((entry) => ({ name: entry.name, path: entry.path, reason: `could not inspect ${entry.path}: ${entry.unknownReason ?? inspection.reason}; keeping it as unrecorded rather than assuming it is not a link` }))
+      : [{ name: path.basename(path.resolve(worktree.path)) || worktree.path, path: worktree.path, reason: `could not inspect the top-level entries of ${worktree.path}: ${inspection.reason}; refusing removal rather than assuming there is no link` }]
+    return { available: false, blocked: true, link: null, kept }
+  }
   const registration = registeredNodeModulesLink(worktree)
   const kept = []
-  for (const entry of entries) {
+  for (const entry of inspection.entries) {
+    if (entry.unknown) { kept.push({ name: entry.name, path: entry.path, reason: `could not inspect ${entry.path}: ${entry.unknownReason}; keeping it as unrecorded rather than assuming it is not a link` }); continue }
     if (!entry.link) continue
-    if (registration && sameEntryPath(entry.path, registration.linkPath)) continue
-    kept.push({
-      name: entry.name,
-      reason: 'unrecorded link or junction kept in place; teardown never follows or deletes a link it did not create',
-    })
+    if (registration && sameEntryPath(entry.path, registration.linkPath)) {
+      // #345: only the canonical target identity proves this is the recorded link.
+      const identity = await linkTargetIdentity(tower.deps?.ownership?.canonicalPath, entry.path, registration.target)
+      if (identity.status !== 'match') kept.push({ name: entry.name, path: entry.path, reason: linkTargetKeepReason(identity, registration.target) })
+      continue
+    }
+    kept.push({ name: entry.name, path: entry.path, reason: 'unrecorded link or junction kept in place; teardown never follows or deletes a link it did not create' })
   }
   if (kept.length > 0) return { available: true, blocked: true, link: null, kept }
   if (!registration) return { available: true, blocked: false, link: null, kept: [] }
-  const entry = entries.find((candidate) => sameEntryPath(candidate.path, registration.linkPath))
-  // A recorded path that is gone needs no unlink; one that turned into a real
-  // directory is not a link and is left for git to remove with the checkout.
+  const entry = inspection.entries.find((candidate) => sameEntryPath(candidate.path, registration.linkPath))
+  // A recorded path that is gone needs no unlink; a real directory is left for git to remove.
   if (!entry || !entry.link) return { available: true, blocked: false, link: null, kept: [] }
   try {
     await tower.deps.store.unlink(registration.linkPath)
   } catch (error) {
-    return {
-      available: true,
-      blocked: true,
-      link: null,
-      kept: [{ name: NODE_MODULES_LINK_NAME, reason: `the recorded node_modules link could not be unlinked: ${String(error?.message ?? error).slice(0, 160)}` }],
-    }
+    return { available: true, blocked: true, link: null, kept: [{ name: NODE_MODULES_LINK_NAME, path: registration.linkPath, reason: `the recorded node_modules link could not be unlinked: ${errorText(error)}` }] }
   }
-  return {
-    available: true,
-    blocked: false,
-    link: { action: 'removed', path: registration.linkPath, target: registration.target },
-    kept: [],
-  }
+  return { available: true, blocked: false, link: { action: 'removed', path: registration.linkPath, target: registration.target }, kept: [] }
 }
 
 /**
- * After `git worktree remove` (which may leave ignored files behind), settle the
- * residual directory without ever recursing: unlink only the recorded link,
- * remove only proved-empty directories, keep everything else and say so.
- * @param {any} tower
- * @param {string} dir
- * @param {{ path: string, nodeModulesLink?: any } | null} worktree
- * @returns {Promise<{ available: boolean, decisions: Array<{ name: string, action: string, reason: string }> }>}
+ * After `git worktree remove`, settle residuals without recursing: unlink only the recorded link
+ * while its target identity is `match` (#345), remove only proved-empty directories, and keep
+ * everything else with a reason. Unknown/uninspectable entries are kept explicitly; an unavailable
+ * inspection never reads as "nothing left behind" (#345/F287-1).
+ * @param {any} tower @param {string} dir @param {{ path: string, nodeModulesLink?: any } | null} worktree
+ * @returns {Promise<{ available: boolean, decisions: Array<{ name: string, path?: string, action: string, reason: string }> }>}
  */
 export async function settleResidualWorktree(tower, dir, worktree) {
   const store = tower.deps.store
-  const entries = await inspectWorktreeTopLevel(tower, dir)
-  if (entries === null) return { available: false, decisions: [] }
+  const inspection = await inspectWorktreeTopLevel(tower, dir)
+  if (!inspection.available) {
+    // A residual shell that is simply gone after git removal has nothing to keep.
+    if (inspection.missing) return { available: true, decisions: [] }
+    const decisions = inspection.entries.length > 0
+      ? inspection.entries.map((entry) => ({ name: entry.name, path: entry.path, action: 'kept', reason: `residual entry could not be inspected: ${entry.unknownReason ?? inspection.reason}; kept in place rather than assumed to be an ordinary file` }))
+      : [{ name: path.basename(path.resolve(dir)) || dir, path: dir, action: 'kept', reason: `residual directory ${dir} could not be inspected: ${inspection.reason}; kept in place rather than reported as clean` }]
+    return { available: false, decisions }
+  }
   const registration = worktree ? registeredNodeModulesLink(worktree) : null
-  /** @type {Array<{ name: string, action: string, reason: string }>} */
+  /** @type {Array<{ name: string, path?: string, action: string, reason: string }>} */
   const decisions = []
-  for (const entry of entries) {
+  for (const entry of inspection.entries) {
+    if (entry.unknown) { decisions.push({ name: entry.name, path: entry.path, action: 'kept', reason: `could not inspect ${entry.path}: ${entry.unknownReason}; kept in place rather than assumed to be an ordinary file or directory` }); continue }
     if (entry.link) {
       if (registration && sameEntryPath(entry.path, registration.linkPath)) {
+        const identity = await linkTargetIdentity(tower.deps?.ownership?.canonicalPath, entry.path, registration.target)
+        if (identity.status !== 'match') { decisions.push({ name: entry.name, path: entry.path, action: 'kept', reason: linkTargetKeepReason(identity, registration.target) }); continue }
         try {
           await store.unlink(entry.path)
-          decisions.push({ name: entry.name, action: 'removed', reason: 'recorded node_modules link; its target was not touched' })
-        } catch (error) {
-          decisions.push({ name: entry.name, action: 'kept', reason: `the recorded link could not be unlinked: ${String(error?.message ?? error).slice(0, 160)}` })
-        }
+          decisions.push({ name: entry.name, path: entry.path, action: 'removed', reason: 'recorded node_modules link; its target was not touched' })
+        } catch (error) { decisions.push({ name: entry.name, path: entry.path, action: 'kept', reason: `the recorded link could not be unlinked: ${errorText(error)}` }) }
       } else {
-        decisions.push({ name: entry.name, action: 'kept', reason: 'unrecorded link or junction; teardown does not delete links it did not create' })
+        decisions.push({ name: entry.name, path: entry.path, action: 'kept', reason: 'unrecorded link or junction; teardown does not delete links it did not create' })
       }
       continue
     }
     if (entry.directory) {
-      if (typeof store.rmdir !== 'function') {
-        decisions.push({ name: entry.name, action: 'kept', reason: 'directory kept: this store cannot remove directories' })
-        continue
-      }
+      if (typeof store.rmdir !== 'function') { decisions.push({ name: entry.name, path: entry.path, action: 'kept', reason: 'directory kept: this store cannot remove directories' }); continue }
       try {
         const children = await store.readdir(entry.path)
-        if (children.length > 0) {
-          decisions.push({ name: entry.name, action: 'kept', reason: 'directory is not empty' })
-          continue
-        }
+        if (children.length > 0) { decisions.push({ name: entry.name, path: entry.path, action: 'kept', reason: 'directory is not empty' }); continue }
         await store.rmdir(entry.path)
-        decisions.push({ name: entry.name, action: 'removed', reason: 'empty directory' })
-      } catch (error) {
-        decisions.push({ name: entry.name, action: 'kept', reason: `directory kept: ${String(error?.message ?? error).slice(0, 160)}` })
-      }
+        decisions.push({ name: entry.name, path: entry.path, action: 'removed', reason: 'empty directory' })
+      } catch (error) { decisions.push({ name: entry.name, path: entry.path, action: 'kept', reason: `directory kept: ${errorText(error)}` }) }
       continue
     }
-    decisions.push({ name: entry.name, action: 'kept', reason: 'file kept; teardown removes only recorded links and empty directories' })
+    decisions.push({ name: entry.name, path: entry.path, action: 'kept', reason: 'file kept; teardown removes only recorded links and empty directories' })
   }
   // Remove the now-empty shell itself, still without touching any content.
   if (typeof store.rmdir === 'function') {

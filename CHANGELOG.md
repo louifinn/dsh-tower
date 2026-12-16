@@ -4,6 +4,69 @@
 
 ## 未发布（Unreleased）
 
+## 2.11.5（2026-12-16）
+
+### 新增
+
+- **待处理的 widen 请求（#251）**：worker 可用 `tower_mission({ id, request: { scope, reason, allowMissingScope? } })`
+  为本 mission 申请更宽范围；已指派的 reviewer 可在 `tower_review` 裁决中附带同一 `request`，请求与评审在同一
+  revision 写入。写入前校验范围形状、非空 `reason`、目录展开与已跟踪文件存在性（`allowMissingScope: true` 时跳过后者），
+  仅拥有路径的 build/artifact mission 可在非终态提出。记录包含 `id`（`wreq-<mission>-<n>`）、`scope`、`reason`、
+  `requestedBy`、`requestedRole`、`requestedAt`、`status:"pending"` 以及可选 `allowMissingScope`，存入 `mission.widenRequests`（每 mission 最多 50 条；
+  裁剪只删除最旧的已裁决记录，待处理记录绝不丢弃，全为待处理时拒绝新请求；`widenRequestSeq` 永不复用）。
+  请求不改变 `scope`、`scopeGeneration`、状态、`deferred` 或 owner，不启动状态迁移；它占一个 revision，追加一条
+  `mission` 活动行，并向 `tower` 收件箱投递一条点名请求 id 的消息。请求待处理期间，worker 再尝试 `scope`、`widen`、
+  `deferred` 或 `resolveWiden` 会被拒绝，错误点名该请求 id。 (#251)
+- **单次调用原子裁决 `resolveWiden`（#251）**：tower 用 `tower_mission({ id, resolveWiden: { requestId, approve, mode?, status?, dryRun? } })`
+  原子批准或拒绝一条请求；仅 tower 可用，只能用于单个 mission，不能与其它更新、`request` 或批量形式合并。
+  `approve:false` 将请求标为 `declined`，记录 `resolvedAt`、`resolvedBy` 与 `outcome:{decision:"declined", scopeChanged:false}`，
+  不改范围、代次、状态或任何邻居，占一个 revision 并向请求者投递一条 `from:"tower"` 的结果消息。
+  `approve:true` 应用请求的路径：完整数组按新增处理并保留现有范围，`{add, remove}` 显式增删；`scopeGeneration` 加一，
+  状态保持不变（planned 仍为 planned、active 仍为 active、completed 仍为 completed，`status:"keepStatus"` 为默认且唯一取值）。
+  默认 `mode:"defer-conflicts"` 在同一 revision 内临时让出所有冲突的 planned/active/blocked 路径所有者并当场恢复，
+  不留下 `deferred` 标志、`deferralsCreated` 或第二次恢复调用；`mode:"refuse"` 在任一冲突时点名全部冲突邻居并拒绝。
+  结果在 `outcome` 报告 `scopeBefore`、`scopeAfter`、`added`、`removed`、`conflicts`、`deferred`、`restored`、`statusBefore`、
+  `statusAfter`、`scopeGenerationBefore`、`scopeGenerationAfter` 等；回复另带 `widen:{mode, deferred, restored, statusKept}`。
+  未带 `allowMissingScope:true` 的审批会重新校验已跟踪文件存在性，失败时点名请求 id、保持请求 pending 且不写状态；
+  带该标志且实际新增了路径的审批只为这些实际新增条目追加一条 `scope.unverified` 活动行，不把删除项或已持有路径误记为未验证新增。
+  `dryRun:true` 执行相同校验并返回计算出的 `outcome` 与顶层 `scope`、`conflicts`、`deferred`、`restored`、`statusKept`、`widen`，
+  不写状态、不升 revision、不投递消息也不写活动。未知请求 id 被拒绝并点名；对已裁决请求重复同一决定幂等返回
+  `{ ok:true, requestId, status, alreadyResolved:true, changed:[], outcome }`，不写状态、不升 revision、不投消息也不写活动；
+  相反的后续决定被拒绝并点名请求 id 与当前状态。批准或拒绝均在同一事务内向请求者投递点名请求 id 的结果消息，
+  使等待中的 worker 在同一回合收到结果。 (#251)
+- **加法式 `scope`、待处理队列摘要与有界 `tower_inbox` 等待（#251）**：tower 直接编辑 `scope` 时除历史完整数组外
+  还接受 `{ add?: string[], remove?: string[] }`；加法形式以当前存储范围为基础，只追加 `add` 中尚未存在的条目、删除 `remove`
+  点名的现有条目，不会丢掉未列出的路径。未知键、空对象、`{add:[],remove:[]}`、同一路径同时出现在两个列表、删除不存在的条目
+  或删除后范围为空均以 `invalid-argument` 拒绝且不写入；`add` 适用相同的目录展开与已跟踪文件校验（`allowMissingScope:true`
+  亦然），planned mission 仍是计划编辑并保持 `planned`，active/completed 则扩展范围。对 widen 请求，完整数组表示批准时要新增的路径
+  （保留当前范围），`{add, remove}` 显式给出增删，存储规范化后的请求形状。`tower_inspect({view:"status"})` 在仪表盘与单 mission
+  回复顶层新增 `pendingWidenRequests:{count, oldestAgeMs}`（无待处理时均为 0），带 `missionId` 的状态详情还返回该 mission 有界的
+  `widenRequests` 历史。`tower_inbox` 新增可选整数 `minWaitMs`（0–60000，默认 0）；大于 0 且调用者没有未读邮件时，
+  调用在不持有状态锁的情况下只读轮询（约每 25ms）直到有新邮件到达或超时，然后返回常规收件箱负载外加 `waitedMs` 与 `timedOut`
+  （收到邮件或未请求等待时为 `false`）。超时不写任何内容；只有实际返回的消息照旧被确认，超时如实报告有界等待。 (#251)
+
+### 变更
+
+- **既有回复的增量字段与不变的外围契约（#251）**：`tower_inbox` 的每次回复（包括 `minWaitMs` 为 0 或不等待的读取）
+  现在都带 `waitedMs` 与 `timedOut`；`tower_inspect({view:"status"})` 的常规与降级回复都带 `pendingWidenRequests`；
+  mission 的完整对象（`fullMission`、`tower_mission` 回复等）新增默认空数组的 `widenRequests`，`tower_mission` 摘要的
+  `changed` 可含 `request`，请求/裁决回复可带 `request`、`requestId`、`outcome`、`widen` 等字段。只新增了输入/输出 schema 字段
+  （tower、worker、reviewer 的输入 schema 字节数随之变化并记录在 `docs/reference/surface-budget.md` 与
+  `scripts/surface-baseline.json`）；注册工具数仍为 23，没有新增工具、配置键、错误码或 blocker code；状态 schema 仍为 v5，
+  `widenRequests` 与 `widenRequestSeq` 是 build/artifact mission 上可选的增量字段（survey 不允许携带），旧状态无需迁移。 (#251)
+
+### 修复
+
+- **记录过的 worktree 依赖链接验证实际目标（#345）**：`spawn.nodeModules:"link"` 记录的 `node_modules` junction 不再仅凭
+  “路径上仍是链接”就被当作 Tower 自己的链接。doctor 的 `worktree-links` 检查现在比较链接解析后的规范目标与记录的
+  `target`（Windows 上大小写折叠）：不一致报告为 `retargeted` 警告并点名 mission、记录路径、记录目标与实际目标；
+  规范路径解析器不可用或解析失败则按 `unverifiable` 失败关闭为警告；既有的 `dangling`、`missing`、`replaced` 与
+  `unrecorded` 读取不变，doctor 从不创建或删除链接。teardown、残留清理与 provision 回滚只有在规范目标仍与记录的
+  `target` 匹配时才解除该记录链接；被改指向其它目标（retargeted）或无法验证身份的记录链接一律保留原处并按未记录链接处理，
+  因此持有它们的 checkout 也会保留并说明原因；`spawn.nodeModules` 默认仍是 `"none"`。顶层目录枚举或 `lstat` 不可用、
+  失败（`ENOENT`/`ENOTDIR` 之外）时 teardown 同样失败关闭：保留 checkout 并点名无法检查的条目或路径，不再假定其中没有链接；
+  残留清理保留未知或不可检查的条目。 (#345)
+
 ## 2.11.4（2026-12-16）
 
 ### 新增

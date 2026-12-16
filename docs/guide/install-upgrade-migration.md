@@ -80,6 +80,67 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
+- **2.11.4 → 2.11.5 — patch release, no migration required**: the state schema stays v5; the config surface is
+  unchanged (63 keys in 18 sections), the registered tool count stays 23, the component surface is unchanged and the
+  blocker registry stays 40 codes, so no config or state edit is needed and a state written before 2.11.5 loads
+  without a migration. The supported host pin remains DSH `0.3.0-rc.2` (and Node.js `>=24.9`); `0.2.2-rc.5` stays
+  an older verified COMPATIBILITY row, not the pin. Restart DSH (or reload/reinstall the plugin) so the host picks up
+  the new tool descriptions and schemas, and refresh the page if you use the UI. All new state fields are additive
+  and optional. Behaviour to know about:
+  - **Pending widen requests and one-call `resolveWiden` (#251).** A worker can ask for a wider fence on its own
+    build or artifact mission with `tower_mission({ id, request: { scope, reason, allowMissingScope? } })`, and the
+    assigned reviewer can attach the same `request` to its `tower_review` verdict so the request lands in the same
+    revision as the verdict. The request is validated before it is written (scope shape, non-empty `reason`,
+    directory expansion and tracked-file presence unless `allowMissingScope:true`) and stored as pending
+    (`wreq-<mission>-<n>`) in the bounded `mission.widenRequests` ledger: at most 50 records per mission, resolved
+    records pruned oldest first, pending records never dropped, and a full pending ledger refuses another request.
+    It changes no scope, generation, status, deferral or owner; it writes one revision and one `mission` activity
+    row and notifies the `tower` inbox naming the request id. While a request is pending, the worker's attempts to
+    use `scope`, `widen`, `deferred` or `resolveWiden` are refused with that request id. The tower resolves it
+    atomically with `tower_mission({ id, resolveWiden: { requestId, approve, mode?, status?, dryRun? } })`
+    (tower-only, single-mission, not combinable with other updates). `approve:false` records `declined` with
+    `resolvedAt`, `resolvedBy` and `outcome:{decision:"declined", scopeChanged:false}` and touches no scope,
+    generation, status or neighbour. `approve:true` applies the requested paths (a full list adds paths and keeps
+    the current scope; `{add, remove}` gives both sides explicitly), increments `scopeGeneration` once and keeps the
+    mission status: planned stays planned, active stays active, completed stays completed (`status:"keepStatus"` is
+    the default and only value). The default `mode:"defer-conflicts"` temporarily yields every conflicting
+    planned/active/blocked path-owning neighbour and restores it in the same revision, leaving no deferral flag,
+    `deferralsCreated` entry or restore call behind; `mode:"refuse"` names every conflict and refuses. Approval
+    re-checks tracked-file presence unless the request carried `allowMissingScope:true`; an approval that relied on
+    that flag appends one `scope.unverified` activity row naming only the paths it actually added. `dryRun:true`
+    runs the same validation and returns the computed `outcome` and top-level fields without writing state, bumping
+    the revision, queuing mail or appending activity. Unknown ids are refused naming the id; repeating the same
+    decision on a resolved request is idempotent (no write, revision bump, message or activity), while a conflicting
+    later decision is refused with the request id and current status. Approval and decline enqueue one result
+    message from `tower` to the requester in the same transaction, so a bounded inbox wait wakes with the outcome.
+  - **Additive scope, pending queue summary and bounded inbox wait (#251).** Direct tower `scope` edits accept the
+    historical full array or `{ add?: string[], remove?: string[] }`. The additive form starts from the stored scope,
+    removes exactly the named existing entries and appends only new `add` entries. Unknown keys, an empty object,
+    `{add:[],remove:[]}`, a path in both lists, removing an absent entry or removing everything is refused with
+    `invalid-argument` and no write. `add` entries get the usual directory expansion and tracked-file check
+    (`allowMissingScope:true` accepts unverified ones); a planned mission stays planned, while an active or
+    completed one widens. On a widen request a full array names paths to add on approval (the current scope is
+    kept), while `{add, remove}` gives both sides explicitly. `tower_inspect({view:"status"})` adds top-level
+    `pendingWidenRequests:{count, oldestAgeMs}` on the dashboard and single-mission replies (both 0 when empty), and
+    status with `missionId` returns the mission's bounded request history in `detail.mission.widenRequests`.
+    `tower_inbox` accepts optional integer `minWaitMs` (0–60000, default 0): when positive and the caller has no
+    unread mail, it polls read-only without holding the state lock (about every 25 ms) until mail arrives or the
+    timeout elapses. Every inbox reply now also carries `waitedMs` and `timedOut` (`timedOut` is `false` when mail
+    arrived or no wait was requested). A timeout writes nothing; only returned messages are acknowledged as before.
+    There are no new tools, config keys, error codes or blocker codes; `widenRequests` and `widenRequestSeq` are
+    optional state-v5 additions on build and artifact missions (surveys do not carry them).
+  - **Recorded worktree dependency links are verified by target (#345).** With `spawn.nodeModules:"link"`, doctor's
+    `worktree-links` check now compares the link's canonical resolved target with the recorded `target` (case-folded
+    on Windows). A mismatch is a `retargeted` warning naming the mission, recorded path, recorded target and actual
+    target; an unavailable resolver or a failed resolution is an `unverifiable` warning (fail closed). The existing
+    `dangling`, `missing`, `replaced` and `unrecorded` readings are unchanged; doctor never creates or removes a
+    link. Teardown, residual settlement and provision rollback unlink a recorded link only while its canonical target
+    still matches the recorded target; retargeted or unverifiable recorded links are kept in place and treated as
+    unrecorded, so a checkout holding one is kept with the reason. Teardown also fails closed when top-level
+    directory enumeration or `lstat` is unavailable or fails (other than `ENOENT`/`ENOTDIR`): it keeps the checkout
+    and names the uninspectable entry or path instead of assuming there is no link, and residual settlement keeps
+    unknown or uninspectable entries. The default stays `"none"`.
+
 - **2.11.3 → 2.11.4 — patch release, no migration required**: the state schema stays v5; the config surface is
   unchanged (63 keys in 18 sections), the registered tool count stays 23 and the blocker registry stays 40 codes, so
   no config or state edit is needed and a state written before 2.11.4 loads without a migration. The supported host

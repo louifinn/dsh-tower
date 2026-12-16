@@ -4,6 +4,9 @@ import { validateState } from '../domain/state.js'
 import { TowerToolError } from '../domain/errors.js'
 import { reviewUnavailable } from '../domain/integration/review.js'
 import { cleanupReviewCheckout } from './reviewCheckout.js'
+import { prepareWidenRequest } from './mission.js'
+import { appendStateMessage } from '../domain/collab/messages.js'
+import { describeRequestedScope, recordWidenRequest, widenRequestTowerMessage } from '../domain/missions/widen.js'
 import {
   assertReviewableMission,
   resolveReviewActor,
@@ -76,6 +79,16 @@ async function prepareReview(tower, input) {
   // #282: finding ids are Tower-assigned per mission, so the pure validator
   // needs the mission id and the rounds already recorded for the closure rule.
   const verdict = normalizeReviewVerdict(input, { missionId: mission.id, reviews: state.reviews })
+  // #251: a reviewer may name a widen need alongside its verdict. The request
+  // is validated here (shape, tracked paths) before the verdict write; the
+  // verdict itself still lands in the same call and the request stays pending.
+  let widenRequest = null
+  if (input.request !== undefined) {
+    if (reviewerRole === 'tower') {
+      fail('tower_review request is for an assigned reviewer; the tower already owns direct scope and resolveWiden')
+    }
+    widenRequest = await prepareWidenRequest(tower, input.request, 'tower_review request')
+  }
 
   await tower.assertWorktree(mission.worktree)
   const tip = await reviewCommitFor(tower, { mission, caller, reviewerRole })
@@ -108,6 +121,7 @@ async function prepareReview(tower, input) {
     round,
     appended: admission.appended,
     breakGlassReason: reviewerRole === 'tower' ? input.breakGlassReason.trim() : undefined,
+    request: widenRequest,
   }
 }
 
@@ -169,6 +183,19 @@ export async function submitReview(tower, input) {
           appended: prepared.appended,
         })
         const applied = applyReviewOutcome({ mission, outcome, now })
+        // #251: record the reviewer-originated request on the mission and
+        // notify the tower in the same state revision as the verdict.
+        let widenRequest = null
+        if (prepared.request !== null) {
+          widenRequest = recordWidenRequest({
+            mission,
+            state,
+            input: prepared.request,
+            actor: { name: prepared.reviewerName, role: prepared.reviewerRole },
+            now,
+          })
+          appendStateMessage(state, widenRequestTowerMessage(mission.id, widenRequest), now)
+        }
         await sweepArchive(tower, state, { now })
         state.revision += 1
         state.updatedAt = now
@@ -181,6 +208,15 @@ export async function submitReview(tower, input) {
           missionId: mission.id,
           text: `round ${prepared.round} ${prepared.reviewerName}: ${prepared.status} / ${prepared.merge} @ ${prepared.tip.slice(0, 12)}`,
         })
+        if (widenRequest !== null) {
+          await tower.appendActivity({
+            at: now,
+            type: 'mission',
+            missionId: mission.id,
+            text: 'widen request ' + widenRequest.id + ' pending by ' + widenRequest.requestedBy + ' (' + widenRequest.requestedRole + '): ' +
+              describeRequestedScope(widenRequest.scope) + '; reason: ' + widenRequest.reason,
+          })
+        }
         tower.emitEvents(applied.events, { revision: state.revision, at: now })
         return {
           review,
@@ -189,6 +225,7 @@ export async function submitReview(tower, input) {
           round: prepared.round,
           appended: prepared.appended,
           reviewerRounds: prepared.reviewerRounds + 1,
+          ...(widenRequest !== null ? { request: widenRequest } : {}),
         }
       })
       // The verdict is recorded, so the reviewer's evidence checkout has served

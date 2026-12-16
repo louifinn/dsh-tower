@@ -56,6 +56,24 @@ export function createMessage(input, seq, now) {
 }
 
 /**
+ * Append one persisted message row to a state draft and advance messageSeq.
+ * Used inside an existing state-lock transaction (widen request/outcome
+ * notifications) so the row and any revision bump land in the same write.
+ * @param {any} state
+ * @param {any} input
+ * @param {number} now
+ * @returns {any}
+ */
+export function appendStateMessage(state, input, now) {
+  if (!Array.isArray(state.messages)) state.messages = []
+  const seq = (state.messageSeq ?? 0) + 1
+  state.messageSeq = seq
+  const message = createMessage(input, seq, now)
+  state.messages.push(message)
+  return message
+}
+
+/**
  * Append delivery results to a message, preserving earlier entries.
  * @param {{ delivery?: unknown[] }} message
  * @param {unknown[]} results

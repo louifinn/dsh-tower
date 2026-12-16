@@ -361,6 +361,85 @@ export interface ResolvedFindingsRecord {
   unknown?: string[]
 }
 
+/** #251: a widen request is pending until the tower approves or declines it. */
+export type WidenRequestStatus = 'pending' | 'approved' | 'declined'
+/** #251: only a worker (tower_mission request) or reviewer (tower_review request) records one. */
+export type WidenRequestRole = 'worker' | 'reviewer'
+/** #251: resolveWiden conflict policy. */
+export type WidenResolveMode = 'defer-conflicts' | 'refuse'
+
+/** #251: additive scope shape accepted alongside a full scope list. */
+export interface AdditiveScope {
+  add?: string[]
+  remove?: string[]
+}
+
+/** #251: requested scope — full path list means paths to add, or an additive patch. */
+export type RequestedWidenScope = string[] | AdditiveScope
+
+/** #251: request payload for tower_mission({request}) and tower_review({request}). */
+export interface WidenRequestPayload {
+  scope: RequestedWidenScope
+  reason: string
+  allowMissingScope?: boolean
+}
+
+/** #251: the atomic decision input for tower_mission({resolveWiden}). */
+export interface ResolveWidenInput {
+  requestId: string
+  approve: boolean
+  mode?: WidenResolveMode
+  status?: 'keepStatus'
+  dryRun?: boolean
+}
+
+/** #251: one conflicting neighbour named in an approval outcome. */
+export interface WidenRequestConflict {
+  id: string
+  status: string
+  kind: MissionKind
+}
+
+/** #251: the stored/dry-run outcome of a resolved request. */
+export interface WidenRequestOutcome {
+  decision: 'approved' | 'declined'
+  mode?: WidenResolveMode
+  scopeChanged?: boolean
+  scopeBefore?: string[]
+  scopeAfter?: string[]
+  added?: string[]
+  removed?: string[]
+  conflicts?: WidenRequestConflict[]
+  deferred?: string[]
+  restored?: string[]
+  statusBefore?: string
+  statusAfter?: string
+  statusKept?: boolean
+  scopeGenerationBefore?: number
+  scopeGenerationAfter?: number
+}
+
+/** #251: one bounded widen-request record persisted on a mission. */
+export interface WidenRequestRecord {
+  id: string
+  scope: RequestedWidenScope
+  reason: string
+  requestedBy: string
+  requestedRole: WidenRequestRole
+  requestedAt: number
+  status: WidenRequestStatus
+  allowMissingScope?: boolean
+  resolvedAt?: number
+  resolvedBy?: string
+  outcome?: WidenRequestOutcome
+}
+
+/** #251: tower_inspect status queue projection (oldestAgeMs is 0 when empty). */
+export interface PendingWidenRequestsSummary {
+  count: number
+  oldestAgeMs: number
+}
+
 export interface MissionBase {
   id: string
   title: string
@@ -387,6 +466,10 @@ export interface MissionBase {
   scopeGeneration?: number
   ownerGeneration?: number
   pauseCause?: string | null
+  /** #251: bounded pending/resolved widen-request history on this mission. */
+  widenRequests?: WidenRequestRecord[]
+  /** #251: last request sequence allocated on this mission; ids are never reused. */
+  widenRequestSeq?: number
   /**
    * #205: tower-only ordering flag for a planned or active mission that owns
    * paths (build or artifact): while true it steps out of the widen overlap
@@ -972,6 +1055,8 @@ export interface MissionSummary {
   pauseCause: string | null
   /** Whether the mission has stepped out of the widen ordering (#205). */
   deferred: boolean
+  /** #251: full mission detail carries the bounded widen-request history. */
+  widenRequests?: WidenRequestRecord[]
   reviewPolicy: ReviewPolicy
   mergedCommit: string | null
   mergedAt: number | null
