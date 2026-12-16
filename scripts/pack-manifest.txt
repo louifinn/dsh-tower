@@ -87,6 +87,12 @@ docs/adr/0013-durable-jobs-and-wakeups.md
 docs/adr/0014-structured-review-findings.md
 docs/adr/0015-child-inbox-note.md
 docs/adr/0016-scoped-tool-exposure.md
+docs/adr/0017-latency-slos-and-perf-gate.md
+docs/adr/0018-autonomous-mission-dag-scheduler.md
+docs/adr/0019-spawn-context-inheritance-and-checkpoints.md
+docs/adr/0020-tower-owned-forge-and-pr-landing.md
+docs/adr/0021-plan-auto-review.md
+docs/adr/0022-tower-section-in-the-native-session-panel.md
 docs/adr/README.md
 docs/agents/domain.md
 docs/agents/issue-tracker.md
