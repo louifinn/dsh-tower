@@ -225,10 +225,14 @@ git 记录在 worktree root **之外** 的检出属于其他工具，不属于 T
 移除。操作者在 Tower 之外回收或接受它。
 
 工作树可能带有已登记的 `node_modules` junction（`spawn.nodeModules:"link"`，#218）。`worktree-links`
-检查把三种状态报告为 `warn`：登记的目标已缺失（`dangling`）、登记的路径已消失或不再是链接
-（`missing`/`replaced`），以及 `<worktree>/node_modules` 处存在未登记的链接。doctor 从不跟随、
-创建或删除链接。teardown 只删除登记过的链接，并保留含未登记链接的检出，因此这条告警能解释检出
-为何被留下；通过时的 detail 为 `no dangling or unrecorded worktree links`。
+检查把以下状态报告为 `warn`：登记的目标已缺失（`dangling`）、登记的路径已消失或不再是链接
+（`missing`/`replaced`）、链接仍存在但其规范化解析后的目标与记录的 `target` 规范化路径不一致
+（`retargeted`；告警会写出 mission、路径、记录的目标与实际目标）、无法验证目标身份（缺少规范化路径
+解析器或解析失败时为 `unverifiable`，按 fail-closed 处理），以及 `<worktree>/node_modules` 处存在
+未登记的链接。doctor 从不跟随、创建或删除链接。teardown 只在现有链接的规范化目标仍与记录目标一致时
+才删除该登记链接；目标不匹配或无法验证的链接会被当作未登记链接保留，绝不会被删除；含未登记链接的
+检出也会保留，因此这条告警能解释检出为何被留下；通过时的 detail 为
+`no dangling or unrecorded worktree links`。
 
 位于 mission 待 provision 路径上的检出会被报告为 in flight，而不会被当作未登记的缺陷：当一个
 尚无 worktree 记录的 mission 仍可能开始 provision（planned、active、paused 或 blocked）时，该检查

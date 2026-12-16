@@ -18,6 +18,8 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
+import { worktreeLinkIssue, worktreeLinksCheck } from '../host/doctor-links.js'
+import { settleResidualWorktree } from '../app/reviewCheckout.js'
 
 const ORIGINAL_DSH_HOME = process.env.DSH_HOME
 
@@ -424,6 +426,207 @@ test('#284 retry: a recorded path now holding a hand-made link to another target
     assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n')
     const state = await tower.load()
     assert.equal(state.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink.target, baseline, 'the old record is not rewritten to adopt the replacement')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345: a recorded link retargeted to a hand-made junction warns in doctor and is kept by teardown', async () => {
+  const { root, repo } = makeRepo()
+  const baseline = seedDependencies(repo)
+  const foreign = seedDependencies(root)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Retargeted recorded link', scope: ['README.md'] }] })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    linkPath = path.join(report.worktree.path, 'node_modules')
+    const tower = await Tower.open(repo)
+    const recorded = (await tower.load()).missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink
+    assert.deepEqual({ target: recorded.target, path: recorded.path }, { target: baseline, path: linkPath })
+
+    // Replace Tower's recorded junction with a hand-made junction to another
+    // existing directory while the record still names the baseline target.
+    unlinkJunction(linkPath)
+    makeJunction(foreign, linkPath)
+    assert.equal(fs.realpathSync.native(linkPath), fs.realpathSync.native(foreign))
+
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const linkCheck = doctor.checks.find((entry) => entry.id === 'worktree-links')
+
+    markMerged(tower, 'M1')
+    const torn = await call(tools, 'tower_teardown', { repoRoot: repo, force: true, full: true })
+    const decision = torn.decisions.find((entry) => entry.missionId === 'M1')
+    const linkStillPresent = fs.existsSync(linkPath) && fs.lstatSync(linkPath).isSymbolicLink()
+    const actual = fs.realpathSync.native(foreign)
+
+    assert.deepEqual(
+      { status: linkCheck.status, kept: linkStillPresent },
+      { status: 'warn', kept: true },
+      'doctor warns about the retargeted link and teardown keeps it instead of unlinking it as recorded',
+    )
+    assert.match(linkCheck.detail, /\bmission M1\b/, 'the warning names the mission')
+    assert.ok(linkCheck.detail.includes(linkPath), 'the warning names the recorded link path')
+    assert.match(linkCheck.detail, /retargeted/)
+    assert.ok(linkCheck.detail.includes(actual), 'the warning names the actual target')
+    assert.deepEqual(torn.removed, [], 'teardown refuses a worktree whose recorded link was retargeted')
+    assert.equal(decision?.action, 'keep')
+    assert.match(String(decision?.reason), /retargeted|unrecorded/)
+    assert.equal(fs.realpathSync.native(linkPath), actual, 'the kept junction still points at its maker target')
+    assert.equal(fs.readFileSync(path.join(foreign, 'sentinel.txt'), 'utf8'), 'keep\n', 'the foreign target survives teardown')
+    assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n', 'the baseline target is untouched')
+    assert.equal(fs.existsSync(report.worktree.path), true, 'the checkout is kept')
+    const after = await tower.load()
+    assert.equal(after.missions.find((entry) => entry.id === 'M1').worktreeRemovedAt, undefined)
+    assert.deepEqual(after.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink, recorded, 'the record is not rewritten')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345: a dangling recorded link is kept by teardown because its identity cannot be proven', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Dangling recorded link teardown', scope: ['README.md'] }] })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    linkPath = path.join(report.worktree.path, 'node_modules')
+    const tower = await Tower.open(repo)
+    fs.rmSync(target, { recursive: true, force: true })
+    markMerged(tower, 'M1')
+    const torn = await call(tools, 'tower_teardown', { repoRoot: repo, force: true, full: true })
+    const decision = torn.decisions.find((entry) => entry.missionId === 'M1')
+    assert.deepEqual(torn.removed, [], 'an unprovable dangling link keeps the checkout so git never recurses through it')
+    assert.equal(decision.action, 'keep')
+    assert.match(String(decision.reason), /could not be verified/)
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the dangling recorded junction is not unlinked')
+    assert.equal(fs.existsSync(report.worktree.path), true, 'the checkout is kept')
+    const after = await tower.load()
+    assert.equal(after.missions.find((entry) => entry.id === 'M1').worktreeRemovedAt, undefined)
+    assert.equal(after.missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink.target, target, 'the record survives')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345: a recorded link path replaced by a real directory still reports replaced and is not unlinked as a link', async () => {
+  const { root, repo } = makeRepo()
+  const target = seedDependencies(repo)
+  writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
+  const { tools } = makeCtx()
+  const worktreeRoot = path.join(root, 'worktrees')
+  let linkPath = null
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo })
+    await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Replaced recorded link', scope: ['README.md'] }] })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    linkPath = path.join(report.worktree.path, 'node_modules')
+    const tower = await Tower.open(repo)
+    unlinkJunction(linkPath)
+    fs.mkdirSync(linkPath)
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), false)
+
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const check = doctor.checks.find((entry) => entry.id === 'worktree-links')
+    assert.equal(check.status, 'warn')
+    assert.match(check.detail, /replaced/)
+    assert.match(check.detail, /\bmission M1\b/)
+    assert.ok(check.detail.includes(linkPath))
+
+    markMerged(tower, 'M1')
+    const torn = await call(tools, 'tower_teardown', { repoRoot: repo, force: true, full: true })
+    const decision = torn.decisions.find((entry) => entry.missionId === 'M1')
+    assert.deepEqual(torn.removed, ['M1'])
+    assert.equal(decision.action, 'removed')
+    assert.equal(decision.nodeModulesLink, undefined, 'a real directory is not unlinked as the recorded dependency link')
+    assert.equal(fs.existsSync(linkPath), false, 'git removes the checkout with the ordinary directory')
+    assert.equal(fs.existsSync(report.worktree.path), false)
+    assert.equal(fs.readFileSync(path.join(target, 'sentinel.txt'), 'utf8'), 'keep\n', 'the recorded target is untouched')
+  } finally {
+    unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#345: residual settlement keeps a retargeted recorded junction and still unlinks an intact one', async () => {
+  const { root, repo } = makeRepo()
+  const baseline = seedDependencies(repo)
+  const foreign = seedDependencies(root)
+  const tower = await Tower.open(repo)
+  const retargetDir = path.join(root, 'residual-retarget')
+  const intactDir = path.join(root, 'residual-intact')
+  fs.mkdirSync(retargetDir)
+  fs.mkdirSync(intactDir)
+  const retargetLink = path.join(retargetDir, 'node_modules')
+  const intactLink = path.join(intactDir, 'node_modules')
+  const record = (linkPath) => ({ target: baseline, path: linkPath, createdAt: 1 })
+  try {
+    makeJunction(foreign, retargetLink)
+    makeJunction(baseline, intactLink)
+    const blocked = await settleResidualWorktree(tower, retargetDir, { path: retargetDir, nodeModulesLink: record(retargetLink) })
+    const keptRow = blocked.decisions.find((entry) => entry.name === 'node_modules')
+    assert.equal(keptRow.action, 'kept')
+    assert.match(keptRow.reason, /retargeted/)
+    assert.equal(fs.lstatSync(retargetLink).isSymbolicLink(), true)
+    assert.equal(fs.realpathSync.native(retargetLink), fs.realpathSync.native(foreign))
+    assert.equal(fs.readFileSync(path.join(foreign, 'sentinel.txt'), 'utf8'), 'keep\n')
+
+    const settled = await settleResidualWorktree(tower, intactDir, { path: intactDir, nodeModulesLink: record(intactLink) })
+    assert.equal(settled.decisions.find((entry) => entry.name === 'node_modules').action, 'removed')
+    assert.equal(fs.existsSync(intactLink), false, 'the intact recorded link is unlinked')
+    assert.equal(fs.existsSync(intactDir), false, 'the emptied residual shell is removed')
+    assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n', 'the target contents survive')
+  } finally {
+    unlinkJunction(retargetLink)
+    unlinkJunction(intactLink)
+    removeTemp(root)
+  }
+})
+
+test('#345: worktreeLinkIssue fails closed without a usable resolver and reports retargeted identity', async () => {
+  const { root, repo } = makeRepo()
+  const baseline = seedDependencies(repo)
+  const tree = path.join(root, 'tree')
+  const foreign = path.join(root, 'foreign')
+  fs.mkdirSync(tree)
+  fs.mkdirSync(foreign)
+  fs.writeFileSync(path.join(foreign, 'sentinel.txt'), 'foreign\n')
+  const linkPath = path.join(tree, 'node_modules')
+  const worktree = { path: tree, nodeModulesLink: { target: baseline, path: linkPath, createdAt: 1 } }
+  const canonicalPath = async (value) => fs.realpathSync.native(value)
+  try {
+    makeJunction(baseline, linkPath)
+    const unavailable = await worktreeLinkIssue('M1', worktree)
+    assert.equal(unavailable.reason, 'unverifiable', 'a missing resolver never passes a recorded link')
+    assert.equal(unavailable.path, linkPath)
+    assert.equal(unavailable.target, baseline)
+    const failed = await worktreeLinkIssue('M1', worktree, async () => { throw new Error('probe unavailable') })
+    assert.equal(failed.reason, 'unverifiable', 'a failed resolution never passes a recorded link')
+    assert.equal(await worktreeLinkIssue('M1', worktree, { canonicalPath }), null, 'an intact recorded link resolves cleanly')
+
+    unlinkJunction(linkPath)
+    makeJunction(foreign, linkPath)
+    const retargeted = await worktreeLinkIssue('M1', worktree, canonicalPath)
+    assert.equal(retargeted.reason, 'retargeted')
+    assert.equal(retargeted.target, baseline)
+    assert.equal(retargeted.actual, fs.realpathSync.native(foreign))
+    const check = worktreeLinksCheck([retargeted])
+    assert.equal(check.status, 'warn')
+    assert.match(check.detail, /\bmission M1\b/)
+    assert.ok(check.detail.includes(linkPath))
+    assert.ok(check.detail.includes(baseline))
+    assert.ok(check.detail.includes(retargeted.actual))
   } finally {
     unlinkJunction(linkPath)
     removeTemp(root)

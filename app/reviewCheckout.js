@@ -20,6 +20,7 @@ import { sandboxPath, worktreePath } from '../domain/integration/provision.js'
 import { shapeFor } from '../domain/shapes/index.js'
 import { removeSandbox } from './sandbox.js'
 import { resolveCheckoutRoot } from './provision.js'
+import { linkTargetIdentity, linkTargetKeepReason } from './spawn.js'
 
 /**
  * @param {string} message
@@ -350,10 +351,9 @@ export async function removeEmptyDirectory(store, dir) {
   }
 }
 
-// #227: a leftover shell can hold the `node_modules` junction `spawn.nodeModules:
-// "link"` creates, and `readdir` counts it as an entry. Such a link may be
-// unlinked when its canonical target proves it points inside the repository or the
-// worktree root; any other entry keeps the shell and is named. No link is followed.
+// #227: a leftover shell can hold a `spawn.nodeModules:"link"` junction. Such a
+// link is unlinked only when its canonical target is inside the repository or the
+// worktree root; any other entry keeps the shell and is named. Never followed.
 const LEFTOVER_LINK_REASON = 'leftover directory holding only dependency links'
 const LEFTOVER_LINK_REMOVED_REASON = `${LEFTOVER_LINK_REASON}; the links were unlinked and their targets were not touched`
 const DIRECTORY_LINK_REMOVAL_UNSUPPORTED = 'the store does not expose link removal'
@@ -370,12 +370,9 @@ function leftoverScanContext(tower, state = null) {
 
 /**
  * #227: decide what one leftover directory is. Empty is removable, and so is a
- * directory whose every entry is a link whose canonical target is strictly
- * inside the repository or the worktree root; `links` then names what may be
- * unlinked. Otherwise `detail` names every blocking entry.
- * @param {any} store
- * @param {string} root worktree root; a link into it is Tower's own tree too
- * @param {string} dir
+ * directory whose every entry is a link resolving strictly inside the repository
+ * or root; otherwise `detail` names every blocking entry.
+ * @param {any} store @param {string} root worktree root @param {string} dir
  * @param {{ repositoryRoot?: string | null, resolveLinkTarget?: ((value: string) => Promise<string>) | null }} [context]
  * @returns {Promise<{ removable: boolean, detail: string, links: Array<{ name: string, path: string, target: string }> }>}
  */
@@ -500,10 +497,9 @@ function sameEntryPath(left, right) {
 
 /**
  * Unlink the recorded `node_modules` link just before the checkout removal, and
- * refuse the removal when any OTHER link/junction sits at the top level: git's
- * recursive delete must never walk through a link Tower cannot prove it owns.
- * @param {any} tower
- * @param {{ path: string, nodeModulesLink?: any }} worktree
+ * refuse the removal when any OTHER link/junction sits at the top level, or when
+ * the recorded path's link (#345) no longer resolves to the recorded target.
+ * @param {any} tower @param {{ path: string, nodeModulesLink?: any }} worktree
  * @returns {Promise<{ available: boolean, blocked: boolean, link: any, kept: Array<{ name: string, reason: string }> }>}
  */
 export async function prepareLinkSafeRemoval(tower, worktree) {
@@ -513,7 +509,12 @@ export async function prepareLinkSafeRemoval(tower, worktree) {
   const kept = []
   for (const entry of entries) {
     if (!entry.link) continue
-    if (registration && sameEntryPath(entry.path, registration.linkPath)) continue
+    if (registration && sameEntryPath(entry.path, registration.linkPath)) {
+      // #345: only the canonical target identity proves this is the recorded link.
+      const identity = await linkTargetIdentity(tower.deps?.ownership?.canonicalPath, entry.path, registration.target)
+      if (identity.status !== 'match') kept.push({ name: entry.name, reason: linkTargetKeepReason(identity, registration.target) })
+      continue
+    }
     kept.push({
       name: entry.name,
       reason: 'unrecorded link or junction kept in place; teardown never follows or deletes a link it did not create',
@@ -528,12 +529,8 @@ export async function prepareLinkSafeRemoval(tower, worktree) {
   try {
     await tower.deps.store.unlink(registration.linkPath)
   } catch (error) {
-    return {
-      available: true,
-      blocked: true,
-      link: null,
-      kept: [{ name: NODE_MODULES_LINK_NAME, reason: `the recorded node_modules link could not be unlinked: ${String(error?.message ?? error).slice(0, 160)}` }],
-    }
+    const reason = `the recorded node_modules link could not be unlinked: ${String(error?.message ?? error).slice(0, 160)}`
+    return { available: true, blocked: true, link: null, kept: [{ name: NODE_MODULES_LINK_NAME, reason }] }
   }
   return {
     available: true,
@@ -544,12 +541,10 @@ export async function prepareLinkSafeRemoval(tower, worktree) {
 }
 
 /**
- * After `git worktree remove` (which may leave ignored files behind), settle the
- * residual directory without ever recursing: unlink only the recorded link,
- * remove only proved-empty directories, keep everything else and say so.
- * @param {any} tower
- * @param {string} dir
- * @param {{ path: string, nodeModulesLink?: any } | null} worktree
+ * After `git worktree remove`, settle residuals without recursing: unlink only
+ * the recorded link while its target identity still matches (#345), remove only
+ * proved-empty directories, and keep everything else with a reason.
+ * @param {any} tower @param {string} dir @param {{ path: string, nodeModulesLink?: any } | null} worktree
  * @returns {Promise<{ available: boolean, decisions: Array<{ name: string, action: string, reason: string }> }>}
  */
 export async function settleResidualWorktree(tower, dir, worktree) {
@@ -562,6 +557,11 @@ export async function settleResidualWorktree(tower, dir, worktree) {
   for (const entry of entries) {
     if (entry.link) {
       if (registration && sameEntryPath(entry.path, registration.linkPath)) {
+        const identity = await linkTargetIdentity(tower.deps?.ownership?.canonicalPath, entry.path, registration.target)
+        if (identity.status !== 'match') {
+          decisions.push({ name: entry.name, action: 'kept', reason: linkTargetKeepReason(identity, registration.target) })
+          continue
+        }
         try {
           await store.unlink(entry.path)
           decisions.push({ name: entry.name, action: 'removed', reason: 'recorded node_modules link; its target was not touched' })

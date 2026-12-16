@@ -4,7 +4,7 @@
 // Run with: node --test tests/provision.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -12,6 +12,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
 import { shortHash } from '../adapters/store.js'
 import { validateState } from '../domain/state.js'
+import { removeProvisionedWorktree } from '../app/provision.js'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -374,6 +375,83 @@ test('pre-existing artifacts are never touched by a failed provision', async () 
     assert.equal(git(repo, ['branch', '--list', 'tower/m1-provision-tx-existing']).includes('tower/m1-provision-tx-existing'), true)
     assert.equal(readState(tower).missions[0].worktree ?? null, null)
   } finally {
+    removeTemp(root)
+  }
+})
+
+// #345: the rollback path must prove the recorded junction still resolves to the
+// recorded target before unlinking it; a hand-made retargeted junction keeps the
+// checkout and the record, while an intact recorded junction is still removed.
+function unlinkTestJunction(linkPath) {
+  if (!linkPath) return
+  try {
+    if (!fs.lstatSync(linkPath).isSymbolicLink()) return
+  } catch {
+    return
+  }
+  if (process.platform === 'win32') {
+    spawnSync('cmd.exe', ['/d', '/c', 'rmdir', linkPath], { encoding: 'utf8', windowsHide: true })
+    return
+  }
+  fs.unlinkSync(linkPath)
+}
+
+test('#345: rollback keeps a retargeted recorded dependency junction, and removes an intact one', async () => {
+  const { root, repo } = seed('dsh-tower-provision-tx-retarget-link-')
+  let linkPath = null
+  try {
+    const tower = await Tower.open(repo)
+    await tower.init({})
+    await tower.plan({ missions: [{ title: 'Provision retargeted link', scope: ['src/**'] }] })
+    const provisioned = await tower.provision({ missionId: 'M1' })
+    const recorded = readState(tower).missions[0].worktree
+    linkPath = path.join(recorded.path, 'node_modules')
+    const baseline = path.join(repo, 'node_modules')
+    const foreign = path.join(root, 'foreign')
+    fs.mkdirSync(baseline)
+    fs.writeFileSync(path.join(baseline, 'sentinel.txt'), 'keep\n')
+    fs.mkdirSync(foreign)
+    fs.writeFileSync(path.join(foreign, 'sentinel.txt'), 'keep\n')
+    fs.symlinkSync(foreign, linkPath, 'junction')
+    const state = readState(tower)
+    state.missions[0].worktree.nodeModulesLink = { target: baseline, path: linkPath, createdAt: Date.now() }
+    state.revision += 1
+    state.updatedAt = Date.now()
+    validateState(state, tower.paths.state)
+    fs.writeFileSync(tower.paths.state, JSON.stringify(state, null, 2) + '\n')
+    const before = readState(tower).missions[0].worktree
+
+    const refused = await removeProvisionedWorktree(tower, {
+      missionId: 'M1',
+      worktree: before,
+      createdAt: before.createdAt,
+      provisioning: 'branch-worktree',
+    })
+    assert.equal(refused.state, 'kept', 'a retargeted recorded junction blocks the rollback')
+    assert.match(String(refused.reason), /retargeted/)
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the retargeted junction is kept, never unlinked')
+    assert.equal(fs.realpathSync.native(linkPath), fs.realpathSync.native(foreign))
+    assert.equal(fs.readFileSync(path.join(foreign, 'sentinel.txt'), 'utf8'), 'keep\n', 'the foreign target survives')
+    assert.equal(fs.existsSync(provisioned.worktree.path), true, 'the checkout is kept')
+    const kept = readState(tower).missions[0].worktree
+    assert.deepEqual(kept.nodeModulesLink, before.nodeModulesLink, 'the record is not deleted on refusal')
+
+    unlinkTestJunction(linkPath)
+    fs.symlinkSync(baseline, linkPath, 'junction')
+    const intact = readState(tower).missions[0].worktree
+    const removed = await removeProvisionedWorktree(tower, {
+      missionId: 'M1',
+      worktree: intact,
+      createdAt: intact.createdAt,
+      provisioning: 'branch-worktree',
+    })
+    assert.equal(removed.state, 'removed', 'an intact recorded junction still rolls back')
+    assert.equal(fs.existsSync(linkPath), false, 'the intact recorded link was unlinked')
+    assert.equal(fs.existsSync(provisioned.worktree.path), false, 'the checkout was removed')
+    assert.equal(fs.readFileSync(path.join(baseline, 'sentinel.txt'), 'utf8'), 'keep\n', 'the target contents survive')
+    assert.equal(readState(tower).missions[0].worktree ?? null, null, 'the rolled-back mission record is cleared')
+  } finally {
+    unlinkTestJunction(linkPath)
     removeTemp(root)
   }
 })

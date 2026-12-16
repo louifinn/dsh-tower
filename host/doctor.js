@@ -556,7 +556,7 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
         // operator should reclaim, so it is counted in both places.
         if ((await git(mission.worktree.path, ['status', '--porcelain'])).trim()) dirtyWorktrees += 1
         if (isTerminalMission(mission) && !liveMissionIds.has(mission.id)) awaitingTeardown += 1
-        const linkIssue = await worktreeLinkIssue(mission.id, mission.worktree)
+        const linkIssue = await worktreeLinkIssue(mission.id, mission.worktree, tower.deps?.ownership?.canonicalPath)
         if (linkIssue) linkIssues.push(linkIssue)
       } catch { missingWorktrees += 1 }
     }

@@ -462,11 +462,16 @@ the unrecorded worktrees or empty shells, and is never removed by Tower. The ope
 accepts it outside Tower.
 
 A worktree may carry a recorded `node_modules` junction (`spawn.nodeModules:"link"`, #218). The
-`worktree-links` check reports three states as a `warn`: the recorded target is missing (`dangling`),
-the recorded path is gone or is no longer a link (`missing`/`replaced`), and an unrecorded link sits
-at `<worktree>/node_modules`. Doctor never follows, creates or removes a link. Teardown unlinks only
-the recorded link and keeps a checkout that holds an unrecorded one, so this warning explains why a
-checkout stayed behind; the pass reading is `no dangling or unrecorded worktree links`.
+`worktree-links` check reports these states as a `warn`: the recorded target is missing (`dangling`),
+the recorded path is gone or is no longer a link (`missing`/`replaced`), the link still exists but
+its canonical resolved target differs from the canonical recorded `target` (`retargeted`; the warning
+names the mission, path, recorded target and actual target), the target identity cannot be verified
+because the canonical-path resolver is unavailable or resolution fails (`unverifiable`, fail closed),
+and an unrecorded link sits at `<worktree>/node_modules`. Doctor never follows, creates or removes a
+link. Teardown unlinks the recorded link only while its canonical target still matches the recorded
+target; a retargeted or unverifiable link is treated as unrecorded and kept, never unlinked, and a
+checkout holding an unrecorded link is kept, so this warning explains why a checkout stayed behind;
+the pass reading is `no dangling or unrecorded worktree links`.
 
 A checkout at the path a mission is expected to provision is reported as in flight, never as an
 unrecorded defect: while a mission with no recorded worktree can still start a provision (planned,
