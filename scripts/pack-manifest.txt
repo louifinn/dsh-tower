@@ -125,6 +125,7 @@ docs/reference/surface-budget.md
 docs/reference/testing.md
 docs/reference/tools.generated.md
 docs/reference/tools.md
+docs/roadmap-2.x.md
 docs/zh/README.md
 docs/zh/faq.md
 docs/zh/guide/hot-reload.md
