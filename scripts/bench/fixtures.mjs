@@ -401,17 +401,23 @@ export async function buildFixture(definition, options = {}) {
     const baseCommit = initSeedRepo(root, repo)
     resetBenchTiming()
     const build = createBenchHarness(benchDeps(), { timing: false })
-    await callRegisteredTool(build.tools, 'tower_init', { repoRoot: repo })
-    const missions = Array.from({ length: shape.missions }, (_, index) => {
-      const number = index + 1
-      return {
-        title: `Bench mission M${number}`,
-        scope: [`src/m${number}/**`],
-        tasks: Array.from({ length: shape.tasksPerMission }, (_unused, taskIndex) => `task ${taskIndex + 1} of M${number}`),
-        allowMissingScope: true,
-      }
-    })
-    await callRegisteredTool(build.tools, 'tower_plan', { repoRoot: repo, missions })
+    try {
+      await callRegisteredTool(build.tools, 'tower_init', { repoRoot: repo })
+      const missions = Array.from({ length: shape.missions }, (_, index) => {
+        const number = index + 1
+        return {
+          title: `Bench mission M${number}`,
+          scope: [`src/m${number}/**`],
+          tasks: Array.from({ length: shape.tasksPerMission }, (_unused, taskIndex) => `task ${taskIndex + 1} of M${number}`),
+          allowMissingScope: true,
+        }
+      })
+      await callRegisteredTool(build.tools, 'tower_plan', { repoRoot: repo, missions })
+    } finally {
+      // The seeding harness registers the same watchdog interval as every other
+      // harness; dispose it so it never ticks against the fixture repository.
+      build.dispose()
+    }
 
     const branchTips = new Map()
     const worktreePaths = new Map()

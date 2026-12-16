@@ -20,6 +20,10 @@ export const TOWER_EXEC = Object.freeze({ agent: Object.freeze({ id: 'tower-benc
  * standalone harness has no live DSH process, so callers may pass a deterministic
  * in-process catalog (createSubagentsCatalog) for the roster view and the
  * doctor's "service mounted" probe; the Tower observation code is unchanged.
+ * Every disposer returned by `ctx.effect` is retained in `disposers` and run
+ * exactly once by the idempotent `dispose()`, so real registrations such as the
+ * watchdog interval in host/tool-capabilities.js cannot keep ticking against a
+ * fixture repository after the harness is done with it.
  * @param {Record<string, any>} deps
  * @param {{ timing?: boolean, subagents?: any }} [options]
  */
@@ -27,10 +31,14 @@ export function createBenchHarness(deps, { timing = false, subagents = null } = 
   __testResetComponentRegistry()
   registerComponent('tower-board')
   const tools = new Map()
+  const disposers = []
+  let disposed = false
   const ctx = {
     effect(fn) {
       const dispose = fn()
-      return typeof dispose === 'function' ? dispose : () => {}
+      if (typeof dispose !== 'function') return () => {}
+      disposers.push(dispose)
+      return dispose
     },
     get(name) {
       return name === 'subagents' ? subagents : undefined
@@ -51,7 +59,26 @@ export function createBenchHarness(deps, { timing = false, subagents = null } = 
   }
   registerTowerTools(ctx, { deps })
   configureTiming({ diagnostics: { timing: timing === true } })
-  return { ctx, tools, registeredTools: [...tools.keys()].sort() }
+  /**
+   * Run every recorded disposer once, in registration order. Repeated calls are
+   * safe no-ops. All disposers run even when one throws; the collected failures
+   * are surfaced afterwards so a timer cannot be skipped by an earlier error.
+   */
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    const errors = []
+    for (const disposer of disposers) {
+      try {
+        disposer()
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) throw new AggregateError(errors, `bench harness: ${errors.length} disposers failed`)
+  }
+  return { ctx, tools, registeredTools: [...tools.keys()].sort(), disposers, dispose }
 }
 
 /**

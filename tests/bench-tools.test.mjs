@@ -47,6 +47,7 @@ import {
 } from '../scripts/bench/fixtures.mjs'
 import { BENCH_CASES, BLOCKING_CASES, NA_INSPECT_VIEWS, NA_TOOLS, runBenchmark } from '../scripts/bench/runner.mjs'
 import { benchDeps, createBenchHarness, resetBenchTiming } from '../scripts/bench/harness.mjs'
+import { observationSummary } from '../host/tool-observers.js'
 import { INSPECT_VIEWS } from '../domain/vocabulary.js'
 import { UsageError } from '../scripts/lib/cli.mjs'
 import { USAGE, parseCli } from '../scripts/bench-tools.mjs'
@@ -116,6 +117,59 @@ test('result flags classify truncated, degraded and budget-exceeded results', ()
   assert.equal(classifyResultFlags({ budgetExceeded: true }).budgetExceeded, true)
   assert.equal(classifyResultFlags({ observation: { partial: false } }).degraded, false)
   assert.equal(classifyResultFlags(null).truncated, false)
+})
+
+test('result flags: the real partial catalog observation envelope marks status/roster degraded', () => {
+  // Calibration against the real producer: observationSummary returns
+  // { unfinished: [{ parent, reason, elapsedMs }], elapsedMs, deadlineMs } (no
+  // `partial` flag). status.js and roster.js attach that object as `observation`
+  // only when it is non-null; the pre-fix classifier checked the absent flag and
+  // reported degraded:false for these real partial observations.
+  const unfinished = [
+    { parent: 'bench-parent-alpha', reason: 'deadline', elapsedMs: 250 },
+    { parent: 'bench-parent-beta', reason: 'timeout', elapsedMs: 251 },
+  ]
+  const partial = observationSummary({ unfinished, elapsedMs: 250, budgetMs: 500 })
+  assert.deepEqual(partial, { unfinished, elapsedMs: 250, deadlineMs: 500 })
+  assert.equal(Object.hasOwn(partial, 'partial'), false, 'the real envelope carries no synthetic partial flag')
+  assert.equal(Object.hasOwn(partial, 'unfinished'), true)
+
+  const statusResult = { view: 'status', missions: [], counts: {}, observation: partial }
+  const rosterResult = { view: 'roster', agents: [], parents: {}, observation: partial }
+  for (const result of [statusResult, rosterResult]) {
+    assert.deepEqual(classifyResultFlags(result), { truncated: false, degraded: true, budgetExceeded: false })
+  }
+  // buildRow aggregates the calibrated flag into the report row.
+  const row = buildRow({
+    fixture: 'small',
+    tool: 'tower_inspect',
+    view: 'status',
+    variant: 'dashboard',
+    samplesMs: [1, 2, 3],
+    flags: [classifyResultFlags(statusResult), classifyResultFlags({ view: 'status' }), classifyResultFlags(statusResult)],
+  })
+  assert.equal(row.flags.degraded, true)
+  assert.equal(row.flagCounts.degraded, 2)
+
+  // Empty or absent unfinished lists are not degraded. The real producer
+  // collapses them to null, so the envelope is omitted from the result.
+  assert.equal(observationSummary({ unfinished: [], elapsedMs: 250, budgetMs: 500 }), null)
+  assert.equal(observationSummary({ elapsedMs: 250, budgetMs: 500 }), null)
+  assert.equal(classifyResultFlags({ view: 'status', missions: [] }).degraded, false)
+  assert.equal(classifyResultFlags({ view: 'roster', agents: [], observation: null }).degraded, false)
+  assert.equal(classifyResultFlags({ observation: { unfinished: [], elapsedMs: 250, deadlineMs: 500 } }).degraded, false)
+  assert.equal(classifyResultFlags({ observation: { elapsedMs: 250, deadlineMs: 500 } }).degraded, false)
+  assert.equal(classifyResultFlags({ observation: { unfinished: null, elapsedMs: 250, deadlineMs: 500 } }).degraded, false)
+  assert.equal(classifyResultFlags({ observation: { unfinished: 'deadline' } }).degraded, false)
+  assert.equal(classifyResultFlags({ observation: { partial: false } }).degraded, false)
+
+  // Existing degradation signals keep working, alone and alongside the real envelope.
+  assert.equal(classifyResultFlags({ stateError: '[tower:state-corrupt] bad state' }).degraded, true)
+  assert.equal(classifyResultFlags({ degraded: true }).degraded, true)
+  assert.equal(classifyResultFlags({ degraded: true, observation: partial }).degraded, true)
+  assert.equal(classifyResultFlags({ stateError: 'corrupt', observation: { unfinished: [] } }).degraded, true)
+  // The partial observation is degradation, not a preflight budget verdict.
+  assert.equal(classifyResultFlags(rosterResult).budgetExceeded, false)
 })
 
 test('buildRow keeps measured samples and aggregates any-result flags with counts', () => {
@@ -348,7 +402,12 @@ test('slow-disk shim wraps the StorePort seam, measures its wait on a fake clock
 test('coverage: every registered tool and every registered tower_inspect view is accounted for', () => {
   assert.equal(REGISTERED_TOOLS.length, 23)
   const harness = createBenchHarness(benchDeps(), { timing: false })
-  const live = [...new Set([...harness.registeredTools, 'tower_mode'])].sort()
+  let live
+  try {
+    live = [...new Set([...harness.registeredTools, 'tower_mode'])].sort()
+  } finally {
+    harness.dispose()
+  }
   assert.deepEqual(live, REGISTERED_TOOLS, 'the shipped surface oracle and the harness registration agree')
 
   const rows = BENCH_CASES.map((benchCase) => ({ fixture: 'small', tool: benchCase.tool, view: benchCase.view, variant: benchCase.variant }))
@@ -403,6 +462,130 @@ test('coverage: every registered tool and every registered tower_inspect view is
     rows: [...rows, { fixture: 'small', tool: 'tower_wait', view: null, variant: 'completed-mission' }],
   })
   assert.ok(waitInSlo.includes('tool tower_wait is both measured in the call SLO and reported as blocking-separate'))
+})
+
+test('harness: ctx.effect disposers are retained and run exactly once by idempotent dispose', () => {
+  const harness = createBenchHarness(benchDeps(), { timing: false })
+  try {
+    // registerTowerTools installs the real watchdog interval through ctx.effect;
+    // its clearInterval disposer must be retained, not discarded.
+    assert.ok(harness.disposers.length >= 1, 'the real watchdog ctx.effect disposer is recorded')
+    const recordedBefore = harness.disposers.length
+
+    let cleared = 0
+    const returned = harness.ctx.effect(() => () => {
+      cleared += 1
+    })
+    assert.equal(typeof returned, 'function')
+    assert.equal(harness.disposers.length, recordedBefore + 1)
+    assert.equal(harness.disposers.at(-1), returned, 'the effect disposer itself is retained')
+    assert.equal(cleared, 0, 'registering an effect does not run its disposer')
+
+    // A non-function effect return is not recorded and hands back a safe no-op.
+    const noop = harness.ctx.effect(() => 41)
+    assert.equal(typeof noop, 'function')
+    assert.equal(harness.disposers.length, recordedBefore + 1)
+    assert.doesNotThrow(() => noop())
+    assert.equal(cleared, 0)
+
+    harness.dispose()
+    assert.equal(cleared, 1, 'dispose invokes the recorded disposer exactly once')
+
+    // Repeated dispose is safe/non-throwing and never reruns a disposer.
+    assert.doesNotThrow(() => harness.dispose())
+    assert.doesNotThrow(() => harness.dispose())
+    assert.equal(cleared, 1)
+  } finally {
+    harness.dispose()
+  }
+})
+
+test('harness: dispose cancels the real watchdog interval registered at registration', () => {
+  const realClearInterval = globalThis.clearInterval
+  const realSetInterval = globalThis.setInterval
+  const created = []
+  const cleared = []
+  globalThis.setInterval = (...args) => {
+    const handle = realSetInterval(...args)
+    created.push(handle)
+    return handle
+  }
+  globalThis.clearInterval = (handle) => {
+    cleared.push(handle)
+    return realClearInterval(handle)
+  }
+  let harness
+  try {
+    harness = createBenchHarness(benchDeps(), { timing: false })
+    assert.equal(created.length, 1, 'tower registration created exactly one watchdog interval')
+    assert.equal(cleared.length, 0)
+    harness.dispose()
+    assert.deepEqual(cleared, created, 'dispose clears the real watchdog interval exactly once')
+    harness.dispose()
+    assert.equal(cleared.length, 1, 'repeated dispose does not clear it again')
+  } finally {
+    globalThis.setInterval = realSetInterval
+    globalThis.clearInterval = realClearInterval
+    if (harness) harness.dispose()
+    for (const handle of created) realClearInterval(handle)
+  }
+})
+
+test('runner: disposes each fixture harness after normal measurement and still cleans the fixture', async () => {
+  const seen = []
+  const disposedEffects = []
+  const started = []
+  const { failures } = await runBenchmark({
+    fixtures: ['small'],
+    repetitions: 1,
+    warmup: 0,
+    onHarnessCreated: (harness, { fixture }) => {
+      started.push({ harness, fixture })
+      // Simulate an additional interval-like effect owned by the fixture run:
+      // only the runner calling harness.dispose() can invoke this disposer.
+      harness.ctx.effect(() => () => {
+        disposedEffects.push(fixture.id)
+      })
+      seen.push(harness)
+    },
+  })
+  assert.deepEqual(failures, [])
+  assert.equal(started.length, 1)
+  assert.equal(seen.length, 1)
+  assert.ok(seen[0].disposers.length >= 2, 'watchdog disposer plus the injected effect disposer are recorded')
+  assert.deepEqual(disposedEffects, ['small'], 'runner disposed the harness after measuring the fixture')
+  assert.equal(fs.existsSync(started[0].fixture.root), false, 'temporary fixture was removed')
+  // Disposal is idempotent for the runner's normal return path too.
+  assert.doesNotThrow(() => seen[0].dispose())
+  assert.deepEqual(disposedEffects, ['small'])
+})
+
+test('runner: disposes the harness when a fixture throws after harness creation and still cleans the fixture', async () => {
+  const seen = []
+  const disposedEffects = []
+  await assert.rejects(
+    runBenchmark({
+      fixtures: ['small'],
+      repetitions: 1,
+      warmup: 0,
+      onHarnessCreated: (harness, { fixture }) => {
+        seen.push({ harness, fixture })
+        harness.ctx.effect(() => () => {
+          disposedEffects.push(fixture.id)
+        })
+        throw new Error('injected failure after harness creation')
+      },
+    }),
+    /injected failure after harness creation/,
+  )
+  assert.equal(seen.length, 1)
+  assert.ok(seen[0].harness.disposers.length >= 2)
+  assert.deepEqual(disposedEffects, ['small'], 'error path still disposed the harness')
+  assert.equal(fs.existsSync(seen[0].fixture.root), false, 'error path still removed the temporary fixture')
+  assert.doesNotThrow(() => seen[0].harness.dispose())
+  assert.deepEqual(disposedEffects, ['small'])
+  // Nothing keeps the timing switch or an uncancelled interval alive after the throw.
+  resetBenchTiming()
 })
 
 function syntheticFixture(id) {
@@ -727,6 +910,7 @@ test('packaging: the harness is developer-only, outside npm test/check and the s
 test('fixtures: the small fixture builds a deterministic local repository matching its declared sizes', async () => {
   const definition = fixtureDefinition('small')
   const fixture = await buildFixture(definition)
+  let harness = null
   try {
     const shape = shapeForFixture(definition)
     const actual = fixture.actual
@@ -746,7 +930,7 @@ test('fixtures: the small fixture builds a deterministic local repository matchi
     assert.equal(actual.baseCommit, 'b80161c8d5836f43edce19df962f93b8fdec6c40')
     assert.match(actual.diffBranchTip, /^[0-9a-f]{40}$/)
     // The real handler can load and project the patched state.
-    const harness = createBenchHarness(benchDeps(), { timing: false })
+    harness = createBenchHarness(benchDeps(), { timing: false })
     resetBenchTiming()
     const status = await harness.tools.get('tower_inspect').execute({ repoRoot: fixture.repo, view: 'status' }, { agent: { id: 'tower-bench' } })
     assert.equal(status.stateError, undefined)
@@ -760,6 +944,7 @@ test('fixtures: the small fixture builds a deterministic local repository matchi
     const tool = harness.tools.get('tower_inspect')
     assert.deepEqual(validateJsonSchema(tool.output.schema, status), [])
   } finally {
+    harness?.dispose()
     removeFixture(fixture)
   }
 })

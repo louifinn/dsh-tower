@@ -23,7 +23,10 @@ function clone(value) {
  * Classify one real tool result's degradation signals.
  *  - truncated: a capped payload (diff `truncated`, receipt `testsTruncated`).
  *  - degraded: a degraded fallback result (status `stateError`, explicit
- *    `degraded`, or a partial catalog observation).
+ *    `degraded`, or a partial catalog observation). The real status/roster
+ *    partial envelope produced by `observationSummary` is
+ *    `{ unfinished: [...], elapsedMs, deadlineMs }` (no `partial` flag), so a
+ *    non-empty `observation.unfinished` array marks the result degraded.
  *  - budgetExceeded: preflight answered `status:"partial"` / `partial:true` at
  *    its own budget, or an explicit `budgetExceeded`.
  * @param {any} result
@@ -32,10 +35,12 @@ function clone(value) {
 export function classifyResultFlags(result) {
   const value = result && typeof result === 'object' ? result : {}
   const truncated = value.truncated === true || value.patchTruncated === true || value.testsTruncated === true
+  const unfinished = value.observation?.unfinished
   const degraded =
     value.degraded === true ||
     typeof value.stateError === 'string' ||
-    value.observation?.partial === true
+    value.observation?.partial === true ||
+    (Array.isArray(unfinished) && unfinished.length > 0)
   const budgetExceeded =
     value.budgetExceeded === true ||
     value.budget_exceeded === true ||

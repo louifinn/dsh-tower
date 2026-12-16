@@ -241,7 +241,11 @@ function normalizeOptions(options = {}) {
     throw new TypeError(`slowDiskDelayMs must be a finite non-negative number (got ${JSON.stringify(slowDiskDelayMs)})`)
   }
   const selfCheckProbes = positiveInteger(options.selfCheckProbes ?? SELF_CHECK_PROBES, 'selfCheckProbes')
-  return { fixtures, repetitions, warmup, slowDiskDelayMs, selfCheckProbes }
+  const onHarnessCreated = options.onHarnessCreated
+  if (onHarnessCreated !== undefined && typeof onHarnessCreated !== 'function') {
+    throw new TypeError('onHarnessCreated must be a function when provided')
+  }
+  return { fixtures, repetitions, warmup, slowDiskDelayMs, selfCheckProbes, onHarnessCreated }
 }
 
 async function measureCase(harness, benchCase, fixture, repetitions, warmup) {
@@ -284,7 +288,10 @@ async function measureCase(harness, benchCase, fixture, repetitions, warmup) {
  *   slowDiskDelayMs?: number,
  *   selfCheckProbes?: number,
  *   source?: { commit: string | null, dirty?: boolean | null },
- * }} [options]
+ *   onHarnessCreated?: (harness: any, context: { fixture: any, definition: any }) => void,
+ * }} [options] `onHarnessCreated` is an optional observation seam for tests; it
+ *   runs after the per-fixture harness is registered and before any probe or
+ *   measured call, so a throwing hook exercises the disposal error path.
  */
 export async function runBenchmark(options = {}) {
   const settings = normalizeOptions(options)
@@ -304,52 +311,69 @@ export async function runBenchmark(options = {}) {
       fixtureReports.push({ id: fixture.id, shape: fixture.shape, actual: fixture.actual })
       resetBenchTiming()
       const subagents = createSubagentsCatalog(fixture.rosterCatalog)
-      let harness
-      if (definition.injected) {
-        // Wrap the real StorePort with the explicit slow-I/O delay and register
-        // the real Tower tools against that dependency set.
-        const slow = createSlowDiskStore(createStorePort(), { delayMs: settings.slowDiskDelayMs })
-        const injectedDeps = benchDeps({ store: slow.store })
-        harness = createBenchHarness(injectedDeps, { timing: true, subagents })
+      let harness = null
+      try {
+        let slow = null
+        if (definition.injected) {
+          // Wrap the real StorePort with the explicit slow-I/O delay and register
+          // the real Tower tools against that dependency set.
+          slow = createSlowDiskStore(createStorePort(), { delayMs: settings.slowDiskDelayMs })
+          harness = createBenchHarness(benchDeps({ store: slow.store }), { timing: true, subagents })
+        } else {
+          harness = createBenchHarness(benchDeps(), { timing: true, subagents })
+        }
         if (!registeredTools) registeredTools = [...harness.registeredTools]
-        const injectedSamples = []
-        for (let index = 0; index < settings.selfCheckProbes; index += 1) {
-          const hitsBefore = slow.counter.hits
-          const delayedBefore = slow.counter.delayedMs
-          const result = await callRegisteredTool(
-            harness.tools,
-            SLOW_DISK_REFERENCE_CASE.tool,
-            SLOW_DISK_REFERENCE_CASE.args(fixture),
+        if (settings.onHarnessCreated) settings.onHarnessCreated(harness, { fixture, definition })
+        if (definition.injected) {
+          const injectedSamples = []
+          for (let index = 0; index < settings.selfCheckProbes; index += 1) {
+            const hitsBefore = slow.counter.hits
+            const delayedBefore = slow.counter.delayedMs
+            const result = await callRegisteredTool(
+              harness.tools,
+              SLOW_DISK_REFERENCE_CASE.tool,
+              SLOW_DISK_REFERENCE_CASE.args(fixture),
+            )
+            const envelope = readEnvelope(result, `${fixture.id} slow-disk self-check probe ${index + 1}`)
+            injectedSamples.push({
+              durationMs: envelope.durationMs,
+              hits: slow.counter.hits - hitsBefore,
+              delayedMs: slow.counter.delayedMs - delayedBefore,
+            })
+          }
+          slowDisk = {
+            fixture: fixture.id,
+            seam: SLOW_DISK_SEAM,
+            ...evaluateSlowDiskInjection({
+              delayMs: settings.slowDiskDelayMs,
+              injected: injectedSamples,
+            }),
+          }
+          if (!slowDisk.ok) failures.push(`slow-disk injection self-check failed: ${slowDisk.reason}`)
+        }
+        for (const benchCase of BENCH_CASES) {
+          rows.push(
+            await measureCase(harness, benchCase, fixture, settings.repetitions, settings.warmup),
           )
-          const envelope = readEnvelope(result, `${fixture.id} slow-disk self-check probe ${index + 1}`)
-          injectedSamples.push({
-            durationMs: envelope.durationMs,
-            hits: slow.counter.hits - hitsBefore,
-            delayedMs: slow.counter.delayedMs - delayedBefore,
-          })
         }
-        slowDisk = {
-          fixture: fixture.id,
-          seam: SLOW_DISK_SEAM,
-          ...evaluateSlowDiskInjection({
-            delayMs: settings.slowDiskDelayMs,
-            injected: injectedSamples,
-          }),
+        for (const blockingCase of BLOCKING_CASES) {
+          blockingRows.push(
+            await measureCase(harness, blockingCase, fixture, settings.repetitions, settings.warmup),
+          )
         }
-        if (!slowDisk.ok) failures.push(`slow-disk injection self-check failed: ${slowDisk.reason}`)
-      } else {
-        harness = createBenchHarness(benchDeps(), { timing: true, subagents })
-        if (!registeredTools) registeredTools = [...harness.registeredTools]
-      }
-      for (const benchCase of BENCH_CASES) {
-        rows.push(
-          await measureCase(harness, benchCase, fixture, settings.repetitions, settings.warmup),
-        )
-      }
-      for (const blockingCase of BLOCKING_CASES) {
-        blockingRows.push(
-          await measureCase(harness, blockingCase, fixture, settings.repetitions, settings.warmup),
-        )
+      } finally {
+        // Dispose this fixture's harness before moving on (or unwinding): the
+        // real watchdog interval registered through ctx.effect must not keep
+        // ticking against the fixture repo or the slow-disk shim while another
+        // fixture is measured. A disposal failure is recorded rather than
+        // thrown so it cannot mask an original error or skip fixture cleanup.
+        if (harness) {
+          try {
+            harness.dispose()
+          } catch (error) {
+            failures.push(`could not dispose benchmark harness for fixture ${fixture.id}: ${error?.message ?? error}`)
+          }
+        }
       }
     }
   } finally {
