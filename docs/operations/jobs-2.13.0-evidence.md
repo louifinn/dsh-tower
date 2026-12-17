@@ -204,7 +204,8 @@ one new persisted discovery receipt at the tip, `ok:true`, command exit 0 and on
 tool duration p50/p95/max is **174798 / 175201 / 175256 ms**; receipt command duration
 p50/p95/max is **127141 / 127679 / 156574 ms** (the 156574 ms command is a real outlier kept in
 the p99/max; it does not drive p95). The command receipt alone has p95 127679 ms > 120,000 ms.
-The whole completion call is 2x-3x the baseline because it also performs admission/completion
+The slow completion tool duration is about 22× the N=5 fast baseline (p50 174,798 / 7,909 ≈
+22.1×; p95 175,201 / 7,965 ≈ 22.0×) because it also performs admission/completion
 preparation, discovery setup, receipt write and completion state transition, amplified by all
 20 calls finishing together on the shared host. Against declared 1,980,000 ms the largest call
 is 8.85%, and no call is near that declared deadline. **Effective-budget caveat:** these calls
@@ -229,7 +230,8 @@ Git-mutex waits in the primary merge sample, high-resolution port observer and p
 (Production rows are ordered by append time, not mission id; the observer and telemetry agree
 on the wait after clock rounding.) Fifteen isolated slow-hook merges each had their
 own repository mutex, yet under simultaneous launch observed waits ranged 6.031–2642.857 ms
-(median 46.945 ms; see raw appendix) and production `waitedMs` rounded to 6–2643 ms. They are
+(nearest-rank median 47.725 ms, rank 8 of 15; the integer production row rounds to 48 ms; see
+raw appendix) and production `waitedMs` rounded to 6–2643 ms. They are
 real lock-acquire overhead, but none approaches 60 s.
 
 - Gate count for **wait >60,000 ms**: **4 / 20 = 20%** by both observer and production telemetry.
