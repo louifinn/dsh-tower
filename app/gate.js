@@ -252,11 +252,10 @@ export async function evaluateGate(tower, input) {
       testsComponent,
     })) push(blocker.code, blocker.detail)
 
-    // #349: the checkout branch was just validated from HEAD when the Tower
-    // opened; only a detached/uncached checkout needs another Git probe.
-    const checkoutBranch = typeof tower.branch === 'string' && tower.branch.length > 0
-      ? tower.branch
-      : await tower.deps.vcs.currentBranch(tower.root)
+    // #349: the shipped vcs adapter reads HEAD fresh from the git dir without a
+    // Git process (falling back to the probe for detached/unusual checkouts);
+    // non-default/scripted ports keep their own currentBranch contract.
+    const checkoutBranch = await tower.deps.vcs.currentBranch(tower.root)
     const wrongBranch = baseWrongBranchBlocker({ checkoutBranch, base: state.base })
     if (wrongBranch) push(wrongBranch.code, wrongBranch.detail)
 

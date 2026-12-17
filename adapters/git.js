@@ -36,7 +36,7 @@ import { TowerToolError } from '../domain/errors.js'
 import { execFile } from './vcs-git.js'
 import { killProcessTree } from './process-tree.js'
 import { callContext } from './call-context.js'
-import { forgetRepoResolution, lookupRepoResolution, rememberRepoResolution } from './repo-cache.js'
+import { forgetRepoResolution, inspectRepoFactsByFs, lookupRepoResolution, rememberRepoResolution } from './repo-cache.js'
 import { lookupWorktreeList, rememberWorktreeList } from './worktree-cache.js'
 import { lookupWorktreeChanges, rememberWorktreeChanges, worktreeChangeStamp } from './worktree-change-cache.js'
 import { lookupRangeFact, rangeFactKey, rangeUsesCommitIds, rememberRangeEntries, rememberRangeFact } from './range-cache.js'
@@ -617,6 +617,11 @@ export async function branchExists(cwd, branch) {
 
 /** @param {string} cwd @returns {Promise<string | null>} */
 export async function currentBranch(cwd) {
+  // #349: HEAD is a file in the git dir. Reading it fresh each call is both
+  // faster than a Git process and live after an in-session symbolic-ref switch;
+  // detached or unusual layouts keep the Git probe below.
+  const facts = inspectRepoFactsByFs(cwd)
+  if (facts !== null) return facts.branch
   const out = await tryGit(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'])
   return out && out.trim() ? out.trim() : null
 }
