@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto'
 import { isTowerRole } from './vocabulary.js'
 import { GitError, classifyError } from './errors.js'
+import { NO_TESTS_RAN_REASON } from './evidence.js'
 
 /** Job kinds admitted by the durable ledger (ADR 0013). */
 export const JOB_KINDS = Object.freeze(['merge', 'verify', 'test', 'complete'])
@@ -190,6 +191,180 @@ export function jobOutcomeForResult(kind, missionId, result) {
     return { status: 'failed', error: boundJobError({ code, message, details: { blockers } }) }
   }
   return { status: 'failed', error: boundJobError({ code: 'tool-internal', message: `${kind} job for ${missionId} did not report ok:true` }) }
+}
+
+/**
+ * Build one non-passing verification job outcome from the same result the
+ * synchronous pipeline returns. A failed, timed-out, errored, unavailable,
+ * inconclusive, non-red or otherwise non-passed check never completes the job
+ * with ok:true: every non-passed check maps to the catalogued `tests-failed`
+ * outcome, whose message and compact details name each check, its status and
+ * its recorded runId. The full receipts stay in mission.testRuns.
+ * @param {string} missionId
+ * @param {any[]} checks
+ * @returns {{ status: 'failed', error: Record<string, any> }}
+ */
+function verifyFailureOutcome(missionId, checks) {
+  const bad = checks.filter((entry) => entry.status !== 'passed')
+  const described = bad.map((entry) => `${String(entry.check ?? entry.kind ?? 'check')}: ${String(entry.status ?? 'unknown')}`).join('; ')
+  const details = {
+    checks: bad.map((entry) => ({
+      check: typeof entry.check === 'string' ? entry.check : String(entry.check ?? ''),
+      kind: typeof entry.kind === 'string' ? entry.kind : '',
+      status: typeof entry.status === 'string' ? entry.status : 'unknown',
+      ...(typeof entry.runId === 'string' ? { runId: entry.runId } : {}),
+      ...(typeof entry.summary === 'string' ? { summary: entry.summary } : {}),
+    })),
+  }
+  return {
+    status: 'failed',
+    error: boundJobError({
+      code: 'tests-failed',
+      message: `tower_verify for ${missionId} did not pass every check: ${described || 'the result reported no passed checks'}`,
+      details,
+    }),
+  }
+}
+
+/**
+ * Turn a `tower_verify` result (whitelisted checks already run and every
+ * receipt recorded) into a durable job outcome (#260). All checks passed means
+ * `completed` with ok:true, a bounded summary and the recorded runIds; any
+ * non-passed check means `failed` with the catalogued `tests-failed` code. A
+ * cancelled marker or a result reporting no checks fails closed.
+ * @param {string} missionId
+ * @param {unknown} result
+ * @returns {{ status: 'completed', result: Record<string, any> } | { status: 'failed' | 'cancelled', error: Record<string, any> }}
+ */
+export function jobOutcomeForVerifyResult(missionId, result) {
+  if (!isPlainObject(result)) {
+    return { status: 'failed', error: boundJobError({ code: 'tool-internal', message: `job verify returned a non-object result for ${missionId}` }) }
+  }
+  if (result.cancelled === true) return jobOutcomeForResult('verify', missionId, result)
+  const rawChecks = Array.isArray(result.checks) ? result.checks : []
+  const checks = rawChecks.filter(isPlainObject)
+  const allPassed = result.ok === true && rawChecks.length > 0 && checks.length === rawChecks.length && checks.every((entry) => entry.status === 'passed')
+  if (!allPassed) return verifyFailureOutcome(missionId, checks)
+  const runIds = checks.map((entry) => entry.runId).filter((entry) => typeof entry === 'string' && entry.length > 0)
+  const summary = `verified ${missionId}: ${checks.length}/${checks.length} checks passed`
+  const data = {
+    missionId,
+    ...(typeof result.by === 'string' ? { by: result.by } : {}),
+    ...(typeof result.role === 'string' ? { role: result.role } : {}),
+    checks: checks.map((entry) => ({
+      check: entry.check,
+      kind: entry.kind,
+      status: entry.status,
+      ...(typeof entry.runId === 'string' ? { runId: entry.runId } : {}),
+    })),
+  }
+  return {
+    status: 'completed',
+    result: boundJobResult({ ok: true, summary, ...(runIds.length > 0 ? { runIds } : {}), data }),
+  }
+}
+
+/**
+ * Map the concrete `tower_test` result of `runMissionDiscovery` to a job
+ * outcome (#260). A configured, conclusive passing discovery completes with
+ * ok:true, the recorded receipt id in runIds and compact counts; a command
+ * that timed out maps to `tests-timeout`; every other failed, unconfigured or
+ * zero-tests/inconclusive result maps to `tests-failed` with bounded diagnostics.
+ * A zero-test run can therefore never settle as a pass.
+ * @param {string} missionId
+ * @param {unknown} result
+ * @returns {{ status: 'completed', result: Record<string, any> } | { status: 'failed' | 'cancelled', error: Record<string, any> }}
+ */
+export function jobOutcomeForTestResult(missionId, result) {
+  if (!isPlainObject(result)) {
+    return { status: 'failed', error: boundJobError({ code: 'tool-internal', message: `job test returned a non-object result for ${missionId}` }) }
+  }
+  if (result.cancelled === true) return jobOutcomeForResult('test', missionId, result)
+  const receipt = isPlainObject(result.receipt) ? result.receipt : null
+  const conclusivePass = result.ok === true && result.configured === true && result.inconclusive !== true && receipt?.ok === true && receipt?.inconclusive !== true
+  if (conclusivePass) {
+    const testsCount = Array.isArray(result.tests) ? result.tests.length : Array.isArray(receipt?.tests) ? receipt.tests.length : Number.isInteger(receipt?.count) ? receipt.count : 0
+    const receiptId = typeof receipt?.id === 'string' && receipt.id.length > 0 ? receipt.id : null
+    const summary = `test discovery passed for ${missionId}: ${testsCount} test(s)${receiptId ? `, receipt ${receiptId}` : ''}`
+    const data = {
+      configured: true,
+      treeTip: result.treeTip ?? receipt?.treeTip ?? null,
+      testsCount,
+      ...(receiptId ? { receiptId } : {}),
+    }
+    return {
+      status: 'completed',
+      result: boundJobResult({ ok: true, summary, ...(receiptId ? { runIds: [receiptId] } : {}), data }),
+    }
+  }
+  const commands = Array.isArray(result.commands) ? result.commands.filter(isPlainObject) : []
+  const receiptCommands = receipt && Array.isArray(receipt.commands) ? receipt.commands.filter(isPlainObject) : []
+  const timedOut = [...commands, ...receiptCommands].some((entry) => typeof entry.error === 'string' && /timed out after \d+ms/i.test(entry.error)) || /timed out after \d+ms/i.test(typeof result.error === 'string' ? result.error : '')
+  const inconclusive = result.inconclusive === true || receipt?.inconclusive === true
+  const rawError = typeof result.error === 'string' && result.error.length > 0
+    ? result.error
+    : typeof receipt?.error === 'string' && receipt.error.length > 0
+      ? receipt.error
+      : inconclusive
+        ? String(result.reason ?? receipt?.reason ?? 'no tests ran')
+        : result.configured === false
+          ? 'test discovery is not available at execution time'
+          : 'test discovery did not report a passing receipt'
+  const code = timedOut ? 'tests-timeout' : 'tests-failed'
+  const details = {
+    configured: result.configured === true,
+    ...(inconclusive ? { inconclusive: true, reason: String(result.reason ?? receipt?.reason ?? NO_TESTS_RAN_REASON) } : {}),
+    ...(receipt ? { receiptId: receipt.id ?? null } : {}),
+    commands: (commands.length > 0 ? commands : receiptCommands).map((entry) => ({
+      id: entry.id,
+      ok: entry.ok === true,
+      exitCode: entry.exitCode ?? null,
+      error: entry.error ?? null,
+      ...(entry.inconclusive === true ? { inconclusive: true } : {}),
+    })),
+  }
+  return {
+    status: 'failed',
+    error: boundJobError({
+      code,
+      message: timedOut
+        ? `test discovery for ${missionId} exceeded its time budget: ${rawError}`
+        : `test discovery for ${missionId} failed: ${rawError}`,
+      details,
+    }),
+  }
+}
+
+/**
+ * Turn a successful `tower_complete` result into the durable job outcome
+ * (#260). Completion refusals are thrown by the existing pipeline and become
+ * the underlying catalogued error through `jobOutcomeForError`; a result that
+ * is not the completion shape fails closed. The result is bounded with the
+ * shared 8 KiB truncation marker rule.
+ * @param {string} missionId
+ * @param {unknown} result
+ * @returns {{ status: 'completed', result: Record<string, any> } | { status: 'failed' | 'cancelled', error: Record<string, any> }}
+ */
+export function jobOutcomeForCompleteResult(missionId, result) {
+  if (!isPlainObject(result)) {
+    return { status: 'failed', error: boundJobError({ code: 'tool-internal', message: `job complete returned a non-object result for ${missionId}` }) }
+  }
+  if (result.cancelled === true) return jobOutcomeForResult('complete', missionId, result)
+  if (!isPlainObject(result.mission) || !Number.isInteger(result.commits)) {
+    return { status: 'failed', error: boundJobError({ code: 'tool-internal', message: `job complete for ${missionId} did not return a completion result` }) }
+  }
+  const warnings = Array.isArray(result.warnings) ? result.warnings : []
+  const commits = result.commits
+  const summary = `completed ${missionId} (${commits} commit${commits === 1 ? '' : 's'}${warnings.length > 0 ? `, ${warnings.length} warning${warnings.length === 1 ? '' : 's'}` : ''})`
+  const data = {
+    missionId,
+    status: typeof result.mission.status === 'string' ? result.mission.status : 'completed',
+    commits,
+    unread: Number.isInteger(result.unread) ? result.unread : 0,
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(isPlainObject(result.resolves) ? { resolves: result.resolves } : {}),
+  }
+  return { status: 'completed', result: boundJobResult({ ok: true, summary, data }) }
 }
 
 /**

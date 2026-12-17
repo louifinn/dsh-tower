@@ -97,6 +97,39 @@ const planWarningSchema = S.obj({
 // must stay visible to the output validator. Only the object branch's members
 // are individually optional, tolerating legacy worktree records
 // (domain/state/semantics.js assertWorktreeRecord).
+/**
+ * #260: accepted-job handle schema for one repository-code tool. The handle
+ * has no `ok` flag and refuses extra properties; `deduplicated` appears only
+ * when a matching running job was returned.
+ * @param {'verify' | 'test' | 'complete'} kind
+ */
+function acceptedJobSchema(kind) {
+  return {
+    ...S.obj(
+      {
+        accepted: { type: 'boolean', const: true },
+        job: {
+          ...S.obj(
+            {
+              id: S.str,
+              kind: { type: 'string', const: kind },
+              status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'unknown'] },
+              missionId: S.str,
+              requestedAt: S.int,
+            },
+            ['id', 'kind', 'status', 'missionId', 'requestedAt'],
+          ),
+          additionalProperties: false,
+        },
+        deduplicated: S.bool,
+        nextAction: S.str,
+      },
+      ['accepted', 'job', 'nextAction'],
+    ),
+    additionalProperties: false,
+  }
+}
+
 /** @type {Record<string, any>} */
 const SCHEMAS = {
   init: S.obj(
@@ -405,6 +438,14 @@ const SCHEMAS = {
     ),
     additionalProperties: false,
   },
+  // #260 (ADR 0013): the accepted branches of tower_verify, tower_test and
+  // tower_complete async calls. Each names its own kind and, like mergeAccepted,
+  // has no `ok` flag: the work is running and its outcome comes later as one
+  // tower-jobs inbox notice. Built before the timing/inbox loops so every
+  // accepted branch declares the same optional envelopes as its sync sibling.
+  verifyAccepted: acceptedJobSchema('verify'),
+  testAccepted: acceptedJobSchema('test'),
+  completeAccepted: acceptedJobSchema('complete'),
   rebase: S.obj(
     {
       ok: S.bool,
@@ -664,6 +705,13 @@ const mergeOutputSchema = {
   oneOf: [SCHEMAS.merge, SCHEMAS.mergeAccepted],
 }
 
+// #260: the same exact-one union for tower_verify, tower_test and
+// tower_complete: today's synchronous schema (bytes unchanged) or the accepted
+// job handle. The sync branch still requires `ok`; the accepted branch has none.
+const verifyOutputSchema = { type: 'object', oneOf: [SCHEMAS.verify, SCHEMAS.verifyAccepted] }
+const testOutputSchema = { type: 'object', oneOf: [SCHEMAS.test, SCHEMAS.testAccepted] }
+const completeOutputSchema = { type: 'object', oneOf: [SCHEMAS.complete, SCHEMAS.completeAccepted] }
+
 /**
  * @param {any} _args
  * @param {any} value
@@ -677,4 +725,4 @@ function output(schema) {
   return { schema, render: renderValue }
 }
 
-export { S, SCHEMAS, output, timingEnvelopeSchema, inboxNoteSchema, mergeOutputSchema }
+export { S, SCHEMAS, output, timingEnvelopeSchema, inboxNoteSchema, mergeOutputSchema, verifyOutputSchema, testOutputSchema, completeOutputSchema }

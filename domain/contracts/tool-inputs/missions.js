@@ -239,6 +239,15 @@ export const CompleteInput = Type.Object({
         'Finding ids this mission resolves, e.g. ["F188"]. Unknown ids are refused now with finding-not-found; already-closed ids are reported and skipped. Open ones become fixed with the merged commit and time plus resolvedBy only when tower_merge records this mission, never at completion.',
     }),
   ),
+  // #260 (ADR 0013): opt into a durable background completion. Default false
+  // keeps the synchronous result bytes; true validates admission now and runs
+  // discovery and tower.complete in the background. Cancelled with the turn.
+  async: Type.Optional(
+    Type.Boolean({
+      description:
+        'Run as a durable background job (default false returns the synchronous result). Accepted:true returns a running handle with no ok flag; the outcome arrives as one tower-jobs inbox notice. Cancelled with the submitting turn; one repository-code job per mission, conflicts get job-active.',
+    }),
+  ),
 }, { additionalProperties: false })
 
 // #282: one finding row. `id` is Tower's, never the reviewer's: a new finding

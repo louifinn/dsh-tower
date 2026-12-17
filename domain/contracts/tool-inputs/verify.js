@@ -47,4 +47,13 @@ export const VerifyInput = Type.Object({
       description: 'Per-check wall-clock limit in milliseconds (default 120000, minimum 5000, maximum 600000). On timeout the whole process tree is killed and the run records status "timeout".',
     }),
   ),
+  // #260 (ADR 0013): opt into a durable background job. Default false keeps the
+  // synchronous result bytes; true returns an accepted handle with no ok flag.
+  // A verify job is cancelled with the submitting turn.
+  async: Type.Optional(
+    Type.Boolean({
+      description:
+        'Run as a durable background job (default false returns the synchronous result). Accepted:true returns a running handle with no ok flag; the outcome arrives as one tower-jobs inbox notice. Cancelled with the submitting turn; one repository-code job per mission, conflicts get job-active.',
+    }),
+  ),
 }, { additionalProperties: false })

@@ -218,7 +218,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 <!-- tower-surface-sync:start surface-budget-build -->
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**49,466 B / 23 tools**, and that figure is a build-surface statement, never a
+**50,527 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 <!-- tower-surface-sync:end surface-budget-build -->
 
@@ -231,8 +231,8 @@ arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
 is the contract, and a role is admitted by both conditions when it also owns a
 role-gated tool. Measured over the tower tools each preset advertises:
-`preset:worker` **26,066 B / 7 tools**, `preset:reviewer` **13,606 B / 6**,
-`preset:survey` and `preset:survey-sandbox` **22,771 B / 5** each (the
+`preset:worker` **26,733 B / 7 tools**, `preset:reviewer` **13,948 B / 6**,
+`preset:survey` and `preset:survey-sandbox` **23,096 B / 5** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
 `host/tool-profiles.js` re-exports for the role predicates and the preset
@@ -610,8 +610,8 @@ scan. `docs:check` additionally checks the README tool-count headings;
 <!-- tower-surface-sync:start surface-budget-scanned-spelling -->
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`49,466 B`, `31,540 input bytes`,
-`11,562 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
+separator, then `B`, `input bytes` or `bytes` (`50,527 B`, `31,540 input bytes`,
+`11,892 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /
 `advertised N` / `advertising N`; those verbs are read as a

@@ -119,8 +119,10 @@ test('types coverage: every root entry point and host module is in the shipped r
   // added host/doctor-worktrees.js (bounded worktree probes) and
   // host/inspect-budget.js (shared diff/doctor budgets). #259 added
   // host/job-runtime.js (the durable job runtime and plugin boot identity).
-  // The live host/ directory carries 50 modules at this base.
-  assert.equal(hostModules.length, 50)
+  // #260 added host/mission-discovery.js (the shared discovery validation and
+  // runner) and host/repo-code-operations.js (the shared verify/completion
+  // pipelines). The live host/ directory carries 52 modules at this base.
+  assert.equal(hostModules.length, 52)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 

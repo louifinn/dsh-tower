@@ -12,10 +12,8 @@ import {
 } from '../domain/vocabulary.js'
 import { ROSTER_INACTIVE_STATES } from '../domain/roster.js'
 import { readOwnership } from './ownership.js'
-import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapters/tests.js'
 import { fsp } from '../adapters/store-fs.js'
 import { callContext, withCallContext } from '../adapters/call-context.js'
-import { componentEnabled, disabledReason } from './capability-registry.js'
 import { recordInterruptRequest, retireGoneEntry } from '../app/attempts.js'
 import {
   OBSERVATION_DEADLINE_MS,
@@ -35,6 +33,11 @@ import {
 // live in the same table. Re-exported here because the watchdog, the spawn
 // pre-flight and the observation tests read them from the reader they exercise.
 export { OBSERVATION_DEADLINE_MS, OBSERVE_DEADLINE_MS, OBSERVE_PER_PARENT_MS }
+// #260: mission discovery moved to host/mission-discovery.js so the async
+// acceptance pre-check and the runner share one validation implementation.
+// Re-exported here because spawn/pre-flight and existing tests read it from
+// the observers module they already import.
+export { inspectMissionDiscovery, runMissionDiscovery } from './mission-discovery.js'
 
 // #240: the per-call facts every step of one tool call would otherwise resolve
 // again. The frame is ambient (AsyncLocalStorage) because the layers that resolve
@@ -712,74 +715,6 @@ export async function interruptRosterAgent(ctx, tower, exec, input) {
     reason: input.reason ?? 'interrupted by tower',
   })
   return { interrupted: true, previousActivity, entry: updated }
-}
-
-/** Read `package.json tower.testDiscovery` and run it for one mission worktree.
- * Returns `{configured:false}` when the repository has no discovery block.
- * #245: `options.signal` bounds the child process and a cancelled discovery
- * records no receipt — a cancelled run must never look like `passed`. */
-export async function runMissionDiscovery(tower, mission, options = {}) {
-  const startedAt = Date.now()
-  const signal = options?.signal
-  const cancelled = { tool: options?.tool ?? 'tower_test', phase: 'discovery', startedAt }
-  // #121: test discovery is the tower-tests component. With the row off there is
-  // no tower_test tool and no receipt; never execute repository code silently
-  // because a config key still says admission complete/spawn.
-  if (!componentEnabled('tower-tests')) {
-    return { configured: false, disabledBy: 'tower-tests', reason: disabledReason('tower-tests') }
-  }
-  const testsConfig = tower.config.tests ?? {}
-  // #136: there is no second switch. The `tower-tests` row decided above; the
-  // only remaining reason to skip discovery is an explicit opt-out of repository
-  // package discovery.
-  if (testsConfig.allowPackageDiscovery === false) {
-    return { configured: false, error: 'test discovery is disabled by tests.allowPackageDiscovery:false' }
-  }
-  const worktreePath = mission?.worktree?.path
-  if (!worktreePath) return { configured: false, error: 'mission has no worktree' }
-  let packageText
-  try {
-    packageText = await fsp.readFile(path.join(worktreePath, 'package.json'), 'utf8')
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { configured: false }
-    throw error
-  }
-  const read = readDiscoveryConfig(packageText)
-  if (!read.configured) {
-    if (read.error) throw new TowerToolError('invalid-argument', `package.json test discovery is invalid: ${read.error}`)
-    return { configured: false, error: null }
-  }
-  const normalized = normalizeDiscovery(read.config)
-  if (!normalized.ok) {
-    throw new TowerToolError('invalid-argument', `invalid tower.testDiscovery: ${normalized.error}`)
-  }
-  let receipt
-  try {
-    receipt = await runDiscovery({
-      worktreePath,
-      config: read.config,
-      timeoutMs: Number(testsConfig.timeoutMs) || 60000,
-      maxBytes: Number(testsConfig.maxBytes) || 16 * 1024 * 1024,
-      missionId: mission.id,
-      diagnosticsDir: path.join(tower.paths.dir, 'test-runs', `${mission.id}-${Date.now()}`),
-      signal,
-    })
-  } catch (error) {
-    // #245 R233 F2: the adapter kills the child and rethrows the abort reason
-    // (which may be a plain Host Error). The phase is known here, so the caller
-    // gets the catalogued `cancelled` instead of `tool-internal`. A duck-typed
-    // `{ aborted }` stub that raised something else still classifies through
-    // the aborted fact.
-    if (isCancelled(signal)) throw cancelledError({ ...cancelled, reason: error })
-    throw asCancelled(error, cancelled)
-  }
-  // A listenable signal is asserted too: the child may have closed without the
-  // adapter observing the abort, and a receipt must never follow a cancellation.
-  assertNotCancelled(signal, cancelled)
-  const stored = await tower.recordTestRun({ missionId: mission.id, receipt })
-  // #149 W4: the recorded receipt is the only evidence shape. Consumers read it
-  // through domain/evidence.js; there is no separate `check` projection.
-  return { configured: true, receipt: stored }
 }
 
 export async function ownershipView(_ctx, tower, exec) {

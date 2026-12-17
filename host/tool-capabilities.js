@@ -500,7 +500,9 @@ export function registerCoreTowerTools(ctx, options = {}) {
 
   registerInboxTool(ctx, { openTower, define })
 
-  registerCompleteTool(ctx, { openTower, define, runMissionDiscovery })
+  // #260: the repository-code tools share the durable-job runtime for async
+  // acceptance and sync single-flight collisions.
+  registerCompleteTool(ctx, { openTower, define, runMissionDiscovery, jobs, actorFor })
 
   registerFindingTool(ctx, { openTower, define, actorFor, requireKnownActor })
 
@@ -534,7 +536,7 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // tool would put the very shell surface this tool exists to avoid behind the
   // reviewer's preset. `requireMissionParticipant` is the F104 binding: the role
   // gate says "a reviewer", this says "this mission's reviewer".
-  registerVerifyTool(ctx, { openTower, define, actorFor, requireKnownActor, requireMissionParticipant, runVerification })
+  registerVerifyTool(ctx, { openTower, define, actorFor, requireKnownActor, requireMissionParticipant, runVerification, jobs })
 }
 
 /** Evidence batches — the `tower-batch` component. */
@@ -554,7 +556,10 @@ export function registerImportCapability(ctx) {
 
 /** Declared test discovery — the `tower-tests` component. */
 export function registerTestsCapability(ctx) {
-  registerTestTool(ctx, { openTower, define, actorFor, requireKnownActor, runMissionDiscovery })
+  // #260: the tests capability may register after core; read the runtime the
+  // core attached to this plugin instance for async acceptance/sync collision.
+  const jobs = /** @type {any} */ (runtimeState).jobsRuntime
+  registerTestTool(ctx, { openTower, define, actorFor, requireKnownActor, runMissionDiscovery, jobs })
 }
 
 /**

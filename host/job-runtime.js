@@ -11,7 +11,7 @@ import { Tower } from '../app/tower.js'
 import { processAlive } from '../adapters/lock.js'
 import { withCallContext } from '../adapters/call-context.js'
 import { acceptJob, findActiveJob, jobActiveError, reconcileJobs, settleJob } from '../app/jobs.js'
-import { jobOutcomeForError, jobOutcomeForResult } from '../domain/jobs.js'
+import { REPO_CODE_JOB_KINDS, jobOutcomeForError, jobOutcomeForResult } from '../domain/jobs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { towerDeps } from './tool-runtime.js'
 
@@ -142,18 +142,50 @@ export function createJobRuntime(ctx, options = {}) {
   }
 
   /**
-   * Start one minted job in a detached, signal-free async-local frame. The
-   * whole task (fresh open, run, settlement) lives inside that frame so
-   * neither the submitting turn's signal nor its call-scoped Tower/state cache
-   * can leak in. The runtime's own controller bounds plugin teardown; a merge
-   * job is not tied to the submitting turn signal by design (owner decision 2).
+   * Start one minted job in a detached async-local frame. The whole task
+   * (fresh open, run, settlement) lives inside that frame so neither the
+   * submitting turn's call-scoped Tower/state cache nor its ambient signal can
+   * leak in. The run always receives the runtime's own controller signal; for
+   * the repository-code kinds (verify/test/complete) an optional turn signal is
+   * additionally linked to that controller after acceptance (owner decision 2):
+   * an explicit turn abort cancels the job, kills its child through the
+   * existing adapter signal rules, and settles it `cancelled` first-wins. A
+   * merge job ignores `turnSignal` and keeps surviving the turn interrupt.
    * @param {Record<string, any>} job
    * @param {string} repoRoot
    * @param {(tower: any, context: { signal: AbortSignal }) => Promise<any>} run
    * @param {(result: any) => { status: string, result?: any, error?: any }} [interpret]
+   * @param {{ turnSignal?: any }} [options]
    */
-  function startJob(job, repoRoot, run, interpret) {
+  function startJob(job, repoRoot, run, interpret, options = {}) {
     const controller = new AbortController()
+    const turnSignal = REPO_CODE_JOB_KINDS.includes(job.kind) ? options.turnSignal : null
+    let detachTurn = () => {}
+    const cancelForTurn = (reason) => {
+      if (controller.signal.aborted) return
+      controller.abort(reason instanceof Error ? reason : new Error('the submitting turn was interrupted; the background job was cancelled'))
+    }
+    if (turnSignal) {
+      if (turnSignal.aborted === true) {
+        // Abort raced acceptance itself: no work starts and the minted row is
+        // settled cancelled first-wins by the task below.
+        cancelForTurn(turnSignal.reason)
+      } else if (typeof turnSignal.addEventListener === 'function') {
+        const onAbort = () => cancelForTurn(turnSignal.reason)
+        try {
+          turnSignal.addEventListener('abort', onAbort, { once: true })
+          detachTurn = () => {
+            try {
+              turnSignal.removeEventListener('abort', onAbort)
+            } catch {
+              // listener detach is best effort
+            }
+          }
+        } catch {
+          detachTurn = () => {}
+        }
+      }
+    }
     const task = withCallContext({}, async () => {
       let freshTower = null
       /** @type {{ status: 'completed'|'failed'|'cancelled'|'unknown', result?: any, error?: any } | null} */
@@ -162,8 +194,19 @@ export function createJobRuntime(ctx, options = {}) {
         freshTower = await openTower(repoRoot)
         if (controller.signal.aborted) throw abortReason(controller.signal)
         const result = await run(freshTower, { signal: controller.signal })
-        outcome = /** @type {any} */ (typeof interpret === 'function' ? interpret(result) : jobOutcomeForResult(job.kind, job.missionId, result))      } catch (error) {
-        if (!disposed) outcome = jobOutcomeForError(error)
+        // An abort observed before the run handed back its value still wins:
+        // cancellation is settled honestly rather than interpreting a result
+        // produced under an aborted signal as success.
+        if (controller.signal.aborted) throw abortReason(controller.signal)
+        outcome = /** @type {any} */ (typeof interpret === 'function' ? interpret(result) : jobOutcomeForResult(job.kind, job.missionId, result))
+      } catch (error) {
+        if (!disposed) {
+          // A linked controller is aborted in this process only by an explicit
+          // turn abort (disposal is handled by the `disposed` guard above), so
+          // even a plain thrown Error from an adapter becomes the catalogued
+          // cancelled outcome instead of tool-internal.
+          outcome = controller.signal.aborted ? jobOutcomeForError(abortReason(controller.signal)) : jobOutcomeForError(error)
+        }
       }
       if (disposed || outcome === null) return
       if (!freshTower) {
@@ -178,6 +221,10 @@ export function createJobRuntime(ctx, options = {}) {
       await settleOutcome(freshTower, job, outcome)
     })
     const guarded = task.catch(() => {}).finally(() => {
+      // Settlement (or disposal suppression) is final for this runner: the
+      // submitting turn's listener is removed so a later turn abort can never
+      // touch a settled job or retain the signal past its lifetime.
+      detachTurn()
       runners.delete(job.id)
     })
     runners.set(job.id, { controller, promise: guarded })
@@ -221,7 +268,11 @@ export function createJobRuntime(ctx, options = {}) {
     /**
      * Accept an async call and launch its background runner only when a new
      * row was minted. Returns the accepted handle with no `ok` flag.
-     * @param {{ tower: any, kind: string, missionId: string, agentId: string, agentName: string, inputDigest: string, run: (tower: any, context: { signal: AbortSignal }) => Promise<any>, interpret?: (result: any) => any }} input
+     * `turnSignal` (#260) is the submitting tool call's live turn signal,
+     * captured after acceptance. Only verify/test/complete jobs honor it: a
+     * real turn interrupt aborts their run signal and settles them cancelled.
+     * Merge ignores it and keeps its turn-independent lifetime.
+     * @param {{ tower: any, kind: string, missionId: string, agentId: string, agentName: string, inputDigest: string, run: (tower: any, context: { signal: AbortSignal }) => Promise<any>, interpret?: (result: any) => any, turnSignal?: any }} input
      */
     async accept(input) {
       if (disposed) throw new TowerToolError('tool-internal', 'this job runtime was disposed; no new background job can be accepted')
@@ -242,7 +293,7 @@ export function createJobRuntime(ctx, options = {}) {
           // running row for the next instance's authorized-mutation reconcile
           // to mark unknown, never start work from a disposed runtime.
         } else {
-          startJob(accepted.job, repoRoot, input.run, input.interpret)
+          startJob(accepted.job, repoRoot, input.run, input.interpret, { turnSignal: input.turnSignal })
         }
       }
       return accepted.response

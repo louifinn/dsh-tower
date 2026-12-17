@@ -1018,7 +1018,12 @@ export interface JobRecord {
   notifiedAt: number | null
 }
 
-/** The accepted-job branch of tower_merge({async:true}); deliberately has no `ok` flag. */
+/**
+ * The accepted-job branch of tower_merge/tower_verify/tower_test/tower_complete
+ * with `async:true` (#259/#260); deliberately has no `ok` flag. The outcome is
+ * delivered later as one tower-jobs inbox notice; verify/test/complete jobs are
+ * cancelled with the submitting turn, while a merge job survives it.
+ */
 export interface JobAccepted {
   accepted: true
   job: {
