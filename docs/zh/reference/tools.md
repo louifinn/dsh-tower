@@ -688,8 +688,11 @@ requestedAt, startedAt, settledAt, host:{pid,boot}, result, error, noticeId, not
 信任。精确触发点是**已授权且未被取消的变更类工具调用**：`define()` 仅在授权、角色检查、workspace 锁
 之后，并在 handler 帧内调用运行时的 `reconcileAuthorizedMutation`，且只有显式只读谓词没有将该调用归为
 纯读取时才调用。通用 `openTower(repoRoot)` 保持纯净、绝不对账：授权预打开、被拒绝的调用、已取消的调用
-（包括其取消记录）以及所有只读调用，即使存在陈旧的 `running` 行，也不改动 state 字节、revision、任务行、
-消息、活动日志与锁。纯读取包括 `tower_inspect`（全部视图）、`tower_wait`，以及混合工具的只读模式：
+（包括其取消记录）以及所有只读调用，即使存在陈旧的 `running` 行，也绝不对账，且不改动 state 字节、
+revision、消息、任务行、通知与锁。被拒绝与只读调用同样不改动活动日志；已取消调用沿用既有 #285
+取消记录器，可能仍会追加一条获准的 `type:"cancelled"` 活动行，但不会由此产生任何对账或
+`type:"job"` 活动（state 字节、revision、消息、任务行与锁保持不变）。纯读取包括 `tower_inspect`
+（全部视图）、`tower_wait`，以及混合工具的只读模式：
 `tower_finding` 默认/`list`、`tower_batch` `status`、`tower_resource` `status`、`tower_recover`
 `status`，另有预览/检查模式 `tower_plan` `dry_run:true`、`tower_teardown` `dry_run:true`、
 `tower_rebase` `externalTip:true`（后三者同时不刷新派生的 board）。`tower_inbox` 会写入已读回执，

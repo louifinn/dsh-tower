@@ -1001,8 +1001,12 @@ the role check, the workspace lock and inside the handler frame, and only when
 an explicit read-only predicate does not classify the call as a pure read.
 Generic `openTower(repoRoot)` stays pure and never reconciles: authorization
 pre-opens, denied calls, already-cancelled calls (including their cancellation
-recording) and every read-only call leave state bytes, revision, job rows,
-messages, activity and locks untouched even when stale `running` rows exist.
+recording) and every read-only call never reconcile and leave state bytes,
+revision, messages, job rows, notices and locks untouched even when stale
+`running` rows exist. Denied and read-only calls also leave activity untouched;
+an already-cancelled call's existing #285 cancellation recorder may still
+append its one sanctioned `type:"cancelled"` activity row, but no reconciliation
+or `type:"job"` activity comes from it.
 Pure reads are `tower_inspect` (all views), `tower_wait`, and the read-only
 modes of mixed tools: `tower_finding` default/`list`, `tower_batch`
 `status`, `tower_resource` `status`, `tower_recover` `status`, plus the
