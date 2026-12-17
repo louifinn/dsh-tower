@@ -357,13 +357,24 @@ export class Tower {
    */
   async currentHeadView() {
     if (this.headViewCache === undefined) {
-      // #349: `this.branch` was just re-validated from the checkout's HEAD when
-      // the Tower opened (adapters/repo-cache.js), so an attached checkout
-      // needs no second git process to label its HEAD. A detached HEAD still
-      // reads its commit through readHeadView's Git probe.
-      this.headViewCache = typeof this.branch === 'string' && this.branch.length > 0
-        ? Promise.resolve({ head: this.branch, headDetached: false })
-        : readHeadView(this)
+      // #349: ask the VCS port's live currentBranch. The shipped adapter reads
+      // HEAD from the git dir on every call (no process) and falls back to Git
+      // for detached/unusual layouts, so an in-session checkout is observed
+      // immediately while an attached checkout needs no second git process.
+      const vcs = this.deps?.vcs
+      this.headViewCache = (async () => {
+        let branch = null
+        if (vcs && typeof vcs.currentBranch === 'function') {
+          try {
+            branch = await vcs.currentBranch(this.root)
+          } catch {
+            branch = null
+          }
+        }
+        const name = typeof branch === 'string' ? branch.trim() : ''
+        if (name.length > 0) return { head: name, headDetached: false }
+        return readHeadView(this)
+      })()
     }
     return this.headViewCache
   }
