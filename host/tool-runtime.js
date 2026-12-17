@@ -103,7 +103,6 @@ export function towerDeps() {
   if (!runtimeState.deps) runtimeState.deps = createDefaultDeps()
   return runtimeState.deps
 }
-
 /**
  * Compose the app Tower with the injected ports (never a bare adapter import).
  * #240: inside one tool call every step (authorization, the workspace lock, the
@@ -111,14 +110,15 @@ export function towerDeps() {
  * and the state document is parsed once.
  */
 export function openTower(repoRoot) {
-  return openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot)
+  const opened = openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot)
+  // #259: current job runtime reconciles this repo once at this instance's first host open.
+  const jobs = /** @type {any} */ (runtimeState).jobsRuntime
+  return jobs && typeof jobs.afterOpen === 'function' ? opened.then((tower) => jobs.afterOpen(tower)) : opened
 }
-
 /** Build a Tower with an explicit config for the read-only doctor path. */
 export function createTower(repo, config) {
   return new Tower(repo, config, towerDeps())
 }
-
 export function normalizeToolArgs(args, aliases = {}) {
   const out = { ...(args ?? {}) }
   for (const [canonical, names] of Object.entries(aliases)) {

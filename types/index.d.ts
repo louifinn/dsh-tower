@@ -81,6 +81,7 @@ export type ErrorCode =
   | 'legacy-invalid'
   | 'state-io-failed'
   | 'cancelled'
+  | 'job-active'
   | 'tool-internal'
 // generated:vocabulary:end
 
@@ -973,6 +974,64 @@ export interface LivenessSummary {
   attemptId: string | null
 }
 
+/** #259 (ADR 0013): durable job kinds and statuses. `running` is the one active status; the other four are terminal. */
+export type JobKind = 'merge' | 'verify' | 'test' | 'complete'
+export type JobStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown'
+
+/** The host process and plugin-instance identity recorded on a running job row. */
+export interface JobHostIdentity {
+  pid: number
+  boot: string
+}
+
+/** Bounded completed-job summary; the evidence stays in the merge record or mission.testRuns. */
+export interface JobResultSummary {
+  ok: boolean
+  summary: string
+  runIds?: string[]
+  data?: unknown
+}
+
+/** Bounded failed/cancelled-job outcome carrying the underlying catalogued code. */
+export interface JobErrorSummary {
+  code: string
+  message: string
+  details?: unknown
+}
+
+/** One durable job row in the optional root ledger (state schema stays version 5). */
+export interface JobRecord {
+  id: string
+  kind: JobKind
+  status: JobStatus
+  missionId: string
+  agentId: string
+  agentName: string
+  inputDigest: string
+  requestedAt: number
+  startedAt: number
+  settledAt: number | null
+  host: JobHostIdentity
+  result: JobResultSummary | null
+  error: JobErrorSummary | null
+  noticeId: string | null
+  notifiedAt: number | null
+}
+
+/** The accepted-job branch of tower_merge({async:true}); deliberately has no `ok` flag. */
+export interface JobAccepted {
+  accepted: true
+  job: {
+    id: string
+    kind: JobKind
+    status: JobStatus
+    missionId: string
+    requestedAt: number
+  }
+  deduplicated?: true
+  nextAction: string
+}
+
 /**
  * Public state contract. This stays hand-written rather than derived from
  * `Static<typeof StateSchema>` because the validator schema is deliberately
@@ -1007,6 +1066,10 @@ export interface TowerState {
   attempts?: AttemptRecord[]
   /** #295: durable turn ledger; optional so legacy documents stay valid. */
   turns?: TurnRecord[]
+  /** #259: optional durable job ledger (ADR 0013); legacy documents have none. */
+  jobs?: JobRecord[]
+  /** #259: monotonic job sequence that mints `job-<n>` ids; never decreases. */
+  jobSeq?: number
   batches?: Array<Record<string, unknown>>
   legacySnapshots?: Array<Record<string, unknown>>
   legacyMaps?: Array<Record<string, unknown>>

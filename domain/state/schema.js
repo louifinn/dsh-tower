@@ -232,6 +232,38 @@ const TurnSchema = Type.Object(
   optional,
 )
 
+// #259: one durable background-job row (ADR 0013). Optional additive root
+// ledger at schema version 5; the deep status/result/error/host semantics live
+// in domain/jobs.js (jobLedgerError), so this is only the structural shape.
+const JobResultSchema = Type.Object(
+  { ok: Type.Boolean(), summary: Type.String() },
+  { additionalProperties: true },
+)
+const JobErrorSchema = Type.Object(
+  { code: Type.String(), message: Type.String() },
+  { additionalProperties: true },
+)
+const JobSchema = Type.Object(
+  {
+    id: Type.String(),
+    kind: Type.String(),
+    status: Type.String(),
+    missionId: Type.String(),
+    agentId: Type.String(),
+    agentName: Type.String(),
+    inputDigest: Type.String(),
+    requestedAt: Type.Number(),
+    startedAt: Type.Number(),
+    settledAt: Type.Union([Type.Number(), Type.Null()]),
+    host: Type.Object({ pid: Type.Integer(), boot: Type.String() }, { additionalProperties: false }),
+    result: Type.Union([JobResultSchema, Type.Null()]),
+    error: Type.Union([JobErrorSchema, Type.Null()]),
+    noticeId: Type.Union([Type.String(), Type.Null()]),
+    notifiedAt: Type.Union([Type.Number(), Type.Null()]),
+  },
+  { additionalProperties: false },
+)
+
 /** Structural contract for one persisted Tower state document. */
 export const StateSchema = Type.Object(
   {
@@ -262,6 +294,10 @@ export const StateSchema = Type.Object(
     messages: Type.Optional(Type.Array(MessageSchema)),
     attempts: Type.Optional(Type.Array(AttemptSchema)),
     turns: Type.Optional(Type.Array(TurnSchema)),
+    // #259: optional durable job ledger and its monotonic sequence; absent in
+    // legacy documents, which stay valid without a migration.
+    jobs: Type.Optional(Type.Array(JobSchema)),
+    jobSeq: Type.Optional(NonNegativeInteger),
     batches: Type.Optional(Type.Array(Type.Unknown())),
     legacySnapshots: Type.Optional(Type.Array(Type.Unknown())),
     legacyMaps: Type.Optional(Type.Array(Type.Unknown())),
@@ -286,9 +322,9 @@ function isPlainObject(value) {
 }
 
 /** @type {readonly string[]} */
-const ARRAY_KEYS = ['batches', 'legacySnapshots', 'legacyMaps', 'deliveries']
+const ARRAY_KEYS = ['batches', 'legacySnapshots', 'legacyMaps', 'deliveries', 'jobs']
 /** @type {readonly string[]} */
-const SEQUENCE_KEYS = ['messageSeq', 'reviewSeq', 'findingSeq', 'batchSeq', 'deliverySeq']
+const SEQUENCE_KEYS = ['messageSeq', 'reviewSeq', 'findingSeq', 'batchSeq', 'deliverySeq', 'jobSeq']
 
 /**
  * Reproduce the historical `[tower:state-corrupt]` diagnostics for the
@@ -450,6 +486,17 @@ function firstShapeMessage(state, where) {
       }
       if (typeof turn.openedAt !== 'number') return `turn ${turn.id} has no openedAt${where}`
       if (typeof turn.reason !== 'string') return `invalid turn entry${where}`
+    }
+  }
+  if (state.jobs !== undefined) {
+    for (const job of state.jobs) {
+      if (!isPlainObject(job) || typeof job.id !== 'string' || typeof job.kind !== 'string' || typeof job.status !== 'string') {
+        return `invalid job entry${where}`
+      }
+      if (typeof job.missionId !== 'string' || typeof job.agentId !== 'string' || typeof job.agentName !== 'string') {
+        return `invalid job entry${where}`
+      }
+      if (job.host !== null && typeof job.host === 'object' && !isPlainObject(job.host)) return `invalid job entry${where}`
     }
   }
   if (state.findings !== undefined) {

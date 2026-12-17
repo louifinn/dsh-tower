@@ -2,9 +2,9 @@
   "schema": 1,
   "date": "2026-11-12",
   "build": {
-    "date": "2026-12-16",
+    "date": "2026-12-18",
     "tools": 23,
-    "bytes": 49085,
+    "bytes": 49466,
     "mountedTools": 18
   },
   "surfaces": {
@@ -305,7 +305,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 31244,
+        "value": 31540,
         "decisions": [
           {
             "from": 17008,
@@ -513,6 +513,13 @@
             "date": "2026-12-16",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#251: tower_mission advertises the worker-only request payload ({scope, reason, allowMissingScope?}), the tower-only resolveWiden object (requestId, approve, mode, status, dryRun) and the additive {add, remove} scope shape, while tower_inbox advertises minWaitMs (0-60000) and its description names waitedMs/timedOut. profiles.tower.inputBytes becomes 31,244 (was 27,885, +3,359). The tool count stays 15."
+          },
+          {
+            "from": 31244,
+            "to": 31540,
+            "date": "2026-12-18",
+            "adr": "docs/adr/0013-durable-jobs-and-wakeups.md",
+            "note": "#259 (ADR 0013): MergeInput advertises one optional boolean `async` with its description (default false returns the synchronous result; accepted:true returns a running handle and one tower-jobs inbox notice; survives turn interrupt; job-active on collision). The one advertised schema grows 296 bytes wherever tower_merge is mounted: profiles.tower.inputBytes becomes 31,540 (was 31,244). The tower_merge description also names async inside the 300-character budget, measured by profileBytes/build rather than inputBytes. No tool, config-key, section or component count moves, and the state schema stays v5 with optional jobs/jobSeq."
           }
         ]
       }
@@ -875,7 +882,7 @@
     }
   },
   "profileBytes": {
-    "date": "2026-12-16",
+    "date": "2026-12-18",
     "profiles": {
       "host:mode-off": {
         "tools": 1,
@@ -887,7 +894,7 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 36157
+        "bytes": 36538
       },
       "preset:worker": {
         "tools": 7,
@@ -1104,6 +1111,13 @@
         "from": 44554,
         "to": 49085,
         "note": "#251: widen requests, atomic resolveWiden, additive scope, reviewer-side request and bounded inbox wait grow only existing tool schemas and descriptions. profiles.tower.inputBytes 27,885 -> 31,244; profiles.worker.inputBytes 20,312 -> 23,671; profiles.reviewer.inputBytes 10,188 -> 11,562. Full profile-bytes ladder: host:active 15 tools / 36,157 B (was 32,732), preset:worker 7 / 26,066 B (was 22,641), preset:reviewer 6 / 13,606 B (was 12,178), preset:survey and preset:survey-sandbox 5 / 22,771 B each (was 19,346). host:mode-off and host:idle are unchanged at 846 / 2,842 B because they mount neither tower_mission, tower_review nor tower_inbox. The all-on build surface becomes 49,085 B (was 44,554; +4,531). No tool, config-key, section or component count moves; the state schema stays v5 with optional widenRequests/widenRequestSeq and no new error or blocker codes."
+      },
+      {
+        "date": "2026-12-18",
+        "adr": "docs/adr/0013-durable-jobs-and-wakeups.md",
+        "from": 49085,
+        "to": 49466,
+        "note": "#259 (ADR 0013): tower_merge is the only tool that moves. MergeInput gains optional async (+296 advertised schema bytes) and its description names async:true (+85 characters), so every profile that mounts it grows by 381 bytes on this ladder: host:active becomes 15 tools / 36,538 B (was 36,157), and the all-on build surface becomes 49,466 B (was 49,085; +381), with build.date 2026-12-18. preset:worker 7 / 26,066 B, preset:reviewer 6 / 13,606 B, preset:survey and preset:survey-sandbox 5 / 22,771 B each, host:mode-off 846 B and host:idle 2,842 B do not mount tower_merge and are unchanged. The tower_merge output schema also gains an accepted-job union branch, but the advertised surface measures only name, description and input parameters. No tool, config-key, section or component count moves; the one new error code is job-active (47 total), and the state schema stays v5."
       }
     ]
   }

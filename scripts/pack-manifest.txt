@@ -44,6 +44,7 @@ app/gate.js
 app/git-locks.js
 app/host-contract.js
 app/init.js
+app/jobs.js
 app/landing.js
 app/merge-record.js
 app/merge-support.js
@@ -188,6 +189,7 @@ domain/integration/provision.js
 domain/integration/rebase.js
 domain/integration/review.js
 domain/integration/teardown.js
+domain/jobs.js
 domain/lockBudget.js
 domain/mission.js
 domain/missions/completion.js
@@ -243,6 +245,7 @@ host/doctor.js
 host/exposure.js
 host/hmr.js
 host/inspect-budget.js
+host/job-runtime.js
 host/mode-command.js
 host/mode-state.js
 host/modeState.js

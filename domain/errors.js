@@ -351,6 +351,18 @@ export const ERROR_CODES = {
     nextAction:
       'retry the same call from a live turn; if details.rollback or details.agent is present, inspect what the cancelled call left behind first',
   },
+  // #259 (ADR 0013): single-flight for durable jobs. At most one merge job per
+  // repository and one repository-code job per mission may be active; a
+  // conflicting async or synchronous call is refused and names the holder.
+  'job-active': {
+    description:
+      'Another durable background job already holds the single-flight slot for this repository or mission, so this call was refused instead of queued.',
+    trigger:
+      'tower_merge({async:true}) while a different merge job is running for this repository; a synchronous tower_merge while any merge job is active; a conflicting verify/test/complete job for the same mission',
+    retryable: true,
+    nextAction:
+      'wait for the active job to settle and read its durable inbox notice with tower_inbox, or repeat the same async call to deduplicate onto the running job, then retry',
+  },
   'tool-internal': {
     description: 'An unexpected failure; read the message and the activity log.',
     trigger: 'a bug; read the message and the activity log',
