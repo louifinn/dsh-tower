@@ -168,9 +168,10 @@ jobs:
   # tolerance from the resolved perf config. A breach fails unless a maintainer
   # explicitly references an existing dated waiver id through the repository
   # variable PERF_WAIVER_IDS (comma-separated); nothing auto-waives, and an
-  # unknown, malformed or expired id fails the gate. Scheduled/manual runs also
-  # record a precision report at the default repetitions for advisory tracking
-  # only (no gate reads it); push/PR runs stay on the bounded 5-repetition sample
+  # unknown, malformed or expired id fails the gate. Scheduled/manual runs whose
+  # bounded bench and gate succeed then record a precision report at the
+  # default repetitions for advisory tracking (the step has no always(), so a
+  # failing earlier step skips it). No gate reads it; push/PR runs stay on the bounded 5-repetition sample
   # that matches the committed baseline's measurement configuration.
   perf:
     name: perf

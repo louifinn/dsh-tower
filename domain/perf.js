@@ -21,6 +21,8 @@ export const PERF_REPORT_MAX_BYTES = 512 * 1024
 // their measured p99, and the whole detail string stays within this many chars.
 export const PERF_WORST_LIMIT = 3
 export const PERF_DETAIL_MAX_CHARS = 600
+const GIT_COMMIT_SHA = /^[0-9a-f]{40}$/
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -70,11 +72,17 @@ export function perfRowLabel(row) {
  *
  * The synchronous call SLO target is advisory here: every call-SLO row whose
  * measured p99 is above it is listed as an offender (`warn`), otherwise the
- * summary passes. The async acceptance target is reported as not applicable,
- * because the harness measures no asynchronous tool at this commit (#348 does
- * not add async); it is never fabricated into a pass. Throws a descriptive
- * TypeError when the document is not a valid report, so callers can report a
- * malformed file honestly instead of guessing.
+ * measurements pass. A report only earns that passing status when it also has
+ * usable provenance: a full 40-character git commit in `meta.source.commit`
+ * (what the #347 harness records from `git rev-parse HEAD`, or null when it
+ * cannot read one) and an ISO-8601 date-time in `meta.generatedAt`. A report
+ * missing `meta` or either provenance value is never a pass, even when every
+ * measured row is under target: its `sync.status` is `warn` and `provenance`
+ * names what is missing (R369 F292-1). The async acceptance target is reported
+ * as not applicable, because the harness measures no asynchronous tool at this
+ * commit (#348 does not add async); it is never fabricated into a pass. Throws
+ * a descriptive TypeError when the document is not a valid report, so callers
+ * can report a malformed file honestly instead of guessing.
  *
  * @param {any} report
  * @param {{ syncP99TargetMs: number, asyncAcceptanceP99TargetMs: number }} targets
@@ -111,18 +119,38 @@ export function summarizeBenchReport(report, targets) {
   const offenders = sorted
     .filter((row) => row.p99Ms > syncTarget)
     .map((row) => ({ ...row, targetMs: syncTarget, overMs: row.p99Ms - syncTarget }))
-  const meta = isPlainObject(report.meta) ? report.meta : {}
-  const recordedAt = typeof meta.generatedAt === 'string' && meta.generatedAt.trim() ? meta.generatedAt : null
-  const sourceCommit = typeof meta.source?.commit === 'string' && meta.source.commit.trim() ? meta.source.commit : null
-  const sourceDirty = typeof meta.source?.dirty === 'boolean' ? meta.source.dirty : null
+  const provenanceProblems = []
+  const meta = isPlainObject(report.meta) ? report.meta : null
+  let recordedAt = null
+  let sourceCommit = null
+  if (!meta) {
+    provenanceProblems.push('meta is missing')
+  } else {
+    const stamp = typeof meta.generatedAt === 'string' ? meta.generatedAt.trim() : ''
+    if (ISO_DATE_TIME.test(stamp) && Number.isFinite(Date.parse(stamp))) recordedAt = stamp
+    else provenanceProblems.push('meta.generatedAt is missing or not a usable ISO-8601 date-time')
+    const source = isPlainObject(meta.source) ? meta.source : null
+    const commit = source && typeof source.commit === 'string' ? source.commit : ''
+    if (GIT_COMMIT_SHA.test(commit)) sourceCommit = commit
+    else provenanceProblems.push('meta.source.commit is missing or not a full 40-character git commit')
+  }
+  const sourceDirty = meta && typeof meta.source?.dirty === 'boolean' ? meta.source.dirty : null
+  const provenance = {
+    ok: provenanceProblems.length === 0,
+    sourceCommit,
+    sourceDirty,
+    recordedAt,
+    problems: provenanceProblems,
+  }
   return {
     rows: rows.length,
     recordedAt,
     sourceCommit,
     sourceDirty,
+    provenance,
     sync: {
       targetMs: syncTarget,
-      status: offenders.length > 0 ? 'warn' : 'pass',
+      status: provenance.ok && offenders.length === 0 ? 'pass' : 'warn',
       worstMs: worstRow?.p99Ms ?? null,
       worstRow: worstRow ? { ...worstRow } : null,
       offenders: offenders.slice(0, PERF_WORST_LIMIT),

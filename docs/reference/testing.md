@@ -429,9 +429,11 @@ npm run bench:tools -- --reps 5 --warmup 1 --json perf-report.json --md perf-rep
 npm run perf:gate -- --report perf-report.json
 
 # 3. Same comparison, also record the report at the standard latest path
-#    (<git-common-dir>/dsh-tower/perf-latest.json) for the doctor row. A
-#    breaching run with the expected schema/version is recorded too, so the
-#    advisory row can warn honestly; malformed input is never recorded.
+#    (<git-common-dir>/dsh-tower/perf-latest.json) for the doctor row. Any
+#    report with the expected schema/version is copied for diagnosis: breaching
+#    runs, malformed rows and reports missing usable provenance are recorded
+#    too, and the advisory doctor row warns about them honestly, never a pass.
+#    Malformed JSON or a wrong schema/version is refused and never recorded.
 npm run perf:gate -- --report perf-report.json --record-latest
 
 # Machine-readable result for tooling:
@@ -444,7 +446,7 @@ npm run perf:gate -- --report perf-report.json --json
 | `--baseline <path>` | Baseline in the #347 baseline format. Default: `scripts/perf-baseline.json`. |
 | `--waiver <id>` | Reference one waiver record by id; repeatable or comma-separated (`--waiver W-1,W-2`). Without it no waiver suppresses anything. |
 | `--waivers <path>` | Waiver records file. Default: `scripts/perf-waivers.json`. |
-| `--record-latest` | After the report parses as a JSON object with the expected report schema and version, copy it verbatim to `<state dir>/perf-latest.json` (creates the state directory if needed). A breaching run is recorded too so the doctor row can warn; malformed rows are never a pass there. Never rewrites the input report. |
+| `--record-latest` | After the report parses as a JSON object with the expected report schema and version, copy it verbatim to `<state dir>/perf-latest.json` (creates the state directory if needed). A breaching run is recorded too so the doctor row can warn; a report with malformed rows or missing/unusable provenance is copied too, but the doctor row reports it as an honest `warn` and never a pass. Never rewrites the input report. |
 | `--json` | Print the machine-readable evaluation result instead of the `perf gate:` summary lines. |
 | `--help` | Print usage. |
 
@@ -550,9 +552,10 @@ request and scheduled/manual run it installs dependencies with `npm ci`, runs th
 `npm run perf:gate -- --report "$RUNNER_TEMP/perf-report.json" --record-latest`. Waiver ids reach the
 gate only through the explicitly referenced repository variable `PERF_WAIVER_IDS` (comma-separated,
 empty by default), which the step translates into `--waiver <id>` arguments; nothing auto-waives.
-Scheduled and manual runs additionally record a precision report at the harness defaults (15
-repetitions, 2 warm-up calls) for advisory tracking only; no gate reads it and push/PR runs stay on
-the bounded sample that matches the committed baseline. Reports are uploaded as the `perf-reports`
+Scheduled and manual runs whose bounded benchmark and gate succeed additionally record a precision
+report at the harness defaults (15 repetitions, 2 warm-up calls) for advisory tracking only; the
+step has no `always()` condition, so a failing earlier step skips it. No gate reads it and push/PR
+runs stay on the bounded sample that matches the committed baseline. Reports are uploaded as the `perf-reports`
 artifact with 7-day retention. The shared-runner job enforces only the coarse ceiling plus baseline
 regression tolerance; it never mentions or asserts `perf.syncP99TargetMs`. The nightly failure
 reporter also watches `perf`. `scripts/check-workflow.mjs` and `tests/workflow-contract.test.mjs`

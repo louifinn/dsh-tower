@@ -22,6 +22,8 @@ export const BREACH_REGRESSION = 'baseline-regression'
 export const BREACH_CLASSES = Object.freeze([BREACH_ABSOLUTE, BREACH_REGRESSION])
 export const WAIVER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
+const GIT_COMMIT_SHA = /^[0-9a-f]{40}$/
 const WAIVER_KEYS = new Set(['id', 'owner', 'date', 'expires', 'reason', 'scope', 'issue', 'ref'])
 const SCOPE_KEYS = new Set(['tool', 'view', 'fixture', 'variant', 'breach'])
 const MAX_REASON_CHARS = 2000
@@ -325,8 +327,24 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
     }
     if (!isPlainObject(report.meta)) {
       errors.push('report meta must be an object with the harness measurement parameters')
-    } else if (!isPlainObject(report.meta.parameters)) {
-      errors.push('report meta.parameters must be an object describing the measurement configuration')
+      errors.push('report meta.generatedAt is missing or not a usable ISO-8601 date-time')
+      errors.push('report meta.source.commit is missing or not a full 40-character git commit')
+    } else {
+      if (!isPlainObject(report.meta.parameters)) {
+        errors.push('report meta.parameters must be an object describing the measurement configuration')
+      }
+      // R369 F292-1: a gate verdict is only meaningful for a report that says
+      // which committed tip produced it and when. Missing or unparseable
+      // provenance is an explicit error, never a pass.
+      const stamp = typeof report.meta.generatedAt === 'string' ? report.meta.generatedAt.trim() : ''
+      if (!ISO_DATE_TIME.test(stamp) || !Number.isFinite(Date.parse(stamp))) {
+        errors.push('report meta.generatedAt is missing or not a usable ISO-8601 date-time')
+      }
+      const source = isPlainObject(report.meta.source) ? report.meta.source : null
+      const commit = source && typeof source.commit === 'string' ? source.commit : ''
+      if (!GIT_COMMIT_SHA.test(commit)) {
+        errors.push('report meta.source.commit is missing or not a full 40-character git commit')
+      }
     }
   }
 

@@ -279,10 +279,14 @@ missing entry, a non-file, an oversized file or malformed JSON is reported as a 
 the state lock and never writes the file. Recording a run is explicit: pass `--json <report>` to the
 #347 harness, then `npm run perf:gate -- --report <report> --record-latest` copies a report with the
 expected schema and version to that standard path after comparing it (a breaching run is copied too,
-so this row can warn honestly; a malformed one is never a pass here). With no recorded run the row says `no benchmark
+so this row can warn honestly; a report with malformed rows or missing/unusable provenance is never a pass here).
+With no recorded run the row says `no benchmark
 result recorded yet`, names the path and gives the command to produce one; it never fabricates a
 pass. With a recorded run the row names the recorded source tip and time, whether each threshold
-passes: the synchronous call target `perf.syncP99TargetMs` (default 1000 ms) passes or **warns**
+passes: only a report with a usable full source commit, an ISO-8601 `generatedAt` and every row
+under target passes; a report missing or carrying unusable provenance **warns** that its
+measurements are unverified and never reports a pass. The synchronous call target
+`perf.syncP99TargetMs` (default 1000 ms) passes or **warns**
 with the worst offenders (at most three, each with tool or tool/view, fixture, variant, measured
 `p99=<ms>` and the target) and a count of any further rows above target; the asynchronous
 acceptance target `perf.asyncAcceptanceP99TargetMs` (default 200 ms) is reported as `not

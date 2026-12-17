@@ -263,3 +263,42 @@ test('advisory only: runDoctor includes exactly one perf-latency row and a breac
   assert.match(rows[0].detail, /p99=5000ms/)
   assert.equal(reportResult.ok, !reportResult.checks.some((entry) => entry.status === 'fail'), 'ok is decided by fail rows only')
 })
+
+test('#348 R369 F292-1: a report without usable source tip/time provenance is summarized and rendered as a warn, never a pass', async (t) => {
+  const { tower, reportPath } = tempState(t)
+  const targets = { syncP99TargetMs: 1000, asyncAcceptanceP99TargetMs: 200 }
+  const cases = [
+    ['meta is missing', (doc) => delete doc.meta, /meta is missing/],
+    ['meta is not an object', (doc) => { doc.meta = null }, /meta is missing/],
+    ['generatedAt is missing', (doc) => delete doc.meta.generatedAt, /generatedAt/],
+    ['generatedAt is blank', (doc) => { doc.meta.generatedAt = '   ' }, /generatedAt/],
+    ['generatedAt is not a date', (doc) => { doc.meta.generatedAt = 'not-a-date' }, /generatedAt/],
+    ['generatedAt has no time of day', (doc) => { doc.meta.generatedAt = '2026-12-17' }, /generatedAt/],
+    ['generatedAt is a non-string', (doc) => { doc.meta.generatedAt = 42 }, /generatedAt/],
+    ['source is missing', (doc) => delete doc.meta.source, /source\.commit/],
+    ['commit is missing', (doc) => delete doc.meta.source.commit, /source\.commit/],
+    ['commit is blank', (doc) => { doc.meta.source.commit = '  ' }, /source\.commit/],
+    ['commit is not a full git sha', (doc) => { doc.meta.source.commit = 'abc1234' }, /source\.commit/],
+    ['commit is a non-string', (doc) => { doc.meta.source.commit = 42 }, /source\.commit/],
+  ]
+  for (const [label, mutate, pattern] of cases) {
+    const doc = report([row({ p99: 10 })])
+    mutate(doc)
+    const summary = summarizeBenchReport(doc, targets)
+    assert.equal(summary.provenance.ok, false, `${label}: provenance must be unusable`)
+    assert.match(summary.provenance.problems.join('; '), pattern, label)
+    assert.equal(summary.sync.status, 'warn', `${label}: under-target rows cannot make an unprovenanced report pass`)
+    fs.writeFileSync(reportPath, JSON.stringify(doc))
+    const result = await perfLatencyCheck(tower, tower.config)
+    assert.equal(result.status, 'warn', label)
+    assert.match(result.detail, /lacks usable provenance/, label)
+    assert.match(result.detail, /not a passing benchmark/, label)
+    assert.match(result.detail, pattern, label)
+    assert.doesNotMatch(result.detail, /passes across/, `${label}: must not say the measurements pass`)
+    assert.ok(result.detail.includes(reportPath), `${label}: names the report path`)
+    assert.ok(result.detail.length <= PERF_DETAIL_MAX_CHARS, `${label}: bounded detail`)
+    assert.ok(result.action.length <= 400, `${label}: bounded action`)
+    assert.match(result.action, /re-run the #347 harness/, label)
+    assert.match(result.action, /advisory only/, label)
+  }
+})

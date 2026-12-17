@@ -4,7 +4,10 @@
 // standard per-repository path <state dir>/perf-latest.json, never takes the
 // state lock, never writes anything and never returns `fail`, so it cannot
 // change the doctor's `ok`. Absence or a malformed file is reported honestly
-// as a warning ("no benchmark result recorded yet"), never as a pass.
+// as a warning ("no benchmark result recorded yet"), never as a pass. A
+// parseable report whose `meta` lacks a usable source commit or ISO-8601
+// generatedAt is also an honest warning: its measurements are unverified, so
+// the row never says they pass (R369 F292-1).
 import path from 'node:path'
 import { fsp } from '../adapters/store-fs.js'
 import { resolveTowerConfig } from '../domain/config/schema.js'
@@ -148,14 +151,22 @@ export async function perfLatencyCheck(tower, config = {}) {
     ? `${summary.sourceCommit.slice(0, 12)}${summary.sourceDirty === true ? ' (dirty)' : ''}`
     : 'unknown tip'
   const recorded = summary.recordedAt ?? 'unknown time'
-  const provenance = `latest recorded benchmark run: tip ${commit}, recorded at ${recorded}`
+  const provenanceLine = `latest recorded benchmark run: tip ${commit}, recorded at ${recorded}`
   const asyncNote = `async acceptance target ${summary.async.targetMs}ms not applicable (no async tool measured)`
   if (summary.sync.status === 'pass') {
     const worst = summary.sync.worstRow
     const slowest = worst ? `; slowest row ${perfRowLabel(worst)} p99=${worst.p99Ms}ms` : ''
     return advisoryRow(
       'pass',
-      `${provenance}; sync p99 target ${summary.sync.targetMs}ms passes across ${summary.rows} call-SLO row(s)${slowest}; ${asyncNote}; report ${reportPath}`,
+      `${provenanceLine}; sync p99 target ${summary.sync.targetMs}ms passes across ${summary.rows} call-SLO row(s)${slowest}; ${asyncNote}; report ${reportPath}`,
+    )
+  }
+  if (!summary.provenance.ok) {
+    const missing = summary.provenance.problems.join('; ')
+    return advisoryRow(
+      'warn',
+      `latest benchmark report at ${reportPath} lacks usable provenance (${missing}); its recorded measurements are unverified and are not a passing benchmark; report ${reportPath}`,
+      `advisory only: re-run the #347 harness on a committed tree so meta records a full git commit and an ISO-8601 generatedAt, then record the report: ${recordCommand}; this row never gates health`,
     )
   }
   const listed = summary.sync.offenders.map(describeOffender).join('; ')
@@ -164,7 +175,7 @@ export async function perfLatencyCheck(tower, config = {}) {
     : ''
   return advisoryRow(
     'warn',
-    `${provenance}; sync p99 target ${summary.sync.targetMs}ms WARNS: ${summary.sync.offenderCount} of ${summary.rows} call-SLO row(s) above target — ${listed}${more}; ${asyncNote}; report ${reportPath}`,
+    `${provenanceLine}; sync p99 target ${summary.sync.targetMs}ms WARNS: ${summary.sync.offenderCount} of ${summary.rows} call-SLO row(s) above target — ${listed}${more}; ${asyncNote}; report ${reportPath}`,
     `advisory only: inspect the recorded benchmark report at ${reportPath}; optimize the named offenders or tune perf.syncP99TargetMs only if the target is wrong; this row never gates health`,
   )
 }

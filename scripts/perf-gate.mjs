@@ -43,9 +43,10 @@ benchmark and never treats perf.syncP99TargetMs as a hard shared-runner target.
   --waiver <id>         reference one waiver record by id; repeatable or comma-separated.
                         Without --waiver no waiver record suppresses anything.
   --waivers <path>      waiver records file (default: ${PERF_WAIVERS_FILE})
-  --record-latest       copy the report (schema/version checked; a breaching run is
-                        copied too, malformed rows never pass in the doctor) to <state dir>/${PERF_LATEST_FILENAME}
-                        (the standard per-repository path the doctor reads)
+  --record-latest       copy a schema/version-valid report to <state dir>/${PERF_LATEST_FILENAME}
+                        (the standard per-repository path the doctor reads) for diagnosis:
+                        breaching, malformed-row and missing-provenance reports are copied
+                        too, and the doctor reports them as honest warnings, never a pass
   --json                print the machine-readable result instead of the summary
   --help                print this text
 
@@ -175,8 +176,11 @@ export function todayUtc(now = new Date()) {
 /**
  * Write a report with the expected schema and version to the standard latest
  * path, creating the state directory when needed. Exported so the write path is
- * testable without git. Row validity is the doctor's job: malformed rows warn
- * there and never become a pass.
+ * testable without git. Row and provenance validity are the doctor's job: a
+ * breaching run, malformed rows or missing/unusable provenance are copied for
+ * diagnosis, and the doctor reports them as honest warnings, never a pass
+ * (R369 F292-1). Reports that are not JSON objects with this schema/version are
+ * refused here.
  */
 export function recordLatestReport(reportPath, options = {}) {
   const text = options.text ?? fs.readFileSync(reportPath, 'utf8')

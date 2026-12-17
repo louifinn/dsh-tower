@@ -285,8 +285,9 @@ gate rules are in [testing.md](../reference/testing.md#dual-performance-gate-348
 
 The doctor `perf-latency` row is advisory only: it reads the latest report recorded at
 `<git-common-dir>/dsh-tower/perf-latest.json` (written by `--record-latest` after a report validates)
-and reports pass or warn with the recorded tip/time, worst offenders and report path. A missing or
-malformed record is an honest warn, never a fabricated pass, and never changes the doctor's `ok`.
+and reports pass or warn with the recorded tip/time, worst offenders and report path. A missing,
+malformed or provenance-less record (no usable full source commit or ISO-8601 `generatedAt`) is an
+honest warn, never a fabricated pass, and never changes the doctor's `ok`.
 See [doctor.md](../reference/doctor.md#doctor).
 
 ## Cumulative Release notes / 累积发布说明

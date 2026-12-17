@@ -690,3 +690,63 @@ test('recording the latest report writes the standard per-state-directory file',
   fs.writeFileSync(reportPath, '{"schema":"other","version":1}')
   assert.throws(() => recordLatestReport(reportPath, { stateDir }), /refusing to record/)
 })
+
+test('#348 R369 F292-1: the gate refuses a report without usable source tip/time provenance', () => {
+  const baseline = baselineDoc([measuredRow({ p99: 10 })])
+  const fresh = () => reportDoc([measuredRow({ p99: 10 })])
+  const cases = [
+    ['meta is missing', (doc) => delete doc.meta, /meta must be an object/],
+    ['meta is not an object', (doc) => { doc.meta = null }, /meta must be an object/],
+    ['generatedAt is missing', (doc) => delete doc.meta.generatedAt, /meta\.generatedAt/],
+    ['generatedAt is blank', (doc) => { doc.meta.generatedAt = '  ' }, /meta\.generatedAt/],
+    ['generatedAt is not a date', (doc) => { doc.meta.generatedAt = 'not-a-date' }, /meta\.generatedAt/],
+    ['generatedAt is a date without time', (doc) => { doc.meta.generatedAt = '2026-12-17' }, /meta\.generatedAt/],
+    ['source is missing', (doc) => delete doc.meta.source, /meta\.source\.commit/],
+    ['commit is missing', (doc) => delete doc.meta.source.commit, /meta\.source\.commit/],
+    ['commit is too short', (doc) => { doc.meta.source.commit = 'abc1234' }, /meta\.source\.commit/],
+    ['commit is not a string', (doc) => { doc.meta.source.commit = 42 }, /meta\.source\.commit/],
+  ]
+  const good = evaluatePerfGate({
+    report: fresh(),
+    baseline,
+    thresholds: DEFAULT_PERF,
+    waivers: null,
+    waiverIds: [],
+    today: TODAY,
+  })
+  assert.equal(good.ok, true, 'the control report with usable provenance passes')
+  for (const [label, mutate, pattern] of cases) {
+    const doc = fresh()
+    mutate(doc)
+    const result = evaluatePerfGate({
+      report: doc,
+      baseline,
+      thresholds: DEFAULT_PERF,
+      waivers: null,
+      waiverIds: [],
+      today: TODAY,
+    })
+    assert.equal(result.ok, false, `${label}: never a passing gate verdict`)
+    assert.ok(result.errors.some((message) => pattern.test(message)), `${label}: ${result.errors.join(' | ')}`)
+  }
+})
+
+test('#348 R369 F292-1: --record-latest still copies a schema/version-valid report without provenance for diagnosis; the gate verdict does not pass', (t) => {
+  const dir = tempDir(t, 'tower-perf-provenance-')
+  const reportPath = path.join(dir, 'report.json')
+  const doc = reportDoc([measuredRow({ p99: 10 })])
+  delete doc.meta
+  fs.writeFileSync(reportPath, JSON.stringify(doc))
+  const target = recordLatestReport(reportPath, { stateDir: path.join(dir, 'dsh-tower') })
+  assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), doc, 'copied verbatim so the doctor can warn about it')
+  const result = evaluatePerfGate({
+    report: JSON.parse(fs.readFileSync(target, 'utf8')),
+    baseline: baselineDoc([measuredRow({ p99: 10 })]),
+    thresholds: DEFAULT_PERF,
+    waivers: null,
+    waiverIds: [],
+    today: TODAY,
+  })
+  assert.equal(result.ok, false)
+  assert.ok(result.errors.some((message) => /meta must be an object/.test(message)))
+})

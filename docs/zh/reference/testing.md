@@ -376,8 +376,9 @@ npm run perf:gate -- --report perf-report.json
 
 # 3. 同样的比较，并把报告记录到标准最新路径
 #    （<git-common-dir>/dsh-tower/perf-latest.json），让 doctor 行报告它。
-#    若违规运行带有预期的 schema/version 也会被记录，让提示行如实警告；
-#    格式错误的输入绝不会被记录。
+#    只要报告带有预期的 schema/version 就会原样复制供诊断：违规运行、
+#    格式错误的行以及缺少可用来源信息的报告也会被记录，doctor 提示行会
+#    如实警告，绝不会报告通过。JSON 无法解析或 schema/version 不符则拒绝记录。
 npm run perf:gate -- --report perf-report.json --record-latest
 
 # 供工具使用的机器可读结果：
@@ -390,7 +391,7 @@ npm run perf:gate -- --report perf-report.json --json
 | `--baseline <path>` | #347 基线格式的基线文件。默认：`scripts/perf-baseline.json`。 |
 | `--waiver <id>` | 按 id 引用一条豁免记录；可重复或用逗号分隔（`--waiver W-1,W-2`）。不带该参数时任何豁免都不压制违规。 |
 | `--waivers <path>` | 豁免记录文件。默认：`scripts/perf-waivers.json`。 |
-| `--record-latest` | 报告解析为带预期报告 schema 与版本的 JSON 对象后，将其原样复制到 `<state dir>/perf-latest.json`（必要时创建状态目录）。违规运行也会被记录，让 doctor 行如实警告；格式错误的行在那里绝不会成为通过。绝不改写输入报告。 |
+| `--record-latest` | 报告解析为带预期报告 schema 与版本的 JSON 对象后，将其原样复制到 `<state dir>/perf-latest.json`（必要时创建状态目录）。违规运行也会被记录，让 doctor 行如实警告；格式错误的行或缺少/不可用来源信息的报告也会被复制，但 doctor 行只如实给出 `warn`，绝不报告通过。绝不改写输入报告。 |
 | `--json` | 打印机器可读判定结果，而不是 `perf gate:` 摘要行。 |
 | `--help` | 打印用法。 |
 
@@ -475,7 +476,8 @@ npm run perf:gate -- --report perf-report.json --json
 （`npm run bench:tools -- --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`），随后运行
 `npm run perf:gate -- --report "$RUNNER_TEMP/perf-report.json" --record-latest`。豁免 id 只能通过显式引用的仓库变量
 `PERF_WAIVER_IDS`（逗号分隔，默认空）传入，该步骤将其转换为 `--waiver <id>` 参数；不存在自动豁免。定时与手动运行
-还会以框架默认值（15 次重复、2 次预热）记录一份精度报告，仅用于提示性跟踪；没有任何门禁读取它，push/PR 运行保持
+中，只有在有界基准与门禁都成功后才还会以框架默认值（15 次重复、2 次预热）记录一份精度报告；该步骤没有
+`always()` 条件，前面的步骤失败时它会被跳过。该报告仅用于提示性跟踪；没有任何门禁读取它，push/PR 运行保持
 与已提交基线匹配的有限样本。报告以 `perf-reports` artifact 上传并保留 7 天。共享 runner 任务只执行粗粒度上限加
 基线回归门禁，绝不提及或断言 `perf.syncP99TargetMs`。夜间失败报告器同样监视 `perf`。`scripts/check-workflow.mjs`
 与 `tests/workflow-contract.test.mjs` 钉住任务存在、步骤顺序、测量参数、显式豁免变量，以及基准/门禁不得出现在
