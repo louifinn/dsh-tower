@@ -1,7 +1,7 @@
 // tower_import: read-only legacy snapshot import and audit-only mapping (#163 Phase 4).
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
-import { IMPORT_OP } from '../domain/vocabulary.js'
+import { IMPORT_OP, LEGACY_MAP_ACTION } from '../domain/vocabulary.js'
 import { ImportInput } from '../domain/contracts/tool-inputs/index.js'
 import { runImportView } from './views/import.js'
 
@@ -22,6 +22,10 @@ export function registerImportTool(ctx, deps) {
     description:
       'Import a legacy DSH state file read-only (op: snapshot, needs sourcePath) or record/serve audit-only legacy mission mappings (op: map, default). Never activates, adopts or resumes paused missions. Tower-only. Details: docs/reference/tools.md.',
     parameters: ImportInput,
+    // #259/F297-2: only op:"map" + action:"status" is a pure audit read and
+    // must never reconcile jobs or write; snapshot and every map write remain
+    // mutating. Board behavior for writes is unchanged (this tool has no board).
+    readOnly: (args) => (args.op ?? inferOp(args)) === IMPORT_OP.map && args.action === LEGACY_MAP_ACTION.status,
     output: output(SCHEMAS.importOps),
     validateArgs(args) {
       const op = args.op ?? inferOp(args)

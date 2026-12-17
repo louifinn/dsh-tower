@@ -1003,18 +1003,25 @@ Generic `openTower(repoRoot)` stays pure and never reconciles: authorization
 pre-opens, denied calls, already-cancelled calls (including their cancellation
 recording) and every read-only call never reconcile and leave state bytes,
 revision, messages, job rows, notices and locks untouched even when stale
-`running` rows exist. Denied and read-only calls also leave activity untouched;
-an already-cancelled call's existing #285 cancellation recorder may still
-append its one sanctioned `type:"cancelled"` activity row, but no reconciliation
-or `type:"job"` activity comes from it.
-Pure reads are `tower_inspect` (all views), `tower_wait`, and the read-only
+`running` rows exist. Denied calls leave activity untouched. Pure reads never
+reconcile and write no reconciliation or `type:"job"` activity; ordinary pure
+reads (`tower_inspect` non-preflight views, `tower_wait`, list/status modes,
+import status) leave activity untouched. The one documented exception is
+`tower_inspect` view `preflight`: a complete evaluation still appends its single
+`gate.aggregate` activity row (none on partial), and never state, board or
+locks. An already-cancelled call's existing #285 cancellation recorder may
+still append its one sanctioned `type:"cancelled"` activity row, but no
+reconciliation or `type:"job"` activity comes from it.
+Pure reads are `tower_inspect` (all views; only a complete `preflight` appends
+its documented `gate.aggregate` activity row), `tower_wait`, and the read-only
 modes of mixed tools: `tower_finding` default/`list`, `tower_batch`
-`status`, `tower_resource` `status`, `tower_recover` `status`, plus the
-preview/inspection modes `tower_plan` `dry_run:true`, `tower_teardown`
-`dry_run:true`, and `tower_rebase` `externalTip:true` (those three also do not
-refresh the derived board). `tower_inbox` writes read receipts, so it is
-mutating; every tool without an explicit `readOnly` classification defaults to
-mutating so a new tool reconciles.
+`status`, `tower_resource` `status`, `tower_recover` `status`, `tower_import`
+`op:"map"` `action:"status"`, plus the preview/inspection modes `tower_plan`
+`dry_run:true`, `tower_teardown` `dry_run:true`, and `tower_rebase`
+`externalTip:true` (those three also do not refresh the derived board).
+`tower_inbox` writes read receipts, so it is mutating; every tool without an
+explicit `readOnly` classification defaults to mutating so a new tool
+reconciles.
 
 The first authorized mutation in a plugin instance rewrites untrusted running
 rows of that repository to `unknown` once, under the state lock, using a

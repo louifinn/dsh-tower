@@ -332,9 +332,10 @@ export async function settleJob(tower, input) {
 
 /**
  * Read-only lookup of the active single-flight holder that conflicts with a
- * call. Synchronous tools call this before doing repository work; callers that
- * may still have untrusted running rows must reconcile them first (the host
- * runtime does so at open and in assertSyncAllowed). Returns the row or null.
+ * call. Synchronous tools call this before doing repository work; an authorized
+ * non-cancelled mutation is reconciled once at the define ->
+ * runtime.reconcileAuthorizedMutation point, and the synchronous job path's
+ * assertSyncAllowed also reconciles before this lookup. Returns the row or null.
  * @param {any} tower
  * @param {{ kind: string, missionId?: string }} request
  */

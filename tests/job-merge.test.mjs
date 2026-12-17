@@ -248,6 +248,15 @@ async function assertPureReadsLeaveStateRaw(tools, fix) {
   assert.equal(recovery.action, 'status')
   assert.deepEqual(validateJsonSchema(tools.get('tower_recover').output.schema, recovery), [])
 
+  // tower_import's audit status read is pure, both with explicit op:"map" and
+  // with map inferred from an omitted op (no sourcePath).
+  for (const args of [{ repoRoot: fix.repo, op: 'map', action: 'status' }, { repoRoot: fix.repo, action: 'status' }]) {
+    const imported = await tools.get('tower_import').execute(args, TOWER_EXEC)
+    assert.equal(imported.ok, true)
+    assert.equal(Array.isArray(imported.maps), true)
+    assert.deepEqual(validateJsonSchema(tools.get('tower_import').output.schema, imported), [])
+  }
+
   // Preview/inspection modes are pure too (and must not refresh the derived board).
   const planPreview = await tools.get('tower_plan').execute({ repoRoot: fix.repo, ...planArgs(fix.repo, 'Preview only'), dry_run: true }, TOWER_EXEC)
   assert.deepEqual(validateJsonSchema(tools.get('tower_plan').output.schema, planPreview), [])
@@ -838,6 +847,71 @@ test('pure reads and pure-read modes of mixed tools leave stale running rows, st
     const rawAfter = JSON.parse(fs.readFileSync(fix.tower.paths.state, 'utf8'))
     assert.equal(rawAfter.jobs.find((job) => job.id === 'job-1').status, 'unknown', 'inspect itself did not reconcile; the earlier mutation did')
     validateState(rawAfter)
+  } finally {
+    disposeAll()
+    removeTemp(fix.root)
+  }
+})
+
+test('tower_import map status is a pure read leaving stale rows raw, while its map write remains mutating and reconciles them first', async () => {
+  const { tools, runtime, disposeAll } = installTools({ jobs: { boot: 'boot-live', pid: process.pid, isAlive: (pid) => pid === process.pid } })
+  const fix = await initializedRepo('dsh-tower-job-import-read-')
+  try {
+    await fix.tower.plan({ missions: [{ title: 'Import fixture', scope: ['src/**'], tasks: ['map legacy id'] }] })
+    const seeded = readState(fix.tower)
+    seeded.legacySnapshots = [{ sourceHash: DIGEST('f'), missionIds: ['OLD1'] }]
+    validateState(seeded)
+    writeState(fix.tower, seeded)
+    seedStaleJobs(fix.tower)
+    const before = rawSnapshot(fix.tower)
+    const importTool = tools.get('tower_import')
+    assert.ok(importTool, 'tower_import is registered by registerTowerTools')
+
+    // Explicit op:"map" + action:"status" and inferred map + status both read.
+    const status = await importTool.execute({ repoRoot: fix.repo, op: 'map', action: 'status' }, TOWER_EXEC)
+    assert.equal(status.ok, true)
+    assert.deepEqual(status.maps, [])
+    assert.deepEqual(validateJsonSchema(importTool.output.schema, status), [])
+    const inferred = await importTool.execute({ repoRoot: fix.repo, action: 'status' }, TOWER_EXEC)
+    assert.equal(inferred.ok, true)
+    assert.deepEqual(inferred.maps, [])
+    assert.deepEqual(validateJsonSchema(importTool.output.schema, inferred), [])
+    const afterPure = rawSnapshot(fix.tower)
+    assert.equal(afterPure.stateRaw, before.stateRaw, 'import map status left state.json byte-identical')
+    assert.equal(afterPure.activityRaw, before.activityRaw, 'import map status appended no activity')
+    assert.equal(afterPure.stateLock, false)
+    assert.equal(afterPure.gitLock, false)
+    const rawPure = JSON.parse(afterPure.stateRaw)
+    assert.equal(rawPure.jobs.find((job) => job.id === 'job-1').status, 'running')
+    assert.equal(rawPure.jobs.find((job) => job.id === 'job-2').status, 'running')
+    assert.equal(rawPure.messages.length, 0, 'import map status produced no notice')
+    assert.equal(activityRows(fix.tower).some((entry) => entry.type === 'job'), false, 'import map status produced no reconciliation activity')
+    assert.equal(runtime.errors.length, 0)
+
+    // Recording a map is a real mutation: the authorized hook reconciles stale
+    // rows first (trusted live boot stays running), then the handler writes.
+    const mapped = await importTool.execute({ repoRoot: fix.repo, op: 'map', action: 'map', sourceHash: DIGEST('f'), oldId: 'OLD1', newMissionId: 'M1' }, TOWER_EXEC)
+    assert.equal(mapped.ok, true, JSON.stringify(mapped))
+    assert.equal(mapped.map.oldId, 'OLD1')
+    assert.equal(mapped.map.newMissionId, 'M1')
+    assert.equal(mapped.map.sourceHash, DIGEST('f'))
+    assert.equal(mapped.map.by, 'tower')
+    assert.deepEqual(validateJsonSchema(importTool.output.schema, mapped), [])
+    const state = readState(fix.tower)
+    validateState(state)
+    const byId = Object.fromEntries(state.jobs.map((job) => [job.id, job]))
+    assert.equal(byId['job-1'].status, 'unknown', 'the map write call reconciled stale rows as a mutating import')
+    assert.equal(byId['job-1'].noticeId, 'msg-1')
+    assert.equal(byId['job-2'].status, 'unknown')
+    assert.equal(byId['job-2'].noticeId, 'msg-2')
+    assert.equal(byId['job-3'].status, 'running')
+    assert.equal(byId['job-4'].status, 'completed')
+    assert.equal(state.messages.length, 2)
+    assert.deepEqual(state.messages.map((message) => message.from), ['tower-jobs', 'tower-jobs'])
+    assert.equal(state.legacyMaps.length, 1)
+    assert.equal(state.legacyMaps[0].oldId, 'OLD1')
+    assert.equal(state.legacyMaps[0].newMissionId, 'M1')
+    assert.equal(activityRows(fix.tower).filter((entry) => entry.type === 'job' && /running -> unknown/.test(entry.text)).length, 2)
   } finally {
     disposeAll()
     removeTemp(fix.root)

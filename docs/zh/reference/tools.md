@@ -689,14 +689,18 @@ requestedAt, startedAt, settledAt, host:{pid,boot}, result, error, noticeId, not
 之后，并在 handler 帧内调用运行时的 `reconcileAuthorizedMutation`，且只有显式只读谓词没有将该调用归为
 纯读取时才调用。通用 `openTower(repoRoot)` 保持纯净、绝不对账：授权预打开、被拒绝的调用、已取消的调用
 （包括其取消记录）以及所有只读调用，即使存在陈旧的 `running` 行，也绝不对账，且不改动 state 字节、
-revision、消息、任务行、通知与锁。被拒绝与只读调用同样不改动活动日志；已取消调用沿用既有 #285
-取消记录器，可能仍会追加一条获准的 `type:"cancelled"` 活动行，但不会由此产生任何对账或
+revision、消息、任务行、通知与锁。被拒绝的调用不改动活动日志。纯读取绝不对账，也不写入任何对账或
+`type:"job"` 活动；普通纯读取（`tower_inspect` 非 `preflight` 视图、`tower_wait`、`list`/`status`
+模式、导入状态查询）不改动活动日志。唯一已记录的例外是 `tower_inspect` 的 `preflight` 视图：完整求值仍会
+追加其唯一一条 `gate.aggregate` 活动行（partial 不追加），且绝不写 state、board 或锁。已取消调用沿用既有
+#285 取消记录器，可能仍会追加一条获准的 `type:"cancelled"` 活动行，但不会由此产生任何对账或
 `type:"job"` 活动（state 字节、revision、消息、任务行与锁保持不变）。纯读取包括 `tower_inspect`
-（全部视图）、`tower_wait`，以及混合工具的只读模式：
-`tower_finding` 默认/`list`、`tower_batch` `status`、`tower_resource` `status`、`tower_recover`
-`status`，另有预览/检查模式 `tower_plan` `dry_run:true`、`tower_teardown` `dry_run:true`、
-`tower_rebase` `externalTip:true`（后三者同时不刷新派生的 board）。`tower_inbox` 会写入已读回执，
-因此属于变更类；没有显式 `readOnly` 分类的工具默认按变更类处理，所以新工具会触发对账。
+（全部视图；仅完整的 `preflight` 追加其已记录的 `gate.aggregate` 活动行）、`tower_wait`，以及混合工具
+的只读模式：`tower_finding` 默认/`list`、`tower_batch` `status`、`tower_resource` `status`、
+`tower_recover` `status`、`tower_import` `op:"map"` `action:"status"`，另有预览/检查模式
+`tower_plan` `dry_run:true`、`tower_teardown` `dry_run:true`、`tower_rebase` `externalTip:true`
+（后三者同时不刷新派生的 board）。`tower_inbox` 会写入已读回执，因此属于变更类；没有显式 `readOnly`
+分类的工具默认按变更类处理，所以新工具会触发对账。
 
 插件实例的第一次已授权变更会用非缓存 Tower（`stateMemo:false`、全新解析；只读快照既不会被传入，也不会
 被新实例替代）在 state 锁下把该仓库不受信任的 running 行**一次性**改写为 `unknown`。该写入落地终态行，
