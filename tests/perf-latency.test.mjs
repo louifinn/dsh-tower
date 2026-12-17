@@ -7,9 +7,13 @@
 // The numbers are the pre-#240 baseline measured against the same fixture:
 //   tower_inspect status (dashboard): 2 resolutions, 6 loads, 5 git processes
 //   tower_inspect status (missionId): 2 resolutions, 6 loads, 3 git processes
-// They are now 1 / 1 / 2. The last test deliberately disables the state memo's
-// stat signature and shows the old six parses returning, so a future regression
-// makes the counter (and this file) fail instead of quietly costing time.
+// #240 brought them to 1 / 1 / 2. #349 then moved the HEAD label and reviewed
+// branch tips onto validated filesystem facts, so the same calls are now
+// 1 / 1 / 0 on a warm repository cache; diff keeps only its four real range
+// probes (merge-base + the three parallel reads). The last test deliberately
+// disables the state memo's stat signature and shows the old six parses
+// returning, so a future regression makes the counter (and this file) fail
+// instead of quietly costing time.
 // Run with: node --test tests/perf-latency.test.mjs
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -263,7 +267,7 @@ test('#240 one tower_inspect status call resolves the repository, the state docu
     configureTiming({ diagnostics: { timing: true } })
     reset(counts)
     const status = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo })
-    assertCounts(counts, { repoResolutions: 1, stateLoads: 1, gitCalls: 2 }, 'status dashboard')
+    assertCounts(counts, { repoResolutions: 1, stateLoads: 1, gitCalls: 0 }, 'status dashboard')
     // The payload the counts bought is unchanged: three enriched missions.
     assert.equal(status.missions.length, 3)
     for (const mission of status.missions) {
@@ -287,7 +291,7 @@ test('#240 one single-mission status call reuses the same facts', async () => {
     await seedReviewedDashboard(tools, repo)
     reset(counts)
     const status = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1' })
-    assertCounts(counts, { repoResolutions: 1, stateLoads: 1, gitCalls: 2 }, 'status missionId')
+    assertCounts(counts, { repoResolutions: 1, stateLoads: 1, gitCalls: 0 }, 'status missionId')
     assert.equal(status.detail.mission.id, 'M1')
   } finally {
     removeTemp(root)
@@ -341,8 +345,9 @@ test('#240 one diff call reads the state once and keeps the patch reads bounded'
     })
     assert.equal(counts.repoResolutions, 1, 'diff resolves the repository once')
     assert.equal(counts.stateLoads, 1, 'diff loads the state document once')
-    // base tip + branchTip + merge-base + the three independent range reads.
-    assert.equal(counts.gitCalls, 6, 'diff asks git for six facts, not one process per view need')
+    // merge-base + the three independent range reads; base and branch tips and
+    // the worktree registry check no longer spawn on the warm path (#349).
+    assert.equal(counts.gitCalls, 4, 'diff asks git for four range facts, not one process per view need')
     assert.equal(diff.branchTip, git(repo, ['rev-parse', `refs/heads/${fixture.branch}`]))
     assert.equal(diff.mergeBase, fixture.baseTip)
     assert.deepEqual(diff.files, ['A\tperf.txt'])
@@ -475,7 +480,7 @@ test('#240 mutation proof: without the stat signature the same status call pays 
     // dashboard (authorization, both status-view loads, ownership, roster, read).
     assert.equal(counts.repoResolutions, 1, 'the repository memo is independent of the state memo')
     assert.equal(counts.stateLoads, 6, 'the pre-#240 duplicate parses return when the signature is unavailable')
-    assert.equal(counts.gitCalls, 2)
+    assert.equal(counts.gitCalls, 0, 'HEAD and branch refs are filesystem facts on the warm path')
   } finally {
     removeTemp(root)
   }

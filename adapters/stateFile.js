@@ -18,6 +18,58 @@ import { inspectStateVersion, prepareState } from '../domain/state.js'
 import { legacySurveyNeedsRead } from '../domain/state/migrations.js'
 import { isStateLockHeld, stateLockToken } from './store.js'
 
+// #349: cross-call snapshot cache for declared read-only loads (tower_inspect).
+// A read view opens a fresh Tower per call, so the per-call memo in app/read.js
+// disappears between calls; the parse + full schema/semantic validation of an
+// unchanged state document was paid again for every view. Entries are keyed by
+// the state file's stat identity (mtime, ctime, size, inode) and are used only
+// when the caller declares the load read-only and non-persisting. A changed
+// stamp misses, a parse/validation error deletes the entry, and a migrated or
+// non-current document is never stored. Mutations never opt in.
+const STATE_SNAPSHOTS = new Map()
+const SNAPSHOT_LIMIT = 64
+const snapshotStats = { hits: 0, misses: 0, stores: 0, evictions: 0 }
+
+/** @param {any} store @param {string} file */
+async function stateStamp(store, file) {
+  if (!store || typeof store.stat !== 'function') return null
+  try {
+    const stat = await store.stat(file)
+    if (!stat) return null
+    const parts = [stat.mtimeMs, stat.ctimeMs, stat.size, stat.ino, stat.birthtimeMs]
+    if (parts[0] === undefined) return null
+    return parts.map((value) => (typeof value === 'number' && Number.isFinite(value) ? String(value) : '')).join(':')
+  } catch {
+    return null
+  }
+}
+
+function rememberSnapshot(file, stamp, state, version) {
+  if (STATE_SNAPSHOTS.has(file)) STATE_SNAPSHOTS.delete(file)
+  STATE_SNAPSHOTS.set(file, { stamp, state, version })
+  snapshotStats.stores += 1
+  while (STATE_SNAPSHOTS.size > SNAPSHOT_LIMIT) {
+    const oldest = STATE_SNAPSHOTS.keys().next().value
+    if (oldest === undefined) break
+    STATE_SNAPSHOTS.delete(oldest)
+    snapshotStats.evictions += 1
+  }
+}
+
+/** Test hook: clear cached read-only snapshots and counters. */
+export function __testResetStateSnapshots() {
+  STATE_SNAPSHOTS.clear()
+  snapshotStats.hits = 0
+  snapshotStats.misses = 0
+  snapshotStats.stores = 0
+  snapshotStats.evictions = 0
+}
+
+/** Read-only counters for deterministic snapshot-cache tests. */
+export function stateSnapshotStats() {
+  return { ...snapshotStats, size: STATE_SNAPSHOTS.size }
+}
+
 /**
  * @typedef {object} StateLoadResult
  * @property {import('../types/index.js').TowerState} state
@@ -46,8 +98,26 @@ import { isStateLockHeld, stateLockToken } from './store.js'
 export async function loadStateFile(input) {
   const { store, paths, migrations } = input
   const now = input.now ?? Date.now()
-  const raw = await store.readJson(paths.state)
-  const version = inspectStateVersion(raw, paths.state, migrations)
+  const readOnlySnapshot = input.readOnly === true && input.persist !== true
+  const stamp = readOnlySnapshot ? await stateStamp(store, paths.state) : null
+  if (readOnlySnapshot) {
+    const cached = stamp === null ? undefined : STATE_SNAPSHOTS.get(paths.state)
+    if (cached !== undefined && cached.stamp === stamp) {
+      snapshotStats.hits += 1
+      return { state: cached.state, version: cached.version, migration: null }
+    }
+    snapshotStats.misses += 1
+    if (stamp === null) STATE_SNAPSHOTS.delete(paths.state)
+  }
+  let raw
+  let version
+  try {
+    raw = await store.readJson(paths.state)
+    version = inspectStateVersion(raw, paths.state, migrations)
+  } catch (error) {
+    if (readOnlySnapshot) STATE_SNAPSHOTS.delete(paths.state)
+    throw error
+  }
   const persist = input.persist ?? isStateLockHeld(paths)
   const backupPath = `${paths.state}.v${String(version.currentVersion ?? 'unknown')}.bak`
 
@@ -65,8 +135,17 @@ export async function loadStateFile(input) {
       ? await input.resolveLegacySurvey(raw)
       : null
 
-  const prepared = prepareState(raw, paths.state, { migrations, legacySurveyRead })
+  let prepared
+  try {
+    prepared = prepareState(raw, paths.state, { migrations, legacySurveyRead })
+  } catch (error) {
+    if (readOnlySnapshot) STATE_SNAPSHOTS.delete(paths.state)
+    throw error
+  }
   if (!prepared.changed) {
+    if (readOnlySnapshot && stamp !== null && (await stateStamp(store, paths.state)) === stamp) {
+      rememberSnapshot(paths.state, stamp, prepared.state, version)
+    }
     return { state: prepared.state, version, migration: null }
   }
 

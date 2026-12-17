@@ -720,10 +720,10 @@ export function define(ctx, definition) {
               // events are an optional side channel; never fail a tool for them
             }
           }
-          if (board === true && typeof normalized.repoRoot === 'string') {
+          // #349: mixed tools (finding list, batch status) pass a board predicate; reads never rewrite it.
+          const refreshBoard = typeof board === 'function' ? board(normalized, value) === true : board === true
+          if (refreshBoard && typeof normalized.repoRoot === 'string') {
             try {
-              // #240: board output belongs to this call, so it reuses the frame's
-              // Tower; the handler's write dropped the state memo, so it is fresh.
               const opened = await withToolFrame(callFrame, () => openTower(normalized.repoRoot))
               await opened.writeBoard()
             } catch {

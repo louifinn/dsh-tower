@@ -9,6 +9,7 @@ import { archiveView, archivedSummary } from './archive.js'
 import { enrichedMissions as enrichMissions } from './enrichedMissions.js'
 import { resolveBaseTip } from './landing.js'
 import { resolveLegacySurveyRead } from './sharedCheckout.js'
+import { branchRefName, readRefCommit } from './refFacts.js'
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
@@ -107,6 +108,10 @@ export async function loadState(tower, options = {}) {
     paths: tower.paths,
     now: tower.deps.clock?.now ? tower.deps.clock.now() : Date.now(),
     persist: options.persist,
+    // #349: only a declared read-only, non-persisting load may reuse the
+    // validated cross-call snapshot in adapters/stateFile.js. Mutation loads
+    // and persist:true always go through a fresh parse + validation.
+    readOnly: cacheable,
     // The adapter owns rotation, but this repository's policy comes from the
     // resolved config. Passed as data: the app layer imports no adapter.
     activity: tower.config.activity,
@@ -137,12 +142,19 @@ export async function loadState(tower, options = {}) {
 // snapshotted tip.
 const BRANCH_TIP_FORMAT = '%(objectname) %(refname)'
 
-/** @param {any} tower @param {string} branch */
-export function resolveBranchTip(tower, branch) {
+/** @param {any} tower @param {string} branch @param {{ signal?: any, timeoutMs?: number }} [options] */
+export async function resolveBranchTip(tower, branch, options = {}) {
   const prefetched = tower.branchTipPrefetch
   const known = prefetched instanceof Map ? prefetched.get(branch) : undefined
   if (typeof known === 'string' && known.length > 0) return known
-  return tower.revParse(tower.root, `refs/heads/${branch}`)
+  // #349: a normal branch ref lives in a file under the shared git dir; read it
+  // directly (read-only, fresh every call) and keep the Git probe as fallback.
+  const ref = branchRefName(branch)
+  if (ref !== null) {
+    const commit = await readRefCommit(tower, ref)
+    if (commit !== null) return commit
+  }
+  return tower.revParse(tower.root, `refs/heads/${branch}`, options)
 }
 
 /**
@@ -160,17 +172,28 @@ async function prefetchBranchTips(tower, state, onlyIds) {
   }
   const unique = [...new Set(branches)]
   if (unique.length === 0) return new Map()
-  const refs = unique.map((branch) => `refs/heads/${branch}`)
+  // #349: read ordinary loose/packed branch refs straight from disk; only a
+  // branch the filesystem cannot prove pays the batched `for-each-ref` probe.
+  const tips = new Map()
+  for (const branch of unique) {
+    const ref = branchRefName(branch)
+    if (ref === null) continue
+    const commit = await readRefCommit(tower, ref)
+    if (commit !== null) tips.set(branch, commit)
+  }
+  const unresolved = unique.filter((branch) => !tips.has(branch))
+  if (unresolved.length === 0) return tips
+  const refs = unresolved.map((branch) => `refs/heads/${branch}`)
   let output
   try {
     output = await tower.git(tower.root, ['for-each-ref', `--format=${BRANCH_TIP_FORMAT}`, ...refs])
   } catch {
     // A failed batch falls back to one rev-parse per mission — the pre-#240
-    // path — so the same errors and results reach the caller.
-    return new Map()
+    // path — so the same errors and results reach the caller. Refs already
+    // proven from disk stay valid answers.
+    return tips
   }
-  const byRef = new Map(unique.map((branch) => [`refs/heads/${branch}`, branch]))
-  const tips = new Map()
+  const byRef = new Map(unresolved.map((branch) => [`refs/heads/${branch}`, branch]))
   for (const line of String(output ?? '').split('\n')) {
     const [objectname, refname] = line.trim().split(/\s+/)
     const branch = byRef.get(refname)
@@ -205,7 +228,7 @@ export async function enrichedMissionsFor(tower, state, onlyIds) {
  * The checkout is only trusted while its HEAD still equals that commit.
  * @returns {Promise<{ commit: string, cwd: string } | null>}
  */
-async function reviewerBinding(tower, state, mission, actor) {
+async function reviewerBinding(tower, state, mission, actor, options = {}) {
   if (!actor || !isReviewerRole(actor.role) || !actor.agentId) return null
   const row = (state.roster ?? []).find((entry) => entry.agentId === actor.agentId)
   if (!row || typeof row.reviewCommit !== 'string' || row.reviewCommit.length === 0) {
@@ -214,7 +237,7 @@ async function reviewerBinding(tower, state, mission, actor) {
     )
   }
   if (typeof row.reviewCheckout === 'string' && row.reviewCheckout.length > 0) {
-    const head = await tower.revParse(row.reviewCheckout, 'HEAD').catch(() => null)
+    const head = await tower.revParse(row.reviewCheckout, 'HEAD', options).catch(() => null)
     if (head !== row.reviewCommit) {
       const where = head ? head.slice(0, 12) : 'a missing checkout'
       fail(
@@ -360,48 +383,189 @@ export async function status(tower, input = {}) {
   })
 }
 
+/**
+ * #349: the bounded read budget for one diff view. Normal patches on the
+ * fixture matrix finish far inside it; a stalled or pathological repository
+ * (a Git process that never answers, an output over the git adapter's buffer
+ * cap, or a configured git timeout) returns an explicit degraded view instead
+ * of hanging or throwing an opaque process error. The timer aborts the real
+ * Git children through the signal every probe receives; a probe that ignores
+ * the signal is still bounded by the raced deadline promise.
+ */
+export const DIFF_BUDGET_MS = 10_000
+const DIFF_BUDGET_EXPIRED = Symbol('diff budget expired')
+
+/**
+ * @param {any} input tool arguments plus optional `budgetMs` / `budget` test seams
+ * @param {AbortSignal | undefined} externalSignal
+ */
+function diffBudget(input, externalSignal) {
+  const requested = Number(input?.budgetMs ?? input?.budget?.budgetMs)
+  const budgetMs = Number.isFinite(requested) && requested > 0 ? Math.trunc(requested) : DIFF_BUDGET_MS
+  const startedAt = Date.now()
+  const controller = new AbortController()
+  let expired = false
+  /** @type {() => void} */
+  let fire = () => {}
+  const expiredPromise = new Promise((resolve) => {
+    fire = () => resolve(DIFF_BUDGET_EXPIRED)
+  })
+  const expire = () => {
+    if (expired) return
+    expired = true
+    controller.abort(new Error('tower_inspect diff budget exceeded'))
+    fire()
+  }
+  const timer = setTimeout(expire, budgetMs)
+  timer?.unref?.()
+  const onExternalAbort = () => {
+    if (!expired) {
+      expired = true
+      controller.abort(externalSignal?.reason)
+      fire()
+    }
+  }
+  if (externalSignal && typeof externalSignal.addEventListener === 'function') {
+    if (externalSignal.aborted) onExternalAbort()
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+  return {
+    budgetMs,
+    startedAt,
+    signal: controller.signal,
+    get expired() {
+      return expired || Date.now() - startedAt >= budgetMs
+    },
+    elapsed: () => Math.max(0, Date.now() - startedAt),
+    remaining: () => Math.max(1, budgetMs - (Date.now() - startedAt)),
+    /** Options passed to a Git probe: the abort signal plus the remaining budget. */
+    options() {
+      return { signal: controller.signal, timeoutMs: Math.max(1, Math.min(60_000, this.remaining())) }
+    },
+    /** Race one asynchronous probe against the deadline and check it after it settles. */
+    async run(work) {
+      if (expired || Date.now() - startedAt >= budgetMs) {
+        expire()
+        throw DIFF_BUDGET_EXPIRED
+      }
+      const pending = Promise.resolve().then(work)
+      pending.catch(() => {})
+      const value = await Promise.race([pending, expiredPromise])
+      if (value === DIFF_BUDGET_EXPIRED || expired || Date.now() - startedAt >= budgetMs) {
+        expire()
+        throw DIFF_BUDGET_EXPIRED
+      }
+      return value
+    },
+    dispose() {
+      clearTimeout(timer)
+      if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
+        externalSignal.removeEventListener('abort', onExternalAbort)
+      }
+    },
+  }
+}
+
+/**
+ * @param {any} input
+ * @param {any} budget
+ * @param {any} progress partially resolved fields
+ * @param {string} reason
+ */
+function degradedDiff(input, budget, progress, reason) {
+  const mission = progress.mission ?? null
+  return {
+    missionId: mission?.id ?? String(input.missionId ?? ''),
+    branch: typeof mission?.worktree?.branch === 'string' ? mission.worktree.branch : '',
+    baseTip: typeof progress.baseTip === 'string' ? progress.baseTip : '',
+    branchTip: typeof progress.branchTip === 'string' ? progress.branchTip : '',
+    reviewedCommit: progress.reviewedCommit ?? null,
+    mergeBase: typeof progress.mergeBase === 'string' ? progress.mergeBase : '',
+    files: Array.isArray(progress.files) ? progress.files : [],
+    commits: Array.isArray(progress.commits) ? progress.commits : [],
+    truncated: true,
+    patch: typeof progress.fullPatch === 'string' ? progress.fullPatch : '',
+    degraded: true,
+    budgetExceeded: true,
+    degradedReason: reason,
+    budgetMs: budget.budgetMs,
+    elapsedMs: budget.elapsed(),
+    hint: 'the diff budget or git output cap was reached; retry with a smaller range or inspect the branch outside Tower — this is a partial read, not a complete patch',
+    ...(progress.baseSource ? { baseSource: progress.baseSource } : {}),
+  }
+}
+
 export async function diff(tower, input = {}) {
   const state = await tower.load()
   const mission = state.missions.find((entry) => entry.id === input.missionId)
   if (!mission) fail(`unknown mission "${input.missionId}"`, 'mission-not-found')
   assertActionSupported(mission, 'diff')
   if (!mission.worktree) fail(`mission ${mission.id} has no worktree to diff`)
-  await tower.assertWorktree(mission.worktree)
-  const binding = await reviewerBinding(tower, state, mission, input.actor)
-  const cwd = binding?.cwd ?? mission.worktree.path
-  // #249: the recorded base may outlive its branch name; the resolver is the one
-  // read that knows the fallback chain. A fallback answer is reported below so a
-  // reviewer can tell a live base from a recovered anchor.
-  const baseResolution = await resolveBaseTip(tower, state)
-  const baseTip = baseResolution.commit
-  const branchTip = binding?.commit ?? (await tower.branchTip(mission))
-  const mergeBase = (await tower.git(cwd, ['merge-base', baseTip, branchTip])).trim()
-  // #240: the name-status list, the commit list and the patch are independent
-  // reads of the same range, so overlap them instead of paying three round
-  // trips one after the other. Each call keeps its own configured timeout and
-  // the payload is parsed exactly as before.
-  const [nameStatus, commitLines, fullPatch] = await Promise.all([
-    tower.git(cwd, ['diff', '--name-status', `${mergeBase}..${branchTip}`]),
-    tower.git(cwd, ['log', '--oneline', `${mergeBase}..${branchTip}`]),
-    tower.git(cwd, ['diff', `${mergeBase}..${branchTip}`]),
-  ])
-  const files = nameStatus.split('\n').filter(Boolean)
-  const commits = commitLines.split('\n').filter(Boolean)
-  return {
-    ...diffView({
-      mission,
-      baseTip,
-      branchTip,
-      reviewedCommit: binding?.commit ?? null,
-      mergeBase,
-      files,
-      commits,
-      fullPatch,
-      maxBytes: input.maxBytes,
-    }),
-    // #249: name the fallback step that answered when the branch itself did
-    // not resolve; absent when refs/heads/<base> answered, so the ordinary
-    // shape is unchanged.
-    ...(baseResolution.source !== 'base' ? { baseSource: baseResolution } : {}),
+  const budget = diffBudget(input, input.signal)
+  /** @type {Record<string, any>} */
+  const progress = { mission }
+  try {
+    await budget.run(() => tower.assertWorktree(mission.worktree, budget.options()))
+    const binding = await budget.run(() => reviewerBinding(tower, state, mission, input.actor, budget.options()))
+    const cwd = binding?.cwd ?? mission.worktree.path
+    progress.reviewedCommit = binding?.commit ?? null
+    // #249: the recorded base may outlive its branch name; the resolver is the one
+    // read that knows the fallback chain. A fallback answer is reported below so a
+    // reviewer can tell a live base from a recovered anchor.
+    const baseResolution = await budget.run(() => resolveBaseTip(tower, state, budget.options()))
+    const baseTip = baseResolution.commit
+    progress.baseTip = baseTip
+    progress.baseSource = baseResolution.source !== 'base' ? baseResolution : null
+    const branchTip = binding?.commit ?? (await budget.run(() => tower.branchTip(mission, budget.options())))
+    progress.branchTip = branchTip
+    const mergeBase = (await budget.run(() => tower.git(cwd, ['merge-base', baseTip, branchTip], budget.options()))).trim()
+    progress.mergeBase = mergeBase
+    // #240: the name-status list, the commit list and the patch are independent
+    // reads of the same range, so overlap them instead of paying three round
+    // trips one after the other. Each call keeps its own configured timeout and
+    // the payload is parsed exactly as before. #349: each receives the shared
+    // abort signal so a budget expiry kills all three children promptly.
+    const [nameStatus, commitLines, fullPatch] = await budget.run(() =>
+      Promise.all([
+        tower.git(cwd, ['diff', '--name-status', `${mergeBase}..${branchTip}`], budget.options()),
+        tower.git(cwd, ['log', '--oneline', `${mergeBase}..${branchTip}`], budget.options()),
+        tower.git(cwd, ['diff', `${mergeBase}..${branchTip}`], budget.options()),
+      ]),
+    )
+    progress.fullPatch = fullPatch
+    progress.files = nameStatus.split('\n').filter(Boolean)
+    progress.commits = commitLines.split('\n').filter(Boolean)
+    return {
+      ...diffView({
+        mission,
+        baseTip,
+        branchTip,
+        reviewedCommit: binding?.commit ?? null,
+        mergeBase,
+        files: progress.files,
+        commits: progress.commits,
+        fullPatch,
+        maxBytes: input.maxBytes,
+      }),
+      // #249: name the fallback step that answered when the branch itself did
+      // not resolve; absent when refs/heads/<base> answered, so the ordinary
+      // shape is unchanged.
+      ...(baseResolution.source !== 'base' ? { baseSource: baseResolution } : {}),
+    }
+  } catch (error) {
+    const budgetHit = error === DIFF_BUDGET_EXPIRED || budget.expired || budget.signal.aborted
+    const timedOut = error?.timedOut === true
+    const overflow = error?.bufferOverflow === true
+    if (budgetHit || timedOut || overflow) {
+      const reason = overflow
+        ? `git output exceeded the adapter buffer cap while reading ${mission.id}'s diff`
+        : budgetHit
+          ? `the ${budget.budgetMs}ms diff budget expired after ${budget.elapsed()}ms`
+          : `a git probe for ${mission.id}'s diff timed out after ${budget.elapsed()}ms`
+      return degradedDiff(input, budget, progress, reason)
+    }
+    throw error
+  } finally {
+    budget.dispose()
   }
 }

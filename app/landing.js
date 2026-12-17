@@ -36,6 +36,7 @@
 // `tower_init({ reanchor: true })`, never by a merge/preflight/provision read.
 // @ts-check
 import { TowerToolError } from '../domain/errors.js'
+import { readRefCommit } from './refFacts.js'
 
 /**
  * @typedef {object} BaseResolution
@@ -59,19 +60,23 @@ import { TowerToolError } from '../domain/errors.js'
  * @param {string} ref
  * @returns {Promise<string | null>}
  */
-async function resolveCommit(tower, ref) {
+async function resolveCommit(tower, ref, options = {}) {
+  // #349: ordinary direct branch/remote refs are read from the shared git dir
+  // without a process; every other shape keeps the Git probe below.
+  const direct = await readRefCommit(tower, ref)
+  if (direct !== null) return direct
   if (typeof tower.tryGit !== 'function') {
     // The state migration loader accepts a minimal read-only store that only
     // exposes `revParse` (tests/shape-migration.test.mjs); probe the same ref
     // there and treat a thrown missing ref as the same quiet null answer.
     try {
-      const commit = String(await tower.revParse(tower.root, ref)).trim()
+      const commit = String(await tower.revParse(tower.root, ref, options)).trim()
       return commit.length > 0 ? commit : null
     } catch {
       return null
     }
   }
-  const out = await tower.tryGit(tower.root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+  const out = await tower.tryGit(tower.root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], options)
   const commit = typeof out === 'string' ? out.trim() : ''
   return commit.length > 0 ? commit : null
 }
@@ -122,7 +127,7 @@ export function recreateBaseSteps({ base, baseCommit = null, baseTag = null }) {
  * @param {any} state
  * @returns {Promise<BaseResolution>}
  */
-export async function resolveBaseTip(tower, state) {
+export async function resolveBaseTip(tower, state, options = {}) {
   const base = typeof state?.base === 'string' ? state.base.trim() : ''
   if (base.length === 0) {
     throw new TowerToolError(
@@ -130,22 +135,22 @@ export async function resolveBaseTip(tower, state) {
       'tower state records no base; re-run tower_init({ base: "<branch>", reanchor: true }) to record the base',
     )
   }
-  const branch = await resolveCommit(tower, `refs/heads/${base}`)
+  const branch = await resolveCommit(tower, `refs/heads/${base}`, options)
   if (branch) return { commit: branch, source: 'base', ref: `refs/heads/${base}`, base }
 
   const anchor = typeof state?.baseCommit === 'string' ? state.baseCommit.trim() : ''
   if (anchor) {
-    const commit = await resolveCommit(tower, anchor)
+    const commit = await resolveCommit(tower, anchor, options)
     if (commit) return { commit, source: 'baseCommit', ref: anchor, base }
   }
 
   const tag = typeof state?.baseTag === 'string' ? state.baseTag.trim() : ''
   if (tag) {
-    const commit = await resolveCommit(tower, `refs/tags/${tag}`)
+    const commit = await resolveCommit(tower, `refs/tags/${tag}`, options)
     if (commit) return { commit, source: 'baseTag', ref: `refs/tags/${tag}`, base }
   }
 
-  const origin = await resolveCommit(tower, `refs/remotes/origin/${base}`)
+  const origin = await resolveCommit(tower, `refs/remotes/origin/${base}`, options)
   if (origin) return { commit: origin, source: 'origin', ref: `refs/remotes/origin/${base}`, base }
 
   // One error for the whole chain, naming every input the operator can check

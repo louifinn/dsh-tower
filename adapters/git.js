@@ -36,6 +36,10 @@ import { TowerToolError } from '../domain/errors.js'
 import { execFile } from './vcs-git.js'
 import { killProcessTree } from './process-tree.js'
 import { callContext } from './call-context.js'
+import { forgetRepoResolution, lookupRepoResolution, rememberRepoResolution } from './repo-cache.js'
+import { lookupWorktreeList, rememberWorktreeList } from './worktree-cache.js'
+import { lookupWorktreeChanges, rememberWorktreeChanges, worktreeChangeStamp } from './worktree-change-cache.js'
+import { lookupRangeFact, rangeFactKey, rangeUsesCommitIds, rememberRangeEntries, rememberRangeFact } from './range-cache.js'
 import path from 'node:path'
 // node:fs reaches this adapter only through the single fs boundary (#50).
 import { fs } from './store-fs.js'
@@ -274,8 +278,18 @@ function gitRaw(cwd, args, options = {}) {
  * @returns {Promise<string>}
  */
 export async function git(cwd, args, options = {}) {
+  // #349: pure commit-range facts (merge-base, name-status, log, patch within
+  // the memory cap) are cached against the resolved range ids and repository
+  // config signature. Mutating and unrelated commands never enter this path.
+  const cacheable = options.maxBuffer === undefined && !options.signal?.aborted ? rangeFactKey(args) : null
+  if (cacheable !== null) {
+    const cached = lookupRangeFact(cwd, cacheable.key, { patch: cacheable.patch === true })
+    if (cached !== null) return cached
+  }
   const stdout = await gitRaw(cwd, args, options)
-  return stdout.replace(/\r\n/g, '\n').trimEnd()
+  const out = stdout.replace(/\r\n/g, '\n').trimEnd()
+  if (cacheable !== null) rememberRangeFact(cwd, cacheable.key, out, { patch: cacheable.patch === true })
+  return out
 }
 
 /**
@@ -396,7 +410,25 @@ export function parseNameStatusChanges(output) {
  * @returns {Promise<GitPathChange[]>}
  */
 export async function worktreeChanges(cwd, options) {
-  return parseWorktreeChanges(await gitRaw(cwd, ['status', '--porcelain=v1', '-z'], options))
+  // #349: a clean/unchanged checkout answers from the validated status cache;
+  // any workspace, index or HEAD change makes the fingerprint differ and falls
+  // back to a real `status --porcelain=v1 -z` probe.
+  if (!options?.signal?.aborted) {
+    const cached = lookupWorktreeChanges(cwd)
+    if (cached !== null) return cached
+  }
+  if (options?.signal?.aborted) {
+    return parseWorktreeChanges(await gitRaw(cwd, ['status', '--porcelain=v1', '-z'], options))
+  }
+  const entries = parseWorktreeChanges(await gitRaw(cwd, ['status', '--porcelain=v1', '-z'], options))
+  // Stamp after the probe: `git status` itself may refresh the index's stat
+  // cache (a legitimate change to the index fingerprint). The answer and the
+  // post-probe fingerprint are stored together; the next hit only answers
+  // while that complete fingerprint still holds. `rememberWorktreeChanges`
+  // re-computes the stamp and refuses to store if it moved again concurrently.
+  const stampAfter = worktreeChangeStamp(cwd)
+  rememberWorktreeChanges(cwd, stampAfter, entries)
+  return entries
 }
 
 /**
@@ -411,13 +443,24 @@ export async function diffChanges(cwd, range, options) {
   if (typeof range !== 'string' || range.trim().length === 0) {
     throw new TypeError('diff range must be a non-empty string')
   }
-  return parseNameStatusChanges(
+  // #349: the structured change list for fixed commit ids is immutable; the
+  // cache is validated against range/config and returns fresh entry copies.
+  const cacheable =
+    rangeUsesCommitIds(range) && options?.maxBuffer === undefined && !options?.signal?.aborted
+  const key = `diff-changes\u0000${range}`
+  if (cacheable) {
+    const cached = lookupRangeFact(cwd, key)
+    if (Array.isArray(cached)) return cached.map((entry) => ({ ...entry }))
+  }
+  const entries = parseNameStatusChanges(
     await gitRaw(
       cwd,
       ['diff', '--name-status', '-z', '--find-renames', '--find-copies', '--no-relative', '--no-ext-diff', range],
       options,
     ),
   )
+  if (cacheable) rememberRangeEntries(cwd, key, entries)
+  return entries
 }
 
 /**
@@ -445,24 +488,35 @@ export async function resolveRepo(repoRoot) {
   }
   const frame = callContext()
   const memo = frame?.repoResolutions instanceof Map ? frame.repoResolutions : null
-  const key = memo ? path.resolve(repoRoot) : null
-  const pending = key === null ? undefined : memo.get(key)
+  const key = path.resolve(repoRoot)
+  const pending = memo?.get(key)
   if (pending !== undefined) return pending
-  const resolving = resolveRepoUncached(repoRoot).then(
-    (repo) => {
-      if (memo && memo.get(key) === resolving) {
-        const root = path.resolve(repo.root)
-        // A worktree path and the main checkout are the same repository: alias
-        // both keys onto the one resolution.
-        if (!memo.has(root)) memo.set(root, resolving)
-      }
+  // #349: a warm cross-call hit is re-validated from filesystem facts before it
+  // answers (see ./repo-cache.js); a mismatch drops it and resolves through Git.
+  const resolving = Promise.resolve()
+    .then(async () => {
+      const cached = lookupRepoResolution(key)
+      if (cached !== null) return cached
+      const repo = await resolveRepoUncached(repoRoot)
+      rememberRepoResolution(key, repo)
       return repo
-    },
-    (error) => {
-      if (memo && memo.get(key) === resolving) memo.delete(key)
-      throw error
-    },
-  )
+    })
+    .then(
+      (repo) => {
+        if (memo && memo.get(key) === resolving) {
+          const root = path.resolve(repo.root)
+          // A worktree path and the main checkout are the same repository: alias
+          // both keys onto the one resolution.
+          if (!memo.has(root)) memo.set(root, resolving)
+        }
+        return repo
+      },
+      (error) => {
+        forgetRepoResolution(key)
+        if (memo && memo.get(key) === resolving) memo.delete(key)
+        throw error
+      },
+    )
   if (memo) memo.set(key, resolving)
   return resolving
 }
@@ -572,9 +626,16 @@ export async function addWorktree(cwd, { path: worktreePath, branch, commit }) {
   return worktreePath
 }
 
-/** @param {string} cwd @returns {Promise<WorktreeEntry[]>} */
-export async function listWorktrees(cwd) {
-  const out = await git(cwd, ['worktree', 'list', '--porcelain'])
+/** @param {string} cwd @param {GitOptions} [options] @returns {Promise<WorktreeEntry[]>} */
+export async function listWorktrees(cwd, options) {
+  // #349: a warm registry answer validated against the worktree/HEAD files on
+  // disk costs no process (see ./worktree-cache.js); a changed registry,
+  // locked worktree or unusual layout falls through to Git.
+  let out = options?.signal?.aborted ? null : lookupWorktreeList(cwd)
+  if (out === null) {
+    out = await git(cwd, ['worktree', 'list', '--porcelain'], options)
+    rememberWorktreeList(cwd, out)
+  }
   /** @type {WorktreeEntry[]} */
   const entries = []
   /** @type {WorktreeEntry | null} */

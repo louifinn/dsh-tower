@@ -424,7 +424,19 @@ test('coverage: every registered tool and every registered tower_inspect view is
   const coverage = coverageSummary(input)
   assert.deepEqual(coverage.problems, [])
   assert.deepEqual(coverage.registeredTools, REGISTERED_TOOLS)
-  assert.deepEqual(coverage.measuredTools, ['tower_batch', 'tower_finding', 'tower_import', 'tower_inspect', 'tower_recover', 'tower_resource'])
+  // #349: the Phase-1 hot write/read tools (tower_mission, tower_send and
+  // tower_inbox) are measured rows now, next to the existing tools.
+  assert.deepEqual(coverage.measuredTools, [
+    'tower_batch',
+    'tower_finding',
+    'tower_import',
+    'tower_inbox',
+    'tower_inspect',
+    'tower_mission',
+    'tower_recover',
+    'tower_resource',
+    'tower_send',
+  ])
   assert.deepEqual(coverage.blockingTools, ['tower_wait'])
   assert.equal(coverage.blockingTools.includes('tower_inspect'), false)
   assert.ok(!coverage.measuredTools.includes('tower_wait'), 'tower_wait is never in the call SLO measured list')
@@ -432,7 +444,7 @@ test('coverage: every registered tool and every registered tower_inspect view is
   assert.deepEqual(coverage.inspectViews.measured, [...INSPECT_VIEWS].sort())
   assert.equal(coverage.inspectViews.registered.length, 6)
   assert.deepEqual(coverage.inspectViews.na.map((entry) => entry.view), ['plan'])
-  assert.equal(coverage.na.length, 16)
+  assert.equal(coverage.na.length, 13)
   assert.ok(coverage.na.every((entry) => entry.reason.trim().length > 0))
   assert.ok(BENCH_CASES.every((benchCase) => benchCase.tool !== 'tower_wait'))
   assert.deepEqual(BLOCKING_CASES.map((benchCase) => benchCase.tool), ['tower_wait'])

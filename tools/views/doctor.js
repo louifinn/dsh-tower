@@ -358,7 +358,27 @@ export async function runDoctorView(ctx, args, exec, deps) {
         const repo = await resolveRepo(args.repoRoot)
         tower = createTower(repo, diagnosticConfig(runtimeConfig, resolveTowerConfig))
       }
-      const report = await runDoctor(/** @type {any} */ ({ tower, ctx, agent: exec.agent, surface: deps.surface?.() }))
+      const report = await runDoctor(/** @type {any} */ ({
+        tower,
+        ctx,
+        agent: exec.agent,
+        surface: deps.surface?.(),
+        // #349: bounded read. Embedders/tests may override the budget through
+        // deps; production uses the default doctor budget. Explicit markers are
+        // added only when the budget is actually exceeded.
+        budgetMs: deps.doctorBudgetMs,
+        now: deps.doctorNow,
+        timer: deps.doctorBudgetTimer,
+      }))
+      if (report?.budgetExceeded === true) {
+        // A partial run stops here: the optional advisory passes below can
+        // read state or spawn git, which would overrun the budget the report
+        // already named. The catalog tick row is in-process and cheap.
+        const partial = configError
+          ? { ...report, ok: false, configError, checks: configFailureChecks(report.checks, configError) }
+          : report
+        return doctorProjection(withCatalogObservations(partial, tower), { checks: args.checks === true, compact: args.compact === true })
+      }
       const noted = await withReviewNotes(report, tower)
       // #343: stale or claimed-fixed high-severity findings are advisory only.
       const advised = await withFindingAdvisory(noted, tower)

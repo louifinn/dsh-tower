@@ -128,28 +128,76 @@ export async function evaluateGate(tower, input) {
       push(blocker.code, blocker.detail)
     } else {
       try {
+        // #349: the branch tip and base tip are filesystem facts (app/read.js,
+        // app/landing.js), leaving Git to compute only the range facts. Those
+        // range reads are independent of each other once both tips are known,
+        // so overlap them instead of paying one round trip per probe while
+        // preserving the blocker order and error handling below.
         await tower.assertWorktree(worktree)
         branchTip = await tower.branchTip(mission)
         // #249: one resolver for every base read; the result says which step
         // answered when the recorded name no longer resolves.
         baseResolution = await resolveBaseTip(tower, state)
         baseTip = baseResolution.commit
-        const mergeBase = (await tower.git(worktree.path, ['merge-base', baseTip, branchTip])).trim()
-        changedFiles = await changedPaths(tower, worktree.path, `${mergeBase}..${branchTip}`)
-        if (!(await tower.isAncestor(tower.root, baseTip, branchTip))) {
+        const mergeBaseOutcome = tower.git(worktree.path, ['merge-base', baseTip, branchTip]).then(
+          (output) => ({ ok: true, value: output.trim() }),
+          (error) => ({ ok: false, error }),
+        )
+        const dirtyOutcome = dirtyPaths(tower).then(
+          (value) => ({ ok: true, value }),
+          (error) => ({ ok: false, error }),
+        )
+        // #349: speculative overlap. In the common case the branch was cut
+        // from the current base tip, so merge-base == baseTip and the range
+        // diff can run at the same time as the merge-base and dirty probes.
+        // If the base has moved the speculative answer is discarded and the
+        // exact mergeBase..branchTip range is read, preserving semantics.
+        const speculativeChanged = changedPaths(tower, worktree.path, `${baseTip}..${branchTip}`).then(
+          (value) => ({ ok: true, value }),
+          (error) => ({ ok: false, error }),
+        )
+        const mergeBaseResult = await mergeBaseOutcome
+        if (!mergeBaseResult.ok) throw mergeBaseResult.error
+        const mergeBase = mergeBaseResult.value
+        // #349: `baseTip` is an ancestor of `branchTip` exactly when their
+        // merge base is `baseTip`. The common case (branch cut from the base)
+        // therefore needs no second `merge-base --is-ancestor` process; only
+        // a diverged base pays the explicit ancestry probe.
+        const ancestryOutcome = mergeBase === baseTip
+          ? Promise.resolve({ ok: true, value: true })
+          : tower.isAncestor(tower.root, baseTip, branchTip).then(
+              (value) => ({ ok: true, value }),
+              (error) => ({ ok: false, error }),
+            )
+        const changedOutcome = mergeBase === baseTip
+          ? await speculativeChanged
+          : await changedPaths(tower, worktree.path, `${mergeBase}..${branchTip}`).then(
+              (value) => ({ ok: true, value }),
+              (error) => ({ ok: false, error }),
+            )
+        if (!changedOutcome.ok) throw changedOutcome.error
+        changedFiles = changedOutcome.value
+        const ancestryResult = await ancestryOutcome
+        if (!ancestryResult.ok) throw ancestryResult.error
+        if (!ancestryResult.value) {
           // #291/F162: the same refusal has two remedies. When the base already
           // contains the branch tip the work landed and only the record is
           // missing; one ancestry read on this refusal path tells the two
           // apart, so preflight names the same next call every other surface
           // uses instead of sending a landed merge to tower_rebase.
-          const landed = await tower.isAncestor(tower.root, branchTip, baseTip)
-          const blocker = staleBaseBlocker({ branch: worktree.branch, base: state.base, baseTip, landed })
+          const landedOutcome = await tower.isAncestor(tower.root, branchTip, baseTip).then(
+            (value) => ({ ok: true, value }),
+            (error) => ({ ok: false, error }),
+          )
+          if (!landedOutcome.ok) throw landedOutcome.error
+          const blocker = staleBaseBlocker({ branch: worktree.branch, base: state.base, baseTip, landed: landedOutcome.value })
           push(blocker.code, blocker.detail, /** @type {any} */ (blocker).details)
         }
         const scopeBlocker = outOfScopeBlocker({ mission, changedFiles, caseInsensitive: state.caseInsensitive === true })
         if (scopeBlocker) push(scopeBlocker.code, scopeBlocker.detail, /** @type {any} */ (scopeBlocker).details)
-        const dirty = await dirtyPaths(tower)
-        const dirtyBlocker = baseDirtyBlocker(overwrittenPaths(changedFiles, dirty))
+        const dirtyResult = await dirtyOutcome
+        if (!dirtyResult.ok) throw dirtyResult.error
+        const dirtyBlocker = baseDirtyBlocker(overwrittenPaths(changedFiles, dirtyResult.value))
         if (dirtyBlocker) push(dirtyBlocker.code, dirtyBlocker.detail)
       } catch (error) {
         push('branch-missing', String(error?.message ?? error))
@@ -204,7 +252,11 @@ export async function evaluateGate(tower, input) {
       testsComponent,
     })) push(blocker.code, blocker.detail)
 
-    const checkoutBranch = await tower.deps.vcs.currentBranch(tower.root)
+    // #349: the checkout branch was just validated from HEAD when the Tower
+    // opened; only a detached/uncached checkout needs another Git probe.
+    const checkoutBranch = typeof tower.branch === 'string' && tower.branch.length > 0
+      ? tower.branch
+      : await tower.deps.vcs.currentBranch(tower.root)
     const wrongBranch = baseWrongBranchBlocker({ checkoutBranch, base: state.base })
     if (wrongBranch) push(wrongBranch.code, wrongBranch.detail)
 
