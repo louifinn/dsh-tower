@@ -4,6 +4,67 @@
 
 ## 未发布（Unreleased）
 
+## 2.12.0（2026-12-17）
+
+### 新增
+
+- **开发者工具延迟基准框架（#347）**：新增仅开发者使用的 `npm run bench:tools`，通过真实的已注册 Tower
+  handler 与 `diagnostics.timing` 计时信封，在 `small`、`medium`、`large`、`many-worktree`、`large-diff`、
+  `injected-slow-disk` 六个夹具的矩阵上测量工具与 `tower_inspect` 视图，输出 JSON 报告
+  （`dsh-tower.bench-tools.report` v1）和稳定的基线投影（`dsh-tower.bench-tools.baseline` v1）。
+  每行记录 p50/p95/p99、样本与降级标记；`injected-slow-disk` 夹具必须通过自检证明被测路径确实变慢。
+  该框架、夹具和基线不进入 npm 包，也不在 `npm test` 或 `npm run check` 中运行。 (#347)
+- **可调的 `perf` 配置、延迟体检与双重性能闸门（#348）**：新增 `perf` 配置段，四个自然数调优键均为可选：
+  `perf.syncP99TargetMs`（默认 `1000`，范围 `1..600000`，同步调用 SLO 提示目标）、
+  `perf.asyncAcceptanceP99TargetMs`（默认 `200`，未来异步受理目标，目前只校验并报告为不适用）、
+  `perf.ciCoarseCeilingMs`（默认 `30000`，CI 粗粒度绝对上限）和
+  `perf.baselineRegressionTolerancePct`（默认 `200`，范围 `0..1000`，相对基线回归容差）。
+  它们归类为 `optional-config` 调优键，不新增组件行或工具；配置面因此为 **67 个键 / 19 个 section**。
+  doctor 新增仅提示的 `perf-latency` 行，最多读取 512 KiB 的已记录最新报告，报告同步目标、最多三条最差项和
+  报告路径；只有 `pass` 或 `warn`，绝不改变 doctor 的 `ok`。缺少、空、超大、格式错误或缺少可用来源信息的
+  报告都如实给出 `warn`，绝不伪造通过。独立的有界 `perf` CI 作业运行同配置基准并执行
+  `npm run perf:gate -- --report <report> --record-latest`；它不进入 `npm run check` / `npm test`。 (#348)
+- **双重性能闸门与具名豁免（#348）**：`perf:gate` 同时检查粗粒度绝对上限和相对已提交基线的回归。
+  默认容差下只有**持续性**变慢才判为回归：实测 p99 **与**实测中位数 p50 都必须超过各自按对应基线统计量算出的
+  余量 `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`。因此单毫秒基线上的共享 runner 抖动
+  （例如 `4 ms → 18 ms`）不会误红，真正越过下限的跳变仍会失败；而五个样本算出的 p99 只是行最大值，单次调度
+  打嗝（CI 实测 `[5, 5, 362, 5, 5]` 对 28 ms 基线）会通过并以具名 `[tail-spike]` 提示说明它被忽略，同时推动
+  中位数的变慢仍会失败。容差 `0` 对 p99 保持严格无下限且不应用中位数约束，零基线出现任何正测量值均判为无界
+  回归。违规默认失败，除非调用显式引用 `scripts/perf-waivers.json`
+  （当前为空）或 `--waivers` 文件中的具名记录（CI 只传递仓库变量 `PERF_WAIVER_IDS` 中的 id）；
+  记录必须有字面 id、负责人、授予日期、含当天的到期日期、非空原因以及精确的
+  tool/view/fixture/variant/breach 范围，只抑制那一行的那一类违规。通配符、空或整批豁免、不完整、已过期
+  或未被引用的记录都不抑制任何违规，未知 id 本身是错误；没有自动豁免或“忽略全部”。 (#348)
+- **同步快路径与有界 `diff`/`doctor` 视图（#349）**：仓库解析、worktree 列表与状态、分支/基线/远端引用、
+  提交范围与 diff 事实按受校验的文件系统/revision 指纹缓存，探针前后指纹不一致的条目被丢弃；只读
+  `tower_inspect` 复用按 state 文件 stat 身份失效的单次解析/校验快照；活动日志尾部按从新到旧的 8 KiB
+  窗口跨轮转段读取并以 1 MiB 上限约束单行，不再解析整个日志；连接工作树上的普通引用读取优先走文件系统，
+  特殊布局回退 Git。`tower_inspect` 的 `diff` / `doctor` 共用 10000 ms 读预算、中止信号和并发上限，
+  只在降级时给出明确的 `truncated`、`degraded` 或 `budgetExceeded` 标记，正常结果形状不变。
+  读路径不写 state、不重写看板、不取锁（preflight 仅保留其既有的 `gate.aggregate` 活动行）。
+  本次不把任何工具改成异步。测量前后数字、剩余项和 90 行提交基线（clean `dad096a`，最差 p99 252 ms）
+  记录在 `docs/operations/perf-349.md`；报告中的八个热点目标均在全部夹具上达到 p99 ≤ 300 ms，
+  `diff` / `doctor` 保持有界降级。 (#349)
+
+### 变更
+
+- **配置面与表面预算（#348）**：配置从 63 个键 / 18 个 section 增至 **67 个键 / 19 个 section**；
+  注册工具仍为 23 个，可见组件仍为 13 个，状态 schema 仍为 v5，无需状态迁移。新增的 `perf` 键、提示文本与
+  工具描述变更反映在生成的配置、工具与表面预算参考及已重钉的基线中；状态 schema 没有因本版改动。 (#348)
+
+### 修复
+
+- **基准报告来源与小基线抖动的诚实性（#348、#349）**：缺少可用 `meta.source.commit`（完整 40 位小写十六进制）
+  或 ISO-8601 `generatedAt` 的可解析报告，doctor 只报 `warn` 并称其测量未经验证，`perf:gate` 明确拒绝；
+  `--record-latest` 仍复制 schema/版本有效的报告供诊断，包括违规或格式错误的行，但绝不把它们变成通过。
+  `perf.baselineRegressionTolerancePct` 为正时加入 50 ms 绝对噪声底并要求中位数同时超限，既消除单毫秒基线
+  在共享主机上的相对容差误报，也消除五个样本 p99 把单次调度打嗝判成回归的误报；超出预算的 `doctor` 不再对
+  被跳过的 worktree-links 审计报告 `pass`，而是给出带已检查/总数和已知问题的
+  部分 `warn`；带 `stat:true` 的 `diff` 把 `--numstat` 放在同一预算内，降级时不再发起后续 Git 调用。 (#348, #349)
+- **缓存与读取路径的失效与展示（#349）**：所有探针缓存的条目门控在探针前后指纹相等之上，分支切换、工作树
+  增删、配置或引用变化都会让旧值失效；`Tower.revParse` 的 VCS 端口拦截与活动日志尾部窗口在特殊布局下也保持
+  正确；`tower_inspect` 的有界预算会释放计时器。相关回归测试与 ADR 0017 的实现状态已同步。 (#349)
+
 ## 2.11.5（2026-12-16）
 
 ### 新增

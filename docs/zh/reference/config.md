@@ -131,6 +131,84 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 若某个工具结果本身就带有 `timing` 字段，那属于契约缺陷而不是可覆盖的字段，包装器会抛出指明 #271 的
 `TypeError`，而不是替换它。
 
+## 性能阈值（`perf`，#348）
+
+`perf` 保存可调的延迟阈值，供 #347 工具延迟基准报告、提示性的 `perf-latency` doctor 行和双轨 CI 性能门禁使用。
+每个键都是有界自然数并带 schema 描述；越界、小数或类型错误的值会以 `config-invalid` 失败，`perf` 下的未知键以
+`config-unknown-key` 失败，`resolveTowerConfig` 返回填好四个默认值的解析后小节。准确的类型、默认值与边界以
+[配置参考（生成）](../../reference/config.generated.md) 为准；这四个键分类为 `optional-config`（调优项，不是能力行，
+不新增工具）。
+
+- `perf.syncP99TargetMs`（自然数，`1..600000`，默认 `1000`）：每个调用 SLO 行实测 p99 的**提示性同步 SLO 目标**。
+  p99 是对 #347 框架在真实注册处理器上测得的原始 `durationMs` 样本按最近秩规则计算的，不做任何估算。基准报告记录
+  实测 p99，提示性 doctor 的 `perf-latency` 行将记录行与该键比较。Phase-1 热点工具的 p99 ≤ 300 ms 目标（#349）是优化目标，不是另一个配置键。
+  CI 门禁绝不会在共享 runner 上把该键当作硬性目标。
+- `perf.asyncAcceptanceP99TargetMs`（自然数，`1..600000`，默认 `200`）：异步工具存在后，异步工具调用 p99 的
+  **受理 SLO 目标**。目前它会通过校验并被如实报告为 `not applicable (no async tool measured)`；本次任务不新增任何
+  异步工具，没有代码拿它和行比较，它也不是异步准入开关。
+- `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁执行的**粗粒度绝对上限**。已提交基线为
+  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，共 90 行，在共享 Windows 主机上以 `--reps 5 --warmup 1`
+  从干净提交 `dad096a` 测得；其最差调用 SLO 行为 `injected-slow-disk/tower_inspect[doctor]`，p99 为 252 ms。默认
+  30,000 ms 约为该最差行的 **119 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms
+  的 Phase-1 热点目标；门禁不强制执行 300 ms。（#348 时期 72 行 `8d5eed3` 基线及其 11,150 ms 最差行仅属历史。）
+- `perf.baselineRegressionTolerancePct`（自然数，`0..1000`，默认 `200`）：相对已提交基线的**相对回归容差**。容差为正
+  时，只有**持续性**变慢才算基线回归：实测 p99 **与**实测中位数 p50 都必须超过按对应基线统计量算出的余量，
+
+  `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`
+
+  因此固定的 **50 ms 绝对噪声底** 防止共享 runner 上单数字毫秒的调度抖动让门禁失败（例如默认 200% 时 4 ms → 18 ms
+  通过，恰好落在边界上的 4 ms → 54 ms 也通过，但真正超出底线的 4 ms → 55 ms 仍违规）。相对分支用交叉相乘比较，
+  精确百分比边界不会因为浮点舍入变成违规。中位数约束来自 lead 发现的 F199：五个实测样本的 p99 就是该行最大值，
+  首次 `perf` CI 运行因此把采样 `[5, 5, 362, 5, 5]` 与 `[7, 7, 8, 229, 7]` 的两行对 28 ms 与 46 ms 基线判成
+  1192.86% 与 397.83% 的回归，而其余每一行都比 Windows 基线快三到四倍。这类行现在会通过，并被具名写进被忽略的
+  `[tail-spike]` 提示，门禁绝不隐藏自己跳过的内容。`0` 保持严格语义：p99 任何增长都失败，噪声底不生效，也不应用
+  中位数约束。基线 p99 为 0 且实测 p99 为正数仍是无界回归。默认相对余量允许最多三倍：五个样本的 p99 抖动在共享
+  runner 噪声下可能翻倍（#312 的教训），这段余量避免门禁变成负载抖动，同时真正的漂移仍会失败。噪声底是 #349 返工
+  （lead 发现 F197）在独立干净 tip 运行测得 18 ms 对 4 ms 基线之后加入的；两道防护都不会放宽大基线的相对余量。
+
+### 三套阈值彼此独立
+
+1. **目标 SLO** 描述工具应该有多快：同步调用 p99 ≤ 1000 ms（Phase-1 热点工具 p99 ≤ 300 ms）；未来异步工具的
+   受理 p99 ≤ 200 ms，加上按任务种类的 job SLO。#347 基准框架记录实测 p99，提示性 doctor 行将最新
+   记录报告与这些目标比较。CI 门禁绝不在共享 runner 上把它们当作硬性目标。
+2. **CI 双轨门禁** 描述共享 runner 何时让构建失败：粗粒度绝对上限（`perf.ciCoarseCeilingMs`）加上相对已提交
+   基线的比较（`perf.baselineRegressionTolerancePct`，正容差时附带上述 50 ms 噪声底与中位数约束）。已提交基线是在共享 Windows
+   主机上以框架的有限 `--reps 5 --warmup 1` 配置测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
+   跟踪属于基准报告以及噪声受控或定时的精度基准，绝不属于单次嘈杂共享 runner 的 p99。`perf:gate` 只检查粗粒度
+   上限与基线回归规则，**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标。
+3. **异步准入** 仍由 ADR 0013 的门禁管理，本任务不改动：同步 p95 > 120 秒，或超过 5% 的调用接近其声明截止时间，
+   或超过 10% 的合并中 git 互斥锁等待 > 60 秒；并且只在优化档案、残余下界论证与独立 `fully-optimized` 裁定之后。
+   这些数字是该门禁的策略阈值，不是 `perf` 键；满足 `perf` SLO 也绝不会让工具获得异步准入。
+
+### 双轨门禁、基线与豁免
+
+`npm run perf:gate -- --report <report.json>` 将完整框架报告与已提交基线 `scripts/perf-baseline.json`
+（schema `dsh-tower.bench-tools.baseline` v1，由
+`npm run bench:tools -- --reps 5 --warmup 1 --baseline scripts/perf-baseline.json` 生成）比较。
+它从 schema 默认值与仓库层 `<git-common-dir>/dsh-tower/config.json`（存在时）叠加解析 `perf` 小节
+（`resolveTowerConfig`），与 Tower 解析其他仓库级调优的方式一致；没有仓库配置文件时采用 schema 默认值，无效的仓库层
+（包括显式写为 `null` 的阈值）是显式错误，绝不静默回退默认值。通过时退出码为 `0`，失败或输入无效时为 `1`，并打印简洁的 `perf gate:`
+行；`--json` 输出机器可读结果。实测 p99 > `perf.ciCoarseCeilingMs` 时该行触发**绝对上限**违规；实测 p99 与中位数
+都超过上面定义的允许值（正容差时须同时超过相对余量 `perf.baselineRegressionTolerancePct` 与 50 ms 噪声底；容差为 `0`
+时 p99 任何增长都违规且不应用中位数约束）时触发**基线回归**违规；只有 p99 越界而中位数仍在余量内的行会通过并记一条
+被忽略的 `[tail-spike]` 提示。失败信息会给出工具、视图（如有）、
+fixture、variant、实测与基线 p99、容差、计算出的回归百分比、生效的噪声底、允许的 p99 以及同样四个中位数字段。两类违规独立判定，同一行可以同时触发两类。报告、基线或豁免文件缺失/格式错误、
+行集合不匹配、schema 或版本不符、重复或缺少行，以及与基线不同的测量配置，都是显式错误，绝不会静默通过。
+
+违规默认失败，除非调用方用 `--waiver <id>`（可重复或用逗号分隔）**显式引用** `scripts/perf-waivers.json`（或
+`--waivers <path>` 指定的文件）中一条具名、带日期的豁免记录。每条记录必须给出 owner、`date`（授予日期）与
+`expires`（最后一个有效日，含当日）、非空 `reason`，以及精确的 `scope`：`tool`、`view`（无视图工具为 `null`）、
+`fixture`、`variant` 和 `breach`（`absolute-ceiling` 或 `baseline-regression`）。它只压制该精确行与该类违规：同一行
+的另一类违规和其他所有行仍然失败。通配符（`*`、`?`）、空白或一刀切的 scope、缺少 owner/reason、非法日期以及
+到期日早于授予日都会被判为格式错误；未知、已过期、格式错误或未被引用的豁免记录绝不压制任何违规，引用未知、
+格式错误或已过期的 id 本身也是错误。不存在自动豁免、“忽略全部”或一刀切豁免。记录 schema 与示例见
+[testing.md](testing.md)，发布流程见 [release.md](../../guide/release.md#performance-gate-and-waivers-348)。
+
+doctor 的 `perf-latency` 行读取标准的最新报告路径 `<git-common-dir>/dsh-tower/perf-latest.json`（每个仓库的 Tower
+状态目录，与 `state.json` 同级）。可在本地或 CI perf 任务中用
+`npm run perf:gate -- --report <report.json> --record-latest` 记录；没有已记录报告时该行如实给出提示性 `warn`，
+绝不伪造通过。详见 [doctor.md](../../reference/doctor.md#doctor)。
+
 ## 示例
 
 ```yaml

@@ -1,25 +1,23 @@
 // Read-only environment contract and health checks for a Tower repository.
-import { execFile } from '../adapters/vcs-git.js'
-import { promisify } from 'node:util'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fsp, freeSpace } from '../adapters/store-fs.js'
-import { git } from '../adapters/git.js'
 import { inspectActivityLog, readStateLock, readStateCommitLock, readGitLock, gitLockView } from '../adapters/store.js'
 import { inspectArchive } from '../adapters/archive.js'
 import { inspectStateVersion } from '../domain/state.js'
 import { SCHEMA_VERSION } from '../domain/mission.js'
 import { DEFAULT_MAX_REPORT_BYTES, completionReportBytes } from '../domain/missions/completion.js'
 import { comparisonMode } from '../domain/scope.js'
-import { isTerminal } from '../domain/shapes/index.js'
 import { hasTestReceipts } from '../domain/evidence.js'
 import { configSurface } from '../domain/config/schema.js'
 import { reviewPolicyView, reviewRequired } from '../domain/integration/review.js'
 import { rosterDoctorFacts } from '../domain/integration/liveness.js'
 import { parseBaseline, surfaceLine, SURFACE_BASELINE_FILE } from '../domain/surface.js'
 import { assessHostVersion, diagnoseHostVersion, readCompatibility, resolveHostVersion } from './compatibility.js'
-import { worktreeLinkIssue, worktreeLinksCheck } from './doctor-links.js'
 import { lockHoldsCheck } from './doctor-locks.js'
+import { perfLatencyCheck } from './doctor-perf.js'
+import { gitVersion, inspectDoctorWorktrees } from './doctor-worktrees.js'
+import { budgetDegradeFields, budgetDegradeRow, createInspectBudget } from './inspect-budget.js'
 import { profileConfig } from './config.js'
 import { readOwnership } from './ownership.js'
 import { componentReport, componentSummary } from './capability-registry.js'
@@ -39,7 +37,6 @@ import { toolMaskCheck } from './tool-masks.js'
 import { ralphStanceDoctorFact } from './ralph-stance.js'
 import { resolveBaseTip } from '../app/landing.js'
 
-const execFileAsync = promisify(execFile)
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 /** Read the committed concept-budget baseline read-only; null when absent. */
@@ -51,28 +48,8 @@ async function readSurfaceBaseline() {
   }
 }
 
-async function exists(target) {
-  try {
-    await fsp.stat(target)
-    return true
-  } catch {
-    return false
-  }
-}
-
-// #218/F100: the worktree link audit lives in ./doctor-links.js (size budget).
-
-async function gitVersion() {
-  try {
-    const { stdout } = await execFileAsync('git', ['--version'], { windowsHide: true })
-    return String(stdout).trim()
-  } catch {
-    return null
-  }
-}
-
-/** Terminality without the shape resolver's throw for an unknown kind. */
-function isTerminalMission(mission) { try { return isTerminal(mission.kind, mission.status) } catch { return false } }
+// #349: worktree health probes and the cached git version live in
+// ./doctor-worktrees.js (size and budget boundary).
 
 function check(id, status, detail, action) {
   return { id, status, detail, ...(action ? { action } : {}) }
@@ -165,14 +142,36 @@ function stateSchemaReport(info) {
   }
 }
 
-/** Run every read-only diagnostic; never writes state or takes the state lock. */
-export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityFile, loaderRows, surface }) {
+/**
+ * Run every read-only diagnostic; never writes state or takes the state lock.
+ * Rework N372.2: a budget this call creates owns a timer; dispose it in a
+ * finally so a long-lived host does not keep an armed 10 s abort timer after
+ * the run returned. A caller-provided budget stays owned by that caller.
+ */
+export async function runDoctor(input) {
+  const providedBudget = input?.budget
+  const ownedBudget = providedBudget ? null : createInspectBudget({ budgetMs: input?.budgetMs, now: input?.now, timer: input?.timer })
+  const budget = providedBudget ?? ownedBudget
+  try {
+    return await runDoctorWithBudget(input, budget)
+  } finally {
+    ownedBudget?.dispose()
+  }
+}
+
+async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibilityFile, loaderRows, surface }, budget) {
   const checks = []
   let reportsReport = null
   let stateLockReport = null
   let commitLockReport = null
-  const version = await gitVersion()
-  checks.push(version ? check('git', 'pass', version) : check('git', 'fail', 'git is not available', 'install Git and retry'))
+  let version = null
+  if (!budget.expired) {
+    version = await gitVersion({ signal: budget.signal, timeoutMs: Math.max(1, Math.min(5000, budget.remaining() || 1)) })
+    if (version === null && budget.expired) budget.skip('git-version')
+  } else {
+    budget.skip('git-version')
+  }
+  checks.push(version ? check('git', 'pass', version) : budget.expired ? check('git', 'warn', 'git version was not checked before the doctor budget expired') : check('git', 'fail', 'git is not available', 'install Git and retry'))
 
   // #F65: an empty host version is absent and an install inside app.asar is unreadable by ordinary fs; resolve with provenance, then let diagnoseHostVersion judge it.
   const callerHostVersion = typeof hostVersion === 'string' && hostVersion.trim() ? hostVersion.trim() : null
@@ -541,48 +540,26 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
     const liveMissionIds = new Set(
       live.map((entry) => entry.missionId).filter((missionId) => typeof missionId === 'string'),
     )
-    let missingWorktrees = 0, terminalMissingWorktrees = 0, dirtyWorktrees = 0, removedWorktrees = 0, awaitingTeardown = 0
-    const linkIssues = []
-    for (const mission of state.missions ?? []) {
-      if (!mission.worktree) continue
-      if (mission.worktreeRemovedAt) { removedWorktrees += 1; continue }
-      // #F61: a terminal mission whose checkout is already gone is teardown's job,
-      // not a repository fault; a non-terminal mission still fails.
-      if (!(await exists(mission.worktree.path)) && isTerminalMission(mission)) { terminalMissingWorktrees += 1; continue }
-      try {
-        await tower.assertWorktree(mission.worktree)
-        // Dirtiness and "waiting for teardown" are independent signals: a dirty
-        // terminal checkout is still a finished mission whose disk usage the
-        // operator should reclaim, so it is counted in both places.
-        if ((await git(mission.worktree.path, ['status', '--porcelain'])).trim()) dirtyWorktrees += 1
-        if (isTerminalMission(mission) && !liveMissionIds.has(mission.id)) awaitingTeardown += 1
-        const linkIssue = await worktreeLinkIssue(mission.id, mission.worktree, tower.deps?.ownership?.canonicalPath)
-        if (linkIssue) linkIssues.push(linkIssue)
-      } catch { missingWorktrees += 1 }
+    // #349: bounded worktree health probes. Normal inputs produce the same two
+    // rows and details; a budget hit yields explicit partial rows and markers.
+    const worktreeBudgetRow = (id, name) => check(id, 'warn', `not checked: the doctor budget expired before ${name} ran`, 'retry the health check when the repository is quieter; this partial report is not a clean pass')
+    if (!budget.expired) {
+      const health = await inspectDoctorWorktrees({ tower, state, liveMissionIds, budget })
+      checks.push(...health.checks)
+      if (!budget.expired) {
+        checks.push(await orphanWorktreeCheck(tower, state, budget))
+      } else {
+        budget.skip('worktrees-orphans')
+        checks.push(worktreeBudgetRow('worktrees-orphans', 'the orphan worktree inventory'))
+      }
+    } else {
+      budget.skip('worktrees')
+      budget.skip('worktree-links')
+      budget.skip('worktrees-orphans')
+      checks.push(worktreeBudgetRow('worktrees', 'the worktree health probes'))
+      checks.push(worktreeBudgetRow('worktree-links', 'the worktree link audit'))
+      checks.push(worktreeBudgetRow('worktrees-orphans', 'the orphan worktree inventory'))
     }
-    const removedNote = removedWorktrees > 0 ? ` (${removedWorktrees} removed by teardown)` : ''
-    const terminalSummary = `${terminalMissingWorktrees} terminal mission worktree(s) are no longer on disk; run the mission teardown step to record the removal`
-    const awaitingSummary = `${awaitingTeardown} terminal mission worktree(s) awaiting teardown; run tower_teardown`
-    const problems = [
-      missingWorktrees > 0 ? `${missingWorktrees} mission worktree(s) are missing or invalid` : null,
-      terminalMissingWorktrees > 0 ? terminalSummary : null,
-      awaitingTeardown > 0 ? awaitingSummary : null,
-      dirtyWorktrees > 0 ? `${dirtyWorktrees} worktree(s) have uncommitted changes` : null,
-    ].filter((entry) => entry !== null)
-    const problem = problems.length > 0 ? problems.join('; ') : null
-    const action = missingWorktrees > 0 ? 'inspect the mission status, restore the worktree/branch, then re-run the environment health check' : terminalMissingWorktrees > 0 ? 'run the mission teardown step; a terminal mission whose checkout is already gone is repaired by recording the removal, and nothing is lost' : awaitingTeardown > 0 ? 'run the worktree teardown step for the finished mission; nothing is removed automatically' : undefined
-    checks.push(check('worktrees', missingWorktrees > 0 ? 'fail' : problem ? 'warn' : 'pass', `${problem ?? 'all registered worktrees are valid'}${removedNote}`, action))
-
-    // #218/F100: report a recorded node_modules link whose target vanished, one
-    // that is gone or replaced, and one Tower never recorded. Teardown refuses to
-    // follow any of them, so this is the operator's signal to clean it up.
-    checks.push(worktreeLinksCheck(linkIssues))
-
-    // #187: the mission loop only sees recorded worktrees. A checkout created
-    // outside Tower (an allowed `create_worktree` call), or one whose record was
-    // lost, is listed here so it cannot stay invisible; the explicit orphan
-    // sweep is the only thing that removes one, and doctor never does.
-    checks.push(await orphanWorktreeCheck(tower, state))
 
     const testConfigured = state.missions?.some((mission) => hasTestReceipts(mission))
     // #136: the `tower-tests` component row is the only switch (there is no
@@ -665,6 +642,9 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   // #303: lock-holds sampling and per-operation p95 attribution live in ./doctor-locks.js (size budget).
   checks.push(await lockHoldsCheck(tower, config))
 
+  // #348: the latest recorded benchmark run is advisory (warn at most, never fail) and bounded.
+  checks.push(await perfLatencyCheck(tower, config))
+
   // Archive inventory (#73): size, count and the configured trigger policy.
   // A missing directory is a healthy empty archive; a corrupt file is a warn.
   const archiveInventory = await inspectArchive(tower.paths)
@@ -711,9 +691,15 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
   const foreign = foreignCapabilityCheck({ ctx, agent, rows })
   checks.push(foreign.check)
 
+  const degraded = budget.expired
+  if (degraded) {
+    if (budget.phase === null) budget.markExceeded('doctor')
+    checks.push(budgetDegradeRow(budget))
+  }
   const failed = checks.filter((item) => item.status === 'fail').length
   return {
-    ok: failed === 0,
+    ok: failed === 0 && !degraded,
+    ...(degraded ? budgetDegradeFields(budget) : {}),
     checks,
     // The exact facts the owner/workspace-lock checks used, exposed so callers
     // can compare doctor with tower_status instead of re-deriving the rules.

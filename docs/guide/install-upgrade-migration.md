@@ -80,6 +80,54 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
+- **2.11.5 → 2.12.0 — minor release, no migration required**: the state schema stays v5 and no
+  existing state field changes, so no state edit or migration is needed. The config surface grows
+  from 63 keys in 18 sections to **67 keys in 19 sections** by adding the optional tuning section
+  `perf` (`syncP99TargetMs` default `1000`, `asyncAcceptanceP99TargetMs` default `200`,
+  `ciCoarseCeilingMs` default `30000`, `baselineRegressionTolerancePct` default `200`, with
+  natural-number bounds `1..600000` and `0..1000` where applicable); existing keys and defaults are
+  unchanged. The registered tool count stays 23, the visible component surface stays 13 and the
+  blocker and error-code registries stay 40 and 46. The supported host pin remains DSH
+  `0.3.0-rc.2` (Node.js `>=24.9`). Restart DSH or reinstall the plugin to load the regenerated
+  descriptions and docs, and refresh the page if you use the UI. Behaviour to know about:
+  - **Benchmark harness and dual performance gate (#347, #348).** `npm run bench:tools` is a
+    developer-only harness: it drives the real registered handlers over the six-fixture matrix
+    (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) with the
+    `diagnostics.timing` envelope and emits a report plus a stable baseline projection. It is not
+    in the shipped npm package and does not run in `npm test` or `npm run check`. The separate
+    `perf` CI job runs the harness at the committed configuration and then
+    `npm run perf:gate -- --report <report> --record-latest`.
+  - **Gate thresholds and waivers (#348).** The gate enforces a coarse absolute p99 ceiling
+    (`perf.ciCoarseCeilingMs`, default `30000 ms`) and a relative regression against the committed
+    baseline (`perf.baselineRegressionTolerancePct`, default `200`). For a positive tolerance a
+    row fails only on a **sustained** slowdown: measured p99 **and** median p50 must each exceed
+    `allowed = baseline + max(baseline × pct / 100, 50 ms)` computed from the matching baseline
+    statistic, so the fixed **50 ms absolute noise floor** keeps single-digit-ms shared-runner
+    jitter from being a false regression - a lone p99 spike passes and is named in an ignored
+    `[tail-spike]` note - while a genuine jump still fails. Tolerance `0` is strict (any p99
+    increase fails, no floor, no median bound), and a zero baseline with any positive measurement
+    is a regression. A breach fails unless the invocation explicitly references a named, dated,
+    exact-scope waiver in `scripts/perf-waivers.json` (currently empty), `--waivers <path>`, or the
+    CI `PERF_WAIVER_IDS` variable; expired, malformed, blanket or unreferenced records suppress
+    nothing. The gate is not the 300 ms #349 optimization target and does not assert a wall-clock
+    p99 on shared runners.
+  - **Doctor latency row and report provenance (#348).** `tower_inspect` `doctor` gains an advisory
+    `perf-latency` row that reads at most 512 KiB of the latest recorded report
+    (`<git-common-dir>/dsh-tower/perf-latest.json`) and reports `pass` or `warn` only — it never
+    changes the doctor's `ok`. Missing, empty, oversized, malformed or provenance-less reports are
+    honest `warn`s, never passes. `--record-latest` copies a report once its schema and version
+    parse, even for diagnosis of breaching or malformed rows and unusable provenance; the gate
+    explicitly refuses a report without a usable full `meta.source.commit` and ISO-8601
+    `meta.generatedAt`.
+  - **Sync fast path and bounded views (#349).** Repository, worktree, ref, range and state
+    snapshots are cached against validated filesystem/revision fingerprints and invalidated when
+    those facts change; the activity tail is read in bounded newest-first windows across rotated
+    segments instead of parsing the whole log; `tower_inspect` `diff` and `doctor` share a 10,000 ms
+    read budget and report `truncated`, `degraded` or `budgetExceeded` only when they degrade, with
+    normal result shapes unchanged. Read paths still write no state, board or locks (preflight
+    keeps its documented one `gate.aggregate` activity row), and no tool becomes asynchronous in
+    this release. Measured before/after numbers, remaining targets and the 90-row committed baseline
+    are in `docs/operations/perf-349.md` and ADR 0017.
 - **2.11.4 → 2.11.5 — patch release, no migration required**: the state schema stays v5; the config surface is
   unchanged (63 keys in 18 sections), the registered tool count stays 23, the component surface is unchanged and the
   blocker registry stays 40 codes, so no config or state edit is needed and a state written before 2.11.5 loads

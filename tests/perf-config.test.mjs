@@ -1,0 +1,181 @@
+// #348 perf config section: typed defaults, bounds/out-of-range rejection,
+// component-surface classification and generated-reference coverage.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { Config, configSurface, resolveTowerConfig } from '../domain/config/schema.js'
+import { parseComponentSurface } from '../domain/components.js'
+import { readRepoConfig } from '../host/config.js'
+import { configReferenceRows } from '../scripts/generate-config-reference.mjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const DEFAULT_PERF = Object.freeze({
+  syncP99TargetMs: 1000,
+  asyncAcceptanceP99TargetMs: 200,
+  ciCoarseCeilingMs: 30000,
+  baselineRegressionTolerancePct: 200,
+})
+const BOUNDS = {
+  syncP99TargetMs: { min: 1, max: 600000 },
+  asyncAcceptanceP99TargetMs: { min: 1, max: 600000 },
+  ciCoarseCeilingMs: { min: 1, max: 600000 },
+  baselineRegressionTolerancePct: { min: 0, max: 1000 },
+}
+
+test('perf defaults are materialized by resolveTowerConfig and are a fixed point', () => {
+  const resolved = resolveTowerConfig({})
+  assert.deepEqual(resolved.perf, DEFAULT_PERF)
+  assert.deepEqual(resolveTowerConfig(resolved).perf, DEFAULT_PERF)
+  assert.deepEqual(resolveTowerConfig({ perf: {} }).perf, DEFAULT_PERF)
+  assert.equal(resolved.perf.syncP99TargetMs, 1000, 'sync SLO target default is 1000 ms')
+  assert.equal(resolved.perf.asyncAcceptanceP99TargetMs, 200, 'async acceptance SLO target default is 200 ms')
+  // Current committed baseline: 90 rows from clean dad096a on a shared Windows
+  // host at --reps 5 --warmup 1, worst p99 252 ms (the #348-era 72-row
+  // baseline with an 11,150 ms worst row is historical only). The 30,000 ms
+  // coarse ceiling is about 119x that worst row.
+  const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'perf-baseline.json'), 'utf8'))
+  assert.equal(baseline.rows.length, 90)
+  assert.match(baseline.provenance.sourceCommit, /^dad096a/)
+  const worst = Math.max(...baseline.rows.map((row) => row.stats.p99))
+  assert.equal(worst, 252, 'committed baseline worst p99 is the documented 252 ms')
+  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 100, 'default CI coarse ceiling sits about 119x above the committed baseline worst p99 252 ms')
+  assert.ok(resolved.perf.ciCoarseCeilingMs <= 600000)
+  assert.ok(resolved.perf.baselineRegressionTolerancePct >= 100, 'default regression tolerance leaves shared-runner noise headroom')
+})
+
+test('every perf key is typed, bounded, described and appears in the generated config rows', () => {
+  const schema = Config.dict.perf
+  assert.ok(schema, 'Config has a perf section')
+  assert.deepEqual(Object.keys(schema.dict), Object.keys(DEFAULT_PERF))
+  const rows = configReferenceRows()
+  for (const [key, bounds] of Object.entries(BOUNDS)) {
+    const child = schema.dict[key]
+    assert.ok(child.meta.description.length > 20, `${key} has a description`)
+    assert.equal(child.meta.default ?? child.default ?? DEFAULT_PERF[key], DEFAULT_PERF[key], `${key} schema default`)
+    const row = rows.find((entry) => entry.key === `perf.${key}`)
+    assert.ok(row, `generated config rows include perf.${key}`)
+    assert.equal(row.value, JSON.stringify(DEFAULT_PERF[key]))
+    assert.ok(row.description.length > 20)
+    for (const value of [bounds.min, bounds.max, Math.min(bounds.max, Math.max(bounds.min, DEFAULT_PERF[key] === bounds.min ? bounds.min + 1 : DEFAULT_PERF[key]))]) {
+      const resolved = resolveTowerConfig({ perf: { [key]: value } })
+      assert.equal(resolved.perf[key], value, `perf.${key}=${value} is accepted`)
+    }
+  }
+})
+
+test('perf values outside their bounds or of the wrong type are rejected as config-invalid', () => {
+  const invalid = {
+    syncP99TargetMs: [0, -1, 600001, 1.5, '1000', null, true, Number.NaN],
+    asyncAcceptanceP99TargetMs: [0, -5, 600001, 2.5, '200', null],
+    ciCoarseCeilingMs: [0, -1, 600001, 10.5, '30000', null],
+    baselineRegressionTolerancePct: [-1, 1001, 1.5, '200', null],
+  }
+  for (const [key, values] of Object.entries(invalid)) {
+    for (const value of values) {
+      assert.throws(
+        () => resolveTowerConfig({ perf: { [key]: value } }),
+        (error) => error?.code === 'config-invalid',
+        `perf.${key}=${String(value)} must be rejected`,
+      )
+    }
+  }
+  assert.throws(() => resolveTowerConfig({ perf: { unknownKey: 1 } }), /config-unknown-key.*perf\.unknownKey/)
+  assert.throws(() => resolveTowerConfig({ perf: { syncP99TargetMs: 1000, extra: true } }), /perf\.extra/)
+  // The section itself is strict too: schemastery would otherwise turn a null
+  // or non-object section into its `{}` default without complaint.
+  for (const perf of [null, 'fast', 7, true, []]) {
+    assert.throws(
+      () => resolveTowerConfig({ perf }),
+      (error) => error?.code === 'config-invalid',
+      `perf=${JSON.stringify(perf)} must be rejected as config-invalid`,
+    )
+  }
+})
+
+test('repository config layer strictly validates perf values and carries tuning overrides through resolution', async (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'tower-perf-repo-'))
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }))
+  const dir = path.join(repo, 'dsh-tower')
+  fs.mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, 'config.json')
+  const invalid = {
+    syncP99TargetMs: [0, -1, 600001, 1.5, '1000', null, true],
+    asyncAcceptanceP99TargetMs: [0, 600001, 2.5, '200', null],
+    ciCoarseCeilingMs: [0, 600001, 10.5, '30000', null],
+    baselineRegressionTolerancePct: [-1, 1001, 1.5, '200', null],
+  }
+  for (const [key, values] of Object.entries(invalid)) {
+    for (const value of values) {
+      fs.writeFileSync(file, JSON.stringify({ perf: { [key]: value } }))
+      await assert.rejects(
+        () => readRepoConfig(repo),
+        (error) => error?.code === 'config-invalid' && /perf\./.test(String(error?.message)),
+        `repo config perf.${key}=${JSON.stringify(value)} must be rejected as config-invalid`,
+      )
+    }
+  }
+  for (const perf of [null, 'fast', []]) {
+    fs.writeFileSync(file, JSON.stringify({ perf }))
+    await assert.rejects(() => readRepoConfig(repo), (error) => error?.code === 'config-invalid', `repo config perf=${JSON.stringify(perf)}`)
+  }
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ perf: { syncP99TargetMs: 1500, ciCoarseCeilingMs: 5000, baselineRegressionTolerancePct: 25 } }),
+  )
+  const layer = await readRepoConfig(repo)
+  assert.equal(layer.present, true)
+  assert.equal(layer.path, file)
+  assert.deepEqual(resolveTowerConfig(layer.config).perf, {
+    syncP99TargetMs: 1500,
+    asyncAcceptanceP99TargetMs: 200,
+    ciCoarseCeilingMs: 5000,
+    baselineRegressionTolerancePct: 25,
+  })
+})
+
+test('perf keys are classified optional-config in the component surface and counted in the baseline', () => {
+  const surface = parseComponentSurface(fs.readFileSync(path.join(root, 'scripts', 'component-surface.json'), 'utf8'))
+  const keys = configSurface().keys
+  for (const key of Object.keys(DEFAULT_PERF)) {
+    const name = `perf.${key}`
+    assert.ok(keys.includes(name), `configSurface lists ${name}`)
+    const entries = surface.keys.filter((entry) => entry.name === name)
+    assert.equal(entries.length, 1, `${name} is classified exactly once`)
+    assert.equal(entries[0].class, 'optional-config', `${name} is tuning, not a capability`)
+    // parseComponentSurface normalizes an absent exemption to `null`; a
+    // natural-number tuning knob is not a boolean or recorded behaviour knob,
+    // so it carries no tuning exemption (checkKeyClassifications rejects one).
+    assert.equal(entries[0].exemption, null, `${name} is a natural-number tuning knob and needs no boolean exemption`)
+    assert.ok(entries[0].note.length > 20)
+  }
+  assert.ok(surface.keys.every((entry) => !/^perf\.(nope|all)/.test(entry.name)))
+  assert.ok(configSurface().sections.includes('perf'))
+  assert.equal(configSurface().count, 67)
+  assert.equal(configSurface().sections.length, 19)
+  const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'surface-baseline.json'), 'utf8'))
+  assert.equal(baseline.surfaces.configKeys.value, 67)
+  assert.equal(baseline.surfaces.sections.value, 19)
+  assert.equal(baseline.surfaces.tools.value, 23)
+  const lastKeys = baseline.surfaces.configKeys.decisions.at(-1)
+  assert.deepEqual({ from: lastKeys.from, to: lastKeys.to }, { from: 63, to: 67 })
+  assert.equal(lastKeys.adr, 'docs/adr/0017-latency-slos-and-perf-gate.md')
+  assert.match(lastKeys.date, /^\d{4}-\d{2}-\d{2}$/)
+  const lastSections = baseline.surfaces.sections.decisions.at(-1)
+  assert.deepEqual({ from: lastSections.from, to: lastSections.to }, { from: 18, to: 19 })
+  assert.equal(lastSections.adr, 'docs/adr/0017-latency-slos-and-perf-gate.md')
+})
+
+test('generated config and component references list the perf keys and defaults', () => {
+  const generatedConfig = fs.readFileSync(path.join(root, 'docs/reference/config.generated.md'), 'utf8')
+  for (const [key, value] of Object.entries(DEFAULT_PERF)) {
+    assert.ok(generatedConfig.includes(`| \`perf.${key}\` | \`${value}\` |`), `config.generated.md lists perf.${key}=${value}`)
+  }
+  const generatedComponents = fs.readFileSync(path.join(root, 'docs/reference/component-surface.md'), 'utf8')
+  for (const key of Object.keys(DEFAULT_PERF)) {
+    assert.ok(generatedComponents.includes(`| \`perf.${key}\` | \`optional-config\` |`), `component-surface.md lists perf.${key}`)
+  }
+})

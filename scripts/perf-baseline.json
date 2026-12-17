@@ -1,0 +1,3401 @@
+{
+  "schema": "dsh-tower.bench-tools.baseline",
+  "version": 1,
+  "provenance": {
+    "harnessVersion": 1,
+    "fixtureVersion": 1,
+    "sourceCommit": "dad096ac2daf45be9d236d3b411ab4e7163e72b0",
+    "sourceDirty": false
+  },
+  "measurement": {
+    "repetitions": 5,
+    "warmup": 1,
+    "slowDiskDelayMs": 10,
+    "quantileMethod": "nearest-rank",
+    "timingEnvelope": "diagnostics.timing",
+    "sample": "diagnostics.timing envelope durationMs (the #271 envelope exposes requestedAt, completedAt, durationMs; no waitMs or phases fields at this commit)",
+    "fixtures": [
+      "small",
+      "medium",
+      "large",
+      "many-worktree",
+      "large-diff",
+      "injected-slow-disk"
+    ]
+  },
+  "fixtures": [
+    {
+      "id": "small",
+      "shape": {
+        "missions": 4,
+        "tasksPerMission": 2,
+        "totalTasks": 8,
+        "activeWorktrees": 1,
+        "mergedMissions": 1,
+        "completedMissions": 1,
+        "plannedMissions": 1,
+        "rosterEntries": 2,
+        "reviewRounds": 3,
+        "reviewFindings": 2,
+        "activityLines": 10,
+        "diff": {
+          "files": 1,
+          "bytesPerFile": 96,
+          "addedBytes": 96
+        }
+      },
+      "actual": {
+        "stateBytes": 5813,
+        "activityBytes": 1282,
+        "activityLinesTotal": 16,
+        "missions": 4,
+        "tasks": 8,
+        "reviews": 3,
+        "reviewFindings": 2,
+        "rosterEntries": 2,
+        "linkedWorktrees": 1,
+        "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+        "diffBranchTip": "7592038d6e7e58a025f30f70ad81a359df1d4288",
+        "diffAddedBytes": 96
+      }
+    },
+    {
+      "id": "medium",
+      "shape": {
+        "missions": 12,
+        "tasksPerMission": 4,
+        "totalTasks": 48,
+        "activeWorktrees": 3,
+        "mergedMissions": 4,
+        "completedMissions": 3,
+        "plannedMissions": 2,
+        "rosterEntries": 6,
+        "reviewRounds": 9,
+        "reviewFindings": 12,
+        "activityLines": 40,
+        "diff": {
+          "files": 10,
+          "bytesPerFile": 1024,
+          "addedBytes": 10240
+        }
+      },
+      "actual": {
+        "stateBytes": 19690,
+        "activityBytes": 4303,
+        "activityLinesTotal": 54,
+        "missions": 12,
+        "tasks": 48,
+        "reviews": 9,
+        "reviewFindings": 12,
+        "rosterEntries": 6,
+        "linkedWorktrees": 3,
+        "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+        "diffBranchTip": "463c9dbe3f8ba9d9dc45cc188c7d3fe8dad50204",
+        "diffAddedBytes": 10240
+      }
+    },
+    {
+      "id": "large",
+      "shape": {
+        "missions": 60,
+        "tasksPerMission": 8,
+        "totalTasks": 480,
+        "activeWorktrees": 10,
+        "mergedMissions": 20,
+        "completedMissions": 16,
+        "plannedMissions": 14,
+        "rosterEntries": 20,
+        "reviewRounds": 42,
+        "reviewFindings": 72,
+        "activityLines": 300,
+        "diff": {
+          "files": 24,
+          "bytesPerFile": 1024,
+          "addedBytes": 24576
+        }
+      },
+      "actual": {
+        "stateBytes": 112974,
+        "activityBytes": 28320,
+        "activityLinesTotal": 362,
+        "missions": 60,
+        "tasks": 480,
+        "reviews": 42,
+        "reviewFindings": 72,
+        "rosterEntries": 20,
+        "linkedWorktrees": 10,
+        "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+        "diffBranchTip": "f8da09c9641b799b16544199b08355a3ea96e62f",
+        "diffAddedBytes": 24576
+      }
+    },
+    {
+      "id": "many-worktree",
+      "shape": {
+        "missions": 24,
+        "tasksPerMission": 3,
+        "totalTasks": 72,
+        "activeWorktrees": 20,
+        "mergedMissions": 2,
+        "completedMissions": 2,
+        "plannedMissions": 0,
+        "rosterEntries": 24,
+        "reviewRounds": 8,
+        "reviewFindings": 12,
+        "activityLines": 120,
+        "diff": {
+          "files": 8,
+          "bytesPerFile": 512,
+          "addedBytes": 4096
+        }
+      },
+      "actual": {
+        "stateBytes": 41044,
+        "activityBytes": 11328,
+        "activityLinesTotal": 146,
+        "missions": 24,
+        "tasks": 72,
+        "reviews": 8,
+        "reviewFindings": 12,
+        "rosterEntries": 24,
+        "linkedWorktrees": 20,
+        "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+        "diffBranchTip": "f0c6bf70c7111abda00abbf0f714bc0d58d9eed0",
+        "diffAddedBytes": 4096
+      }
+    },
+    {
+      "id": "large-diff",
+      "shape": {
+        "missions": 16,
+        "tasksPerMission": 4,
+        "totalTasks": 64,
+        "activeWorktrees": 2,
+        "mergedMissions": 4,
+        "completedMissions": 4,
+        "plannedMissions": 6,
+        "rosterEntries": 6,
+        "reviewRounds": 10,
+        "reviewFindings": 12,
+        "activityLines": 60,
+        "diff": {
+          "files": 120,
+          "bytesPerFile": 2048,
+          "addedBytes": 245760
+        }
+      },
+      "actual": {
+        "stateBytes": 23007,
+        "activityBytes": 6171,
+        "activityLinesTotal": 78,
+        "missions": 16,
+        "tasks": 64,
+        "reviews": 10,
+        "reviewFindings": 12,
+        "rosterEntries": 6,
+        "linkedWorktrees": 2,
+        "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+        "diffBranchTip": "fbd3afb31d8288e9f5d9a4624f0b5aa9d62624f4",
+        "diffAddedBytes": 245760
+      }
+    },
+    {
+      "id": "injected-slow-disk",
+      "shape": {
+        "missions": 12,
+        "tasksPerMission": 4,
+        "totalTasks": 48,
+        "activeWorktrees": 3,
+        "mergedMissions": 4,
+        "completedMissions": 3,
+        "plannedMissions": 2,
+        "rosterEntries": 6,
+        "reviewRounds": 9,
+        "reviewFindings": 12,
+        "activityLines": 40,
+        "diff": {
+          "files": 10,
+          "bytesPerFile": 1024,
+          "addedBytes": 10240
+        },
+        "injection": {
+          "delayMs": 10,
+          "seam": "StorePort (createStorePort) injected via createDefaultDeps({ store })",
+          "wrappedMethods": [
+            "acquireCommitLock",
+            "appendJsonl",
+            "appendLockHold",
+            "appendText",
+            "clearStateCommitLock",
+            "copyFileExclusive",
+            "ensureDir",
+            "exists",
+            "inspectActivityLog",
+            "lstat",
+            "readActivityTail",
+            "readGitLock",
+            "readJson",
+            "readStateCommitLock",
+            "readStateLock",
+            "readText",
+            "readTextTail",
+            "readdir",
+            "releaseCommitLock",
+            "rename",
+            "renameWithRetry",
+            "rmdir",
+            "stat",
+            "symlink",
+            "unlink",
+            "writeJsonAtomic",
+            "writeStateLocked",
+            "writeText"
+          ]
+        }
+      },
+      "actual": {
+        "stateBytes": 19786,
+        "activityBytes": 4303,
+        "activityLinesTotal": 54,
+        "missions": 12,
+        "tasks": 48,
+        "reviews": 9,
+        "reviewFindings": 12,
+        "rosterEntries": 6,
+        "linkedWorktrees": 3,
+        "baseCommit": "b80161c8d5836f43edce19df962f93b8fdec6c40",
+        "diffBranchTip": "463c9dbe3f8ba9d9dc45cc188c7d3fe8dad50204",
+        "diffAddedBytes": 10240
+      }
+    }
+  ],
+  "rows": [
+    {
+      "fixture": "small",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "dashboard",
+      "calls": 5,
+      "stats": {
+        "p50": 8,
+        "p95": 11,
+        "p99": 11,
+        "min": 6,
+        "max": 11
+      },
+      "samplesMs": [
+        9,
+        8,
+        8,
+        6,
+        11
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "mission-detail",
+      "calls": 5,
+      "stats": {
+        "p50": 6,
+        "p95": 8,
+        "p99": 8,
+        "min": 5,
+        "max": 8
+      },
+      "samplesMs": [
+        6,
+        6,
+        8,
+        5,
+        5
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_inspect",
+      "view": "roster",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 4,
+        "p95": 5,
+        "p99": 5,
+        "min": 2,
+        "max": 5
+      },
+      "samplesMs": [
+        5,
+        4,
+        2,
+        4,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_inspect",
+      "view": "diff",
+      "variant": "patch",
+      "calls": 5,
+      "stats": {
+        "p50": 12,
+        "p95": 13,
+        "p99": 13,
+        "min": 12,
+        "max": 13
+      },
+      "samplesMs": [
+        12,
+        12,
+        13,
+        12,
+        12
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_inspect",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 13,
+        "p95": 17,
+        "p99": 17,
+        "min": 11,
+        "max": 17
+      },
+      "samplesMs": [
+        11,
+        11,
+        17,
+        13,
+        15
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_inspect",
+      "view": "findings",
+      "variant": "mission",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
+      },
+      "samplesMs": [
+        2,
+        3,
+        3,
+        4,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_inspect",
+      "view": "doctor",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 25,
+        "p95": 26,
+        "p99": 26,
+        "min": 21,
+        "max": 26
+      },
+      "samplesMs": [
+        25,
+        26,
+        22,
+        25,
+        21
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_finding",
+      "view": null,
+      "variant": "list",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 5,
+        "p99": 5,
+        "min": 2,
+        "max": 5
+      },
+      "samplesMs": [
+        5,
+        5,
+        3,
+        3,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_recover",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
+      },
+      "samplesMs": [
+        4,
+        4,
+        2,
+        2,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_resource",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 1,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
+      },
+      "samplesMs": [
+        1,
+        1,
+        2,
+        1,
+        1
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_batch",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 11,
+        "p99": 11,
+        "min": 1,
+        "max": 11
+      },
+      "samplesMs": [
+        1,
+        2,
+        11,
+        6,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_import",
+      "view": null,
+      "variant": "map-status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        3,
+        2,
+        3,
+        3,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 19,
+        "p95": 28,
+        "p99": 28,
+        "min": 17,
+        "max": 28
+      },
+      "samplesMs": [
+        28,
+        20,
+        19,
+        17,
+        17
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 46,
+        "p95": 46,
+        "p99": 46,
+        "min": 29,
+        "max": 46
+      },
+      "samplesMs": [
+        46,
+        29,
+        46,
+        36,
+        46
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 10,
+        "p95": 10,
+        "p99": 10,
+        "min": 7,
+        "max": 10
+      },
+      "samplesMs": [
+        9,
+        10,
+        10,
+        7,
+        10
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "dashboard",
+      "calls": 5,
+      "stats": {
+        "p50": 9,
+        "p95": 56,
+        "p99": 56,
+        "min": 9,
+        "max": 56
+      },
+      "samplesMs": [
+        9,
+        9,
+        56,
+        9,
+        9
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "mission-detail",
+      "calls": 5,
+      "stats": {
+        "p50": 4,
+        "p95": 14,
+        "p99": 14,
+        "min": 3,
+        "max": 14
+      },
+      "samplesMs": [
+        4,
+        4,
+        14,
+        3,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_inspect",
+      "view": "roster",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 1,
+        "max": 3
+      },
+      "samplesMs": [
+        3,
+        2,
+        1,
+        2,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_inspect",
+      "view": "diff",
+      "variant": "patch",
+      "calls": 5,
+      "stats": {
+        "p50": 11,
+        "p95": 12,
+        "p99": 12,
+        "min": 11,
+        "max": 12
+      },
+      "samplesMs": [
+        12,
+        12,
+        11,
+        11,
+        11
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_inspect",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 13,
+        "p95": 15,
+        "p99": 15,
+        "min": 12,
+        "max": 15
+      },
+      "samplesMs": [
+        12,
+        14,
+        15,
+        13,
+        13
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_inspect",
+      "view": "findings",
+      "variant": "mission",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
+      },
+      "samplesMs": [
+        2,
+        1,
+        2,
+        2,
+        1
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_inspect",
+      "view": "doctor",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 31,
+        "p95": 33,
+        "p99": 33,
+        "min": 29,
+        "max": 33
+      },
+      "samplesMs": [
+        29,
+        29,
+        33,
+        31,
+        31
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_finding",
+      "view": null,
+      "variant": "list",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 5,
+        "p99": 5,
+        "min": 2,
+        "max": 5
+      },
+      "samplesMs": [
+        3,
+        5,
+        3,
+        2,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_recover",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        3,
+        3,
+        2,
+        3,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_resource",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
+      },
+      "samplesMs": [
+        3,
+        3,
+        3,
+        2,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_batch",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
+      },
+      "samplesMs": [
+        2,
+        3,
+        4,
+        2,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_import",
+      "view": null,
+      "variant": "map-status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        3,
+        3,
+        2,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 26,
+        "p95": 41,
+        "p99": 41,
+        "min": 23,
+        "max": 41
+      },
+      "samplesMs": [
+        26,
+        23,
+        26,
+        27,
+        41
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 35,
+        "p95": 49,
+        "p99": 49,
+        "min": 27,
+        "max": 49
+      },
+      "samplesMs": [
+        49,
+        27,
+        30,
+        35,
+        46
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 7,
+        "p95": 10,
+        "p99": 10,
+        "min": 6,
+        "max": 10
+      },
+      "samplesMs": [
+        7,
+        9,
+        7,
+        10,
+        6
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "dashboard",
+      "calls": 5,
+      "stats": {
+        "p50": 19,
+        "p95": 21,
+        "p99": 21,
+        "min": 19,
+        "max": 21
+      },
+      "samplesMs": [
+        19,
+        21,
+        21,
+        19,
+        19
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "mission-detail",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 5,
+        "p99": 5,
+        "min": 2,
+        "max": 5
+      },
+      "samplesMs": [
+        4,
+        3,
+        5,
+        2,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_inspect",
+      "view": "roster",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
+      },
+      "samplesMs": [
+        2,
+        2,
+        2,
+        4,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_inspect",
+      "view": "diff",
+      "variant": "patch",
+      "calls": 5,
+      "stats": {
+        "p50": 15,
+        "p95": 18,
+        "p99": 18,
+        "min": 15,
+        "max": 18
+      },
+      "samplesMs": [
+        15,
+        15,
+        15,
+        15,
+        18
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_inspect",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 15,
+        "p95": 17,
+        "p99": 17,
+        "min": 8,
+        "max": 17
+      },
+      "samplesMs": [
+        15,
+        17,
+        14,
+        8,
+        17
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_inspect",
+      "view": "findings",
+      "variant": "mission",
+      "calls": 5,
+      "stats": {
+        "p50": 1,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
+      },
+      "samplesMs": [
+        2,
+        1,
+        2,
+        1,
+        1
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_inspect",
+      "view": "doctor",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 83,
+        "p95": 86,
+        "p99": 86,
+        "min": 77,
+        "max": 86
+      },
+      "samplesMs": [
+        83,
+        85,
+        81,
+        77,
+        86
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_finding",
+      "view": null,
+      "variant": "list",
+      "calls": 5,
+      "stats": {
+        "p50": 5,
+        "p95": 7,
+        "p99": 7,
+        "min": 4,
+        "max": 7
+      },
+      "samplesMs": [
+        5,
+        6,
+        4,
+        7,
+        5
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_recover",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 4,
+        "p95": 10,
+        "p99": 10,
+        "min": 2,
+        "max": 10
+      },
+      "samplesMs": [
+        10,
+        5,
+        4,
+        2,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_resource",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 8,
+        "p99": 8,
+        "min": 2,
+        "max": 8
+      },
+      "samplesMs": [
+        3,
+        2,
+        3,
+        8,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_batch",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 5,
+        "p95": 6,
+        "p99": 6,
+        "min": 3,
+        "max": 6
+      },
+      "samplesMs": [
+        6,
+        3,
+        5,
+        3,
+        6
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_import",
+      "view": null,
+      "variant": "map-status",
+      "calls": 5,
+      "stats": {
+        "p50": 4,
+        "p95": 6,
+        "p99": 6,
+        "min": 3,
+        "max": 6
+      },
+      "samplesMs": [
+        3,
+        4,
+        6,
+        3,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 17,
+        "p95": 27,
+        "p99": 27,
+        "min": 13,
+        "max": 27
+      },
+      "samplesMs": [
+        16,
+        13,
+        27,
+        17,
+        23
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 43,
+        "p95": 45,
+        "p99": 45,
+        "min": 21,
+        "max": 45
+      },
+      "samplesMs": [
+        21,
+        32,
+        43,
+        44,
+        45
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 8,
+        "p95": 14,
+        "p99": 14,
+        "min": 7,
+        "max": 14
+      },
+      "samplesMs": [
+        7,
+        9,
+        8,
+        8,
+        14
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "dashboard",
+      "calls": 5,
+      "stats": {
+        "p50": 34,
+        "p95": 37,
+        "p99": 37,
+        "min": 31,
+        "max": 37
+      },
+      "samplesMs": [
+        31,
+        37,
+        33,
+        34,
+        34
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "mission-detail",
+      "calls": 5,
+      "stats": {
+        "p50": 5,
+        "p95": 13,
+        "p99": 13,
+        "min": 3,
+        "max": 13
+      },
+      "samplesMs": [
+        4,
+        3,
+        11,
+        13,
+        5
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_inspect",
+      "view": "roster",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        2,
+        2,
+        3,
+        2,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_inspect",
+      "view": "diff",
+      "variant": "patch",
+      "calls": 5,
+      "stats": {
+        "p50": 21,
+        "p95": 22,
+        "p99": 22,
+        "min": 20,
+        "max": 22
+      },
+      "samplesMs": [
+        21,
+        20,
+        21,
+        22,
+        21
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_inspect",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 20,
+        "p95": 20,
+        "p99": 20,
+        "min": 19,
+        "max": 20
+      },
+      "samplesMs": [
+        20,
+        20,
+        20,
+        20,
+        19
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_inspect",
+      "view": "findings",
+      "variant": "mission",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
+      },
+      "samplesMs": [
+        2,
+        2,
+        1,
+        1,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_inspect",
+      "view": "doctor",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 120,
+        "p95": 140,
+        "p99": 140,
+        "min": 117,
+        "max": 140
+      },
+      "samplesMs": [
+        140,
+        117,
+        120,
+        124,
+        120
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_finding",
+      "view": null,
+      "variant": "list",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
+      },
+      "samplesMs": [
+        4,
+        3,
+        2,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_recover",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        3,
+        2,
+        3,
+        2,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_resource",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 1,
+        "max": 4
+      },
+      "samplesMs": [
+        4,
+        2,
+        3,
+        1,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_batch",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        2,
+        3,
+        3,
+        3,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_import",
+      "view": null,
+      "variant": "map-status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
+      },
+      "samplesMs": [
+        3,
+        4,
+        3,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 19,
+        "p95": 41,
+        "p99": 41,
+        "min": 19,
+        "max": 41
+      },
+      "samplesMs": [
+        19,
+        41,
+        24,
+        19,
+        19
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 31,
+        "p95": 46,
+        "p99": 46,
+        "min": 17,
+        "max": 46
+      },
+      "samplesMs": [
+        30,
+        46,
+        42,
+        17,
+        31
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 4,
+        "p95": 6,
+        "p99": 6,
+        "min": 3,
+        "max": 6
+      },
+      "samplesMs": [
+        4,
+        4,
+        3,
+        6,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "dashboard",
+      "calls": 5,
+      "stats": {
+        "p50": 15,
+        "p95": 15,
+        "p99": 15,
+        "min": 13,
+        "max": 15
+      },
+      "samplesMs": [
+        14,
+        15,
+        15,
+        15,
+        13
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "mission-detail",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 6,
+        "p99": 6,
+        "min": 2,
+        "max": 6
+      },
+      "samplesMs": [
+        3,
+        2,
+        6,
+        3,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_inspect",
+      "view": "roster",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 9,
+        "p99": 9,
+        "min": 1,
+        "max": 9
+      },
+      "samplesMs": [
+        1,
+        1,
+        2,
+        9,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_inspect",
+      "view": "diff",
+      "variant": "patch",
+      "calls": 5,
+      "stats": {
+        "p50": 9,
+        "p95": 16,
+        "p99": 16,
+        "min": 9,
+        "max": 16
+      },
+      "samplesMs": [
+        9,
+        9,
+        16,
+        9,
+        11
+      ],
+      "flags": {
+        "truncated": true,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 5,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_inspect",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 12,
+        "p95": 12,
+        "p99": 12,
+        "min": 11,
+        "max": 12
+      },
+      "samplesMs": [
+        12,
+        11,
+        12,
+        11,
+        12
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_inspect",
+      "view": "findings",
+      "variant": "mission",
+      "calls": 5,
+      "stats": {
+        "p50": 1,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
+      },
+      "samplesMs": [
+        1,
+        1,
+        2,
+        1,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_inspect",
+      "view": "doctor",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 32,
+        "p95": 36,
+        "p99": 36,
+        "min": 30,
+        "max": 36
+      },
+      "samplesMs": [
+        32,
+        36,
+        31,
+        35,
+        30
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_finding",
+      "view": null,
+      "variant": "list",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
+      },
+      "samplesMs": [
+        3,
+        3,
+        3,
+        3,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_recover",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        2,
+        3,
+        2,
+        2,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_resource",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        3,
+        2,
+        2,
+        2,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_batch",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        2,
+        3,
+        3,
+        2,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_import",
+      "view": null,
+      "variant": "map-status",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        3,
+        3,
+        2,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 20,
+        "p95": 23,
+        "p99": 23,
+        "min": 19,
+        "max": 23
+      },
+      "samplesMs": [
+        21,
+        23,
+        19,
+        19,
+        20
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 36,
+        "p95": 53,
+        "p99": 53,
+        "min": 29,
+        "max": 53
+      },
+      "samplesMs": [
+        29,
+        30,
+        36,
+        51,
+        53
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 6,
+        "p95": 8,
+        "p99": 8,
+        "min": 5,
+        "max": 8
+      },
+      "samplesMs": [
+        5,
+        5,
+        6,
+        6,
+        8
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "dashboard",
+      "calls": 5,
+      "stats": {
+        "p50": 203,
+        "p95": 204,
+        "p99": 204,
+        "min": 201,
+        "max": 204
+      },
+      "samplesMs": [
+        201,
+        201,
+        203,
+        204,
+        203
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_inspect",
+      "view": "status",
+      "variant": "mission-detail",
+      "calls": 5,
+      "stats": {
+        "p50": 156,
+        "p95": 159,
+        "p99": 159,
+        "min": 155,
+        "max": 159
+      },
+      "samplesMs": [
+        155,
+        156,
+        156,
+        159,
+        158
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_inspect",
+      "view": "roster",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 80,
+        "p95": 95,
+        "p99": 95,
+        "min": 78,
+        "max": 95
+      },
+      "samplesMs": [
+        91,
+        78,
+        78,
+        80,
+        95
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_inspect",
+      "view": "diff",
+      "variant": "patch",
+      "calls": 5,
+      "stats": {
+        "p50": 111,
+        "p95": 125,
+        "p99": 125,
+        "min": 102,
+        "max": 125
+      },
+      "samplesMs": [
+        102,
+        109,
+        111,
+        122,
+        125
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_inspect",
+      "view": "preflight",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 187,
+        "p95": 190,
+        "p99": 190,
+        "min": 173,
+        "max": 190
+      },
+      "samplesMs": [
+        188,
+        190,
+        173,
+        187,
+        187
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_inspect",
+      "view": "findings",
+      "variant": "mission",
+      "calls": 5,
+      "stats": {
+        "p50": 63,
+        "p95": 63,
+        "p99": 63,
+        "min": 62,
+        "max": 63
+      },
+      "samplesMs": [
+        62,
+        62,
+        63,
+        63,
+        63
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_inspect",
+      "view": "doctor",
+      "variant": "default",
+      "calls": 5,
+      "stats": {
+        "p50": 235,
+        "p95": 252,
+        "p99": 252,
+        "min": 233,
+        "max": 252
+      },
+      "samplesMs": [
+        234,
+        250,
+        233,
+        252,
+        235
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_finding",
+      "view": null,
+      "variant": "list",
+      "calls": 5,
+      "stats": {
+        "p50": 63,
+        "p95": 63,
+        "p99": 63,
+        "min": 60,
+        "max": 63
+      },
+      "samplesMs": [
+        60,
+        63,
+        63,
+        63,
+        61
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_recover",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 47,
+        "p95": 47,
+        "p99": 47,
+        "min": 46,
+        "max": 47
+      },
+      "samplesMs": [
+        47,
+        47,
+        47,
+        47,
+        46
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_resource",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 31,
+        "p95": 32,
+        "p99": 32,
+        "min": 30,
+        "max": 32
+      },
+      "samplesMs": [
+        30,
+        31,
+        30,
+        32,
+        31
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_batch",
+      "view": null,
+      "variant": "status",
+      "calls": 5,
+      "stats": {
+        "p50": 47,
+        "p95": 49,
+        "p99": 49,
+        "min": 45,
+        "max": 49
+      },
+      "samplesMs": [
+        45,
+        46,
+        47,
+        49,
+        47
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_import",
+      "view": null,
+      "variant": "map-status",
+      "calls": 5,
+      "stats": {
+        "p50": 47,
+        "p95": 47,
+        "p99": 47,
+        "min": 46,
+        "max": 47
+      },
+      "samplesMs": [
+        47,
+        47,
+        47,
+        46,
+        47
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 187,
+        "p95": 206,
+        "p99": 206,
+        "min": 186,
+        "max": 206
+      },
+      "samplesMs": [
+        188,
+        186,
+        187,
+        206,
+        187
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 172,
+        "p95": 207,
+        "p99": 207,
+        "min": 165,
+        "max": 207
+      },
+      "samplesMs": [
+        207,
+        165,
+        178,
+        170,
+        172
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 38,
+        "p95": 48,
+        "p99": 48,
+        "min": 30,
+        "max": 48
+      },
+      "samplesMs": [
+        31,
+        48,
+        30,
+        38,
+        43
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    }
+  ],
+  "blocking": [
+    {
+      "fixture": "small",
+      "tool": "tower_wait",
+      "view": null,
+      "variant": "completed-mission",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        2,
+        2,
+        2,
+        2,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_wait",
+      "view": null,
+      "variant": "completed-mission",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        3,
+        3,
+        2,
+        2,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_wait",
+      "view": null,
+      "variant": "completed-mission",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        3,
+        3,
+        2,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_wait",
+      "view": null,
+      "variant": "completed-mission",
+      "calls": 5,
+      "stats": {
+        "p50": 2,
+        "p95": 6,
+        "p99": 6,
+        "min": 2,
+        "max": 6
+      },
+      "samplesMs": [
+        6,
+        2,
+        2,
+        2,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_wait",
+      "view": null,
+      "variant": "completed-mission",
+      "calls": 5,
+      "stats": {
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
+      },
+      "samplesMs": [
+        2,
+        2,
+        3,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_wait",
+      "view": null,
+      "variant": "completed-mission",
+      "calls": 5,
+      "stats": {
+        "p50": 36,
+        "p95": 42,
+        "p99": 42,
+        "min": 31,
+        "max": 42
+      },
+      "samplesMs": [
+        40,
+        31,
+        36,
+        42,
+        36
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    }
+  ],
+  "slowDisk": {
+    "fixture": "injected-slow-disk",
+    "seam": "StorePort (createStorePort) injected via createDefaultDeps({ store })",
+    "ok": true,
+    "reason": null,
+    "delayMs": 10,
+    "hits": 38,
+    "minHitsPerProbe": 12,
+    "measuredDelayMs": 591,
+    "nominalDelayMs": 380,
+    "requiredMeasuredDelayMs": 60,
+    "injectedSamples": [
+      {
+        "durationMs": 325,
+        "hits": 14,
+        "delayedMs": 205
+      },
+      {
+        "durationMs": 211,
+        "hits": 12,
+        "delayedMs": 186
+      },
+      {
+        "durationMs": 220,
+        "hits": 12,
+        "delayedMs": 200
+      }
+    ]
+  },
+  "coverage": {
+    "registeredTools": [
+      "tower_batch",
+      "tower_complete",
+      "tower_finding",
+      "tower_import",
+      "tower_inbox",
+      "tower_init",
+      "tower_inspect",
+      "tower_interrupt",
+      "tower_merge",
+      "tower_mission",
+      "tower_mode",
+      "tower_plan",
+      "tower_rebase",
+      "tower_recover",
+      "tower_reload",
+      "tower_resource",
+      "tower_review",
+      "tower_send",
+      "tower_spawn",
+      "tower_teardown",
+      "tower_test",
+      "tower_verify",
+      "tower_wait"
+    ],
+    "measuredTools": [
+      "tower_batch",
+      "tower_finding",
+      "tower_import",
+      "tower_inbox",
+      "tower_inspect",
+      "tower_mission",
+      "tower_recover",
+      "tower_resource",
+      "tower_send"
+    ],
+    "blockingTools": [
+      "tower_wait"
+    ],
+    "na": [
+      {
+        "tool": "tower_complete",
+        "reason": "worker-only completion mutation: writes completion state, turns and report, and can run discovery gates"
+      },
+      {
+        "tool": "tower_init",
+        "reason": "bootstrap mutation that creates and claims Tower state; used to seed every fixture but excluded from measured rows"
+      },
+      {
+        "tool": "tower_interrupt",
+        "reason": "mutates roster/attempt records and interrupts a live subagent through the Host subagents service"
+      },
+      {
+        "tool": "tower_merge",
+        "reason": "tower-only git merge mutation with gate evaluation; changes repository state and Tower state"
+      },
+      {
+        "tool": "tower_mode",
+        "reason": "registered directly by the Host entry (index.js) as the session mode tool, not through registerTowerTools; session mode plumbing outside the handler matrix"
+      },
+      {
+        "tool": "tower_plan",
+        "reason": "state mutation that plans missions, validates scopes and writes the board"
+      },
+      {
+        "tool": "tower_rebase",
+        "reason": "git rebase mutation of a mission branch inside its worktree"
+      },
+      {
+        "tool": "tower_reload",
+        "reason": "dev-only HMR plugin reload through the Host hmr bridge; unavailable without HMR and not a Tower data path"
+      },
+      {
+        "tool": "tower_review",
+        "reason": "reviewer-only verdict mutation that records review rounds and structured findings"
+      },
+      {
+        "tool": "tower_spawn",
+        "reason": "starts a real subagent through the Host subagents service; external process, worktree and state mutation"
+      },
+      {
+        "tool": "tower_teardown",
+        "reason": "removes mission worktrees and archives terminal mission records; destructive git/state mutation"
+      },
+      {
+        "tool": "tower_test",
+        "reason": "executes repository-controlled test discovery commands and records test-run receipts"
+      },
+      {
+        "tool": "tower_verify",
+        "reason": "executes verification subprocesses (node --test, tsc, one shard batch) and records receipts"
+      }
+    ],
+    "inspectViews": {
+      "registered": [
+        "diff",
+        "doctor",
+        "findings",
+        "preflight",
+        "roster",
+        "status"
+      ],
+      "measured": [
+        "diff",
+        "doctor",
+        "findings",
+        "preflight",
+        "roster",
+        "status"
+      ],
+      "na": [
+        {
+          "view": "plan",
+          "reason": "not a registered tower_inspect view at this commit; INSPECT_VIEWS in domain/vocabulary.js registers only status, roster, diff, preflight, findings and doctor"
+        }
+      ]
+    },
+    "problems": []
+  }
+}

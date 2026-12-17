@@ -240,6 +240,74 @@ Record the run URL next to the release — in the release's evidence block in
 not only a tag. The tag push in CI runs the same guard, so a red run is also visible there; this
 step is what records its URL.
 
+## Performance gate and waivers (#348)
+
+The separate `perf` CI job guards shared-runner performance with a **dual gate**, never with a
+precise wall-clock SLO. It runs the tool-latency benchmark from #347 at the committed baseline's
+configuration (`npm run bench:tools -- --reps 5 --warmup 1 --json <report>`) and then
+`npm run perf:gate -- --report <report> --record-latest`. The gate resolves its two thresholds
+from the `perf` config section defaults (`resolveTowerConfig({})`, see
+[config.md](../reference/config.md#performance-thresholds-perf-348)):
+
+- **coarse absolute ceiling** `perf.ciCoarseCeilingMs` (default 30000 ms): a measured p99 above it
+  fails as `[absolute-ceiling]`, naming tool/view/fixture/variant, measured p99, ceiling and
+  baseline p99. The committed baseline is 90 rows measured on a shared Windows host from clean
+  `dad096a`, worst p99 252 ms on `injected-slow-disk/tower_inspect[doctor]`; 30,000 ms is about
+  119× that worst row. It is a coarse catastrophic bound, not the 300 ms hot-tool goal;
+- **baseline regression** `perf.baselineRegressionTolerancePct` (default 200%): for a positive
+  tolerance a row fails as `[baseline-regression]` only on a **sustained** slowdown — measured p99
+  **and** measured median p50 must each exceed `allowed = baseline + max(baseline × tolerancePct /
+  100, 50 ms)`, computed from the matching baseline statistic, so the fixed **50 ms absolute noise
+  floor** still guards sub-noise baselines. Thus 4 ms → 18 ms passes at the default, the exact floor
+  boundary 4 ms → 54 ms passes and 4 ms → 55 ms breaches on both statistics; a genuine jump beyond
+  the floor still breaches and a large baseline (400 ms → 1200 ms allowed) keeps its relative
+  allowance. The median bound exists because a five-sample p99 is the row maximum: a lone shared
+  runner hiccup (`[5, 5, 362, 5, 5]` measured in CI against a 28 ms baseline) passes and is
+  reported as an ignored `[tail-spike]` note, while a slowdown that also moves the median fails.
+  Tolerance `0` stays strict (any p99 increase fails, no floor, no median bound) and a zero baseline
+  with any positive measurement is an unbounded regression. The failure names measured and baseline
+  p99, tolerance, computed regression, noise floor, allowed p99 and the same p50 fields.
+
+The target SLOs (`perf.syncP99TargetMs`, default 1000 ms, and the future-async
+`perf.asyncAcceptanceP99TargetMs`, default 200 ms, reported as not applicable today) are advisory
+and are **not** asserted by this shared-runner job; the gate does not enforce the 300 ms #349 goal
+either. Async admission stays ADR 0013's separate gate.
+The canonical `npm run check` and `npm test` chains do not run the benchmark or the gate.
+
+The committed baseline is [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), in the
+#347 baseline format (`dsh-tower.bench-tools.baseline` v1); the #347 harness is the measurement
+oracle. The committed baseline was measured on a shared Windows host (not a quiet lab) at
+`--reps 5 --warmup 1`, and the gate policy is calibrated to a shared host; the `perf` CI job itself
+runs on `ubuntu-latest`, where the same rows measure several times faster in the median, so the
+ceiling and the noise floor — not a cross-host ratio — decide what is a failure. Refresh it only from
+a clean source commit by re-running the harness on a comparable shared Windows host with the same
+bounded configuration and committing the new file with a note of the measurement host and commit. Do not hand-edit its p99 numbers, schema or
+measurement block. The gate refuses a report whose schema/version, row set or measurement
+parameters (`repetitions`, `warmup`, `slowDiskDelayMs`, fixtures) differ from the baseline, as well
+as missing or malformed reports, baselines or waiver files.
+
+A breach fails the run unless the invocation **explicitly references** a waiver by id. Waiver
+records live in [`scripts/perf-waivers.json`](../../scripts/perf-waivers.json) (currently empty,
+schema `dsh-tower.perf-waivers` v1) or in a file named with `--waivers <path>`; CI can only pass
+ids from the `PERF_WAIVER_IDS` repository variable. A record must name a literal `id`, `owner`,
+grant `date`, inclusive `expires` date, non-empty `reason` and exact `scope`
+(`tool`, `view` or `null`, `fixture`, `variant`, and `breach`: `absolute-ceiling` or
+`baseline-regression`). It suppresses only that exact row and class: the other class on the same
+row and every other row still fail, and both classes need separate waivers. Wildcards, empty or
+blanket scopes, incomplete or malformed records, expired records and unreferenced records never
+suppress anything; referencing an unknown, malformed or expired id is itself an error. There is no
+auto-waive, no "ignore all" option and no blanket waiver. Keep a waiver short-lived and tied to a
+tracked issue, and remove it once the regression is fixed. The full record schema, example, CLI and
+gate rules are in [testing.md](../reference/testing.md#dual-performance-gate-348).
+
+The doctor `perf-latency` row is advisory only: it reads the latest report recorded at
+`<git-common-dir>/dsh-tower/perf-latest.json` (`--record-latest` copies a report once its schema and
+version parse — breaching or malformed rows and unusable provenance are copied too, for diagnosis)
+and reports pass or warn with the recorded tip/time, worst offenders and report path. A missing,
+malformed or provenance-less record (no usable full source commit or ISO-8601 `generatedAt`) is an
+honest warn, never a fabricated pass, and never changes the doctor's `ok`.
+See [doctor.md](../reference/doctor.md#doctor).
+
 ## Cumulative Release notes / 累积发布说明
 
 A GitHub Release is cumulative: it aggregates every CHANGELOG section **after the previous

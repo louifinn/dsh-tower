@@ -87,12 +87,13 @@ test('the checked-in workflow satisfies the CI contract', () => {
   assert.equal(result.ok, true)
   assert.deepEqual(result.facts.canonicalLegs, SUPPORTED_CONTEXTS)
   assert.deepEqual(result.facts.requiredContexts, ['mount', 'test (24.9)', 'test (25)', 'test (24.9, windows)'])
+  assert.equal(result.facts.nightlyFailureJob, true)
+  assert.equal(result.facts.perfJob, true, '#348: the separate perf gate job is present')
   assert.equal(
     result.facts.pinnedActions,
-    15,
-    'all 15 action uses must be SHA-pinned: 13 before the scheduled stress lane added checkout and setup-node',
+    18,
+    'all 18 action uses must be SHA-pinned: 15 before the scheduled stress lane added checkout and setup-node, plus checkout/setup-node/upload-artifact in the #348 perf job',
   )
-  assert.equal(result.facts.nightlyFailureJob, true)
   assert.deepEqual(evaluatePackageWire(pkg).problems, [])
 })
 
@@ -471,12 +472,106 @@ test('tamper: package.json must keep workflow:check inside npm run check', () =>
   )
 })
 
+// #348: the separate perf job is bounded, runs the benchmark before the dual
+// gate, never asserts the precise sync SLO on shared runners, and only accepts
+// explicitly referenced waiver ids from the repository variable.
+test('#348: the perf job is separate from the canonical gate and bounded', () => {
+  const perf = jobText(workflow, 'perf')
+  assert.match(perf, /timeout-minutes: 45/)
+  assert.match(perf, /name: perf/)
+  assert.ok(perf.indexOf('npm run bench:tools') < perf.indexOf('npm run perf:gate --'), 'benchmark runs before the gate')
+  assert.match(perf, /--reps 5 --warmup 1/)
+  assert.match(perf, /PERF_WAIVER_IDS: \$\{\{ vars\.PERF_WAIVER_IDS \}\}/)
+  assert.doesNotMatch(perf, /syncP99TargetMs/, 'the shared-runner perf job never asserts the precise sync SLO target')
+  assert.doesNotMatch(perf, /--waiver\s+["']?[^\s"'$]*[*?]/, 'no wildcard waiver in CI')
+  const canonical = jobText(workflow, 'canonical')
+  assert.ok(!canonical.includes('bench:tools') && !canonical.includes('perf:gate'), 'canonical legs keep the heavy benchmark out of npm run check')
+  assert.ok(!pkg.scripts.check.includes('perf:gate') && !pkg.scripts.check.includes('bench:tools'))
+  assert.ok(pkg.scripts['perf:gate'] === 'node scripts/perf-gate.mjs')
+  assert.ok(!pkg.scripts.test.includes('perf:gate') && !pkg.scripts.test.includes('bench:tools'))
+  const nightlyNeeds = /^    needs:\n((?:      - .+\n)+)/m.exec(jobText(workflow, 'nightly-failure'))
+  assert.ok(nightlyNeeds && nightlyNeeds[1].includes('      - perf\n'), 'the nightly failure reporter watches the perf job too')
+})
+
+test('tamper #348: removing the separate perf job is rejected', () => {
+  const text = tamper('  perf:\n', '  perf-disabled:\n')
+  assert.ok(
+    problemsFor(text).some((problem) => problem.includes('perf gate: the workflow must keep a separate "perf" job')),
+    JSON.stringify(problemsFor(text)),
+  )
+})
+
+test('tamper #348: a perf job that does not run the gate is rejected', () => {
+  const text = tamper('          npm run perf:gate -- "${args[@]}" | tee "$RUNNER_TEMP/perf-gate.txt"', '          echo skipped')
+  assert.ok(
+    problemsFor(text).some((problem) => problem.includes('perf gate: the perf job must run "npm run perf:gate" exactly once')),
+    JSON.stringify(problemsFor(text)),
+  )
+})
+
+test('tamper #348: a perf benchmark with different sample parameters from the baseline is rejected', () => {
+  const text = tamper('--reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json"', '--reps 15 --warmup 2 --json "$RUNNER_TEMP/perf-report.json"')
+  assert.ok(
+    problemsFor(text).some((problem) => problem.includes('baseline measurement configuration (--reps 5 --warmup 1)')),
+    JSON.stringify(problemsFor(text)),
+  )
+})
+
+test('tamper #348: running the benchmark/gate inside a canonical leg is rejected', () => {
+  const text = tamper(
+    '      - name: Canonical gate (npm run check)\n        run: npm run check',
+    '      - name: Canonical gate (npm run check)\n        run: npm run check\n      - name: Sneak perf into the canonical leg\n        run: npm run perf:gate',
+  )
+  assert.ok(
+    problemsFor(text).some((problem) => problem.includes('canonical gate: the canonical job must not reimplement gate steps')),
+    JSON.stringify(problemsFor(text)),
+  )
+})
+
+test('tamper #348: asserting the sync SLO target or hard-coding waiver ids in the perf job is rejected', () => {
+  const sync = tamper('          set -euo pipefail\n          args=(', '          set -euo pipefail\n          echo syncP99TargetMs\n          args=(')
+  assert.ok(
+    problemsFor(sync).some((problem) => problem.includes('must not assert the precise sync SLO target')),
+    JSON.stringify(problemsFor(sync)),
+  )
+  const waivers = tamper('          PERF_WAIVER_IDS: ${{ vars.PERF_WAIVER_IDS }}', '          PERF_WAIVER_IDS: W-1,W-2')
+  assert.ok(
+    problemsFor(waivers).some((problem) => problem.includes('waiver ids may only come from the explicitly referenced PERF_WAIVER_IDS repository variable')),
+    JSON.stringify(problemsFor(waivers)),
+  )
+})
+
+test('tamper #348: a precision benchmark that is not schedule/manual-only is rejected', () => {
+  const text = tamper(
+    "        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n        run: npm run bench:tools -- --json \"$RUNNER_TEMP/perf-precision.json\"",
+    '        run: npm run bench:tools -- --json "$RUNNER_TEMP/perf-precision.json"',
+  )
+  assert.ok(
+    problemsFor(text).some((problem) => problem.includes('extra precision benchmark must be limited to schedule/manual runs')),
+    JSON.stringify(problemsFor(text)),
+  )
+})
+
+test('tamper #348: package.json must keep the perf gate out of test/check and declare perf:gate', () => {
+  const inCheck = JSON.parse(JSON.stringify(pkg))
+  inCheck.scripts.check += ' && npm run perf:gate'
+  assert.ok(evaluatePackageWire(inCheck).problems.some((problem) => problem.includes('"check" must not include "npm run perf:gate"')))
+
+  const inTest = JSON.parse(JSON.stringify(pkg))
+  inTest.scripts.test += ' && npm run bench:tools'
+  assert.ok(evaluatePackageWire(inTest).problems.some((problem) => problem.includes('"test" must not include the heavy benchmark or perf gate')))
+
+  const missing = JSON.parse(JSON.stringify(pkg))
+  delete missing.scripts['perf:gate']
+  assert.ok(evaluatePackageWire(missing).problems.some((problem) => problem.includes('script "perf:gate" must be "node scripts/perf-gate.mjs"')))
+})
+
 test('the CLI is green on the checkout and fails on a tampered copy', (t) => {
   const ok = spawnSync(process.execPath, [script], { cwd: repoRoot, encoding: 'utf8' })
   assert.equal(ok.status, 0, ok.stderr)
   assert.match(
     ok.stdout,
-    /^workflow check: 3 canonical legs run "npm run check" once; 4 required contexts \(mount plus the canonical legs\); 15 actions SHA-pinned; nightly failure issue job present$/m,
+    /^workflow check: 3 canonical legs run "npm run check" once; 4 required contexts \(mount plus the canonical legs\); 18 actions SHA-pinned; nightly failure issue job present; perf gate job present$/m,
   )
 
   const json = spawnSync(process.execPath, [script, '--json'], { cwd: repoRoot, encoding: 'utf8' })

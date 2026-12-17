@@ -15,7 +15,8 @@ export function registerBatchTool(ctx, deps) {
     description:
       'Manage finite evidence batches: create freezes missionIds/requiredChecks/receiptPaths, status summarizes members, close verifies every required check and receipt hash, abandon retires a stale open batch. Membership and exclusions are immutable after create; close/abandon never remove missions.',
     parameters: BatchInput,
-    board: true,
+    // #349: status is a read-only summary; only create/close/abandon mutate.
+    board: (args) => args.action !== BATCH_ACTION.status,
     output: output(SCHEMAS.batch),
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)

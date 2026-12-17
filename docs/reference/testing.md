@@ -160,6 +160,480 @@ assertion, with the diagnosis in the change) or filed with evidence — the asse
 the load it ran under. Retrying until green is not a resolution; `--isolate` shows the same
 real/load-only distinction on demand for a local red.
 
+## Tool-latency benchmark harness (#347)
+
+The tool-latency benchmark is the developer-only measurement oracle for the latency program: it produces
+measured per-tool and per-view latency distributions from the **real registered Tower handlers** on six
+deterministic fixture shapes. It is opt-in locally: `npm run bench:tools` is not part of `npm test`,
+`npm run check`, the required CI contexts or any release gate. Since #348 the separate CI `perf` job
+runs a bounded benchmark and the dual performance gate, and the doctor `perf-latency` row reports the
+latest recorded run (see [Dual performance gate (#348)](#dual-performance-gate-348)). The committed
+gate baseline is measured on a shared Windows host, not in a quiet lab, so the gate policy matches the
+environment it actually runs in; the #347 harness is the measurement oracle that produces the report.
+Precise SLO tracking on a noise-controlled or scheduled precision bench remains later work and is not
+the committed baseline. #349's Phase-1 synchronous fast path is
+implemented and measured on this matrix — see [Sync fast path measurements (#349)](#sync-fast-path-measurements-349)
+and [performance report #349](../operations/perf-349.md). Its deterministic unit tests
+(`tests/bench-tools.test.mjs`) do run in the offline suite; they contain no wall-clock assertions.
+
+### Run it
+
+```powershell
+# full matrix, both report formats and the committed baseline format
+npm run bench:tools -- --json bench-report.json --md bench-report.md --baseline baseline.json
+
+# quick smoke on one fixture with reduced repetitions
+npm run bench:tools -- --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
+
+# prove the slow-disk injection self-check on its own
+npm run bench:tools -- --fixtures injected-slow-disk --reps 3 --warmup 1 --json slow.json --md slow.md
+
+# print Markdown to stdout (also the default when no output flag is given)
+npm run bench:tools -- --fixtures small --reps 1 --warmup 0
+```
+
+| Flag | Meaning |
+|---|---|
+| `--json <path>` | Write the full machine-readable report JSON (`-` writes it to stdout). |
+| `--md <path>` | Write the human-readable Markdown report (`-` writes it to stdout). |
+| `--baseline <path>` | Write the comparable baseline document in the committed baseline format (`-` to stdout). |
+| `--fixtures <ids>` | Comma-separated subset of `small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk` (default: all six, in that order). |
+| `--reps <n>` | Measured calls per row (default 15). |
+| `--warmup <n>` | Discarded warm-up calls per row before the measured ones (default 2). |
+| `--slow-disk-ms <n>` | Delay added to each wrapped StorePort I/O call in `injected-slow-disk` (default 10; must be positive for the self-check to pass). |
+| `--help` | Print usage. |
+
+On Windows PowerShell the `npm.ps1` shim can consume the `--` separator before the arguments reach npm, which
+turns `--fixtures small` into a positional value; if that happens use `npm.cmd run bench:tools -- --json ...`
+or call `node scripts/bench-tools.mjs --json ...` directly. Both invoke the same `bench:tools` entry point.
+
+Output files may be relative to the current directory; missing parent directories are created. The command
+exits 0 on success, 1 when the slow-disk self-check fails, coverage is incomplete, a measured call throws or
+a temporary fixture cannot be cleaned up, and 2 for a usage error. A failed self-check still writes the
+reports it was asked for, with the failure recorded, before exiting 1. Temporary repositories live under the
+OS temp directory and are removed through the shared bounded-retry teardown helper in every case.
+
+### What is measured
+
+The harness applies the real Tower composition with a minimal recording Cordis context (the same technique as
+`tests/perf-latency.test.mjs`): `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()`.
+Every measured row executes the **registered tool definition's real `execute`** as the tower caller; nothing
+in the measured operation is stubbed. It calls `configureTiming({ diagnostics: { timing: true } })` so the #271
+envelope is enabled, and each sample is the returned envelope's measured `durationMs`. At this commit the #271
+envelope exposes exactly `{ requestedAt, completedAt, durationMs }` (it has no `waitMs` or `phases` fields), so
+`durationMs` is the one measured value taken per call. A missing, non-integer or inconsistent envelope is a
+harness failure; the harness never substitutes another clock or edits a sample.
+
+The only Host-boundary stand-in is a deterministic in-process `subagents.listDescendants` catalog returned by
+`ctx.get('subagents')` (the roster view and the doctor's "service mounted" probe require that service, and the
+standalone harness has no live DSH process). It reports the fixture's inactive roster rows; the Tower handler,
+authorization, observation code, roster projection, repository resolution and board refresh all remain real.
+The registered surface is the full in-process build surface; `tower_mode` is registered directly by the Host
+entry rather than `registerTowerTools`, so it is listed as an explicit N/A row with that reason.
+
+Measured call-SLO rows:
+
+| Tool | View / operation | Notes |
+|---|---|---|
+| `tower_inspect` | `status` dashboard | full state load and dashboard projection |
+| `tower_inspect` | `status` with `missionId` | mission detail, including the review projection |
+| `tower_inspect` | `roster` | all inactive fixture roster rows through the deterministic Host catalog |
+| `tower_inspect` | `diff` | patch for the fixture's diff mission (`M1`); default 64 KiB patch cap |
+| `tower_inspect` | `preflight` | merge-gate read for `M1` (a complete gate verdict with blockers) |
+| `tower_inspect` | `findings` | structured review findings of the fixture's findings mission |
+| `tower_inspect` | `doctor` | health checks |
+| `tower_finding` | `op:"list"` | read-only list projection |
+| `tower_recover` | `action:"status"` | read-only lock status |
+| `tower_resource` | `action:"status"` | read-only lease status |
+| `tower_batch` | `action:"status"` | read-only batch summary |
+| `tower_import` | `op:"map", action:"status"` | read-only legacy mapping list |
+| `tower_mission` | single-mission `note` | #349: real state mutation on fixture `M1` (state lock, validation, atomic state write) |
+| `tower_send` | `to:"bench-worker-1"` | #349: real message persistence to the inactive fixture worker (queued, no wake) |
+| `tower_inbox` | tower read (`limit:20`) | #349: real inbox read/acknowledgement path for the tower caller |
+
+Every registered `tower_inspect` view at this commit (`status`, `roster`, `diff`, `preflight`, `findings`,
+`doctor`) has its own measured rows. `plan` is not a registered `tower_inspect` view at this commit
+(`INSPECT_VIEWS` in `domain/vocabulary.js` has no such entry), so the report includes an explicit N/A view row
+with that reason. The mission-detail mode of `status` is measured as its own row.
+
+`tower_wait` is reported **separately** in the `blocking` section and is excluded from the call-SLO rows and
+aggregates: it is intentionally blocking, polling until its condition or timeout. The harness samples it on
+an already-completed fixture mission (`until:"completed"`), so it returns immediately and the harness stays
+bounded; the handler itself is still the real registered `tower_wait` with timing enabled.
+
+Every other registered tower tool has an explicit N/A entry with a reason in the report's coverage block:
+mutating tools outside the measured hot set (`tower_init`, `tower_plan`, `tower_review`, `tower_merge`,
+`tower_rebase`, `tower_teardown`, `tower_complete`), external-process or Host-interaction tools
+(`tower_spawn`, `tower_interrupt`, `tower_test`, `tower_verify`, `tower_reload`), and the Host-entry session
+tool `tower_mode`. #349 moved `tower_mission` (single-mission `note`), `tower_send` (message queued to the
+inactive fixture worker) and `tower_inbox` (tower read) from N/A into measured rows; each drives the real
+handler and its real state-lock/state-write path on the fixture. The runner computes coverage against the
+registered tool names and `INSPECT_VIEWS`; a missing row, missing reason, duplicate accounting or
+unregistered measured name is a harness failure (exit 1).
+
+### The six deterministic fixtures
+
+Each fixture is a fresh local Git repository under `os.tmpdir()` with fixed local configuration, fixed
+author/committer dates (`2026-01-01T00:00:00Z`), fixed file contents, no network and no dependence on the
+operator's global/system Git configuration (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` pointed at a
+nonexistent file inside the temporary root, `GIT_TERMINAL_PROMPT=0`). Fixed local settings include
+`user.name "Tower Bench"`, `user.email bench@tower.local`, `core.autocrlf false`, `core.safecrlf false`,
+`core.fsmonitor false`, `commit.gpgsign false`, `tag.gpgsign false`, `gc.auto 0`, `maintenance.auto false`
+and `protocol.file.allow always`. A fixed README.md is the one seed commit. The state document is created by
+the real `tower_init` and `tower_plan` tools (missions `Bench mission M<n>`, distinct scope `src/m<n>/**` with
+`allowMissingScope`, `tasksPerMission` tasks each) and then stamped into its target shape.
+
+| Fixture | Missions | Tasks/mission (total) | Active linked worktrees | Merged | Completed | Planned | Roster entries | Review rounds | Stored review findings | Injected activity lines | Diff files × bytes/file (added bytes) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `small` | 4 | 2 (8) | 1 | 1 | 1 | 1 | 2 | 3 | 2 | 10 | 1 × 96 (96) |
+| `medium` | 12 | 4 (48) | 3 | 4 | 3 | 2 | 6 | 9 | 12 | 40 | 10 × 1,024 (10,240) |
+| `large` | 60 | 8 (480) | 10 | 20 | 16 | 14 | 20 | 42 | 72 | 300 | 24 × 1,024 (24,576) |
+| `many-worktree` | 24 | 3 (72) | 20 | 2 | 2 | 0 | 24 | 8 | 12 | 120 | 8 × 512 (4,096) |
+| `large-diff` | 16 | 4 (64) | 2 | 4 | 4 | 6 | 6 | 10 | 12 | 60 | 120 × 2,048 (245,760) |
+| `injected-slow-disk` | 12 | 4 (48) | 3 | 4 | 3 | 2 | 6 | 9 | 12 | 40 | 10 × 1,024 (10,240) |
+
+`injected-slow-disk` has exactly the `medium` state shape plus the explicit slow StorePort delay. Construction
+details, identical across runs:
+
+- **Missions and statuses.** The first `activeWorktrees` missions become `active`; the next `mergedMissions`
+  become `merged`; the next `completedMissions` become `completed`; the remaining `plannedMissions` stay
+  `planned`. Merged and completed missions keep their reviewed branch ref (`tower/bench-r<n>` at the seed
+  commit) but no registered worktree. Mission `M1` is always the diff/preflight target; the findings mission is
+  the first completed mission (all rows use mission ids recorded in the fixture metadata).
+- **Real worktrees.** Every active mission gets a real linked worktree at `<root>/worktrees/m<n>` on branch
+  `tower/bench-m<n>` (`git worktree add -b ... <baseCommit>`) with a real commit. `M1` writes `diff.files`
+  files under `src/m1/` (`file-001.txt`, ...), each exactly `diff.bytesPerFile` bytes of deterministic content;
+  every other active worktree writes one `src/m<n>/change.txt`. Linked worktrees therefore equal
+  `activeWorktrees` (1 / 3 / 10 / 20 / 2 / 3).
+- **Reviews and findings.** Each merged mission gets one clean round (`status:"clean"`,
+  `mergeVerdict:"merge"`, `reviewedCommit` at its branch tip). The remaining `reviewRounds - mergedMissions`
+  rounds cycle completed missions first, then active missions from `M2` onward; findings are distributed
+  exactly across those rounds (at most one apart), with ids `F<missionNumber>-<n>`, severities cycling
+  `p1`/`p2`/`p3`, and every third finding `fixed` (the rest `open`). Stored review findings sum exactly to
+  `reviewFindings`, and each review status is a valid `clean` or `p2-<n>items` verdict.
+- **Activity and roster.** `activityLines` deterministic JSONL rows are appended to
+  `<git-common-dir>/dsh-tower/activity.jsonl` after the tool-written init/plan lines. `rosterEntries` inactive
+  worker rows (`bench-worker-<n>`, `bench-agent-<n>`, `parentSessionId:"bench-tower"`) are stamped into state.
+- **Actual sizes.** The report records both the declared shape above and the sizes actually built from the
+  temporary repository (`state.json` bytes, activity bytes and total lines, missions, tasks, reviews, stored
+  review findings, roster entries, linked worktrees, seed commit and diff branch tip). `large-diff` adds
+  245,760 patch bytes, above the default 64 KiB patch cap, so its `diff` row reports `truncated: true`.
+
+### Injected slow disk and the self-check
+
+The injected fixture wraps the **real StorePort adapter seam** — the object returned by `createStorePort()`,
+provided to the app through `createDefaultDeps({ store })`. The shim leaves synchronous/pure helpers such as
+`pathsFor` and `stateLockToken` unwrapped and makes each wrapped asynchronous disk I/O method (for example
+`readJson`, `stat`, `exists`, `readActivityTail`, `readText`, `readdir`, lock reads and writes) `await` an
+explicit timer delay first. It counts every wrapped call (`hits`) and accumulates the wall-clock milliseconds
+it actually spent inside the awaited delay (`delayedMs`), measured with `Date.now` around the real `await`.
+A zero delay is a deliberate no-op that still counts hits. Timing samples are always the envelopes returned
+by the real handlers; the shim never creates or edits a sample.
+
+Before timing the injected rows, the harness makes three probes of the real `tower_inspect` `status`
+dashboard handler with timing enabled. For each probe it records the returned envelope `durationMs`, the
+wrapped-call count and the measured in-shim delay. The self-check passes only when:
+
+1. the configured delay is a positive number of milliseconds;
+2. every probe made at least one wrapped StorePort call (`hits > 0`);
+3. each probe's measured in-shim delay reached at least half its nominal delay
+   (`floor(delayMs × hits × 0.5)`, minimum 1 ms) — a counter-only shim that returns without waiting measures
+   ~0 ms and fails; and
+4. each returned envelope's measured `durationMs` contains the measured in-shim delay (within 1 ms tolerance)
+   — a claim of delay that the measured envelope does not contain fails.
+
+Any failure is recorded in the report (`slowDisk.ok:false`, `slowDisk.reason`) and makes the CLI exit 1. The
+check is causal and load-tolerant rather than a noisy control-vs-injected wall-clock comparison. The pure
+`evaluateSlowDiskInjection` function and the shim are pinned deterministically by `tests/bench-tools.test.mjs`
+(known evidence passes; delay 0, zero hits, counter-only, too-short sleep, envelope mismatch and non-numeric
+samples all fail; a fake clock drives the shim with no real sleeping).
+
+### Reading the report
+
+The full report JSON has schema `dsh-tower.bench-tools.report`, version `1`:
+
+- `meta` — clearly metadata, not baseline data: `generatedAt` (volatile ISO timestamp), `harness`,
+  `harnessVersion`, `fixtureVersion`, `source` (`commit`/`dirty` of the benchmark checkout), `environment`
+  (`node`/`platform`/`arch`) and `parameters` (`fixtures`, `repetitions`, `warmup`, `slowDiskDelayMs`,
+  `quantileMethod`, `timingEnvelope`, `sample`).
+- `fixtures[]` — `{ id, shape, actual }` with the exact declared shape and the actual built sizes above.
+- `rows[]` — one entry per `(fixture, tool, view, variant)`: `calls` (measured calls only; warm-ups are
+  discarded), `stats` (`p50`, `p95`, `p99`, `min`, `max` in milliseconds), `samplesMs` (the raw measured
+  `durationMs` samples in call order), `flags` (`truncated`, `degraded`, `budgetExceeded`: true when **any**
+  measured call in the row returned that condition) and `flagCounts` (how many of the `calls` did).
+- `blocking[]` — the same row shape for `tower_wait`, kept separate from `rows` and excluded from the call SLO.
+- `slowDisk` — the self-check result (or `null` when `injected-slow-disk` was not selected): `ok`, `reason`,
+  `delayMs`, `hits`, `minHitsPerProbe`, `measuredDelayMs`, `nominalDelayMs`, `requiredMeasuredDelayMs`,
+  `injectedSamples` (`{ durationMs, hits, delayedMs }` per probe).
+- `coverage` — `registeredTools`, `measuredTools`, `blockingTools`, `na` (`{tool, reason}`), `inspectViews`
+  (`registered`, `measured`, `na` with the unregistered `plan` reason) and `problems` (empty on success).
+
+**Quantile rule: nearest-rank.** Sort the measured samples ascending; for a percentile `q` in `(0, 100]`,
+`rank = ceil(q / 100 × n)` (1-based) and the value is `sorted[rank - 1]`. It is discrete, returns an actually
+measured sample with no interpolation, and for even counts p50 is the lower median. A zero-millisecond
+envelope is a real measurement and stays in the math. Estimates, smoothing, mirroring or dropped samples are
+never introduced.
+
+Flag meanings: `truncated` is a capped payload (the diff `truncated` field, `patchTruncated`,
+`testsTruncated`, or an explicit `truncated` on a degraded diff/doctor result); `degraded` is a degraded
+fallback result (status `stateError`, explicit `degraded` from a bounded diff/doctor result, or a partial
+`observation`); `budgetExceeded` is a result answered at its own budget (`status:"partial"` /
+`partial:true` on preflight, or explicit `budgetExceeded` on a bounded diff/doctor result). Read rows only against the same fixture: the
+fixtures deliberately differ in state, worktree, diff and roster sizes, and `injected-slow-disk` exists to
+show the explicit delay's effect rather than real disk speed. Markdown is rendered from the same report
+object, so every number, flag count, self-check value and N/A reason in it matches the JSON.
+
+### Sync fast path measurements #349
+
+The measured before/after table is in [performance report #349](../operations/perf-349.md). Before numbers
+were the full six-fixture matrix at harness defaults (`--reps 15 --warmup 2`, base `d91b72a`); after numbers
+were the same command on clean commit `dad096ac2daf45be9d236d3b411ab4e7163e72b0`. Every Phase-1 hot target
+row reached p99 ≤ 300 ms on all six fixtures: `tower_finding` list worst p99 65 ms, `tower_inspect` status
+dashboard 209 ms, status mission detail 158 ms, roster 80 ms and preflight 227 ms, `tower_mission` note
+206 ms, `tower_send` queued worker 193 ms and `tower_inbox` read 63 ms. The worst row across the whole
+after matrix is the budgeted `injected-slow-disk/tower_inspect[doctor]` at p99 263 ms; diff p99 worst is
+127 ms. No normal row is degraded or over budget: `large-diff` diff still reports only the ordinary
+`truncated:true` from the 64 KiB patch cap. Deterministic cache, bounded-tail, read-path and diff/doctor
+budget tests live in `tests/sync-cache.test.mjs`, `tests/sync-read-path.test.mjs`,
+`tests/activity-tail.test.mjs` and `tests/inspect-budget.test.mjs`.
+
+### Committed baseline format
+
+`--baseline <path>` (or the pure `toBaseline(report)` / `serializeBaseline(report)`) emits the stable
+committed format the #348 gate consumes: schema `dsh-tower.bench-tools.baseline`, version `1`, with keys
+`schema`, `version`, `provenance` (`harnessVersion`, `fixtureVersion`, `sourceCommit`, `sourceDirty`),
+`measurement` (`repetitions`, `warmup`, `slowDiskDelayMs`, `quantileMethod`, `timingEnvelope`, `sample`,
+`fixtures`), `fixtures`, `rows`, `blocking`, `slowDisk`, `coverage`. The baseline contains the comparable
+measurement data only: volatile `generatedAt` timestamps and `environment` (`node`/`platform`/`arch`) stay in
+the full report's metadata and never enter the baseline; `parseBaseline(text)` validates schema, version and
+row shape and rejects volatile timestamp injection. The committed baseline is
+[`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), generated with the harness as the
+measurement oracle on a **shared Windows host** (not a quiet lab): #349 regenerated it at the CI
+`--reps 5 --warmup 1` configuration on clean commit
+`dad096ac2daf45be9d236d3b411ab4e7163e72b0`, producing 90 call-SLO rows across the six fixtures. The row
+count grew from 72 because the three hot tools named by #349 (`tower_mission` note, `tower_send` queued
+worker and `tower_inbox` tower read) are now measured rows instead of N/A; all measured numbers improved.
+The committed baseline's worst row is `injected-slow-disk/tower_inspect[doctor]` at measured p99 252 ms.
+The previous committed baseline (72 rows at the same `--reps 5 --warmup 1` configuration from clean
+`8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`) had its worst row at `many-worktree/tower_inspect[doctor]`
+11,150 ms; that is history only, recorded in the #349 performance report. Policy thresholds live in the
+`perf` config section and the gate, never in the baseline document. Regenerate the baseline only
+deliberately, with the documented flags on a shared Windows host comparable to the one the baseline was
+measured on (never silently re-measured on a quiet lab, which would make the shared-runner gate policy
+and the baseline disagree), in the same change that updates the documented measurement configuration.
+Later correctness/cache commits after `dad096a` on the #349 branch are not in the committed baseline.
+
+## Dual performance gate (#348)
+
+The #347 harness stays the measurement oracle. #348 adds the tunable `perf` config section, the
+advisory doctor `perf-latency` row and `npm run perf:gate`; it converts no tool to async.
+
+### Threshold sets
+
+- **Target SLOs** describe how fast a tool should be. The synchronous call target is
+  `perf.syncP99TargetMs` (natural `1..600000`, default `1000` ms) per call-SLO row; the Phase-1
+  hot-tool goal of p99 ≤ 300 ms (#349) is a separate optimization target, not another key. The
+  asynchronous acceptance target is `perf.asyncAcceptanceP99TargetMs` (natural `1..600000`, default
+  `200` ms); it is validated and reported as not applicable because no async tool exists at this
+  commit. Per-kind job SLOs arrive with durable jobs. The #347 benchmark report records the
+  measured p99; the advisory doctor row compares the latest recorded report against these targets.
+  Shared runners never assert them as hard targets.
+- **The CI dual gate** describes when a shared runner fails: the coarse absolute ceiling
+  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **119×** the 252 ms worst
+  row of the committed 90-row baseline measured on a shared Windows host from clean `dad096a`) plus
+  the baseline regression rule driven by `perf.baselineRegressionTolerancePct` (natural `0..1000`,
+  default `200` %). For a positive tolerance a row regresses only on a **sustained** slowdown: its
+  measured p99 **and** its measured median p50 must each exceed the allowance computed from the
+  matching baseline statistic, `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`, so
+  the fixed **50 ms absolute noise floor** still guards sub-noise baselines (`allowed p99 = baseline
+  p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`). At the default 200% a 4 ms row allows 54 ms
+  (4 ms → 18 ms passes; 4 ms → 54 ms is the exact boundary and passes; 4 ms → 55 ms breaches), while
+  a 400 ms row still allows 1200 ms. The floor is a noise guard for single-digit-millisecond
+  shared-runner scheduling hiccups, never a licence to drift: a genuine jump beyond the floor still
+  breaches. The median bound exists because p99 from five samples is the row maximum: one scheduling
+  hiccup in a shared-runner row (measured in CI as `[5, 5, 362, 5, 5]` against a 28 ms baseline)
+  would otherwise fail as a 13× regression. Such a row passes and is reported by name as an ignored
+  `[tail-spike]` note, so the gate never hides what it skipped; a slowdown that also moves the median
+  still fails. Tolerance `0` keeps strict any-increase semantics on p99 and does not use the floor; a
+  zero baseline with any positive measurement is an unbounded regression. The gate never reads
+  `perf.syncP99TargetMs` and does **not** enforce the 300 ms Phase-1 target or the 1000 ms sync
+  target: it checks only the coarse ceiling and the baseline regression rule.
+- **Async admission** stays ADR 0013's separate gate: synchronous p95 > 120 s, more than 5% of calls
+  approaching their declared deadline, or git-mutex wait > 60 s in more than 10% of merges, after a
+  dossier and an independent `fully-optimized` verdict. Those numbers are not `perf` knobs and no
+  async conversion happens in this child. See [ADR 0017](../adr/0017-latency-slos-and-perf-gate.md)
+  and the keys in [config.md](config.md#performance-thresholds-perf-348).
+
+### Run it
+
+```powershell
+# 1. Measure the bounded sample configuration that matches the committed baseline.
+npm run bench:tools -- --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
+
+# 2. Compare the report with the committed baseline and the coarse ceiling plus
+#    baseline-regression rule (relative tolerance with the 50 ms noise floor).
+npm run perf:gate -- --report perf-report.json
+
+# 3. Same comparison, also record the report at the standard latest path
+#    (<git-common-dir>/dsh-tower/perf-latest.json) for the doctor row. Any
+#    report with the expected schema/version is copied for diagnosis: breaching
+#    runs, malformed rows and reports missing usable provenance are recorded
+#    too, and the advisory doctor row warns about them honestly, never a pass.
+#    Malformed JSON or a wrong schema/version is refused and never recorded.
+npm run perf:gate -- --report perf-report.json --record-latest
+
+# Machine-readable result for tooling:
+npm run perf:gate -- --report perf-report.json --json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--report <path>` | Full report JSON. Default: `<state dir>/perf-latest.json`, the per-repository Tower state path `<git-common-dir>/dsh-tower/perf-latest.json`. |
+| `--baseline <path>` | Baseline in the #347 baseline format. Default: `scripts/perf-baseline.json`. |
+| `--waiver <id>` | Reference one waiver record by id; repeatable or comma-separated (`--waiver W-1,W-2`). Without it no waiver suppresses anything. |
+| `--waivers <path>` | Waiver records file. Default: `scripts/perf-waivers.json`. |
+| `--record-latest` | After the report parses as a JSON object with the expected report schema and version, copy it verbatim to `<state dir>/perf-latest.json` (creates the state directory if needed). A breaching run is recorded too so the doctor row can warn; a report with malformed rows or missing/unusable provenance is copied too, but the doctor row reports it as an honest `warn` and never a pass. Never rewrites the input report. |
+| `--json` | Print the machine-readable evaluation result instead of the `perf gate:` summary lines. |
+| `--help` | Print usage. |
+
+Exit codes: `0` when every row passes or every breach is covered by a referenced valid waiver; `1`
+on any failing breach or invalid input (missing/malformed report, baseline or waiver file, unknown/
+expired/malformed referenced waiver, row or measurement mismatch); `2` for a usage error such as an
+unknown flag or a wildcard waiver id. The gate resolves the thresholds from the schema defaults
+overlaid by the repository layer `<state dir>/config.json` when present
+(`resolveTowerConfig`); an invalid repository layer is an explicit error and never silently falls
+back to defaults. The gate never runs the benchmark itself.
+
+### Gate rules
+
+- **Absolute ceiling:** measured p99 > `perf.ciCoarseCeilingMs` fails with `[absolute-ceiling]` and
+  names the tool, view (when any), fixture, variant, measured p99, ceiling and baseline p99.
+- **Baseline regression:** with `perf.baselineRegressionTolerancePct` greater than `0`, a row fails
+  with `[baseline-regression]` only on a sustained slowdown: measured p99 **and** measured median p50
+  must each exceed `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`, computed from the
+  matching baseline statistic. The relative branch is cross-multiplied, so an exact percentage
+  boundary is not a breach through floating-point rounding; the floor branch compares integer
+  millisecond deltas against `NOISE_FLOOR_MS` (50 ms), so 4 ms → 54 ms passes and 4 ms → 55 ms
+  breaches on both statistics. The failure names the row, measured and baseline p99, tolerance,
+  computed regression percentage, noise floor in force, allowed p99, and the same four median fields
+  (for example `measured p99=700ms, baseline p99=400ms, tolerance=30%, regression=75%, noise
+  floor=50ms, allowed p99=520ms, measured p50=690ms, baseline p50=395ms, allowed p50=513ms`). The
+  floor is a noise guard for sub-noise baselines; a genuine jump beyond the floor still breaches, and
+  it never widens the relative allowance of a large baseline. A row whose p99 exceeds its allowance
+  while its median stays inside is reported as an ignored `[tail-spike]` note (passing), because p99
+  from five samples is the row maximum and a lone shared-runner hiccup is noise rather than drift.
+  `perf.baselineRegressionTolerancePct: 0` preserves strict semantics: any increase over the baseline
+  p99 fails, the noise floor is inactive, and no median bound applies. A zero baseline p99 with any
+  positive measured p99 is an unbounded regression. Both the committed baseline and the gate are
+  measured/run on shared Windows hosts; the #347 harness remains the measurement oracle.
+- **Independent classes:** both classes are evaluated for every row, so one row can carry both
+  breaches. Only `rows` (the call-SLO rows) are compared; `blocking` (`tower_wait`) stays outside the
+  call SLO by contract.
+- **Explicit errors, never silent passes:** the report must be schema
+  `dsh-tower.bench-tools.report` v1 with a non-empty `rows` array and numeric `stats.p99` per row;
+  the baseline must parse as `dsh-tower.bench-tools.baseline` v1. Duplicate rows, a report row absent
+  from the baseline, a baseline row absent from the report, and a report whose measurement
+  parameters (`repetitions`, `warmup`, `slowDiskDelayMs`, fixture set) differ from the baseline
+  measurement are all errors. A passing summary is one `perf gate: PASS` line with the row count,
+  thresholds (ceiling, relative tolerance and, for a positive tolerance, the baseline noise floor),
+  waived count, ignored tail-spike count and slowest measured p99.
+
+### Waiver records
+
+Waivers are committed records, empty by default in
+[`scripts/perf-waivers.json`](../../scripts/perf-waivers.json), with schema
+`dsh-tower.perf-waivers` v1:
+
+```json
+{
+  "schema": "dsh-tower.perf-waivers",
+  "version": 1,
+  "waivers": [
+    {
+      "id": "W-2026-001",
+      "owner": "tower-maintainer",
+      "date": "2026-12-17",
+      "expires": "2027-01-31",
+      "reason": "tracked catastrophic regression in the doctor view; optimization mission owns the fix",
+      "issue": "#272",
+      "ref": "docs/adr/0017-latency-slos-and-perf-gate.md",
+      "scope": {
+        "tool": "tower_inspect",
+        "view": "doctor",
+        "fixture": "many-worktree",
+        "variant": "default",
+        "breach": "absolute-ceiling"
+      }
+    }
+  ]
+}
+```
+
+- A waiver must be **explicitly referenced** by the gate invocation (`--waiver W-2026-001`) and must
+  exist in the named waivers file. Unreferenced records are counted and ignored; they never suppress
+  anything.
+- `id`, `owner`, `reason` and the exact `scope` (`tool`, `view` — `null` for a tool without a view —
+  `fixture`, `variant`, `breach`) are required literals. `date` is the grant date and `expires` is
+  the last valid day (both real `YYYY-MM-DD` dates, `expires` not before `date`); the gate compares
+  against the current UTC date, and the expiry day itself is still valid. `issue` and `ref` are
+  optional provenance strings.
+- `breach` is one of `absolute-ceiling` or `baseline-regression`. A waiver suppresses only the exact
+  row and that one breach class: the other class on the same row and every other row still fail and
+  must be waived separately.
+- Any `*` or `?` wildcard, empty or blanket scope, missing owner/reason/id, malformed date, expiry
+  before grant or unknown field is rejected as malformed. Blanket rules are not supported and there
+  is no "ignore all" flag or auto-waiving.
+- Referencing an unknown id, a malformed record or an expired record is an explicit error and
+  suppresses nothing. With no `--waiver` id, waivers are never consulted.
+
+### Doctor row and latest report
+
+`host/doctor-perf.js` adds the advisory `perf-latency` row to `tower_inspect({ view: "doctor" })`.
+It reads only `<git-common-dir>/dsh-tower/perf-latest.json` (the `perf-latest.json` in `tower.paths.dir`,
+beside `state.json`), at most 512 KiB, read-only and without the state lock. Missing, empty, non-file,
+oversized or malformed reports are honest `warn`s saying `no benchmark result recorded yet`; a valid
+run names its recorded source tip and time, whether `perf.syncP99TargetMs` passes or **warns** (with
+at most three worst offenders: tool or tool/view, fixture, variant, measured p99 and target, plus a
+count of the remaining offenders), that `perf.asyncAcceptanceP99TargetMs` is not applicable, and the
+report path. The detail stays within 600 characters and the action within 400. The row is advisory:
+its status is only `pass` or `warn`, never `fail`, so it cannot change doctor's `ok`. Record a run with
+`npm run perf:gate -- --report <report.json> --record-latest`; the harness writes the report path you
+pass to `--json`, and the gate copies a report with the expected schema and version to the standard
+latest path (a breaching run is copied too, so the doctor row can warn; a malformed report is never
+a pass there).
+
+### CI wiring
+
+[`.github/workflows/test.yml`](../../.github/workflows/test.yml) has a separate `perf` job (context
+`perf`, `ubuntu-latest`, Node 24.9, `timeout-minutes: 45`, `cache: npm`). It is not one of the four
+required canonical contexts and runs outside `npm run check` and `npm test`. On every push, pull
+request and scheduled/manual run it installs dependencies with `npm ci`, runs the bounded benchmark
+(`npm run bench:tools -- --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`) and then
+`npm run perf:gate -- --report "$RUNNER_TEMP/perf-report.json" --record-latest`. Waiver ids reach the
+gate only through the explicitly referenced repository variable `PERF_WAIVER_IDS` (comma-separated,
+empty by default), which the step translates into `--waiver <id>` arguments; nothing auto-waives.
+Scheduled and manual runs whose bounded benchmark and gate succeed additionally record a precision
+report at the harness defaults (15 repetitions, 2 warm-up calls) for advisory tracking only; the
+step has no `always()` condition, so a failing earlier step skips it. No gate reads it and push/PR
+runs stay on the bounded sample that matches the committed baseline. Reports are uploaded as the `perf-reports`
+artifact with 7-day retention. The shared-runner job enforces only the coarse ceiling plus baseline
+regression tolerance; it never mentions or asserts `perf.syncP99TargetMs`. The nightly failure
+reporter also watches `perf`. `scripts/check-workflow.mjs` and `tests/workflow-contract.test.mjs`
+pin the job's existence, step order, measurement flags, opt-in waiver variable and the absence of
+the benchmark/gate from `npm run check` and canonical legs; `evaluatePackageWire` rejects adding the
+heavy benchmark or gate to `check`/`test`.
+
+### Deterministic tests
+
+`tests/perf-config.test.mjs` pins perf defaults, type/bounds rejection, component classification and
+generated-reference coverage; `tests/perf-gate.test.mjs` drives the pure gate with synthetic reports,
+baselines and waivers and an explicit `today` (absolute, relative, both classes, boundaries,
+waiver scope/match, unreferenced/unknown/expired/malformed/blanket records, missing or mismatched
+rows, parameter drift, malformed inputs) plus CLI round-trips against the committed baseline;
+`tests/doctor-perf.test.mjs` covers missing, malformed, oversized, passing and breaching runs, the
+bounded output and advisory-only behaviour; `tests/workflow-contract.test.mjs` covers the CI job.
+None asserts a wall-clock latency.
+
 ## Review findings in fixtures
 
 `tower_review` takes structured findings (#282): `findings: []` for a clean verdict, or one

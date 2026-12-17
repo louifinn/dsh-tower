@@ -75,6 +75,75 @@ async function gitTop(resolved, label) {
 }
 
 /**
+ * #349: prove the common, successful ownership case from filesystem facts
+ * without three `git rev-parse` children per worktree. The `.git` entry at the
+ * claimed root proves the top level, its HEAD proves the attached branch and
+ * its `commondir` pointer proves the repository. Anything unusual or any
+ * mismatch returns null so the original Git-backed path below runs unchanged
+ * and produces its exact diagnostics.
+ * @param {string} resolved
+ * @param {string} realPath
+ * @param {string} branch
+ * @param {string} commonDir
+ * @returns {Promise<{ path: string, realPath: string } | null>}
+ */
+async function fastOwnership(resolved, realPath, branch, commonDir) {
+  const dotGit = path.join(resolved, '.git')
+  let dotStat
+  try {
+    dotStat = fs.lstatSync(dotGit, { throwIfNoEntry: false })
+  } catch {
+    return null
+  }
+  if (!dotStat || dotStat.isSymbolicLink()) return null
+  let gitDir
+  if (dotStat.isDirectory()) {
+    gitDir = dotGit
+  } else if (dotStat.isFile()) {
+    let pointer
+    try {
+      pointer = fs.readFileSync(dotGit, 'utf8')
+    } catch {
+      return null
+    }
+    const match = /^gitdir:\s*(.+?)\s*$/m.exec(pointer)
+    if (!match) return null
+    gitDir = path.isAbsolute(match[1]) ? path.resolve(match[1]) : path.resolve(resolved, match[1])
+  } else {
+    return null
+  }
+  let gitDirStat
+  try {
+    gitDirStat = fs.statSync(gitDir, { throwIfNoEntry: false })
+  } catch {
+    return null
+  }
+  if (!gitDirStat?.isDirectory()) return null
+  let head
+  try {
+    head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim()
+  } catch {
+    return null
+  }
+  if (!head.startsWith('ref: refs/heads/')) return null
+  const actualBranch = head.slice('ref: '.length).trim().slice('refs/heads/'.length)
+  if (actualBranch !== branch) return null
+  let actualCommon = gitDir
+  let commonRaw
+  try {
+    commonRaw = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()
+  } catch {
+    commonRaw = ''
+  }
+  if (commonRaw.length > 0) actualCommon = path.resolve(gitDir, commonRaw)
+  const expectedCommon = await realpathOrResolve(path.resolve(commonDir))
+  const actualCommonReal = await realpathOrResolve(actualCommon)
+  if (!samePath(actualCommonReal, expectedCommon)) return null
+  if (!samePath(realPath, resolved)) return null
+  return { path: resolved, realPath }
+}
+
+/**
  * Verify that a stored worktree still belongs to this repository, branch, and
  * mission.
  *
@@ -134,6 +203,12 @@ export async function assertOwnership(input = /** @type {any} */ ({})) {
       `${label} real path changed: expected ${path.resolve(storedRealPath)}, found ${realPath}; refusing to use a replaced worktree`,
     )
   }
+
+  // #349: the common attached-branch case is proven from the checkout's own
+  // `.git` entry/HEAD/commondir files. A mismatch or unusual layout falls
+  // through to the original Git probes and their diagnostics.
+  const fast = await fastOwnership(resolved, realPath, branch, commonDir)
+  if (fast !== null) return fast
 
   const topRaw = await gitTop(resolved, label)
   const top = await canonicalPath(topRaw)

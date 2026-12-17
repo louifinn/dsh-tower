@@ -70,6 +70,7 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `plugin-config-client.test.mjs` — the review-policy settings control: registration, three native radio options, save/refuse/restart states, and its labelled-group/described-option/live-status accessibility contract.
 - `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`. #302 adds the `--isolate` classifier: two real fixtures in a temp tree — one that only reddens while its load marker exists, one that is genuinely broken — prove the loaded-only fixture is `load-only` (first alone pass, or a passing confirmation run), the broken one is `real` after two failures and **never** `load-only`, the exit code ignores `load-only` but honours `real` (and an unparsed batch fails closed), and the JSON summary separates `green`, `green-after-isolate` and `red`. #312 adds the stress lane's classifier: a failure that passes alone is `load-sensitive`, one that still fails is `real`, and only the latter fails the lane; the concurrent pool is pinned to its requested width and order.
 - `scripts/stress.mjs` — #312 the scheduled stress lane (`npm run test:stress`): runs the known load-sensitive files (`LOAD_SENSITIVE_FILES`, the #302 and #312 ledgers) concurrently at a configurable width (default 4), re-runs every failure alone, and reports `load-sensitive` versus `real`. It is schedule-only evidence (the `stress` job in `.github/workflows/test.yml`), never a required context and never part of `npm run check`; `test-shards.test.mjs` pins the classification, the exit code and the CLI defaults.
+- `bench-tools.test.mjs` — #347 deterministic tests for the developer-only tool-latency benchmark harness: nearest-rank p50/p95/p99 from known samples (including zero-ms envelopes and even counts), result flag classification (`truncated` / `degraded` / `budget-exceeded`), row flag aggregation, exact fixture shape arithmetic, coverage completeness against the live shipped tool surface and registered `tower_inspect` views, JSON/Markdown consistency, committed baseline round-trip and rejection of volatile timestamps, the slow-disk injection self-check passing for effective evidence and failing for delay 0 / zero hits / counter-only / too-short / envelope-mismatch no-ops, a fake-clock shim test (no real sleeping), CLI flag parsing, developer-only packaging, and one real tiny fixture build pinning its deterministic seed commit. No wall-clock assertion is made anywhere in this file.
 - `upgrade-profile.test.mjs` — #298 the profile upgrade (`scripts/upgrade-profile.mjs`): a dry run is byte-inert (the printed byte comparison is the proof), `--apply` backs up `package.json` and `pnpm-workspace.yaml`, edits the dependency and the `minimumReleaseAgeExclude` entry and calls a fake pnpm exactly once, a failing pnpm keeps the backups and reports what was and was not verified, and every refusal path (missing profile/manifest/dependency/exclusion/pnpm) names its piece before any write.
 
 > CI keeps running `npm run check` (and therefore `npm test`). On a constrained Windows machine, or when several
@@ -152,6 +153,25 @@ When a property fails the harness also writes a JSON artifact to `tests/property
 
 The same PR also added `tests/no-random.test.mjs`, which fails if a future test reintroduces a hand-rolled PRNG instead of using fast-check. It scans every `tests/**/*.mjs` / `*.cjs` file for `Math.random`, mulberry32, xorshift, sfc32, splitmix, seedrandom, LCG/linear-congruential code, `Math.imul` mixing, and `randomUUID`/`randomBytes`/`randomInt`/`randomFill` used as a test input. The documented exemptions are `tests/live/**` (runtime plumbing), `tests/helpers/cleanup.mjs` (quarantine directory names) and `tests/property/helpers/harness.mjs` (the long tier's `node:crypto` seed, which fast-check replay covers); an inline `prng-guard: allow <reason>` annotation is available for a future justified exception. Seed selection belongs to fast-check plus `FC_SEED`/`FC_PATH`, not to a local PRNG.
 
+### Tool-latency benchmark harness (#347)
+
+The benchmark itself is **developer-only and opt-in**: it is never invoked by `npm test`, `npm run check`, the stress lane or a CI workflow, and `package.json` excludes `scripts/bench-tools.mjs` and `scripts/bench/**` from the shipped tarball. Run it by hand from the repository root when measuring tool latency (for example while working on the latency program):
+
+```powershell
+# full matrix: JSON + Markdown reports and the committed baseline format
+npm run bench:tools -- --json bench-report.json --md bench-report.md --baseline baseline.json
+
+# quick smoke on one fixture with reduced repetitions (no wall-clock assertions involved)
+npm run bench:tools -- --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
+
+# slow-disk injection self-check on its own (exit 1 if the injection is ineffective)
+npm run bench:tools -- --fixtures injected-slow-disk --reps 3 --warmup 1 --md slow.md
+```
+
+On Windows PowerShell the `npm.ps1` shim can consume the `--` separator before npm sees it (the flags then arrive as positional values); use `npm.cmd run bench:tools -- ...` or `node scripts/bench-tools.mjs ...` directly in that shell. With no output flag the Markdown report prints to stdout, and `-` as a path sends that one document to stdout while progress lines go to stderr. Useful flags: `--fixtures <ids>` (comma-separated subset of `small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`), `--reps <n>` (default 15 measured calls per row), `--warmup <n>` (default 2 discarded calls), `--slow-disk-ms <n>` (default 10), `--json <path>`, `--md <path>`, `--baseline <path>`, `--help`. The command exits 0 on success and 1 for a failed self-check, incomplete coverage, a throwing call or a cleanup failure (2 for usage errors).
+
+How to read it: the harness registers the real Tower tools through `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()` and `configureTiming({ diagnostics: { timing: true } })`, then executes each measured registered handler as the tower caller. Every sample is the returned #271 timing envelope's measured `durationMs` (the envelope has `requestedAt`/`completedAt`/`durationMs` at this commit); nothing is estimated or post-processed. Each call-SLO row carries fixture, tool, `tower_inspect` view, variant, measured call count, `stats` (nearest-rank `p50`/`p95`/`p99` plus `min`/`max`), raw `samplesMs`, and `flags`/`flagCounts` for `truncated`, `degraded` and `budgetExceeded`. Every registered `tower_inspect` view (`status` dashboard and mission detail, `roster`, `diff`, `preflight`, `findings`, `doctor`) has measured rows; the unregistered `plan` view and every unmeasured tool carry an N/A reason. `tower_wait` is intentionally blocking and lives only in the separate `blocking` section, excluded from the call SLO. The six deterministic fixtures (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) are temporary local Git repositories built from exact declared sizes recorded in the report; `large-diff` exceeds the 64 KiB patch cap and reports `truncated:true`. `injected-slow-disk` wraps the real StorePort adapter seam with an explicit async delay and self-checks that the measured in-shim wait is real and contained in the returned timing envelope; a no-op injection fails the run. `--baseline` emits the stable `dsh-tower.bench-tools.baseline` format #348 can consume later; volatile timestamps and machine environment stay in the full report's `meta` only. The complete fixture construction, flag definitions, quantile rule and baseline schema are documented in [docs/reference/testing.md](../docs/reference/testing.md#tool-latency-benchmark-harness-347).
+
 ### CI: the canonical gate, the four required contexts and the workflow contract (#M72/W5-D)
 
 CI does not keep its own hand-maintained list of gates. The `canonical` job runs `npm run check`
@@ -184,6 +204,53 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 2.12.0 release evidence (2026-12-17)
+
+2.12.0 is the minor performance release: a developer-only latency benchmark harness (#347), a tunable
+`perf` config section with an advisory doctor latency row and a dual CI performance gate plus
+named waivers (#348), and a synchronous fast path for hot tools with explicitly bounded `diff` and
+`doctor` views (#349). `npm run bench:tools` drives the real registered handlers with the
+`diagnostics.timing` envelope over the six-fixture matrix and emits a report and stable baseline
+projection; it is developer-only, outside the shipped npm package and outside `npm test` /
+`npm run check`. The optional `perf` section adds four bounded natural-number tuning keys and is
+classified `optional-config`; the config surface is now 67 keys in 19 sections, the registered tool
+count is still 23, visible components stay 13, the blocker and error registries stay at 40 and 46,
+and the state schema stays v5 with no migration. The gate enforces the coarse ceiling and baseline
+regression — relative tolerance plus the fixed 50 ms noise floor on both the p99 and the median for
+positive tolerances, so a lone tail spike is reported as an ignored note rather than a breach, while
+tolerance zero stays strict on p99 — and only an explicitly referenced named, dated, exact-scope
+waiver suppresses its own row and breach class. The doctor's `perf-latency` row is advisory `pass` or `warn` only:
+missing, malformed or provenance-less recorded reports warn honestly, and reports without a usable
+full `meta.source.commit` and ISO-8601 `meta.generatedAt` never pass the gate either.
+
+The sync fast path caches repository resolution, worktree/ref/range facts and read-only state
+snapshots against validated filesystem or revision stamps with pre/post probe checks, reads the
+activity tail in bounded newest-first windows across rotated segments, and keeps ordinary attached
+checkout ref reads behind `Tower.revParse` interception. `tower_inspect` `diff` and `doctor` share a
+10,000 ms read budget and give explicit `truncated`, `degraded` or `budgetExceeded` markers only on
+degradation; normal shapes are unchanged. Read paths write no state, board or lock (preflight keeps
+its documented `gate.aggregate` activity row), and no tool becomes asynchronous in this release.
+The before/after measurements, remaining lower-bound notes and committed 90-row baseline are in
+[docs/operations/perf-349.md](../docs/operations/perf-349.md) and
+[ADR 0017](../docs/adr/0017-latency-slos-and-perf-gate.md), whose dated amendments record the F197
+noise floor, the F199 sustained-slowdown rule and the shared-host policy.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own figures: every `tests/*.test.mjs` file for the offline suite through
+`scripts/test-shards.mjs` (the newest COMPATIBILITY row records batch outcomes, any per-file rerun
+and measured totals) and every `tests/property/*.prop.mjs` file for the property tier, plus
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs` / `npm run docs:check`, every
+generated-reference check, `npm run support:check` and `npm run pack:check`), `npm run surface:check`,
+`npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run types:coverage`, `tsc --noEmit` and the real mount smoke on
+`@deepseek-ai/dsh@0.3.0-rc.2`. The feature-specific files are `tests/bench-tools.test.mjs`,
+`tests/perf-config.test.mjs`, `tests/perf-gate.test.mjs`, `tests/doctor-perf.test.mjs`,
+`tests/perf-latency.test.mjs`, `tests/sync-cache.test.mjs`, `tests/sync-read-path.test.mjs`,
+`tests/activity-tail.test.mjs` and `tests/inspect-budget.test.mjs`. The known skip remains the
+POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. The EN and ZH migration notes state the
+minor release, unchanged state schema, the config growth and each behaviour change; the generated
+references and host pin agree.
 
 ### 2.11.5 release evidence (2026-12-16)
 

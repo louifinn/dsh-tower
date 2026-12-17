@@ -165,6 +165,122 @@ bytes as before, with no `timing` key at all. A tool result that already has its
 `timing` field is a contract bug, not something to overwrite, so the wrapper raises a
 `TypeError` naming #271 instead of replacing it.
 
+## Performance thresholds (`perf`, #348)
+
+`perf` holds the tunable latency thresholds read by the tool-latency benchmark report from #347, the
+advisory `perf-latency` doctor row and the dual CI performance gate. Every key is a bounded natural
+number with a schema description; an out-of-range, fractional or wrongly typed value fails with
+`config-invalid`, an unknown key under `perf` fails with `config-unknown-key`, and
+`resolveTowerConfig` returns the resolved section with all four defaults filled in. The exact
+type/default/bound column is owned by [Config reference (generated)](config.generated.md); the
+four keys are classified `optional-config` (tuning, not a capability row; no new tool).
+
+- `perf.syncP99TargetMs` (natural, `1..600000`, default `1000`): the **advisory synchronous SLO
+  target** for each call-SLO row's measured p99. The p99 is the nearest-rank quantile over the raw
+  `durationMs` samples the #347 harness measured on the real registered handlers; nothing is
+  estimated. The benchmark report records the measured p99; the advisory doctor `perf-latency` row
+  compares the recorded rows against this key. The
+  Phase-1 hot-tool goal of p99 ≤ 300 ms for the listed tools (#349) is an optimization target, not
+  a separate config knob. The CI gate never asserts this key as a hard shared-runner target.
+- `perf.asyncAcceptanceP99TargetMs` (natural, `1..600000`, default `200`): the **acceptance SLO
+  target** for an asynchronous tool call's p99 once asynchronous tools exist. It is validated and
+  reported now as `not applicable (no async tool measured)`; this mission adds no async tool, no
+  code compares a row against it, and it is not an async-admission switch.
+- `perf.ciCoarseCeilingMs` (natural, `1..600000`, default `30000`): the **coarse absolute ceiling**
+  the dual CI gate enforces. The committed baseline is
+  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), 90 rows measured at `--reps 5
+  --warmup 1` from clean `dad096a` on a shared Windows host; its worst call-SLO row is
+  `injected-slow-disk/tower_inspect[doctor]` at p99 252 ms. The default 30,000 ms is about **119×**
+  that worst row. It is a coarse catastrophic-regression bound only, intentionally not the 1000 ms
+  SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.
+  (The #348-era 72-row `8d5eed3` baseline with an 11,150 ms worst row is history only.)
+- `perf.baselineRegressionTolerancePct` (natural, `0..1000`, default `200`): the **relative
+  regression tolerance** against the committed baseline. For a positive tolerance a row is a
+  baseline regression only on a **sustained** slowdown: its measured p99 **and** its measured
+  median p50 must each exceed the allowance computed from the matching baseline statistic,
+
+  `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`
+
+  so the fixed **50 ms absolute noise floor** keeps a single-digit-millisecond shared-runner
+  scheduling hiccup (for example 4 ms → 18 ms at the default 200%, or 4 ms → 54 ms on the exact
+  boundary) from failing the gate, while a genuine jump beyond the floor (4 ms → 55 ms) still
+  breaches. The relative branch is cross-multiplied so an exact percentage boundary is not a
+  float-rounding breach. The median bound was added for lead finding F199: a p99 drawn from five
+  measured samples is the row maximum, so the very first `perf` CI run failed two rows that
+  sampled `[5, 5, 362, 5, 5]` and `[7, 7, 8, 229, 7]` against 28 ms and 46 ms baselines — single
+  hiccups reported as 1192.86% and 397.83% regressions while every other row measured three to
+  four times faster than the Windows baseline. Such a row now passes and is named in an ignored
+  `[tail-spike]` note, so the gate never hides what it skipped. `0` keeps its strict meaning: any
+  p99 increase fails, the noise floor is inactive and no median bound applies. A zero baseline with
+  any positive measured p99 is an unbounded regression. The default relative allowance is up to a
+  tripling because five-sample p99 jitter can double under shared-runner noise (#312); that headroom
+  keeps the gate from becoming a load flake while a real drift still fails. The noise floor was
+  added by the #349 rework (lead finding F197) after an independent clean-tip run measured 18 ms
+  against a 4 ms baseline row; neither guard widens the relative allowance of a large baseline.
+
+### Two (in fact three) threshold sets stay separate
+
+1. **Target SLOs** describe how fast a tool should be: synchronous call p99 ≤ 1000 ms (Phase-1 hot
+   tools p99 ≤ 300 ms), and, for a future async tool, acceptance p99 ≤ 200 ms plus per-kind job
+   SLOs. The #347 harness records the measured p99; the advisory doctor row compares the latest
+   recorded report against these targets. The CI gate does not assert them on shared runners.
+2. **The CI dual gate** describes when a shared runner fails the build: the coarse absolute
+   ceiling (`perf.ciCoarseCeilingMs`) plus the relative comparison (with the 50 ms noise floor
+   above) against the committed baseline (`perf.baselineRegressionTolerancePct`). The committed
+   baseline was measured on a shared Windows host at the harness's bounded `--reps 5 --warmup 1`
+   configuration, not in a quiet lab; the #347 harness is the measurement oracle. Precise SLO
+   tracking belongs to the benchmark report and a noise-controlled or scheduled precision bench,
+   never to a single noisy shared-runner p99. `perf:gate` checks only the coarse ceiling and the
+   baseline regression rule and does **not** enforce the 300 ms Phase-1 target or the 1000 ms sync
+   target.
+3. **Async admission** stays ADR 0013's gate, unchanged: synchronous p95 > 120 s, or more than 5%
+   of calls approaching their declared deadline, or git-mutex wait > 60 s in more than 10% of
+   merges, and only after the optimization dossier, residual lower-bound argument and independent
+   `fully-optimized` verdict. Those numbers are policy thresholds of that gate, not `perf` knobs,
+   and meeting a `perf` SLO never admits a tool to async.
+
+### Dual gate, baseline and waivers
+
+`npm run perf:gate -- --report <report.json>` compares a full harness report with the committed
+baseline `scripts/perf-baseline.json` (schema `dsh-tower.bench-tools.baseline` v1, generated by
+`npm run bench:tools -- --reps 5 --warmup 1 --baseline scripts/perf-baseline.json`). It resolves
+this `perf` section from the schema defaults overlaid by the repository layer at
+`<git-common-dir>/dsh-tower/config.json` when that file exists (`resolveTowerConfig`), the same way
+Tower resolves repository tuning; with no repository file the schema defaults apply, and an
+invalid repository layer (including an explicit `null` threshold) is an explicit error instead of
+silently falling back to defaults. It exits `0` on a pass
+and `1` on a fail or invalid input, printing concise `perf gate:` lines; `--json` emits the
+machine-readable result. A row breaches on **absolute ceiling** when measured p99 >
+`perf.ciCoarseCeilingMs`, and on **baseline regression** when its measured p99 exceeds the
+allowed p99 described above (both the relative allowance `perf.baselineRegressionTolerancePct`
+and, for a positive tolerance, the 50 ms noise floor; strict any-increase at tolerance `0`); the
+failure names the tool, view (when any), fixture, variant, measured and baseline p99, tolerance,
+computed regression, the noise floor in force and the allowed p99. Both classes are evaluated
+independently, so a row can carry both. A missing or malformed report, baseline, waiver file or row set, a schema or
+version mismatch, duplicate or missing rows and a measurement configuration that differs from the
+baseline are explicit errors, never a silent pass.
+
+A breach fails unless the caller **explicitly references** a dated, named waiver record with
+`--waiver <id>` (repeatable or comma-separated) against `scripts/perf-waivers.json` or
+`--waivers <path>`. Each record names its owner, `date` (grant) and `expires` (last valid day,
+inclusive), a non-empty `reason`, and an exact `scope` of `tool`, `view` (`null` for a tool
+without a view), `fixture`, `variant` and `breach` (`absolute-ceiling` or `baseline-regression`).
+It suppresses only that exact row and breach class: the other class on the same row and every
+other row still fail. Wildcards (`*`, `?`), empty or blanket scopes, missing owners or reasons,
+malformed dates and expiry before grant are rejected as malformed; unknown, expired, malformed or
+unreferenced waiver records never suppress anything, and referencing an unknown, malformed or
+expired id is itself an error. There is no auto-waive, no "ignore all" and no blanket waiver. The
+record schema and an example are in
+[testing.md](testing.md#dual-performance-gate-348); the release process is in
+[release.md](../guide/release.md#performance-gate-and-waivers-348).
+
+The doctor `perf-latency` row reads the latest recorded report at
+`<git-common-dir>/dsh-tower/perf-latest.json` (the per-repository Tower state directory, beside
+`state.json`). Record it locally or in the CI perf job with
+`npm run perf:gate -- --report <report.json> --record-latest`; with no recorded report the row is
+an honest advisory `warn` that says so, never a pass. See
+[doctor.md](doctor.md#doctor) for the row details.
+
 ## Example
 
 ```yaml

@@ -48,6 +48,7 @@ function fail(message, code = 'invalid-argument') {
 
 import { boardMarkdown } from '../domain/report.js'
 import { diff, enrichedMissionsFor, loadState, missionDetail, missionStatus, resolveBranchTip, status } from './read.js'
+import { readRefCommit } from './refFacts.js'
 import { evaluateGate } from './gate.js'
 import { submitReview } from './review.js'
 import { teardown } from './teardown.js'
@@ -283,8 +284,19 @@ export class Tower {
     return this.deps.vcs.tryGit(cwd, args, { timeoutMs: this.config.git?.timeoutMs, ...options })
   }
 
-  async revParse(cwd, ref) {
-    return (await this.git(cwd, ['rev-parse', ref])).trim()
+  async revParse(cwd, ref, options = {}) {
+    // #349: direct branch/remote refs of this repository are read from the
+    // shared git dir without a process, inside this public method so callers
+    // and tests that intercept `tower.revParse` keep seeing every call.
+    if (
+      typeof ref === 'string' &&
+      (ref.startsWith('refs/heads/') || ref.startsWith('refs/remotes/')) &&
+      path.resolve(cwd) === path.resolve(this.root)
+    ) {
+      const direct = await readRefCommit(this, ref)
+      if (direct !== null) return direct
+    }
+    return (await this.git(cwd, ['rev-parse', ref], options)).trim()
   }
 
   /**
@@ -295,16 +307,16 @@ export class Tower {
    * only live while that enrichment runs.
    * @param {{ id?: string, worktree?: { branch?: string } | null }} mission
    */
-  async branchTip(mission) {
+  async branchTip(mission, options = {}) {
     const branch = typeof mission?.worktree?.branch === 'string' ? mission.worktree.branch : ''
     if (branch.length === 0) {
       fail(`mission ${mission?.id ?? ''} has no branch to resolve`.replace('  ', ' '), 'invalid-argument')
     }
-    return resolveBranchTip(this, branch)
+    return resolveBranchTip(this, branch, options)
   }
 
-  async isClean(cwd) {
-    return (await this.git(cwd, ['status', '--porcelain'])).trim().length === 0
+  async isClean(cwd, options = {}) {
+    return (await this.git(cwd, ['status', '--porcelain'], options)).trim().length === 0
   }
 
   async isAncestor(cwd, ancestor, descendant) {
@@ -356,7 +368,26 @@ export class Tower {
    * and therefore never observes a cached checkout.
    */
   async currentHeadView() {
-    if (this.headViewCache === undefined) this.headViewCache = readHeadView(this)
+    if (this.headViewCache === undefined) {
+      // #349: ask the VCS port's live currentBranch. The shipped adapter reads
+      // HEAD from the git dir on every call (no process) and falls back to Git
+      // for detached/unusual layouts, so an in-session checkout is observed
+      // immediately while an attached checkout needs no second git process.
+      const vcs = this.deps?.vcs
+      this.headViewCache = (async () => {
+        let branch = null
+        if (vcs && typeof vcs.currentBranch === 'function') {
+          try {
+            branch = await vcs.currentBranch(this.root)
+          } catch {
+            branch = null
+          }
+        }
+        const name = typeof branch === 'string' ? branch.trim() : ''
+        if (name.length > 0) return { head: name, headDetached: false }
+        return readHeadView(this)
+      })()
+    }
     return this.headViewCache
   }
 
@@ -447,7 +478,7 @@ export class Tower {
     return assertOutsidePath(this, target)
   }
 
-  async assertWorktree(worktree) {
+  async assertWorktree(worktree, options = {}) {
     if (!worktree || typeof worktree.path !== 'string') fail('mission has no worktree')
     const owned = await this.deps.ownership.assertOwnership({
       storedPath: worktree.path,
@@ -457,7 +488,13 @@ export class Tower {
       missionId: worktree.missionId,
     })
     worktree.realPath = owned.realPath
-    const registered = await this.deps.vcs.listWorktrees(this.root)
+    // #349: a read-only caller that checks several worktrees on one Tower
+    // (doctor) may hand in the worktree registry it already read; all other
+    // callers keep the authoritative per-call listWorktrees probe.
+    const { registeredWorktrees, ...gitOptions } = options ?? {}
+    const registered = Array.isArray(registeredWorktrees)
+      ? registeredWorktrees
+      : await this.deps.vcs.listWorktrees(this.root, gitOptions)
     if (!registered.some((entry) => path.resolve(entry.path) === path.resolve(owned.path))) {
       fail(`worktree ${owned.path} is not registered with git`)
     }
