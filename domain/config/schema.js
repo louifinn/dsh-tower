@@ -388,14 +388,14 @@ export const Config = Schema.object({
       .max(600000)
       .default(30000)
       .description(
-        'Absolute p99 ceiling, in milliseconds, enforced by the CI perf gate (npm run perf:gate): a measured p99 above it fails unless an explicit dated waiver covers that exact row and breach class (default 30000, about 2.7x the worst p99 11150 ms in the committed baseline measured on a busy shared Windows host). This is a coarse catastrophic-regression bound, not the sync SLO target.',
+        'Absolute p99 ceiling, in milliseconds, enforced by the CI perf gate (npm run perf:gate): a measured p99 above it fails unless an explicit dated waiver covers that exact row and breach class (default 30000, about 119x the 252 ms worst p99 of the committed 90-row baseline measured at --reps 5 --warmup 1 from clean dad096a on a shared Windows host). This is a coarse catastrophic-regression bound, not the sync SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.',
       ),
     baselineRegressionTolerancePct: Schema.natural()
       .min(0)
       .max(1000)
       .default(200)
       .description(
-        'Allowed relative regression, in percent, above the committed baseline p99 before npm run perf:gate fails (default 200: fails only when measured p99 is more than triple the baseline; 0 fails on any increase). Shared-runner p99 jitter on a five-sample row can double, so the default leaves noise headroom while still catching drift; a breach needs an explicit dated waiver.',
+        'Allowed relative regression, in percent, above the committed baseline p99 before npm run perf:gate fails (default 200: a measurement more than triple the baseline exceeds the relative allowance; 0 fails on any increase). Shared-runner p99 jitter on a five-sample row can double, so the default leaves noise headroom while still catching drift. For a positive tolerance the gate also applies a fixed 50 ms absolute noise floor for sub-noise baselines: a row regresses only when measured p99 exceeds BOTH the relative allowance and baseline + 50 ms (allowed = baseline + max(baseline * pct / 100, 50 ms)); a genuine jump beyond the floor still breaches. Tolerance 0 is strict and uses no floor; a zero baseline with any positive measurement is an unbounded regression. A breach needs an explicit dated waiver.',
       ),
   })
     .default({})

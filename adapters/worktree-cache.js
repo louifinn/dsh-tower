@@ -7,7 +7,10 @@
 // resolved ref object ids that `worktree list` prints as HEAD. A hit is
 // returned only when all of those still match the stamp taken when Git last
 // answered; adding, removing, pruning, moving, locking or switching a worktree
-// changes the stamp and forces a fresh Git probe. Unusual layouts (bare or
+// changes the stamp and forces a fresh Git probe. Rework F293-4: the store
+// compares a pre-probe stamp capture with the post-probe stamp and skips the
+// answer on mismatch, so a registry change racing the probe never poisons the
+// cache. Unusual layouts (bare or
 // separate git dirs, malformed/missing pointers, unresolved refs) are simply
 // not cached — Git remains the source of truth.
 import path from 'node:path'
@@ -149,14 +152,20 @@ export function lookupWorktreeList(cwd) {
 }
 
 /**
- * Cache a successful raw Git answer against its current filesystem stamp.
+ * Cache a successful raw Git answer only when the filesystem stamp captured
+ * BEFORE the registry probe still equals the stamp AFTER it (Rework F293-4).
+ * A worktree added/removed, HEAD switched or lock changed during the probe
+ * makes them differ and the old answer is skipped instead of being stored
+ * under the new stamp.
  * @param {string} cwd
  * @param {string} raw
+ * @param {{ stampBefore?: string | null }} [options]
  */
-export function rememberWorktreeList(cwd, raw) {
+export function rememberWorktreeList(cwd, raw, options = {}) {
   const key = path.resolve(cwd)
   const stamp = worktreeListStamp(key)
-  if (stamp === null || typeof raw !== 'string') {
+  const stampBefore = options.stampBefore
+  if (stamp === null || typeof raw !== 'string' || typeof stampBefore !== 'string' || stampBefore !== stamp) {
     WORKTREE_LISTS.delete(key)
     stats.skipped += 1
     return

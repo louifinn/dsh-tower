@@ -36,8 +36,19 @@ async function stateStamp(store, file) {
   try {
     const stat = await store.stat(file)
     if (!stat) return null
-    const parts = [stat.mtimeMs, stat.ctimeMs, stat.size, stat.ino, stat.birthtimeMs]
-    if (parts[0] === undefined) return null
+    // Rework N372.1: a snapshot is only trusted when the stat carries real
+    // filesystem identity. An in-memory/synthetic store that reports only
+    // `{mtimeMs: 0}` (or lacks finite positive mtime/ctime/size) can never
+    // prove that a rewritten document is a different file, so snapshots are
+    // disabled for it and every read parses fresh. Missing or zero identity is
+    // not "unchanged"; it is "cannot validate".
+    const mtimeMs = stat.mtimeMs
+    const ctimeMs = stat.ctimeMs
+    const size = stat.size
+    if (typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) || mtimeMs <= 0) return null
+    if (typeof ctimeMs !== 'number' || !Number.isFinite(ctimeMs) || ctimeMs <= 0) return null
+    if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) return null
+    const parts = [mtimeMs, ctimeMs, size, stat.ino, stat.birthtimeMs]
     return parts.map((value) => (typeof value === 'number' && Number.isFinite(value) ? String(value) : '')).join(':')
   } catch {
     return null

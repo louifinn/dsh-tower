@@ -153,7 +153,13 @@ export async function inspectDoctorWorktrees({ tower, state, liveMissionIds, bud
   })
   const outcomes = await Promise.all(workers)
   if (outcomes.some((entry) => entry?.__budget)) truncated = true
-  if (truncated || budget.expired) budget.skip('worktrees')
+  if (truncated || budget.expired) {
+    budget.skip('worktrees')
+    // Rework F293-2: the link audit runs inside the per-worktree inspection
+    // loop, so an expired budget leaves it partial or not run at all. Name
+    // that explicitly; the links row must never report a clean pass.
+    budget.skip('worktree-links')
+  }
   const removedNote = removedWorktrees > 0 ? ` (${removedWorktrees} removed by teardown)` : ''
   const terminalSummary = `${terminalMissingWorktrees} terminal mission worktree(s) are no longer on disk; run the mission teardown step to record the removal`
   const awaitingSummary = `${awaitingTeardown} terminal mission worktree(s) awaiting teardown; run tower_teardown`
@@ -173,8 +179,25 @@ export async function inspectDoctorWorktrees({ tower, state, liveMissionIds, bud
         'retry the health check when the repository is quieter; this partial worktree inspection is not a clean pass',
       )
     : check('worktrees', missingWorktrees > 0 ? 'fail' : problem ? 'warn' : 'pass', `${problem ?? 'all registered worktrees are valid'}${removedNote}`, action)
+  // Rework F293-2: only a completed audit may use the clean/pass renderer.
+  // When the budget expired during worktree inspection the link audit did not
+  // complete (or never started), so emit an explicit warn partial/not-checked
+  // row that reports any issues already found among the checked checkouts.
+  const linkBudgetExhausted = truncated || budget.expired
+  const linkRemaining = Math.max(0, missions.length - inspected)
+  const linkScope = `doctor budget expired after checking ${inspected} of ${missions.length} recorded worktree(s)${linkRemaining > 0 ? `; ${linkRemaining} worktree(s) were not link-checked` : ''}`
+  const linksCheck = linkBudgetExhausted
+    ? check(
+        'worktree-links',
+        'warn',
+        linkIssues.length > 0
+          ? `worktree link audit partial (not checked completely): ${linkScope}; ${linkIssues.length} link issue(s) found among the checked checkouts`
+          : `worktree link audit not checked completely: ${linkScope}; the link audit is partial and not a clean pass`,
+        'retry the health check when the repository is quieter; this partial link audit is not a clean pass',
+      )
+    : worktreeLinksCheck(linkIssues)
   return {
-    checks: [worktreesCheck, worktreeLinksCheck(linkIssues)],
+    checks: [worktreesCheck, linksCheck],
     truncated,
     inspected,
     total: missions.length,

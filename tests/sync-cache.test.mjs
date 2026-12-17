@@ -158,36 +158,70 @@ test('status cache invalidates on workspace edit, untracked file and commit', as
   const { root, repo } = seedRepo()
   try {
     __testResetWorktreeChangeCache()
-    assert.deepEqual(await worktreeChanges(repo), [])
-    assert.equal(worktreeChangeCacheStats().stores, 1)
-    assert.deepEqual(await worktreeChanges(repo), [])
-    assert.equal(worktreeChangeCacheStats().hits, 1, 'clean unchanged checkout does not spawn twice')
+    // Rework F293-4: the store now compares the pre-probe fingerprint with the
+    // post-probe fingerprint. The probe uses --no-optional-locks so it does not
+    // rewrite the index stat cache; should a probe still see a moved
+    // fingerprint (or a concurrent change), storage is skipped and the next
+    // stable probe stores. `settle` bounds that retry and proves the unchanged
+    // follow-up answers from cache without spawning.
+    const settle = async (cwd) => {
+      let result
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const before = worktreeChangeCacheStats()
+        result = await worktreeChanges(cwd)
+        const after = worktreeChangeCacheStats()
+        if (after.stores > before.stores) {
+          // Stored: the unchanged follow-up must answer from cache.
+          const hit = await worktreeChanges(cwd)
+          assert.deepEqual(hit, result)
+          assert.equal(worktreeChangeCacheStats().hits, after.hits + 1, 'a stable cached status answers without a new probe')
+          return result
+        }
+        if (after.hits > before.hits) return result
+      }
+      throw new Error('status probe never reached a stable pre/post fingerprint')
+    }
+
+    const clean = await settle(repo)
+    assert.deepEqual(clean, [])
 
     fs.writeFileSync(path.join(repo, 'README.md'), 'changed in place\n')
+    const beforeEdit = worktreeChangeCacheStats().hits
     const modified = await worktreeChanges(repo)
     const readme = modified.find((entry) => entry.path === 'README.md')
     assert.ok(readme, 'a modified tracked file is observed after the cached clean answer')
     assert.match(readme.status, /M/)
-    assert.equal(worktreeChangeCacheStats().hits, 1, 'a workspace edit is a miss')
-    assert.deepEqual(await worktreeChanges(repo), modified)
-    assert.equal(worktreeChangeCacheStats().hits, 2)
+    assert.equal(worktreeChangeCacheStats().hits, beforeEdit, 'a workspace edit is a miss')
+    assert.deepEqual(await settle(repo), modified)
 
     fs.writeFileSync(path.join(repo, 'new file.txt'), 'new\n')
+    const beforeUntracked = worktreeChangeCacheStats().hits
     const untracked = await worktreeChanges(repo)
     assert.equal(untracked.some((entry) => entry.path === 'new file.txt' && entry.status === '??'), true, 'an added untracked file invalidates and is reported')
+    assert.equal(worktreeChangeCacheStats().hits, beforeUntracked, 'an untracked file is a miss')
+    assert.deepEqual(await settle(repo), untracked)
+
     git(repo, ['add', '-A'])
+    const beforeStaged = worktreeChangeCacheStats().hits
     const staged = await worktreeChanges(repo)
     assert.equal(staged.some((entry) => entry.path === 'new file.txt' && entry.status.startsWith('A')), true, 'index changes invalidate')
+    assert.equal(worktreeChangeCacheStats().hits, beforeStaged, 'a staged change is a miss')
+    assert.deepEqual(await settle(repo), staged)
+
     git(repo, ['commit', '-q', '-m', 'change and add'])
+    const beforeCommit = worktreeChangeCacheStats().hits
     assert.deepEqual(await worktreeChanges(repo), [], 'a commit changes HEAD and invalidates the staged/untracked answer')
+    assert.equal(worktreeChangeCacheStats().hits, beforeCommit, 'a commit is a miss')
+    assert.deepEqual(await settle(repo), [])
 
     // A linked worktree has its own worktree bytes but shares the repository cache.
     const wt = path.join(root, 'wt')
     git(repo, ['worktree', 'add', '-q', '-b', 'dirty-wt', wt])
-    assert.deepEqual(await worktreeChanges(wt), [])
+    assert.deepEqual(await settle(wt), [])
     fs.writeFileSync(path.join(wt, 'worker-change.txt'), 'wip\n')
     const dirty = await worktreeChanges(wt)
     assert.equal(dirty.some((entry) => entry.path === 'worker-change.txt' && entry.status === '??'), true)
+    assert.deepEqual(await settle(wt), dirty)
   } finally {
     removeTemp(root)
   }
@@ -254,6 +288,188 @@ test('range cache uses commit ids, never symbolic ranges, and invalidates reposi
   }
 })
 
+test('F293-4: status probe racing a workspace edit is not cached under the post-probe stamp', async () => {
+  const { root, repo } = seedRepo()
+  try {
+    __testResetWorktreeChangeCache()
+    let hookCalls = 0
+    // The probe answers from the pre-edit checkout; the hook then edits
+    // README before the cache's post-probe validation runs.
+    const raced = await worktreeChanges(repo, {
+      __testAfterProbe: ({ kind }) => {
+        if (kind !== 'worktree-changes') return
+        hookCalls += 1
+        fs.writeFileSync(path.join(repo, 'README.md'), 'edited while status was in flight\n')
+      },
+    })
+    assert.equal(hookCalls, 1, 'the probe completed and the concurrent edit ran before validation')
+    assert.deepEqual(raced, [], 'the probe itself observed the pre-edit checkout')
+    let stats = worktreeChangeCacheStats()
+    assert.equal(stats.stores, 0, 'an answer whose fingerprint changed during the probe is never stored')
+    assert.equal(stats.skipped, 1)
+    assert.equal(stats.size, 0)
+    // The poisoned-cache failure mode: the edited checkout's stamp would be
+    // stored with the old clean answer, so a follow-up read would wrongly
+    // return [] from a cache hit. The fixed code keeps re-probing until a
+    // stable probe stores the dirty answer; every single read must see it.
+    let next = null
+    let stored = false
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      next = await worktreeChanges(repo)
+      assert.equal(next.some((entry) => entry.path === 'README.md' && /M/.test(entry.status)), true, 'every read must observe the concurrent edit, never a poisoned []')
+      stats = worktreeChangeCacheStats()
+      assert.equal(stats.hits, 0, 'no raced or unsettled answer was served as a hit')
+      if (stats.stores === 1) {
+        stored = true
+        break
+      }
+    }
+    assert.equal(stored, true, 'a stable follow-up probe stores its verified dirty answer')
+    assert.deepEqual(await worktreeChanges(repo), next)
+    assert.equal(worktreeChangeCacheStats().hits, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('F293-4: worktree registry probe racing a worktree add is not cached under the post-probe stamp', async () => {
+  const { root, repo } = seedRepo()
+  try {
+    __testResetWorktreeListCache()
+    const wt = path.join(root, 'raced-worktree')
+    let hookCalls = 0
+    const raced = await listWorktrees(repo, {
+      __testAfterProbe: ({ kind }) => {
+        if (kind !== 'worktree-list') return
+        hookCalls += 1
+        git(repo, ['worktree', 'add', '-q', '-b', 'race-branch', wt])
+      },
+    })
+    assert.equal(hookCalls, 1)
+    assert.equal(raced.length, 1, 'the probe observed the registry before the add')
+    let stats = worktreeListCacheStats()
+    assert.equal(stats.stores, 0, 'the pre-add registry answer is not stored under the post-add stamp')
+    assert.equal(stats.skipped, 1)
+    assert.equal(stats.size, 0)
+    // With the old post-as-before stamp the stale single-entry registry would
+    // be a cache hit here and hide the added worktree indefinitely.
+    const after = await listWorktrees(repo)
+    assert.equal(after.length, 2)
+    assert.equal(after.some((entry) => path.resolve(entry.path) === path.resolve(wt) && entry.branch === 'race-branch'), true, 'the added worktree is observed on the next read')
+    stats = worktreeListCacheStats()
+    assert.equal(stats.hits, 0)
+    assert.equal(stats.stores, 1)
+    assert.deepEqual(await listWorktrees(repo), after)
+    assert.equal(worktreeListCacheStats().hits, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('F293-4: git range-fact probe racing a repository config edit is not cached under the post-probe stamp', async () => {
+  const { root, repo } = seedRepo()
+  try {
+    const base = git(repo, ['rev-parse', 'HEAD'])
+    fs.writeFileSync(path.join(repo, 'first.txt'), 'first\n')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-q', '-m', 'first'])
+    const tip = git(repo, ['rev-parse', 'HEAD'])
+    const range = `${base}..${tip}`
+    __testResetRangeFactCache()
+    let hookCalls = 0
+    const raced = await gitAdapter(repo, ['diff', range], {
+      __testAfterProbe: ({ kind }) => {
+        if (kind !== 'range-fact') return
+        hookCalls += 1
+        // A diff-affecting repository config edit racing the patch probe.
+        fs.appendFileSync(path.join(repo, '.git', 'config'), '\n[diff]\n\tnoprefix = true\n')
+      },
+    })
+    assert.equal(hookCalls, 1)
+    assert.match(raced, /^diff --git a\/first\.txt b\/first\.txt/m, 'the probe rendered the patch under the old config')
+    let stats = rangeFactCacheStats()
+    assert.equal(stats.stores, 0, 'the old-config patch is not stored under the new config stamp')
+    assert.equal(stats.skipped, 1)
+    assert.equal(stats.size, 0)
+    // A poisoned cache would answer with the old a/ b/ header here; the fixed
+    // cache misses, re-probes under the new config and then stores that answer.
+    const fresh = await gitAdapter(repo, ['diff', range])
+    assert.doesNotMatch(fresh, /^diff --git a\/first\.txt b\/first\.txt/m, 'the next read re-probes under the edited config')
+    assert.match(fresh, /^diff --git first\.txt first\.txt/m)
+    stats = rangeFactCacheStats()
+    assert.equal(stats.hits, 0)
+    assert.equal(stats.stores, 1)
+    assert.equal(await gitAdapter(repo, ['diff', range]), fresh)
+    assert.equal(rangeFactCacheStats().hits, 1, 'a stable probe answer is cached and reused')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('F293-4: diffChanges probe racing a repository config edit is not cached under the post-probe stamp', async () => {
+  const { root, repo } = seedRepo()
+  try {
+    const base = git(repo, ['rev-parse', 'HEAD'])
+    fs.writeFileSync(path.join(repo, 'first.txt'), 'first\n')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-q', '-m', 'first'])
+    const tip = git(repo, ['rev-parse', 'HEAD'])
+    const range = `${base}..${tip}`
+    __testResetRangeFactCache()
+    let hookCalls = 0
+    const raced = await diffChanges(repo, range, {
+      __testAfterProbe: ({ kind }) => {
+        if (kind !== 'range-entries') return
+        hookCalls += 1
+        fs.appendFileSync(path.join(repo, '.git', 'config'), '\n# raced config edit\n')
+      },
+    })
+    assert.equal(hookCalls, 1)
+    assert.deepEqual(raced.map((entry) => entry.path), ['first.txt'])
+    let stats = rangeFactCacheStats()
+    assert.equal(stats.stores, 0, 'structured range entries from a raced probe are not stored')
+    assert.equal(stats.skipped, 1)
+    assert.equal(stats.size, 0)
+    const fresh = await diffChanges(repo, range)
+    assert.deepEqual(fresh, raced)
+    stats = rangeFactCacheStats()
+    assert.equal(stats.hits, 0, 'the raced answer was not a cache hit')
+    assert.equal(stats.stores, 1)
+    assert.deepEqual(await diffChanges(repo, range), fresh)
+    assert.equal(rangeFactCacheStats().hits, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('F293-4: repo resolution probes racing a branch switch are not cached under the post-probe stamp', async () => {
+  const { root, repo } = seedRepo()
+  try {
+    __testResetRepoResolutionCache()
+    let hookCalls = 0
+    const raced = await resolveRepo(repo, {
+      __testAfterProbe: ({ kind }) => {
+        if (kind !== 'repo-resolution') return
+        hookCalls += 1
+        git(repo, ['checkout', '-q', '-b', 'raced-branch'])
+      },
+    })
+    assert.equal(hookCalls, 1)
+    assert.equal(raced.branch, 'main', 'the probes observed the branch before the concurrent switch')
+    let stats = repoResolutionCacheStats()
+    assert.equal(stats.stores, 0)
+    assert.equal(stats.skipped, 1)
+    assert.equal(stats.size, 0)
+    const next = await resolveRepo(repo)
+    assert.equal(next.branch, 'raced-branch', 'the next resolution observes the switched branch')
+    stats = repoResolutionCacheStats()
+    assert.equal(stats.hits, 0)
+    assert.equal(stats.stores, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
 test('read-only state snapshot cache is invalidated by writes and errors never leak a stale document', async () => {
   const { root, repo } = seedRepo()
   try {
@@ -272,6 +488,25 @@ test('read-only state snapshot cache is invalidated by writes and errors never l
       reviews: [],
       findings: [],
     }
+    fs.writeFileSync(paths.state, `${JSON.stringify(valid, null, 2)}\n`, 'utf8')
+    __testResetStateSnapshots()
+    // Rework N372.1: an in-memory/synthetic store whose stat has only a zero
+    // mtime cannot prove a rewrite is a different file. Snapshots must be
+    // disabled for it: two read-only loads parse fresh and never share a
+    // snapshot object even though the path and zero mtime are identical.
+    const zeroMtimeStore = {
+      ...deps.store,
+      stat: async () => ({ mtimeMs: 0, isDirectory: () => false }),
+    }
+    const zeroFirst = await loadStateFile({ store: zeroMtimeStore, paths, readOnly: true })
+    assert.equal(zeroFirst.state.revision, 1)
+    fs.writeFileSync(paths.state, `${JSON.stringify({ ...valid, revision: 1, updatedAt: 9 }, null, 2)}\n`, 'utf8')
+    const zeroSecond = await loadStateFile({ store: zeroMtimeStore, paths, readOnly: true })
+    assert.notStrictEqual(zeroSecond.state, zeroFirst.state, 'zero-mtime stores never receive a stale snapshot')
+    assert.equal(zeroSecond.state.updatedAt, 9, 'the rewritten document is parsed fresh')
+    assert.equal(stateSnapshotStats().hits, 0, 'no snapshot hit is possible without a real stat identity')
+    assert.equal(stateSnapshotStats().stores, 0, 'no snapshot is stored for a zero-identity stat')
+    // Restore the canonical document and counters before the real-store checks.
     fs.writeFileSync(paths.state, `${JSON.stringify(valid, null, 2)}\n`, 'utf8')
     __testResetStateSnapshots()
     // If this seed shape is not a valid current document, the test must say so

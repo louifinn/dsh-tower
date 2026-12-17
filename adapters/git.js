@@ -37,9 +37,9 @@ import { execFile } from './vcs-git.js'
 import { killProcessTree } from './process-tree.js'
 import { callContext } from './call-context.js'
 import { forgetRepoResolution, inspectRepoFactsByFs, lookupRepoResolution, rememberRepoResolution } from './repo-cache.js'
-import { lookupWorktreeList, rememberWorktreeList } from './worktree-cache.js'
+import { lookupWorktreeList, rememberWorktreeList, worktreeListStamp } from './worktree-cache.js'
 import { lookupWorktreeChanges, rememberWorktreeChanges, worktreeChangeStamp } from './worktree-change-cache.js'
-import { lookupRangeFact, rangeFactKey, rangeUsesCommitIds, rememberRangeEntries, rememberRangeFact } from './range-cache.js'
+import { lookupRangeFact, rangeFactKey, rangeFactStamp, rangeUsesCommitIds, rememberRangeEntries, rememberRangeFact } from './range-cache.js'
 import path from 'node:path'
 // node:fs reaches this adapter only through the single fs boundary (#50).
 import { fs } from './store-fs.js'
@@ -48,7 +48,7 @@ const GIT_TIMEOUT_MS = 15000
 const MAX_BUFFER = 16 * 1024 * 1024
 let configuredTimeoutMs = GIT_TIMEOUT_MS
 
-/** @typedef {{ timeoutMs?: number, maxBuffer?: number, signal?: any, env?: Record<string, string> }} GitOptions */
+/** @typedef {{ timeoutMs?: number, maxBuffer?: number, signal?: any, env?: Record<string, string>, __testAfterProbe?: (info: { kind: string, cwd: string, args?: string[] }) => any }} GitOptions */
 /** @typedef {{ path: string, branch?: string, head?: string }} WorktreeEntry */
 /**
  * One changed path as Git reports it. `path` is the current name; `origPath` is
@@ -269,6 +269,23 @@ function gitRaw(cwd, args, options = {}) {
 }
 
 /**
+ * Deterministic test seam for Rework F293-4: lets a test mutate the
+ * repository/workspace in the window between a Git probe settling and the
+ * post-probe fingerprint validation. Production callers never supply it, so
+ * it changes no behaviour outside tests.
+ * @param {any} options
+ * @param {string} kind
+ * @param {string} cwd
+ * @param {string[]} [args]
+ */
+async function invokeAfterProbe(options, kind, cwd, args) {
+  const hook = options?.__testAfterProbe
+  if (typeof hook === 'function') {
+    await hook({ kind, cwd, args: args ? [...args] : undefined })
+  }
+}
+
+/**
  * Run one git command with bounded output and no shell. Display-oriented
  * callers get CRLF folded and the trailing newline dropped; structured `-z`
  * readers call `gitRaw` instead.
@@ -282,13 +299,24 @@ export async function git(cwd, args, options = {}) {
   // the memory cap) are cached against the resolved range ids and repository
   // config signature. Mutating and unrelated commands never enter this path.
   const cacheable = options.maxBuffer === undefined && !options.signal?.aborted ? rangeFactKey(args) : null
+  // Rework F293-4: capture the validation fingerprint BEFORE starting the
+  // probe. The answer is stored only when the post-probe fingerprint still
+  // equals this capture, so a config/attribute/exclude edit during the probe
+  // can never poison the next call with an old answer under the new stamp.
+  let stampBefore = null
   if (cacheable !== null) {
-    const cached = lookupRangeFact(cwd, cacheable.key, { patch: cacheable.patch === true })
+    stampBefore = rangeFactStamp(cwd)
+    const cached = lookupRangeFact(cwd, cacheable.key, { patch: cacheable.patch === true, stamp: stampBefore })
     if (cached !== null) return cached
   }
   const stdout = await gitRaw(cwd, args, options)
   const out = stdout.replace(/\r\n/g, '\n').trimEnd()
-  if (cacheable !== null) rememberRangeFact(cwd, cacheable.key, out, { patch: cacheable.patch === true })
+  if (cacheable !== null) {
+    await invokeAfterProbe(options, 'range-fact', cwd, args)
+    if (stampBefore !== null) {
+      rememberRangeFact(cwd, cacheable.key, out, { patch: cacheable.patch === true, stampBefore })
+    }
+  }
   return out
 }
 
@@ -417,17 +445,25 @@ export async function worktreeChanges(cwd, options) {
     const cached = lookupWorktreeChanges(cwd)
     if (cached !== null) return cached
   }
+  // Rework F293-4: `--no-optional-locks` keeps this read-only probe from
+  // rewriting the index stat cache (a status refresh would otherwise change
+  // the pre-probe fingerprint and force a skip on every first probe). It does
+  // not change the reported changes.
+  const probeArgs = ['--no-optional-locks', 'status', '--porcelain=v1', '-z']
   if (options?.signal?.aborted) {
-    return parseWorktreeChanges(await gitRaw(cwd, ['status', '--porcelain=v1', '-z'], options))
+    return parseWorktreeChanges(await gitRaw(cwd, probeArgs, options))
   }
-  const entries = parseWorktreeChanges(await gitRaw(cwd, ['status', '--porcelain=v1', '-z'], options))
-  // Stamp after the probe: `git status` itself may refresh the index's stat
-  // cache (a legitimate change to the index fingerprint). The answer and the
-  // post-probe fingerprint are stored together; the next hit only answers
-  // while that complete fingerprint still holds. `rememberWorktreeChanges`
-  // re-computes the stamp and refuses to store if it moved again concurrently.
-  const stampAfter = worktreeChangeStamp(cwd)
-  rememberWorktreeChanges(cwd, stampAfter, entries)
+  // Rework F293-4: fingerprint BEFORE the probe and hand that pre-probe stamp
+  // to the cache. `rememberWorktreeChanges` re-computes the stamp after the
+  // probe and stores the answer only when both fingerprints are identical; a
+  // workspace/index/HEAD/config change during the probe skips storage instead
+  // of caching the old status under the new stamp. (A probe that still causes
+  // an index stat refresh may legitimately be skipped; a later probe then sees
+  // a stable before/after. Correctness beats a cache hit.)
+  const stampBefore = worktreeChangeStamp(cwd)
+  const entries = parseWorktreeChanges(await gitRaw(cwd, probeArgs, options))
+  await invokeAfterProbe(options, 'worktree-changes', cwd, probeArgs)
+  if (stampBefore !== null) rememberWorktreeChanges(cwd, stampBefore, entries)
   return entries
 }
 
@@ -448,18 +484,21 @@ export async function diffChanges(cwd, range, options) {
   const cacheable =
     rangeUsesCommitIds(range) && options?.maxBuffer === undefined && !options?.signal?.aborted
   const key = `diff-changes\u0000${range}`
+  // Rework F293-4: capture the config/attribute/exclude fingerprint BEFORE the
+  // probe; `rememberRangeEntries` stores only when the post-probe fingerprint
+  // is still identical, so a concurrent config edit cannot poison the cache.
+  let stampBefore = null
   if (cacheable) {
-    const cached = lookupRangeFact(cwd, key)
+    stampBefore = rangeFactStamp(cwd)
+    const cached = lookupRangeFact(cwd, key, { stamp: stampBefore })
     if (Array.isArray(cached)) return cached.map((entry) => ({ ...entry }))
   }
-  const entries = parseNameStatusChanges(
-    await gitRaw(
-      cwd,
-      ['diff', '--name-status', '-z', '--find-renames', '--find-copies', '--no-relative', '--no-ext-diff', range],
-      options,
-    ),
-  )
-  if (cacheable) rememberRangeEntries(cwd, key, entries)
+  const probeArgs = ['diff', '--name-status', '-z', '--find-renames', '--find-copies', '--no-relative', '--no-ext-diff', range]
+  const entries = parseNameStatusChanges(await gitRaw(cwd, probeArgs, options))
+  if (cacheable) {
+    await invokeAfterProbe(options, 'range-entries', cwd, probeArgs)
+    if (stampBefore !== null) rememberRangeEntries(cwd, key, entries, { stampBefore })
+  }
   return entries
 }
 
@@ -477,9 +516,10 @@ export async function diffChanges(cwd, range, options) {
  * Outside a tool call (tests, embedders, direct adapter use) there is no frame
  * and every call resolves as before.
  * @param {string} repoRoot
+ * @param {GitOptions} [options] test seam only (`__testAfterProbe`); production callers pass one argument
  * @returns {Promise<{ root: string, commonDir: string, branch: string | null }>}
  */
-export async function resolveRepo(repoRoot) {
+export async function resolveRepo(repoRoot, options = {}) {
   if (typeof repoRoot !== 'string' || repoRoot.trim().length === 0) {
     throw new TowerToolError('repo-invalid', 'repoRoot is required')
   }
@@ -497,8 +537,13 @@ export async function resolveRepo(repoRoot) {
     .then(async () => {
       const cached = lookupRepoResolution(key)
       if (cached !== null) return cached
+      // Rework F293-4: fingerprint before the resolution probes; the cache
+      // stores the answer only when the post-probe facts still match it and
+      // carry the same pre-probe stamp.
+      const stampBefore = inspectRepoFactsByFs(key)?.stamp ?? null
       const repo = await resolveRepoUncached(repoRoot)
-      rememberRepoResolution(key, repo)
+      await invokeAfterProbe(options, 'repo-resolution', key)
+      rememberRepoResolution(key, repo, stampBefore)
       return repo
     })
     .then(
@@ -638,8 +683,14 @@ export async function listWorktrees(cwd, options) {
   // locked worktree or unusual layout falls through to Git.
   let out = options?.signal?.aborted ? null : lookupWorktreeList(cwd)
   if (out === null) {
-    out = await git(cwd, ['worktree', 'list', '--porcelain'], options)
-    rememberWorktreeList(cwd, out)
+    // Rework F293-4: capture the registry fingerprint BEFORE the probe and
+    // store only when the post-probe fingerprint still equals it; an add,
+    // remove, lock or branch switch during the probe skips storage.
+    const stampBefore = options?.signal?.aborted ? null : worktreeListStamp(cwd)
+    const args = ['worktree', 'list', '--porcelain']
+    out = await git(cwd, args, options)
+    await invokeAfterProbe(options, 'worktree-list', cwd, args)
+    if (stampBefore !== null) rememberWorktreeList(cwd, out, { stampBefore })
   }
   /** @type {WorktreeEntry[]} */
   const entries = []

@@ -128,15 +128,21 @@ export function lookupRepoResolution(repoRoot) {
 /**
  * Cache one successful Git resolution when the filesystem facts agree with it
  * exactly. A resolution the filesystem cannot prove (unusual ref layout, path
- * spelling mismatch) is simply left uncached.
+ * spelling mismatch) is simply left uncached. Rework F293-4: `stampBefore` is
+ * the fingerprint captured BEFORE the Git resolution probes; if a concurrent
+ * checkout/branch/pointer change moved the post-probe facts to another stamp,
+ * the old resolution is never stored under the new stamp.
  * @param {string} repoRoot
  * @param {{ root: string, commonDir: string, branch: string | null }} repo
+ * @param {string | null} [stampBefore]
  */
-export function rememberRepoResolution(repoRoot, repo) {
+export function rememberRepoResolution(repoRoot, repo, stampBefore = null) {
   const key = path.resolve(repoRoot)
   const facts = inspectRepoFactsByFs(key)
   if (
     facts === null ||
+    typeof stampBefore !== 'string' ||
+    facts.stamp !== stampBefore ||
     facts.branch !== (repo?.branch ?? null) ||
     path.resolve(String(repo?.root ?? '')) !== facts.root ||
     path.resolve(String(repo?.commonDir ?? '')) !== facts.commonDir

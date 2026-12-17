@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // #348 dual CI performance gate: coarse absolute ceiling + relative regression
-// against the committed baseline in the #347 baseline format. Never runs the
+// against the committed baseline in the #347 baseline format (with the #349
+// rework F197 absolute noise floor for positive tolerances). Never runs the
 // benchmark itself and never asserts the precise sync SLO on shared runners.
 //
 // Usage:
@@ -32,10 +33,15 @@ export const USAGE = `usage: node scripts/perf-gate.mjs [options]   (or: npm run
 Dual performance gate for #348. Compares a #347 benchmark report with the committed
 baseline and the resolved perf config (schema defaults overlaid by the repository
 layer <state dir>/config.json when that file exists; an invalid layer fails).
-Fails (exit 1) on a measured p99 above perf.ciCoarseCeilingMs or above the baseline
-p99 by more than perf.baselineRegressionTolerancePct, unless an explicitly
-referenced, dated waiver covers that exact row and breach class. Never runs the
-benchmark and never treats perf.syncP99TargetMs as a hard shared-runner target.
+Fails (exit 1) on a measured p99 above perf.ciCoarseCeilingMs or on a baseline
+regression, unless an explicitly referenced, dated waiver covers that exact row
+and breach class. With perf.baselineRegressionTolerancePct > 0 a row regresses
+only when it exceeds BOTH the relative allowance and the absolute noise floor:
+allowed p99 = baseline p99 + max(baseline p99 * tolerancePct / 100, 50 ms).
+The 50 ms floor guards sub-noise baselines on shared runners; a genuine jump
+beyond baseline + 50 ms still breaches. Tolerance 0 keeps its strict meaning
+(any increase fails, no floor). The gate never reads perf.syncP99TargetMs and
+never treats it as a hard shared-runner target.
 
   --report <path>       full report JSON (default: <state dir>/${PERF_LATEST_FILENAME})
   --baseline <path>     committed baseline in the #347 baseline format

@@ -2,7 +2,7 @@
 import { TowerToolError } from '../domain/errors.js'
 import { isReviewerRole } from '../domain/roles.js'
 import { assertActionSupported } from '../domain/shapes/index.js'
-import { diffView, missionDetailView, reviewSummary, statusView } from '../domain/read/views.js'
+import { diffView, missionDetailView, parseNumstat, reviewSummary, statusView } from '../domain/read/views.js'
 import { INSPECT_REVIEW_PROJECTIONS } from '../domain/contracts/tool-inputs/inspect.js'
 import { latestReviewForMission, missionsToEnrich } from '../domain/read/enrichedMissions.js'
 import { archiveView, archivedSummary } from './archive.js'
@@ -184,6 +184,12 @@ async function prefetchBranchTips(tower, state, onlyIds) {
   if (unique.length === 0) return new Map()
   // #349: read ordinary loose/packed branch refs straight from disk; only a
   // branch the filesystem cannot prove pays the batched `for-each-ref` probe.
+  // Folded note N372.4: this prefetch intentionally calls `readRefCommit`
+  // directly instead of looping through `tower.revParse`. Tower.revParse's own
+  // direct path is this same reader, while its fallback would spawn one
+  // `git rev-parse` per unresolved branch and lose the single batched
+  // `for-each-ref` process below; tests that intercept `revParse` still see
+  // every public call (`resolveBranchTip`, reviewerBinding, landing base).
   const tips = new Map()
   for (const branch of unique) {
     const ref = branchRefName(branch)
@@ -535,13 +541,21 @@ export async function diff(tower, input = {}) {
     // trips one after the other. Each call keeps its own configured timeout and
     // the payload is parsed exactly as before. #349: each receives the shared
     // abort signal so a budget expiry kills all three children promptly.
-    const [nameStatus, commitLines, fullPatch] = await budget.run(() =>
-      Promise.all([
-        tower.git(cwd, ['diff', '--name-status', `${mergeBase}..${branchTip}`], budget.options()),
-        tower.git(cwd, ['log', '--oneline', `${mergeBase}..${branchTip}`], budget.options()),
-        tower.git(cwd, ['diff', `${mergeBase}..${branchTip}`], budget.options()),
-      ]),
-    )
+    // Rework F293-3: `stat:true` adds the per-file numstat read to this same
+    // bounded batch (same range ids, same shared abort signal and deadline) so
+    // the view no longer runs a second unbudgeted probe after tower.diff
+    // returned. A stalled or overflowed numstat takes the ordinary degraded
+    // path below with explicit markers instead of throwing an opaque GitError
+    // or probing an empty `..` range.
+    const range = `${mergeBase}..${branchTip}`
+    const wantStat = input.stat === true
+    const probes = [
+      tower.git(cwd, ['diff', '--name-status', range], budget.options()),
+      tower.git(cwd, ['log', '--oneline', range], budget.options()),
+      tower.git(cwd, ['diff', range], budget.options()),
+    ]
+    if (wantStat) probes.push(tower.git(cwd, ['diff', '--numstat', range], budget.options()))
+    const [nameStatus, commitLines, fullPatch, numstat] = await budget.run(() => Promise.all(probes))
     progress.fullPatch = fullPatch
     progress.files = nameStatus.split('\n').filter(Boolean)
     progress.commits = commitLines.split('\n').filter(Boolean)
@@ -561,6 +575,9 @@ export async function diff(tower, input = {}) {
       // not resolve; absent when refs/heads/<base> answered, so the ordinary
       // shape is unchanged.
       ...(baseResolution.source !== 'base' ? { baseSource: baseResolution } : {}),
+      // Rework F293-3: only a successful bounded probe attaches the parsed
+      // counts; degraded results carry their explicit markers and no stat.
+      ...(wantStat ? { stat: parseNumstat(String(numstat ?? '')) } : {}),
     }
   } catch (error) {
     const budgetHit = error === DIFF_BUDGET_EXPIRED || budget.expired || budget.signal.aborted

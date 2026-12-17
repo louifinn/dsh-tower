@@ -199,6 +199,9 @@ export function lookupWorktreeChanges(cwd) {
 /**
  * Store a successful Git answer when the fingerprint is identical before and
  * after the probe (a concurrent edit must not be cached under the old answer).
+ * Rework F293-4: `stampBefore` MUST be the fingerprint captured BEFORE the Git
+ * probe started (never a post-probe stamp); the entry is stored under the
+ * identical post-probe stamp only when both captures agree.
  * @param {string} cwd
  * @param {string | null} stampBefore
  * @param {any[]} entries

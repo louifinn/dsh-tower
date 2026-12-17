@@ -15,6 +15,15 @@ import { activitySegmentIndices, activitySegmentPath } from './persistence.js'
 
 /** Bytes read per backwards step. The last step may be shorter. */
 export const ACTIVITY_TAIL_CHUNK_BYTES = 8 * 1024
+/**
+ * Rework N372.3: maximum bytes of one unresolved (newline-less) line carried
+ * across chunk reads. A corrupt or unterminated line longer than this is
+ * skipped like any other corrupt line while scanning backwards in fixed-size
+ * chunks, instead of concatenating megabytes with quadratic cost. Real
+ * activity records are fractions of a kilobyte; valid lines larger than this
+ * cap are treated as corrupt and ignored.
+ */
+export const ACTIVITY_TAIL_MAX_LINE_BYTES = 1024 * 1024
 
 /**
  * Find the previous newline at or before `before` in `buffer`, or -1.
@@ -71,8 +80,21 @@ async function readFileNewestFirst(file, wanted, collected, stats) {
     }
     stats.filesRead += 1
     let readStart = size
-    /** Bytes of the oldest, possibly-partial line not yet resolved. */
-    let carry = Buffer.alloc(0)
+    /**
+     * Chunks of the newest, not-yet-terminated line, ordered oldest -> newest.
+     * New chunks are prepended without copying; the parts are joined only when
+     * a newline actually resolves the line. Their total bytes are bounded by
+     * ACTIVITY_TAIL_MAX_LINE_BYTES.
+     * @type {Buffer[]}
+     */
+    let carryParts = []
+    let carryBytes = 0
+    /**
+     * True while scanning backwards through bytes that belong to an
+     * over-long line already dropped by the cap. No buffering happens until
+     * a newline proves where that line started and older normal lines begin.
+     */
+    let skippingOverlong = false
     while (readStart > 0 && collected.length < wanted) {
       const length = Math.min(ACTIVITY_TAIL_CHUNK_BYTES, readStart)
       readStart -= length
@@ -86,30 +108,78 @@ async function readFileNewestFirst(file, wanted, collected, stats) {
       if (bytesRead <= 0) break
       stats.bytesRead += bytesRead
       const piece = chunk.subarray(0, bytesRead)
-      const buffer = carry.length > 0 ? Buffer.concat([piece, carry]) : piece
+      const newlineInPiece = previousNewline(piece, piece.length) !== -1
+      /** @type {Buffer} */
+      let buffer
+      // When finishing an over-long line, the newest segment of this chunk is
+      // that dropped line itself; only older complete lines are valid.
+      let skipNewestSegment = false
+      if (skippingOverlong) {
+        if (!newlineInPiece) continue
+        skippingOverlong = false
+        buffer = piece
+        skipNewestSegment = true
+      } else if (carryParts.length === 0) {
+        if (!newlineInPiece) {
+          if (piece.length > ACTIVITY_TAIL_MAX_LINE_BYTES) {
+            // A newline-less run larger than the cap is corrupt/oversized.
+            // Drop it and scan older chunks without accumulating bytes.
+            skippingOverlong = true
+          } else {
+            carryParts = [piece]
+            carryBytes = piece.length
+          }
+          continue
+        }
+        buffer = piece
+      } else {
+        if (!newlineInPiece) {
+          if (carryBytes + piece.length > ACTIVITY_TAIL_MAX_LINE_BYTES) {
+            // The unresolved line exceeded the cap before any newline: release
+            // its parts and skip the remaining bytes in place.
+            carryParts = []
+            carryBytes = 0
+            skippingOverlong = true
+          } else {
+            // The new piece is older than every chunk already carried.
+            carryParts = [piece, ...carryParts]
+            carryBytes += piece.length
+          }
+          continue
+        }
+        // This older piece contains the newline that terminates the newest
+        // unresolved line; join it once (bounded by cap + one chunk window).
+        buffer = Buffer.concat([piece, ...carryParts])
+        carryParts = []
+        carryBytes = 0
+      }
       // `buffer` is ordered oldest -> newest. The bytes before the first
       // newline may belong to a line that began before this window; they stay
-      // in `carry` until the file start (or an older chunk) completes them.
+      // as the carry for the next older chunk.
       const lastNewline = previousNewline(buffer, buffer.length)
-      if (lastNewline === -1) {
-        carry = Buffer.from(buffer)
-        continue
-      }
       const firstNewlineIndex = buffer.indexOf(0x0a)
       // Walk complete lines newest -> oldest. The final segment after the last
       // newline is complete only if it has bytes (a trailing newline is empty).
       let end = buffer.length
       let newline = lastNewline
       while (newline >= firstNewlineIndex) {
-        collectLine(buffer, newline + 1, end, collected)
+        if (!skipNewestSegment) collectLine(buffer, newline + 1, end, collected)
+        skipNewestSegment = false
         if (collected.length >= wanted) break
         end = newline
         newline = previousNewline(buffer, newline)
       }
       if (collected.length >= wanted) return
-      carry = Buffer.from(buffer.subarray(0, firstNewlineIndex))
+      const prefix = buffer.subarray(0, firstNewlineIndex)
+      if (prefix.length > ACTIVITY_TAIL_MAX_LINE_BYTES) {
+        skippingOverlong = true
+      } else if (prefix.length > 0) {
+        carryParts = [Buffer.from(prefix)]
+        carryBytes = prefix.length
+      }
     }
-    if (collected.length < wanted && readStart === 0 && carry.length > 0) {
+    if (collected.length < wanted && readStart === 0 && carryParts.length > 0 && !skippingOverlong) {
+      const carry = Buffer.concat(carryParts)
       collectLine(carry, 0, carry.length, collected)
     }
   } finally {

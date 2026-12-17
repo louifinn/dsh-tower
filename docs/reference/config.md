@@ -187,16 +187,31 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
   reported now as `not applicable (no async tool measured)`; this mission adds no async tool, no
   code compares a row against it, and it is not an async-admission switch.
 - `perf.ciCoarseCeilingMs` (natural, `1..600000`, default `30000`): the **coarse absolute ceiling**
-  the dual CI gate enforces. It was sized from the committed M291 baseline measured on a busy
-  shared Windows host, whose worst call-SLO row is `many-worktree/tower_inspect[doctor]` at p99
-  11,150 ms; the default leaves about 2.7× headroom. It catches catastrophic regressions only and
-  is intentionally not the 1000 ms SLO target.
+  the dual CI gate enforces. The committed baseline is
+  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), 90 rows measured at `--reps 5
+  --warmup 1` from clean `dad096a` on a shared Windows host; its worst call-SLO row is
+  `injected-slow-disk/tower_inspect[doctor]` at p99 252 ms. The default 30,000 ms is about **119×**
+  that worst row. It is a coarse catastrophic-regression bound only, intentionally not the 1000 ms
+  SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.
+  (The #348-era 72-row `8d5eed3` baseline with an 11,150 ms worst row is history only.)
 - `perf.baselineRegressionTolerancePct` (natural, `0..1000`, default `200`): the **relative
-  regression tolerance** against the committed baseline. A measured p99 above its baseline p99 by
-  more than this percentage fails the gate; `0` fails on any increase. The default allows up to a
+  regression tolerance** against the committed baseline. For a positive tolerance a row is a
+  baseline regression only when its measured p99 exceeds **both** the relative allowance and a
+  fixed **50 ms absolute noise floor** for sub-noise baselines:
+
+  `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`
+
+  The floor keeps a single-digit-millisecond shared-runner scheduling hiccup (for example 4 ms →
+  18 ms at the default 200%, or 4 ms → 54 ms on the exact boundary) from failing the gate, while a
+  genuine jump beyond the floor (4 ms → 55 ms) still breaches. The relative branch is
+  cross-multiplied so an exact percentage boundary is not a float-rounding breach. `0` keeps its
+  strict meaning: any increase fails and the noise floor is inactive. A zero baseline with any
+  positive measured p99 is an unbounded regression. The default relative allowance is up to a
   tripling because a p99 drawn from five measured samples is the row maximum and can double under
   shared-runner noise (#312); that headroom keeps the gate from becoming a load flake while a
-  real drift still fails.
+  real drift still fails. The floor was added by the #349 rework (lead finding F197) after an
+  independent clean-tip run measured 18 ms against a 4 ms baseline row; it never widens the
+  relative allowance of a large baseline.
 
 ### Two (in fact three) threshold sets stay separate
 
@@ -205,9 +220,14 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
    SLOs. The #347 harness records the measured p99; the advisory doctor row compares the latest
    recorded report against these targets. The CI gate does not assert them on shared runners.
 2. **The CI dual gate** describes when a shared runner fails the build: the coarse absolute
-   ceiling (`perf.ciCoarseCeilingMs`) plus the relative comparison against the committed baseline
-   (`perf.baselineRegressionTolerancePct`). Precise SLO tracking belongs to the benchmark report and
-   a quiet/fixed or scheduled precision bench, never to a single noisy shared-runner p99.
+   ceiling (`perf.ciCoarseCeilingMs`) plus the relative comparison (with the 50 ms noise floor
+   above) against the committed baseline (`perf.baselineRegressionTolerancePct`). The committed
+   baseline was measured on a shared Windows host at the harness's bounded `--reps 5 --warmup 1`
+   configuration, not in a quiet lab; the #347 harness is the measurement oracle. Precise SLO
+   tracking belongs to the benchmark report and a noise-controlled or scheduled precision bench,
+   never to a single noisy shared-runner p99. `perf:gate` checks only the coarse ceiling and the
+   baseline regression rule and does **not** enforce the 300 ms Phase-1 target or the 1000 ms sync
+   target.
 3. **Async admission** stays ADR 0013's gate, unchanged: synchronous p95 > 120 s, or more than 5%
    of calls approaching their declared deadline, or git-mutex wait > 60 s in more than 10% of
    merges, and only after the optimization dossier, residual lower-bound argument and independent
@@ -227,9 +247,11 @@ silently falling back to defaults. It exits `0` on a pass
 and `1` on a fail or invalid input, printing concise `perf gate:` lines; `--json` emits the
 machine-readable result. A row breaches on **absolute ceiling** when measured p99 >
 `perf.ciCoarseCeilingMs`, and on **baseline regression** when its measured p99 exceeds the
-baseline p99 by more than `perf.baselineRegressionTolerancePct`; the failure names the tool, view
-(when any), fixture, variant and computed numbers. Both classes are evaluated independently, so a
-row can carry both. A missing or malformed report, baseline, waiver file or row set, a schema or
+allowed p99 described above (both the relative allowance `perf.baselineRegressionTolerancePct`
+and, for a positive tolerance, the 50 ms noise floor; strict any-increase at tolerance `0`); the
+failure names the tool, view (when any), fixture, variant, measured and baseline p99, tolerance,
+computed regression, the noise floor in force and the allowed p99. Both classes are evaluated
+independently, so a row can carry both. A missing or malformed report, baseline, waiver file or row set, a schema or
 version mismatch, duplicate or missing rows and a measurement configuration that differs from the
 baseline are explicit errors, never a silent pass.
 

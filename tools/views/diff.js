@@ -12,7 +12,6 @@
 // See docs/reference/tools.generated.md for the public shape.
 import { TowerToolError } from '../../domain/errors.js'
 import { isUnknownRole } from '../../domain/vocabulary.js'
-import { parseNumstat } from '../../domain/read/views.js'
 
 /**
  * @param {any} args
@@ -29,12 +28,19 @@ export async function runDiffView(args, exec, actor, deps) {
   }
   const tower = await deps.openTower(args.repoRoot)
   // A reviewer's diff is bound to its recorded review commit (#149 W3).
-  const view = await tower.diff({ missionId: args.missionId, maxBytes: args.maxBytes, actor })
-  if (args.stat !== true) return view
-  // #211: `stat:true` reports per-file line counts and never patch bytes. The
-  // numstat range is the same merge-base..branch-tip range the view resolved,
-  // so authorization and the reviewer binding above still gate the read.
-  const numstat = await tower.git(tower.root, ['diff', '--numstat', `${view.mergeBase}..${view.branchTip}`])
+  // Rework F293-3: #211 `stat:true` is served by tower.diff itself so the
+  // numstat probe shares the diff budget and abort signal with the other range
+  // reads. This view never issues a Git probe of its own, never builds a range
+  // from possibly empty degraded refs, and passes an explicit degraded result
+  // through with its budgetExceeded/truncated markers intact.
+  const view = await tower.diff({
+    missionId: args.missionId,
+    maxBytes: args.maxBytes,
+    actor,
+    ...(args.stat === true ? { stat: true } : {}),
+  })
+  if (args.stat !== true || view.degraded === true) return view
+  // A successful stat view reports per-file line counts and never patch bytes.
   const { patch: _patch, truncated: _truncated, ...rest } = view
-  return { ...rest, stat: parseNumstat(numstat) }
+  return rest
 }

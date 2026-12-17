@@ -142,9 +142,24 @@ function stateSchemaReport(info) {
   }
 }
 
-/** Run every read-only diagnostic; never writes state or takes the state lock. */
-export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityFile, loaderRows, surface, budget: providedBudget, budgetMs, now: budgetNow, timer: budgetTimer }) {
-  const budget = providedBudget ?? createInspectBudget({ budgetMs, now: budgetNow, timer: budgetTimer })
+/**
+ * Run every read-only diagnostic; never writes state or takes the state lock.
+ * Rework N372.2: a budget this call creates owns a timer; dispose it in a
+ * finally so a long-lived host does not keep an armed 10 s abort timer after
+ * the run returned. A caller-provided budget stays owned by that caller.
+ */
+export async function runDoctor(input) {
+  const providedBudget = input?.budget
+  const ownedBudget = providedBudget ? null : createInspectBudget({ budgetMs: input?.budgetMs, now: input?.now, timer: input?.timer })
+  const budget = providedBudget ?? ownedBudget
+  try {
+    return await runDoctorWithBudget(input, budget)
+  } finally {
+    ownedBudget?.dispose()
+  }
+}
+
+async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibilityFile, loaderRows, surface }, budget) {
   const checks = []
   let reportsReport = null
   let stateLockReport = null

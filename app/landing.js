@@ -63,6 +63,11 @@ import { readRefCommit } from './refFacts.js'
 async function resolveCommit(tower, ref, options = {}) {
   // #349: ordinary direct branch/remote refs are read from the shared git dir
   // without a process; every other shape keeps the Git probe below.
+  // Folded note N372.4: resolveCommit stays on this direct reader because it
+  // is the quiet `--verify --quiet^{commit}` existence probe of the landing
+  // fallback chain (and of the migration loader's minimal read-only tower);
+  // routing it through `tower.revParse` would turn a missing ref into an
+  // unexpected throw/spawn instead of the same quiet null answer.
   const direct = await readRefCommit(tower, ref)
   if (direct !== null) return direct
   if (typeof tower.tryGit !== 'function') {

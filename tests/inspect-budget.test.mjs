@@ -13,6 +13,7 @@ import { Tower } from '../host/tower.js'
 import { runDoctor } from '../host/doctor.js'
 import { createInspectBudget } from '../host/inspect-budget.js'
 import { runDiffView } from '../tools/views/diff.js'
+import { parseNumstat } from '../domain/read/views.js'
 
 /** @type {Awaited<ReturnType<typeof buildFixture>>} */
 let fixture
@@ -131,6 +132,145 @@ test('tower_inspect diff view passes degradation markers through unchanged', asy
   assert.strictEqual(view, degraded)
 })
 
+test('F293-3: stat:true succeeds with the unchanged pre-rework projection and no degradation markers', async () => {
+  const tower = await Tower.open(fixture.repo, createDefaultDeps())
+  const full = await tower.diff({ missionId: fixture.missionIds.diff })
+  const numstat = await tower.git(tower.root, ['diff', '--numstat', `${full.mergeBase}..${full.branchTip}`])
+  const expected = { ...full, stat: parseNumstat(numstat) }
+  delete expected.patch
+  delete expected.truncated
+  const calls = []
+  const view = await runDiffView(
+    { missionId: fixture.missionIds.diff, stat: true },
+    {},
+    { role: 'tower' },
+    {
+      openTower: async () => ({
+        diff: async (input) => {
+          calls.push(input)
+          return tower.diff(input)
+        },
+      }),
+    },
+  )
+  assert.deepEqual(view, expected, 'stat projection matches the historical {...rest, stat} output exactly')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].stat, true, 'the view delegates stat to tower.diff instead of probing after it')
+  assert.equal(view.patch, undefined)
+  assert.equal(view.truncated, undefined)
+  assert.equal(view.degraded, undefined)
+  assert.equal(view.budgetExceeded, undefined)
+  assert.ok(view.stat.length > 0)
+})
+
+test('F293-3: a numstat probe that never settles times out inside the same diff budget with explicit markers', async () => {
+  const base = createDefaultDeps()
+  let numstatCalls = 0
+  const deps = createDefaultDeps({
+    vcs: {
+      ...base.vcs,
+      git: (cwd, args, options) => {
+        // Only the stat:true probe hangs; it ignores both signal and deadline,
+        // so only the shared diff budget can release the caller.
+        if (args[0] === 'diff' && args[1] === '--numstat') {
+          numstatCalls += 1
+          return new Promise(() => {})
+        }
+        return base.vcs.git(cwd, args, options)
+      },
+    },
+  })
+  const tower = await Tower.open(fixture.repo, deps)
+  const result = await tower.diff({ missionId: fixture.missionIds.diff, stat: true, budgetMs: 80 })
+  assert.equal(numstatCalls, 1, 'stat:true ran exactly one numstat probe inside tower.diff')
+  assert.equal(result.degraded, true)
+  assert.equal(result.budgetExceeded, true)
+  assert.equal(result.truncated, true)
+  assert.equal(Object.hasOwn(result, 'stat'), false, 'a degraded stat read never fabricates counts')
+  assert.match(result.degradedReason, /diff budget expired|80ms diff budget/)
+  assert.equal(result.budgetMs, 80)
+  assert.match(result.hint, /partial read, not a complete patch/)
+  // stat:false keeps its exact previous behavior and never starts a numstat.
+  const plain = await tower.diff({ missionId: fixture.missionIds.diff })
+  assert.equal(numstatCalls, 1, 'ordinary diff reads do not pay the numstat probe')
+  assert.equal(Object.hasOwn(plain, 'stat'), false)
+  assert.equal(plain.degraded, undefined)
+})
+
+test('F293-3: a numstat probe that times out or overflows degrades explicitly instead of throwing', async () => {
+  const base = createDefaultDeps()
+  for (const [label, failure] of [
+    ['timedOut', Object.assign(new Error('git timed out'), { timedOut: true })],
+    ['bufferOverflow', Object.assign(new Error('stdout maxBuffer exceeded'), { bufferOverflow: true })],
+  ]) {
+    let numstatCalls = 0
+    const deps = createDefaultDeps({
+      vcs: {
+        ...base.vcs,
+        git: (cwd, args, options) => {
+          if (args[0] === 'diff' && args[1] === '--numstat') {
+            numstatCalls += 1
+            return Promise.reject(failure)
+          }
+          return base.vcs.git(cwd, args, options)
+        },
+      },
+    })
+    const tower = await Tower.open(fixture.repo, deps)
+    const result = await tower.diff({ missionId: fixture.missionIds.diff, stat: true })
+    assert.equal(numstatCalls, 1, `${label}: one bounded numstat probe`)
+    assert.equal(result.degraded, true, `${label}: explicit degraded marker`)
+    assert.equal(result.budgetExceeded, true, `${label}: explicit budgetExceeded marker`)
+    assert.equal(result.truncated, true, `${label}: explicit truncated marker`)
+    assert.equal(Object.hasOwn(result, 'stat'), false, `${label}: no fabricated counts`)
+    assert.match(result.degradedReason, label === 'timedOut' ? /git probe .* timed out/ : /exceeded the adapter buffer cap/)
+  }
+})
+
+test('F293-3: tower_inspect stat:true passes a degraded diff through with no follow-up probe or empty-ref Git call', async () => {
+  const degraded = {
+    missionId: 'M1',
+    branch: 'tower/bench-m1',
+    baseTip: '',
+    branchTip: '',
+    reviewedCommit: null,
+    mergeBase: '',
+    files: [],
+    commits: [],
+    truncated: true,
+    patch: '',
+    degraded: true,
+    budgetExceeded: true,
+    degradedReason: 'the 80ms diff budget expired after 81ms',
+  }
+  let gitCalls = 0
+  const git = () => {
+    gitCalls += 1
+    return Promise.reject(new Error('the stat view must not probe git after tower.diff returned'))
+  }
+  const view = await runDiffView(
+    { missionId: 'M1', stat: true },
+    {},
+    { role: 'tower' },
+    {
+      openTower: async () => ({
+        root: '/repo',
+        diff: async (input) => {
+          assert.equal(input.stat, true, 'the bounded diff is asked for stat itself')
+          return degraded
+        },
+        git,
+      }),
+    },
+  )
+  assert.strictEqual(view, degraded, 'degraded markers survive unchanged; no opaque GitError replaces them')
+  assert.equal(gitCalls, 0, 'no follow-up git diff --numstat (in particular not on the empty range "..") was issued')
+  assert.equal(view.degraded, true)
+  assert.equal(view.budgetExceeded, true)
+  assert.equal(view.truncated, true)
+  assert.equal(Object.hasOwn(view, 'stat'), false)
+})
+
 test('doctor normal report keeps its exact pre-#349 shape: no markers, no budget row, deterministic repeats', async () => {
   const base = createDefaultDeps()
   let statusCalls = 0
@@ -149,6 +289,11 @@ test('doctor normal report keeps its exact pre-#349 shape: no markers, no budget
   }
   assert.equal(report.checks.some((entry) => entry.id === 'budget'), false)
   assert.equal(report.checks.some((entry) => entry.id === 'worktrees' && entry.status === 'pass'), true)
+  // Full-audit control: with the budget intact the link audit completes and
+  // keeps its ordinary pass/clean renderer (never the partial warning).
+  const links = report.checks.find((entry) => entry.id === 'worktree-links')
+  assert.equal(links.status, 'pass')
+  assert.match(links.detail, /no dangling or unrecorded worktree links/)
   assert.equal(report.checks.some((entry) => entry.id === 'worktrees-orphans'), true)
   assert.ok(statusCalls > 0, 'the normal doctor did run its worktree status probes')
   // A repeat with a fresh but non-expiring budget renders the same report.
@@ -190,6 +335,7 @@ test('doctor budget expiry during worktree inspection degrades explicitly and st
   assert.equal(report.budgetMs, 50)
   assert.equal(report.elapsedMs, 1000)
   assert.ok(report.skippedChecks.includes('worktrees'))
+  assert.ok(report.skippedChecks.includes('worktree-links'), 'the incomplete link audit is named in skippedChecks')
   assert.ok(report.skippedChecks.includes('worktrees-orphans'))
   assert.equal(statusCalls, 0, 'no status probe was started after the budget expired')
   const budgetRow = report.checks.find((entry) => entry.id === 'budget')
@@ -199,6 +345,16 @@ test('doctor budget expiry during worktree inspection degrades explicitly and st
   const worktrees = report.checks.find((entry) => entry.id === 'worktrees')
   assert.equal(worktrees.status, 'warn')
   assert.match(worktrees.detail, /doctor budget exhausted after inspecting 0 of \d+ recorded worktree/)
+  // Rework F293-2: zero link probes ran because the budget expired first, so
+  // the links row must be an explicit warn partial/not-checked row, never pass.
+  const links = report.checks.find((entry) => entry.id === 'worktree-links')
+  assert.ok(links, 'the worktree-links row is still present in the partial report')
+  assert.equal(links.status, 'warn', 'an audit that never ran can never be reported as pass')
+  assert.match(links.detail, /worktree link audit not checked completely/)
+  assert.match(links.detail, /doctor budget expired after checking 0 of \d+ recorded worktree/)
+  assert.match(links.detail, /not a clean pass/)
+  assert.doesNotMatch(links.detail, /no dangling or unrecorded worktree links/)
+  assert.match(links.action, /partial link audit is not a clean pass/)
   const orphans = report.checks.find((entry) => entry.id === 'worktrees-orphans')
   assert.equal(orphans.status, 'warn')
   assert.match(orphans.detail, /not checked: the doctor budget expired/)

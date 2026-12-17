@@ -6,7 +6,10 @@
 // resolved ids — a branch that moved yields a different range and a fresh
 // probe — so the cache is revision-correct by construction. The repository
 // config/attributes signature is part of the validation stamp; a changed or
-// unreadable config drops the entry. Failed probes are never cached, unusual
+// unreadable config drops the entry. Rework F293-4: the stamp is captured
+// BEFORE a probe starts and the answer is stored only when the post-probe
+// stamp is still identical, so a config edit racing a probe can never cache an
+// old fact under the new stamp. Failed probes are never cached, unusual
 // layouts (detached/unresolvable HEAD) are not cached, and patches above the
 // memory cap fall through untouched. Entries are bounded (LRU); all reads are
 // filesystem-only and write nothing to the repository.
@@ -57,11 +60,13 @@ function evictOverflow() {
 /**
  * @param {string} cwd
  * @param {string} key
- * @param {{ patch?: boolean }} [options]
+ * @param {{ patch?: boolean, stamp?: string | null }} [options]
  * @returns {any | null}
  */
 export function lookupRangeFact(cwd, key, options = {}) {
-  const stamp = rangeFactStamp(cwd)
+  // A caller that already captured the pre-probe fingerprint may pass it so
+  // the hit check uses that exact capture instead of re-deriving another one.
+  const stamp = options.stamp !== undefined ? options.stamp : rangeFactStamp(cwd)
   if (stamp === null) {
     stats.misses += 1
     return null
@@ -84,14 +89,27 @@ export function lookupRangeFact(cwd, key, options = {}) {
 }
 
 /**
+ * Store one probed range fact only when the validation fingerprint captured
+ * BEFORE the Git probe still equals the fingerprint AFTER it. A concurrent
+ * repository-config/attribute/exclude change during the probe makes the two
+ * differ; the old answer is then never stored under the new stamp (Rework
+ * F293-4). Direct cache users must pass the captured `stampBefore`.
  * @param {string} cwd
  * @param {string} key
  * @param {any} value
- * @param {{ patch?: boolean }} [options]
+ * @param {{ patch?: boolean, stampBefore?: string | null }} [options]
  */
 export function rememberRangeFact(cwd, key, value, options = {}) {
+  const mapKey = `${path.resolve(cwd)}\u0000${key}`
   const stamp = rangeFactStamp(cwd)
-  if (stamp === null || typeof value !== 'string') {
+  const stampBefore = options.stampBefore
+  if (
+    stamp === null ||
+    typeof value !== 'string' ||
+    typeof stampBefore !== 'string' ||
+    stampBefore !== stamp
+  ) {
+    if (stampBefore !== stamp) RANGE_FACTS.delete(mapKey)
     stats.skipped += 1
     return
   }
@@ -99,7 +117,6 @@ export function rememberRangeFact(cwd, key, value, options = {}) {
     stats.skipped += 1
     return
   }
-  const mapKey = `${path.resolve(cwd)}\u0000${key}`
   RANGE_FACTS.delete(mapKey)
   RANGE_FACTS.set(mapKey, { stamp, value })
   stats.stores += 1
@@ -107,16 +124,26 @@ export function rememberRangeFact(cwd, key, value, options = {}) {
 }
 
 /**
- * Remember a structured `diffChanges` result (cloned by callers on lookup).
+ * Remember a structured `diffChanges` result (cloned by callers on lookup),
+ * applying the same pre-probe/post-probe fingerprint equality rule as
+ * `rememberRangeFact` (Rework F293-4).
  * @param {string} cwd @param {string} key @param {any[]} entries
+ * @param {{ stampBefore?: string | null }} [options]
  */
-export function rememberRangeEntries(cwd, key, entries) {
+export function rememberRangeEntries(cwd, key, entries, options = {}) {
+  const mapKey = `${path.resolve(cwd)}\u0000${key}`
   const stamp = rangeFactStamp(cwd)
-  if (stamp === null || !Array.isArray(entries)) {
+  const stampBefore = options.stampBefore
+  if (
+    stamp === null ||
+    !Array.isArray(entries) ||
+    typeof stampBefore !== 'string' ||
+    stampBefore !== stamp
+  ) {
+    if (stampBefore !== stamp) RANGE_FACTS.delete(mapKey)
     stats.skipped += 1
     return
   }
-  const mapKey = `${path.resolve(cwd)}\u0000${key}`
   RANGE_FACTS.delete(mapKey)
   RANGE_FACTS.set(mapKey, { stamp, value: entries.map((entry) => ({ ...entry })) })
   stats.stores += 1

@@ -6,7 +6,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
-import { ACTIVITY_TAIL_CHUNK_BYTES, readActivityTail, readActivityTailMeasured } from '../adapters/activity-tail.js'
+import {
+  ACTIVITY_TAIL_CHUNK_BYTES,
+  ACTIVITY_TAIL_MAX_LINE_BYTES,
+  readActivityTail,
+  readActivityTailMeasured,
+} from '../adapters/activity-tail.js'
 import { activitySegmentPath } from '../adapters/persistence.js'
 
 function tempLog(t, prefix = 'dsh-tower-activity-tail-') {
@@ -90,6 +95,61 @@ test('bounded tail crosses chunk boundaries, multibyte UTF-8 lines and tolerates
   assert.equal(measured.filesRead, 1)
   assert.ok(measured.bytesRead <= ACTIVITY_TAIL_CHUNK_BYTES * 8, `read ${measured.bytesRead} bytes across chunk boundaries`)
   assert.ok(measured.bytesRead < size / 4, 'still a small bounded suffix of the log')
+})
+
+test('N372.3: an oversized corrupt line is skipped without unbounded carry or quadratic concatenation', async (t) => {
+  const { root, file } = tempLog(t)
+  const huge = ACTIVITY_TAIL_MAX_LINE_BYTES * 2 + 12_345
+  const older = Array.from({ length: 20 }, (_, index) => JSON.stringify({ index, side: 'older', text: 'x'.repeat(48) }))
+  // 20 valid older records, then a multi-megabyte newline-less corrupt tail.
+  const bytes = Buffer.concat([Buffer.from(`${older.join('\n')}\n`, 'utf8'), Buffer.alloc(huge, 0x78)])
+  assert.ok(bytes.length > 2_100_000, 'overlong line spans hundreds of 8 KiB chunks')
+  fs.writeFileSync(file, bytes)
+
+  const originalConcat = Buffer.concat
+  let copied = 0
+  let concatCalls = 0
+  Buffer.concat = (list, ...rest) => {
+    concatCalls += 1
+    const out = originalConcat(list, ...rest)
+    copied += out.length
+    return out
+  }
+  let measured
+  try {
+    measured = await readActivityTailMeasured(file, 3)
+  } finally {
+    Buffer.concat = originalConcat
+  }
+  assert.deepEqual(measured.entries.map((entry) => entry.index), [17, 18, 19], 'newest valid lines older than the overlong corrupt line are returned')
+  assert.ok(measured.entries.every((entry) => entry.text === 'x'.repeat(48)))
+  // The old carry grew with every chunk and Buffer.concat copied ~400 MB for
+  // this fixture. The cap drops the overlong line and scans it in place, so
+  // copied bytes stay bounded by the cap plus one chunk window.
+  assert.ok(copied <= ACTIVITY_TAIL_MAX_LINE_BYTES + ACTIVITY_TAIL_CHUNK_BYTES * 4, `concatenated ${copied} bytes across ${concatCalls} calls; overlong line must not be accumulated`)
+  assert.ok(measured.bytesRead <= bytes.length, 'reads are linear in the scanned suffix, never re-read')
+  assert.equal(measured.filesRead, 1)
+
+  // An overlong corrupt line between newer and older valid records is skipped
+  // while both sides survive in chronological order.
+  const newer = Array.from({ length: 4 }, (_, index) => JSON.stringify({ index: 100 + index, side: 'newer' }))
+  const oldSmall = [0, 1, 2].map((index) => JSON.stringify({ index, side: 'older' }))
+  fs.writeFileSync(
+    file,
+    Buffer.concat([
+      Buffer.from(`${oldSmall.join('\n')}\n`, 'utf8'),
+      Buffer.alloc(huge, 0x79),
+      Buffer.from(`\n${newer.join('\n')}\n`, 'utf8'),
+    ]),
+  )
+  const both = await readActivityTailMeasured(file, 20)
+  assert.deepEqual(both.entries.map((entry) => entry.index), [0, 1, 2, 100, 101, 102, 103])
+  assert.equal(both.entries.some((entry) => entry.side === 'corrupt'), false)
+
+  // A file that is only one newline-less overlong corrupt line yields nothing.
+  fs.writeFileSync(file, Buffer.alloc(huge, 0x7a))
+  assert.deepEqual(await readActivityTailMeasured(file, 5).then((result) => result.entries), [])
+  assert.deepEqual(await readActivityTail(path.join(root, 'missing.jsonl'), 4), [])
 })
 
 test('bounded tail reads a final line without trailing newline and returns empty for missing files', async (t) => {

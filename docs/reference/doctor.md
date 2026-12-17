@@ -594,7 +594,9 @@ worktrees is read once per call and shared with the ownership checks; checkout s
 with a bounded concurrency of six and each probe receives an abort signal and the remaining budget.
 Caches used by the read path (repository resolution, worktree registry/status, immutable commit-range
 facts) are re-validated from filesystem/revision facts on every hit, so any workspace, index, branch,
-config or state change is observed by the next doctor run.
+config or state change is observed by the next doctor run. Each probe-backed cache also captures its
+fingerprint before starting Git and stores the answer only if the post-probe fingerprint is still
+identical, so a change racing the probe can never poison the next run (Rework F293-4).
 
 A normal report keeps its exact pre-#349 shape: `ok`, `checks`, and the existing top-level fields, with
 no degradation keys and no `budget` row. If the budget expires, a probe is aborted/timed out, or a
@@ -602,7 +604,12 @@ worktree cannot be inspected in time, the report is an explicit partial result: 
 `degraded:true`, `budgetExceeded:true`, `truncated:true`, `degradedReason`, `budgetMs`, `elapsedMs` and
 `skippedChecks`; a warn-only `budget` check row names the phase, elapsed time and skipped checks, while
 partial `worktrees`, `worktree-links` or `worktrees-orphans` rows say how many recorded worktrees were
-inspected and that the partial result is not a clean pass. The view stops launching probes once the
+inspected and that the partial result is not a clean pass. `worktree-links` is never reported as `pass`
+when its audit did not complete: if the budget expires during worktree inspection it is named in
+`skippedChecks` and its row is an explicit `warn` saying the link audit was not checked completely /
+is partial, how many worktrees were link-checked, and reporting any link issues already found among
+those checked checkouts (Rework F293-2); only a completed audit uses the ordinary pass/issue renderer.
+The view stops launching probes once the
 deadline is spent and returns before the next advisory pass could overrun the budget. A degraded report
 never changes health to a pass and never hides a real failure it already found. The same explicit
 markers from a partial doctor run are classified as `degraded` and `budgetExceeded` by the #347

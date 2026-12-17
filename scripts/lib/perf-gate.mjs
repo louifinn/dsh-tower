@@ -4,6 +4,19 @@
 // already-read report/baseline/waiver documents and the resolved perf
 // thresholds, so every rule is testable with synthetic objects and no
 // wall-clock dependence. The CLI lives in scripts/perf-gate.mjs.
+//
+// Rework F197 (#349): a relative-only allowance is meaningless for a baseline
+// measured at a few milliseconds on a shared runner. When the tolerance is
+// greater than zero, a row regresses only when its measured p99 exceeds BOTH
+// the relative allowance and an absolute noise floor:
+//
+//   allowed = baseline + max(baseline * tolerancePct / 100, NOISE_FLOOR_MS)
+//
+// The floor is a noise guard for sub-noise baselines, not a licence to drift:
+// a genuine jump beyond `baseline + NOISE_FLOOR_MS` still breaches even when it
+// is inside the percentage tolerance. tolerancePct === 0 keeps its strict
+// meaning ("fails on any increase") and does not use the floor; a zero baseline
+// with any positive measurement is still an unbounded regression.
 import {
   BASELINE_SCHEMA,
   BASELINE_VERSION,
@@ -20,6 +33,8 @@ export const WAIVERS_VERSION = 1
 export const BREACH_ABSOLUTE = 'absolute-ceiling'
 export const BREACH_REGRESSION = 'baseline-regression'
 export const BREACH_CLASSES = Object.freeze([BREACH_ABSOLUTE, BREACH_REGRESSION])
+/** Absolute noise floor added to a positive baseline when tolerancePct > 0. */
+export const NOISE_FLOOR_MS = 50
 export const WAIVER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
@@ -62,7 +77,8 @@ export function describeRow(row) {
 /**
  * Validate the two CI-gate thresholds from the resolved `perf` config. The
  * sync SLO target and async acceptance target are deliberately not gate
- * inputs: shared runners are judged by the coarse ceiling plus baseline drift.
+ * inputs: shared runners are judged by the coarse ceiling plus baseline drift
+ * (relative tolerance with the NOISE_FLOOR_MS guard for positive tolerances).
  * @param {any} thresholds
  * @returns {string[]} problems ([] when valid)
  */
@@ -468,22 +484,42 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
       let regresses = false
       let regressionPct = 0
       let regressionUnbounded = false
+      let allowedP99Ms = base.p99Ms
+      let noiseFloorMs = 0
       if (base.p99Ms > 0) {
         const rawPct = ((row.p99Ms - base.p99Ms) / base.p99Ms) * 100
-        // Cross-multiply so an exact boundary (e.g. 100 -> 130 at 30%) is not
-        // turned into a breach by floating-point rounding of the percentage.
-        regresses = (row.p99Ms - base.p99Ms) * 100 > tolerance * base.p99Ms
         regressionPct = round2(rawPct)
+        if (tolerance === 0) {
+          // Strict mode: any increase fails; the noise floor never applies.
+          regresses = row.p99Ms > base.p99Ms
+          allowedP99Ms = base.p99Ms
+        } else {
+          // Rework F197: allowed = baseline + max(baseline * tolerance% , floor).
+          // Relative branch is cross-multiplied so an exact percentage boundary
+          // is not turned into a breach by floating-point rounding; the floor
+          // branch compares integer millisecond deltas against NOISE_FLOOR_MS.
+          noiseFloorMs = NOISE_FLOOR_MS
+          const relativeAllowanceMs = (base.p99Ms * tolerance) / 100
+          allowedP99Ms = base.p99Ms + Math.max(relativeAllowanceMs, noiseFloorMs)
+          const exceedsRelative = (row.p99Ms - base.p99Ms) * 100 > tolerance * base.p99Ms
+          const exceedsFloor = row.p99Ms - base.p99Ms > noiseFloorMs
+          // allowed = baseline + max(relativeAllowance, floor): a breach requires
+          // exceeding the larger allowance, so both bounds must be exceeded.
+          regresses = exceedsRelative && exceedsFloor
+        }
       } else if (row.p99Ms > 0) {
         regresses = true
         regressionUnbounded = true
         regressionPct = null
+        allowedP99Ms = 0
       }
       if (regresses) {
         allBreaches.push({
           class: BREACH_REGRESSION,
           ...common,
           tolerancePct: tolerance,
+          noiseFloorMs,
+          allowedP99Ms,
           regressionPct,
           regressionUnbounded,
         })
@@ -539,7 +575,11 @@ function formatBreachNumbers(breach) {
     return `measured p99=${breach.measuredP99Ms}ms, ceiling=${breach.ceilingMs}ms, baseline p99=${breach.baselineP99Ms}ms`
   }
   const regression = breach.regressionUnbounded ? 'unbounded (baseline p99=0ms)' : `${breach.regressionPct}%`
-  return `measured p99=${breach.measuredP99Ms}ms, baseline p99=${breach.baselineP99Ms}ms, tolerance=${breach.tolerancePct}%, regression=${regression}`
+  const bounds =
+    breach.regressionUnbounded
+      ? ''
+      : `, noise floor=${breach.noiseFloorMs}ms, allowed p99=${breach.allowedP99Ms}ms`
+  return `measured p99=${breach.measuredP99Ms}ms, baseline p99=${breach.baselineP99Ms}ms, tolerance=${breach.tolerancePct}%, regression=${regression}${bounds}`
 }
 
 function formatBreach(prefix, breach) {
@@ -558,8 +598,11 @@ export function formatGateReport(result, paths = {}) {
   const where = paths.baselinePath ? ` against ${paths.baselinePath}` : ''
   if (result.ok) {
     const waivedNote = result.waived.length > 0 ? `; ${result.waived.length} breach(es) waived by referenced waivers` : ''
+    const floorNote = result.thresholds && result.thresholds.baselineRegressionTolerancePct > 0
+      ? `, baseline noise floor ${NOISE_FLOOR_MS}ms`
+      : ''
     const thresholdNote = result.thresholds
-      ? `; ceiling ${result.thresholds.ciCoarseCeilingMs}ms, baseline-regression tolerance ${result.thresholds.baselineRegressionTolerancePct}%`
+      ? `; ceiling ${result.thresholds.ciCoarseCeilingMs}ms, baseline-regression tolerance ${result.thresholds.baselineRegressionTolerancePct}%${floorNote}`
       : ''
     lines.push(
       `perf gate: PASS — ${result.rowsChecked} ${rowWord} checked${where}${thresholdNote}; 0 failing breach(es)${waivedNote}; slowest measured p99 ${result.worstMeasuredP99Ms}ms; report recorded ${result.reportRecordedAt ?? 'at an unknown time'}`,
