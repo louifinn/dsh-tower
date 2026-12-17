@@ -205,6 +205,52 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.12.0 release evidence (2026-12-17)
+
+2.12.0 is the minor performance release: a developer-only latency benchmark harness (#347), a tunable
+`perf` config section with an advisory doctor latency row and a dual CI performance gate plus
+named waivers (#348), and a synchronous fast path for hot tools with explicitly bounded `diff` and
+`doctor` views (#349). `npm run bench:tools` drives the real registered handlers with the
+`diagnostics.timing` envelope over the six-fixture matrix and emits a report and stable baseline
+projection; it is developer-only, outside the shipped npm package and outside `npm test` /
+`npm run check`. The optional `perf` section adds four bounded natural-number tuning keys and is
+classified `optional-config`; the config surface is now 67 keys in 19 sections, the registered tool
+count is still 23, visible components stay 13, the blocker and error registries stay at 40 and 46,
+and the state schema stays v5 with no migration. The gate enforces the coarse ceiling and baseline
+regression (relative tolerance plus the fixed 50 ms noise floor for positive tolerances; tolerance
+zero stays strict), and only an explicitly referenced named, dated, exact-scope waiver suppresses
+its own row and breach class. The doctor's `perf-latency` row is advisory `pass` or `warn` only:
+missing, malformed or provenance-less recorded reports warn honestly, and reports without a usable
+full `meta.source.commit` and ISO-8601 `meta.generatedAt` never pass the gate either.
+
+The sync fast path caches repository resolution, worktree/ref/range facts and read-only state
+snapshots against validated filesystem or revision stamps with pre/post probe checks, reads the
+activity tail in bounded newest-first windows across rotated segments, and keeps ordinary attached
+checkout ref reads behind `Tower.revParse` interception. `tower_inspect` `diff` and `doctor` share a
+10,000 ms read budget and give explicit `truncated`, `degraded` or `budgetExceeded` markers only on
+degradation; normal shapes are unchanged. Read paths write no state, board or lock (preflight keeps
+its documented `gate.aggregate` activity row), and no tool becomes asynchronous in this release.
+The before/after measurements, remaining lower-bound notes and committed 90-row baseline are in
+[docs/operations/perf-349.md](../docs/operations/perf-349.md) and
+[ADR 0017](../docs/adr/0017-latency-slos-and-perf-gate.md), whose dated rework amendment records the
+F197 noise floor and the shared-host policy.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own figures: every `tests/*.test.mjs` file for the offline suite through
+`scripts/test-shards.mjs` (the newest COMPATIBILITY row records batch outcomes, any per-file rerun
+and measured totals) and every `tests/property/*.prop.mjs` file for the property tier, plus
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs` / `npm run docs:check`, every
+generated-reference check, `npm run support:check` and `npm run pack:check`), `npm run surface:check`,
+`npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run types:coverage`, `tsc --noEmit` and the real mount smoke on
+`@deepseek-ai/dsh@0.3.0-rc.2`. The feature-specific files are `tests/bench-tools.test.mjs`,
+`tests/perf-config.test.mjs`, `tests/perf-gate.test.mjs`, `tests/doctor-perf.test.mjs`,
+`tests/perf-latency.test.mjs`, `tests/sync-cache.test.mjs`, `tests/sync-read-path.test.mjs`,
+`tests/activity-tail.test.mjs` and `tests/inspect-budget.test.mjs`. The known skip remains the
+POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. The EN and ZH migration notes state the
+minor release, unchanged state schema, the config growth and each behaviour change; the generated
+references and host pin agree.
+
 ### 2.11.5 release evidence (2026-12-16)
 
 2.11.5 is the patch that adds pending widen requests with one-call atomic resolution and target-checks

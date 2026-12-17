@@ -295,7 +295,8 @@ tracked issue, and remove it once the regression is fixed. The full record schem
 gate rules are in [testing.md](../reference/testing.md#dual-performance-gate-348).
 
 The doctor `perf-latency` row is advisory only: it reads the latest report recorded at
-`<git-common-dir>/dsh-tower/perf-latest.json` (written by `--record-latest` after a report validates)
+`<git-common-dir>/dsh-tower/perf-latest.json` (`--record-latest` copies a report once its schema and
+version parse — breaching or malformed rows and unusable provenance are copied too, for diagnosis)
 and reports pass or warn with the recorded tip/time, worst offenders and report path. A missing,
 malformed or provenance-less record (no usable full source commit or ISO-8601 `generatedAt`) is an
 honest warn, never a fabricated pass, and never changes the doctor's `ok`.
