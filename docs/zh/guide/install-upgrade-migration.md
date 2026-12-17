@@ -90,10 +90,11 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
     也不在 `npm test` 或 `npm run check` 中运行。独立的 `perf` CI 作业按提交基线所用配置运行该框架，然后执行
     `npm run perf:gate -- --report <report> --record-latest`。
   - **闸门阈值与豁免（#348）。** 闸门同时执行粗粒度绝对 p99 上限（`perf.ciCoarseCeilingMs`，默认 `30000 ms`）与
-    相对已提交基线的回归（`perf.baselineRegressionTolerancePct`，默认 `200`）。正容差下，一行仅当同时超过相对
-    容差和固定 **50 ms 绝对噪声底** 才失败（`allowed = baseline + max(baseline × pct / 100, 50 ms)`），因此
-    单毫秒基线上的共享 runner 调度抖动不会误报，而真正的跳变仍会失败。容差 `0` 保持严格（任何增长都失败，
-    无下限），零基线出现任何正测量值都是回归。违规默认失败，除非调用显式引用 `scripts/perf-waivers.json`
+    相对已提交基线的回归（`perf.baselineRegressionTolerancePct`，默认 `200`）。正容差下，只有**持续性**变慢才失败：
+    实测 p99 **与**中位数 p50 都必须超过按对应基线统计量算出的 `allowed = baseline + max(baseline × pct / 100, 50 ms)`，
+    因此固定 **50 ms 绝对噪声底** 让单毫秒基线上的共享 runner 调度抖动不再误报——单个 p99 打嗝会通过并记一条被忽略的
+    `[tail-spike]` 提示——而真正的跳变仍会失败。容差 `0` 保持严格（p99 任何增长都失败，无噪声底、不应用中位数约束），
+    零基线出现任何正测量值都是回归。违规默认失败，除非调用显式引用 `scripts/perf-waivers.json`
     （当前为空）、`--waivers <path>` 或 CI 的 `PERF_WAIVER_IDS` 变量中的具名、带日期、精确范围豁免；已过期、
     格式错误、整批或未被引用的记录不抑制任何违规。该闸门不是 #349 的 300 ms 优化目标，也不在共享 runner 上
     断言墙钟 p99。

@@ -436,8 +436,10 @@ that worst row. The ceiling is a coarse catastrophic bound, not the 300 ms Phase
 1000 ms sync target; `perf:gate` does not enforce 300 ms) and `perf.baselineRegressionTolerancePct`
 (natural, 0..1000, default 200: relative regression tolerance against the committed baseline; for
 a positive tolerance it also requires exceeding the fixed 50 ms absolute noise floor for sub-noise
-baselines, `allowed = baseline + max(baseline × pct / 100, 50 ms)`, so a genuine jump beyond the
-floor still breaches; `0` stays strict and uses no floor).
+baselines, `allowed = baseline + max(baseline × pct / 100, 50 ms)`, and the row's median p50 must
+exceed its own allowance too, so a single shared-runner spike is reported as a `[tail-spike]` note
+while a sustained slowdown still breaches; `0` stays strict, uses no floor and applies no median
+bound).
 They are tuning knobs read by the benchmark report consumer, the advisory doctor `perf-latency`
 row and the standalone CI perf gate; none adds a tool, component row, state field or activity
 record. Recorded as growth decisions in
@@ -513,7 +515,7 @@ record. Recorded as growth decisions in
 | `perf.syncP99TargetMs` | tuning | Advisory SLO target (default 1000, range 1..600000) for each synchronous call-SLO row's p99; compared by the benchmark report consumer and the doctor `perf-latency` row, never asserted as a hard shared-runner CI target (#348). |
 | `perf.asyncAcceptanceP99TargetMs` | tuning | Future async acceptance SLO target (default 200, range 1..600000); validated and reported as not applicable because no async tool exists at this commit. Async admission stays ADR 0013's gate, separate from this key (#348). |
 | `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; about 119× the 252 ms worst row of the current 90-row committed baseline (clean `dad096a`, shared Windows host), the historical M291 11,150 ms sizing row is not current; a breach fails unless an explicit dated waiver covers the exact row and class. Not the 300 ms target; the gate does not enforce that target (#348, #349 rework). |
-| `perf.baselineRegressionTolerancePct` | tuning | Allowed relative regression above the committed baseline p99 (default 200, range 0..1000) before the dual CI perf gate fails; with a positive tolerance a fixed 50 ms absolute noise floor also applies (allowed = baseline + max(baseline × pct / 100, 50 ms), must exceed both; 0 strict no floor), noise headroom for shared runners, separate from the SLO targets (#348, #349 rework F197). |
+| `perf.baselineRegressionTolerancePct` | tuning | Allowed relative regression above the committed baseline (default 200, range 0..1000) before the dual CI perf gate fails; with a positive tolerance a row regresses only when measured p99 and median p50 each exceed allowed = baseline + max(baseline × pct / 100, 50 ms), so a lone p99 spike is an ignored `[tail-spike]` note (0 is strict p99 any-increase with no floor and no median bound), noise headroom for shared runners, separate from the SLO targets (#348, #349 rework F197, F199). |
 
 ## Tools
 

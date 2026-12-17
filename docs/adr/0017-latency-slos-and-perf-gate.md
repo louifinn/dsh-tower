@@ -289,6 +289,40 @@ baseline provenance, the F197 noise floor and the shared-host policy.
   The durable-jobs and async-admission work of #259/#260/#262 and ADR 0013 is untouched;
   no tool needed or received an async conversion.
 
+### Amendment — 2026-12-18 (F199: a lone tail spike is not a regression)
+
+- **Status:** implementation status amended; the decision above (the gate fails the CI job on a
+  baseline regression) is unchanged, but the predicate for a regression is now a *sustained*
+  slowdown.
+- **Observed failure.** PR #354's first `perf` job run (ubuntu-latest, Node v24.9.0, same
+  `--reps 5 --warmup 1` configuration) failed two rows while every other row measured three to
+  four times *faster* than the Windows baseline:
+  `tower_mission` on `small (note)` sampled `[5, 5, 362, 5, 5]` against a 28 ms baseline (allowed
+  p99 84 ms, reported regression 1192.86%) and `tower_send` on `small (queued-worker)` sampled
+  `[7, 7, 8, 229, 7]` against a 46 ms baseline (allowed p99 138 ms). With five samples the
+  nearest-rank p99 *is* the row maximum, so one scheduler hiccup was scored as a 13× regression and
+  the gate failed the release PR.
+- **Amended rule.** For `perf.baselineRegressionTolerancePct > 0` a row regresses only when its
+  measured p99 **and** its measured median p50 each exceed `allowed = baseline + max(baseline ×
+  tolerancePct / 100, 50 ms)`, computed from the matching baseline statistic. A row whose p99
+  excursion ends while the median stays inside is not a breach: it passes and is reported by name
+  as an ignored `[tail-spike]` note, and the gate summary counts the ignored spikes so nothing is
+  hidden. The `NOISE_FLOOR_MS = 50` floor and the cross-multiplied relative branch are unchanged and
+  now apply per statistic; tolerance `0` stays strict any-increase on p99 with no floor and no
+  median bound; the 30,000 ms ceiling still bounds p99 only; a zero baseline with any positive
+  measurement is still unbounded.
+- **Why the median and not a looser tolerance.** Raising
+  `perf.baselineRegressionTolerancePct` would have hidden real drift on every row to absorb one
+  outlier; pinning the job to a Windows runner would cost minutes per run and would not address the
+  mechanism, because a single sample can spike on any shared host; raising `--reps` to twenty
+  multiplies the job's runtime and still needs a policy for the maximum sample under a
+  cross-host baseline; comparing medians alone would miss a sustained tail growth that is exactly
+  what this gate exists to catch.
+- **Residual.** The committed baseline stays the shared-Windows `dad096a` measurement of 90 rows;
+  the CI job on `ubuntu-latest` is a cross-host check whose verdicts come from the coarse ceiling
+  and the noise floor, not from a host ratio. F198 (the `scripts/surface-baseline.json` sizing prose
+  still quoting the historical 11,150 ms M291 row) remains open for a later wave.
+
 See [config.md](../reference/config.md#performance-thresholds-perf-348) for
 the keys, [testing.md](../reference/testing.md#dual-performance-gate-348) for
 the gate, waiver schema and deterministic tests,

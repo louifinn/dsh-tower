@@ -381,14 +381,18 @@ p99 252 ms。此前的已提交基线（同一 `--reps 5 --warmup 1` 配置、72
   行将最新记录报告与这些目标比较；共享 runner 绝不把它们当作硬性目标。
 - **CI 双轨门禁** 描述共享 runner 何时失败：粗粒度绝对上限 `perf.ciCoarseCeilingMs`（自然数 `1..600000`，默认
   `30000` ms，约为在共享 Windows 主机上从干净 `dad096a` 测得的已提交 90 行基线最差行 252 ms 的 **119 倍**）加上由
-  `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %）驱动的基线回归规则。容差为正时，只有实测
-  p99 **同时**超过相对余量与固定的 **50 ms 绝对噪声底**（用于低于噪声水平的基线）才算回归：
-  `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`。因此默认 200% 下 4 ms 行允许到
-  54 ms（4 ms → 18 ms 通过；4 ms → 54 ms 恰好是边界并通过；4 ms → 55 ms 违规），而 400 ms 行仍允许到 1200 ms。
-  噪声底只是共享 runner 上单数字毫秒调度抖动的防护，绝不是允许漂移：真正超出噪声底的跳升仍会违规。容差 `0` 保持
-  严格的“任何增长都违规”语义且不使用噪声底；基线 p99 为 0 而实测为正时属于无界回归。相对余量保留 #312 的教训，
-  因为五个样本算出的 p99 是行最大值，在共享 runner 噪声下可能翻倍。门禁绝不读取 `perf.syncP99TargetMs`，也**不**
-  强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标：它只检查粗粒度上限与基线回归规则。
+  `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %）驱动的基线回归规则。容差为正时，只有
+  **持续性**变慢才算回归：实测 p99 **与**实测中位数 p50 都必须超过各自按对应基线统计量算出的余量
+  `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`，因此固定的 **50 ms 绝对噪声底** 仍然保护
+  低于噪声水平的基线（`allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`）。默认 200%
+  下 4 ms 行允许到 54 ms（4 ms → 18 ms 通过；4 ms → 54 ms 恰好是边界并通过；4 ms → 55 ms 违规），而 400 ms 行仍
+  允许到 1200 ms。噪声底只是共享 runner 上单数字毫秒调度抖动的防护，绝不是允许漂移：真正超出噪声底的跳升仍会
+  违规。中位数约束存在的原因是：五个样本算出的 p99 就是行最大值，共享 runner 上单个调度打嗝（CI 实测
+  `[5, 5, 362, 5, 5]` 对 28 ms 基线）否则会被判成 13 倍回归。这样的行会通过，并以具名 `[tail-spike]` 提示说明它
+  被忽略，因此门禁绝不隐藏自己跳过的内容；同时推动中位数的变慢仍会失败。容差 `0` 对 p99 保持严格的“任何增长都
+  违规”语义且不使用噪声底，也不应用中位数约束；基线 p99 为 0 而实测为正时属于无界回归。门禁绝不读取
+  `perf.syncP99TargetMs`，也**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标：它只检查粗粒度上限与基线
+  回归规则。
 - **异步准入** 仍由 ADR 0013 的独立门禁管理：同步 p95 > 120 秒、超过 5% 的调用接近声明截止时间、或超过 10% 的
   合并中 git 互斥锁等待 > 60 秒，并须有优化档案与独立 `fully-optimized` 裁定。这些数字不是 `perf` 键，本子任务不做
   任何异步转换。详见 [ADR 0017](../../adr/0017-latency-slos-and-perf-gate.md) 与
@@ -434,21 +438,25 @@ npm run perf:gate -- --report perf-report.json --json
 
 - **绝对上限：** 实测 p99 > `perf.ciCoarseCeilingMs` 时以 `[absolute-ceiling]` 失败，并给出工具、视图（如有）、
   fixture、variant、实测 p99、上限与基线 p99。
-- **基线回归：** `perf.baselineRegressionTolerancePct` 大于 `0` 时，只有实测 p99 **同时**超过相对余量与绝对噪声底
-  才以 `[baseline-regression]` 失败：`allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`。
-  相对分支用交叉相乘比较，精确百分比边界不会因浮点舍入被判成违规；噪声底分支按整数毫秒差值与 `NOISE_FLOOR_MS`
-  （50 ms）比较，因此 4 ms → 54 ms 通过，4 ms → 55 ms 违规。失败信息给出该行、实测 p99、基线 p99、容差、计算出的
-  回归百分比、生效的噪声底以及允许 p99（例如 `measured p99=700ms, baseline p99=400ms, tolerance=30%, regression=75%,
-  noise floor=50ms, allowed p99=520ms`）。噪声底只是低于噪声水平的基线的防护；真正超出底线的跳升仍违规，且它绝不
-  放宽大基线的相对余量。`perf.baselineRegressionTolerancePct: 0` 保持严格语义：超过基线 p99 的任何增长都违规，噪声底
-  不生效。基线 p99 为 0 而实测 p99 为正时属于无界回归。已提交基线与门禁都在共享 Windows 主机上测量/运行；#347
-  框架仍是测量预言机。
+- **基线回归：** `perf.baselineRegressionTolerancePct` 大于 `0` 时，只有**持续性**变慢才以 `[baseline-regression]`
+  失败：实测 p99 **与**实测中位数 p50 都必须超过 `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`，
+  其中基线统计量各取对应值。相对分支用交叉相乘比较，精确百分比边界不会因浮点舍入被判成违规；噪声底分支按整数毫秒
+  差值与 `NOISE_FLOOR_MS`（50 ms）比较，因此在两个统计量上都是 4 ms → 54 ms 通过、4 ms → 55 ms 违规。失败信息给出
+  该行、实测与基线 p99、容差、计算出的回归百分比、生效的噪声底、允许 p99，以及同样四个中位数字段（例如
+  `measured p99=700ms, baseline p99=400ms, tolerance=30%, regression=75%, noise floor=50ms, allowed p99=520ms,
+  measured p50=690ms, baseline p50=395ms, allowed p50=513ms`）。噪声底只是低于噪声水平的基线的防护；真正超出底线的
+  跳升仍违规，且它绝不放宽大基线的相对余量。若某行 p99 超限而中位数仍在余量内，它会通过并被具名报告为被忽略的
+  `[tail-spike]` 提示，因为五个样本算出的 p99 就是行最大值，单个共享 runner 打嗝属于噪声而非漂移。
+  `perf.baselineRegressionTolerancePct: 0` 保持严格语义：超过基线 p99 的任何增长都违规，噪声底不生效，也不应用中位数
+  约束。基线 p99 为 0 而实测 p99 为正时属于无界回归。已提交基线与门禁都在共享 Windows 主机上测量/运行；#347 框架仍是
+  测量预言机。
 - **两类独立：** 每一行都独立评估两类违规，因此同一行可同时带有两类。只比较 `rows`（调用 SLO 行）；`blocking`
   （`tower_wait`）按契约留在调用 SLO 之外。
 - **显式错误，绝不静默通过：** 报告必须是 schema `dsh-tower.bench-tools.report` v1、`rows` 非空且每行 `stats.p99`
   为数值；基线必须能解析为 `dsh-tower.bench-tools.baseline` v1。重复行、报告中有基线没有的行、基线中有报告没有的行，
   以及报告测量参数（`repetitions`、`warmup`、`slowDiskDelayMs`、fixture 集合）与基线测量不一致，全部是错误。通过时
-  只输出一行 `perf gate: PASS`，包含行数、阈值（上限、相对容差以及正容差时的基线噪声底）、豁免数与最慢实测 p99。
+  只输出一行 `perf gate: PASS`，包含行数、阈值（上限、相对容差以及正容差时的基线噪声底）、豁免数、被忽略的 tail-spike
+  数与最慢实测 p99。
 
 ### 豁免记录
 

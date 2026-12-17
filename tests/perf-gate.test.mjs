@@ -15,6 +15,7 @@ import {
   REPORT_SCHEMA,
   REPORT_VERSION,
   parseBaseline,
+  rowKey,
 } from '../scripts/bench/report.mjs'
 import {
   BREACH_ABSOLUTE,
@@ -255,6 +256,48 @@ test('F197: exact noise-floor boundary passes and one millisecond beyond breache
   assert.equal(strict.ok, false)
   assert.equal(strict.failures[0].noiseFloorMs, 0)
   assert.equal(strict.failures[0].allowedP99Ms, 4)
+})
+
+test('F199: a lone tail spike with a steady median is reported and never fails as a regression', () => {
+  // Observed in the first CI run of the gate (ubuntu-latest, --reps 5): one
+  // scheduling hiccup made tower_mission/small measure [5,5,362,5,5] against a
+  // 28 ms baseline, i.e. the p99 (the row maximum) was 13x while the median was
+  // faster than the baseline.
+  const baseline = baselineDoc([measuredRow({ fixture: 'small', tool: 'tower_mission', view: null, variant: 'note', p99: 28 })])
+  baseline.rows[0].stats = { p50: 5, p95: 28, p99: 28, min: 5, max: 28 }
+  baseline.rows[0].samplesMs = [5, 5, 5, 5, 28]
+  const spiky = measuredRow({ fixture: 'small', tool: 'tower_mission', view: null, variant: 'note', p99: 362 })
+  spiky.stats = { p50: 5, p95: 362, p99: 362, min: 5, max: 362 }
+  spiky.samplesMs = [5, 5, 362, 5, 5]
+  const result = evaluatePerfGate({ report: reportDoc([spiky]), baseline, thresholds: DEFAULT_PERF, today: TODAY })
+  assert.deepEqual(result.failures, [], `a lone tail spike must not fail: ${JSON.stringify(result.failures)}`)
+  assert.equal(result.ok, true)
+  assert.equal(result.tailSpikes.length, 1)
+  const spike = result.tailSpikes[0]
+  assert.equal(spike.key, rowKey(spiky))
+  // allowed = baseline + max(baseline * 200%, 50 ms): 28 -> 84 and 5 -> 55.
+  assert.equal(spike.allowedP99Ms, 84)
+  assert.equal(spike.allowedP50Ms, 55)
+  const text = formatGateReport(result)
+  assert.match(text, /1 tail spike\(s\) ignored because the median stayed within its allowance/)
+  assert.match(text, /\[tail-spike\] tower_mission on small \(note\): measured p99=362ms exceeds allowed p99=84ms, but measured p50=5ms stays within allowed p50=55ms/)
+})
+
+test('F199: a sustained slowdown that moves the median as well still fails as a regression', () => {
+  const baseline = baselineDoc([measuredRow({ fixture: 'small', tool: 'tower_mission', view: null, variant: 'note', p99: 28 })])
+  const slow = measuredRow({ fixture: 'small', tool: 'tower_mission', view: null, variant: 'note', p99: 400 })
+  slow.stats = { p50: 300, p95: 400, p99: 400, min: 280, max: 400 }
+  slow.samplesMs = [280, 300, 300, 400, 400]
+  const result = evaluatePerfGate({ report: reportDoc([slow]), baseline, thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.tailSpikes, [])
+  assert.equal(result.failures.length, 1)
+  const breach = result.failures[0]
+  assert.equal(breach.class, BREACH_REGRESSION)
+  assert.equal(breach.allowedP99Ms, 84)
+  assert.equal(breach.allowedP50Ms, 84)
+  const text = formatGateReport(result)
+  assert.match(text, /measured p50=300ms, baseline p50=28ms, allowed p50=84ms/)
 })
 
 test('F197: a genuine jump beyond the noise floor still breaches at a positive tolerance; zero baseline and the ceiling still breach', () => {
@@ -629,6 +672,10 @@ test('CLI: committed baseline round-trip passes; a breach fails with numbers; wa
   const target = rows[0]
   const originalP99 = target.stats.p99
   target.stats.p99 = 60000
+  target.stats.p95 = 60000
+  target.stats.p50 = 60000
+  target.stats.min = 60000
+  target.stats.max = 60000
   target.samplesMs = target.samplesMs.map(() => 60000)
   target.calls = target.samplesMs.length
   const breachPath = path.join(dir, 'breach.json')
@@ -638,6 +685,7 @@ test('CLI: committed baseline round-trip passes; a breach fails with numbers; wa
   assert.match(breach.stdout, /^perf gate: FAIL/m)
   assert.match(breach.stdout, /breach \[absolute-ceiling\] .*measured p99=60000ms, ceiling=30000ms, baseline p99=\d+ms/)
   assert.match(breach.stdout, /breach \[baseline-regression\] .*measured p99=60000ms, baseline p99=\d+ms, tolerance=200%, regression=\d+/)
+  assert.match(breach.stdout, /measured p50=60000ms, baseline p50=\d+ms, allowed p50=\d+ms/)
 
   const view = target.view
   const scope = { tool: target.tool, view, fixture: target.fixture, variant: target.variant, breach: BREACH_ABSOLUTE }

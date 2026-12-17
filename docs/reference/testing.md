@@ -442,18 +442,22 @@ advisory doctor `perf-latency` row and `npm run perf:gate`; it converts no tool 
   `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **119×** the 252 ms worst
   row of the committed 90-row baseline measured on a shared Windows host from clean `dad096a`) plus
   the baseline regression rule driven by `perf.baselineRegressionTolerancePct` (natural `0..1000`,
-  default `200` %). For a positive tolerance a row regresses only when its measured p99 exceeds
-  **both** the relative allowance and a fixed **50 ms absolute noise floor** for sub-noise
-  baselines: `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`. So at the
-  default 200% a 4 ms row allows 54 ms (4 ms → 18 ms passes; 4 ms → 54 ms is the exact boundary and
-  passes; 4 ms → 55 ms breaches), while a 400 ms row still allows 1200 ms. The floor is a noise guard
-  for single-digit-millisecond shared-runner scheduling hiccups, never a licence to drift: a genuine
-  jump beyond the floor still breaches. Tolerance `0` keeps strict any-increase semantics and does
-  not use the floor; a zero baseline with any positive measurement is an unbounded regression. The
-  relative allowance keeps #312's lesson because p99 from five samples is the row maximum and can
-  double under shared-runner noise. The gate never reads `perf.syncP99TargetMs` and does **not**
-  enforce the 300 ms Phase-1 target or the 1000 ms sync target: it checks only the coarse ceiling and
-  the baseline regression rule.
+  default `200` %). For a positive tolerance a row regresses only on a **sustained** slowdown: its
+  measured p99 **and** its measured median p50 must each exceed the allowance computed from the
+  matching baseline statistic, `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`, so
+  the fixed **50 ms absolute noise floor** still guards sub-noise baselines (`allowed p99 = baseline
+  p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`). At the default 200% a 4 ms row allows 54 ms
+  (4 ms → 18 ms passes; 4 ms → 54 ms is the exact boundary and passes; 4 ms → 55 ms breaches), while
+  a 400 ms row still allows 1200 ms. The floor is a noise guard for single-digit-millisecond
+  shared-runner scheduling hiccups, never a licence to drift: a genuine jump beyond the floor still
+  breaches. The median bound exists because p99 from five samples is the row maximum: one scheduling
+  hiccup in a shared-runner row (measured in CI as `[5, 5, 362, 5, 5]` against a 28 ms baseline)
+  would otherwise fail as a 13× regression. Such a row passes and is reported by name as an ignored
+  `[tail-spike]` note, so the gate never hides what it skipped; a slowdown that also moves the median
+  still fails. Tolerance `0` keeps strict any-increase semantics on p99 and does not use the floor; a
+  zero baseline with any positive measurement is an unbounded regression. The gate never reads
+  `perf.syncP99TargetMs` and does **not** enforce the 300 ms Phase-1 target or the 1000 ms sync
+  target: it checks only the coarse ceiling and the baseline regression rule.
 - **Async admission** stays ADR 0013's separate gate: synchronous p95 > 120 s, more than 5% of calls
   approaching their declared deadline, or git-mutex wait > 60 s in more than 10% of merges, after a
   dossier and an independent `fully-optimized` verdict. Those numbers are not `perf` knobs and no
@@ -505,20 +509,23 @@ back to defaults. The gate never runs the benchmark itself.
 - **Absolute ceiling:** measured p99 > `perf.ciCoarseCeilingMs` fails with `[absolute-ceiling]` and
   names the tool, view (when any), fixture, variant, measured p99, ceiling and baseline p99.
 - **Baseline regression:** with `perf.baselineRegressionTolerancePct` greater than `0`, a row fails
-  with `[baseline-regression]` only when measured p99 exceeds **both** the relative allowance and
-  the absolute noise floor: `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100,
-  50 ms)`. The relative branch is cross-multiplied, so an exact percentage boundary is not a breach
-  through floating-point rounding; the floor branch compares integer millisecond deltas against
-  `NOISE_FLOOR_MS` (50 ms), so 4 ms → 54 ms passes and 4 ms → 55 ms breaches. The failure names the
-  row, measured p99, baseline p99, tolerance, computed regression percentage, noise floor in force
-  and allowed p99 (for example `measured p99=700ms, baseline p99=400ms, tolerance=30%,
-  regression=75%, noise floor=50ms, allowed p99=520ms`). The floor is a noise guard for sub-noise
-  baselines; a genuine jump beyond the floor still breaches, and it never widens the relative
-  allowance of a large baseline. `perf.baselineRegressionTolerancePct: 0` preserves strict
-  semantics: any increase over the baseline p99 fails and the noise floor is inactive. A zero
-  baseline p99 with any positive measured p99 is an unbounded regression. Both the committed
-  baseline and the gate are measured/run on shared Windows hosts; the #347 harness remains the
-  measurement oracle.
+  with `[baseline-regression]` only on a sustained slowdown: measured p99 **and** measured median p50
+  must each exceed `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`, computed from the
+  matching baseline statistic. The relative branch is cross-multiplied, so an exact percentage
+  boundary is not a breach through floating-point rounding; the floor branch compares integer
+  millisecond deltas against `NOISE_FLOOR_MS` (50 ms), so 4 ms → 54 ms passes and 4 ms → 55 ms
+  breaches on both statistics. The failure names the row, measured and baseline p99, tolerance,
+  computed regression percentage, noise floor in force, allowed p99, and the same four median fields
+  (for example `measured p99=700ms, baseline p99=400ms, tolerance=30%, regression=75%, noise
+  floor=50ms, allowed p99=520ms, measured p50=690ms, baseline p50=395ms, allowed p50=513ms`). The
+  floor is a noise guard for sub-noise baselines; a genuine jump beyond the floor still breaches, and
+  it never widens the relative allowance of a large baseline. A row whose p99 exceeds its allowance
+  while its median stays inside is reported as an ignored `[tail-spike]` note (passing), because p99
+  from five samples is the row maximum and a lone shared-runner hiccup is noise rather than drift.
+  `perf.baselineRegressionTolerancePct: 0` preserves strict semantics: any increase over the baseline
+  p99 fails, the noise floor is inactive, and no median bound applies. A zero baseline p99 with any
+  positive measured p99 is an unbounded regression. Both the committed baseline and the gate are
+  measured/run on shared Windows hosts; the #347 harness remains the measurement oracle.
 - **Independent classes:** both classes are evaluated for every row, so one row can carry both
   breaches. Only `rows` (the call-SLO rows) are compared; `blocking` (`tower_wait`) stays outside the
   call SLO by contract.
@@ -529,7 +536,7 @@ back to defaults. The gate never runs the benchmark itself.
   parameters (`repetitions`, `warmup`, `slowDiskDelayMs`, fixture set) differ from the baseline
   measurement are all errors. A passing summary is one `perf gate: PASS` line with the row count,
   thresholds (ceiling, relative tolerance and, for a positive tolerance, the baseline noise floor),
-  waived count and slowest measured p99.
+  waived count, ignored tail-spike count and slowest measured p99.
 
 ### Waiver records
 

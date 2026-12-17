@@ -100,11 +100,13 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
   - **Gate thresholds and waivers (#348).** The gate enforces a coarse absolute p99 ceiling
     (`perf.ciCoarseCeilingMs`, default `30000 ms`) and a relative regression against the committed
     baseline (`perf.baselineRegressionTolerancePct`, default `200`). For a positive tolerance a
-    row fails only when it exceeds **both** the relative allowance and a fixed **50 ms absolute
-    noise floor** (`allowed = baseline + max(baseline × pct / 100, 50 ms)`), so single-digit-ms
-    shared-runner jitter is not a false regression while a genuine jump still fails. Tolerance `0`
-    is strict (any increase fails, no floor), and a zero baseline with any positive measurement is
-    a regression. A breach fails unless the invocation explicitly references a named, dated,
+    row fails only on a **sustained** slowdown: measured p99 **and** median p50 must each exceed
+    `allowed = baseline + max(baseline × pct / 100, 50 ms)` computed from the matching baseline
+    statistic, so the fixed **50 ms absolute noise floor** keeps single-digit-ms shared-runner
+    jitter from being a false regression - a lone p99 spike passes and is named in an ignored
+    `[tail-spike]` note - while a genuine jump still fails. Tolerance `0` is strict (any p99
+    increase fails, no floor, no median bound), and a zero baseline with any positive measurement
+    is a regression. A breach fails unless the invocation explicitly references a named, dated,
     exact-scope waiver in `scripts/perf-waivers.json` (currently empty), `--waivers <path>`, or the
     CI `PERF_WAIVER_IDS` variable; expired, malformed, blanket or unreferenced records suppress
     nothing. The gate is not the 300 ms #349 optimization target and does not assert a wall-clock

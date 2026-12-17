@@ -196,22 +196,27 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
   (The #348-era 72-row `8d5eed3` baseline with an 11,150 ms worst row is history only.)
 - `perf.baselineRegressionTolerancePct` (natural, `0..1000`, default `200`): the **relative
   regression tolerance** against the committed baseline. For a positive tolerance a row is a
-  baseline regression only when its measured p99 exceeds **both** the relative allowance and a
-  fixed **50 ms absolute noise floor** for sub-noise baselines:
+  baseline regression only on a **sustained** slowdown: its measured p99 **and** its measured
+  median p50 must each exceed the allowance computed from the matching baseline statistic,
 
-  `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`
+  `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`
 
-  The floor keeps a single-digit-millisecond shared-runner scheduling hiccup (for example 4 ms →
-  18 ms at the default 200%, or 4 ms → 54 ms on the exact boundary) from failing the gate, while a
-  genuine jump beyond the floor (4 ms → 55 ms) still breaches. The relative branch is
-  cross-multiplied so an exact percentage boundary is not a float-rounding breach. `0` keeps its
-  strict meaning: any increase fails and the noise floor is inactive. A zero baseline with any
-  positive measured p99 is an unbounded regression. The default relative allowance is up to a
-  tripling because a p99 drawn from five measured samples is the row maximum and can double under
-  shared-runner noise (#312); that headroom keeps the gate from becoming a load flake while a
-  real drift still fails. The floor was added by the #349 rework (lead finding F197) after an
-  independent clean-tip run measured 18 ms against a 4 ms baseline row; it never widens the
-  relative allowance of a large baseline.
+  so the fixed **50 ms absolute noise floor** keeps a single-digit-millisecond shared-runner
+  scheduling hiccup (for example 4 ms → 18 ms at the default 200%, or 4 ms → 54 ms on the exact
+  boundary) from failing the gate, while a genuine jump beyond the floor (4 ms → 55 ms) still
+  breaches. The relative branch is cross-multiplied so an exact percentage boundary is not a
+  float-rounding breach. The median bound was added for lead finding F199: a p99 drawn from five
+  measured samples is the row maximum, so the very first `perf` CI run failed two rows that
+  sampled `[5, 5, 362, 5, 5]` and `[7, 7, 8, 229, 7]` against 28 ms and 46 ms baselines — single
+  hiccups reported as 1192.86% and 397.83% regressions while every other row measured three to
+  four times faster than the Windows baseline. Such a row now passes and is named in an ignored
+  `[tail-spike]` note, so the gate never hides what it skipped. `0` keeps its strict meaning: any
+  p99 increase fails, the noise floor is inactive and no median bound applies. A zero baseline with
+  any positive measured p99 is an unbounded regression. The default relative allowance is up to a
+  tripling because five-sample p99 jitter can double under shared-runner noise (#312); that headroom
+  keeps the gate from becoming a load flake while a real drift still fails. The noise floor was
+  added by the #349 rework (lead finding F197) after an independent clean-tip run measured 18 ms
+  against a 4 ms baseline row; neither guard widens the relative allowance of a large baseline.
 
 ### Two (in fact three) threshold sets stay separate
 

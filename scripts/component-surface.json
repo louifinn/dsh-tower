@@ -504,7 +504,7 @@
     {
       "name": "perf.baselineRegressionTolerancePct",
       "class": "optional-config",
-      "note": "Tuning knob (natural, 0..1000, default 200): allowed relative regression above the committed baseline p99 before the CI perf gate fails. For a positive tolerance a row regresses only when it also exceeds the fixed 50 ms absolute noise floor (allowed = baseline + max(baseline x pct / 100, 50 ms)); tolerance 0 is strict any-increase with no floor. Noise headroom for shared runners, separate from the SLO targets."
+      "note": "Tuning knob (natural, 0..1000, default 200): allowed relative regression above the committed baseline before the CI perf gate fails. For a positive tolerance a row regresses only on a sustained slowdown: measured p99 and median p50 must each exceed allowed = baseline + max(baseline x pct / 100, 50 ms), so the fixed 50 ms absolute noise floor still guards sub-noise baselines; a row whose p99 alone spikes is reported as an ignored [tail-spike] note. Tolerance 0 is strict any-increase on p99 with no floor and no median bound. Noise headroom for shared runners, separate from the SLO targets."
     }
   ],
   "forbidden": [

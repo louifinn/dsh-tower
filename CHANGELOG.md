@@ -25,10 +25,12 @@
   报告都如实给出 `warn`，绝不伪造通过。独立的有界 `perf` CI 作业运行同配置基准并执行
   `npm run perf:gate -- --report <report> --record-latest`；它不进入 `npm run check` / `npm test`。 (#348)
 - **双重性能闸门与具名豁免（#348）**：`perf:gate` 同时检查粗粒度绝对上限和相对已提交基线的回归。
-  默认容差下，一行仅当同时超过相对容差和固定 **50 ms 绝对噪声底** 才判为回归：
-  `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`，因此单毫秒基线上的共享
-  runner 抖动（例如 `4 ms → 18 ms`）不会误红，而真正越过下限的跳变仍会失败；容差 `0` 保持严格无下限，
-  零基线出现任何正测量值均判为无界回归。违规默认失败，除非调用显式引用 `scripts/perf-waivers.json`
+  默认容差下只有**持续性**变慢才判为回归：实测 p99 **与**实测中位数 p50 都必须超过各自按对应基线统计量算出的
+  余量 `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`。因此单毫秒基线上的共享 runner 抖动
+  （例如 `4 ms → 18 ms`）不会误红，真正越过下限的跳变仍会失败；而五个样本算出的 p99 只是行最大值，单次调度
+  打嗝（CI 实测 `[5, 5, 362, 5, 5]` 对 28 ms 基线）会通过并以具名 `[tail-spike]` 提示说明它被忽略，同时推动
+  中位数的变慢仍会失败。容差 `0` 对 p99 保持严格无下限且不应用中位数约束，零基线出现任何正测量值均判为无界
+  回归。违规默认失败，除非调用显式引用 `scripts/perf-waivers.json`
   （当前为空）或 `--waivers` 文件中的具名记录（CI 只传递仓库变量 `PERF_WAIVER_IDS` 中的 id）；
   记录必须有字面 id、负责人、授予日期、含当天的到期日期、非空原因以及精确的
   tool/view/fixture/variant/breach 范围，只抑制那一行的那一类违规。通配符、空或整批豁免、不完整、已过期
@@ -55,8 +57,9 @@
 - **基准报告来源与小基线抖动的诚实性（#348、#349）**：缺少可用 `meta.source.commit`（完整 40 位小写十六进制）
   或 ISO-8601 `generatedAt` 的可解析报告，doctor 只报 `warn` 并称其测量未经验证，`perf:gate` 明确拒绝；
   `--record-latest` 仍复制 schema/版本有效的报告供诊断，包括违规或格式错误的行，但绝不把它们变成通过。
-  `perf.baselineRegressionTolerancePct` 为正时加入 50 ms 绝对噪声底，消除单毫秒基线在共享主机上的相对容差
-  误报；超出预算的 `doctor` 不再对被跳过的 worktree-links 审计报告 `pass`，而是给出带已检查/总数和已知问题的
+  `perf.baselineRegressionTolerancePct` 为正时加入 50 ms 绝对噪声底并要求中位数同时超限，既消除单毫秒基线
+  在共享主机上的相对容差误报，也消除五个样本 p99 把单次调度打嗝判成回归的误报；超出预算的 `doctor` 不再对
+  被跳过的 worktree-links 审计报告 `pass`，而是给出带已检查/总数和已知问题的
   部分 `warn`；带 `stat:true` 的 `diff` 把 `--numstat` 放在同一预算内，降级时不再发起后续 Git 调用。 (#348, #349)
 - **缓存与读取路径的失效与展示（#349）**：所有探针缓存的条目门控在探针前后指纹相等之上，分支切换、工作树
   增删、配置或引用变化都会让旧值失效；`Tower.revParse` 的 VCS 端口拦截与活动日志尾部窗口在特殊布局下也保持

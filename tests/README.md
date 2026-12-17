@@ -217,9 +217,10 @@ projection; it is developer-only, outside the shipped npm package and outside `n
 classified `optional-config`; the config surface is now 67 keys in 19 sections, the registered tool
 count is still 23, visible components stay 13, the blocker and error registries stay at 40 and 46,
 and the state schema stays v5 with no migration. The gate enforces the coarse ceiling and baseline
-regression (relative tolerance plus the fixed 50 ms noise floor for positive tolerances; tolerance
-zero stays strict), and only an explicitly referenced named, dated, exact-scope waiver suppresses
-its own row and breach class. The doctor's `perf-latency` row is advisory `pass` or `warn` only:
+regression — relative tolerance plus the fixed 50 ms noise floor on both the p99 and the median for
+positive tolerances, so a lone tail spike is reported as an ignored note rather than a breach, while
+tolerance zero stays strict on p99 — and only an explicitly referenced named, dated, exact-scope
+waiver suppresses its own row and breach class. The doctor's `perf-latency` row is advisory `pass` or `warn` only:
 missing, malformed or provenance-less recorded reports warn honestly, and reports without a usable
 full `meta.source.commit` and ISO-8601 `meta.generatedAt` never pass the gate either.
 
@@ -232,8 +233,8 @@ degradation; normal shapes are unchanged. Read paths write no state, board or lo
 its documented `gate.aggregate` activity row), and no tool becomes asynchronous in this release.
 The before/after measurements, remaining lower-bound notes and committed 90-row baseline are in
 [docs/operations/perf-349.md](../docs/operations/perf-349.md) and
-[ADR 0017](../docs/adr/0017-latency-slos-and-perf-gate.md), whose dated rework amendment records the
-F197 noise floor and the shared-host policy.
+[ADR 0017](../docs/adr/0017-latency-slos-and-perf-gate.md), whose dated amendments record the F197
+noise floor, the F199 sustained-slowdown rule and the shared-host policy.
 
 The checks this block records are the ones the tree can prove, named by pattern rather than by the
 run's own figures: every `tests/*.test.mjs` file for the offline suite through

@@ -255,14 +255,18 @@ from the `perf` config section defaults (`resolveTowerConfig({})`, see
   `dad096a`, worst p99 252 ms on `injected-slow-disk/tower_inspect[doctor]`; 30,000 ms is about
   119× that worst row. It is a coarse catastrophic bound, not the 300 ms hot-tool goal;
 - **baseline regression** `perf.baselineRegressionTolerancePct` (default 200%): for a positive
-  tolerance a measured p99 fails as `[baseline-regression]` only when it exceeds **both** the
-  relative allowance and the fixed **50 ms absolute noise floor** for sub-noise baselines:
-  `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`. Thus 4 ms → 18 ms
-  passes at the default, the exact floor boundary 4 ms → 54 ms passes and 4 ms → 55 ms breaches;
-  a genuine jump beyond the floor still breaches and a large baseline (400 ms → 1200 ms allowed)
-  keeps its relative allowance. Tolerance `0` stays strict (any increase fails, no floor) and a
-  zero baseline with any positive measurement is an unbounded regression. The failure names
-  measured p99, baseline p99, tolerance, computed regression, noise floor and allowed p99.
+  tolerance a row fails as `[baseline-regression]` only on a **sustained** slowdown — measured p99
+  **and** measured median p50 must each exceed `allowed = baseline + max(baseline × tolerancePct /
+  100, 50 ms)`, computed from the matching baseline statistic, so the fixed **50 ms absolute noise
+  floor** still guards sub-noise baselines. Thus 4 ms → 18 ms passes at the default, the exact floor
+  boundary 4 ms → 54 ms passes and 4 ms → 55 ms breaches on both statistics; a genuine jump beyond
+  the floor still breaches and a large baseline (400 ms → 1200 ms allowed) keeps its relative
+  allowance. The median bound exists because a five-sample p99 is the row maximum: a lone shared
+  runner hiccup (`[5, 5, 362, 5, 5]` measured in CI against a 28 ms baseline) passes and is
+  reported as an ignored `[tail-spike]` note, while a slowdown that also moves the median fails.
+  Tolerance `0` stays strict (any p99 increase fails, no floor, no median bound) and a zero baseline
+  with any positive measurement is an unbounded regression. The failure names measured and baseline
+  p99, tolerance, computed regression, noise floor, allowed p99 and the same p50 fields.
 
 The target SLOs (`perf.syncP99TargetMs`, default 1000 ms, and the future-async
 `perf.asyncAcceptanceP99TargetMs`, default 200 ms, reported as not applicable today) are advisory
@@ -273,7 +277,9 @@ The canonical `npm run check` and `npm test` chains do not run the benchmark or 
 The committed baseline is [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), in the
 #347 baseline format (`dsh-tower.bench-tools.baseline` v1); the #347 harness is the measurement
 oracle. The committed baseline was measured on a shared Windows host (not a quiet lab) at
-`--reps 5 --warmup 1`, and the gate policy is calibrated to that environment. Refresh it only from
+`--reps 5 --warmup 1`, and the gate policy is calibrated to a shared host; the `perf` CI job itself
+runs on `ubuntu-latest`, where the same rows measure several times faster in the median, so the
+ceiling and the noise floor — not a cross-host ratio — decide what is a failure. Refresh it only from
 a clean source commit by re-running the harness on a comparable shared Windows host with the same
 bounded configuration and committing the new file with a note of the measurement host and commit. Do not hand-edit its p99 numbers, schema or
 measurement block. The gate refuses a report whose schema/version, row set or measurement

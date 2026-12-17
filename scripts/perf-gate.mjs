@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // #348 dual CI performance gate: coarse absolute ceiling + relative regression
 // against the committed baseline in the #347 baseline format (with the #349
-// rework F197 absolute noise floor for positive tolerances). Never runs the
-// benchmark itself and never asserts the precise sync SLO on shared runners.
+// rework F197 absolute noise floor for positive tolerances and the F199
+// median-bound rule that ignores a lone tail spike). Never runs the benchmark
+// itself and never asserts the precise sync SLO on shared runners.
 //
 // Usage:
 //   npm run perf:gate -- --report "$RUNNER_TEMP/perf-report.json"
@@ -36,11 +37,14 @@ layer <state dir>/config.json when that file exists; an invalid layer fails).
 Fails (exit 1) on a measured p99 above perf.ciCoarseCeilingMs or on a baseline
 regression, unless an explicitly referenced, dated waiver covers that exact row
 and breach class. With perf.baselineRegressionTolerancePct > 0 a row regresses
-only when it exceeds BOTH the relative allowance and the absolute noise floor:
-allowed p99 = baseline p99 + max(baseline p99 * tolerancePct / 100, 50 ms).
-The 50 ms floor guards sub-noise baselines on shared runners; a genuine jump
-beyond baseline + 50 ms still breaches. Tolerance 0 keeps its strict meaning
-(any increase fails, no floor). The gate never reads perf.syncP99TargetMs and
+only when it is a sustained slowdown: the measured p99 AND the measured median
+p50 must each exceed their own allowance, computed from the baseline p99 and
+baseline p50 with the same formula:
+allowed = baseline + max(baseline * tolerancePct / 100, 50 ms).
+The 50 ms floor guards sub-noise baselines on shared runners, and the median
+bound means one scheduling hiccup in a five-sample row is reported as a tail
+spike instead of failing the gate. Tolerance 0 keeps its strict meaning (any
+p99 increase fails, no floor). The gate never reads perf.syncP99TargetMs and
 never treats it as a hard shared-runner target.
 
   --report <path>       full report JSON (default: <state dir>/${PERF_LATEST_FILENAME})

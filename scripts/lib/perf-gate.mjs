@@ -17,6 +17,15 @@
 // is inside the percentage tolerance. tolerancePct === 0 keeps its strict
 // meaning ("fails on any increase") and does not use the floor; a zero baseline
 // with any positive measurement is still an unbounded regression.
+//
+// Rework F199 (#349, the first CI run of the gate): with five samples a p99 is
+// the row maximum, so one scheduling hiccup on a shared runner can be a 13x
+// "regression" on a row whose other four samples are unchanged. A regression
+// therefore needs a sustained slowdown as well: the row's measured median (p50)
+// must also exceed its own allowance, computed with the same formula from the
+// baseline p50. A row can still fail on a pure tail spike only through the
+// coarse ceiling, and every ignored tail spike is reported by name so the gate
+// never hides what it skipped.
 import {
   BASELINE_SCHEMA,
   BASELINE_VERSION,
@@ -111,6 +120,10 @@ function readGateRow(row, where) {
   if (typeof p99 !== 'number' || !Number.isFinite(p99) || p99 < 0) {
     throw new TypeError(`${where}.stats.p99 must be a finite non-negative number of milliseconds`)
   }
+  const p50 = row.stats?.p50
+  if (p50 !== undefined && (typeof p50 !== 'number' || !Number.isFinite(p50) || p50 < 0)) {
+    throw new TypeError(`${where}.stats.p50 must be a finite non-negative number of milliseconds when present`)
+  }
   return {
     key: rowKey(row),
     fixture: row.fixture,
@@ -118,6 +131,9 @@ function readGateRow(row, where) {
     view: row.view ?? null,
     variant: row.variant,
     calls: row.calls,
+    // A legacy row without p50 keeps working: its median is then its p99, so the
+    // two-bound rule below degenerates to the p99-only rule it replaced.
+    p50Ms: p50 ?? p99,
     p99Ms: p99,
   }
 }
@@ -459,6 +475,7 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
 
   // --- compare common rows --------------------------------------------------
   const allBreaches = []
+  const tailSpikes = []
   if (thresholdOk) {
     const ceiling = thresholds.ciCoarseCeilingMs
     const tolerance = thresholds.baselineRegressionTolerancePct
@@ -473,6 +490,8 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
         variant: row.variant,
         measuredP99Ms: row.p99Ms,
         baselineP99Ms: base.p99Ms,
+        measuredP50Ms: row.p50Ms,
+        baselineP50Ms: base.p50Ms,
       }
       if (row.p99Ms > ceiling) {
         allBreaches.push({
@@ -485,33 +504,63 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
       let regressionPct = 0
       let regressionUnbounded = false
       let allowedP99Ms = base.p99Ms
+      let allowedP50Ms = base.p50Ms
       let noiseFloorMs = 0
+      const allowanceOf = (baselineValue) => {
+        if (baselineValue === 0) return 0
+        if (tolerance === 0) return baselineValue
+        return baselineValue + Math.max((baselineValue * tolerance) / 100, NOISE_FLOOR_MS)
+      }
+      const exceedsAllowance = (measured, baselineValue) => {
+        if (baselineValue === 0) return measured > 0
+        if (tolerance === 0) return measured > baselineValue
+        // Rework F197: allowed = baseline + max(baseline * tolerance% , floor).
+        // Relative branch is cross-multiplied so an exact percentage boundary
+        // is not turned into a breach by floating-point rounding; the floor
+        // branch compares integer millisecond deltas against NOISE_FLOOR_MS.
+        const exceedsRelative = (measured - baselineValue) * 100 > tolerance * baselineValue
+        const exceedsFloor = measured - baselineValue > NOISE_FLOOR_MS
+        // allowed = baseline + max(relativeAllowance, floor): a breach requires
+        // exceeding the larger allowance, so both bounds must be exceeded.
+        return exceedsRelative && exceedsFloor
+      }
       if (base.p99Ms > 0) {
         const rawPct = ((row.p99Ms - base.p99Ms) / base.p99Ms) * 100
         regressionPct = round2(rawPct)
+        allowedP99Ms = allowanceOf(base.p99Ms)
+        allowedP50Ms = allowanceOf(base.p50Ms)
         if (tolerance === 0) {
           // Strict mode: any increase fails; the noise floor never applies.
           regresses = row.p99Ms > base.p99Ms
-          allowedP99Ms = base.p99Ms
         } else {
-          // Rework F197: allowed = baseline + max(baseline * tolerance% , floor).
-          // Relative branch is cross-multiplied so an exact percentage boundary
-          // is not turned into a breach by floating-point rounding; the floor
-          // branch compares integer millisecond deltas against NOISE_FLOOR_MS.
           noiseFloorMs = NOISE_FLOOR_MS
-          const relativeAllowanceMs = (base.p99Ms * tolerance) / 100
-          allowedP99Ms = base.p99Ms + Math.max(relativeAllowanceMs, noiseFloorMs)
-          const exceedsRelative = (row.p99Ms - base.p99Ms) * 100 > tolerance * base.p99Ms
-          const exceedsFloor = row.p99Ms - base.p99Ms > noiseFloorMs
-          // allowed = baseline + max(relativeAllowance, floor): a breach requires
-          // exceeding the larger allowance, so both bounds must be exceeded.
-          regresses = exceedsRelative && exceedsFloor
+          // Rework F199: a five-sample p99 is the row maximum, so a lone shared-
+          // runner hiccup is not a regression unless the median moved too.
+          const tailRegresses = exceedsAllowance(row.p99Ms, base.p99Ms)
+          const medianRegresses = exceedsAllowance(row.p50Ms, base.p50Ms)
+          regresses = tailRegresses && medianRegresses
+          if (tailRegresses && !medianRegresses) {
+            tailSpikes.push({
+              key,
+              fixture: row.fixture,
+              tool: row.tool,
+              view: row.view,
+              variant: row.variant,
+              measuredP99Ms: row.p99Ms,
+              baselineP99Ms: base.p99Ms,
+              allowedP99Ms,
+              measuredP50Ms: row.p50Ms,
+              baselineP50Ms: base.p50Ms,
+              allowedP50Ms,
+            })
+          }
         }
       } else if (row.p99Ms > 0) {
         regresses = true
         regressionUnbounded = true
         regressionPct = null
         allowedP99Ms = 0
+        allowedP50Ms = 0
       }
       if (regresses) {
         allBreaches.push({
@@ -520,6 +569,7 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
           tolerancePct: tolerance,
           noiseFloorMs,
           allowedP99Ms,
+          allowedP50Ms,
           regressionPct,
           regressionUnbounded,
         })
@@ -551,6 +601,7 @@ export function evaluatePerfGate({ report, baseline, thresholds, waivers = null,
     errors,
     failures,
     waived,
+    tailSpikes,
     rowsChecked: reportRows.size,
     thresholds: thresholdOk
       ? {
@@ -578,7 +629,7 @@ function formatBreachNumbers(breach) {
   const bounds =
     breach.regressionUnbounded
       ? ''
-      : `, noise floor=${breach.noiseFloorMs}ms, allowed p99=${breach.allowedP99Ms}ms`
+      : `, noise floor=${breach.noiseFloorMs}ms, allowed p99=${breach.allowedP99Ms}ms, measured p50=${breach.measuredP50Ms}ms, baseline p50=${breach.baselineP50Ms}ms, allowed p50=${breach.allowedP50Ms}ms`
   return `measured p99=${breach.measuredP99Ms}ms, baseline p99=${breach.baselineP99Ms}ms, tolerance=${breach.tolerancePct}%, regression=${regression}${bounds}`
 }
 
@@ -596,6 +647,10 @@ export function formatGateReport(result, paths = {}) {
   const lines = []
   const rowWord = result.rowsChecked === 1 ? 'row' : 'rows'
   const where = paths.baselinePath ? ` against ${paths.baselinePath}` : ''
+  const tailSpikes = Array.isArray(result.tailSpikes) ? result.tailSpikes : []
+  const tailNote = tailSpikes.length > 0
+    ? `; ${tailSpikes.length} tail spike(s) ignored because the median stayed within its allowance`
+    : ''
   if (result.ok) {
     const waivedNote = result.waived.length > 0 ? `; ${result.waived.length} breach(es) waived by referenced waivers` : ''
     const floorNote = result.thresholds && result.thresholds.baselineRegressionTolerancePct > 0
@@ -605,11 +660,11 @@ export function formatGateReport(result, paths = {}) {
       ? `; ceiling ${result.thresholds.ciCoarseCeilingMs}ms, baseline-regression tolerance ${result.thresholds.baselineRegressionTolerancePct}%${floorNote}`
       : ''
     lines.push(
-      `perf gate: PASS — ${result.rowsChecked} ${rowWord} checked${where}${thresholdNote}; 0 failing breach(es)${waivedNote}; slowest measured p99 ${result.worstMeasuredP99Ms}ms; report recorded ${result.reportRecordedAt ?? 'at an unknown time'}`,
+      `perf gate: PASS — ${result.rowsChecked} ${rowWord} checked${where}${thresholdNote}; 0 failing breach(es)${waivedNote}${tailNote}; slowest measured p99 ${result.worstMeasuredP99Ms}ms; report recorded ${result.reportRecordedAt ?? 'at an unknown time'}`,
     )
   } else {
     lines.push(
-      `perf gate: FAIL — ${result.rowsChecked} ${rowWord} checked${where}; ${result.failures.length} failing breach(es), ${result.waived.length} waived, ${result.errors.length} error(s)`,
+      `perf gate: FAIL — ${result.rowsChecked} ${rowWord} checked${where}; ${result.failures.length} failing breach(es), ${result.waived.length} waived, ${result.errors.length} error(s)${tailNote}`,
     )
   }
   for (const error of result.errors) lines.push(`perf gate: error — ${error}`)
@@ -617,6 +672,11 @@ export function formatGateReport(result, paths = {}) {
   for (const breach of result.waived) {
     lines.push(
       formatBreach(`perf gate: waived by ${breach.waiverId} (owner ${breach.waiverOwner}, expires ${breach.waiverExpires})`, breach),
+    )
+  }
+  for (const spike of tailSpikes) {
+    lines.push(
+      `perf gate: note — [tail-spike] ${describeRow(spike)}: measured p99=${spike.measuredP99Ms}ms exceeds allowed p99=${spike.allowedP99Ms}ms, but measured p50=${spike.measuredP50Ms}ms stays within allowed p50=${spike.allowedP50Ms}ms, so the row is not a sustained regression`,
     )
   }
   return `${lines.join('\n')}\n`
