@@ -74,12 +74,13 @@ export function artifactAcceptanceCheck(state) {
 }
 
 /**
- * #187/#214: report worktree-root checkouts and empty shells no mission,
- * sandbox or review row records. Doctor is read-only: it never removes any.
- * @param {any} tower @param {any} state @param {any} [budget] #349 read budget
+ * #187/#214: report worktree-root checkouts and shells no record owns; read-only, never removes one.
+ * @param {any} tower @param {any} state @param {any} [budget] optional read budget
  */
 export async function orphanWorktreeCheck(tower, state, budget = null) {
-  let inventory, failure = null
+  /** @type {any} */
+  let inventory
+  let failure = null
   try {
     inventory = await inventoryOrphanWorktrees(tower, state, budget)
   } catch (error) {

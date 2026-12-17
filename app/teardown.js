@@ -63,8 +63,8 @@ export function teardownWorktreeRoot(tower) {
  * `leftoversReleased` counts stamped worktree paths the scan was allowed to see.
  * @param {any} tower
  * @param {any} [state] already loaded state, so doctor does not load it twice
- * @param {any} [budget] #349 optional read budget for doctor's bounded inventory (duck-typed: expired/signal/remaining)
- * @returns {Promise<{ root: string, decisions: any[], orphans: any[], external: any[], inflight: any[], leftovers: any[], leftoverError: string | null, leftoverScanAvailable: boolean, leftoverScanReason: string | null, leftoversReleased: number, truncated: boolean }>}
+ * @param {any} [budget] optional read budget for doctor's bounded inventory (duck-typed: expired/signal/remaining)
+ * @returns {Promise<{ root: string, decisions: any[], orphans: any[], external: any[], inflight: any[], leftovers: any[], leftoverError: string | null, leftoverScanAvailable: boolean, leftoverScanReason: string | null, leftoversReleased: number, truncated?: boolean }>}
  */
 export async function inventoryOrphanWorktrees(tower, state = null, budget = null) {
   const loaded = state ?? (await tower.load())

@@ -335,6 +335,18 @@ shim 从不制造或修改样本。
 不同 fixture 的状态、worktree、diff 与 roster 大小是刻意不同的，而 `injected-slow-disk` 用来展示显式延迟的影响，
 不代表真实磁盘速度。Markdown 由同一个报告对象渲染，因此其中每个数字、标记计数、自检值与 N/A 原因都与 JSON 一致。
 
+### 同步快路径实测（#349）
+
+实测 before/after 表见[性能报告 #349](../../operations/perf-349.md)。before 数字来自完整六 fixture 矩阵、框架默认参数
+（`--reps 15 --warmup 2`，基线提交 `d91b72a`）；after 数字来自干净提交
+`dad096ac2daf45be9d236d3b411ab4e7163e72b0` 上的同一命令。所有 Phase-1 热目标行在六个 fixture 上都达到 p99 ≤ 300 ms：
+`tower_finding` list 最差 p99 65 ms、`tower_inspect` status 面板 209 ms、status 单任务详情 158 ms、roster 80 ms、
+preflight 227 ms、`tower_mission` note 206 ms、`tower_send` queued worker 193 ms、`tower_inbox` read 63 ms。
+整个 after 矩阵最差行是有预算的 `injected-slow-disk/tower_inspect[doctor]`，p99 263 ms；diff 最差 p99 为 127 ms。
+没有任何正常行处于降级或超预算状态：`large-diff` 的 diff 仍然只因 64 KiB 补丁上限报告普通的
+`truncated:true`。确定性缓存、有界尾部、读路径与 diff/doctor 预算测试位于 `tests/sync-cache.test.mjs`、
+`tests/sync-read-path.test.mjs`、`tests/activity-tail.test.mjs` 与 `tests/inspect-budget.test.mjs`。
+
 ### 提交基线格式
 
 `--baseline <path>`（或纯函数 `toBaseline(report)` / `serializeBaseline(report)`）输出 #348 门禁消费的稳定已提交
@@ -344,10 +356,14 @@ shim 从不制造或修改样本。
 `slowDisk`、`coverage`。基线只包含可比较的测量数据：易变的 `generatedAt` 时间戳与 `environment`
 （`node`/`platform`/`arch`）留在完整报告的元数据中，绝不进入基线；`parseBaseline(text)` 校验 schema、版本与行形态，
 并拒绝注入易变时间戳。已提交基线为 [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量
-基准、从当前代码树生成：`npm run bench:tools -- --reps 5 --warmup 1 --baseline scripts/perf-baseline.json` 在干净源码
-提交 `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87` 上产出覆盖六个 fixture 的 72 条调用 SLO 行（实测重复 5 次、预热 1
-次），最差行为 `many-worktree/tower_inspect[doctor]` 的实测 p99 11,150 ms。策略阈值只存在于 `perf` 配置小节与
-门禁中，绝不进入基线文档。只有明确需要更新文档所载测量配置时，才在安静参考主机上用上述参数重新生成基线。
+基准生成：#349 在干净提交 `dad096ac2daf45be9d236d3b411ab4e7163e72b0` 上以 CI 的 `--reps 5 --warmup 1`
+配置重新生成，产出覆盖六个 fixture 的 90 条调用 SLO 行。行数从 72 增加到 90，是因为 #349 点名的三个热工具
+（`tower_mission` note、`tower_send` queued worker 与 `tower_inbox` tower read）现在是实测行而不是 N/A；
+所有实测数字都改善了。新基线最差行为 `injected-slow-disk/tower_inspect[doctor]`，实测 p99 252 ms。此前
+的已提交基线（同一 `--reps 5 --warmup 1` 配置、72 行，来自干净提交 `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`）
+最差行为 `many-worktree/tower_inspect[doctor]` 的实测 p99 11,150 ms；该历史记录在 #349 性能报告中。策略阈值
+只存在于 `perf` 配置小节与门禁中，绝不进入基线文档。只有明确需要更新文档所载测量配置时，才在安静参考主机上用上述
+参数重新生成基线。
 
 ## 双轨性能门禁（#348）
 

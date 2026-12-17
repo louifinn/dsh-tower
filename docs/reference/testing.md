@@ -380,6 +380,20 @@ fixtures deliberately differ in state, worktree, diff and roster sizes, and `inj
 show the explicit delay's effect rather than real disk speed. Markdown is rendered from the same report
 object, so every number, flag count, self-check value and N/A reason in it matches the JSON.
 
+### Sync fast path measurements #349
+
+The measured before/after table is in [performance report #349](../operations/perf-349.md). Before numbers
+were the full six-fixture matrix at harness defaults (`--reps 15 --warmup 2`, base `d91b72a`); after numbers
+were the same command on clean commit `dad096ac2daf45be9d236d3b411ab4e7163e72b0`. Every Phase-1 hot target
+row reached p99 ≤ 300 ms on all six fixtures: `tower_finding` list worst p99 65 ms, `tower_inspect` status
+dashboard 209 ms, status mission detail 158 ms, roster 80 ms and preflight 227 ms, `tower_mission` note
+206 ms, `tower_send` queued worker 193 ms and `tower_inbox` read 63 ms. The worst row across the whole
+after matrix is the budgeted `injected-slow-disk/tower_inspect[doctor]` at p99 263 ms; diff p99 worst is
+127 ms. No normal row is degraded or over budget: `large-diff` diff still reports only the ordinary
+`truncated:true` from the 64 KiB patch cap. Deterministic cache, bounded-tail, read-path and diff/doctor
+budget tests live in `tests/sync-cache.test.mjs`, `tests/sync-read-path.test.mjs`,
+`tests/activity-tail.test.mjs` and `tests/inspect-budget.test.mjs`.
+
 ### Committed baseline format
 
 `--baseline <path>` (or the pure `toBaseline(report)` / `serializeBaseline(report)`) emits the stable
@@ -390,11 +404,15 @@ committed format the #348 gate consumes: schema `dsh-tower.bench-tools.baseline`
 measurement data only: volatile `generatedAt` timestamps and `environment` (`node`/`platform`/`arch`) stay in
 the full report's metadata and never enter the baseline; `parseBaseline(text)` validates schema, version and
 row shape and rejects volatile timestamp injection. The committed baseline is
-[`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), generated from the current tree with the
-harness as the measurement oracle: `npm run bench:tools -- --reps 5 --warmup 1 --baseline
-scripts/perf-baseline.json` produced 72 call-SLO rows across the six fixtures (measured repetitions 5,
-warm-up 1) from clean source commit `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`; its worst row is
-`many-worktree/tower_inspect[doctor]` at measured p99 11,150 ms. Policy thresholds live in the `perf`
+[`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), generated with the harness as the
+measurement oracle: #349 regenerated it at the CI `--reps 5 --warmup 1` configuration on clean commit
+`dad096ac2daf45be9d236d3b411ab4e7163e72b0`, producing 90 call-SLO rows across the six fixtures. The row
+count grew from 72 because the three hot tools named by #349 (`tower_mission` note, `tower_send` queued
+worker and `tower_inbox` tower read) are now measured rows instead of N/A; all measured numbers improved.
+The new baseline's worst row is `injected-slow-disk/tower_inspect[doctor]` at measured p99 252 ms. The
+previous committed baseline (72 rows at the same `--reps 5 --warmup 1` configuration from clean
+`8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`) had its worst row at `many-worktree/tower_inspect[doctor]`
+11,150 ms; that history is recorded in the #349 performance report. Policy thresholds live in the `perf`
 config section and the gate, never in the baseline document. Regenerate the baseline only deliberately,
 with the documented flags on a quiet reference host, in the same change that updates the documented
 measurement configuration.

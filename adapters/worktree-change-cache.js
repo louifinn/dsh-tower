@@ -136,6 +136,7 @@ export function worktreeChangeStamp(cwd) {
   const stack = [root]
   while (stack.length > 0) {
     const dir = stack.pop()
+    if (dir === undefined) continue
     let entries
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))

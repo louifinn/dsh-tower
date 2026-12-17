@@ -1,10 +1,10 @@
 # ADR 0017: Latency SLOs, a fixture-matrix benchmark and a dual performance gate
 
-- Status: Accepted — implemented in part: #347 (measurement harness) and #348 (tunable `perf` config, advisory doctor latency row, dual CI gate) are implemented; #349 (sync fast path) and the #272 umbrella remain open
+- Status: Accepted — implemented in part: #347 (measurement harness), #348 (tunable `perf` config, advisory doctor latency row, dual CI gate) and #349 (Phase-1 sync fast path and bounded diff/doctor) are implemented; the #272 umbrella remains open
 - Date: 2026-12-16
 - Deciders: Tower owner (accepted 2026-12-16; grilled 2026-12-16); proposed by the Tower lead
 - Ref: #272, #347, #348, #349, #259, #260, #262
-- Implemented: 2026-12-17 for #347 and #348 (baseline measured on `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`); #349 and #272 are not claimed by this record
+- Implemented: 2026-12-17 for #347, #348 (baseline measured on `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`) and #349 (measured on `dad096ac2daf45be9d236d3b411ab4e7163e72b0`; see [performance report #349](../operations/perf-349.md)); #272 is not claimed complete by this record
 
 ## Context
 
@@ -192,11 +192,28 @@ its first two executable slices and what is still open.
   runs additionally record a precision report at the harness defaults as
   advisory evidence that no gate reads. The workflow contract and package
   wiring are pinned by tests, and `npm run check` gains no benchmark runtime.
-- **Still open.** #349 (the Phase-1 synchronous fast path and its p99 ≤ 300 ms
-  goal) is not implemented by #348; #347's baseline is a measurement from one
-  shared Windows host, not a quiet-lab certification. The #272 umbrella stays
-  open until its 2.12.0 and 2.13.0 children complete. The durable-jobs and
-  async-admission work of #259/#260/#262 and ADR 0013 is untouched.
+- **#349 sync fast path and bounded inspect views — implemented (2026-12-17).**
+  The measured before/after on the six-fixture matrix is in
+  [performance report #349](../operations/perf-349.md): before p99 was hundreds of ms to 20 s
+  (the #348 baseline p99 on `many-worktree` doctor was 11,150 ms); after the validated
+  cross-call repository/ref/worktree/range caches, single validated state snapshot, bounded
+  activity-tail reader and parallel/bounded Git probes, every Phase-1 hot target row
+  (`tower_finding` list, `tower_inspect` status dashboard/mission detail, roster and
+  preflight, `tower_mission` note, `tower_send` queued delivery to an inactive worker and
+  `tower_inbox` read) is **p99 ≤ 300 ms on all six fixtures**, including the deliberately
+  delayed `injected-slow-disk` fixture (worst hot-target p99 227 ms). The worst row across
+  the whole after matrix is `injected-slow-disk/tower_inspect[doctor]` at p99 263 ms; diff
+  and doctor are explicitly bounded by a 10000 ms read budget and return
+  `degraded`/`budgetExceeded`/`truncated` markers on a stalled, timed-out or oversized probe
+  while normal output shapes are unchanged. Read views write no state, board, activity or
+  lock file (preflight keeps its one documented `gate.aggregate` activity append) and the
+  activity tail is read newest-first in 8 KiB windows, never as a whole-log parse. No tool
+  became asynchronous. The committed baseline was regenerated at the CI `--reps 5 --warmup 1`
+  configuration and grew from 72 to 90 rows because the three hot write/read tools are now
+  measured rows.
+- **Still open.** #272 remains the umbrella until its 2.12.0 and 2.13.0 children complete.
+  The durable-jobs and async-admission work of #259/#260/#262 and ADR 0013 is untouched;
+  no tool needed or received an async conversion.
 
 See [config.md](../reference/config.md#performance-thresholds-perf-348) for
 the keys, [testing.md](../reference/testing.md#dual-performance-gate-348) for

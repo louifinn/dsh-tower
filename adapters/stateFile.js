@@ -89,6 +89,7 @@ export function stateSnapshotStats() {
  *   paths: any,
  *   now?: number,
  *   persist?: boolean,
+ *   readOnly?: boolean,
  *   migrations?: readonly import('../domain/state/migrations.js').StateMigration[],
  *   resolveLegacySurvey?: (rawState: Record<string, any>) => Promise<import('../domain/state/migrations.js').LegacySurveyRead | null>,
  *   activity?: { maxBytes?: number, retention?: number },

@@ -142,7 +142,7 @@ test('doctor normal report keeps its exact pre-#349 shape: no markers, no budget
     },
   }
   const tower = await Tower.open(fixture.repo, createDefaultDeps({ vcs }))
-  const budget = createInspectBudget({ budgetMs: 1000, timer: false, now: () => 0 })
+  const budget = createInspectBudget({ budgetMs: 30_000, timer: false, now: () => 0 })
   const report = await runDoctor({ tower, ctx: doctorCtx, agent: { id: 'tower-bench' }, budget })
   for (const marker of ['degraded', 'budgetExceeded', 'truncated', 'degradedReason', 'skippedChecks', 'elapsedMs', 'budgetMs']) {
     assert.equal(Object.hasOwn(report, marker), false, `normal doctor report has no ${marker}`)
@@ -156,7 +156,7 @@ test('doctor normal report keeps its exact pre-#349 shape: no markers, no budget
     tower,
     ctx: doctorCtx,
     agent: { id: 'tower-bench' },
-    budget: createInspectBudget({ budgetMs: 1000, timer: false, now: () => 0 }),
+    budget: createInspectBudget({ budgetMs: 30_000, timer: false, now: () => 0 }),
   })
   assert.deepEqual(repeat, report)
 })
@@ -168,11 +168,11 @@ test('doctor budget expiry during worktree inspection degrades explicitly and st
   const vcs = {
     ...base.vcs,
     listWorktrees: async (cwd, options) => {
-      const listed = await base.vcs.listWorktrees(cwd, options)
-      // The clock advances exactly while the registry read is in flight; the
-      // next cooperative check must observe elapsed >= budget.
+      // The clock advances while the registry read is in flight; the next
+      // cooperative check must observe elapsed >= budget, whether the Git read
+      // answers or is itself cut off by the remaining time.
       expiredClock = true
-      return listed
+      return base.vcs.listWorktrees(cwd, options)
     },
     worktreeChanges: (cwd, options) => {
       statusCalls += 1

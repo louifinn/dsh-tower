@@ -7,6 +7,7 @@ PRINCIPLES.md
 README.en.md
 README.md
 SECURITY.md
+adapters/activity-tail.js
 adapters/archive.js
 adapters/call-context.js
 adapters/caseSensitivity.js
@@ -18,6 +19,8 @@ adapters/legacy.js
 adapters/lock.js
 adapters/persistence.js
 adapters/process-tree.js
+adapters/range-cache.js
+adapters/repo-cache.js
 adapters/stateFile.js
 adapters/store-fs.js
 adapters/store.js
@@ -25,6 +28,8 @@ adapters/tests.js
 adapters/vcs-git.js
 adapters/verify.js
 adapters/workspaceLock.js
+adapters/worktree-cache.js
+adapters/worktree-change-cache.js
 adapters/worktreeOwnership.js
 app/archive.js
 app/attempts.js
@@ -53,6 +58,7 @@ app/provision.js
 app/read.js
 app/rebase.js
 app/recording.js
+app/refFacts.js
 app/review.js
 app/reviewCheckout.js
 app/roster.js
@@ -108,6 +114,7 @@ docs/guide/quickstart.md
 docs/guide/release.md
 docs/guide/scenarios-and-philosophy.md
 docs/operations/incident.md
+docs/operations/perf-349.md
 docs/operations/runbook.md
 docs/operations/security.md
 docs/reference/blockers.md
@@ -230,9 +237,11 @@ host/doctor-acceptance.js
 host/doctor-links.js
 host/doctor-locks.js
 host/doctor-perf.js
+host/doctor-worktrees.js
 host/doctor.js
 host/exposure.js
 host/hmr.js
+host/inspect-budget.js
 host/mode-command.js
 host/mode-state.js
 host/modeState.js

@@ -175,8 +175,8 @@ export async function evaluateGate(tower, input) {
               (value) => ({ ok: true, value }),
               (error) => ({ ok: false, error }),
             )
-        if (!changedOutcome.ok) throw changedOutcome.error
-        changedFiles = changedOutcome.value
+        if (!/** @type {any} */ (changedOutcome).ok) throw /** @type {any} */ (changedOutcome).error
+        changedFiles = /** @type {any} */ (changedOutcome).value
         const ancestryResult = await ancestryOutcome
         if (!ancestryResult.ok) throw ancestryResult.error
         if (!ancestryResult.value) {
@@ -196,8 +196,8 @@ export async function evaluateGate(tower, input) {
         const scopeBlocker = outOfScopeBlocker({ mission, changedFiles, caseInsensitive: state.caseInsensitive === true })
         if (scopeBlocker) push(scopeBlocker.code, scopeBlocker.detail, /** @type {any} */ (scopeBlocker).details)
         const dirtyResult = await dirtyOutcome
-        if (!dirtyResult.ok) throw dirtyResult.error
-        const dirtyBlocker = baseDirtyBlocker(overwrittenPaths(changedFiles, dirtyResult.value))
+        if (!/** @type {any} */ (dirtyResult).ok) throw /** @type {any} */ (dirtyResult).error
+        const dirtyBlocker = baseDirtyBlocker(overwrittenPaths(changedFiles, /** @type {any} */ (dirtyResult).value))
         if (dirtyBlocker) push(dirtyBlocker.code, dirtyBlocker.detail)
       } catch (error) {
         push('branch-missing', String(error?.message ?? error))

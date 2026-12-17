@@ -343,7 +343,7 @@ async function withAggregateGate(report, tower) {
 
 /**
  * @param {any} ctx
- * @param {{ define: import('../../types/index.js').DefineTool, openTower: any, createTower: any, resolveRepo: any, runtimeConfig: () => any, resolveTowerConfig: (raw: any) => any, isConfigResolutionError: (error: any) => boolean, runDoctor: any, surface?: () => { tools?: number } }} deps
+ * @param {{ define: import('../../types/index.js').DefineTool, openTower: any, createTower: any, resolveRepo: any, runtimeConfig: () => any, resolveTowerConfig: (raw: any) => any, isConfigResolutionError: (error: any) => boolean, runDoctor: any, surface?: () => { tools?: number }, doctorBudgetMs?: number, doctorNow?: () => number, doctorBudgetTimer?: boolean }} deps
  */
 export async function runDoctorView(ctx, args, exec, deps) {
   const { createTower, resolveRepo, runtimeConfig, resolveTowerConfig, isConfigResolutionError, runDoctor } = deps
