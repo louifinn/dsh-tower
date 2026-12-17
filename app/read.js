@@ -91,11 +91,13 @@ async function stateSignature(tower, file) {
  */
 export async function loadState(tower, options = {}) {
   const file = tower.paths.state
-  if (!(await tower.deps.store.exists(file))) {
-    fail(`tower is not initialized for ${tower.root} — run tower_init first`, 'not-initialized')
-  }
   const memo = tower.stateMemo === true
   const cacheable = memo && options.persist !== true
+  // #349: a cache hit is decided from the stat signature alone. The previous
+  // order paid `exists` (an access syscall) plus the signature stat on every
+  // view load; on the injected-slow-disk fixture each wrapped StorePort call
+  // is an explicit delay. A missing/unreadable file makes the signature miss,
+  // after which the existing exists/loader error path runs unchanged.
   const before = cacheable ? await stateSignature(tower, file) : null
   const cached = memo ? tower.stateCache : null
   if (!memo) tower.stateCache = null
@@ -103,22 +105,34 @@ export async function loadState(tower, options = {}) {
     tower.stateLoad = { ...cached.version, migration: cached.migration }
     return cached.state
   }
-  const loaded = await tower.deps.state.loadStateFile({
-    store: tower.deps.store,
-    paths: tower.paths,
-    now: tower.deps.clock?.now ? tower.deps.clock.now() : Date.now(),
-    persist: options.persist,
-    // #349: only a declared read-only, non-persisting load may reuse the
-    // validated cross-call snapshot in adapters/stateFile.js. Mutation loads
-    // and persist:true always go through a fresh parse + validation.
-    readOnly: cacheable,
-    // The adapter owns rotation, but this repository's policy comes from the
-    // resolved config. Passed as data: the app layer imports no adapter.
-    activity: tower.config.activity,
-    // A legacy survey planned but never provisioned recorded no base; the
-    // loader resolves it once, from this checkout, before the pure migration.
-    resolveLegacySurvey: (rawState) => resolveLegacySurveyRead(tower, rawState),
-  })
+  // Any miss drops the previous snapshot before reading: an error path can
+  // never leave an older document cached for the next call. The loader's own
+  // ENOENT is the missing-state signal; no separate `exists` round trip is
+  // paid on every load (a wrapped StorePort call on the injected-slow-disk
+  // fixture). A missing document keeps the exact not-initialized error.
+  tower.stateCache = null
+  let loaded
+  try {
+    loaded = await tower.deps.state.loadStateFile({
+      store: tower.deps.store,
+      paths: tower.paths,
+      now: tower.deps.clock?.now ? tower.deps.clock.now() : Date.now(),
+      persist: options.persist,
+      // #349: only a declared read-only, non-persisting load may reuse the
+      // validated cross-call snapshot in adapters/stateFile.js. Mutation loads
+      // and persist:true always go through a fresh parse + validation.
+      readOnly: cacheable,
+      // The adapter owns rotation, but this repository's policy comes from the
+      // resolved config. Passed as data: the app layer imports no adapter.
+      activity: tower.config.activity,
+      // A legacy survey planned but never provisioned recorded no base; the
+      // loader resolves it once, from this checkout, before the pure migration.
+      resolveLegacySurvey: (rawState) => resolveLegacySurveyRead(tower, rawState),
+    })
+  } catch (error) {
+    if (error?.code === 'ENOENT') fail(`tower is not initialized for ${tower.root} — run tower_init first`, 'not-initialized')
+    throw error
+  }
   tower.stateLoad = { ...loaded.version, migration: loaded.migration }
   // Re-stat after the read: if the file moved under us the signature is not
   // stable and nothing is memoised. Two stats still cost far less than a parse.

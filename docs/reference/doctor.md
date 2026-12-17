@@ -585,3 +585,25 @@ only produce a `warn`; doctor never rewrites them.
 
 The environment contract is informational; it is not an identity or authorization proof. `tower_init`
 still requires the tower role, and `tower_spawn` still checks the live subagent catalog.
+
+## Bounded doctor report (#349)
+
+Doctor runs under a 10000 ms read budget (`DOCTOR_BUDGET_MS`, `host/inspect-budget.js`) and remains
+strictly read-only: it never acquires a lock or writes state, board, activity or Git. The registry of
+worktrees is read once per call and shared with the ownership checks; checkout status probes overlap
+with a bounded concurrency of six and each probe receives an abort signal and the remaining budget.
+Caches used by the read path (repository resolution, worktree registry/status, immutable commit-range
+facts) are re-validated from filesystem/revision facts on every hit, so any workspace, index, branch,
+config or state change is observed by the next doctor run.
+
+A normal report keeps its exact pre-#349 shape: `ok`, `checks`, and the existing top-level fields, with
+no degradation keys and no `budget` row. If the budget expires, a probe is aborted/timed out, or a
+worktree cannot be inspected in time, the report is an explicit partial result: `ok:false`,
+`degraded:true`, `budgetExceeded:true`, `truncated:true`, `degradedReason`, `budgetMs`, `elapsedMs` and
+`skippedChecks`; a warn-only `budget` check row names the phase, elapsed time and skipped checks, while
+partial `worktrees`, `worktree-links` or `worktrees-orphans` rows say how many recorded worktrees were
+inspected and that the partial result is not a clean pass. The view stops launching probes once the
+deadline is spent and returns before the next advisory pass could overrun the budget. A degraded report
+never changes health to a pass and never hides a real failure it already found. The same explicit
+markers from a partial doctor run are classified as `degraded` and `budgetExceeded` by the #347
+benchmark report.

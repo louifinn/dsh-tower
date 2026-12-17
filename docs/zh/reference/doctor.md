@@ -324,3 +324,9 @@ detail 会点名 preset 与被丢弃的名字。丢弃 `skill` 这类 0.3.x host
 该行变成告警。在 0.3.0-rc.2 上，preset 掩码反转为 deny 列表，声明的原生工具保持可见，并在
 `apply_patch`、`read_image` 这类未声明 fs 工具后注册时由 `tools/change` 扩展掩码，该行因此为
 `pass`；见 [tools.md](tools.md#按-agent-的暴露掩码03xadr-0016)。
+
+## 有界 doctor 报告（#349）
+
+Doctor 在 10000 ms 读取预算内运行（`DOCTOR_BUDGET_MS`，`host/inspect-budget.js`），并保持严格只读：绝不获取锁，也不写 state、board、activity 或 Git。worktree 注册表每次调用只读取一次并与归属校验共享；检出状态探测以最多 6 个并发重叠执行，每个探测都收到 abort 信号与剩余预算。读路径使用的缓存（仓库解析、worktree 注册表/状态、不可变提交范围事实）在每次命中时都依据文件系统/修订事实重新校验，因此任何工作区、index、分支、配置或 state 变化都会被下一次 doctor 运行观察到。
+
+正常报告保持 #349 之前的精确形状：`ok`、`checks` 以及既有顶层字段，不带降级键，也没有 `budget` 行。预算耗尽、探测被中止/超时，或无法在时限内检查某个 worktree 时，报告成为显式部分结果：`ok:false`、`degraded:true`、`budgetExceeded:true`、`truncated:true`、`degradedReason`、`budgetMs`、`elapsedMs` 与 `skippedChecks`；一条 warn 的 `budget` 检查行点名阶段、耗时与跳过的检查，部分的 `worktrees`、`worktree-links` 或 `worktrees-orphans` 行说明已检查多少个登记的 worktree，并明确该部分结果不是干净通过。视图在截止时间耗尽后停止启动新探测，并在下一个建议性阶段可能超预算之前返回。降级报告绝不会把健康状态变成通过，也不会隐藏它已经发现的真实失败。#347 基准报告会把部分 doctor 结果的这些显式标记分类为 `degraded` 与 `budgetExceeded`。

@@ -309,6 +309,17 @@ checkout 会按路径单独清理。该释放最多等待两秒：若 unwind 仍
 `roster` 不带 `agent` 时保留最新 N 行。`status` 不带 `agent` 时渲染的是面板，没有可截断的
 tail，因此该组合会以指出 `agent` 的 `invalid-argument` 拒绝，而不是被静默忽略。
 
+### 同步读快路径与有界 inspect 视图（#349）
+
+Tower 工具保持同步：#349 缩短读取路径，不把任何工具改成异步。六种 fixture 矩阵上的 before/after 实测表见[性能报告 #349](../../operations/perf-349.md)。
+
+- **仓库解析缓存（`adapters/repo-cache.js`）。** `resolveRepo` 只缓存成功的解析，并在每次命中时依据定义答案的文件系统事实重新校验：`.git` 条目/指针、`commondir` 与 `HEAD`（处于已附着分支）。切换/检出分支、仓库删除或重建、linked worktree 移动/移除以及任何不可读事实都会失配；错误路径绝不缓存失败。#240 的按调用 frame 记忆仍会合并同一调用内的重复解析。
+- **文件系统 Git 事实。** 分支末端、远程 ref 以及记录的 base/anchor 直接从共享 git 目录的 loose 或 packed refs 读取（`app/refFacts.js`），缺失或特殊 ref 回退到原来的 Git 命令。worktree 注册表（`git worktree list --porcelain`）与检出状态（`git status --porcelain=v1 -z`）按文件系统指纹缓存，指纹覆盖 HEAD、index、config、exclude 以及工作树的每个条目（`adapters/worktree-cache.js`、`adapters/worktree-change-cache.js`）：任何工作区编辑、暂存或已提交变更、增删、切分支或仓库配置编辑都会强制重新探测。不可变的提交范围事实（merge-base、name-status、numstat、log，以及不超过 512 KiB 的 patch）仅在范围两端都是完整小写提交 id 时缓存（`adapters/range-cache.js`）；`main..HEAD` 这类符号范围绝不缓存。worktree 归属校验（`adapters/worktreeOwnership.js`）对普通已附着 worktree 直接由 `.git` 条目、HEAD 与 `commondir` 证明，任何不匹配或特殊布局都保留原来的 Git 探测。
+- **单次快照与缓存校验（`adapters/stateFile.js`、`app/read.js`）。** 只读 `tower_inspect` 加载在 state 文件 stat 身份（mtime、ctime、size、inode）不变时复用一个已解析且通过 schema 与语义校验的快照；一次 state 写入、迁移/更新/损坏文档或任何错误都会立即丢弃它。变更型加载与 `persist:true` 始终重新解析并校验。派生查找（任务/review/finding 映射与按调用分支末端映射）都基于同一个快照计算，不会为每个子视图重新加载文档。
+- **有界活动尾部（`adapters/activity-tail.js`）。** `readActivityTail(file, limit)` 从文件末尾开始以 8 KiB 窗口先读 live 日志、再按从新到旧读取轮转段，一旦收集到 `limit` 条有效行就停止。结果仍按时间顺序并容忍损坏/截断行；读路径绝不为展示尾部而读取或解析整个活动日志。
+- **读路径不写任何东西。** status、roster、findings、diff、doctor、`tower_finding op:list`、`tower_batch action:status`、`tower_recover action:status`、`tower_resource action:status` 与 `tower_import op:"map" action:"status"` 不写 state、activity、board 或锁文件。读写混合工具传入 board 谓词（`host/tool-runtime.js`）：只有其变更操作才刷新 board。`preflight` 保持 #294 契约——完整求值只追加一条 `gate.aggregate` 活动记录，绝不写 state、board 或锁；partial 求值不写任何记录。
+- **有界的 diff 与 doctor。** `diff` 有 10000 ms 读取预算（`app/read.js`，`DIFF_BUDGET_MS`），`doctor` 有 10000 ms 读取预算（`host/doctor.js`、`host/inspect-budget.js`，`DOCTOR_BUDGET_MS`）。每个 Git 探测都收到 abort 信号与剩余时间；doctor 的 worktree 状态探测在一次注册表读取之后以最多 6 个并发重叠执行，`assertWorktree` 在该调用内复用这次注册表读取。正常输入保持 #349 之前的精确形状且不新增标记键；`maxBytes` 对 patch 的截断仍是普通的 `truncated:true`，不带降级标记。预算耗尽、Git 探测超时或 patch 超过 Git 适配器输出缓冲时，视图返回显式部分数据：`diff` 增加 `degraded:true`、`budgetExceeded:true`、`truncated:true`、`degradedReason`、`budgetMs`、`elapsedMs` 与 `hint`（范围读不到时 `files`/`commits`/`patch` 为空）；`doctor` 返回 `ok:false`、同样的显式 `degraded`/`budgetExceeded`/`truncated` 标记以及 `degradedReason`、`budgetMs`、`elapsedMs`、`skippedChecks`，增加一条 warn 的 `budget` 检查行，并为未检查的 `worktrees`、`worktree-links` 与 `worktrees-orphans` 给出部分 warn 行。忽略 abort 信号的探测仍受 raced deadline 约束。没有任何工具变成异步。
+
 ### 聚合门禁只报告，不阻塞（#294）
 
 一次完整的 `tower_inspect({ view: "preflight" })` 恰好写入一条 `gate.aggregate` 活动记录——`status:"partial"` 的求值不写，因为被截断的读取不是裁决——记录 mission、被判断的分支末端、比较的基线，以及该末端上已佐证（corroborated）的声明检查数量（`corroborated N/M declared checks`）。该记录复用 `checks-unverified` 警告相同的解析，只报告门禁看到的事实：它不是第二种意见，不改变任何 blocker，也不让 `tower_merge` 等待。

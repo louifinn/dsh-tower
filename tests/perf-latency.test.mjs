@@ -458,7 +458,10 @@ test('#240 the state memo fails closed: an uninitialized repository is never cac
     for (const attempt of [1, 2]) {
       await assert.rejects(tower.load(), (error) => error.code === 'not-initialized', `attempt ${attempt} reports not-initialized`)
     }
-    assert.equal(counts.stateLoads, 0, 'no parse happened, so there was nothing to cache')
+    // #349: the loader is the one place that probes the file (its readJson
+    // ENOENT is translated to not-initialized), so both failed attempts reach
+    // it; neither caches a document or a snapshot, and both keep failing.
+    assert.equal(counts.stateLoads, 2, 'each missing load reaches the loader and fails closed')
   } finally {
     removeTemp(root)
   }

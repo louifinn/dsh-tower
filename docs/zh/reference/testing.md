@@ -151,8 +151,9 @@ npm run test:stress -- --concurrency 8 # 施加更大压力
 工具延迟基准是延迟计划的开发者专用测量基准：它在六种确定性 fixture 形态上，用**真实的、已注册的 Tower handler**
 产出逐工具、逐视图的实测延迟分布。它在本地只能手动选择性运行：`npm run bench:tools` 不属于 `npm test`、`npm run check`、
 必需 CI 上下文或任何发布门禁。自 #348 起，独立的 CI `perf` 任务运行有界基准与双轨性能门禁，doctor 的 `perf-latency`
-行报告最新一次已记录运行（见[双轨性能门禁（#348）](#双轨性能门禁348)）；安静主机或定时精度基准上的精确 SLO 跟踪，
-以及 Phase-1 同步快路径（#349）仍属于后续工作。它的确定性单元测试（`tests/bench-tools.test.mjs`）会在离线套件中运行，
+行报告最新一次已记录运行（见[双轨性能门禁（#348）](#双轨性能门禁348)）；安静主机或定时精度基准上的精确 SLO 跟踪
+仍属于后续工作。#349 的 Phase-1 同步快路径已实现，并在本矩阵上完成实测——见[同步快路径实测（#349）](#同步快路径实测349)
+与[性能报告 #349](../../operations/perf-349.md)。它的确定性单元测试（`tests/bench-tools.test.mjs`）会在离线套件中运行，
 但其中**没有任何墙钟断言**。
 
 ### 运行方式
@@ -220,6 +221,9 @@ doctor 的“服务已挂载”检查需要该服务，而独立框架没有真�
 | `tower_resource` | `action:"status"` | 只读租约状态 |
 | `tower_batch` | `action:"status"` | 只读批次摘要 |
 | `tower_import` | `op:"map", action:"status"` | 只读旧任务映射列表 |
+| `tower_mission` | 单任务 `note` | #349：对 fixture `M1` 的真实 state 变更（state 锁、校验、原子 state 写入） |
+| `tower_send` | `to:"bench-worker-1"` | #349：向 inactive fixture worker 真实持久化消息（排队，不唤醒） |
+| `tower_inbox` | tower 读取（`limit:20`） | #349：tower 调用方的真实收件箱读取/确认路径 |
 
 当前提交注册的每个 `tower_inspect` 视图（`status`、`roster`、`diff`、`preflight`、`findings`、`doctor`）都有自己的
 实测行。`plan` 在当前提交**不是**注册的 `tower_inspect` 视图（`domain/vocabulary.js` 的 `INSPECT_VIEWS` 没有该
@@ -229,11 +233,12 @@ doctor 的“服务已挂载”检查需要该服务，而独立框架没有真�
 框架在一个已经 completed 的 fixture 任务上采样它（`until:"completed"`），因此它会立即返回，使框架保持有界；但运行的
 仍然是真实注册的、带计时的 `tower_wait` handler。
 
-其余每一个已注册的 Tower 工具都在报告的覆盖区段中有明确的 N/A 条目与原因：变更类工具（`tower_init`、`tower_plan`、
-`tower_mission`、`tower_review`、`tower_merge`、`tower_rebase`、`tower_teardown`、`tower_complete`、`tower_inbox`），
-外部进程或 Host 交互类工具（`tower_spawn`、`tower_send`、`tower_interrupt`、`tower_test`、`tower_verify`、
-`tower_reload`），以及 Host 入口的会话工具 `tower_mode`。运行器按实际注册的工具名与 `INSPECT_VIEWS` 计算覆盖；
-缺失行、缺失原因、重复归账或未注册的实测名称都会让框架失败（退出码 1）。
+其余每一个已注册的 Tower 工具都在报告的覆盖区段中有明确的 N/A 条目与原因：不属于实测热集合的变更类工具
+（`tower_init`、`tower_plan`、`tower_review`、`tower_merge`、`tower_rebase`、`tower_teardown`、`tower_complete`），
+外部进程或 Host 交互类工具（`tower_spawn`、`tower_interrupt`、`tower_test`、`tower_verify`、`tower_reload`），以及 Host 入口的
+会话工具 `tower_mode`。#349 把 `tower_mission`（单任务 `note`）、`tower_send`（向 inactive fixture worker 排队消息）与
+`tower_inbox`（tower 读取）从 N/A 移入实测行；每一行都驱动真实 handler 及其在 fixture 上的真实 state 锁/state 写入路径。
+运行器按实际注册的工具名与 `INSPECT_VIEWS` 计算覆盖；缺失行、缺失原因、重复归账或未注册的实测名称都会让框架失败（退出码 1）。
 
 ### 六种确定性 fixture
 
@@ -324,9 +329,9 @@ shim 从不制造或修改样本。
 （从 1 开始），取 `sorted[rank - 1]`。它离散、返回真正测量到的样本、不做插值；偶数个样本时 p50 是下中位数。
 零毫秒信封是真实测量，保留在计算中。绝不引入估算、平滑、镜像或丢弃样本。
 
-标记含义：`truncated` 是载荷被截断（diff 的 `truncated` 字段、`patchTruncated`、`testsTruncated`）；`degraded`
-是降级回退结果（status 的 `stateError`、显式 `degraded` 或部分 `observation`）；`budgetExceeded` 是结果在自身预算处
-返回（preflight 的 `status:"partial"` / `partial:true`，或显式 `budgetExceeded`）。只能在同一个 fixture 内比较各行：
+标记含义：`truncated` 是载荷被截断（diff 的 `truncated` 字段、`patchTruncated`、`testsTruncated`，或降级 diff/doctor 结果上的显式 `truncated`）；`degraded`
+是降级回退结果（status 的 `stateError`、有界 diff/doctor 结果的显式 `degraded` 或部分 `observation`）；`budgetExceeded` 是结果在自身预算处
+返回（preflight 的 `status:"partial"` / `partial:true`，或有界 diff/doctor 结果的显式 `budgetExceeded`）。只能在同一个 fixture 内比较各行：
 不同 fixture 的状态、worktree、diff 与 roster 大小是刻意不同的，而 `injected-slow-disk` 用来展示显式延迟的影响，
 不代表真实磁盘速度。Markdown 由同一个报告对象渲染，因此其中每个数字、标记计数、自检值与 N/A 原因都与 JSON 一致。
 

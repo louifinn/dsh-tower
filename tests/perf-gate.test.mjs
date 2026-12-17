@@ -503,7 +503,9 @@ test('committed baseline is in the #347 baseline format and matches the document
   assert.equal(parsed.measurement.repetitions, 5)
   assert.equal(parsed.measurement.warmup, 1)
   assert.deepEqual(parsed.measurement.fixtures, ['small', 'medium', 'large', 'many-worktree', 'large-diff', 'injected-slow-disk'])
-  assert.equal(parsed.rows.length, 72)
+  // #349 measured 15 call-SLO rows per fixture (the #347 12 plus tower_mission,
+  // tower_send and tower_inbox): 6 fixtures x 15 = 90 committed baseline rows.
+  assert.equal(parsed.rows.length, 90)
   const worst = Math.max(...parsed.rows.map((row) => row.stats.p99))
   assert.ok(worst > 0)
   assert.ok(worst <= DEFAULT_PERF.ciCoarseCeilingMs, `baseline worst p99 ${worst}ms stays under the default coarse ceiling`)
@@ -530,12 +532,12 @@ test('CLI: committed baseline round-trip passes; a breach fails with numbers; wa
   fs.writeFileSync(passPath, JSON.stringify(report))
   const pass = runGate(['--report', passPath, '--baseline', baselinePath])
   assert.equal(pass.status, 0, pass.stderr)
-  assert.match(pass.stdout, /^perf gate: PASS — 72 rows checked/m)
+  assert.match(pass.stdout, /^perf gate: PASS — 90 rows checked/m)
   const jsonPass = runGate(['--report', passPath, '--baseline', baselinePath, '--json'])
   assert.equal(jsonPass.status, 0, jsonPass.stderr)
   const parsedPass = JSON.parse(jsonPass.stdout)
   assert.equal(parsedPass.ok, true)
-  assert.equal(parsedPass.rowsChecked, 72)
+  assert.equal(parsedPass.rowsChecked, 90)
 
   // Breach the first row in both classes: measured 60000 ms against the
   // committed baseline p99, ceiling default 30000 and tolerance default 200%.
@@ -686,7 +688,7 @@ test('recording the latest report writes the standard per-state-directory file',
   assert.equal(target, path.join(stateDir, 'perf-latest.json'))
   const written = JSON.parse(fs.readFileSync(target, 'utf8'))
   assert.equal(written.schema, REPORT_SCHEMA)
-  assert.equal(written.rows.length, 72)
+  assert.equal(written.rows.length, 90)
   fs.writeFileSync(reportPath, '{"schema":"other","version":1}')
   assert.throws(() => recordLatestReport(reportPath, { stateDir }), /refusing to record/)
 })

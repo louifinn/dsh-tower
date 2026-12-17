@@ -168,9 +168,10 @@ deterministic fixture shapes. It is opt-in locally: `npm run bench:tools` is not
 `npm run check`, the required CI contexts or any release gate. Since #348 the separate CI `perf` job
 runs a bounded benchmark and the dual performance gate, and the doctor `perf-latency` row reports the
 latest recorded run (see [Dual performance gate (#348)](#dual-performance-gate-348)); precise SLO
-tracking on a quiet or scheduled bench and the Phase-1 sync fast path (#349) remain later work. Its
-deterministic unit tests (`tests/bench-tools.test.mjs`) do run in the offline suite; they contain no
-wall-clock assertions.
+tracking on a quiet or scheduled bench remains later work. #349's Phase-1 synchronous fast path is
+implemented and measured on this matrix — see [Sync fast path measurements (#349)](#sync-fast-path-measurements-349)
+and [performance report #349](../operations/perf-349.md). Its deterministic unit tests
+(`tests/bench-tools.test.mjs`) do run in the offline suite; they contain no wall-clock assertions.
 
 ### Run it
 
@@ -243,6 +244,9 @@ Measured call-SLO rows:
 | `tower_resource` | `action:"status"` | read-only lease status |
 | `tower_batch` | `action:"status"` | read-only batch summary |
 | `tower_import` | `op:"map", action:"status"` | read-only legacy mapping list |
+| `tower_mission` | single-mission `note` | #349: real state mutation on fixture `M1` (state lock, validation, atomic state write) |
+| `tower_send` | `to:"bench-worker-1"` | #349: real message persistence to the inactive fixture worker (queued, no wake) |
+| `tower_inbox` | tower read (`limit:20`) | #349: real inbox read/acknowledgement path for the tower caller |
 
 Every registered `tower_inspect` view at this commit (`status`, `roster`, `diff`, `preflight`, `findings`,
 `doctor`) has its own measured rows. `plan` is not a registered `tower_inspect` view at this commit
@@ -255,11 +259,14 @@ an already-completed fixture mission (`until:"completed"`), so it returns immedi
 bounded; the handler itself is still the real registered `tower_wait` with timing enabled.
 
 Every other registered tower tool has an explicit N/A entry with a reason in the report's coverage block:
-mutating tools (`tower_init`, `tower_plan`, `tower_mission`, `tower_review`, `tower_merge`, `tower_rebase`,
-`tower_teardown`, `tower_complete`, `tower_inbox`), external-process or Host-interaction tools (`tower_spawn`,
-`tower_send`, `tower_interrupt`, `tower_test`, `tower_verify`, `tower_reload`), and the Host-entry session
-tool `tower_mode`. The runner computes coverage against the registered tool names and `INSPECT_VIEWS`; a
-missing row, missing reason, duplicate accounting or unregistered measured name is a harness failure (exit 1).
+mutating tools outside the measured hot set (`tower_init`, `tower_plan`, `tower_review`, `tower_merge`,
+`tower_rebase`, `tower_teardown`, `tower_complete`), external-process or Host-interaction tools
+(`tower_spawn`, `tower_interrupt`, `tower_test`, `tower_verify`, `tower_reload`), and the Host-entry session
+tool `tower_mode`. #349 moved `tower_mission` (single-mission `note`), `tower_send` (message queued to the
+inactive fixture worker) and `tower_inbox` (tower read) from N/A into measured rows; each drives the real
+handler and its real state-lock/state-write path on the fixture. The runner computes coverage against the
+registered tool names and `INSPECT_VIEWS`; a missing row, missing reason, duplicate accounting or
+unregistered measured name is a harness failure (exit 1).
 
 ### The six deterministic fixtures
 
@@ -365,9 +372,10 @@ envelope is a real measurement and stays in the math. Estimates, smoothing, mirr
 never introduced.
 
 Flag meanings: `truncated` is a capped payload (the diff `truncated` field, `patchTruncated`,
-`testsTruncated`); `degraded` is a degraded fallback result (status `stateError`, explicit `degraded`, or a
-partial `observation`); `budgetExceeded` is a result answered at its own budget (`status:"partial"` /
-`partial:true` on preflight, or explicit `budgetExceeded`). Read rows only against the same fixture: the
+`testsTruncated`, or an explicit `truncated` on a degraded diff/doctor result); `degraded` is a degraded
+fallback result (status `stateError`, explicit `degraded` from a bounded diff/doctor result, or a partial
+`observation`); `budgetExceeded` is a result answered at its own budget (`status:"partial"` /
+`partial:true` on preflight, or explicit `budgetExceeded` on a bounded diff/doctor result). Read rows only against the same fixture: the
 fixtures deliberately differ in state, worktree, diff and roster sizes, and `injected-slow-disk` exists to
 show the explicit delay's effect rather than real disk speed. Markdown is rendered from the same report
 object, so every number, flag count, self-check value and N/A reason in it matches the JSON.
