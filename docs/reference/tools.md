@@ -25,7 +25,7 @@ sessions, `tower_review` by reviewer role sessions, and `tower_verify` (#202, #2
 owning worker and its assigned reviewer (#163 Phase 5). Calling one from a tower session anyway fails
 with an actionable `not-authorized` hint naming the role entry (`tower_spawn({role:"worker"})` or
 `tower_spawn({role:"reviewer"})`) instead of an unknown-tool error. The measured profile surfaces are
-tower 15 tools / 31,244 B of input schema, worker 7 / 23,671 B, and reviewer 6 / 11,562 B;
+tower 15 tools / 31,540 B of input schema, worker 7 / 23,671 B, and reviewer 6 / 11,562 B;
 `docs/reference/surface-budget.md` records the baseline and every change.
 
 ## Per-agent exposure masks (0.3.x, ADR 0016)
@@ -349,7 +349,7 @@ only for `task_done`/`task_drop`/`task_start`/`task_stop`/`blocker`/`note` and o
 | `tower_interrupt` | `to?` (roster name), `agentId?`, `reason?` | Interrupt one running roster agent via `subagents.interrupt` and record `state:"interrupted"` — but only from evidence. A catalog read decides liveness first (#287): `live` keeps the pre-#287 behaviour; `quiet` delivers the stop but records only `turnInterruptedAt`/`turnInterruptReason` and a `turn interrupted (unconfirmed): …` activity, never the terminal `interrupted` state and never an attempt close, and the receipt is `{ok:true, interrupted:false, requested:true, reason, details:{liveness}, note}` saying the stop could not be confirmed; `gone` retires the row instead of leaving it `active`: the verdict is written through the adopt path's own retirement writer (`tower.markRetired`, one state write), and the receipt is `{ok:true, interrupted:false, retired:true, entry, reason, details:{liveness, retired}, nextAction}`; a row that is already terminal is reported with `retired:false` and is not rewritten. A catalog read that times out is weak evidence, so it takes the `quiet` path rather than refusing. Only `unknown` refuses with `invalid-argument`, `details.liveness` and a remedy, writing no state. Before the first wait the call appends exactly one `interrupt.requested` activity row (target, reason, actor) without the state lock; that row is evidence, not a latch, and the stop's landing is recorded by the normal interrupt/adopt rows. The whole path is bounded: the declared budget for `tower_interrupt` (120000 ms) minus a 15000 ms cushion is one absolute deadline shared by the roster read, the catalog read, the stop and the state write, and an expiry returns `{ok:false, interrupted:false, pending:true, requested, reason, details:{budgetMs, declaredBudgetMs, waitedMs, phase}, nextAction}` — never a bare Host timeout. `requested:true` means the stop was already delivered and only its state write did not finish; `nextAction` says to retry or let the next `tower_spawn`/reconcile retire the row. A weak read never becomes the `interrupted` state; `tower_send({interrupt:true})` remains the turn-only stop. |
 | `tower_finding` | `op?` (`report` / `list` default / `update`), `id?`, `status?`, `note?`, `fixCommit?`, `resolvedBy?`, filters (`type?`, `severity?`, `missionId?`, `resolvedBy?`, `open?`, `limit?`), `title?`, `summary?`, `details?`, `suggested_fix?`, `location?` | One finding lifecycle (#163 Phase 4; provenance and fix links #343). `report` needs `type` (bug/improve/vuln/idea), `title`, `summary`, `details`, `suggested_fix`; finds start as `open`. Provenance records the reporting actor: `by` and `reportedByRole` (plus the historical `reportedBy`), and `missionId` defaults to the calling mission when one owns the call; an explicit known `missionId` overrides. `list` reads one by `id` or filters by `status` (`open`/`triaged`/`fixed`/`wontfix`/`all`), `type`, `severity`, `missionId` (the mission a finding concerns) and `resolvedBy` (the mission that fixed it); list rows carry the audit fields. `update` needs `id` plus `status`, `note`, `fixCommit` and/or `resolvedBy`; statuses `open → triaged → fixed`/`wontfix`, reopen allowed. Marking `fixed` stamps `fixedAt` and `closedAt`, and an explicit link may be given with it: `fixCommit` is 7-40 hex characters (stored lowercase) and `resolvedBy` must name a known mission (`mission-not-found` otherwise). `fixCommit`/`resolvedBy` may also backfill an already-fixed finding without a status edge, but are refused on a finding that is not fixed; reopening clears `closedAt`, `fixedAt`, `fixCommit` and `resolvedBy`. Only the tower or a worker may mutate; a reviewer can list/read. See [Finding closure at merge](#finding-closure-at-merge-343). |
 | `tower_review` | `missionId` (alias `id`), `status` (`clean`/`p1-Nitems`/`p2-Nitems`), `merge` (`merge`/`fix-then-merge`/`hold`), `findings`, `decision`, `checks?`, `notes?` (≤10, each ≤400 characters), `breakGlassReason?`, `request?` (`{scope, reason, allowMissingScope?}`) | Reviewer verdict bound to the current tip. `findings` is an array of structured finding objects — `severity` (`p1`/`p2`/`p3`), optional `id`, `file`/`line`, `requirement`, optional `status` (`open`/`fixed`/`wontfix`) and `note` — and `checks` is an array of non-empty strings. Tower assigns `F<mission>-<n>` ids: a new finding omits `id` and starts `open`, a later round must carry every still-open id and close it with `fixed` (or `wontfix` plus a note), and a clean verdict requires every finding closed. Prose findings are refused with the shape example; the #314 refusal is superseded by the structured array (#282). Reviewer must be the assigned reviewer (or tower break-glass). Optional `request` records one pending widen request on the mission in the same revision as the verdict: shape and tracked-path validation run before the write, the verdict still lands, and the request is approved or declined by the tower with `resolveWiden`. Not registered when `review.mode:off`; a repository-level `off` refuses the submission with `[tower:review-disabled]`. A later route may record a verdict for the same reviewed tip while the mission is active: it appends to that round (`appended:true`) without changing the status; a verdict for a moved tip is rejected with an explanation. Inside one round the newest recorded verdict (highest `seq`) is the one the merge gate, landed-merge detection, status and briefing evaluate: a later clean verdict supersedes an earlier non-clean verdict of the same round. `notes` is the non-blocking channel: a list of short observations recorded on the review row, never part of `findings`, never a status, never a blocker — it does not change the verdict, the mission status or `ok`, and preflight only counts them in an advisory `review-notes-open` warning — a `clean` + `merge` verdict may carry notes and still merges. See [Blocking finding, review note, filed finding](#blocking-finding-review-note-filed-finding). |
-| `tower_merge` | `missionId` (alias `id`), `timeoutMs?` (alias `timeout_ms`), `full?` | Merge after a green gate. Records already-landed merges (`reconciled`), recovers a failed call whose commit exists (`recoveredFromFailure`), and separates `merge-hook-failed` from `merge-conflict`. The default reply is the commit facts (`mergedCommit`, `baseTip`, `branchTip`, `parents`, …); `full:true` adds the mission summary and the recorded `merged` stamp. When the mission's completion report declared `resolves`, the same state write that records the merged mission marks each still-open declared finding `fixed` with `fixCommit` (the merged commit), `resolvedBy` (this mission) and `fixedAt`/`closedAt`; the reply carries `resolvedFindings: {missionId, mergedCommit, declared, closed:[{id,status,resolvedBy,fixCommit,fixedAt}], alreadyClosed:[{id,status}], unknown?}`. Already-closed findings are reported and keep their evidence; they never fail the merge. A refused or failed merge closes nothing; a declared mission that never merges leaves its findings open. The `record` path and reconciled already-landed merges close them the same way. See [Finding closure at merge](#finding-closure-at-merge-343). |
+| `tower_merge` | `missionId` (alias `id`), `timeoutMs?` (alias `timeout_ms`), `record?`, `full?`, `async?` | Merge after a green gate. `async:true` (default `false`) returns an accepted, deduplicated-able job handle with no `ok` flag and runs this same pipeline as a durable background job — see [Durable jobs](#durable-jobs-259-adr-0013). Records already-landed merges (`reconciled`), recovers a failed call whose commit exists (`recoveredFromFailure`), and separates `merge-hook-failed` from `merge-conflict`. The default reply is the commit facts (`mergedCommit`, `baseTip`, `branchTip`, `parents`, …); `full:true` adds the mission summary and the recorded `merged` stamp. When the mission's completion report declared `resolves`, the same state write that records the merged mission marks each still-open declared finding `fixed` with `fixCommit` (the merged commit), `resolvedBy` (this mission) and `fixedAt`/`closedAt`; the reply carries `resolvedFindings: {missionId, mergedCommit, declared, closed:[{id,status,resolvedBy,fixCommit,fixedAt}], alreadyClosed:[{id,status}], unknown?}`. Already-closed findings are reported and keep their evidence; they never fail the merge. A refused or failed merge closes nothing; a declared mission that never merges leaves its findings open. The `record` path and reconciled already-landed merges close them the same way. See [Finding closure at merge](#finding-closure-at-merge-343). |
 | `tower_rebase` | `missionId` (alias `id`), `externalTip?`, `adoptTip?`, `continue?`, `abort?` | Rebase the branch onto the base in its worktree. The decision is judged from the branch's real `HEAD`, never from a recorded tip: every reply that judges the branch tip carries `recordedTip`, `recordedBase`, `actualTip`, `actualMergeBase` and `baseTip`, and a recorded tip this call cannot trust — one that diverged from the real tip, or one the real tip no longer descends from — is reported as `status:"externalTip"` with `externalTip:true` and a `hint` naming `adoptTip` — that case is never `alreadyUpToDate`. A record that is a proper ancestor of the real tip (the branch merely advanced under it) does not need a rebase of the record itself: when the base is not yet contained the call rebases the branch onto it as usual, and when the base is already contained it answers `externalTip` with `needsRebase:false` — never `alreadyUpToDate`, because the tip is no longer the reviewed commit. `externalTip:true` is the read-only form of the same comparison (`externalTip:false` when the record matches; it never rebases). `adoptTip:true` re-records the real tip in one state write (`mission.rebase = {at, oldTip: recordedTip ?? actualTip, newTip: actualTip, baseTip}`), clears a `rebase-conflict` blocker and returns `status:"adopted"`; the next call then compares the real values. A conflict still aborts the git rebase (the worktree stays clean), blocks the mission and records `mission.rebase = {at, oldTip, newTip: null, baseTip, conflict: {paths, base, ours, theirs}}`; the same facts ride the result's `conflict` and `blockers[0].details`, with the three shas read from the unmerged index (`null` when a stage does not exist, e.g. an add/add conflict has no stage 1). `continue:true` finishes that conflict — `git rebase --continue` with the editor suppressed when a rebase is in progress, or the branch the operator already finished by hand — and returns `status:"continued"`; because the replay stopped on a conflict, the resolved tip changed code after the review, so the record carries `conflictResolved:true`, `reviewWaived` is `false` and the stale-tip gate still demands a new review — only a conflict-free rebase waives re-review. A further conflict re-reports the facts and keeps the mission blocked. `abort:true` runs `git rebase --abort`, restores the pre-rebase tip, drops the conflict facts and the blocker while keeping the record with `newTip: null`, and returns `status:"aborted"`. The four flags are mutually exclusive (`invalid-argument`); the call refuses while the worker runs or the worktree is dirty (`continue`/`abort` are the exception, because a conflict leaves the worktree dirty by definition). Already-contained branches return `alreadyMerged` untouched, and `alreadyUpToDate` is answered only when the real tip contains the base and either no tip was recorded or the record names the real tip. |
 | `tower_teardown` | `force?`, `exclude?`, `orphans?`, `dry_run?` (alias `dryRun`), `full?` | Remove eligible merged/abandoned worktrees and branches; running agents are always kept. Liveness is decided only from the evidence the call actually has and follows the #242 fail-closed rule (#287): a row whose verdict is `live`, `quiet` or `unknown` keeps its worktree and the decision reason names the verdict; only `gone` is removed. When the subagent catalog cannot be read (it throws, or answers with no rows), a roster row still in a live state (`reserved`/`active`) is `quiet`/`unknown` and keeps its worktree, and the decision reason names the catalog failure; an authoritative read that reports the row `inactive`/`missing` or does not list it is `gone` and allows removal. The landed check resolves the recorded base through `refs/heads/<base>`, then the recorded `baseCommit` anchor, then `baseTag`, then `refs/remotes/origin/<base>`: a deleted base name whose recorded anchor survives still reports a completed mission as `record it first` instead of treating the branch as missing, and only a wholly unresolvable base raises `git-failed`. Each removal retries a transient lock (EPERM/EBUSY/EACCES) up to three times and its decision carries `attempts`; a permanent failure keeps the mission record and reports the final error. The candidates are independent, so removals run through a bounded four-lane pool (the named `TEARDOWN_CONCURRENCY` constant, never an unbounded `Promise.all`): a candidate that fails keeps only itself, and the decisions stay in mission order. Every successful removal is recorded in one state commit under a single short state lock whose revision is revalidated before the write, so N removals write `state.json` once; if the revision moved mid-batch, the call fails closed with `[tower:stale-base]` and a rerun records the already-removed checkouts. The final pass applies the `archive` policy while the `tower-archive` component row is mounted: terminal missions whose worktree is gone are moved to `<git-common-dir>/dsh-tower/archive/` once `archive.afterDays`/`archive.maxMissions` says so, and `archived` lists their ids. `dry_run` writes nothing and returns `archivePreview` (`{missions: [{missionId, reason}], year}`) computed from the same policy inputs on the state after the worktree removals and detached-sandbox cleanups the run plans, so a real run with the same inputs and successful cleanups archives exactly those ids. `orphans: true` opts into a sweep of git worktrees under the configured root that no mission, sandbox or review record references (#185): every git registration gets one decision, only clean checkouts are removed (a dirty one is kept, a registration whose directory is gone is pruned), and the main checkout, every state-referenced path and every path outside the root are always kept. The report is `orphanWorktrees: {root, decisions, removed, pruned, leftovers, leftoversRemoved, leftoversReleased}`, and a dry run previews it without removing or pruning anything. A call without `orphans` never looks at these checkouts. A recorded `node_modules` junction (`spawn.nodeModules:"link"`) is unlinked before the git removal and its target is never touched; an unrecorded link or junction at the worktree top level keeps the checkout with a `keep` decision and a `links` reason (teardown never follows or deletes a link it did not create). After a removal, leftover top-level entries are settled without recursion: the recorded link is unlinked, unrecorded links and files are kept, and only proved-empty directories are removed; the decision lists each outcome as `residuals`, and a removed recorded link as `nodeModulesLink`. The same sweep also removes the leftover review-checkout shells git no longer registers: a directory directly under the root is removable only when it is empty, or when every one of its entries is a link whose canonical target lies inside the repository or the worktree root — the shape `spawn.nodeModules:"link"` leaves behind. Such a link is unlinked, never followed, and its target is untouched; any other entry (a real file, a directory, or a link pointing anywhere else) keeps the shell, and the reason names it. `leftoversReleased` counts the recorded worktree paths that a `worktreeRemovedAt` stamp released to the sweep, so an empty `leftovers` list is never ambiguous. `exclude` ids that match no mission or roster row are listed in `unmatchedExclude` with a `keep` decision whose reason is `exclude did not match any mission`. Nothing is deleted; `archive.afterDays:0` archives a just-torn-down mission immediately. The default reply is `{ok, dryRun, removed, counts, decisions}`: decisions are one-liners `{missionId, action, reason, branch?, repaired?}` and the `orphanWorktrees` summary has one-liners plus counts, never checkout paths. `full:true` returns the decision objects verbatim (checkout paths, `attempts`, `residuals`, linked targets). |
 | `tower_mode` | `active?` (`true`/`false`/`"takeover"`), `reason?`, `authorization?` | Without `active`: report mode, last change, paused goal, any Agent Team left on entry (`releasedTeam`: role, members, suspended), denied tools, store path, plugin version, HMR availability, workspace-lock holder, and the Ralph stance (`ralph: {policy, runs, rounds, liveRounds, detail}`) the entry policy acts on. With `active`: `true` enters, `false` leaves, `"takeover"` transfers repository ownership from an inactive owner after explicit user approval. Writes require a non-empty `reason` and `mode.allowAgentControl:true`; `takeover` also requires `authorization`, the audit reference recorded on the activity entry. Entering with a live Ralph loop either releases it (default `stop`, reported as `ralphReleased`) or fails with `[tower:invalid-transition]` under `mode.ralphPolicy:"refuse"`. |
@@ -923,6 +923,124 @@ missionId:"M7"})` projects the last three turns in the mission detail; it stays
 read-only. The audit it answers is same-agent rework: the newest `completed`
 turn names the commit the turn ended on and the wake message that prompted a
 resumed turn, while completion and review keep binding to commits.
+
+## Durable jobs (#259, ADR 0013)
+
+`tower_merge` accepts an optional boolean `async` (default `false`). Absent or
+`false`, the handler runs the existing synchronous path and returns exactly
+today's result bytes, including the `record` and already-landed reconciliation
+paths. `true` keeps the same tower-only authorization and validates `timeoutMs`
+and `record` before anything else; a non-boolean `async` is `invalid-argument`.
+Pre-acceptance errors are the existing ones (an unknown mission returns the
+existing `mission-missing` blocker shape; a branchless shape throws
+`invalid-transition`; a mission without a worktree returns the existing
+`branch-missing` blocker). No row exists for any of them, and the synchronous
+path's `exec.signal` cancellation is unchanged.
+
+When accepted, the reply is the union's second branch — no `ok` flag:
+
+```json
+{"accepted":true,"job":{"id":"job-1","kind":"merge","status":"running","missionId":"M1","requestedAt":1760000000000},"deduplicated":true,"nextAction":"job-1 (merge M1) is running; …"}
+```
+
+The mint and the background start are separate: one short state lock writes the
+row, then the task runs in a fresh, signal-free async-local frame with its own
+Tower instance (never the call-scoped Tower, state cache or turn signal). It
+reuses the one merge pipeline (`observeActivity` → gate → recorded
+`mergeIntent` → `gitMutex` → merge → mission record) and its own
+`merge.timeoutMs` window, so the accepted call returns promptly. Per owner
+decision 2 the `merge` job survives the submitting turn interrupt; disposal/HMR
+aborts its own controller and suppresses old settlement, so only `unknown`
+reconciliation remains for rows that did not finish.
+
+**Ledger.** `state.json` gains optional root `jobs` and `jobSeq` at schema
+version 5 — no migration, legacy documents stay valid. A row is
+`{id:"job-<n>", kind, status, missionId, agentId, agentName, inputDigest,
+requestedAt, startedAt, settledAt, host:{pid,boot}, result, error, noticeId,
+notifiedAt}`. `kind` is one of `merge|verify|test|complete` (this increment
+emits only `merge`); `status` is `running` or a terminal
+`completed|failed|cancelled|unknown`. `inputDigest` is sha256 over canonical
+JSON of the substantive input with `async`, `repoRoot`, `full` and `signal`
+excluded. `jobSeq` is monotonic; `job-<n>` is never reused. Newest 100
+terminal/unknown rows are retained per repository; `running` is never pruned.
+Result (`{ok, summary, runIds?, data?}`) and error
+(`{code, message, details?}`) summaries are capped at 8 KiB with a
+deterministic `… [truncated]` marker; evidence remains in the merge record and
+mission records, never copied here.
+
+**Acceptance key and single-flight.** `(kind, missionId, inputDigest)` is the
+idempotence key. The same key while a row is `running` returns that job with
+`deduplicated:true` and starts nothing; a settled matching row never blocks a
+fresh call, which mints the next id. At most one `merge` job per repository may
+be active (and, for the later repository-code kinds, at most one
+`verify|test|complete` per mission). A different async key while a job is
+active, or any synchronous `tower_merge` while a merge job is active, is
+refused with the catalogued `job-active` error naming the holder in its message
+and `details.holder`; jobs are not queued.
+
+**Settlement and notice.** One state-lock transaction is first-wins: only
+`running` can enter one terminal status, the bounded `result` or `error` is
+written, and one message from the synthetic sender `tower-jobs` is appended to
+the captured submitting owner (`tower` for the root session, or the roster
+address) through the existing message store. Its id is stored as `noticeId`;
+`notifiedAt` stays `null` in this increment because no wake is sent yet (#262
+adds delivery, one attempt on `completed`/`failed`). A late or duplicate
+settlement cannot overwrite a terminal row or append a second notice, and a
+notice-store failure leaves the terminal row persisted with `noticeId:null`.
+The notice is the durable signal visible to `tower_inbox`; it reuses the
+existing inbox counts and acknowledgement rules. A background failure (for
+example a gate `stale-base` blocker, a failed merge/hook, or a thrown
+catalogued error) settles `failed` with `result:null`, the underlying code in
+`error.code` and its message; it is not a tool error.
+
+**Crash reconciliation.** A `running` row is trusted only when its `host.pid`
+is alive and its `host.boot` equals the current plugin instance's boot id. The
+exact point is an **authorized, non-cancelled mutating tool call**: `define()`
+invokes the runtime's `reconcileAuthorizedMutation` only after authorization,
+the role check, the workspace lock and inside the handler frame, and only when
+an explicit read-only predicate does not classify the call as a pure read.
+Generic `openTower(repoRoot)` stays pure and never reconciles: authorization
+pre-opens, denied calls, already-cancelled calls (including their cancellation
+recording) and every read-only call never reconcile and leave state bytes,
+revision, messages, job rows, notices and locks untouched even when stale
+`running` rows exist. Denied calls leave activity untouched. Pure reads never
+reconcile and write no reconciliation or `type:"job"` activity; ordinary pure
+reads (`tower_inspect` non-preflight views, `tower_wait`, list/status modes,
+import status) leave activity untouched. The one documented exception is
+`tower_inspect` view `preflight`: a complete evaluation still appends its single
+`gate.aggregate` activity row (none on partial), and never state, board or
+locks. An already-cancelled call's existing #285 cancellation recorder may
+still append its one sanctioned `type:"cancelled"` activity row, but no
+reconciliation or `type:"job"` activity comes from it.
+Pure reads are `tower_inspect` (all views; only a complete `preflight` appends
+its documented `gate.aggregate` activity row), `tower_wait`, and the read-only
+modes of mixed tools: `tower_finding` default/`list`, `tower_batch`
+`status`, `tower_resource` `status`, `tower_recover` `status`, `tower_import`
+`op:"map"` `action:"status"`, plus the preview/inspection modes `tower_plan`
+`dry_run:true`, `tower_teardown` `dry_run:true`, and `tower_rebase`
+`externalTip:true` (those three also do not refresh the derived board).
+`tower_inbox` writes read receipts, so it is mutating; every tool without an
+explicit `readOnly` classification defaults to mutating so a new tool
+reconciles.
+
+The first authorized mutation in a plugin instance rewrites untrusted running
+rows of that repository to `unknown` once, under the state lock, using a
+non-memoized Tower (`stateMemo:false`, fresh parse; a memoized read snapshot is
+never passed in or replaced by a fresh instance). That writes the terminal
+rows, appends one `tower-jobs` notice per row and no wake, and caches the no-op
+for later mutations of this boot. A new DSH process or an in-process HMR
+reload (same pid, different boot) reconciles at its first authorized mutation
+the same way; until then reads truthfully show the raw persisted `running`
+rows. Concurrent authorized mutations serialize on the lock; a second reconcile
+sees terminal rows and writes nothing. A failed reconciliation is not cached
+and retries on a later authorized mutation; because it never mutates the
+read-cache snapshot, a following `tower_inspect` sees only persisted state.
+Live pid plus the current boot is left `running`. This is record-only
+durability: nothing resumes after DSH quit; a new call re-runs the work.
+Accepted and settled transitions also append free-form `type:"job"` activity
+lines (the row is the source of truth). There is no job read surface in this
+increment: `tower_inspect` and `tower_wait` contracts are unchanged and
+operators read the ledger in state or the notice in the inbox.
 
 ## Liveness: live, quiet, gone, unknown
 

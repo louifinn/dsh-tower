@@ -21,6 +21,7 @@ import { isConfigResolutionError } from './authorization.js'
 import { reviewUnavailable } from '../domain/integration/review.js'
 import { runDoctor } from './doctor.js'
 import { createHmrBridge } from './hmr.js'
+import { createJobRuntime } from './job-runtime.js'
 import { requestHumanAcceptance } from './acceptance.js'
 import { assertRuntimePreconditions } from './presets.js'
 import { readStateLock } from '../adapters/store.js'
@@ -392,6 +393,13 @@ export async function watchdogPass(ctx, options = {}) {
 export function registerCoreTowerTools(ctx, options = {}) {
   runtimeState.workspaceHook = options.workspace ?? null
   runtimeState.hmrBridge = options.hmrBridge ?? null
+  // #259 (ADR 0013): one durable-job runtime per plugin instance. Its boot id
+  // is minted here; define() calls jobs.reconcileAuthorizedMutation only for
+  // authorized, non-cancelled mutating calls (inside the handler frame), never
+  // for pure reads or pre-authorization opens. ctx.effect disposes it on
+  // plugin teardown/HMR.
+  const jobs = createJobRuntime(ctx, options.jobs ?? {})
+  Object.assign(runtimeState, { jobsRuntime: jobs })
   // #121/#122: capability tools are part of this build even while their
   // component row is off. A row's entry point only runs when the row is on, so
   // record the declared capability names here — before any row gates
@@ -506,7 +514,7 @@ export function registerCoreTowerTools(ctx, options = {}) {
   recordToolRegistration('tower_review')
   if (!reviewUnavailable(runtimeConfig())) registerReviewTool(ctx, { openTower, define, actorFor })
 
-  registerMergeTool(ctx, { openTower, define, actorFor, requireTowerActor, observeActivity })
+  registerMergeTool(ctx, { openTower, define, actorFor, requireTowerActor, observeActivity, jobs })
 
   registerRebaseTool(ctx, { openTower, define, actorFor, requireTowerActor, observeActivity })
 

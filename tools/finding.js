@@ -29,6 +29,8 @@ export function registerFindingTool(ctx, deps) {
     aliases: { missionId: ['mission_id'], fixCommit: ['fix_commit'], resolvedBy: ['resolved_by'] },
     // #349: only report/update mutate; list/read must not rewrite the board.
     board: (args) => (args.op ?? inferOp(args)) !== FINDING_OP.list,
+    // #259/F297-1: default/list/read is pure; report and update still reconcile.
+    readOnly: (args) => (args.op ?? inferOp(args)) === FINDING_OP.list,
     output: output(SCHEMAS.findingOps),
     validateArgs(args) {
       const op = args.op ?? inferOp(args)

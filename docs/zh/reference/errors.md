@@ -3,7 +3,7 @@
 [English](../../reference/errors.md) | **简体中文**
 
 工具失败是抛出的错误，不是 `{ok:false}` 结果（门禁结果是例外：见 [blockers.md](blockers.md)）。
-每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 46 个工具错误码。
+每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 47 个工具错误码。
 
 ```
 [tower:mission-not-found] unknown mission "M9"
@@ -59,6 +59,7 @@
 | `legacy-invalid` | 旧版快照或映射无效。 | 未知 schema、源路径位于 Tower state 目录内、映射重写 |
 | `state-io-failed` | 宿主文件系统拒绝读写 Tower 文档（state、activity、锁记录、合并记录或模式存储）；磁盘上原有文档保持不变。 | 写 `state.json`、activity 日志、锁记录、合并记录或模式存储时遇到 ENOSPC/EMFILE/ENFILE/EIO |
 | `cancelled` | 调用在完成前被 Host 取消；它在所述 phase 停下，`details` 报告 phase、工具以及已经写入的内容。被取消的合并只在合并子进程被杀时报告 `details.mergeLanded`。 | Host 在阻塞阶段（catalog 读取、spawn 队列、state/git 锁、discovery、verify、wait）中止调用信号，或在 git 子进程（merge 或其 pre-merge hook）运行时中止 |
+| `job-active` | 另一个持久后台任务已占用该仓库或该 mission 的单飞槽位，本次调用被拒绝而不是排队。 | 同一仓库已有不同的 merge 任务运行时调用 `tower_merge({async:true})`；有 merge 任务活动时同步调用 `tower_merge`；同一 mission 有冲突的 verify/test/complete 任务 |
 | `tool-internal` | 意外失败。 | bug；阅读消息与 activity 日志 |
 
 ## 为什么抛出？

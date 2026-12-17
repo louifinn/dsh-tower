@@ -379,6 +379,32 @@ const SCHEMAS = {
     },
     ['ok'],
   ),
+  // #259 (ADR 0013): the accepted branch of a tower_merge async call. It has no
+  // `ok` flag; the running job's outcome arrives as a durable inbox notice.
+  mergeAccepted: {
+    ...S.obj(
+      {
+        accepted: { type: 'boolean', const: true },
+        job: {
+          ...S.obj(
+            {
+              id: S.str,
+              kind: { type: 'string', enum: ['merge', 'verify', 'test', 'complete'] },
+              status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'unknown'] },
+              missionId: S.str,
+              requestedAt: S.int,
+            },
+            ['id', 'kind', 'status', 'missionId', 'requestedAt'],
+          ),
+          additionalProperties: false,
+        },
+        deduplicated: S.bool,
+        nextAction: S.str,
+      },
+      ['accepted', 'job', 'nextAction'],
+    ),
+    additionalProperties: false,
+  },
   rebase: S.obj(
     {
       ok: S.bool,
@@ -629,6 +655,15 @@ for (const [name, schema] of Object.entries(SCHEMAS)) {
   if (name !== 'inbox') schema.properties.inbox = inboxNoteSchema
 }
 
+// #259: tower_merge's declared output is the exact-one union of today's
+// synchronous schema and the accepted-job handle. The sync branch's bytes do
+// not move; the accepted branch has no `ok` member. Built after the timing and
+// inbox loops so both branches already declare the shared optional envelopes.
+const mergeOutputSchema = {
+  type: 'object',
+  oneOf: [SCHEMAS.merge, SCHEMAS.mergeAccepted],
+}
+
 /**
  * @param {any} _args
  * @param {any} value
@@ -642,4 +677,4 @@ function output(schema) {
   return { schema, render: renderValue }
 }
 
-export { S, SCHEMAS, output, timingEnvelopeSchema, inboxNoteSchema }
+export { S, SCHEMAS, output, timingEnvelopeSchema, inboxNoteSchema, mergeOutputSchema }

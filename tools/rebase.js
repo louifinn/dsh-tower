@@ -36,7 +36,9 @@ export function registerRebaseTool(ctx, deps) {
     parameters: RebaseInput,
     aliases: {"missionId":["id"]},
     requiresMissionId: true,
-    board: true,
+    // #259/F297-1: externalTip is explicitly a read-only inspection; it never reconciles or rewrites the board.
+    board: (args) => args.externalTip !== true,
+    readOnly: (args) => args.externalTip === true,
     output: output(SCHEMAS.rebase),
     validateArgs(args) {
       const modes = REBASE_MODES.filter((flag) => args[flag] === true)

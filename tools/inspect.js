@@ -89,6 +89,8 @@ export function registerInspectTool(ctx, deps) {
       maxBytes: ['max_bytes'],
       sinceRevision: ['since_revision'],
     },
+    // #259/F297-1: every inspect view is a pure read and must never reconcile jobs or write state.
+    readOnly: true,
     output: output(SCHEMAS.inspect),
     validateArgs(args) {
       if (!INSPECT_VIEWS.includes(args.view)) {
