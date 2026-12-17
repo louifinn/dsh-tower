@@ -114,6 +114,7 @@ docs/guide/quickstart.md
 docs/guide/release.md
 docs/guide/scenarios-and-philosophy.md
 docs/operations/incident.md
+docs/operations/jobs-2.13.0-evidence.md
 docs/operations/perf-349.md
 docs/operations/runbook.md
 docs/operations/security.md
