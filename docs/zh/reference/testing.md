@@ -151,8 +151,10 @@ npm run test:stress -- --concurrency 8 # 施加更大压力
 工具延迟基准是延迟计划的开发者专用测量基准：它在六种确定性 fixture 形态上，用**真实的、已注册的 Tower handler**
 产出逐工具、逐视图的实测延迟分布。它在本地只能手动选择性运行：`npm run bench:tools` 不属于 `npm test`、`npm run check`、
 必需 CI 上下文或任何发布门禁。自 #348 起，独立的 CI `perf` 任务运行有界基准与双轨性能门禁，doctor 的 `perf-latency`
-行报告最新一次已记录运行（见[双轨性能门禁（#348）](#双轨性能门禁348)）；安静主机或定时精度基准上的精确 SLO 跟踪，
-以及 Phase-1 同步快路径（#349）仍属于后续工作。它的确定性单元测试（`tests/bench-tools.test.mjs`）会在离线套件中运行，
+行报告最新一次已记录运行（见[双轨性能门禁（#348）](#双轨性能门禁348)）。已提交的门禁基线是在共享 Windows
+主机上测得，而不是在安静实验室中测得，因此门禁策略与其实际运行环境一致；#347 框架是产出报告的测量预言机。
+噪声受控或定时精度基准上的精确 SLO 跟踪仍属于后续工作，且不是已提交基线。#349 的 Phase-1 同步快路径已实现，并在本矩阵上完成实测——见[同步快路径实测（#349）](#同步快路径实测349)
+与[性能报告 #349](../../operations/perf-349.md)。它的确定性单元测试（`tests/bench-tools.test.mjs`）会在离线套件中运行，
 但其中**没有任何墙钟断言**。
 
 ### 运行方式
@@ -220,6 +222,9 @@ doctor 的“服务已挂载”检查需要该服务，而独立框架没有真�
 | `tower_resource` | `action:"status"` | 只读租约状态 |
 | `tower_batch` | `action:"status"` | 只读批次摘要 |
 | `tower_import` | `op:"map", action:"status"` | 只读旧任务映射列表 |
+| `tower_mission` | 单任务 `note` | #349：对 fixture `M1` 的真实 state 变更（state 锁、校验、原子 state 写入） |
+| `tower_send` | `to:"bench-worker-1"` | #349：向 inactive fixture worker 真实持久化消息（排队，不唤醒） |
+| `tower_inbox` | tower 读取（`limit:20`） | #349：tower 调用方的真实收件箱读取/确认路径 |
 
 当前提交注册的每个 `tower_inspect` 视图（`status`、`roster`、`diff`、`preflight`、`findings`、`doctor`）都有自己的
 实测行。`plan` 在当前提交**不是**注册的 `tower_inspect` 视图（`domain/vocabulary.js` 的 `INSPECT_VIEWS` 没有该
@@ -229,11 +234,12 @@ doctor 的“服务已挂载”检查需要该服务，而独立框架没有真�
 框架在一个已经 completed 的 fixture 任务上采样它（`until:"completed"`），因此它会立即返回，使框架保持有界；但运行的
 仍然是真实注册的、带计时的 `tower_wait` handler。
 
-其余每一个已注册的 Tower 工具都在报告的覆盖区段中有明确的 N/A 条目与原因：变更类工具（`tower_init`、`tower_plan`、
-`tower_mission`、`tower_review`、`tower_merge`、`tower_rebase`、`tower_teardown`、`tower_complete`、`tower_inbox`），
-外部进程或 Host 交互类工具（`tower_spawn`、`tower_send`、`tower_interrupt`、`tower_test`、`tower_verify`、
-`tower_reload`），以及 Host 入口的会话工具 `tower_mode`。运行器按实际注册的工具名与 `INSPECT_VIEWS` 计算覆盖；
-缺失行、缺失原因、重复归账或未注册的实测名称都会让框架失败（退出码 1）。
+其余每一个已注册的 Tower 工具都在报告的覆盖区段中有明确的 N/A 条目与原因：不属于实测热集合的变更类工具
+（`tower_init`、`tower_plan`、`tower_review`、`tower_merge`、`tower_rebase`、`tower_teardown`、`tower_complete`），
+外部进程或 Host 交互类工具（`tower_spawn`、`tower_interrupt`、`tower_test`、`tower_verify`、`tower_reload`），以及 Host 入口的
+会话工具 `tower_mode`。#349 把 `tower_mission`（单任务 `note`）、`tower_send`（向 inactive fixture worker 排队消息）与
+`tower_inbox`（tower 读取）从 N/A 移入实测行；每一行都驱动真实 handler 及其在 fixture 上的真实 state 锁/state 写入路径。
+运行器按实际注册的工具名与 `INSPECT_VIEWS` 计算覆盖；缺失行、缺失原因、重复归账或未注册的实测名称都会让框架失败（退出码 1）。
 
 ### 六种确定性 fixture
 
@@ -324,11 +330,23 @@ shim 从不制造或修改样本。
 （从 1 开始），取 `sorted[rank - 1]`。它离散、返回真正测量到的样本、不做插值；偶数个样本时 p50 是下中位数。
 零毫秒信封是真实测量，保留在计算中。绝不引入估算、平滑、镜像或丢弃样本。
 
-标记含义：`truncated` 是载荷被截断（diff 的 `truncated` 字段、`patchTruncated`、`testsTruncated`）；`degraded`
-是降级回退结果（status 的 `stateError`、显式 `degraded` 或部分 `observation`）；`budgetExceeded` 是结果在自身预算处
-返回（preflight 的 `status:"partial"` / `partial:true`，或显式 `budgetExceeded`）。只能在同一个 fixture 内比较各行：
+标记含义：`truncated` 是载荷被截断（diff 的 `truncated` 字段、`patchTruncated`、`testsTruncated`，或降级 diff/doctor 结果上的显式 `truncated`）；`degraded`
+是降级回退结果（status 的 `stateError`、有界 diff/doctor 结果的显式 `degraded` 或部分 `observation`）；`budgetExceeded` 是结果在自身预算处
+返回（preflight 的 `status:"partial"` / `partial:true`，或有界 diff/doctor 结果的显式 `budgetExceeded`）。只能在同一个 fixture 内比较各行：
 不同 fixture 的状态、worktree、diff 与 roster 大小是刻意不同的，而 `injected-slow-disk` 用来展示显式延迟的影响，
 不代表真实磁盘速度。Markdown 由同一个报告对象渲染，因此其中每个数字、标记计数、自检值与 N/A 原因都与 JSON 一致。
+
+### 同步快路径实测（#349）
+
+实测 before/after 表见[性能报告 #349](../../operations/perf-349.md)。before 数字来自完整六 fixture 矩阵、框架默认参数
+（`--reps 15 --warmup 2`，基线提交 `d91b72a`）；after 数字来自干净提交
+`dad096ac2daf45be9d236d3b411ab4e7163e72b0` 上的同一命令。所有 Phase-1 热目标行在六个 fixture 上都达到 p99 ≤ 300 ms：
+`tower_finding` list 最差 p99 65 ms、`tower_inspect` status 面板 209 ms、status 单任务详情 158 ms、roster 80 ms、
+preflight 227 ms、`tower_mission` note 206 ms、`tower_send` queued worker 193 ms、`tower_inbox` read 63 ms。
+整个 after 矩阵最差行是有预算的 `injected-slow-disk/tower_inspect[doctor]`，p99 263 ms；diff 最差 p99 为 127 ms。
+没有任何正常行处于降级或超预算状态：`large-diff` 的 diff 仍然只因 64 KiB 补丁上限报告普通的
+`truncated:true`。确定性缓存、有界尾部、读路径与 diff/doctor 预算测试位于 `tests/sync-cache.test.mjs`、
+`tests/sync-read-path.test.mjs`、`tests/activity-tail.test.mjs` 与 `tests/inspect-budget.test.mjs`。
 
 ### 提交基线格式
 
@@ -339,10 +357,15 @@ shim 从不制造或修改样本。
 `slowDisk`、`coverage`。基线只包含可比较的测量数据：易变的 `generatedAt` 时间戳与 `environment`
 （`node`/`platform`/`arch`）留在完整报告的元数据中，绝不进入基线；`parseBaseline(text)` 校验 schema、版本与行形态，
 并拒绝注入易变时间戳。已提交基线为 [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量
-基准、从当前代码树生成：`npm run bench:tools -- --reps 5 --warmup 1 --baseline scripts/perf-baseline.json` 在干净源码
-提交 `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87` 上产出覆盖六个 fixture 的 72 条调用 SLO 行（实测重复 5 次、预热 1
-次），最差行为 `many-worktree/tower_inspect[doctor]` 的实测 p99 11,150 ms。策略阈值只存在于 `perf` 配置小节与
-门禁中，绝不进入基线文档。只有明确需要更新文档所载测量配置时，才在安静参考主机上用上述参数重新生成基线。
+基准在**共享 Windows 主机**上（不是安静实验室）生成：#349 在干净提交 `dad096ac2daf45be9d236d3b411ab4e7163e72b0`
+上以 CI 的 `--reps 5 --warmup 1` 配置重新生成，产出覆盖六个 fixture 的 90 条调用 SLO 行。行数从 72 增加到 90，
+是因为 #349 点名的三个热工具（`tower_mission` note、`tower_send` queued worker 与 `tower_inbox` tower read）
+现在是实测行而不是 N/A；所有实测数字都改善了。已提交基线最差行为 `injected-slow-disk/tower_inspect[doctor]`，实测
+p99 252 ms。此前的已提交基线（同一 `--reps 5 --warmup 1` 配置、72 行，来自干净提交
+`8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`）最差行为 `many-worktree/tower_inspect[doctor]` 的实测 p99 11,150 ms；
+那只是历史记录，保留在 #349 性能报告中。策略阈值只存在于 `perf` 配置小节与门禁中，绝不进入基线文档。只有明确需要
+更新文档所载测量配置时，才在与本基线可比共享 Windows 主机上用上述参数重新生成基线（绝不静默改在安静实验室重测，
+否则共享 runner 的门禁策略与基线会不一致）。`dad096a` 之后 #349 分支上的正确性/缓存修复提交不在已提交基线中。
 
 ## 双轨性能门禁（#348）
 
@@ -357,9 +380,15 @@ shim 从不制造或修改样本。
   因为当前提交没有异步工具。按任务种类的 job SLO 随持久任务一起出现。#347 基准报告记录实测 p99，提示性 doctor
   行将最新记录报告与这些目标比较；共享 runner 绝不把它们当作硬性目标。
 - **CI 双轨门禁** 描述共享 runner 何时失败：粗粒度绝对上限 `perf.ciCoarseCeilingMs`（自然数 `1..600000`，默认
-  `30000` ms，约为实测基线最差 p99 11,150 ms 的 2.7 倍）加上相对回归容差
-  `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %，即超过三倍才失败、恰好三倍仍通过；五个样本计算出的
-  p99 是行最大值，共享 runner 噪声下可能翻倍，因此默认值保留 #312 的教训）。门禁绝不读取 `perf.syncP99TargetMs`。
+  `30000` ms，约为在共享 Windows 主机上从干净 `dad096a` 测得的已提交 90 行基线最差行 252 ms 的 **119 倍**）加上由
+  `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %）驱动的基线回归规则。容差为正时，只有实测
+  p99 **同时**超过相对余量与固定的 **50 ms 绝对噪声底**（用于低于噪声水平的基线）才算回归：
+  `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`。因此默认 200% 下 4 ms 行允许到
+  54 ms（4 ms → 18 ms 通过；4 ms → 54 ms 恰好是边界并通过；4 ms → 55 ms 违规），而 400 ms 行仍允许到 1200 ms。
+  噪声底只是共享 runner 上单数字毫秒调度抖动的防护，绝不是允许漂移：真正超出噪声底的跳升仍会违规。容差 `0` 保持
+  严格的“任何增长都违规”语义且不使用噪声底；基线 p99 为 0 而实测为正时属于无界回归。相对余量保留 #312 的教训，
+  因为五个样本算出的 p99 是行最大值，在共享 runner 噪声下可能翻倍。门禁绝不读取 `perf.syncP99TargetMs`，也**不**
+  强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标：它只检查粗粒度上限与基线回归规则。
 - **异步准入** 仍由 ADR 0013 的独立门禁管理：同步 p95 > 120 秒、超过 5% 的调用接近声明截止时间、或超过 10% 的
   合并中 git 互斥锁等待 > 60 秒，并须有优化档案与独立 `fully-optimized` 裁定。这些数字不是 `perf` 键，本子任务不做
   任何异步转换。详见 [ADR 0017](../../adr/0017-latency-slos-and-perf-gate.md) 与
@@ -371,7 +400,8 @@ shim 从不制造或修改样本。
 # 1. 测量与已提交基线一致的有限样本配置。
 npm run bench:tools -- --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
 
-# 2. 将报告与已提交基线及粗粒度/容差阈值比较。
+# 2. 将报告与已提交基线以及粗粒度上限加基线回归规则
+#    （相对容差附带 50 ms 噪声底）比较。
 npm run perf:gate -- --report perf-report.json
 
 # 3. 同样的比较，并把报告记录到标准最新路径
@@ -404,15 +434,21 @@ npm run perf:gate -- --report perf-report.json --json
 
 - **绝对上限：** 实测 p99 > `perf.ciCoarseCeilingMs` 时以 `[absolute-ceiling]` 失败，并给出工具、视图（如有）、
   fixture、variant、实测 p99、上限与基线 p99。
-- **基线回归：** 实测 p99 超过基线 p99 的幅度大于 `perf.baselineRegressionTolerancePct` 时以
-  `[baseline-regression]` 失败，并给出该行、实测 p99、基线 p99、容差与计算出的回归百分比。比较使用交叉相乘，避免
-  浮点舍入把恰好等于边界判成违规。基线 p99 为 0 而实测 p99 为正时属于无界回归。
+- **基线回归：** `perf.baselineRegressionTolerancePct` 大于 `0` 时，只有实测 p99 **同时**超过相对余量与绝对噪声底
+  才以 `[baseline-regression]` 失败：`allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`。
+  相对分支用交叉相乘比较，精确百分比边界不会因浮点舍入被判成违规；噪声底分支按整数毫秒差值与 `NOISE_FLOOR_MS`
+  （50 ms）比较，因此 4 ms → 54 ms 通过，4 ms → 55 ms 违规。失败信息给出该行、实测 p99、基线 p99、容差、计算出的
+  回归百分比、生效的噪声底以及允许 p99（例如 `measured p99=700ms, baseline p99=400ms, tolerance=30%, regression=75%,
+  noise floor=50ms, allowed p99=520ms`）。噪声底只是低于噪声水平的基线的防护；真正超出底线的跳升仍违规，且它绝不
+  放宽大基线的相对余量。`perf.baselineRegressionTolerancePct: 0` 保持严格语义：超过基线 p99 的任何增长都违规，噪声底
+  不生效。基线 p99 为 0 而实测 p99 为正时属于无界回归。已提交基线与门禁都在共享 Windows 主机上测量/运行；#347
+  框架仍是测量预言机。
 - **两类独立：** 每一行都独立评估两类违规，因此同一行可同时带有两类。只比较 `rows`（调用 SLO 行）；`blocking`
   （`tower_wait`）按契约留在调用 SLO 之外。
 - **显式错误，绝不静默通过：** 报告必须是 schema `dsh-tower.bench-tools.report` v1、`rows` 非空且每行 `stats.p99`
   为数值；基线必须能解析为 `dsh-tower.bench-tools.baseline` v1。重复行、报告中有基线没有的行、基线中有报告没有的行，
   以及报告测量参数（`repetitions`、`warmup`、`slowDiskDelayMs`、fixture 集合）与基线测量不一致，全部是错误。通过时
-  只输出一行 `perf gate: PASS`，包含行数、阈值、豁免数与最慢实测 p99。
+  只输出一行 `perf gate: PASS`，包含行数、阈值（上限、相对容差以及正容差时的基线噪声底）、豁免数与最慢实测 p99。
 
 ### 豁免记录
 

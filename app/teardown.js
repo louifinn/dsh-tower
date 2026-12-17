@@ -63,19 +63,28 @@ export function teardownWorktreeRoot(tower) {
  * `leftoversReleased` counts stamped worktree paths the scan was allowed to see.
  * @param {any} tower
  * @param {any} [state] already loaded state, so doctor does not load it twice
- * @returns {Promise<{ root: string, decisions: any[], orphans: any[], external: any[], inflight: any[], leftovers: any[], leftoverError: string | null, leftoverScanAvailable: boolean, leftoverScanReason: string | null, leftoversReleased: number }>}
+ * @param {any} [budget] optional read budget for doctor's bounded inventory (duck-typed: expired/signal/remaining)
+ * @returns {Promise<{ root: string, decisions: any[], orphans: any[], external: any[], inflight: any[], leftovers: any[], leftoverError: string | null, leftoverScanAvailable: boolean, leftoverScanReason: string | null, leftoversReleased: number, truncated?: boolean }>}
  */
-export async function inventoryOrphanWorktrees(tower, state = null) {
+export async function inventoryOrphanWorktrees(tower, state = null, budget = null) {
   const loaded = state ?? (await tower.load())
   const root = teardownWorktreeRoot(tower)
   const referenced = referencedCheckoutPaths(loaded)
   const reserved = reservedCheckoutPaths(loaded, root)
   const main = pathKey(tower.root)
-  const entries = await tower.deps.vcs.listWorktrees(tower.root)
+  const probeOptions = budget
+    ? { signal: budget.signal, timeoutMs: Math.max(1, Math.min(60_000, budget.remaining() || 1)) }
+    : {}
+  const entries = await tower.deps.vcs.listWorktrees(tower.root, probeOptions)
   const decisions = []
   const inflight = []
   const seen = new Set()
+  let truncated = false
   for (const entry of entries) {
+    if (budget?.expired) {
+      truncated = true
+      break
+    }
     const resolved = path.resolve(entry.path)
     const key = pathKey(resolved)
     if (seen.has(key)) continue
@@ -106,8 +115,12 @@ export async function inventoryOrphanWorktrees(tower, state = null) {
     }
     let clean = false
     try {
-      clean = await tower.isClean(resolved)
+      clean = await tower.isClean(resolved, probeOptions)
     } catch {
+      if (budget?.expired) {
+        truncated = true
+        break
+      }
       clean = false
     }
     decisions.push(
@@ -115,6 +128,19 @@ export async function inventoryOrphanWorktrees(tower, state = null) {
         ? { name, path: resolved, action: 'remove', reason: 'eligible' }
         : { name, path: resolved, action: 'keep', reason: 'uncommitted changes' },
     )
+  }
+  if (truncated) return {
+    root,
+    decisions,
+    orphans: [],
+    external: [],
+    inflight,
+    leftovers: [],
+    leftoverError: null,
+    leftoverScanAvailable: true,
+    leftoverScanReason: null,
+    leftoversReleased: 0,
+    truncated: true,
   }
   const unrecorded = decisions.filter(
     (entry) => entry.action === 'remove' || entry.action === 'prune' || entry.reason === 'uncommitted changes',

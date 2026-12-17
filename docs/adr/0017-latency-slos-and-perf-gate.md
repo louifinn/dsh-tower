@@ -1,10 +1,10 @@
 # ADR 0017: Latency SLOs, a fixture-matrix benchmark and a dual performance gate
 
-- Status: Accepted — implemented in part: #347 (measurement harness) and #348 (tunable `perf` config, advisory doctor latency row, dual CI gate) are implemented; #349 (sync fast path) and the #272 umbrella remain open
+- Status: Accepted — implemented in part: #347 (measurement harness), #348 (tunable `perf` config, advisory doctor latency row, dual CI gate) and #349 (Phase-1 sync fast path and bounded diff/doctor) are implemented; the #272 umbrella remains open
 - Date: 2026-12-16
 - Deciders: Tower owner (accepted 2026-12-16; grilled 2026-12-16); proposed by the Tower lead
 - Ref: #272, #347, #348, #349, #259, #260, #262
-- Implemented: 2026-12-17 for #347 and #348 (baseline measured on `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`); #349 and #272 are not claimed by this record
+- Implemented: 2026-12-17 for #347, #348 (baseline measured on `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`) and #349 (measured on `dad096ac2daf45be9d236d3b411ab4e7163e72b0`; see [performance report #349](../operations/perf-349.md)); #272 is not claimed complete by this record
 
 ## Context
 
@@ -16,7 +16,9 @@ usually be shortened, and a tool that reaches its target while staying
 synchronous keeps the simpler contract.
 
 `#271` added the per-call timing envelope (`diagnostics.timing`:
-`requestedAt`, `startedAt`, `completedAt`, `durationMs`, `waitMs` and phases).
+`requestedAt`, `completedAt` and `durationMs`, where `completedAt >= requestedAt` and
+`durationMs === completedAt - requestedAt`; see `host/tool-timing.js`). At this commit
+there are no `startedAt`, `waitMs` or per-phase fields in that envelope.
 ADR 0013 (`0013-durable-jobs-and-wakeups.md`) accepted durable jobs, an
 optional `async: true` input and the rule that every async migration needs a
 recorded optimization dossier and an independent `fully-optimized` verdict
@@ -100,7 +102,9 @@ stays the umbrella issue; its executable slices are separate issues.
 ## Implementation status (2026-12-17)
 
 The decision above is unchanged; this section records what actually shipped in
-its first two executable slices and what is still open.
+its first three executable slices (#347, #348 and #349) and what is still open.
+The #349 rework amendment at the end of this section records the current
+baseline provenance, the F197 noise floor and the shared-host policy.
 
 - **#347 benchmark harness — implemented.** `npm run bench:tools` is the
   measurement oracle: it drives the real registered Tower handlers with
@@ -125,14 +129,27 @@ its first two executable slices and what is still open.
     and reported as not applicable now; #348 adds no async tool and no code
     compares a measured row against it.
   - `perf.ciCoarseCeilingMs` — default **30000**, range `1..600000`: the
-    coarse absolute p99 ceiling enforced by the CI gate. It sits about 2.7×
-    above the committed baseline's worst row (11,150 ms measured on a busy
-    shared Windows host), so it catches catastrophic regressions only.
+    coarse absolute p99 ceiling enforced by the CI gate. The committed
+    baseline has 90 rows measured on a shared Windows host from clean
+    `dad096a` at `--reps 5 --warmup 1`; its worst row is
+    `injected-slow-disk/tower_inspect[doctor]` at 252 ms, so 30,000 ms is
+    about **119×** that worst row. It catches catastrophic regressions only;
+    it is neither the sync SLO target nor the 300 ms Phase-1 goal, and the
+    gate does not enforce 300 ms.
   - `perf.baselineRegressionTolerancePct` — default **200**, range `0..1000`:
-    the allowed relative regression above the committed baseline p99. `0`
-    fails on any increase; the default requires more than a tripling because a
-    five-sample p99 is the row maximum and can double under shared-runner
-    noise (#312).
+    the allowed relative regression above the committed baseline p99, guarded
+    for positive tolerances by a fixed **50 ms absolute noise floor**. A row
+    regresses only when it exceeds both: `allowed p99 = baseline + max(baseline
+    × pct / 100, 50 ms)`. The floor stops single-digit-millisecond
+    shared-runner scheduling jitter (4 ms → 18 ms or the exact boundary 4 ms →
+    54 ms passes; 4 ms → 55 ms breaches) from producing a false regression,
+    while a genuine jump beyond the floor still breaches and a large baseline's
+    relative allowance is never widened. `0` keeps strict semantics: fails on
+    any increase and the floor is inactive. A zero baseline with any positive
+    measurement is an unbounded regression. The default requires more than a
+    tripling of the relative allowance because a five-sample p99 is the row
+    maximum and can double under shared-runner noise (#312). The floor was
+    added by the #349 rework (2026-12-17) after lead finding F197.
 - **Two threshold sets still coexist.** Target SLOs (sync p99 ≤ 1000 ms plus
   the 300 ms Phase-1 goal; future async acceptance p99 ≤ 200 ms plus per-kind
   job SLOs) describe how fast a tool should be; the #347 benchmark records
@@ -155,16 +172,22 @@ its first two executable slices and what is still open.
   action are length-bounded, so it can never change the doctor's `ok`.
 - **#348 dual CI gate and waivers — implemented.** `npm run perf:gate`
   compares a produced report with the committed
-  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json) (72 rows
-  from six fixtures at `--reps 5 --warmup 1`, measured from the clean
-  `8d5eed3` tree) using thresholds resolved from the `perf` config: schema
-  defaults overlaid by the repository layer
+  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json) (the
+  current committed baseline: **90 rows** from six fixtures at `--reps 5
+  --warmup 1`, measured on a shared Windows host from the clean `dad096a`
+  tree, worst p99 252 ms; the #348-era 72-row `8d5eed3` baseline with an
+  11,150 ms worst row is history only) using thresholds resolved from the
+  `perf` config: schema defaults overlaid by the repository layer
   `<git-common-dir>/dsh-tower/config.json` when present, with an invalid layer
   an explicit error rather than a silent fallback. A
-  measured p99 above the coarse ceiling or above its baseline p99 by more
-  than the tolerance fails with exit code `1`, naming the tool, view (when
-  any), fixture, variant, measured p99, ceiling or tolerance, baseline p99
-  and computed regression. Both classes are evaluated independently. Missing
+  measured p99 above the coarse ceiling fails as `absolute-ceiling`. For a
+  positive tolerance a row fails as `baseline-regression` only when measured
+  p99 exceeds both the relative allowance and the 50 ms absolute noise floor
+  (`allowed = baseline + max(baseline × pct / 100, 50 ms)`); tolerance `0` is
+  strict (any increase fails, no floor). A failure exits `1` and names the
+  tool, view (when any), fixture, variant, measured p99, ceiling or
+  tolerance/noise floor and allowed p99, baseline p99 and computed regression.
+  Both classes are evaluated independently. Missing
   or malformed input, schema or version mismatches, missing or extra rows,
   duplicate rows and measurement-configuration drift are explicit errors,
   never a pass.
@@ -187,16 +210,84 @@ its first two executable slices and what is still open.
   recording the report (checked for the expected schema and version; a breaching
   run is recorded too) for the doctor; waiver ids can only come
   from the explicitly referenced `PERF_WAIVER_IDS` repository variable.
-  Shared runners enforce only the coarse ceiling and relative tolerance and
-  never assert `perf.syncP99TargetMs` as a hard target. Scheduled and manual
+  Shared runners enforce only the coarse ceiling and the baseline regression
+  rule (relative tolerance with the 50 ms floor for positive tolerances) and
+  never assert `perf.syncP99TargetMs` or the 300 ms Phase-1 goal as a hard
+  target. The committed baseline is itself measured on a shared Windows host,
+  matching the CI environment; it is not a quiet-lab measurement. Scheduled and manual
   runs additionally record a precision report at the harness defaults as
   advisory evidence that no gate reads. The workflow contract and package
   wiring are pinned by tests, and `npm run check` gains no benchmark runtime.
-- **Still open.** #349 (the Phase-1 synchronous fast path and its p99 ≤ 300 ms
-  goal) is not implemented by #348; #347's baseline is a measurement from one
-  shared Windows host, not a quiet-lab certification. The #272 umbrella stays
-  open until its 2.12.0 and 2.13.0 children complete. The durable-jobs and
-  async-admission work of #259/#260/#262 and ADR 0013 is untouched.
+- **#349 sync fast path and bounded inspect views — implemented (2026-12-17).**
+  The measured before/after on the six-fixture matrix is in
+  [performance report #349](../operations/perf-349.md): before p99 was hundreds of ms to 20 s
+  (the #348 baseline p99 on `many-worktree` doctor was 11,150 ms); after the validated
+  cross-call repository/ref/worktree/range caches, single validated state snapshot, bounded
+  activity-tail reader and parallel/bounded Git probes, every Phase-1 hot target row
+  (`tower_finding` list, `tower_inspect` status dashboard/mission detail, roster and
+  preflight, `tower_mission` note, `tower_send` queued delivery to an inactive worker and
+  `tower_inbox` read) is **p99 ≤ 300 ms on all six fixtures**, including the deliberately
+  delayed `injected-slow-disk` fixture (worst hot-target p99 227 ms). The worst row across
+  the whole after matrix is `injected-slow-disk/tower_inspect[doctor]` at p99 263 ms (that
+  figure and the committed baseline's 252 ms were measured on the clean `dad096a` tree; the
+  later correctness/cache commits and the rework verification are not in the committed
+  baseline); diff
+  and doctor are explicitly bounded by a 10000 ms read budget and return
+  `degraded`/`budgetExceeded`/`truncated` markers on a stalled, timed-out or oversized probe
+  while normal output shapes are unchanged. Read views write no state, board, activity or
+  lock file (preflight keeps its one documented `gate.aggregate` activity append) and the
+  activity tail is read newest-first in 8 KiB windows, never as a whole-log parse. No tool
+  became asynchronous. The committed baseline was regenerated at the CI `--reps 5 --warmup 1`
+  configuration and grew from 72 to 90 rows because the three hot write/read tools are now
+  measured rows.
+### Amendment — 2026-12-17 (#349 rework: R371/R372 and lead finding F197)
+
+- **Status:** implementation status amended; the decision above is unchanged.
+- **Baseline provenance and host policy (F293-1).** The current committed
+  `scripts/perf-baseline.json` is 90 rows across six fixtures at `--reps 5
+  --warmup 1`, measured on a shared Windows host (not a quiet lab) from clean
+  `dad096a`; its worst row is `injected-slow-disk/tower_inspect[doctor]` at
+  p99 252 ms. `perf.ciCoarseCeilingMs` default 30,000 ms is about 119× that
+  worst row and is a coarse catastrophic bound only: `perf:gate` checks the
+  ceiling plus baseline regression and does **not** enforce the 300 ms Phase-1
+  hot-tool goal or `perf.syncP99TargetMs`. The #348-era 72-row `8d5eed3`
+  baseline with an 11,150 ms worst row is historical only. The #347 harness is
+  the measurement oracle; a quiet-host or scheduled precision bench is later
+  work for precise SLO tracking, not the gate baseline. Later commits after
+  `dad096a` on the #349 branch (correctness/cache/bounded-view/gate fixes) are
+  not in the committed baseline.
+- **Noise floor (F197).** For `perf.baselineRegressionTolerancePct > 0`, the
+  baseline regression allowance is `allowed p99 = baseline p99 + max(baseline
+  p99 × tolerancePct / 100, 50 ms)`, with a documented `NOISE_FLOOR_MS = 50`
+  in `scripts/lib/perf-gate.mjs`. A row regresses only when it exceeds both
+  bounds; 4 ms → 18 ms and the exact boundary 4 ms → 54 ms pass at the default
+  200%, while 4 ms → 55 ms breaches. The relative branch stays cross-multiplied
+  and integer millisecond semantics are kept for the floor branch; tolerance
+  `0` stays strict any-increase with no floor, zero baseline with a positive
+  measurement stays unbounded, and the 30,000 ms ceiling is unchanged. The
+  floor is a noise guard for sub-noise baselines, never a licence for drift.
+- **Correctness fixes from the rework.** `tower_inspect diff stat:true` runs
+  `git diff --numstat` inside the same bounded `tower.diff` batch (F293-3);
+  a bounded doctor whose worktree-link audit did not complete returns an
+  explicit warn partial/not-checked `worktree-links` row and lists it in
+  `skippedChecks` (F293-2); every probe-backed cache captures its validation
+  fingerprint before Git and stores only when the post-probe fingerprint is
+  identical (F293-4, with the status probe using `--no-optional-locks` so it
+  does not rewrite the index stat cache). State snapshots require finite
+  positive mtime/ctime/size identity (N372.1), `runDoctor` disposes an owned
+  budget timer in `finally` (N372.2), and the activity tail skips an overlong
+  newline-less/corrupt line beyond a 1 MiB cap in bounded chunks (N372.3).
+  N372.4 (direct branch-tip prefetch/landing reader) is folded: those reads
+  deliberately keep the no-spawn direct reader and the batched fallback rather
+  than routing per-branch through `revParse`.
+- **Verification evidence.** The clean-tip harness run and `perf:gate` verdict
+  on the final reworked tip are recorded as non-committed verification
+  evidence in the M293 mission completion report; they do not rewrite the
+  `dad096a` baseline numbers.
+
+- **Still open.** #272 remains the umbrella until its 2.12.0 and 2.13.0 children complete.
+  The durable-jobs and async-admission work of #259/#260/#262 and ADR 0013 is untouched;
+  no tool needed or received an async conversion.
 
 See [config.md](../reference/config.md#performance-thresholds-perf-348) for
 the keys, [testing.md](../reference/testing.md#dual-performance-gate-348) for

@@ -119,6 +119,34 @@ export const BENCH_CASES = Object.freeze([
     variant: 'map-status',
     args: (fixture) => ({ repoRoot: fixture.repo, op: 'map', action: 'status' }),
   },
+  // #349: the remaining hot synchronous tools named by the Phase-1 target.
+  // Each drives the real mutation path on its deterministic fixture:
+  // tower_mission records one mission note, tower_send queues one durable
+  // message to the inactive fixture worker, and tower_inbox reads the tower's
+  // own inbox (empty before this row; ack writes stay in the real handler).
+  {
+    tool: 'tower_mission',
+    view: null,
+    variant: 'note',
+    args: (fixture) => ({ repoRoot: fixture.repo, missionId: 'M1', note: 'bench latency sample' }),
+  },
+  {
+    tool: 'tower_send',
+    view: null,
+    variant: 'queued-worker',
+    args: (fixture) => ({
+      repoRoot: fixture.repo,
+      to: 'bench-worker-1',
+      subject: 'bench latency probe',
+      body: 'measure tower_send',
+    }),
+  },
+  {
+    tool: 'tower_inbox',
+    view: null,
+    variant: 'tower-read',
+    args: (fixture) => ({ repoRoot: fixture.repo, limit: 20 }),
+  },
 ])
 
 /** Intentionally blocking tool sampled separately from the call SLO. */
@@ -146,10 +174,6 @@ export const NA_TOOLS = Object.freeze([
     reason: 'worker-only completion mutation: writes completion state, turns and report, and can run discovery gates',
   },
   {
-    tool: 'tower_inbox',
-    reason: 'acknowledges returned mail and persists read marks; stateful acknowledgement path, not a read-only baseline',
-  },
-  {
     tool: 'tower_init',
     reason: 'bootstrap mutation that creates and claims Tower state; used to seed every fixture but excluded from measured rows',
   },
@@ -160,10 +184,6 @@ export const NA_TOOLS = Object.freeze([
   {
     tool: 'tower_merge',
     reason: 'tower-only git merge mutation with gate evaluation; changes repository state and Tower state',
-  },
-  {
-    tool: 'tower_mission',
-    reason: 'state mutation for status, tasks, blockers, scope, notes, fold and widen resolution',
   },
   {
     tool: 'tower_mode',
@@ -184,10 +204,6 @@ export const NA_TOOLS = Object.freeze([
   {
     tool: 'tower_review',
     reason: 'reviewer-only verdict mutation that records review rounds and structured findings',
-  },
-  {
-    tool: 'tower_send',
-    reason: 'message delivery with rate limiting and optional steer, wake or interrupt side effects on roster agents',
   },
   {
     tool: 'tower_spawn',

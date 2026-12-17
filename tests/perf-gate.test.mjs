@@ -19,6 +19,7 @@ import {
 import {
   BREACH_ABSOLUTE,
   BREACH_REGRESSION,
+  NOISE_FLOOR_MS,
   WAIVERS_SCHEMA,
   WAIVERS_VERSION,
   evaluatePerfGate,
@@ -189,21 +190,105 @@ test('a row can breach both classes; the gate reports both', () => {
   assert.deepEqual(result.failures.map((breach) => breach.class).sort(), [BREACH_ABSOLUTE, BREACH_REGRESSION])
 })
 
-test('boundaries: p99 equal to the ceiling passes, exact tolerance passes, any increase fails at 0%', () => {
+test('boundaries: p99 equal to the ceiling passes, exact tolerance passes above the floor, any increase fails at 0%', () => {
   const rowsAt = (baselineP99, measuredP99) => ({
     baseline: baselineDoc([measuredRow({ p99: baselineP99 })]),
     report: reportDoc([measuredRow({ p99: measuredP99 })]),
   })
-  let pair = rowsAt(100, 130)
-  assert.equal(evaluatePerfGate({ ...pair, thresholds: { ciCoarseCeilingMs: 130, baselineRegressionTolerancePct: 30 }, today: TODAY }).ok, true)
-  pair = rowsAt(100, 131)
+  // 400 -> 520 is exactly +30% (relative allowance 120 ms, above the 50 ms floor).
+  let pair = rowsAt(400, 520)
+  assert.equal(evaluatePerfGate({ ...pair, thresholds: { ciCoarseCeilingMs: 520, baselineRegressionTolerancePct: 30 }, today: TODAY }).ok, true)
+  pair = rowsAt(400, 521)
   const over = evaluatePerfGate({ ...pair, thresholds: { ciCoarseCeilingMs: 5000, baselineRegressionTolerancePct: 30 }, today: TODAY })
   assert.equal(over.ok, false)
   assert.equal(over.failures[0].class, BREACH_REGRESSION)
+  assert.equal(over.failures[0].tolerancePct, 30)
+  assert.equal(over.failures[0].noiseFloorMs, NOISE_FLOOR_MS)
+  assert.equal(over.failures[0].allowedP99Ms, 520)
+  // tolerance 0 is strict: any increase breaches and the noise floor is inactive.
   pair = rowsAt(100, 101)
-  assert.equal(evaluatePerfGate({ ...pair, thresholds: { ciCoarseCeilingMs: 130, baselineRegressionTolerancePct: 0 }, today: TODAY }).ok, false)
+  const strict = evaluatePerfGate({ ...pair, thresholds: { ciCoarseCeilingMs: 130, baselineRegressionTolerancePct: 0 }, today: TODAY })
+  assert.equal(strict.ok, false)
+  assert.equal(strict.failures[0].noiseFloorMs, 0)
+  assert.equal(strict.failures[0].allowedP99Ms, 100)
   pair = rowsAt(100, 100)
   assert.equal(evaluatePerfGate({ ...pair, thresholds: { ciCoarseCeilingMs: 130, baselineRegressionTolerancePct: 0 }, today: TODAY }).ok, true)
+})
+
+test('F197: a single-digit-ms shared-runner hiccup inside the absolute noise floor is not a regression', () => {
+  // Observed on the lead's independent clean run: tower_finding on many-worktree
+  // measured 18 ms against a 4 ms baseline at the default 200% tolerance.
+  const baseline = baselineDoc([measuredRow({ fixture: 'many-worktree', tool: 'tower_finding', view: 'list', variant: 'default', p99: 4 })])
+  const report = reportDoc([measuredRow({ fixture: 'many-worktree', tool: 'tower_finding', view: 'list', variant: 'default', p99: 18 })])
+  assert.equal(NOISE_FLOOR_MS, 50)
+  const result = evaluatePerfGate({ report, baseline, thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(result.ok, true, `4 -> 18 ms must pass: ${JSON.stringify(result.failures)}`)
+  assert.deepEqual(result.failures, [])
+  const text = formatGateReport(result)
+  assert.match(text, /baseline-regression tolerance 200%, baseline noise floor 50ms/)
+})
+
+test('F197: exact noise-floor boundary passes and one millisecond beyond breaches', () => {
+  const rowsAt = (baselineP99, measuredP99) => ({
+    baseline: baselineDoc([measuredRow({ p99: baselineP99 })]),
+    report: reportDoc([measuredRow({ p99: measuredP99 })]),
+  })
+  // baseline 4 ms at default 200%: allowed = 4 + max(8, 50) = 54 ms.
+  const atFloor = evaluatePerfGate({ ...rowsAt(4, 54), thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(atFloor.ok, true, '4 -> 54 ms sits exactly on the floor boundary and passes')
+  assert.deepEqual(atFloor.failures, [])
+  const beyond = evaluatePerfGate({ ...rowsAt(4, 55), thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(beyond.ok, false, '4 -> 55 ms is one ms beyond the noise floor and breaches')
+  assert.equal(beyond.failures.length, 1)
+  const breach = beyond.failures[0]
+  assert.equal(breach.class, BREACH_REGRESSION)
+  assert.equal(breach.measuredP99Ms, 55)
+  assert.equal(breach.baselineP99Ms, 4)
+  assert.equal(breach.tolerancePct, 200)
+  assert.equal(breach.noiseFloorMs, 50)
+  assert.equal(breach.allowedP99Ms, 54)
+  assert.equal(breach.regressionPct, 1275)
+  const text = formatGateReport(beyond)
+  assert.match(text, /measured p99=55ms, baseline p99=4ms, tolerance=200%, regression=1275%, noise floor=50ms, allowed p99=54ms/)
+  // At tolerance 0 the same tiny row is strict again: 5 ms breaches.
+  const strict = evaluatePerfGate({ ...rowsAt(4, 5), thresholds: { ...DEFAULT_PERF, baselineRegressionTolerancePct: 0 }, today: TODAY })
+  assert.equal(strict.ok, false)
+  assert.equal(strict.failures[0].noiseFloorMs, 0)
+  assert.equal(strict.failures[0].allowedP99Ms, 4)
+})
+
+test('F197: a genuine jump beyond the noise floor still breaches at a positive tolerance; zero baseline and the ceiling still breach', () => {
+  const rowsAt = (baselineP99, measuredP99) => ({
+    baseline: baselineDoc([measuredRow({ p99: baselineP99 })]),
+    report: reportDoc([measuredRow({ p99: measuredP99 })]),
+  })
+  // A large baseline keeps its relative allowance; the floor never widens it.
+  const largeAtBoundary = evaluatePerfGate({ ...rowsAt(400, 1200), thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(largeAtBoundary.ok, true, '400 -> 1200 is exactly +200% and passes')
+  const large = evaluatePerfGate({ ...rowsAt(400, 1201), thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(large.ok, false)
+  assert.equal(large.failures[0].allowedP99Ms, 1200)
+  assert.equal(large.failures[0].noiseFloorMs, 50)
+  // A small baseline with a genuine 310 ms jump far beyond the floor breaches:
+  // the relative bound (10 + 20 ms) is exceeded and the 50 ms floor too.
+  const jump = evaluatePerfGate({ ...rowsAt(10, 320), thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(jump.ok, false)
+  assert.equal(jump.failures[0].allowedP99Ms, 60)
+  // But a jump within the noise floor passes even though it exceeds +200%.
+  assert.equal(evaluatePerfGate({ ...rowsAt(10, 60), thresholds: DEFAULT_PERF, today: TODAY }).ok, true)
+  // Zero baseline stays an unbounded regression even at default tolerance.
+  const zero = evaluatePerfGate({ ...rowsAt(0, 5), thresholds: DEFAULT_PERF, today: TODAY })
+  assert.equal(zero.ok, false)
+  assert.equal(zero.failures[0].regressionUnbounded, true)
+  // Coarse ceiling is unchanged and independent of the floor: a 40 ms row is
+  // well inside tolerance/floor yet breaches a configured 30 ms ceiling.
+  const ceiling = evaluatePerfGate({
+    ...rowsAt(20, 40),
+    thresholds: { ciCoarseCeilingMs: 30, baselineRegressionTolerancePct: 200 },
+    today: TODAY,
+  })
+  assert.equal(ceiling.ok, false)
+  assert.deepEqual(ceiling.failures.map((entry) => entry.class), [BREACH_ABSOLUTE])
 })
 
 test('zero baseline p99: any positive measurement is an unbounded relative regression', () => {
@@ -503,7 +588,9 @@ test('committed baseline is in the #347 baseline format and matches the document
   assert.equal(parsed.measurement.repetitions, 5)
   assert.equal(parsed.measurement.warmup, 1)
   assert.deepEqual(parsed.measurement.fixtures, ['small', 'medium', 'large', 'many-worktree', 'large-diff', 'injected-slow-disk'])
-  assert.equal(parsed.rows.length, 72)
+  // #349 measured 15 call-SLO rows per fixture (the #347 12 plus tower_mission,
+  // tower_send and tower_inbox): 6 fixtures x 15 = 90 committed baseline rows.
+  assert.equal(parsed.rows.length, 90)
   const worst = Math.max(...parsed.rows.map((row) => row.stats.p99))
   assert.ok(worst > 0)
   assert.ok(worst <= DEFAULT_PERF.ciCoarseCeilingMs, `baseline worst p99 ${worst}ms stays under the default coarse ceiling`)
@@ -530,12 +617,12 @@ test('CLI: committed baseline round-trip passes; a breach fails with numbers; wa
   fs.writeFileSync(passPath, JSON.stringify(report))
   const pass = runGate(['--report', passPath, '--baseline', baselinePath])
   assert.equal(pass.status, 0, pass.stderr)
-  assert.match(pass.stdout, /^perf gate: PASS — 72 rows checked/m)
+  assert.match(pass.stdout, /^perf gate: PASS — 90 rows checked/m)
   const jsonPass = runGate(['--report', passPath, '--baseline', baselinePath, '--json'])
   assert.equal(jsonPass.status, 0, jsonPass.stderr)
   const parsedPass = JSON.parse(jsonPass.stdout)
   assert.equal(parsedPass.ok, true)
-  assert.equal(parsedPass.rowsChecked, 72)
+  assert.equal(parsedPass.rowsChecked, 90)
 
   // Breach the first row in both classes: measured 60000 ms against the
   // committed baseline p99, ceiling default 30000 and tolerance default 200%.
@@ -686,7 +773,7 @@ test('recording the latest report writes the standard per-state-directory file',
   assert.equal(target, path.join(stateDir, 'perf-latest.json'))
   const written = JSON.parse(fs.readFileSync(target, 'utf8'))
   assert.equal(written.schema, REPORT_SCHEMA)
-  assert.equal(written.rows.length, 72)
+  assert.equal(written.rows.length, 90)
   fs.writeFileSync(reportPath, '{"schema":"other","version":1}')
   assert.throws(() => recordLatestReport(reportPath, { stateDir }), /refusing to record/)
 })

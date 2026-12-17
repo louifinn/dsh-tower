@@ -251,20 +251,31 @@ from the `perf` config section defaults (`resolveTowerConfig({})`, see
 
 - **coarse absolute ceiling** `perf.ciCoarseCeilingMs` (default 30000 ms): a measured p99 above it
   fails as `[absolute-ceiling]`, naming tool/view/fixture/variant, measured p99, ceiling and
-  baseline p99;
-- **relative regression tolerance** `perf.baselineRegressionTolerancePct` (default 200%): a measured
-  p99 above its committed baseline p99 by more than that tolerance fails as
-  `[baseline-regression]`, naming measured p99, baseline p99, tolerance and computed regression.
+  baseline p99. The committed baseline is 90 rows measured on a shared Windows host from clean
+  `dad096a`, worst p99 252 ms on `injected-slow-disk/tower_inspect[doctor]`; 30,000 ms is about
+  119× that worst row. It is a coarse catastrophic bound, not the 300 ms hot-tool goal;
+- **baseline regression** `perf.baselineRegressionTolerancePct` (default 200%): for a positive
+  tolerance a measured p99 fails as `[baseline-regression]` only when it exceeds **both** the
+  relative allowance and the fixed **50 ms absolute noise floor** for sub-noise baselines:
+  `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`. Thus 4 ms → 18 ms
+  passes at the default, the exact floor boundary 4 ms → 54 ms passes and 4 ms → 55 ms breaches;
+  a genuine jump beyond the floor still breaches and a large baseline (400 ms → 1200 ms allowed)
+  keeps its relative allowance. Tolerance `0` stays strict (any increase fails, no floor) and a
+  zero baseline with any positive measurement is an unbounded regression. The failure names
+  measured p99, baseline p99, tolerance, computed regression, noise floor and allowed p99.
 
 The target SLOs (`perf.syncP99TargetMs`, default 1000 ms, and the future-async
 `perf.asyncAcceptanceP99TargetMs`, default 200 ms, reported as not applicable today) are advisory
-and are **not** asserted by this shared-runner job. Async admission stays ADR 0013's separate gate.
+and are **not** asserted by this shared-runner job; the gate does not enforce the 300 ms #349 goal
+either. Async admission stays ADR 0013's separate gate.
 The canonical `npm run check` and `npm test` chains do not run the benchmark or the gate.
 
 The committed baseline is [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), in the
-#347 baseline format (`dsh-tower.bench-tools.baseline` v1). Refresh it only from a clean source
-commit by re-running the harness with the same bounded configuration and committing the new file
-with a note of the measurement host and commit. Do not hand-edit its p99 numbers, schema or
+#347 baseline format (`dsh-tower.bench-tools.baseline` v1); the #347 harness is the measurement
+oracle. The committed baseline was measured on a shared Windows host (not a quiet lab) at
+`--reps 5 --warmup 1`, and the gate policy is calibrated to that environment. Refresh it only from
+a clean source commit by re-running the harness on a comparable shared Windows host with the same
+bounded configuration and committing the new file with a note of the measurement host and commit. Do not hand-edit its p99 numbers, schema or
 measurement block. The gate refuses a report whose schema/version, row set or measurement
 parameters (`repetitions`, `warmup`, `slowDiskDelayMs`, fixtures) differ from the baseline, as well
 as missing or malformed reports, baselines or waiver files.

@@ -27,7 +27,8 @@ export function registerFindingTool(ctx, deps) {
       'Report (op: report), list/read (op: list, default) or update (op: update) findings. report needs type bug|improve|vuln|idea, title, summary, details, suggested_fix; update needs id plus status/note. Use for anything outside your mission scope. Details: docs/reference/tools.md.',
     parameters: FindingInput,
     aliases: { missionId: ['mission_id'], fixCommit: ['fix_commit'], resolvedBy: ['resolved_by'] },
-    board: true,
+    // #349: only report/update mutate; list/read must not rewrite the board.
+    board: (args) => (args.op ?? inferOp(args)) !== FINDING_OP.list,
     output: output(SCHEMAS.findingOps),
     validateArgs(args) {
       const op = args.op ?? inferOp(args)

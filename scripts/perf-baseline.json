@@ -4,7 +4,7 @@
   "provenance": {
     "harnessVersion": 1,
     "fixtureVersion": 1,
-    "sourceCommit": "8d5eed36166d84cf8aa7636a20ed5920f3c8bd87",
+    "sourceCommit": "dad096ac2daf45be9d236d3b411ab4e7163e72b0",
     "sourceDirty": false
   },
   "measurement": {
@@ -277,18 +277,18 @@
       "variant": "dashboard",
       "calls": 5,
       "stats": {
-        "p50": 393,
-        "p95": 671,
-        "p99": 671,
-        "min": 373,
-        "max": 671
+        "p50": 8,
+        "p95": 11,
+        "p99": 11,
+        "min": 6,
+        "max": 11
       },
       "samplesMs": [
-        373,
-        393,
-        671,
-        377,
-        668
+        9,
+        8,
+        8,
+        6,
+        11
       ],
       "flags": {
         "truncated": false,
@@ -308,18 +308,18 @@
       "variant": "mission-detail",
       "calls": 5,
       "stats": {
-        "p50": 301,
-        "p95": 597,
-        "p99": 597,
-        "min": 281,
-        "max": 597
+        "p50": 6,
+        "p95": 8,
+        "p99": 8,
+        "min": 5,
+        "max": 8
       },
       "samplesMs": [
-        301,
-        597,
-        281,
-        596,
-        299
+        6,
+        6,
+        8,
+        5,
+        5
       ],
       "flags": {
         "truncated": false,
@@ -339,18 +339,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 226,
-        "p95": 510,
-        "p99": 510,
-        "min": 214,
-        "max": 510
+        "p50": 4,
+        "p95": 5,
+        "p99": 5,
+        "min": 2,
+        "max": 5
       },
       "samplesMs": [
-        227,
-        510,
-        214,
-        226,
-        226
+        5,
+        4,
+        2,
+        4,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -370,18 +370,18 @@
       "variant": "patch",
       "calls": 5,
       "stats": {
-        "p50": 1126,
-        "p95": 1427,
-        "p99": 1427,
-        "min": 1124,
-        "max": 1427
+        "p50": 12,
+        "p95": 13,
+        "p99": 13,
+        "min": 12,
+        "max": 13
       },
       "samplesMs": [
-        1427,
-        1149,
-        1124,
-        1126,
-        1125
+        12,
+        12,
+        13,
+        12,
+        12
       ],
       "flags": {
         "truncated": false,
@@ -401,18 +401,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 1353,
-        "p95": 1662,
-        "p99": 1662,
-        "min": 1348,
-        "max": 1662
+        "p50": 13,
+        "p95": 17,
+        "p99": 17,
+        "min": 11,
+        "max": 17
       },
       "samplesMs": [
-        1348,
-        1662,
-        1353,
-        1355,
-        1351
+        11,
+        11,
+        17,
+        13,
+        15
       ],
       "flags": {
         "truncated": false,
@@ -432,18 +432,18 @@
       "variant": "mission",
       "calls": 5,
       "stats": {
-        "p50": 222,
-        "p95": 508,
-        "p99": 508,
-        "min": 206,
-        "max": 508
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
-        221,
-        222,
-        206,
-        508,
-        222
+        2,
+        3,
+        3,
+        4,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -463,18 +463,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 1189,
-        "p95": 1233,
-        "p99": 1233,
-        "min": 1154,
-        "max": 1233
+        "p50": 25,
+        "p95": 26,
+        "p99": 26,
+        "min": 21,
+        "max": 26
       },
       "samplesMs": [
-        1217,
-        1233,
-        1189,
-        1175,
-        1154
+        25,
+        26,
+        22,
+        25,
+        21
       ],
       "flags": {
         "truncated": false,
@@ -494,18 +494,18 @@
       "variant": "list",
       "calls": 5,
       "stats": {
-        "p50": 225,
-        "p95": 509,
-        "p99": 509,
-        "min": 217,
-        "max": 509
+        "p50": 3,
+        "p95": 5,
+        "p99": 5,
+        "min": 2,
+        "max": 5
       },
       "samplesMs": [
-        509,
-        217,
-        225,
-        221,
-        503
+        5,
+        5,
+        3,
+        3,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -525,18 +525,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 214,
-        "p95": 520,
-        "p99": 520,
-        "min": 205,
-        "max": 520
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
-        205,
-        208,
-        520,
-        214,
-        224
+        4,
+        4,
+        2,
+        2,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -556,18 +556,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 241,
-        "p95": 513,
-        "p99": 513,
-        "min": 221,
-        "max": 513
+        "p50": 1,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
       },
       "samplesMs": [
-        485,
-        225,
-        241,
-        221,
-        513
+        1,
+        1,
+        2,
+        1,
+        1
       ],
       "flags": {
         "truncated": false,
@@ -587,18 +587,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 228,
-        "p95": 528,
-        "p99": 528,
-        "min": 228,
-        "max": 528
+        "p50": 2,
+        "p95": 11,
+        "p99": 11,
+        "min": 1,
+        "max": 11
       },
       "samplesMs": [
-        228,
-        228,
-        528,
-        229,
-        228
+        1,
+        2,
+        11,
+        6,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -618,18 +618,111 @@
       "variant": "map-status",
       "calls": 5,
       "stats": {
-        "p50": 233,
-        "p95": 512,
-        "p99": 512,
-        "min": 220,
-        "max": 512
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        233,
-        512,
-        220,
-        512,
-        222
+        3,
+        2,
+        3,
+        3,
+        2
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 19,
+        "p95": 28,
+        "p99": 28,
+        "min": 17,
+        "max": 28
+      },
+      "samplesMs": [
+        28,
+        20,
+        19,
+        17,
+        17
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 46,
+        "p95": 46,
+        "p99": 46,
+        "min": 29,
+        "max": 46
+      },
+      "samplesMs": [
+        46,
+        29,
+        46,
+        36,
+        46
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "small",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 10,
+        "p95": 10,
+        "p99": 10,
+        "min": 7,
+        "max": 10
+      },
+      "samplesMs": [
+        9,
+        10,
+        10,
+        7,
+        10
       ],
       "flags": {
         "truncated": false,
@@ -649,18 +742,18 @@
       "variant": "dashboard",
       "calls": 5,
       "stats": {
-        "p50": 689,
-        "p95": 697,
-        "p99": 697,
-        "min": 402,
-        "max": 697
+        "p50": 9,
+        "p95": 56,
+        "p99": 56,
+        "min": 9,
+        "max": 56
       },
       "samplesMs": [
-        689,
-        402,
-        695,
-        402,
-        697
+        9,
+        9,
+        56,
+        9,
+        9
       ],
       "flags": {
         "truncated": false,
@@ -680,18 +773,18 @@
       "variant": "mission-detail",
       "calls": 5,
       "stats": {
-        "p50": 296,
-        "p95": 589,
-        "p99": 589,
-        "min": 289,
-        "max": 589
+        "p50": 4,
+        "p95": 14,
+        "p99": 14,
+        "min": 3,
+        "max": 14
       },
       "samplesMs": [
-        589,
-        289,
-        576,
-        296,
-        293
+        4,
+        4,
+        14,
+        3,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -711,18 +804,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 230,
-        "p95": 517,
-        "p99": 517,
-        "min": 224,
-        "max": 517
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 1,
+        "max": 3
       },
       "samplesMs": [
-        507,
-        228,
-        230,
-        224,
-        517
+        3,
+        2,
+        1,
+        2,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -742,18 +835,18 @@
       "variant": "patch",
       "calls": 5,
       "stats": {
-        "p50": 1176,
-        "p95": 1465,
-        "p99": 1465,
-        "min": 1137,
-        "max": 1465
+        "p50": 11,
+        "p95": 12,
+        "p99": 12,
+        "min": 11,
+        "max": 12
       },
       "samplesMs": [
-        1176,
-        1465,
-        1148,
-        1137,
-        1224
+        12,
+        12,
+        11,
+        11,
+        11
       ],
       "flags": {
         "truncated": false,
@@ -773,18 +866,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 1369,
-        "p95": 1633,
-        "p99": 1633,
-        "min": 1359,
-        "max": 1633
+        "p50": 13,
+        "p95": 15,
+        "p99": 15,
+        "min": 12,
+        "max": 15
       },
       "samplesMs": [
-        1369,
-        1359,
-        1633,
-        1360,
-        1375
+        12,
+        14,
+        15,
+        13,
+        13
       ],
       "flags": {
         "truncated": false,
@@ -804,18 +897,18 @@
       "variant": "mission",
       "calls": 5,
       "stats": {
-        "p50": 223,
-        "p95": 561,
-        "p99": 561,
-        "min": 212,
-        "max": 561
+        "p50": 2,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
       },
       "samplesMs": [
-        520,
-        212,
-        213,
-        223,
-        561
+        2,
+        1,
+        2,
+        2,
+        1
       ],
       "flags": {
         "truncated": false,
@@ -835,18 +928,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 2215,
-        "p95": 2620,
-        "p99": 2620,
-        "min": 2161,
-        "max": 2620
+        "p50": 31,
+        "p95": 33,
+        "p99": 33,
+        "min": 29,
+        "max": 33
       },
       "samplesMs": [
-        2237,
-        2177,
-        2620,
-        2215,
-        2161
+        29,
+        29,
+        33,
+        31,
+        31
       ],
       "flags": {
         "truncated": false,
@@ -866,18 +959,18 @@
       "variant": "list",
       "calls": 5,
       "stats": {
-        "p50": 219,
-        "p95": 500,
-        "p99": 500,
-        "min": 212,
-        "max": 500
+        "p50": 3,
+        "p95": 5,
+        "p99": 5,
+        "min": 2,
+        "max": 5
       },
       "samplesMs": [
-        217,
-        212,
-        500,
-        225,
-        219
+        3,
+        5,
+        3,
+        2,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -897,18 +990,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 214,
-        "p95": 513,
-        "p99": 513,
-        "min": 206,
-        "max": 513
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        210,
-        513,
-        214,
-        206,
-        490
+        3,
+        3,
+        2,
+        3,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -928,18 +1021,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 219,
-        "p95": 517,
-        "p99": 517,
-        "min": 206,
-        "max": 517
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
-        206,
-        216,
-        517,
-        219,
-        220
+        3,
+        3,
+        3,
+        2,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -959,18 +1052,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 212,
-        "p95": 508,
-        "p99": 508,
-        "min": 210,
-        "max": 508
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
-        486,
-        210,
-        212,
-        210,
-        508
+        2,
+        3,
+        4,
+        2,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -990,18 +1083,111 @@
       "variant": "map-status",
       "calls": 5,
       "stats": {
-        "p50": 210,
-        "p95": 503,
-        "p99": 503,
-        "min": 207,
-        "max": 503
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        209,
-        207,
-        503,
-        210,
-        211
+        3,
+        3,
+        2,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 26,
+        "p95": 41,
+        "p99": 41,
+        "min": 23,
+        "max": 41
+      },
+      "samplesMs": [
+        26,
+        23,
+        26,
+        27,
+        41
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 35,
+        "p95": 49,
+        "p99": 49,
+        "min": 27,
+        "max": 49
+      },
+      "samplesMs": [
+        49,
+        27,
+        30,
+        35,
+        46
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "medium",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 7,
+        "p95": 10,
+        "p99": 10,
+        "min": 6,
+        "max": 10
+      },
+      "samplesMs": [
+        7,
+        9,
+        7,
+        10,
+        6
       ],
       "flags": {
         "truncated": false,
@@ -1021,18 +1207,18 @@
       "variant": "dashboard",
       "calls": 5,
       "stats": {
-        "p50": 747,
-        "p95": 1040,
-        "p99": 1040,
-        "min": 717,
-        "max": 1040
+        "p50": 19,
+        "p95": 21,
+        "p99": 21,
+        "min": 19,
+        "max": 21
       },
       "samplesMs": [
-        747,
-        1010,
-        732,
-        717,
-        1040
+        19,
+        21,
+        21,
+        19,
+        19
       ],
       "flags": {
         "truncated": false,
@@ -1052,18 +1238,18 @@
       "variant": "mission-detail",
       "calls": 5,
       "stats": {
-        "p50": 280,
-        "p95": 568,
-        "p99": 568,
-        "min": 277,
-        "max": 568
+        "p50": 3,
+        "p95": 5,
+        "p99": 5,
+        "min": 2,
+        "max": 5
       },
       "samplesMs": [
-        277,
-        565,
-        279,
-        280,
-        568
+        4,
+        3,
+        5,
+        2,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1083,18 +1269,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 208,
-        "p95": 500,
-        "p99": 500,
-        "min": 207,
-        "max": 500
+        "p50": 2,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
-        208,
-        207,
-        500,
-        207,
-        208
+        2,
+        2,
+        2,
+        4,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1114,18 +1300,18 @@
       "variant": "patch",
       "calls": 5,
       "stats": {
-        "p50": 1083,
-        "p95": 1393,
-        "p99": 1393,
-        "min": 1068,
-        "max": 1393
+        "p50": 15,
+        "p95": 18,
+        "p99": 18,
+        "min": 15,
+        "max": 18
       },
       "samplesMs": [
-        1393,
-        1068,
-        1083,
-        1076,
-        1087
+        15,
+        15,
+        15,
+        15,
+        18
       ],
       "flags": {
         "truncated": false,
@@ -1145,18 +1331,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 1279,
-        "p95": 1558,
-        "p99": 1558,
-        "min": 1273,
-        "max": 1558
+        "p50": 15,
+        "p95": 17,
+        "p99": 17,
+        "min": 8,
+        "max": 17
       },
       "samplesMs": [
-        1279,
-        1275,
-        1291,
-        1558,
-        1273
+        15,
+        17,
+        14,
+        8,
+        17
       ],
       "flags": {
         "truncated": false,
@@ -1176,18 +1362,18 @@
       "variant": "mission",
       "calls": 5,
       "stats": {
-        "p50": 206,
-        "p95": 482,
-        "p99": 482,
-        "min": 204,
-        "max": 482
+        "p50": 1,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
       },
       "samplesMs": [
-        482,
-        206,
-        204,
-        206,
-        479
+        2,
+        1,
+        2,
+        1,
+        1
       ],
       "flags": {
         "truncated": false,
@@ -1207,18 +1393,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 5564,
-        "p95": 5876,
-        "p99": 5876,
-        "min": 5523,
-        "max": 5876
+        "p50": 83,
+        "p95": 86,
+        "p99": 86,
+        "min": 77,
+        "max": 86
       },
       "samplesMs": [
-        5523,
-        5876,
-        5564,
-        5527,
-        5577
+        83,
+        85,
+        81,
+        77,
+        86
       ],
       "flags": {
         "truncated": false,
@@ -1238,18 +1424,18 @@
       "variant": "list",
       "calls": 5,
       "stats": {
-        "p50": 215,
-        "p95": 515,
-        "p99": 515,
-        "min": 211,
-        "max": 515
+        "p50": 5,
+        "p95": 7,
+        "p99": 7,
+        "min": 4,
+        "max": 7
       },
       "samplesMs": [
-        211,
-        215,
-        515,
-        230,
-        215
+        5,
+        6,
+        4,
+        7,
+        5
       ],
       "flags": {
         "truncated": false,
@@ -1269,18 +1455,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 214,
-        "p95": 487,
-        "p99": 487,
-        "min": 208,
-        "max": 487
+        "p50": 4,
+        "p95": 10,
+        "p99": 10,
+        "min": 2,
+        "max": 10
       },
       "samplesMs": [
-        487,
-        214,
-        208,
-        475,
-        212
+        10,
+        5,
+        4,
+        2,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1300,18 +1486,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 210,
-        "p95": 481,
-        "p99": 481,
-        "min": 206,
-        "max": 481
+        "p50": 3,
+        "p95": 8,
+        "p99": 8,
+        "min": 2,
+        "max": 8
       },
       "samplesMs": [
-        206,
-        481,
-        215,
-        210,
-        207
+        3,
+        2,
+        3,
+        8,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1331,18 +1517,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 217,
-        "p95": 483,
-        "p99": 483,
-        "min": 211,
-        "max": 483
+        "p50": 5,
+        "p95": 6,
+        "p99": 6,
+        "min": 3,
+        "max": 6
       },
       "samplesMs": [
-        211,
-        219,
-        213,
-        483,
-        217
+        6,
+        3,
+        5,
+        3,
+        6
       ],
       "flags": {
         "truncated": false,
@@ -1362,18 +1548,111 @@
       "variant": "map-status",
       "calls": 5,
       "stats": {
-        "p50": 214,
-        "p95": 506,
-        "p99": 506,
-        "min": 211,
-        "max": 506
+        "p50": 4,
+        "p95": 6,
+        "p99": 6,
+        "min": 3,
+        "max": 6
       },
       "samplesMs": [
-        211,
-        506,
-        213,
-        214,
-        499
+        3,
+        4,
+        6,
+        3,
+        4
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 17,
+        "p95": 27,
+        "p99": 27,
+        "min": 13,
+        "max": 27
+      },
+      "samplesMs": [
+        16,
+        13,
+        27,
+        17,
+        23
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 43,
+        "p95": 45,
+        "p99": 45,
+        "min": 21,
+        "max": 45
+      },
+      "samplesMs": [
+        21,
+        32,
+        43,
+        44,
+        45
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 8,
+        "p95": 14,
+        "p99": 14,
+        "min": 7,
+        "max": 14
+      },
+      "samplesMs": [
+        7,
+        9,
+        8,
+        8,
+        14
       ],
       "flags": {
         "truncated": false,
@@ -1393,18 +1672,18 @@
       "variant": "dashboard",
       "calls": 5,
       "stats": {
-        "p50": 1445,
-        "p95": 1463,
-        "p99": 1463,
-        "min": 1393,
-        "max": 1463
+        "p50": 34,
+        "p95": 37,
+        "p99": 37,
+        "min": 31,
+        "max": 37
       },
       "samplesMs": [
-        1393,
-        1454,
-        1433,
-        1445,
-        1463
+        31,
+        37,
+        33,
+        34,
+        34
       ],
       "flags": {
         "truncated": false,
@@ -1424,18 +1703,18 @@
       "variant": "mission-detail",
       "calls": 5,
       "stats": {
-        "p50": 284,
-        "p95": 562,
-        "p99": 562,
-        "min": 273,
-        "max": 562
+        "p50": 5,
+        "p95": 13,
+        "p99": 13,
+        "min": 3,
+        "max": 13
       },
       "samplesMs": [
-        277,
-        562,
-        284,
-        561,
-        273
+        4,
+        3,
+        11,
+        13,
+        5
       ],
       "flags": {
         "truncated": false,
@@ -1455,18 +1734,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 209,
-        "p95": 493,
-        "p99": 493,
-        "min": 204,
-        "max": 493
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        204,
-        214,
-        493,
-        208,
-        209
+        2,
+        2,
+        3,
+        2,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -1486,18 +1765,18 @@
       "variant": "patch",
       "calls": 5,
       "stats": {
-        "p50": 1111,
-        "p95": 1384,
-        "p99": 1384,
-        "min": 1070,
-        "max": 1384
+        "p50": 21,
+        "p95": 22,
+        "p99": 22,
+        "min": 20,
+        "max": 22
       },
       "samplesMs": [
-        1111,
-        1384,
-        1125,
-        1092,
-        1070
+        21,
+        20,
+        21,
+        22,
+        21
       ],
       "flags": {
         "truncated": false,
@@ -1517,18 +1796,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 1292,
-        "p95": 1576,
-        "p99": 1576,
-        "min": 1287,
-        "max": 1576
+        "p50": 20,
+        "p95": 20,
+        "p99": 20,
+        "min": 19,
+        "max": 20
       },
       "samplesMs": [
-        1288,
-        1298,
-        1292,
-        1576,
-        1287
+        20,
+        20,
+        20,
+        20,
+        19
       ],
       "flags": {
         "truncated": false,
@@ -1548,18 +1827,18 @@
       "variant": "mission",
       "calls": 5,
       "stats": {
-        "p50": 211,
-        "p95": 492,
-        "p99": 492,
-        "min": 205,
-        "max": 492
+        "p50": 2,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
       },
       "samplesMs": [
-        488,
-        211,
-        211,
-        205,
-        492
+        2,
+        2,
+        1,
+        1,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -1579,18 +1858,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 10686,
-        "p95": 11150,
-        "p99": 11150,
-        "min": 10420,
-        "max": 11150
+        "p50": 120,
+        "p95": 140,
+        "p99": 140,
+        "min": 117,
+        "max": 140
       },
       "samplesMs": [
-        10420,
-        10648,
-        10686,
-        11150,
-        10849
+        140,
+        117,
+        120,
+        124,
+        120
       ],
       "flags": {
         "truncated": false,
@@ -1610,18 +1889,18 @@
       "variant": "list",
       "calls": 5,
       "stats": {
-        "p50": 212,
-        "p95": 501,
-        "p99": 501,
-        "min": 209,
-        "max": 501
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 2,
+        "max": 4
       },
       "samplesMs": [
-        212,
-        210,
-        218,
-        501,
-        209
+        4,
+        3,
+        2,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1641,18 +1920,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 223,
-        "p95": 516,
-        "p99": 516,
-        "min": 210,
-        "max": 516
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        497,
-        213,
-        210,
-        223,
-        516
+        3,
+        2,
+        3,
+        2,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -1672,18 +1951,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 211,
-        "p95": 484,
-        "p99": 484,
-        "min": 205,
-        "max": 484
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 1,
+        "max": 4
       },
       "samplesMs": [
-        205,
-        484,
-        211,
-        212,
-        207
+        4,
+        2,
+        3,
+        1,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -1703,18 +1982,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 211,
-        "p95": 484,
-        "p99": 484,
-        "min": 209,
-        "max": 484
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        218,
-        484,
-        211,
-        209,
-        209
+        2,
+        3,
+        3,
+        3,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -1734,18 +2013,111 @@
       "variant": "map-status",
       "calls": 5,
       "stats": {
-        "p50": 214,
-        "p95": 489,
-        "p99": 489,
-        "min": 206,
-        "max": 489
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
       },
       "samplesMs": [
-        214,
-        219,
-        206,
-        489,
-        209
+        3,
+        4,
+        3,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 19,
+        "p95": 41,
+        "p99": 41,
+        "min": 19,
+        "max": 41
+      },
+      "samplesMs": [
+        19,
+        41,
+        24,
+        19,
+        19
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 31,
+        "p95": 46,
+        "p99": 46,
+        "min": 17,
+        "max": 46
+      },
+      "samplesMs": [
+        30,
+        46,
+        42,
+        17,
+        31
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "many-worktree",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 4,
+        "p95": 6,
+        "p99": 6,
+        "min": 3,
+        "max": 6
+      },
+      "samplesMs": [
+        4,
+        4,
+        3,
+        6,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -1765,18 +2137,18 @@
       "variant": "dashboard",
       "calls": 5,
       "stats": {
-        "p50": 627,
-        "p95": 633,
-        "p99": 633,
-        "min": 357,
-        "max": 633
+        "p50": 15,
+        "p95": 15,
+        "p99": 15,
+        "min": 13,
+        "max": 15
       },
       "samplesMs": [
-        627,
-        357,
-        633,
-        359,
-        629
+        14,
+        15,
+        15,
+        15,
+        13
       ],
       "flags": {
         "truncated": false,
@@ -1796,18 +2168,18 @@
       "variant": "mission-detail",
       "calls": 5,
       "stats": {
-        "p50": 285,
-        "p95": 579,
-        "p99": 579,
-        "min": 280,
-        "max": 579
+        "p50": 3,
+        "p95": 6,
+        "p99": 6,
+        "min": 2,
+        "max": 6
       },
       "samplesMs": [
-        579,
-        280,
-        281,
-        565,
-        285
+        3,
+        2,
+        6,
+        3,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -1827,18 +2199,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 219,
-        "p95": 497,
-        "p99": 497,
-        "min": 206,
-        "max": 497
+        "p50": 2,
+        "p95": 9,
+        "p99": 9,
+        "min": 1,
+        "max": 9
       },
       "samplesMs": [
-        206,
-        491,
-        219,
-        209,
-        497
+        1,
+        1,
+        2,
+        9,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -1858,18 +2230,18 @@
       "variant": "patch",
       "calls": 5,
       "stats": {
-        "p50": 1098,
-        "p95": 1387,
-        "p99": 1387,
-        "min": 1093,
-        "max": 1387
+        "p50": 9,
+        "p95": 16,
+        "p99": 16,
+        "min": 9,
+        "max": 16
       },
       "samplesMs": [
-        1098,
-        1387,
-        1104,
-        1097,
-        1093
+        9,
+        9,
+        16,
+        9,
+        11
       ],
       "flags": {
         "truncated": true,
@@ -1889,18 +2261,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 1275,
-        "p95": 1567,
-        "p99": 1567,
-        "min": 1258,
-        "max": 1567
+        "p50": 12,
+        "p95": 12,
+        "p99": 12,
+        "min": 11,
+        "max": 12
       },
       "samplesMs": [
-        1275,
-        1275,
-        1567,
-        1258,
-        1532
+        12,
+        11,
+        12,
+        11,
+        12
       ],
       "flags": {
         "truncated": false,
@@ -1920,18 +2292,18 @@
       "variant": "mission",
       "calls": 5,
       "stats": {
-        "p50": 210,
-        "p95": 506,
-        "p99": 506,
-        "min": 206,
-        "max": 506
+        "p50": 1,
+        "p95": 2,
+        "p99": 2,
+        "min": 1,
+        "max": 2
       },
       "samplesMs": [
-        206,
-        506,
-        210,
-        210,
-        208
+        1,
+        1,
+        2,
+        1,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -1951,18 +2323,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 1781,
-        "p95": 1805,
-        "p99": 1805,
-        "min": 1466,
-        "max": 1805
+        "p50": 32,
+        "p95": 36,
+        "p99": 36,
+        "min": 30,
+        "max": 36
       },
       "samplesMs": [
-        1496,
-        1805,
-        1781,
-        1466,
-        1801
+        32,
+        36,
+        31,
+        35,
+        30
       ],
       "flags": {
         "truncated": false,
@@ -1982,18 +2354,18 @@
       "variant": "list",
       "calls": 5,
       "stats": {
-        "p50": 218,
-        "p95": 507,
-        "p99": 507,
-        "min": 213,
-        "max": 507
+        "p50": 3,
+        "p95": 4,
+        "p99": 4,
+        "min": 3,
+        "max": 4
       },
       "samplesMs": [
-        497,
-        218,
-        215,
-        213,
-        507
+        3,
+        3,
+        3,
+        3,
+        4
       ],
       "flags": {
         "truncated": false,
@@ -2013,18 +2385,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 213,
-        "p95": 492,
-        "p99": 492,
-        "min": 208,
-        "max": 492
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        213,
-        213,
-        492,
-        209,
-        208
+        2,
+        3,
+        2,
+        2,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -2044,18 +2416,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 215,
-        "p95": 499,
-        "p99": 499,
-        "min": 205,
-        "max": 499
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        499,
-        213,
-        481,
-        215,
-        205
+        3,
+        2,
+        2,
+        2,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -2075,18 +2447,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 215,
-        "p95": 491,
-        "p99": 491,
-        "min": 210,
-        "max": 491
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        491,
-        211,
-        210,
-        487,
-        215
+        2,
+        3,
+        3,
+        2,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -2106,18 +2478,111 @@
       "variant": "map-status",
       "calls": 5,
       "stats": {
-        "p50": 214,
-        "p95": 483,
-        "p99": 483,
-        "min": 206,
-        "max": 483
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        209,
-        483,
-        214,
-        206,
-        482
+        3,
+        3,
+        2,
+        3,
+        3
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 20,
+        "p95": 23,
+        "p99": 23,
+        "min": 19,
+        "max": 23
+      },
+      "samplesMs": [
+        21,
+        23,
+        19,
+        19,
+        20
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 36,
+        "p95": 53,
+        "p99": 53,
+        "min": 29,
+        "max": 53
+      },
+      "samplesMs": [
+        29,
+        30,
+        36,
+        51,
+        53
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "large-diff",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 6,
+        "p95": 8,
+        "p99": 8,
+        "min": 5,
+        "max": 8
+      },
+      "samplesMs": [
+        5,
+        5,
+        6,
+        6,
+        8
       ],
       "flags": {
         "truncated": false,
@@ -2137,18 +2602,18 @@
       "variant": "dashboard",
       "calls": 5,
       "stats": {
-        "p50": 946,
-        "p95": 950,
-        "p99": 950,
-        "min": 645,
-        "max": 950
+        "p50": 203,
+        "p95": 204,
+        "p99": 204,
+        "min": 201,
+        "max": 204
       },
       "samplesMs": [
-        950,
-        946,
-        645,
-        946,
-        931
+        201,
+        201,
+        203,
+        204,
+        203
       ],
       "flags": {
         "truncated": false,
@@ -2168,18 +2633,18 @@
       "variant": "mission-detail",
       "calls": 5,
       "stats": {
-        "p50": 732,
-        "p95": 798,
-        "p99": 798,
-        "min": 516,
-        "max": 798
+        "p50": 156,
+        "p95": 159,
+        "p99": 159,
+        "min": 155,
+        "max": 159
       },
       "samplesMs": [
-        516,
-        732,
-        531,
-        794,
-        798
+        155,
+        156,
+        156,
+        159,
+        158
       ],
       "flags": {
         "truncated": false,
@@ -2199,18 +2664,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 342,
-        "p95": 638,
-        "p99": 638,
-        "min": 327,
-        "max": 638
+        "p50": 80,
+        "p95": 95,
+        "p99": 95,
+        "min": 78,
+        "max": 95
       },
       "samplesMs": [
-        328,
-        327,
-        638,
-        342,
-        343
+        91,
+        78,
+        78,
+        80,
+        95
       ],
       "flags": {
         "truncated": false,
@@ -2230,18 +2695,18 @@
       "variant": "patch",
       "calls": 5,
       "stats": {
-        "p50": 1186,
-        "p95": 1444,
-        "p99": 1444,
-        "min": 1174,
-        "max": 1444
+        "p50": 111,
+        "p95": 125,
+        "p99": 125,
+        "min": 102,
+        "max": 125
       },
       "samplesMs": [
-        1174,
-        1187,
-        1186,
-        1444,
-        1175
+        102,
+        109,
+        111,
+        122,
+        125
       ],
       "flags": {
         "truncated": false,
@@ -2261,18 +2726,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 1493,
-        "p95": 1776,
-        "p99": 1776,
-        "min": 1437,
-        "max": 1776
+        "p50": 187,
+        "p95": 190,
+        "p99": 190,
+        "min": 173,
+        "max": 190
       },
       "samplesMs": [
-        1776,
-        1493,
-        1482,
-        1747,
-        1437
+        188,
+        190,
+        173,
+        187,
+        187
       ],
       "flags": {
         "truncated": false,
@@ -2292,18 +2757,18 @@
       "variant": "mission",
       "calls": 5,
       "stats": {
-        "p50": 311,
-        "p95": 560,
-        "p99": 560,
-        "min": 295,
-        "max": 560
+        "p50": 63,
+        "p95": 63,
+        "p99": 63,
+        "min": 62,
+        "max": 63
       },
       "samplesMs": [
-        295,
-        315,
-        311,
-        560,
-        311
+        62,
+        62,
+        63,
+        63,
+        63
       ],
       "flags": {
         "truncated": false,
@@ -2323,18 +2788,18 @@
       "variant": "default",
       "calls": 5,
       "stats": {
-        "p50": 2449,
-        "p95": 2731,
-        "p99": 2731,
-        "min": 2123,
-        "max": 2731
+        "p50": 235,
+        "p95": 252,
+        "p99": 252,
+        "min": 233,
+        "max": 252
       },
       "samplesMs": [
-        2460,
-        2731,
-        2449,
-        2444,
-        2123
+        234,
+        250,
+        233,
+        252,
+        235
       ],
       "flags": {
         "truncated": false,
@@ -2354,18 +2819,18 @@
       "variant": "list",
       "calls": 5,
       "stats": {
-        "p50": 452,
-        "p95": 731,
-        "p99": 731,
-        "min": 438,
-        "max": 731
+        "p50": 63,
+        "p95": 63,
+        "p99": 63,
+        "min": 60,
+        "max": 63
       },
       "samplesMs": [
-        452,
-        718,
-        452,
-        438,
-        731
+        60,
+        63,
+        63,
+        63,
+        61
       ],
       "flags": {
         "truncated": false,
@@ -2385,18 +2850,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 282,
-        "p95": 562,
-        "p99": 562,
-        "min": 279,
-        "max": 562
+        "p50": 47,
+        "p95": 47,
+        "p99": 47,
+        "min": 46,
+        "max": 47
       },
       "samplesMs": [
-        279,
-        280,
-        562,
-        282,
-        298
+        47,
+        47,
+        47,
+        47,
+        46
       ],
       "flags": {
         "truncated": false,
@@ -2416,18 +2881,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 281,
-        "p95": 558,
-        "p99": 558,
-        "min": 279,
-        "max": 558
+        "p50": 31,
+        "p95": 32,
+        "p99": 32,
+        "min": 30,
+        "max": 32
       },
       "samplesMs": [
-        279,
-        281,
-        312,
-        558,
-        279
+        30,
+        31,
+        30,
+        32,
+        31
       ],
       "flags": {
         "truncated": false,
@@ -2447,18 +2912,18 @@
       "variant": "status",
       "calls": 5,
       "stats": {
-        "p50": 424,
-        "p95": 731,
-        "p99": 731,
-        "min": 421,
-        "max": 731
+        "p50": 47,
+        "p95": 49,
+        "p99": 49,
+        "min": 45,
+        "max": 49
       },
       "samplesMs": [
-        423,
-        699,
-        424,
-        731,
-        421
+        45,
+        46,
+        47,
+        49,
+        47
       ],
       "flags": {
         "truncated": false,
@@ -2478,18 +2943,111 @@
       "variant": "map-status",
       "calls": 5,
       "stats": {
-        "p50": 313,
-        "p95": 577,
-        "p99": 577,
-        "min": 295,
-        "max": 577
+        "p50": 47,
+        "p95": 47,
+        "p99": 47,
+        "min": 46,
+        "max": 47
       },
       "samplesMs": [
-        313,
-        577,
-        295,
-        298,
-        530
+        47,
+        47,
+        47,
+        46,
+        47
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_mission",
+      "view": null,
+      "variant": "note",
+      "calls": 5,
+      "stats": {
+        "p50": 187,
+        "p95": 206,
+        "p99": 206,
+        "min": 186,
+        "max": 206
+      },
+      "samplesMs": [
+        188,
+        186,
+        187,
+        206,
+        187
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_send",
+      "view": null,
+      "variant": "queued-worker",
+      "calls": 5,
+      "stats": {
+        "p50": 172,
+        "p95": 207,
+        "p99": 207,
+        "min": 165,
+        "max": 207
+      },
+      "samplesMs": [
+        207,
+        165,
+        178,
+        170,
+        172
+      ],
+      "flags": {
+        "truncated": false,
+        "degraded": false,
+        "budgetExceeded": false
+      },
+      "flagCounts": {
+        "truncated": 0,
+        "degraded": 0,
+        "budgetExceeded": 0
+      }
+    },
+    {
+      "fixture": "injected-slow-disk",
+      "tool": "tower_inbox",
+      "view": null,
+      "variant": "tower-read",
+      "calls": 5,
+      "stats": {
+        "p50": 38,
+        "p95": 48,
+        "p99": 48,
+        "min": 30,
+        "max": 48
+      },
+      "samplesMs": [
+        31,
+        48,
+        30,
+        38,
+        43
       ],
       "flags": {
         "truncated": false,
@@ -2511,18 +3069,18 @@
       "variant": "completed-mission",
       "calls": 5,
       "stats": {
-        "p50": 227,
-        "p95": 519,
-        "p99": 519,
-        "min": 223,
-        "max": 519
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        227,
-        519,
-        228,
-        225,
-        223
+        2,
+        2,
+        2,
+        2,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -2542,18 +3100,18 @@
       "variant": "completed-mission",
       "calls": 5,
       "stats": {
-        "p50": 211,
-        "p95": 503,
-        "p99": 503,
-        "min": 208,
-        "max": 503
+        "p50": 2,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        208,
-        209,
-        221,
-        503,
-        211
+        3,
+        3,
+        2,
+        2,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -2573,18 +3131,18 @@
       "variant": "completed-mission",
       "calls": 5,
       "stats": {
-        "p50": 210,
-        "p95": 504,
-        "p99": 504,
-        "min": 209,
-        "max": 504
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        216,
-        209,
-        504,
-        209,
-        210
+        3,
+        3,
+        2,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -2604,18 +3162,18 @@
       "variant": "completed-mission",
       "calls": 5,
       "stats": {
-        "p50": 211,
-        "p95": 505,
-        "p99": 505,
-        "min": 208,
-        "max": 505
+        "p50": 2,
+        "p95": 6,
+        "p99": 6,
+        "min": 2,
+        "max": 6
       },
       "samplesMs": [
-        208,
-        499,
-        211,
-        209,
-        505
+        6,
+        2,
+        2,
+        2,
+        2
       ],
       "flags": {
         "truncated": false,
@@ -2635,18 +3193,18 @@
       "variant": "completed-mission",
       "calls": 5,
       "stats": {
-        "p50": 213,
-        "p95": 505,
-        "p99": 505,
-        "min": 206,
-        "max": 505
+        "p50": 3,
+        "p95": 3,
+        "p99": 3,
+        "min": 2,
+        "max": 3
       },
       "samplesMs": [
-        218,
-        213,
-        505,
-        210,
-        206
+        2,
+        2,
+        3,
+        3,
+        3
       ],
       "flags": {
         "truncated": false,
@@ -2666,18 +3224,18 @@
       "variant": "completed-mission",
       "calls": 5,
       "stats": {
-        "p50": 279,
-        "p95": 562,
-        "p99": 562,
-        "min": 265,
-        "max": 562
+        "p50": 36,
+        "p95": 42,
+        "p99": 42,
+        "min": 31,
+        "max": 42
       },
       "samplesMs": [
-        265,
-        547,
-        266,
-        279,
-        562
+        40,
+        31,
+        36,
+        42,
+        36
       ],
       "flags": {
         "truncated": false,
@@ -2697,26 +3255,26 @@
     "ok": true,
     "reason": null,
     "delayMs": 10,
-    "hits": 54,
-    "minHitsPerProbe": 18,
-    "measuredDelayMs": 845,
-    "nominalDelayMs": 540,
-    "requiredMeasuredDelayMs": 90,
+    "hits": 38,
+    "minHitsPerProbe": 12,
+    "measuredDelayMs": 591,
+    "nominalDelayMs": 380,
+    "requiredMeasuredDelayMs": 60,
     "injectedSamples": [
       {
-        "durationMs": 649,
-        "hits": 18,
-        "delayedMs": 272
+        "durationMs": 325,
+        "hits": 14,
+        "delayedMs": 205
       },
       {
-        "durationMs": 952,
-        "hits": 18,
-        "delayedMs": 296
+        "durationMs": 211,
+        "hits": 12,
+        "delayedMs": 186
       },
       {
-        "durationMs": 936,
-        "hits": 18,
-        "delayedMs": 277
+        "durationMs": 220,
+        "hits": 12,
+        "delayedMs": 200
       }
     ]
   },
@@ -2750,9 +3308,12 @@
       "tower_batch",
       "tower_finding",
       "tower_import",
+      "tower_inbox",
       "tower_inspect",
+      "tower_mission",
       "tower_recover",
-      "tower_resource"
+      "tower_resource",
+      "tower_send"
     ],
     "blockingTools": [
       "tower_wait"
@@ -2761,10 +3322,6 @@
       {
         "tool": "tower_complete",
         "reason": "worker-only completion mutation: writes completion state, turns and report, and can run discovery gates"
-      },
-      {
-        "tool": "tower_inbox",
-        "reason": "acknowledges returned mail and persists read marks; stateful acknowledgement path, not a read-only baseline"
       },
       {
         "tool": "tower_init",
@@ -2777,10 +3334,6 @@
       {
         "tool": "tower_merge",
         "reason": "tower-only git merge mutation with gate evaluation; changes repository state and Tower state"
-      },
-      {
-        "tool": "tower_mission",
-        "reason": "state mutation for status, tasks, blockers, scope, notes, fold and widen resolution"
       },
       {
         "tool": "tower_mode",
@@ -2801,10 +3354,6 @@
       {
         "tool": "tower_review",
         "reason": "reviewer-only verdict mutation that records review rounds and structured findings"
-      },
-      {
-        "tool": "tower_send",
-        "reason": "message delivery with rate limiting and optional steer, wake or interrupt side effects on roster agents"
       },
       {
         "tool": "tower_spawn",

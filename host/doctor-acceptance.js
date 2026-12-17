@@ -10,6 +10,7 @@ import { shapeFor } from '../domain/shapes/index.js'
 import { CAPABILITY_STANCE, DOCTOR_STATUS } from '../domain/vocabulary.js'
 import { lockTiming } from '../adapters/persistence.js'
 import { inventoryOrphanWorktrees } from '../app/teardown.js'
+import { orphanBudgetRow } from './inspect-budget.js'
 
 // #F75: user-facing copy the component gate reads; it names the human decision, never a tool id.
 const DOCTOR_ACTION_COPY = Object.freeze({
@@ -73,24 +74,23 @@ export function artifactAcceptanceCheck(state) {
 }
 
 /**
- * #187/#214: report the checkouts and empty shells under the worktree root that
- * no mission, sandbox or review row records. Doctor is read-only — only the
- * explicit orphan sweep in `tower_teardown` removes anything — and a checkout git
- * records outside the root is named, never counted as a Tower orphan.
- * @param {any} tower
- * @param {any} state
+ * #187/#214: report worktree-root checkouts and shells no record owns; read-only, never removes one.
+ * @param {any} tower @param {any} state @param {any} [budget] optional read budget
  */
-export async function orphanWorktreeCheck(tower, state) {
+export async function orphanWorktreeCheck(tower, state, budget = null) {
+  /** @type {any} */
   let inventory
+  let failure = null
   try {
-    inventory = await inventoryOrphanWorktrees(tower, state)
+    inventory = await inventoryOrphanWorktrees(tower, state, budget)
   } catch (error) {
-    return {
-      id: 'worktrees-orphans',
-      status: 'warn',
-      detail: `could not inventory git worktrees: ${String(/** @type {any} */ (error)?.message ?? error).slice(0, 240)}`,
-      action: DOCTOR_ACTION_COPY.orphanWorktrees,
-    }
+    failure = error ?? new Error('inventory failed')
+  }
+  const budgetRow = orphanBudgetRow(inventory, failure, budget, DOCTOR_ACTION_COPY.orphanWorktrees)
+  if (budgetRow) return budgetRow
+  if (failure) {
+    const detail = `could not inventory git worktrees: ${String(/** @type {any} */ (failure)?.message ?? failure).slice(0, 240)}`
+    return { id: 'worktrees-orphans', status: 'warn', detail, action: DOCTOR_ACTION_COPY.orphanWorktrees }
   }
   // A reserved path belongs to a mission that may be recording its checkout
   // right now; it is read-only noise, but naming it keeps a bare pass honest.

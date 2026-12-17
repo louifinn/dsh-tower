@@ -146,13 +146,22 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 - `perf.asyncAcceptanceP99TargetMs`（自然数，`1..600000`，默认 `200`）：异步工具存在后，异步工具调用 p99 的
   **受理 SLO 目标**。目前它会通过校验并被如实报告为 `not applicable (no async tool measured)`；本次任务不新增任何
   异步工具，没有代码拿它和行比较，它也不是异步准入开关。
-- `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁执行的**粗粒度绝对上限**。默认值依据
-  在繁忙共享 Windows 主机上测得的已提交 M291 基线的最高调用 SLO 行——`many-worktree/tower_inspect[doctor]` 的
-  p99 为 11,150 ms——并预留约 2.7 倍余量。它只捕获灾难性回归，故意不等于 1000 ms 的 SLO 目标。
-- `perf.baselineRegressionTolerancePct`（自然数，`0..1000`，默认 `200`）：相对已提交基线的**相对回归容差**。实测
-  p99 超过其基线 p99 的幅度大于该百分比时门禁失败；`0` 表示任何增长都失败。默认允许最多三倍：五个实测样本的 p99
-  就是该行最大值，在共享 runner 噪声下可能翻倍（#312 的教训），这段余量避免门禁变成负载抖动，同时真正的漂移仍会
-  失败。
+- `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁执行的**粗粒度绝对上限**。已提交基线为
+  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，共 90 行，在共享 Windows 主机上以 `--reps 5 --warmup 1`
+  从干净提交 `dad096a` 测得；其最差调用 SLO 行为 `injected-slow-disk/tower_inspect[doctor]`，p99 为 252 ms。默认
+  30,000 ms 约为该最差行的 **119 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms
+  的 Phase-1 热点目标；门禁不强制执行 300 ms。（#348 时期 72 行 `8d5eed3` 基线及其 11,150 ms 最差行仅属历史。）
+- `perf.baselineRegressionTolerancePct`（自然数，`0..1000`，默认 `200`）：相对已提交基线的**相对回归容差**。容差为正时，
+  只有实测 p99 **同时**超过相对余量与固定的 **50 ms 绝对噪声底**（用于低于噪声水平的基线）才算基线回归：
+
+  `allowed p99 = baseline p99 + max(baseline p99 × tolerancePct / 100, 50 ms)`
+
+  噪声底防止共享 runner 上单数字毫秒的调度抖动让门禁失败（例如默认 200% 时 4 ms → 18 ms 通过，恰好落在边界上的
+  4 ms → 54 ms 也通过，但真正超出底线的 4 ms → 55 ms 仍违规）。相对分支用交叉相乘比较，精确百分比边界不会因为浮点
+  舍入变成违规。`0` 保持严格语义：任何增长都失败，且噪声底不生效。基线 p99 为 0 且实测 p99 为正数仍是无界回归。默认
+  相对余量允许最多三倍：五个实测样本的 p99 就是该行最大值，在共享 runner 噪声下可能翻倍（#312 的教训），这段余量
+  避免门禁变成负载抖动，同时真正的漂移仍会失败。噪声底是 #349 返工（lead 发现 F197）在独立干净 tip 运行测得 18 ms
+  对 4 ms 基线之后加入的；它绝不会放宽大基线的相对余量。
 
 ### 三套阈值彼此独立
 
@@ -160,8 +169,10 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
    受理 p99 ≤ 200 ms，加上按任务种类的 job SLO。#347 基准框架记录实测 p99，提示性 doctor 行将最新
    记录报告与这些目标比较。CI 门禁绝不在共享 runner 上把它们当作硬性目标。
 2. **CI 双轨门禁** 描述共享 runner 何时让构建失败：粗粒度绝对上限（`perf.ciCoarseCeilingMs`）加上相对已提交
-   基线的比较（`perf.baselineRegressionTolerancePct`）。精确 SLO 跟踪属于基准报告以及安静/固定主机或定时精度基准，
-   绝不属于单次嘈杂共享 runner 的 p99。
+   基线的比较（`perf.baselineRegressionTolerancePct`，正容差时附带上述 50 ms 噪声底）。已提交基线是在共享 Windows
+   主机上以框架的有限 `--reps 5 --warmup 1` 配置测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
+   跟踪属于基准报告以及噪声受控或定时的精度基准，绝不属于单次嘈杂共享 runner 的 p99。`perf:gate` 只检查粗粒度
+   上限与基线回归规则，**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标。
 3. **异步准入** 仍由 ADR 0013 的门禁管理，本任务不改动：同步 p95 > 120 秒，或超过 5% 的调用接近其声明截止时间，
    或超过 10% 的合并中 git 互斥锁等待 > 60 秒；并且只在优化档案、残余下界论证与独立 `fully-optimized` 裁定之后。
    这些数字是该门禁的策略阈值，不是 `perf` 键；满足 `perf` SLO 也绝不会让工具获得异步准入。
@@ -174,9 +185,10 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 它从 schema 默认值与仓库层 `<git-common-dir>/dsh-tower/config.json`（存在时）叠加解析 `perf` 小节
 （`resolveTowerConfig`），与 Tower 解析其他仓库级调优的方式一致；没有仓库配置文件时采用 schema 默认值，无效的仓库层
 （包括显式写为 `null` 的阈值）是显式错误，绝不静默回退默认值。通过时退出码为 `0`，失败或输入无效时为 `1`，并打印简洁的 `perf gate:`
-行；`--json` 输出机器可读结果。实测 p99 > `perf.ciCoarseCeilingMs` 时该行触发**绝对上限**违规；实测 p99 超过基线
-p99 的幅度大于 `perf.baselineRegressionTolerancePct` 时触发**基线回归**违规；失败信息会给出工具、视图（如有）、
-fixture、variant 与计算出的数字。两类违规独立判定，同一行可以同时触发两类。报告、基线或豁免文件缺失/格式错误、
+行；`--json` 输出机器可读结果。实测 p99 > `perf.ciCoarseCeilingMs` 时该行触发**绝对上限**违规；实测 p99 超过
+上面定义的允许 p99（正容差时须同时超过相对余量 `perf.baselineRegressionTolerancePct` 与 50 ms 噪声底；容差为 `0`
+时仍是任何增长都违规）时触发**基线回归**违规；失败信息会给出工具、视图（如有）、
+fixture、variant、实测与基线 p99、容差、计算出的回归百分比、生效的噪声底以及允许的 p99。两类违规独立判定，同一行可以同时触发两类。报告、基线或豁免文件缺失/格式错误、
 行集合不匹配、schema 或版本不符、重复或缺少行，以及与基线不同的测量配置，都是显式错误，绝不会静默通过。
 
 违规默认失败，除非调用方用 `--waiver <id>`（可重复或用逗号分隔）**显式引用** `scripts/perf-waivers.json`（或

@@ -499,12 +499,12 @@
     {
       "name": "perf.ciCoarseCeilingMs",
       "class": "optional-config",
-      "note": "Tuning knob (natural, 1..600000, default 30000): absolute p99 ceiling the dual CI perf gate enforces as its coarse catastrophic-regression bound. A breach fails unless an explicit dated waiver covers that exact row and breach class."
+      "note": "Tuning knob (natural, 1..600000, default 30000): coarse absolute p99 ceiling the dual CI perf gate enforces for catastrophic regressions; about 119x the 252 ms worst row of the current 90-row committed baseline (clean dad096a, shared Windows host). Not the 300 ms Phase-1 hot-tool target and the gate does not enforce that target. A breach fails unless an explicit dated waiver covers that exact row and breach class."
     },
     {
       "name": "perf.baselineRegressionTolerancePct",
       "class": "optional-config",
-      "note": "Tuning knob (natural, 0..1000, default 200): allowed relative regression above the committed baseline p99 before the CI perf gate fails. Noise headroom for shared runners, separate from the SLO targets."
+      "note": "Tuning knob (natural, 0..1000, default 200): allowed relative regression above the committed baseline p99 before the CI perf gate fails. For a positive tolerance a row regresses only when it also exceeds the fixed 50 ms absolute noise floor (allowed = baseline + max(baseline x pct / 100, 50 ms)); tolerance 0 is strict any-increase with no floor. Noise headroom for shared runners, separate from the SLO targets."
     }
   ],
   "forbidden": [
