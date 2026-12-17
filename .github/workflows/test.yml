@@ -161,6 +161,62 @@ jobs:
         run: npm run smoke:fixtures -- --host-dir "$HOME/.cache/dsh-tower/mount-host"
         timeout-minutes: 6
 
+  # #348: the dual performance gate is a separate, bounded job. The heavy #347
+  # benchmark stays out of `npm run check` and out of the required canonical
+  # contexts. On shared runners this job never asserts the precise sync p99 SLO:
+  # it enforces only the coarse absolute ceiling plus the baseline-regression
+  # tolerance from the resolved perf config. A breach fails unless a maintainer
+  # explicitly references an existing dated waiver id through the repository
+  # variable PERF_WAIVER_IDS (comma-separated); nothing auto-waives, and an
+  # unknown, malformed or expired id fails the gate. Scheduled/manual runs also
+  # record a precision report at the default repetitions for advisory tracking
+  # only (no gate reads it); push/PR runs stay on the bounded 5-repetition sample
+  # that matches the committed baseline's measurement configuration.
+  perf:
+    name: perf
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@0a44ba7841725637a19e28fa30b79a866c81b0a6 # v4.0.4
+        with:
+          node-version: '24.9'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Tool-latency benchmark (bounded sample matching the baseline)
+        run: npm run bench:tools -- --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" --md "$RUNNER_TEMP/perf-report.md"
+      - name: Performance gate (coarse ceiling + relative regression)
+        env:
+          PERF_WAIVER_IDS: ${{ vars.PERF_WAIVER_IDS }}
+        run: |
+          set -euo pipefail
+          args=(--report "$RUNNER_TEMP/perf-report.json" --record-latest)
+          if [ -n "${PERF_WAIVER_IDS:-}" ]; then
+            IFS=',' read -ra ids <<< "$PERF_WAIVER_IDS"
+            for id in "${ids[@]}"; do
+              id="$(printf '%s' "$id" | tr -d '[:space:]')"
+              if [ -n "$id" ]; then args+=(--waiver "$id"); fi
+            done
+          fi
+          npm run perf:gate -- "${args[@]}" | tee "$RUNNER_TEMP/perf-gate.txt"
+      - name: Precision benchmark report (scheduled/manual, advisory only)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: npm run bench:tools -- --json "$RUNNER_TEMP/perf-precision.json" --md "$RUNNER_TEMP/perf-precision.md"
+      - name: Upload performance reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: perf-reports
+          path: |
+            ${{ runner.temp }}/perf-report.json
+            ${{ runner.temp }}/perf-report.md
+            ${{ runner.temp }}/perf-gate.txt
+            ${{ runner.temp }}/perf-precision.json
+            ${{ runner.temp }}/perf-precision.md
+          if-no-files-found: ignore
+          retention-days: 7
+
   # #47 / #87: the live Playwright suite runs nightly (and on manual dispatch),
   # never on push or pull_request. It installs the live harness from its own
   # lockfile, boots a real @deepseek-ai/dsh Web runtime pinned by the matrix, and
@@ -303,6 +359,7 @@ jobs:
       - live
       - property-long
       - stress
+      - perf
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

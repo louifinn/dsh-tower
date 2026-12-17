@@ -144,6 +144,10 @@ All keys from `domain/config/schema.js`, classified on the component axis.
 | `dev.reloadRequiredIds` | `optional-config` | Loader ids passed to reconcileProfile as required by the tower-hmr component. |
 | `spawn.nodeModules` | `optional-config` | Dependency visibility for a spawned worktree: none leaves it without node_modules, link creates a recorded junction to the baseline checkout installed dependencies. |
 | `diagnostics.timing` | `optional-config` | Opt-in per-call timing envelope. Off is the default and adds no field; on adds exactly { requestedAt, completedAt, durationMs } to existing tool results and refusals and persists nothing. Tuning exemption: Tuning, not capability: the key only turns diagnostic timing fields on existing tool results on or off; no tool, row, state or activity record is added or removed. (2026-11-29 · #271 · [0005-component-surface.md](../adr/0005-component-surface.md)) |
+| `perf.syncP99TargetMs` | `optional-config` | Tuning knob (natural, 1..600000, default 1000): advisory SLO target for each synchronous call-SLO row's measured p99. The #347 benchmark report records that p99 and the advisory doctor perf-latency row compares the recorded rows against this target; the CI gate does not assert it as a hard shared-runner target. |
+| `perf.asyncAcceptanceP99TargetMs` | `optional-config` | Tuning knob (natural, 1..600000, default 200): acceptance SLO target for an asynchronous tool call's p99 once async exists. Validated and reported as not applicable now; no async tool exists at this commit and async admission stays ADR 0013's separate gate. |
+| `perf.ciCoarseCeilingMs` | `optional-config` | Tuning knob (natural, 1..600000, default 30000): absolute p99 ceiling the dual CI perf gate enforces as its coarse catastrophic-regression bound. A breach fails unless an explicit dated waiver covers that exact row and breach class. |
+| `perf.baselineRegressionTolerancePct` | `optional-config` | Tuning knob (natural, 0..1000, default 200): allowed relative regression above the committed baseline p99 before the CI perf gate fails. Noise headroom for shared runners, separate from the SLO targets. |
 
 ## Behaviour knobs
 

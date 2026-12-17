@@ -189,6 +189,7 @@ domain/missions/plan.js
 domain/missions/review.js
 domain/missions/tasks.js
 domain/missions/widen.js
+domain/perf.js
 domain/planning.js
 domain/read/enrichedMissions.js
 domain/read/missionContext.js
@@ -228,6 +229,7 @@ host/config.js
 host/doctor-acceptance.js
 host/doctor-links.js
 host/doctor-locks.js
+host/doctor-perf.js
 host/doctor.js
 host/exposure.js
 host/hmr.js

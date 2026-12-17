@@ -104,13 +104,13 @@ function gateRoot(transforms = {}) {
   return dir
 }
 
-test('the shipped component surface passes every rule and classifies all 63 keys', async () => {
+test('the shipped component surface passes every rule and classifies all 67 keys', async () => {
   const report = await checkComponents(root)
   assert.deepEqual(report.findings.filter((entry) => entry.level === 'error'), [])
   assert.equal(report.surface.keys.length, configSurface().count)
-  // #237 added spawn.preflightTimeoutMs; #224 adds lockHolds.maxBytes and lockHolds.retention as keys 61-62; #271 adds diagnostics.timing as key 63.
-  assert.equal(report.surface.keys.length, 63)
-  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 63)
+  // #237 added spawn.preflightTimeoutMs; #224 adds lockHolds.maxBytes and lockHolds.retention as keys 61-62; #271 adds diagnostics.timing as key 63; #348 adds the four perf keys as keys 64-67.
+  assert.equal(report.surface.keys.length, 67)
+  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 67)
   assert.deepEqual(report.live.patch.visible, [
     'tower',
     'tower-skills',
@@ -173,9 +173,10 @@ test('the review-policy decision is dated and count-consistent (#M42)', () => {
   assert.match(reference, new RegExp(`decision date: ${surface.date}`))
 
   // The dated decision is count-consistent with the source of truth and the
-  // baseline: reclassification moves no key and no component.
-  assert.equal(surface.keys.length, 63)
-  assert.equal(baseline.surfaces.configKeys.value, 63)
+  // baseline: the historical reclassification moved no key and no component,
+  // and later tuned additions (#348 perf keys) are counted in both.
+  assert.equal(surface.keys.length, 67)
+  assert.equal(baseline.surfaces.configKeys.value, 67)
   assert.equal(realMergedPatch().visible.length, 13)
   assert.equal(baseline.surfaces.components.value, 13)
 })

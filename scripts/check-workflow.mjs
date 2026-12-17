@@ -589,7 +589,7 @@ function evaluateCanonicalGate(jobs, problems) {
   }
   evaluateTagPreservation(steps, exact('npm run release:check')[0], problems)
   const reimplemented = runSteps.filter((step) =>
-    /^npm (test|run (test:property|support:check|docs:check|pack:check|surface:check|blockers:check|shape:audit|architecture:check|types:|domain:check))/.test(
+    /^npm (test|run (test:property|support:check|docs:check|pack:check|surface:check|blockers:check|shape:audit|architecture:check|types:|domain:check|bench:tools|perf:gate))/.test(
       step.run.trim(),
     ),
   )
@@ -597,6 +597,81 @@ function evaluateCanonicalGate(jobs, problems) {
     problems.push(
       `canonical gate: the canonical job must not reimplement gate steps; found ${JSON.stringify(reimplemented.map((step) => step.run.trim()))}`,
     )
+  }
+  return true
+}
+
+/**
+ * #348: the separate performance job. It is not one of the required canonical
+ * contexts and must never live inside `npm run check`; it runs the bounded #347
+ * benchmark once, then the dual gate against the committed baseline. The
+ * shared-runner job enforces the coarse ceiling plus baseline-regression
+ * tolerance only: it must not name the precise sync SLO target, must not pass
+ * a wildcard waiver, and any waiver id may only come from the explicitly
+ * referenced PERF_WAIVER_IDS repository variable. A scheduled/manual precision
+ * report is advisory only and never feeds a gate in the same job.
+ */
+function evaluatePerfJob(jobs, problems) {
+  const perf = jobs.perf
+  if (!perf) {
+    problems.push('perf gate: the workflow must keep a separate "perf" job that runs the benchmark and the dual perf gate')
+    return false
+  }
+  if (String(jobField(perf, 'name') ?? '') !== 'perf') {
+    problems.push('perf gate: the perf job must report the "perf" context')
+  }
+  const timeout = jobField(perf, 'timeout-minutes')
+  if (typeof timeout !== 'number' || timeout < 1 || timeout > 60) {
+    problems.push('perf gate: the perf job must stay bounded with timeout-minutes between 1 and 60')
+  }
+  const steps = parseSteps(perf)
+  const runSteps = steps.filter((step) => typeof step.run === 'string')
+  const allBench = runSteps.filter((step) => /^npm run bench:tools\b/.test(step.run.trim()))
+  const bench = allBench.filter((step) => !step.if)
+  if (bench.length !== 1) {
+    problems.push(`perf gate: the perf job must run the ungated "npm run bench:tools" exactly once, found ${bench.length}`)
+  } else {
+    const command = bench[0].run.trim()
+    if (!/--reps 5\b/.test(command) || !/--warmup 1\b/.test(command)) {
+      problems.push(
+        'perf gate: the bounded perf benchmark must use the baseline measurement configuration (--reps 5 --warmup 1) so its report matches the committed baseline measurement',
+      )
+    }
+    if (!/--json\b/.test(command)) {
+      problems.push('perf gate: the bounded perf benchmark must write a --json report for the gate')
+    }
+  }
+  const gateSteps = runSteps.filter((step) => /^npm run perf:gate\b/m.test(step.run))
+  if (gateSteps.length !== 1) {
+    problems.push(`perf gate: the perf job must run "npm run perf:gate" exactly once, found ${gateSteps.length}`)
+  } else {
+    const gateStep = gateSteps[0]
+    const gate = gateStep.run
+    if (bench.length === 1 && runSteps.indexOf(gateStep) < runSteps.indexOf(bench[0])) {
+      problems.push('perf gate: the perf job must run the benchmark before the gate')
+    }
+    if (!/^npm run perf:gate -- /m.test(gate)) {
+      problems.push('perf gate: the perf gate step must invoke "npm run perf:gate -- <options>" directly')
+    }
+    if (!/PERF_WAIVER_IDS:\s*\$\{\{\s*vars\.PERF_WAIVER_IDS\s*\}\}/.test(gateStep.text)) {
+      problems.push('perf gate: waiver ids may only come from the explicitly referenced PERF_WAIVER_IDS repository variable')
+    }
+    if (/--waiver\s+["']?[^\s"'$]*[*?]/.test(gate)) {
+      problems.push('perf gate: wildcard or blanket waivers are not allowed in the perf job')
+    }
+  }
+  for (const step of allBench) {
+    if (step === bench[0]) continue
+    const condition = String(step.if ?? '')
+    if (!/github\.event_name == 'schedule'/.test(condition) || !/github\.event_name == 'workflow_dispatch'/.test(condition)) {
+      problems.push('perf gate: the extra precision benchmark must be limited to schedule/manual runs as advisory evidence')
+    }
+    if (/perf:gate\b/.test(step.run) || /--record-latest\b/.test(step.run)) {
+      problems.push('perf gate: the scheduled precision report must stay advisory and must not be gated')
+    }
+  }
+  if (/syncP99TargetMs\b/.test(perf.text)) {
+    problems.push('perf gate: the shared-runner perf job must not assert the precise sync SLO target (perf.syncP99TargetMs)')
   }
   return true
 }
@@ -632,6 +707,7 @@ export function evaluateWorkflow(text) {
   evaluateSupportedNodes(jobs, problems)
   evaluateRequiredContexts(jobs, problems)
   const canonical = evaluateCanonicalGate(jobs, problems)
+  const perfJob = evaluatePerfJob(jobs, problems)
   const nightly = jobs['nightly-failure']
   if (!nightly) {
     problems.push('nightly failure: the "nightly-failure" job is missing')
@@ -647,6 +723,7 @@ export function evaluateWorkflow(text) {
       pinnedActions: pinned,
       nightlyFailureJob: Boolean(nightly),
       canonicalJob: canonical,
+      perfJob,
     },
   }
 }
@@ -658,10 +735,24 @@ export function evaluatePackageWire(pkg) {
   if (scripts['workflow:check'] !== 'node scripts/check-workflow.mjs') {
     problems.push('package.json: script "workflow:check" must be "node scripts/check-workflow.mjs"')
   }
+  // #348: the heavy benchmark and the perf gate are opt-in/CI-job-only, never
+  // part of the canonical check or test chains.
+  if (scripts['perf:gate'] !== 'node scripts/perf-gate.mjs') {
+    problems.push('package.json: script "perf:gate" must be "node scripts/perf-gate.mjs"')
+  }
   const chain = String(scripts.check ?? '')
     .split('&&')
     .map((step) => step.trim())
     .filter(Boolean)
+  for (const heavy of ['npm run bench:tools', 'npm run perf:gate']) {
+    if (chain.includes(heavy)) {
+      problems.push(`package.json: "check" must not include "${heavy}" (the heavy benchmark and perf gate stay in the separate CI perf job)`)
+    }
+  }
+  const testChain = String(scripts.test ?? '')
+  if (/bench:tools|perf:gate|bench-tools|perf-gate/.test(testChain)) {
+    problems.push('package.json: "test" must not include the heavy benchmark or perf gate')
+  }
   const wired = chain.indexOf('npm run workflow:check')
   if (wired < 0) {
     problems.push('package.json: "check" must include "npm run workflow:check"')
@@ -711,7 +802,7 @@ function main() {
     console.log(
       `workflow check: ${facts.canonicalLegs.length} canonical legs run "npm run check" once; ` +
         `${facts.requiredContexts.length} required contexts (mount plus the canonical legs); ` +
-        `${facts.pinnedActions} actions SHA-pinned; nightly failure issue job present`,
+        `${facts.pinnedActions} actions SHA-pinned; nightly failure issue job present; perf gate job present`,
     )
   }
 }

@@ -889,7 +889,9 @@ test('packaging: the harness is developer-only, outside npm test/check and the s
   const manifest = fs.readFileSync(path.join(ROOT, 'scripts', 'pack-manifest.txt'), 'utf8').split('\n').filter(Boolean)
   assert.ok(!manifest.includes('scripts/bench-tools.mjs'), 'bench entry is not in the shipped pack manifest')
   assert.ok(manifest.every((file) => !file.startsWith('scripts/bench/')), 'bench helpers are not in the shipped pack manifest')
-  // No normal gate chain invokes the benchmark, and no CI workflow references it.
+  // No normal gate chain invokes the benchmark. `perf:gate` compares a produced
+  // report and never runs the harness itself; the only CI consumer is the
+  // separate #348 `perf` job, never a canonical leg.
   for (const [name, command] of Object.entries(pkg.scripts)) {
     if (name === 'bench:tools') continue
     assert.ok(!command.includes('bench:tools') && !command.includes('bench-tools'), `script ${name} must not invoke the benchmark`)
@@ -898,11 +900,28 @@ test('packaging: the harness is developer-only, outside npm test/check and the s
     assert.equal(typeof pkg.scripts[gate], 'string')
     assert.ok(!pkg.scripts[gate].includes('bench'), `${gate} must not reference the benchmark`)
   }
+  assert.equal(pkg.scripts['perf:gate'], 'node scripts/perf-gate.mjs')
+  assert.equal(typeof pkg.files.find((entry) => entry === '!scripts/perf-gate.mjs'), 'string')
   const workflows = path.join(ROOT, '.github', 'workflows')
   if (fs.existsSync(workflows)) {
     for (const file of fs.readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name))) {
       const text = fs.readFileSync(path.join(workflows, file), 'utf8')
-      assert.ok(!text.includes('bench:tools') && !text.includes('bench-tools'), `${file} must not invoke the benchmark`)
+      if (file === 'test.yml') {
+        assert.equal((text.match(/npm run bench:tools --/g) ?? []).length, 2, 'only the separate perf job invokes the benchmark (bounded + scheduled precision)')
+        assert.match(text, /^  perf:\n/m, 'the benchmark lives in the separate perf job')
+        const canonicalStart = text.indexOf('\n  canonical:\n')
+        const mountStart = text.indexOf('\n  mount:\n')
+        assert.ok(canonicalStart >= 0 && mountStart > canonicalStart)
+        const canonical = text.slice(canonicalStart, mountStart)
+        assert.ok(!canonical.includes('bench:tools') && !canonical.includes('perf:gate'), 'the canonical legs never run the benchmark or perf gate')
+        const perfStart = text.indexOf('\n  perf:\n')
+        const afterPerf = text.indexOf('\n  live:\n')
+        assert.ok(perfStart >= 0 && afterPerf > perfStart)
+        const perfJob = text.slice(perfStart, afterPerf)
+        assert.ok(perfJob.includes('npm run bench:tools --') && perfJob.includes('npm run perf:gate --'))
+      } else {
+        assert.ok(!text.includes('bench:tools') && !text.includes('bench-tools'), `${file} must not invoke the benchmark`)
+      }
     }
   }
 })

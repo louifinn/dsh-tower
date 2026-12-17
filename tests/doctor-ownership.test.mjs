@@ -329,13 +329,16 @@ test('doctor projections: checks-only and compact shrink the report without losi
     const compact = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo, compact: true })
     const both = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo, checks: true, compact: true })
 
-    // The observation row reports the live roster-watchdog counter, so two
-    // doctor calls in one process can disagree - a tick can land, or a tick can
-    // time out and flip the row from pass to warn - without either projection
-    // losing a row (#F164/N253.2). Its verdict is pinned by
-    // tests/observation.test.mjs; here the row only has to survive with its id,
-    // so the projection comparison below stays about the projection.
-    const LIVE_CHECK_IDS = new Set(['observation'])
+    // The observation row reports the live roster-watchdog counter, and the
+    // catalog-observations row (#348 verification exposed the same race)
+    // reports process-wide catalog tick outcomes, so two doctor calls in one
+    // process can disagree - a tick can land, or a tick can time out and flip
+    // a row from pass to warn - without either projection losing a row
+    // (#F164/N253.2). Their verdicts are pinned by tests/observation.test.mjs
+    // and tests/observe-bounded.test.mjs; here the rows only have to survive
+    // with their ids, so the projection comparison below stays about the
+    // projection.
+    const LIVE_CHECK_IDS = new Set(['observation', 'catalog-observations'])
     const comparable = (rows) =>
       rows.map((row) => (LIVE_CHECK_IDS.has(row.id) ? { id: row.id, status: '<live>', detail: '<live>' } : row))
     const observable = (rows) => rows.filter((row) => row.id === 'observation')

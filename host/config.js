@@ -16,6 +16,7 @@ import {
   Config,
   DEFAULT_DENY_TOOLS,
   assertKnownKeys,
+  assertPerfValues,
   assertSafeKeys,
   clone,
   deepMerge,
@@ -95,6 +96,9 @@ export async function readRepoConfig(commonDir) {
   assertSafeKeys(parsed, `repo config at ${file}`)
   assertKnownKeys(parsed, `repo config at ${file}`)
   try {
+    // #348: perf thresholds are strict integers; schemastery alone would treat
+    // an explicit null as absent and let the schema default win.
+    assertPerfValues(parsed, `repo config at ${file}`)
     // Validate value types without letting the schema's defaults win over the
     // profile layer: merge into an empty raw object and discard the result.
     Config(parsed)

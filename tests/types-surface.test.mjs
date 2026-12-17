@@ -114,9 +114,10 @@ test('types coverage: every root entry point and host module is in the shipped r
   // signal-aware cancellation helpers). #309: host/tool-progress.js (the roster
   // progress sampler behind the stalled verdict). #280: host/tool-inbox.js (the
   // child inbox note wrapper). #329: host/tool-masks.js (the per-agent
-  // exposure masks from ADR 0016). #285 added host/tool-cancel-record.js; the
-  // live host/ directory carries 46 modules at this base (#343 adds none).
-  assert.equal(hostModules.length, 46)
+  // exposure masks from ADR 0016). #285 added host/tool-cancel-record.js; #348
+  // added host/doctor-perf.js (the advisory benchmark-latency doctor row). The
+  // live host/ directory carries 47 modules at this base.
+  assert.equal(hostModules.length, 47)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 

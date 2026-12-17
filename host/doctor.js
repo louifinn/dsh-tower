@@ -20,6 +20,7 @@ import { parseBaseline, surfaceLine, SURFACE_BASELINE_FILE } from '../domain/sur
 import { assessHostVersion, diagnoseHostVersion, readCompatibility, resolveHostVersion } from './compatibility.js'
 import { worktreeLinkIssue, worktreeLinksCheck } from './doctor-links.js'
 import { lockHoldsCheck } from './doctor-locks.js'
+import { perfLatencyCheck } from './doctor-perf.js'
 import { profileConfig } from './config.js'
 import { readOwnership } from './ownership.js'
 import { componentReport, componentSummary } from './capability-registry.js'
@@ -664,6 +665,9 @@ export async function runDoctor({ tower, ctx, agent, hostVersion, compatibilityF
 
   // #303: lock-holds sampling and per-operation p95 attribution live in ./doctor-locks.js (size budget).
   checks.push(await lockHoldsCheck(tower, config))
+
+  // #348: the latest recorded benchmark run is advisory (warn at most, never fail) and bounded.
+  checks.push(await perfLatencyCheck(tower, config))
 
   // Archive inventory (#73): size, count and the configured trigger policy.
   // A missing directory is a healthy empty archive; a corrupt file is a warn.
