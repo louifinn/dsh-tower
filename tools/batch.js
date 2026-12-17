@@ -17,6 +17,8 @@ export function registerBatchTool(ctx, deps) {
     parameters: BatchInput,
     // #349: status is a read-only summary; only create/close/abandon mutate.
     board: (args) => args.action !== BATCH_ACTION.status,
+    // #259/F297-1: status is a pure read; create/close/abandon still reconcile.
+    readOnly: (args) => args.action === BATCH_ACTION.status,
     output: output(SCHEMAS.batch),
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)

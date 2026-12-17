@@ -1239,6 +1239,10 @@ export type DefineTool = <S extends TSchema>(
     // arguments before authorization, so bad input is invalid-argument.
     validateArgs?: (args: Static<S> & { repoRoot?: string }) => void
     board?: any
+    // #259/F297-1: explicit read-only classification for durable-job
+    // reconciliation. True or a predicate over normalized args marks a pure
+    // read that must never reconcile/write; omitted defaults to mutating.
+    readOnly?: boolean | ((args: Static<S> & { repoRoot?: string }) => boolean)
     output?: any
   },
 ) => void

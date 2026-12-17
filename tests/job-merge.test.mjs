@@ -7,8 +7,10 @@
 // job-active and sync collision; settled key mints a fresh id; merge survives
 // the submitting turn interrupt after acceptance; background failure settles
 // failed with the underlying code, first-wins late settlement; crash/reload
-// reconciliation at first host open; old disposed runner cannot overwrite a
-// new instance's row; output union/description budget.
+// reconciliation at the first authorized MUTATING call (never pure reads or
+// pre-authorization/cancelled opens) with pure-read/read-mode/denied/cache
+// regressions; old disposed runner cannot overwrite a new instance's row;
+// output union/description budget.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -19,6 +21,8 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { runtimeState } from '../host/tool-runtime.js'
 import { Tower } from '../host/tower.js'
+import { createDefaultDeps } from '../adapters/default.js'
+import { createStorePort } from '../adapters/store-fs.js'
 import { validateState } from '../domain/state.js'
 import { createJobRow, jobInputDigest } from '../domain/jobs.js'
 import { settleJob } from '../app/jobs.js'
@@ -159,6 +163,119 @@ async function initializedRepo(prefix) {
   const tower = await Tower.open(repo)
   await tower.init({ towerAgentId: 'tower-agent' })
   return { root, repo, tower }
+}
+
+/** Snapshot every disk fact a pure read must leave untouched. */
+function rawSnapshot(tower) {
+  const stateRaw = fs.readFileSync(tower.paths.state, 'utf8')
+  const activityRaw = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity, 'utf8') : ''
+  return {
+    stateRaw,
+    activityRaw,
+    activityBytes: Buffer.byteLength(activityRaw),
+    stateLock: fs.existsSync(tower.paths.lock),
+    gitLock: fs.existsSync(tower.paths.gitLock),
+  }
+}
+
+function activityRows(tower) {
+  const file = tower.paths.activity
+  if (!fs.existsSync(file)) return []
+  return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+}
+
+/**
+ * Seed stale running rows on an initialized/planned repository:
+ * job-1 live pid but old plugin boot, job-2 dead pid with current boot,
+ * job-3 live pid + current boot (trusted, stays running), job-4 completed.
+ * Optionally add a registered worker roster row for default-deny checks.
+ */
+function seedStaleJobs(tower, { worker = false } = {}) {
+  const state = readState(tower)
+  state.jobs = [
+    createJobRow({ seq: 1, kind: 'merge', missionId: 'M1', agentId: 'agent-a', agentName: 'tower', inputDigest: DIGEST('a'), host: { pid: process.pid, boot: 'old-plugin-boot' }, now: 10 }),
+    createJobRow({ seq: 2, kind: 'verify', missionId: 'M2', agentId: 'agent-b', agentName: 'worker-a', inputDigest: DIGEST('b'), host: { pid: 987654321, boot: 'boot-live' }, now: 20 }),
+    createJobRow({ seq: 3, kind: 'verify', missionId: 'M1', agentId: 'agent-c', agentName: 'worker-c', inputDigest: DIGEST('c'), host: { pid: process.pid, boot: 'boot-live' }, now: 30 }),
+    { ...createJobRow({ seq: 4, kind: 'test', missionId: 'M3', agentId: 'agent-d', agentName: 'worker-d', inputDigest: DIGEST('d'), host: { pid: 424242, boot: 'ancient' }, now: 40 }), status: 'completed', settledAt: 50, result: { ok: true, summary: 'tests passed' }, noticeId: 'msg-old' },
+  ]
+  state.jobSeq = 4
+  state.messages = []
+  state.messageSeq = 0
+  if (worker) {
+    state.roster = [
+      ...(state.roster ?? []),
+      { name: 'worker-denied', role: 'worker', state: 'active', agentId: 'agent-denied-worker', missionId: 'M1' },
+    ]
+  }
+  validateState(state)
+  writeState(tower, state)
+  return state
+}
+
+function planArgs(repo, title) {
+  return { repoRoot: repo, missions: [{ title, scope: ['src/**'], tasks: ['write it'] }] }
+}
+
+/** Drive every pure-read shape under test against the same raw stale ledger. */
+async function assertPureReadsLeaveStateRaw(tools, fix) {
+  const before = rawSnapshot(fix.tower)
+  const inspect = tools.get('tower_inspect')
+  const status = await inspect.execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+  assert.deepEqual(validateJsonSchema(inspect.output.schema, status), [])
+  assert.equal(status.messages, 0, 'the raw state has no notices before any authorized mutation')
+  assert.equal(status.unreadTower, 0)
+  assert.equal(JSON.stringify(status).includes('tower-jobs'), false)
+  for (const extra of [{ view: 'roster' }, { view: 'findings', missionId: 'M1' }, { view: 'doctor' }]) {
+    const result = await inspect.execute({ repoRoot: fix.repo, ...extra }, TOWER_EXEC)
+    assert.deepEqual(validateJsonSchema(inspect.output.schema, result), [], `inspect ${extra.view}`)
+  }
+  const waited = await tools.get('tower_wait').execute({ repoRoot: fix.repo, missionId: 'M1', timeoutMs: 1000 }, TOWER_EXEC)
+  assert.equal(waited.status, 'timeout', 'tower_wait concludes by timeout without writing')
+  assert.deepEqual(validateJsonSchema(tools.get('tower_wait').output.schema, waited), [])
+
+  // Mixed tools: default/list finding reads, batch status, resource status, recover status.
+  for (const args of [{ repoRoot: fix.repo }, { repoRoot: fix.repo, op: 'list' }]) {
+    const findings = await tools.get('tower_finding').execute(args, TOWER_EXEC)
+    assert.deepEqual(validateJsonSchema(tools.get('tower_finding').output.schema, findings), [])
+  }
+  const batches = await tools.get('tower_batch').execute({ repoRoot: fix.repo, action: 'status' }, TOWER_EXEC)
+  assert.equal(batches.action, 'status')
+  assert.deepEqual(validateJsonSchema(tools.get('tower_batch').output.schema, batches), [])
+  const leases = await tools.get('tower_resource').execute({ repoRoot: fix.repo, action: 'status' }, TOWER_EXEC)
+  assert.equal(leases.action, 'status')
+  assert.deepEqual(validateJsonSchema(tools.get('tower_resource').output.schema, leases), [])
+  const recovery = await tools.get('tower_recover').execute({ repoRoot: fix.repo, action: 'status' }, TOWER_EXEC)
+  assert.equal(recovery.action, 'status')
+  assert.deepEqual(validateJsonSchema(tools.get('tower_recover').output.schema, recovery), [])
+
+  // Preview/inspection modes are pure too (and must not refresh the derived board).
+  const planPreview = await tools.get('tower_plan').execute({ repoRoot: fix.repo, ...planArgs(fix.repo, 'Preview only'), dry_run: true }, TOWER_EXEC)
+  assert.deepEqual(validateJsonSchema(tools.get('tower_plan').output.schema, planPreview), [])
+  const teardownPreview = await tools.get('tower_teardown').execute({ repoRoot: fix.repo, dry_run: true }, TOWER_EXEC)
+  assert.deepEqual(validateJsonSchema(tools.get('tower_teardown').output.schema, teardownPreview), [])
+  assert.equal(teardownPreview.dryRun, true)
+  let rebaseInspection = null
+  try {
+    rebaseInspection = await tools.get('tower_rebase').execute({ repoRoot: fix.repo, missionId: 'M1', externalTip: true }, TOWER_EXEC)
+  } catch (error) {
+    // A planned mission without a worktree may be refused; whatever the
+    // read-only handler decides, it must not have reconciled or written state.
+    assert.equal(error?.code !== 'tool-internal', true)
+  }
+  if (rebaseInspection !== null) assert.deepEqual(validateJsonSchema(tools.get('tower_rebase').output.schema, rebaseInspection), [])
+
+  const after = rawSnapshot(fix.tower)
+  assert.equal(after.stateRaw, before.stateRaw, 'every pure read left state.json byte-identical')
+  assert.equal(after.activityRaw, before.activityRaw, 'every pure read left the activity log untouched')
+  assert.equal(after.activityBytes, before.activityBytes)
+  assert.equal(after.stateLock, false)
+  assert.equal(after.gitLock, false)
+  const raw = JSON.parse(after.stateRaw)
+  assert.equal(raw.jobs.find((job) => job.id === 'job-1').status, 'running')
+  assert.equal(raw.jobs.find((job) => job.id === 'job-2').status, 'running')
+  assert.equal(raw.messages.length, 0, 'no notices were appended by a read')
+  assert.equal(raw.revision, JSON.parse(before.stateRaw).revision)
+  assert.equal(activityRows(fix.tower).some((entry) => entry.type === 'job'), false, 'no reconciliation activity rows')
 }
 
 async function driveIdle(runtime) {
@@ -584,37 +701,33 @@ test('a background merge blocker settles failed with its underlying code and one
   }
 })
 
-test('first host open reconciles stale running rows to unknown with one notice and no wake, leaves this live boot running, is idempotent, and a reloaded boot reconciles the same-pid row', async () => {
+test('the first authorized MUTATING call reconciles stale running rows to unknown with one notice and no wake, trusted live boot stays running, later mutations are idempotent, and a reloaded boot reconciles the same-pid row only on its first mutation', async () => {
   const first = installTools({ jobs: { boot: 'boot-live', pid: process.pid, isAlive: (pid) => pid === process.pid } })
   const fix = await initializedRepo('dsh-tower-job-reconcile-')
   let second = null
   try {
     assert.equal(first.runtime.boot, 'boot-live')
-    const state = readState(fix.tower)
-    const rows = [
-      { ...createJobRow({ seq: 1, kind: 'merge', missionId: 'M1', agentId: 'agent-a', agentName: 'tower', inputDigest: DIGEST('a'), host: { pid: process.pid, boot: 'old-plugin-boot' }, now: 10 }) },
-      { ...createJobRow({ seq: 2, kind: 'verify', missionId: 'M2', agentId: 'agent-b', agentName: 'worker-a', inputDigest: DIGEST('b'), host: { pid: 987654321, boot: 'boot-live' }, now: 20 }) },
-      { ...createJobRow({ seq: 3, kind: 'verify', missionId: 'M1', agentId: 'agent-c', agentName: 'worker-c', inputDigest: DIGEST('c'), host: { pid: process.pid, boot: 'boot-live' }, now: 30 }) },
-      { ...createJobRow({ seq: 4, kind: 'test', missionId: 'M3', agentId: 'agent-d', agentName: 'worker-d', inputDigest: DIGEST('d'), host: { pid: 424242, boot: 'ancient' }, now: 40 }), status: 'completed', settledAt: 50, result: { ok: true, summary: 'tests passed' }, noticeId: 'msg-old' },
-    ]
-    state.jobs = rows
-    state.jobSeq = 4
-    state.messages = []
-    state.messageSeq = 0
-    validateState(state)
-    writeState(fix.tower, state)
+    seedStaleJobs(fix.tower)
+    const planTool = first.tools.get('tower_plan')
+    const initial = readState(fix.tower)
 
-    const inspect = first.tools.get('tower_inspect')
-    const status = await inspect.execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
-    assert.deepEqual(validateJsonSchema(inspect.output.schema, status), [])
+    // An authorized mutation (tower_plan) is the reconciler. Its own handler
+    // write lands after the reconcile transaction, so the mission it creates
+    // is ordinary evidence that this was a real mutating call, not a read.
+    const planned = await planTool.execute(planArgs(fix.repo, 'Reconcile on mutation'), TOWER_EXEC)
+    assert.deepEqual(validateJsonSchema(planTool.output.schema, planned), [])
     let after = readState(fix.tower)
     validateState(after)
+    assert.equal(after.revision, initial.revision + 2, 'one reconcile write plus the plan write')
+    assert.equal(after.missions.length, 1)
+    assert.equal(after.missions[0].title, 'Reconcile on mutation')
     let byId = Object.fromEntries(after.jobs.map((job) => [job.id, job]))
     assert.equal(byId['job-1'].status, 'unknown', 'same live pid but a different boot is not this plugin instance')
     assert.equal(byId['job-1'].result, null)
     assert.equal(byId['job-1'].error, null)
     assert.equal(byId['job-1'].notifiedAt, null, 'reconciled unknown never wakes')
     assert.equal(byId['job-1'].noticeId, 'msg-1')
+    assert.equal(typeof byId['job-1'].settledAt, 'number')
     assert.equal(byId['job-2'].status, 'unknown', 'a dead pid is not trusted even with the current boot id')
     assert.equal(byId['job-2'].notifiedAt, null)
     assert.equal(byId['job-2'].noticeId, 'msg-2')
@@ -622,45 +735,305 @@ test('first host open reconciles stale running rows to unknown with one notice a
     assert.deepEqual(byId['job-3'].host, { pid: process.pid, boot: 'boot-live' })
     assert.equal(byId['job-3'].settledAt, null)
     assert.equal(byId['job-3'].noticeId, null)
-    assert.equal(byId['job-4'].status, 'completed')
+    assert.equal(byId['job-4'].status, 'completed', 'settled completed rows are untouched')
     assert.deepEqual(byId['job-4'].result, { ok: true, summary: 'tests passed' })
     assert.equal(byId['job-4'].noticeId, 'msg-old')
-    assert.equal(after.messages.length, 2)
+    assert.equal(after.messages.length, 2, 'one notice for each untrusted running row; none for trusted live or completed rows')
     assert.deepEqual(after.messages.map((message) => message.from), ['tower-jobs', 'tower-jobs'])
+    assert.deepEqual(after.messages.map((message) => message.to), ['tower', 'worker-a'])
     assert.equal(after.messages.filter((message) => message.subject.includes('job-1 unknown')).length, 1)
     assert.equal(after.messages.filter((message) => message.subject.includes('job-2 unknown')).length, 1)
-    assert.equal(after.messages.some((message) => message.subject.includes('job-3')), false)
+    assert.equal(after.messages.some((message) => message.subject.includes('job-3') || message.subject.includes('job-4')), false)
+    assert.equal(activityRows(fix.tower).filter((entry) => entry.type === 'job' && /running -> unknown/.test(entry.text)).length, 2, 'one reconciling activity row per rewritten job, no wake/settled row')
+    const afterFirstJobs = structuredClone(after.jobs)
     const reconciledRevision = after.revision
-    const activity = fs.readFileSync(fix.tower.paths.activity, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
-    assert.equal(activity.filter((entry) => entry.type === 'job' && /running -> unknown/.test(entry.text)).length, 2)
 
-    await inspect.execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
-    const again = readState(fix.tower)
-    assert.equal(again.revision, reconciledRevision, 'a second open is a read, not another reconcile write')
-    assert.equal(again.messages.length, 2)
-    assert.equal(again.jobs.find((job) => job.id === 'job-3').status, 'running')
+    // A second authorized mutation is a real state write (another mission),
+    // but reconciliation is cached for this boot: no new notice/job activity
+    // and the job rows stay byte-identical.
+    const planned2 = await planTool.execute(planArgs(fix.repo, 'Second mutation is not another reconcile'), TOWER_EXEC)
+    assert.deepEqual(validateJsonSchema(planTool.output.schema, planned2), [])
+    const afterSecond = readState(fix.tower)
+    validateState(afterSecond)
+    assert.equal(afterSecond.revision, reconciledRevision + 1, 'only the plan handler wrote the second time')
+    assert.equal(afterSecond.messages.length, 2)
+    assert.deepEqual(afterSecond.jobs, afterFirstJobs)
+    assert.equal(activityRows(fix.tower).filter((entry) => entry.type === 'job').length, 2)
 
     // In-process plugin reload/HMR: same pid, a fresh plugin instance boot id.
     first.disposeAll()
-    second = installTools({ jobs: { boot: 'boot-reloaded', pid: process.pid, isAlive: (pid) => pid === process.pid } })
+    second = installTools({ jobs: { boot: 'boot-reloaded', pid: process.pid, isAlive: (pid) => process.pid === pid } })
     assert.notEqual(second.runtime.boot, first.runtime.boot)
-    await second.tools.get('tower_inspect').execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    const beforeReloadRead = rawSnapshot(fix.tower)
+    const reloadInspect = await second.tools.get('tower_inspect').execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    assert.equal(reloadInspect.messages, 2, 'a read on the reloaded instance sees persisted notices but reconciles nothing')
+    assert.equal(reloadInspect.unreadTower, 1)
+    assert.equal(rawSnapshot(fix.tower).stateRaw, beforeReloadRead.stateRaw, 'the reloaded instance read left state raw and job-3 still running')
+    assert.equal(readState(fix.tower).jobs.find((job) => job.id === 'job-3').status, 'running')
+
+    const reloadPlan = second.tools.get('tower_plan')
+    await reloadPlan.execute(planArgs(fix.repo, 'Reload reconciles'), TOWER_EXEC)
     after = readState(fix.tower)
     validateState(after)
     byId = Object.fromEntries(after.jobs.map((job) => [job.id, job]))
-    assert.equal(byId['job-3'].status, 'unknown', 'the reloaded instance reconciled the old live-boot row')
+    assert.equal(byId['job-1'].status, 'unknown', 'already-reconciled rows are not rewritten again')
+    assert.equal(byId['job-1'].noticeId, 'msg-1')
+    assert.equal(byId['job-2'].noticeId, 'msg-2')
+    assert.equal(byId['job-3'].status, 'unknown', 'the reloaded instance reconciled the old live-boot row on its first mutation')
     assert.equal(byId['job-3'].notifiedAt, null)
     assert.equal(byId['job-3'].noticeId, 'msg-3')
     assert.equal(byId['job-4'].status, 'completed')
     assert.equal(after.messages.length, 3)
+    assert.equal(after.messages[2].from, 'tower-jobs')
+    assert.equal(after.messages[2].to, 'worker-c')
     assert.match(after.messages[2].subject, /job-3 unknown/)
+    assert.equal(after.messages[2].notifiedAt ?? null, null)
+    assert.equal(activityRows(fix.tower).filter((entry) => entry.type === 'job' && /running -> unknown/.test(entry.text)).length, 3)
+    const reloadJobs = structuredClone(after.jobs)
     const reloadRevision = after.revision
-    await second.tools.get('tower_inspect').execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
-    assert.equal(readState(fix.tower).revision, reloadRevision, 'reload reconciliation is idempotent')
-    assert.equal(readState(fix.tower).messages.length, 3)
+
+    await reloadPlan.execute(planArgs(fix.repo, 'Reload second mutation is not another reconcile'), TOWER_EXEC)
+    const reloadAgain = readState(fix.tower)
+    assert.equal(reloadAgain.revision, reloadRevision + 1)
+    assert.deepEqual(reloadAgain.jobs, reloadJobs, 'reload reconciliation is cached/idempotent after its first mutation')
+    assert.equal(reloadAgain.messages.length, 3)
+    assert.equal(activityRows(fix.tower).filter((entry) => entry.type === 'job').length, 3)
   } finally {
     first.disposeAll()
     second?.disposeAll()
+    removeTemp(fix.root)
+  }
+})
+
+test('pure reads and pure-read modes of mixed tools leave stale running rows, state bytes, revision, messages and activity untouched; a later authorized mutation reconciles once and only then does inspect report the persisted notices', async () => {
+  const { tools, disposeAll } = installTools({ jobs: { boot: 'boot-live', pid: process.pid, isAlive: (pid) => pid === process.pid } })
+  const fix = await initializedRepo('dsh-tower-job-pure-reads-')
+  try {
+    await fix.tower.plan({ missions: [{ title: 'Wait fixture', scope: ['src/**'], tasks: ['wait'] }] })
+    seedStaleJobs(fix.tower)
+    const rawBefore = rawSnapshot(fix.tower)
+    await assertPureReadsLeaveStateRaw(tools, fix)
+    assert.equal(rawSnapshot(fix.tower).stateRaw, rawBefore.stateRaw)
+    assert.equal(readState(fix.tower).messages.length, 0, 'no read produced a notice for a stale running row')
+
+    // The first authorized mutation reconciles; only now do persisted notices exist.
+    const planned = await tools.get('tower_plan').execute(planArgs(fix.repo, 'Later authorized mutation'), TOWER_EXEC)
+    assert.deepEqual(validateJsonSchema(tools.get('tower_plan').output.schema, planned), [])
+    const state = readState(fix.tower)
+    validateState(state)
+    const byId = Object.fromEntries(state.jobs.map((job) => [job.id, job]))
+    assert.equal(byId['job-1'].status, 'unknown')
+    assert.equal(byId['job-1'].noticeId, 'msg-1')
+    assert.equal(byId['job-2'].status, 'unknown')
+    assert.equal(byId['job-2'].noticeId, 'msg-2')
+    assert.equal(byId['job-3'].status, 'running')
+    assert.equal(byId['job-4'].status, 'completed')
+    assert.equal(state.messages.length, 2)
+    assert.equal(activityRows(fix.tower).filter((entry) => entry.type === 'job').length, 2)
+    const inspect = tools.get('tower_inspect')
+    const status = await inspect.execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    assert.equal(status.messages, 2, 'inspect now reports the persisted tower-jobs notices')
+    assert.equal(status.unreadTower, 1, 'the notice addressed to tower is visible as unread, never leaked before reconciliation')
+    assert.deepEqual(validateJsonSchema(inspect.output.schema, status), [])
+    const rawAfter = JSON.parse(fs.readFileSync(fix.tower.paths.state, 'utf8'))
+    assert.equal(rawAfter.jobs.find((job) => job.id === 'job-1').status, 'unknown', 'inspect itself did not reconcile; the earlier mutation did')
+    validateState(rawAfter)
+  } finally {
+    disposeAll()
+    removeTemp(fix.root)
+  }
+})
+
+test('default-denied and already-cancelled calls never reconcile or write state; a later authorized tower_inbox call is the first reconciler', async () => {
+  const { tools, runtime, disposeAll } = installTools({ jobs: { boot: 'boot-live', pid: process.pid, isAlive: (pid) => pid === process.pid } })
+  const fix = await initializedRepo('dsh-tower-job-denied-cancelled-')
+  try {
+    await fix.tower.plan({ missions: [{ title: 'Denied fixture', scope: ['src/**'], tasks: ['wait'] }] })
+    seedStaleJobs(fix.tower, { worker: true })
+    const before = rawSnapshot(fix.tower)
+    const beforeEntries = activityRows(fix.tower)
+
+    // A registered worker calling the tower-only mutating tower_merge is
+    // default-denied by the authorization matrix. The pre-authorization open
+    // must be pure: no reconcile write, no notice, no activity.
+    const deniedExec = { agent: { id: 'agent-denied-worker' } }
+    await assert.rejects(
+      tools.get('tower_merge').execute({ repoRoot: fix.repo, missionId: 'M1', async: true }, deniedExec),
+      (error) => error?.code === 'not-authorized' && /only the tower can merge missions/.test(error.message) && /worker-denied/.test(error.message),
+    )
+    let afterDenied = rawSnapshot(fix.tower)
+    assert.equal(afterDenied.stateRaw, before.stateRaw, 'the denied call left state.json byte-identical')
+    assert.equal(afterDenied.activityRaw, before.activityRaw, 'the denied call wrote no reconciliation or cancellation activity')
+    let raw = JSON.parse(afterDenied.stateRaw)
+    assert.equal(raw.jobs.find((job) => job.id === 'job-1').status, 'running', 'the denied call was not the first reconciler')
+    assert.equal(raw.jobs.find((job) => job.id === 'job-2').status, 'running')
+    assert.equal(raw.messages.length, 0)
+    assert.equal(raw.revision, JSON.parse(before.stateRaw).revision)
+    assert.equal(afterDenied.stateLock, false)
+
+    // Info leak: a pure read before reconciliation sees the raw state and no notice.
+    const inspect = tools.get('tower_inspect')
+    const beforeStatus = await inspect.execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    assert.equal(beforeStatus.messages, 0)
+    assert.equal(beforeStatus.unreadTower, 0)
+    assert.equal(rawSnapshot(fix.tower).stateRaw, before.stateRaw)
+
+    // An already-aborted mutating call is refused at entry. The existing #285
+    // recorder appends exactly its one honest `cancelled` activity row (the
+    // sanctioned exception), but state, messages, revision and job rows stay
+    // byte-identical and no reconciliation/job activity is written.
+    const controller = new AbortController()
+    controller.abort(new Error('turn ended before the call began'))
+    await assert.rejects(
+      tools.get('tower_plan').execute(planArgs(fix.repo, 'Never planned'), { agent: { id: 'tower-agent' }, signal: controller.signal }),
+      (error) => error?.code === 'cancelled' && error.details?.phase === 'entry',
+    )
+    const afterCancelled = rawSnapshot(fix.tower)
+    assert.equal(afterCancelled.stateRaw, before.stateRaw, 'the cancelled call left state.json byte-identical')
+    raw = JSON.parse(afterCancelled.stateRaw)
+    assert.equal(raw.jobs.find((job) => job.id === 'job-1').status, 'running', 'the cancelled call was not the first reconciler')
+    assert.equal(raw.jobs.find((job) => job.id === 'job-2').status, 'running')
+    assert.equal(raw.messages.length, 0)
+    assert.equal(raw.revision, JSON.parse(before.stateRaw).revision)
+    assert.equal(afterCancelled.stateLock, false)
+    const added = activityRows(fix.tower).slice(beforeEntries.length)
+    assert.equal(added.length, 1, 'only the existing #285 entry-cancellation row was appended')
+    assert.equal(added[0].type, 'cancelled')
+    assert.equal(added[0].tool, 'tower_plan')
+    assert.equal(added[0].phase, 'entry')
+    assert.equal(activityRows(fix.tower).some((entry) => entry.type === 'job' || /running -> unknown/.test(String(entry.text))), false, 'no reconciliation activity came from the cancelled open')
+    assert.equal(runtime.errors.filter((entry) => entry.phase === 'reconcile').length, 0)
+
+    // A pure inspect still shows raw state after both refusals.
+    const stillRaw = await inspect.execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    assert.equal(stillRaw.messages, 0)
+    assert.equal(stillRaw.unreadTower, 0)
+    assert.equal(rawSnapshot(fix.tower).stateRaw, before.stateRaw)
+
+    // tower_inbox writes read receipts, so it is NOT a pure read: it is the
+    // first call allowed to reconcile here. The notices land durably, and the
+    // handler then acknowledges the root's notice in its own state write.
+    const inbox = await tools.get('tower_inbox').execute({ repoRoot: fix.repo }, TOWER_EXEC)
+    assert.deepEqual(validateJsonSchema(tools.get('tower_inbox').output.schema, inbox), [])
+    const state = readState(fix.tower)
+    validateState(state)
+    const byId = Object.fromEntries(state.jobs.map((job) => [job.id, job]))
+    assert.equal(byId['job-1'].status, 'unknown', 'the authorized tower_inbox call reconciled the stale rows')
+    assert.equal(byId['job-1'].noticeId, 'msg-1')
+    assert.equal(byId['job-2'].status, 'unknown')
+    assert.equal(byId['job-2'].noticeId, 'msg-2')
+    assert.equal(byId['job-3'].status, 'running')
+    assert.equal(byId['job-4'].status, 'completed')
+    assert.equal(state.messages.length, 2)
+    assert.deepEqual(state.messages.map((message) => message.from), ['tower-jobs', 'tower-jobs'])
+    assert.equal(state.messages[0].readBy.includes('tower'), true, 'tower_inbox acknowledged the root notice')
+    assert.equal(inbox.messages.some((message) => message.id === 'msg-1' && message.from === 'tower-jobs'), true)
+    assert.equal(activityRows(fix.tower).filter((entry) => entry.type === 'job' && /running -> unknown/.test(entry.text)).length, 2)
+  } finally {
+    disposeAll()
+    removeTemp(fix.root)
+  }
+})
+
+test('a failed reconciliation is not cached and never poisons the read snapshot; the next authorized mutation retries, and inspect only then reports persisted rows and notices', async () => {
+  const baseStore = createStorePort()
+  let failWrites = 0
+  const store = {
+    ...baseStore,
+    async writeStateLocked(paths, state, token, options) {
+      if (failWrites > 0) {
+        failWrites -= 1
+        throw Object.assign(new Error('injected reconciliation write failure'), { code: 'state-io-failed' })
+      }
+      return baseStore.writeStateLocked(paths, state, token, options)
+    },
+  }
+  const deps = createDefaultDeps({ store })
+  const { tools, runtime, disposeAll } = installTools({ deps, jobs: { boot: 'boot-live', pid: process.pid, isAlive: (pid) => pid === process.pid } })
+  const fix = await initializedRepo('dsh-tower-job-reconcile-fail-')
+  try {
+    seedStaleJobs(fix.tower)
+    const inspect = tools.get('tower_inspect')
+    // Warm the read-only cross-call snapshot with the raw stale document.
+    const warm = await inspect.execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    assert.equal(warm.messages, 0)
+    assert.equal(warm.unreadTower, 0)
+    const rawBefore = rawSnapshot(fix.tower)
+    assert.equal(runtime.errors.length, 0)
+
+    // tower_inbox is mutating (default classification), so its authorized
+    // hook attempts reconciliation. The injected write refusal aborts that
+    // state write; the runtime records the failed attempt without caching it.
+    failWrites = 1
+    const inbox = await tools.get('tower_inbox').execute({ repoRoot: fix.repo }, TOWER_EXEC)
+    assert.deepEqual(validateJsonSchema(tools.get('tower_inbox').output.schema, inbox), [])
+    assert.equal(failWrites, 0, 'the reconciliation state write was attempted exactly once')
+    assert.equal(runtime.errors.some((entry) => entry.phase === 'reconcile' && /injected reconciliation write failure/.test(entry.message)), true)
+    const afterFailure = rawSnapshot(fix.tower)
+    assert.equal(afterFailure.stateRaw, rawBefore.stateRaw, 'a failed reconcile write left state.json byte-identical')
+    assert.equal(afterFailure.activityRaw, rawBefore.activityRaw, 'a failed reconcile wrote no activity')
+    assert.equal(afterFailure.stateLock, false)
+    let raw = JSON.parse(afterFailure.stateRaw)
+    assert.equal(raw.jobs.find((job) => job.id === 'job-1').status, 'running')
+    assert.equal(raw.jobs.find((job) => job.id === 'job-2').status, 'running')
+    assert.equal(raw.messages.length, 0)
+    assert.equal(raw.revision, JSON.parse(rawBefore.stateRaw).revision)
+
+    // A read after the failed reconciliation must not observe the mutated,
+    // unpersisted draft from the read cache: rows are still running and no
+    // notice exists until a later mutation commits them.
+    const afterFailedRead = await inspect.execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    assert.equal(afterFailedRead.messages, 0, 'inspect did not see unpersisted notices')
+    assert.equal(afterFailedRead.unreadTower, 0)
+    const afterReadRaw = rawSnapshot(fix.tower)
+    assert.equal(afterReadRaw.stateRaw, rawBefore.stateRaw)
+    raw = JSON.parse(afterReadRaw.stateRaw)
+    assert.equal(raw.jobs.find((job) => job.id === 'job-1').status, 'running', 'inspect did not see unpersisted unknown rows')
+    assert.equal(raw.jobs.find((job) => job.id === 'job-2').status, 'running')
+
+    // The failure was not cached: the next authorized mutation retries and commits.
+    await tools.get('tower_plan').execute(planArgs(fix.repo, 'Retry after failed reconcile'), TOWER_EXEC)
+    const state = readState(fix.tower)
+    validateState(state)
+    const byId = Object.fromEntries(state.jobs.map((job) => [job.id, job]))
+    assert.equal(byId['job-1'].status, 'unknown')
+    assert.equal(byId['job-1'].noticeId, 'msg-1')
+    assert.equal(byId['job-2'].status, 'unknown')
+    assert.equal(byId['job-2'].noticeId, 'msg-2')
+    assert.equal(byId['job-3'].status, 'running')
+    assert.equal(byId['job-4'].status, 'completed')
+    assert.equal(state.messages.length, 2)
+    const status = await inspect.execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    assert.equal(status.messages, 2, 'the persisted notices are visible only after the retry commits them')
+    assert.equal(status.unreadTower, 1)
+  } finally {
+    disposeAll()
+    removeTemp(fix.root)
+  }
+})
+
+test('a real synchronous tower_merge still reconciles stale untrusted rows before its job-active lookup and then merges normally', async () => {
+  const { tools, runtime, disposeAll } = installTools({ jobs: { boot: 'boot-live', pid: process.pid, isAlive: (pid) => pid === process.pid } })
+  const fix = await reviewedMission('dsh-tower-job-sync-reconcile-')
+  try {
+    seedStaleJobs(fix.tower)
+    const result = await tools.get('tower_merge').execute({ repoRoot: fix.repo, missionId: 'M1' }, TOWER_EXEC)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(Object.hasOwn(result, 'accepted'), false)
+    const state = readState(fix.tower)
+    validateState(state)
+    const byId = Object.fromEntries(state.jobs.map((job) => [job.id, job]))
+    assert.equal(byId['job-1'].status, 'unknown', 'the stale running merge job was reconciled, not treated as an active holder')
+    assert.equal(byId['job-1'].noticeId, 'msg-1')
+    assert.equal(byId['job-2'].status, 'unknown')
+    assert.equal(byId['job-3'].status, 'running', 'the trusted verify job stays running and does not block a merge')
+    assert.equal(byId['job-4'].status, 'completed')
+    assert.equal(state.messages.filter((message) => message.from === 'tower-jobs').length, 2)
+    assert.equal(state.missions[0].status, 'merged')
+    assert.equal(result.mergedCommit, state.missions[0].mergedCommit)
+    assert.equal(runtime.errors.filter((entry) => entry.phase === 'reconcile').length, 0)
+  } finally {
+    disposeAll()
     removeTemp(fix.root)
   }
 })
@@ -695,7 +1068,14 @@ test('a disposed old instance runner cannot settle or overwrite the row a new in
     first.disposeAll()
     assert.equal(first.runtime.disposed, true)
     second = installTools({ jobs: { boot: 'boot-new', pid: process.pid, isAlive: () => true } })
-    await second.tools.get('tower_inspect').execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    // A pure read on the new instance must NOT reconcile the disposed old runner's row.
+    const rawBeforeRead = rawSnapshot(fix.tower)
+    const newRead = await second.tools.get('tower_inspect').execute({ repoRoot: fix.repo, view: 'status' }, TOWER_EXEC)
+    assert.equal(newRead.messages, 0)
+    assert.equal(rawBeforeRead.stateRaw, rawSnapshot(fix.tower).stateRaw)
+    assert.equal(readState(fix.tower).jobs[0].status, 'running')
+    // The new instance's first authorized mutation is the reconciler.
+    await second.tools.get('tower_plan').execute(planArgs(fix.repo, 'New instance reconciles old runner'), TOWER_EXEC)
     state = readState(fix.tower)
     validateState(state)
     assert.equal(state.jobs[0].status, 'unknown')

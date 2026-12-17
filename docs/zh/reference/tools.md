@@ -685,14 +685,25 @@ requestedAt, startedAt, settledAt, host:{pid,boot}, result, error, noticeId, not
 工具调用本身已经成功，这不是工具错误。
 
 **崩溃对账。** 仅当 `host.pid` 仍存活且 `host.boot` 等于当前插件实例的 boot id 时，`running` 行才被
-信任。精确触发点是运行时的**首次 host open**：本插件实例对某仓库的第一次 `openTower(repoRoot)`，在
-该工具读取 state 之前等待完成。`tower_inspect` 等读路径绝不在自己的 load 中做对账；新的 DSH 进程或
-进程内 HMR reload（同 pid、不同 boot）在首次 open 时于 state 锁下把不受信任的 running 行改写为
-`unknown`，追加一条 `tower-jobs` 通知且不 wake，并在本实例后续 open 中缓存为空操作。并发 open 在锁上
-串行，第二个对账只看到终态行，不写入。对账失败不缓存，稍后的 open 会重试。存活 pid 加当前 boot 保持
-`running`。这是只记录持久性：DSH 退出后不恢复任何执行，新调用重新跑工作。接受与结算过渡还会追加自由
-形式的 `type:"job"` 活动行（以行本身为准）。本次增量没有任务读取视图：`tower_inspect` 与 `tower_wait`
-契约不变，操作者从 state 中的账本或 inbox 通知读取结果。
+信任。精确触发点是**已授权且未被取消的变更类工具调用**：`define()` 仅在授权、角色检查、workspace 锁
+之后，并在 handler 帧内调用运行时的 `reconcileAuthorizedMutation`，且只有显式只读谓词没有将该调用归为
+纯读取时才调用。通用 `openTower(repoRoot)` 保持纯净、绝不对账：授权预打开、被拒绝的调用、已取消的调用
+（包括其取消记录）以及所有只读调用，即使存在陈旧的 `running` 行，也不改动 state 字节、revision、任务行、
+消息、活动日志与锁。纯读取包括 `tower_inspect`（全部视图）、`tower_wait`，以及混合工具的只读模式：
+`tower_finding` 默认/`list`、`tower_batch` `status`、`tower_resource` `status`、`tower_recover`
+`status`，另有预览/检查模式 `tower_plan` `dry_run:true`、`tower_teardown` `dry_run:true`、
+`tower_rebase` `externalTip:true`（后三者同时不刷新派生的 board）。`tower_inbox` 会写入已读回执，
+因此属于变更类；没有显式 `readOnly` 分类的工具默认按变更类处理，所以新工具会触发对账。
+
+插件实例的第一次已授权变更会用非缓存 Tower（`stateMemo:false`、全新解析；只读快照既不会被传入，也不会
+被新实例替代）在 state 锁下把该仓库不受信任的 running 行**一次性**改写为 `unknown`。该写入落地终态行，
+每行追加一条 `tower-jobs` 通知且不 wake，并在本 boot 后续变更中缓存为空操作。新的 DSH 进程或进程内 HMR
+reload（同 pid、不同 boot）在它的第一次已授权变更时同样对账；在那之前，读取如实显示磁盘上原始
+`running` 行。并发已授权变更在锁上串行，第二个对账只看到终态行，不写入。对账失败不缓存，稍后的已授权
+变更会重试；由于它绝不修改只读缓存快照，随后的 `tower_inspect` 只会看到已持久化状态。存活 pid 加当前
+boot 保持 `running`。这是只记录持久性：DSH 退出后不恢复任何执行，新调用重新跑工作。接受与结算过渡还会
+追加自由形式的 `type:"job"` 活动行（以行本身为准）。本次增量没有任务读取视图：`tower_inspect` 与
+`tower_wait` 契约不变，操作者从 state 中的账本或 inbox 通知读取结果。
 
 ## 存活判定：live、quiet、gone、unknown
 

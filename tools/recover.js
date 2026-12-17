@@ -63,6 +63,8 @@ export function registerRecoverTool(ctx, deps) {
     description:
       'Recover the state lock, commit mutex and workspace lock. status reports owner/age/heartbeat/staleness/path/bytes or unreadable record. clear-stale-lock (confirm:CLEAR_STALE_LOCK) and clear-workspace-lock (confirm:CLEAR_WORKSPACE_LOCK) rename a dead or unreadable record to a backup, never delete.',
     parameters: RecoverInput,
+    // #259/F297-1: status only reads lock diagnostics; clearing actions still reconcile.
+    readOnly: (args) => args.action === RECOVERY_ACTION.status,
     output: output(SCHEMAS.recover),
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)

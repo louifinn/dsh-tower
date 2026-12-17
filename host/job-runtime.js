@@ -29,13 +29,17 @@ function abortReason(signal) {
 /**
  * Create the job runtime for one plugin instance.
  *
- * Reconciliation point: the first `openTower(repoRoot)` of this runtime for a
- * repository awaits `afterOpen(tower)`, which reconciles that repository once
- * and caches the result for the rest of this runtime. Reads (including
- * tower_inspect) never call reconcile themselves; the host open does it before
- * the handler sees the state. A failed reconcile is not cached, so a later
- * open retries; it never blocks the open. An explicit `reconcile(tower)` is
- * exported for embedders/tests.
+ * Reconciliation point: only an authorized, non-cancelled MUTATING tool call
+ * reaches `reconcileAuthorizedMutation`, invoked by define() after
+ * authorization, the role check, the workspace lock and inside the handler
+ * frame. It reconciles that repository once per plugin instance and caches
+ * the no-op for later mutations. Pure reads (tower_inspect, tower_wait and
+ * read-only modes of mixed tools), authorization pre-opens, denied calls and
+ * already-cancelled calls never reconcile and never write. Reconciliation
+ * never mutates a read-only memoized Tower: a fresh non-memoized instance is
+ * used if one is passed. A failed reconcile is not cached, so a later
+ * authorized mutation retries it; an explicit `reconcile(tower)` exists for
+ * embedders/tests and uses the same non-memoized guard.
  *
  * Test seams: `boot`, `pid`, `isAlive`, `now`, `openTower` may be injected.
  * @param {any} ctx Cordis context (uses ctx.effect for disposal)
@@ -52,9 +56,9 @@ export function createJobRuntime(ctx, options = {}) {
   const openTower = typeof options.openTower === 'function' ? options.openTower : (repoRoot) => Tower.open(repoRoot, towerDeps())
 
   let disposed = false
-  /** Repositories whose first open in this runtime reconciled successfully. @type {Set<string>} */
+  /** Repositories whose first authorized mutation in this runtime reconciled successfully. @type {Set<string>} */
   const reconciled = new Set()
-  /** Single-flight map for the first-open reconciliation. @type {Map<string, Promise<any>>} */
+  /** Single-flight map for the authorized-mutation reconciliation. @type {Map<string, Promise<any>>} */
   const reconciling = new Map()
   /** In-flight background controllers keyed by job id. @type {Map<string, { controller: AbortController, promise: Promise<void> }>} */
   const runners = new Map()
@@ -62,6 +66,25 @@ export function createJobRuntime(ctx, options = {}) {
   let lastSettlement = null
   /** @type {any[]} */
   const errors = []
+
+  /**
+   * Reconciliation must never mutate a read-only Tower's shared memoized state
+   * snapshot. A normal mutating tool's Tower already has stateMemo=false and is
+   * used directly (fresh parse/validation, no STATE_SNAPSHOTS read/write); if a
+   * memoized instance is ever passed, a fresh non-memoized instance is opened
+   * instead so a failed write can never poison the read cache.
+   * @param {any} tower
+   */
+  async function reconcileTower(tower) {
+    if (!tower || typeof tower.root !== 'string') return null
+    if (tower.stateMemo !== true) return tower
+    try {
+      const fresh = await openTower(tower.root)
+      return fresh && typeof fresh === 'object' ? fresh : null
+    } catch {
+      return null
+    }
+  }
 
   /** @param {any} tower */
   async function reconcileOnce(tower) {
@@ -72,12 +95,14 @@ export function createJobRuntime(ctx, options = {}) {
     if (!pending) {
       pending = (async () => {
         try {
-          await reconcileJobs(tower, { host, isAlive, now: now() })
+          const target = await reconcileTower(tower)
+          if (!target) return
+          await reconcileJobs(target, { host, isAlive, now: now() })
           reconciled.add(key)
         } catch (error) {
           // A missing state (not-initialized) is not a failure and a transient
-          // lock must not break every tool open; do not cache the failure so a
-          // later open retries reconciliation.
+          // lock must not break a mutating call; do not cache the failure so a
+          // later authorized mutation retries reconciliation.
           errors.push({ phase: 'reconcile', repoRoot: key, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
           if (errors.length > 20) errors.shift()
         } finally {
@@ -174,15 +199,22 @@ export function createJobRuntime(ctx, options = {}) {
     get pendingJobIds() {
       return [...runners.keys()]
     },
-    /** First-open hook called by host/tool-runtime openTower for every open. */
-    async afterOpen(tower) {
-      if (disposed) return tower
+    /**
+     * Authorized-mutation reconciliation seam, called by define() only after
+     * authorization, role check and workspace lock, inside the handler frame
+     * and only when the call is not cancelled and not classified read-only.
+     * @param {any} tower
+     * @param {{ tool?: string }} [context]
+     */
+    async reconcileAuthorizedMutation(tower, context = {}) {
+      if (disposed) return
       await reconcileOnce(tower)
-      return tower
     },
-    /** Explicit reconciliation primitive for tests/embedders (awaited). */
+    /** Explicit reconciliation primitive for tests/embedders (awaited); never uses a memoized read snapshot. */
     async reconcile(tower) {
-      const result = await reconcileJobs(tower, { host, isAlive, now: now() })
+      const target = await reconcileTower(tower)
+      if (!target) return { reconciled: [], notices: [] }
+      const result = await reconcileJobs(target, { host, isAlive, now: now() })
       if (tower && typeof tower.root === 'string') reconciled.add(tower.root)
       return result
     },
@@ -207,8 +239,8 @@ export function createJobRuntime(ctx, options = {}) {
         const repoRoot = input.tower.root
         if (disposed) {
           // Minted but the plugin instance went away before launch: leave the
-          // running row for the next instance's first-open reconcile to mark
-          // unknown, never start work from a disposed runtime.
+          // running row for the next instance's authorized-mutation reconcile
+          // to mark unknown, never start work from a disposed runtime.
         } else {
           startJob(accepted.job, repoRoot, input.run, input.interpret)
         }
@@ -217,8 +249,8 @@ export function createJobRuntime(ctx, options = {}) {
     },
     /**
      * Refuse a synchronous call that collides with an active single-flight job.
-     * Reconciles this repository first (no-op after afterOpen) so a stale
-     * running row never blocks a synchronous call forever.
+     * Reconciles this repository first (no-op after the authorized-mutation
+     * hook) so a stale running row never blocks a synchronous call forever.
      * @param {any} tower
      * @param {'merge'|'verify'|'test'|'complete'} kind
      * @param {{ missionId?: string, tool?: string }} [request]
@@ -235,7 +267,7 @@ export function createJobRuntime(ctx, options = {}) {
     /**
      * Plugin teardown/HMR disposer. Aborts in-flight work and suppresses this
      * instance's settlements: the rows stay running until the next instance's
-     * first-open reconciliation rewrites them to unknown with one notice. A
+     * first authorized mutation reconciles them to unknown with one notice. A
      * disposed runner therefore cannot overwrite a new instance's row.
      */
     dispose() {

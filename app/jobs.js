@@ -147,10 +147,15 @@ function reconcileActivity(change, now) {
 
 /**
  * Crash/reload reconciliation primitive. Intended to run once per repository at
- * the plugin instance's first host open (host/job-runtime.js afterOpen), never
- * from a read path. A no-op when no running row is untrusted, so ordinary opens
- * do not write. Concurrent calls serialize on the state lock; the second sees
- * terminal rows and writes nothing, so no notice is duplicated.
+ * an authorized, non-cancelled mutating tool call of the plugin instance
+ * (host/tool-runtime define -> host/job-runtime reconcileAuthorizedMutation),
+ * never on pure reads, authorization pre-opens, denied calls or cancelled
+ * calls. The caller must pass a non-memoized Tower (stateMemo false / fresh
+ * parse): reconcileStaleInState mutates that draft in place before the locked
+ * write, so a read-only shared snapshot is never a valid target. A no-op when
+ * no running row is untrusted, so ordinary mutations do not write here.
+ * Concurrent calls serialize on the state lock; the second sees terminal rows
+ * and writes nothing, so no notice is duplicated.
  * @param {any} tower
  * @param {{ host: { pid: number, boot: string }, isAlive?: (pid: number) => boolean | null, now?: number }} options
  */

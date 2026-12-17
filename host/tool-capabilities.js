@@ -394,9 +394,10 @@ export function registerCoreTowerTools(ctx, options = {}) {
   runtimeState.workspaceHook = options.workspace ?? null
   runtimeState.hmrBridge = options.hmrBridge ?? null
   // #259 (ADR 0013): one durable-job runtime per plugin instance. Its boot id
-  // is minted here; host/tool-runtime openTower calls its afterOpen hook so
-  // reconciliation runs at this instance's first host open per repository, not
-  // on every read. ctx.effect disposes it on plugin teardown/HMR.
+  // is minted here; define() calls jobs.reconcileAuthorizedMutation only for
+  // authorized, non-cancelled mutating calls (inside the handler frame), never
+  // for pure reads or pre-authorization opens. ctx.effect disposes it on
+  // plugin teardown/HMR.
   const jobs = createJobRuntime(ctx, options.jobs ?? {})
   Object.assign(runtimeState, { jobsRuntime: jobs })
   // #121/#122: capability tools are part of this build even while their

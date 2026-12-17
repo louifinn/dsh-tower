@@ -78,6 +78,8 @@ export function registerWaitTool(ctx, deps) {
       'Wait on a mission or roster agent: settled (default), completed, inactive, any-change or verdict (missionId only: watched reviewer\'s round, died or timeout). Returns reached, died, timeout (last seen) or unknown. timeoutMs 1000-600000 (default 30000); writes nothing. Docs: docs/reference/tools.md.',
     parameters: WaitInput,
     aliases: { missionId: ['id'] },
+    // #259/F297-1: tower_wait writes nothing; it must never trigger job reconciliation.
+    readOnly: true,
     output: output(SCHEMAS.wait),
     validateArgs(args) {
       const hasMission = typeof args.missionId === 'string' && args.missionId.trim().length > 0

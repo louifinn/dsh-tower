@@ -995,19 +995,40 @@ catalogued error) settles `failed` with `result:null`, the underlying code in
 
 **Crash reconciliation.** A `running` row is trusted only when its `host.pid`
 is alive and its `host.boot` equals the current plugin instance's boot id. The
-exact point is the runtime's first host open of a repository — the first
-`openTower(repoRoot)` in this plugin instance, awaited before that tool reads
-state. Reads such as `tower_inspect` never reconcile inside their load path; a
-new DSH process or an in-process HMR reload (same pid, different boot) reaches
-the first open and rewrites untrusted running rows to `unknown` under the state
-lock, appends one `tower-jobs` notice and no wake, and caches the no-op for
-later opens. Concurrent opens serialize on the lock; a second reconcile sees
-terminal rows and writes nothing. A failed reconcile is not cached and retries
-on a later open. Live pid plus the current boot is left `running`. This is
-record-only durability: nothing resumes after DSH quit; a new call re-runs the
-work. Accepted and settled transitions also append free-form `type:"job"`
-activity lines (the row is the source of truth). There is no job read surface
-in this increment: `tower_inspect` and `tower_wait` contracts are unchanged and
+exact point is an **authorized, non-cancelled mutating tool call**: `define()`
+invokes the runtime's `reconcileAuthorizedMutation` only after authorization,
+the role check, the workspace lock and inside the handler frame, and only when
+an explicit read-only predicate does not classify the call as a pure read.
+Generic `openTower(repoRoot)` stays pure and never reconciles: authorization
+pre-opens, denied calls, already-cancelled calls (including their cancellation
+recording) and every read-only call leave state bytes, revision, job rows,
+messages, activity and locks untouched even when stale `running` rows exist.
+Pure reads are `tower_inspect` (all views), `tower_wait`, and the read-only
+modes of mixed tools: `tower_finding` default/`list`, `tower_batch`
+`status`, `tower_resource` `status`, `tower_recover` `status`, plus the
+preview/inspection modes `tower_plan` `dry_run:true`, `tower_teardown`
+`dry_run:true`, and `tower_rebase` `externalTip:true` (those three also do not
+refresh the derived board). `tower_inbox` writes read receipts, so it is
+mutating; every tool without an explicit `readOnly` classification defaults to
+mutating so a new tool reconciles.
+
+The first authorized mutation in a plugin instance rewrites untrusted running
+rows of that repository to `unknown` once, under the state lock, using a
+non-memoized Tower (`stateMemo:false`, fresh parse; a memoized read snapshot is
+never passed in or replaced by a fresh instance). That writes the terminal
+rows, appends one `tower-jobs` notice per row and no wake, and caches the no-op
+for later mutations of this boot. A new DSH process or an in-process HMR
+reload (same pid, different boot) reconciles at its first authorized mutation
+the same way; until then reads truthfully show the raw persisted `running`
+rows. Concurrent authorized mutations serialize on the lock; a second reconcile
+sees terminal rows and writes nothing. A failed reconciliation is not cached
+and retries on a later authorized mutation; because it never mutates the
+read-cache snapshot, a following `tower_inspect` sees only persisted state.
+Live pid plus the current boot is left `running`. This is record-only
+durability: nothing resumes after DSH quit; a new call re-runs the work.
+Accepted and settled transitions also append free-form `type:"job"` activity
+lines (the row is the source of truth). There is no job read surface in this
+increment: `tower_inspect` and `tower_wait` contracts are unchanged and
 operators read the ledger in state or the notice in the inbox.
 
 ## Liveness: live, quiet, gone, unknown
