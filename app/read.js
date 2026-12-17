@@ -161,13 +161,9 @@ export async function resolveBranchTip(tower, branch, options = {}) {
   const prefetched = tower.branchTipPrefetch
   const known = prefetched instanceof Map ? prefetched.get(branch) : undefined
   if (typeof known === 'string' && known.length > 0) return known
-  // #349: a normal branch ref lives in a file under the shared git dir; read it
-  // directly (read-only, fresh every call) and keep the Git probe as fallback.
-  const ref = branchRefName(branch)
-  if (ref !== null) {
-    const commit = await readRefCommit(tower, ref)
-    if (commit !== null) return commit
-  }
+  // #349: `Tower.revParse` reads direct branch refs from the shared git dir
+  // without a process and falls back to Git. Keeping the call through the
+  // public method preserves interception hooks and detached/unusual layouts.
   return tower.revParse(tower.root, `refs/heads/${branch}`, options)
 }
 

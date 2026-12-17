@@ -48,6 +48,7 @@ function fail(message, code = 'invalid-argument') {
 
 import { boardMarkdown } from '../domain/report.js'
 import { diff, enrichedMissionsFor, loadState, missionDetail, missionStatus, resolveBranchTip, status } from './read.js'
+import { readRefCommit } from './refFacts.js'
 import { evaluateGate } from './gate.js'
 import { submitReview } from './review.js'
 import { teardown } from './teardown.js'
@@ -284,6 +285,17 @@ export class Tower {
   }
 
   async revParse(cwd, ref, options = {}) {
+    // #349: direct branch/remote refs of this repository are read from the
+    // shared git dir without a process, inside this public method so callers
+    // and tests that intercept `tower.revParse` keep seeing every call.
+    if (
+      typeof ref === 'string' &&
+      (ref.startsWith('refs/heads/') || ref.startsWith('refs/remotes/')) &&
+      path.resolve(cwd) === path.resolve(this.root)
+    ) {
+      const direct = await readRefCommit(this, ref)
+      if (direct !== null) return direct
+    }
     return (await this.git(cwd, ['rev-parse', ref], options)).trim()
   }
 
