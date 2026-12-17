@@ -9,7 +9,7 @@ It returns:
   "ok": true,
   "checks": [
     { "id": "git", "status": "pass", "detail": "git version 2.55.0" },
-    { "id": "surface", "status": "pass", "detail": "config keys: 63 · sections: 18 · tools: 23 (baseline 2026-11-12)" },
+    { "id": "surface", "status": "pass", "detail": "config keys: 67 · sections: 19 · tools: 23 (baseline 2026-11-12)" },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" },
     { "id": "state-schema", "status": "pass", "detail": "schemaVersion 5 is current" },
     { "id": "activity-log", "status": "pass", "detail": "activity.jsonl 1024 B live + 2 rotated segment(s) 8192 B (cap 4194304 B, retention 5)" },
@@ -19,11 +19,11 @@ It returns:
     { "id": "case-mode", "status": "pass", "detail": "caseInsensitive: true; scope matching uses case-insensitive comparison" }
   ],
   "surface": {
-    "configKeys": 63,
-    "sections": 18,
+    "configKeys": 67,
+    "sections": 19,
     "tools": 23,
     "baselineDate": "2026-11-12",
-    "line": "config keys: 63 · sections: 18 · tools: 23"
+    "line": "config keys: 67 · sections: 19 · tools: 23"
   },
   "stateLock": {
     "held": true,
@@ -271,6 +271,31 @@ says `; no single operation dominates` instead. Legacy samples written before at
 labelled and an unlabelled hold says no single operation dominates. The raw JSONL samples are
 unchanged apart from the added `op`/`phase` fields and remain readable for drill-down. Existing
 warnings still apply: rotation disabled, live log past twice its cap, or p95 above 1000 ms.
+
+The `perf-latency` check (#348) is the advisory report of the **latest recorded benchmark run**. It is
+read-only and bounded: it reads at most 512 KiB from the standard per-repository path
+`<git-common-dir>/dsh-tower/perf-latest.json` (the `perf-latest.json` sibling of `state.json`; a
+missing entry, a non-file, an oversized file or malformed JSON is reported as a `warn`), never takes
+the state lock and never writes the file. Recording a run is explicit: pass `--json <report>` to the
+#347 harness, then `npm run perf:gate -- --report <report> --record-latest` copies a report with the
+expected schema and version to that standard path after comparing it (a breaching run is copied too,
+so this row can warn honestly; a report with malformed rows or missing/unusable provenance is never a pass here).
+With no recorded run the row says `no benchmark
+result recorded yet`, names the path and gives the command to produce one; it never fabricates a
+pass. With a recorded run the row names the recorded source tip and time, whether each threshold
+passes: only a report with a usable full source commit, an ISO-8601 `generatedAt` and every row
+under target passes; a report missing or carrying unusable provenance **warns** that its
+measurements are unverified and never reports a pass. The synchronous call target
+`perf.syncP99TargetMs` (default 1000 ms) passes or **warns**
+with the worst offenders (at most three, each with tool or tool/view, fixture, variant, measured
+`p99=<ms>` and the target) and a count of any further rows above target; the asynchronous
+acceptance target `perf.asyncAcceptanceP99TargetMs` (default 200 ms) is reported as `not
+applicable (no async tool measured)` because no async tool exists at this commit. The row also
+points at the report path. It is advisory only: its status is `pass` or `warn`, never `fail`, so a
+breach or a missing run cannot change the doctor's `ok`. The thresholds are the schema defaults
+or the resolved `perf` config; the exact keys are in [config.md](config.md#performance-thresholds-perf-348).
+See [testing.md](testing.md#dual-performance-gate-348) for the dual CI gate, the committed baseline
+and the dated waiver rules.
 
 `board` names the `MISSIONS.md` location (`docs.boardLocation`) and whether the `tower-board` component
 row is mounted. With the row off the check is a `warn` that says the board is not written (an existing

@@ -423,6 +423,19 @@ tool, row, state field or activity record and is off by default, so the only
 surface cost is the key and the section. Recorded as a growth decision in
 [ADR 0004](../adr/0004-surface-budget.md).
 
+#348 grows the surface by exactly four tuning keys and the section that holds them: config keys
+63 → 67, sections 18 → 19, while the visible component count stays 13, the tool count stays 23 and
+every profile ladder is unchanged. The keys are `perf.syncP99TargetMs` (natural, 1..600000, default
+1000: advisory sync call p99 SLO target), `perf.asyncAcceptanceP99TargetMs` (natural, 1..600000,
+default 200: future async acceptance target, reported as not applicable), `perf.ciCoarseCeilingMs`
+(natural, 1..600000, default 30000: coarse absolute ceiling of the dual CI gate, sized from the
+measured M291 baseline whose worst row p99 is 11,150 ms) and `perf.baselineRegressionTolerancePct`
+(natural, 0..1000, default 200: relative regression tolerance against the committed baseline).
+They are tuning knobs read by the benchmark report consumer, the advisory doctor `perf-latency`
+row and the standalone CI perf gate; none adds a tool, component row, state field or activity
+record. Recorded as growth decisions in
+[ADR 0017](../adr/0017-latency-slos-and-perf-gate.md).
+
 ## Config keys
 
 | Key | Class | Note |
@@ -490,6 +503,10 @@ surface cost is the key and the section. Recorded as a growth decision in
 | `dev.reloadDelayMs` | tuning | Delay so a tool result is delivered before reload. |
 | `dev.reloadRequiredIds` | niche | Loader ids added for one linked-profile development setup. Removal note: derive the required ids from the bundle manifest in the next minor. |
 | `diagnostics.timing` | tuning | Opt-in per-call timing envelope: when on, tool results, refusals and guard denials carry `{ requestedAt, completedAt, durationMs }`. Off adds no field and nothing is persisted (#271). |
+| `perf.syncP99TargetMs` | tuning | Advisory SLO target (default 1000, range 1..600000) for each synchronous call-SLO row's p99; compared by the benchmark report consumer and the doctor `perf-latency` row, never asserted as a hard shared-runner CI target (#348). |
+| `perf.asyncAcceptanceP99TargetMs` | tuning | Future async acceptance SLO target (default 200, range 1..600000); validated and reported as not applicable because no async tool exists at this commit. Async admission stays ADR 0013's gate, separate from this key (#348). |
+| `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; a breach fails unless an explicit dated waiver covers the exact row and class (#348). |
+| `perf.baselineRegressionTolerancePct` | tuning | Allowed relative regression above the committed baseline p99 (default 200, range 0..1000) before the dual CI perf gate fails; noise headroom for shared runners, separate from the SLO targets (#348). |
 
 ## Tools
 

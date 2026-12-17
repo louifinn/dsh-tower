@@ -10,7 +10,7 @@
   "surfaces": {
     "configKeys": {
       "seed": 64,
-      "value": 63,
+      "value": 67,
       "decisions": [
         {
           "from": 64,
@@ -108,12 +108,19 @@
           "date": "2026-11-29",
           "adr": "docs/adr/0004-surface-budget.md",
           "note": "#271 adds one tuning key, diagnostics.timing (boolean, default false): when on, every Tower tool result and every refused Tower call carries { requestedAt, completedAt, durationMs } in epoch milliseconds. It is additive diagnostics on existing results, not a capability row or a new output shape: off adds no field and nothing is persisted, so the only surface growth is the one key (and the section that holds it)."
+        },
+        {
+          "from": 63,
+          "to": 67,
+          "date": "2026-12-17",
+          "adr": "docs/adr/0017-latency-slos-and-perf-gate.md",
+          "note": "#348 adds the perf section's four typed, bounded tuning keys: perf.syncP99TargetMs (natural 1..600000, default 1000, the advisory sync call p99 target), perf.asyncAcceptanceP99TargetMs (natural 1..600000, default 200, the future async acceptance target reported as not applicable), perf.ciCoarseCeilingMs (natural 1..600000, default 30000, the coarse absolute ceiling of the dual CI gate, sized from the measured M291 baseline whose worst p99 is 11150 ms) and perf.baselineRegressionTolerancePct (natural 0..1000, default 200, the noise-safe relative regression tolerance). They are tuning knobs for the benchmark report, the advisory doctor perf-latency row and the CI perf gate, not a capability row or a new tool."
         }
       ]
     },
     "sections": {
       "seed": 15,
-      "value": 18,
+      "value": 19,
       "decisions": [
         {
           "from": 15,
@@ -156,6 +163,13 @@
           "date": "2026-11-29",
           "adr": "docs/adr/0004-surface-budget.md",
           "note": "#271 adds the diagnostics section for its one tuning key, diagnostics.timing. The section exists only to hold the opt-in per-call timing envelope: the switch is read once per apply, adds no tool, row, state or activity record, and is off by default."
+        },
+        {
+          "from": 18,
+          "to": 19,
+          "date": "2026-12-17",
+          "adr": "docs/adr/0017-latency-slos-and-perf-gate.md",
+          "note": "#348 adds the perf section for its four latency threshold tuning keys (sync p99 target, async acceptance p99 target, CI coarse ceiling, baseline regression tolerance). Like the activity, lockHolds and diagnostics sections it holds only tuning: the keys are read by the benchmark report consumer, the advisory doctor row and the standalone perf gate, add no tool, row, state field or activity record, and leave every other count unchanged."
         }
       ]
     },

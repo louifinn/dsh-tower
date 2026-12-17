@@ -1,9 +1,10 @@
 # ADR 0017: Latency SLOs, a fixture-matrix benchmark and a dual performance gate
 
-- Status: Accepted
+- Status: Accepted — implemented in part: #347 (measurement harness) and #348 (tunable `perf` config, advisory doctor latency row, dual CI gate) are implemented; #349 (sync fast path) and the #272 umbrella remain open
 - Date: 2026-12-16
 - Deciders: Tower owner (accepted 2026-12-16; grilled 2026-12-16); proposed by the Tower lead
 - Ref: #272, #347, #348, #349, #259, #260, #262
+- Implemented: 2026-12-17 for #347 and #348 (baseline measured on `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`); #349 and #272 are not claimed by this record
 
 ## Context
 
@@ -95,6 +96,114 @@ stays the umbrella issue; its executable slices are separate issues.
    budget/degrade, async candidate, large-input async, intentionally blocking)
    is the working starting point until each tool's dossier records its final
    class.
+
+## Implementation status (2026-12-17)
+
+The decision above is unchanged; this section records what actually shipped in
+its first two executable slices and what is still open.
+
+- **#347 benchmark harness — implemented.** `npm run bench:tools` is the
+  measurement oracle: it drives the real registered Tower handlers with
+  `diagnostics.timing: true` over the six-fixture matrix and writes a full
+  report (`dsh-tower.bench-tools.report` v1, with per-row p50/p95/p99, samples
+  and degradation markers) and a stable baseline projection
+  (`dsh-tower.bench-tools.baseline` v1, without volatile timestamps or
+  environment data). It remains developer-only and outside `npm run check`,
+  `npm test` and the shipped package.
+- **#348 tunable `perf` config — implemented.** The section lives in
+  `domain/config/schema.js`; `resolveTowerConfig` materializes these four
+  bounded natural-number keys, rejects out-of-range, fractional, wrongly typed
+  or explicit `null` values as `config-invalid`, and rejects unknown keys as
+  `config-unknown-key`. Each key is classified `optional-config` in the
+  component surface (tuning only, no new tool).
+  - `perf.syncP99TargetMs` — default **1000**, range `1..600000`: the advisory
+    synchronous call-SLO target for each row's measured p99. The Phase-1
+    hot-tool p99 ≤ 300 ms goal (#349) is a separate optimization target, not a
+    knob.
+  - `perf.asyncAcceptanceP99TargetMs` — default **200**, range `1..600000`:
+    the acceptance SLO target for a future asynchronous tool. It is validated
+    and reported as not applicable now; #348 adds no async tool and no code
+    compares a measured row against it.
+  - `perf.ciCoarseCeilingMs` — default **30000**, range `1..600000`: the
+    coarse absolute p99 ceiling enforced by the CI gate. It sits about 2.7×
+    above the committed baseline's worst row (11,150 ms measured on a busy
+    shared Windows host), so it catches catastrophic regressions only.
+  - `perf.baselineRegressionTolerancePct` — default **200**, range `0..1000`:
+    the allowed relative regression above the committed baseline p99. `0`
+    fails on any increase; the default requires more than a tripling because a
+    five-sample p99 is the row maximum and can double under shared-runner
+    noise (#312).
+- **Two threshold sets still coexist.** Target SLOs (sync p99 ≤ 1000 ms plus
+  the 300 ms Phase-1 goal; future async acceptance p99 ≤ 200 ms plus per-kind
+  job SLOs) describe how fast a tool should be; the #347 benchmark records
+  the measured p99 and the advisory doctor row compares the latest recorded
+  report against the sync target. The CI dual gate
+  reads only `perf.ciCoarseCeilingMs` and `perf.baselineRegressionTolerancePct`.
+  Async admission remains ADR 0013's separate gate — synchronous p95 > 120 s,
+  more than 5% of calls near their declared deadline, or git-mutex wait > 60 s
+  in more than 10% of merges, after the dossier and independent
+  `fully-optimized` verdict — and no `perf` key changes it.
+- **#348 doctor row — implemented.** The advisory `perf-latency` row reads
+  at most 512 KiB from `<git-common-dir>/dsh-tower/perf-latest.json` (in the
+  per-repository Tower state directory beside `state.json`), read-only and
+  without taking the state lock. It reports the recorded source tip and time,
+  whether the sync target passes or warns, at most three worst offenders with
+  measured p99 and target, the async target as not applicable, and the report
+  path. A missing, empty, oversized or malformed file is an honest `warn`
+  saying no benchmark result is recorded yet, naming the command to produce
+  one. Its status is only `pass` or `warn`, never `fail`, and the detail and
+  action are length-bounded, so it can never change the doctor's `ok`.
+- **#348 dual CI gate and waivers — implemented.** `npm run perf:gate`
+  compares a produced report with the committed
+  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json) (72 rows
+  from six fixtures at `--reps 5 --warmup 1`, measured from the clean
+  `8d5eed3` tree) using thresholds resolved from the `perf` config: schema
+  defaults overlaid by the repository layer
+  `<git-common-dir>/dsh-tower/config.json` when present, with an invalid layer
+  an explicit error rather than a silent fallback. A
+  measured p99 above the coarse ceiling or above its baseline p99 by more
+  than the tolerance fails with exit code `1`, naming the tool, view (when
+  any), fixture, variant, measured p99, ceiling or tolerance, baseline p99
+  and computed regression. Both classes are evaluated independently. Missing
+  or malformed input, schema or version mismatches, missing or extra rows,
+  duplicate rows and measurement-configuration drift are explicit errors,
+  never a pass.
+- **Waiver rules (implemented).** A breach fails unless the invocation
+  explicitly references a record id with `--waiver <id>` from
+  [`scripts/perf-waivers.json`](../../scripts/perf-waivers.json) (currently
+  empty) or a caller-named `--waivers <path>` file. Each record has a literal
+  id, owner, grant date, inclusive expiry date, non-empty reason and an exact
+  scope of tool, view, fixture, variant and breach class
+  (`absolute-ceiling` or `baseline-regression`). It suppresses only that
+  exact row and class; the other class on the row and every other row still
+  fail. Wildcards, empty/blanket scopes, incomplete or malformed records,
+  expired records and unreferenced records never suppress anything, and
+  referencing an unknown, malformed or expired id is itself an error. There
+  is no auto-waiver, no "ignore all" and no blanket waiver.
+- **CI split (implemented).** `.github/workflows/test.yml` has a separate,
+  bounded `perf` job (not one of the four required canonical contexts and
+  absent from `npm run check` and `npm test`). It runs the benchmark at the
+  baseline's `--reps 5 --warmup 1` configuration and then the dual gate,
+  recording the report (checked for the expected schema and version; a breaching
+  run is recorded too) for the doctor; waiver ids can only come
+  from the explicitly referenced `PERF_WAIVER_IDS` repository variable.
+  Shared runners enforce only the coarse ceiling and relative tolerance and
+  never assert `perf.syncP99TargetMs` as a hard target. Scheduled and manual
+  runs additionally record a precision report at the harness defaults as
+  advisory evidence that no gate reads. The workflow contract and package
+  wiring are pinned by tests, and `npm run check` gains no benchmark runtime.
+- **Still open.** #349 (the Phase-1 synchronous fast path and its p99 ≤ 300 ms
+  goal) is not implemented by #348; #347's baseline is a measurement from one
+  shared Windows host, not a quiet-lab certification. The #272 umbrella stays
+  open until its 2.12.0 and 2.13.0 children complete. The durable-jobs and
+  async-admission work of #259/#260/#262 and ADR 0013 is untouched.
+
+See [config.md](../reference/config.md#performance-thresholds-perf-348) for
+the keys, [testing.md](../reference/testing.md#dual-performance-gate-348) for
+the gate, waiver schema and deterministic tests,
+[doctor.md](../reference/doctor.md#doctor) for the advisory row, and
+[release.md](../guide/release.md#performance-gate-and-waivers-348) for the
+release/waiver procedure.
 
 ## Consequences
 

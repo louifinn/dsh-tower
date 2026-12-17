@@ -149,9 +149,11 @@ npm run test:stress -- --concurrency 8 # 施加更大压力
 ## 工具延迟基准测试框架（#347）
 
 工具延迟基准是延迟计划的开发者专用测量基准：它在六种确定性 fixture 形态上，用**真实的、已注册的 Tower handler**
-产出逐工具、逐视图的实测延迟分布。它只能手动选择性运行：`npm run bench:tools` 不属于 `npm test`、`npm run check`、
-必需 CI 上下文或任何发布门禁；本次改动不引入阈值或策略门禁（#348/#349 属于后续工作）。它的确定性单元测试
-（`tests/bench-tools.test.mjs`）会在离线套件中运行，但其中**没有任何墙钟断言**。
+产出逐工具、逐视图的实测延迟分布。它在本地只能手动选择性运行：`npm run bench:tools` 不属于 `npm test`、`npm run check`、
+必需 CI 上下文或任何发布门禁。自 #348 起，独立的 CI `perf` 任务运行有界基准与双轨性能门禁，doctor 的 `perf-latency`
+行报告最新一次已记录运行（见[双轨性能门禁（#348）](#双轨性能门禁348)）；安静主机或定时精度基准上的精确 SLO 跟踪，
+以及 Phase-1 同步快路径（#349）仍属于后续工作。它的确定性单元测试（`tests/bench-tools.test.mjs`）会在离线套件中运行，
+但其中**没有任何墙钟断言**。
 
 ### 运行方式
 
@@ -330,14 +332,164 @@ shim 从不制造或修改样本。
 
 ### 提交基线格式
 
-`--baseline <path>`（或纯函数 `toBaseline(report)` / `serializeBaseline(report)`）输出供 #348 后续消费的稳定格式：
-schema `dsh-tower.bench-tools.baseline`，版本 `1`，键为 `schema`、`version`、`provenance`（`harnessVersion`、
-`fixtureVersion`、`sourceCommit`、`sourceDirty`）、`measurement`（`repetitions`、`warmup`、`slowDiskDelayMs`、
-`quantileMethod`、`timingEnvelope`、`sample`、`fixtures`）、`fixtures`、`rows`、`blocking`、`slowDisk`、
-`coverage`。基线只包含可比较的测量数据：易变的 `generatedAt` 时间戳与 `environment`（`node`/`platform`/`arch`）
-留在完整报告的元数据中，绝不进入基线；`parseBaseline(text)` 校验 schema、版本与行形态，并拒绝注入易变时间戳。
-本次提交不包含策略阈值或门禁。后续 #348 若提交机器相关基线，请用本格式在安静参考主机上重新生成，而不是照抄负载下
-一次运行的数字。
+`--baseline <path>`（或纯函数 `toBaseline(report)` / `serializeBaseline(report)`）输出 #348 门禁消费的稳定已提交
+格式：schema `dsh-tower.bench-tools.baseline`，版本 `1`，键为 `schema`、`version`、`provenance`
+（`harnessVersion`、`fixtureVersion`、`sourceCommit`、`sourceDirty`）、`measurement`（`repetitions`、`warmup`、
+`slowDiskDelayMs`、`quantileMethod`、`timingEnvelope`、`sample`、`fixtures`）、`fixtures`、`rows`、`blocking`、
+`slowDisk`、`coverage`。基线只包含可比较的测量数据：易变的 `generatedAt` 时间戳与 `environment`
+（`node`/`platform`/`arch`）留在完整报告的元数据中，绝不进入基线；`parseBaseline(text)` 校验 schema、版本与行形态，
+并拒绝注入易变时间戳。已提交基线为 [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量
+基准、从当前代码树生成：`npm run bench:tools -- --reps 5 --warmup 1 --baseline scripts/perf-baseline.json` 在干净源码
+提交 `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87` 上产出覆盖六个 fixture 的 72 条调用 SLO 行（实测重复 5 次、预热 1
+次），最差行为 `many-worktree/tower_inspect[doctor]` 的实测 p99 11,150 ms。策略阈值只存在于 `perf` 配置小节与
+门禁中，绝不进入基线文档。只有明确需要更新文档所载测量配置时，才在安静参考主机上用上述参数重新生成基线。
+
+## 双轨性能门禁（#348）
+
+#347 框架仍是测量基准。#348 新增可调的 `perf` 配置小节、提示性的 doctor `perf-latency` 行与
+`npm run perf:gate`；本次不将任何工具改为异步。
+
+### 阈值集合
+
+- **目标 SLO** 描述工具应该有多快。同步调用目标是每个调用 SLO 行的 `perf.syncP99TargetMs`（自然数
+  `1..600000`，默认 `1000` ms）；Phase-1 热点工具的 p99 ≤ 300 ms（#349）是独立的优化目标，不是另一个键。异步受理
+  目标是 `perf.asyncAcceptanceP99TargetMs`（自然数 `1..600000`，默认 `200` ms），目前只通过校验并报告为不适用，
+  因为当前提交没有异步工具。按任务种类的 job SLO 随持久任务一起出现。#347 基准报告记录实测 p99，提示性 doctor
+  行将最新记录报告与这些目标比较；共享 runner 绝不把它们当作硬性目标。
+- **CI 双轨门禁** 描述共享 runner 何时失败：粗粒度绝对上限 `perf.ciCoarseCeilingMs`（自然数 `1..600000`，默认
+  `30000` ms，约为实测基线最差 p99 11,150 ms 的 2.7 倍）加上相对回归容差
+  `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %，即超过三倍才失败、恰好三倍仍通过；五个样本计算出的
+  p99 是行最大值，共享 runner 噪声下可能翻倍，因此默认值保留 #312 的教训）。门禁绝不读取 `perf.syncP99TargetMs`。
+- **异步准入** 仍由 ADR 0013 的独立门禁管理：同步 p95 > 120 秒、超过 5% 的调用接近声明截止时间、或超过 10% 的
+  合并中 git 互斥锁等待 > 60 秒，并须有优化档案与独立 `fully-optimized` 裁定。这些数字不是 `perf` 键，本子任务不做
+  任何异步转换。详见 [ADR 0017](../../adr/0017-latency-slos-and-perf-gate.md) 与
+  [config.md](config.md#性能阈值perf348) 中的键。
+
+### 运行方式
+
+```powershell
+# 1. 测量与已提交基线一致的有限样本配置。
+npm run bench:tools -- --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
+
+# 2. 将报告与已提交基线及粗粒度/容差阈值比较。
+npm run perf:gate -- --report perf-report.json
+
+# 3. 同样的比较，并把报告记录到标准最新路径
+#    （<git-common-dir>/dsh-tower/perf-latest.json），让 doctor 行报告它。
+#    只要报告带有预期的 schema/version 就会原样复制供诊断：违规运行、
+#    格式错误的行以及缺少可用来源信息的报告也会被记录，doctor 提示行会
+#    如实警告，绝不会报告通过。JSON 无法解析或 schema/version 不符则拒绝记录。
+npm run perf:gate -- --report perf-report.json --record-latest
+
+# 供工具使用的机器可读结果：
+npm run perf:gate -- --report perf-report.json --json
+```
+
+| 参数 | 含义 |
+|---|---|
+| `--report <path>` | 完整报告 JSON。默认：`<state dir>/perf-latest.json`，即每个仓库的 Tower 状态路径 `<git-common-dir>/dsh-tower/perf-latest.json`。 |
+| `--baseline <path>` | #347 基线格式的基线文件。默认：`scripts/perf-baseline.json`。 |
+| `--waiver <id>` | 按 id 引用一条豁免记录；可重复或用逗号分隔（`--waiver W-1,W-2`）。不带该参数时任何豁免都不压制违规。 |
+| `--waivers <path>` | 豁免记录文件。默认：`scripts/perf-waivers.json`。 |
+| `--record-latest` | 报告解析为带预期报告 schema 与版本的 JSON 对象后，将其原样复制到 `<state dir>/perf-latest.json`（必要时创建状态目录）。违规运行也会被记录，让 doctor 行如实警告；格式错误的行或缺少/不可用来源信息的报告也会被复制，但 doctor 行只如实给出 `warn`，绝不报告通过。绝不改写输入报告。 |
+| `--json` | 打印机器可读判定结果，而不是 `perf gate:` 摘要行。 |
+| `--help` | 打印用法。 |
+
+退出码：所有行通过或每个违规都被已引用的有效豁免覆盖时为 `0`；存在失败违规或无效输入（报告、基线或豁免文件缺失/
+格式错误，引用了未知/已过期/格式错误的豁免，行或测量配置不匹配）时为 `1`；未知参数或通配符豁免 id 等用法错误为 `2`。
+门禁从 schema 默认值与（存在时的）仓库层 `<state dir>/config.json` 叠加解析阈值（`resolveTowerConfig`）；
+无效的仓库层是显式错误，绝不静默回退默认值。门禁自身从不运行基准。
+
+### 门禁规则
+
+- **绝对上限：** 实测 p99 > `perf.ciCoarseCeilingMs` 时以 `[absolute-ceiling]` 失败，并给出工具、视图（如有）、
+  fixture、variant、实测 p99、上限与基线 p99。
+- **基线回归：** 实测 p99 超过基线 p99 的幅度大于 `perf.baselineRegressionTolerancePct` 时以
+  `[baseline-regression]` 失败，并给出该行、实测 p99、基线 p99、容差与计算出的回归百分比。比较使用交叉相乘，避免
+  浮点舍入把恰好等于边界判成违规。基线 p99 为 0 而实测 p99 为正时属于无界回归。
+- **两类独立：** 每一行都独立评估两类违规，因此同一行可同时带有两类。只比较 `rows`（调用 SLO 行）；`blocking`
+  （`tower_wait`）按契约留在调用 SLO 之外。
+- **显式错误，绝不静默通过：** 报告必须是 schema `dsh-tower.bench-tools.report` v1、`rows` 非空且每行 `stats.p99`
+  为数值；基线必须能解析为 `dsh-tower.bench-tools.baseline` v1。重复行、报告中有基线没有的行、基线中有报告没有的行，
+  以及报告测量参数（`repetitions`、`warmup`、`slowDiskDelayMs`、fixture 集合）与基线测量不一致，全部是错误。通过时
+  只输出一行 `perf gate: PASS`，包含行数、阈值、豁免数与最慢实测 p99。
+
+### 豁免记录
+
+豁免是提交到仓库的记录，[`scripts/perf-waivers.json`](../../../scripts/perf-waivers.json) 默认为空，schema 为
+`dsh-tower.perf-waivers` v1：
+
+```json
+{
+  "schema": "dsh-tower.perf-waivers",
+  "version": 1,
+  "waivers": [
+    {
+      "id": "W-2026-001",
+      "owner": "tower-maintainer",
+      "date": "2026-12-17",
+      "expires": "2027-01-31",
+      "reason": "tracked catastrophic regression in the doctor view; optimization mission owns the fix",
+      "issue": "#272",
+      "ref": "docs/adr/0017-latency-slos-and-perf-gate.md",
+      "scope": {
+        "tool": "tower_inspect",
+        "view": "doctor",
+        "fixture": "many-worktree",
+        "variant": "default",
+        "breach": "absolute-ceiling"
+      }
+    }
+  ]
+}
+```
+
+- 豁免必须由门禁调用**显式引用**（`--waiver W-2026-001`），且必须存在于指定豁免文件中。未被引用的记录只会被计数
+  并忽略，绝不压制任何违规。
+- `id`、`owner`、`reason` 与精确的 `scope`（`tool`、`view`——无视图工具为 `null`——`fixture`、`variant`、`breach`）
+  都是必填字面量。`date` 是授予日期，`expires` 是最后有效日（均为真实 `YYYY-MM-DD` 日期，且 `expires` 不早于
+  `date`）；门禁按当前 UTC 日期比较，到期日当天仍然有效。`issue` 与 `ref` 是可选出处字符串。
+- `breach` 只能是 `absolute-ceiling` 或 `baseline-regression`。一条豁免只压制精确的那一行与那一类违规：同一行的另一类
+  违规以及其他所有行仍然失败，必须分别豁免。
+- 任何 `*` 或 `?` 通配符、空白或一刀切的 scope、缺少 owner/reason/id、非法日期、到期日早于授予日或未知字段都被判为
+  格式错误。不支持一刀切规则，也不存在“忽略全部”参数或自动豁免。
+- 引用未知 id、格式错误记录或已过期记录是显式错误，且不压制任何违规。未给 `--waiver` id 时，门禁从不查看豁免。
+
+### Doctor 行与最新报告
+
+`host/doctor-perf.js` 为 `tower_inspect({ view: "doctor" })` 增加提示性的 `perf-latency` 行。它只读取
+`<git-common-dir>/dsh-tower/perf-latest.json`（即 `tower.paths.dir` 下与 `state.json` 同级的 `perf-latest.json`），
+最多读取 512 KiB，只读且不获取状态锁。缺失、空文件、非文件、超过上限或格式错误的报告都会如实给出 `warn` 并说明
+`no benchmark result recorded yet`；有效运行会给出记录的源码 tip 与时间、`perf.syncP99TargetMs` 是通过还是**警告**
+（最多列出三个最差违规行：工具或工具/视图、fixture、variant、实测 p99 与目标，以及其余违规行数量）、说明
+`perf.asyncAcceptanceP99TargetMs` 不适用，并给出报告路径。detail 限制在 600 字符以内，action 在 400 字符以内。
+该行仅作提示：状态只会是 `pass` 或 `warn`，绝不会是 `fail`，因此不能改变 doctor 的 `ok`。用
+`npm run perf:gate -- --report <report.json> --record-latest` 记录一次运行；框架把报告写到传给 `--json` 的路径，
+门禁再把带有预期 schema 与版本的报告复制到标准最新路径（违规运行也会被复制，让 doctor 行如实警告；格式错误的
+报告在那里绝不会成为通过）。
+
+### CI 接线
+
+[`.github/workflows/test.yml`](../../../.github/workflows/test.yml) 有独立的 `perf` 任务（上下文 `perf`，
+`ubuntu-latest`，Node 24.9，`timeout-minutes: 45`，`cache: npm`）。它不属于四个必需的 canonical 上下文，也不在
+`npm run check` 与 `npm test` 中运行。每次 push、pull request 与定时/手动运行都会执行 `npm ci`、有界基准
+（`npm run bench:tools -- --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`），随后运行
+`npm run perf:gate -- --report "$RUNNER_TEMP/perf-report.json" --record-latest`。豁免 id 只能通过显式引用的仓库变量
+`PERF_WAIVER_IDS`（逗号分隔，默认空）传入，该步骤将其转换为 `--waiver <id>` 参数；不存在自动豁免。定时与手动运行
+中，只有在有界基准与门禁都成功后才还会以框架默认值（15 次重复、2 次预热）记录一份精度报告；该步骤没有
+`always()` 条件，前面的步骤失败时它会被跳过。该报告仅用于提示性跟踪；没有任何门禁读取它，push/PR 运行保持
+与已提交基线匹配的有限样本。报告以 `perf-reports` artifact 上传并保留 7 天。共享 runner 任务只执行粗粒度上限加
+基线回归门禁，绝不提及或断言 `perf.syncP99TargetMs`。夜间失败报告器同样监视 `perf`。`scripts/check-workflow.mjs`
+与 `tests/workflow-contract.test.mjs` 钉住任务存在、步骤顺序、测量参数、显式豁免变量，以及基准/门禁不得出现在
+`npm run check` 或 canonical 腿中；`evaluatePackageWire` 拒绝将重基准或门禁加入 `check`/`test`。
+
+### 确定性测试
+
+`tests/perf-config.test.mjs` 钉住 perf 默认值、类型/边界拒绝、组件分类与生成参考覆盖；`tests/perf-gate.test.mjs`
+用合成报告、基线与豁免以及显式 `today` 驱动纯门禁（绝对、相对、双类、边界、豁免范围/匹配、未引用/未知/过期/
+格式错误/一刀切记录、缺失或不匹配行、参数漂移、格式错误输入），并针对已提交基线做 CLI 往返；`tests/doctor-perf.test.mjs`
+覆盖缺失、格式错误、超大、通过与违规运行、有界输出和仅作提示的行为；`tests/workflow-contract.test.mjs` 覆盖 CI
+任务。没有任何测试断言墙钟延迟。
 
 ## 信任边界
 

@@ -368,6 +368,38 @@ export const Config = Schema.object({
   })
     .default({})
     .description('Opt-in per-call diagnostics. Nothing in this section is persisted.'),
+  perf: Schema.object({
+    syncP99TargetMs: Schema.natural()
+      .min(1)
+      .max(600000)
+      .default(1000)
+      .description(
+        'Advisory SLO target, in milliseconds, for the p99 of each synchronous call-SLO row (default 1000; the Phase-1 hot-tool target is a separate 300 ms goal). The #347 benchmark report records the measured p99 and the advisory doctor perf-latency row compares the recorded rows against this target; the CI gate does not assert it on shared runners.',
+      ),
+    asyncAcceptanceP99TargetMs: Schema.natural()
+      .min(1)
+      .max(600000)
+      .default(200)
+      .description(
+        'Acceptance SLO target, in milliseconds, for the p99 of an asynchronous tool call once async tools exist (default 200). Validated and reported now as not applicable; #348 adds no async tool and no gate compares against this key. Async admission stays ADR 0013\'s separate gate.',
+      ),
+    ciCoarseCeilingMs: Schema.natural()
+      .min(1)
+      .max(600000)
+      .default(30000)
+      .description(
+        'Absolute p99 ceiling, in milliseconds, enforced by the CI perf gate (npm run perf:gate): a measured p99 above it fails unless an explicit dated waiver covers that exact row and breach class (default 30000, about 2.7x the worst p99 11150 ms in the committed baseline measured on a busy shared Windows host). This is a coarse catastrophic-regression bound, not the sync SLO target.',
+      ),
+    baselineRegressionTolerancePct: Schema.natural()
+      .min(0)
+      .max(1000)
+      .default(200)
+      .description(
+        'Allowed relative regression, in percent, above the committed baseline p99 before npm run perf:gate fails (default 200: fails only when measured p99 is more than triple the baseline; 0 fails on any increase). Shared-runner p99 jitter on a five-sample row can double, so the default leaves noise headroom while still catching drift; a breach needs an explicit dated waiver.',
+      ),
+  })
+    .default({})
+    .description('Latency thresholds for the benchmark report, the advisory doctor perf-latency row and the dual CI perf gate (#348). SLO targets and CI gate bounds are separate threshold sets.'),
 }).description('DSH Tower configuration')
 
 // #121: the `tools` group is gone. Every capability that used to be a
@@ -530,6 +562,42 @@ export function assertSafeKeys(value, label) {
   }
 }
 
+/**
+ * #348: schemastery treats `null` as an absent value and substitutes the
+ * schema default, so a `perf` knob explicitly set to null would silently become
+ * its default. The perf knobs are thresholds an operator tunes and a gate
+ * compares against, so the raw section is checked strictly before parsing:
+ * every present value must be a finite integer inside the schema's own
+ * `min..max` bounds (the schema stays the single source of those bounds).
+ * @param {any} raw
+ * @param {string} [label]
+ */
+export function assertPerfValues(raw, label = 'Tower config') {
+  if (!isPlainObject(raw) || raw.perf === undefined) return
+  const perf = raw.perf
+  if (!isPlainObject(perf)) {
+    throw new TowerToolError('config-invalid', `${label} perf must be an object (got ${JSON.stringify(perf)})`)
+  }
+  const dict = Config.dict?.perf?.dict
+  if (!dict || typeof dict !== 'object') {
+    throw new TowerToolError('config-invalid', `${label} perf schema metadata is unavailable`)
+  }
+  for (const [key, value] of Object.entries(perf)) {
+    if (value === undefined) continue
+    const child = dict[key]
+    if (!child) continue
+    const { min = -Infinity, max = Infinity, step } = child.meta
+    const isNumeric = typeof value === 'number' && Number.isFinite(value) && (step !== 1 || Number.isInteger(value))
+    if (!isNumeric || value < min || value > max) {
+      const got = typeof value === 'number' ? String(value) : JSON.stringify(value)
+      throw new TowerToolError(
+        'config-invalid',
+        `${label} perf.${key} must be an integer in ${min}..${max} (got ${got})`,
+      )
+    }
+  }
+}
+
 /** @param {any} [rawConfig] */
 export function resolveTowerConfig(rawConfig) {
   // #M40: the profile config Cordis hands `apply()` carries `review.mode` as a
@@ -538,6 +606,7 @@ export function resolveTowerConfig(rawConfig) {
   const raw = materializeVolatile(rawConfig ?? {})
   if (raw !== null && typeof raw !== 'object') throw new TowerToolError('config-invalid', 'Tower config must be an object')
   assertKnownKeys(raw, 'Tower config')
+  assertPerfValues(raw, 'Tower config')
   let parsed
   try {
     parsed = Config(raw)
@@ -594,5 +663,6 @@ export function resolveTowerConfig(rawConfig) {
     leases: clone(parsed.leases ?? {}),
     dev: clone(parsed.dev ?? {}),
     diagnostics: clone(parsed.diagnostics ?? {}),
+    perf: clone(parsed.perf ?? {}),
   }
 }

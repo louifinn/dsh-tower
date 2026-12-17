@@ -164,10 +164,13 @@ real/load-only distinction on demand for a local red.
 
 The tool-latency benchmark is the developer-only measurement oracle for the latency program: it produces
 measured per-tool and per-view latency distributions from the **real registered Tower handlers** on six
-deterministic fixture shapes. It is opt-in by hand only. `npm run bench:tools` is not part of `npm test`,
-`npm run check`, the required CI contexts or any release gate, and this change adds no thresholds or policy
-gates (#348/#349 are later work). Its deterministic unit tests (`tests/bench-tools.test.mjs`) do run in the
-offline suite; they contain no wall-clock assertions.
+deterministic fixture shapes. It is opt-in locally: `npm run bench:tools` is not part of `npm test`,
+`npm run check`, the required CI contexts or any release gate. Since #348 the separate CI `perf` job
+runs a bounded benchmark and the dual performance gate, and the doctor `perf-latency` row reports the
+latest recorded run (see [Dual performance gate (#348)](#dual-performance-gate-348)); precise SLO
+tracking on a quiet or scheduled bench and the Phase-1 sync fast path (#349) remain later work. Its
+deterministic unit tests (`tests/bench-tools.test.mjs`) do run in the offline suite; they contain no
+wall-clock assertions.
 
 ### Run it
 
@@ -371,16 +374,205 @@ object, so every number, flag count, self-check value and N/A reason in it match
 
 ### Committed baseline format
 
-`--baseline <path>` (or the pure `toBaseline(report)` / `serializeBaseline(report)`) emits the stable format
-#348 can consume later: schema `dsh-tower.bench-tools.baseline`, version `1`, with keys
+`--baseline <path>` (or the pure `toBaseline(report)` / `serializeBaseline(report)`) emits the stable
+committed format the #348 gate consumes: schema `dsh-tower.bench-tools.baseline`, version `1`, with keys
 `schema`, `version`, `provenance` (`harnessVersion`, `fixtureVersion`, `sourceCommit`, `sourceDirty`),
 `measurement` (`repetitions`, `warmup`, `slowDiskDelayMs`, `quantileMethod`, `timingEnvelope`, `sample`,
 `fixtures`), `fixtures`, `rows`, `blocking`, `slowDisk`, `coverage`. The baseline contains the comparable
 measurement data only: volatile `generatedAt` timestamps and `environment` (`node`/`platform`/`arch`) stay in
 the full report's metadata and never enter the baseline; `parseBaseline(text)` validates schema, version and
-row shape and rejects volatile timestamp injection. There are no policy thresholds or gates at this commit.
-When a machine-specific baseline is committed as part of #348, regenerate it with this format on a quiet
-reference host rather than copying a loaded run's numbers.
+row shape and rejects volatile timestamp injection. The committed baseline is
+[`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), generated from the current tree with the
+harness as the measurement oracle: `npm run bench:tools -- --reps 5 --warmup 1 --baseline
+scripts/perf-baseline.json` produced 72 call-SLO rows across the six fixtures (measured repetitions 5,
+warm-up 1) from clean source commit `8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`; its worst row is
+`many-worktree/tower_inspect[doctor]` at measured p99 11,150 ms. Policy thresholds live in the `perf`
+config section and the gate, never in the baseline document. Regenerate the baseline only deliberately,
+with the documented flags on a quiet reference host, in the same change that updates the documented
+measurement configuration.
+
+## Dual performance gate (#348)
+
+The #347 harness stays the measurement oracle. #348 adds the tunable `perf` config section, the
+advisory doctor `perf-latency` row and `npm run perf:gate`; it converts no tool to async.
+
+### Threshold sets
+
+- **Target SLOs** describe how fast a tool should be. The synchronous call target is
+  `perf.syncP99TargetMs` (natural `1..600000`, default `1000` ms) per call-SLO row; the Phase-1
+  hot-tool goal of p99 ≤ 300 ms (#349) is a separate optimization target, not another key. The
+  asynchronous acceptance target is `perf.asyncAcceptanceP99TargetMs` (natural `1..600000`, default
+  `200` ms); it is validated and reported as not applicable because no async tool exists at this
+  commit. Per-kind job SLOs arrive with durable jobs. The #347 benchmark report records the
+  measured p99; the advisory doctor row compares the latest recorded report against these targets.
+  Shared runners never assert them as hard targets.
+- **The CI dual gate** describes when a shared runner fails: the coarse absolute ceiling
+  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about 2.7× the worst measured
+  baseline p99 of 11,150 ms) plus the relative regression tolerance
+  `perf.baselineRegressionTolerancePct` (natural `0..1000`, default `200` %, so a measurement
+  more than triple its baseline fails while exactly 3× still passes; p99 from five samples is the
+  row maximum and can double under shared-runner noise, so the default keeps #312's lesson). The
+  gate never reads `perf.syncP99TargetMs`.
+- **Async admission** stays ADR 0013's separate gate: synchronous p95 > 120 s, more than 5% of calls
+  approaching their declared deadline, or git-mutex wait > 60 s in more than 10% of merges, after a
+  dossier and an independent `fully-optimized` verdict. Those numbers are not `perf` knobs and no
+  async conversion happens in this child. See [ADR 0017](../adr/0017-latency-slos-and-perf-gate.md)
+  and the keys in [config.md](config.md#performance-thresholds-perf-348).
+
+### Run it
+
+```powershell
+# 1. Measure the bounded sample configuration that matches the committed baseline.
+npm run bench:tools -- --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
+
+# 2. Compare the report with the committed baseline and coarse/tolerance thresholds.
+npm run perf:gate -- --report perf-report.json
+
+# 3. Same comparison, also record the report at the standard latest path
+#    (<git-common-dir>/dsh-tower/perf-latest.json) for the doctor row. Any
+#    report with the expected schema/version is copied for diagnosis: breaching
+#    runs, malformed rows and reports missing usable provenance are recorded
+#    too, and the advisory doctor row warns about them honestly, never a pass.
+#    Malformed JSON or a wrong schema/version is refused and never recorded.
+npm run perf:gate -- --report perf-report.json --record-latest
+
+# Machine-readable result for tooling:
+npm run perf:gate -- --report perf-report.json --json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--report <path>` | Full report JSON. Default: `<state dir>/perf-latest.json`, the per-repository Tower state path `<git-common-dir>/dsh-tower/perf-latest.json`. |
+| `--baseline <path>` | Baseline in the #347 baseline format. Default: `scripts/perf-baseline.json`. |
+| `--waiver <id>` | Reference one waiver record by id; repeatable or comma-separated (`--waiver W-1,W-2`). Without it no waiver suppresses anything. |
+| `--waivers <path>` | Waiver records file. Default: `scripts/perf-waivers.json`. |
+| `--record-latest` | After the report parses as a JSON object with the expected report schema and version, copy it verbatim to `<state dir>/perf-latest.json` (creates the state directory if needed). A breaching run is recorded too so the doctor row can warn; a report with malformed rows or missing/unusable provenance is copied too, but the doctor row reports it as an honest `warn` and never a pass. Never rewrites the input report. |
+| `--json` | Print the machine-readable evaluation result instead of the `perf gate:` summary lines. |
+| `--help` | Print usage. |
+
+Exit codes: `0` when every row passes or every breach is covered by a referenced valid waiver; `1`
+on any failing breach or invalid input (missing/malformed report, baseline or waiver file, unknown/
+expired/malformed referenced waiver, row or measurement mismatch); `2` for a usage error such as an
+unknown flag or a wildcard waiver id. The gate resolves the thresholds from the schema defaults
+overlaid by the repository layer `<state dir>/config.json` when present
+(`resolveTowerConfig`); an invalid repository layer is an explicit error and never silently falls
+back to defaults. The gate never runs the benchmark itself.
+
+### Gate rules
+
+- **Absolute ceiling:** measured p99 > `perf.ciCoarseCeilingMs` fails with `[absolute-ceiling]` and
+  names the tool, view (when any), fixture, variant, measured p99, ceiling and baseline p99.
+- **Baseline regression:** measured p99 above the baseline p99 by more than
+  `perf.baselineRegressionTolerancePct` fails with `[baseline-regression]` and names the row,
+  measured p99, baseline p99, tolerance and computed regression percentage. The comparison is
+  cross-multiplied, so an exact boundary is not a breach through floating-point rounding. A zero
+  baseline p99 with any positive measured p99 is an unbounded regression.
+- **Independent classes:** both classes are evaluated for every row, so one row can carry both
+  breaches. Only `rows` (the call-SLO rows) are compared; `blocking` (`tower_wait`) stays outside the
+  call SLO by contract.
+- **Explicit errors, never silent passes:** the report must be schema
+  `dsh-tower.bench-tools.report` v1 with a non-empty `rows` array and numeric `stats.p99` per row;
+  the baseline must parse as `dsh-tower.bench-tools.baseline` v1. Duplicate rows, a report row absent
+  from the baseline, a baseline row absent from the report, and a report whose measurement
+  parameters (`repetitions`, `warmup`, `slowDiskDelayMs`, fixture set) differ from the baseline
+  measurement are all errors. A passing summary is one `perf gate: PASS` line with the row count,
+  thresholds, waived count and slowest measured p99.
+
+### Waiver records
+
+Waivers are committed records, empty by default in
+[`scripts/perf-waivers.json`](../../scripts/perf-waivers.json), with schema
+`dsh-tower.perf-waivers` v1:
+
+```json
+{
+  "schema": "dsh-tower.perf-waivers",
+  "version": 1,
+  "waivers": [
+    {
+      "id": "W-2026-001",
+      "owner": "tower-maintainer",
+      "date": "2026-12-17",
+      "expires": "2027-01-31",
+      "reason": "tracked catastrophic regression in the doctor view; optimization mission owns the fix",
+      "issue": "#272",
+      "ref": "docs/adr/0017-latency-slos-and-perf-gate.md",
+      "scope": {
+        "tool": "tower_inspect",
+        "view": "doctor",
+        "fixture": "many-worktree",
+        "variant": "default",
+        "breach": "absolute-ceiling"
+      }
+    }
+  ]
+}
+```
+
+- A waiver must be **explicitly referenced** by the gate invocation (`--waiver W-2026-001`) and must
+  exist in the named waivers file. Unreferenced records are counted and ignored; they never suppress
+  anything.
+- `id`, `owner`, `reason` and the exact `scope` (`tool`, `view` — `null` for a tool without a view —
+  `fixture`, `variant`, `breach`) are required literals. `date` is the grant date and `expires` is
+  the last valid day (both real `YYYY-MM-DD` dates, `expires` not before `date`); the gate compares
+  against the current UTC date, and the expiry day itself is still valid. `issue` and `ref` are
+  optional provenance strings.
+- `breach` is one of `absolute-ceiling` or `baseline-regression`. A waiver suppresses only the exact
+  row and that one breach class: the other class on the same row and every other row still fail and
+  must be waived separately.
+- Any `*` or `?` wildcard, empty or blanket scope, missing owner/reason/id, malformed date, expiry
+  before grant or unknown field is rejected as malformed. Blanket rules are not supported and there
+  is no "ignore all" flag or auto-waiving.
+- Referencing an unknown id, a malformed record or an expired record is an explicit error and
+  suppresses nothing. With no `--waiver` id, waivers are never consulted.
+
+### Doctor row and latest report
+
+`host/doctor-perf.js` adds the advisory `perf-latency` row to `tower_inspect({ view: "doctor" })`.
+It reads only `<git-common-dir>/dsh-tower/perf-latest.json` (the `perf-latest.json` in `tower.paths.dir`,
+beside `state.json`), at most 512 KiB, read-only and without the state lock. Missing, empty, non-file,
+oversized or malformed reports are honest `warn`s saying `no benchmark result recorded yet`; a valid
+run names its recorded source tip and time, whether `perf.syncP99TargetMs` passes or **warns** (with
+at most three worst offenders: tool or tool/view, fixture, variant, measured p99 and target, plus a
+count of the remaining offenders), that `perf.asyncAcceptanceP99TargetMs` is not applicable, and the
+report path. The detail stays within 600 characters and the action within 400. The row is advisory:
+its status is only `pass` or `warn`, never `fail`, so it cannot change doctor's `ok`. Record a run with
+`npm run perf:gate -- --report <report.json> --record-latest`; the harness writes the report path you
+pass to `--json`, and the gate copies a report with the expected schema and version to the standard
+latest path (a breaching run is copied too, so the doctor row can warn; a malformed report is never
+a pass there).
+
+### CI wiring
+
+[`.github/workflows/test.yml`](../../.github/workflows/test.yml) has a separate `perf` job (context
+`perf`, `ubuntu-latest`, Node 24.9, `timeout-minutes: 45`, `cache: npm`). It is not one of the four
+required canonical contexts and runs outside `npm run check` and `npm test`. On every push, pull
+request and scheduled/manual run it installs dependencies with `npm ci`, runs the bounded benchmark
+(`npm run bench:tools -- --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`) and then
+`npm run perf:gate -- --report "$RUNNER_TEMP/perf-report.json" --record-latest`. Waiver ids reach the
+gate only through the explicitly referenced repository variable `PERF_WAIVER_IDS` (comma-separated,
+empty by default), which the step translates into `--waiver <id>` arguments; nothing auto-waives.
+Scheduled and manual runs whose bounded benchmark and gate succeed additionally record a precision
+report at the harness defaults (15 repetitions, 2 warm-up calls) for advisory tracking only; the
+step has no `always()` condition, so a failing earlier step skips it. No gate reads it and push/PR
+runs stay on the bounded sample that matches the committed baseline. Reports are uploaded as the `perf-reports`
+artifact with 7-day retention. The shared-runner job enforces only the coarse ceiling plus baseline
+regression tolerance; it never mentions or asserts `perf.syncP99TargetMs`. The nightly failure
+reporter also watches `perf`. `scripts/check-workflow.mjs` and `tests/workflow-contract.test.mjs`
+pin the job's existence, step order, measurement flags, opt-in waiver variable and the absence of
+the benchmark/gate from `npm run check` and canonical legs; `evaluatePackageWire` rejects adding the
+heavy benchmark or gate to `check`/`test`.
+
+### Deterministic tests
+
+`tests/perf-config.test.mjs` pins perf defaults, type/bounds rejection, component classification and
+generated-reference coverage; `tests/perf-gate.test.mjs` drives the pure gate with synthetic reports,
+baselines and waivers and an explicit `today` (absolute, relative, both classes, boundaries,
+waiver scope/match, unreferenced/unknown/expired/malformed/blanket records, missing or mismatched
+rows, parameter drift, malformed inputs) plus CLI round-trips against the committed baseline;
+`tests/doctor-perf.test.mjs` covers missing, malformed, oversized, passing and breaching runs, the
+bounded output and advisory-only behaviour; `tests/workflow-contract.test.mjs` covers the CI job.
+None asserts a wall-clock latency.
 
 ## Review findings in fixtures
 

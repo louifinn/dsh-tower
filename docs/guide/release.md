@@ -240,6 +240,56 @@ Record the run URL next to the release — in the release's evidence block in
 not only a tag. The tag push in CI runs the same guard, so a red run is also visible there; this
 step is what records its URL.
 
+## Performance gate and waivers (#348)
+
+The separate `perf` CI job guards shared-runner performance with a **dual gate**, never with a
+precise wall-clock SLO. It runs the tool-latency benchmark from #347 at the committed baseline's
+configuration (`npm run bench:tools -- --reps 5 --warmup 1 --json <report>`) and then
+`npm run perf:gate -- --report <report> --record-latest`. The gate resolves its two thresholds
+from the `perf` config section defaults (`resolveTowerConfig({})`, see
+[config.md](../reference/config.md#performance-thresholds-perf-348)):
+
+- **coarse absolute ceiling** `perf.ciCoarseCeilingMs` (default 30000 ms): a measured p99 above it
+  fails as `[absolute-ceiling]`, naming tool/view/fixture/variant, measured p99, ceiling and
+  baseline p99;
+- **relative regression tolerance** `perf.baselineRegressionTolerancePct` (default 200%): a measured
+  p99 above its committed baseline p99 by more than that tolerance fails as
+  `[baseline-regression]`, naming measured p99, baseline p99, tolerance and computed regression.
+
+The target SLOs (`perf.syncP99TargetMs`, default 1000 ms, and the future-async
+`perf.asyncAcceptanceP99TargetMs`, default 200 ms, reported as not applicable today) are advisory
+and are **not** asserted by this shared-runner job. Async admission stays ADR 0013's separate gate.
+The canonical `npm run check` and `npm test` chains do not run the benchmark or the gate.
+
+The committed baseline is [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), in the
+#347 baseline format (`dsh-tower.bench-tools.baseline` v1). Refresh it only from a clean source
+commit by re-running the harness with the same bounded configuration and committing the new file
+with a note of the measurement host and commit. Do not hand-edit its p99 numbers, schema or
+measurement block. The gate refuses a report whose schema/version, row set or measurement
+parameters (`repetitions`, `warmup`, `slowDiskDelayMs`, fixtures) differ from the baseline, as well
+as missing or malformed reports, baselines or waiver files.
+
+A breach fails the run unless the invocation **explicitly references** a waiver by id. Waiver
+records live in [`scripts/perf-waivers.json`](../../scripts/perf-waivers.json) (currently empty,
+schema `dsh-tower.perf-waivers` v1) or in a file named with `--waivers <path>`; CI can only pass
+ids from the `PERF_WAIVER_IDS` repository variable. A record must name a literal `id`, `owner`,
+grant `date`, inclusive `expires` date, non-empty `reason` and exact `scope`
+(`tool`, `view` or `null`, `fixture`, `variant`, and `breach`: `absolute-ceiling` or
+`baseline-regression`). It suppresses only that exact row and class: the other class on the same
+row and every other row still fail, and both classes need separate waivers. Wildcards, empty or
+blanket scopes, incomplete or malformed records, expired records and unreferenced records never
+suppress anything; referencing an unknown, malformed or expired id is itself an error. There is no
+auto-waive, no "ignore all" option and no blanket waiver. Keep a waiver short-lived and tied to a
+tracked issue, and remove it once the regression is fixed. The full record schema, example, CLI and
+gate rules are in [testing.md](../reference/testing.md#dual-performance-gate-348).
+
+The doctor `perf-latency` row is advisory only: it reads the latest report recorded at
+`<git-common-dir>/dsh-tower/perf-latest.json` (written by `--record-latest` after a report validates)
+and reports pass or warn with the recorded tip/time, worst offenders and report path. A missing,
+malformed or provenance-less record (no usable full source commit or ISO-8601 `generatedAt`) is an
+honest warn, never a fabricated pass, and never changes the doctor's `ok`.
+See [doctor.md](../reference/doctor.md#doctor).
+
 ## Cumulative Release notes / 累积发布说明
 
 A GitHub Release is cumulative: it aggregates every CHANGELOG section **after the previous
