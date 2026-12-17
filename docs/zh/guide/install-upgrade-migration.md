@@ -77,6 +77,37 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 
 ## 迁移说明
 
+- **2.11.5 → 2.12.0 —— 次版本，无需迁移**：状态 schema 仍为 v5，既有状态字段没有变化，因此不需要任何状态迁移
+  或手工编辑。配置面从 63 个键 / 18 个 section 增至 **67 个键 / 19 个 section**：新增可选的 `perf` 调优段
+  （`syncP99TargetMs` 默认 `1000`、`asyncAcceptanceP99TargetMs` 默认 `200`、`ciCoarseCeilingMs` 默认 `30000`、
+  `baselineRegressionTolerancePct` 默认 `200`，适用处为自然数边界 `1..600000` 与 `0..1000`）；既有键与默认值
+  不变。注册工具数仍为 23，可见组件面仍为 13，blocker 与错误码注册表仍为 40 与 46。支持的宿主 pin 仍是
+  DSH `0.3.0-rc.2`（Node.js `>=24.9`）。重启 DSH 或重装插件以加载重新生成的描述与文档；使用 UI 时请刷新页面。
+  需要注意的行为：
+  - **基准框架与双重性能闸门（#347、#348）。** `npm run bench:tools` 是仅开发者使用的测量框架：在六个夹具
+    （`small`、`medium`、`large`、`many-worktree`、`large-diff`、`injected-slow-disk`）上通过
+    `diagnostics.timing` 信封驱动真实注册的 handler，并输出报告与稳定的基线投影；它不进入发布的 npm 包，
+    也不在 `npm test` 或 `npm run check` 中运行。独立的 `perf` CI 作业按提交基线所用配置运行该框架，然后执行
+    `npm run perf:gate -- --report <report> --record-latest`。
+  - **闸门阈值与豁免（#348）。** 闸门同时执行粗粒度绝对 p99 上限（`perf.ciCoarseCeilingMs`，默认 `30000 ms`）与
+    相对已提交基线的回归（`perf.baselineRegressionTolerancePct`，默认 `200`）。正容差下，一行仅当同时超过相对
+    容差和固定 **50 ms 绝对噪声底** 才失败（`allowed = baseline + max(baseline × pct / 100, 50 ms)`），因此
+    单毫秒基线上的共享 runner 调度抖动不会误报，而真正的跳变仍会失败。容差 `0` 保持严格（任何增长都失败，
+    无下限），零基线出现任何正测量值都是回归。违规默认失败，除非调用显式引用 `scripts/perf-waivers.json`
+    （当前为空）、`--waivers <path>` 或 CI 的 `PERF_WAIVER_IDS` 变量中的具名、带日期、精确范围豁免；已过期、
+    格式错误、整批或未被引用的记录不抑制任何违规。该闸门不是 #349 的 300 ms 优化目标，也不在共享 runner 上
+    断言墙钟 p99。
+  - **doctor 延迟行与报告来源（#348）。** `tower_inspect` 的 doctor 新增仅提示的 `perf-latency` 行，最多读取
+    512 KiB 的已记录最新报告（`<git-common-dir>/dsh-tower/perf-latest.json`），只报告 `pass` 或 `warn`，绝不改变
+    doctor 的 `ok`。缺少、空、超大、格式错误或缺少可用来源信息的报告都如实给出 `warn`，绝不伪造通过。
+    `--record-latest` 在报告 schema 与版本可解析后原样复制，即使违规或行格式错误、来源不可用，也仅供诊断；
+    闸门会明确拒绝缺少可用完整 `meta.source.commit` 或 ISO-8601 `meta.generatedAt` 的报告。
+  - **同步快路径与有界视图（#349）。** 仓库、worktree、引用、范围与 state 快照按受校验的文件系统/revision
+    指纹缓存，指纹变化即失效；活动日志尾部从最新处开始按有界窗口跨轮转段读取，不再解析整份日志；
+    `tower_inspect` 的 `diff` 与 `doctor` 共用 10,000 ms 读预算，只在降级时给出 `truncated`、`degraded` 或
+    `budgetExceeded`，正常结果形状不变。读路径仍不写 state、看板或锁（preflight 保留其既有的一条
+    `gate.aggregate` 活动行）；本次发布没有任何工具改为异步。测量前后数字、剩余目标与 90 行提交基线见
+    `docs/operations/perf-349.md` 与 ADR 0017。
 - **2.11.4 → 2.11.5 —— 补丁版，无需迁移**：状态 schema 仍为 v5，配置面未变（63 个键 / 18 个 section），
   注册工具数仍为 23，组件面未变，blocker 注册表仍为 40 个 code，因此不需要任何配置或状态迁移，2.11.4 之前写下的
   状态可直接加载。支持的宿主 pin 仍是 DSH `0.3.0-rc.2`（Node.js `>=24.9`）；`0.2.2-rc.5` 只是更早的
