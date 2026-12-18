@@ -130,6 +130,11 @@ const missionFields = {
   pause_cause: Type.Optional(enumOf(PAUSE_CAUSES, { description: 'With status=paused: why the mission was paused (default user).' })),
   authorization: Type.Optional(Type.String({ description: 'Authorization reference recorded when resuming a user-paused mission.' })),
   fold_notes: Type.Optional(Type.Boolean({ description: 'Tower only, single form: fold this mission\'s open review notes into its task list as done history and mark them folded, in the same revision bump. Never blocks or reopens the mission; notes of another mission are refused.' })),
+  // #264 Phase 1: a tower-only explicit checkpoint at the current mission
+  // branch tip; automatic checkpoints are recorded on task_done. Single form only.
+  checkpoint: Type.Optional(Type.Object({
+    note: Type.Optional(Type.String({ maxLength: 500, description: 'Optional checkpoint note (at most 500 characters) stored with the commit tip and compact task snapshot.' })),
+  }, { additionalProperties: false, description: 'Tower only, single form: record a bounded checkpoint ({id, seq, at, tip, tasks, note, source, ...provenance}) at the current mission branch tip. The tip must be a retrievable full 40-hex commit; checkpoints apply to missions with an owned branch worktree. At most 24 entries and 32768 UTF-8 bytes per mission: oldest entries are pruned first, ids are never reused.' })),
   // #310: bind a check's evidence to a commit without re-running it in Tower —
   // a hand gate, a CI job. The name must already be declared by the completion
   // report, so an outside run can only corroborate a claim, never invent one.

@@ -2,13 +2,18 @@
 import { TowerToolError } from '../domain/errors.js'
 import { applyMissionUpdate, normalizeActor } from '../domain/missions/lifecycle.js'
 import { foldReviewNotes } from '../domain/missions/review.js'
+import {
+  appendCheckpointToState,
+  prepareAutoCheckpoint,
+  recordMissionCheckpoint,
+  taskDoneCheckpointNote,
+} from './checkpoints.js'
 import { baseMismatchMessage, isTowerRole } from '../domain/vocabulary.js'
 import { validateState } from '../domain/state.js'
 import { fullMission } from '../domain/summary.js'
 import { sweepArchive } from './archive.js'
 import { cleanupSandbox } from './sandbox.js'
-import path from 'node:path'
-import { directoryScopeCandidate, expandScopeDirectories, scopePrefixDirectory, validateScopeEntries } from '../domain/scope.js'
+import { expandScopeDirectories, validateScopeEntries } from '../domain/scope.js'
 import { appendStateMessage } from '../domain/collab/messages.js'
 import { ROLE, isReviewerRole, isWorkerRole } from '../domain/vocabulary.js'
 import {
@@ -24,104 +29,8 @@ import {
   widenRequestTowerMessage,
   widenResolutionMessage,
 } from '../domain/missions/widen.js'
-/**
- * F18: the bare scope entries of one plan or widening input that name a
- * directory in the planning checkout. `plan`/`mission` expand those entries
- * into `dir/**` before planning; a bare path that is not a directory stays
- * literal (an existing file, or a file a mission will create). The probe is
- * best effort: a missing path or any store failure leaves the entry literal
- * instead of failing the plan. `stat` is declared on StorePort to return
- * `{ mtimeMs, isDirectory() }` (#F70), so this reads a capability the port
- * promises; a store that still returns a foreign shape fails open here.
- * @param {any} tower
- * @param {unknown} scope
- * @returns {Promise<Set<string>>}
- */
-export async function plannedDirectorySet(tower, scope) {
-  const directories = new Set()
-  if (!Array.isArray(scope)) return directories
-  const probed = new Set()
-  for (const raw of scope) {
-    const candidate = directoryScopeCandidate(raw)
-    if (candidate === null || candidate.trailing || candidate.value === '.') continue
-    if (probed.has(candidate.value)) continue
-    probed.add(candidate.value)
-    try {
-      const info = await tower.deps.store.stat(path.join(tower.root, candidate.value))
-      if (info.isDirectory()) directories.add(candidate.value)
-    } catch {
-      // Missing or unreadable paths are not directories: keep the entry literal.
-    }
-  }
-  return directories
-}
-
-/**
- * #200: the tracked files of this checkout, in `git ls-files -z` order, or
- * `null` when the listing cannot be trusted (not a repository, a git failure,
- * or an empty index). Presence validation runs only on a trustworthy list: an
- * unreadable checkout keeps planning, exactly as an unprobeable directory keeps
- * an entry literal (F70).
- * @param {any} tower
- * @returns {Promise<string[] | null>}
- */
-export async function trackedPathList(tower) {
-  let output
-  try {
-    output = await tower.deps.vcs.git(tower.root, ['ls-files', '-z'])
-  } catch {
-    return null
-  }
-  if (typeof output !== 'string') return null
-  const paths = output.split('\0').filter((entry) => entry.length > 0)
-  return paths.length > 0 ? paths : null
-}
-
-/**
- * #200: the directories that prove an entry is in known territory: the F18
- * planned directories, plus each entry's anchor directory when it exists on
- * disk. The second set is what catches a glob that matches only ignored or
- * untracked files (`dist/*.js` with a checked-out but ignored `dist/`), without
- * treating a tree the mission is about to create as known (`src/**` in a
- * README-only checkout).
- * @param {any} tower
- * @param {unknown} scope
- * @returns {Promise<Set<string>>}
- */
-export async function scopeDirectories(tower, scope) {
-  const directories = await plannedDirectorySet(tower, scope)
-  if (!Array.isArray(scope)) return directories
-  for (const raw of scope) {
-    const directory = scopePrefixDirectory(raw)
-    if (directory.length === 0 || directories.has(directory)) continue
-    try {
-      const info = await tower.deps.store.stat(path.join(tower.root, directory))
-      if (info.isDirectory()) directories.add(directory)
-    } catch {
-      // A missing anchor directory is a tree the mission will create; no probe.
-    }
-  }
-  return directories
-}
-
-/**
- * #205: whether this update edits a planned mission's fence. The scope check
- * runs before the locked update, so a missing state or mission is not this
- * helper's failure to report: it just falls back to the widening label.
- * @param {any} tower
- * @param {unknown} id
- * @returns {Promise<boolean>}
- */
-export async function plannedScopeEdit(tower, id) {
-  if (typeof id !== 'string') return false
-  try {
-    const state = await tower.load()
-    const mission = state.missions.find((entry) => entry.id === id)
-    return mission?.status === 'planned'
-  } catch {
-    return false
-  }
-}
+import { plannedScopeEdit, scopeDirectories, trackedPathList } from './mission-scope.js'
+export { plannedDirectorySet, plannedScopeEdit, scopeDirectories, trackedPathList } from './mission-scope.js'
 
 /**
  * #200: the one `invalid-argument` for the first unverifiable entry. The
@@ -499,6 +408,8 @@ export async function updateMission(tower, input = {}) {
     }
     if (rawInput.request !== undefined) return requestWidenUpdate(tower, rawInput)
     if (rawInput.resolveWiden !== undefined) return resolveWidenUpdate(tower, rawInput)
+    // #264 Phase 1: an explicit checkpoint is its own tower-only single-mission action.
+    if (rawInput.checkpoint !== undefined) return recordMissionCheckpoint(tower, rawInput)
   }
   const missionId = typeof input.id === 'string' ? input.id.trim() : input.id
   if (typeof missionId !== 'string' || missionId.length === 0) fail('tower_mission requires id')
@@ -512,6 +423,9 @@ export async function updateMission(tower, input = {}) {
   // #292: normalise once, before the fold and the lifecycle patch read it, so
   // both see the same object shape. An omitted actor keeps today's default.
   const actor = normalizeActor(input.actor)
+  // #264 Phase 1: task_done auto-capture reads the mission branch tip before the
+  // state lock; a missing tip degrades to a recorded skip, never a failed task_done.
+  const autoCheckpoint = input.task_done !== undefined ? await prepareAutoCheckpoint(tower, missionId) : null
   const result = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const mission = state.missions.find((entry) => entry.id === missionId)
@@ -532,6 +446,9 @@ export async function updateMission(tower, input = {}) {
       applied.changes.push(fold.change)
     }
     const { changes, events, widen } = applied
+    const auto = autoCheckpoint
+      ? appendCheckpointToState(state, mission, autoCheckpoint, { note: taskDoneCheckpointNote(changes), source: 'task_done', at: now })
+      : null
     mission.updatedAt = now
     await sweepArchive(tower, state, { now })
     state.revision += 1
@@ -545,6 +462,16 @@ export async function updateMission(tower, input = {}) {
       missionId: mission.id,
       text: changes.join('; '),
     })
+    if (autoCheckpoint) {
+      await tower.appendActivity({
+        at: now,
+        type: 'mission',
+        missionId: mission.id,
+        text: auto?.entry
+          ? `checkpoint ${auto.entry.id} recorded at ${auto.entry.tip.slice(0, 12)} (task_done)`
+          : `checkpoint skipped after task_done: ${auto?.skippedReason ?? 'no valid branch/commit tip'}`,
+      })
+    }
     // #219: a widen that deferred or restored a neighbour touched that mission
     // too, so it gets its own activity entry even though the whole call is one
     // revision bump.
@@ -567,7 +494,12 @@ export async function updateMission(tower, input = {}) {
       }
     }
     tower.emitEvents(events, { revision: state.revision, at: now })
-    return { revision: state.revision, mission: fullMission(mission), ...(widen ? { widen } : {}) }
+    return {
+      revision: state.revision,
+      mission: fullMission(mission),
+      ...(widen ? { widen } : {}),
+      ...(auto?.entry ? { checkpoint: auto.entry } : {}),
+    }
   })
   // Abandoning a detached survey disposes its sandbox. The state transition is
   // already durable; cleanup is advisory and reports rather than throws.
@@ -674,20 +606,28 @@ export async function updateMissionBatch(tower, batch) {
   // #292: the bulk form carries one actor for every item; normalise it before
   // either strategy spreads it into the per-item input.
   const normalized = { ...batch, actor: normalizeActor(batch.actor) }
-  if (normalized.atomic) return atomicMissionBatch(tower, normalized)
+  // #264 Phase 1: one lock-free tip read per mission that marks a task done in
+  // this batch; the atomic writer uses it for the coherent checkpoint snapshot.
+  /** @type {Map<string, any>} */
+  const checkpointTips = new Map()
+  for (const item of normalized.items) {
+    if (item.fields?.task_done === undefined || checkpointTips.has(item.id)) continue
+    checkpointTips.set(item.id, await prepareAutoCheckpoint(tower, item.id))
+  }
+  if (normalized.atomic) return atomicMissionBatch(tower, { ...normalized, checkpointTips })
   return sequentialMissionBatch(tower, normalized)
 }
 
 /**
  * @param {any} tower
- * @param {{ items: Array<{ id: string, fields: Record<string, any> }>, actor?: any }} batch
+ * @param {{ items: Array<{ id: string, fields: Record<string, any> }>, actor?: any, checkpointTips?: Map<string, any> }} batch
  */
 async function atomicMissionBatch(tower, batch) {
   const applied = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const draft = structuredClone(state)
     const now = Date.now()
-    /** @type {Array<{ mission: any, changes: string[], events: any[] }>} */
+    /** @type {Array<{ mission: any, changes: string[], events: any[], auto: any }>} */
     const entries = []
     for (const item of batch.items) {
       const mission = draft.missions.find((entry) => entry.id === item.id)
@@ -698,8 +638,15 @@ async function atomicMissionBatch(tower, batch) {
         input: { ...item.fields, id: item.id, actor: batch.actor },
         config: tower.config,
       })
+      const auto = item.fields?.task_done !== undefined && batch.checkpointTips?.has(item.id)
+        ? appendCheckpointToState(draft, mission, batch.checkpointTips.get(item.id), {
+            note: taskDoneCheckpointNote(changes),
+            source: 'task_done',
+            at: now,
+          })
+        : null
       mission.updatedAt = now
-      entries.push({ mission, changes, events })
+      entries.push({ mission, changes, events, auto })
     }
     await sweepArchive(tower, draft, { now })
     draft.revision += 1
@@ -714,6 +661,16 @@ async function atomicMissionBatch(tower, batch) {
         missionId: entry.mission.id,
         text: entry.changes.join('; '),
       })
+      if (entry.auto) {
+        await tower.appendActivity({
+          at: now,
+          type: 'mission',
+          missionId: entry.mission.id,
+          text: entry.auto.entry
+            ? `checkpoint ${entry.auto.entry.id} recorded at ${entry.auto.entry.tip.slice(0, 12)} (task_done)`
+            : `checkpoint skipped after task_done: ${entry.auto.skippedReason ?? 'no valid branch/commit tip'}`,
+        })
+      }
     }
     await tower.appendActivity({
       at: now,

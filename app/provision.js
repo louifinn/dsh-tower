@@ -468,6 +468,24 @@ export async function removeProvisionedWorktree(tower, input) {
   return { ...removed, state: cleared ? 'removed' : 'kept', reason: cleared ? undefined : 'the worktree record changed while the rollback ran' }
 }
 
+/**
+ * #264 Phase 1: remove a brand-new recreated checkout that was never recorded on
+ * the mission (activation refused/failed before recordSpawn). Unlinks the
+ * dependency junction Tower itself created first, so a recursive git removal
+ * never reaches the baseline target; removes the branch only while it still
+ * points at the checkpoint tip it was created from. Callers hold the git mutex.
+ * @param {any} tower
+ * @param {{ path: string, branch: string, baseCommit: string }} worktree
+ * @returns {Promise<{ ok: boolean, reason?: string }>}
+ */
+export async function removeUnrecordedWorktree(tower, worktree) {
+  if (!worktree || typeof worktree.path !== 'string') return { ok: false, reason: 'no worktree record' }
+  const link = await unlinkRecordedDependencyLink(tower, worktree)
+  if (!link.ok) return link
+  await removeCreatedCheckout(tower, { wtPath: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit })
+  return { ok: true }
+}
+
 /** #51 two-phase provision: prepare/act/commit with rollback on rejection. */
 export async function provision(tower, input = {}) {
   const missionId = input.missionId

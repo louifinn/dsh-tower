@@ -22,6 +22,8 @@ import {
   reconcileMissionOnDeath,
 } from './attempts.js'
 import { closeTurnInState, openTurnInState } from './turns.js'
+import { linkWorktreeDependencies } from './dependency-links.js'
+export { linkTargetIdentity, linkTargetKeepReason } from './dependency-links.js'
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
@@ -72,9 +74,10 @@ function rememberReservation(tower, input, reservationId) {
  * @param {any} input
  * @param {any} entry
  * @param {number} now
+ * @param {string | null} [lastTip]
  * @returns {any | null}
  */
-function endAttemptForOutcome(state, input, entry, now) {
+function endAttemptForOutcome(state, input, entry, now, lastTip = null) {
   // #265 F3: a spawn that started a child but could not record it leaves the
   // attempt open on purpose. The child is real and nobody observed it die, so
   // the next authoritative observation classifies the ending; claiming one here
@@ -95,6 +98,8 @@ function endAttemptForOutcome(state, input, entry, now) {
       detail: input.detail,
       lastEvent: `spawn outcome: ${String(input.state ?? 'failed')}`,
       resume: input.resume,
+      remedy: input.remedy,
+      lastTip: lastTip ?? undefined,
     },
     now,
   )
@@ -107,9 +112,10 @@ function endAttemptForOutcome(state, input, entry, now) {
  * @param {any} input
  * @param {any} entry
  * @param {number} now
+ * @param {string | null} [lastTip]
  * @returns {any | null}
  */
-function endAttemptForInterrupt(state, input, entry, now) {
+function endAttemptForInterrupt(state, input, entry, now, lastTip = null) {
   const attempt = findAttempt(state, {
     missionId: entry.missionId,
     rosterName: entry.name,
@@ -124,6 +130,7 @@ function endAttemptForInterrupt(state, input, entry, now) {
       message: input.reason ?? 'interrupted by tower',
       detail: entry.outcome,
       lastEvent: 'tower_interrupt',
+      lastTip: lastTip ?? undefined,
     },
     now,
   )
@@ -131,6 +138,9 @@ function endAttemptForInterrupt(state, input, entry, now) {
 
 /** Record that a spawned agent failed or went idle, so roster state is truthful. */
 export async function recordSpawnOutcome(tower, input) {
+  // #264: the recorded attempt tip (lastTip ?? startTip) advances when a
+  // checkpoint is captured; no extra Git read is put on the outcome hot path.
+  const lastTip = null
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const entry = (state.roster ?? []).find((row) => row.name === input.name && row.missionId === input.missionId)
@@ -151,7 +161,7 @@ export async function recordSpawnOutcome(tower, input) {
       return null
     }
     applySpawnOutcome(entry, input, now)
-    const ended = endAttemptForOutcome(state, input, entry, now)
+    const ended = endAttemptForOutcome(state, input, entry, now, lastTip)
     // #265: a failed/ended activation must not leave its mission `active` with
     // no live worker. The ending timestamp is the child's death time, so the
     // replacement check sees any row spawned after it.
@@ -183,6 +193,7 @@ export async function recordSpawnOutcome(tower, input) {
 
 /** Record that a live agent was interrupted by the tower. */
 export async function recordInterrupt(tower, input) {
+  const lastTip = null
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const entry = (state.roster ?? []).find(
@@ -193,7 +204,7 @@ export async function recordInterrupt(tower, input) {
     if (!entry) fail(`unknown roster agent "${input.name ?? input.agentId}"`)
     const now = Date.now()
     applyInterrupt(entry, input, now)
-    endAttemptForInterrupt(state, input, entry, now)
+    endAttemptForInterrupt(state, input, entry, now, lastTip)
     // #295: the terminal interrupt also closes the turn it stopped, in the same
     // write. `endAttemptInState` already closes it when an open attempt exists;
     // this covers a row whose attempt ledger is silent (a wake turn).
@@ -476,141 +487,6 @@ export function notResumableFailure(targets, messageId) {
   )
 }
 
-/**
- * #345: canonical identity of the link at a recorded path against the recorded
- * target. Only `match` (same canonical path, case-folded on Windows) proves the
- * link is Tower's own; `mismatch` and `unverifiable` keep it, never unlink it.
- * @param {((value: string) => Promise<string>) | null | undefined} resolve @param {string} linkPath @param {string} target
- * @returns {Promise<{ status: 'match' | 'mismatch' | 'unverifiable', actual?: string, expected?: string, error?: string }>}
- */
-export async function linkTargetIdentity(resolve, linkPath, target) {
-  if (typeof resolve !== 'function') return { status: 'unverifiable', error: 'the canonical-path resolver is unavailable' }
-  try {
-    const [actual, expected] = await Promise.all([resolve(linkPath), resolve(target)])
-    const a = path.resolve(actual)
-    const b = path.resolve(expected)
-    const same = process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
-    return same ? { status: 'match', actual, expected } : { status: 'mismatch', actual, expected }
-  } catch (error) {
-    return { status: 'unverifiable', error: String(error?.message ?? error).slice(0, 160) }
-  }
-}
-
-/** #345: why a recorded link whose target identity is not `match` is kept. */
-export function linkTargetKeepReason(identity, target) {
-  if (identity.status === 'mismatch') {
-    return `retargeted node_modules link kept in place: it resolves to ${identity.actual} instead of the recorded target ${identity.expected ?? target}, so it is treated as unrecorded`
-  }
-  return `recorded node_modules link kept in place: its target could not be verified against the recorded target ${target} (${identity.error ?? 'canonical path unavailable'}), so it is treated as unrecorded`
-}
-
-/** lstat the recorded link path without following it; `known: false` means the store exposes no lstat (or refused the probe), so the caller falls back to `exists()`. @param {any} store @param {string} linkPath @returns {Promise<{ known: boolean, exists: boolean, link: boolean }>} */
-async function inspectLinkEntry(store, linkPath) {
-  if (typeof store.lstat !== 'function') return { known: false, exists: false, link: false }
-  try {
-    const info = await store.lstat(linkPath)
-    return {
-      known: true,
-      exists: info !== null && info !== undefined,
-      link: typeof info?.isSymbolicLink === 'function' && info.isSymbolicLink() === true,
-    }
-  } catch (error) {
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return { known: true, exists: false, link: false }
-    return { known: false, exists: false, link: false }
-  }
-}
-
-/** A retried spawn keeps a recorded link only while it still resolves to the recorded target; a missing link is recreated and anything else is refused, never adopted. @param {any} tower @param {string} linkPath @param {string} target @returns {Promise<boolean>} */
-async function recordedLinkStillResolves(tower, linkPath, target) {
-  const resolve = tower.deps?.ownership?.canonicalPath
-  if (typeof resolve !== 'function') return true
-  return (await linkTargetIdentity(resolve, linkPath, target)).status === 'match'
-}
-
-/**
- * #218/#345: `spawn.nodeModules: "link"` gives a worktree the baseline checkout's
- * installed dependencies without a second install; the junction is recorded as
- * `{target, path}` before the reservation commits so teardown/doctor can prove a
- * link is Tower's own. The target must already exist; a junction needs no
- * symlink privilege on Windows and survives the cross-volume case. The link
- * path is read with lstat, so a dangling or foreign link is refused as occupied
- * instead of being overwritten or adopted; a retried spawn keeps its recorded
- * link only while that exact link resolves to the recorded target.
- * @param {any} tower @param {any} state @param {any} mission @param {any} entry @param {number} now
- * @returns {Promise<{ target: string, path: string, createdAt: number } | null>}
- */
-async function linkWorktreeDependencies(tower, state, mission, entry, now) {
-  if (tower.config?.spawn?.nodeModules !== 'link') return null
-  const worktree = mission?.worktree
-  if (!worktree || typeof worktree.path !== 'string' || worktree.path.length === 0) return null
-  // Only a branch-worktree placement has a private checkout to link.
-  if (shapeFor(mission.kind).spawn.provisioning !== 'branch-worktree') return null
-  const store = tower.deps.store
-  const baselineRoot = typeof state.repoRoot === 'string' && state.repoRoot.length > 0 ? state.repoRoot : tower.root
-  const target = path.join(baselineRoot, 'node_modules')
-  const linkPath = path.join(worktree.path, 'node_modules')
-  let targetInfo = null
-  try {
-    targetInfo = await store.stat(target)
-  } catch {
-    targetInfo = null
-  }
-  if (!targetInfo || targetInfo.isDirectory() !== true) {
-    throw new TowerToolError(
-      'invalid-argument',
-      `spawn.nodeModules is "link" but the baseline checkout has no installed dependencies at ${target}`,
-      {
-        nextAction: `install dependencies in ${baselineRoot} first (for example npm install), or set spawn.nodeModules to "none"`,
-      },
-    )
-  }
-  const entryNow = await inspectLinkEntry(store, linkPath)
-  const registered = worktree.nodeModulesLink
-  const recorded =
-    registered && registered.target === target && registered.path === linkPath
-      ? { target, path: linkPath, createdAt: registered.createdAt ?? now }
-      : null
-  if (recorded) {
-    // A retried spawn may find the link it already created; keep the record
-    // only while that link is still present and resolves to the recorded target.
-    // A store without lstat keeps the recorded fact as before; otherwise a gone
-    // link falls through and is created again, and any other occupant is refused.
-    if (!entryNow.known || (entryNow.exists && entryNow.link && (await recordedLinkStillResolves(tower, linkPath, target)))) {
-      entry.nodeModulesLink = recorded
-      return entry.nodeModulesLink
-    }
-  }
-  let occupied = entryNow.exists
-  if (!entryNow.known) {
-    try {
-      occupied = await store.exists(linkPath)
-    } catch {
-      occupied = false
-    }
-  }
-  if (occupied) {
-    throw new TowerToolError(
-      'invalid-argument',
-      `spawn.nodeModules is "link" but ${linkPath} already exists and is not the link this repository recorded`,
-      {
-        nextAction: `remove ${linkPath} by hand (it may be a junction — delete the link, not its target), or set spawn.nodeModules to "none"`,
-      },
-    )
-  }
-  if (typeof store.symlink !== 'function') {
-    throw new TowerToolError(
-      'invalid-argument',
-      'this store cannot create links, so spawn.nodeModules: "link" is unavailable here',
-      { nextAction: 'set spawn.nodeModules to "none"' },
-    )
-  }
-  await store.symlink(target, linkPath, 'junction')
-  const record = { target, path: linkPath, createdAt: now }
-  worktree.nodeModulesLink = record
-  entry.nodeModulesLink = { ...record }
-  return record
-}
-
 /** Reserve a roster name before activation so a failed spawn is recoverable. */
 export async function reserveRoster(tower, input) {
   return tower.withStateLock(async (_paths, held) => {
@@ -629,7 +505,10 @@ export async function reserveRoster(tower, input) {
     // aborts with no reserved row; a crash between link and write leaves an
     // unregistered link, which teardown keeps and doctor reports (never a
     // recursive delete).
-    await linkWorktreeDependencies(tower, state, mission, entry, now)
+    // #264 Phase 1: a recreated worker links dependencies into its NEW checkout,
+    // not the mission's stale/foreign recorded one.
+    const linkedMission = input.worktree ? { ...mission, worktree: input.worktree } : mission
+    await linkWorktreeDependencies(tower, state, linkedMission, entry, now)
     state.revision += 1
     entry.revision = state.revision
     state.updatedAt = now
@@ -704,6 +583,13 @@ export async function recordSpawn(tower, input) {
     if (!mission) fail(`unknown mission "${input.missionId}"`)
     if (!Array.isArray(state.roster)) state.roster = []
     const now = Date.now()
+    // #264 Phase 1: a recreated environment installs its fresh branch/worktree
+    // in the same state write that records the new worker; the old checkout is
+    // never adopted or overwritten.
+    if (input.worktree) {
+      mission.worktree = input.worktree
+      mission.baseCommit = input.baseCommit ?? input.worktree.baseCommit
+    }
     // Carry the reservation identity onto the active row so the delayed outcome
     // write can verify ownership (see recordSpawnOutcome).
     const reservationId = reservationTokenFor(tower, input)
@@ -724,6 +610,8 @@ export async function recordSpawn(tower, input) {
       missionId: input.missionId,
       rosterName: input.name,
       agentId: String(input.agentId),
+      startTip: spawnTip,
+      checkpointId: input.checkpointId,
     })
     // #287/R248: spawning a replacement is the advertised remedy for a
     // worker-died blocker, so clear it in this same state write and name the
@@ -779,6 +667,11 @@ export async function recordSpawn(tower, input) {
     }
     return entry
   })
+}
+
+/** #264 Phase 1: register a resume-confirmation reservation identity so the same delayed outcome writer can close the reused attempt. */
+export function registerSpawnReservation(tower, input, reservationId) {
+  rememberReservation(tower, input, reservationId)
 }
 
 export async function rosterView(tower) {
