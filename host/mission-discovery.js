@@ -4,10 +4,12 @@
 // `inspectMissionDiscovery` performs every validation before repository code
 // runs: the tower-tests component switch, the package-discovery opt-out, the
 // worktree, and the declared tower.testDiscovery shape. `runMissionDiscovery`
-// then executes the configured commands, binds the child to the supplied
-// cancellation signal, records NO receipt for a cancelled run, and hands a
-// completed receipt to tower.recordTestRun. Extracted from tool-observers.js
-// so #260's async acceptance can pre-validate without a second copy.
+// then executes the configured commands and binds the child to the supplied
+// cancellation signal. #260/F298-2: an abort kills/prevents commands and stops
+// a receipt write that has not begun; a receipt transaction that already
+// landed while the abort raced it is real evidence returned to the caller.
+// Extracted from tool-observers.js so #260's async acceptance can pre-validate
+// without a second copy.
 import path from 'node:path'
 import { TowerToolError } from '../domain/errors.js'
 import { readDiscoveryConfig, normalizeDiscovery, runDiscovery } from '../adapters/tests.js'
@@ -64,8 +66,11 @@ export async function inspectMissionDiscovery(tower, mission) {
 /**
  * Read `package.json tower.testDiscovery` and run it for one mission worktree.
  * Returns `{configured:false}` when the repository has no discovery block.
- * #245: `options.signal` bounds the child process and a cancelled discovery
- * records no receipt — a cancelled run must never look like `passed`.
+ * #245/#260 F298-2: `options.signal` bounds the child process. Cancellation
+ * observed before the receipt write begins records no receipt and throws the
+ * catalogued `cancelled` outcome; a receipt transaction already in flight that
+ * lands stays real evidence returned to the caller (a cancelled job never
+ * claims `passed`; the job outcome follows what actually landed).
  * @param {any} tower
  * @param {{ id?: string, worktree?: { path?: string } }} mission
  * @param {{ signal?: any, tool?: string }} [options]
@@ -98,9 +103,20 @@ export async function runMissionDiscovery(tower, mission, options = {}) {
     throw asCancelled(error, cancelled)
   }
   // A listenable signal is asserted too: the child may have closed without the
-  // adapter observing the abort, and a receipt must never follow a cancellation.
+  // adapter observing the abort. If the abort is observed here, before the
+  // receipt write begins, no receipt is recorded. #260/F298-2: the same signal
+  // travels into recordTestRun so the lock wait and the pre-write boundary are
+  // cancellable too. A receipt write already in flight is allowed to land and
+  // returned as real evidence; no follow-up write starts after the abort, and
+  // the caller decides the outcome by the commit-boundary rule (tower_test
+  // settles the real result when this was the final write; tower_complete stops
+  // before the completion write and settles cancelled with the receipt kept).
   assertNotCancelled(signal, cancelled)
-  const stored = await tower.recordTestRun({ missionId: mission.id, receipt })
+  const stored = await tower.recordTestRun({
+    missionId: mission.id,
+    receipt,
+    ...(signal ? { signal, tool: options?.tool ?? 'tower_test', phase: 'record-receipt' } : {}),
+  })
   // #149 W4: the recorded receipt is the only evidence shape. Consumers read it
   // through domain/evidence.js; there is no separate `check` projection.
   return { configured: true, receipt: stored }

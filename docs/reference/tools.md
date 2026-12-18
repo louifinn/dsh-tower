@@ -948,7 +948,9 @@ payload without a job row. For `tower_complete` it is the full
 `tower.checkCompletion` admission (owner, tasks/blockers, commits, artifacts,
 cited `runId`/`redProofId`, report size and no unread inbox); a refusal throws
 its existing error and creates no row. Bad auth/shape always keeps its existing
-error, and the synchronous path's `exec.signal` cancellation is unchanged.
+error; synchronous output bytes stay unchanged when no abort occurs, and sync
+callers use the same pre-write receipt/commit cancellation boundaries as the
+background pipeline.
 
 When accepted, the reply is the union's second branch — no `ok` flag:
 
@@ -967,33 +969,64 @@ bytes and the background work cannot drift:
 - **`tower_verify`** re-validates the closed whitelist on the fresh Tower and
   runs the same sequential runner: every whitelisted check runs, a failed,
   timed-out, errored, unavailable, inconclusive or non-red check never stops
-  the next, and every non-cancelled result is recorded in `mission.testRuns`
-  with the captured `source` (`by`, `role`, `agentId`) and tip binding. All
-  checks passed settles `completed` with bounded `result:{ok:true, summary,
-  runIds, data}` (the compact check list); any non-passed check settles
-  `failed` with catalogued `error.code:"tests-failed"`, a message naming each
-  non-passed check/status and bounded `details.checks` carrying its `runId`.
-  A completed verify job therefore never claims `ok:true` when a check failed
-  or was inconclusive. The full receipts stay in `mission.testRuns`.
+  the next. Each test-run receipt and each red-proof receipt is recorded with
+  the captured `source` (`by`, `role`, `agentId`) and tip binding, but only if
+  its write begins before cancellation. Cancellation prevents every new command
+  and every new receipt/red-proof write from starting: the signal is checked
+  immediately before each write and travels into the recording layer's
+  cancellable state-lock wait and pre-write boundary. All checks passed settles
+  `completed` with bounded `result:{ok:true, summary, runIds, data}` (the compact
+  check list); any non-passed check settles `failed` with catalogued
+  `error.code:"tests-failed"`, a message naming each non-passed check/status
+  and bounded `details.checks` carrying its `runId`. Receipts or red proofs
+  already durably committed — including a write that was in flight and landed
+  while the abort raced it — remain real evidence in `mission.testRuns` /
+  `mission.redProofs` and are never rolled back. If an abort is observed before
+  the next write begins the job settles `cancelled` with `result:null` and a
+  `cancelled` error (never a pass) while naming the landed receipts in
+  `details.receipts`; if the final receipt/red-proof write was the last action
+  and landed, the pipeline returns its actual pass/fail outcome and the job
+  settles `completed`/`failed` on that truth. A completed verify job therefore
+  never claims `ok:true` when a check failed or was inconclusive; a cancelled
+  job never carries a result or claims a pass.
 - **`tower_test`** runs the existing `runMissionDiscovery` pipeline on the
   fresh Tower, keeping the `tower-tests` component switch and the "zero tests
-  is inconclusive, never a pass" rule. A configured conclusive pass records
-  its receipt and settles `completed` with bounded result
-  `runIds:[receipt.id]` and compact counts. A failing, unconfigured or
+  is inconclusive, never a pass" rule. Discovery command and receipt-write
+  boundaries follow the same rule: an abort kills/prevents new commands and
+  prevents a receipt write that has not begun, so a cancellation observed
+  after the command finishes but before the receipt write starts settles
+  `cancelled` with no receipt. The receipt write itself checks the signal
+  before its lock wait and before the state write; a receipt transaction
+  already in flight that lands is returned as real evidence and, because it is
+  the final write of this pipeline, the job settles the actual outcome — a
+  configured conclusive pass settles `completed` with bounded result
+  `runIds:[receipt.id]` and compact counts; a failing, unconfigured or
   zero-tests/inconclusive discovery records its receipt as before and settles
   `failed` with `tests-failed` and bounded diagnostics; a command that
   exceeded the discovery time budget settles `failed` with `tests-timeout`.
-  A job outcome never changes mission status.
+  A cancelled job has `result:null` and never claims a passing outcome. A job
+  outcome never changes mission status.
 - **`tower_complete`** keeps the ordered pipeline: `checkCompletion` validates
   admission at acceptance, background discovery runs when `tests.admission` is
   `complete`, then `tower.complete` re-validates admission in its own
   preparation and settlement/write transaction on fresh state. The discovery
-  receipt is recorded before the completion attempt and remains evidence in
-  `mission.testRuns` if completion is refused. Success settles `completed`
-  with a bounded result summary; a refusal or other post-acceptance failure
-  settles `failed` with its underlying catalogued code (`invalid-argument`,
-  `tests-failed`, `git-failed`, `stale-base`, …) and message; no completion
-  write is attempted for a refused admission.
+  receipt is recorded before the completion attempt; if its write has not
+  started when the abort is observed it is not recorded, while a receipt
+  already recorded (including one whose in-flight write landed while the abort
+  raced it) remains evidence in `mission.testRuns` if completion is refused or
+  cancelled. The linked signal is threaded into the completion state-lock
+  wait and the pre-write guards inside the transaction: an abort before or
+  while waiting for that lock, or before the completion mutation/state write
+  begins, settles `cancelled` and writes no completion (the mission stays
+  active with no completion report). Once the completion state write has
+  durably landed, the job settles `completed` with the real bounded result
+  (including the completed mission projection, commit count and unread count)
+  and a `completed` notice even if the abort arrived during or immediately
+  after that write; a landed completion is never reported as cancelled. A
+  refusal or other post-acceptance failure settles `failed` with its underlying
+  catalogued code (`invalid-argument`, `tests-failed`, `git-failed`,
+  `stale-base`, …) and message; no completion write is attempted for a refused
+  admission.
 - **`tower_merge`** keeps the one merge pipeline (`observeActivity` → gate →
   recorded `mergeIntent` → `gitMutex` → merge → mission record) and its
   `merge.timeoutMs` window, exactly as #259 shipped.
@@ -1003,17 +1036,53 @@ and is never tied to its signal. A `verify`, `test` or `complete` job is
 cancelled with the submitting turn: the tool passes the call's live
 `exec.signal` to the runtime only after acceptance, the runtime links it to
 the job's own controller (a merge ignores it), and an explicit turn abort
-aborts the run signal so the existing adapters kill the running child. The
-job settles `cancelled` first-wins with `error.code:"cancelled"`, one
-`tower-jobs` notice and no wake; a cancelled verify/test/completion discovery
-records no receipt, while a completion receipt already recorded before the
-abort stays evidence. An already-aborted signal is the existing acceptance
-cancellation and creates no row; one observed just after acceptance starts no
-work and still settles the minted row cancelled. On normal turn completion
-`exec.signal` is not aborted, so the job finishes; the listener is removed at
-settlement/disposal. Plugin disposal/HMR aborts the runtime controller and
-suppresses old settlement, so only `unknown` reconciliation remains for rows
-that did not finish. Jobs run only in this DSH process and are not resumed.
+aborts the run signal so the existing adapters kill the running child and the
+pipelines observe cancellation at explicit boundaries. A running child is
+still killed and settles the job `cancelled` first-wins with
+`error.code:"cancelled"`, `result:null`, one `tower-jobs` notice and no wake.
+
+Cancellation is enforced at boundaries before new work or new durable writes,
+never by retroactively rewriting what already landed:
+
+- **No new command or receipt/red-proof write after abort.** Verify's per-check
+  receipt and red-proof writes and discovery's receipt write (tower_test and
+  completion discovery) check the signal immediately before each write; the
+  app recording layer (`recordTestRun`, `recordRedProof`) also accepts the
+  optional signal and checks it before the lock wait, after acquiring the lock
+  and before its state mutation/write, so waiting for the state lock is
+  cancellable and an already-aborted call takes no lock and writes nothing.
+  The runtime no longer blanket-converts a successful return into `cancelled`
+  after the fact.
+- **Receipts or red proofs already committed stay evidence.** A transaction
+  already in flight when the abort arrives is allowed to land: the committed
+  receipt/red proof remains in `mission.testRuns`/`mission.redProofs`, is not
+  rolled back, and no later write begins. If it was the final write of the
+  pipeline and the actual outcome is reported, the job settles that truth
+  (`completed` for a real pass, `failed` with its underlying code such as
+  `tests-failed` otherwise). If the abort is observed before another write
+  begins, the pipeline throws the catalogued `cancelled` error and the job
+  settles `cancelled` with `result:null`; its error names the receipts already
+  landed in `details.receipts`, which remain evidence but are never presented
+  as a passing job. A cancelled job never carries a result and never claims
+  `ok:true`.
+- **Completion commit boundary.** The linked signal travels through
+  `commitCompletion` into `tower.complete`'s state-lock acquisition and
+  pre-write guards. An abort before or while waiting for the lock, or after
+  acquiring it but before the completion mutation/state write begins, throws
+  the catalogued `cancelled` outcome, writes no completion (mission stays
+  active, no completion report, no completed notice). Once the completion state
+  write has durably landed, the job settles `completed` with the real result
+  (completed mission projection, commits, unread count) and one completed
+  notice even if the abort arrived during or immediately after that write;
+  it is never settled `cancelled`.
+
+An already-aborted signal is the existing acceptance cancellation and creates
+no row; one observed just after acceptance starts no work and still settles the
+minted row cancelled. On normal turn completion `exec.signal` is not aborted,
+so the job finishes; the listener is removed at settlement/disposal. Plugin
+disposal/HMR aborts the runtime controller and suppresses old settlement, so
+only `unknown` reconciliation remains for rows that did not finish. Jobs run
+only in this DSH process and are not resumed.
 
 **Ledger.** `state.json` gains optional root `jobs` and `jobSeq` at schema
 version 5 — no migration, legacy documents stay valid. A row is

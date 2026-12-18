@@ -1,11 +1,15 @@
-// Host-side durable job runtime (#259, ADR 0013).
+// Host-side durable job runtime (#259/#260, ADR 0013).
 //
 // One runtime exists per plugin instance. It carries the instance boot id that
 // distinguishes this apply() from a previous plugin instance in the same
 // process (HMR reload), opens a fresh Tower for background work outside every
 // tool call's async-local frame, catches every background rejection, and
-// settles through the first-wins ledger. It never wakes an owner: M297 writes
-// the durable inbox notice only, so notifiedAt stays null until #262.
+// settles through the first-wins ledger. It never wakes an owner: M297/M298
+// write the durable inbox notice only, so notifiedAt stays null until #262.
+// #260 links the submitting turn's signal only for verify/test/complete, and
+// never converts a successful result whose final write already landed into
+// cancelled after the fact: cancellation is enforced by the pipelines at
+// explicit boundaries before new commands/writes.
 import { randomUUID } from 'node:crypto'
 import { Tower } from '../app/tower.js'
 import { processAlive } from '../adapters/lock.js'
@@ -194,18 +198,23 @@ export function createJobRuntime(ctx, options = {}) {
         freshTower = await openTower(repoRoot)
         if (controller.signal.aborted) throw abortReason(controller.signal)
         const result = await run(freshTower, { signal: controller.signal })
-        // An abort observed before the run handed back its value still wins:
-        // cancellation is settled honestly rather than interpreting a result
-        // produced under an aborted signal as success.
-        if (controller.signal.aborted) throw abortReason(controller.signal)
+        // #260/F298-1/F298-2: a successful return is never blanket-converted to
+        // cancelled after the fact. The run's own cancellation boundaries stop
+        // before every new command/write; once the final irreversible write
+        // (completion state write, receipt/red-proof commit) has landed and the
+        // pipeline returns its actual result, that outcome is the truthful one.
+        // A turn abort observed before a boundary is thrown by the run itself
+        // and handled below as cancelled.
         outcome = /** @type {any} */ (typeof interpret === 'function' ? interpret(result) : jobOutcomeForResult(job.kind, job.missionId, result))
       } catch (error) {
         if (!disposed) {
-          // A linked controller is aborted in this process only by an explicit
-          // turn abort (disposal is handled by the `disposed` guard above), so
-          // even a plain thrown Error from an adapter becomes the catalogued
-          // cancelled outcome instead of tool-internal.
-          outcome = controller.signal.aborted ? jobOutcomeForError(abortReason(controller.signal)) : jobOutcomeForError(error)
+          // Keep a run's own catalogued cancellation error (it names the exact
+          // boundary and what already landed). Any other error while the linked
+          // controller is aborted is a plain adapter abort: map it to the
+          // catalogued cancelled outcome instead of tool-internal. A real
+          // failure with a non-cancelled code keeps its underlying code.
+          const mapped = jobOutcomeForError(error)
+          outcome = mapped.status === 'cancelled' || !controller.signal.aborted ? mapped : jobOutcomeForError(abortReason(controller.signal))
         }
       }
       if (disposed || outcome === null) return

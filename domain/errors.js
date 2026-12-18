@@ -495,6 +495,23 @@ export function cancelledAfterLockError(signal, { tool, phase, startedAt }) {
   )
 }
 
+/**
+ * #260/F298-2: a cancellation observed at an explicit boundary before a durable
+ * write begins. Unlike the lock-wait helpers this carries the exact boundary
+ * message, because the caller may already have committed earlier evidence that
+ * must not be described as rolled back. The catalogued code is always
+ * `cancelled` and the details keep the shared cancellation facts.
+ * @param {any} signal
+ * @param {{ tool: string, phase: string, startedAt?: number, message: string }} facts
+ */
+export function cancelledBeforeWriteError(signal, { tool, phase, startedAt, message }) {
+  const start = typeof startedAt === 'number' && Number.isFinite(startedAt) ? startedAt : Date.now()
+  return new TowerToolError('cancelled', message, {
+    cause: signal?.reason,
+    details: { cancelled: true, tool, phase, elapsedMs: Math.max(0, Date.now() - start) },
+  })
+}
+
 /** @param {any} error */
 function originalMessage(error) {
   return String(error?.message ?? error)

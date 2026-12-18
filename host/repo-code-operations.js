@@ -4,9 +4,15 @@
 // tools stay thin registrations (the tools/** 200-line ceiling) and the
 // synchronous handler and background job runner execute ONE implementation:
 //   - prepareVerify / runVerifyChecks: closed whitelist validation, sequential
-//     checks with per-check receipts, cancellation that records nothing;
+//     checks with per-check receipts; cancellation stops new commands and new
+//     receipt/red-proof writes from starting, while receipts already durably
+//     committed (including a write that landed while the abort raced it) stay
+//     evidence and never turn a cancelled job into a claimed pass;
 //   - prepareCompletion / discoverForCompletion / commitCompletion: ordered
-//     checkCompletion → admission discovery → tower.complete.
+//     checkCompletion → admission discovery → tower.complete, with the signal
+//     threaded into the completion lock/pre-write boundaries and into receipt
+//     recording (an abort before the completion write cancels; a landed
+//     completion write settles completed with its real result).
 // No state or adapters are captured at module scope; callers pass the fresh
 // Tower, actor and injected runner, exactly as the tool handlers do.
 import path from 'node:path'
@@ -25,6 +31,23 @@ import { asCancelled, assertNotCancelled, cancelledError } from './tool-deadline
 export const VERIFY_WHITELIST =
   'tower_verify only runs the fixed read-only whitelist: {kind:"tests", files:["tests/<name>.test.mjs"]}, {kind:"tsc"}, {kind:"shards", batch:1}, or {kind:"red", files:[one tests/<name>.test.mjs]}'
 const TEST_FILE = /^tests\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*\.test\.mjs$/
+
+/**
+ * Compact evidence of verify receipts already returned by landed writes, used
+ * only in the details of a cancellation observed before the next write.
+ * @param {any[]} checks
+ */
+function checkWriteEvidence(checks) {
+  return {
+    receipts: checks.map((entry) => ({
+      check: entry.check,
+      kind: entry.kind,
+      status: entry.status,
+      ...(typeof entry.runId === 'string' ? { runId: entry.runId } : {}),
+      ...(typeof entry.redProofId === 'string' ? { redProofId: entry.redProofId } : {}),
+    })),
+  }
+}
 
 function refuse(message) {
   throw new TowerToolError('invalid-argument', `${message}; ${VERIFY_WHITELIST}`)
@@ -104,9 +127,15 @@ export async function prepareVerify(tower, args) {
 /**
  * Execute the whitelisted checks sequentially and record every receipt. This is
  * the one verify pipeline: sync passes the caller's signal, the background
- * runner the runtime's signal. A cancelled run records nothing and throws the
- * catalogued `cancelled` error; a failing/inconclusive check never stops the
- * next one and every non-cancelled result gets its own receipt.
+ * runner the runtime's signal. A failing/inconclusive check never stops the
+ * next one. Cancellation prevents new checks and new receipt/red-proof writes
+ * from starting: each post-run write boundary checks the signal immediately
+ * before the app's cancellable state-lock write. A receipt or red proof already
+ * durably committed (including one whose in-flight write landed while the
+ * abort raced it) stays evidence; if it was the final write and the pipeline
+ * returns normally the real pass/fail outcome is settled, otherwise the next
+ * boundary throws the catalogued `cancelled` error and the job settles
+ * cancelled without claiming a passing result.
  * @param {any} tower
  * @param {any} actor
  * @param {{ missionId: string }} args
@@ -117,7 +146,9 @@ export async function prepareVerify(tower, args) {
 export async function runVerifyChecks(tower, actor, args, plan, signal, runVerification) {
   const { timeoutMs, context, worktree, checks } = plan
   // #245: the checks are child processes; a cancelled caller kills the one
-  // running and records nothing, so a cancelled call never looks like a pass.
+  // running and this pre-recording phase stops before any receipt write, so a
+  // cancelled child can never be recorded as a pass. (#260 F298-2 adds explicit
+  // boundaries around every later receipt/red-proof write too.)
   const startedAt = Date.now()
   const cancelled = { tool: 'tower_verify', phase: 'verify', startedAt }
   assertNotCancelled(signal, cancelled)
@@ -141,10 +172,31 @@ export async function runVerifyChecks(tower, actor, args, plan, signal, runVerif
   // #252/#342: every receipt names who produced it; the owning worker and
   // the assigned reviewer share this bounded runner.
   const source = { by: actor.name, role: actor.role, ...(typeof actor.agentId === 'string' && actor.agentId ? { agentId: actor.agentId } : {}) }
+  /**
+   * #260/F298-2: stop before starting another receipt/red-proof write when the
+   * signal is already aborted. Receipts already returned by a landed write are
+   * named in details as evidence; this cancelled job never returns a pass.
+   * @param {string} next
+   * @param {any[]} [extra] the receipt just recorded in this iteration, not yet in checksOut
+   */
+  const stopBeforeWrite = (next, extra = []) => {
+    if (signal?.aborted === true) {
+      const evidence = [...checksOut, ...extra]
+      throw cancelledError({
+        ...cancelled,
+        details: checkWriteEvidence(evidence),
+        message: `tower_verify was cancelled before ${next} began; ${evidence.length > 0 ? `${evidence.length} already-recorded receipt(s) remain evidence` : 'no receipt was recorded'}`,
+      })
+    }
+  }
   for (const result of results) {
+    // Check immediately before each receipt write; the app recording layer
+    // also checks before its lock wait and inside the transaction.
+    stopBeforeWrite('the next test-run receipt write')
     const stored = await tower.recordTestRun({
       missionId: args.missionId,
       source,
+      ...(signal ? { signal, tool: 'tower_verify', phase: 'record-receipt' } : {}),
       receipt: {
         ok: result.status === 'passed',
         status: result.status,
@@ -171,7 +223,20 @@ export async function runVerifyChecks(tower, actor, args, plan, signal, runVerif
     })
     let redReceipt = null
     if (result.kind === 'red' && result.red?.outcome === 'red' && result.status === 'passed') {
-      redReceipt = await tower.recordRedProof({ missionId: args.missionId, source, test: result.red.test, baseCommit: result.red.baseCommit, tipCommit: result.red.tipCommit, baseResult: result.red.baseResult, tipResult: result.red.tipResult })
+      // The test-run receipt above has landed. If the abort was observed before
+      // this red-proof write begins, stop here: the receipt stays evidence and
+      // the job settles cancelled rather than claiming a verified pass.
+      stopBeforeWrite('the red-proof write', [{ check: result.check, kind: result.kind, status: result.status, runId: stored.id }])
+      redReceipt = await tower.recordRedProof({
+        missionId: args.missionId,
+        source,
+        ...(signal ? { signal, tool: 'tower_verify', phase: 'record-red-proof' } : {}),
+        test: result.red.test,
+        baseCommit: result.red.baseCommit,
+        tipCommit: result.red.tipCommit,
+        baseResult: result.red.baseResult,
+        tipResult: result.red.tipResult,
+      })
     }
     const redOut = result.kind === 'red' && result.red
       ? { ...(redReceipt ? { redProofId: redReceipt.id } : {}), redProof: redProofReport({ outcome: result.red.outcome, reason: result.red.reason, test: result.red.test, baseCommit: result.red.baseCommit, tipCommit: result.red.tipCommit, base: result.red.baseResult, tip: result.red.tipResult, receipt: redReceipt }) }
@@ -238,10 +303,13 @@ export async function prepareCompletion(tower, args, agentId) {
 /**
  * Completion-time discovery. #136: the `tower-tests` component row is the only
  * switch; admission decides when discovery runs, not whether it may run.
- * `runMissionDiscovery` records the receipt in mission.testRuns after a
- * non-cancelled run; a configured failed receipt throws the existing
- * `tests-failed` refusal. Sync passes the caller's signal; the background job
- * passes the runtime's linked cancellation signal.
+ * `runMissionDiscovery` receives the signal and records its receipt only when
+ * that write starts before the abort: no receipt is written when cancellation
+ * is observed first, while a receipt transaction already in flight that lands
+ * remains evidence in mission.testRuns. A configured failed receipt throws the
+ * existing `tests-failed` refusal. Sync passes the caller's signal; the
+ * background job passes the runtime's linked cancellation signal into the
+ * receipt write's lock wait and pre-write boundary.
  * @param {any} tower
  * @param {string} missionId
  * @param {any} signal
@@ -264,14 +332,26 @@ export async function discoverForCompletion(tower, missionId, signal, runMission
  * validates the state revision under the state lock. Any refusal throws the
  * underlying catalogued error, which becomes the job's failed error while the
  * already-recorded discovery receipt remains evidence in mission.testRuns.
+ *
+ * #260/F298-1: the caller's turn/job signal travels as `options.signal` into
+ * app/checkCompletion.js. Cancellation is honored while waiting for the state
+ * lock and at explicit boundaries before the completion mutation/state write,
+ * so an abort there throws catalogued `cancelled` and writes no completion.
+ * Once the completion transaction has landed, tower.complete returns its real
+ * result regardless of a concurrently aborted signal: the job must settle
+ * completed with that result and a completed notice, never cancelled.
  * @param {any} tower
  * @param {{ missionId?: any, report: any, result?: any, checks?: any, files?: any, resolves?: any }} args
  * @param {string} agentId
- * @param {{ allowStaleSelfReport?: boolean }} options
+ * @param {{ allowStaleSelfReport?: boolean, signal?: any }} options
+ * @param {any} [signal] explicit turn/job signal (sync and background both pass it)
  */
-export async function commitCompletion(tower, args, agentId, options) {
+export async function commitCompletion(tower, args, agentId, options, signal) {
   const missionId = String(args.missionId)
   const checks = [...(Array.isArray(args.checks) ? args.checks : [])]
+  // #260/F298-1: thread the signal into the app pipeline only when present, so
+  // a direct embedder without one keeps the historical call shape byte-for-byte.
+  const completeOptions = signal ? { ...options, signal } : options
   // #149 W4: the receipt already lives in mission.testRuns and is read by
   // domain/evidence.js. Copying a `tests` projection into the completion
   // report would be a second evidence shape, so it is not done here.
@@ -285,6 +365,6 @@ export async function commitCompletion(tower, args, agentId, options) {
       files: args.files,
       resolves: args.resolves,
     },
-    options,
+    completeOptions,
   )
 }

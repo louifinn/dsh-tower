@@ -5,8 +5,11 @@
 // its assigned reviewer a closed read-only whitelist in the mission worktree —
 // node --test on tests/*.test.mjs files, tsc --noEmit, one shard batch, and
 // #342 red: one test run at the tip and at the mission base in a clean
-// temporary checkout. Every result is recorded in mission.testRuns with its
-// source (by, role, tip); a verified red proof also records mission.redProofs.
+// temporary checkout. Each result whose receipt write begins before
+// cancellation is recorded in mission.testRuns with its source (by, role, tip);
+// a verified red proof also records mission.redProofs. Cancellation stops new
+// writes from starting; receipts/red proofs already durably committed remain
+// evidence and a cancelled job never claims a pass.
 // There is no command string and no shell: the shared verifier validates the
 // closed shape before adapters/verify.js spawns an argument array.
 //

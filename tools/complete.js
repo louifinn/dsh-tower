@@ -4,11 +4,17 @@
 //   validate state at acceptance (checkCompletion: authorization, cited
 //   checks, report size, unread inbox, worktree/commit facts) → background
 //   discovery when the tests admission is 'complete' (the recordTestRun receipt
-//   is written before the completion attempt and stays as evidence if that
-//   attempt is refused) → tower.complete, whose own checkCompletion re-validates
+//   is written before the completion attempt when its write starts before
+//   cancellation, and stays as evidence if that attempt is refused or later
+//   cancelled) → tower.complete, whose own checkCompletion re-validates
 //   admission against fresh state before the settlement/write transaction.
-// A complete job follows test on turn interrupt: cancelled with the submitting
-// turn first-wins. The synchronous branch below returns today's exact bytes.
+// A complete job follows test on turn interrupt and is cancelled with the
+// submitting turn: no new discovery command/receipt write starts after an
+// abort, an abort before the completion mutation/state write cancels with no
+// completion written, and a completion state write that lands settles
+// completed with its real result even if the abort arrived during/just after
+// that write. The synchronous branch below returns today's exact bytes when no
+// abort occurs.
 import { completeOutputSchema, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { CompleteInput } from '../domain/contracts/tool-inputs/index.js'
@@ -80,15 +86,19 @@ export function registerCompleteTool(ctx, deps) {
           run: async (fresh, { signal }) => {
             const runStartedAt = Date.now()
             const cancelled = { tool: 'tower_complete', phase: 'discovery', startedAt: runStartedAt }
-            // A turn abort before discovery starts stops here: no child runs,
-            // no receipt is written and the runtime settles cancelled.
+            // A turn abort before discovery starts stops here: no child or new
+            // receipt write runs and the runtime settles cancelled.
             assertNotCancelled(signal, cancelled)
             await discoverForCompletion(fresh, missionId, signal, runMissionDiscovery)
-            // The discovery receipt (if one was recorded) stays in
-            // mission.testRuns; an abort observed before tower.complete starts
-            // settles cancelled without attempting the completion write.
+            // The discovery receipt (if one was recorded, including one whose
+            // in-flight write landed while the abort raced it) stays evidence
+            // in mission.testRuns. An abort observed before tower.complete
+            // starts settles cancelled without attempting the completion write;
+            // commitCompletion threads the signal into the completion lock and
+            // pre-write guards, while a completion write that lands settles
+            // completed with the real result.
             assertNotCancelled(signal, { ...cancelled, phase: 'complete' })
-            return commitCompletion(fresh, args, agentId, options)
+            return commitCompletion(fresh, args, agentId, options, signal)
           },
           interpret: (result) => jobOutcomeForCompleteResult(missionId, result),
         })
@@ -101,7 +111,7 @@ export function registerCompleteTool(ctx, deps) {
         await deps.jobs.assertSyncAllowed(tower, 'complete', { missionId, tool: 'tower_complete' })
       }
       await discoverForCompletion(tower, missionId, exec?.signal, runMissionDiscovery)
-      return commitCompletion(tower, args, agentId, options)
+      return commitCompletion(tower, args, agentId, options, exec?.signal)
     },
   })
 }

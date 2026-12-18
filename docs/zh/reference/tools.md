@@ -652,7 +652,8 @@ worker/reviewer 授权、mission 参与关系、封闭白名单与 `tests/*.test
 的 `tower.testDiscovery` 校验；组件被禁用、未启用或未声明 discovery 时直接返回既有同步
 `configured:false` 拒绝 payload，不创建任务行。`tower_complete` 是完整的 `tower.checkCompletion` 准入
 （属主、任务/blocker、提交、交付物、引用的 `runId`/`redProofId`、报告大小与无未读 inbox）；拒绝会抛出
-既有错误且不创建任务行。错误授权/形状总是沿用既有错误，同步路径的 `exec.signal` 取消行为不变。
+既有错误且不创建任务行。错误授权/形状总是沿用既有错误；无中止时同步输出字节保持不变，同步调用
+与后台流水线共用相同的写前回执/完成取消边界。
 
 接受后回复是输出联合的第二支，没有 `ok` 标志：
 
@@ -666,30 +667,64 @@ worker/reviewer 授权、mission 参与关系、封闭白名单与 `tests/*.test
 AbortController 信号。每种类型复用唯一一条既有流水线而不是复制品，因此同步字节与后台工作不会漂移：
 
 - **`tower_verify`** 在新 Tower 上重新校验封闭白名单并运行同一个顺序 runner：每个白名单检查都会运行，
-  failed、timeout、error、unavailable、inconclusive 或 non-red 的检查绝不阻止下一项，每个未取消的结果
-  都以接受时捕获的 `source`（`by`、`role`、`agentId`）和 tip 绑定记录进 `mission.testRuns`。全部通过
-  结算为 `completed`，结果是有界的 `result:{ok:true, summary, runIds, data}`（紧凑检查列表）；任一
-  非通过检查结算为 `failed`，使用编目的 `error.code:"tests-failed"`，消息点名每个非通过检查/状态，
-  有界 `details.checks` 携带对应 `runId`。因此失败或 inconclusive 的检查绝不被报告为 `ok:true` 的
-  已完成任务；完整回执仍留在 `mission.testRuns`。
+  failed、timeout、error、unavailable、inconclusive 或 non-red 的检查绝不阻止下一项。每项 test-run 回执
+  与 red-proof 回执只在其写入于取消之前开始时才会以接受时捕获的 `source`（`by`、`role`、`agentId`）
+  和 tip 绑定记录。取消阻止任何新命令及新回执/red-proof 写入开始：每次写入前立即检查信号，并把信号
+  传入 recording 层可取消的 state 锁等待与写前边界。全部通过结算为 `completed`，结果是有界的
+  `result:{ok:true, summary, runIds, data}`（紧凑检查列表）；任一非通过检查结算为 `failed`，使用编目的
+  `error.code:"tests-failed"`，消息点名每个非通过检查/状态，有界 `details.checks` 携带对应 `runId`。
+  已经持久提交的回执或 red proof——包括中止竞态时已在途并落地的写入——仍留在 `mission.testRuns` /
+  `mission.redProofs` 作为真实证据，绝不回滚。若在下一个写入开始前观察到中止，任务结算为 `cancelled`，
+  `result:null` 且 error code 为 `cancelled`（绝不声称 pass），并在 `details.receipts` 点名已落地回执；
+  若最终回执/red-proof 写入就是最后动作且已落地，流水线返回实际 pass/fail 结果，任务据此结算
+  `completed`/`failed`。因此失败或 inconclusive 检查绝不被 completed verify 报告为 `ok:true`；被取消
+  的任务绝不携带 result 或声称 pass。
 - **`tower_test`** 在新 Tower 上运行既有 `runMissionDiscovery` 流水线，保留 `tower-tests` 组件开关与
-  “零测试即 inconclusive、绝不算通过”规则。已配置且结论性通过时记录回执并结算为 `completed`，结果
-  有界且 `runIds:[receipt.id]` 并带紧凑计数。失败、未配置或零测试/inconclusive 的 discovery 照旧记录
-  回执，并以 `tests-failed` 与有界诊断结算为 `failed`；超出 discovery 时间预算的命令以 `tests-timeout`
-  结算为 `failed`。任务结算绝不改变 mission 状态。
+  “零测试即 inconclusive、绝不算通过”规则。discovery 命令与回执写入边界同样遵守上述规则：中止会杀掉/
+  阻止新命令，并阻止尚未开始的回执写入；因此命令完成后、回执写入开始前观察到中止会以 `cancelled`
+  结算且不产生回执。回执写入自身在锁等待前与 state 写入前检查信号；已经在途并落地的回执事务返回为真实
+  证据，且因它是本流水线的最后写入，任务按实际结果结算——已配置且结论性通过结算为 `completed`，结果
+  有界且 `runIds:[receipt.id]` 并带紧凑计数；失败、未配置或零测试/inconclusive 照旧记录回执，并以
+  `tests-failed` 与有界诊断结算为 `failed`；超出 discovery 时间预算的命令以 `tests-timeout` 结算为
+  `failed`。被取消的任务 `result:null`，绝不声称 pass。任务结算绝不改变 mission 状态。
 - **`tower_complete`** 保留有序流水线：接受时由 `checkCompletion` 校验准入，`tests.admission` 为
   `complete` 时后台运行 discovery，随后 `tower.complete` 在全新状态上于自身准备与结算/写入事务中重新
-  校验准入。discovery 回执在完成尝试之前记录，若完成被拒，它仍留在 `mission.testRuns` 作为证据。成功
-  结算为 `completed` 并带有界结果摘要；拒绝或其他接受后失败结算为 `failed`，保留底层编目 code
-  （`invalid-argument`、`tests-failed`、`git-failed`、`stale-base` 等）与消息；准入被拒时不尝试完成写入。
+  校验准入。discovery 回执在完成尝试之前记录；若观察到中止时回执写入尚未开始则不会记录，而已经记录的
+  回执（包括中止竞态时在途写入已落地者）在完成被拒或被取消时仍留在 `mission.testRuns` 作为证据。链接
+  信号被传入完成事务的 state 锁等待与事务内写前守卫：在等待该锁之前或期间中止，或在完成 mutation/state
+  写入开始前中止，都会以 `cancelled` 结算且不写入完成（mission 保持 active，无 completion report）。
+  一旦完成 state 写入持久落地，即使中止在写入期间或刚结束后到达，任务也结算为 `completed`，带真实有界
+  结果（包括已完成 mission 投影、提交数、未读数）与 `completed` 通知；已落地完成绝不被报告为 cancelled。
+  拒绝或其他接受后失败结算为 `failed`，保留底层编目 code（`invalid-argument`、`tests-failed`、
+  `git-failed`、`stale-base` 等）与消息；准入被拒时不尝试完成写入。
 - **`tower_merge`** 保持 #259 已交付的同一条合并流水线（`observeActivity` → gate → 记录 `mergeIntent`
   → `gitMutex` → 合并 → 写 mission 记录）及其 `merge.timeoutMs` 窗口。
 
 按属主决定 2，`merge` 任务在提交回合被中断后继续运行，绝不绑定该回合的信号。`verify`、`test` 与
 `complete` 任务随提交回合取消：工具仅在接受后把调用实时的 `exec.signal` 交给运行时，运行时把它链接到
 任务自己的 controller（`merge` 忽略它）；显式回合中止会中止运行信号，从而由既有适配器杀掉正在运行的
-子进程。任务以先到先赢结算为 `cancelled`，`error.code:"cancelled"`，写入一条 `tower-jobs` 通知且不
-wake；被取消的 verify/test/完成期 discovery 不记录回执，而中止前已经记录的完成期回执保留为证据。
+子进程，并让各流水线在显式边界观察取消。正在运行的子进程仍会被杀掉，任务以先到先赢结算为
+`cancelled`，`error.code:"cancelled"`、`result:null`，写入一条 `tower-jobs` 通知且不 wake。
+
+取消只在开始新工作或新持久写入之前的边界生效，绝不追溯改写已落地内容：
+
+- **中止后不开始新命令或新回执/red-proof 写入。** Verify 的逐检查回执与 red-proof 写入、以及 discovery
+  的回执写入（tower_test 与完成期 discovery）在每次写入前立即检查信号；应用 recording 层
+  （`recordTestRun`、`recordRedProof`）也接受可选信号，并在锁等待前、取得锁后、以及 state mutation/
+  写入前检查，因此 state 锁等待可取消，已中止的调用不会取锁也不会写入任何内容。运行时不再在事后把
+  成功返回一概改写为 `cancelled`。
+- **已经提交的回执或 red proof 保留为证据。** 中止到达时已经在途的事务允许落地：已提交回执/red proof
+  留在 `mission.testRuns`/`mission.redProofs`，绝不回滚，后续写入也不再开始。若它是流水线的最后写入且
+  流水线报告了实际结果，任务按该真实结果结算（真正通过为 `completed`，否则为 `failed` 并带底层 code，
+  例如 `tests-failed`）。若在下一个写入开始前观察到中止，流水线抛出编目的 `cancelled` 错误，任务以
+  `cancelled` 结算、`result:null`；其错误在 `details.receipts` 点名已落地回执，它们仍是证据，但绝不会
+  被呈现为已取消任务的通过结果。被取消的任务绝不携带 result，也绝不声称 `ok:true`。
+- **完成提交边界。** 链接信号经由 `commitCompletion` 传入 `tower.complete` 的 state 锁获取与写前守卫。
+  在等待该锁之前或期间中止，或取得锁后在完成 mutation/state 写入开始前中止，都会抛出编目的
+  `cancelled` 结果且不写完成（mission 保持 active、无 completion report、无 completed 通知）。一旦完成
+  state 写入持久落地，即使中止在写入期间或刚结束后到达，任务也会以 `completed` 结算并带真实结果
+  （已完成 mission 投影、提交数、未读数）与一条 completed 通知；已落地完成绝不被结算为 cancelled。
+
 已经中止的信号走既有接受期取消且不创建任务行；接受后才观察到已中止则不再启动工作，仍把已铸造的行结算
 为 cancelled。正常结束的回合不会中止 `exec.signal`，因此任务会跑完；监听器在结算/释放时移除。插件释放/
 HMR 会中止运行时 controller 并抑制旧实例结算，未完成的行只留给 `unknown` 对账。任务只在本 DSH 进程

@@ -356,9 +356,19 @@ export function jobOutcomeForCompleteResult(missionId, result) {
   const warnings = Array.isArray(result.warnings) ? result.warnings : []
   const commits = result.commits
   const summary = `completed ${missionId} (${commits} commit${commits === 1 ? '' : 's'}${warnings.length > 0 ? `, ${warnings.length} warning${warnings.length === 1 ? '' : 's'}` : ''})`
+  const missionStatus = typeof result.mission.status === 'string' ? result.mission.status : 'completed'
+  // A compact projection of the completed mission travels with the real
+  // commit/unread facts; the full mission and evidence stay in state/testRuns.
+  const mission = {
+    id: typeof result.mission.id === 'string' && result.mission.id.length > 0 ? result.mission.id : missionId,
+    status: missionStatus,
+    ...(typeof result.mission.kind === 'string' ? { kind: result.mission.kind } : {}),
+    ...(typeof result.mission.owner === 'string' ? { owner: result.mission.owner } : {}),
+  }
   const data = {
     missionId,
-    status: typeof result.mission.status === 'string' ? result.mission.status : 'completed',
+    mission,
+    status: missionStatus,
     commits,
     unread: Number.isInteger(result.unread) ? result.unread : 0,
     ...(warnings.length > 0 ? { warnings } : {}),

@@ -6,7 +6,11 @@
 // same recorded receipt. `async:true` mints a durable job only after the
 // pre-acceptance validation and component/config inspection succeed, then runs
 // that operation on a fresh Tower with the runtime's cancellation signal. A
-// tower_test job is cancelled with the submitting turn.
+// tower_test job is cancelled with the submitting turn: an abort stops new
+// commands and prevents a receipt write that has not begun; a receipt write
+// already in flight that lands is returned as real evidence (and, being the
+// final write, settles the actual pass/fail outcome), while an abort observed
+// earlier settles cancelled with no passing result.
 import { testOutputSchema, output } from '../domain/contracts/outputs.js'
 import { NO_TESTS_RAN_REASON, withoutUndefined } from '../domain/evidence.js'
 import { TowerToolError } from '../domain/errors.js'
