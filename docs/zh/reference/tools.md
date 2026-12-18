@@ -694,7 +694,8 @@ AbortController 信号。每种类型复用唯一一条既有流水线而不是�
   信号被传入完成事务的 state 锁等待与事务内写前守卫：在等待该锁之前或期间中止，或在完成 mutation/state
   写入开始前中止，都会以 `cancelled` 结算且不写入完成（mission 保持 active，无 completion report）。
   一旦完成 state 写入持久落地，即使中止在写入期间或刚结束后到达，任务也结算为 `completed`，带真实有界
-  结果（包括已完成 mission 投影、提交数、未读数）与 `completed` 通知；已落地完成绝不被报告为 cancelled。
+  结果（包括已完成 mission 投影、提交数、未读数）与 `completed` 通知；已落地完成绝不被报告为 cancelled，
+  且这一真实 `completed` 结果会像其他已完成任务一样唤醒捕获的存活属主。
   拒绝或其他接受后失败结算为 `failed`，保留底层编目 code（`invalid-argument`、`tests-failed`、
   `git-failed`、`stale-base` 等）与消息；准入被拒时不尝试完成写入。
 - **`tower_merge`** 保持 #259 已交付的同一条合并流水线（`observeActivity` → gate → 记录 `mergeIntent`
@@ -753,8 +754,8 @@ JSON 取 sha256，排除 `async`、`repoRoot`、`full` 与 `signal`：merge 哈�
 
 **结算与通知。** 单次 state 锁事务遵循先到先赢：只有 `running` 能进入一个终态，写入有界的 `result`
 或 `error`，并通过既有消息存储在同一个事务中向接受时捕获的提交属主（根会话为 `tower`，或对应 roster
-地址）追加一条来自合成发送者 `tower-jobs` 的消息。消息 id 存入 `noticeId`；本次增量 `notifiedAt` 保持
-`null`，因为尚未发送 wake（#262 才在 `completed`/`failed` 时尝试一次投递）。迟到或重复结算不能覆盖终态
+地址）追加一条来自合成发送者 `tower-jobs` 的消息。消息 id 存入 `noticeId`；终态事务本身绝不唤醒任何
+人，并把 `notifiedAt` 留为 `null`。迟到或重复结算不能覆盖终态
 行，也不能追加第二条通知；通知存储失败时终态行仍持久化，`noticeId` 为 `null`。该通知是 `tower_inbox`
 可见的持久信号，沿用既有 inbox 计数与确认规则，未读通知仍会阻止 `tower_complete`。后台失败（例如门禁
 `stale-base` blocker、合并/钩子失败、未通过的 verify 检查、失败或 inconclusive 的 test discovery、
@@ -762,6 +763,16 @@ JSON 取 sha256，排除 `async`、`repoRoot`、`full` 与 `signal`：merge 哈�
 `error.code`、消息在 `error.message`；工具调用本身已经成功，这不是工具错误。被取消任务结算为
 `cancelled`，`error.code:"cancelled"`；`unknown` 仅是崩溃对账状态。结果摘要绝不在底层工作未真正通过时
 声称 `ok:true`，所有结果/错误仍限制在 8 KiB 内。
+
+**属主唤醒（#262，ADR 0013）。** 只在上述终态事务提交任务行与持久 `tower-jobs` 通知**并且** Tower state 锁释放之后，执行首次胜出结算的那个后台 runner 才针对真实的终态 `completed` 或 `failed` 结果做一次尽力而为的唤醒交接。对 `cancelled`（包括边界前的回合中止取消）、`unknown`、崩溃/reload 对账、重复或迟到结算（`settled:false`）、teardown，或在结算进行中已 dispose 的 runtime，绝不唤醒。仅在最终完成/回执写入落地后才到达的回合中止所导致的已结算 `completed` 仍是真实 `completed` 结果，照常唤醒。通知存储失败（`noticeId:null`）会跳过唤醒，因为没有可点名的持久通知；绝不编造通知 id。
+
+- **只唤醒捕获的提交属主。** 接受时记录 `agentId = String(exec.agent.id)`（Host Agent/Session id）与 roster 地址 `agentName`（根为 `tower`，子代理为 worker/reviewer 名称）。结算时重新解析同一 id；不广播、不向其他代理发唤醒、不在子代理缺失时以根代理、不伪造发送者。唤醒文本的 source kind 为 `tower-jobs`，不是 `tower_send`。
+- **精确 Host 接缝（已安装 Host 0.3.0-rc.3，M296）。** ADR 0013 早先的 `subagents.sendMessage` 方案已被取代：它需要另一个存活树成员作为发送者且拒绝唤醒 `tower`。组合后的 Host 服务是 `ctx.get('agents')`（`AgentRegistry.get(ownerId)`），与随 Host 发布的 `dsh-tool-jobs` 使用同一接缝。Tower 不把 `agents` 加入插件 `inject` 列表；服务缺失必须使组合降级而不是致命失败。`host/job-wake.js` 在结算时通过可选 `ctx.get('agents')?.get(ownerId)` 惰性查找。若上下文/服务/注册表/属主缺失或属主已不再存活，结果为 `{attempted:false, delivery:"skipped", reason}`，唯一投递是持久 inbox 通知。对于 worker/reviewer 子代理，正常结束的子代理空闲时会被释放并移出注册表；只有仍存活的子代理才会被唤醒，否则无唤醒且不代理到根。根 `tower` 会话空闲时仍保持注册，是指定的旗舰目标。
+- **同步的 idle/busy 分支。** 属主存活时：`owner.status === "idle"` 调用 `owner.followup(message)` 并返回 `{attempted:true, delivery:"followup"}`：Host 为被唤醒属主启动/排队一个新回合（`maintenance` 阶段报告 `idle`，因此唤醒会锁存到维护结束）。其他状态调用 `owner.inject(message)` 并返回 `{attempted:true, delivery:"inject"}`：作为当前回合的 next-step 消息，不开启新回合。状态读取与调用在同一个同步段内；结算绝不 `await whenIdle()`、模型响应或定时器，也没有重试队列或重试计数。唤醒调用发生在所有 Tower state 锁之外，使被唤醒属主可立即重新进入 Tower 工具与 state 锁。读取状态或调用 `followup`/`inject` 时抛出会被捕获为 `{attempted:true, delivery:"skipped", reason:"wake-threw"}`，并记录在 runtime 内存中的有界诊断里；绝不会以 rejection 逃入后台任务。
+- **消息形状。** `host/job-wake.js` 中的纯构造器不导入任何 Host 包，返回新的普通深度冻结 UserMessage：`{id: randomUUID(), role:"user", content:[{type:"text", text}], source:{kind:"tower-jobs", form:"notice", summary}}`。每次尝试唤醒生成唯一 id。文本只点名 job id、kind、`completed`/`failed` 状态、mission id 与 inbox 通知 id（`Tower job notice: job-1 (merge) settled completed for mission M1; inbox notice msg-1.`）；不含指令、提示、结果摘要或错误正文。`notice` 摘要同样点名 job/status/kind/mission/notice 事实，并限制在 120 字符内。只能为 `completed` 或 `failed` 构造消息。
+- **`notifiedAt` 是尝试标记，不是成功声称。** 终态事务将其留为 `null`。只有 `wakeJobOwner` 实际调用了 `followup` 或 `inject`（`attempted:true`，包括该调用抛出）后，runtime 才执行一次短暂的尽力而为第二 state 锁事务 `markJobNotified`，把 `notifiedAt` 设为该同一插件 boot 中同一条 `completed`/`failed` 行的尝试时间戳。除 `notifiedAt`（及常规 `revision`/`updatedAt`）外不改任何内容：status、result、error、`noticeId`、消息与 `jobSeq` 保持不变，因此不会追加第二条通知，第一次时间戳胜出。被跳过的查找（`agents-unavailable`、`owner-not-live`、查找抛出）不算投递尝试，`notifiedAt` 保持 `null`；cancelled、unknown、对账与 teardown 行始终为 `null`。`notifiedAt` 只证明 Tower 做了尝试，不证明新回合已开始、消息被接纳或模型已回复。若标记写入自身失败，runtime 记录有界诊断且不重试唤醒或写入；终态行与持久通知仍是权威，错误绝不成为任务失败。
+- **限制。** 只有仍在 `ctx.get('agents')` 中存活的属主能被唤醒。没有冷会话恢复、没有 `session_send_message`、没有 `await whenIdle()`，也不会在子代理缺失时以根代理；DSH 退出、HMR reload、会话关闭或子代理自然释放后，持久 inbox 通知等待下一次回合。若某个 runtime 在最终结算写入在途时被 dispose，会抑制过时唤醒：已提交的终态行和通知仍在，`notifiedAt:null`；若在提交前被抑制，行保持 `running`，留待下一实例对账为 `unknown`。不新增配置键、注入 Host 依赖、事件名、根字段或任务读取界面；唤醒只有针对 `completed`/`failed` 的一个固定行为。
+- **本次增量的实机状态。** 已安装 Host 源码只做了静态调查（M296）；本接线由 `tests/job-wake.test.mjs` 的 fake-Host 单元测试与 `tests/job-wake-integration.test.mjs` 的真实异步工具集成测试覆盖。它们是静态/模拟器证据，不是安装在桌面进程内的实机观测。发布负责人拥有必须的已安装 Host 实机根唤醒探测与 go/no-go；[运维手册](../../operations/runbook.md) 记录协议与验收标准。在该探测记录之前，不得把本节读作已实机验证的声明。
 
 **崩溃对账。** 仅当 `host.pid` 仍存活且 `host.boot` 等于当前插件实例的 boot id 时，`running` 行才被
 信任。精确触发点是**已授权且未被取消的变更类工具调用**：`define()` 仅在授权、角色检查、workspace 锁
@@ -783,7 +794,7 @@ revision、消息、任务行、通知与锁。被拒绝的调用不改动活动
 
 插件实例的第一次已授权变更会用非缓存 Tower（`stateMemo:false`、全新解析；只读快照既不会被传入，也不会
 被新实例替代）在 state 锁下把该仓库不受信任的 running 行**一次性**改写为 `unknown`。该写入落地终态行，
-每行追加一条 `tower-jobs` 通知且不 wake，并在本 boot 后续变更中缓存为空操作。新的 DSH 进程或进程内 HMR
+每行追加一条 `tower-jobs` 通知、不做唤醒尝试且 `notifiedAt:null`，并在本 boot 后续变更中缓存为空操作。新的 DSH 进程或进程内 HMR
 reload（同 pid、不同 boot）在它的第一次已授权变更时同样对账；在那之前，读取如实显示磁盘上原始
 `running` 行。并发已授权变更在锁上串行，第二个对账只看到终态行，不写入。对账失败不缓存，稍后的已授权
 变更会重试；由于它绝不修改只读缓存快照，随后的 `tower_inspect` 只会看到已持久化状态。存活 pid 加当前

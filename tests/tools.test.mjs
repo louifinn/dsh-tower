@@ -13,6 +13,41 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { Tower } from '../host/tower.js'
 import { validateJsonSchema } from './schema-validator.mjs'
+import { SCHEMAS, mergeOutputSchema, verifyOutputSchema, testOutputSchema, completeOutputSchema } from '../domain/contracts/outputs.js'
+
+const ASYNC_UNION_TOOLS = ['tower_merge', 'tower_verify', 'tower_test', 'tower_complete']
+const SCHEMA_COMBINATORS = ['oneOf', 'anyOf', 'allOf']
+
+/**
+ * Recursively report every JSON-schema node that declares `type` alongside a
+ * combinator. The installed Host's strict schema validator rejects that shape
+ * ("schema cannot declare both type and oneOf") at tool registration time, so
+ * every real tool definition must carry oneOf-only unions. Messages name the
+ * tool and the exact schema path.
+ * @param {any} schema
+ * @param {string} tool
+ * @param {string} path
+ * @returns {string[]}
+ */
+function combinatorWithTypeViolations(schema, tool, path) {
+  const violations = []
+  const visit = (node, at) => {
+    if (node === null || typeof node !== 'object') return
+    if (Array.isArray(node)) {
+      for (let index = 0; index < node.length; index += 1) visit(node[index], `${at}[${index}]`)
+      return
+    }
+    const combinators = SCHEMA_COMBINATORS.filter((key) => Array.isArray(node[key]))
+    if (combinators.length > 0 && Object.hasOwn(node, 'type')) {
+      violations.push(`${tool} ${at}: declares type ${JSON.stringify(node.type)} alongside ${combinators.join('/')}`)
+    }
+    for (const [key, child] of Object.entries(node)) {
+      if (child !== null && typeof child === 'object') visit(child, `${at}.${key}`)
+    }
+  }
+  visit(schema, path)
+  return violations
+}
 
 function makeCtx(services = {}) {
   const tools = new Map()
@@ -74,7 +109,19 @@ test('tool surface: every tool declares a structured object output schema', () =
   // tests/surface.test.mjs (#118, #163 Phase 4, #201, #202).
   assert.equal(tools.size, 22)
   for (const definition of tools.values()) {
-    assert.equal(definition.output.schema.type, 'object', definition.name)
+    const schema = definition.output.schema
+    if (ASYNC_UNION_TOOLS.includes(definition.name)) {
+      // #262/F299-1: the strict Host rejects `type` next to `oneOf`; only the
+      // two branches declare their own object type.
+      assert.equal(Object.hasOwn(schema, 'type'), false, `${definition.name} union has no outer type beside oneOf`)
+      assert.deepEqual(Object.keys(schema), ['oneOf'], definition.name)
+      assert.equal(Array.isArray(schema.oneOf), true, definition.name)
+      assert.equal(schema.oneOf.length, 2, definition.name)
+      assert.equal(schema.oneOf[0].type, 'object', definition.name)
+      assert.equal(schema.oneOf[1].type, 'object', definition.name)
+    } else {
+      assert.equal(schema.type, 'object', definition.name)
+    }
     assert.equal(typeof definition.output.render, 'function', definition.name)
     assert.ok(definition.description.length > 40, definition.name)
     assert.equal(definition.parameters.type, 'object', definition.name)
@@ -105,6 +152,58 @@ test('tool surface: every tool declares a structured object output schema', () =
     const advertised = 'repoRoot' in definition.parameters.properties
     assert.equal(advertised, definition.name === 'tower_init', `${definition.name} advertises repoRoot only on tower_init`)
   }
+})
+
+test('registered schemas never declare type alongside oneOf/anyOf/allOf, and the four async output unions are oneOf-only', () => {
+  const { ctx, tools } = makeCtx()
+  registerTowerTools(ctx)
+  const violations = []
+  for (const definition of tools.values()) {
+    violations.push(...combinatorWithTypeViolations(definition.parameters, definition.name, 'parameters'))
+    violations.push(...combinatorWithTypeViolations(definition.output.schema, definition.name, 'output.schema'))
+  }
+  assert.deepEqual(violations, [], `strict Host rejects type beside a combinator:\n${violations.join('\n')}`)
+
+  const unions = [
+    ['tower_merge', SCHEMAS.merge, SCHEMAS.mergeAccepted, mergeOutputSchema],
+    ['tower_verify', SCHEMAS.verify, SCHEMAS.verifyAccepted, verifyOutputSchema],
+    ['tower_test', SCHEMAS.test, SCHEMAS.testAccepted, testOutputSchema],
+    ['tower_complete', SCHEMAS.complete, SCHEMAS.completeAccepted, completeOutputSchema],
+  ]
+  for (const [name, syncBranch, acceptedBranch, union] of unions) {
+    const actual = tools.get(name)?.output?.schema
+    assert.ok(actual, `${name} is registered with an output schema`)
+    assert.equal(Object.hasOwn(actual, 'type'), false, `${name} union must have no outer type`)
+    assert.equal(Object.hasOwn(union, 'type'), false, `${name} exported union must have no outer type`)
+    assert.deepEqual(Object.keys(actual), ['oneOf'], `${name} output schema keys`)
+    assert.equal(Array.isArray(actual.oneOf), true, name)
+    assert.equal(actual.oneOf.length, 2, name)
+    assert.strictEqual(actual.oneOf[0], syncBranch, `${name} branch 0 is the sync schema`)
+    assert.strictEqual(actual.oneOf[1], acceptedBranch, `${name} branch 1 is the accepted schema`)
+    assert.strictEqual(actual, union, `${name} registered schema is the exported union`)
+    assert.deepEqual(actual, { oneOf: [syncBranch, acceptedBranch] }, `${name} is exactly { oneOf:[sync, accepted] }`)
+  }
+
+  // The regression must really detect the rejected class at any depth and name
+  // the tool/path so a future nested union cannot fail the desktop host silently.
+  const seeded = combinatorWithTypeViolations(
+    {
+      type: 'object',
+      properties: {
+        nested: { type: 'object', oneOf: [{ type: 'string' }] },
+        list: { type: 'array', items: { type: 'object', anyOf: [{ type: 'number' }] } },
+        all: { type: 'object', allOf: [{ type: 'boolean' }] },
+        validUnion: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+      },
+    },
+    'tower_synthetic',
+    'parameters',
+  )
+  assert.equal(seeded.length, 3, seeded.join('\n'))
+  assert.match(seeded[0], /^tower_synthetic parameters\.properties\.nested: declares type "object" alongside oneOf$/)
+  assert.match(seeded[1], /^tower_synthetic parameters\.properties\.list\.items: declares type "object" alongside anyOf$/)
+  assert.match(seeded[2], /^tower_synthetic parameters\.properties\.all: declares type "object" alongside allOf$/)
+  assert.deepEqual(combinatorWithTypeViolations({ oneOf: [{ type: 'object', properties: { value: { type: 'string' } } }, { type: 'null' }] }, 'tower_clean', 'output.schema'), [])
 })
 
 test('tool aliases: missionId/id and taskDone/task_done/clearBlockers all work', async () => {

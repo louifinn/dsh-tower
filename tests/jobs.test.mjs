@@ -267,7 +267,7 @@ test('acceptance dedupes the same running key, refuses a conflicting key with jo
   assert.equal(row.result.ok, true)
   assert.equal(row.error, null)
   assert.equal(row.noticeId, 'msg-1')
-  assert.equal(row.notifiedAt, null, 'no wake is attempted in #259')
+  assert.equal(row.notifiedAt, null, 'app settlement does not wake; the runtime marker is a later best-effort write')
   assert.equal(store.state.messages.length, 1)
   assert.equal(store.state.messages[0].from, 'tower-jobs')
   assert.equal(store.state.messages[0].to, 'tower')
