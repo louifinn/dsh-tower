@@ -317,7 +317,7 @@ export function agentRowSummary(entry, observation = {}) {
     observed: observation.observed === true,
     stale: observation.stale === true,
   }
-  for (const key of ['lastObservedAt', 'failureReason', 'previousOutcome', 'outcome', 'outcomeAt']) {
+  for (const key of ['lastObservedAt', 'failureReason', 'previousOutcome', 'outcome', 'outcomeAt', 'environment', 'context', 'summarySource', 'summaryChars', 'checkpointId', 'resumeOf', 'lastAttemptId', 'previousState', 'previousAttemptId', 'previousResumable', 'priorCause']) {
     if (entry?.[key] !== undefined) summary[key] = entry[key]
   }
   return summary

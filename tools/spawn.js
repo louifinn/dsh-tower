@@ -5,21 +5,17 @@ import { SpawnInput } from '../domain/contracts/tool-inputs/index.js'
 import { withFull } from '../domain/contracts/tool-inputs/missions.js'
 import { spawnSummary } from '../domain/summary.js'
 import { defaultPresetFor, shapeFor } from '../domain/shapes/index.js'
-import { DEFAULT_ROLE, ROLES as ROLE_ENUM, SPAWN_OP, SPAWN_OUTCOME, isCompletedStopReason, isSpawnAdmission } from '../domain/vocabulary.js'
-import { resolveRoleSpawn, roleSpawnDiscovery } from '../domain/roles.js'
+import { DEFAULT_ROLE, ROLES as ROLE_ENUM, SPAWN_OUTCOME, isCompletedStopReason, isSpawnAdmission } from '../domain/vocabulary.js'
+import { resolveRoleSpawn } from '../domain/roles.js'
+import { assertSpawnContextForRole, parseSpawnContext } from '../domain/collab/spawn-context.js'
+import { dispatchSpawnInQueue } from '../app/spawn-flow.js'
 import {
   assertSpawnableMission,
   describeObserveDeadline,
-  precheckSpawnServices,
-  precheckWorkerOwnership,
-  resolveRosterName,
 } from '../app/spawn-prechecks.js'
 import {
   SPAWN_PHASE_PENDING,
-  activateAndRecordSpawn,
-  buildAgentOptions,
   createSpawnPreflightRecorder,
-  provisionRefusalSafe,
   waitForSpawnResult,
   withSpawnDeadline,
 } from '../app/spawn-support.js'
@@ -49,6 +45,9 @@ export function registerSpawnTool(ctx, deps) {
       /** @type {any} */
       let tower = null
       const missionId = /** @type {string} */ (args.missionId)
+      // #264 Phase 1: context/environment/attemptId are validated before any
+      // repository read or write; invalid combinations change nothing.
+      const request = parseSpawnContext(args)
       // #237: one activity line per phase, never per poll — see the recorder.
       const preflight = createSpawnPreflightRecorder({ missionId })
       // #237: every phase of the pre-flight runs under ONE deadline, and the
@@ -79,8 +78,11 @@ export function registerSpawnTool(ctx, deps) {
           // the provisioning and activation phases below — not just the reads.
           retune(config.spawn?.preflightTimeoutMs)
           const context = await tower.missionContext(missionId)
-          assertSpawnableMission({ role, context, config })
           const shape = shapeFor(context.mission.kind)
+          // #264 Phase 1: context/role/shape combinations are rejected with
+          // invalid-argument before any role prerequisite or write.
+          assertSpawnContextForRole(request, { role, shape, op: args.op })
+          assertSpawnableMission({ role, context, config })
           // #148/#149: the shape resolves its preset from config; role resolution (row,
           // model route, placement, briefing) is one contract orthogonal to the facts.
           const shapePreset = defaultPresetFor(context.mission.kind, config, context.mission)
@@ -104,40 +106,20 @@ export function registerSpawnTool(ctx, deps) {
             // yet) reads nothing; a takeover reads the one parent it must.
             const observed = await observeActivity(ctx, tower, { missions: [missionId], signal })
             assertLive('observe')
-            await tower.reconcileObservedInactive(observed.activity)
+            // #264: worker-context calls validate first and never mutate the
+            // roster from a pre-delivery catalog read; the fresh/takeover path
+            // keeps its historical reconcile of observed-inactive rows.
+            if (request.mode !== 'worker') await tower.reconcileObservedInactive(observed.activity)
             const backoff = spawnBackoffState(tower.root, config.spawn.maxLiveWorkers)
             if (backoff.blockedUntil > Date.now()) {
               const seconds = Math.ceil((backoff.blockedUntil - Date.now()) / 1000)
               throw new TowerToolError('provider-cooldown', `provider cooldown active; retry in ${seconds}s (${backoff.failures} recent failures)`)
             }
-            assertLive('roster')
-            const view = await tower.rosterView()
-            const name = resolveRosterName({ role, missionId, requested: args.name, roster: view.roster })
-            const replacing = args.op === SPAWN_OP.takeover
-            assertLive('ownership')
-            const takeover = await precheckWorkerOwnership({
-              role, tower, ctx, view, missionId, takeover: replacing,
-              maxLiveWorkers: config.spawn.maxLiveWorkers, budget: backoff.budget, observeActivity, observed, signal,
-            })
-            assertLive('services')
-            const { subagents, provider } = await precheckSpawnServices({
-              tower, ctx, config, preset, actor, exec, inspectLeases: deps.inspectLeases,
-              // #131: the app layer only needs the row fact; the root owns the registry.
-              leaseComponent: deps.leaseComponent,
-            })
-            // #237 R2 P1: provisioning and discovery are wrapped so a refusal
-            // that lands after the checkout exists releases it.
-            const { placement, agentOptions } = await provisionRefusalSafe(tower, {
-              name, missionId, context, role, args, model, shape, signal, assertLive, reach,
-              buildAgentOptions, isSpawnAdmission, runMissionDiscovery,
-            })
-            return activateAndRecordSpawn({
-              tower, subagents, provider, preset, name, exec, briefing: placement.briefing,
-              cwd: placement.cwd, branch: placement.branch, review: placement.review,
-              mission: placement.mission, role, config, agentOptions, takeover,
-              worktree: placement.worktree, sandbox: placement.sandbox,
-              provisioning: placement.provisioning, created: placement.created,
-              placement, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
+            return dispatchSpawnInQueue({
+              tower, ctx, config, context, missionId, role, shape, args, request, preset, model, actor, exec,
+              observed, backoff, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
+              observeActivity, inspectLeases: deps.inspectLeases, leaseComponent: deps.leaseComponent,
+              runMissionDiscovery, isSpawnAdmission,
             })
           }, {
             timeoutMs: config.spawn?.preflightTimeoutMs,
@@ -151,7 +133,20 @@ export function registerSpawnTool(ctx, deps) {
           const full = args.full === true
           // #290: the default reply is the placement summary plus the roster
           // row; the report-only fields (agent options, maxDepth) are opt-in.
-          const receipt = { ...report, activation: { childId: activation?.childId ?? report.agentId } }
+          const receipt = {
+            ...report,
+            activation: {
+              childId: activation?.childId ?? report.agentId,
+              ...(activation?.messageId !== undefined ? { messageId: activation.messageId } : {}),
+            },
+          }
+          // #264: an in-place resume is message-driven (sendMessage), which has
+          // no completion result promise; return on delivery and say so when
+          // wait:true was requested instead of pretending to wait.
+          if (spawned.resumed === true || !activation || activation.result === null || typeof activation.result?.then !== 'function') {
+            if (args.wait === true) report.waitUnsupported = true
+            return full ? receipt : spawnSummary(report, activation)
+          }
           if (args.wait !== true) {
             activation.result
               .then((result) => {

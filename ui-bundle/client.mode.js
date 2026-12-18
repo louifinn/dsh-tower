@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.2.2 — the history-derived Tower-mode model and observable.
+// dsh-tower-ui 0.3.0 — the history-derived Tower-mode model and observable.
 //
 // The dock folds the durable history into one stance model; the store publishes
 // it so the denied-tool toolviews can be added/disposed. No Host state is read

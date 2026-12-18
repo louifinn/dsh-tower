@@ -32,11 +32,14 @@ adapters/worktree-cache.js
 adapters/worktree-change-cache.js
 adapters/worktreeOwnership.js
 app/archive.js
+app/attempt-tokens.js
 app/attempts.js
 app/batch.js
 app/board.js
 app/briefing.js
 app/checkCompletion.js
+app/checkpoints.js
+app/dependency-links.js
 app/enrichedMissions.js
 app/findings.js
 app/freshness.js
@@ -51,6 +54,7 @@ app/merge-support.js
 app/merge-write.js
 app/merge.js
 app/messages.js
+app/mission-scope.js
 app/mission.js
 app/missionContext.js
 app/ownership.js
@@ -65,7 +69,10 @@ app/reviewCheckout.js
 app/roster.js
 app/sandbox.js
 app/sharedCheckout.js
+app/spawn-context.js
 app/spawn-deadline.js
+app/spawn-environment.js
+app/spawn-flow.js
 app/spawn-prechecks.js
 app/spawn-support.js
 app/spawn.js
@@ -155,6 +162,7 @@ domain/batch.js
 domain/collab/batch.js
 domain/collab/messages.js
 domain/collab/roster.js
+domain/collab/spawn-context.js
 domain/collab/spawn.js
 domain/component-locale.js
 domain/component-rules.js
@@ -192,6 +200,7 @@ domain/integration/teardown.js
 domain/jobs.js
 domain/lockBudget.js
 domain/mission.js
+domain/missions/checkpoints.js
 domain/missions/completion.js
 domain/missions/findings.js
 domain/missions/lifecycle.js
@@ -217,11 +226,13 @@ domain/shapes/index.js
 domain/shapes/survey.js
 domain/state.js
 domain/state/archive.js
+domain/state/attempt-provenance.js
 domain/state/migrations.js
 domain/state/schema.js
 domain/state/semantics.js
 domain/summary.js
 domain/surface.js
+domain/tower-ui-projection.js
 domain/vocabulary.js
 host/acceptance.js
 host/authorization.js
@@ -275,6 +286,7 @@ host/tool-registry.js
 host/tool-repo.js
 host/tool-runtime.js
 host/tool-timing.js
+host/tower-ui-service.js
 host/tower.js
 icon.svg
 index.js
@@ -410,6 +422,7 @@ ui-bundle/client.js
 ui-bundle/client.locales.js
 ui-bundle/client.mode.js
 ui-bundle/client.overlay.js
+ui-bundle/client.section.js
 ui-bundle/client.styles.js
 ui-bundle/client.toolview.js
 ui-bundle/cordis.patch.yml

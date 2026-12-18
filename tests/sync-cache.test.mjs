@@ -29,7 +29,7 @@ import {
   rangeUsesCommitIds,
 } from '../adapters/range-cache.js'
 import { __testResetStateSnapshots, loadStateFile, stateSnapshotStats } from '../adapters/stateFile.js'
-import { pathsFor } from '../adapters/store.js'
+import { pathsFor, writeJsonAtomic } from '../adapters/store.js'
 import { createDefaultDeps } from '../adapters/default.js'
 
 function git(cwd, args) {
@@ -523,9 +523,12 @@ test('read-only state snapshot cache is invalidated by writes and errors never l
     assert.notStrictEqual(mutation.state, first.state)
     assert.equal(stateSnapshotStats().hits, 1, 'mutation load does not add a snapshot hit')
 
-    // A persisted revision change must be visible to the very next read.
+    // A persisted revision change must be visible to the very next read. Use
+    // the production atomic writer: on Windows an in-place overwrite of the
+    // same length can land inside the filesystem timestamp granularity tick
+    // with the same inode and size, so its stat identity is not a new file.
     const revised = { ...valid, revision: 2, updatedAt: 2 }
-    fs.writeFileSync(paths.state, `${JSON.stringify(revised, null, 2)}\n`, 'utf8')
+    await writeJsonAtomic(paths.state, revised)
     const third = await loadStateFile({ store: deps.store, paths, readOnly: true })
     assert.equal(third.state.revision, 2, 'a state write invalidates the cached snapshot')
     assert.equal(stateSnapshotStats().hits, 1)

@@ -439,6 +439,64 @@ means its ending was never recorded, and an unconfirmed interrupt intentionally 
 child may still be running (#287). The ledger is an audit record, not a gate: it never blocks completion or
 review, and only closed turns are evicted when the 500-record cap is reached.
 
+## Resume or recreate a stopped worker from a checkpoint (#264 Phase 1)
+
+When a worker stops on quota, provider error, crash or an interrupt, recovery is one explicit
+`tower_spawn` call rather than an implicit retry. First inspect the row and its attempt with
+`tower_inspect({view:"status",missionId:"M1"})` / `tower_inspect({view:"roster",agent:"worker-m1"})`.
+The attempt carries `cause`, `resumable`, `remedy`, `startTip`/`lastTip`, and the mission detail
+shows the bounded `checkpoints` list (`ckpt-M1-<seq>`, tip, task snapshot, note, source).
+
+1. **Anchor progress with a checkpoint.** While the branch has a retrievable committed tip,
+   record `tower_mission({id:"M1",checkpoint:{note:"what is done"}})` (tower-only, single-mission
+   form). `task_done` also records an automatic checkpoint at the branch tip; when no branch tip
+   exists the task still completes and an activity line says the checkpoint was skipped. A
+   checkpoint is a commit tip plus compact task snapshot, never uncommitted work: commit before
+   relying on it. At most 24 entries / 32,768 UTF-8 bytes are kept per mission; oldest entries
+   are pruned first.
+2. **Call `tower_spawn` with a worker context and a fresh idempotency token.**
+   `tower_spawn({missionId:"M1",context:"worker:worker-m1",attemptId:"recover-1"})`. With the
+   default `environment:"auto"`, Tower first proves the recorded checkout is still owned by this
+   mission, on the recorded branch, with HEAD descended from the attempt's recorded tip (dirty
+   or untracked work is fine). If so it resumes that exact stopped child in place through one
+   guarded `sendMessage` (the same message-driven host path as `tower_send(wake:true)`), keeping
+   the roster row/agentId and recording a new attempt, turn and generation. If the checkout is
+   missing, stale, foreign or unverifiable, it never wakes the old child: it retires the old row
+   with `previousOutcome` preserved and starts a fresh worker in a **new** branch/worktree
+   (`...-r2`) cut from the newest valid checkpoint, whose tip is an ancestor of the prior
+   attempt's recorded tip. A worker created that way gets the normal briefing plus a bounded
+   checkpoint briefing (≤6000 chars: checkpoint id/tip, tasks, last report/residue, diff stat)
+   and honestly no transcript copy; uncommitted changes from the old checkout are not carried
+   over. Pass `environment:"reuse"` to require in-place resume and refuse an invalid environment
+   (no fallback), or `environment:"recreate"` to force a fresh worker from the checkpoint even
+   when the old checkout is valid. If no valid checkpoint exists, recreation refuses with
+   `no-valid-checkpoint` and a remedy to record a checkpoint or use `context:"fresh"`; it never
+   silently falls back.
+3. **Retry safely; never reuse tokens.** If the first call succeeded, retrying the same
+   `attemptId` is refused deterministically (`duplicate-attempt-token`, naming the existing
+   attempt) and never sends or activates twice. Consumed tokens are mirrored into the durable
+   `state.attemptTokens` index, which is never pruned with the 500-record ordinary attempt
+   ledger, so an old token stays refused even after its owning attempt row is pruned. Calls
+   refused before the first attempt write (validation and pre-write environment/stop refusals)
+   consume no token; a prepared-but-late checkpoint capture never rewinds a newer `lastTip`.
+   A `retired` row is superseded and refused by worker context: use the mission's current owner
+   worker row or `context:"fresh"`. If `sendMessage` was
+   not delivered, the row is left `failed` (not active), the new attempt is closed with the
+   classified cause and a `resumable`/`remedy` hint, and recovery is again one explicit call
+   with a **new** token — for example `environment:"recreate"` to use the recorded checkpoint.
+4. **Respect the live host limits.** On installed DSH 0.3.0-rc.4 the only warm resume path is
+   message-driven `sendMessage` for the named stopped child; there is no stock managed
+   fork/resume API. `context:"tower"` does not need one: it starts a NEW worker with a bounded
+   Tower-authored summary supplied in `instructions` (required, non-blank, at most 8,000
+   characters), rendered once in a dedicated Tower-authored context section labelled not an old
+   transcript. It never reads or forks the Tower conversation or wakes an old child, and
+   `environment` is refused with it; fresh and `worker:<name>` semantics are unchanged.
+   In-place resume returns on delivery (`resumed:true`, `waitUnsupported:true` for
+   `wait:true`); completion/watchdog, interrupt and death writers close the new attempt. A
+   checkpoint records committed tips only; uncommitted or untracked work survives only when the
+   same checkout is resumed in place. The old checkout/branch on a recreate is left untouched
+   and is never adopted or overwritten.
+
 ## Workspace lock
 
 With `mode.workspaceLock:true`, `<git-common-dir>/dsh-tower/tower.lock` names the owning session. A second

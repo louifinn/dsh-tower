@@ -46,10 +46,11 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `perf-latency.test.mjs` — #240 read-path de-duplication, asserted by **counts, never wall clock**: one `tower_inspect` status call (dashboard and single mission) resolves the repository once, parses the state document once, and spawns two git processes (the HEAD read plus one `for-each-ref` for the page's reviewed tips); preflight and diff are pinned the same way (diff: base tip, branch tip, `merge-base`, and the three range reads). A unit case proves the per-call repository memo and the `writeState`/`persist:true` invalidation of the state memo, and a mutation case disables the memo's stat signature to show the pre-#240 six parses returning, so the counters bite instead of just describing a faster run.
 - `tasks-view.test.mjs` / `tasks-command.test.mjs` — #160 read-only `/tasks` roster panel: the pure projection (silence sort, second/hour/day labels, terminal-state hiding, the 20-row cap, the `(no tool yet)` fallback) and the command end-to-end (host `tasks`-name collision fallback, the `/tower tasks` alias, zero writes to `state.json`/the activity log/the mode store both with Tower mode off and on, the `tower_init` remedy for an uninitialized repo, and stale parity with the `tower_inspect` `roster` view).
 - `report-cap.test.mjs` — `tower_complete.report` is capped in UTF-8 bytes (`gates.maxReportBytes`, 32 KiB default): a 40 KB report is rejected with the worktree `nextAction` and no state write, 30 KB of CJK is accepted, `reportBytes` is persisted, the paged summary omits the body, doctor names the largest report, and pre-cap completions load unchanged.
-- `briefing.test.mjs` — worker/reviewer briefing history injection (previous review rounds, findings, completion report and checks) and truncation bounds, including a real `missionContext` fixture.
+- `briefing.test.mjs` — worker/reviewer briefing history injection (previous review rounds, findings, completion report and checks) and truncation bounds, including a real `missionContext` fixture; the #264 Phase 2 `towerSummary` worker section renders once as a bounded Tower-authored summary (not an old transcript) and never repeats as Extra tower instructions, while plain fresh instructions keep their Extra block.
 - `tool-names.test.mjs` — #75 folded: every `tower_*` name referenced in `app/briefing.js` and `skills/*.md` exists in the real registered tool surface, and a seeded rename fixture fails with file and line.
 - `init.test.mjs` — `tower_init` policies: `autoGitInit` in a plain directory, `snapshotDirty` mission baselines, `reanchor` preconditions, and dirty-tree reporting.
 - `tools.test.mjs` / `tool-schemas.test.mjs` / `spawn.mock.test.mjs` — tool surface, aliases, stable error prefixes, full output-schema walk, and mock-spawn role/preset/briefing behavior.
+- `spawn-context.test.mjs` — #264 Phase 1 and Phase 2 (ADR 0019) over real temporary git repos and fake subagent catalog/activation/sendMessage services: invalid context/environment/token/role/shape refusals write nothing; `context:"tower"` requires a non-blank Unicode summary of at most 8,000 characters in `instructions` and rejects missing/blank/oversized summaries plus reviewer/survey shapes, `op:"takeover"` and explicit `environment` before any state write or host call (exact 8,000-character boundary and Unicode count included); a valid tower start sends the summary once in a dedicated bounded "Tower-authored context summary" briefing section labelled not an old transcript and never as Extra tower instructions, transfers a decision present only in the summary while an omitted decision stays absent, runs `startActivation` under the worker preset with zero `sendMessage`, keeps fresh/no-instructions briefings unchanged, records `context:"tower"`/`environment:"fresh"`/`summarySource:"tower"`/`summaryChars` on the spawn result, roster, attempt, token index and activity without persisting the summary text, and refuses a duplicate `attemptId` with no second activation; a tower-started worker can later be resumed in place with `worker:<name>`, which drops summary fields from the live row while the tower attempt and token keep them; tower-only explicit checkpoints, automatic `task_done` (single and atomic bulk) capture, honest skips without a branch tip, 24-entry/32,768-byte/40-task bounds, pruning, id and tip semantics, and bounded `tower_inspect` visibility; `attemptId` single-start guarantees for fresh starts and concurrent warm resumes, deterministic duplicate/cross-mission refusal, and no token consumption before the first write; the reuse predicate over dirty-allowed, missing, wrong-branch, detached, junction, unregistered and stale-HEAD real checkouts; in-place resume sends exactly one `sendMessage`, never `startActivation`, keeps one row/agentId and records a new attempt/turn/generation with prior outcome preserved; explicit `reuse`/`recreate`/`auto` policies; recreation in a new `-r2` branch/worktree at the newest valid checkpoint with the old row retired (`previousOutcome`), foreign checkout untouched and a bounded checkpoint briefing with no transcript copy; classified delivery failures (`agent-not-resumable`, quota) leaving the row failed and the attempt closed with resumable/remedy, then one-call recovery. R387 hardening regressions: F304-1 fills the 500-record attempt ledger, proves the consumed token survives in durable `state.attemptTokens` after the owning attempt row is pruned, and refuses the old token with no second activation/write; F304-2 runs worker attempt → reviewer attempt → worker `tower_send(wake:true)` + commits + explicit/task_done checkpoints and proves worker-attempt provenance/`lastTip` while reviewer `lastTip` stays untouched, then explicit recreate selects the newest captured tip; F304-3 deterministically prepares older c2 and newer c3 captures from the same recorded tip, commits newer first then older, and proves `lastTip` stays c3 and selection prefers c3; N387.3 races two `beginAttempt` calls with one token under the state lock; N387.1 proves a retired superseded row is refused by worker context without waking or writing.
 - `timing.test.mjs` — #271 opt-in per-call timing envelope (`diagnostics.timing`): the `{ requestedAt, completedAt, durationMs }` invariants on a `define()` result and the directly registered `tower_mode`, the byte-identical disabled path, a timed guard refusal, the shared output-contract reference, and no persistence (unchanged `state.json` bytes and activity line count). #232 pins the two documented `attachToValue` refusals (non-object result; a result that already owns `timing`), and the backwards-clock case asserts the clamped endpoint instead of a `durationMs` that only looks non-negative.
 - `cancellation.test.mjs` — #245/#246 cancellation and declared deadlines: a spawn queue wait, a catalog read (`tower_interrupt`), a state-lock wait and a git-mutex wait each stop with the catalogued `cancelled` code, name the tool and phase, and write nothing; a cancelled queue waiter releases its slot. #246 walks the real registered surface and fails if any of the 23 tools omits `timeoutMs`, declares `Infinity`, or declares a value at or below its wrapped budget, and a stand-in Host policy proves an overrun surfaces `TOOL_TIMEOUT`. `spawn-timeout.test.mjs` adds the post-activation refusal (#F134): the message says the worker WAS started, names the roster entry and `agentId`, and the row exists. #265 adds the red-first pair: an activation that dies before returning leaves a classified attempt and exactly one `agent-died` message after a restart, and the same record survives when the delayed outcome write is swallowed.
 - `cancel-record.test.mjs` — #285 cancelled-call records and counts: the runtime wrapper records an already-aborted entry, `tower_mode` entry cancellation, each spawn pre-flight/queue/merge-git/lock-wait/generic-handler race as exactly one activity-only `cancelled` row (no state lock, no mission/receipt/roster/blocker write), while a non-cancellation error and a successful call write none. Mission attribution is tool-aware: explicit `missionId`/`mission_id` everywhere, generic `id` only for tools whose `id` is a mission id, and a cancelled `tower_finding` update (its `id` is a finding id) never gets a `missionId` nor keys status by `F12`. The last-hour count includes only `cancelled` rows inside the window with a mission id; the zero-cancellation status path performs no extra read, the nonzero path reads one bounded activity tail, and `tower_inspect` status exposes `cancellationsLastHour` on every mission row and on `detail.mission`.
@@ -65,7 +66,9 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `integration-2.1.test.mjs` — end-to-end 2.1: references/review exemption, discovery admission/auto checks, failing admission without a child, batch close, leases/requireLease, legacy import/map, doctor, stale watchdog gate, board location, delivery ack, `gates.requireTests`.
 - `plan-mode.test.mjs` — Tower entry clears/refuses plan mode and the pre-step keeps them mutually exclusive.
 - `ralph-stance.test.mjs` — #162 Tower/Ralph mutual exclusion: tool denial stays #161's owner-derived `mode.denyTools` default, the command-owner table shadows `/ralph` with an actionable refusal while Tower mode is active (and the pre-step listener re-mounts it after a restart), entry with a live stub loop stops and records the release (`mode.ralphPolicy:"refuse"` rejects), Ralph round agents are refused while their repository is under Tower mode (so a renamed entry point cannot restart a loop), `tower_inspect({ view: "doctor" })` reports the loop as an environment fact, and `tower_mode` exposes the policy and live counts.
-- `ui-bundle.test.mjs` — plain-JS UI chunk format/syntax, the 400-line split budget, toolview/dock/overlay registrations, locale parity and glossary terms, localized enum labels, `/tower` command-semantics no-ops, dock storage validation/failure containment, accessibility labels/roles/live regions, theme tokens and defensive rendering.
+- `ui-bundle.test.mjs` — plain-JS UI chunk format/syntax, the 400-line split budget, toolview/dock/overlay registrations, locale parity and glossary terms, localized enum labels, `/tower` command-semantics no-ops, dock storage validation/failure containment, accessibility labels/roles/live regions, theme tokens and defensive rendering; #269 adds the ten-chunk/3,300-line budget and locale guards, the native session-panel section and keyed actions driven through the real `apply()` registrations with a stateful fake React, fake timers, fake primitives and a recording Connection (mode-off probe, loading/empty/error/stale/retry states, single-flight 1,500 ms polling and unmount abort, native `DisclosureRow` expansion, lazy bounded mission/task detail, `nextCursor` paging and `cursorReset`, memory-only expansion across revisions, EN/ZH copy parity and read-only/storage-trap checks), plus mutated-chunk negative proofs for each newly gated clause and budget.
+- `tower-ui-projection.test.mjs` — #269 pure read-only `towerUi` projection: bounded snapshot fields, workspace-wide totals, stable ordering, opaque session/repository-bound cursors and `cursorReset`, absent/malformed/corrupt inputs, mode-off and unavailable answers, bounded scope/blocker/task lists with 500-code-point string clipping, taskDetail mission/task shapes and no fabricated fields, and fresh JSON-safe frozen-cache outputs without writes.
+- `tower-ui-service.test.mjs` — #269 Host `towerUi` Cordis service and typert Gateway remote over fake Host/Gateway seams: session gate and no-state-read unavailable answers, missing state as empty revision 0 without creating files, stat-grounded bounded LRU cache and invalidation on torn/corrupt reads, cancellation and dispose lifecycle, graceful degradation without `ctx.provide` or on conflicting provision, invalid-argument envelopes, frozen `resources` reader map refusing non-owner Peers with `resource-invalid` before any policy decision, and `typertRemote` binding/prototype descriptor discovery.
 - `locale-copy.test.mjs` — the copy gate over the root locale, generated row locales, ui-bundle meta and the `ui-bundle/client.locales.js` client dictionary (en/zh parity, emptiness, glossary, untranslated English); banned config/tool/command/module syntax is applied to page copy and intentionally not to client tooltips that quote `/tower` and `tower_mode`.
 - `plugin-config-client.test.mjs` — the review-policy settings control: registration, three native radio options, save/refuse/restart states, and its labelled-group/described-option/live-status accessibility contract.
 - `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`. #302 adds the `--isolate` classifier: two real fixtures in a temp tree — one that only reddens while its load marker exists, one that is genuinely broken — prove the loaded-only fixture is `load-only` (first alone pass, or a passing confirmation run), the broken one is `real` after two failures and **never** `load-only`, the exit code ignores `load-only` but honours `real` (and an unparsed batch fails closed), and the JSON summary separates `green`, `green-after-isolate` and `red`. #312 adds the stress lane's classifier: a failure that passes alone is `load-sensitive`, one that still fails is `real`, and only the latter fails the lane; the concurrent pool is pinned to its requested width and order.
@@ -204,6 +207,155 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 2.14.0 release evidence (2026-12-19)
+
+2.14.0 is the context-handoff, read-only session-projection and native-panel UI release implementing
+the accepted ADR 0019 (#264) and ADR 0022 (#269); it does not include #357. `state.json` stays
+schema v5 and no existing field changes: the new fields are optional additive state —
+per-mission `checkpoints`/`checkpointSeq` (build and artifact missions only), attempt `requestId`,
+`environment`, `context`, `summarySource`, `summaryChars`, `resumeOf`, `priorCause`,
+`priorResumable`, `startTip` and `lastTip`, the roster provenance/previous-outcome fields, and the
+root `attemptTokens` durable token index — so a legacy document loads as-is with no migration.
+
+**#264 Phase 1 (ADR 0019): worker context, checkpoints and idempotent attempts.** `tower_spawn`
+accepts optional `context:"worker:<name>"`, `environment:"auto"|"reuse"|"recreate"` and
+`attemptId`; omitting them keeps the default `fresh` cold start unchanged. `worker:<name>` accepts
+only a stopped Tower-owned worker row of the same mission on a branch-worktree, build-shaped
+mission; reviewers, surveys, other roles/shapes, running/reserved rows, retired/superseded rows and
+unknown targets are refused before any write, and a retired row's old child is never woken.
+`environment` is valid only with worker context and is refused with `fresh`/`tower` or takeover.
+`auto` resumes in place only when the reuse predicate proves the recorded checkout (real registered
+worktree directory, common git dir, ownership/realpath, attached recorded branch, matching roster
+cwd/branch, authoritative stopped observation, no earlier open attempt, HEAD a full commit
+descended from the prior attempt's recorded tip; dirty/untracked work allowed and preserved) and
+sends exactly one guarded `sendMessage` through the existing message-driven host path: same row and
+`agentId`, new attempt/turn/generation, prior outcome preserved as `previousOutcome`, returning on
+delivery (`resumed:true`, `waitUnsupported:true` for `wait:true`). Undelivered sends leave the row
+`failed`, never active, with the new attempt closed and classified `resumable`/remedy. An invalid,
+missing, stale, foreign or unverifiable environment never wakes the old child: `auto` and
+`recreate` retire the old row and start a fresh worker on a new branch/worktree (`-r2`, `-r3`, …)
+at the newest valid checkpoint whose tip is a full commit ancestor of the prior attempt's recorded
+tip, with a bounded checkpoint briefing (no transcript copy, uncommitted changes not carried);
+no valid checkpoint refuses `no-valid-checkpoint` with a remedy and never silently falls back to
+fresh, and explicit `reuse` refuses an invalid environment with no fallback. Checkpoints
+(`ckpt-<missionId>-<seq>`, never reused) are recorded explicitly by the tower-only single-mission
+`tower_mission({id, checkpoint:{note?}})` and automatically on `task_done` in the same revision as
+the task edit (or an honest `checkpoint skipped after task_done` activity line when no branch tip
+exists). A mission keeps at most 24 entries / 32,768 UTF-8 bytes (oldest pruned first); a task
+snapshot keeps at most 40 tasks with text clipped to 160 characters and a note of at most 500
+characters. Provenance names the mission's worker attempt/roster row (never a reviewer attempt);
+`lastTip` advances by compare-and-swap under the state lock only when the checkpoint tip descends
+from the recorded tip, so a late older capture is appended without rewinding and valid-candidate
+selection prefers the most advanced valid ancestor tip. Surveys carry no checkpoints.
+`tower_inspect` shows bounded checkpoints in single-mission status detail only, plus the new
+attempt and agent provenance fields. `attemptId` (1–120 characters from `[A-Za-z0-9._:-]`,
+starting alphanumeric) is stored as the attempt's `requestId`; the first durable attempt write
+consumes it atomically under the state lock, one token starts at most one worker across missions,
+and a retry is refused deterministically as `duplicate-attempt-token` with no second activation or
+send; pre-write refusals consume nothing. The token is mirrored into the never-pruned additive
+`state.attemptTokens` index, so it stays refused after its owning attempt row is pruned from the
+500-record `state.attempts` ledger.
+
+**#264 Phase 2 (ADR 0019): bounded Tower-authored summary.** `context:"tower"` starts a new worker
+from the existing `instructions` input as its one and only summary source: required, non-blank and
+at most 8,000 Unicode code points; missing, blank or oversized summaries (and reviewer/survey
+shapes, takeover or explicit `environment`) are refused with `invalid-argument` before any write.
+It takes only the ordinary fresh cold-start path (one `startActivation` under the worker preset),
+never `sendMessage`, resume, reuse or session-log read. The briefing adds one dedicated
+"Tower-authored context summary" section labelled not an old transcript, rendered once and never
+repeated as Extra tower instructions; decisions omitted from the summary do not arrive. Result,
+roster, attempt, token index and activity record `context:"tower"`, `environment:"fresh"`,
+`summarySource:"tower"` and `summaryChars`; the summary text is never persisted. The host-limit
+evidence is static inspection of installed DSH `0.3.0-rc.4` (M302): stock managed APIs expose no
+native fork/resume primitive, so Tower claims only message-driven warm resume of a named stopped
+child and checkpoint-guided fresh recreation, never native transcript cloning or forking. Both
+phases are covered by offline tests with real temporary Git repositories and fake host services;
+no live installed-host recovery probe was run for this release's evidence.
+
+**#269 (ADR 0022): read-only `towerUi` projection and Gateway Remote (M306).** The Host entry
+provides the read-only Cordis service `towerUi` inside its apply effect; it is a projection, not a
+tool, and registers no tool, prompt, event, config key, error code, state field or activity record.
+The installed DSH `0.3.0-rc.4` Typert Gateway discovers the frozen `typertRemote` binding and the
+frozen remote-methods descriptor for `snapshot` and `taskDetail`. Both declare a frozen `resources`
+reader map whose reader deliberately returns an empty list; the Gateway treats that as invalid
+resources and refuses non-owner peers with `remote-access/denied` reason `resource-invalid` before
+any `remoteAccess` policy decision, while owner peers skip resource resolution and are allowed.
+Clients call the owner-only `/api` channel with `towerUi/snapshot` (default `limit` 40, accepted
+1–100; opaque session/repository-bound cursor; workspace-wide totals; stable mission order;
+`cursorReset:true` when the revision changed) or `towerUi/taskDetail` (bounded scope/blockers at
+most 20 entries each, at most 200 task rows, strings clipped to at most 500 Unicode code points;
+only persisted fields, no fabricated evidence, checks, timestamps or blocker reasons). Mode-off or
+unavailable sessions answer `active:false, available:false` with `reason:"mode-off"` or
+`"session-unavailable"` without reading state. Missing state is an honest empty projection at
+revision 0 and creates nothing; corrupt/torn reads fail explicitly and drop the cache entry. The
+stat-grounded cache is a 16-file LRU of deep-frozen documents, and every response is a fresh
+JSON-safe object with `null` for absent optional values. Calls are cancellation-aware and
+`dispose()` clears the cache and cancels in-flight calls; a Host without `ctx.provide` skips the
+service silently and a conflicting provision warns and is skipped without failing apply. The
+published shapes are the `TowerUi*` declarations in `types/index.d.ts`.
+
+**#269 (ADR 0022): Tower section in the native session panel and UI bundle 0.3.0 (M307).** The
+separate private `dsh-tower-ui` bundle moves from 0.2.2 to 0.3.0 and adds one Tower section inside
+the native 0.3.0 session-panel card through `conversation.session.panel.section` (`id:"tower"`,
+`order:150`, locale `tower-ui`) and its keyed `.actions` entry; it never replaces, clones or forks
+the native card. Its first bounded `towerUi/snapshot` probe decides visibility per session
+(`active:false` makes both components return `null` and stops polling, preserving the pure native
+panel). The native header owns the single global fold; mission and task rows are native
+`DisclosureRow` controls with native `aria-expanded` and keyboard activation. The section only
+reads `towerUi/snapshot` and `towerUi/taskDetail` over the lazily resolved Connection RPC; the new
+chunk has no state or browser-storage write, fetch, WebSocket, tool call or extra DOM write.
+Loading, empty, error (with retry, never raw host text), unavailable and stale (only retained live
+data after a failed refresh, explicitly out of date) states are localized EN/ZH; no history-derived
+snapshot is presented as live and the fallback is not implemented. Polling is single-flight
+recursive 1,500 ms `setTimeout` with one `AbortController` per mounted lifecycle, paging uses
+`nextCursor`/`cursorReset`, details load lazily on expansion and render only real projected fields,
+and expansion state is memory-only by mission id and task index, surviving live updates for
+surviving ids and resetting on refresh. The locale catalogue holds 211 EN/ZH key pairs. The bundle
+has ten chunks including the new `ui-bundle/client.section.js`, with 3,073 measured logic lines
+against the owner-approved 3,300 ceiling of ADR 0011's 2026-12-18 amendment; the 400-line
+per-file cap (locale catalogue included), the 1,782-line floor and the locale data guards remain
+unchanged, and no config key or flag gates the section (Tower mode on for the session does).
+`#276` remains shelved and is not enabled. The UI, projection and section are covered by offline
+fake-loader/fake-hooks/fake-timer/fake-Gateway tests. Separately, the release lead packed the
+merge candidate `8bcbf3e`, loaded it into the installed Desktop DSH `0.3.0-rc.4` through HMR, and
+in the real Web shell observed the native session panel's Tower section and expanded M307's row to
+its localized detail and 12 completed tasks; collapse/keyboard, task-detail expansion, paging and
+pixel-level visual acceptance were not exercised live.
+
+The contract surface moved as follows: registered tools stay at 23 (18 mounted by default),
+config stays at 67 keys in 19 sections, visible components stay at 13, process-local events stay
+at 26, blocker codes stay at 40 and error codes stay at 47; no tool, config key, component,
+section, event or error code is added. `tower_spawn` gains optional `context`, `environment` and
+`attemptId`, and `tower_mission` gains the tower-only single-mission `checkpoint:{note?}` form;
+their descriptions, inputs and `types/index.d.ts` are regenerated. The re-pinned surface baseline
+and synchronized READMEs record the default host-admitted surface at 40,616 B / 15 tools, the
+all-on build surface at 54,605 B / 23 tools, `preset:worker` at 27,931 B / 7,
+`preset:survey` and `preset:survey-sandbox` at 24,294 B / 5 each and `preset:reviewer` unchanged
+at 13,948 B / 6. The UI bundle version is 0.3.0, ten chunks, 3,073 measured logic lines against
+the 3,300 ceiling. The `types/index.d.ts` `TowerUiService` comment is corrected to describe the
+frozen empty-list `resources` reader mechanism (N391.1, doc-only). The EN and ZH upgrade notes
+state the patch release, unchanged schema v5 with additive optional fields, no migration, the
+optional spawn context/environment/attemptId and checkpoint semantics, the bounded summary
+limits, the read-only projection and native-panel section, and the refresh/restart and
+unmeasured live-UI scope.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own figures: every `tests/*.test.mjs` file for the offline suite through
+`scripts/test-shards.mjs` (the newest COMPATIBILITY row records batch outcomes and measured
+totals) and every `tests/property/*.prop.mjs` file for the property tier, plus
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs` / `npm run docs:check`, every
+generated-reference check, `npm run support:check` and `npm run pack:check`), `npm run
+surface:check`, `npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run docs:check:components`, `npm run types:coverage`,
+`npm run types:strict:check`, `npm run types:check` (both TypeScript configurations and
+declarations), `npm run shape:audit`, `npm run domain:check` and the real mount smoke on
+`@deepseek-ai/dsh@0.3.0-rc.2`. The feature-specific files are `tests/spawn-context.test.mjs`,
+`tests/tower-ui-projection.test.mjs`, `tests/tower-ui-service.test.mjs` and the new cases in
+`tests/briefing.test.mjs`, `tests/ui-bundle.test.mjs`, `tests/types-surface.test.mjs` and
+`tests/type-contracts.ts`. The known skip remains the POSIX-only `TMPDIR` guard in
+`tests/live-harness.test.mjs`. Measured totals for this release are in the newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md); they are deliberately not restated here.
 
 ### 2.13.0 release evidence (2026-12-18)
 

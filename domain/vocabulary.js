@@ -45,6 +45,38 @@ export const WIDEN_RESOLVE_STATUSES = Object.freeze(['keepStatus'])
 /** Maximum request records kept per mission; resolved records are pruned first. */
 export const WIDEN_REQUEST_LIMIT = 50
 
+/**
+ * #264: `tower_spawn` context and environment vocabularies. `fresh` is the
+ * default and preserves the historical spawn; `worker:<roster-name>` names a
+ * stopped Tower-owned worker. `tower` (ADR 0019 Phase 2) starts a new worker
+ * with a bounded Tower-authored summary supplied as `instructions`; it never
+ * forks or reads a transcript and never reuses a child environment.
+ */
+export const SPAWN_CONTEXT = Object.freeze({
+  fresh: 'fresh',
+  tower: 'tower',
+  workerPrefix: 'worker:',
+})
+/** #264 Phase 2: maximum length (Unicode code points) of a context:"tower" summary. */
+export const TOWER_SUMMARY_MAX_CHARS = 8000
+/** Recorded on roster/attempt rows: the bounded summary was authored by the Tower caller. */
+export const TOWER_SUMMARY_SOURCE = 'tower'
+/** @type {readonly string[]} */
+export const SPAWN_ENVIRONMENTS = Object.freeze(['auto', 'reuse', 'recreate'])
+/** Recorded on the attempt/roster row: which environment branch was taken. */
+export const SPAWN_ENVIRONMENT = Object.freeze({
+  fresh: 'fresh',
+  reused: 'reused',
+  recreated: 'recreated',
+})
+/** @type {readonly string[]} */
+export const ATTEMPT_ENVIRONMENTS = Object.freeze(['fresh', 'reused', 'recreated'])
+/** Caller-supplied idempotency token for tower_spawn attemptId. */
+export const ATTEMPT_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/
+export const ATTEMPT_TOKEN_MAX = 120
+/** Checkpoint capture sources recorded for provenance. */
+export const CHECKPOINT_SOURCES = Object.freeze(['explicit', 'task_done'])
+
 // Roster actors (the caller resolved by actorFor) and createable agent roles.
 // One definition lives in domain/roles.js so roster/vocabulary have no cycle.
 import { ROLE } from './roles.js'

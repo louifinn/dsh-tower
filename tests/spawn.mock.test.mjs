@@ -173,7 +173,9 @@ function makeHarness(options = {}) {
       },
     },
   }
-  apply(ctx, {})
+  // Keep the roster watchdog interval out of these fixture repos: a background
+  // observation write would otherwise race the explicit sweeps and revision checks.
+  apply(ctx, { mode: { heartbeatMs: 3_600_000 } })
   return { ctx, tools, subagents, agentPresets, effects, sections, guards, commands }
 }
 
@@ -728,7 +730,7 @@ test('#231: a successor spawn says nothing when the predecessor left a clean tre
   try {
     const { tower } = await initAndPlan(repo, [{ title: 'Clean case', scope: ['src/**'] }])
     const first = await spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' })
-    await settle()
+    await waitForRowSettled(tower, 'worker-m1')
     const aged = await tower.load()
     const live = aged.roster.find((entry) => entry.name === 'worker-m1')
     live.state = 'active'
@@ -806,7 +808,7 @@ test('#231: residue is visible per-agent and absent from the default roster page
     const first = await spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' })
     fs.mkdirSync(path.join(first.worktree.path, 'src'), { recursive: true })
     fs.writeFileSync(path.join(first.worktree.path, 'src', 'a.txt'), 'a\n')
-    await settle()
+    await waitForRowSettled(tower, 'worker-m1')
     const aged = await tower.load()
     const live = aged.roster.find((entry) => entry.name === 'worker-m1')
     live.state = 'active'

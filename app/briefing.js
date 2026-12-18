@@ -140,6 +140,11 @@ function dependencyLines(deps) {
   return lines
 }
 
+/**
+ * @param {{ repoRoot: string, base: string, mission: any, deps: any[],
+ *   worktree: any, instructions?: string | null, towerSummary?: string | null,
+ *   reviews?: any[], findings?: any[], completionReport?: any }} input
+ */
 export function workerBriefing({
   repoRoot,
   base,
@@ -147,12 +152,16 @@ export function workerBriefing({
   deps,
   worktree,
   instructions,
+  towerSummary = null,
   reviews = [],
   findings = [],
   completionReport = null,
 }) {
   const completion = /** @type {import('../types/index.js').CompletionReport | null} */ (completionReport)
   const shape = shapeFor(mission.kind)
+  // #264 Phase 2 / ADR 0019: `context:"tower"` puts the bounded caller-authored
+  // summary in its own section and never repeats it as Extra tower instructions.
+  const hasTowerSummary = typeof towerSummary === 'string' && towerSummary.length > 0
   // The checkout the worker actually runs in: a recorded detached sandbox wins
   // over the (absent) worktree, then a build worktree, then the shared main
   // checkout. The spawn cwd uses the same precedence, so the prompt matches the
@@ -231,6 +240,11 @@ export function workerBriefing({
     for (const finding of findings) lines.push(`- ${finding.id} [${finding.status}] ${finding.severity ?? 'severity?'} ${finding.title}`)
   }
   lines.push(...predecessorResidueLines(mission))
+  if (hasTowerSummary) {
+    lines.push('')
+    lines.push('Tower-authored context summary (a bounded summary written by the Tower for this worker — NOT an old transcript, not a forked or inherited session, and no hidden conversation was copied):')
+    lines.push(towerSummary)
+  }
   lines.push('')
   lines.push('Rules:')
   if (shape.fields.worktree) {
@@ -263,7 +277,7 @@ export function workerBriefing({
       ? '- Your final message is the full handoff: files changed, how you verified, what remains.'
       : '- Your final message is the full handoff: what you inspected, how you verified it, what remains.',
   )
-  if (instructions) {
+  if (instructions && !hasTowerSummary) {
     lines.push('')
     lines.push('Extra tower instructions:')
     lines.push(instructions)

@@ -1,14 +1,10 @@
 // tower_mission: mission lifecycle updates.
 import { recordCheckRun } from '../app/recording.js'
+import { assertCheckpointSingleForm } from '../app/checkpoints.js'
 import { TowerToolError } from '../domain/errors.js'
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { MissionInput } from '../domain/contracts/tool-inputs/index.js'
-import {
-  changedTokens,
-  fullMission,
-  missionBatchSummary,
-  missionUpdateSummary,
-} from '../domain/summary.js'
+import { changedTokens, fullMission, missionBatchSummary, missionUpdateSummary } from '../domain/summary.js'
 
 /**
  * #268: `task_start`/`task_stop` touch the task list, but the shared change
@@ -17,7 +13,7 @@ import {
  * @param {any} args
  * @returns {string[]}
  */
-const MISSION_CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request']
+const MISSION_CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request', 'checkpoint']
 function missionChanged(args) {
   const tokens = changedTokens(args)
   if (args.task_start === undefined && args.task_stop === undefined) return tokens
@@ -36,7 +32,7 @@ export function registerMissionTool(ctx, deps) {
   define(ctx, {
     name: 'tower_mission',
     description:
-      'Update one mission (id) or many (missions/ids shorthand). Status, note, blocker, tasks, scope edit/widen (full or {add,remove}), defer, accept; worker request records a pending widen request, tower resolveWiden approves/declines it atomically. Bulk atomic default true; merges only by tower_merge.',
+      'Update missions (id or missions/ids shorthand): status, note, blocker, tasks, scope edit/widen, defer, accept; worker request/resolveWiden; tower-only single form checkpoint records a bounded tip checkpoint. Bulk atomic default true; merges only by tower_merge.',
     parameters: MissionInput,
     aliases: {"id":["missionId"],"task_done":["taskDone"],"task_drop":["taskDrop"],"task_drop_reason":["taskDropReason"],"task_add":["taskAdd"],"clear_blockers":["clearBlockers"]},
     board: true,
@@ -72,6 +68,8 @@ export function registerMissionTool(ctx, deps) {
       // option continues; a profile without the channel is refused rather than
       // auto-accepted.
       let accept = undefined
+      // #264 Phase 1: checkpoint is a tower-only single-mission action, like fold_notes.
+      assertCheckpointSingleForm(args)
       if (args.fold_notes !== undefined && (args.missions !== undefined || args.ids !== undefined)) {
         throw new TowerToolError('invalid-argument', 'tower_mission fold_notes is only available on the single-mission form')
       }
@@ -170,6 +168,7 @@ export function registerMissionTool(ctx, deps) {
         pause_cause: args.pause_cause,
         authorization: args.authorization,
         fold_notes: args.fold_notes,
+        checkpoint: args.checkpoint,
         missions: args.missions,
         ids: args.ids,
         atomic: args.atomic,

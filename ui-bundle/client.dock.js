@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.2.2 — the composer dock surface (#11 + latest summary).
+// dsh-tower-ui 0.3.0 — the composer dock surface (#11 + latest summary).
 //
 // The chip is history-derived; the dock only reads the `useChat` legacy slice
 // and never polls or fetches Host state. Package-local chunk (#71).

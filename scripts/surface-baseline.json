@@ -4,7 +4,7 @@
   "build": {
     "date": "2026-12-18",
     "tools": 23,
-    "bytes": 50527,
+    "bytes": 54605,
     "mountedTools": 18
   },
   "surfaces": {
@@ -305,7 +305,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 31540,
+        "value": 35654,
         "decisions": [
           {
             "from": 17008,
@@ -520,6 +520,20 @@
             "date": "2026-12-18",
             "adr": "docs/adr/0013-durable-jobs-and-wakeups.md",
             "note": "#259 (ADR 0013): MergeInput advertises one optional boolean `async` with its description (default false returns the synchronous result; accepted:true returns a running handle and one tower-jobs inbox notice; survives turn interrupt; job-active on collision). The one advertised schema grows 296 bytes wherever tower_merge is mounted: profiles.tower.inputBytes becomes 31,540 (was 31,244). The tower_merge description also names async inside the 300-character budget, measured by profileBytes/build rather than inputBytes. No tool, config-key, section or component count moves, and the state schema stays v5 with optional jobs/jobSeq."
+          },
+          {
+            "from": 31540,
+            "to": 34898,
+            "date": "2026-12-18",
+            "adr": "docs/adr/0019-spawn-context-inheritance-and-checkpoints.md",
+            "note": "#264 Phase 1 (ADR 0019, budget decision under ADR 0004): tower_spawn advertises the optional context (fresh default, worker:<name>; tower rejected as Phase 2), environment (auto|reuse|recreate) and attemptId token descriptions, and tower_mission advertises the tower-only checkpoint input object while its description is shortened to stay inside the 300-character budget. The tower profile mounts both growing schemas, so profiles.tower.inputBytes becomes 34,898 (was 31,540, +3,358). The tool count stays 15 and no other advertised tower-profile input schema moves."
+          },
+          {
+            "from": 34898,
+            "to": 35654,
+            "date": "2026-12-18",
+            "adr": "docs/adr/0019-spawn-context-inheritance-and-checkpoints.md",
+            "note": "#264 Phase 2 (ADR 0019, budget decision under ADR 0004): tower_spawn now advertises context:\"tower\" as implemented (bounded Tower-authored summary supplied in instructions; never a transcript fork), documents the 8,000-character non-blank summary rule in the context and instructions descriptions, and notes that explicit environment is refused with tower. Only SPAWN_INPUT / tower_spawn is mounted by the tower profile, so profiles.tower.inputBytes becomes 35,654 (was 34,898, +756). The tool count stays 15 and no other advertised tower-profile input schema moves; fresh/worker:<name> behaviour is unchanged."
           }
         ]
       }
@@ -558,7 +572,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 24331,
+        "value": 25565,
         "decisions": [
           {
             "from": 8159,
@@ -735,6 +749,13 @@
             "date": "2026-12-18",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#260 (ADR 0013, budget decision under ADR 0004): VerifyInput and CompleteInput each advertise the optional boolean `async` with its description (+330 advertised schema bytes each; TestInput adds the same +330 wherever tower_test is mounted). The worker preset mounts tower_verify and tower_complete, so profiles.worker.inputBytes becomes 24,331 (was 23,671, +660). profiles.tower.inputBytes stays 31,540 because the tower preset mounts none of the three; the reviewer preset mounts only tower_verify and is recorded separately."
+          },
+          {
+            "from": 24331,
+            "to": 25565,
+            "date": "2026-12-18",
+            "adr": "docs/adr/0019-spawn-context-inheritance-and-checkpoints.md",
+            "note": "#264 Phase 1 (ADR 0019, budget decision under ADR 0004): tower_mission advertises the tower-only single-form checkpoint input object (note, max 500 chars; bounded 24 entries / 32,768 bytes per mission) while its description is shortened to stay inside the 300-character budget. The worker preset mounts tower_mission (not tower_spawn), so profiles.worker.inputBytes becomes 25,565 (was 24,331, +1,234). The tool count stays 7 and profiles.reviewer.inputBytes stays 11,892 because the reviewer preset mounts neither tool."
           }
         ]
       }
@@ -908,11 +929,11 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 36538
+        "bytes": 40616
       },
       "preset:worker": {
         "tools": 7,
-        "bytes": 26733
+        "bytes": 27931
       },
       "preset:reviewer": {
         "tools": 6,
@@ -920,11 +941,11 @@
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 23096
+        "bytes": 24294
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 23096
+        "bytes": 24294
       }
     },
     "decisions": [
@@ -1139,6 +1160,20 @@
         "from": 49466,
         "to": 50527,
         "note": "#260 (ADR 0013, budget decision under ADR 0004): tower_verify, tower_test and tower_complete advertise optional boolean `async` in their inputs and name it in their <=300-char descriptions (verify 285 -> 297 chars, +12 bytes; tower_test +64 description bytes; complete 295 -> 290 chars, -5 bytes). Each input schema grows by the same 330 advertised bytes. Ladder: preset:worker mounts tower_verify + tower_complete, 7 tools / 26,066 -> 26,733 B (+667 = 660 schema + 12 - 5); preset:reviewer mounts tower_verify, 6 tools / 13,606 -> 13,948 B (+342 = 330 + 12); preset:survey and preset:survey-sandbox mount tower_complete, 5 tools / 22,771 -> 23,096 B each (+325 = 330 - 5). host:mode-off 846 B, host:idle 2,842 B and host:active 15 tools / 36,538 B are unchanged: the default host ladder mounts none of these role-owned tools. The all-on build surface becomes 50,527 B (was 49,466; +1,061 = 990 schema + 12 - 5 + 64), build.date 2026-12-18. No tool, config-key, section or component count moves; the job ledger and state schema stay v5 with optional jobs/jobSeq."
+      },
+      {
+        "date": "2026-12-18",
+        "adr": "docs/adr/0019-spawn-context-inheritance-and-checkpoints.md",
+        "from": 50527,
+        "to": 53849,
+        "note": "#264 Phase 1 (ADR 0019, budget decision under ADR 0004): tower_spawn advertises optional context/environment/attemptId, and tower_mission advertises the tower-only checkpoint object while its description is shortened to stay inside the 300-character budget. The tower_spawn schema and description are mounted by host:active and the worker preset; tower_mission is mounted by host:active, preset:worker, preset:survey and preset:survey-sandbox. Ladder: host:active becomes 15 tools / 39,860 B (was 36,538), preset:worker 7 / 27,931 B (was 26,733), preset:survey and preset:survey-sandbox 5 / 24,294 B each (was 23,096). host:mode-off 1 / 846 B, host:idle 2 / 2,842 B and preset:reviewer 6 / 13,948 B do not mount either tool and are unchanged. The all-on build surface becomes 53,849 B (was 50,527), build.date 2026-12-18. No tool, config-key, section or component count moves; no new config key, error code or component row is added, and the state schema stays v5 with optional checkpoints/checkpointSeq and additive optional attempt/roster provenance."
+      },
+      {
+        "date": "2026-12-18",
+        "adr": "docs/adr/0019-spawn-context-inheritance-and-checkpoints.md",
+        "from": 53849,
+        "to": 54605,
+        "note": "#264 Phase 2 (ADR 0019, budget decision under ADR 0004): tower_spawn advertises context:\"tower\" as implemented (a bounded Tower-authored summary supplied in instructions, never an old transcript or fork), documents that summary's non-blank 8,000-character rule in the context and instructions descriptions, and refuses environment with tower; the advertised tower_spawn schema grows by 756 bytes. Ladder: host:active becomes 15 tools / 40,616 B (was 39,860); the tower profile inputBytes becomes 35,654 B (was 34,898). preset:worker 7 / 27,931 B, preset:reviewer 6 / 13,948 B, preset:survey and preset:survey-sandbox 5 / 24,294 B each, host:mode-off 1 / 846 B and host:idle 2 / 2,842 B do not mount tower_spawn and are unchanged. The all-on build surface becomes 54,605 B (was 53,849), build.date 2026-12-18. No tool, config-key, section or component count moves; no new config key, error code, dependency or component row is added, and the state schema stays v5 with additive optional summary provenance."
       }
     ]
   }

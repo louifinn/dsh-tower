@@ -286,10 +286,11 @@ async function cancelSpawnAtPhase(phase) {
       })
     } else if (phase === 'roster') {
       // observeActivity itself reads the roster to choose parents from
-      // tools/spawn.js:105; the handler's own phase-'roster' read is line 114.
+      // tools/spawn.js; the handler's own phase-'roster' read moved to
+      // dispatchSpawnInQueue in app/spawn-flow.js (#264) and is the frame here.
       // Identify that call by its stack, scoped to this fixture repository.
       patchPrototype('rosterView', (original) => async function (...callArgs) {
-        if (this.root === repo && new Error().stack.includes('tools/spawn.js:114')) abort()
+        if (this.root === repo && new Error().stack.includes('app/spawn-flow.js:47')) abort()
         return original.apply(this, callArgs)
       })
     } else if (phase === 'ownership') {

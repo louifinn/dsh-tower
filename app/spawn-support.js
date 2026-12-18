@@ -120,9 +120,9 @@ export function createSpawnPreflightRecorder({ missionId }) {
  * gets a disposable detached checkout at the recorded branch tip, so the
  * verdict is stamped with a commit instead of a live worktree HEAD.
  * @param {any} tower
- * @param {{ role: string, context: any, missionId: string, name: string, worktreeRoot?: string, includeDirtyBase?: boolean, instructions?: string }} input
+ * @param {{ role: string, context: any, missionId: string, name: string, worktreeRoot?: string, includeDirtyBase?: boolean, instructions?: string, towerSummary?: string | null }} input
  */
-export async function provisionSpawnPlacement(tower, { role, context, missionId, name, worktreeRoot, includeDirtyBase, instructions }) {
+export async function provisionSpawnPlacement(tower, { role, context, missionId, name, worktreeRoot, includeDirtyBase, instructions, towerSummary = null }) {
   // #149 W4: the role contract decides the placement; the shape supplies the
   // mission provisioning facts it does not own.
   const reviewCheckout = rolePlacement(role) === 'review-checkout'
@@ -146,6 +146,7 @@ export async function provisionSpawnPlacement(tower, { role, context, missionId,
     worktree,
     review,
     instructions,
+    towerSummary,
   })
   // #237 R3 P1: `created` answers "did this spawn make what it reports as its cwd"
   // — for a reviewer, the detached review checkout, not the borrowed branch
@@ -201,7 +202,7 @@ export function refusalFromSignal(signal) {
  * @param {any} exec
  * @param {any} deadlineSignal
  */
-function activationSignalFor(exec, deadlineSignal) {
+export function activationSignalFor(exec, deadlineSignal) {
   const caller = exec?.signal
   if (!caller) return deadlineSignal
   if (typeof caller.addEventListener !== 'function') return caller
@@ -229,7 +230,7 @@ async function disposeReviewCheckout(tower, review, { name, missionId }) {
  * @param {any} tower
  * @param {{
  *   name: string, missionId: string, context: any, role: string, args: any,
- *   model: any, shape: any, signal: any,
+ *   model: any, shape: any, signal: any, towerSummary?: string | null,
  *   assertLive: (phase: string) => void, reach: (phase: string) => void,
  *   buildAgentOptions: (model: any) => Record<string, unknown>,
  *   isSpawnAdmission: (admission: any) => boolean,
@@ -250,6 +251,7 @@ export async function provisionRefusalSafe(tower, input) {
       worktreeRoot: args.worktreeRoot,
       includeDirtyBase: args.includeDirtyBase,
       instructions: args.instructions,
+      towerSummary: input.towerSummary ?? null,
     })
     const agentOptions = input.buildAgentOptions(model)
     reach('discovery')
@@ -414,6 +416,9 @@ function describeUnrecordedChild(refusal, attempt, agentId) {
  *   markStarted?: (agent: { name: string, agentId: string }) => void,
  *   recordSpawnSuccess: (root: string, maxLiveWorkers: any) => void,
  *   recordSpawnThrottle: (root: string, maxLiveWorkers: any) => void,
+ *   attemptFields?: { requestId?: string | null, context?: string | null, environment?: string | null, checkpointId?: string | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, summarySource?: string | null, summaryChars?: number | null },
+ *   worktreeOverride?: any,
+ *   onAbort?: (facts: { agentId: string | null, entry: any, attempt: any }) => Promise<any> | any,
  * }} input
  */
 export async function activateAndRecordSpawn(input) {
@@ -422,7 +427,9 @@ export async function activateAndRecordSpawn(input) {
     mission, role, config, agentOptions, takeover, worktree, sandbox,
     provisioning, created, reach, assertLive, signal, placement,
     markStarted, recordSpawnSuccess, recordSpawnThrottle,
+    attemptFields = null, worktreeOverride = null, onAbort = null,
   } = input
+  let completed = false
   const maxLiveWorkers = config.spawn.maxLiveWorkers
   const maxDepth = config.spawn.maxDepth ?? 1
   let activation = null
@@ -445,6 +452,7 @@ export async function activateAndRecordSpawn(input) {
       missionId: mission.id,
       rosterName: name,
       lastEvent: 'activation requested',
+      ...(attemptFields ?? {}),
     })
     reserved = await tower.reserveRoster({
       missionId: mission.id,
@@ -455,6 +463,7 @@ export async function activateAndRecordSpawn(input) {
       branch,
       reviewCommit: review?.commit,
       reviewCheckout: review?.path,
+      ...(worktreeOverride ? { worktree: worktreeOverride } : {}),
     })
     assertLive('activate')
     // Flat on DSH 0.2.2-rc.3, nested on rc.1/rc.2; the adapter selects the shape.
@@ -483,8 +492,12 @@ export async function activateAndRecordSpawn(input) {
       reviewCommit: review?.commit,
       reviewCheckout: review?.path,
       takeover,
+      ...(worktreeOverride ? { worktree: worktreeOverride, baseCommit: worktreeOverride.baseCommit } : {}),
+      ...(attempt ? { attemptId: attempt.attemptId } : {}),
+      ...(attemptFields ?? {}),
     })
     recordSpawnSuccess(tower.root, maxLiveWorkers)
+    completed = true
   } catch (error) {
     if (classifyError(error).retryable === true) {
       recordSpawnThrottle(tower.root, maxLiveWorkers)
@@ -600,6 +613,10 @@ export async function activateAndRecordSpawn(input) {
     // A failed review spawn must not leak its detached evidence checkout.
     await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
     throw error
+  } finally {
+    if (!completed && typeof onAbort === 'function') {
+      await Promise.resolve(onAbort({ agentId, entry, attempt })).catch(() => {})
+    }
   }
   const recordOutcome = (state, detail) => {
     const cause = deathCauseForOutcome({ state, detail })
@@ -619,6 +636,8 @@ export async function activateAndRecordSpawn(input) {
       })
   }
 
+  const summarySource = attempt?.summarySource ?? attemptFields?.summarySource ?? null
+  const summaryChars = summarySource ? (attempt?.summaryChars ?? attemptFields?.summaryChars ?? null) : null
   const report = {
     name,
     agentId,
@@ -637,6 +656,18 @@ export async function activateAndRecordSpawn(input) {
     briefingChars: briefing.length,
     takeover,
     rosterEntry: entry,
+    attemptId: attempt?.attemptId ?? null,
+    environment: attempt?.environment ?? attemptFields?.environment ?? null,
+    context: attempt?.context ?? attemptFields?.context ?? null,
+    // #264 Phase 2: only a bounded-summary start carries summary provenance;
+    // fresh and worker-context reports keep their historical fields unchanged.
+    ...(summarySource ? { summarySource, summaryChars } : {}),
+    checkpointId: attempt?.checkpointId ?? attemptFields?.checkpointId ?? null,
+    requestId: attempt?.requestId ?? attemptFields?.requestId ?? null,
+    resumeOf: attempt?.resumeOf ?? attemptFields?.resumeOf ?? null,
+    priorCause: attempt?.priorCause ?? attemptFields?.priorCause ?? null,
+    priorResumable: attempt?.priorResumable ?? attemptFields?.priorResumable ?? null,
+    previousOutcome: entry?.previousOutcome ?? null,
   }
 
   return { report, activation, recordOutcome }
@@ -656,9 +687,9 @@ export function buildAgentOptions(model) {
 }
 
 /**
- * @param {{ role: string, towerRoot: string, context: any, worktree: any, review?: any, instructions: string | undefined }} input
+ * @param {{ role: string, towerRoot: string, context: any, worktree: any, review?: any, instructions: string | undefined, towerSummary?: string | null }} input
  */
-export function buildSpawnBriefing({ role, towerRoot, context, worktree, review = null, instructions }) {
+export function buildSpawnBriefing({ role, towerRoot, context, worktree, review = null, instructions, towerSummary = null }) {
   // Only a shape that owns a worktree gets the git checkout projection; a survey
   // reads the shared checkout and must not see a worktree record it does not own.
   const shape = shapeFor(context.mission.kind)
@@ -673,6 +704,7 @@ export function buildSpawnBriefing({ role, towerRoot, context, worktree, review 
     worktree: worktree ?? null,
     review,
     instructions,
+    towerSummary,
     reviews: context.reviews,
     findings: context.findings,
     completionReport: context.completionReport,

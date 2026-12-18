@@ -204,6 +204,17 @@ export function recordSpawnEntry({ roster, missions = [], mission, input, spawnT
     ...(evidence.reviewCommit ? { reviewCommit: evidence.reviewCommit } : {}),
     ...(evidence.reviewCheckout ? { reviewCheckout: evidence.reviewCheckout } : {}),
     ...reservationToken(input),
+    // #264 Phase 1 provenance: additive optional fields, present only when the
+    // caller recorded the branch taken (fresh/reused/recreated) and its source.
+    ...(typeof input.environment === 'string' && input.environment.length > 0 ? { environment: input.environment } : {}),
+    ...(typeof input.context === 'string' && input.context.length > 0 ? { context: input.context } : {}),
+    // #264 Phase 2: bounded Tower-authored summary provenance (source and
+    // character length only; the summary text itself is never stored here).
+    ...(typeof input.summarySource === 'string' && input.summarySource.length > 0 ? { summarySource: input.summarySource } : {}),
+    ...(Number.isInteger(input.summaryChars) ? { summaryChars: input.summaryChars } : {}),
+    ...(typeof input.checkpointId === 'string' && input.checkpointId.length > 0 ? { checkpointId: input.checkpointId } : {}),
+    ...(typeof input.resumeOf === 'string' && input.resumeOf.length > 0 ? { resumeOf: input.resumeOf } : {}),
+    ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { lastAttemptId: input.attemptId } : {}),
     spawnTip,
     state: ROSTER_STATE.active,
     spawnedAt: now,
@@ -226,7 +237,8 @@ export function recordSpawnEntry({ roster, missions = [], mission, input, spawnT
       // #210: the overwritten outcome is the only record of why the dead agent
       // stopped, so preserve it (and keep failureReason untouched) before the
       // replacement stamps "replaced by ...".
-      old.previousOutcome = old.outcome ?? null
+      old.previousOutcome =
+        typeof old.outcome === 'string' ? old.outcome : typeof old.failureReason === 'string' ? old.failureReason : null
       setRosterState(old, ROSTER_STATE.retired, 'recordSpawnEntry (retire previous worker)')
       old.outcome = `replaced by ${input.name}${input.takeover ? ' (takeover)' : ''}`
       old.outcomeAt = now

@@ -158,6 +158,19 @@ export function roleSpawnDiscovery(role, shape) {
 }
 
 /**
+ * #264 Phase 1: only a worker on a shape that owns a private branch worktree
+ * (build-shaped: build or artifact) may use `context:"worker:<name>"`. Keeping
+ * the role+shape decision here keeps generic layers free of role/shape literal
+ * combinations (shape audit rule role-shape-conflation).
+ * @param {unknown} role
+ * @param {{ fields?: { worktree?: boolean }, provisioning?: string, spawn?: { provisioning?: string } } | null | undefined} shape
+ */
+export function roleSupportsWorkerContext(role, shape) {
+  const spec = roleContract(role)
+  return spec === ROLE_CONTRACT[ROLE.worker] && shape?.fields?.worktree === true && shape?.provisioning === 'branch-worktree'
+}
+
+/**
  * Resolve the role-controlled spawn facts: preset, model route, placement and
  * briefing. The shape supplies `canMerge`/`worktree`/`spawn.model`; the role
  * decides how they are used.

@@ -4,6 +4,203 @@
 
 ## 未发布（Unreleased）
 
+## 2.14.0（2026-12-19）
+
+### 新增
+
+- **工作上下文恢复、检查点与幂等尝试（#264 阶段一，ADR 0019）**：`tower_spawn` 新增三个可选增量输入，
+  全部省略时保持原有的 `fresh` 冷启动与结果字节不变。`context:"worker:<roster-name>"` 只接受同一
+  mission、分支 worktree 的 build 形状（build/artifact）mission 上一个**已停止**的 Tower 属主
+  worker 行；reviewer、survey、其它角色/形状、跨 mission、运行中/active/保留、`retired`/被取代及
+  未知目标在任何写入前被拒绝（`invalid-argument`/`invalid-transition`），被取代的旧子代理绝不被唤醒，
+  应改用该 mission 当前属主 worker 行或 `fresh`。`environment:"auto" | "reuse" | "recreate"`
+  （默认 `auto`）只能与 `worker:<name>` 同用，与 `fresh`/`tower` 同用或显式指定时以
+  `invalid-argument` 拒绝且不写入。`auto` 仅在复用谓词证明已记录环境仍有效时原地恢复：目标行为该
+  mission 已停止的 worker、目录是仍是本仓库注册 worktree 的真实目录、所有权/真实路径与分支匹配且未
+  detached、roster 的 `cwd`/`branch` 与 mission 一致、目录观察权威地报告子代理未运行、没有仍打开的旧
+  attempt，且 HEAD 是完整提交并自前一 attempt 记录末端（`lastTip ?? startTip`）下降；脏文件与未跟踪
+  文件允许并原地保留。原地恢复通过恰好一次受保护的 `sendMessage(exec.agent, target.agentId,
+  [briefing], {signal})`（与 `tower_send(wake:true)` 相同的已安装消息驱动路径）完成，保留原
+  roster 行/`agentId`，记录新的 attempt/turn/generation，并把先前结果保存为 `previousOutcome` 等
+  字段；它在投递时返回（`resumed:true`、`environment:"reused"`，`wait:true` 报告
+  `waitUnsupported:true`），后续由完成/看门狗、中断或死亡写入者关闭新 attempt。`sendMessage` 未投递
+  时该行保持 `failed`（绝不 active），新 attempt 以分类后的原因、`resumable` 与 `remedy` 关闭，调用者
+  需用**新**令牌再发起一次显式调用。环境缺失、失效、属于他人或无法验证时绝不唤醒旧子代理：`auto`
+  与显式 `recreate` 会选择最新检查点中 `tip` 为可取回完整提交且是前一 attempt 记录末端祖先（或相等）
+  的检查点，将旧行退休（保留 `previousOutcome`），在**新的**分支/worktree（`<branch>-r2`、`-r3`…，
+  绝不覆盖或接管旧 checkout/分支）上于该检查点末端启动全新 worker，并附上有界（≤6000 字符）检查点
+  简报：检查点 id/序号/末端、任务快照计数、最多 20 条未完成任务、上次 worker 报告/残差摘录（≤1200
+  字符）与 `git diff --stat`（≤1200 字符），明确说明未复制任何 transcript 且新 checkout 不含旧
+  checkout 的未提交改动；没有有效检查点时以 `no-valid-checkpoint`（`resumable:false`）拒绝并给出记录
+  检查点或改用 `context:"fresh"` 的补救，绝不静默回退。显式 `reuse` 在环境无效时拒绝，不回退且不
+  写入。检查点持久化在 schema **v5** 的可选 `mission.checkpoints`，每项
+  `{id, seq, at, tip, tasks, note, source, attemptId?, rosterName?}`：`id` 为单调且不复用的
+  `ckpt-<missionId>-<seq>`，`source` 为 `explicit` 或 `task_done`。塔属主通过新增的仅塔可用的单
+  mission 形式 `tower_mission({id, checkpoint:{note?}})` 显式记录当前分支末端与任务快照（worker/
+  reviewer 得到 `not-authorized`，批量形式拒绝，无有效分支/提交末端时干净拒绝）；`task_done`（单个
+  及原子批量形式）自动在同一状态修订中记录检查点，备注为 `task done: <text>`，没有有效分支/提交末端时
+  任务仍完成、不写入伪造 sha，并追加一条 `checkpoint skipped after task_done: …` 活动行。每个 mission
+  最多保留 **24** 条 / **32,768 个 UTF-8 字节**，超出时先裁最旧条目；每个任务快照最多 **40** 条任务，
+  文本裁剪到 **160** 字符，备注 ≤**500** 字符；`mission.checkpointSeq` 记录最后分配的序号。
+  检查点来源只指向 mission 的 **worker** attempt/roster 行（当前 worker 属主，否则最新非退休 worker
+  行），reviewer attempt 即使更新也绝不会被选中；无 worker attempt 时省略来源且不移动 `lastTip`。
+  `lastTip` 只在检查点末端自该 attempt 已记录末端下降时，通过状态锁内的比较并交换推进；迟到的较旧
+  检查点仍会被追加，但绝不回退 `lastTip`，有效候选选择也优先采用最前进的有效祖先末端，而不是序号
+  更高但较旧的末端。survey 不携带检查点。`tower_inspect` 在单 mission 的 `status` 详情以
+  `detail.mission.checkpoints` 与 `detail.checkpoints`（有界、最旧在前）显示检查点，不增加 dashboard
+  行体积；attempt 投影包含 `requestId`、`environment`、`context`、`checkpointId`、`resumeOf`、
+  `priorCause`、`priorResumable`、`startTip`、`lastTip` 与 `tip`，按 agent 的 roster/status 行
+  暴露 `environment`、`context`、`checkpointId`、`resumeOf`、`lastAttemptId` 与先前结果字段。
+  `attemptId` 是可选调用方幂等令牌：1–120 个字符，取自 `[A-Za-z0-9._:-]` 且以字母数字开头；存于
+  attempt 的 `requestId`（区别于 Tower 生成的 `attempt-<uuid>` `attemptId`）。第一次持久 attempt
+  写入在状态锁内原子消费该令牌，同一令牌跨所有 mission/roster 名称至多启动/激活一个 worker；重试
+  同一令牌（或把它用于不同 mission/目标）以确定的 `invalid-transition`
+  （`details.reason:"duplicate-attempt-token"`、`details.existing`、`details.attemptId`，以及
+  `details.mismatch` 或补救说明）拒绝，绝不进行第二次激活或 `sendMessage`。已消费令牌同时镜像到
+  schema v5 可选的持久根索引 `state.attemptTokens`
+  （`{requestId, attemptId, missionId, rosterName, environment, context, agentId, state}`）；普通
+  `state.attempts` 台账仍只保留最新 500 条已结束记录，但该索引**刻意永不裁剪**，所以所属 attempt
+  行被裁掉后旧令牌仍会被确定性拒绝。在第一次 attempt 写入之前就被拒绝的调用（校验错误、写入前的
+  环境/停止状态拒绝）不消费任何令牌。该能力的证据为本仓库真实临时 Git 仓库与假 Host 目录/激活/
+  `sendMessage` 服务的单元与集成测试（`tests/spawn-context.test.mjs` 及 `tests/briefing.test.mjs`
+  的新增用例）；本次发布没有在真实已安装宿主上执行恢复/重建探测。已安装 DSH `0.3.0-rc.4` 的静态
+  核对（M302）表明原生托管 API 没有 fork/resume/source/seed 参数，因此 Tower 只承诺上述消息驱动的
+  命名已停止子代理原地恢复与检查点引导的新建，不声称克隆或继承原 transcript。(#264)
+- **有界 Tower 编写摘要 `context:"tower"`（#264 阶段二，ADR 0019）**：`tower_spawn` 新增
+  `context:"tower"`，启动一个**新** worker，并从既有 `instructions` 输入取得唯一且有界的
+  Tower 编写摘要；没有第二个摘要字段，也不调用任何 transcript/fork API。此时 `instructions` 为
+  必填、非空白，且最多 **8,000 个 Unicode 字符**（按码点计，`summaryChars` 报告同一计数）；缺失、
+  非字符串、仅空白或超长在任何预检、预留、attempt 或写入之前以 `invalid-argument` 拒绝，携带
+  `details.reason:"tower-summary-missing"|"tower-summary-invalid"|"tower-summary-blank"|
+  "tower-summary-too-long"`、`field:"instructions"`、`length` 与 `max:8000` 并附 `nextAction`。
+  reviewer/survey 角色与形状、`op:"takeover"` 及显式 `environment` 同样在写入前拒绝，被拒调用不改变
+  状态修订、roster 行、attempt、属主 generation 或子代理激活。有效调用只走普通 fresh 冷启动路径：
+  配置新 checkout，并以 `worker` preset 调用一次 `subagents.startActivation`，带着通常的 worker 协议；
+  绝不调用 `sendMessage`/唤醒，不恢复、复用或附着旧子代理，也不读取 Tower 或 worker 的会话日志。简报
+  保留仓库、mission、worktree 与规则段，新增一个专用 **Tower-authored context summary** 段，其标题
+  说明这是 Tower 编写的有界摘要、**不是旧 transcript**、也不是 fork 或继承的会话；摘要正文即
+  `instructions` 原文，且不会作为 `Extra tower instructions` 重复出现（该块只留给 `fresh` 与
+  `worker:<name>`）。摘要中省略的决定不会到达 worker。spawn 结果、roster 行与 attempt 记录
+  `context:"tower"`、`environment:"fresh"`、`summarySource:"tower"` 与 `summaryChars:<N>`，持久
+  attempt 令牌行与 spawn 活动行也携带相同来源与长度；摘要正文本身绝不写入状态。`attemptId` 适用同一
+  幂等规则：重复令牌不再激活。状态 schema 仍为 v5，`summarySource`/`summaryChars` 是经过状态语义
+  校验的可选增量 attempt/roster/token 来源字段（`summarySource:"tower"` 仅可配 `context:"tower"`，
+  `summaryChars` 为 1–8,000 的整数）。证据为真实注册工具/真实临时仓库与假 Host 的离线单元及集成
+  测试（`tests/spawn-context.test.mjs`、`tests/briefing.test.mjs`），没有实机调用记录。(#264)
+- **只读 `towerUi` 会话投影与 Gateway Remote（#269，ADR 0022，M306）**：Host 入口在 `apply`
+  的 effect 内提供只读 Cordis 服务 `towerUi`；它是投影而非工具，不注册任何工具、提示词、事件、配置键、
+  错误码、状态字段或活动记录。已安装 DSH `0.3.0-rc.4` 的 Typert Gateway 通过通用 SRC 路径发现它：
+  服务实例冻结 `typertRemote` `{service, serviceKey:"towerUi", namespace:"towerUi"}`，类原型携带冻结
+  的 `"@deepseek-ai/dsh-typert-protocol/remote-methods"` 描述符，两个方法 `snapshot` 与
+  `taskDetail` 各自声明冻结的 `resources` reader 映射 `{towerUi: <返回空列表的冻结函数>}`；Gateway
+  把空 reader 列表视为无效资源，在任何 `remoteAccess` 策略判定之前以 `remote-access/denied` 原因
+  `resource-invalid` 拒绝非属主 Peer，属主 Peer 跳过资源解析而被允许（若完全不声明 reader 会回退到
+  全局资源并由策略决定，因此必须声明 reader 才能保证仅属主）。客户端通过仅属主的 `/api` 通道调用
+  `towerUi/snapshot` 与 `towerUi/taskDetail`，收到 Gateway 信封 `{ok:true, value}` 或
+  `{ok:false, error}`；`signal` 是 Gateway 注入的最后一个 Host 参数，从不是线上字段。`snapshot` 以
+  `limit`（默认 **40**，接受 1–100，越界/类型错误以 `invalid-argument` 拒绝）分页返回
+  `{active:true, available:true, revision, totals:{missions,done,open,inProgress,executing}, missions:
+  [{id,title,kind,status,execution,owner,tasks:{total,done,open,dropped,inProgress},updatedAt}],
+  nextCursor, cursorReset?}`：任务行按 `updatedAt` 降序、`id` 升序的稳定顺序；`totals` 始终是工作区
+  全量（不限于当前页），`inProgress` 从 `open` 中单列且不计入 `open`；`nextCursor` 是绑定会话与
+  仓库状态文件的不透明游标，跨会话/跨仓库复用或格式错误以 `invalid-argument` 拒绝，同一修订继续分页
+  无缺口/重复，若期间状态修订改变则以新修订第一页加 `cursorReset:true` 响应。`taskDetail`
+  （`{sessionId, missionId, taskIndex?}`）只查实时 `state.missions`，按需展开 mission（`scope` 与
+  `blockers` 各最多 **20** 条、带总数与 `truncated`；任务最多 **200** 行并带 `tasksTruncated`，按原始
+  0 起 `index`）或单个任务；所有投影字符串按 Unicode 码点裁剪到最多 **500** 字符并以 `…` 结尾、
+  绝不拆开代理对。返回字段只包含上述真实契约：当前状态模型没有逐任务时间戳、证据、检查或 blocker
+  原因字段，因此投影绝不编造 `evidence`/`checks`/`testRuns`/`notes`/`reviews` 等字段；归档与历史
+  从不读取，未知/归档 mission 返回 `mission:null`。会话门通过惰性 `ctx.get('agents')?.get(sessionId)`
+  与 Tower 模式检查决定可用性：模式关闭或会话不可用时返回 `active:false, available:false` 及
+  `reason:"mode-off"|"session-unavailable"`，且不读取状态；缺少状态文件时如实返回空投影（修订 0），
+  从不创建目录、状态或锁；损坏或撕裂的状态读取显式失败并丢弃缓存条目。缓存是以状态文件路径为键、
+  最多 **16** 个文件的有界 LRU，命中要求 stat 签名一致，未命中在读取前后各取一次签名，只有两次一致
+  才缓存；缓存文档深度冻结，每次响应都是新的纯 JSON 安全对象（缺失可选值为 `null`）。调用感知
+  `signal`，已中止或中途中止以 `cancelled` 拒绝；`dispose()` 取消生命周期、清空缓存并让在途/后续
+  调用以 `cancelled` 拒绝；HMR/卸载撤回 Cordis 提供并释放服务，没有 `ctx.provide` 的 Host 静默跳过，
+  只有既有冲突提供才告警跳过，均不影响插件应用与 Tower 工具。类型声明见 `types/index.d.ts` 的
+  `TowerUi*`。证据为经真实投影域与假 Gateway/Host 驱动的离线测试
+  （`tests/tower-ui-projection.test.mjs`、`tests/tower-ui-service.test.mjs`）。发布负责人另外在真实
+  已安装的 Desktop DSH `0.3.0-rc.4` 上以 HMR 加载合并候选 `8bcbf3e` 后，在 Web 外壳的原生会话
+  面板中打开了 Tower 区段并展开 M307 详情，确认只读 Gateway 通道驱动了区段显示（见 COMPATIBILITY）。(#269)
+- **原生会话面板内的 Tower 区段与独立 UI bundle 0.3.0（#269，ADR 0022，M307）**：可选且私有的独立
+  Client bundle `dsh-tower-ui` 由 **0.2.2** 升至 **0.3.0**，在原生 0.3.0 会话面板卡片**内部**新增
+  Tower 区段，而不是替换、克隆或 fork 原生卡片。它只向 `conversation.session.panel.section`
+  （list/session）注册一个 `id:"tower"`、`order:150`、`locale:"tower-ui"` 的条目，以及向带键
+  `conversation.session.panel.section.actions`（key `tower`）注册尾部进度内容；不注册
+  `conversation.chat.aside`、Environment 行、活动行或除既有表面外的 toolview。可见性以 Host 探针为
+  准：每个挂载区段与 actions 共享按 `sessionId` 的控制器，首次有界 `towerUi/snapshot` 请求即模式检查，
+  模式关闭或会话不可用时两个组件都返回 `null`、清空正文、取消计时器并不再请求，原生面板保持纯原生
+  状态与布局；同一面板保持打开期间切换模式只会在区段重新挂载（重新打开面板或刷新页面）时被察觉。
+  原生面板头部是唯一的全局折叠控制：区段沿用原生 `DisclosureRow` 一行一个 mission/任务，带有原生
+  键盘 Enter/Space 与 `aria-expanded`，不添加第二个标题卡、标题壳或切换按钮；已安装原生语义在折叠
+  时隐藏已挂载正文且使其不可聚焦。数据路径仅只读调用
+  `connection.rpc.call('/api', 'towerUi/snapshot', {args:{request}}, signal)` 与 `towerUi/taskDetail`，
+  并惰性解析 `ctx.get('connection')`；新区块没有状态/活动/锁写入、工具调用、`localStorage`/
+  `sessionStorage`/cookie、`fetch`、WebSocket 或额外 DOM 写入（整个 bundle 唯一的 DOM 写入仍是既有的
+  受保护 style 标签注入）。加载、空（有活动快照但无 mission，头部仍显全量 totals）、错误（本地化
+  错误加重试，绝不渲染原始 Host/RPC 错误文本、代码或路径）、不可用与陈旧状态均有本地化呈现：陈旧
+  只在已有较早实时投影数据时一次刷新失败发生，保留旧行并明确标注已过时，下一次成功刷新即清除，
+  绝不把陈旧数据称为实时；没有实现历史推导的回退快照。轮询是单飞递归 `setTimeout`，间隔 **1,500
+  ms**，只有当前一次 snapshot 完成后才安排下一次；每个挂载生命周期一个 `AbortController`，卸载时
+  中止、清计时器并忽略迟到结算。分页使用 `limit:40` 与 `nextCursor` 本地化“加载更多”按钮，按 mission
+  id 去重；`cursorReset:true` 或修订改变时用新修订第一页替换列表并清理消失节点的展开状态。mission
+  与任务详情仅在首次展开时按需加载并按修订缓存，只显示投影真实字段（含诚实的“未记录备注”文案）。
+  展开状态只存在于控制器内存（按 mission id 与 `(missionId, taskIndex)`），不写入任何浏览器存储；
+  折叠 mission 保留任务展开与详情缓存，同修订实时更新保留缓存，新修订清除详情缓存只为仍展开的节点
+  重新取数，新出现节点从折叠开始，页面刷新全部重置。可见文本、按钮与 aria-label 全部来自
+  `tower-ui` 的 EN/ZH 词典（目录 **211** 个键对，`client.locales.js` 258 行，en/zh 键集一致）。
+  bundle 文件列表从 9 个 chunk 增至 **10** 个，新增 `ui-bundle/client.section.js`（377 行）；在属主
+  批准的 2026-12-18 #269 修订（ADR 0011 同日修正案）下逻辑行数上限从 2,600 升至 **3,300**，实测逻辑
+  总计 **3,073** 行，每个 `.js` 文件（含 `client.locales.js`）仍 ≤**400** 行，1,782 行下限、locale
+  数据守卫（133–260 键对、值 ≤240 字符、无可执行结构）与独立 bundle 均不变；#276（合并进主 bundle）
+  仍搁置且未启用。没有新增配置键或功能开关，区段由该会话的 Tower 模式开启决定。证据为经伪造模块
+  加载器、有状态假 hooks、假计时器、假原语与录制连接驱动的离线渲染测试（`tests/ui-bundle.test.mjs`
+  新增用例及预算负向变异证明）。发布负责人另外从合并候选 `8bcbf3e` 打包安装并在已安装的 Desktop
+  DSH `0.3.0-rc.4` 真实 Web 外壳中检查了原生面板区段显示与 mission 展开（见 COMPATIBILITY）；
+  像素级几何验收、折叠/键盘、分页与任务详情的实机交互仍未逐项演练。(#269)
+
+### 变更
+
+- **契约表面、schema 与生成参考（#264、#269）**：`tower_spawn` 输入新增可选 `context`、`environment`
+  与 `attemptId` 并更新描述；`tower_mission` 新增仅塔可用的单 mission 形式 `checkpoint:{note?}`。
+  注册工具数仍为 **23**（默认挂载 **18**），配置面仍为 **67 个键 / 19 个 section**，可见组件仍为
+  **13**，进程内事件仍为 **26**，blocker 注册表仍为 **40** 个 code，错误码注册表仍为 **47** 个
+  （其中 43 个带 next action），状态 schema 仍为 **v5**：不新增工具、配置键、组件、section、事件或
+  错误码。新增状态字段均为可选增量：mission 的 `checkpoints`/`checkpointSeq`；attempt 的
+  `requestId`、`environment`、`context`、`summarySource`、`summaryChars`、`resumeOf`、
+  `priorCause`、`priorResumable`、`startTip`、`lastTip`；roster 行的
+  `environment`、`context`、`lastAttemptId`、`resumeOf`、`checkpointId`、`previousOutcome` 等来源与
+  先前结果字段；以及根 `attemptTokens` 索引。旧状态文档无需迁移并按原样加载。`types/index.d.ts`
+  与生成的 tools/types/shapes 等参考同步重新生成；profile 输入 schema 字节变化已记录在
+  `scripts/surface-baseline.json` 的日期决策、`docs/reference/surface-budget.md`、生成的 tools 参考
+  以及同步的 `README.md`/`README.en.md` 中并重钉基线：默认宿主准入表面 `host:active` 现为
+  **40,616 B / 15 tools**，全开构建表面 **54,605 B / 23 tools**，`preset:worker` **27,931 B / 7**，
+  `preset:survey` 与 `preset:survey-sandbox` 各 **24,294 B / 5**，`preset:reviewer` 保持
+  **13,948 B / 6**。`scripts/pack-manifest.txt` 纳入新增的运行时与文档文件；独立 UI bundle 版本为
+  **0.3.0**、十个 chunk。 (#264, #269)
+- **ADR 与运维文档实现记录（#264、#269）**：ADR 0019 记录阶段一与阶段二在已安装 DSH `0.3.0-rc.4`
+  上的静态实现证据（原生托管 API 无 fork/resume 原语；Tower 采用消息驱动的命名已停止子代理恢复与
+  检查点引导的新建，绝不声称原生 transcript 克隆）；ADR 0011 增加 2026-12-18 #269 属主批准的
+  3,300 行上限与单新增 chunk 修正案及实测表格；ADR 0022 记录原生扩展点、头部折叠、只读数据路径、
+  生命周期与未实机验证范围；`docs/operations/runbook.md` 新增“从检查点恢复或重建已停止 worker”操作
+  段；`docs/reference/tools.md` 及中文参考同步新增 `towerUi`、`tower_spawn` 上下文与 `tower_mission`
+  检查点契约。 (#264, #269)
+
+### 修复
+
+- **取消记录回归测试的接缝随 #264 重构更新（仅测试）**：`tests/cancel-record.test.mjs` 中
+  `#285` 的 `phase:"roster"` 注入原先按调用栈文本 `tools/spawn.js:114` 识别处理器自己的 roster
+  读取；#264 把该读取移入 `app/spawn-flow.js` 的 `dispatchSpawnInQueue` 后该行号指向退避检查，
+  注入不再触发，真实取消因而未被断言。发布准备只把这一测试接缝的调用栈谓词改为
+  `app/spawn-flow.js:47`（不改任何生产代码与断言）；该文件单独重跑 23 项全部通过，证明生产取消
+  记录行为未回归。 (#264)
+- **`towerUi` 类型注释与实现对齐（N391.1）**：`types/index.d.ts` 中 `TowerUiService` 的文档注释此前
+  写成“owner-only, no resources are declared for non-owner peers”，与实际交付机制不符。现已改为
+  真实机制：两个远程方法声明冻结的 `resources` reader 映射，其 reader 刻意返回空列表，Gateway 据此
+  在任何 `remoteAccess` 策略之前以 `remote-access/denied` 原因 `resource-invalid` 拒绝非属主；
+  属主 Peer 跳过资源解析而被允许。仅文档注释变更，类型表面与运行时行为不变。 (#269)
+
 ## 2.13.0（2026-12-18）
 
 ### 新增

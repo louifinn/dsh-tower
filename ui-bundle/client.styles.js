@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.2.2 — the inline body styles plus the injected control CSS.
+// dsh-tower-ui 0.3.0 — the inline body styles plus the injected control CSS.
 //
 // Theme references are restricted to `--dsw-alias-*` tokens plus the native
 // surface/focus tokens the host itself uses. Chunk (#71).
@@ -201,6 +201,26 @@ window.__ModuleLoader__.load({
       // its mask; the strip toast alone would paint beneath the dialog.
       dialogNote: { margin: '8px 0 0', color: 'var(--dsw-alias-label-secondary)' },
       dialogNoteError: { margin: '8px 0 0', color: 'var(--dsw-alias-state-error-primary)' },
+      // #269: the native session-panel Tower section. Rows are the primitives
+      // DisclosureRow; these inline tokens only lay out status text and the
+      // bounded mission/task detail hierarchy, never a second card shell.
+      section: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, padding: '2px 0' },
+      sectionActions: { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0, color: 'var(--dsw-alias-label-tertiary)', font: 'inherit', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' },
+      sectionStatus: { padding: '4px 6px', color: 'var(--dsw-alias-label-tertiary)', font: 'inherit', overflowWrap: 'anywhere' },
+      sectionStale: { color: 'var(--dsw-alias-state-warn-label)' },
+      sectionError: { color: 'var(--dsw-alias-state-error-primary)' },
+      sectionButtonRow: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '4px 6px' },
+      sectionSummaryBusy: { color: 'var(--dsw-alias-state-business-primary)' },
+      sectionDetail: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0, padding: '4px 6px 8px 22px', font: 'inherit' },
+      sectionDetailRow: { display: 'flex', alignItems: 'baseline', gap: '8px', minWidth: 0 },
+      sectionDetailLabel: { flex: 'none', minWidth: '64px', color: 'var(--dsw-alias-label-caption)' },
+      sectionDetailValue: { minWidth: 0, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+      sectionDetailList: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 },
+      sectionDetailItem: { minWidth: 0, color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+      sectionDetailHint: { color: 'var(--dsw-alias-label-tertiary)', font: 'inherit' },
+      sectionTasks: { display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: '2px', paddingTop: '2px', borderTop: '.5px solid var(--dsw-alias-border-l2)' },
+      sectionTaskRow: { minWidth: 0, paddingInlineStart: '14px' },
+      sectionTaskDetail: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0, padding: '4px 6px 8px 22px', font: 'inherit' },
     }
     function dotStyle(tone) {
       return {

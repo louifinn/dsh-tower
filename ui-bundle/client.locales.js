@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.2.2 — locale dictionaries and the translation helpers.
+// dsh-tower-ui 0.3.0 — locale dictionaries and the translation helpers.
 //
 // Package-local chunk: client.js loads it before the first slot registration.
 // The Client locale service owns activation and language; each registration's
@@ -171,6 +171,34 @@ window.__ModuleLoader__.load({
       'strip.copiedDetails': ['Tower · summary copied', 'Tower · 摘要已复制'],
       'strip.copiedCommand': ['Tower · copied {command} — paste it in the composer', 'Tower · 已复制 {command}，粘贴到输入框即可'],
       'strip.copyFailed': ['Tower · clipboard unavailable', 'Tower · 剪贴板不可用'],
+      // #269: native session-panel Tower section copy (read-only projection).
+      'section.title': ['Tower', 'Tower'],
+      'section.progress': ['{done}/{total}', '{done}/{total}'],
+      'section.progressLabel': ['{done} of {total} missions done', '{total} 条任务线，已完成 {done} 条'],
+      'section.inProgress': ['{count} in progress', '{count} 个进行中'],
+      'section.staleTag': ['out of date', '已过期'],
+      'section.stale': ['Could not refresh. Showing the last loaded data, which may be out of date.', '刷新失败，当前显示的是上次成功加载的数据，可能已过期。'],
+      'section.loading': ['Loading missions…', '正在载入任务线…'],
+      'section.empty': ['No missions yet.', '暂无任务线。'],
+      'section.error': ['Could not load Tower data. Check the connection and try again.', '无法载入 Tower 数据，请检查连接后重试。'],
+      'section.unavailable': ['Tower data is unavailable right now. Try again once the connection is back.', 'Tower 数据暂时不可用，请在连接恢复后重试。'],
+      'section.retry': ['Try again', '重试'],
+      'section.loadMore': ['Show more missions', '显示更多任务线'],
+      'section.loadingMore': ['Loading more missions…', '正在加载更多任务线…'],
+      'section.loadMoreError': ['Could not load more missions. Try again.', '无法加载更多任务线，请重试。'],
+      'section.loadingDetails': ['Loading details…', '正在载入详情…'],
+      'section.detailError': ['Could not load these details. Try again.', '无法载入此处的详情，请重试。'],
+      'section.scope': ['Scope', '范围'],
+      'section.noScope': ['No scope recorded', '未记录范围'],
+      'section.updatedLabel': ['Updated', '更新时间'],
+      'section.truncated': ['Showing the first {shown} of {total}', '仅显示前 {shown} 项，共 {total} 项'],
+      'section.tasksTruncated': ['Showing the first {shown} of {total} tasks', '仅显示前 {shown} 项任务，共 {total} 项'],
+      'section.noTasks': ['No tasks recorded', '未记录任务'],
+      'section.untitledTask': ['Untitled task', '未命名任务'],
+      'section.note': ['Note', '备注'],
+      'section.noNote': ['No note recorded', '未记录备注'],
+      'section.noMoreDetails': ['No more details are recorded for this task.', '此任务没有更多已记录的详情。'],
+      'section.unowned': ['unassigned', '未分配'],
     }
     // Known enum values get human labels; enumLabel() falls back to the raw
     // value when an older or foreign payload carries one this table omits.
@@ -186,6 +214,7 @@ window.__ModuleLoader__.load({
       teardownAction: { keep: ['keep', '保留'], remove: ['remove', '移除'], removed: ['removed', '已移除'] },
       findingSeverity: { p1: ['p1', 'p1'], p2: ['p2', 'p2'], p3: ['p3', 'p3'] },
       findingStatus: { open: ['open', '待修复'], fixed: ['fixed', '已修复'], wontfix: ['wontfix', '不修复'] },
+      taskStatus: { open: ['open', '待处理'], in_progress: ['in progress', '进行中'], done: ['done', '已完成'], dropped: ['dropped', '已放弃'] },
     }
     for (const [kind, values] of Object.entries(ENUMS)) {
       for (const [value, pair] of Object.entries(values)) COPY[`enum.${kind}.${value}`] = pair
