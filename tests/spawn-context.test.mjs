@@ -109,7 +109,9 @@ function makeHarness(subagents) {
     systemPrompt: { section() {} },
     commands: { register() {} },
   }
-  apply(ctx, {})
+  // Keep the roster watchdog interval out of these fixture repos: a background
+  // observation write would otherwise bump revisions during state-write assertions.
+  apply(ctx, { mode: { heartbeatMs: 3_600_000 } })
   return { ctx, tools, subagents }
 }
 
