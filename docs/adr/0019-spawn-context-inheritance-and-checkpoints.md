@@ -110,6 +110,60 @@ The owner's 2026-12-16 grilling answers settle the contract as follows.
   idempotent retry under the same token and a decision visible only when the
   bounded summary contains it.
 
+## Implementation evidence (2026-12-18): Phase 1 on installed DSH 0.3.0-rc.4
+
+M302 statically verified the installed Host `0.3.0-rc.4` (the title/earlier text
+said rc.3; the installed asar reports rc.4). Stock managed
+`subagents.startActivation` always creates a fresh independent child under a
+chosen preset/cwd and accepts no fork/resume/source/seed parameter; a stopped
+`tower-worker` child cannot be forked through stock managed APIs. The supported
+managed continuation for the named stopped child is the existing `sendMessage`
+path (the same effect `tower_send(wake:true)` uses). Tower therefore implements
+the narrower Tower-owned Phase 1 seam and does not promise native transcript
+cloning:
+
+- `context:"fresh"` remains the default fresh managed spawn.
+  `context:"worker:<name>"` is accepted only for a stopped Tower-owned worker
+  row of the same mission on a branch-worktree build-shaped mission. The warm
+  path is exactly one guarded `subagents.sendMessage(exec.agent,
+  target.agentId, [briefing], {signal})` after Tower proves the recorded
+  checkout valid (real registered directory, common git dir, recorded branch
+  attached, ownership/realpath, roster cwd/branch match, HEAD descended from
+  the prior attempt's recorded tip; dirty/untracked allowed). It keeps the row
+  and `agentId`, records a new attempt/turn/generation and preserves the prior
+  outcome as `previousOutcome`/previous facts. Undelivered messages leave the
+  row `failed`, never active, and close the new attempt with classified
+  resumable/remedy hints.
+- Any invalid, missing, stale or foreign environment never wakes the old
+  child. `auto` and explicit `recreate` retire the old row and start a fresh
+  worker in a NEW branch/worktree cut from the newest valid checkpoint whose
+  tip is an ancestor of the prior attempt's recorded tip; no valid checkpoint
+  refuses cleanly. The recreated worker receives fresh context plus a bounded
+  checkpoint briefing, not a transcript copy; uncommitted work in the old
+  checkout is not carried over. Explicit `reuse` refuses an invalid environment
+  with no fallback. Undelivered/refused paths write nothing before validation.
+- `context:"tower"` is deliberately rejected as not yet implemented (Phase 2);
+  it is never treated as fresh. No private host APIs or raw `ctx.agents.resume`
+  were used.
+- Checkpoints are Tower-owned optional `mission.checkpoints` entries
+  `{id, seq, at, tip, tasks, note, source, attemptId?, rosterName?}` on schema
+  v5 (bounded to 24 entries / 32,768 UTF-8 bytes; up to 40 compact task rows
+  with text clipped to 160 chars; note ≤500 chars). Explicit capture is the
+  tower-only single-mission `tower_mission({id, checkpoint:{note?}})` action;
+  `task_done` captures automatically when a retrievable branch tip exists and
+  records an honest skip activity line otherwise. `attempt.startTip` /
+  `lastTip` and the additive attempt/roster provenance fields make the recorded
+  tip real; `tower_inspect` shows bounded checkpoints and provenance in mission
+  detail and agent views without growing the dashboard.
+- `tower_spawn.attemptId` (1–120 safe characters) is persisted as
+  `AttemptRecord.requestId`; the first durable attempt write consumes it under
+  the state lock and later retries are deterministically refused
+  (`duplicate-attempt-token`, naming the existing attempt) before any second
+  activation/send. Refusals before that first write consume nothing.
+- Phase 1 does not change schema version 5, add a config key/component/tool
+  row, or implement native `context:"tower"` summary injection; that remains
+  Phase 2.
+
 ## Rejected alternatives
 
 - **Allow `subagent_fork` for workers.** Contradicts the deny rule (workers

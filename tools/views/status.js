@@ -438,8 +438,28 @@ export async function runStatusView(ctx, args, exec, deps) {
             resumable: attempt.resumable ?? null,
             remedy: attempt.remedy ?? null,
             partialOutputRef: attempt.partialOutputRef ?? null,
+            // #264 Phase 1: idempotency token and environment provenance.
+            requestId: attempt.requestId ?? null,
+            environment: attempt.environment ?? null,
+            context: attempt.context ?? null,
+            checkpointId: attempt.checkpointId ?? null,
+            resumeOf: attempt.resumeOf ?? null,
+            priorCause: attempt.priorCause ?? null,
+            priorResumable: attempt.priorResumable ?? null,
+            startTip: attempt.startTip ?? null,
+            lastTip: attempt.lastTip ?? null,
+            tip: attempt.lastTip ?? attempt.startTip ?? null,
           }))
-        let enrichedDetail = detail ? { ...detail, turns, attempts } : detail
+        // #264 Phase 1: mission detail shows the bounded checkpoint list
+        // (max 24, oldest first) both on the mission record and as a dedicated
+        // projection; the dashboard mission page never carries it.
+        const checkpoints = Array.isArray(detail?.mission?.checkpoints)
+          ? detail.mission.checkpoints.map((entry) => ({
+              ...entry,
+              tasks: Array.isArray(entry.tasks) ? entry.tasks.map((task) => ({ ...task })) : [],
+            }))
+          : []
+        let enrichedDetail = detail ? { ...detail, turns, attempts, checkpoints } : detail
         if (detail?.mission && Object.keys(diagnostics).length > 0) {
           enrichedDetail = { ...enrichedDetail, mission: { ...detail.mission, ...diagnostics } }
         }

@@ -1,0 +1,114 @@
+// #264: the in-queue spawn dispatch (fresh default, takeover, or worker
+// context). Extracted from tools/spawn.js so the tool stays a thin registration
+// under the 40-200 line contract and app logic stays under the 800-line ceiling.
+import { TowerToolError } from '../domain/errors.js'
+import { SPAWN_ENVIRONMENT, SPAWN_OP } from '../domain/vocabulary.js'
+import { spawnWithWorkerContext } from './spawn-context.js'
+import { assertAttemptTokenAvailable, resolveWorkerContextTarget } from './spawn-environment.js'
+import { precheckSpawnServices, precheckWorkerOwnership, resolveRosterName } from './spawn-prechecks.js'
+import { activateAndRecordSpawn, buildAgentOptions, provisionRefusalSafe } from './spawn-support.js'
+
+/**
+ * Merge two bounded catalog observations (same-mission live rows plus the
+ * targeted stopped worker's parent): both halves are read-only, and a parent
+ * covered by either read keeps its authoritative status and activity map.
+ * @param {any} base
+ * @param {any} extra
+ */
+function mergeObserved(base, extra) {
+  const first = base ?? {}
+  const second = extra ?? {}
+  const unfinished = [...(first.unfinished ?? []), ...(second.unfinished ?? [])]
+  const parents = (Number(first.parents) || 0) + (Number(second.parents) || 0)
+  return {
+    ...first,
+    ...second,
+    activity: { ...(first.activity ?? {}), ...(second.activity ?? {}) },
+    parentStatus: { ...(first.parentStatus ?? {}), ...(second.parentStatus ?? {}) },
+    parentAuthoritative: { ...(first.parentAuthoritative ?? {}), ...(second.parentAuthoritative ?? {}) },
+    catalog: { ...(first.catalog ?? {}), ...(second.catalog ?? {}) },
+    unfinished,
+    parents,
+    timedOut: (Number(first.timedOut) || 0) + (Number(second.timedOut) || 0),
+    elapsedMs: (Number(first.elapsedMs) || 0) + (Number(second.elapsedMs) || 0),
+  }
+}
+
+/**
+ * @param {any} input
+ */
+export async function dispatchSpawnInQueue(input) {
+  const {
+    tower, ctx, config, context, missionId, role, shape, args, request, preset, model, actor, exec,
+    observed, backoff, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
+    observeActivity, inspectLeases, leaseComponent, runMissionDiscovery, isSpawnAdmission,
+  } = input
+  assertLive('roster')
+  const view = await tower.rosterView()
+  const replacing = args.op === SPAWN_OP.takeover
+  // #264: deterministic duplicate-token refusal before any pre-flight write;
+  // the state lock inside beginAttempt is the final concurrent guard.
+  await assertAttemptTokenAvailable(tower, request.requestId, {
+    missionId,
+    environment: request.mode === 'fresh' ? 'fresh' : request.environment,
+    context: request.contextLabel,
+  })
+  assertLive('ownership')
+  if (request.mode === 'worker') {
+    const targetRow = resolveWorkerContextTarget({ roster: view.roster, missionId, request })
+    // #264: the spawn-wide observation covers only non-terminal mission rows.
+    // The stopped target is terminal, so its parent catalog must be read too
+    // before Tower can prove the stop state authoritatively.
+    let observation = observed
+    const parent = typeof targetRow.parentSessionId === 'string' ? targetRow.parentSessionId : ''
+    if (parent.length > 0 && !(observation?.parentStatus && Object.prototype.hasOwnProperty.call(observation.parentStatus, parent))) {
+      const extra = await observeActivity(ctx, tower, { parents: [parent], signal })
+      observation = mergeObserved(observation, extra)
+    }
+    await precheckWorkerOwnership({
+      role, tower, ctx, view, missionId, takeover: false,
+      maxLiveWorkers: config.spawn.maxLiveWorkers, budget: backoff.budget, observeActivity, observed: observation, signal,
+    })
+    assertLive('services')
+    const { subagents, provider } = await precheckSpawnServices({
+      tower, ctx, config, preset, actor, exec, inspectLeases, leaseComponent,
+    })
+    return spawnWithWorkerContext({
+      tower, ctx, config, context, mission: context.mission, role, shape, args, request, view,
+      observed: observation, exec, signal, subagents, provider, preset, model, reach, assertLive, markStarted,
+      recordSpawnSuccess, recordSpawnThrottle, runMissionDiscovery, isSpawnAdmission,
+    })
+  }
+  const name = resolveRosterName({ role, missionId, requested: args.name, roster: view.roster })
+  const takeover = await precheckWorkerOwnership({
+    role, tower, ctx, view, missionId, takeover: replacing,
+    maxLiveWorkers: config.spawn.maxLiveWorkers, budget: backoff.budget, observeActivity, observed, signal,
+  })
+  assertLive('services')
+  const { subagents, provider } = await precheckSpawnServices({
+    tower, ctx, config, preset, actor, exec, inspectLeases,
+    // #131: the app layer only needs the row fact; the root owns the registry.
+    leaseComponent,
+  })
+  // #237 R2 P1: provisioning and discovery are wrapped so a refusal that
+  // lands after the checkout exists releases it.
+  const { placement, agentOptions } = await provisionRefusalSafe(tower, {
+    name, missionId, context, role, args, model, shape, signal, assertLive, reach,
+    buildAgentOptions, isSpawnAdmission, runMissionDiscovery,
+  })
+  return activateAndRecordSpawn({
+    tower, subagents, provider, preset, name, exec, briefing: placement.briefing,
+    cwd: placement.cwd, branch: placement.branch, review: placement.review,
+    mission: placement.mission, role, config, agentOptions, takeover,
+    worktree: placement.worktree, sandbox: placement.sandbox,
+    provisioning: placement.provisioning, created: placement.created,
+    placement, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
+    // #264: fresh is still the default branch and the historical spawn; it
+    // just carries optional provenance + idempotency on the ledger.
+    attemptFields: {
+      requestId: request.requestId,
+      context: request.contextLabel,
+      environment: SPAWN_ENVIRONMENT.fresh,
+    },
+  })
+}

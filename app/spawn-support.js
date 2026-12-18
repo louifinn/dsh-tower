@@ -201,7 +201,7 @@ export function refusalFromSignal(signal) {
  * @param {any} exec
  * @param {any} deadlineSignal
  */
-function activationSignalFor(exec, deadlineSignal) {
+export function activationSignalFor(exec, deadlineSignal) {
   const caller = exec?.signal
   if (!caller) return deadlineSignal
   if (typeof caller.addEventListener !== 'function') return caller
@@ -414,6 +414,9 @@ function describeUnrecordedChild(refusal, attempt, agentId) {
  *   markStarted?: (agent: { name: string, agentId: string }) => void,
  *   recordSpawnSuccess: (root: string, maxLiveWorkers: any) => void,
  *   recordSpawnThrottle: (root: string, maxLiveWorkers: any) => void,
+ *   attemptFields?: { requestId?: string | null, context?: string | null, environment?: string | null, checkpointId?: string | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null },
+ *   worktreeOverride?: any,
+ *   onAbort?: (facts: { agentId: string | null, entry: any, attempt: any }) => Promise<any> | any,
  * }} input
  */
 export async function activateAndRecordSpawn(input) {
@@ -422,7 +425,9 @@ export async function activateAndRecordSpawn(input) {
     mission, role, config, agentOptions, takeover, worktree, sandbox,
     provisioning, created, reach, assertLive, signal, placement,
     markStarted, recordSpawnSuccess, recordSpawnThrottle,
+    attemptFields = null, worktreeOverride = null, onAbort = null,
   } = input
+  let completed = false
   const maxLiveWorkers = config.spawn.maxLiveWorkers
   const maxDepth = config.spawn.maxDepth ?? 1
   let activation = null
@@ -445,6 +450,7 @@ export async function activateAndRecordSpawn(input) {
       missionId: mission.id,
       rosterName: name,
       lastEvent: 'activation requested',
+      ...(attemptFields ?? {}),
     })
     reserved = await tower.reserveRoster({
       missionId: mission.id,
@@ -455,6 +461,7 @@ export async function activateAndRecordSpawn(input) {
       branch,
       reviewCommit: review?.commit,
       reviewCheckout: review?.path,
+      ...(worktreeOverride ? { worktree: worktreeOverride } : {}),
     })
     assertLive('activate')
     // Flat on DSH 0.2.2-rc.3, nested on rc.1/rc.2; the adapter selects the shape.
@@ -483,8 +490,12 @@ export async function activateAndRecordSpawn(input) {
       reviewCommit: review?.commit,
       reviewCheckout: review?.path,
       takeover,
+      ...(worktreeOverride ? { worktree: worktreeOverride, baseCommit: worktreeOverride.baseCommit } : {}),
+      ...(attempt ? { attemptId: attempt.attemptId } : {}),
+      ...(attemptFields ?? {}),
     })
     recordSpawnSuccess(tower.root, maxLiveWorkers)
+    completed = true
   } catch (error) {
     if (classifyError(error).retryable === true) {
       recordSpawnThrottle(tower.root, maxLiveWorkers)
@@ -600,6 +611,10 @@ export async function activateAndRecordSpawn(input) {
     // A failed review spawn must not leak its detached evidence checkout.
     await disposeReviewCheckout(tower, review, { name, missionId: mission.id })
     throw error
+  } finally {
+    if (!completed && typeof onAbort === 'function') {
+      await Promise.resolve(onAbort({ agentId, entry, attempt })).catch(() => {})
+    }
   }
   const recordOutcome = (state, detail) => {
     const cause = deathCauseForOutcome({ state, detail })
@@ -637,6 +652,15 @@ export async function activateAndRecordSpawn(input) {
     briefingChars: briefing.length,
     takeover,
     rosterEntry: entry,
+    attemptId: attempt?.attemptId ?? null,
+    environment: attempt?.environment ?? attemptFields?.environment ?? null,
+    context: attempt?.context ?? attemptFields?.context ?? null,
+    checkpointId: attempt?.checkpointId ?? attemptFields?.checkpointId ?? null,
+    requestId: attempt?.requestId ?? attemptFields?.requestId ?? null,
+    resumeOf: attempt?.resumeOf ?? attemptFields?.resumeOf ?? null,
+    priorCause: attempt?.priorCause ?? attemptFields?.priorCause ?? null,
+    priorResumable: attempt?.priorResumable ?? attemptFields?.priorResumable ?? null,
+    previousOutcome: entry?.previousOutcome ?? null,
   }
 
   return { report, activation, recordOutcome }

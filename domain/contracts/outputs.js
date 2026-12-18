@@ -242,10 +242,25 @@ const SCHEMAS = {
       takeover: S.bool,
       // #290: the default placement summary names the activation child; the
       // rest of the report stays behind `full:true`.
-      activation: S.obj({ childId: S.any }),
+      activation: S.obj({ childId: S.any, messageId: S.any }),
       created: S.bool,
       briefingChars: S.int,
       rosterEntry: S.obj(),
+      // #264 Phase 1: context/environment provenance on spawn outcomes.
+      attemptId: S.any,
+      environment: S.str,
+      context: S.str,
+      checkpointId: S.any,
+      requestId: S.any,
+      resumeOf: S.any,
+      priorCause: S.any,
+      priorResumable: S.any,
+      previousOutcome: S.any,
+      resumed: S.bool,
+      recreated: S.bool,
+      replacedRosterName: S.any,
+      messageId: S.any,
+      waitUnsupported: S.bool,
       stopReason: S.any,
       timedOut: S.bool,
       // #241: the bounded wait that expired, so a caller can tell a short

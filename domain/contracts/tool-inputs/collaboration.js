@@ -4,7 +4,7 @@
 // #163: no schema advertises `repoRoot` (the runtime resolves the calling
 // session's repository) and alias fields are no longer advertised; the server
 // still accepts them through the tool definitions' `aliases` maps.
-import { ROLES, SPAWN_OPS } from '../../vocabulary.js'
+import { ROLES, SPAWN_ENVIRONMENTS, SPAWN_OPS } from '../../vocabulary.js'
 import { Type, enumOf } from './shared.js'
 
 export const SpawnInput = Type.Object({
@@ -16,6 +16,22 @@ export const SpawnInput = Type.Object({
   worktreeRoot: Type.Optional(Type.String({ description: 'Optional absolute parent directory for the worktree.' })),
   wait: Type.Optional(Type.Boolean({ description: 'Wait for the child result instead of returning immediately (testing/debug).' })),
   includeDirtyBase: Type.Optional(Type.Boolean({ description: 'Use the recorded snapshotCommit baseline when true (default true).' })),
+  // #264 Phase 1 (ADR 0019): explicit context mode and environment policy. The
+  // default is fresh and preserves the historical spawn; "tower" is Phase 2 (M305)
+  // and is rejected explicitly until the host seam exists.
+  context: Type.Optional(Type.String({
+    maxLength: 240,
+    description: 'Context mode: "fresh" (default, a brand-new worker) or "worker:<roster-name>" for a stopped worker of this mission (worker role on a branch-worktree build-shaped mission only). "worker:<name>" continues the same child session and checkout in place when the recorded environment proves valid (same branch, owned/registered worktree, HEAD descended from the recorded attempt tip; dirty/untracked work allowed); otherwise it starts a fresh worker in a NEW checkout at the newest valid checkpoint (auto), and never silently falls back to fresh. "tower" is not implemented yet (Phase 2) and is rejected with invalid-argument without writes. Reviewer/survey/other roles or shapes are rejected without writes.',
+  })),
+  environment: Type.Optional(enumOf(SPAWN_ENVIRONMENTS, {
+    description: 'Environment policy, only with context:"worker:<name>" (default "auto"): "auto" resumes in place only when the recorded checkout proves valid and otherwise recreates from the newest valid checkpoint; "reuse" always resumes in place and refuses an invalid environment (no fallback, no writes); "recreate" never wakes the old child and always starts a fresh worker in a new branch/worktree at the newest valid checkpoint or refuses when none is valid. Explicit environment with context:"fresh" is refused without writes.',
+  })),
+  attemptId: Type.Optional(Type.String({
+    minLength: 1,
+    maxLength: 120,
+    pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$',
+    description: 'Optional caller-supplied idempotency token for tower_spawn: non-empty, at most 120 characters from A-Z a-z 0-9 . _ : - and starting alphanumeric. One token can start/activate at most one worker across all missions and roster names: the first durable attempt write consumes it. A retry or reuse with the same token is refused deterministically (invalid-transition with details.existing/attemptId and a remedy to retry without the token or use a new one) before any activation; refused pre-flight calls before that write consume nothing. Stored on the attempt as requestId (distinct from Tower\'s generated attemptId).',
+  })),
 }, { additionalProperties: false })
 
 export const RosterInput = Type.Object({}, { additionalProperties: false })

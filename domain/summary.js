@@ -72,6 +72,12 @@ function fullMission(mission) {
     // #251: bounded request history so the tower can inspect every pending
     // request (and its outcome) from a mission reply or status detail.
     widenRequests: mission.widenRequests ?? [],
+    // #264 Phase 1: bounded checkpoints travel with the full mission detail and
+    // spawn context; the compact dashboard summary (missionSummary) stays lean.
+    ...(Array.isArray(mission.checkpoints)
+      ? { checkpoints: mission.checkpoints.map((entry) => ({ ...entry, tasks: Array.isArray(entry.tasks) ? entry.tasks.map((task) => ({ ...task })) : [] })) }
+      : {}),
+    ...(mission.checkpointSeq !== undefined ? { checkpointSeq: mission.checkpointSeq } : {}),
   }
 }
 
@@ -112,7 +118,7 @@ function countFindings(findings) {
 }
 
 /** The stable order of the change tokens `tower_mission` reports by default. */
-const CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request']
+const CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request', 'checkpoint']
 
 /**
  * #290: name what one `tower_mission` call touched, without returning the
@@ -136,6 +142,7 @@ export function changedTokens(fields) {
   if (has('accept') || has('accept_note')) touched.add('accept')
   if (has('fold_notes')) touched.add('folded_notes')
   if (has('request')) touched.add('request')
+  if (has('checkpoint')) touched.add('checkpoint')
   return CHANGE_ORDER.filter((token) => touched.has(token))
 }
 
@@ -170,7 +177,7 @@ function missionChangedDetail(mission, changed) {
  */
 export function missionUpdateSummary(result, changed) {
   const summary = { revision: result.revision, mission: missionChangedDetail(result.mission, changed), changed }
-  for (const key of ['accepted', 'cancelled', 'widen', 'sandboxCleanup', 'ok', 'request', 'requestId', 'status', 'alreadyResolved', 'dryRun', 'outcome', 'scope', 'conflicts', 'deferred', 'restored', 'statusKept']) {
+  for (const key of ['accepted', 'cancelled', 'widen', 'sandboxCleanup', 'ok', 'request', 'requestId', 'status', 'alreadyResolved', 'dryRun', 'outcome', 'scope', 'conflicts', 'deferred', 'restored', 'statusKept', 'checkpoint']) {
     if (result[key] !== undefined) summary[key] = result[key]
   }
   return summary
@@ -225,11 +232,23 @@ export function spawnSummary(report, activation) {
     briefingChars: report.briefingChars,
     takeover: report.takeover,
   }
-  for (const key of ['output', 'stopReason', 'timedOut', 'timeoutMs', 'diagnostic']) {
+  for (const key of ['output', 'stopReason', 'timedOut', 'timeoutMs', 'diagnostic', 'waitUnsupported']) {
     if (report[key] !== undefined) summary[key] = report[key]
+  }
+  // #264 Phase 1: name the environment branch and provenance for context calls;
+  // plain fresh spawns keep the historical summary fields unchanged.
+  const contextSpawn = (report.environment && report.environment !== 'fresh') || (report.context && report.context !== 'fresh')
+  if (contextSpawn) {
+    for (const key of ['environment', 'context', 'checkpointId', 'resumeOf', 'requestId', 'attemptId', 'resumed', 'recreated', 'messageId', 'previousOutcome', 'priorCause', 'priorResumable', 'replacedRosterName']) {
+      if (report[key] !== undefined && report[key] !== null) summary[key] = report[key]
+    }
+  } else if (report.requestId) {
+    summary.requestId = report.requestId
+    if (report.attemptId !== undefined && report.attemptId !== null) summary.attemptId = report.attemptId
   }
   summary.rosterEntry = report.rosterEntry
   summary.activation = { childId: activation?.childId ?? report.agentId }
+  if (activation?.messageId !== undefined) summary.activation.messageId = activation.messageId
   return summary
 }
 

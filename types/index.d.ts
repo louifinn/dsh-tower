@@ -488,10 +488,46 @@ export interface MissionBase {
   result?: SurveyResult | null
 }
 
+/**
+ * #264 Phase 1 / ADR 0019: compact task row stored in a checkpoint snapshot.
+ * The snapshot keeps at most 40 rows; text is clipped to 160 characters.
+ */
+export interface MissionCheckpointTask {
+  text: string
+  status: 'open' | 'in_progress' | 'done' | 'dropped'
+}
+
+/**
+ * #264 Phase 1 / ADR 0019: one bounded Tower-owned checkpoint. A mission keeps
+ * at most 24 entries and 32768 UTF-8 bytes; the oldest entries are pruned first
+ * and ids/sequence numbers are never reused. `tip` is a retrievable full 40-hex
+ * commit on the mission's own history; `tasks` is the compact `{text, status}`
+ * snapshot at capture; `note` is at most 500 characters. Provenance fields name
+ * the newest attempt and roster row at capture.
+ */
+export interface MissionCheckpoint {
+  id: string
+  /** Monotonic per-mission sequence; never reused or renumbered by pruning. */
+  seq: number
+  /** Capture time (epoch milliseconds). */
+  at: number
+  /** Full 40-hex commit sha the checkpoint anchors. */
+  tip: string
+  tasks: MissionCheckpointTask[]
+  note: string
+  source: 'explicit' | 'task_done'
+  attemptId?: string | null
+  rosterName?: string | null
+}
+
 /** A build mission owns a private branch/worktree and lands by merging. */
 export interface BuildMission extends MissionBase {
   kind: 'build'
   worktree?: MissionWorktree | null
+  /** #264 Phase 1: bounded checkpoints on this mission's branch history. */
+  checkpoints?: MissionCheckpoint[]
+  /** #264 Phase 1: last allocated checkpoint sequence. */
+  checkpointSeq?: number
   mergedCommit?: string | null
   mergedAt?: number | null
   readCommit?: never
@@ -523,6 +559,8 @@ export interface SurveyMission extends MissionBase {
   mergedAt?: never
   artifacts?: never
   acceptance?: never
+  checkpoints?: never
+  checkpointSeq?: never
 }
 
 /**
@@ -539,6 +577,10 @@ export interface ArtifactMission extends MissionBase {
   artifacts: string[]
   /** The human acceptance record; absent until a human accepts the committed tip. */
   acceptance?: MissionAcceptance | null
+  /** #264 Phase 1: bounded checkpoints on this mission's branch history. */
+  checkpoints?: MissionCheckpoint[]
+  /** #264 Phase 1: last allocated checkpoint sequence. */
+  checkpointSeq?: number
   readCommit?: never
   readDirty?: never
   sandbox?: never
@@ -860,7 +902,34 @@ export interface AttemptRecord {
   remedy?: string | null
   /** #265: durable pointer to output the child left behind, when any. */
   partialOutputRef?: string | null
+  /**
+   * #264 Phase 1: caller-supplied `tower_spawn.attemptId` idempotency token.
+   * Distinct from Tower's generated `attemptId`; one token owns at most one
+   * attempt across all missions/roster names.
+   */
+  requestId?: string | null
+  /** #264 Phase 1: environment branch taken by this attempt: fresh, reused, or recreated. */
+  environment?: AttemptEnvironment | null
+  /** #264 Phase 1: context label requested (`fresh` or `worker:<roster-name>`). */
+  context?: string | null
+  /** #264 Phase 1: prior attempt this attempt resumed/recovered from. */
+  resumeOf?: string | null
+  /** #264 Phase 1: terminal cause recorded on the prior attempt when recovered. */
+  priorCause?: DeathCause | null
+  /** #264 Phase 1: prior attempt's resumability classification when recovered. */
+  priorResumable?: boolean | null
+  /** #264 Phase 1: full commit sha the attempt started from (spawn/checkpoint tip). */
+  startTip?: string | null
+  /**
+   * #264 Phase 1: newest verified committed tip observed for this attempt (a
+   * checkpoint captured during it or the mission branch tip at stop). The
+   * recreate rule treats `lastTip ?? startTip` as the recorded attempt tip.
+   */
+  lastTip?: string | null
 }
+
+/** #264 Phase 1: which environment branch an attempt took. */
+export type AttemptEnvironment = 'fresh' | 'reused' | 'recreated'
 
 /** #295: how a turn started. */
 export type TurnReason = 'spawn' | 'wake'
@@ -930,6 +999,26 @@ export interface RosterEntry {
   /** #309: present on roster view rows only — the read-time verdict detail. */
   stalledReason?: string
   progress?: RosterProgressSummary
+  /** #264 Phase 1: environment branch of the latest spawn/resume (fresh, reused, recreated). */
+  environment?: AttemptEnvironment
+  /** #264 Phase 1: context label of the latest spawn/resume (`fresh` or `worker:<name>`). */
+  context?: string
+  /** #264 Phase 1: checkpoint id the latest recreated/reused attempt started from, if any. */
+  checkpointId?: string | null
+  /** #264 Phase 1: prior attempt id this row's latest reuse/recreate continued. */
+  resumeOf?: string | null
+  /** #264 Phase 1: internal id (`attempt-…`) of the latest attempt recorded on this row. */
+  lastAttemptId?: string
+  /** #264 Phase 1: outcome facts of the prior activation, preserved across retirement/reuse. */
+  previousOutcome?: string | null
+  previousState?: string
+  previousOutcomeAt?: number | null
+  previousFailureReason?: string
+  previousAttemptId?: string | null
+  previousResumable?: boolean | null
+  priorCause?: string | null
+  /** #264 Phase 1: transient pre-delivery claim written while sendMessage is in flight. */
+  resumeClaim?: { attemptId: string, at: number }
   [key: string]: unknown
 }
 

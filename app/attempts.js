@@ -9,6 +9,7 @@
 // @ts-check
 import { classifyError, TowerToolError } from '../domain/errors.js'
 import {
+  ATTEMPT_ENVIRONMENTS,
   ATTEMPT_STATE,
   DEATH_CAUSE,
   ROSTER_GONE_STATES,
@@ -27,6 +28,7 @@ import { markBlocked } from '../domain/missions/lifecycle.js'
 import { blocker } from '../domain/shapes/blockers.js'
 import { validateState } from '../domain/state.js'
 import { closeTurnInState } from './turns.js'
+import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId } from './attempt-tokens.js'
 
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
@@ -189,42 +191,74 @@ export async function retireGoneEntry(tower, entry) {
 }
 
 /**
- * Record the `started` row for one attempt. This write happens before the
- * reservation and before `startActivation`, so even a process that dies during
- * either window leaves a record the next reader can classify.
- * @param {any} tower
- * @param {{ missionId: string, rosterName: string, agentId?: string | null, lastEvent?: string, checkpointId?: string | null }} input
- * @returns {Promise<any>}
+ * Append a `started` attempt record to the caller's state document (#264:
+ * shared by beginAttempt and the reuse claim so both enforce the one-token
+ * guarantee while holding one state lock). Throws duplicateAttemptTokenError
+ * before mutating anything when the token is already owned.
+ * @param {any} state
+ * @param {any} input
+ * @param {number} now
+ * @returns {any}
  */
-export async function beginAttempt(tower, input) {
+export function beginAttemptInState(state, input, now = Date.now()) {
   const missionId = text(input.missionId, FIELD_MAX)
   const rosterName = text(input.rosterName, FIELD_MAX)
   if (!missionId) fail('beginAttempt requires a missionId')
   if (!rosterName) fail('beginAttempt requires a rosterName')
+  const requestId = normalizeRequestId(input.requestId)
+  if (requestId !== null) {
+    const existing = findAttemptByRequestId(state, requestId)
+    if (existing) throw duplicateAttemptTokenError(existing, input)
+  }
+  const environment = input.environment === undefined || input.environment === null ? null : String(input.environment)
+  if (environment !== null && !ATTEMPT_ENVIRONMENTS.includes(environment)) fail(`unknown attempt environment ${environment}`)
+  const attempts = attemptsOf(state)
+  /** @type {Record<string, any>} */
+  const record = {
+    attemptId: `attempt-${globalThis.crypto.randomUUID()}`,
+    missionId,
+    rosterName,
+    agentId: text(input.agentId, FIELD_MAX),
+    startedAt: now,
+    endedAt: null,
+    state: ATTEMPT_STATE.started,
+    cause: null,
+    code: null,
+    signal: null,
+    message: null,
+    lastEvent: text(input.lastEvent, FIELD_MAX) ?? 'activation requested',
+    checkpointId: text(input.checkpointId, FIELD_MAX),
+  }
+  if (requestId !== null) record.requestId = requestId
+  if (environment !== null) record.environment = environment
+  const context = text(input.context, FIELD_MAX)
+  if (context !== null) record.context = context
+  const resumeOf = text(input.resumeOf, FIELD_MAX)
+  if (resumeOf !== null) record.resumeOf = resumeOf
+  if (input.priorCause !== undefined && input.priorCause !== null) record.priorCause = text(input.priorCause, FIELD_MAX)
+  if (typeof input.priorResumable === 'boolean') record.priorResumable = input.priorResumable
+  if (input.startTip !== undefined && input.startTip !== null) record.startTip = text(input.startTip, FIELD_MAX)
+  if (input.lastTip !== undefined && input.lastTip !== null) record.lastTip = text(input.lastTip, FIELD_MAX)
+  attempts.push(record)
+  pruneAttempts(attempts)
+  return record
+}
+
+/**
+ * Record the `started` row for one attempt. This write happens before the
+ * reservation and before `startActivation`, so even a process that dies during
+ * either window leaves a record the next reader can classify.
+ * @param {any} tower
+ * @param {{ missionId: string, rosterName: string, agentId?: string | null, lastEvent?: string, checkpointId?: string | null, requestId?: string | null, environment?: string | null, context?: string | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, startTip?: string | null, lastTip?: string | null }} input
+ * @returns {Promise<any>}
+ */
+export async function beginAttempt(tower, input) {
+  if (!text(input.missionId, FIELD_MAX)) fail('beginAttempt requires a missionId')
+  if (!text(input.rosterName, FIELD_MAX)) fail('beginAttempt requires a rosterName')
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
-    const attempts = attemptsOf(state)
     const now = Date.now()
-    const record = {
-      attemptId: `attempt-${globalThis.crypto.randomUUID()}`,
-      missionId,
-      rosterName,
-      agentId: text(input.agentId, FIELD_MAX),
-      startedAt: now,
-      endedAt: null,
-      state: ATTEMPT_STATE.started,
-      cause: null,
-      code: null,
-      signal: null,
-      message: null,
-      lastEvent: text(input.lastEvent, FIELD_MAX) ?? 'activation requested',
-      checkpointId: text(input.checkpointId, FIELD_MAX),
-    }
-    attempts.push(record)
-    // #265 R246 F2: prune after the push, or the ledger sits at cap + 1
-    // forever. The prune never evicts a `started` record, so the record just
-    // written (and any in-flight one) survives.
-    pruneAttempts(attempts)
+    const record = beginAttemptInState(state, input, now)
     state.revision += 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
@@ -232,8 +266,8 @@ export async function beginAttempt(tower, input) {
     await tower.appendActivity({
       at: now,
       type: 'spawn',
-      missionId,
-      text: `attempt ${record.attemptId} started: ${rosterName}`,
+      missionId: record.missionId,
+      text: `attempt ${record.attemptId} started: ${record.rosterName}${record.environment ? ` (environment ${record.environment})` : ''}`,
     })
     return record
   })
@@ -243,7 +277,7 @@ export async function beginAttempt(tower, input) {
  * Attach the child id to the open attempt from inside a caller's existing lock
  * (recordSpawn already holds one; a second lock would deadlock).
  * @param {any} state
- * @param {{ missionId: string, rosterName: string, agentId: string, checkpointId?: string | null }} input
+ * @param {{ missionId: string, rosterName: string, agentId: string, checkpointId?: string | null, startTip?: string | null, lastTip?: string | null }} input
  * @returns {any | null}
  */
 export function attachAttemptChild(state, input) {
@@ -255,6 +289,11 @@ export function attachAttemptChild(state, input) {
   if (!attempt || !isOpenAttempt(attempt)) return null
   attempt.agentId = input.agentId
   if (input.checkpointId !== undefined) attempt.checkpointId = text(input.checkpointId, FIELD_MAX)
+  if (typeof input.startTip === 'string' && input.startTip.length > 0) {
+    attempt.startTip = text(input.startTip, FIELD_MAX)
+    if (!attempt.lastTip) attempt.lastTip = attempt.startTip
+  }
+  if (typeof input.lastTip === 'string' && input.lastTip.length > 0) attempt.lastTip = text(input.lastTip, FIELD_MAX)
   attempt.lastEvent = 'child activated'
   return attempt
 }
@@ -296,6 +335,7 @@ export function endAttemptInState(state, attempt, input, now = Date.now()) {
   attempt.partialOutputRef = text(input.partialOutputRef, FIELD_MAX)
   if (input.lastEvent !== undefined) attempt.lastEvent = text(input.lastEvent, FIELD_MAX)
   if (input.checkpointId !== undefined) attempt.checkpointId = text(input.checkpointId, FIELD_MAX)
+  if (typeof input.lastTip === 'string' && input.lastTip.length > 0) attempt.lastTip = text(input.lastTip, FIELD_MAX)
 
   const roster = Array.isArray(state.roster) ? state.roster : []
   const row =

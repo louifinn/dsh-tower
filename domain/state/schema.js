@@ -62,6 +62,9 @@ const BuildMissionSchema = Type.Object(
     // #251: bounded pending/resolved widen-request history (optional, state v5).
     widenRequests: Type.Optional(Type.Array(Type.Unknown())),
     widenRequestSeq: Type.Optional(NonNegativeInteger),
+    // #264 Phase 1: bounded Tower-owned checkpoints (optional, state v5).
+    checkpoints: Type.Optional(Type.Array(Type.Unknown())),
+    checkpointSeq: Type.Optional(NonNegativeInteger),
     // A build mission reads a base and writes a branch; it never carries the
     // survey fingerprint, a detached survey sandbox, the artifact deliverables
     // or a human acceptance record.
@@ -97,9 +100,12 @@ const SurveyMissionSchema = Type.Object(
     // A survey owns neither the artifact deliverables nor an acceptance record.
     artifacts: Type.Optional(Type.Never()),
     acceptance: Type.Optional(Type.Never()),
-    // A survey owns no scope paths, so it cannot carry widen requests.
+    // A survey owns no scope paths, so it cannot carry widen requests or
+    // checkpoints (there is no owned branch to anchor one).
     widenRequests: Type.Optional(Type.Never()),
     widenRequestSeq: Type.Optional(Type.Never()),
+    checkpoints: Type.Optional(Type.Never()),
+    checkpointSeq: Type.Optional(Type.Never()),
   },
   optional,
 )
@@ -121,6 +127,9 @@ const ArtifactMissionSchema = Type.Object(
     // #251: bounded widen-request history (optional, state v5).
     widenRequests: Type.Optional(Type.Array(Type.Unknown())),
     widenRequestSeq: Type.Optional(NonNegativeInteger),
+    // #264 Phase 1: bounded Tower-owned checkpoints (optional, state v5).
+    checkpoints: Type.Optional(Type.Array(Type.Unknown())),
+    checkpointSeq: Type.Optional(NonNegativeInteger),
     // #159 D3: the human acceptance record that replaces the review. Absent
     // until a human accepts the whole committed tip.
     acceptance: Type.Optional(Type.Object({}, optional)),
@@ -202,6 +211,16 @@ const AttemptSchema = Type.Object(
     resumable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
     remedy: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     partialOutputRef: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // #264 Phase 1: idempotency token and environment provenance. All optional
+    // and null-tolerant so legacy attempts stay valid without a migration.
+    requestId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    environment: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    context: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    resumeOf: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    priorCause: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    priorResumable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+    startTip: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    lastTip: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   },
   optional,
 )

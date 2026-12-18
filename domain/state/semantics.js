@@ -18,6 +18,8 @@ import {
   REVIEW_FINDING_SEVERITIES,
   REVIEW_FINDING_STATUSES,
 } from '../vocabulary.js'
+import { checkpointListProblem } from '../missions/checkpoints.js'
+import { attemptProvenanceProblem, rosterContextProblem } from './attempt-provenance.js'
 import {
   TURN_OUTCOMES,
   TURN_REASONS,
@@ -450,6 +452,9 @@ export function assertStateSemantics(state, where) {
     assertWorktreeRecord(mission, where)
     assertCheckRuns(mission, where)
     assertWidenRequests(mission, where)
+    // #264 Phase 1: bounded checkpoint record policy.
+    const checkpointProblem = checkpointListProblem(mission, where)
+    if (checkpointProblem !== null) fail(checkpointProblem)
     assertFindingClosureFields(mission, where)
     const runningTask = assertMissionTasks(mission, where)
     if (runningTask !== null && shape.isTerminal(mission.status)) {
@@ -500,6 +505,8 @@ export function assertStateSemantics(state, where) {
         agents.add(entry.agentId)
       }
       assertRosterProgressFields(entry, where)
+      const rosterContext = rosterContextProblem(entry, where)
+      if (rosterContext !== null) fail(rosterContext)
       names.add(entry.name)
     }
   }
@@ -595,6 +602,9 @@ export function assertStateSemantics(state, where) {
         }
       }
     }
+    // #264 Phase 1: additive attempt provenance on the whole ledger (open or ended).
+    const provenanceProblem = attemptProvenanceProblem(record.attempts, where)
+    if (provenanceProblem !== null) fail(provenanceProblem)
   }
   // #295: the turn ledger answers "which turn produced this?". An open turn may
   // not carry an ending, a closed one must carry a known outcome, and at most
