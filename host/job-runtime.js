@@ -43,8 +43,10 @@ function abortReason(signal) {
  * authorization, the role check, the workspace lock and inside the handler
  * frame. It reconciles that repository once per plugin instance and caches
  * the no-op for later mutations. Pure reads (tower_inspect, tower_wait and
- * read-only modes of mixed tools), authorization pre-opens, denied calls and
- * already-cancelled calls never reconcile and never write. Reconciliation
+ * read-only modes of mixed tools), a tool that opts out with `skipReconcile`
+ * (tower_recover's lock-record self-repair actions), authorization pre-opens,
+ * denied calls and already-cancelled calls never reconcile and never write.
+ * Reconciliation
  * never mutates a read-only memoized Tower: a fresh non-memoized instance is
  * used if one is passed. A failed reconcile is not cached, so a later
  * authorized mutation retries it; an explicit `reconcile(tower)` exists for

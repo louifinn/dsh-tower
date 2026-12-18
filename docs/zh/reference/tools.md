@@ -311,7 +311,7 @@ tail，因此该组合会以指出 `agent` 的 `invalid-argument` 拒绝，而�
 
 ### 同步读快路径与有界 inspect 视图（#349）
 
-Tower 工具保持同步：#349 缩短读取路径，不把任何工具改成异步。六种 fixture 矩阵上的 before/after 实测表见[性能报告 #349](../../operations/perf-349.md)。
+Tower 工具默认保持同步：#349 缩短读取路径，不把任何工具改成异步。（2.13.0 之后只对 `tower_merge`、`tower_verify`、`tower_test` 与 `tower_complete` 增加了显式选择的 `async:true`；见[持久后台任务](#持久后台任务259adr-0013)。）六种 fixture 矩阵上的 before/after 实测表见[性能报告 #349](../../operations/perf-349.md)。
 
 - **仓库解析缓存（`adapters/repo-cache.js`）。** `resolveRepo` 只缓存成功的解析，并在每次命中时依据定义答案的文件系统事实重新校验：`.git` 条目/指针、`commondir` 与 `HEAD`（处于已附着分支）。切换/检出分支、仓库删除或重建、linked worktree 移动/移除以及任何不可读事实都会失配；错误路径绝不缓存失败。每个基于探测的缓存（仓库解析、worktree 注册表与状态、提交范围事实与结构化范围条目）都在启动 Git **之前**捕获校验指纹，并只在探测后指纹仍完全相同时存储答案（返工 F293-4）：与探测并发的编辑、配置变更、切换分支或增删 worktree 会跳过存储，绝不会把旧答案存在新指纹下。#240 的按调用 frame 记忆仍会合并同一调用内的重复解析。
 - **文件系统 Git 事实。** 分支末端、远程 ref 以及记录的 base/anchor 直接从共享 git 目录的 loose 或 packed refs 读取（`app/refFacts.js`），缺失或特殊 ref 回退到原来的 Git 命令。worktree 注册表（`git worktree list --porcelain`）与检出状态（`git status --porcelain=v1 -z`）按文件系统指纹缓存，指纹覆盖 HEAD、index、config、exclude 以及工作树的每个条目（`adapters/worktree-cache.js`、`adapters/worktree-change-cache.js`）：任何工作区编辑、暂存或已提交变更、增删、切分支或仓库配置编辑都会强制重新探测。状态探测运行 `git --no-optional-locks status --porcelain=v1 -z`，因此这条读路径绝不改写 index 的 stat 缓存；若指纹仍然移动（例如并发编辑或配置变更）则跳过存储，之后稳定的探测会从缓存回答。不可变的提交范围事实（merge-base、name-status、numstat、log，以及不超过 512 KiB 的 patch）仅在范围两端都是完整小写提交 id 时缓存（`adapters/range-cache.js`）；`main..HEAD` 这类符号范围绝不缓存。worktree 归属校验（`adapters/worktreeOwnership.js`）对普通已附着 worktree 直接由 `.git` 条目、HEAD 与 `commondir` 证明，任何不匹配或特殊布局都保留原来的 Git 探测。
@@ -772,12 +772,12 @@ JSON 取 sha256，排除 `async`、`repoRoot`、`full` 与 `signal`：merge 哈�
 - **消息形状。** `host/job-wake.js` 中的纯构造器不导入任何 Host 包，返回新的普通深度冻结 UserMessage：`{id: randomUUID(), role:"user", content:[{type:"text", text}], source:{kind:"tower-jobs", form:"notice", summary}}`。每次尝试唤醒生成唯一 id。文本只点名 job id、kind、`completed`/`failed` 状态、mission id 与 inbox 通知 id（`Tower job notice: job-1 (merge) settled completed for mission M1; inbox notice msg-1.`）；不含指令、提示、结果摘要或错误正文。`notice` 摘要同样点名 job/status/kind/mission/notice 事实，并限制在 120 字符内。只能为 `completed` 或 `failed` 构造消息。
 - **`notifiedAt` 是尝试标记，不是成功声称。** 终态事务将其留为 `null`。只有 `wakeJobOwner` 实际调用了 `followup` 或 `inject`（`attempted:true`，包括该调用抛出）后，runtime 才执行一次短暂的尽力而为第二 state 锁事务 `markJobNotified`，把 `notifiedAt` 设为该同一插件 boot 中同一条 `completed`/`failed` 行的尝试时间戳。除 `notifiedAt`（及常规 `revision`/`updatedAt`）外不改任何内容：status、result、error、`noticeId`、消息与 `jobSeq` 保持不变，因此不会追加第二条通知，第一次时间戳胜出。被跳过的查找（`agents-unavailable`、`owner-not-live`、查找抛出）不算投递尝试，`notifiedAt` 保持 `null`；cancelled、unknown、对账与 teardown 行始终为 `null`。`notifiedAt` 只证明 Tower 做了尝试，不证明新回合已开始、消息被接纳或模型已回复。若标记写入自身失败，runtime 记录有界诊断且不重试唤醒或写入；终态行与持久通知仍是权威，错误绝不成为任务失败。
 - **限制。** 只有仍在 `ctx.get('agents')` 中存活的属主能被唤醒。没有冷会话恢复、没有 `session_send_message`、没有 `await whenIdle()`，也不会在子代理缺失时以根代理；DSH 退出、HMR reload、会话关闭或子代理自然释放后，持久 inbox 通知等待下一次回合。若某个 runtime 在最终结算写入在途时被 dispose，会抑制过时唤醒：已提交的终态行和通知仍在，`notifiedAt:null`；若在提交前被抑制，行保持 `running`，留待下一实例对账为 `unknown`。不新增配置键、注入 Host 依赖、事件名、根字段或任务读取界面；唤醒只有针对 `completed`/`failed` 的一个固定行为。
-- **本次增量的实机状态。** 已安装 Host 源码只做了静态调查（M296）；本接线由 `tests/job-wake.test.mjs` 的 fake-Host 单元测试与 `tests/job-wake-integration.test.mjs` 的真实异步工具集成测试覆盖。它们是静态/模拟器证据，不是安装在桌面进程内的实机观测。发布负责人拥有必须的已安装 Host 实机根唤醒探测与 go/no-go；[运维手册](../../operations/runbook.md) 记录协议与验收标准。在该探测记录之前，不得把本节读作已实机验证的声明。
+- **实机验证状态（2.13.0）。** 已安装 Host 源码做过静态调查（M296）；本接线由 `tests/job-wake.test.mjs` 的 fake-Host 单元测试与 `tests/job-wake-integration.test.mjs` 的真实异步工具集成测试覆盖。发布负责人在真实已安装的 Desktop DSH `0.3.0-rc.3` 上对候选 `e2f6824` 记录的实机根唤醒探测，其 go/no-go 为 **GO，仅限所观测的空闲根会话、合并完成路径**：根会话提交 `tower_merge({missionId:"M299", async:true})` 并收到受理的 `job-1`（`running`，无 `ok`）；根回合 376 于 `2026-12-18T02:51:32.964Z` 结束；任务于 `02:52:13.485Z` 结算 `completed` 并将 M299 合并为 `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b`，留下持久 `tower-jobs` 通知 `msg-206`；尽力而为的唤醒记录了 `notifiedAt`；根会话于 `02:52:13.591Z` 自动启动回合 377，`02:52:13.727Z` 的 `user/message` 来源为 `{kind:"tower-jobs", form:"notice", summary:"job job-1 completed (merge) for mission M299; notice msg-206"}`，没有人工输入。该实机观测只覆盖空闲根会话针对已完成合并任务的 `followup`。繁忙属主的 `inject` 路径、失败任务的唤醒、实机 `cancelled`/`unknown` 或对账路径、实机 HMR/disposal，以及仅通知的重启/冷路径，均未在实机探测中执行；它们依赖 fake-Host 单元测试、真实工具集成测试或原因核对的静态覆盖。[运维手册](../../operations/runbook.md)记录协议与其已记录的结果。
 
 **崩溃对账。** 仅当 `host.pid` 仍存活且 `host.boot` 等于当前插件实例的 boot id 时，`running` 行才被
 信任。精确触发点是**已授权且未被取消的变更类工具调用**：`define()` 仅在授权、角色检查、workspace 锁
 之后，并在 handler 帧内调用运行时的 `reconcileAuthorizedMutation`，且只有显式只读谓词没有将该调用归为
-纯读取时才调用。通用 `openTower(repoRoot)` 保持纯净、绝不对账：授权预打开、被拒绝的调用、已取消的调用
+纯读取、并且工具没有声明 `skipReconcile` 时才调用。通用 `openTower(repoRoot)` 保持纯净、绝不对账：授权预打开、被拒绝的调用、已取消的调用
 （包括其取消记录）以及所有只读调用，即使存在陈旧的 `running` 行，也绝不对账，且不改动 state 字节、
 revision、消息、任务行、通知与锁。被拒绝的调用不改动活动日志。纯读取绝不对账，也不写入任何对账或
 `type:"job"` 活动；普通纯读取（`tower_inspect` 非 `preflight` 视图、`tower_wait`、`list`/`status`
@@ -790,7 +790,10 @@ revision、消息、任务行、通知与锁。被拒绝的调用不改动活动
 `tower_recover` `status`、`tower_import` `op:"map"` `action:"status"`，另有预览/检查模式
 `tower_plan` `dry_run:true`、`tower_teardown` `dry_run:true`、`tower_rebase` `externalTip:true`
 （后三者同时不刷新派生的 board）。`tower_inbox` 会写入已读回执，因此属于变更类；没有显式 `readOnly`
-分类的工具默认按变更类处理，所以新工具会触发对账。
+分类的工具默认按变更类处理，所以新工具会触发对账。`tower_recover` 是唯一退出对账的变更类工具：
+它的 `clear-stale-lock` 与 `clear-workspace-lock` 动作自行修复锁记录，直接进入 handler 而不先对账，
+因此 `clear-stale-lock` 能自己观察并改名那份已死亡的 state 锁，而不会被一次隐式的锁获取抢先回收；
+`status` 本来就是纯读取。
 
 插件实例的第一次已授权变更会用非缓存 Tower（`stateMemo:false`、全新解析；只读快照既不会被传入，也不会
 被新实例替代）在 state 锁下把该仓库不受信任的 running 行**一次性**改写为 `unknown`。该写入落地终态行，

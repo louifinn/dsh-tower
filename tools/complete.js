@@ -41,6 +41,7 @@ export function registerCompleteTool(ctx, deps) {
     output: output(completeOutputSchema),
     async execute(args, exec, resolvedActor) {
       const tower = await deps.openTower(args.repoRoot)
+      const jobs = deps.jobs
       // #260: `async` is optional boolean, default false. Authorization/role
       // already ran in define(); a bad value is invalid-argument before any
       // completion validation side effect or job row.
@@ -55,7 +56,6 @@ export function registerCompleteTool(ctx, deps) {
         // background runner does discovery and then tower.complete, which
         // re-validates admission itself against fresh state before writing.
         await prepareCompletion(tower, args, agentId)
-        const jobs = deps.jobs
         if (!jobs || typeof jobs.accept !== 'function') {
           throw new TowerToolError('tool-internal', 'the durable job runtime is not mounted; tower_complete async is unavailable in this build')
         }
@@ -107,8 +107,8 @@ export function registerCompleteTool(ctx, deps) {
       // this mission is refused job-active, never queued. With no active job
       // the exact existing synchronous pipeline below runs.
       await prepareCompletion(tower, args, agentId)
-      if (deps.jobs && typeof deps.jobs.assertSyncAllowed === 'function') {
-        await deps.jobs.assertSyncAllowed(tower, 'complete', { missionId, tool: 'tower_complete' })
+      if (jobs && typeof jobs.assertSyncAllowed === 'function') {
+        await jobs.assertSyncAllowed(tower, 'complete', { missionId, tool: 'tower_complete' })
       }
       await discoverForCompletion(tower, missionId, exec?.signal, runMissionDiscovery)
       return commitCompletion(tower, args, agentId, options, exec?.signal)

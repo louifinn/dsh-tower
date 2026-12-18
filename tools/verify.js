@@ -43,6 +43,7 @@ export function registerVerifyTool(ctx, deps) {
     output: output(verifyOutputSchema),
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)
+      const jobs = deps.jobs
       const actor = await actorFor(tower, exec)
       requireKnownActor(actor, 'tower_verify')
       // F104/#252: holding the worker or reviewer role is not enough — the
@@ -57,7 +58,6 @@ export function registerVerifyTool(ctx, deps) {
       }
       const plan = await prepareVerify(tower, args)
       if (args.async === true) {
-        const jobs = deps.jobs
         if (!jobs || typeof jobs.accept !== 'function') {
           throw new TowerToolError('tool-internal', 'the durable job runtime is not mounted; tower_verify async is unavailable in this build')
         }
@@ -93,8 +93,8 @@ export function registerVerifyTool(ctx, deps) {
       // this mission is refused rather than queued or duplicated. Validation
       // above ran first, so invalid input keeps its existing error; with no
       // active job the exact existing synchronous path below runs.
-      if (deps.jobs && typeof deps.jobs.assertSyncAllowed === 'function') {
-        await deps.jobs.assertSyncAllowed(tower, 'verify', { missionId: args.missionId, tool: 'tower_verify' })
+      if (jobs && typeof jobs.assertSyncAllowed === 'function') {
+        await jobs.assertSyncAllowed(tower, 'verify', { missionId: args.missionId, tool: 'tower_verify' })
       }
       return runVerifyChecks(tower, actor, args, plan, exec?.signal, runVerification)
     },

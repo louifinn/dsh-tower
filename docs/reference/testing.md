@@ -426,7 +426,9 @@ Later correctness/cache commits after `dad096a` on the #349 branch are not in th
 ## Dual performance gate (#348)
 
 The #347 harness stays the measurement oracle. #348 adds the tunable `perf` config section, the
-advisory doctor `perf-latency` row and `npm run perf:gate`; it converts no tool to async.
+advisory doctor `perf-latency` row and `npm run perf:gate`; #348 itself converts no tool to async.
+2.13.0 later adds opt-in async tools (`#259`, `#260`, `#262`), while the #347 harness remains
+synchronous-only and this section describes its sync measurements.
 
 ### Threshold sets
 
@@ -434,10 +436,11 @@ advisory doctor `perf-latency` row and `npm run perf:gate`; it converts no tool 
   `perf.syncP99TargetMs` (natural `1..600000`, default `1000` ms) per call-SLO row; the Phase-1
   hot-tool goal of p99 ≤ 300 ms (#349) is a separate optimization target, not another key. The
   asynchronous acceptance target is `perf.asyncAcceptanceP99TargetMs` (natural `1..600000`, default
-  `200` ms); it is validated and reported as not applicable because no async tool exists at this
-  commit. Per-kind job SLOs arrive with durable jobs. The #347 benchmark report records the
-  measured p99; the advisory doctor row compares the latest recorded report against these targets.
-  Shared runners never assert them as hard targets.
+  `200` ms); it is validated and reported as not applicable because the #347 harness records only
+  synchronous call-SLO rows and measures no async tool, even though 2.13.0 adds opt-in async tools.
+  The harness does not measure asynchronous admission or per-kind job latency. It records measured
+  sync p99; the advisory doctor row compares the latest recorded report against the sync target.
+  Shared runners never assert these targets as hard targets.
 - **The CI dual gate** describes when a shared runner fails: the coarse absolute ceiling
   `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **119×** the 252 ms worst
   row of the committed 90-row baseline measured on a shared Windows host from clean `dad096a`) plus
@@ -594,8 +597,9 @@ beside `state.json`), at most 512 KiB, read-only and without the state lock. Mis
 oversized or malformed reports are honest `warn`s saying `no benchmark result recorded yet`; a valid
 run names its recorded source tip and time, whether `perf.syncP99TargetMs` passes or **warns** (with
 at most three worst offenders: tool or tool/view, fixture, variant, measured p99 and target, plus a
-count of the remaining offenders), that `perf.asyncAcceptanceP99TargetMs` is not applicable, and the
-report path. The detail stays within 600 characters and the action within 400. The row is advisory:
+count of the remaining offenders), that `perf.asyncAcceptanceP99TargetMs` is not applicable
+(the sync-only harness measures no async tool), and the report path. The detail stays within 600
+characters and the action within 400. The row is advisory:
 its status is only `pass` or `warn`, never `fail`, so it cannot change doctor's `ok`. Record a run with
 `npm run perf:gate -- --report <report.json> --record-latest`; the harness writes the report path you
 pass to `--json`, and the gate copies a report with the expected schema and version to the standard

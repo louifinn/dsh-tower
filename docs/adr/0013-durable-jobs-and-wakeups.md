@@ -4,6 +4,19 @@
 - Date: 2026-12-11
 - Deciders: Tower owner (accepted 2026-12-12); proposed by mission M229
 - Ref: #259, #260, #262, #272
+- Implementation status (2.13.0, 2026-12-18): implemented by #259 (`tower_merge` durable job and
+  ledger), #260 (`tower_verify`/`tower_test`/`tower_complete` background jobs) and #262 (settlement
+  wake). The `subagents.sendMessage` sketch in "Order of work" and the provider-neutral caveats in
+  "Completion signalling and wake" record the pre-implementation decision; the shipped wake uses
+  the installed Host's optional `ctx.get('agents')?.get(ownerId)` `followup`/`inject` seam
+  documented in the [tools reference](../reference/tools.md#durable-jobs-259-adr-0013). The release
+  lead's recorded installed-Host live-wake probe on real Desktop DSH `0.3.0-rc.3` for candidate
+  `e2f6824` passed go/no-go for the observed idle-root, completed-merge path (M299 `job-1`
+  settled `completed`, merged M299, durable notice `msg-206`, `notifiedAt` recorded, root turn 377
+  auto-started with the `tower-jobs` notice and no human input). Busy-owner `inject`, failed-job
+  wake, live `cancelled`/`unknown`, HMR/disposal and cold-restart paths were not exercised live;
+  see the [operations runbook](../operations/runbook.md#durable-job-settlement-notice-and-owner-wake-262)
+  for the recorded scope.
 
 ## Context
 

@@ -4,6 +4,117 @@
 
 ## 未发布（Unreleased）
 
+## 2.13.0（2026-12-18）
+
+### 新增
+
+- **持久任务台账与可选异步 `tower_merge`（#259，ADR 0013）**：`tower_merge` 新增可选布尔参数
+  `async`（默认 `false`）。缺省或为 `false` 时仍走原有的同步路径，返回与之前相同的结果字节；
+  非布尔值在写入任何任务行之前以 `invalid-argument` 拒绝。`async:true` 在受理前完整执行既有授权与
+  校验（仅 tower 可合并、`timeoutMs` 与 `record` 校验、无 worktree 的 `branch-missing` 等），
+  随后返回受理句柄 `{accepted:true, job:{id:"job-<n>", kind:"merge", status:"running", missionId,
+  requestedAt}, deduplicated, nextAction}`（没有 `ok` 字段），并在新的分离 async-local 帧中用自己的
+  Tower 实例、独立的 AbortController 与同一合并管线在后台运行。`state.json` 在 schema **v5** 下新增
+  可选根字段 `jobs` 与 `jobSeq`，旧状态无需迁移；`jobSeq` 单调递增，`job-<n>` 永不复用。任务行记录
+  `kind`（`merge|verify|test|complete`）、`status`（`running|completed|failed|cancelled|unknown`）、
+  `missionId`、捕获的提交者 `agentId`/`agentName`、输入摘要 `inputDigest`、`requestedAt`/`startedAt`/
+  `settledAt`、`host:{pid,boot}`、`result`、`error`、`noticeId` 与 `notifiedAt`；每个仓库只保留最新
+  100 条终态或 `unknown` 行，`running` 行从不裁剪；结果与错误摘要各限制在 8 KiB 内，超限以确定性的
+  `… [truncated]` 标记截断，完整证据仍留在合并记录与 mission 记录中，不复制到台账。`(kind, missionId,
+  inputDigest)` 是幂等键（摘要为剔除 `async`、`repoRoot`、`full`、`signal` 后实质输入的规范 JSON
+  sha256）：同一键在任务仍 `running` 时返回该任务并带 `deduplicated:true`，不重复启动；已结算的
+  匹配行不阻止新调用，新调用取得下一个 id。每个仓库最多允许一个活动 `merge` 任务，`verify`/`test`/
+  `complete` 三类合计每个 mission 最多一个活动任务；活动期间的其它异步键或类型，以及持有者存在时的
+  同步 `tower_merge`（合并任务活动）或 `tower_verify`/`tower_test`/`tower_complete`（仓库代码任务
+  持有该 mission），均以新编目的 `job-active` 错误拒绝，消息与 `details.holder` 点名持有者；任务不
+  排队。没有持有者时同步调用的行为与之前完全相同。 (#259)
+- **后台 `tower_verify`、`tower_test` 与 `tower_complete` 及其取消边界（#260，ADR 0013）**：
+  `tower_verify`、`tower_test`、`tower_complete` 也接受可选的 `async` 布尔参数（默认 `false`），
+  受理前照旧完成各自授权、mission 参与、封闭白名单与路径规则、超时边界、worktree 检查、
+  `tower-tests` 组件开关与 `towerDiscovery` 校验（禁用/未配置仍返回同步的 `configured:false`
+  载荷且不建行），以及 `checkCompletion` 的完整准入（拒绝抛既有错误且不建行）。`async:true` 共享
+  与 `tower_merge` 相同的受理句柄、台账、幂等与单飞规则，在后台复用同一条既有管线：`verify` 逐项
+  运行全部白名单检查（失败/超时/出错/不可用/inconclusive/非红检查不阻止后续检查），全部通过才结算
+  `completed` 且 `ok:true`，否则 `failed` 并带 `tests-failed`；`test` 保持“零测试为 inconclusive
+  而非通过”的规则，按实际配置与结论结算 `completed` 或 `failed`；`complete` 保留准入→发现→再次
+  准入并在结算事务写入的顺序。按属主决定，**`merge` 任务不绑定提交回合的信号，提交回合被中断也
+  继续运行**（由合并超时与已记录的 merge intent 约束）；**`verify`/`test`/`complete` 任务随提交
+  回合取消**：受理后工具把该调用的 `exec.signal` 链接到后台控制器，回合中止会终止正在运行的子进程，
+  并在显式边界处以首次胜出结算为 `cancelled`、`error.code:"cancelled"`、`result:null`，写一条
+  `tower-jobs` 通知且不唤醒。取消只在边界生效，不改写已经落地的事实：终止前不再启动新命令、新回执
+  或红证明写入；已经提交（包括与中止竞态但在途落地）的回执/红证明仍是 `mission.testRuns`/
+  `mission.redProofs` 中的真实证据且不回滚。若被中止的是最后一个写入且它已落地，任务按实际结果结算
+  `completed`/`failed`；否则结算 `cancelled`，点名已落地回执，绝不声称通过。`tower_complete` 的
+  关联信号贯穿其 state-lock 等待与写入前边界：完成状态尚未持久落地时取消不写完成报告、mission
+  保持 active；一旦完成写入已落地，即使在写入期间或之后收到中止，仍结算真实的 `completed`、写
+  `completed` 通知并照常唤醒。后台失败（例如门禁 `stale-base`、合并/钩子失败、未通过的 verify
+  检查、失败或 inconclusive 的 test discovery、被拒绝的 complete 准入或抛出的已编目错误）结算为
+  `failed`、`result:null`，在 `error.code` 保留底层已编目 code 与消息，不成为工具调用错误；失败或
+  取消均不改变 mission 状态。 (#260)
+- **持久结算通知与尽力而为的属主唤醒（#262，ADR 0013）**：后台任务只通过一个首次胜出的 state
+  锁事务结算：只有 `running` 能进入一个终态，写入有界的 `result` 或 `error`，并由合成发送者
+  `tower-jobs` 经既有消息存储向受理时捕获的提交属主（根会话为 `tower`，子代理为其 roster 地址）
+  追加恰好一条持久通知，其 id 存为 `noticeId`；终态事务本身不唤醒任何人，`notifiedAt` 留为
+  `null`。迟到或重复结算不能覆盖终态行或追加第二条通知；通知存储失败时终态行仍持久保留且
+  `noticeId:null`。通知是持久信号，在 `tower_inbox` 中可见，沿用既有未读计数与确认规则，未读通知
+  仍阻止 `tower_complete`。仅在该终态事务提交**并且** Tower state 锁释放之后，执行首次胜出结算的
+  后台运行器才对真实的终态 `completed` 或 `failed` 做一次尽力而为的唤醒交接；`cancelled`（含回合
+  中止取消）、`unknown`、崩溃/reload 对账、重复或迟到结算、teardown、通知存储失败，以及结算在途时
+  已释放的运行器都不唤醒。受理时捕获的 `agentId`（Host Agent/Session id）与 `agentName` 在结算时
+  重新解析：只通过已安装 Host 的可选惰性接缝 `ctx.get('agents')?.get(ownerId)` 查找同一属主，不
+  新增注入依赖、不广播、不代理缺失的子代理、不伪造发送者。属主存活且状态为 `idle` 时调用
+  `owner.followup(message)` 启动一个新回合；其它任何存活状态调用 `owner.inject(message)` 作为当前
+  回合的下一步输入，不开启新回合。唤醒消息是来源 `{kind:"tower-jobs", form:"notice", summary}` 的
+  `UserMessage`，正文只点名任务 id、类型、`completed`/`failed` 状态、mission id 与通知 id。唤醒
+  调用在所有 Tower 锁之外进行，读取状态或调用时的抛出被收容为 `skipped`/`wake-threw` 的内存诊断，
+  不使任务失败；没有重试队列、重试计数、新配置键、新事件或任务查询界面。只有实际调用了
+  `followup` 或 `inject`（包括调用抛出）后，才以一次短暂的尽力而为第二事务把 `notifiedAt` 写成
+  尝试时间戳；它只证明尝试过，不证明新回合已开始、消息被接纳或模型已回复，跳过查找、取消、对账
+  与 teardown 行保持 `null`。属主不再存活时（冷会话、DSH 退出、HMR reload、会话关闭或子代理自然
+  释放），持久 inbox 通知等待下一次回合，不恢复冷会话。**实机验证范围：** 发布负责人在真实已安装
+  的 Desktop DSH `0.3.0-rc.3` 上对候选提交 `e2f6824` 记录的 go/no-go 为 **GO（仅限所观测的空闲根
+  会话合并完成路径）**：根会话提交 `tower_merge({missionId:"M299", async:true})` 得到受理的
+  `job-1`（`running`，无 `ok`），根回合 376 于 `2026-12-18T02:51:32.964Z` 正常结束；任务于
+  `02:52:13.485Z` 结算 `completed` 并将 M299 合并为 `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b`，
+  留下持久 `tower-jobs` 通知 `msg-206`，随后记录 `notifiedAt`；根会话在没有人工输入的情况下于
+  `02:52:13.591Z` 自动启动回合 377，`02:52:13.727Z` 的 `user/message` 来源为
+  `{kind:"tower-jobs", form:"notice", summary:"job job-1 completed (merge) for mission M299; notice
+  msg-206"}`。该实机观测没有覆盖繁忙属主的 `inject`、失败任务的唤醒、实机的取消/`unknown`/
+  reload 对账、HMR/disposal 或无属主冷路径；这些由 fake-Host 单元测试、真实异步工具集成测试或
+  原因核对的静态覆盖证明，不能读作实机已验证。 (#262)
+- **#272 门禁的 2.13.0 实测证据档案**：新增 `docs/operations/jobs-2.13.0-evidence.md`，在共享
+  Windows 宿主（Node `v25.8.1`）上以进程内 Node 驱动仓库真实已注册 handler 与
+  `diagnostics.timing` 信封，对四条同步慢尾路径各测 20 次（无丢弃样本，慢 fixture 为刻意构造）。
+  **完全优化（fully-optimized）结论**：四条路径的同步 p95 都越过 `>120,000 ms` 这一条腿，实测
+  分别为 merge `135356 ms`、verify `140290 ms`、test `141063 ms`、complete `175201 ms`；merge
+  仅在刻意强制争用下另外越过 git-mutex 等待 `>60,000 ms` 的腿（4/20=20%，成功合并中 0/16，
+  基线 0/5）。**接近声明截止时间（`>5%`）的腿在所有四条路径上均未越过：每项 0/20（0%）**，
+  最大声明截止时间占比为 complete 的 8.85%。日常快基线（N=5，不作门禁评分）的 p95 为
+  merge `3927 ms`、verify `4649 ms`、test `6978 ms`、complete `7965 ms`，因此该证据不能被读作
+  “所有合并/测试都慢”。它证明外部钩子/测试运行的实际墙钟使慢尾同步调用长期占住调用者回合，而
+  Tower 自身开销已无可同步削减，从而在实测的 p95 腿上满足门禁条件且不需要所有者豁免；它不衡量
+  生产频率、不是针对已安装 Host 的测量，也不证明唤醒机制或实机行为。 (#272)
+
+### 变更
+
+- **契约表面、错误码与生成参考（#259、#260、#262）**：`tower_merge`、`tower_verify`、
+  `tower_test`、`tower_complete` 的输入 schema 新增可选布尔 `async` 并更新描述，输出 schema 新增
+  受理句柄分支；`types/index.d.ts` 与生成的 tools/types/shapes 参考同步。注册工具数仍为 **23**，
+  配置面仍为 **67 个键 / 19 个 section**，可见组件仍为 **13**，进程内事件仍为 **26**，blocker
+  注册表仍为 **40** 个 code，状态 schema 仍为 **v5**，均不新增工具、配置键、组件、section 或
+  事件。错误码注册表因新的 `job-active` 从 46 增至 **47** 个（其中 43 个带 next action），
+  `docs/reference/errors.md`、生成错误目录与工具参考列出该错误及触发场景。新增的 profile 输入
+  schema 字节数与描述长度变化已记录在 `scripts/surface-baseline.json` 的日期决策及
+  `docs/reference/surface-budget.md`、生成的 tools 参考中，并重钉基线；`npm pack` 清单纳入新的
+  运行时文件。 (#259, #260, #262)
+
+### 修复
+
+- **性能配置文档说明当前真实状态（#348 后续）**：2.13.0 新增异步工具后，`perf.asyncAcceptanceP99TargetMs`
+  的配置说明、生成参考、配置/测试/doctor 文档与 ADR 0017 状态修订不再声称“当前没有异步工具”。文档现明确：
+  #347 基准框架仍只记录同步调用行，不测量异步受理延迟，因此该目标仍被校验并报告为不适用，且没有门禁拿它
+  比较；异步执行由 ADR 0013 治理。运行时行为与 doctor 行文案不变。
+
 ## 2.12.0（2026-12-17）
 
 ### 新增

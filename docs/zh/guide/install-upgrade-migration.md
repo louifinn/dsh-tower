@@ -77,6 +77,76 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 
 ## 迁移说明
 
+- **2.12.0 → 2.13.0 —— 次版本，无需迁移**：状态 schema 仍为 v5，既有状态字段没有变化。持久任务台账只新增
+  可选根键 `jobs` 与 `jobSeq`；不含它们的旧状态文档仍然有效并按原样加载，因此不需要任何状态编辑或迁移。
+  配置面未变，仍为 **67 个键 / 19 个 section**；注册工具数仍为 **23**（默认挂载 18 个），可见组件面仍为
+  **13**，进程内事件仍为 **26**，blocker 注册表仍为 **40** 个 code；工具错误码注册表因新增 `job-active`
+  从 46 增至 **47** 个。没有新增工具、配置键、组件、section、事件或任务查询界面。支持的宿主 pin 仍是
+  DSH `0.3.0-rc.2`（Node.js `>=24.9`）。重启 DSH 或重装插件以加载重新生成的描述、schema 与文档；使用
+  UI 时请刷新页面。需要注意的行为：
+  - **四个工具的可选 `async`；默认同步路径不变（#259、#260）。** `tower_merge`、`tower_verify`、
+    `tower_test` 与 `tower_complete` 接受可选布尔参数 `async`（默认 `false`）。缺省或 `false` 时保持
+    原有的同步管线与结果字节不变；非布尔 `async` 在写入任何任务行之前以 `invalid-argument` 拒绝。
+    `async:true` 先执行相同的授权与校验，然后返回受理句柄 `{accepted:true, job:{id, kind,
+    status:"running", missionId, requestedAt}, deduplicated, nextAction}`，**没有 `ok` 标志**。后台
+    工作在全新的分离 async-local 帧中用自己的 Tower 实例与 AbortController 复用同一条既有管线。
+    `(kind, missionId, inputDigest)` 是幂等键：同一调用在该任务仍 `running` 时重复提交，会返回同一
+    任务并带 `deduplicated:true`，不重复启动任何工作；已结算的匹配行不阻止新调用，新调用取得下一个
+    任务 id。每个仓库最多一个活动 `merge` 任务，`verify`/`test`/`complete` 三类合计每个 mission 最多
+    一个活动任务。冲突的异步调用，或持有者存在时被持有类型/任务的同步调用，以新编目的 `job-active`
+    错误拒绝，消息与 `details.holder` 点名持有者；任务不排队。没有活动持有者时，同步调用的行为与之前
+    完全相同。
+  - **持久任务行与通知；崩溃对账而非继续执行（#259、#260、#262）。** 可选根数组 `jobs` 与单调
+    `jobSeq` 位于 state v5。任务行记录 `id`（`job-<n>`，永不复用）、`kind`
+    （`merge|verify|test|complete`）、`status`（`running`，随后进入一个终态
+    `completed|failed|cancelled|unknown`）、`missionId`、捕获的提交者 `agentId`/`agentName`、
+    `inputDigest`、各时间戳、`host:{pid, boot}`、有界的 `result`/`error` 摘要、`noticeId` 与
+    `notifiedAt`。每个仓库保留最新 100 条终态或 `unknown` 行；`running` 行从不裁剪。结果与错误摘要
+    限制在 8 KiB 内并用确定性的 `… [truncated]` 标记截断；完整证据仍保存在既有的合并与 mission
+    记录中。后台失败结算为 `failed`、`result:null`，在 `error.code`/`error.message` 保留底层已编目
+    code 与消息；它不会作为工具错误抛出，也不改变任何 mission 状态。结算是一个首次胜出的 state
+    事务：写入终态行，并由合成发送者 `tower-jobs` 向捕获的提交属主（根会话 `tower` 或子代理的
+    roster 地址）追加恰好一条持久 inbox 通知，其 id 记为 `noticeId`；终态事务本身绝不唤醒，并将
+    `notifiedAt` 留为 `null`。迟到或重复结算不能覆盖终态行或追加第二条通知；通知存储失败时终态行仍
+    保留且 `noticeId:null`。通知是持久信号，在 `tower_inbox` 中可见，沿用既有未读计数与确认规则，
+    未读通知仍阻止 `tower_complete`。**崩溃、DSH 退出或 reload 后没有任何工作会继续执行。** 只有
+    `host.pid` 仍存活且 `host.boot` 等于当前插件实例 boot id 时，`running` 行才被信任。新进程或进程内
+    HMR reload 的首次已授权且未被取消的变更类工具调用，会在 state 锁下把不可信的 `running` 行一次性
+    改写为 `unknown`，每行写一条持久 `tower-jobs` 通知，`notifiedAt:null` 且不唤醒。纯读取（包括
+    `tower_inspect`；只有完整的 `preflight` 仍追加其既有 `gate.aggregate` 活动行）、被拒绝的调用与
+    已取消的调用绝不对账。`tower_recover` 的锁记录修复动作（`clear-stale-lock`、`clear-workspace-lock`）
+    跳过这项前置对账，让工具本身能够观察并移走它正在恢复的锁。在授权变更发生前，读取会如实显示持久化的
+    原始 `running` 行。失败的对账会在后续授权变更时重试。崩溃对账只是记录型的持久性：重新运行工作需要
+    新调用并生成新任务。
+  - **结算唤醒是尽力而为；属主对回合中断的决定（#262）。** 只有在终态行及其持久通知提交**并且**
+    Tower state 锁已释放之后，执行结算的运行器才对真实终态 `completed` 或 `failed` 做一次尽力而为的
+    唤醒。对 `cancelled`、`unknown`、崩溃/reload 对账、重复或迟到结算、teardown、通知存储失败，或在
+    结算在途时已释放的运行器，绝不唤醒。结算通过已安装 Host 的可选注册表
+    `ctx.get('agents')?.get(ownerId)` 重新解析捕获的 `agentId`；Tower 不新增注入依赖，也不使用
+    `subagents.sendMessage`、广播、冷会话恢复，或在子代理缺失时代理到根会话。仍存活的 `idle` 属主
+    收到 `followup`，启动一个新回合；其他任何仍存活的属主收到 `inject`，作为当前回合的下一步消息，
+    不开启新回合。`user/message` 携带 `source:{kind:"tower-jobs", form:"notice", summary}`，正文只
+    点名任务 id、类型、状态、mission id 与通知 id。`notifiedAt` 只是实际调用 `followup`/`inject` 后
+    由一次短暂的尽力而为第二事务写入的尝试时间戳；它不证明回合已开始、消息被接纳或模型已回复。跳过
+    查找、取消、对账、teardown 或通知不可用的结算都将其留为 `null`。没有重试、重试队列或新配置键。
+    按属主决定，`merge` 任务**不**绑定提交回合的信号，会越过回合中断继续运行；`verify`、`test` 与
+    `complete` 任务链接到提交回合的信号，随该回合一起取消。取消只在显式边界发生：观察到中止后不再
+    启动新命令、测试回执或红证明；已经提交的回执/红证明仍是真实证据且绝不回滚；`cancelled` 任务的
+    `result:null` 且绝不声称通过；完成写入已持久落地的 `complete` 任务仍结算为 `completed` 并照常
+    唤醒。完整契约见[工具参考](../reference/tools.md#durable-jobs-259-adr-0013)与
+    [运维手册](../../operations/runbook.md#a-wake-that-does-not-answer)。
+  - **实机验证范围：已安装宿主探测证明了什么、没有证明什么。** 发布负责人在真实已安装的 Desktop Host
+    `0.3.0-rc.3` 上对候选 `e2f6824` 记录的 go/no-go 为 **GO，仅限所观测的空闲根会话、合并完成路径**：
+    根会话提交 `tower_merge({missionId:"M299", async:true})` 并收到受理的 `job-1` 句柄（`running`，
+    无 `ok`）；根回合 376 于 `2026-12-18T02:51:32.964Z` 正常结束；任务于 `02:52:13.485Z` 结算
+    `completed` 并将 M299 合并为 `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b`，留下持久
+    `tower-jobs` 通知 `msg-206`；尽力而为的唤醒记录了 `notifiedAt`；根会话在无人工输入的情况下于
+    `02:52:13.591Z` 自动启动回合 377，`02:52:13.727Z` 的 `user/message` 来源为
+    `{kind:"tower-jobs", form:"notice", summary:"job job-1 completed (merge) for mission M299;
+    notice msg-206"}`。该实机探测**没有**覆盖繁忙属主的 `inject` 路径、失败任务的唤醒、实机的
+    `cancelled`/`unknown` 或对账路径、实机 HMR/disposal，以及仅通知的冷路径/重启路径；这些只依赖
+    fake-Host 单元测试、真实异步工具集成测试或原因核对的静态覆盖，并非实机观测。DSH 退出、HMR
+    reload、会话关闭或子代理自然释放后，只剩持久 inbox 通知等待下一次回合：绝不恢复冷会话。
 - **2.11.5 → 2.12.0 —— 次版本，无需迁移**：状态 schema 仍为 v5，既有状态字段没有变化，因此不需要任何状态迁移
   或手工编辑。配置面从 63 个键 / 18 个 section 增至 **67 个键 / 19 个 section**：新增可选的 `perf` 调优段
   （`syncP99TargetMs` 默认 `1000`、`asyncAcceptanceP99TargetMs` 默认 `200`、`ciCoarseCeilingMs` 默认 `30000`、

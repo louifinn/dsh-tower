@@ -80,6 +80,102 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
+- **2.12.0 → 2.13.0 — minor release, no migration required**: the state schema stays v5 and no
+  existing state field changes. The durable-job ledger adds only the optional root keys `jobs` and
+  `jobSeq`; a legacy state document without them stays valid and loads as-is, so no state edit or
+  migration is required. The config surface is unchanged at **67 keys in 19 sections**, the
+  registered tool count stays **23** (18 mounted by default), the visible component surface stays
+  **13**, process-local events stay **26**, the blocker registry stays **40** codes, and the
+  supported host pin remains DSH `0.3.0-rc.2` (Node.js `>=24.9`). The error-code registry grows
+  from 46 to **47** by adding `job-active`; there is no new tool, config key, component, section,
+  event or job read surface. Restart DSH or reinstall the plugin to load the regenerated
+  descriptions, schemas and docs, and refresh the page if you use the UI. Behaviour to know about:
+  - **Optional `async` on four tools; the default synchronous path is unchanged (#259, #260).**
+    `tower_merge`, `tower_verify`, `tower_test` and `tower_complete` accept an optional boolean
+    `async` (default `false`). Absent or `false` keeps the existing synchronous pipeline and its
+    result bytes unchanged; a non-boolean `async` is refused with `invalid-argument` before any job
+    row is written. `async:true` performs the same authorization and validation first, then returns
+    an accepted handle `{accepted:true, job:{id, kind, status:"running", missionId, requestedAt},
+    deduplicated, nextAction}` with **no `ok` flag**. The background work reuses that same pipeline
+    in a fresh detached async-local frame with its own Tower instance and AbortController.
+    `(kind, missionId, inputDigest)` is the idempotence key: repeating the same call while that job
+    is still `running` returns the same job with `deduplicated:true` and starts nothing; a matching
+    row that has already settled never blocks a fresh call, which mints the next job id. At most
+    one `merge` job per repository and one repository-code job across `verify`/`test`/`complete`
+    per mission may be active. A conflicting async call, or a synchronous call of the held kind or
+    mission, is refused with the new catalogued `job-active` error naming the holder in its message
+    and `details.holder`; jobs are not queued. A synchronous call with no active holder behaves
+    exactly as before.
+  - **Durable job rows and notices; crash reconciliation, not execution resume (#259, #260,
+    #262).** The optional root `jobs` array and monotonic `jobSeq` live in state v5. A row records
+    `id` (`job-<n>`, never reused), `kind` (`merge|verify|test|complete`), `status` (`running` then
+    one terminal `completed|failed|cancelled|unknown`), `missionId`, the captured submitting
+    `agentId`/`agentName`, `inputDigest`, timestamps, `host:{pid, boot}`, bounded `result`/`error`
+    summaries, `noticeId` and `notifiedAt`. Each repository retains the newest 100 terminal or
+    `unknown` rows; `running` rows are never pruned. Result and error summaries are capped at 8 KiB
+    with a deterministic `… [truncated]` marker; full evidence stays in the existing merge and
+    mission records. A background failure settles `failed` with `result:null` and the underlying
+    catalogued code and message in `error.code`/`error.message`; it is not thrown as a tool error
+    and changes no mission status. Settlement is one first-wins state transaction that writes the
+    terminal row and exactly one durable `tower-jobs` inbox notice from the synthetic sender to
+    the captured submitting owner (the root `tower` or a child roster address), recording its id as
+    `noticeId`; the terminal transaction itself never wakes and leaves `notifiedAt:null`. A late or
+    duplicate settlement cannot overwrite a terminal row or append a second notice; a notice-store
+    failure leaves the terminal row with `noticeId:null`. The notice is the durable signal, is
+    visible to `tower_inbox`, reuses the existing unread counts and acknowledgement rules, and an
+    unread notice still blocks `tower_complete`. **Nothing resumes after a crash, DSH quit or
+    reload.** A `running` row is trusted only while `host.pid` is alive and `host.boot` equals the
+    current plugin instance's boot id. At the first authorized, non-cancelled mutating tool call of
+    a new process or in-process HMR reload, untrusted `running` rows are rewritten once to
+    `unknown` under the state lock, each with one durable `tower-jobs` notice, `notifiedAt:null` and
+    no wake. Pure reads (including `tower_inspect`; only a complete `preflight` still appends its
+    documented `gate.aggregate` activity row), denied calls and already-cancelled calls never
+    reconcile. `tower_recover`'s lock-record repairs (`clear-stale-lock`, `clear-workspace-lock`)
+    skip that pre-handler reconciliation so the tool itself can observe and move the lock it is
+    recovering. Until an authorized mutation runs, reads truthfully show the raw persisted
+    `running` rows. A failed reconciliation is retried on a later authorized mutation. Crash
+    reconciliation is record-only durability: a new call re-runs the work and mints a new job.
+  - **Settlement wake is best effort; the owner decision on turn interrupt (#262).** Only after
+    the terminal row and its durable notice have committed **and** the Tower state lock is released
+    does the settling runner make one best-effort wake for an actual terminal `completed` or
+    `failed` outcome. It never wakes for `cancelled`, `unknown`, crash/reload reconciliation,
+    duplicate or late settlement, teardown, a notice-store failure or a runtime disposed while
+    settlement was in flight. Settlement re-resolves the captured `agentId` through the installed
+    Host's optional `ctx.get('agents')?.get(ownerId)` registry; Tower adds no injected dependency
+    and does not use `subagents.sendMessage`, broadcast, a cold-session resume or a root proxy for
+    an absent child. A live `idle` owner receives `followup`, which starts a new turn; any other
+    live owner receives `inject`, a next-step message in the current turn with no new turn. The
+    `user/message` carries `source:{kind:"tower-jobs", form:"notice", summary}` and its text names
+    only the job id, kind, status, mission id and notice id. `notifiedAt` is only an attempt
+    timestamp written by one short best-effort second transaction after `followup`/`inject` was
+    actually invoked; it does not prove a turn started, the message was admitted or a model
+    replied. A skipped lookup, cancellation, reconciliation, teardown or notice-unavailable
+    settlement leaves it `null`. There is no retry, retry queue or new config key. By owner
+    decision a `merge` job is **not** tied to its submitting turn's signal and survives a turn
+    interrupt; `verify`, `test` and `complete` jobs are linked to the submitting turn's signal and
+    are cancelled with it. Cancellation happens only at explicit boundaries: no new command, test
+    receipt or red proof begins after an abort is observed, already committed receipts/red proofs
+    stay real evidence and are never rolled back, a `cancelled` job has `result:null` and never
+    claims a pass, and a completion whose state write already durably landed stays `completed`
+    and still wakes. The full contract is in the
+    [tools reference](../reference/tools.md#durable-jobs-259-adr-0013) and the
+    [operations runbook](../operations/runbook.md#a-wake-that-does-not-answer).
+  - **Live verification scope: what the installed-host probe did and did not show.** The release
+    lead's recorded go/no-go probe on the real installed Desktop Host `0.3.0-rc.3` for candidate
+    `e2f6824` was **GO for the observed idle-root, completed-merge path**: the root submitted
+    `tower_merge({missionId:"M299", async:true})` and received the accepted `job-1` handle
+    (`running`, no `ok`); root turn 376 ended normally at `2026-12-18T02:51:32.964Z`; the job
+    settled `completed` at `02:52:13.485Z` and merged M299 at
+    `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b` with durable `tower-jobs` notice `msg-206`; the
+    best-effort wake recorded `notifiedAt`; and the root automatically started turn 377 at
+    `02:52:13.591Z` with `user/message` at `02:52:13.727Z` whose source was
+    `{kind:"tower-jobs", form:"notice", summary:"job job-1 completed (merge) for mission M299;
+    notice msg-206"}` — with no human input. That live probe did **not** exercise the busy-owner
+    `inject` path, a wake for a `failed` job, live `cancelled`/`unknown` or reconciliation paths,
+    live HMR/disposal or the notice-only cold/restart path; those rely on fake-Host unit tests,
+    real async-tool integration tests or reason-verified static coverage, not on live
+    observation. After a DSH quit, HMR reload, closed session or naturally disposed child, only
+    the durable inbox notice remains and waits for the next turn: no cold session is resumed.
 - **2.11.5 → 2.12.0 — minor release, no migration required**: the state schema stays v5 and no
   existing state field changes, so no state edit or migration is needed. The config surface grows
   from 63 keys in 18 sections to **67 keys in 19 sections** by adding the optional tuning section
