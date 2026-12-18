@@ -238,9 +238,10 @@ test('cursor is opaque, strictly parsed, and invalid cursors are invalid-argumen
   assert.doesNotMatch(first.nextCursor, /\s/)
   assert.equal('cursorReset' in first, false)
   const invalid = [
-    '', 'garbage', 'tu1', 'tu1.2', 'tu1.2.', 'tu1..2', 'tu1.-1.0', 'tu1.2.-1', 'tu1.2.0x', 'tu1.2.0 ',
-    'tu1.02.0', 'tu1.2.01', 'tu1.2.0.0', 'tu2.2.0', 'tu1.999999999999999999999.0', 'tu1.2.999999999999999999999',
-    ' TU1.2.0', 123, null, {}, [],
+    '', 'garbage', 'tu1', 'tu1.2', 'tu1.2.0', 'tu1.2.', 'tu1..2', 'tu1.-1.0', 'tu1.2.-1', 'tu1.2.0x', 'tu1.2.0 ',
+    'tu1.02.0', 'tu1.2.01', 'tu2.2.0', 'tu1.999999999999999999999.0', 'tu1.2.999999999999999999999',
+    'tu1.default.2.0.0', 'tu1.bad scope.2.0', 'tu1..2.0', 'tu1.default.02.0', 'tu1.default.2.01', 'tu1.default.-1.0',
+    'tu1.default.999999999999999999999.0', 'tu1.default.2.999999999999999999999', ' TU1.default.2.0', 123, null, {}, [],
   ]
   for (const cursor of invalid) {
     assertInvalidArgument(() => projectSnapshot(state(2, missions), { cursor }), /cursor/)
@@ -278,13 +279,41 @@ test('a same-revision cursor past the end returns an empty final page', () => {
   const first = projectSnapshot(state(5, missions), { limit: 1 })
   const last = projectSnapshot(state(5, missions), { limit: 1, cursor: first.nextCursor })
   assert.equal(last.nextCursor, null)
-  const beyond = projectSnapshot(state(5, missions), { limit: 1, cursor: last.nextCursor ?? 'tu1.5.99' })
+  const beyond = projectSnapshot(state(5, missions), { limit: 1, cursor: last.nextCursor ?? 'tu1.default.5.99' })
   assert.equal(beyond.nextCursor, null)
   assert.deepEqual(beyond.missions, [])
   assert.equal('cursorReset' in beyond, false)
-  const explicitBeyond = projectSnapshot(state(5, missions), { limit: 1, cursor: 'tu1.5.99' })
+  const explicitBeyond = projectSnapshot(state(5, missions), { limit: 1, cursor: 'tu1.default.5.99' })
   assert.deepEqual(explicitBeyond.missions, [])
   assert.equal(explicitBeyond.nextCursor, null)
+})
+
+test('cursors are bound to their issuing session/repository scope as well as revision', () => {
+  const missions = Array.from({ length: 5 }, (_, index) => mission(`M${index + 1}`, { updatedAt: 100 - index }))
+  const alpha = projectSnapshot(state(4, missions), { limit: 2, scope: 'scope-alpha' })
+  const beta = projectSnapshot(state(4, missions), { limit: 2, scope: 'scope-beta' })
+  assert.equal(typeof alpha.nextCursor, 'string')
+  assert.equal(typeof beta.nextCursor, 'string')
+  assert.notEqual(alpha.nextCursor, beta.nextCursor, 'different scopes issue different opaque cursors')
+  // Same scope and revision continues from the second page.
+  const alphaNext = projectSnapshot(state(4, missions), { limit: 2, scope: 'scope-alpha', cursor: alpha.nextCursor })
+  assert.deepEqual(alphaNext.missions.map((row) => row.id), ['M3', 'M4'])
+  assert.equal('cursorReset' in alphaNext, false)
+  // Reusing the cursor under another scope is invalid even at the same revision.
+  assertInvalidArgument(
+    () => projectSnapshot(state(4, missions), { limit: 2, scope: 'scope-beta', cursor: alpha.nextCursor }),
+    /another session or repository/,
+  )
+  assertInvalidArgument(
+    () => projectSnapshot(state(4, missions), { limit: 2, cursor: alpha.nextCursor }),
+    /another session or repository/,
+  )
+  // The full request validator checks format without yet knowing the resolved scope.
+  const normalized = normalizeSnapshotRequest({ sessionId: 's', cursor: alpha.nextCursor })
+  assert.deepEqual(normalized.cursor, { scope: 'scope-alpha', revision: 4, offset: 2 })
+  for (const scope of ['', 'bad scope', 'x'.repeat(65), 'bad.scope', 42, null]) {
+    assertInvalidArgument(() => projectSnapshot(state(4, missions), { limit: 1, scope }), /cursor scope/)
+  }
 })
 
 test('missing, null or empty sessionId normalizes to unavailable; wrong sessionId type is invalid-argument', () => {

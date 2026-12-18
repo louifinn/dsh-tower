@@ -41,7 +41,9 @@ export const TOWER_UI_MAX_MISSION_ID_CODE_POINTS = 200
 export const TOWER_UI_UNAVAILABLE_REASONS = Object.freeze(['mode-off', 'session-unavailable'])
 
 const CURSOR_PREFIX = 'tu1'
-const CURSOR_PATTERN = /^tu1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
+const CURSOR_SCOPE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+const CURSOR_PATTERN = /^tu1\.([A-Za-z0-9_-]{1,64})\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
+const DEFAULT_CURSOR_SCOPE = 'default'
 const ELLIPSIS = '\u2026'
 // Mission-level progress in `totals`: successfully finished missions count as
 // `done`, unfinished live missions as `open`, and abandoned missions as neither.
@@ -114,29 +116,45 @@ function failCursor(message) {
 }
 
 /**
+ * Parse the opaque cursor. The first token after the prefix is the binding
+ * scope (the Host hashes the issuing session id and repository state path into
+ * it); the remaining two are the revision and next offset.
  * @param {unknown} value
- * @returns {{ revision: number, offset: number } | null}
+ * @returns {{ scope: string, revision: number, offset: number } | null}
  */
 function parseCursor(value) {
   if (value === undefined) return null
   if (typeof value !== 'string') failCursor('cursor must be an opaque string returned by towerUi/snapshot')
   const match = CURSOR_PATTERN.exec(value)
   if (!match) failCursor('cursor is not a valid towerUi/snapshot cursor')
-  const revision = Number(match[1])
-  const offset = Number(match[2])
+  const revision = Number(match[2])
+  const offset = Number(match[3])
   if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(offset)) {
     failCursor('cursor is not a valid towerUi/snapshot cursor')
   }
-  return { revision, offset }
+  return { scope: match[1], revision, offset }
 }
 
 /**
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizeCursorScope(value) {
+  if (value === undefined) return DEFAULT_CURSOR_SCOPE
+  if (typeof value !== 'string' || !CURSOR_SCOPE_PATTERN.test(value)) {
+    fail('snapshot cursor scope must be a non-empty opaque token of at most 64 RPC-safe characters', 'omit scope or pass the Host-derived cursor binding')
+  }
+  return value
+}
+
+/**
+ * @param {string} scope
  * @param {number} revision
  * @param {number} offset
  * @returns {string}
  */
-function encodeCursor(revision, offset) {
-  return `${CURSOR_PREFIX}.${revision}.${offset}`
+function encodeCursor(scope, revision, offset) {
+  return `${CURSOR_PREFIX}.${scope}.${revision}.${offset}`
 }
 
 /**
@@ -157,19 +175,29 @@ function normalizeLimit(value) {
 /**
  * Validate only the snapshot options. `projectSnapshot` accepts the same shape
  * so pure callers get the identical `invalid-argument` errors as the service.
+ * `checkScope` is false only while validating the full request before the Host
+ * knows which repository the session resolves to; `projectSnapshot` always
+ * enforces that the cursor was issued for the same scope.
  * @param {unknown} options
- * @returns {{ limit: number, cursor: { revision: number, offset: number } | null }}
+ * @param {boolean} checkScope
+ * @returns {{ limit: number, cursor: { scope: string, revision: number, offset: number } | null, scope: string }}
  */
-function normalizeSnapshotOptions(options) {
+function normalizeSnapshotOptions(options, checkScope) {
   if (!isObjectRecord(options)) {
     fail(
       'towerUi.snapshot options must be an object: { sessionId, cursor?, limit? }',
       'pass { sessionId } with optional cursor and limit',
     )
   }
+  const scope = normalizeCursorScope(options.scope)
+  const cursor = parseCursor(options.cursor)
+  if (cursor !== null && checkScope && cursor.scope !== scope) {
+    failCursor('cursor was issued for another session or repository')
+  }
   return {
     limit: normalizeLimit(options.limit),
-    cursor: parseCursor(options.cursor),
+    cursor,
+    scope,
   }
 }
 
@@ -196,7 +224,7 @@ export function normalizeSnapshotRequest(request) {
     }
     sessionId = rawSession
   }
-  const options = normalizeSnapshotOptions(request)
+  const options = normalizeSnapshotOptions(request, false)
   return { sessionId, limit: options.limit, cursor: options.cursor }
 }
 
@@ -423,12 +451,17 @@ export function projectionTotals(missions) {
  * state file: the result is then the active, available empty projection with
  * revision 0. Only `state.missions` is read; archive and history are never
  * consulted. Every returned object is newly built and JSON-safe.
+ * `scope` is the opaque binding token the Host derives from the issuing
+ * session id and repository state path (pure callers default to `'default'`).
+ * Every issued cursor carries it and a cursor from another scope is rejected
+ * as `invalid-argument`, so a cursor cannot resume at another session's or
+ * repository's offset even at the same revision.
  * @param {unknown} state
- * @param {{ cursor?: string, limit?: number }} [options]
+ * @param {{ cursor?: string, limit?: number, scope?: string }} [options]
  * @returns {TowerUiSnapshot}
  */
 export function projectSnapshot(state, options = {}) {
-  const { limit, cursor } = normalizeSnapshotOptions(options)
+  const { limit, cursor, scope } = normalizeSnapshotOptions(options, true)
   const revision = projectionRevision(state)
   const missions = liveMissions(state)
   const totals = projectionTotals(missions)
@@ -446,7 +479,7 @@ export function projectSnapshot(state, options = {}) {
   }
   const page = rows.slice(offset, offset + limit)
   const nextOffset = offset + page.length
-  const nextCursor = nextOffset < rows.length ? encodeCursor(revision, nextOffset) : null
+  const nextCursor = nextOffset < rows.length ? encodeCursor(scope, revision, nextOffset) : null
   return {
     active: true,
     available: true,

@@ -1267,7 +1267,7 @@ worker 已经启动，先查看 roster，并且不要复用同一名字。为宿
 
 ## Tower 会话投影（Host 只读 Remote，#269，ADR 0022）
 
-Host 入口在其 apply effect 内以 `towerUi` 键提供一个只读 Cordis 服务。它是投影，不是工具：不注册任何工具、提示、事件、配置键、错误码、state 字段或 activity 记录。已安装的 DSH 0.3.0-rc.4 Typert Gateway 通过通用 SRC 路径发现它：实例上挂冻结的 `typertRemote` 绑定 `{service, serviceKey:'towerUi', namespace:'towerUi'}`，类原型上挂冻结的字符串键描述符 `"@deepseek-ai/dsh-typert-protocol/remote-methods"`，值为 `{version:1, methods:[{method:'snapshot', invocation:{kind:'direct'}}, {method:'taskDetail', invocation:{kind:'direct'}}]}`。不需要生成 strict artifact、codegen 包、Gateway 私有 import 或新依赖；因为未声明任何 resources，Gateway 对非 owner peer 按 `resource-invalid` 拒绝。
+Host 入口在其 apply effect 内以 `towerUi` 键提供一个只读 Cordis 服务。它是投影，不是工具：不注册任何工具、提示、事件、配置键、错误码、state 字段或 activity 记录。已安装的 DSH 0.3.0-rc.4 Typert Gateway 通过通用 SRC 路径发现它：实例上挂冻结的 `typertRemote` 绑定 `{service, serviceKey:'towerUi', namespace:'towerUi'}`，类原型上挂冻结的字符串键描述符 `"@deepseek-ai/dsh-typert-protocol/remote-methods"`，值为 `{version:1, methods:[{method:'snapshot', invocation:{kind:'direct'}, resources:<冻结的 reader 映射>}, {method:'taskDetail', invocation:{kind:'direct'}, resources:<冻结的 reader 映射>}]}`。两个 marker 共享同一个冻结的 `resources` 映射 `{towerUi: <冻结的 reader 函数>}`，该 reader 故意返回空列表。Gateway 的 `callResources()` 把 reader 返回空列表视为无效 resources（`undefined`），因此每个非 owner Peer 都会在咨询 `ctx.remoteAccess.decide()` 之前以 `remote-access/denied`、原因 `resource-invalid` 被拒绝，与任何宽松的策略绑定无关；owner Peer 跳过资源解析并获准调用。若完全不声明 readers，`callResources()` 会回退到 GLOBAL 资源并交给 `remoteAccess` 策略决定，所以这些 readers 是 owner-only 访问的必要条件。不需要生成 strict artifact、codegen 包、Gateway 私有 import、Typert protocol 运行时 import 或新依赖。
 
 | Wire 端点 | Host 方法 | Wire `args` |
 |---|---|---|
@@ -1307,11 +1307,11 @@ live Agent 存在但 Tower mode 关闭时立即返回 `reason:'mode-off'`；两�
 - `owner` 为持久化的 roster 名称或 `null`；`updatedAt` 为 epoch 毫秒，缺失时为 `null`。`kind` 与 `status` 为持久化值。`execution` 是派生值（存在 `status:'in_progress'` 的任务时为 `'executing'`，否则 `'idle'`），从不持久化。
 - `tasks` 使用既有 `taskCounts(tasks)` 并新增显式 `inProgress` 计数，且该计数已从 `open` 中扣除：`total = done + open + dropped + inProgress`，`inProgress` 绝不计入 `open`。旧任务没有 `in_progress` 时投影 `inProgress:0`，其余计数与以前一致。
 - `totals` 是全部 live mission 的工作区级合计，不只是当前页：`missions` 为 live mission 总数；`done` 统计 `completed` 或 `merged` 的 mission；`open` 统计 `planned`、`active`、`blocked` 或 `paused` 的 mission（`abandoned` 两者都不计）；`inProgress` 统计全部 live mission 中 `in_progress` 任务数；`executing` 统计派生 `execution` 为 `'executing'` 的 mission 数。因此页眉无需读取其他页即可显示 `done/missions` 进度以及 `inProgress`/`executing` 指示。
-- `nextCursor` 是不透明字符串：客户端不得自行构造或解析。内部携带 revision 与下一页偏移。翻页从上一页末尾继续，不漏不重，最后一页 `nextCursor:null`；同一 revision 下越过末尾的 cursor 得到空末页。下一次请求若发现 `state.revision` 已变，不会静默沿用旧位置：返回新 revision 的第一页并带 `cursorReset:true` 及其 `nextCursor`。不是合法服务端游标的 cursor 一律 `invalid-argument`。
+- `nextCursor` 是不透明字符串：客户端不得自行构造或解析。内部携带签发会话与仓库 state 文件的不透明绑定 token、revision 与下一页偏移。cursor 仅对同一会话和仓库有效；从另一会话或另一仓库复用它（即使 revision 相同）一律 `invalid-argument`，因此绝不会在过期偏移处续页。翻页从上一页末尾继续，不漏不重，最后一页 `nextCursor:null`；同一 revision 下越过末尾的 cursor 得到空末页。同一会话/仓库的下一次请求若发现 `state.revision` 已变，不会静默沿用旧位置：返回新 revision 的第一页并带 `cursorReset:true` 及其 `nextCursor`。不是合法服务端游标的 cursor 一律 `invalid-argument`。
 
 ### `towerUi/taskDetail`
 
-请求：`sessionId` 同上；`missionId` 为非空精确字符串（任意值，不限于 `M<n>`），最多 200 个 Unicode 码点；`taskIndex` 可选，存在时必须是非负整数（从 0 开始）。`missionId` 或 `taskIndex` 的类型/范围错误为 `invalid-argument`；`null` 不视为省略。只搜索 live `state.missions`，从不读取 archive 或历史，因此已归档或不存在的 mission 返回 `mission:null`，不抛异常。对存在的 mission 传入越界的整数 `taskIndex` 时返回 `task:null`，同时附带小型 mission 摘要。
+请求：`sessionId` 同上；`missionId` 为精确字符串（任意值，不限于 `M<n>`），最多 200 个 Unicode 码点；空串或仅空白的 `missionId` 以 `invalid-argument` 拒绝；`taskIndex` 可选，存在时必须是非负整数（从 0 开始）。`missionId` 或 `taskIndex` 的类型/范围错误为 `invalid-argument`；`null` 不视为省略。只搜索 live `state.missions`，从不读取 archive 或历史，因此已归档或不存在的 mission 返回 `mission:null`，不抛异常。对存在的 mission 传入越界的整数 `taskIndex` 时返回 `task:null`，同时附带小型 mission 摘要。
 
 不带 `taskIndex`（mission 展开）的成功形状：
 
@@ -1350,10 +1350,10 @@ live Agent 存在但 Tower mode 关闭时立即返回 `reason:'mode-off'`；两�
 - **不产生任何写入。** 服务只解析仓库（纯计算）、通过 `loadState(tower, {persist:false})` 读取 live state 并在内存中投影。从不调用 `tower_init`、reconcile、doctor mutations、`openTowerFor`、加锁、`writeState`、`appendActivity`、`writeBoard`、archive 写入或临时文件创建。不创建目录、state 文件、workspace 锁、activity 行、board 文件或临时文件，也不修改真实 Tower state 或 profile。
 - **state 缺失视为空，不初始化。** `state.json` 不存在时，snapshot 返回 `{active:true, available:true, revision:0, missions:[], nextCursor:null, totals:{...全零}}`，taskDetail 返回 `revision:0, mission:null, tasks:null, task:null` 形状。不会为了表示该状态而创建任何内容。
 - **损坏或半写读取明确失败。** 除 state 缺失以外的读取错误（例如半写 JSON、不支持的 schema 版本或校验失败）会使调用 reject；缓存条目被删除，旧的良好缓存绝不会作为成功或 stale 结果返回。UI 显示其错误状态。文件修复后下一次读取恢复正常。
-- **有界且以 stat 为依据的缓存。** 每个服务实例维护一个按 state 文件路径为键的有界 LRU（最多 **16** 个 state 文件）。命中要求 stat 签名一致（有限正的 `mtimeMs` 与 `size`，以及文件系统报告时的 `ctimeMs`/`ino`）；任何变化都会重新加载并校验。`stat` 不可用或没有真实身份时，每次调用直接走 loader 且不缓存。缓存的 state 文档被深冻结；每个响应都是全新普通副本，调用方修改不会影响缓存或其他响应。不持有或等待跨进程锁，也不引入全局无限缓存。
+- **有界且以 stat 为依据的缓存。** 每个服务实例维护一个按 state 文件路径为键的有界 LRU（最多 **16** 个 state 文件）。命中要求 stat 签名一致（有限正的 `mtimeMs` 与 `size`，以及文件系统报告时的 `ctimeMs`/`ino`）；任何变化都会重新加载并校验。未命中时会在读取之前和读取之后各取一次签名，只有两次签名仍然一致才写入缓存（与 `app/read.js` 一致），因此并发写入绝不会被缓存到过期的读取前签名之下。`stat` 不可用或没有真实身份时，每次调用直接走 loader 且不缓存。缓存的 state 文档被深冻结；每个响应都是全新普通副本，调用方修改不会影响缓存或其他响应。不持有或等待跨进程锁，也不引入全局无限缓存。
 - **感知取消。** 最后的 `signal` 在任何工作之前及每次 await 之后检查。已取消或中途取消的调用以 `TowerToolError` 代码 `cancelled` reject（不创建超时 timer，也不写取消记录）。服务 dispose 会中止其生命周期、清空缓存，使后续及进行中的调用以 `cancelled` reject。
-- **生命周期与优雅降级。** Host 入口在 `ctx.effect` 内安装服务；HMR/unload 撤销 Cordis provision（Gateway 不再发现任何 `towerUi` claim）并 dispose 服务，重新加载的入口可再次注册且不冲突。没有 `ctx.provide` 的旧 Host，或已有冲突 `towerUi` provision 时，仅记录警告并跳过投影，不会让插件 apply 失败；Tower 工具不受影响，也不依赖 Gateway 存在。
-- **错误。** 非法请求抛出带 `nextAction` 的 `TowerToolError` 代码 `invalid-argument`；直接调用 `ctx.typertGateway.invoke()` 能看到该错误身份，经 `/api` 则得到 Gateway 的 RPC 信封 `{ok:false, error}`（非 `RemoteError` 的业务错误作为 `gateway/internal` 携带 `[tower:invalid-argument]` 消息，取消调用为 `gateway/cancelled`，非 owner 拒绝为 `remote-access/denied`）。客户端把任何 `ok:false` 视为错误状态，绝不把它展示为 live 数据。
+- **生命周期与优雅降级。** Host 入口在 `ctx.effect` 内安装服务；HMR/unload 撤销 Cordis provision（Gateway 不再发现任何 `towerUi` claim）并 dispose 服务，重新加载的入口可再次注册且不冲突。没有 `ctx.provide` 的旧 Host 静默跳过投影（不记录警告）；只有已存在冲突 `towerUi` provision 时才记录警告并跳过。两者都不会让插件 apply 失败；Tower 工具不受影响，也不依赖 Gateway 存在。
+- **错误。** 非法请求抛出带 `nextAction` 的 `TowerToolError` 代码 `invalid-argument`；直接调用 `ctx.typertGateway.invoke()` 能看到该错误身份，经 `/api` 则得到 Gateway 的 RPC 信封 `{ok:false, error}`（非 `RemoteError` 的业务错误作为 `gateway/internal` 携带 `[tower:invalid-argument]` 消息，取消调用为 `gateway/cancelled`，非 owner 拒绝为 `remote-access/denied`、原因 `resource-invalid`，来自无效的 reader resources，发生在任何策略决定之前）。客户端把任何 `ok:false` 视为错误状态，绝不把它展示为 live 数据。
 
 ## 失败结果
 

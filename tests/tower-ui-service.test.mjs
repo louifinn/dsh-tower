@@ -22,6 +22,8 @@ import { Tower } from '../host/tower.js'
 import { loadState as realLoadState } from '../app/read.js'
 import { TowerToolError } from '../domain/errors.js'
 import {
+  TOWER_UI_DENY_RESOURCES,
+  TOWER_UI_DENY_RESOURCES_READER,
   TOWER_UI_REMOTE_METHODS,
   TOWER_UI_REMOTE_METHODS_SYMBOL,
   TOWER_UI_SERVICE_KEY,
@@ -197,9 +199,53 @@ function parameterNamesOf(service, method) {
   return parts
 }
 
+const GLOBAL_RESOURCES = Object.freeze([Object.freeze({ kind: 'global' })])
+
+/**
+ * Gateway callResources() for a direct SRC method with no lookup/context
+ * parameters and no default typert resource declarations: declared marker
+ * readers win; an empty list, a throw or a malformed id makes the whole
+ * resource set invalid (`undefined`); no readers yields the GLOBAL resource.
+ */
+function readResourceIds(reader, absent) {
+  let value
+  try {
+    value = reader()
+  } catch {
+    return 'invalid'
+  }
+  if (value === undefined) return absent
+  if (!Array.isArray(value)) return [value]
+  return value.length === 0 ? 'invalid' : value
+}
+
+function collectResources(resources, kind, ids) {
+  if (ids === 'invalid') return false
+  for (const id of ids) {
+    if (typeof id !== 'string' || id.length === 0) return false
+    resources.push({ kind, id })
+  }
+  return true
+}
+
+function callResources(marker, positionalArgs) {
+  const resources = []
+  for (const [kind, reader] of Object.entries(marker.resources ?? {})) {
+    if (!collectResources(resources, kind, readResourceIds(() => reader(...positionalArgs), []))) return undefined
+  }
+  return resources.length === 0 ? GLOBAL_RESOURCES : resources
+}
+
 class FakeGateway {
-  constructor(ctx) {
+  constructor(ctx, options = {}) {
     this.ctx = ctx
+    this.policyCalls = []
+    this.remoteAccess = options.remoteAccess ?? {
+      decide: (request) => {
+        this.policyCalls.push(request)
+        return { kind: 'allow' }
+      },
+    }
   }
 
   collectSrcClaims() {
@@ -255,14 +301,21 @@ class FakeGateway {
       const business = signalIndex >= 0 ? names.slice(0, -1) : names
       const extra = Object.keys(args).filter((key) => !business.includes(key))
       if (extra.length > 0) throw Object.assign(new Error(`args fields do not match the descriptor: unexpected ${extra.join(', ')}`), { code: 'gateway/arguments-invalid' })
-      if (peer.principal.kind !== 'owner') {
-        // No resources readers are declared for towerUi, so the Gateway refuses a non-owner Peer.
-        if (resolved.marker.resources === undefined) {
-          throw Object.assign(new Error('remote access: denied (resource-invalid)'), { code: 'remote-access/denied', details: { action: endpoint, reason: 'resource-invalid' } })
-        }
-      }
       const callArgs = business.map((name) => args[name])
       if (signalIndex >= 0) callArgs.push(signal)
+      if (peer.principal.kind !== 'owner') {
+        // Real Gateway order: resource resolution first; undefined resources refuse
+        // with resource-invalid before consulting remoteAccess policy.
+        const resources = callResources(resolved.marker, callArgs)
+        if (resources === undefined) {
+          throw Object.assign(new Error('remote access: denied (resource-invalid)'), { code: 'remote-access/denied', details: { action: endpoint, reason: 'resource-invalid' } })
+        }
+        const decision = this.remoteAccess.decide({ principal: peer.principal, action: endpoint, resources, args })
+        if (!decision || decision.kind !== 'allow') {
+          const reason = decision && typeof decision.reason === 'string' ? decision.reason : 'denied'
+          throw Object.assign(new Error(`remote access: denied (${reason})`), { code: 'remote-access/denied', details: { action: endpoint, reason } })
+        }
+      }
       const value = await Reflect.apply(resolved.receiver[resolved.marker.method], resolved.receiver, callArgs)
       // JSON round-trip proves the wire value is JSON-safe plain data.
       return { ok: true, value: JSON.parse(JSON.stringify(value)) }
@@ -698,6 +751,88 @@ test('cache is a bounded LRU keyed per state file; stat unavailable reads direct
   assert.equal(zeroIdentity.cache.size, 0)
 })
 
+test('cache is not written when the post-read stat signature differs from the pre-read signature', async () => {
+  const signatures = [
+    { mtimeMs: 100, size: 10, ctimeMs: 100, ino: 1 },
+    { mtimeMs: 200, size: 20, ctimeMs: 200, ino: 2 },
+  ]
+  let statCalls = 0
+  let loads = 0
+  const agents = agentsWith(new Map([['session-1', agentFor('session-1', '/fake/race.json')]]))
+  const service = new TowerUiService({
+    ctx: contextWithAgents(agents),
+    modeOn: () => true,
+    openTower: async () => ({ paths: { state: '/fake/race.json' } }),
+    stat: async () => signatures[statCalls++ % signatures.length],
+    loadState: async () => {
+      loads += 1
+      return { revision: 1, missions: [] }
+    },
+  })
+  const first = await service.snapshot({ sessionId: 'session-1' })
+  assert.equal(first.revision, 1)
+  assert.equal(statCalls, 2, 'one stat before and one stat after the read')
+  assert.equal(loads, 1)
+  assert.equal(service.cache.size, 0, 'a pre/post signature mismatch is never cached')
+  const second = await service.snapshot({ sessionId: 'session-1' })
+  assert.equal(second.revision, 1)
+  assert.equal(loads, 2, 'the next call reads directly instead of trusting the raced entry')
+  assert.equal(service.cache.size, 0)
+  assert.equal(statCalls, 4)
+})
+
+test('service cursors are bound to the issuing session and repository and reject cross-scope reuse', async () => {
+  const missions = [
+    { id: 'M1', title: 'One', kind: 'build', status: 'active', owner: null, updatedAt: 300, scope: ['src/**'], blockers: [], tasks: [] },
+    { id: 'M2', title: 'Two', kind: 'build', status: 'active', owner: null, updatedAt: 200, scope: ['lib/**'], blockers: [], tasks: [] },
+    { id: 'M3', title: 'Three', kind: 'build', status: 'active', owner: null, updatedAt: 100, scope: ['docs/**'], blockers: [], tasks: [] },
+  ]
+  const states = new Map([
+    ['/repo/a/state.json', { revision: 7, missions }],
+    ['/repo/b/state.json', { revision: 7, missions }],
+  ])
+  const agents = new Map([
+    ['session-a', agentFor('session-a', '/repo/a')],
+    ['session-b', agentFor('session-b', '/repo/a')],
+    ['session-c', agentFor('session-c', '/repo/b')],
+  ])
+  const service = new TowerUiService({
+    ctx: contextWithAgents(agentsWith(agents)),
+    modeOn: () => true,
+    openTower: async (cwd) => ({ paths: { state: `${cwd}/state.json` } }),
+    stat: async () => null,
+    loadState: async (tower) => states.get(tower.paths.state),
+  })
+  const pageA = await service.snapshot({ sessionId: 'session-a', limit: 1 })
+  assert.equal(pageA.missions[0].id, 'M1')
+  assert.equal(typeof pageA.nextCursor, 'string')
+  assert.equal(pageA.nextCursor.includes('session-a'), false, 'raw session id never appears in the opaque cursor')
+  assert.equal(pageA.nextCursor.includes('/repo'), false, 'raw repository path never appears in the opaque cursor')
+  const pageA2 = await service.snapshot({ sessionId: 'session-a', limit: 1, cursor: pageA.nextCursor })
+  assert.equal(pageA2.missions[0].id, 'M2')
+  assert.equal('cursorReset' in pageA2, false)
+  // Another session on the same repository/revision cannot resume session-a's offset.
+  await assert.rejects(
+    service.snapshot({ sessionId: 'session-b', limit: 1, cursor: pageA.nextCursor }),
+    (error) => assertInvalidArgument(error, /another session or repository/),
+  )
+  // A different repository (even at the same revision) cannot resume it either.
+  await assert.rejects(
+    service.snapshot({ sessionId: 'session-c', limit: 1, cursor: pageA.nextCursor }),
+    (error) => assertInvalidArgument(error, /another session or repository/),
+  )
+  // The same session moved to another repository is also a different binding.
+  agents.set('session-a', agentFor('session-a', '/repo/b'))
+  await assert.rejects(
+    service.snapshot({ sessionId: 'session-a', limit: 1, cursor: pageA.nextCursor }),
+    (error) => assertInvalidArgument(error, /another session or repository/),
+  )
+  // A fresh first page in the new scope works and issues its own cursor.
+  const pageB = await service.snapshot({ sessionId: 'session-a', limit: 1 })
+  assert.equal(pageB.missions[0].id, 'M1')
+  assert.notEqual(pageB.nextCursor, pageA.nextCursor)
+})
+
 test('a corrupt or half-written state rejects explicitly, drops the cached entry and never serves stale data or writes', async () => {
   const { root, repo, tower, ids } = await setupRealTower('dsh-tower-ui-service-corrupt-')
   try {
@@ -859,18 +994,54 @@ test('install provides the frozen typertRemote binding and exact SRC prototype d
     assert.equal(own.enumerable, false)
     assert.equal(own.writable, false)
     assert.equal(own.value, TOWER_UI_REMOTE_METHODS)
-    assert.deepEqual(own.value, {
-      version: 1,
-      methods: [
-        { method: 'snapshot', invocation: { kind: 'direct' } },
-        { method: 'taskDetail', invocation: { kind: 'direct' } },
-      ],
-    })
+    assert.equal(own.value.version, 1)
+    assert.equal(own.value.methods.length, 2)
+    // Exact serializable marker layout: both methods declare the frozen resource reader map.
+    assert.deepEqual(own.value.methods.map((marker) => ({
+      method: marker.method,
+      invocation: marker.invocation,
+      markerKeys: Object.keys(marker).sort(),
+      resourcesKeys: Object.keys(marker.resources),
+      resourceReaderTypes: Object.keys(marker.resources).map((kind) => [kind, typeof marker.resources[kind]]),
+      exportName: marker.exportName,
+      mode: marker.mode,
+    })), [
+      {
+        method: 'snapshot',
+        invocation: { kind: 'direct' },
+        markerKeys: ['invocation', 'method', 'resources'],
+        resourcesKeys: ['towerUi'],
+        resourceReaderTypes: [['towerUi', 'function']],
+        exportName: undefined,
+        mode: undefined,
+      },
+      {
+        method: 'taskDetail',
+        invocation: { kind: 'direct' },
+        markerKeys: ['invocation', 'method', 'resources'],
+        resourcesKeys: ['towerUi'],
+        resourceReaderTypes: [['towerUi', 'function']],
+        exportName: undefined,
+        mode: undefined,
+      },
+    ])
     assert.equal(Object.isFrozen(own.value), true)
     assert.equal(Object.isFrozen(own.value.methods), true)
-    assert.equal(own.value.methods.every((marker) => Object.isFrozen(marker) && Object.isFrozen(marker.invocation)), true)
-    assert.equal(own.value.methods.every((marker) => marker.exportName === undefined && marker.mode === undefined && marker.resources === undefined), true)
-    assert.equal('resources' in own.value.methods[0], false, 'no non-owner resources are declared')
+    assert.equal(Object.isFrozen(TOWER_UI_DENY_RESOURCES), true)
+    assert.equal(Object.isFrozen(TOWER_UI_DENY_RESOURCES_READER), true)
+    assert.equal(typeof TOWER_UI_DENY_RESOURCES_READER, 'function')
+    assert.equal(TOWER_UI_DENY_RESOURCES_READER, TOWER_UI_DENY_RESOURCES.towerUi)
+    assert.deepEqual(TOWER_UI_DENY_RESOURCES_READER(), [])
+    assert.deepEqual(TOWER_UI_DENY_RESOURCES_READER({ sessionId: 'session-1' }, new AbortController().signal), [])
+    for (const marker of own.value.methods) {
+      assert.equal(Object.isFrozen(marker), true)
+      assert.equal(Object.isFrozen(marker.invocation), true)
+      assert.equal(marker.resources, TOWER_UI_DENY_RESOURCES, 'both markers share the frozen reader map')
+      assert.equal(Object.isFrozen(marker.resources), true)
+      assert.equal(Object.isFrozen(marker.resources.towerUi), true)
+      assert.equal(typeof marker.resources.towerUi, 'function')
+      assert.deepEqual(marker.resources.towerUi({ sessionId: 'x' }, new AbortController().signal), [], 'the reader deliberately returns an empty (invalid) resource list')
+    }
     assert.equal(Object.getOwnPropertySymbols(service).includes(Symbol.for(TOWER_UI_REMOTE_METHODS_SYMBOL)), false)
 
     assert.deepEqual(remoteMethodsOf(service), own.value.methods)
@@ -906,7 +1077,21 @@ test('fake Gateway SRC discovery and /api dispatch: exact endpoints, args:{reque
     },
   })
   try {
-    const gateway = new FakeGateway(ctx)
+    // The fake mirrors the real Gateway order with a permissive remoteAccess policy.
+    const policyCalls = []
+    const gateway = new FakeGateway(ctx, {
+      remoteAccess: {
+        decide: (request) => {
+          policyCalls.push(request)
+          return { kind: 'allow' }
+        },
+      },
+    })
+    assert.equal(callResources({ resources: { towerUi: () => [] } }, []), undefined, 'empty reader list is invalid resources')
+    assert.equal(callResources({ resources: { towerUi: () => { throw new Error('boom') } } }, []), undefined, 'a throwing reader is invalid resources')
+    assert.equal(callResources({ resources: { towerUi: () => [''] } }, []), undefined, 'an empty id is invalid resources')
+    assert.deepEqual(callResources({ resources: { towerUi: () => 'repo-1' } }, []), [{ kind: 'towerUi', id: 'repo-1' }])
+    assert.deepEqual(callResources({}, []), GLOBAL_RESOURCES, 'without readers the Gateway falls back to GLOBAL and asks policy')
     assert.deepEqual([...gateway.collectSrcClaims()].sort(), ['towerUi/snapshot', 'towerUi/taskDetail'])
     assert.equal(gateway.claimsEndpoint('towerUi/snapshot'), true)
     assert.equal(gateway.claimsEndpoint('towerUi/taskDetail'), true)
@@ -935,6 +1120,7 @@ test('fake Gateway SRC discovery and /api dispatch: exact endpoints, args:{reque
     const taskRpc = await gateway.dispatchRpc('towerUi/taskDetail', { args: { request: { sessionId: 'session-1', missionId: 'M1', taskIndex: 1 } } }, signal)
     assert.equal(taskRpc.ok, true)
     assert.equal(taskRpc.value.task.text, 'second')
+    assert.equal(policyCalls.length, 0, 'owner Peers skip remoteAccess policy entirely')
 
     // `signal` is injected by the Gateway, never a wire field: an extra signal arg is rejected.
     const signalAsArg = await gateway.dispatchRpc('towerUi/snapshot', { args: { request: { sessionId: 'session-1' }, signal: null } }, signal)
@@ -965,7 +1151,9 @@ test('fake Gateway SRC discovery and /api dispatch: exact endpoints, args:{reque
     assert.equal(cancelledRpc.error.code, 'gateway/cancelled')
     assert.equal(loads, loadsBeforeAbort)
 
-    // Non-owner peers are denied with resource-invalid before the method or state read.
+    // Non-owner peers are denied with resource-invalid before policy, method or state read,
+    // even though the stub remoteAccess policy would allow every request it receives.
+    const loadsBeforeNonOwner = loads
     const denied = await gateway.dispatchRpc('towerUi/snapshot', { args: { request: { sessionId: 'session-1' } } }, signal, { principal: { kind: 'guest' } })
     assert.equal(denied.ok, false)
     assert.equal(denied.error.code, 'remote-access/denied')
@@ -974,7 +1162,8 @@ test('fake Gateway SRC discovery and /api dispatch: exact endpoints, args:{reque
     assert.equal(deniedDetail.ok, false)
     assert.equal(deniedDetail.error.code, 'remote-access/denied')
     assert.equal(deniedDetail.error.details.reason, 'resource-invalid')
-    assert.equal(loads, loadsBeforeAbort)
+    assert.equal(policyCalls.length, 0, 'invalid resources deny before remoteAccess.decide for both methods')
+    assert.equal(loads, loadsBeforeNonOwner, 'the denied non-owner calls never reached the loader')
   } finally {
     dispose()
   }

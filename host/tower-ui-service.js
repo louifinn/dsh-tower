@@ -3,11 +3,21 @@
 // The service is a plain Cordis service value registered under `towerUi` by the
 // Host entry inside its apply effect. It never imports the Gateway or the
 // Typert protocol package: the Gateway's generic SRC discovery reads the
-// frozen `typertRemote` binding on the instance and the symbol-keyed method
+// frozen `typertRemote` binding on the instance and the string-keyed method
 // descriptor on this class prototype. Only two methods exist, both read-only:
 //
 //   towerUi/snapshot(request, signal)   -> bounded live mission page
 //   towerUi/taskDetail(request, signal) -> bounded mission expansion / task
+//
+// Both method markers declare a frozen `resources` reader map whose reader
+// deliberately returns an empty list. In the Gateway's callResources(), an
+// empty list from a declared reader is invalid, so the call's resources are
+// `undefined` and every non-owner Peer is refused with
+// `remote-access/denied` reason `resource-invalid` before remoteAccess policy
+// is consulted; owner Peers skip resource resolution entirely. Declaring no
+// readers would instead fall back to the GLOBAL resource and let a permissive
+// policy allow a non-owner, so the readers are load-bearing for owner-only
+// access. No Gateway or Typert protocol package is imported.
 //
 // Every call resolves the live Agent lazily through `ctx.get('agents')`, checks
 // the session's Tower mode, opens the repository without creating anything and
@@ -16,6 +26,7 @@
 // response is a fresh plain JSON object built by the pure domain projection.
 // Nothing here writes state, activity, locks, directories or temp files.
 // @ts-check
+import { createHash } from 'node:crypto'
 import { loadState } from '../app/read.js'
 import { Tower } from './tower.js'
 import { towerDeps } from './tool-runtime.js'
@@ -39,15 +50,35 @@ export const TOWER_UI_REMOTE_METHODS_SYMBOL = '@deepseek-ai/dsh-typert-protocol/
 export const TOWER_UI_STATE_CACHE_LIMIT = 16
 
 /**
+ * The deliberately invalid resource reader shared by both method markers. It
+ * returns an empty list: the Gateway treats an empty reader result as invalid
+ * resources (`callResources()` -> `undefined`) and refuses non-owner Peers with
+ * `resource-invalid` without calling remoteAccess policy. The function itself
+ * is frozen so the marker cannot be weakened at runtime.
+ * @returns {string[]}
+ */
+export const TOWER_UI_DENY_RESOURCES_READER = Object.freeze(() => [])
+
+/**
+ * Frozen per-method resource reader map. The Gateway's resourceReaders() reads
+ * this map from the class metadata and callResources() calls each reader with
+ * the method's positional arguments (including the injected signal); the
+ * reader ignores them and returns an empty list, making resources invalid.
+ */
+export const TOWER_UI_DENY_RESOURCES = Object.freeze({ towerUi: TOWER_UI_DENY_RESOURCES_READER })
+
+/**
  * Frozen descriptor the Gateway's SRC discovery reads from the class prototype.
- * `invocation.kind: 'direct'` is the only invocation marker used; no resources
- * are declared, so a non-owner Peer is refused by the Gateway.
+ * `invocation.kind: 'direct'` is the only invocation marker used. Each marker
+ * carries the same frozen `resources` map whose empty-list reader makes the
+ * Gateway refuse every non-owner Peer with `resource-invalid` before policy;
+ * owner Peers are allowed without resource resolution.
  */
 export const TOWER_UI_REMOTE_METHODS = Object.freeze({
   version: 1,
   methods: Object.freeze([
-    Object.freeze({ method: 'snapshot', invocation: Object.freeze({ kind: 'direct' }) }),
-    Object.freeze({ method: 'taskDetail', invocation: Object.freeze({ kind: 'direct' }) }),
+    Object.freeze({ method: 'snapshot', invocation: Object.freeze({ kind: 'direct' }), resources: TOWER_UI_DENY_RESOURCES }),
+    Object.freeze({ method: 'taskDetail', invocation: Object.freeze({ kind: 'direct' }), resources: TOWER_UI_DENY_RESOURCES }),
   ]),
 })
 
@@ -80,6 +111,23 @@ function stateSignature(stat) {
   const ctimeMs = typeof stat.ctimeMs === 'number' && Number.isFinite(stat.ctimeMs) ? stat.ctimeMs : ''
   const ino = typeof stat.ino === 'number' && Number.isFinite(stat.ino) ? stat.ino : ''
   return `${mtimeMs}:${size}:${ctimeMs}:${ino}`
+}
+
+/**
+ * Opaque cursor binding for one session and repository state file. The pure
+ * projection puts this token into every cursor it issues and rejects a cursor
+ * issued for another session or repository as `invalid-argument`, so a cursor
+ * can never resume at another session's offset. The raw session id and path
+ * never appear in the cursor.
+ * @param {string} sessionId
+ * @param {string} statePath
+ * @returns {string}
+ */
+function cursorScope(sessionId, statePath) {
+  return createHash('sha256')
+    .update(`towerUi-cursor-v1\u0000${sessionId}\u0000${statePath}`)
+    .digest('base64url')
+    .slice(0, 22)
 }
 
 /**
@@ -250,7 +298,10 @@ export class TowerUiService {
    * Read the live state document without persisting a migration. A missing
    * state file (`not-initialized`) projects as the empty state (`null`); any
    * other load error drops the cached entry and rejects instead of returning a
-   * stale document. A stat hit returns the deep-frozen cached state.
+   * stale document. A stat hit returns the deep-frozen cached state. On a miss
+   * the stat signature is taken again after the read (mirroring app/read.js):
+   * the result is cached only when the pre-read and post-read signatures still
+   * match, so a concurrent write can never be cached under an older signature.
    * @param {any} tower
    * @param {any} signal
    * @param {string} tool
@@ -284,8 +335,14 @@ export class TowerUiService {
     }
     this.assertLive(signal, tool, 'read')
     const frozen = deepFreeze(state)
-    if (signature !== null) this.remember(file, { signature, state: frozen })
-    else this.cache.delete(file)
+    if (signature !== null) {
+      const after = await this.statSignature(tower, file)
+      this.assertLive(signal, tool, 'read')
+      if (after !== null && after === signature) this.remember(file, { signature, state: frozen })
+      else this.cache.delete(file)
+    } else {
+      this.cache.delete(file)
+    }
     return frozen
   }
 
@@ -304,11 +361,14 @@ export class TowerUiService {
     if (!session.active) return unavailableSnapshot(session.reason)
     const opened = await this.openForSession(session.cwd, signal, tool)
     if (!opened.available) return unavailableSnapshot('session-unavailable')
+    const statePath = typeof opened.tower?.paths?.state === 'string' ? opened.tower.paths.state : ''
+    const scope = cursorScope(normalized.sessionId, statePath)
     const state = await this.readState(opened.tower, signal, tool)
     this.assertLive(signal, tool, 'read')
     return projectSnapshot(state, {
       cursor: typeof request.cursor === 'string' ? request.cursor : undefined,
       limit: normalized.limit,
+      scope,
     })
   }
 
@@ -363,8 +423,8 @@ Object.defineProperty(TowerUiService.prototype, TOWER_UI_REMOTE_METHODS_SYMBOL, 
  * Install the read-only service inside the caller's effect. Returns the effect
  * disposer: it marks the service disposed (cancelling in-flight calls and
  * clearing the cache) and withdraws the Cordis provision. A Host without
- * `ctx.provide` or with a conflicting `towerUi` provision skips installation
- * with a warning instead of failing plugin apply.
+ * `ctx.provide` skips installation silently; a conflicting existing `towerUi`
+ * provision is reported with a warning and skipped. Neither fails plugin apply.
  * @param {any} ctx
  * @param {{ warn?: (message: string) => void, [key: string]: any }} [options]
  * @returns {() => void}
