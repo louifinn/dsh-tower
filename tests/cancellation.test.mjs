@@ -825,7 +825,9 @@ function discoveryWorktree(prefix) {
   const wt = path.join(root, 'wt')
   fs.mkdirSync(wt)
   fs.writeFileSync(path.join(wt, 'package.json'), hangDiscoveryPackage())
-  fs.writeFileSync(path.join(wt, 'hang-discovery.mjs'), 'setTimeout(() => {}, 30000)\n')
+  // Stay alive well past the abort, but self-exit inside removeTemp's ~30 s
+  // Windows cleanup budget if killing the shell tree transiently failed.
+  fs.writeFileSync(path.join(wt, 'hang-discovery.mjs'), 'setTimeout(() => {}, 10000)\n')
   return { root, wt }
 }
 
