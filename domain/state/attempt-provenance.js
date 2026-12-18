@@ -7,6 +7,8 @@ import {
   ATTEMPT_TOKEN_MAX,
   ATTEMPT_TOKEN_RE,
   CHECKPOINT_SOURCES,
+  TOWER_SUMMARY_MAX_CHARS,
+  TOWER_SUMMARY_SOURCE,
   isDeathCause,
 } from '../vocabulary.js'
 import { isFullSha } from '../missions/checkpoints.js'
@@ -20,6 +22,33 @@ function isPlainObject(value) {
 }
 
 /**
+ * #264 Phase 2: validate additive bounded-summary provenance on an attempt,
+ * roster row or durable token record. Both fields are optional together: when
+ * present `summarySource` is `tower` only with `context:"tower"`, and
+ * `summaryChars` is the character count of the bounded summary.
+ * @param {Record<string, any>} record
+ * @param {string} label
+ * @param {string} where
+ * @returns {string | null}
+ */
+function summaryProvenanceProblem(record, label, where) {
+  const hasSource = record.summarySource !== undefined && record.summarySource !== null
+  const hasChars = record.summaryChars !== undefined && record.summaryChars !== null
+  if (!hasSource && !hasChars) return null
+  if (hasSource && record.summarySource !== TOWER_SUMMARY_SOURCE) {
+    return `${label} has unknown summarySource ${String(record.summarySource)}${where}`
+  }
+  if (hasSource && record.context !== TOWER_SUMMARY_SOURCE) {
+    return `${label} has summarySource without context "tower"${where}`
+  }
+  if (!hasSource) return `${label} has summaryChars without summarySource${where}`
+  if (!hasChars || !Number.isInteger(record.summaryChars) || record.summaryChars < 1 || record.summaryChars > TOWER_SUMMARY_MAX_CHARS) {
+    return `${label} has invalid summaryChars${where}`
+  }
+  return null
+}
+
+/**
  * Validate additive provenance on every attempt record (open or ended). Absent
  * or null fields stay valid for legacy rows.
  * @param {any[]} attempts
@@ -29,6 +58,8 @@ function isPlainObject(value) {
 export function attemptProvenanceProblem(attempts, where = '') {
   for (const attempt of attempts) {
     const id = attempt.attemptId
+    const summaryProblem = summaryProvenanceProblem(attempt, `attempt ${id}`, where)
+    if (summaryProblem !== null) return summaryProblem
     if (attempt.environment !== undefined && attempt.environment !== null) {
       if (typeof attempt.environment !== 'string' || !ATTEMPT_ENVIRONMENTS.includes(attempt.environment)) {
         return `attempt ${id} has unknown environment ${String(attempt.environment)}${where}`
@@ -83,6 +114,8 @@ export function attemptTokenIndexProblem(rows, where = '') {
   const attemptIds = new Set()
   for (const row of rows) {
     if (!isPlainObject(row)) return `invalid attempt token index entry${where}`
+    const summaryProblem = summaryProvenanceProblem(row, `attempt token index ${String(row.requestId)}`, where)
+    if (summaryProblem !== null) return summaryProblem
     if (
       typeof row.requestId !== 'string' ||
       row.requestId.length === 0 ||
@@ -130,6 +163,8 @@ export function attemptTokenIndexProblem(rows, where = '') {
  * @returns {string | null}
  */
 export function rosterContextProblem(entry, where = '') {
+  const summaryProblem = summaryProvenanceProblem(entry, `roster entry ${entry.name}`, where)
+  if (summaryProblem !== null) return summaryProblem
   if (entry.environment !== undefined && entry.environment !== null) {
     if (typeof entry.environment !== 'string' || !ATTEMPT_ENVIRONMENTS.includes(entry.environment)) {
       return `roster entry ${entry.name} has unknown environment ${String(entry.environment)}${where}`

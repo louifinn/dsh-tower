@@ -250,6 +250,9 @@ const SCHEMAS = {
       attemptId: S.any,
       environment: S.str,
       context: S.str,
+      // #264 Phase 2: bounded Tower-authored summary source and character length.
+      summarySource: S.str,
+      summaryChars: S.int,
       checkpointId: S.any,
       requestId: S.any,
       resumeOf: S.any,

@@ -411,6 +411,11 @@ export async function spawnWithWorkerContext(options) {
       row.resumedAt = doneAt
       row.environment = environment
       row.context = request.contextLabel
+      // #264 Phase 2: an in-place worker:<name> resume is the latest activation
+      // of this row and carries no Tower-authored summary; its provenance stays
+      // on the earlier tower attempt (and token index), not on the live row.
+      delete row.summarySource
+      delete row.summaryChars
       row.checkpointId = anchor?.id ?? null
       row.resumeOf = attemptNow.resumeOf ?? null
       row.lastAttemptId = attemptNow.attemptId

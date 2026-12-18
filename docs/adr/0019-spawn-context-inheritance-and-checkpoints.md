@@ -110,7 +110,7 @@ The owner's 2026-12-16 grilling answers settle the contract as follows.
   idempotent retry under the same token and a decision visible only when the
   bounded summary contains it.
 
-## Implementation evidence (2026-12-18): Phase 1 on installed DSH 0.3.0-rc.4
+## Implementation evidence (2026-12-18): Phases 1 and 2 on installed DSH 0.3.0-rc.4
 
 M302 statically verified the installed Host `0.3.0-rc.4` (the title/earlier text
 said rc.3; the installed asar reports rc.4). Stock managed
@@ -142,9 +142,20 @@ cloning:
   checkpoint briefing, not a transcript copy; uncommitted work in the old
   checkout is not carried over. Explicit `reuse` refuses an invalid environment
   with no fallback. Undelivered/refused paths write nothing before validation.
-- `context:"tower"` is deliberately rejected as not yet implemented (Phase 2);
-  it is never treated as fresh. No private host APIs or raw `ctx.agents.resume`
-  were used.
+- `context:"tower"` (Phase 2) is implemented as a bounded Tower-authored
+  summary supplied through the existing `instructions` input: required,
+  non-blank, and at most 8,000 Unicode code points, checked before any
+  repository read or state write. The fresh worker briefing contains it once
+  in a dedicated "Tower-authored context summary" section that says it is not
+  an old transcript, and never duplicates it as extra instructions. It takes
+  only the fresh `startActivation` path (never `sendMessage`), records
+  `context:"tower"`, `environment:"fresh"`, `summarySource:"tower"` and
+  `summaryChars` on the result/roster/attempt/token/activity provenance, and
+  never stores the summary body in state, the token index or activity. It is
+  limited to worker roles on branch-worktree build-shaped missions; reviewers,
+  surveys, takeover and explicit environment policies are refused before
+  writes. Phase 1 deliberately rejected this mode until Phase 2 implemented it;
+  no private host APIs or raw `ctx.agents.resume` were used.
 - Checkpoints are Tower-owned optional `mission.checkpoints` entries
   `{id, seq, at, tip, tasks, note, source, attemptId?, rosterName?}` on schema
   v5 (bounded to 24 entries / 32,768 UTF-8 bytes; up to 40 compact task rows
@@ -173,9 +184,10 @@ cloning:
   ledger. Refusals before that first write consume nothing.
 - Worker context refuses retired/superseded roster rows (use the mission's
   current owner worker row or fresh), while `retired` remains terminal history.
-- Phase 1 does not change schema version 5, add a config key/component/tool
-  row, or implement native `context:"tower"` summary injection; that remains
-  Phase 2.
+- Neither phase changes schema version 5, adds a config key/component/tool row,
+  or forks a native transcript. Phase 2 implements the `context:"tower"`
+  summary injection described above; it does not read or clone the Tower
+  conversation.
 
 ## Rejected alternatives
 

@@ -239,7 +239,7 @@ export function spawnSummary(report, activation) {
   // plain fresh spawns keep the historical summary fields unchanged.
   const contextSpawn = (report.environment && report.environment !== 'fresh') || (report.context && report.context !== 'fresh')
   if (contextSpawn) {
-    for (const key of ['environment', 'context', 'checkpointId', 'resumeOf', 'requestId', 'attemptId', 'resumed', 'recreated', 'messageId', 'previousOutcome', 'priorCause', 'priorResumable', 'replacedRosterName']) {
+    for (const key of ['environment', 'context', 'summarySource', 'summaryChars', 'checkpointId', 'resumeOf', 'requestId', 'attemptId', 'resumed', 'recreated', 'messageId', 'previousOutcome', 'priorCause', 'priorResumable', 'replacedRosterName']) {
       if (report[key] !== undefined && report[key] !== null) summary[key] = report[key]
     }
   } else if (report.requestId) {

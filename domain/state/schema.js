@@ -216,6 +216,10 @@ const AttemptSchema = Type.Object(
     requestId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     environment: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     context: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // #264 Phase 2: bounded Tower-authored summary provenance (source and
+    // character length only; optional additive fields on schema v5).
+    summarySource: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    summaryChars: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
     resumeOf: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     priorCause: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     priorResumable: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),

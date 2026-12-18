@@ -120,9 +120,9 @@ export function createSpawnPreflightRecorder({ missionId }) {
  * gets a disposable detached checkout at the recorded branch tip, so the
  * verdict is stamped with a commit instead of a live worktree HEAD.
  * @param {any} tower
- * @param {{ role: string, context: any, missionId: string, name: string, worktreeRoot?: string, includeDirtyBase?: boolean, instructions?: string }} input
+ * @param {{ role: string, context: any, missionId: string, name: string, worktreeRoot?: string, includeDirtyBase?: boolean, instructions?: string, towerSummary?: string | null }} input
  */
-export async function provisionSpawnPlacement(tower, { role, context, missionId, name, worktreeRoot, includeDirtyBase, instructions }) {
+export async function provisionSpawnPlacement(tower, { role, context, missionId, name, worktreeRoot, includeDirtyBase, instructions, towerSummary = null }) {
   // #149 W4: the role contract decides the placement; the shape supplies the
   // mission provisioning facts it does not own.
   const reviewCheckout = rolePlacement(role) === 'review-checkout'
@@ -146,6 +146,7 @@ export async function provisionSpawnPlacement(tower, { role, context, missionId,
     worktree,
     review,
     instructions,
+    towerSummary,
   })
   // #237 R3 P1: `created` answers "did this spawn make what it reports as its cwd"
   // — for a reviewer, the detached review checkout, not the borrowed branch
@@ -229,7 +230,7 @@ async function disposeReviewCheckout(tower, review, { name, missionId }) {
  * @param {any} tower
  * @param {{
  *   name: string, missionId: string, context: any, role: string, args: any,
- *   model: any, shape: any, signal: any,
+ *   model: any, shape: any, signal: any, towerSummary?: string | null,
  *   assertLive: (phase: string) => void, reach: (phase: string) => void,
  *   buildAgentOptions: (model: any) => Record<string, unknown>,
  *   isSpawnAdmission: (admission: any) => boolean,
@@ -250,6 +251,7 @@ export async function provisionRefusalSafe(tower, input) {
       worktreeRoot: args.worktreeRoot,
       includeDirtyBase: args.includeDirtyBase,
       instructions: args.instructions,
+      towerSummary: input.towerSummary ?? null,
     })
     const agentOptions = input.buildAgentOptions(model)
     reach('discovery')
@@ -414,7 +416,7 @@ function describeUnrecordedChild(refusal, attempt, agentId) {
  *   markStarted?: (agent: { name: string, agentId: string }) => void,
  *   recordSpawnSuccess: (root: string, maxLiveWorkers: any) => void,
  *   recordSpawnThrottle: (root: string, maxLiveWorkers: any) => void,
- *   attemptFields?: { requestId?: string | null, context?: string | null, environment?: string | null, checkpointId?: string | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null },
+ *   attemptFields?: { requestId?: string | null, context?: string | null, environment?: string | null, checkpointId?: string | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, summarySource?: string | null, summaryChars?: number | null },
  *   worktreeOverride?: any,
  *   onAbort?: (facts: { agentId: string | null, entry: any, attempt: any }) => Promise<any> | any,
  * }} input
@@ -634,6 +636,8 @@ export async function activateAndRecordSpawn(input) {
       })
   }
 
+  const summarySource = attempt?.summarySource ?? attemptFields?.summarySource ?? null
+  const summaryChars = summarySource ? (attempt?.summaryChars ?? attemptFields?.summaryChars ?? null) : null
   const report = {
     name,
     agentId,
@@ -655,6 +659,9 @@ export async function activateAndRecordSpawn(input) {
     attemptId: attempt?.attemptId ?? null,
     environment: attempt?.environment ?? attemptFields?.environment ?? null,
     context: attempt?.context ?? attemptFields?.context ?? null,
+    // #264 Phase 2: only a bounded-summary start carries summary provenance;
+    // fresh and worker-context reports keep their historical fields unchanged.
+    ...(summarySource ? { summarySource, summaryChars } : {}),
     checkpointId: attempt?.checkpointId ?? attemptFields?.checkpointId ?? null,
     requestId: attempt?.requestId ?? attemptFields?.requestId ?? null,
     resumeOf: attempt?.resumeOf ?? attemptFields?.resumeOf ?? null,
@@ -680,9 +687,9 @@ export function buildAgentOptions(model) {
 }
 
 /**
- * @param {{ role: string, towerRoot: string, context: any, worktree: any, review?: any, instructions: string | undefined }} input
+ * @param {{ role: string, towerRoot: string, context: any, worktree: any, review?: any, instructions: string | undefined, towerSummary?: string | null }} input
  */
-export function buildSpawnBriefing({ role, towerRoot, context, worktree, review = null, instructions }) {
+export function buildSpawnBriefing({ role, towerRoot, context, worktree, review = null, instructions, towerSummary = null }) {
   // Only a shape that owns a worktree gets the git checkout projection; a survey
   // reads the shared checkout and must not see a worktree record it does not own.
   const shape = shapeFor(context.mission.kind)
@@ -697,6 +704,7 @@ export function buildSpawnBriefing({ role, towerRoot, context, worktree, review 
     worktree: worktree ?? null,
     review,
     instructions,
+    towerSummary,
     reviews: context.reviews,
     findings: context.findings,
     completionReport: context.completionReport,

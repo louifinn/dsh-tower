@@ -9,6 +9,8 @@
 // {requestId, attemptId, missionId, rosterName, environment, context, agentId,
 // state} for every consumed token even after the owning attempt row leaves
 // state.attempts. Refusals before that write consume nothing.
+// #264 Phase 2: a context:"tower" token row also carries summarySource and
+// summaryChars (provenance only; the bounded summary body is never stored here).
 import { TowerToolError } from '../domain/errors.js'
 import { ATTEMPT_TOKEN_MAX, ATTEMPT_TOKEN_RE } from '../domain/vocabulary.js'
 
@@ -66,6 +68,12 @@ export function rememberAttemptToken(state, attempt) {
   row.rosterName = attempt.rosterName
   row.environment = attempt.environment ?? null
   row.context = attempt.context ?? null
+  // #264 Phase 2: bounded-summary provenance travels with the durable token row
+  // (source + character length only; never the summary body).
+  if (attempt.summarySource === 'tower') {
+    row.summarySource = attempt.summarySource
+    row.summaryChars = attempt.summaryChars ?? null
+  }
   row.agentId = attempt.agentId ?? null
   row.state = attempt.state ?? 'started'
   return row
@@ -115,6 +123,9 @@ export function duplicateAttemptTokenError(existing, requested = {}) {
           rosterName: existing?.rosterName ?? null,
           environment: existing?.environment ?? null,
           context: existing?.context ?? null,
+          ...(existing?.summarySource === 'tower'
+            ? { summarySource: existing.summarySource, summaryChars: existing.summaryChars ?? null }
+            : {}),
           state: existing?.state ?? null,
           agentId: existing?.agentId ?? null,
         },

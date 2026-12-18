@@ -910,8 +910,19 @@ export interface AttemptRecord {
   requestId?: string | null
   /** #264 Phase 1: environment branch taken by this attempt: fresh, reused, or recreated. */
   environment?: AttemptEnvironment | null
-  /** #264 Phase 1: context label requested (`fresh` or `worker:<roster-name>`). */
+  /** #264 Phase 1: context label requested (`fresh`, `tower`, or `worker:<roster-name>`). */
   context?: string | null
+  /**
+   * #264 Phase 2: source of the bounded context summary (`tower` when the
+   * attempt was started with `context:"tower"` and a caller-authored summary).
+   */
+  summarySource?: TowerSummarySource | null
+  /**
+   * #264 Phase 2: length in Unicode characters of the bounded Tower-authored
+   * summary (1-8000). Only source and length are recorded; the summary body is
+   * never persisted on the attempt.
+   */
+  summaryChars?: number | null
   /** #264 Phase 1: prior attempt this attempt resumed/recovered from. */
   resumeOf?: string | null
   /** #264 Phase 1: terminal cause recorded on the prior attempt when recovered. */
@@ -932,6 +943,13 @@ export interface AttemptRecord {
 export type AttemptEnvironment = 'fresh' | 'reused' | 'recreated'
 
 /**
+ * #264 Phase 2: where a bounded, caller-authored spawn summary came from. The
+ * only value is `tower`: the Tower wrote the summary into `tower_spawn`
+ * `instructions` for a NEW worker; no session transcript is forked or copied.
+ */
+export type TowerSummarySource = 'tower'
+
+/**
  * #264 Phase 1 / F304-1: one durable consumed caller-token row in
  * `TowerState.attemptTokens`. The ordinary attempt ledger is capped at 500
  * records, so this index is intentionally never pruned: once a token is spent
@@ -948,6 +966,10 @@ export interface AttemptTokenRecord {
   rosterName: string
   environment?: AttemptEnvironment | null
   context?: string | null
+  /** #264 Phase 2: bounded-summary source (`tower` for a `context:"tower"` start). */
+  summarySource?: TowerSummarySource | null
+  /** #264 Phase 2: character length of the bounded Tower-authored summary (1-8000). */
+  summaryChars?: number | null
   agentId?: string | null
   state?: 'started' | 'ended' | null
 }
@@ -1022,8 +1044,12 @@ export interface RosterEntry {
   progress?: RosterProgressSummary
   /** #264 Phase 1: environment branch of the latest spawn/resume (fresh, reused, recreated). */
   environment?: AttemptEnvironment
-  /** #264 Phase 1: context label of the latest spawn/resume (`fresh` or `worker:<name>`). */
+  /** #264 Phase 1: context label of the latest spawn/resume (`fresh`, `tower`, or `worker:<name>`). */
   context?: string
+  /** #264 Phase 2: bounded-summary source of the latest spawn (`tower` for `context:"tower"`). */
+  summarySource?: TowerSummarySource
+  /** #264 Phase 2: character length of the bounded Tower-authored summary (1-8000). */
+  summaryChars?: number
   /** #264 Phase 1: checkpoint id the latest recreated/reused attempt started from, if any. */
   checkpointId?: string | null
   /** #264 Phase 1: prior attempt id this row's latest reuse/recreate continued. */

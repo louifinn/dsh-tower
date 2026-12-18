@@ -19,6 +19,8 @@ import {
   ATTEMPT_TOKEN_RE,
   SPAWN_CONTEXT,
   SPAWN_ENVIRONMENTS,
+  TOWER_SUMMARY_MAX_CHARS,
+  TOWER_SUMMARY_SOURCE,
 } from '../vocabulary.js'
 import { isReviewerRole, isWorkerRole, roleSupportsWorkerContext } from '../roles.js'
 import { CHECKPOINT_NOTE_MAX } from '../missions/checkpoints.js'
@@ -45,33 +47,89 @@ function clip(value, max) {
 }
 
 /**
+ * #264 Phase 2: `context:"tower"` takes its bounded Tower-authored summary from
+ * `instructions` (the one existing input field); no transcript is read or
+ * forked. Refuse a missing, non-string, blank or oversized summary before any
+ * repository read/write. Length is counted in Unicode code points so astral
+ * characters count once; `summaryChars` reports that same count.
+ * @param {unknown} rawSummary
+ * @returns {number}
+ */
+function towerSummaryChars(rawSummary) {
+  const field = { reason: 'tower-summary-missing', field: 'instructions', length: 0, max: TOWER_SUMMARY_MAX_CHARS, context: SPAWN_CONTEXT.tower }
+  if (rawSummary === undefined || rawSummary === null) {
+    throw new TowerToolError(
+      'invalid-argument',
+      `tower_spawn context:"tower" requires instructions: a non-empty bounded Tower-authored summary of at most ${TOWER_SUMMARY_MAX_CHARS} characters (got none); no transcript is read or forked`,
+      {
+        nextAction: `pass instructions:"<decisions and constraints the worker must know>" (non-blank, at most ${TOWER_SUMMARY_MAX_CHARS} characters) with context:"tower", or omit context for a fresh spawn; no worker was started`,
+        details: field,
+      },
+    )
+  }
+  if (typeof rawSummary !== 'string') {
+    throw new TowerToolError(
+      'invalid-argument',
+      `tower_spawn context:"tower" instructions (the Tower-authored summary) must be a string of at most ${TOWER_SUMMARY_MAX_CHARS} characters; saw ${typeof rawSummary}`,
+      {
+        nextAction: `pass instructions as a non-blank string of at most ${TOWER_SUMMARY_MAX_CHARS} characters with context:"tower", or omit context for a fresh spawn; no worker was started`,
+        details: { ...field, reason: 'tower-summary-invalid' },
+      },
+    )
+  }
+  const length = [...rawSummary].length
+  if (rawSummary.trim().length === 0) {
+    throw new TowerToolError(
+      'invalid-argument',
+      `tower_spawn context:"tower" instructions (the Tower-authored summary) must not be blank or whitespace-only; got ${length} character(s), limit ${TOWER_SUMMARY_MAX_CHARS}; no worker was started`,
+      {
+        nextAction: `write the bounded summary in instructions (non-blank, at most ${TOWER_SUMMARY_MAX_CHARS} characters) or omit context for a fresh spawn; no worker was started`,
+        details: { ...field, reason: 'tower-summary-blank', length },
+      },
+    )
+  }
+  if (length > TOWER_SUMMARY_MAX_CHARS) {
+    throw new TowerToolError(
+      'invalid-argument',
+      `tower_spawn context:"tower" instructions (the Tower-authored summary) is ${length} characters; the limit is ${TOWER_SUMMARY_MAX_CHARS} characters; no worker was started`,
+      {
+        nextAction: `shorten instructions to at most ${TOWER_SUMMARY_MAX_CHARS} characters, or use context:"fresh" with the extra instructions; no worker was started`,
+        details: { ...field, reason: 'tower-summary-too-long', length },
+      },
+    )
+  }
+  return length
+}
+
+/**
  * Parse and validate the #264 spawn-context inputs before any read or write.
- * `context` defaults to `fresh`; `"tower"` is Phase 2 (M305) and is rejected
- * explicitly with an actionable invalid-argument, never silently treated as
- * fresh. `environment` is only valid with `context:"worker:<name>"`.
- * `attemptId` is a caller-supplied idempotency token (1-120 safe chars); omitted
- * or invalid tokens are refused before any repository write.
+ * `context` defaults to `fresh`; `"tower"` (Phase 2) requires `instructions` as
+ * the bounded Tower-authored summary and returns its source/length so the
+ * caller can record provenance without storing the summary text. `environment`
+ * is only valid with `context:"worker:<name>"`. `attemptId` is a caller-supplied
+ * idempotency token (1-120 safe chars); omitted or invalid tokens are refused
+ * before any repository write.
  * @param {any} args
- * @returns {{ mode: 'fresh' | 'worker', target: string | null, contextLabel: string, environment: 'auto' | 'reuse' | 'recreate', explicitEnvironment: boolean, requestId: string | null }}
+ * @returns {{ mode: 'fresh' | 'worker' | 'tower', target: string | null, contextLabel: string, environment: 'auto' | 'reuse' | 'recreate', explicitEnvironment: boolean, requestId: string | null, summarySource: 'tower' | null, summaryChars: number | null }}
  */
 export function parseSpawnContext(args) {
   const rawContext = args?.context
-  /** @type {'fresh' | 'worker'} */
+  /** @type {'fresh' | 'worker' | 'tower'} */
   let mode = 'fresh'
   let target = null
   /** @type {string} */
   let contextLabel = SPAWN_CONTEXT.fresh
+  /** @type {'tower' | null} */
+  let summarySource = null
+  /** @type {number | null} */
+  let summaryChars = null
   if (rawContext === undefined || rawContext === SPAWN_CONTEXT.fresh) {
     mode = 'fresh'
   } else if (rawContext === SPAWN_CONTEXT.tower) {
-    throw new TowerToolError(
-      'invalid-argument',
-      'tower_spawn context:"tower" is not implemented yet: context inheritance from the Tower conversation is Phase 2 (M305) and has no supported host seam in this build',
-      {
-        nextAction: 'use context:"fresh" (the default) or context:"worker:<roster-name>" for a stopped Tower worker; no worker was started',
-        details: { reason: 'context-tower-not-implemented', phase: 2, field: 'context' },
-      },
-    )
+    mode = 'tower'
+    contextLabel = SPAWN_CONTEXT.tower
+    summaryChars = towerSummaryChars(args?.instructions)
+    summarySource = TOWER_SUMMARY_SOURCE
   } else if (typeof rawContext === 'string' && rawContext.startsWith(SPAWN_CONTEXT.workerPrefix)) {
     target = rawContext.slice(SPAWN_CONTEXT.workerPrefix.length)
     if (target.length === 0 || target !== target.trim() || target.length > 200) {
@@ -89,9 +147,9 @@ export function parseSpawnContext(args) {
   } else {
     throw new TowerToolError(
       'invalid-argument',
-      `tower_spawn context must be "fresh" (default), "worker:<roster-name>", or "tower" (not yet supported); saw ${JSON.stringify(rawContext)}`,
+      `tower_spawn context must be "fresh" (default), "worker:<roster-name>", or "tower" (bounded Tower-authored summary via instructions); saw ${JSON.stringify(rawContext)}`,
       {
-        nextAction: 'omit context or pass "fresh", or pass "worker:<stopped roster name>" for a build worker; no worker was started',
+        nextAction: 'omit context or pass "fresh", pass "worker:<stopped roster name>" for a build worker, or pass "tower" with a non-empty bounded instructions summary; no worker was started',
         details: { reason: 'invalid-context', field: 'context' },
       },
     )
@@ -114,13 +172,19 @@ export function parseSpawnContext(args) {
     }
     explicitEnvironment = true
     selectedEnvironment = /** @type {'auto' | 'reuse' | 'recreate'} */ (rawEnvironment)
-    if (mode === 'fresh') {
+    if (mode !== 'worker') {
+      const why = mode === 'tower'
+        ? 'context:"tower" always starts a new worker and never reuses a child environment'
+        : 'a fresh spawn always creates a new environment'
+      const nextAction = mode === 'tower'
+        ? 'omit environment for context:"tower", or pass context:"worker:<name>" with environment:"auto"|"reuse"|"recreate"; no worker was started'
+        : 'omit environment for a fresh spawn, or pass context:"worker:<name>" with environment:"auto"|"reuse"|"recreate"; no worker was started'
       throw new TowerToolError(
         'invalid-argument',
-        'tower_spawn environment applies only with context:"worker:<name>" (a fresh spawn always creates a new environment); omit environment or name a stopped worker',
+        `tower_spawn environment applies only with context:"worker:<name>" (${why}); omit environment or name a stopped worker`,
         {
-          nextAction: 'omit environment for a fresh spawn, or pass context:"worker:<name>" with environment:"auto"|"reuse"|"recreate"; no worker was started',
-          details: { reason: 'environment-without-worker-context', field: 'environment' },
+          nextAction,
+          details: { reason: 'environment-without-worker-context', field: 'environment', context: contextLabel },
         },
       )
     }
@@ -140,30 +204,37 @@ export function parseSpawnContext(args) {
     }
     requestId = token
   }
-  return { mode, target, contextLabel, environment: selectedEnvironment, explicitEnvironment, requestId }
+  return { mode, target, contextLabel, environment: selectedEnvironment, explicitEnvironment, requestId, summarySource, summaryChars }
 }
 
 /**
  * Validate that the requested context mode is allowed for this role/shape before
  * any write. Only a worker on a branch-worktree build-shaped mission may use
- * `context:"worker:<name>"` (the worker owns the checkout). Reviewer, survey,
- * and other combinations are rejected without writes.
- * @param {{ mode: 'fresh' | 'worker', contextLabel: string }} request
+ * `context:"worker:<name>"` (the worker owns the checkout) or `context:"tower"`
+ * (a bounded Tower-authored summary for a new worker; reviewer/survey shapes can
+ * never receive it). Reviewer, survey and other combinations are rejected
+ * without writes.
+ * @param {{ mode: 'fresh' | 'worker' | 'tower', contextLabel: string }} request
  * @param {{ role: string, shape: any, op?: string }} input
  */
 export function assertSpawnContextForRole(request, { role, shape, op }) {
-  if (request.mode !== 'worker') return
+  if (request.mode === 'fresh') return
+  const tower = request.mode === 'tower'
   if (!roleSupportsWorkerContext(role, shape)) {
     const who = isReviewerRole(role)
       ? 'a reviewer (audits the mission branch; it owns no reusable worker checkout)'
       : isWorkerRole(role)
-        ? `a worker on a ${shape?.kind ?? 'this'} mission (only a build-shaped mission with an owned branch worktree can resume a worker environment)`
+        ? tower
+          ? `a worker on a ${shape?.kind ?? 'this'} mission (context:"tower" is only available to a worker on a branch-worktree, build-shaped mission)`
+          : `a worker on a ${shape?.kind ?? 'this'} mission (only a build-shaped mission with an owned branch worktree can resume a worker environment)`
         : `role ${String(role)}`
     throw new TowerToolError(
       'invalid-argument',
       `tower_spawn context:"${request.contextLabel}" is not available for ${who}`,
       {
-        nextAction: 'use context:"fresh" for this role/shape, or resume a stopped worker with role:"worker" on a build-shaped mission; no worker was started',
+        nextAction: tower
+          ? 'use context:"fresh" for this role/shape; context:"tower" is only available to a worker on a branch-worktree, build-shaped mission; no worker was started'
+          : 'use context:"fresh" for this role/shape, or resume a stopped worker with role:"worker" on a build-shaped mission; no worker was started',
         details: { reason: 'context-not-allowed-for-role-shape', context: request.contextLabel, role: String(role), kind: shape?.kind ?? null },
       },
     )
@@ -171,10 +242,14 @@ export function assertSpawnContextForRole(request, { role, shape, op }) {
   if (op === 'takeover') {
     throw new TowerToolError(
       'invalid-argument',
-      `tower_spawn op:"takeover" cannot be combined with context:"${request.contextLabel}"; takeover replaces a stale live entry, while worker context resumes a stopped worker`,
+      tower
+        ? 'tower_spawn op:"takeover" cannot be combined with context:"tower"; takeover replaces a stale live entry, while context:"tower" starts a new worker with a bounded summary'
+        : `tower_spawn op:"takeover" cannot be combined with context:"${request.contextLabel}"; takeover replaces a stale live entry, while worker context resumes a stopped worker`,
       {
-        nextAction: 'use op:"spawn" (default) with context:"worker:<name>", or use context:"fresh" with op:"takeover"; no worker was started',
-        details: { reason: 'takeover-with-worker-context', context: request.contextLabel },
+        nextAction: tower
+          ? 'use op:"spawn" (default) with context:"tower" and instructions:"<summary>", or use context:"fresh" with op:"takeover"; no worker was started'
+          : 'use op:"spawn" (default) with context:"worker:<name>", or use context:"fresh" with op:"takeover"; no worker was started',
+        details: { reason: tower ? 'takeover-with-tower-context' : 'takeover-with-worker-context', context: request.contextLabel },
       },
     )
   }
