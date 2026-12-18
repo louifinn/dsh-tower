@@ -140,3 +140,33 @@ if (towerService) {
   void hasSession
   void entries
 }
+
+// #269: the read-only `towerUi` Cordis service and its result shapes are typed.
+type DomainTowerUi = typeof import('../domain/tower-ui-projection.js')
+type TowerUiSnapshotContract = Expect<
+  Extends<
+    ReturnType<DomainTowerUi['projectSnapshot']>,
+    import('../types/index.js').TowerUiSnapshot
+  >
+>
+type TowerUiTaskDetailContract = Expect<
+  Extends<
+    ReturnType<DomainTowerUi['projectTaskDetail']>,
+    import('../types/index.js').TowerUiTaskDetail
+  >
+>
+type TowerUiUnavailableContract = Expect<
+  Extends<
+    ReturnType<DomainTowerUi['unavailableSnapshot']>,
+    import('../types/index.js').TowerUiSnapshotUnavailable
+  >
+>
+const towerUiService = towerCtx.towerUi
+if (towerUiService) {
+  const binding: import('../types/index.js').TowerUiRemoteBinding = towerUiService.typertRemote
+  const snapshot: Promise<import('../types/index.js').TowerUiSnapshotResult> = towerUiService.snapshot({ sessionId: 's', limit: 40 })
+  const detail: Promise<import('../types/index.js').TowerUiTaskDetailResult> = towerUiService.taskDetail({ sessionId: 's', missionId: 'M1', taskIndex: 0 })
+  void binding
+  void snapshot
+  void detail
+}

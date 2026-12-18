@@ -39,6 +39,7 @@ import {
   releaseOwnedLocks,
   setDenyTools,
 } from './host/mode-state.js'
+import { installTowerUiService } from './host/tower-ui-service.js'
 import { registerTowerCommand } from './host/mode-command.js'
 import { registerTasksCommand } from './host/tasks-command.js'
 import { runTowerControl, runTowerMode } from './host/session-tools.js'
@@ -96,6 +97,11 @@ export function apply(ctx, rawConfig) {
     )
   }
   if (typeof ctx.provide === 'function') ctx.provide('tower', modeState)
+  // #269: the read-only `towerUi` projection lives for this apply effect only;
+  // HMR/unload withdraws the service (and with it the Gateway's SRC claims)
+  // and cancels in-flight reads. A Host without `ctx.provide`, or a conflicting
+  // provision, skips it without affecting the Tower tools below.
+  ctx.effect(() => installTowerUiService(ctx))
   setDenyTools(config.mode.denyTools)
 
   // #164 stage 2/4: install the step-time exposure gate before any tower
