@@ -422,6 +422,7 @@ ui-bundle/client.js
 ui-bundle/client.locales.js
 ui-bundle/client.mode.js
 ui-bundle/client.overlay.js
+ui-bundle/client.section.js
 ui-bundle/client.styles.js
 ui-bundle/client.toolview.js
 ui-bundle/cordis.patch.yml

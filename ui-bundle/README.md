@@ -1,10 +1,10 @@
 # Tower UI (optional Client bundle)
 
-An **optional** Web Client bundle for the Host `dsh-tower` plugin. It never touches Tower state directly: everything it renders is derived from the conversation the user is already looking at, or from the tool results already in that conversation. There is no Host → Client remote channel, no `host.call`, no iframe, and no import of Harness Client packages. The only DOM write is the guarded, tagged `<style>` injection the native static-bundle convention uses at chunk materialization (notification motion #196, tool-card controls #254/#255, dock-pill interaction states #256); it never reads or mutates app markup. Clipboard writes go through the native `primitives.writeClipboard` (or the async Clipboard API), never a DOM selection hack. The browser module-table words it resolves are `react` and the Web shell's `@deepseek-ai/dsh-client-ui-primitives` namespace — a static-table name declared in `dsh.client.external`, not an installed package.
+An **optional** Web Client bundle for the Host `dsh-tower` plugin. It never mutates Tower state: the tool cards, dock, denied rows and overlay are derived from the conversation the user is already looking at, and since **0.3.0 (#269, ADR 0022)** the Tower section inside the native session panel reads only the Host's bounded read-only `towerUi` projection over the installed Connection RPC. There is no `host.call`, no iframe, and no import of Harness Client packages. The only DOM write is the guarded, tagged `<style>` injection the native static-bundle convention uses at chunk materialization (notification motion #196, tool-card controls #254/#255, dock-pill interaction states #256); the section adds no stylesheet and no DOM writes. It never reads or mutates app markup. Clipboard writes go through the native `primitives.writeClipboard` (or the async Clipboard API), never a DOM selection hack. The browser module-table words it resolves are `react` and the Web shell's `@deepseek-ai/dsh-client-ui-primitives` namespace — a static-table name declared in `dsh.client.external`, not an installed package.
 
-Version: **0.2.2** (private, not published). The Host plugin version is unchanged.
+Version: **0.3.0** (private, not published). The Host plugin version is unchanged.
 
-This revision fixes GitHub **#11** (persistent, history-derived Tower-mode indicator in the composer dock), **#12** (mode-aware denied-tool rows: a native tool row with the localized explanation on expand), **#195** (Tower tool cards keep the native tool-row affordances: file links, inspect, image previews, and no fixed row-count truncation), **#196** (the `shell.overlay` strip is the native top-center toast surface, not a bottom-center card over the composer), **#197** (the composer dock chip is the native `StatsPills` pill, not a bordered control-shaped pill), and **#256** (the dock hint/summary, mode chip and status strip adopt the native `Tooltip`, dialog-button, `PlanChip` and Toast-action interaction shapes on top of that resting geometry).
+This revision delivers **#269** (the read-only Tower section inside the native 0.3.0 session-panel card: native header-owned fold and keyed `done/total` / in-progress actions, lazy mission/task `DisclosureRow` hierarchy, bounded polling and paging, honest loading/empty/error/stale/retry states, localized EN/ZH copy, no writes or browser persistence) on top of **#11** (persistent, history-derived Tower-mode indicator in the composer dock), **#12** (mode-aware denied-tool rows), **#195** (native affordances on Tower tool cards), **#196** (native top-center toast overlay), **#197** (native `StatsPills` dock chip), **#256** (native Tooltip/dialog/PlanChip/Toast interaction shapes) and **#326** (structured review findings rows).
 
 ## What it registers
 
@@ -14,6 +14,8 @@ This revision fixes GitHub **#11** (persistent, history-derived Tower-mode indic
 | Composer dock | `conversation.composer.dock` (list, session) | `id: "tower-hint"`, `order: 6` | `useChat` standard selector hook (the durable Chat legacy slice). In Tower mode: a `Tower · on` `PlanChip`-style button. Otherwise, a Tower tool result: a `DialogPill`-style button opening the result details dialog. Otherwise: a `/tower` hint button. Every state keeps the native `StatsPills` pill geometry (#197) and adds native interaction shapes (#256): primitives `Tooltip` (top, portal, 200 ms, click/tap pin for the hint and chip), dialog button with a native `primitives.Modal` details panel plus Copy summary, and an honest copy-command action for the hint/chip. |
 | Denied-tool rows | `tool.call.toolview` (keyed, session) | dynamic entries for the Tower-mode deny list, `priority: -10`, plus `update_goal`; each renders the primitives `DisclosureRow` with a friendly localized tool name and the M117 io-card explanation on expand | The same history-derived Tower mode. Registered only while the displayed session is in Tower mode and disposed when it leaves, so the native toolviews (priority 0) return. |
 | Overlay status strip | `shell.overlay` (list, root) | `id: "tower-status-strip"`, `order: 20` | The overlay slot is root-scoped, so it receives no chat hooks. The chat-driven toolview components publish a start/result notice into a module-local observable that this entry injects as `useTowerNotice`; a single timer auto-dismisses it after 4.5 s and is disposed by `ctx.effect`. A notice is the native Toast action shape (#256): localized Copy and Dismiss buttons; Copy republishes a localized confirmation/failure and Dismiss clears the observable immediately. |
+| Tower section (#269) | `conversation.session.panel.section` (list, session) | `id: "tower"`, `order: 150`, `locale: "tower-ui"`, `label: () => t('section.title')` | Read-only `towerUi/snapshot` and `towerUi/taskDetail` over `ctx.get('connection').rpc.call('/api', ...)`; one bounded probe per mounted section, then single-flight 1,500 ms polling with an AbortController lifecycle while Tower mode is on. Returns `null` when the Host answers `active:false` (`mode-off` or `session-unavailable`); mission/task details load lazily on expansion; expansion state is in memory by mission id / task index only. |
+| Tower section actions (#269) | `conversation.session.panel.section.actions` (keyed, session) | `key: "tower"`, `locale: "tower-ui"` | Shares the section's per-session controller: renders trailing `done/total` workspace progress, the localized in-progress count when nonzero, and a short out-of-date tag on a stale retained view. It adds no heading, toggle or button; the native header owns the single fold. |
 | Locale | Client locale service | namespace `tower-ui` (`en`, `zh`) | Bound `t` seats come from each registration's `locale` option. |
 
 The cards reuse the native row chrome instead of building their own: a collapsed Tower card is the host tool row (primitives icon, localized tool label, one-line headline, hover chevron), and the curated detail — mission status/counts, task checklist progress, blockers, roster live/stale counts, review verdict and its structured findings rows (id, severity/status, location, requirement, optional short note), merge/preflight state, and check/test evidence (exit codes included) — is rendered only while the row is expanded. All of it is rendered as React elements with inline styles; **theme references are restricted to `--dsw-alias-*` tokens plus the native non-alias tokens the host surfaces themselves use** (`--dsw-radius-lg`, `--dsw-radius-sm`, `--dsw-shadow-lv3`, `--dsw-font-markdown-code-block-small`), so light/dark and token renames degrade gracefully. The dynamic denied-tool rows follow the same contract: collapsed they are the native row (primitives icon, friendly localized name, the native 2 px separator dot and one warn-toned line), and the localized reason / next step exist only in the expanded io-card — the raw Host denial sentence is never rendered.
@@ -35,7 +37,7 @@ no chunk reaches the Host or another chunk.
 
 | File | Surface |
 |---|---|
-| `client.js` | entry: diagnostics, module-table resolution (`react` + primitives), `apply`, the five registrations |
+| `client.js` | entry: diagnostics, module-table resolution (`react` + primitives), `apply`, the registrations including the native session-panel section and its keyed actions (#269) |
 | `client.toolview.js` | toolview card: lifecycle + the native `DisclosureRow` card |
 | `client.cards.js` | the per-tool card models behind the card |
 | `client.dock.js` | composer dock: interactive hint, `PlanChip`-style mode/unknown buttons, `DialogPill`-style latest summary + native Modal details dialog |
@@ -43,8 +45,9 @@ no chunk reaches the Host or another chunk.
 | `client.denied.js` | mode-aware denied rows: native `DisclosureRow` + io-card explanation |
 | `client.overlay.js` | transient `shell.overlay` status strip with native Toast-shaped Copy/Dismiss actions + notice store |
 | `client.locales.js` | `en`/`zh` dictionaries and the `t`-seat helpers |
-| `client.styles.js` | the `--dsw-alias-*` inline style table plus three injected module stylesheets (toast motion, tool-card controls, dock-pill resting surfaces and interaction states #256) |
-| `client.helpers.js` | tool vocabulary + defensive payload helpers + native-clipboard helper (#256) |
+| `client.styles.js` | the `--dsw-alias-*` inline style table (including token-only section layout entries #269) plus three injected module stylesheets (toast motion, tool-card controls, dock-pill resting surfaces and interaction states #256); #269 adds no stylesheet |
+| `client.helpers.js` | tool vocabulary + defensive payload helpers + native-clipboard helper (#256) + bounded read-only `towerUi` projection readers (#269) |
+| `client.section.js` | **new in 0.3.0 (#269)**: the native session-panel Tower section — per-session read-only controller (probe, single-flight polling, abort, paging, lazy mission/task detail, in-memory expansion), the native-`DisclosureRow` mission/task body and the keyed header progress actions |
 | `index.js` | Host half (empty `apply`) |
 
 ## Native tool-row contract
@@ -342,27 +345,137 @@ handlers, Tooltip props, Modal props, in-dialog copy status) and
 **Budget.** The client tier is gated by `scripts/architecture.mjs` like any other
 source root: `client-no-node`, `client-size` (800-line ceiling per file) and
 `client-ambient`, each with a seeded fixture in `tests/architecture.test.mjs`.
-Every client source file stays under 400 lines and the split-size ratchet
-measures client **logic** — the sum of `ui-bundle/*.js` excluding the
-translation catalogue `client.locales.js` — against the pre-split 1,980-line
-`client.js` (#71): the 1,782-line floor and the 400-line per-file target are
-unchanged, while ADR 0011's 2026-11-19 #195 amendment raised the ceiling from
-2,178 to 2,420; the 2026-11-28 #254/#255 amendment records the stylesheet
-extraction, the 2026-12-14 #326 amendment records structured review findings
-rendering, and the 2026-12-15 #256 amendment records the native interaction
-shapes; the R349 rework stays under the same ceiling and records sheet-owned
-resting surfaces and in-dialog copy status (styles 303, dock 390). The ceiling is
-now 2,600 and today's logic total is 2,578 (22 lines of headroom):
-`client.cards.js` 400, `client.denied.js` 204, `client.dock.js` 390,
-`client.helpers.js` 336, `client.js` 344, `client.mode.js` 281,
-`client.overlay.js` 87, `client.styles.js` 303, `client.toolview.js` 230,
-`index.js` 3. The nine-chunk list and shipped file set are unchanged (pack
-manifest untouched). The catalogue is data, not logic: `tests/ui-bundle.test.mjs`
-guards it with en/zh key-set parity, a 133-key floor and 260-key ceiling,
-non-empty string values of at most 240 characters, and a
-no-executable-construct check on the catalogue region. It holds 180 key pairs
-today (12 added by #256, 229 lines, longest value still 162 characters). See
+Every client source file stays at most 400 lines (including `client.locales.js`)
+and the split-size ratchet measures client **logic** — the sum of
+`ui-bundle/*.js` excluding the translation catalogue `client.locales.js` —
+against the pre-split 1,980-line `client.js` (#71): the 1,782-line floor and the
+400-line per-file target are unchanged. ADR 0011's dated amendments record each
+deliberate ceiling move: 2026-11-19 #195 (2,178 → 2,420), 2026-11-28 #254/#255
+(stylesheet extraction), 2026-12-14 #326 (structured findings),
+2026-12-15 #256 (native interaction shapes, R349 rework) and **2026-12-18 #269
+(owner-approved 2,600 → 3,300 logic ceiling and one new chunk
+`client.section.js`, ten chunks total)**. Today's logic total is **3,073** of
+the 3,300 ceiling (227 lines of headroom): `client.cards.js` 400,
+`client.denied.js` 204, `client.dock.js` 390, `client.helpers.js` 387,
+`client.js` 391, `client.mode.js` 281, `client.overlay.js` 87,
+`client.section.js` 377, `client.styles.js` 323, `client.toolview.js` 230,
+`index.js` 3. The ten-chunk list is the real shipped set, every chunk loaded
+once by `client.js`; the pack manifest gains only `ui-bundle/client.section.js`.
+The catalogue is data, not logic: `tests/ui-bundle.test.mjs` guards it with
+en/zh key-set parity, a 133-key floor and 260-key ceiling, non-empty string
+values of at most 240 characters, and a no-executable-construct check on the
+catalogue region. It holds **211 key pairs** today (31 added by #269: 27
+section strings and 4 generated task-status labels; 258 lines; longest value
+still 162 characters). The budget test pins `CEILING = 3300` and adds red
+mutation proofs for a chunk over 400 lines, a logic total over 3,300, a deleted
+chunk and an unloaded chunk. See
 [ADR 0011](../docs/adr/0011-client-budget-covers-logic-not-locale-data.md).
+
+## Native session-panel Tower section (#269, ADR 0022)
+
+`ui-bundle/client.section.js` is the read-only Tower section inside the native
+DSH 0.3.0 session-panel card. It registers only
+`conversation.session.panel.section` (`id: "tower"`, `order: 150` — after
+Environment 0 and change requests 100, before the native activity budgets
+200/300/400) and the keyed `conversation.session.panel.section.actions`
+(`key: "tower"`). It never registers `conversation.chat.aside`, Environment or
+activity rows, never clones the native panel and adds no config key.
+
+**Native header owns the single fold.** The installed `SessionPanel.tsx`
+already renders the `<section data-session-panel-section="tower">`, its title
+button (`aria-expanded`, keyboard) and `.body`. The actions entry only fills
+the trailing header area with `done/total` from the Host's workspace-wide
+`totals`, the localized in-progress count when nonzero, and a short out-of-date
+tag on a stale retained view. The body renders a plain `<div>` with native
+`DisclosureRow` rows only — no second title card, heading shell, section or
+toggle. Installed evidence (verified against 0.3.0-rc.4 sources) shows the
+native default is expanded and that collapsing hides the mounted body with
+`hidden` plus `.section[data-section-collapsed] > .body { display: none }`;
+the section owner props are only `{presentation, dismissOverlay}`. The native
+header is therefore the one global fold and collapsed rows are hidden by
+native semantics rather than unmounted by Tower code.
+
+**Data path and read-only safety.** The components call only
+`connection.rpc.call('/api', 'towerUi/snapshot', { args: { request } }, signal)`
+and `towerUi/taskDetail` from the merged M306 Host service, looking up
+`ctx.get('connection')` lazily per controller so a host without the service
+cannot break `apply()`. No Tower state/activity/lock write, tool call,
+localStorage/sessionStorage/cookie, fetch, WebSocket or DOM write exists in the
+new chunk (the only DOM write in the bundle remains the guarded style-tag
+injection in `client.styles.js`). Raw RPC/host error text, codes and paths are
+never rendered: any non-OK envelope or malformed projection becomes the
+localized error state with retry. The M306 history-derived fallback was **not**
+implemented; missing connection/RPC unavailability shows a localized
+unavailable state with retry and never a fake-live history snapshot.
+
+**States, hierarchy and lifecycle.**
+
+- **Probe and mode gate.** Each mounted section/actions pair shares one
+  per-`sessionId` controller. Its first bounded request is the mode check: an
+  answer `active:false, available:false` with `reason:'mode-off'` or
+  `'session-unavailable'` makes both components return `null`, clears the
+  body so native CSS hides the section, cancels timers and sends no further
+  request. A mode toggled while the same panel stays open is re-checked when
+  the section remounts (reopen the panel or refresh).
+- **Loading/empty/error/stale.** The initial probe renders a localized status
+  (`role="status"`, `aria-live="polite"`). An active snapshot with no missions
+  renders a localized empty status (keeping the native section visible) while
+  the header still shows workspace totals. RPC or parse errors render a
+  localized error with a retry button; stale occurs only when a refresh fails
+  while earlier data exists: the previous rows stay, a localized banner with
+  `role="status"` says the view is out of date and the actions show a short
+  stale tag; the next successful refresh clears it. No stale copy claims data
+  is live.
+- **Polling and abort.** While active, the controller uses one recursive
+  `setTimeout` every **1,500 ms** (inside the 1–2 s bound); the next timer is
+  scheduled only after the current single-flight snapshot operation settles,
+  so requests never overlap. One `AbortController` per mounted lifecycle owns
+  every snapshot and detail request; the last component unmount aborts it,
+  clears the timer, resets the in-memory state and drops the controller. Late
+  settlements after abort/unmount are ignored quietly.
+- **Paging.** `snapshot` requests use `limit: 40` (the M306 default, inside the
+  1–100 accepted range). When `nextCursor` is present a localized native
+  `Button` loads that cursor (`{sessionId, cursor, limit:40}`); loading shows a
+  localized disabled button plus a status region, a page error keeps the
+  loaded rows and expansion state and offers retry, and appending de-duplicates
+  by mission id. A `cursorReset:true` response (or any revision change) replaces
+  the list with the new revision's first page; workspace totals always come
+  from the latest response's `totals` and are never computed from the page.
+- **Lazy hierarchy.** After global expansion only one native `DisclosureRow` per
+  mission shows its concise title, id, localized status, owner/unassigned,
+  `tasks done/total` and the localized in-progress indicator. Expanding a
+  mission (row click or keyboard Enter/Space on the native control) lazily
+  calls `towerUi/taskDetail` with `{sessionId, missionId}` and renders bounded
+  scope and blocker summaries (with localized truncation notices), a localized
+  formatted `updatedAt` only when the projection carries one, and the mission's
+  task rows. Task rows are nested native `DisclosureRow`s (indented by tokens)
+  showing localized status + text; expanding one lazily calls `taskDetail` with
+  `{sessionId, missionId, taskIndex}` and renders only the projection's real
+  bounded fields: today `note`, with an honest `No note recorded` / `No more
+  details are recorded for this task.` when absent. No evidence, checks,
+  timestamps or blocker reasons are fabricated. `tasksTruncated` and bounded
+  list truncation are shown only from M306's flags. Raw mission/review/notes
+  objects and extra fields are dropped by the readers in `client.helpers.js`.
+- **Memory-only expansion.** Expanded mission ids and `(missionId, taskIndex)`
+  selections live in controller memory, never storage. Collapsing a mission
+  hides its task rows but keeps task expansion and cached details; re-expanding
+  restores them without a new request. A live update with the same revision
+  keeps caches; a new revision clears detail caches, keeps expansion for ids
+  still present, refetches only expanded missions/open tasks, prunes vanished
+  missions/tasks from memory, and starts new missions/tasks collapsed. A page
+  refresh resets everything. Row keys are stable mission id / mission+task
+  index so React reuses the native row DOM and focus across live updates.
+- **Accessibility and styles.** Mission/task rows are the native primitives
+  `DisclosureRow` (`open`, `expandable`, `expandOnRowClick`, `onToggle`) giving
+  real click/Enter/Space controls and native `aria-expanded`; native evidence
+  shows this primitive (and the native section header) exposes no
+  `id`/`aria-controls` forwarding, so #269 does not fork the control or add a
+  fake attribute. Status banners use `role="status"`; errors use `role="alert"`
+  with a localized retry. Layout uses only inline entries added to `ST` in
+  `client.styles.js` (existing `--dsw-alias-*` tokens plus the allowed native
+  radius/focus tokens), no new stylesheet, no animation, so reduced-motion
+  behaviour is unchanged. Visible text, `aria-label`s and buttons all come
+  from the `tower-ui` dictionary (EN/ZH parity; no raw tool ids or commands).
 ## Persistent Tower-mode indicator (#11)
 
 Tower mode is a Host-side session stance and there is no Client RPC for it. The dock derives it from the durable session history that the Chat projection exposes in `useChat(snapshot.legacy)`:
@@ -485,9 +598,13 @@ mounted are recorded in [COMPATIBILITY.md](../COMPATIBILITY.md) rather than repe
 - `/tower` history: DSH logs `command/run` with `{ name, args: parsed.rawInput, source }` and `command/done` with `{ kind, text }`, which the Chat command node exposes as `{ kind: "command", name, args, outcome }` in the legacy slice.
 - Guard denial shape: the Host tools pipeline materializes a denial as `{ content: [{ type: "text", text: "Error: <reason>" }], isError: true, error: { message: <reason> } }`.
 - Locale: `ctx.locale.register(ns, { en, zh })`, dictionaries are flat `key → template` maps with `{param}` interpolation; a slot declaration's `locale` option supplies the bound `t` seat.
-- The bundle's `dsh.client.inject` orders activation after `ui-conversation` and `ui-tool`, the two packages that declare the slots it targets, and `dsh.client.external` names the primitives static-table word. `ctx.slots.inject` only installs a registration while its owner declaration exists; each injection is guarded and reported in diagnostics instead of crashing the whole Client half.
+- `conversation.session.panel.section` and `.section.actions` (#269): declared by the installed 0.3.0-rc.4 `@deepseek-ai/dsh-client-ui-session-panel` as `{ kind: "list", scope: "session" }` and `{ kind: "keyed", scope: "session" }`. `SessionPanel.tsx` renders the native header button with `aria-expanded`, `.body hidden`, and calls `renderSlot('conversation.session.panel.section', owner, { only: section.id })` plus the keyed actions with `{ entryKey: section.id }`. Installed `slots.ts` forwards only `presentation`/`dismissOverlay` from the panel owner and supplies session standard props including `sessionId`; there is no fold-state prop. The native default is expanded and a collapsed body stays mounted under `hidden` + the section-collapsed CSS rule. The native `DisclosureRow` prop contract is fixed without `id`/`aria-controls`; #269 therefore relies on its `aria-expanded`/keyboard control and the primitive's own conditional body.
+- Read-only Host projection (#269): the merged M306 `towerUi` service is reached over the installed Connection raw unary RPC. `dsh-client-connection`'s `connection.rpc.call('/api', endpoint, { args: { request } }, signal)` returns the Gateway envelope `{ ok: true, value }` or `{ ok: false, error }`; the bundle resolves `ctx.get('connection')` lazily and reads only `towerUi/snapshot` and `towerUi/taskDetail`. Response shapes and bounds are pinned by `types/index.d.ts` `TowerUi*` and `docs/reference/tools.md` (default `limit` 40, 1–100 accepted; bounded scope/blockers; task rows limited to `index`, `text`, `status`, `note`; absent optional values `null`). Polling is 1,500 ms single-flight because raw unary calls carry no push invalidation.
+- The bundle's `dsh.client.inject` orders activation after `ui-conversation` and `ui-tool`, the two packages that declare the slots it targets, and `dsh.client.external` names the primitives static-table word. `ctx.slots.inject` only installs a registration while its owner declaration exists; each injection is guarded and reported in diagnostics instead of crashing the whole Client half. The #269 section/actions injections use the same mechanism, so the native session-panel declaration appearing later still activates them, and a host without the declaration simply never mounts the section.
 
 Automated offline coverage: `tests/ui-bundle.test.mjs` loads `client.js` through a fake `window.__ModuleLoader__` (and each split chunk through the same loader when the entry calls `require.async`), seeds a fake primitives namespace whose `DisclosureRow` renders `open && children` like the host's and whose `Tooltip`/`Modal`/`Button`/`writeClipboard` record or emulate the #256 interaction contract, asserts the 9 `TOOL_NAMES` keys / dock id / overlay id, en–zh dictionary parity, theme-token discipline, every file's loader format and the split-size budget, and renders every card plus the dock/overlay components with fake hooks. The #196/#197/#254/#255 contract tests pin the native notification surface (top-center at 40 px, toast tokens, 14 px/22 px type, the lv3 shadow, no local z-index), all three injected module stylesheets (the 160 ms entry / hold-then-fade motion with its reduced-motion branch, the tool-card controls, and the #256 dock-pill resting/hover/expanded/focus-only/glyph/action rules) with a single three-tag injection guard, the #254 inspect pill's native 11 px/16 px hover/focus/hover:none rule set and the #255 file target's dotted 1 px/3 px underline/focus-ring declarations (comments stripped, so a comment cannot satisfy a clause), the native `StatsPills` resting pill (hint, mode chip, latest summary, narrow-width single line) and seven mutated-chunk negative proofs that redden the named assertion when a token, the radius, the motion, the no-z-index rule, a control selector, the 100 ms reveal transition or the 3 px underline offset is reverted. The #256 tests add 9 tests (63 total): a stateful-hook fake drives real clicks through open/close/action states. They pin the hint as a keyboard-reachable button with the native `Tooltip` contract (top, portal, 200 ms, `openOnClick` pin, no `title`) and a copy action that publishes a toast; the mode chip/unknown state as `PlanChip`-style buttons with the hover tint and focus-only ring (the on-state chip swaps its rest dot for `×`; the unknown state keeps its idle dot with no glyph slot), honest `/tower off` or `/tower` copy actions, and failure feedback when the clipboard refuses; the summary as a `DialogPill`-style button (`aria-haspopup`, `aria-expanded`, clipped reading tooltip) that opens the native Modal dialog, renders localized Tool/Outcome/Summary rows, copies the full reading through its native Button action, keeps the dialog open while announcing success or error-toned failure in a visible `role="status"` in-dialog paragraph (never a toast hidden beneath the Modal), clears that feedback on close/reopen, closes through the Modal close control and returns focus to the trigger across repeated cycles; the toast Copy/Dismiss actions (republished confirmation, immediate dismissal, error-tone copy failure); and en/zh localized labels for every new interaction string. Twenty-four new mutated-chunk negative proofs: the 19 in the interaction-wiring proof remove each click handler, `aria-haspopup`/`aria-expanded`, Tooltip portal/openOnClick, in-dialog copy feedback/error tone/reset, dismiss, localized toast branch, hover fill, PlanChip hover tint, focus-ring offset or hover/focus glyph-swap rule; the 5 in the R349 cascade proof reintroduce inline pill/toast colors, drop the sheet's resting pill or toast-action rule, or ungate `:focus-visible` on a top-level comma list, and each requires the named assertion to redden. The R349 cascade-aware tests inject the shipped dock-pill sheet into a fake document, parse its rules and compute resting/hover/expanded/`:focus-visible` declarations against each rendered button's actual inline style (an inline declaration wins in the model, as in CSS): sheet-installed controls must carry no inline `background`/`color`/`outline`, resting/hover/expanded fills must resolve to the native tokens, and focus rings must appear only with `:focus-visible` for every pill, toast action and dialog action. The tool-card tests drive the host `useDisclosure()` seat: a collapsed card asserts `open: false` with no curated body, clicking the row routes through the supplied toggle, an expanded card renders the curated rows, and the expanded surface test pins the native io-card rule set, the per-row `ioSection`/`ioLabel`/`ioText` structure, `data-error` on error rows, an `ioDivider` between adjacent sections, and no card while collapsed. Every card keeps its `data-tower-*` attributes, and a shell without the primitives word registers no toolviews at all. The denied-row tests drive the same seat: collapsed they assert the native row (no card node), the warn summary and the friendly localized names for every default denied tool (no wire id, no raw Host sentence in visible copy); expanded they assert one io-card with exactly two reason/next-step ioSections and an ioDivider between them; running and ordinary-result/error fallbacks render the same native row, and an unknown tool keeps its own name. It also drives fake chat history through the dock to assert the hint, the on chip (including refresh re-derivation and per-session persistence), `tower_mode`/command updates, dynamic registration for default and configured deny lists, disposal on mode off, `update_goal`, and locale parity — no browser required. The #195 tests pin the four affordances and their absence: all 13 curated rows of a 12-file preflight inside the 260 px `bodyScroll`; file links only with `openFile` (native argument shape and click isolation); the inspect pill only with `inspect` (including a rows-free result); image preview through `loadImage` (peek first paint, pending loading text, missing-loader warning, and no loader call for a non-image result); and a mutated-chunk negative proof that deletes each wiring in turn and requires the named assertion to redden. `tests/locale-copy.test.mjs` (20 tests) also passes: the new copy uses interpolated commands and stays inside the existing `CLIENT_COMMAND_KEYS` allowlist.
+
+The #269 tests add 12 offline cases (75 total in `ui-bundle.test.mjs`) driven through the real `apply()` registrations in `client.js`/`client.section.js`/`client.helpers.js`, a stateful fake React (with unmount), fake timers, fake primitives and a recording connection: registration of only the verified section + keyed actions and the label thunk; mode-off/session-unavailable one-probe then `null` with no timer; missing connection localized unavailable + retry without breaking existing registrations; loading → empty body with workspace totals and header progress; raw-host-string and malformed-envelope errors with retry; single-flight polling, stale retention/out-of-date banner without "live", recovery and abort/unmount cleanup; native `DisclosureRow` keyboard/click expansion, lazy mission/task `taskDetail` shapes and bounded fields, honest no-note/no-more-details copy, retained per-id/task expansion across collapse and revision refresh while new nodes start collapsed and vanished nodes/tasks are pruned; `nextCursor` paging with page loading/error/retry and `cursorReset` replacement without losing expansion; EN/ZH copy parity plus a rendered ZH empty state; read-only source/storage-trap checks; and budget red mutations (401-line chunk, 3,373 total, missing chunk, unloaded chunk, old 2,600 ceiling failing). A mutated-chunk proof changes the polling constant to 50 ms and the RPC namespace to a write-shaped endpoint, and both redden the named assertions.
 
 Live/browser verification is **opt-in** (`tests/live/ui-slots.cjs`) because it needs an isolated profile with the bundle installed. From a teammate/subagent session the Client `Slots` inspect query times out by design (the page answers only the agent whose session it displays), so this phase did not run a live inspection; the source-level contract above is the evidence. When the script runs against an installed profile it binds a session with a bare `/tower` command and asserts, through the read-only `window.__TOWER_UI_DIAG__` report, that apply() ran without errors, that all 9 `TOOL_NAMES` toolview keys and the dock/overlay entries registered, that the dock outlet is visible, and — since the bind command turns the Host mode on — that the history-derived `Tower · on` chip rendered (#11). The chip can be inspected visually in the same run (`data-tower-ui="dock-mode"`).
 
@@ -533,7 +650,11 @@ Without HMR a bundle that has been running since process start may need a DSH re
 
 ## Known limitations
 
-- **No live Host state / no new RPC.** The mode chip is inferred from the **loaded history window** of the displayed session. If the `/tower on` command (or a `tower_mode` result) sits outside that window, the dock falls back to the hint button and the mode-aware rows are not registered; a later `/tower`, `tower_mode`, or pre-2.9.0 control result corrects it. The dock summary is likewise the latest visible Tower tool result, not a dashboard, and does not poll.
+- **The dock, mode chip and denied rows remain history-derived (no live Host stance).** They use the **loaded history window** of the displayed session. If the `/tower on` command (or a `tower_mode` result) sits outside that window, the dock falls back to the hint button and the mode-aware rows are not registered; a later `/tower`, `tower_mode`, or pre-2.9.0 control result corrects it. The dock summary is likewise the latest visible Tower tool result, not a dashboard, and does not poll. Only the #269 session-panel section consumes the read-only `towerUi` projection; the dock chip is unchanged.
+- **#269 mode authority is the Host probe, not history.** Because the section is registered slot-globally for every session panel, its first bounded `towerUi/snapshot` call decides visibility per `sessionId`; a `mode-off`/`session-unavailable` answer returns `null` and stops polling. There is a short localized loading state until that first answer arrives, and a mode toggled while the same panel stays open is only picked up when the section remounts (reopen the panel or refresh the page), since a hidden controller deliberately performs no background polling.
+- **#269 uses the native header as its only global fold.** Installed 0.3.0-rc.4 evidence: native sections default to expanded, the native body stays mounted under `hidden` while collapsed, and slot components cannot observe the native collapse state. Tower does not add a second fold or title card; collapsed rows are hidden (and unfocusable) by the native rule rather than unmounted from the DOM. For the same reason the native header/primitive controls expose `aria-expanded` and keyboard activation but no `aria-controls`/ids; #269 keeps the native controls instead of forking them.
+- **#269 implements no history-derived fallback and no push stream.** On the supported 0.3.0-rc.4 Host the M306 read-only Remote is available, so a missing connection, unavailable projection or RPC/parse error is shown as a localized unavailable/error state with retry; an older history snapshot is never presented as live. Stale applies only to retained data from an earlier successful Host projection refresh, explicitly marked out of date. Updates come from bounded 1.5 s unary polling, not a Gateway push stream; the mode/denied dock behavior above is unaffected.
+- **#269 line budget is a dated owner exception.** The 3,300 logic ceiling and ten-chunk list apply from the 2026-12-18 #269 amendment in ADR 0011; the 400-line per-file cap (locales included), 1,782 floor and locale data guards still bind. Offline tests use fake primitives/timers/React and do not launch the installed web shell; visual parity (section spacing, tokens, native overlay geometry) and the real RPC envelope on rc.4 remain for the lead's live check.
 - **Mode-driven registration is slot-global.** The dock follows the displayed session. While that session is in Tower mode, the denied-tool shadow entries also apply to other sessions' rows for those tools (they render the native fallback row); leaving the mode disposes them globally and restores the native views.
 - **A custom `mode.denyTools` list needs a `tower_mode` result in the visible history.** The dock learns `deniedWhileActive` only from a `tower_mode` output; if the mode was inferred from `/tower on` alone (or the `tower_mode` result is outside the loaded window), the bundle shadows the default list instead, and a custom denied tool falls back to the native error row until a `tower_mode` output appears.
 - **The on-chip copies the exit command instead of exiting (#256).** The on-state chip is now a real `PlanChip`-style button with hover/focus states and a rest-dot → `×` glyph swap (the unknown-state chip keeps its idle dot), but Tower has no Host→Client RPC for the stance and `inputActions.submit()` would submit and overwrite the composer draft. Its click therefore copies `/tower off` (unknown state: `/tower`) and shows a toast; it never silently toggles anything. Actual one-click exit needs a separately reviewed Host→Client path or draft-safe composer action; the Host `tower_mode` tool (a write with `active`) remains the model's supported path.

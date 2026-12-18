@@ -117,6 +117,7 @@ function loadBundle(react, options = {}) {
           'data-open': props.open === true ? 'true' : 'false',
           'data-expandable': props.expandable === true ? 'true' : 'false',
           role: props.expandable === true ? 'button' : undefined,
+          tabIndex: props.expandable === true ? 0 : undefined,
           'aria-expanded': props.expandable === true ? props.open === true : undefined,
           onClick: props.expandable === true && props.expandOnRowClick === true ? props.onToggle : undefined,
           onKeyDown: props.expandable === true && props.expandOnRowClick === true ? props.onToggle : undefined,
@@ -218,7 +219,7 @@ function loadBundle(react, options = {}) {
   return { loaded, plugin, window, required, asyncRequired, chunkDefinitions, materialized, clipboardWrites, primitives }
 }
 
-function createFakeContext() {
+function createFakeContext(options = {}) {
   const injections = []
   const registrations = []
   const effects = []
@@ -237,8 +238,19 @@ function createFakeContext() {
         localeRegistrations.push({ namespace, dictionaries })
         return () => {}
       },
-      bind() {
-        return (key) => key
+      // Mirror the locale service's namespace-bound seat: the bound function
+      // reads the registered dictionary at call time (English here), so a
+      // registration's `label: () => t(key)` thunk resolves real copy.
+      bind(namespace) {
+        return (key, params) => {
+          const entry = localeRegistrations.find((item) => item.namespace === namespace)
+          const dictionary = entry && entry.dictionaries ? entry.dictionaries.en : null
+          const template = dictionary && typeof dictionary[key] === 'string' ? dictionary[key] : key
+          if (!params) return template
+          return template.replace(/\{(\w+)\}/g, (match, name) =>
+            params[name] !== undefined ? String(params[name]) : match,
+          )
+        }
       },
     },
     slots: {
@@ -255,8 +267,8 @@ function createFakeContext() {
         }
       },
     },
-    get() {
-      return undefined
+    get(name) {
+      return name === 'connection' ? options.connection : undefined
     },
   }
   function runInjections() {
@@ -370,6 +382,21 @@ function createStatefulReact() {
     return Object.assign({}, node, { children: (node.children || []).map(expandNode) })
   }
   react.rerender = (Component, props) => expandNode(react.createElement(Component, props))
+  // Simulate unmounting one component instance: run its effect cleanups and
+  // drop its hook slots, so polling/abort cleanup can be observed offline.
+  react.unmount = (Component) => {
+    const inst = instances.get(Component)
+    if (inst === undefined) return false
+    for (const hook of inst.hooks) {
+      if (hook && typeof hook === 'object' && Object.prototype.hasOwnProperty.call(hook, 'cleanup')) {
+        const cleanup = hook.cleanup
+        hook.cleanup = null
+        if (typeof cleanup === 'function') cleanup()
+      }
+    }
+    instances.delete(Component)
+    return true
+  }
   return react
 }
 function collectText(node, out) {
@@ -527,8 +554,13 @@ test('client logic stays within the #71 budget and every file at most 400 lines'
   // records the measured logic total. R349 stays under that ceiling: the
   // sheet-owned resting surfaces and in-dialog feedback measure 2,578
   // (client.dock.js 390, client.styles.js 303).
+  // #269: ADR 0011's 2026-12-18 owner-approved amendment moves the ceiling to
+  // 3,300 and adds the one new chunk client.section.js for the native
+  // session-panel Tower section (stream/expansion state and accessibility).
+  // The 1,782 floor, the 400-line per-file cap (locales included) and the
+  // locale data guards are unchanged.
   const FLOOR = 1782
-  const CEILING = 2600
+  const CEILING = 3300
   const CATALOGUE = 'client.locales.js'
   const files = fs
     .readdirSync(CLIENT_DIR, { withFileTypes: true })
@@ -565,6 +597,7 @@ test('client logic stays within the #71 budget and every file at most 400 lines'
     'client.locales.js',
     'client.mode.js',
     'client.overlay.js',
+    'client.section.js',
     'client.styles.js',
     'client.toolview.js',
   ])
@@ -604,7 +637,8 @@ test('the client locale catalogue is bounded data, not a logic escape hatch (#F6
   const { source, EN, ZH } = loadClientCatalog()
   const enKeys = Object.keys(EN).sort()
   const zhKeys = Object.keys(ZH).sort()
-  // 168 entries today (#326 added eight finding keys): one [English, Chinese]
+  // 211 entries today (#326 added eight finding keys; #269 adds the
+  // session-panel section copy and task status labels): one [English, Chinese]
   // pair per key. The floor keeps a copy collapse from passing as a "smaller
   // budget"; the ceiling lets the surface grow without turning the catalogue
   // into a second product.
@@ -648,10 +682,10 @@ test('the client locale catalogue is bounded data, not a logic escape hatch (#F6
   assert.doesNotMatch(source, /\brequire\s*\(|^\s*import\s/m, 'client.locales.js must not require or import modules')
 })
 
-test('bundle manifest is private 0.2.2 and exports the client artifact', () => {
+test('bundle manifest is private 0.3.0 and exports the client artifact', () => {
   const pkg = JSON.parse(fs.readFileSync(PACKAGE_PATH, 'utf8'))
   assert.equal(pkg.name, 'dsh-tower-ui')
-  assert.equal(pkg.version, '0.2.2')
+  assert.equal(pkg.version, '0.3.0')
   assert.equal(pkg.private, true)
   assert.equal(pkg.exports['./client'], './client.js')
   assert.ok(pkg.files.includes('client.js'))
@@ -956,7 +990,7 @@ test('diagnostics record every registration and no guarded failure', async () =>
   const diagnostics = window.__TOWER_UI_DIAG__
   assert.ok(diagnostics && typeof diagnostics === 'object')
   assert.equal(diagnostics.plugin, 'dsh-tower-ui')
-  assert.equal(diagnostics.version, '0.2.2')
+  assert.equal(diagnostics.version, '0.3.0')
   assert.equal(diagnostics.applied, true)
   assert.equal(diagnostics.errors.length, 0, JSON.stringify(diagnostics.errors))
   assert.deepEqual(diagnostics.toolviews.slice().sort(), TOOL_NAMES)
@@ -4290,4 +4324,903 @@ test('mode off keeps the native priority-0 registrations and no dynamic entries'
     (entry) => entry.options.name === 'tool.call.toolview' && entry.options.priority === undefined,
   )
   assert.equal(staticToolviews.length, TOOL_NAMES.length)
+})
+
+// ---------------------------------------------------------------------------
+// #269 / ADR 0022: native session-panel Tower section. These tests drive the
+// real chunk through apply()'s registrations with a fake stateful React, fake
+// timers, fake primitives and a recording connection whose rpc.call returns the
+// M306 Gateway envelope `{ok:true,value}` or `{ok:false,error}`.
+// ---------------------------------------------------------------------------
+function createDeferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+async function settle(rounds = 24) {
+  for (let i = 0; i < rounds; i += 1) await Promise.resolve()
+}
+function installFakeTimers() {
+  const realSet = globalThis.setTimeout
+  const realClear = globalThis.clearTimeout
+  const timers = new Map()
+  const delays = []
+  let seq = 0
+  globalThis.setTimeout = (fn, delay) => {
+    seq += 1
+    timers.set(seq, { id: seq, fn, delay })
+    delays.push(delay)
+    return seq
+  }
+  globalThis.clearTimeout = (id) => { timers.delete(id) }
+  return {
+    delays,
+    count: () => timers.size,
+    runNext() {
+      const first = timers.values().next().value
+      if (!first) return null
+      timers.delete(first.id)
+      first.fn()
+      return first
+    },
+    restore() {
+      globalThis.setTimeout = realSet
+      globalThis.clearTimeout = realClear
+    },
+  }
+}
+function createTowerConnection(handlers = {}) {
+  const calls = []
+  return {
+    calls,
+    rpc: {
+      call(channel, endpoint, payload, signal) {
+        const args = payload && typeof payload === 'object' ? payload.args : undefined
+        const request = args && typeof args.request === 'object' ? args.request : undefined
+        const record = { channel, endpoint, args, request, signal }
+        calls.push(record)
+        const handler = handlers[endpoint]
+        if (typeof handler !== 'function') {
+          return Promise.resolve({ ok: false, error: { code: 'gateway/service-unavailable', message: 'SECRET no handler', details: {} } })
+        }
+        try {
+          return Promise.resolve(handler(request, record))
+        } catch (error) {
+          return Promise.reject(error)
+        }
+      },
+    },
+  }
+}
+function towerSnapshot(overrides = {}) {
+  return Object.assign({
+    active: true, available: true, revision: 1,
+    totals: { missions: 1, done: 0, open: 1, inProgress: 0, executing: 0 },
+    missions: [], nextCursor: null,
+  }, overrides)
+}
+function towerMission(overrides = {}) {
+  return Object.assign({
+    id: 'M1', title: 'Mission one', kind: 'implementation', status: 'active', execution: 'idle',
+    owner: 'alice', tasks: { total: 2, done: 1, open: 1, dropped: 0, inProgress: 0 }, updatedAt: null,
+  }, overrides)
+}
+function towerTask(index, overrides = {}) {
+  return Object.assign({ index, text: 'Task ' + index, status: 'open', note: null }, overrides)
+}
+function towerMissionDetail(overrides = {}) {
+  return Object.assign({
+    id: 'M1', title: 'Mission one', kind: 'implementation', status: 'active', execution: 'executing',
+    owner: 'alice', updatedAt: 1700000000000,
+    scope: { total: 2, entries: ['src/', 'tests/'], truncated: false },
+    blockers: { total: 1, entries: ['waiting for review'], truncated: false },
+    tasks: { total: 1, done: 0, open: 1, dropped: 0, inProgress: 1 },
+  }, overrides)
+}
+function towerOk(value) { return { ok: true, value } }
+function towerSecretFailure() {
+  return { ok: false, error: { code: 'remote-access/denied', message: 'SECRET host denial C:\\private\\state.json stack', details: { reason: 'resource-invalid' } } }
+}
+async function towerComponents(options = {}) {
+  const react = createStatefulReact()
+  const bundle = loadBundle(react, options)
+  const fakeCtx = createFakeContext({ connection: options.connection })
+  CLEANUPS.push(fakeCtx)
+  await bundle.plugin.apply(fakeCtx.ctx)
+  fakeCtx.runInjections()
+  const sectionEntry = fakeCtx.registrations.find((entry) => entry.options.name === 'conversation.session.panel.section')
+  const actionsEntry = fakeCtx.registrations.find((entry) => entry.options.name === 'conversation.session.panel.section.actions')
+  assert.ok(sectionEntry, 'the Tower section must register in conversation.session.panel.section')
+  assert.ok(actionsEntry, 'the keyed header actions must register')
+  const catalog = loadClientCatalog()
+  return {
+    react, bundle, fakeCtx, connection: options.connection, catalog, EN: catalog.EN, ZH: catalog.ZH,
+    Section: sectionEntry.component, Actions: actionsEntry.component, sectionEntry, actionsEntry,
+  }
+}
+function missionWrappers(tree) {
+  return findAll(tree, (node) => node.props && typeof node.props['data-tower-mission'] === 'string')
+}
+function taskWrappers(tree) {
+  return findAll(tree, (node) => node.props && typeof node.props['data-tower-task'] === 'string')
+}
+function disclosureIn(wrapper) {
+  return findNode(wrapper, (node) => node.props && Object.prototype.hasOwnProperty.call(node.props, 'data-primitives-disclosure'))
+}
+function towerSectionStorePrefixes() {
+  return ['section.', 'enum.taskStatus.']
+}
+
+test('#269 registers only the verified native session-panel section and keyed actions', async () => {
+  const { fakeCtx, sectionEntry, actionsEntry, bundle } = await towerComponents({ connection: createTowerConnection({}) })
+  assert.equal(sectionEntry.options.name, 'conversation.session.panel.section')
+  assert.equal(sectionEntry.options.id, 'tower')
+  assert.equal(sectionEntry.options.order, 150)
+  assert.equal(sectionEntry.options.locale, 'tower-ui')
+  assert.equal(typeof sectionEntry.component, 'function')
+  assert.equal(typeof sectionEntry.options.label, 'function')
+  assert.equal(sectionEntry.options.label(), 'Tower', 'the label thunk resolves localized copy')
+  assert.equal(actionsEntry.options.name, 'conversation.session.panel.section.actions')
+  assert.equal(actionsEntry.options.key, 'tower')
+  assert.equal(actionsEntry.options.locale, 'tower-ui')
+  assert.equal(typeof actionsEntry.component, 'function')
+  const names = fakeCtx.registrations.map((entry) => entry.options.name)
+  assert.ok(!names.includes('conversation.chat.aside'), 'the native session panel must never be replaced')
+  assert.ok(!names.includes('conversation.session.panel.environment.row'))
+  assert.ok(!names.some((name) => name.startsWith('conversation.session.panel.activity.')), 'no activity rows are touched')
+  assert.equal(names.filter((name) => name === 'tool.call.toolview').length, TOOL_NAMES.length)
+  assert.equal(names.filter((name) => name === 'conversation.composer.dock').length, 1)
+  assert.equal(names.filter((name) => name === 'shell.overlay').length, 1)
+  const diagnostics = bundle.window.__TOWER_UI_DIAG__
+  assert.equal(diagnostics.errors.length, 0, JSON.stringify(diagnostics.errors))
+  assert.ok(diagnostics.slots.some((entry) => entry.slot === 'conversation.session.panel.section' && entry.id === 'tower' && entry.order === 150))
+  assert.ok(diagnostics.slots.some((entry) => entry.slot === 'conversation.session.panel.section.actions' && entry.key === 'tower'))
+})
+
+test('#269 mode-off and session-unavailable probe once, return null and stop all polling', async () => {
+  for (const reason of ['mode-off', 'session-unavailable']) {
+    const connection = createTowerConnection({
+      'towerUi/snapshot': () => towerOk({
+        active: false, available: false, reason, revision: null, missions: [], nextCursor: null,
+        totals: { missions: 0, done: 0, open: 0, inProgress: 0, executing: 0 },
+      }),
+    })
+    const timers = installFakeTimers()
+    try {
+      const { react, Section, Actions, EN } = await towerComponents({ connection })
+      const props = { sessionId: 'session-off', t: dictionaryT(EN), presentation: 'docked', dismissOverlay() {} }
+      react.rerender(Actions, props)
+      let section = react.rerender(Section, props)
+      assert.notEqual(section, null, 'the initial probe may show its localized loading body')
+      assert.ok(textOf(section).includes(EN['section.loading']))
+      await settle()
+      section = react.rerender(Section, props)
+      const actions = react.rerender(Actions, props)
+      assert.equal(section, null, `${reason}: the section returns null`)
+      assert.equal(actions, null, `${reason}: header actions render nothing`)
+      assert.equal(connection.calls.length, 1, `${reason}: only the initial bounded probe ran`)
+      assert.equal(connection.calls[0].channel, '/api')
+      assert.equal(connection.calls[0].endpoint, 'towerUi/snapshot')
+      assert.deepEqual(connection.calls[0].request, { sessionId: 'session-off', limit: 40 })
+      assert.ok(connection.calls[0].signal instanceof AbortSignal)
+      assert.equal(timers.count(), 0, `${reason}: no polling timer is scheduled`)
+      react.unmount(Section)
+      react.unmount(Actions)
+      assert.equal(connection.calls[0].signal.aborted, true, 'unmount aborts the lifecycle signal')
+    } finally {
+      timers.restore()
+    }
+  }
+})
+
+test('#269 a missing connection degrades to a localized unavailable state with retry, never breaking apply', async () => {
+  const timers = installFakeTimers()
+  try {
+    const { react, Section, Actions, EN, fakeCtx, sectionEntry } = await towerComponents({ connection: undefined })
+    assert.equal(typeof sectionEntry.component, 'function')
+    assert.equal(fakeCtx.registrations.filter((entry) => entry.options.name === 'tool.call.toolview').length, TOOL_NAMES.length)
+    const props = { sessionId: 'session-legacy', t: dictionaryT(EN), presentation: 'overlay', dismissOverlay() {} }
+    react.rerender(Actions, props)
+    react.rerender(Section, props)
+    await settle()
+    const actions = react.rerender(Actions, props)
+    let section = react.rerender(Section, props)
+    assert.equal(actions, null)
+    const text = textOf(section)
+    assert.ok(text.includes(EN['section.unavailable']), text)
+    assert.doesNotMatch(text, /section\.unavailable|SECRET|gateway|stack/i)
+    const retry = findNode(section, (node) => node.props && node.props['data-tower-action'] === 'retry')
+    assert.ok(retry, 'the unavailable state offers a retry button')
+    retry.props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    assert.ok(textOf(section).includes(EN['section.unavailable']))
+    assert.ok(timers.delays.length >= 1 && timers.delays.every((delay) => delay === 1500), 'retry polling is bounded to the 1-2 s interval')
+    react.unmount(Section)
+    react.unmount(Actions)
+    assert.equal(timers.count(), 0, 'unmount clears the bounded retry timer')
+  } finally {
+    timers.restore()
+  }
+})
+
+test('#269 mode on shows loading then an empty body with workspace totals and native header progress', async () => {
+  const first = createDeferred()
+  const connection = createTowerConnection({ 'towerUi/snapshot': () => first.promise })
+  const timers = installFakeTimers()
+  try {
+    const { react, Section, Actions, EN } = await towerComponents({ connection })
+    const props = { sessionId: 'session-empty', t: dictionaryT(EN), presentation: 'docked', dismissOverlay() {} }
+    react.rerender(Actions, props)
+    let section = react.rerender(Section, props)
+    assert.ok(findNode(section, (node) => node.props && node.props.role === 'status'), 'loading is a status region')
+    assert.ok(textOf(section).includes(EN['section.loading']))
+    first.resolve(towerOk(towerSnapshot({
+      revision: 7, totals: { missions: 2, done: 1, open: 1, inProgress: 1, executing: 1 }, missions: [], nextCursor: null,
+    })))
+    await settle()
+    section = react.rerender(Section, props)
+    const actions = react.rerender(Actions, props)
+    assert.equal(section.props['data-tower-state'], 'ready')
+    assert.equal(section.tag, 'div')
+    assert.equal(findAll(section, (node) => ['section', 'h1', 'h2', 'h3', 'h4'].includes(node.tag)).length, 0, 'the section body adds no nested heading/card shell over the native header')
+    assert.equal(actions.tag, 'span')
+    assert.ok(textOf(section).includes(EN['section.empty']))
+    assert.equal(missionWrappers(section).length, 0)
+    assert.equal(findNode(section, (node) => node.props && node.props.role === 'alert'), null)
+    assert.ok(actions !== null)
+    assert.ok(textOf(actions).includes('1/2'), 'workspace totals show even when the loaded page is empty')
+    assert.ok(textOf(actions).includes('1 in progress'))
+    assert.equal(actions.props['aria-label'], '1 of 2 missions done')
+    assert.equal(connection.calls.length, 1)
+    assert.deepEqual(connection.calls[0].request, { sessionId: 'session-empty', limit: 40 })
+    assert.equal(timers.count(), 1)
+    assert.ok(timers.delays[0] >= 1000 && timers.delays[0] <= 2000, 'poll interval is bounded to 1-2 s')
+    react.unmount(Section)
+    react.unmount(Actions)
+    assert.equal(connection.calls[0].signal.aborted, true)
+    assert.equal(timers.count(), 0)
+  } finally {
+    timers.restore()
+  }
+})
+
+test('#269 RPC and malformed responses surface localized errors with retry and never raw host strings', async () => {
+  let attempts = 0
+  const connection = createTowerConnection({
+    'towerUi/snapshot': () => {
+      attempts += 1
+      if (attempts === 1) return towerSecretFailure()
+      if (attempts === 2) return towerOk({ active: true, available: true, revision: 1 })
+      return towerOk(towerSnapshot({ revision: 3, missions: [towerMission({ id: 'M1', title: 'Recovered mission' })] }))
+    },
+  })
+  const timers = installFakeTimers()
+  try {
+    const { react, Section, Actions, EN } = await towerComponents({ connection })
+    const props = { sessionId: 'session-error', t: dictionaryT(EN), presentation: 'docked', dismissOverlay() {} }
+    react.rerender(Actions, props)
+    react.rerender(Section, props)
+    await settle()
+    let section = react.rerender(Section, props)
+    let text = textOf(section)
+    assert.ok(text.includes(EN['section.error']))
+    assert.doesNotMatch(text, /SECRET|remote-access|resource-invalid|private|state\.json|stack|gateway/i)
+    let retry = findNode(section, (node) => node.props && node.props['data-tower-action'] === 'retry')
+    assert.ok(retry)
+    retry.props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    text = textOf(section)
+    assert.ok(text.includes(EN['section.error']), 'a malformed projection is a localized parse error')
+    assert.doesNotMatch(text, /SECRET|undefined|\[object Object\]/)
+    retry = findNode(section, (node) => node.props && node.props['data-tower-action'] === 'retry')
+    retry.props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    const actions = react.rerender(Actions, props)
+    text = textOf(section)
+    assert.ok(text.includes('Recovered mission'))
+    assert.ok(!text.includes(EN['section.error']))
+    assert.ok(textOf(actions).includes('0/1'))
+    assert.equal(attempts, 3)
+    react.unmount(Section)
+    react.unmount(Actions)
+    assert.equal(timers.count(), 0)
+  } finally {
+    timers.restore()
+  }
+})
+
+test('#269 polling is single-flight, marks stale/out-of-date on failed refresh, recovers, and aborts on unmount', async () => {
+  let poll = null
+  let phase = 0
+  const connection = createTowerConnection({
+    'towerUi/snapshot': () => {
+      phase += 1
+      if (phase === 1) return towerOk(towerSnapshot({
+        revision: 1, missions: [towerMission({ id: 'M1', title: 'Original title' })],
+        totals: { missions: 1, done: 0, open: 1, inProgress: 0, executing: 0 }, nextCursor: null,
+      }))
+      poll = createDeferred()
+      return poll.promise
+    },
+  })
+  const timers = installFakeTimers()
+  try {
+    const { react, Section, Actions, EN } = await towerComponents({ connection })
+    const props = { sessionId: 'session-poll', t: dictionaryT(EN), presentation: 'docked', dismissOverlay() {} }
+    react.rerender(Actions, props)
+    react.rerender(Section, props)
+    await settle()
+    let section = react.rerender(Section, props)
+    let actions = react.rerender(Actions, props)
+    assert.ok(textOf(section).includes('Original title'))
+    assert.ok(textOf(actions).includes('0/1'))
+    assert.equal(connection.calls.length, 1)
+    assert.equal(timers.count(), 1)
+    const timer = timers.runNext()
+    assert.equal(timer.delay, 1500)
+    assert.equal(connection.calls.length, 2, 'the timer fires the next refresh')
+    assert.equal(timers.count(), 0, 'no overlapping poll is scheduled while a request is in flight')
+    assert.equal(timers.runNext(), null)
+    poll.resolve(towerSecretFailure())
+    await settle()
+    section = react.rerender(Section, props)
+    actions = react.rerender(Actions, props)
+    let text = textOf(section)
+    assert.ok(text.includes('Original title'), 'previous data is retained on a failed refresh')
+    assert.ok(text.includes(EN['section.stale']), 'the retained view is clearly marked stale')
+    assert.doesNotMatch(text, /\blive\b/i, 'stale data never claims to be live')
+    assert.doesNotMatch(text, /SECRET|remote-access|private|stack/i)
+    assert.ok(textOf(actions).includes(EN['section.staleTag']))
+    assert.equal(timers.count(), 1, 'a later bounded poll is scheduled after the failure settles')
+    assert.equal(timers.runNext().delay, 1500)
+    assert.equal(connection.calls.length, 3)
+    poll.resolve(towerOk(towerSnapshot({
+      revision: 2, missions: [towerMission({ id: 'M1', title: 'Updated title' })],
+      totals: { missions: 1, done: 1, open: 0, inProgress: 0, executing: 0 }, nextCursor: null,
+    })))
+    await settle()
+    section = react.rerender(Section, props)
+    actions = react.rerender(Actions, props)
+    text = textOf(section)
+    assert.ok(text.includes('Updated title'))
+    assert.ok(!text.includes(EN['section.stale']), 'a successful refresh clears the stale marker')
+    assert.ok(textOf(actions).includes('1/1'))
+    const signals = new Set(connection.calls.map((call) => call.signal))
+    assert.equal(signals.size, 1, 'one AbortController lifecycle owns every request')
+    react.unmount(Section)
+    react.unmount(Actions)
+    assert.equal(connection.calls[0].signal.aborted, true)
+    assert.equal(timers.count(), 0, 'unmount clears the polling timer')
+    await settle()
+    const countAfterUnmount = connection.calls.length
+    assert.equal(countAfterUnmount, 3, 'no request starts after unmount')
+  } finally {
+    timers.restore()
+  }
+})
+
+test('#269 expands lazily by keyboard and click, keeps per-id/task state across updates and prunes deleted nodes', async () => {
+  let revision = 5
+  const connection = createTowerConnection({
+    'towerUi/snapshot': () => {
+      if (revision === 5) {
+        return towerOk(towerSnapshot({
+          revision: 5, totals: { missions: 2, done: 0, open: 2, inProgress: 1, executing: 1 }, nextCursor: null,
+          missions: [
+            towerMission({ id: 'M1', title: 'Build parser', owner: 'alice', execution: 'executing', tasks: { total: 250, done: 1, open: 2, dropped: 0, inProgress: 1 } }),
+            towerMission({ id: 'M2', title: 'Write docs', owner: null, status: 'planned', tasks: { total: 1, done: 0, open: 1, dropped: 0, inProgress: 0 } }),
+          ],
+        }))
+      }
+      return towerOk(towerSnapshot({
+        revision: 6, totals: { missions: 2, done: 0, open: 2, inProgress: 1, executing: 1 }, nextCursor: null,
+        missions: [
+          towerMission({ id: 'M1', title: 'Build parser v2', owner: 'alice', execution: 'executing', tasks: { total: 250, done: 1, open: 2, dropped: 0, inProgress: 1 } }),
+          towerMission({ id: 'M3', title: 'New mission', owner: 'bob', status: 'planned', tasks: { total: 0, done: 0, open: 0, dropped: 0, inProgress: 0 } }),
+        ],
+      }))
+    },
+    'towerUi/taskDetail': (request) => {
+      if (request.missionId === 'M1' && request.taskIndex === undefined) {
+        if (revision === 5) {
+          return towerOk({
+            active: true, available: true, revision: 5, missionId: 'M1',
+            mission: towerMissionDetail({
+              id: 'M1', title: 'Build parser', execution: 'executing',
+              scope: { total: 25, entries: ['src/parser.js', 'src/lexer.js'], truncated: true },
+              blockers: { total: 22, entries: ['Needs review decision'], truncated: true },
+              tasks: { total: 250, done: 1, open: 2, dropped: 0, inProgress: 1 },
+              reviews: ['SECRET review payload'], notes: ['SECRET mission notes'],
+            }),
+            tasks: [
+              towerTask(0, { text: 'Parse tokens', status: 'done', note: null }),
+              towerTask(1, { text: 'Handle errors', status: 'in_progress', note: 'Investigate crash' }),
+              towerTask(2, { text: 'Drop old path', status: 'dropped', note: 'Superseded' }),
+            ],
+            tasksTruncated: true,
+          })
+        }
+        return towerOk({
+          active: true, available: true, revision: 6, missionId: 'M1',
+          mission: towerMissionDetail({
+            id: 'M1', title: 'Build parser v2', execution: 'executing',
+            scope: { total: 2, entries: ['src/parser.js'], truncated: false },
+            blockers: { total: 0, entries: [], truncated: false },
+            tasks: { total: 250, done: 1, open: 2, dropped: 0, inProgress: 1 },
+          }),
+          tasks: [
+            towerTask(0, { text: 'Parse tokens', status: 'done', note: null }),
+            towerTask(2, { text: 'Drop old path', status: 'dropped', note: 'Superseded' }),
+          ],
+          tasksTruncated: true,
+        })
+      }
+      if (request.missionId === 'M1' && request.taskIndex === 1) {
+        return towerOk({
+          active: true, available: true, revision: 5, missionId: 'M1', taskIndex: 1,
+          task: { index: 1, text: 'Handle errors', status: 'in_progress', note: 'Investigate crash', evidence: 'SECRET evidence', checks: ['SECRET check'] },
+          mission: { id: 'M1', title: 'Build parser', status: 'active', execution: 'executing', owner: 'alice', updatedAt: 1700000000000 },
+        })
+      }
+      if (request.missionId === 'M1' && request.taskIndex === 0) {
+        return towerOk({
+          active: true, available: true, revision: revision === 5 ? 5 : 6, missionId: 'M1', taskIndex: 0,
+          task: { index: 0, text: 'Parse tokens', status: 'done', note: revision === 5 ? null : 'Updated note across revisions' },
+          mission: { id: 'M1', title: revision === 5 ? 'Build parser' : 'Build parser v2', status: 'active', execution: 'executing', owner: 'alice', updatedAt: 1700000000000 },
+        })
+      }
+      return towerOk({ active: true, available: true, revision, missionId: request.missionId, taskIndex: request.taskIndex, task: null, mission: null })
+    },
+  })
+  const timers = installFakeTimers()
+  try {
+    const { react, Section, Actions, EN } = await towerComponents({ connection })
+    const props = { sessionId: 'session-tree', t: dictionaryT(EN), presentation: 'docked', dismissOverlay() {} }
+    react.rerender(Actions, props)
+    react.rerender(Section, props)
+    await settle()
+    let section = react.rerender(Section, props)
+    assert.equal(missionWrappers(section).length, 2, 'mode on lists one native DisclosureRow per mission')
+    assert.equal(taskWrappers(section).length, 0, 'task text is not present before a mission expands')
+    assert.equal(connection.calls.filter((call) => call.endpoint === 'towerUi/taskDetail').length, 0, 'mission details are lazy')
+    let m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    let m2 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M2')
+    let m1Row = disclosureIn(m1)
+    assert.equal(m1Row.props.role, 'button')
+    assert.equal(m1Row.props.tabIndex, 0)
+    assert.equal(m1Row.props['aria-expanded'], false)
+    assert.equal(typeof m1Row.props.onClick, 'function')
+    assert.equal(typeof m1Row.props.onKeyDown, 'function')
+    assert.equal(m1Row.props['data-expandable'], 'true')
+    let m1Text = textOf(m1)
+    assert.ok(m1Text.includes('M1') && m1Text.includes('Build parser'))
+    assert.ok(m1Text.includes('alice'))
+    assert.ok(m1Text.includes('tasks 1/250'))
+    assert.ok(m1Text.includes('1 in progress'), 'in-progress indicator is localized')
+    assert.ok(textOf(m2).includes('unassigned'))
+    assert.ok(textOf(m2).includes('planned'))
+    // Keyboard Enter on the native DisclosureRow button expands M1 lazily.
+    m1Row.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    let details = connection.calls.filter((call) => call.endpoint === 'towerUi/taskDetail')
+    assert.equal(details.length, 1, 'mission expansion issues one lazy taskDetail request')
+    assert.equal(details[0].channel, '/api')
+    assert.deepEqual(details[0].args, { request: { sessionId: 'session-tree', missionId: 'M1' } })
+    assert.deepEqual(Object.keys(details[0].args.request).sort(), ['missionId', 'sessionId'])
+    await settle()
+    section = react.rerender(Section, props)
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    assert.equal(m1.props['data-tower-mission-open'], 'true')
+    m1Text = textOf(m1)
+    assert.ok(m1Text.includes('src/parser.js') && m1Text.includes('src/lexer.js'))
+    assert.ok(m1Text.includes('Needs review decision'))
+    assert.ok(m1Text.includes('Showing the first 2 of 25'))
+    assert.ok(m1Text.includes('Showing the first 1 of 22'))
+    assert.ok(m1Text.includes('Updated') && m1Text.includes('2023'))
+    assert.ok(!m1Text.includes('1700000000000'), 'updatedAt is formatted, not a raw epoch')
+    assert.ok(m1Text.includes('Showing the first 3 of 250 tasks'))
+    assert.ok(!m1Text.includes('SECRET'), 'raw mission extras never reach the DOM')
+    let tasks = taskWrappers(m1)
+    assert.equal(tasks.length, 3)
+    assert.ok(textOf(tasks[1]).includes('Handle errors') && textOf(tasks[1]).includes('in progress'))
+    assert.ok(textOf(tasks[2]).includes('dropped'))
+    let task1Row = disclosureIn(tasks[1])
+    assert.equal(task1Row.props['aria-expanded'], false)
+    task1Row.props.onClick()
+    details = connection.calls.filter((call) => call.endpoint === 'towerUi/taskDetail')
+    const lookup = details[details.length - 1]
+    assert.deepEqual(lookup.args, { request: { sessionId: 'session-tree', missionId: 'M1', taskIndex: 1 } })
+    await settle()
+    section = react.rerender(Section, props)
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    tasks = taskWrappers(m1)
+    assert.equal(tasks[1].props['data-tower-task-open'], 'true')
+    assert.ok(textOf(tasks[1]).includes('Note') && textOf(tasks[1]).includes('Investigate crash'))
+    assert.doesNotMatch(textOf(tasks[1]), /SECRET evidence|SECRET check/)
+    let task0Row = disclosureIn(tasks[0])
+    task0Row.props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    tasks = taskWrappers(m1)
+    assert.ok(textOf(tasks[0]).includes('No note recorded'))
+    assert.ok(textOf(tasks[0]).includes('No more details are recorded for this task.'))
+    // Collapse and re-expand the mission: task expansion memory and cached detail survive.
+    const beforeCollapseCalls = connection.calls.filter((call) => call.endpoint === 'towerUi/taskDetail').length
+    disclosureIn(m1).props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    assert.equal(m1.props['data-tower-mission-open'], 'false')
+    assert.equal(taskWrappers(m1).length, 0, 'collapsed mission hides its task rows')
+    disclosureIn(m1).props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    tasks = taskWrappers(m1)
+    assert.equal(tasks[1].props['data-tower-task-open'], 'true', 'task expansion is remembered while the mission collapsed')
+    assert.ok(textOf(tasks[1]).includes('Investigate crash'))
+    assert.equal(connection.calls.filter((call) => call.endpoint === 'towerUi/taskDetail').length, beforeCollapseCalls, 're-expanding a cached mission/task issues no new detail request')
+    // Revision refresh: M1 stays expanded, deleted task 1 is pruned, new M3 and task 2 start collapsed.
+    revision = 6
+    assert.equal(timers.count(), 1)
+    timers.runNext()
+    await settle()
+    section = react.rerender(Section, props)
+    const ids = missionWrappers(section).map((node) => node.props['data-tower-mission'])
+    assert.deepEqual(ids, ['M1', 'M3'], 'the new revision replaces the mission page')
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    const m3 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M3')
+    assert.equal(m1.props['data-tower-mission-open'], 'true', 'expansion is retained by mission id across a revision')
+    assert.ok(textOf(m1).includes('Build parser v2'))
+    assert.equal(m3.props['data-tower-mission-open'], 'false', 'new nodes start collapsed')
+    tasks = taskWrappers(m1)
+    assert.deepEqual(tasks.map((node) => node.props['data-tower-task-index']), [0, 2])
+    assert.equal(tasks[0].props['data-tower-task-open'], 'true', 'surviving task expansion is retained across the revision')
+    assert.ok(textOf(tasks[0]).includes('Updated note across revisions'))
+    assert.equal(tasks[1].props['data-tower-task-open'], 'false', 'new tasks start collapsed')
+    const afterRevision = connection.calls.filter((call) => call.endpoint === 'towerUi/taskDetail')
+    assert.ok(afterRevision.some((call) => call.request.missionId === 'M1' && call.request.taskIndex === undefined && call.request.sessionId === 'session-tree'))
+    assert.ok(afterRevision.some((call) => call.request.taskIndex === 0 && call.request.missionId === 'M1'))
+    assert.equal(afterRevision.filter((call) => call.request.taskIndex === 1).length, 1, 'a deleted task is pruned from expansion memory and never refetched')
+    assert.ok(!connection.calls.some((call) => call.endpoint === 'towerUi/taskDetail' && call.request && call.request.missionId === 'M3'), 'new missions do not auto-fetch details')
+    assert.ok(!connection.calls.some((call) => call.endpoint === 'towerUi/taskDetail' && call.request && call.request.taskIndex === 2), 'collapsed new tasks are never fetched')
+    const tickCount = connection.calls.filter((call) => call.endpoint === 'towerUi/snapshot').length
+    assert.equal(tickCount, 2)
+    const signals = new Set(connection.calls.map((call) => call.signal))
+    assert.equal(signals.size, 1)
+    react.unmount(Section)
+    react.unmount(Actions)
+    assert.equal(connection.calls[0].signal.aborted, true)
+    assert.equal(timers.count(), 0)
+  } finally {
+    timers.restore()
+  }
+})
+
+test('#269 paging follows nextCursor with bounded pages, retries a failed page, and replaces on cursorReset without losing expansion', async () => {
+  const page2Deferred = createDeferred()
+  let page2Failed = false
+  let detailRevision = 10
+  const page1 = towerSnapshot({
+    revision: 10, totals: { missions: 5, done: 1, open: 3, inProgress: 1, executing: 1 }, nextCursor: 'cur-1',
+    missions: [towerMission({ id: 'M1', title: 'M1 title' }), towerMission({ id: 'M2', title: 'M2 title' })],
+  })
+  const page2 = towerSnapshot({
+    revision: 10, totals: { missions: 5, done: 2, open: 2, inProgress: 1, executing: 1 }, nextCursor: 'cur-2',
+    missions: [towerMission({ id: 'M3', title: 'M3 title' }), towerMission({ id: 'M4', title: 'M4 title' })],
+  })
+  const resetPage = towerSnapshot({
+    revision: 11, totals: { missions: 2, done: 1, open: 1, inProgress: 0, executing: 0 }, nextCursor: 'cur-new', cursorReset: true,
+    missions: [towerMission({ id: 'M1', title: 'M1 new title' }), towerMission({ id: 'M5', title: 'M5 title', status: 'planned', owner: null })],
+  })
+  const connection = createTowerConnection({
+    'towerUi/snapshot': (request) => {
+      if (request.cursor === undefined) return towerOk(page1)
+      if (request.cursor === 'cur-1') return page2Failed ? towerOk(page2) : page2Deferred.promise
+      if (request.cursor === 'cur-2') return towerOk(resetPage)
+      return towerSecretFailure()
+    },
+    'towerUi/taskDetail': (request) => {
+      const note = detailRevision === 11 ? 'New note' : 'Old note'
+      if (request.missionId === 'M1' && request.taskIndex === undefined) {
+        return towerOk({
+          active: true, available: true, revision: detailRevision, missionId: 'M1',
+          mission: towerMissionDetail({ id: 'M1', title: detailRevision === 11 ? 'M1 new title' : 'M1 title', tasks: { total: 1, done: 0, open: 1, dropped: 0, inProgress: 1 }, scope: { total: 1, entries: ['src/'], truncated: false } }),
+          tasks: [towerTask(0, { text: 'First task', status: 'in_progress', note })], tasksTruncated: false,
+        })
+      }
+      if (request.missionId === 'M1' && request.taskIndex === 0) {
+        return towerOk({
+          active: true, available: true, revision: detailRevision, missionId: 'M1', taskIndex: 0,
+          task: { index: 0, text: 'First task', status: 'in_progress', note },
+          mission: { id: 'M1', title: 'M1 title', status: 'active', execution: 'executing', owner: 'alice', updatedAt: 1700000000000 },
+        })
+      }
+      return towerOk({ active: true, available: true, revision: detailRevision, missionId: request.missionId, mission: null, tasks: null, task: null })
+    },
+  })
+  const timers = installFakeTimers()
+  try {
+    const { react, Section, Actions, EN } = await towerComponents({ connection })
+    const props = { sessionId: 'session-page', t: dictionaryT(EN), presentation: 'docked', dismissOverlay() {} }
+    react.rerender(Actions, props)
+    react.rerender(Section, props)
+    await settle()
+    let section = react.rerender(Section, props)
+    let actions = react.rerender(Actions, props)
+    assert.deepEqual(missionWrappers(section).map((node) => node.props['data-tower-mission']), ['M1', 'M2'])
+    assert.ok(textOf(actions).includes('1/5'), 'header totals are workspace-wide, not the page count')
+    assert.ok(textOf(section).includes(EN['section.loadMore']))
+    const m1Before = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    disclosureIn(m1Before).props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    let m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    let task0 = taskWrappers(m1).find((node) => node.props['data-tower-task-index'] === 0)
+    disclosureIn(task0).props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    task0 = taskWrappers(m1).find((node) => node.props['data-tower-task-index'] === 0)
+    assert.equal(m1.props['data-tower-mission-open'], 'true')
+    assert.equal(task0.props['data-tower-task-open'], 'true')
+    assert.ok(textOf(task0).includes('Old note'))
+    let loadMore = findNode(section, (node) => node.props && node.props['data-tower-action'] === 'load-more')
+    loadMore.props.onClick()
+    const cursorCall = connection.calls[connection.calls.length - 1]
+    assert.equal(cursorCall.endpoint, 'towerUi/snapshot')
+    assert.deepEqual(cursorCall.args, { request: { sessionId: 'session-page', cursor: 'cur-1', limit: 40 } })
+    section = react.rerender(Section, props)
+    let loadingMore = findNode(section, (node) => node.props && node.props['data-tower-action'] === 'load-more')
+    assert.equal(loadingMore.props.disabled, true)
+    assert.equal(loadingMore.props['aria-busy'], 'true')
+    assert.ok(textOf(loadingMore).includes(EN['section.loadingMore']))
+    assert.ok(findNode(section, (node) => node.props && node.props.role === 'status' && textOf(node).includes(EN['section.loadingMore'])), 'page loading is an accessible status')
+    assert.equal(missionWrappers(section).length, 2, 'the existing page stays visible while the next page loads')
+    page2Failed = true
+    page2Deferred.resolve(towerSecretFailure())
+    await settle()
+    section = react.rerender(Section, props)
+    let text = textOf(section)
+    assert.ok(text.includes(EN['section.loadMoreError']))
+    assert.doesNotMatch(text, /SECRET|remote-access|private|stack/i)
+    assert.deepEqual(missionWrappers(section).map((node) => node.props['data-tower-mission']), ['M1', 'M2'], 'a failed page keeps prior data')
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    assert.equal(m1.props['data-tower-mission-open'], 'true', 'a failed page keeps expanded nodes')
+    assert.equal(taskWrappers(m1).find((node) => node.props['data-tower-task-index'] === 0).props['data-tower-task-open'], 'true')
+    const retryPage = findNode(section, (node) => node.props && node.props['data-tower-action'] === 'retry-page')
+    assert.ok(retryPage)
+    retryPage.props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    actions = react.rerender(Actions, props)
+    assert.deepEqual(missionWrappers(section).map((node) => node.props['data-tower-mission']), ['M1', 'M2', 'M3', 'M4'])
+    assert.ok(textOf(actions).includes('2/5'))
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    assert.equal(m1.props['data-tower-mission-open'], 'true')
+    assert.ok(textOf(m1).includes('Old note'))
+    for (const id of ['M3', 'M4']) assert.equal(missionWrappers(section).find((node) => node.props['data-tower-mission'] === id).props['data-tower-mission-open'], 'false')
+    detailRevision = 11
+    loadMore = findNode(section, (node) => node.props && node.props['data-tower-action'] === 'load-more')
+    loadMore.props.onClick()
+    const resetCall = connection.calls[connection.calls.length - 1]
+    assert.deepEqual(resetCall.args, { request: { sessionId: 'session-page', cursor: 'cur-2', limit: 40 } })
+    await settle()
+    section = react.rerender(Section, props)
+    actions = react.rerender(Actions, props)
+    assert.deepEqual(missionWrappers(section).map((node) => node.props['data-tower-mission']), ['M1', 'M5'], 'cursorReset replaces the list with the new revision first page')
+    m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    const m5 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M5')
+    text = textOf(m1)
+    assert.ok(text.includes('M1 new title'))
+    assert.equal(m1.props['data-tower-mission-open'], 'true', 'expansion memory is keyed by id and survives cursorReset')
+    assert.equal(m5.props['data-tower-mission-open'], 'false', 'the new node starts collapsed')
+    task0 = taskWrappers(m1).find((node) => node.props['data-tower-task-index'] === 0)
+    assert.equal(task0.props['data-tower-task-open'], 'true', 'task expansion survives the revision replacement')
+    assert.ok(textOf(task0).includes('New note'), 'open task details refresh for the new revision')
+    assert.ok(textOf(actions).includes('1/2'))
+    loadMore = findNode(section, (node) => node.props && node.props['data-tower-action'] === 'load-more')
+    assert.ok(loadMore, 'the replacement page keeps its own nextCursor')
+    const endpoints = new Set(connection.calls.map((call) => call.endpoint))
+    assert.deepEqual([...endpoints].sort(), ['towerUi/snapshot', 'towerUi/taskDetail'])
+    const signals = new Set(connection.calls.map((call) => call.signal))
+    assert.equal(signals.size, 1)
+    react.unmount(Section)
+    react.unmount(Actions)
+    assert.equal(connection.calls[0].signal.aborted, true)
+    assert.equal(timers.count(), 0)
+  } finally {
+    timers.restore()
+  }
+})
+
+test('#269 section copy is bilingual, localized through seats and honest about stale/empty states', async () => {
+  const { EN, ZH } = loadClientCatalog()
+  const keys = Object.keys(EN).filter((key) => towerSectionStorePrefixes().some((prefix) => key.startsWith(prefix))).sort()
+  assert.equal(keys.length, 31, '27 section strings plus 4 task status labels')
+  for (const key of keys) {
+    assert.equal(typeof EN[key], 'string', `en ${key}`)
+    assert.equal(typeof ZH[key], 'string', `zh ${key}`)
+    assert.ok(EN[key].trim() !== '' && ZH[key].trim() !== '')
+    assert.ok(EN[key].length <= 240 && ZH[key].length <= 240)
+    assert.doesNotMatch(EN[key], /\btower_[a-z]/, `${key} must not name an internal tool id`)
+    assert.doesNotMatch(EN[key], /\bmode\.[A-Za-z]/i, `${key} must not name a config key`)
+    assert.doesNotMatch(EN[key], /\/tower\s/i, `${key} must not quote an internal command`)
+    assert.doesNotMatch(ZH[key], /(?:mission|batch|doctor|board|archive|preset|worktree|review|lease|host|state|worker|reviewer)/i, `${key} leaves a glossary word untranslated`)
+  }
+  assert.equal(EN['section.title'], 'Tower')
+  assert.equal(ZH['section.title'], 'Tower')
+  assert.equal(EN['section.loading'], 'Loading missions…')
+  assert.equal(ZH['section.loading'], '正在载入任务线…')
+  assert.equal(EN['section.empty'], 'No missions yet.')
+  assert.equal(ZH['section.empty'], '暂无任务线。')
+  assert.equal(EN['enum.taskStatus.in_progress'], 'in progress')
+  assert.equal(ZH['enum.taskStatus.in_progress'], '进行中')
+  assert.match(EN['section.stale'], /out of date/)
+  assert.match(ZH['section.stale'], /过期/)
+  const staleCopy = [EN['section.stale'], EN['section.staleTag'], ZH['section.stale'], ZH['section.staleTag']].join(' ')
+  assert.doesNotMatch(staleCopy, /\blive\b/i, 'stale copy never claims live data')
+  const connection = createTowerConnection({
+    'towerUi/snapshot': () => towerOk(towerSnapshot({ revision: 4, totals: { missions: 0, done: 0, open: 0, inProgress: 0, executing: 0 }, missions: [] })),
+  })
+  const timers = installFakeTimers()
+  try {
+    const { react, Section, Actions, ZH: zh } = await towerComponents({ connection })
+    const props = { sessionId: 'session-zh', t: dictionaryT(zh), presentation: 'docked', dismissOverlay() {} }
+    react.rerender(Actions, props)
+    react.rerender(Section, props)
+    await settle()
+    const section = react.rerender(Section, props)
+    const actions = react.rerender(Actions, props)
+    assert.ok(textOf(section).includes(zh['section.empty']))
+    assert.ok(textOf(actions).includes('0/0'))
+    assert.equal(actions.props['aria-label'], '0 条任务线，已完成 0 条')
+    assert.doesNotMatch(textOf(section), /section\.empty|No missions yet/)
+    react.unmount(Section)
+    react.unmount(Actions)
+    assert.equal(timers.count(), 0)
+  } finally {
+    timers.restore()
+  }
+})
+
+test('#269 section source is read-only: no storage, DOM, fetch or tower write paths', async () => {
+  const source = fs.readFileSync(path.join(CLIENT_DIR, 'client.section.js'), 'utf8')
+  assert.doesNotMatch(source, /localStorage|sessionStorage|\bcookie\b|indexedDB|XMLHttpRequest|WebSocket|\bfetch\s*\(/)
+  assert.doesNotMatch(source, /\bdocument\./)
+  assert.doesNotMatch(source, /tower_(?:init|mission|reconcile|inspect|complete)|writeState|appendActivity|writeBoard|host\.call/)
+  assert.match(source, /const REMOTE = 'towerUi\/'/)
+  assert.match(source, /callTowerUi\('snapshot'/)
+  assert.match(source, /callTowerUi\('taskDetail'/)
+  const connection = createTowerConnection({
+    'towerUi/snapshot': () => towerOk(towerSnapshot({ revision: 1, missions: [towerMission({ id: 'M1' })] })),
+    'towerUi/taskDetail': () => towerOk({ active: true, available: true, revision: 1, missionId: 'M1', mission: null, tasks: null, task: null }),
+  })
+  const timers = installFakeTimers()
+  let storageTouched = false
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() { storageTouched = true; throw new Error('browser storage must not be read or written by #269') },
+  })
+  try {
+    const { react, Section, Actions, EN } = await towerComponents({ connection })
+    const props = { sessionId: 'session-readonly', t: dictionaryT(EN), presentation: 'docked', dismissOverlay() {} }
+    react.rerender(Actions, props)
+    react.rerender(Section, props)
+    await settle()
+    let section = react.rerender(Section, props)
+    const m1 = missionWrappers(section).find((node) => node.props['data-tower-mission'] === 'M1')
+    disclosureIn(m1).props.onClick()
+    await settle()
+    section = react.rerender(Section, props)
+    assert.ok(textOf(section).includes('M1'))
+    assert.equal(storageTouched, false)
+    for (const call of connection.calls) {
+      assert.equal(call.channel, '/api')
+      assert.ok(call.endpoint === 'towerUi/snapshot' || call.endpoint === 'towerUi/taskDetail')
+      assert.deepEqual(Object.keys(call.args), ['request'])
+    }
+    react.unmount(Section)
+    react.unmount(Actions)
+    assert.equal(storageTouched, false)
+    assert.equal(timers.count(), 0)
+  } finally {
+    timers.restore()
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor)
+    else delete globalThis.localStorage
+  }
+})
+
+const SECTION_CHUNKS = [
+  'client.cards.js', 'client.denied.js', 'client.dock.js', 'client.helpers.js', 'client.locales.js',
+  'client.mode.js', 'client.overlay.js', 'client.section.js', 'client.styles.js', 'client.toolview.js',
+]
+function budgetCheck(files, entrySource, ceiling = 3300) {
+  const errors = []
+  const sizes = files.map((file) => ({ name: file.name, lines: file.lines }))
+  for (const file of sizes) if (file.lines > 400) errors.push(`${file.name} is ${file.lines} lines (split target: <= 400)`)
+  const total = sizes.reduce((sum, file) => sum + (file.name === 'client.locales.js' ? 0 : file.lines), 0)
+  if (total < 1782) errors.push(`logic total ${total} fell below the 1782-line floor`)
+  if (total > ceiling) errors.push(`logic total ${total} exceeds the ${ceiling}-line ceiling`)
+  const chunks = sizes.filter((file) => file.name !== 'client.js' && file.name !== 'index.js').map((file) => file.name).sort()
+  if (JSON.stringify(chunks) !== JSON.stringify(SECTION_CHUNKS.slice().sort())) errors.push('chunk list differs from the ten pinned chunks')
+  for (const name of SECTION_CHUNKS) if (!entrySource.includes(`'./${name}'`)) errors.push(`${name} must be loaded by the entry`)
+  return { total, sizes, errors }
+}
+test('#269 budget amendment is pinned: 3,300 logic ceiling, ten real chunks, every JS file at most 400 lines, with red mutations', () => {
+  const files = fs.readdirSync(CLIENT_DIR).filter((name) => name.endsWith('.js')).map((name) => ({
+    name, lines: fs.readFileSync(path.join(CLIENT_DIR, name), 'utf8').split('\n').length,
+  }))
+  const real = budgetCheck(files, SOURCE)
+  assert.deepEqual(real.errors, [], JSON.stringify(real.errors))
+  assert.equal(real.total, 3073, 'measured logic total excluding client.locales.js')
+  assert.equal(real.sizes.find((file) => file.name === 'client.section.js').lines, 377)
+  const oldCeiling = budgetCheck(files, SOURCE, 2600)
+  assert.ok(oldCeiling.errors.some((message) => /exceeds the 2600-line ceiling/.test(message)), 'the #269 section does not fit the pre-amendment 2,600 ceiling')
+  assert.ok(!oldCeiling.errors.some((message) => /exceeds the 3300-line ceiling/.test(message)))
+  // Mutation 1: adding lines only to the new chunk crosses the per-file cap (every .js including locales is capped).
+  const overFile = files.map((file) => file.name === 'client.section.js' ? { name: file.name, lines: file.lines + 24 } : file)
+  const fileResult = budgetCheck(overFile, SOURCE)
+  assert.ok(fileResult.errors.some((message) => /client\.section\.js is 401 lines/.test(message)), JSON.stringify(fileResult.errors))
+  // Mutation 2: spreading 300 extra logic lines inside existing per-file headroom crosses only the 3,300 ceiling.
+  const spread = { 'client.overlay.js': 100, 'client.mode.js': 100, 'client.denied.js': 50, 'client.toolview.js': 50 }
+  const overTotal = files.map((file) => spread[file.name] ? { name: file.name, lines: file.lines + spread[file.name] } : file)
+  const totalResult = budgetCheck(overTotal, SOURCE)
+  assert.equal(totalResult.total, 3373)
+  assert.deepEqual(totalResult.errors, ['logic total 3373 exceeds the 3300-line ceiling'])
+  // Mutation 3: deleting the new chunk from the shipped set breaks the ten-chunk pin.
+  const deleted = budgetCheck(files.filter((file) => file.name !== 'client.section.js'), SOURCE)
+  assert.ok(deleted.errors.includes('chunk list differs from the ten pinned chunks'))
+  // Mutation 4: leaving the chunk on disk but not loaded by the entry breaks the loader pin.
+  const unloaded = budgetCheck(files, SOURCE.replace("'./client.section.js',", ''))
+  assert.deepEqual(unloaded.errors, ['client.section.js must be loaded by the entry'])
+})
+
+test('#269 polling interval and endpoint are load-bearing (mutated-chunk negative proof)', async () => {
+  const source = fs.readFileSync(path.join(CLIENT_DIR, 'client.section.js'), 'utf8')
+  assert.match(source, /const POLL_MS = 1500/)
+  const verify = (delays) => assert.ok(delays.length > 0 && delays.every((delay) => delay >= 1000 && delay <= 2000), `poll delays ${delays.join(',')} outside bounded 1-2 s`)
+  const mutatedDelay = source.replace('const POLL_MS = 1500', 'const POLL_MS = 50')
+  assert.notEqual(mutatedDelay, source)
+  const connection = createTowerConnection({
+    'towerUi/snapshot': () => towerOk(towerSnapshot({ revision: 1, totals: { missions: 0, done: 0, open: 0, inProgress: 0, executing: 0 }, missions: [] })),
+  })
+  const timers = installFakeTimers()
+  try {
+    const { react, Section, EN } = await towerComponents({ connection, chunkSources: { 'client.section.js': mutatedDelay } })
+    const props = { sessionId: 'session-mutated', t: dictionaryT(EN), presentation: 'docked', dismissOverlay() {} }
+    react.rerender(Section, props)
+    await settle()
+    const section = react.rerender(Section, props)
+    assert.ok(section, 'the mutated chunk still renders the ready section')
+    assert.throws(() => verify(timers.delays), /outside bounded 1-2 s/, 'the unbounded delay reddens the polling assertion')
+    react.unmount(Section)
+    assert.equal(timers.count(), 0)
+  } finally {
+    timers.restore()
+  }
+  const mutatedEndpoint = source.replace("const REMOTE = 'towerUi/'", "const REMOTE = 'towerUi/write/'")
+  assert.notEqual(mutatedEndpoint, source)
+  const writeConnection = createTowerConnection({
+    'towerUi/write/snapshot': () => towerOk(towerSnapshot({ revision: 1, totals: { missions: 0, done: 0, open: 0, inProgress: 0, executing: 0 }, missions: [] })),
+  })
+  const timers2 = installFakeTimers()
+  try {
+    const { react, Section, EN } = await towerComponents({ connection: writeConnection, chunkSources: { 'client.section.js': mutatedEndpoint } })
+    const props = { sessionId: 'session-mutated-endpoint', t: dictionaryT(EN), presentation: 'docked', dismissOverlay() {} }
+    react.rerender(Section, props)
+    await settle()
+    const endpoints = writeConnection.calls.map((call) => call.endpoint)
+    assert.ok(endpoints.length > 0)
+    assert.throws(() => assert.deepEqual(endpoints, ['towerUi/snapshot']), /towerUi\/write\/snapshot/, 'a write-shaped endpoint reddens the read-only RPC assertion')
+    react.unmount(Section)
+    assert.equal(timers2.count(), 0)
+  } finally {
+    timers2.restore()
+  }
 })

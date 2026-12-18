@@ -327,3 +327,73 @@ cost of a required native affordance).
 - **A per-key or per-language guard with no total** — bounds no logic growth
   and leaves a single file free to absorb everything the ratchet used to
   constrain.
+
+## Amendment 2026-12-18 (#269): owner-approved 3,300 ceiling and one native-section chunk
+
+**Context.** ADR 0022 puts a read-only Tower section inside the native 0.3.0
+session-panel card. The section is a stream/expansion surface, not translation
+data: it needs a bounded snapshot poll and AbortController lifecycle, paged
+loading by `nextCursor`/`cursorReset`, lazy mission and task detail reads,
+per-id in-memory expansion retained across revision updates, and localized
+loading/empty/error/stale/retry states with accessible attribution. That logic
+does not fit the 2,578/2,600 headroom (22 lines) or the nine-chunk list. The
+owner explicitly approved, on 2026-12-18 for #269, raising the logic ceiling
+from 2,600 to **3,300** and adding **one** chunk, `ui-bundle/client.section.js`
+(ten chunks in total).
+
+**Decision.** The logic ceiling is **3,300**; the 1,782-line floor is unchanged.
+The shipped chunk list grows from nine to the ten real files loaded once by
+`ui-bundle/client.js`: the previous nine plus `client.section.js`. Every `.js`
+file, **including `client.locales.js`**, remains at most **400 lines**. The
+logic-data exclusion is unchanged: the ratchet sums every `ui-bundle/*.js`
+except `client.locales.js` (the 3-line Host `index.js` is included, as before).
+The catalogue guards are unchanged and still apply to the single
+`client.locales.js` data chunk: identical `en`/`zh` key sets, a floor of 133
+keys, a ceiling of 260 keys, non-empty string values of at most 240 characters,
+and no executable construct (`function`, `=>`, `require(`, `import`) before the
+helper tail. `tests/ui-bundle.test.mjs` pins `CEILING = 3300` and the ten-chunk
+list, and carries red mutation proofs for a chunk over 400 lines, a logic total
+over 3,300, a missing chunk and an unloaded chunk.
+
+After the implementation and compaction of `client.section.js` the measured
+logic total is **3,073** lines:
+
+| file | lines | role |
+|---|---:|---|
+| `client.cards.js` | 400 | unchanged card models |
+| `client.denied.js` | 204 | unchanged denied rows |
+| `client.dock.js` | 390 | unchanged dock |
+| `client.helpers.js` | 387 | existing helpers plus the bounded `towerUi` projection readers moved here to keep the new chunk under 400 |
+| `client.js` | 391 | entry, version 0.3.0, the one added chunk load and the section/actions registrations |
+| `client.mode.js` | 281 | unchanged mode store |
+| `client.overlay.js` | 87 | unchanged overlay strip |
+| `client.section.js` | 377 | **new**: controller, polling/abort, paging, lazy detail and the native-style section components |
+| `client.styles.js` | 323 | existing inline table plus the section's token-only layout entries (no new stylesheet) |
+| `client.toolview.js` | 230 | unchanged toolview |
+| `index.js` | 3 | unchanged Host half |
+
+`client.locales.js` is excluded from the sum and measures **258 lines** (still
+under 400): **211** key pairs, up from 180 (+31 for #269: 27 section strings and
+4 generated task-status labels); the longest value remains 162 characters. The
+`ui-bundle/package.json` version and the entry `VERSION` move together from
+0.2.2 to **0.3.0**; the pack manifest gains the one new JavaScript file. The
+previous 2,600 ceiling is still evaluated in the budget test as a red mutation
+proof, showing the #269 section does not fit it; #269 does not touch the root
+package version, CHANGELOG or COMPATIBILITY.
+
+**Consequences.** 227 lines (~6.9%) of headroom remain, so the next logic
+growth is still a deliberate budget decision. `client.cards.js` stays exactly
+at its 400-line cap; the new chunk is real logic (not an empty shim) and is
+counted in the total. The per-file cap and the separate data guard remain the
+structural constraints, so the exemption still cannot hide logic in the
+catalogue. There is still no new dependency, config key or state field.
+
+**Rejected alternatives.** Splitting the section's network/stream controller
+across existing surface chunks (hides the feature's cost and makes review
+harder); a second stylesheet chunk (its token-only layout fits the existing
+inline table; the three injected sheets are unchanged); raising the 400-line
+cap or exempting the new chunk from the logic total (relaxes #71 for every
+file); deleting comments or skipping the bounded paging/expansion state to stay
+under 2,600 (hides the price of a native affordance the owner explicitly
+approved); merging the UI into the main bundle via 3.0 #276 (shelved and not
+enabled by #269).

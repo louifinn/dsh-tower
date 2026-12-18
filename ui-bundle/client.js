@@ -1,12 +1,14 @@
-// dsh-tower-ui 0.2.2 — optional Web Client surfaces for the Tower plugin.
+// dsh-tower-ui 0.3.0 — optional Web Client surfaces for the Tower plugin.
 //
-// Entry module. It registers, all plain React (no iframe, DOM writes, Host RPC
-// or Harness Client package imports): the twelve keyed tool cards, the
-// history-derived composer dock chip/summary, the root-scoped overlay status
-// strip, the dynamic mode-aware denied-tool rows (#12), and the `tower-ui`
-// locale dictionaries (en/zh). Tower mode has no Client RPC: the dock derives
-// it from the durable `/tower` and `tower_mode` history in the
-// `useChat` legacy slice, so a page refresh re-derives the same stance.
+// Entry module. It registers, all plain React (no iframe, DOM writes,
+// Harness Client package imports, or Host RPC outside the read-only section):
+// the nine keyed tool cards, the history-derived composer dock chip/summary,
+// the root-scoped overlay status strip, the dynamic mode-aware denied-tool rows
+// (#12), the native session-panel Tower section and its keyed header actions
+// (#269, ADR 0022; read-only `towerUi` projection over Connection RPC), and
+// the `tower-ui` locale dictionaries (en/zh). The dock still derives Tower
+// mode from the durable `/tower` and `tower_mode` history in the `useChat`
+// legacy slice, so a page refresh re-derives the same stance.
 //
 // Since #71 the surfaces live in package-local sibling chunks
 // (`client.<surface>.js`) loaded through `require.async`; each registers
@@ -26,7 +28,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'tower-ui'
-    const VERSION = '0.2.2'
+    const VERSION = '0.3.0'
     const DIAG_KEY = '__TOWER_UI_DIAG__'
     const NOTICE_MS = 4500
     // Native toolviews register at priority 0; the slot core renders the
@@ -94,6 +96,7 @@ window.__ModuleLoader__.load({
       './client.mode.js',
       './client.dock.js',
       './client.overlay.js',
+      './client.section.js',
     ]
 
     return {
@@ -118,6 +121,7 @@ window.__ModuleLoader__.load({
           modeModule,
           dockModule,
           overlayModule,
+          sectionModule,
         ] = loaded
 
         const { translate, toolLabel, seatT, EN, ZH } = locales
@@ -160,6 +164,8 @@ window.__ModuleLoader__.load({
         const toolview = env.primitives !== undefined ? toolviewModule.createToolview(env) : null
         const denied = deniedModule.createDenied(env)
         const dock = dockModule.createDock(env)
+        env.section = env.primitives !== undefined ? sectionModule.createTowerSection(env, ctx) : null
+        const labelT = typeof ctx.locale.bind === 'function' ? ctx.locale.bind(NS) : null
 
         // Locale dictionaries for the slot entries' bound `t` seat.
         guard('locale', function () {
@@ -337,6 +343,47 @@ window.__ModuleLoader__.load({
             }),
           )
         })
+
+        // 5. Native session-panel Tower section (#269, ADR 0022). Registered
+        //    only into the verified list/session section slot and its keyed
+        //    header actions; the native panel owns the title, fold button,
+        //    aria-expanded and body. The section reads the read-only Host
+        //    `towerUi` projection through `ctx.get('connection')` at request
+        //    time, so an older host without that service cannot break apply.
+        if (env.section !== null) {
+          guard('session-panel-section', function () {
+            return ctx.slots.inject(
+              'conversation.session.panel.section',
+              guardedCallback('session-panel-section', function () {
+                const dispose = ctx.slots.register(
+                  {
+                    name: 'conversation.session.panel.section',
+                    id: 'tower',
+                    order: 150,
+                    label: function () { return translate(labelT, 'section.title') },
+                    locale: NS,
+                  },
+                  env.section.TowerSection,
+                )
+                recordSlot('conversation.session.panel.section', { id: 'tower', order: 150 })
+                return dispose
+              }),
+            )
+          })
+          guard('session-panel-section-actions', function () {
+            return ctx.slots.inject(
+              'conversation.session.panel.section.actions',
+              guardedCallback('session-panel-section-actions', function () {
+                const dispose = ctx.slots.register(
+                  { name: 'conversation.session.panel.section.actions', key: 'tower', locale: NS },
+                  env.section.TowerSectionActions,
+                )
+                recordSlot('conversation.session.panel.section.actions', { key: 'tower' })
+                return dispose
+              }),
+            )
+          })
+        }
       },
     }
   },
