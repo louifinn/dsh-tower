@@ -80,6 +80,215 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
+- **2.13.0 → 2.14.0 — patch release, no migration required**: the state schema stays **v5** and no
+  existing state field changes. Every new field is optional and additive: per-mission
+  `checkpoints`/`checkpointSeq` (build and artifact missions only; surveys carry neither), attempt
+  `requestId`, `environment`, `context`, `summarySource`, `summaryChars`, `resumeOf`, `priorCause`,
+  `priorResumable`, `startTip` and `lastTip`, the roster provenance/previous-outcome fields, and the
+  root `attemptTokens` durable token index. A legacy state document without them remains valid and
+  loads as-is, so no state edit or migration is required. The config surface is unchanged at **67
+  keys in 19 sections**, the registered tool count stays **23** (18 mounted by default), the visible
+  component surface stays **13**, process-local events stay **26**, the blocker registry stays **40**
+  codes, the error-code registry stays **47**, and the supported host pin remains DSH `0.3.0-rc.2`
+  (Node.js `>=24.9`). The separate private Web Client bundle `dsh-tower-ui` (`ui-bundle/package.json`)
+  moves from **0.2.2** to **0.3.0**: ten chunks instead of nine, adding `ui-bundle/client.section.js`;
+  the measured logic total is **3,073** lines against the **3,300** ceiling the owner approved on
+  2026-12-18 in ADR 0011's dated amendment (previously 2,600), while the 1,782-line floor, the
+  400-line per-file cap (including `client.locales.js`) and the locale data guards are unchanged.
+  Restart DSH or reinstall the plugin to load the regenerated tool descriptions, schemas, types and
+  the updated UI bundle; refresh the page if the Web Client is open. Behaviour to know about:
+  - **Optional spawn context, environment policy and idempotent attempt tokens (#264 Phase 1, ADR
+    0019).** `tower_spawn` accepts three optional additive inputs; omitting all of them keeps the
+    historical `fresh` cold start and its result bytes unchanged.
+    `context:"worker:<roster-name>"` names a **stopped** Tower-owned `worker` roster row of the same
+    mission on a branch-worktree, build-shaped mission (build or artifact). Reviewers, surveys,
+    other roles/shapes, foreign missions, running/active/reserved rows, `retired`/superseded rows and
+    unknown targets are refused with `invalid-argument`/`invalid-transition` before any write; a
+    retired row's old child is never woken. `environment:"auto" | "reuse" | "recreate"` (default
+    `auto`) is valid only with `worker:<name>`; an explicit `environment` with `context:"fresh"` or
+    `context:"tower"`, or combined with `op:"takeover"`, is refused before writes. `auto` resumes in
+    place only when the reuse predicate proves the recorded environment: the target is that mission's
+    stopped worker row, the recorded path is a real registered worktree directory of this repository
+    with matching ownership, realpath, attached branch and roster `cwd`/`branch`, the descendant
+    catalog is authoritative and reports the child not running, no earlier attempt for the row is
+    still open, and HEAD is a full commit descended from the prior attempt's recorded tip
+    (`lastTip ?? startTip`); dirty and untracked files are allowed and preserved in place. In-place
+    resume sends exactly one guarded `sendMessage(exec.agent, target.agentId, [briefing], {signal})`
+    through the existing message-driven host path used by `tower_send(wake:true)`, keeps the same
+    roster row and `agentId`, records a new attempt/turn/generation and preserves the prior outcome
+    as `previousOutcome` and related fields. It returns on delivery (`resumed:true`,
+    `environment:"reused"`; `wait:true` reports `waitUnsupported:true`) and later completion/watchdog,
+    interrupt or death writers close the new attempt. An undelivered `sendMessage` leaves the row
+    `failed` (never active), closes the new attempt with the classified cause, `resumable` and
+    `remedy`, and recovery is one explicit call with a **new** token. If the environment is missing,
+    invalid, foreign or unverifiable the old child is never woken: `auto` and explicit `recreate`
+    select the newest checkpoint whose `tip` is a retrievable full commit and an ancestor of (or
+    equal to) the prior attempt's recorded tip, retire the old row (keeping `previousOutcome`), and
+    start a fresh worker on a **new** branch/worktree (`<mission branch>-r2`, `-r3`, …; the old
+    checkout/branch is left untouched and never adopted) at that checkpoint tip, with a bounded
+    (≤6,000-character) checkpoint briefing naming the checkpoint id/sequence/tip, compact task
+    counts and up to 20 open tasks, the last worker report/residue excerpt (≤1,200 characters) and
+    `git diff --stat` (≤1,200 characters), and stating honestly that no transcript was copied and
+    uncommitted changes from the old checkout are absent. With no valid checkpoint, recreation
+    refuses with `invalid-transition` (`details.reason:"no-valid-checkpoint"`, `resumable:false`)
+    and a remedy to record a checkpoint or use `context:"fresh"`; it never silently falls back to
+    fresh. Explicit `reuse` refuses an invalid environment with no fallback and no writes.
+  - **Checkpoints (#264 Phase 1, schema v5 additive).** A checkpoint is a committed branch tip plus
+    a compact task snapshot, never uncommitted work. The tower records one explicitly with
+    `tower_mission({id, checkpoint:{note?}})` (tower-only single-mission form; workers/reviewers get
+    `not-authorized`, the bulk form is rejected, and a mission with no valid branch/commit tip is
+    refused cleanly). `task_done` (single and atomic bulk forms) captures automatically in the same
+    state revision as the task edit with note `task done: <text>`; when no retrievable branch tip
+    exists the task still completes, no bogus sha is recorded, and an activity line
+    `checkpoint skipped after task_done: …` is written instead. Each entry is `{id, seq, at, tip,
+    tasks, note, source, attemptId?, rosterName?}` with `id` `ckpt-<missionId>-<seq>` monotonic and
+    never reused, and `source` `explicit` or `task_done`. A mission keeps at most **24** entries and
+    **32,768 UTF-8 bytes** of serialized checkpoints (oldest pruned first); a task snapshot keeps at
+    most **40** tasks with text clipped to 160 characters; `note` is at most 500 characters.
+    `mission.checkpointSeq` records the last allocated sequence. Provenance names the mission's
+    **worker** attempt/roster row at capture (the current worker owner, else the newest non-retired
+    worker row), never a reviewer attempt even when newer; with no worker attempt the provenance is
+    omitted and `lastTip` does not move. `lastTip` advances only when the checkpoint tip descends
+    from that attempt's recorded tip, using a compare-and-swap under the state lock; a late older
+    capture is still appended as a checkpoint but never rewinds `lastTip`, and valid-candidate
+    selection prefers the most advanced valid ancestor tip. Surveys carry no checkpoints.
+    `tower_inspect` shows them in single-mission `status` detail as `detail.mission.checkpoints` and
+    `detail.checkpoints` (bounded, oldest first), never on dashboard rows; attempt projections add
+    `requestId`, `environment`, `context`, `checkpointId`, `resumeOf`, `priorCause`,
+    `priorResumable`, `startTip`, `lastTip` and `tip`, and agent-scoped rows add `environment`,
+    `context`, `checkpointId`, `resumeOf`, `lastAttemptId` and previous-outcome facts.
+  - **`attemptId` idempotency and the durable token index (#264 Phase 1).** `attemptId` is an optional
+    caller-supplied token of 1–120 characters from `[A-Za-z0-9._:-]`, starting alphanumeric. It is
+    stored on the attempt as `requestId`, distinct from Tower's generated `attempt-<uuid>`
+    `attemptId`. The first durable attempt write consumes it atomically under the state lock; one
+    token can start or activate at most one worker across all missions and roster names. A retry
+    with the same token (or presenting it for another mission/target) is refused deterministically
+    with `invalid-transition` (`details.reason:"duplicate-attempt-token"`, `details.existing`,
+    `details.attemptId`, and `details.mismatch` or the remedy to retry with a new token), with no
+    second activation or `sendMessage`. Calls refused before the first attempt write (validation and
+    pre-write environment/stop refusals) consume nothing. The spent token is mirrored into the
+    additive durable root index `state.attemptTokens` (`{requestId, attemptId, missionId,
+    rosterName, environment, context, agentId, state, summarySource?, summaryChars?}`). The ordinary
+    `state.attempts` ledger still prunes ended attempts beyond 500 records, but `attemptTokens` is
+    intentionally **never pruned**, so an old token remains refused even after its owning attempt
+    row is pruned.
+  - **Bounded Tower-authored summary `context:"tower"` (#264 Phase 2, ADR 0019).** With
+    `context:"tower"`, the existing `instructions` input is the one and only summary source. It is
+    required, must be non-blank and is limited to **8,000 Unicode characters** (code points;
+    `summaryChars` reports that count). A missing, non-string, blank/whitespace-only or oversized
+    summary is refused with `invalid-argument` before any precheck, reservation, attempt or write,
+    with `details.reason` `tower-summary-missing` / `tower-summary-invalid` / `tower-summary-blank`
+    / `tower-summary-too-long`, `field:"instructions"`, `length`, `max:8000` and a `nextAction`.
+    Reviewer/survey roles and shapes, `op:"takeover"` and explicit `environment` are refused before
+    writes. A valid call starts a **new** worker on the ordinary fresh cold-start path: it
+    provisions a new checkout and calls `subagents.startActivation` once under the `worker` preset.
+    It never calls `sendMessage`/wake, never resumes, reuses or attaches to an old child, never reads
+    a Tower or worker session log, and never forks or inherits a conversation transcript. The
+    briefing keeps the usual sections and adds one dedicated **Tower-authored context summary**
+    section whose header says it is a bounded summary written by the Tower, is not an old
+    transcript and is not forked/inherited; the summary is `instructions` verbatim and is never
+    repeated as `Extra tower instructions` (that block stays only for `fresh` and `worker:<name>`).
+    Nothing omitted from the summary reaches the worker. The spawn result, roster row, attempt
+    record, durable token row and spawn activity record `context:"tower"`,
+    `environment:"fresh"`, `summarySource:"tower"` and `summaryChars:<N>`; the summary text itself
+    is never persisted in state, the token index or activity. `attemptId` follows the same
+    idempotency rule. `summarySource` and `summaryChars` are additive optional attempt/roster/token
+    provenance validated by state semantics (`summarySource:"tower"` only with `context:"tower"`,
+    `summaryChars` an integer 1–8,000). On the installed DSH `0.3.0-rc.4` stock managed APIs have no
+    fork/resume/source option (static host inspection, M302); Tower therefore offers only the
+    message-driven warm resume described above and checkpoint-guided fresh recreation, and claims
+    no native transcript cloning or fork. The behaviour of this release is covered by offline
+    tests with real temporary repositories and fake host services; it was not exercised on the
+    installed host in this release's measured evidence.
+  - **Read-only `towerUi` projection and Gateway Remote (#269, ADR 0022).** The Host entry provides
+    a read-only Cordis service under `towerUi` from inside its `apply` effect. It is a projection,
+    not a tool: it registers no tool, prompt, event, config key, error code, state field or activity
+    record. On installed DSH `0.3.0-rc.4`, the Typert Gateway discovers it through the generic SRC
+    path: the frozen `typertRemote` binding `{service, serviceKey:"towerUi", namespace:"towerUi"}`
+    plus the frozen `"@deepseek-ai/dsh-typert-protocol/remote-methods"` prototype descriptor whose
+    `snapshot` and `taskDetail` methods each declare a frozen `resources` reader map
+    `{towerUi: <frozen reader returning an empty list>}`. The Gateway treats an empty reader list
+    as invalid resources, so every non-owner Peer is refused with `remote-access/denied` reason
+    `resource-invalid` before `ctx.remoteAccess.decide()` is consulted, independently of any
+    permissive policy binding; owner Peers skip resource resolution and are allowed. Clients call
+    the owner-only `/api` channel with `connection.rpc.call('/api', 'towerUi/snapshot', {args:
+    {request}}, signal)` or `towerUi/taskDetail` and receive `{ok:true, value}` or
+    `{ok:false, error}`; `signal` is the final Gateway-injected Host parameter and never a wire
+    field. `snapshot` takes `{sessionId, cursor?, limit?}` with default `limit` **40** and accepted
+    range **1–100** (bad values or malformed/foreign cursors are `invalid-argument`, never silently
+    clamped) and returns `{active:true, available:true, revision, totals:{missions, done, open,
+    inProgress, executing}, missions:[{id, title, kind, status, execution, owner, tasks:{total,
+    done, open, dropped, inProgress}, updatedAt}], nextCursor, cursorReset?}`. Mission rows use a
+    stable locale-independent order (`updatedAt` descending, then `id` ascending); `totals` is
+    workspace-wide over all live missions, never just the current page, and `inProgress` is broken
+    out of `open` (never counted in both). `nextCursor` is opaque and bound to the issuing session
+    and repository state file; continuing on the same revision yields no gaps or duplicates, and if
+    the revision changed the response is the first page of the new revision with
+    `cursorReset:true`. `taskDetail` takes `{sessionId, missionId, taskIndex?}` and searches only
+    live `state.missions`: mission expansion returns bounded `scope` and `blockers` (at most **20**
+    entries each with full totals and `truncated`) plus at most **200** task rows with their
+    original 0-based `index` and `tasksTruncated`; single-task lookup returns only that task and a
+    small mission summary. Every projected string is clipped to at most **500 Unicode code points**
+    ending in `…` and never splits a surrogate pair. Only persisted fields are projected: today the
+    task row has `index`, `text`, `status` and `note`; no evidence, checks, test runs, notes,
+    reviews, per-task timestamps or blocker reasons exist in this state model and none are
+    fabricated. Archived and historic missions are never read. A missing/invalid session or a
+    Tower-mode-off session answers `{active:false, available:false, reason:"mode-off" |
+    "session-unavailable", ...}` without reading state. Missing state is an honest empty projection
+    at revision 0 and creates no directory, state file, lock, board or activity row; corrupt or
+    torn state reads fail explicitly, drop the cache entry and never return an older cached
+    document. The cache is a **16**-file LRU keyed by state-file path and stat signature taken
+    before and after the read; documents are deep-frozen and every response is a fresh plain
+    JSON-safe object with `null` for absent optional values. Calls honour `signal` and reject with
+    `cancelled` when already or subsequently aborted; `dispose()` clears the cache and cancels
+    in-flight calls. HMR/unload withdraws the Cordis provision and disposes the service; a Host
+    without `ctx.provide` skips it silently, and only a conflicting existing provision warns and
+    is skipped. Neither fails plugin apply or affects Tower tools. TypeScript shapes are the
+    `TowerUi*` declarations in `types/index.d.ts`.
+  - **Tower section inside the native session panel and the separate UI bundle 0.3.0 (#269, ADR
+    0022).** The optional private bundle `dsh-tower-ui` moves from 0.2.2 to **0.3.0** and adds one
+    Tower section **inside** the native 0.3.0 session-panel card — never a replacement, clone or
+    fork of it. It registers one `conversation.session.panel.section` list entry (`id:"tower"`,
+    `order:150`, `locale:"tower-ui"`, localized `label` thunk) and one keyed
+    `conversation.session.panel.section.actions` entry (`key:"tower"`) for trailing `done/total`
+    progress, the localized in-progress count and a short stale tag; it registers nothing else
+    beyond the existing card/dock/denied-row/overlay surfaces. The first bounded `towerUi/snapshot`
+    probe decides visibility per `sessionId`: `active:false` (`mode-off` or `session-unavailable`)
+    makes both components return `null` and stops polling, so the native panel keeps its pure
+    state and layout. A mode toggled while the same panel stays open is picked up when the
+    section remounts (reopen the panel or refresh the page). The native header owns the single
+    global fold; mission and task rows are the native `DisclosureRow` primitive (click or keyboard
+    Enter/Space, native `aria-expanded`), with no second title card or toggle, and native semantics
+    hide the collapsed body from view and focus. The section only reads the two `towerUi` RPCs
+    over a lazily resolved `ctx.get('connection')`; the new chunk has no state/activity/lock write,
+    tool call, `localStorage`/`sessionStorage`/cookie, `fetch`, WebSocket or extra DOM write (the
+    bundle's only DOM write remains the existing guarded style-tag injection). Loading, empty,
+    error, unavailable and stale states are localized EN/ZH: errors offer retry and never render
+    raw RPC/host text, codes or paths; stale applies only when a refresh fails after earlier live
+    data, retaining the rows under an explicit out-of-date banner that the next success clears;
+    no history-derived snapshot is presented as live and the history fallback is not implemented.
+    Polling is single-flight recursive `setTimeout` every **1,500 ms**; one `AbortController` per
+    mounted lifecycle is aborted on unmount with the timer cleared and late settlements ignored.
+    Paging uses the default `limit:40` and a localized load-more button for `nextCursor`, with a
+    page error keeping loaded rows and retrying; `cursorReset:true` or a revision change replaces
+    the list with the new revision's first page. Mission and task detail loads lazily on first
+    expansion, cached per revision, and renders only real projected fields (an honest
+    no-note/no-more-details message when absent). Expansion state lives only in controller memory
+    keyed by mission id and `(missionId, taskIndex)`: it survives live updates for surviving ids,
+    new nodes start collapsed, collapsed missions keep their task expansion and cached details,
+    vanished ids are pruned, and a page refresh resets everything. Visible text, buttons and
+    aria labels come from the `tower-ui` EN/ZH dictionary (**211** key pairs; `client.locales.js`
+    258 lines). The bundle has **ten** chunks including the new `ui-bundle/client.section.js` (377
+    lines); measured logic is **3,073** lines against the **3,300** ceiling of ADR 0011's
+    2026-12-18 amendment, every `.js` file (including the locale catalogue) stays at most **400**
+    lines, and the 1,782-line floor and locale data guards are unchanged. No config key or feature
+    flag gates the section: Tower mode on for the session does. #276 (merge the UI into the main
+    bundle) remains shelved and is not enabled. Restart DSH or reinstall the plugin and refresh
+    the page to load the updated bundle. Measured evidence in this release is offline
+    fake-loader/fake-hooks/fake-timer tests (`tests/ui-bundle.test.mjs` plus budget negative
+    proofs); the installed web shell was not launched, so live visual token/geometry parity and the
+    real Gateway RPC envelope remain for the release lead's installed-host check and are not
+    claimed here.
 - **2.12.0 → 2.13.0 — minor release, no migration required**: the state schema stays v5 and no
   existing state field changes. The durable-job ledger adds only the optional root keys `jobs` and
   `jobSeq`; a legacy state document without them stays valid and loads as-is, so no state edit or
