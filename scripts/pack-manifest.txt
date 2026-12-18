@@ -232,6 +232,7 @@ domain/state/schema.js
 domain/state/semantics.js
 domain/summary.js
 domain/surface.js
+domain/tower-ui-projection.js
 domain/vocabulary.js
 host/acceptance.js
 host/authorization.js
@@ -285,6 +286,7 @@ host/tool-registry.js
 host/tool-repo.js
 host/tool-runtime.js
 host/tool-timing.js
+host/tower-ui-service.js
 host/tower.js
 icon.svg
 index.js

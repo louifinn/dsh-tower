@@ -1265,6 +1265,96 @@ worker 已经启动，先查看 roster，并且不要复用同一名字。为宿
 非默认配置会改变配置敏感的答案（R233 回归把 `merge.timeoutMs: 60000` 固定为 `480000`——两个 60000 毫秒
 窗口加四次 60000 毫秒 state 锁等待、git 锁余量与 slack），而声明本身是默认遍历看到的上界。
 
+## Tower 会话投影（Host 只读 Remote，#269，ADR 0022）
+
+Host 入口在其 apply effect 内以 `towerUi` 键提供一个只读 Cordis 服务。它是投影，不是工具：不注册任何工具、提示、事件、配置键、错误码、state 字段或 activity 记录。已安装的 DSH 0.3.0-rc.4 Typert Gateway 通过通用 SRC 路径发现它：实例上挂冻结的 `typertRemote` 绑定 `{service, serviceKey:'towerUi', namespace:'towerUi'}`，类原型上挂冻结的字符串键描述符 `"@deepseek-ai/dsh-typert-protocol/remote-methods"`，值为 `{version:1, methods:[{method:'snapshot', invocation:{kind:'direct'}}, {method:'taskDetail', invocation:{kind:'direct'}}]}`。不需要生成 strict artifact、codegen 包、Gateway 私有 import 或新依赖；因为未声明任何 resources，Gateway 对非 owner peer 按 `resource-invalid` 拒绝。
+
+| Wire 端点 | Host 方法 | Wire `args` |
+|---|---|---|
+| `towerUi/snapshot` | `async snapshot(request, signal)` | `{request:{sessionId, cursor?, limit?}}` |
+| `towerUi/taskDetail` | `async taskDetail(request, signal)` | `{request:{sessionId, missionId, taskIndex?}}` |
+
+`signal` 是 Host 方法的最后一个参数，由 Gateway 注入，不是 wire 字段。客户端在仅 owner 可用的 `/api` 通道按原始 RPC 形状调用，例如 `connection.rpc.call('/api', 'towerUi/snapshot', {args:{request:{sessionId, cursor, limit}}}, signal)`，得到 Gateway 信封 `{ok:true, value}` 或 `{ok:false, error}`。TypeScript 消费方可在[发布的类型声明](../../../types/index.d.ts)中取得精确形状：`TowerUiSnapshotRequest`、`TowerUiTaskDetailRequest`、`TowerUiSnapshotResult`、`TowerUiTaskDetailResult`、`TowerUiService` 以及其他 `TowerUi*` 声明。每个成功响应都是全新的普通 JSON-safe 对象，不含 `undefined` 成员：缺省可选值为 `null`。
+
+### 会话门禁与不可用结果
+
+服务通过 `ctx.get('agents')?.get(request.sessionId)` 懒取 live Agent（不加入插件 inject 依赖），并按 Agent 的键检查 Tower mode（`agentKey(agent)`，取不到时回退到请求的 `sessionId`）。任何返回都不泄露 cwd 或路径。`sessionId` 缺失、为 null 或空串、没有 agents 服务、Agent 不存在、Agent 不可读、cwd 缺失或非字符串、或 cwd 解析不到仓库时，返回 `active:false, available:false` 且不读 state。`sessionId` 类型错误（例如数字）是 `invalid-argument`。
+
+- snapshot 不可用结果：`{active:false, available:false, reason:'mode-off'|'session-unavailable', revision:null, missions:[], nextCursor:null, totals:{missions:0,done:0,open:0,inProgress:0,executing:0}}`。
+- taskDetail 不可用结果：`{active:false, available:false, reason:'mode-off'|'session-unavailable', revision:null, missionId, mission:null, tasks:null, task:null}`。回显已校验的 `missionId`；该形状不含 `taskIndex`。
+
+live Agent 存在但 Tower mode 关闭时立即返回 `reason:'mode-off'`；两种不可用情形都不读取 state。
+
+### `towerUi/snapshot`
+
+请求：`sessionId` 为 live 会话 id；`cursor` 为此前返回的 `nextCursor` 不透明字符串（第一页省略）；`limit` 为整数页大小。默认 `limit` 为 **40**，最大 **100**，最小 **1**。0、负数、非整数、非数字、大于 100、非字符串 cursor 以及格式非法的 cursor 一律以 `invalid-argument` 拒绝（绝不静默截断）。未知的多余请求字段被忽略。
+
+成功形状（字段按此顺序；`cursorReset` 仅在为 true 时出现）：
+
+```
+{
+  active: true, available: true, revision: <state.revision 数字>,
+  totals: { missions, done, open, inProgress, executing },
+  missions: [{ id, title, kind, status, execution, owner,
+               tasks: { total, done, open, dropped, inProgress }, updatedAt }],
+  nextCursor: <不透明字符串 | null>,
+  cursorReset?: true
+}
+```
+
+- `revision` 为持久化的 `state.revision`（非负整数）；state 文件缺失或文档没有可用 revision 时投影为 `0`。
+- `missions` 只含当前页的 live `state.missions` 行，顺序稳定且与 locale 无关：`updatedAt` 降序（缺失时间排最后），相同时间按 `id` 的 UTF-16 码元升序，再按持久化顺序。每行只含所列字段，绝不返回 scope、blockers、任务文本、notes、reviews、报告、artifacts 或其他原始 mission 对象。
+- `owner` 为持久化的 roster 名称或 `null`；`updatedAt` 为 epoch 毫秒，缺失时为 `null`。`kind` 与 `status` 为持久化值。`execution` 是派生值（存在 `status:'in_progress'` 的任务时为 `'executing'`，否则 `'idle'`），从不持久化。
+- `tasks` 使用既有 `taskCounts(tasks)` 并新增显式 `inProgress` 计数，且该计数已从 `open` 中扣除：`total = done + open + dropped + inProgress`，`inProgress` 绝不计入 `open`。旧任务没有 `in_progress` 时投影 `inProgress:0`，其余计数与以前一致。
+- `totals` 是全部 live mission 的工作区级合计，不只是当前页：`missions` 为 live mission 总数；`done` 统计 `completed` 或 `merged` 的 mission；`open` 统计 `planned`、`active`、`blocked` 或 `paused` 的 mission（`abandoned` 两者都不计）；`inProgress` 统计全部 live mission 中 `in_progress` 任务数；`executing` 统计派生 `execution` 为 `'executing'` 的 mission 数。因此页眉无需读取其他页即可显示 `done/missions` 进度以及 `inProgress`/`executing` 指示。
+- `nextCursor` 是不透明字符串：客户端不得自行构造或解析。内部携带 revision 与下一页偏移。翻页从上一页末尾继续，不漏不重，最后一页 `nextCursor:null`；同一 revision 下越过末尾的 cursor 得到空末页。下一次请求若发现 `state.revision` 已变，不会静默沿用旧位置：返回新 revision 的第一页并带 `cursorReset:true` 及其 `nextCursor`。不是合法服务端游标的 cursor 一律 `invalid-argument`。
+
+### `towerUi/taskDetail`
+
+请求：`sessionId` 同上；`missionId` 为非空精确字符串（任意值，不限于 `M<n>`），最多 200 个 Unicode 码点；`taskIndex` 可选，存在时必须是非负整数（从 0 开始）。`missionId` 或 `taskIndex` 的类型/范围错误为 `invalid-argument`；`null` 不视为省略。只搜索 live `state.missions`，从不读取 archive 或历史，因此已归档或不存在的 mission 返回 `mission:null`，不抛异常。对存在的 mission 传入越界的整数 `taskIndex` 时返回 `task:null`，同时附带小型 mission 摘要。
+
+不带 `taskIndex`（mission 展开）的成功形状：
+
+```
+{
+  active: true, available: true, revision: <数字>, missionId,
+  mission: { id, title, kind, status, execution, owner, updatedAt,
+             scope: { total, entries: string[], truncated },
+             blockers: { total, entries: string[], truncated },
+             tasks: { total, done, open, dropped, inProgress } },
+  tasks: [{ index, text, status, note }],
+  tasksTruncated: <boolean>
+}
+```
+
+- 未找到时返回 `{active:true, available:true, revision, missionId, mission:null, tasks:null, task:null}`。
+- `scope` 最多返回 **20** 条持久化条目；`total` 是完整持久化数量，超过时 `truncated:true`。`blockers` 使用同样的有界 `{total, entries, truncated}` 形状，最多 **20** 条。
+- `tasks` 最多返回 **200** 行任务，保留原始 0-based `index`；mission 任务更多时 `tasksTruncated:true`。每行只含 `index`、`text`、持久化 `status`（`open`/`in_progress`/`done`/`dropped`）以及 `note`（持久化的任务备注字符串，缺失时为 `null`）。
+- 每个投影字符串（标题、owner 名称、scope/blocker 条目、任务文本与备注）最多 **500 个 Unicode 码点**；被截断的字符串以 `…`（U+2026）结尾，且绝不拆开代理对。`total`/`truncated` 标志描述持久化列表，不描述字符串截断。
+- 当前 state 模型除 `text`、`status`、`note` 外没有每任务的时间戳、证据、checks 或阻断原因字段；投影不返回 `evidence`、`testRuns`、`checks`、`notes`、`reviews` 或原始 mission 对象，也绝不伪造这些字段。
+
+带 `taskIndex`（单任务查询）的成功形状：
+
+```
+{
+  active: true, available: true, revision: <数字>, missionId, taskIndex,
+  task: { index, text, status, note } | null,
+  mission: { id, title, status, execution, owner, updatedAt } | null
+}
+```
+
+任务使用与上面相同的有界字段。mission 存在但 index 越界时保留六字段 mission 摘要并返回 `task:null`；mission 不存在时 `mission:null` 与 `task:null`。此模式不返回 `tasks` 数组。
+
+### 只读保证、缓存、取消与失败
+
+- **不产生任何写入。** 服务只解析仓库（纯计算）、通过 `loadState(tower, {persist:false})` 读取 live state 并在内存中投影。从不调用 `tower_init`、reconcile、doctor mutations、`openTowerFor`、加锁、`writeState`、`appendActivity`、`writeBoard`、archive 写入或临时文件创建。不创建目录、state 文件、workspace 锁、activity 行、board 文件或临时文件，也不修改真实 Tower state 或 profile。
+- **state 缺失视为空，不初始化。** `state.json` 不存在时，snapshot 返回 `{active:true, available:true, revision:0, missions:[], nextCursor:null, totals:{...全零}}`，taskDetail 返回 `revision:0, mission:null, tasks:null, task:null` 形状。不会为了表示该状态而创建任何内容。
+- **损坏或半写读取明确失败。** 除 state 缺失以外的读取错误（例如半写 JSON、不支持的 schema 版本或校验失败）会使调用 reject；缓存条目被删除，旧的良好缓存绝不会作为成功或 stale 结果返回。UI 显示其错误状态。文件修复后下一次读取恢复正常。
+- **有界且以 stat 为依据的缓存。** 每个服务实例维护一个按 state 文件路径为键的有界 LRU（最多 **16** 个 state 文件）。命中要求 stat 签名一致（有限正的 `mtimeMs` 与 `size`，以及文件系统报告时的 `ctimeMs`/`ino`）；任何变化都会重新加载并校验。`stat` 不可用或没有真实身份时，每次调用直接走 loader 且不缓存。缓存的 state 文档被深冻结；每个响应都是全新普通副本，调用方修改不会影响缓存或其他响应。不持有或等待跨进程锁，也不引入全局无限缓存。
+- **感知取消。** 最后的 `signal` 在任何工作之前及每次 await 之后检查。已取消或中途取消的调用以 `TowerToolError` 代码 `cancelled` reject（不创建超时 timer，也不写取消记录）。服务 dispose 会中止其生命周期、清空缓存，使后续及进行中的调用以 `cancelled` reject。
+- **生命周期与优雅降级。** Host 入口在 `ctx.effect` 内安装服务；HMR/unload 撤销 Cordis provision（Gateway 不再发现任何 `towerUi` claim）并 dispose 服务，重新加载的入口可再次注册且不冲突。没有 `ctx.provide` 的旧 Host，或已有冲突 `towerUi` provision 时，仅记录警告并跳过投影，不会让插件 apply 失败；Tower 工具不受影响，也不依赖 Gateway 存在。
+- **错误。** 非法请求抛出带 `nextAction` 的 `TowerToolError` 代码 `invalid-argument`；直接调用 `ctx.typertGateway.invoke()` 能看到该错误身份，经 `/api` 则得到 Gateway 的 RPC 信封 `{ok:false, error}`（非 `RemoteError` 的业务错误作为 `gateway/internal` 携带 `[tower:invalid-argument]` 消息，取消调用为 `gateway/cancelled`，非 owner 拒绝为 `remote-access/denied`）。客户端把任何 `ok:false` 视为错误状态，绝不把它展示为 live 数据。
+
 ## 失败结果
 
 门禁类工具返回 `{ok:false, blockers:[{code, detail}]}`；code 列表见 [blockers.md](blockers.md)。

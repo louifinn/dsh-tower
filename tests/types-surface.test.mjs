@@ -122,9 +122,10 @@ test('types coverage: every root entry point and host module is in the shipped r
   // #260 added host/mission-discovery.js (the shared discovery validation and
   // runner) and host/repo-code-operations.js (the shared verify/completion
   // pipelines). #262 added host/job-wake.js (pure wake message builder and the
-  // guarded optional-agent-registry delivery helper). The live host/ directory
-  // carries 53 modules at this base.
-  assert.equal(hostModules.length, 53)
+  // guarded optional-agent-registry delivery helper). #269 added
+  // host/tower-ui-service.js (the read-only towerUi projection service and its
+  // Gateway SRC binding). The live host/ directory carries 54 modules at this base.
+  assert.equal(hostModules.length, 54)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 

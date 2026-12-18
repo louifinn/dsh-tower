@@ -1306,6 +1306,215 @@ export interface MissionDetail extends Omit<MissionSummary, 'tasks'> {
   testRuns: TestRun[]
 }
 
+// ---------------------------------------------------------------------------
+// #269 / ADR 0022: read-only Host `towerUi` projection over the Typert Gateway
+// SRC channel. These are the wire shapes returned by `towerUi/snapshot` and
+// `towerUi/taskDetail`; see docs/reference/tools.md for paging, bounds and the
+// read-only contract. Every response is a plain JSON-safe object with no
+// `undefined` members (absent optional values are `null`).
+// ---------------------------------------------------------------------------
+
+/** Why a live `towerUi` call returned no projection. */
+export type TowerUiUnavailableReason = 'mode-off' | 'session-unavailable'
+
+/** Request for `towerUi/snapshot` (`snapshot(request, signal)`). */
+export interface TowerUiSnapshotRequest {
+  /** Live session id; looked up lazily through `ctx.get('agents')?.get(sessionId)`. */
+  sessionId: string
+  /** Opaque cursor from a previous page's `nextCursor`; omit for the first page. */
+  cursor?: string
+  /** Page size: an integer from 1 through 100; omitted means 40. */
+  limit?: number
+}
+
+/** Request for `towerUi/taskDetail` (`taskDetail(request, signal)`). */
+export interface TowerUiTaskDetailRequest {
+  /** Live session id; looked up lazily through `ctx.get('agents')?.get(sessionId)`. */
+  sessionId: string
+  /** Exact live mission id; any non-empty string (not only `M<n>`), at most 200 code points. */
+  missionId: string
+  /** 0-based task index. Omit for the mission expansion; a non-negative integer for one task. */
+  taskIndex?: number
+}
+
+/** Task counts projected for one mission; `open` excludes `inProgress`. */
+export interface TowerUiTaskCounts extends TaskCounts {
+  inProgress: number
+}
+
+/** One row of the bounded live-mission snapshot page. */
+export interface TowerUiMissionRow {
+  id: string
+  title: string
+  kind: MissionKind
+  status: MissionStatus
+  /** Derived from the task list (`in_progress` task => `executing`), never persisted. */
+  execution: MissionExecution
+  owner: string | null
+  tasks: TowerUiTaskCounts
+  /** Epoch milliseconds, or null when the persisted mission has no updatedAt. */
+  updatedAt: number | null
+}
+
+/**
+ * Workspace-wide totals over every live mission (not only the current page):
+ * `missions` counts live missions, `done` counts `completed`/`merged` missions,
+ * `open` counts `planned`/`active`/`blocked`/`paused` missions (`abandoned` is
+ * in neither), `inProgress` counts `in_progress` tasks across all live
+ * missions, and `executing` counts missions whose derived execution is
+ * `executing`.
+ */
+export interface TowerUiTotals {
+  missions: number
+  done: number
+  open: number
+  inProgress: number
+  executing: number
+}
+
+/** Successful `towerUi/snapshot` page. */
+export interface TowerUiSnapshot {
+  active: true
+  available: true
+  /** Persisted `state.revision`; 0 when the state file is missing or has no usable revision. */
+  revision: number
+  totals: TowerUiTotals
+  missions: TowerUiMissionRow[]
+  /** Opaque continuation for the next page, or null on the last page. */
+  nextCursor: string | null
+  /** Present (true) only when an old cursor was reset because `revision` changed. */
+  cursorReset?: true
+}
+
+/** `towerUi/snapshot` answer while Tower mode is off or the session is unavailable. */
+export interface TowerUiSnapshotUnavailable {
+  active: false
+  available: false
+  reason: TowerUiUnavailableReason
+  revision: null
+  missions: []
+  nextCursor: null
+  totals: TowerUiTotals
+}
+
+export type TowerUiSnapshotResult = TowerUiSnapshot | TowerUiSnapshotUnavailable
+
+/** A bounded list projection: at most the first entries plus the persisted total. */
+export interface TowerUiBoundedList {
+  total: number
+  entries: string[]
+  truncated: boolean
+}
+
+/** One task row projected by `towerUi/taskDetail`. */
+export interface TowerUiTaskItem {
+  /** Original 0-based index in the mission task list. */
+  index: number
+  text: string
+  status: MissionTask['status']
+  /** `task.note` when it is a string, otherwise null. */
+  note: string | null
+}
+
+/** Mission expansion returned by `towerUi/taskDetail` without `taskIndex`. */
+export interface TowerUiMissionDetail {
+  id: string
+  title: string
+  kind: MissionKind
+  status: MissionStatus
+  execution: MissionExecution
+  owner: string | null
+  updatedAt: number | null
+  scope: TowerUiBoundedList
+  blockers: TowerUiBoundedList
+  tasks: TowerUiTaskCounts
+}
+
+/** Small mission summary returned alongside a single-task lookup. */
+export interface TowerUiTaskMissionSummary {
+  id: string
+  title: string
+  status: MissionStatus
+  execution: MissionExecution
+  owner: string | null
+  updatedAt: number | null
+}
+
+/** `towerUi/taskDetail` answer when the mission is not in live state. */
+export interface TowerUiTaskDetailMissing {
+  active: true
+  available: true
+  revision: number
+  missionId: string
+  mission: null
+  tasks: null
+  task: null
+}
+
+/** `towerUi/taskDetail` mission expansion (no `taskIndex`). */
+export interface TowerUiMissionExpanded {
+  active: true
+  available: true
+  revision: number
+  missionId: string
+  mission: TowerUiMissionDetail
+  tasks: TowerUiTaskItem[]
+  /** True when the mission has more than 200 tasks and `tasks` holds the first 200. */
+  tasksTruncated: boolean
+}
+
+/**
+ * `towerUi/taskDetail` single-task lookup (`taskIndex` present). For an
+ * existing mission whose task index is out of range, `mission` carries the
+ * small summary and `task` is null; for a missing mission both are null.
+ */
+export interface TowerUiTaskLookup {
+  active: true
+  available: true
+  revision: number
+  missionId: string
+  taskIndex: number
+  task: TowerUiTaskItem | null
+  mission: TowerUiTaskMissionSummary | null
+}
+
+export type TowerUiTaskDetail = TowerUiTaskDetailMissing | TowerUiMissionExpanded | TowerUiTaskLookup
+
+/** `towerUi/taskDetail` answer while Tower mode is off or the session is unavailable. */
+export interface TowerUiTaskDetailUnavailable {
+  active: false
+  available: false
+  reason: TowerUiUnavailableReason
+  revision: null
+  missionId: string
+  mission: null
+  tasks: null
+  task: null
+}
+
+export type TowerUiTaskDetailResult = TowerUiTaskDetail | TowerUiTaskDetailUnavailable
+
+/** Frozen Typert Gateway SRC binding on the `towerUi` Host service instance. */
+export interface TowerUiRemoteBinding {
+  readonly service: TowerUiService
+  readonly serviceKey: 'towerUi'
+  readonly namespace: 'towerUi'
+}
+
+/**
+ * The read-only `towerUi` Cordis service provided by the Host entry inside its
+ * apply effect (#269). The Typert Gateway discovers the two marked prototype
+ * methods as `towerUi/snapshot` and `towerUi/taskDetail`; owner-only, no
+ * resources are declared for non-owner peers.
+ */
+export interface TowerUiService {
+  readonly typertRemote: TowerUiRemoteBinding
+  snapshot(request: TowerUiSnapshotRequest, signal?: AbortSignal): Promise<TowerUiSnapshotResult>
+  taskDetail(request: TowerUiTaskDetailRequest, signal?: AbortSignal): Promise<TowerUiTaskDetailResult>
+  /** Withdraw the service lifetime: clears the cache and cancels in-flight calls. */
+  dispose(): void
+}
+
 export interface FindingSummary {
   id: string
   seq: number | null
@@ -1360,6 +1569,8 @@ export interface ModeStateService {
 declare module '@deepseek-ai/cordis' {
   interface Context {
     tower?: ModeStateService
+    /** #269: read-only Tower projection exposed through the Typert Gateway. */
+    towerUi?: TowerUiService
   }
 }
 

@@ -2121,6 +2121,96 @@ config changes the config-sensitive answer (the R233 regression pins `merge.time
 `480000` — two 60000 ms windows plus four 60000 ms state-lock waits plus the git-lock margin plus
 the slack), and the declaration itself is the ceiling the default walk sees.
 
+## Tower session projection (Host read-only Remote) (#269, ADR 0022)
+
+The Host entry provides a read-only Cordis service under the `towerUi` key from inside its apply effect. It is a projection, not a tool: it registers no tool, prompt, event, config key, error code, state field or activity record. The installed DSH 0.3.0-rc.4 Typert Gateway discovers it through its generic SRC path: the instance carries a frozen `typertRemote` binding `{service, serviceKey:'towerUi', namespace:'towerUi'}`, and the class prototype carries the frozen string-keyed descriptor `"@deepseek-ai/dsh-typert-protocol/remote-methods"` with `{version:1, methods:[{method:'snapshot', invocation:{kind:'direct'}}, {method:'taskDetail', invocation:{kind:'direct'}}]}`. No generated strict artifact, codegen package, Gateway import or new dependency is needed, and the Gateway's `resource-invalid` refusal applies to non-owner peers because no resources are declared.
+
+| Wire endpoint | Host method | Wire `args` |
+|---|---|---|
+| `towerUi/snapshot` | `async snapshot(request, signal)` | `{request:{sessionId, cursor?, limit?}}` |
+| `towerUi/taskDetail` | `async taskDetail(request, signal)` | `{request:{sessionId, missionId, taskIndex?}}` |
+
+`signal` is the final Host parameter and is injected by the Gateway; it is never a wire field. A client calls the owner-only `/api` channel with the raw RPC shape, for example `connection.rpc.call('/api', 'towerUi/snapshot', {args:{request:{sessionId, cursor, limit}}}, signal)`, and receives the Gateway envelope `{ok:true, value}` or `{ok:false, error}`. TypeScript consumers get the exact shapes from `TowerUiSnapshotRequest`, `TowerUiTaskDetailRequest`, `TowerUiSnapshotResult`, `TowerUiTaskDetailResult`, `TowerUiService` and the other `TowerUi*` declarations in [the published types](../../types/index.d.ts). Every successful response is a fresh plain JSON-safe object with no `undefined` members: absent optional values are `null`.
+
+### Session gate and unavailable answers
+
+The service lazily reads the live Agent with `ctx.get('agents')?.get(request.sessionId)` (not a plugin inject dependency) and checks Tower mode for the Agent's key (`agentKey(agent)`, falling back to the requested `sessionId`). No cwd or path is ever returned. A missing, null or empty `sessionId`, no agents service, a missing Agent, an unreadable Agent, a missing/non-string cwd or a cwd that resolves to no repository answers `active:false, available:false` with no state read. A wrong `sessionId` type (for example a number) is `invalid-argument`.
+
+- Snapshot unavailable answer: `{active:false, available:false, reason:'mode-off'|'session-unavailable', revision:null, missions:[], nextCursor:null, totals:{missions:0,done:0,open:0,inProgress:0,executing:0}}`.
+- Task-detail unavailable answer: `{active:false, available:false, reason:'mode-off'|'session-unavailable', revision:null, missionId, mission:null, tasks:null, task:null}`. The validated `missionId` is echoed; `taskIndex` is not included in this shape.
+
+`reason:'mode-off'` is returned as soon as the live Agent exists but Tower mode is off; state is not read in either unavailable case.
+
+### `towerUi/snapshot`
+
+Request: `sessionId` is the live session id; `cursor` is an opaque string previously returned as `nextCursor` (omit for the first page); `limit` is an integer page size. The default `limit` is **40**, the maximum is **100**, and the minimum is **1**. Zero, negative, non-integer, non-number, greater-than-100, non-string cursor and malformed cursor values are rejected as `invalid-argument` (never silently clamped). Extra unknown request fields are ignored.
+
+Success shape (fields in this order, `cursorReset` only when true):
+
+```
+{
+  active: true, available: true, revision: <state.revision number>,
+  totals: { missions, done, open, inProgress, executing },
+  missions: [{ id, title, kind, status, execution, owner,
+               tasks: { total, done, open, dropped, inProgress }, updatedAt }],
+  nextCursor: <opaque string | null>,
+  cursorReset?: true
+}
+```
+
+- `revision` is the persisted `state.revision` (a non-negative integer); a missing state file or a document without a usable revision projects revision `0`.
+- `missions` contains only the live `state.missions` rows for this page, in a stable locale-independent order: `updatedAt` descending (missing timestamps last), ties by `id` ascending UTF-16 code units, then persisted order. Rows carry only the listed fields — never scope, blockers, task texts, notes, reviews, reports, artifacts or other raw mission objects.
+- `owner` is the persisted roster name or `null`; `updatedAt` is epoch milliseconds or `null` when absent. `kind` and `status` are the persisted values. `execution` is derived (`'executing'` when any task has status `in_progress`, otherwise `'idle'`), never persisted.
+- `tasks` uses the existing `taskCounts(tasks)` plus an explicit `inProgress` count that is removed from `open`: `total = done + open + dropped + inProgress`, and `inProgress` is never counted in `open`. States from older tasks without `in_progress` project `inProgress: 0` with their previous counts.
+- `totals` is workspace-wide over every live mission, never only the current page: `missions` is the live mission count; `done` counts missions with status `completed` or `merged`; `open` counts missions with status `planned`, `active`, `blocked` or `paused` (`abandoned` is in neither); `inProgress` counts all `in_progress` tasks across live missions; `executing` counts missions whose derived `execution` is `'executing'`. A header can therefore show `done/missions` progress and the `inProgress`/`executing` indicators without reading other pages.
+- `nextCursor` is opaque: clients must not construct or parse it. Internally it carries the revision and the next offset. Paging continues from the end of the previous page without gaps or duplicates and the last page has `nextCursor:null`; a same-revision cursor past the end yields an empty final page. If the next request sees a different `state.revision`, the old cursor is not continued silently: the response is the first page of the new revision with `cursorReset:true` and its `nextCursor`. A cursor that is not a well-formed server cursor is `invalid-argument`.
+
+### `towerUi/taskDetail`
+
+Request: `sessionId` as above; `missionId` is an exact non-empty string (any value, not only `M<n>`) of at most 200 Unicode code points; `taskIndex` is optional and, when present, must be a non-negative integer (0-based). A wrong `missionId` or `taskIndex` type/range is `invalid-argument`; `null` is not treated as omitted. Only live `state.missions` is searched; archives and history are never read, so an archived or unknown mission answers with `mission:null` and does not throw. An integer `taskIndex` past the end of an existing mission returns `task:null` together with its small mission summary.
+
+Without `taskIndex` (mission expansion), success shape:
+
+```
+{
+  active: true, available: true, revision: <number>, missionId,
+  mission: { id, title, kind, status, execution, owner, updatedAt,
+             scope: { total, entries: string[], truncated },
+             blockers: { total, entries: string[], truncated },
+             tasks: { total, done, open, dropped, inProgress } },
+  tasks: [{ index, text, status, note }],
+  tasksTruncated: <boolean>
+}
+```
+
+- `mission:null, tasks:null, task:null` with `{active:true, available:true, revision, missionId}` is the not-found answer.
+- `scope` returns at most **20** persisted entries; `total` is the full persisted count and `truncated` is `true` when more exist. `blockers` has the same bounded `{total, entries, truncated}` shape with at most **20** entries.
+- `tasks` returns at most **200** task rows with their original 0-based `index`; `tasksTruncated` is `true` when the mission has more. Each row contains only `index`, `text`, persisted `status` (`open`/`in_progress`/`done`/`dropped`) and `note` (the persisted task note string, or `null` when absent).
+- Every projected string (titles, owner names, scope/blocker entries, task text and notes) is clipped to at most **500 Unicode code points**; a clipped string ends with `…` (U+2026) and never splits a surrogate pair. `total`/`truncated` flags describe the persisted lists, not the clipping.
+- The current state model has no per-task timestamps, evidence, checks or blocker-reason fields beyond `text`, `status` and `note`; the projection returns no `evidence`, `testRuns`, `checks`, `notes`, `reviews` or raw mission object and never fabricates such fields.
+
+With `taskIndex` (single-task lookup), success shape:
+
+```
+{
+  active: true, available: true, revision: <number>, missionId, taskIndex,
+  task: { index, text, status, note } | null,
+  mission: { id, title, status, execution, owner, updatedAt } | null
+}
+```
+
+The task uses the same bounded fields as above. An existing mission with an out-of-range index keeps the six-field mission summary and returns `task:null`; a missing mission returns both `mission:null` and `task:null`. No `tasks` array is returned in this mode.
+
+### Read-only guarantees, cache, cancellation and failures
+
+- **No writes of any kind.** The service only resolves the repository (a pure computation), reads the live state through `loadState(tower, {persist:false})`, and projects it in memory. It never calls `tower_init`, reconcile, doctor mutations, `openTowerFor`, lock acquisition, `writeState`, `appendActivity`, `writeBoard`, archive writes or temp-file creation. It creates no directory, state file, workspace lock, activity line, board file or temp file, and does not modify the real Tower state or profile.
+- **Missing state is empty, not initialized.** When `state.json` does not exist, the service returns `{active:true, available:true, revision:0, missions:[], nextCursor:null, totals:{...zeros}}` for snapshot and the `revision:0, mission:null, tasks:null, task:null` shapes for taskDetail. Nothing is created to represent that state.
+- **Corrupt or torn reads fail explicitly.** A state load error other than missing state (for example a half-written JSON document, unsupported schema version or validation failure) rejects the call; the cached entry is dropped and an older cached document is never returned as a successful or stale answer. The UI shows its error state. A subsequent read after the file is repaired loads normally.
+- **Bounded stat-grounded cache.** One service instance keeps a bounded LRU (at most **16** state files) keyed by the state file path. A cache hit requires the same stat signature (finite positive `mtimeMs` and `size`, plus `ctimeMs`/`ino` when reported); any change reloads and re-validates. When `stat` is unavailable or lacks a real identity, the service reads the loader directly on every call and does not cache. Cached state documents are deep-frozen; each response is a fresh plain copy, so caller mutation cannot alter the cache or another response. No cross-process lock is held or awaited and no global unbounded cache is introduced.
+- **Cancellation-aware.** The final `signal` is checked before any work and after each await. An already-aborted or mid-flight-aborted call rejects with `TowerToolError` code `cancelled` (no timeout timer is created and no cancellation record is written). Disposing the service cancels its lifetime, clears the cache and makes further or in-flight calls reject as `cancelled`.
+- **Lifecycle and graceful degradation.** The Host entry installs the service inside `ctx.effect`; HMR/unload withdraws the Cordis provision (so the Gateway discovers no `towerUi` claims) and disposes the service, and a reloaded entry can register again without conflict. A Host without `ctx.provide`, or a conflicting existing `towerUi` provision, skips the projection with a warning instead of failing plugin apply; the Tower tools are unaffected and no Gateway dependency is required.
+- **Errors.** Invalid requests throw `TowerToolError` code `invalid-argument` with a `nextAction`; direct `ctx.typertGateway.invoke()` callers see that identity, while over `/api` the Gateway's RPC envelope is `{ok:false, error}` (a non-`RemoteError` business error is carried as `gateway/internal` with its `[tower:invalid-argument]` message, an aborted call as `gateway/cancelled`, and a non-owner refusal as `remote-access/denied`). Clients treat any `ok:false` as an error state and never present it as live data.
+
 ## Failure results
 
 Gate tools return `{ok:false, blockers:[{code, detail}]}`; the code list is in
