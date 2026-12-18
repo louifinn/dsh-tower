@@ -31,6 +31,17 @@ export const MergeInput = Type.Object({
       { additionalProperties: false },
     ),
   ),
+  // #259 (ADR 0013): opt into a durable background job. Default false keeps
+  // every existing synchronous byte; true returns an accepted handle and the
+  // outcome arrives as one tower-jobs inbox notice. The job survives the
+  // submitting turn interrupt; merge.timeoutMs plus the recorded mergeIntent
+  // bound it.
+  async: Type.Optional(
+    Type.Boolean({
+      description:
+        'Run as a durable background job (default false returns the synchronous result). Accepted:true returns a running handle; the outcome arrives as one tower-jobs inbox notice. Survives turn interrupt; one merge job per repository, conflicts get job-active.',
+    }),
+  ),
 }, { additionalProperties: false })
 
 export const RebaseInput = Type.Object({

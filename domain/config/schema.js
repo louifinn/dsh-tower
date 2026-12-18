@@ -381,7 +381,7 @@ export const Config = Schema.object({
       .max(600000)
       .default(200)
       .description(
-        'Acceptance SLO target, in milliseconds, for the p99 of an asynchronous tool call once async tools exist (default 200). Validated and reported now as not applicable; #348 adds no async tool and no gate compares against this key. Async admission stays ADR 0013\'s separate gate.',
+        'Acceptance SLO target, in milliseconds, for the p99 of an asynchronous tool call (default 200). The #347 benchmark records only synchronous rows and measures no async admission latency, so the doctor row reports it as not applicable and no gate compares against this key; async admission is governed by ADR 0013.',
       ),
     ciCoarseCeilingMs: Schema.natural()
       .min(1)

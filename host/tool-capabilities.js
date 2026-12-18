@@ -21,6 +21,7 @@ import { isConfigResolutionError } from './authorization.js'
 import { reviewUnavailable } from '../domain/integration/review.js'
 import { runDoctor } from './doctor.js'
 import { createHmrBridge } from './hmr.js'
+import { createJobRuntime } from './job-runtime.js'
 import { requestHumanAcceptance } from './acceptance.js'
 import { assertRuntimePreconditions } from './presets.js'
 import { readStateLock } from '../adapters/store.js'
@@ -392,6 +393,13 @@ export async function watchdogPass(ctx, options = {}) {
 export function registerCoreTowerTools(ctx, options = {}) {
   runtimeState.workspaceHook = options.workspace ?? null
   runtimeState.hmrBridge = options.hmrBridge ?? null
+  // #259 (ADR 0013): one durable-job runtime per plugin instance. Its boot id
+  // is minted here; define() calls jobs.reconcileAuthorizedMutation only for
+  // authorized, non-cancelled mutating calls (inside the handler frame), never
+  // for pure reads or pre-authorization opens. ctx.effect disposes it on
+  // plugin teardown/HMR.
+  const jobs = createJobRuntime(ctx, options.jobs ?? {})
+  Object.assign(runtimeState, { jobsRuntime: jobs })
   // #121/#122: capability tools are part of this build even while their
   // component row is off. A row's entry point only runs when the row is on, so
   // record the declared capability names here — before any row gates
@@ -492,7 +500,9 @@ export function registerCoreTowerTools(ctx, options = {}) {
 
   registerInboxTool(ctx, { openTower, define })
 
-  registerCompleteTool(ctx, { openTower, define, runMissionDiscovery })
+  // #260: the repository-code tools share the durable-job runtime for async
+  // acceptance and sync single-flight collisions.
+  registerCompleteTool(ctx, { openTower, define, runMissionDiscovery, jobs, actorFor })
 
   registerFindingTool(ctx, { openTower, define, actorFor, requireKnownActor })
 
@@ -506,7 +516,7 @@ export function registerCoreTowerTools(ctx, options = {}) {
   recordToolRegistration('tower_review')
   if (!reviewUnavailable(runtimeConfig())) registerReviewTool(ctx, { openTower, define, actorFor })
 
-  registerMergeTool(ctx, { openTower, define, actorFor, requireTowerActor, observeActivity })
+  registerMergeTool(ctx, { openTower, define, actorFor, requireTowerActor, observeActivity, jobs })
 
   registerRebaseTool(ctx, { openTower, define, actorFor, requireTowerActor, observeActivity })
 
@@ -526,7 +536,7 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // tool would put the very shell surface this tool exists to avoid behind the
   // reviewer's preset. `requireMissionParticipant` is the F104 binding: the role
   // gate says "a reviewer", this says "this mission's reviewer".
-  registerVerifyTool(ctx, { openTower, define, actorFor, requireKnownActor, requireMissionParticipant, runVerification })
+  registerVerifyTool(ctx, { openTower, define, actorFor, requireKnownActor, requireMissionParticipant, runVerification, jobs })
 }
 
 /** Evidence batches — the `tower-batch` component. */
@@ -546,7 +556,10 @@ export function registerImportCapability(ctx) {
 
 /** Declared test discovery — the `tower-tests` component. */
 export function registerTestsCapability(ctx) {
-  registerTestTool(ctx, { openTower, define, actorFor, requireKnownActor, runMissionDiscovery })
+  // #260: the tests capability may register after core; read the runtime the
+  // core attached to this plugin instance for async acceptance/sync collision.
+  const jobs = /** @type {any} */ (runtimeState).jobsRuntime
+  registerTestTool(ctx, { openTower, define, actorFor, requireKnownActor, runMissionDiscovery, jobs })
 }
 
 /**

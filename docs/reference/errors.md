@@ -2,7 +2,7 @@
 
 Tool failures are thrown errors, not `{ok:false}` results (gate outcomes are the exception: see
 [blockers.md](blockers.md)). Every thrown error carries a stable code as a message prefix. This
-release defines 46 tool error codes.
+release defines 47 tool error codes.
 
 Every `TowerToolError` carries `retryable` (boolean), `nextAction` (string or `null`) and `details`
 (structured context or `null`) for programmatic callers. The model-visible surface is the message:
@@ -67,6 +67,7 @@ plain `Error` without a structured code is reported as `tool-internal`.
 | `legacy-invalid` | The legacy snapshot or mapping is invalid. | no | check the legacy snapshot path, schema and mapping, then retry | unknown schema, source inside the Tower state dir, mapping rewrite |
 | `state-io-failed` | A Tower state, activity, lock, commit-mutex or mode document could not be read or written because the host filesystem refused the operation; the previous document is left in place. | no | free space on the volume named in the message (or close the open file handles), confirm the directory is writable, remove any lock record named in the message, then retry the same tool call | ENOSPC/EMFILE/ENFILE/EIO while writing state.json, the activity log, a lock record, the state commit mutex, the merge record or the mode store |
 | `cancelled` | The call was cancelled by the Host before it finished; it stopped at the named phase and details reports the phase, the tool and anything it had already written. | yes | retry the same call from a live turn; if details.rollback or details.agent is present, inspect what the cancelled call left behind first | the Host aborted the call signal while the tool waited in a blocking phase (catalog read, spawn queue, state or git lock, discovery, verify, wait) or while a git child ran (the merge or its pre-merge hook) |
+| `job-active` | Another durable background job already holds the single-flight slot for this repository or mission, so this call was refused instead of queued. | yes | wait for the active job to settle and read its durable inbox notice with tower_inbox, or repeat the same async call to deduplicate onto the running job, then retry | tower_merge({async:true}) while a different merge job is running for this repository; a synchronous tower_merge while any merge job is active; a conflicting verify/test/complete job for the same mission |
 | `tool-internal` | An unexpected failure; read the message and the activity log. | no | — | a bug; read the message and the activity log |
 <!-- generated:error-table:end -->
 

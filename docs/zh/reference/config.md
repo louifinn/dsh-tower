@@ -143,9 +143,10 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
   p99 是对 #347 框架在真实注册处理器上测得的原始 `durationMs` 样本按最近秩规则计算的，不做任何估算。基准报告记录
   实测 p99，提示性 doctor 的 `perf-latency` 行将记录行与该键比较。Phase-1 热点工具的 p99 ≤ 300 ms 目标（#349）是优化目标，不是另一个配置键。
   CI 门禁绝不会在共享 runner 上把该键当作硬性目标。
-- `perf.asyncAcceptanceP99TargetMs`（自然数，`1..600000`，默认 `200`）：异步工具存在后，异步工具调用 p99 的
-  **受理 SLO 目标**。目前它会通过校验并被如实报告为 `not applicable (no async tool measured)`；本次任务不新增任何
-  异步工具，没有代码拿它和行比较，它也不是异步准入开关。
+- `perf.asyncAcceptanceP99TargetMs`（自然数，`1..600000`，默认 `200`）：异步工具调用 p99 的
+  **受理 SLO 目标**。2.13.0 起已有可选异步工具，但 #347 基准框架只记录同步调用行，不测量异步受理延迟，因此
+  doctor 行会校验该键并如实报告为 `not applicable (no async tool measured)`；没有代码拿实测行与它比较，
+  它也不是异步准入开关，异步执行由 [ADR 0013](../../adr/0013-durable-jobs-and-wakeups.md) 管。
 - `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁执行的**粗粒度绝对上限**。已提交基线为
   [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，共 90 行，在共享 Windows 主机上以 `--reps 5 --warmup 1`
   从干净提交 `dad096a` 测得；其最差调用 SLO 行为 `injected-slow-disk/tower_inspect[doctor]`，p99 为 252 ms。默认
@@ -168,9 +169,10 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 
 ### 三套阈值彼此独立
 
-1. **目标 SLO** 描述工具应该有多快：同步调用 p99 ≤ 1000 ms（Phase-1 热点工具 p99 ≤ 300 ms）；未来异步工具的
-   受理 p99 ≤ 200 ms，加上按任务种类的 job SLO。#347 基准框架记录实测 p99，提示性 doctor 行将最新
-   记录报告与这些目标比较。CI 门禁绝不在共享 runner 上把它们当作硬性目标。
+1. **目标 SLO** 描述工具应该有多快：同步调用 p99 ≤ 1000 ms（Phase-1 热点工具 p99 ≤ 300 ms）；异步工具的
+   受理 p99 ≤ 200 ms，加上按任务种类的 job SLO。2.13.0 起已有可选异步工具（#259、#260、#262），但 #347
+   基准框架只记录同步行的实测 p99，不测量异步受理延迟；提示性 doctor 行据此只比较同步目标，并将异步目标报告为
+   不适用。CI 门禁绝不在共享 runner 上把实测行与这些目标比较；同步路径的准入由 ADR 0013 的独立阈值决定。
 2. **CI 双轨门禁** 描述共享 runner 何时让构建失败：粗粒度绝对上限（`perf.ciCoarseCeilingMs`）加上相对已提交
    基线的比较（`perf.baselineRegressionTolerancePct`，正容差时附带上述 50 ms 噪声底与中位数约束）。已提交基线是在共享 Windows
    主机上以框架的有限 `--reps 5 --warmup 1` 配置测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO

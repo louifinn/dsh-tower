@@ -8,6 +8,7 @@ import { TASK_STATUSES } from '../missions/lifecycle.js'
 import { ROSTER_INACTIVE_STATES } from '../roster.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
 import { isAcceptanceRecord } from '../shapes/artifact.js'
+import { jobLedgerError } from '../jobs.js'
 import {
   ATTEMPT_STATES,
   WIDEN_REQUEST_LIMIT,
@@ -644,6 +645,10 @@ export function assertStateSemantics(state, where) {
       openAgents.add(turn.agentId)
     }
   }
+  // #259: the optional durable job ledger. Legacy documents have no jobs/jobSeq
+  // and stay valid; present rows must satisfy the ADR 0013 job contract.
+  const jobProblem = jobLedgerError(record, where)
+  if (jobProblem !== null) fail(jobProblem)
   if (record.findings !== undefined) {
     const ids = new Set()
     for (const finding of record.findings) {

@@ -209,7 +209,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 - `off` — Tower mode off: `tower_mode` only, **846 B / 1 tool**.
 - `idle` — mode on, no state for the repository: adds `tower_init`,
   **2,842 B / 2 tools**.
-- `active` — mode on, state exists: the default host-admitted set, **36,157 B /
+- `active` — mode on, state exists: the default host-admitted set, **36,538 B /
   15 tools** (the 18 default registered tools minus the #163 role-owned
   `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role
   session never sees).
@@ -218,7 +218,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 <!-- tower-surface-sync:start surface-budget-build -->
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**49,085 B / 23 tools**, and that figure is a build-surface statement, never a
+**50,527 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 <!-- tower-surface-sync:end surface-budget-build -->
 
@@ -231,8 +231,8 @@ arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
 is the contract, and a role is admitted by both conditions when it also owns a
 role-gated tool. Measured over the tower tools each preset advertises:
-`preset:worker` **26,066 B / 7 tools**, `preset:reviewer` **13,606 B / 6**,
-`preset:survey` and `preset:survey-sandbox` **22,771 B / 5** each (the
+`preset:worker` **26,733 B / 7 tools**, `preset:reviewer` **13,948 B / 6**,
+`preset:survey` and `preset:survey-sandbox` **23,096 B / 5** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
 `host/tool-profiles.js` re-exports for the role predicates and the preset
@@ -305,7 +305,7 @@ needs one that names an existing ADR under `docs/adr/` (`profile-bytes-growth`).
 `tests/exposure.test.mjs` also enforces that every registered tool has a phase
 row ("no implicit all"), that every legal mission transition's driving tool is
 exposed to the profile that owns it, and that the host ladder stays on the
-default host-admitted surface (15 tools / 36,157 B) rather than the 23-tool build
+default host-admitted surface (15 tools / 36,538 B) rather than the 23-tool build
 surface (review R103).
 <!-- tower-surface-sync:end surface-budget-exposure-gate -->
 
@@ -427,7 +427,8 @@ surface cost is the key and the section. Recorded as a growth decision in
 63 → 67, sections 18 → 19, while the visible component count stays 13, the tool count stays 23 and
 every profile ladder is unchanged. The keys are `perf.syncP99TargetMs` (natural, 1..600000, default
 1000: advisory sync call p99 SLO target), `perf.asyncAcceptanceP99TargetMs` (natural, 1..600000,
-default 200: future async acceptance target, reported as not applicable), `perf.ciCoarseCeilingMs`
+default 200: advisory async acceptance target, reported as not applicable by the sync-only #347
+harness), `perf.ciCoarseCeilingMs`
 (natural, 1..600000, default 30000: coarse absolute ceiling of the dual CI gate. The
 M291 baseline sizing row with worst p99 11,150 ms is **historical**, from the #348 decision time,
 not the current committed baseline: the current `scripts/perf-baseline.json` has 90 rows measured
@@ -513,7 +514,7 @@ record. Recorded as growth decisions in
 | `dev.reloadRequiredIds` | niche | Loader ids added for one linked-profile development setup. Removal note: derive the required ids from the bundle manifest in the next minor. |
 | `diagnostics.timing` | tuning | Opt-in per-call timing envelope: when on, tool results, refusals and guard denials carry `{ requestedAt, completedAt, durationMs }`. Off adds no field and nothing is persisted (#271). |
 | `perf.syncP99TargetMs` | tuning | Advisory SLO target (default 1000, range 1..600000) for each synchronous call-SLO row's p99; compared by the benchmark report consumer and the doctor `perf-latency` row, never asserted as a hard shared-runner CI target (#348). |
-| `perf.asyncAcceptanceP99TargetMs` | tuning | Future async acceptance SLO target (default 200, range 1..600000); validated and reported as not applicable because no async tool exists at this commit. Async admission stays ADR 0013's gate, separate from this key (#348). |
+| `perf.asyncAcceptanceP99TargetMs` | tuning | Advisory async acceptance SLO target (default 200, range 1..600000); validated and reported as not applicable because the #347 harness records only synchronous call rows and measures no async tool (async tools exist since 2.13.0). Async admission stays ADR 0013's gate, separate from this key (#348). |
 | `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; about 119× the 252 ms worst row of the current 90-row committed baseline (clean `dad096a`, shared Windows host), the historical M291 11,150 ms sizing row is not current; a breach fails unless an explicit dated waiver covers the exact row and class. Not the 300 ms target; the gate does not enforce that target (#348, #349 rework). |
 | `perf.baselineRegressionTolerancePct` | tuning | Allowed relative regression above the committed baseline (default 200, range 0..1000) before the dual CI perf gate fails; with a positive tolerance a row regresses only when measured p99 and median p50 each exceed allowed = baseline + max(baseline × pct / 100, 50 ms), so a lone p99 spike is an ignored `[tail-spike]` note (0 is strict p99 any-increase with no floor and no median bound), noise headroom for shared runners, separate from the SLO targets (#348, #349 rework F197, F199). |
 
@@ -610,8 +611,8 @@ scan. `docs:check` additionally checks the README tool-count headings;
 <!-- tower-surface-sync:start surface-budget-scanned-spelling -->
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`49,085 B`, `31,244 input bytes`,
-`11,562 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
+separator, then `B`, `input bytes` or `bytes` (`50,527 B`, `31,540 input bytes`,
+`11,892 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /
 `advertised N` / `advertising N`; those verbs are read as a

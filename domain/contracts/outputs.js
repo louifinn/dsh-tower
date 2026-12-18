@@ -97,6 +97,39 @@ const planWarningSchema = S.obj({
 // must stay visible to the output validator. Only the object branch's members
 // are individually optional, tolerating legacy worktree records
 // (domain/state/semantics.js assertWorktreeRecord).
+/**
+ * #260: accepted-job handle schema for one repository-code tool. The handle
+ * has no `ok` flag and refuses extra properties; `deduplicated` appears only
+ * when a matching running job was returned.
+ * @param {'verify' | 'test' | 'complete'} kind
+ */
+function acceptedJobSchema(kind) {
+  return {
+    ...S.obj(
+      {
+        accepted: { type: 'boolean', const: true },
+        job: {
+          ...S.obj(
+            {
+              id: S.str,
+              kind: { type: 'string', const: kind },
+              status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'unknown'] },
+              missionId: S.str,
+              requestedAt: S.int,
+            },
+            ['id', 'kind', 'status', 'missionId', 'requestedAt'],
+          ),
+          additionalProperties: false,
+        },
+        deduplicated: S.bool,
+        nextAction: S.str,
+      },
+      ['accepted', 'job', 'nextAction'],
+    ),
+    additionalProperties: false,
+  }
+}
+
 /** @type {Record<string, any>} */
 const SCHEMAS = {
   init: S.obj(
@@ -379,6 +412,40 @@ const SCHEMAS = {
     },
     ['ok'],
   ),
+  // #259 (ADR 0013): the accepted branch of a tower_merge async call. It has no
+  // `ok` flag; the running job's outcome arrives as a durable inbox notice.
+  mergeAccepted: {
+    ...S.obj(
+      {
+        accepted: { type: 'boolean', const: true },
+        job: {
+          ...S.obj(
+            {
+              id: S.str,
+              kind: { type: 'string', enum: ['merge', 'verify', 'test', 'complete'] },
+              status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'unknown'] },
+              missionId: S.str,
+              requestedAt: S.int,
+            },
+            ['id', 'kind', 'status', 'missionId', 'requestedAt'],
+          ),
+          additionalProperties: false,
+        },
+        deduplicated: S.bool,
+        nextAction: S.str,
+      },
+      ['accepted', 'job', 'nextAction'],
+    ),
+    additionalProperties: false,
+  },
+  // #260 (ADR 0013): the accepted branches of tower_verify, tower_test and
+  // tower_complete async calls. Each names its own kind and, like mergeAccepted,
+  // has no `ok` flag: the work is running and its outcome comes later as one
+  // tower-jobs inbox notice. Built before the timing/inbox loops so every
+  // accepted branch declares the same optional envelopes as its sync sibling.
+  verifyAccepted: acceptedJobSchema('verify'),
+  testAccepted: acceptedJobSchema('test'),
+  completeAccepted: acceptedJobSchema('complete'),
   rebase: S.obj(
     {
       ok: S.bool,
@@ -629,6 +696,25 @@ for (const [name, schema] of Object.entries(SCHEMAS)) {
   if (name !== 'inbox') schema.properties.inbox = inboxNoteSchema
 }
 
+// #259: tower_merge's declared output is the exact-one union of today's
+// synchronous schema and the accepted-job handle. The sync branch's bytes do
+// not move; the accepted branch has no `ok` member. Built after the timing and
+// inbox loops so both branches already declare the shared optional envelopes.
+// #262/F299-1: the installed Host strict validator rejects a schema that
+// declares both `type` and `oneOf` ("schema cannot declare both type and
+// oneOf"). The union therefore carries only `oneOf`; each branch keeps its own
+// `type:"object"` and the existing nullable/cycle oneOf-only pattern.
+const mergeOutputSchema = {
+  oneOf: [SCHEMAS.merge, SCHEMAS.mergeAccepted],
+}
+
+// #260: the same exact-one union for tower_verify, tower_test and
+// tower_complete: today's synchronous schema (bytes unchanged) or the accepted
+// job handle. The sync branch still requires `ok`; the accepted branch has none.
+const verifyOutputSchema = { oneOf: [SCHEMAS.verify, SCHEMAS.verifyAccepted] }
+const testOutputSchema = { oneOf: [SCHEMAS.test, SCHEMAS.testAccepted] }
+const completeOutputSchema = { oneOf: [SCHEMAS.complete, SCHEMAS.completeAccepted] }
+
 /**
  * @param {any} _args
  * @param {any} value
@@ -642,4 +728,4 @@ function output(schema) {
   return { schema, render: renderValue }
 }
 
-export { S, SCHEMAS, output, timingEnvelopeSchema, inboxNoteSchema }
+export { S, SCHEMAS, output, timingEnvelopeSchema, inboxNoteSchema, mergeOutputSchema, verifyOutputSchema, testOutputSchema, completeOutputSchema }

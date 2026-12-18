@@ -29,7 +29,9 @@ export function registerTeardownTool(ctx, deps) {
       'Remove eligible merged/abandoned mission worktrees. A running agent is always kept; dirty worktrees need force; exclude skips named missions; dry_run previews; opt-in orphan sweep of clean unrecorded checkouts in the root. Due terminal missions are archived under dsh-tower/archive, never deleted.',
     parameters: withFull(TeardownInput),
     aliases: {"dry_run":["dryRun"]},
-    board: true,
+    // #259/F297-1: dry_run previews decisions only; it never reconciles or rewrites the board.
+    board: (args) => args.dry_run !== true,
+    readOnly: (args) => args.dry_run === true,
     output: output(SCHEMAS.teardown),
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)

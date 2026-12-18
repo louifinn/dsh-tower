@@ -27,7 +27,9 @@ export function registerPlanTool(ctx, deps) {
     description:
       'Plan missions M1..: title (printable Unicode, max 120 chars), scope globs, tasks, deps, kind build|survey|artifact. Artifact missions declare artifacts deliverables and land on a human acceptance. Serializes overlapping build scopes, rejects cycles, warns on stale survey deps.',
     parameters: PlanInput,
-    board: true,
+    // #259/F297-1: dry_run previews only; it is not a mutation and must not reconcile or refresh the board.
+    board: (args) => args.dry_run !== true,
+    readOnly: (args) => args.dry_run === true,
     output: output(SCHEMAS.plan),
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)

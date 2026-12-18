@@ -39,6 +39,15 @@ export const RecoverInput = Type.Object({
 
 export const TestInput = Type.Object({
   missionId: Type.String({ description: 'Mission id, e.g. M1 (alias: id).' }),
+  // #260 (ADR 0013): opt into a durable background job. Default false keeps the
+  // synchronous result bytes; true returns an accepted handle with no ok flag.
+  // A test job is cancelled with the submitting turn.
+  async: Type.Optional(
+    Type.Boolean({
+      description:
+        'Run as a durable background job (default false returns the synchronous result). Accepted:true returns a running handle with no ok flag; the outcome arrives as one tower-jobs inbox notice. Cancelled with the submitting turn; one repository-code job per mission, conflicts get job-active.',
+    }),
+  ),
 }, { additionalProperties: false })
 
 export const BatchInput = Type.Object({

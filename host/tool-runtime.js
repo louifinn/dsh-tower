@@ -29,7 +29,6 @@ import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } fro
 import { createDefaultDeps } from '../adapters/default.js'
 import path from 'node:path'
 import { fs, fsp } from '../adapters/store-fs.js'
-
 // Mutable composition state is grouped in one const object: the registration
 // aggregator is the composition root, not an ambient module-level binding.
 /**
@@ -103,22 +102,14 @@ export function towerDeps() {
   if (!runtimeState.deps) runtimeState.deps = createDefaultDeps()
   return runtimeState.deps
 }
-
-/**
- * Compose the app Tower with the injected ports (never a bare adapter import).
- * #240: inside one tool call every step (authorization, the workspace lock, the
- * handler) reuses the same Tower instance, so the repository is resolved once
- * and the state document is parsed once.
- */
+/** Compose the app Tower with the injected ports; #240 shares one Tower and parsed state per tool call. Pure: no reconciliation hook. */
 export function openTower(repoRoot) {
   return openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot)
 }
-
 /** Build a Tower with an explicit config for the read-only doctor path. */
 export function createTower(repo, config) {
   return new Tower(repo, config, towerDeps())
 }
-
 export function normalizeToolArgs(args, aliases = {}) {
   const out = { ...(args ?? {}) }
   for (const [canonical, names] of Object.entries(aliases)) {
@@ -608,7 +599,6 @@ function admissionFor(name, roles) {
     },
   }
 }
-
 /**
  * Register one tool. The TypeBox schema is the single source of truth for the
  * runtime JSON Schema and the handler's argument type. The runtime injects the
@@ -628,11 +618,13 @@ function admissionFor(name, roles) {
  *   roles?: readonly string[],
  *   allowTowerExecution?: boolean,
  *   board?: any,
+ *   readOnly?: boolean | ((args: any) => boolean),
  *   output?: any,
  * }} definition
  */
 export function define(ctx, definition) {
-  const { aliases, requiresMissionId, validateArgs, board, roles, allowTowerExecution, execute, ...rest } = definition
+  const { aliases, requiresMissionId, validateArgs, board, readOnly, roles, allowTowerExecution, execute, ...rest } = definition
+  const skipReconcile = /** @type {any} */ (definition).skipReconcile
   // Record the definition for the concept budget. The capability that owns the
   // tool decides whether it is registered at all (#121): the component row is
   // the switch, so `define()` no longer consults a `tools.expose*` boolean.
@@ -677,6 +669,7 @@ export function define(ctx, definition) {
         // authorization, the workspace lock and the handler share one Tower and
         // one repository resolution instead of resolving the same facts twice.
         const callFrame = createCallFrame(rest.name)
+        const readsOnly = typeof readOnly === 'function' ? readOnly(normalized) === true : readOnly === true
         try {
           let value
           try {
@@ -704,7 +697,14 @@ export function define(ctx, definition) {
               // signal, so tools that never thread `signal` by hand are cancellable
               // too. The context ends with this call: concurrent calls each get
               // their own AsyncLocalStorage frame.
-              return withHandlerFrame(callFrame, exec, () => execute(normalized, exec, actor))
+              return withHandlerFrame(callFrame, exec, async () => {
+                // #259/F297-1: reconcile only authorized, non-cancelled mutating calls inside the handler frame; pure reads/pre-auth opens never reach here.
+                const jobs = /** @type {any} */ (runtimeState).jobsRuntime
+                if (!readsOnly && skipReconcile !== true && !degraded && tower && !isCancelled(exec?.signal) && typeof jobs?.reconcileAuthorizedMutation === 'function') {
+                  await jobs.reconcileAuthorizedMutation(tower, { tool: rest.name })
+                }
+                return execute(normalized, exec, actor)
+              })
             })
           } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: normalized.repoRoot, open: openTower }) }
           if (typeof normalized.repoRoot === 'string') watchRepo(normalized.repoRoot)

@@ -1,6 +1,6 @@
 // Worker completion preparation and commit use cases.
 import path from 'node:path'
-import { TowerToolError } from '../domain/errors.js'
+import { TowerToolError, cancelledBeforeWriteError } from '../domain/errors.js'
 import {
   normalizeChecks,
   normalizeDeclaredFiles,
@@ -329,10 +329,27 @@ const COMPLETION_LOCK_ATTEMPTS = 3
  * @param {any} tower
  * @param {any} input
  * @param {{ state: any, mission: any, worker: any, commits: number, footprint?: any, tip?: string | null }} prepared
+ * @param {{ signal?: any, allowStaleSelfReport?: boolean }} [options]
  */
-async function commitCompletion(tower, input, prepared) {
-  return tower.withStateLock(async (_paths, held) => {
+async function commitCompletion(tower, input, prepared, options = {}) {
+  const signal = options?.signal
+  const startedAt = Date.now()
+  /**
+   * #260/F298-1: cancellation boundaries before the completion transaction
+   * mutates or writes anything. Once writeState has landed there is no further
+   * cancellation check: the mission is durably completed and the caller must
+   * report that real result, never a cancelled job for a landed completion.
+   * @param {string} message
+   */
+  const throwIfCancelled = (message) => {
+    if (signal?.aborted === true) {
+      throw cancelledBeforeWriteError(signal, { tool: 'tower_complete', phase: 'complete', startedAt, message })
+    }
+  }
+  const work = async (_paths, held) => {
+    throwIfCancelled('tower_complete was cancelled before the completion mutation inside the state lock began; no completion was written')
     const state = await tower.load()
+    throwIfCancelled('tower_complete was cancelled after loading state and before the completion mutation began; no completion was written')
     if (state.revision !== prepared.state.revision) {
       throw new TowerToolError('stale-base', 'tower state changed while completion was being prepared; retry')
     }
@@ -383,11 +400,19 @@ async function commitCompletion(tower, input, prepared) {
       at: now,
     })
     await sweepArchive(tower, state, { now })
+    // Abort observed while preparing (for example during the archive sweep)
+    // still precedes the completion write: cancel without publishing a
+    // completion. After the next call returns, the write has landed.
+    throwIfCancelled('tower_complete was cancelled before the completion state write began; no completion was written')
     state.revision += 1
     state.updatedAt = now
 
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
+    // #260/F298-1: the completion transaction is durable from here on. A turn
+    // abort arriving during or after this write cannot undo it; finish the
+    // activity bookkeeping, return the real completion result and let the job
+    // settle completed (never cancelled for a landed completion).
     if (revived.revived) {
       await tower.appendActivity({
         at: now,
@@ -415,7 +440,14 @@ async function commitCompletion(tower, input, prepared) {
     // resolved against the tip the branch will be read at.
     const warnings = unverifiedCheckWarnings(mission, prepared.tip ?? null)
     return { mission: fullMission(mission), commits, unread: 0, warnings, ...(resolves.declared.length > 0 ? { resolves } : {}) }
-  })
+  }
+  // #260/F298-1: an explicit signal (the background job runtime's linked turn
+  // signal, or the synchronous caller's turn signal) makes both the lock wait
+  // and the pre-write guards above cancellable. Without a signal the call shape
+  // is byte-for-byte the historical one (ambient cancellation still applies).
+  return signal
+    ? tower.withStateLock(work, { signal, tool: 'tower_complete', phase: 'complete' })
+    : tower.withStateLock(work)
 }
 
 export async function complete(tower, input, options = {}) {
@@ -425,7 +457,7 @@ export async function complete(tower, input, options = {}) {
   for (let attempt = 1; ; attempt += 1) {
     const prepared = await tower.checkCompletion(input, options)
     try {
-      result = await commitCompletion(tower, input, prepared)
+      result = await commitCompletion(tower, input, prepared, options)
       break
     } catch (error) {
       // #F73: a watchdog sweep only writes roster staleness, so a revision

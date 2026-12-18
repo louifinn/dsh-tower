@@ -1,5 +1,5 @@
 // State recording use cases for test receipts and imported legacy snapshots.
-import { TowerToolError } from '../domain/errors.js'
+import { TowerToolError, cancelledBeforeWriteError } from '../domain/errors.js'
 import { checkResolutions } from '../domain/gate.js'
 import { MAX_RED_PROOFS, isRedProofReceipt, missionBaseCommit } from '../domain/evidence-red.js'
 import { validateState } from '../domain/state.js'
@@ -73,16 +73,31 @@ function declaredCheckNames(mission) {
 }
 
 export async function recordTestRun(tower, input = {}) {
-  return tower.withStateLock(async (_paths, held) => {
+  // #260/F298-2: when a caller threads its turn/job signal, cancellation stops
+  // the receipt before the state lock wait and before the durable write. A
+  // transaction already in flight when the abort arrives is allowed to land;
+  // its receipt is real evidence and no later write begins from here.
+  const signal = input.signal
+  const facts = {
+    tool: typeof input.tool === 'string' && input.tool.length > 0 ? input.tool : 'tower',
+    phase: typeof input.phase === 'string' && input.phase.length > 0 ? input.phase : 'record-receipt',
+    startedAt: Date.now(),
+  }
+  const throwIfCancelled = (message = `${facts.tool} was cancelled before the test receipt write began; no receipt was written`) => {
+    if (signal?.aborted === true) throw cancelledBeforeWriteError(signal, { ...facts, message })
+  }
+  throwIfCancelled()
+  const work = async (_paths, held) => {
     const state = await tower.load()
+    throwIfCancelled(`${facts.tool} was cancelled after acquiring the state lock and before the test receipt write began; no receipt was written`)
     const mission = state.missions.find((entry) => entry.id === input.missionId)
     if (!mission) fail(`unknown mission "${input.missionId}"`)
-    if (!mission.testRuns) mission.testRuns = []
     // #206: receipts carry a durable id so `tower_complete` checks can cite the
     // run that backs them. Callers may supply an id; otherwise mint the next
     // `run-N` in this mission (ids are only unique within a mission).
+    const existingRuns = Array.isArray(mission.testRuns) ? mission.testRuns : []
     const supplied = input.receipt && typeof input.receipt.id === 'string' ? input.receipt.id.trim() : ''
-    const highest = mission.testRuns.reduce((max, run) => {
+    const highest = existingRuns.reduce((max, run) => {
       const match = /^run-(\d+)$/.exec(String(run?.id ?? ''))
       return match ? Math.max(max, Number(match[1])) : max
     }, 0)
@@ -113,6 +128,11 @@ export async function recordTestRun(tower, input = {}) {
     const receipt = tests.length > 100
       ? { ...rawReceipt, tests: tests.slice(0, 100), testsTotal: rawReceipt.count ?? tests.length, testsTruncated: true }
       : rawReceipt
+    // Last cancellation boundary, immediately before the state mutation and
+    // durable write. A cancellation observed after this point raced an
+    // already-started write: if writeState returns, the receipt landed.
+    throwIfCancelled(`${facts.tool} was cancelled before the test receipt state write began; no receipt was written`)
+    if (!mission.testRuns) mission.testRuns = []
     mission.testRuns.push(receipt)
     if (mission.testRuns.length > 50) mission.testRuns = mission.testRuns.slice(-50)
     const MAX_RUNS_BYTES = 512 * 1024
@@ -123,14 +143,20 @@ export async function recordTestRun(tower, input = {}) {
     state.updatedAt = Date.now()
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
-    await tower.appendActivity({
-      at: Date.now(),
-      type: 'test',
-      missionId: mission.id,
-      text: receipt.ok === true ? `passed ${receipt.tests?.length ?? 0} test(s)` : `failed: ${String(receipt.error ?? 'unknown').slice(0, 200)}`,
-    })
+    // The receipt is durable: never roll it back or report failure after this
+    // point. Stop the follow-up activity write if an abort was observed during
+    // the landing write; otherwise preserve the existing activity evidence.
+    if (signal?.aborted !== true) {
+      await tower.appendActivity({
+        at: Date.now(),
+        type: 'test',
+        missionId: mission.id,
+        text: receipt.ok === true ? `passed ${receipt.tests?.length ?? 0} test(s)` : `failed: ${String(receipt.error ?? 'unknown').slice(0, 200)}`,
+      })
+    }
     return receipt
-  })
+  }
+  return signal ? tower.withStateLock(work, { signal, tool: facts.tool, phase: facts.phase }) : tower.withStateLock(work)
 }
 
 /**
@@ -144,8 +170,23 @@ export async function recordTestRun(tower, input = {}) {
  * @param {any} input
  */
 export async function recordRedProof(tower, input = {}) {
-  return tower.withStateLock(async (_paths, held) => {
+  // #260/F298-2: same cancellation boundaries as recordTestRun. A red-proof
+  // write may not begin after the signal aborts; a write already in flight is
+  // allowed to land and remains real evidence, and no follow-up activity write
+  // begins after that abort.
+  const signal = input.signal
+  const facts = {
+    tool: typeof input.tool === 'string' && input.tool.length > 0 ? input.tool : 'tower',
+    phase: typeof input.phase === 'string' && input.phase.length > 0 ? input.phase : 'record-red-proof',
+    startedAt: Date.now(),
+  }
+  const throwIfCancelled = (message = `${facts.tool} was cancelled before the red-proof write began; no red proof was recorded`) => {
+    if (signal?.aborted === true) throw cancelledBeforeWriteError(signal, { ...facts, message })
+  }
+  throwIfCancelled()
+  const work = async (_paths, held) => {
     const state = await tower.load()
+    throwIfCancelled(`${facts.tool} was cancelled after acquiring the state lock and before the red-proof write began; no red proof was recorded`)
     const mission = state.missions.find((entry) => entry.id === input.missionId)
     if (!mission) fail(`unknown mission "${input.missionId}"`)
     const source = receiptSource(input.source ?? input.actor)
@@ -182,6 +223,8 @@ export async function recordRedProof(tower, input = {}) {
     if (!isRedProofReceipt(draft)) {
       fail('refusing to record a non-red receipt: the base run must fail a named test and the tip run must pass')
     }
+    // Last cancellation boundary immediately before mutating state.json.
+    throwIfCancelled(`${facts.tool} was cancelled before the red-proof state write began; no red proof was recorded`)
     const record = /** @type {any} */ (mission)
     if (!Array.isArray(record.redProofs)) record.redProofs = []
     const highest = record.redProofs.reduce((max, entry) => {
@@ -200,14 +243,19 @@ export async function recordRedProof(tower, input = {}) {
     state.updatedAt = Date.now()
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
-    await tower.appendActivity({
-      at: Date.now(),
-      type: 'test',
-      missionId: mission.id,
-      text: `red proof ${receipt.id}: ${test} failed at base ${baseCommit.slice(0, 12)} and passed at tip ${tipCommit.slice(0, 12)}`,
-    })
+    // The red proof is durable: never roll it back. Skip the follow-up activity
+    // write only when the abort was observed during that landing write.
+    if (signal?.aborted !== true) {
+      await tower.appendActivity({
+        at: Date.now(),
+        type: 'test',
+        missionId: mission.id,
+        text: `red proof ${receipt.id}: ${test} failed at base ${baseCommit.slice(0, 12)} and passed at tip ${tipCommit.slice(0, 12)}`,
+      })
+    }
     return receipt
-  })
+  }
+  return signal ? tower.withStateLock(work, { signal, tool: facts.tool, phase: facts.phase }) : tower.withStateLock(work)
 }
 
 /**

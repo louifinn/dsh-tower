@@ -15,6 +15,8 @@ export function registerResourceTool(ctx, deps) {
     description:
       'Advisory resource leases per repository (coordination only; no OS CPU/memory hard cap). acquire/release require a token and are tower-only; status is read-only. Expired leases are never taken over silently.',
     parameters: ResourceInput,
+    // #259/F297-1: status is read-only; acquire/release still reconcile.
+    readOnly: (args) => args.action === LEASE_ACTION.status,
     output: output(SCHEMAS.resource),
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)

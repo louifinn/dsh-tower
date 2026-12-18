@@ -44,6 +44,7 @@ app/gate.js
 app/git-locks.js
 app/host-contract.js
 app/init.js
+app/jobs.js
 app/landing.js
 app/merge-record.js
 app/merge-support.js
@@ -114,6 +115,7 @@ docs/guide/quickstart.md
 docs/guide/release.md
 docs/guide/scenarios-and-philosophy.md
 docs/operations/incident.md
+docs/operations/jobs-2.13.0-evidence.md
 docs/operations/perf-349.md
 docs/operations/runbook.md
 docs/operations/security.md
@@ -187,6 +189,7 @@ domain/integration/provision.js
 domain/integration/rebase.js
 domain/integration/review.js
 domain/integration/teardown.js
+domain/jobs.js
 domain/lockBudget.js
 domain/mission.js
 domain/missions/completion.js
@@ -242,6 +245,9 @@ host/doctor.js
 host/exposure.js
 host/hmr.js
 host/inspect-budget.js
+host/job-runtime.js
+host/job-wake.js
+host/mission-discovery.js
 host/mode-command.js
 host/mode-state.js
 host/modeState.js
@@ -254,6 +260,7 @@ host/preset-worker.js
 host/presets.js
 host/ralph-release.js
 host/ralph-stance.js
+host/repo-code-operations.js
 host/session-tools.js
 host/tasks-command.js
 host/tool-cancel-record.js

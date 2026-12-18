@@ -321,7 +321,15 @@ baseline provenance, the F197 noise floor and the shared-host policy.
 - **Residual.** The committed baseline stays the shared-Windows `dad096a` measurement of 90 rows;
   the CI job on `ubuntu-latest` is a cross-host check whose verdicts come from the coarse ceiling
   and the noise floor, not from a host ratio. F198 (the `scripts/surface-baseline.json` sizing prose
-  still quoting the historical 11,150 ms M291 row) remains open for a later wave.
+  still quoting the historical 11,150 ms M291 row) remained open at the #349 close and was
+  addressed by a later refresh recorded below.
+- **Status amendment 2026-12-18 (2.13.0).** 2.13.0 ships opt-in background tools (`#259`, `#260`,
+  `#262`) while the #347 harness still records only synchronous call-SLO rows. The async acceptance
+  key is therefore validated and reported as `not applicable (no async tool measured)`, and no gate
+  compares a measured row against it; async admission remains governed by ADR 0013. Statements in
+  the 2026-12-16 decision above that "no async tool exists at this commit" describe that decision
+  time only. The current `scripts/surface-baseline.json` note names the 90-row `dad096a` baseline
+  (worst p99 252 ms); the historical M291 11,150 ms row was sizing input, not current evidence.
 
 See [config.md](../reference/config.md#performance-thresholds-perf-348) for
 the keys, [testing.md](../reference/testing.md#dual-performance-gate-348) for
