@@ -443,7 +443,7 @@ mission still loads its archive summary and record).
 
 ### Synchronous read fast path and bounded inspect views (#349)
 
-Tower tools stay synchronous: #349 shortens the reads instead of converting a tool to async. The measured before/after table on the six-fixture matrix is in [performance report #349](../operations/perf-349.md).
+Tower tools stay synchronous by default: #349 shortens the reads instead of converting a tool to async. (2.13.0 later adds only an explicit opt-in `async:true` on `tower_merge`, `tower_verify`, `tower_test` and `tower_complete`; see [Durable jobs](#durable-jobs-259-adr-0013).) The measured before/after table on the six-fixture matrix is in [performance report #349](../operations/perf-349.md).
 
 - **Repository resolution cache (`adapters/repo-cache.js`).** `resolveRepo` caches only successful resolutions and re-validates each hit from the filesystem facts that define the answer: the `.git` entry/pointer, `commondir` and `HEAD` (attached branch). A checkout/switch, repository deletion or recreation, linked-worktree move/removal and any unreadable fact is a miss; error paths never store a failure. Every probe-backed cache (repository resolution, worktree registry and status, commit-range facts and structured range entries) captures its validation fingerprint **before** starting Git and stores the answer only when the post-probe fingerprint is still identical (Rework F293-4): an edit, config change, branch switch or worktree add/remove racing the probe skips storage instead of caching an old answer under the new stamp. The per-call frame memo from #240 still collapses duplicates inside one call.
 - **Filesystem Git facts.** Branch tips, remote refs and the recorded base/anchor are read from loose or packed refs in the shared git dir (`app/refFacts.js`) and fall back to the original Git command for unusual/missing refs. The worktree registry (`git worktree list --porcelain`) and checkout status (`git status --porcelain=v1 -z`) are cached against filesystem stamps covering HEAD/index/config/exclude and every working-tree entry (`adapters/worktree-cache.js`, `adapters/worktree-change-cache.js`): any workspace edit, staged or committed change, add/remove, branch switch or repository-config edit forces a fresh probe. The status probe runs `git --no-optional-locks status --porcelain=v1 -z`, so this read path never rewrites the index stat cache; a probe whose fingerprint still moves (for example a concurrent edit or config change) skips storage, and a later stable probe answers from cache. Immutable commit-range facts (merge-base, name-status, numstat, log, and patches up to 512 KiB) are cached only when both endpoints are full lowercase commit ids (`adapters/range-cache.js`); symbolic ranges such as `main..HEAD` are never cached. Worktree ownership (`adapters/worktreeOwnership.js`) proves the ordinary attached worktree from its `.git` entry, HEAD and `commondir`, and keeps the original Git probes for every mismatch or unusual layout.
@@ -1218,22 +1218,15 @@ id is invented.
   before commit stays `running` for the next instance to reconcile `unknown`.
   No config key, injected Host dependency, event name, root field or job read
   surface is added; the wake is one fixed behavior for `completed`/`failed`.
-- **Live status of this increment.** The installed Host sources were surveyed
-  statically (M296) and this wiring is covered by fake-Host unit tests plus real
-  async-tool integration tests in `tests/job-wake.test.mjs` and
-  `tests/job-wake-integration.test.mjs`. Those are static/emulator evidence, not
-  a live observation inside the installed desktop process. The release lead
-  owns the required installed-Host live root-wake probe and go/no-go; the
-  [operations runbook](../operations/runbook.md) records the protocol and its
-  acceptance criteria. Do not read this section as a live-verified claim until
-  that probe is recorded.
+- **Live verification status (2.13.0).** The installed Host sources were surveyed statically (M296), and this wiring is covered by fake-Host unit tests plus real async-tool integration tests in `tests/job-wake.test.mjs` and `tests/job-wake-integration.test.mjs`. The release lead's recorded installed-Host live-wake probe on the real Desktop DSH `0.3.0-rc.3` for candidate `e2f6824` passed go/no-go as **GO for the observed idle-root, completed-merge path**: the root submitted `tower_merge({missionId:"M299", async:true})` and received accepted `job-1` (`running`, no `ok`); root turn 376 ended at `2026-12-18T02:51:32.964Z`; the job settled `completed` at `02:52:13.485Z` and merged M299 at `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b` with durable `tower-jobs` notice `msg-206`; the best-effort wake recorded `notifiedAt`; and the root auto-started turn 377 at `02:52:13.591Z` with `user/message` at `02:52:13.727Z`, source `{kind:"tower-jobs", form:"notice", summary:"job job-1 completed (merge) for mission M299; notice msg-206"}`, with no human input. That live observation covers only the idle root's `followup` for a completed merge job. The busy-owner `inject` path, a failed-job wake, live `cancelled`/`unknown` or reconciliation paths, live HMR/disposal and the notice-only restart/cold path were not exercised live; they rest on fake-Host unit tests, real-tool integration tests or reason-verified static coverage. The [operations runbook](../operations/runbook.md) records the protocol and its recorded result.
 
 **Crash reconciliation.** A `running` row is trusted only when its `host.pid`
 is alive and its `host.boot` equals the current plugin instance's boot id. The
 exact point is an **authorized, non-cancelled mutating tool call**: `define()`
 invokes the runtime's `reconcileAuthorizedMutation` only after authorization,
 the role check, the workspace lock and inside the handler frame, and only when
-an explicit read-only predicate does not classify the call as a pure read.
+an explicit read-only predicate does not classify the call as a pure read and
+the tool has not declared `skipReconcile`.
 Generic `openTower(repoRoot)` stays pure and never reconciles: authorization
 pre-opens, denied calls, already-cancelled calls (including their cancellation
 recording) and every read-only call never reconcile and leave state bytes,
@@ -1256,7 +1249,11 @@ modes of mixed tools: `tower_finding` default/`list`, `tower_batch`
 `externalTip:true` (those three also do not refresh the derived board).
 `tower_inbox` writes read receipts, so it is mutating; every tool without an
 explicit `readOnly` classification defaults to mutating so a new tool
-reconciles.
+reconciles. `tower_recover` is the one mutating tool that opts out: its
+`clear-stale-lock` and `clear-workspace-lock` actions repair lock records
+themselves and reach the handler without a pre-handler reconciliation, so
+`clear-stale-lock` can observe and rename the dead state lock instead of an
+implicit lock acquisition reclaiming it first; `status` is already a pure read.
 
 The first authorized mutation in a plugin instance rewrites untrusted running
 rows of that repository to `unknown` once, under the state lock, using a

@@ -79,8 +79,9 @@ export function perfRowLabel(row) {
  * missing `meta` or either provenance value is never a pass, even when every
  * measured row is under target: its `sync.status` is `warn` and `provenance`
  * names what is missing (R369 F292-1). The async acceptance target is reported
- * as not applicable, because the harness measures no asynchronous tool at this
- * commit (#348 does not add async); it is never fabricated into a pass. Throws
+ * as not applicable because the #347 harness records synchronous call-SLO rows
+ * only and measures no asynchronous tool (including after 2.13.0 added opt-in
+ * async tools); it is never fabricated into a pass. Throws
  * a descriptive TypeError when the document is not a valid report, so callers
  * can report a malformed file honestly instead of guessing.
  *

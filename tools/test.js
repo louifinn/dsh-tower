@@ -110,6 +110,7 @@ export function registerTestTool(ctx, deps) {
     output: output(testOutputSchema),
     async execute(args, exec) {
       const tower = await deps.openTower(args.repoRoot)
+      const jobs = deps.jobs
       const actor = await actorFor(tower, exec)
       requireKnownActor(actor, 'tower_test')
       const context = await tower.missionContext(args.missionId)
@@ -125,7 +126,6 @@ export function registerTestTool(ctx, deps) {
       }
       await tower.assertWorktree(context.mission.worktree)
       if (args.async === true) {
-        const jobs = deps.jobs
         if (!jobs || typeof jobs.accept !== 'function') {
           throw new TowerToolError('tool-internal', 'the durable job runtime is not mounted; tower_test async is unavailable in this build')
         }
@@ -162,8 +162,8 @@ export function registerTestTool(ctx, deps) {
       // A synchronous call colliding with an active verify/test/complete job
       // for this mission is refused job-active, never queued. With no active
       // job the exact existing synchronous pipeline below runs.
-      if (deps.jobs && typeof deps.jobs.assertSyncAllowed === 'function') {
-        await deps.jobs.assertSyncAllowed(tower, 'test', { missionId: args.missionId, tool: 'tower_test' })
+      if (jobs && typeof jobs.assertSyncAllowed === 'function') {
+        await jobs.assertSyncAllowed(tower, 'test', { missionId: args.missionId, tool: 'tower_test' })
       }
       return runTestOperation(tower, context.mission, { signal: exec?.signal, tool: 'tower_test' })
     },

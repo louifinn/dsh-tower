@@ -370,15 +370,16 @@ p99 252 ms。此前的已提交基线（同一 `--reps 5 --warmup 1` 配置、72
 ## 双轨性能门禁（#348）
 
 #347 框架仍是测量基准。#348 新增可调的 `perf` 配置小节、提示性的 doctor `perf-latency` 行与
-`npm run perf:gate`；本次不将任何工具改为异步。
+`npm run perf:gate`；#348 本身不将任何工具改为异步。2.13.0 随后新增了可选异步工具（#259、#260、#262），
+但 #347 框架仍只记录同步调用行，本节描述的是它的同步测量。
 
 ### 阈值集合
 
 - **目标 SLO** 描述工具应该有多快。同步调用目标是每个调用 SLO 行的 `perf.syncP99TargetMs`（自然数
   `1..600000`，默认 `1000` ms）；Phase-1 热点工具的 p99 ≤ 300 ms（#349）是独立的优化目标，不是另一个键。异步受理
-  目标是 `perf.asyncAcceptanceP99TargetMs`（自然数 `1..600000`，默认 `200` ms），目前只通过校验并报告为不适用，
-  因为当前提交没有异步工具。按任务种类的 job SLO 随持久任务一起出现。#347 基准报告记录实测 p99，提示性 doctor
-  行将最新记录报告与这些目标比较；共享 runner 绝不把它们当作硬性目标。
+  目标是 `perf.asyncAcceptanceP99TargetMs`（自然数 `1..600000`，默认 `200` ms），只通过校验并报告为不适用，
+  因为 #347 框架只记录同步调用行、不测量异步工具，即使 2.13.0 已新增可选异步工具。该框架也不测量异步受理或按任务
+  种类的 job 延迟。它记录同步实测 p99，提示性 doctor 行将最新记录报告与同步目标比较；共享 runner 绝不把它们当作硬性目标。
 - **CI 双轨门禁** 描述共享 runner 何时失败：粗粒度绝对上限 `perf.ciCoarseCeilingMs`（自然数 `1..600000`，默认
   `30000` ms，约为在共享 Windows 主机上从干净 `dad096a` 测得的已提交 90 行基线最差行 252 ms 的 **119 倍**）加上由
   `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %）驱动的基线回归规则。容差为正时，只有
@@ -506,7 +507,7 @@ npm run perf:gate -- --report perf-report.json --json
 最多读取 512 KiB，只读且不获取状态锁。缺失、空文件、非文件、超过上限或格式错误的报告都会如实给出 `warn` 并说明
 `no benchmark result recorded yet`；有效运行会给出记录的源码 tip 与时间、`perf.syncP99TargetMs` 是通过还是**警告**
 （最多列出三个最差违规行：工具或工具/视图、fixture、variant、实测 p99 与目标，以及其余违规行数量）、说明
-`perf.asyncAcceptanceP99TargetMs` 不适用，并给出报告路径。detail 限制在 600 字符以内，action 在 400 字符以内。
+`perf.asyncAcceptanceP99TargetMs` 不适用（只测同步的框架不测量异步工具），并给出报告路径。detail 限制在 600 字符以内，action 在 400 字符以内。
 该行仅作提示：状态只会是 `pass` 或 `warn`，绝不会是 `fail`，因此不能改变 doctor 的 `ok`。用
 `npm run perf:gate -- --report <report.json> --record-latest` 记录一次运行；框架把报告写到传给 `--json` 的路径，
 门禁再把带有预期 schema 与版本的报告复制到标准最新路径（违规运行也会被复制，让 doctor 行如实警告；格式错误的

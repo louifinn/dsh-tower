@@ -205,6 +205,102 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 2.13.0 release evidence (2026-12-18)
+
+2.13.0 is the durable jobs and wakeups minor release implementing the accepted ADR 0013: the durable
+job ledger with optional `async` on `tower_merge` (#259), optional `async` on `tower_verify`,
+`tower_test` and `tower_complete` with their cancellation boundaries (#260), the settlement wake
+of the captured live owner (#262), and the measured evidence dossier that decides the #272 gate
+(`docs/operations/jobs-2.13.0-evidence.md`). `state.json` stays schema v5; the optional root
+`jobs` array and monotonic `jobSeq` are additive, so a legacy document without them remains valid
+and no migration is required. A job row (`job-<n>`, never reused) moves from `running` to one
+terminal `completed`, `failed`, `cancelled` or `unknown`; each repository retains the newest 100
+terminal or `unknown` rows while `running` is never pruned, and result/error summaries are capped
+at 8 KiB with a deterministic truncation marker while evidence stays in the existing merge and
+mission records. `(kind, missionId, inputDigest)` is the idempotence key: a matching running call
+returns `deduplicated:true` and starts nothing, while a settled matching row never blocks a fresh
+call. One `merge` job per repository and one repository-code job across `verify`/`test`/`complete`
+per mission may be active; conflicts are refused with the new catalogued `job-active` error naming
+the holder, jobs are not queued, and a synchronous call with no holder behaves as before. The
+optional boolean `async` defaults to `false`, which keeps the synchronous pipeline and its result
+bytes unchanged; `true` validates first and returns the accepted handle with no `ok` flag, then
+runs the same pipeline in a detached async-local frame. A `merge` job survives its submitting turn
+interrupt, while `verify`, `test` and `complete` cancel with that turn at explicit boundaries:
+committed receipts and red proofs remain evidence, a cancelled job carries no result and never
+claims a pass, and a completion whose state write already landed stays `completed` and wakes. A
+background failure settles `failed` with the underlying catalogued code in `error.code` and
+changes no mission status.
+
+Settlement is one first-wins state transaction that writes the terminal row and exactly one
+durable `tower-jobs` inbox notice from the synthetic sender to the captured submitting owner, with
+its id stored as `noticeId`; the terminal transaction itself never wakes and leaves `notifiedAt`
+null. Late or duplicate settlement cannot overwrite the row or append a second notice, and a
+notice-store failure leaves the terminal row with `noticeId:null`. The notice is the durable
+signal, visible to `tower_inbox`, and an unread notice still blocks `tower_complete`. Only after
+that commit and the Tower state-lock release does the settling runner make one best-effort wake
+for an actual terminal `completed` or `failed` outcome; `cancelled`, `unknown`, crash/reload
+reconciliation, duplicate or late settlement, teardown, notice-store failure and a disposed
+runtime never wake. The wake resolves the captured `agentId` through the installed Host's
+optional `ctx.get('agents')?.get(ownerId)` registry: a live idle owner receives `followup` (a new
+turn), any other live owner receives `inject` (next step of the current turn, no new turn), with
+the `tower-jobs` notice message shape and no broadcast, cold-session resume or root proxy. A wake
+throw is contained as a memory diagnostic and never fails the job; there is no retry or new
+config key. `notifiedAt` is only the attempt timestamp written by a short best-effort second
+transaction after `followup`/`inject` was invoked, not proof that a turn started or a model
+replied. Crash reconciliation runs at the first authorized, non-cancelled mutating tool call of a
+new process or HMR boot: untrusted `running` rows become `unknown` once with one durable notice
+each and no wake, while pure reads, denied calls and already-cancelled calls never reconcile.
+`tower_recover`'s lock-record self-repair actions also skip that pre-handler reconciliation so
+`clear-stale-lock` can observe and rename the dead lock itself rather than an implicit acquisition
+reclaiming it first. Durability is record-only: no job execution resumes after a crash, DSH quit, reload, closed
+session or natural child disposal; a new call re-runs the work and only the durable inbox notice
+waits for the next turn. The recorded live go/no-go on the installed Desktop Host `0.3.0-rc.3`
+observed an idle Tower root submit `tower_merge({missionId:"M299", async:true})`, receive accepted
+`job-1`, end its turn, and later auto-start a new turn carrying the `tower-jobs` notice after the
+job settled `completed`, merged M299 and recorded `notifiedAt`, with no human input. That proves
+only the observed idle-root completed-merge followup path; busy-owner `inject`, failed-job wake,
+live cancellation, live `unknown`/reconciliation, HMR/disposal and notice-only restart/cold paths
+were not exercised live and rest on fake-Host unit tests, real async-tool integration tests or
+reason-verified static coverage.
+
+The evidence dossier records the measured synchronous cost on the repository's real registered
+handlers in-process under Node (not the installed Host): on deliberately slow fixtures every
+measured synchronous path crosses the p95 >120 s limb, the merge path additionally crosses the
+git-mutex wait limb only under forced contention, and the near-declared-deadline limb is not
+crossed on any path; the fast everyday baseline is unscored context and not evidence that ordinary
+merges or tests are slow. The fully-optimized verdict concludes that Tower's own synchronous
+overhead is already optimized and the remaining tail is external hook/test wall-clock time, so the
+measured p95 evidence admits durable jobs without an owner waiver; the dossier does not measure
+production frequency, implement a tool or demonstrate the wake mechanism.
+
+The contract and generated surface moved as follows: the four tools gain the optional `async`
+input and the accepted-handle output union, their descriptions and `types/index.d.ts` are
+regenerated, and the profile input-byte figures are re-pinned in `scripts/surface-baseline.json`
+and the generated references. Registered tools stay at 23 (18 mounted by default), config stays
+at 67 keys in 19 sections, process-local events stay at 26, visible components stay at 13 and
+blocker codes stay at 40; the error registry adds `job-active`, growing from 46 to 47 codes. No
+tool, config key, component, section, event or job read surface is added. The EN and ZH migration
+notes state the minor release, unchanged state v5, the additive `jobs`/`jobSeq` keys, the new
+error code, the owner decision on turn interrupt and precisely what the installed-host probe did
+and did not observe.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by the
+run's own figures: every `tests/*.test.mjs` file for the offline suite through
+`scripts/test-shards.mjs` (the newest COMPATIBILITY row records batch outcomes, any per-file rerun
+and measured totals) and every `tests/property/*.prop.mjs` file for the property tier, plus
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs` / `npm run docs:check`, every
+generated-reference check, `npm run support:check` and `npm run pack:check`), `npm run
+surface:check`, `npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run docs:check:components`, `npm run types:coverage`,
+`npm run types:check` (both TypeScript configurations and declarations) and the real mount smoke
+on `@deepseek-ai/dsh@0.3.0-rc.2`. The feature-specific files are `tests/jobs.test.mjs`,
+`tests/job-merge.test.mjs`, `tests/job-repo-code.test.mjs`,
+`tests/job-repo-code-rework.test.mjs`, `tests/job-wake.test.mjs`,
+`tests/job-wake-integration.test.mjs`, together with the async-surface cases in
+`tests/tools.test.mjs` and `tests/types-surface.test.mjs`. The known skip remains the POSIX-only
+`TMPDIR` guard in `tests/live-harness.test.mjs`. Measured totals for this release are in the newest
+row of [COMPATIBILITY.md](../COMPATIBILITY.md); they are deliberately not restated here.
+
 ### 2.12.0 release evidence (2026-12-17)
 
 2.12.0 is the minor performance release: a developer-only latency benchmark harness (#347), a tunable

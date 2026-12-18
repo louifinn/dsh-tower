@@ -268,8 +268,9 @@ from the `perf` config section defaults (`resolveTowerConfig({})`, see
   with any positive measurement is an unbounded regression. The failure names measured and baseline
   p99, tolerance, computed regression, noise floor, allowed p99 and the same p50 fields.
 
-The target SLOs (`perf.syncP99TargetMs`, default 1000 ms, and the future-async
-`perf.asyncAcceptanceP99TargetMs`, default 200 ms, reported as not applicable today) are advisory
+The target SLOs (`perf.syncP99TargetMs`, default 1000 ms, and the async acceptance
+`perf.asyncAcceptanceP99TargetMs`, default 200 ms, reported as not applicable because the
+sync-only #347 harness measures no async tool) are advisory
 and are **not** asserted by this shared-runner job; the gate does not enforce the 300 ms #349 goal
 either. Async admission stays ADR 0013's separate gate.
 The canonical `npm run check` and `npm test` chains do not run the benchmark or the gate.

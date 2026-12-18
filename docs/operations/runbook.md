@@ -276,14 +276,22 @@ in [tools.md](../reference/tools.md#durable-jobs-259-adr-0013).
 
 ### Installed-Host live-wake go/no-go probe (release lead)
 
-**Status for M299: static GO with fake-Host unit/integration tests; live probe
-not run by the worker — live-unverified.** The release lead must run this
-protocol against the candidate build installed in the installed Desktop Host
-`0.3.0-rc.3` on this machine before #262 is called shipped. If a real settled
-job does not actually resume a live idle Tower root, the verdict is **NO-GO**:
-stop and report rather than shipping notice-only delivery as #262 done. Do not
-add a shipped debug tool or permanent config key; any dev-only probe
-instrumentation stays uncommitted and is removed before commit.
+**Recorded result for M299 (release lead, 2026-12-18): GO — live-verified for the observed
+idle-root, completed-merge path only.** On the real installed Desktop Host `0.3.0-rc.3` with the
+recorded candidate `e2f6824` installed, the root submitted `tower_merge({missionId:"M299",
+async:true})` and received the accepted `job-1` handle (`running`, no `ok`). Root turn 376 ended
+normally at `2026-12-18T02:51:32.964Z`; the job settled `completed` at `02:52:13.485Z`, merged
+M299 at `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b`, wrote durable `tower-jobs` inbox notice
+`msg-206` and recorded `notifiedAt` on the best-effort wake. With no human input the root then
+auto-started turn 377 at `02:52:13.591Z` carrying `user/message` at `02:52:13.727Z` with source
+`{kind:"tower-jobs", form:"notice", summary:"job job-1 completed (merge) for mission M299;
+notice msg-206"}`. The busy-owner `inject` path, a failed-job wake, live `cancelled`/`unknown`
+or reconciliation paths, live HMR/disposal and the notice-only cold/restart path were **not**
+exercised by that live probe; they rest on fake-Host unit tests, real async-tool integration
+tests or reason-verified static coverage. **M299 worker status before the lead probe: static GO
+with fake-Host unit/integration tests; live probe not run by the worker — live-unverified.** The
+release lead's recorded probe above is the go/no-go for the release; the protocol below remains
+its acceptance record.
 
 1. **Install the candidate build.** Use the lead-owned desktop profile install
    for the candidate commit (not the main 2.12.0 profile entry). Confirm the

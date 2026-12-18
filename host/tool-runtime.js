@@ -29,7 +29,6 @@ import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } fro
 import { createDefaultDeps } from '../adapters/default.js'
 import path from 'node:path'
 import { fs, fsp } from '../adapters/store-fs.js'
-
 // Mutable composition state is grouped in one const object: the registration
 // aggregator is the composition root, not an ambient module-level binding.
 /**
@@ -625,6 +624,7 @@ function admissionFor(name, roles) {
  */
 export function define(ctx, definition) {
   const { aliases, requiresMissionId, validateArgs, board, readOnly, roles, allowTowerExecution, execute, ...rest } = definition
+  const skipReconcile = /** @type {any} */ (definition).skipReconcile
   // Record the definition for the concept budget. The capability that owns the
   // tool decides whether it is registered at all (#121): the component row is
   // the switch, so `define()` no longer consults a `tools.expose*` boolean.
@@ -700,7 +700,7 @@ export function define(ctx, definition) {
               return withHandlerFrame(callFrame, exec, async () => {
                 // #259/F297-1: reconcile only authorized, non-cancelled mutating calls inside the handler frame; pure reads/pre-auth opens never reach here.
                 const jobs = /** @type {any} */ (runtimeState).jobsRuntime
-                if (!readsOnly && !degraded && tower && !isCancelled(exec?.signal) && typeof jobs?.reconcileAuthorizedMutation === 'function') {
+                if (!readsOnly && skipReconcile !== true && !degraded && tower && !isCancelled(exec?.signal) && typeof jobs?.reconcileAuthorizedMutation === 'function') {
                   await jobs.reconcileAuthorizedMutation(tower, { tool: rest.name })
                 }
                 return execute(normalized, exec, actor)

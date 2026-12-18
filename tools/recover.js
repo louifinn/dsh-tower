@@ -58,12 +58,12 @@ function workspaceTarget(tower) {
  */
 export function registerRecoverTool(ctx, deps) {
   const { define, actorFor, requireTowerActor, readStateLock, lockTiming } = deps
-  define(ctx, {
+  define(ctx, Object.assign({
     name: 'tower_recover',
     description:
       'Recover the state lock, commit mutex and workspace lock. status reports owner/age/heartbeat/staleness/path/bytes or unreadable record. clear-stale-lock (confirm:CLEAR_STALE_LOCK) and clear-workspace-lock (confirm:CLEAR_WORKSPACE_LOCK) rename a dead or unreadable record to a backup, never delete.',
     parameters: RecoverInput,
-    // #259/F297-1: status only reads lock diagnostics; clearing actions still reconcile.
+    // #259/F297-1: status only reads lock diagnostics; clearing actions repair locks themselves.
     readOnly: (args) => args.action === RECOVERY_ACTION.status,
     output: output(SCHEMAS.recover),
     async execute(args, exec) {
@@ -193,5 +193,6 @@ export function registerRecoverTool(ctx, deps) {
         forced,
       }
     },
-  })
+  // Lock self-repair must observe and move the dead lock itself, before any implicit reclamation.
+  }, { skipReconcile: true }))
 }

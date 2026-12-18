@@ -183,9 +183,11 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
   Phase-1 hot-tool goal of p99 ≤ 300 ms for the listed tools (#349) is an optimization target, not
   a separate config knob. The CI gate never asserts this key as a hard shared-runner target.
 - `perf.asyncAcceptanceP99TargetMs` (natural, `1..600000`, default `200`): the **acceptance SLO
-  target** for an asynchronous tool call's p99 once asynchronous tools exist. It is validated and
-  reported now as `not applicable (no async tool measured)`; this mission adds no async tool, no
-  code compares a row against it, and it is not an async-admission switch.
+  target** for an asynchronous tool call's p99. The #347 benchmark harness records only synchronous
+  call-SLO rows and measures no async admission latency, even though 2.13.0 adds opt-in async
+  tools, so the doctor row validates this key and reports it as `not applicable (no async tool
+  measured)`. No code compares a row against it and it is not an async-admission switch; async
+  execution is governed by [ADR 0013](../adr/0013-durable-jobs-and-wakeups.md).
 - `perf.ciCoarseCeilingMs` (natural, `1..600000`, default `30000`): the **coarse absolute ceiling**
   the dual CI gate enforces. The committed baseline is
   [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), 90 rows measured at `--reps 5
@@ -221,9 +223,12 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
 ### Two (in fact three) threshold sets stay separate
 
 1. **Target SLOs** describe how fast a tool should be: synchronous call p99 ≤ 1000 ms (Phase-1 hot
-   tools p99 ≤ 300 ms), and, for a future async tool, acceptance p99 ≤ 200 ms plus per-kind job
-   SLOs. The #347 harness records the measured p99; the advisory doctor row compares the latest
-   recorded report against these targets. The CI gate does not assert them on shared runners.
+   tools p99 ≤ 300 ms) and, for async tools, acceptance p99 ≤ 200 ms plus per-kind job SLOs. The
+   #347 harness records measured p99 for synchronous rows only; 2.13.0 ships opt-in async tools
+   (`#259`, `#260`, `#262`), but no async admission latency is measured here, so the doctor row
+   compares the latest report against the sync target and reports the async target as not
+   applicable. No gate compares measured rows against these targets; admission of sync paths is
+   governed by ADR 0013's separate thresholds.
 2. **The CI dual gate** describes when a shared runner fails the build: the coarse absolute
    ceiling (`perf.ciCoarseCeilingMs`) plus the relative comparison (with the 50 ms noise floor
    above) against the committed baseline (`perf.baselineRegressionTolerancePct`). The committed

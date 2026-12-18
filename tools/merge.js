@@ -142,6 +142,7 @@ export function registerMergeTool(ctx, deps) {
       // this start, so a git-phase cancellation records real elapsed time.
       const startedAt = Date.now()
       const tower = await deps.openTower(args.repoRoot)
+      const jobs = deps.jobs
       // The runtime already authorized and passed the actor; resolving again
       // through the injected actorFor keeps direct embedders/tests unchanged.
       const actor = await actorFor(tower, exec)
@@ -153,7 +154,6 @@ export function registerMergeTool(ctx, deps) {
       }
       if (args.async === true) {
         validateAsyncMergeInput(args)
-        const jobs = deps.jobs
         if (!jobs || typeof jobs.accept !== 'function') {
           throw new TowerToolError('tool-internal', 'the durable job runtime is not mounted; tower_merge async is unavailable in this build')
         }
@@ -188,8 +188,8 @@ export function registerMergeTool(ctx, deps) {
       // A synchronous call colliding with an active merge job is refused
       // rather than queued or duplicated. No active job means the exact
       // existing synchronous path below, result bytes untouched.
-      if (deps.jobs && typeof deps.jobs.assertSyncAllowed === 'function') {
-        await deps.jobs.assertSyncAllowed(tower, 'merge', { missionId: args.missionId, tool: 'tower_merge' })
+      if (jobs && typeof jobs.assertSyncAllowed === 'function') {
+        await jobs.assertSyncAllowed(tower, 'merge', { missionId: args.missionId, tool: 'tower_merge' })
       }
       return executeMergeOperation(ctx, tower, args, exec, startedAt, observeActivity)
     },

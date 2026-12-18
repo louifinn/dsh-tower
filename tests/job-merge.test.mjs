@@ -8,9 +8,10 @@
 // the submitting turn interrupt after acceptance; background failure settles
 // failed with the underlying code, first-wins late settlement; crash/reload
 // reconciliation at the first authorized MUTATING call (never pure reads or
-// pre-authorization/cancelled opens) with pure-read/read-mode/denied/cache
-// regressions; old disposed runner cannot overwrite a new instance's row;
-// output union/description budget.
+// pre-authorization/cancelled opens), while tower_recover's lock self-repair
+// actions skip that pre-handler reconcile and clear their own lock record, with
+// pure-read/read-mode/denied/cache regressions; old disposed runner cannot
+// overwrite a new instance's row; output union/description budget.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -850,6 +851,48 @@ test('pure reads and pure-read modes of mixed tools leave stale running rows, st
     const rawAfter = JSON.parse(fs.readFileSync(fix.tower.paths.state, 'utf8'))
     assert.equal(rawAfter.jobs.find((job) => job.id === 'job-1').status, 'unknown', 'inspect itself did not reconcile; the earlier mutation did')
     validateState(rawAfter)
+  } finally {
+    disposeAll()
+    removeTemp(fix.root)
+  }
+})
+
+test('tower_recover clear-stale-lock repairs its lock without reconciling jobs; the next ordinary mutation reconciles the stale rows', async () => {
+  const { tools, runtime, disposeAll } = installTools({ jobs: { boot: 'boot-live', pid: process.pid, isAlive: (pid) => pid === process.pid } })
+  const fix = await initializedRepo('dsh-tower-job-recover-')
+  try {
+    assert.equal(runtime.boot, 'boot-live')
+    await fix.tower.plan({ missions: [{ title: 'Recover fixture', scope: ['src/**'], tasks: ['repair'] }] })
+    seedStaleJobs(fix.tower)
+    const dead = { token: 'dead-token', pid: 999999, at: Date.now() }
+    fs.writeFileSync(fix.tower.paths.lock, JSON.stringify(dead))
+    const before = rawSnapshot(fix.tower)
+    const cleared = await tools.get('tower_recover').execute(
+      { repoRoot: fix.repo, action: 'clear-stale-lock', confirm: 'CLEAR_STALE_LOCK' },
+      TOWER_EXEC,
+    )
+    assert.equal(cleared.cleared, true, 'the recovery itself clears the dead state lock')
+    assert.equal(fs.existsSync(fix.tower.paths.lock), false)
+    assert.equal(typeof cleared.backup, 'string', 'the dead state lock is renamed to a backup')
+    assert.equal(fs.existsSync(cleared.backup), true)
+    const after = rawSnapshot(fix.tower)
+    assert.equal(after.stateRaw, before.stateRaw, 'recover must not reconcile stale rows before its handler')
+    assert.equal(after.activityRaw, before.activityRaw)
+    const raw = readState(fix.tower)
+    assert.equal(raw.jobs.find((job) => job.id === 'job-1').status, 'running')
+    assert.equal(raw.jobs.find((job) => job.id === 'job-2').status, 'running')
+    assert.equal(raw.messages.length, 0)
+
+    const planTool = tools.get('tower_plan')
+    const planned = await planTool.execute(planArgs(fix.repo, 'Next mutation reconciles'), TOWER_EXEC)
+    assert.deepEqual(validateJsonSchema(planTool.output.schema, planned), [])
+    const reconciled = readState(fix.tower)
+    const byId = Object.fromEntries(reconciled.jobs.map((job) => [job.id, job]))
+    assert.equal(byId['job-1'].status, 'unknown')
+    assert.equal(byId['job-2'].status, 'unknown')
+    assert.equal(byId['job-3'].status, 'running')
+    assert.equal(reconciled.messages.length, 2)
+    assert.equal(activityRows(fix.tower).filter((entry) => entry.type === 'job').length, 2)
   } finally {
     disposeAll()
     removeTemp(fix.root)

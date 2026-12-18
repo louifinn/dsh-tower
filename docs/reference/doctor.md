@@ -290,7 +290,8 @@ measurements are unverified and never reports a pass. The synchronous call targe
 with the worst offenders (at most three, each with tool or tool/view, fixture, variant, measured
 `p99=<ms>` and the target) and a count of any further rows above target; the asynchronous
 acceptance target `perf.asyncAcceptanceP99TargetMs` (default 200 ms) is reported as `not
-applicable (no async tool measured)` because no async tool exists at this commit. The row also
+applicable (no async tool measured)` because the #347 harness records synchronous call-SLO rows
+only and measures no async tool, including after 2.13.0 added opt-in async tools. The row also
 points at the report path. It is advisory only: its status is `pass` or `warn`, never `fail`, so a
 breach or a missing run cannot change the doctor's `ok`. The thresholds are the schema defaults
 or the resolved `perf` config; the exact keys are in [config.md](config.md#performance-thresholds-perf-348).
