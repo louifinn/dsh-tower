@@ -246,6 +246,7 @@ host/exposure.js
 host/hmr.js
 host/inspect-budget.js
 host/job-runtime.js
+host/job-wake.js
 host/mission-discovery.js
 host/mode-command.js
 host/mode-state.js

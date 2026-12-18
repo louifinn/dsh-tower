@@ -4,8 +4,12 @@
 // distinguishes this apply() from a previous plugin instance in the same
 // process (HMR reload), opens a fresh Tower for background work outside every
 // tool call's async-local frame, catches every background rejection, and
-// settles through the first-wins ledger. It never wakes an owner: M297/M298
-// write the durable inbox notice only, so notifiedAt stays null until #262.
+// settles through the first-wins ledger. #262 wakes the captured live owner
+// once on an actual terminal completed/failed outcome: only AFTER the terminal
+// row + durable tower-jobs notice committed and the state lock released, via
+// the optional ctx.get('agents') lookup in host/job-wake.js. The wake is best
+// effort, never retried, never changes the job outcome or notice, and its
+// attempt timestamp is persisted in a second short best-effort transaction.
 // #260 links the submitting turn's signal only for verify/test/complete, and
 // never converts a successful result whose final write already landed into
 // cancelled after the fact: cancellation is enforced by the pipelines at
@@ -14,10 +18,11 @@ import { randomUUID } from 'node:crypto'
 import { Tower } from '../app/tower.js'
 import { processAlive } from '../adapters/lock.js'
 import { withCallContext } from '../adapters/call-context.js'
-import { acceptJob, findActiveJob, jobActiveError, reconcileJobs, settleJob } from '../app/jobs.js'
+import { acceptJob, findActiveJob, jobActiveError, markJobNotified, reconcileJobs, settleJob } from '../app/jobs.js'
 import { REPO_CODE_JOB_KINDS, jobOutcomeForError, jobOutcomeForResult } from '../domain/jobs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { towerDeps } from './tool-runtime.js'
+import { buildJobWakeMessage, wakeJobOwner } from './job-wake.js'
 
 /**
  * An AbortError carrying the runtime/disposal reason, raised only at the
@@ -71,6 +76,12 @@ export function createJobRuntime(ctx, options = {}) {
   /** @type {any[]} */
   const errors = []
 
+  /** Bounded diagnostic log; a background or wake failure is never thrown to settlement. */
+  function recordRuntimeError(entry) {
+    errors.push(entry)
+    if (errors.length > 20) errors.shift()
+  }
+
   /**
    * Reconciliation must never mutate a read-only Tower's shared memoized state
    * snapshot. A normal mutating tool's Tower already has stateMemo=false and is
@@ -107,8 +118,7 @@ export function createJobRuntime(ctx, options = {}) {
           // A missing state (not-initialized) is not a failure and a transient
           // lock must not break a mutating call; do not cache the failure so a
           // later authorized mutation retries reconciliation.
-          errors.push({ phase: 'reconcile', repoRoot: key, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
-          if (errors.length > 20) errors.shift()
+          recordRuntimeError({ phase: 'reconcile', repoRoot: key, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
         } finally {
           reconciling.delete(key)
         }
@@ -119,6 +129,71 @@ export function createJobRuntime(ctx, options = {}) {
   }
 
   /**
+   * One best-effort wake for the runner that performed a first-wins actual
+   * `completed`/`failed` settlement (#262). Runs after `settleJob` resolved,
+   * i.e. after the terminal row and durable tower-jobs notice committed and
+   * the Tower state lock was released. The synchronous handoff itself is never
+   * inside a state lock and never awaited for turn completion: an idle owner's
+   * `followup` may immediately run Tower tools and request the state lock
+   * again. `notifiedAt` records only an actual delivery attempt
+   * (`wakeJobOwner(...).attempted === true`) and is persisted by a separate
+   * short best-effort transaction without a second notice. A missing service
+   * or owner is skipped without a marker; a notice that failed to commit is
+   * never woken; a wake or marker failure is contained and never retried,
+   * never changes the terminal row/result/error/noticeId and never rejects
+   * into the background task.
+   * @param {any} tower fresh Tower opened inside the background frame
+   * @param {{ job?: Record<string, any> }} settled first-wins settlement result
+   */
+  async function wakeAfterSettlement(tower, settled) {
+    try {
+      const job = settled?.job
+      if (!job) return
+      if (job.status !== 'completed' && job.status !== 'failed') return
+      const noticeId = typeof job.noticeId === 'string' && job.noticeId.length > 0 ? job.noticeId : null
+      if (!noticeId) return
+      let message
+      try {
+        message = buildJobWakeMessage({ jobId: job.id, kind: job.kind, status: job.status, missionId: job.missionId, noticeId })
+      } catch (error) {
+        recordRuntimeError({ phase: 'wake', jobId: job.id, code: error?.code ?? null, message: `wake message was not built: ${String(error?.message ?? error).slice(0, 300)}` })
+        return
+      }
+      if (disposed) return
+      const attemptedAt = now()
+      let wake
+      try {
+        wake = wakeJobOwner(ctx, { ownerId: typeof job.agentId === 'string' ? job.agentId : '', message })
+      } catch (error) {
+        wake = { attempted: true, delivery: 'skipped', reason: 'wake-threw' }
+        recordRuntimeError({ phase: 'wake', jobId: job.id, code: error?.code ?? null, message: `wake threw: ${String(error?.message ?? error).slice(0, 300)}` })
+      }
+      if (wake?.attempted !== true) {
+        if (wake?.reason === 'agents-lookup-threw' || wake?.reason === 'owner-lookup-threw' || wake?.reason === 'wake-threw') {
+          recordRuntimeError({ phase: 'wake', jobId: job.id, code: null, message: `wake lookup failed: ${String(wake.reason)}` })
+        }
+        return
+      }
+      if (wake.delivery === 'skipped') {
+        recordRuntimeError({ phase: 'wake', jobId: job.id, code: null, message: `wake attempt skipped: ${String(wake.reason ?? 'wake-threw')}` })
+      }
+      // One short state-lock transaction, after the wake handoff returned:
+      // only notifiedAt changes. A marker failure never retries the wake,
+      // never rolls back the terminal row and never becomes a job failure.
+      try {
+        const marked = await markJobNotified(tower, { jobId: job.id, boot, notifiedAt: attemptedAt })
+        if (marked?.recorded !== true && marked?.reason !== 'already-recorded') {
+          recordRuntimeError({ phase: 'wake-mark', jobId: job.id, code: null, message: `notifiedAt was not recorded: ${String(marked?.reason ?? 'unknown')}` })
+        }
+      } catch (error) {
+        recordRuntimeError({ phase: 'wake-mark', jobId: job.id, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
+      }
+    } catch (error) {
+      recordRuntimeError({ phase: 'wake', jobId: settled?.job?.id ?? null, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
+    }
+  }
+
+  /**
    * Record one settlement attempt; never throws from a background task.
    * @param {any} tower fresh Tower opened inside the background frame
    * @param {Record<string, any>} job minted row (id/boot)
@@ -126,8 +201,9 @@ export function createJobRuntime(ctx, options = {}) {
    */
   async function settleOutcome(tower, job, outcome) {
     if (disposed) return
+    let settled
     try {
-      const settled = await settleJob(tower, {
+      settled = await settleJob(tower, {
         jobId: job.id,
         boot,
         status: outcome.status,
@@ -140,9 +216,13 @@ export function createJobRuntime(ctx, options = {}) {
       // past its budget or the disk refused the write). The row stays running
       // on disk and the next instance reconciles it to unknown; never leak an
       // unhandled rejection or retry here.
-      errors.push({ phase: 'settle', jobId: job.id, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
-      if (errors.length > 20) errors.shift()
+      recordRuntimeError({ phase: 'settle', jobId: job.id, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
+      return
     }
+    // A duplicate/late producer (`settled:false`), a cancelled outcome or a
+    // runtime disposed while the settlement was in flight never wakes.
+    if (settled?.settled !== true || disposed) return
+    await wakeAfterSettlement(tower, settled)
   }
 
   /**
@@ -222,8 +302,7 @@ export function createJobRuntime(ctx, options = {}) {
         try {
           freshTower = await openTower(repoRoot)
         } catch (error) {
-          errors.push({ phase: 'settle-open', jobId: job.id, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
-          if (errors.length > 20) errors.shift()
+          recordRuntimeError({ phase: 'settle-open', jobId: job.id, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
           return
         }
       }

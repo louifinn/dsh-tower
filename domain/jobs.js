@@ -572,7 +572,7 @@ export function createJobRow({ seq, kind, missionId, agentId, agentName, inputDi
  * @param {{ deduplicated?: boolean }} [options]
  */
 export function jobAcceptedResponse(job, options = {}) {
-  const nextAction = `${job.id} (${job.kind} ${job.missionId}) is running; keep working — its outcome arrives as one durable inbox notice from ${JOB_NOTICE_FROM} (read it with tower_inbox). No wake is sent in this release.`
+  const nextAction = `${job.id} (${job.kind} ${job.missionId}) is running; keep working — its outcome arrives as one durable inbox notice from ${JOB_NOTICE_FROM} (read it with tower_inbox). On completed or failed, Tower also makes one best-effort attempt to wake the submitting live owner session (idle: a new turn; busy: next step); there is no retry and no wake for cancelled or unknown jobs.`
   return {
     accepted: true,
     job: { id: job.id, kind: job.kind, status: job.status, missionId: job.missionId, requestedAt: job.requestedAt },

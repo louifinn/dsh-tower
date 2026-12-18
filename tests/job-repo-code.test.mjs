@@ -9,7 +9,8 @@
 // recorded; async tower_test pass, fail, zero-tests inconclusive, timeout and
 // disabled-component refusal before a row; async completion success, refusal
 // after discovery with the receipt preserved, and turn-interrupt cancellation
-// (verify/test/complete) with one notice and no wake; validation before rows.
+// (verify/test/complete) with one notice and the wake skipped when the fake
+// Host has no agents service; validation before rows.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -511,7 +512,7 @@ test('async verify all-pass: accepted handle without ok, same-key dedupe, confli
       assert.ok(bytes(job.result) <= JOB_PAYLOAD_MAX_BYTES)
       assert.equal(job.error, null)
       assert.equal(job.noticeId, 'msg-1')
-      assert.equal(job.notifiedAt, null, 'M298 does not wake the owner')
+      assert.equal(job.notifiedAt, null, 'this fake Host has no agents service: #262 wake is skipped without an attempt marker')
       assert.equal(runtime.lastSettlement.jobId, 'job-1')
       assert.equal(runtime.lastSettlement.status, 'completed')
       assert.equal(runtime.lastSettlement.settled, true)
@@ -539,7 +540,7 @@ test('async verify all-pass: accepted handle without ok, same-key dedupe, confli
       const activity = fs.readFileSync(tower.paths.activity, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
       assert.ok(activity.some((entry) => entry.type === 'job' && /job-1 verify accepted for M1/.test(entry.text)))
       assert.ok(activity.some((entry) => entry.type === 'job' && /job-1 verify M1 settled as completed/.test(entry.text)))
-      assert.deepEqual(fix.sentMessages, [], 'no wake/delivery attempt is made in #260')
+      assert.deepEqual(fix.sentMessages, [], 'wake never uses subagents.sendMessage (and this fake Host has no agents service)')
 
       // A settled matching key does not dedupe or block: a fresh id is minted.
       const fresh = await tool.execute({ repoRoot: repo, missionId, checks, async: true }, workerExec)
@@ -950,7 +951,7 @@ test('async tower_complete success: admission validated at acceptance, discovery
     assert.equal(notices[0].to, fix.worker.name)
     assert.match(notices[0].subject, /job-1 completed: complete M1/)
     assert.match(notices[0].body, /completed M1 \(1 commit\)/)
-    assert.deepEqual(fix.sentMessages, [], 'no wake in #260')
+    assert.deepEqual(fix.sentMessages, [], 'wake never uses subagents.sendMessage; absent agents service skips the attempt')
     const activity = fs.readFileSync(tower.paths.activity, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
     assert.ok(activity.some((entry) => entry.type === 'job' && /job-1 complete accepted for M1/.test(entry.text)))
     assert.ok(activity.some((entry) => entry.type === 'job' && /job-1 complete M1 settled as completed/.test(entry.text)))

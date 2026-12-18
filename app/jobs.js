@@ -298,7 +298,9 @@ export async function settleJob(tower, input) {
     job.settledAt = now
     job.result = result
     job.error = error
-    // notifiedAt records a wake attempt; M297 adds no wake, so it stays null.
+    // The terminal transaction never wakes an owner and leaves notifiedAt
+    // null: #262's best-effort wake attempt runs only after this commit and lock
+    // release, then records its attempt timestamp in a second short write.
     job.notifiedAt = null
     let notice = null
     if (status === 'unknown') {
@@ -326,6 +328,45 @@ export async function settleJob(tower, input) {
       text: `${job.id} ${job.kind} ${job.missionId} settled as ${status}: ${detail}${notice ? `; notice ${notice.id}` : '; notice unavailable'}`,
     })
     return { settled: true, job, notice }
+  })
+  return outcome
+}
+
+/**
+ * Best-effort second transaction for #262: record the wake-attempt timestamp
+ * on a row that already settled `completed` or `failed` in this plugin boot.
+ * The caller invokes this only after the first-wins settlement (terminal row +
+ * durable inbox notice) committed and the wake helper was actually invoked
+ * (`attempted:true`), and never retries either the wake or this write. Only
+ * `notifiedAt` changes: status, result, error, noticeId, messages, jobSeq and
+ * the retention set stay as the terminal transaction wrote them, so no second
+ * notice is ever appended. A second call for the same row is a no-op
+ * (`already-recorded`, first timestamp wins); cancelled/unknown rows and a
+ * foreign plugin boot are refused without a write. A throw here is the
+ * caller's to contain; the terminal row remains authoritative.
+ * @param {any} tower
+ * @param {{ jobId: string, boot?: string, notifiedAt: number, now?: number }} input
+ */
+export async function markJobNotified(tower, input) {
+  const { jobId, boot } = input ?? {}
+  if (typeof jobId !== 'string' || jobId.trim().length === 0) fail('markJobNotified requires a jobId')
+  const notifiedAt = Number(input?.notifiedAt)
+  if (!Number.isFinite(notifiedAt)) fail('markJobNotified requires a finite notifiedAt timestamp')
+  const requestedNow = Number(input?.now)
+  const now = Number.isFinite(requestedNow) ? requestedNow : notifiedAt
+  const outcome = await tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const job = (Array.isArray(state.jobs) ? state.jobs : []).find((entry) => entry.id === jobId)
+    if (!job) return { recorded: false, reason: 'missing' }
+    if (typeof boot === 'string' && job.host?.boot !== boot) return { recorded: false, reason: 'foreign-host' }
+    if (job.notifiedAt !== null) return { recorded: false, reason: 'already-recorded' }
+    if (job.status !== 'completed' && job.status !== 'failed') return { recorded: false, reason: 'not-wakeable' }
+    job.notifiedAt = notifiedAt
+    state.revision += 1
+    state.updatedAt = now
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    return { recorded: true }
   })
   return outcome
 }

@@ -374,7 +374,7 @@ test('async:true returns the accepted handle promptly, runs the real merge in ba
     assert.equal(job.result.data.mergedCommit, git(fix.repo, ['rev-parse', 'HEAD']))
     assert.deepEqual(job.result.data.parents, job.result.data.parents.slice(0, 2))
     assert.ok(Buffer.byteLength(JSON.stringify(job.result), 'utf8') <= 8192)
-    assert.equal(job.notifiedAt, null, 'M297 does not wake the owner')
+    assert.equal(job.notifiedAt, null, 'this fake Host has no agents service: #262 wake is skipped without an attempt marker')
     assert.equal(job.noticeId, 'msg-1')
     assert.equal(job.result.data.mergedCommit, state.missions[0].mergedCommit)
     assert.equal(state.missions[0].status, 'merged')

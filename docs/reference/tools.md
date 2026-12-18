@@ -1022,7 +1022,9 @@ bytes and the background work cannot drift:
   durably landed, the job settles `completed` with the real bounded result
   (including the completed mission projection, commit count and unread count)
   and a `completed` notice even if the abort arrived during or immediately
-  after that write; a landed completion is never reported as cancelled. A
+  after that write; a landed completion is never reported as cancelled, and
+  that real `completed` outcome wakes its captured live owner exactly as any
+  other completed job below. A
   refusal or other post-acceptance failure settles `failed` with its underlying
   catalogued code (`invalid-argument`, `tests-failed`, `git-failed`,
   `stale-base`, …) and message; no completion write is attempted for a refused
@@ -1118,10 +1120,9 @@ a sync call with no active holder behaves exactly as before.
 `running` can enter one terminal status, the bounded `result` or `error` is
 written, and one message from the synthetic sender `tower-jobs` is appended to
 the captured submitting owner (`tower` for the root session, or the roster
-address) through the existing message store. Its id is stored as `noticeId`;
-`notifiedAt` stays `null` in this increment because no wake is sent yet (#262
-adds delivery, one attempt on `completed`/`failed`). A late or duplicate
-settlement cannot overwrite a terminal row or append a second notice, and a
+address) through the existing message store. Its id is stored as `noticeId`; the
+terminal transaction itself never wakes anyone and leaves `notifiedAt` `null`.
+A late or duplicate settlement cannot overwrite a terminal row or append a second notice, and a
 notice-store failure leaves the terminal row persisted with `noticeId:null`.
 The notice is the durable signal visible to `tower_inbox`; it reuses the
 existing inbox counts and acknowledgement rules, and an unread notice still
@@ -1133,6 +1134,99 @@ catalogued error) settles `failed` with `result:null`, the underlying code in
 `cancelled` with `error.code:"cancelled"`; `unknown` is only the reconciled
 crash state. Result summaries never claim `ok:true` unless the underlying
 work actually passed, and every result/error stays bounded at 8 KiB.
+
+**Owner wake (#262, ADR 0013).** After that terminal transaction commits the row
+and its durable `tower-jobs` notice *and* the Tower state lock has been released,
+the one background runner that performed a first-wins settlement makes one
+best-effort wake handoff for an actual terminal `completed` or `failed` outcome
+only. It never wakes for `cancelled` (including a turn-interrupt cancellation
+before a boundary), `unknown`, crash/reload reconciliation, a duplicate or late
+settlement (`settled:false`), teardown, or a runtime already disposed while the
+settlement was in flight. A settled `completed` caused by a turn abort that
+arrived only after the final completion/receipt write landed is still the real
+`completed` outcome and wakes normally. A notice-store failure (`noticeId:null`)
+skips the wake because there is no durable notice to name; no synthetic notice
+id is invented.
+
+- **Only the captured submitting owner.** Acceptance records
+  `agentId = String(exec.agent.id)` (the Host Agent/Session id) and the roster
+  address `agentName` (`tower` for the root, the worker/reviewer roster name for
+  a child). Settlement resolves that same id again; there is no broadcast, no
+  cross-agent nudge, no substitution of the root for a missing child and no
+  forged sender. The wake text's source kind is `tower-jobs`, not `tower_send`.
+- **Exact Host seam (installed Host 0.3.0-rc.3, M296).** ADR 0013's earlier
+  `subagents.sendMessage` sketch is superseded: it needs another live tree-member
+  sender and refuses to wake `tower`. The composed Host service is
+  `ctx.get('agents')` (`AgentRegistry.get(ownerId)`), the same seam shipped
+  `dsh-tool-jobs` uses. Tower does not add `agents` to its plugin `inject` list;
+  absence must degrade composition rather than be fatal. `host/job-wake.js`
+  looks it up lazily at settlement with optional `ctx.get('agents')?.get(ownerId)`.
+  If the context/service/registry/owner is absent or the owner is no longer
+  live, the result is `{attempted:false, delivery:"skipped", reason}` and the
+  durable inbox notice is the only delivery. For a child worker/reviewer, a
+  naturally settled subagent is disposed while idle and removed from the
+  registry; only a still-live child is woken, otherwise it gets no wake and no
+  root proxy. The root `tower` session stays registered while idle, which is the
+  intended flagship target.
+- **Synchronous idle/busy branch.** When `owner` is live:
+  `owner.status === "idle"` calls `owner.followup(message)` and returns
+  `{attempted:true, delivery:"followup"}`: the Host starts/queues a new turn for
+  the woken owner (its `maintenance` phase reports `idle`, so the wake latches
+  until maintenance finishes). Any other status calls `owner.inject(message)`
+  and returns `{attempted:true, delivery:"inject"}`: a next-step message in the
+  current turn with no new turn. The status read and call are one synchronous
+  section; settlement never awaits `whenIdle()`, a model response or a timer,
+  and has no retry queue or retry counter. The wake call is made outside every
+  Tower state lock so a woken owner can immediately re-enter Tower tools and the
+  state lock. A throw while reading status or invoking `followup`/`inject` is
+  caught as `{attempted:true, delivery:"skipped", reason:"wake-threw"}` and
+  logged in the runtime's in-memory bounded diagnostics; it never rejects into
+  the background task.
+- **Message shape.** The pure builder in `host/job-wake.js` imports no Host
+  package and returns a fresh plain, deeply frozen UserMessage:
+  `{id: randomUUID(), role:"user", content:[{type:"text", text}], source:{kind:"tower-jobs", form:"notice", summary}}`.
+  Every attempted wake gets a unique id. The text names only the job id, kind,
+  `completed`/`failed` status, mission id and inbox notice id
+  (`Tower job notice: job-1 (merge) settled completed for mission M1; inbox notice msg-1.`);
+  it carries no instructions, prompt, result summary or error body. The
+  `notice` summary names the same job/status/kind/mission/notice facts and is
+  capped at 120 characters. A message can only be built for `completed` or
+  `failed`.
+- **`notifiedAt` is the attempt marker, not a success claim.** The terminal
+  transaction leaves it `null`. Only when `wakeJobOwner` actually invoked
+  `followup` or `inject` (`attempted:true`, including a throw from that call)
+  does the runtime make one short best-effort second state-lock transaction,
+  `markJobNotified`, setting `notifiedAt` to the attempt timestamp on that same
+  `completed`/`failed` row in the same plugin boot. It changes only
+  `notifiedAt` (plus the ordinary `revision`/`updatedAt`): status, result,
+  error, `noticeId`, messages and `jobSeq` are untouched, so no second notice
+  is appended and first timestamp wins. A skipped lookup
+  (`agents-unavailable`, `owner-not-live`, lookup throw) is not a delivery
+  attempt and leaves `notifiedAt:null`; cancelled, unknown, reconciled and
+  teardown rows always leave it `null`. `notifiedAt` proves only that Tower made
+  the attempt, not that a new turn started, the message was admitted or a model
+  answered. If the marker write itself fails, the runtime logs a bounded
+  diagnostic and does not retry the wake or the write; the terminal row and
+  durable notice remain authoritative and the error is never a job failure.
+- **Limits.** Only an owner still live in `ctx.get('agents')` can be woken.
+  There is no cold-session resume, no `session_send_message`, no
+  `whenIdle()` await and no root proxy for an absent child; after a DSH quit,
+  HMR reload, closed session or natural child disposal the durable inbox notice
+  waits for the next turn. A runtime disposed while its final settlement write
+  is in flight suppresses the stale wake: the already-committed terminal row
+  and notice still stand with `notifiedAt:null`, while a settlement suppressed
+  before commit stays `running` for the next instance to reconcile `unknown`.
+  No config key, injected Host dependency, event name, root field or job read
+  surface is added; the wake is one fixed behavior for `completed`/`failed`.
+- **Live status of this increment.** The installed Host sources were surveyed
+  statically (M296) and this wiring is covered by fake-Host unit tests plus real
+  async-tool integration tests in `tests/job-wake.test.mjs` and
+  `tests/job-wake-integration.test.mjs`. Those are static/emulator evidence, not
+  a live observation inside the installed desktop process. The release lead
+  owns the required installed-Host live root-wake probe and go/no-go; the
+  [operations runbook](../operations/runbook.md) records the protocol and its
+  acceptance criteria. Do not read this section as a live-verified claim until
+  that probe is recorded.
 
 **Crash reconciliation.** A `running` row is trusted only when its `host.pid`
 is alive and its `host.boot` equals the current plugin instance's boot id. The
@@ -1168,8 +1262,8 @@ The first authorized mutation in a plugin instance rewrites untrusted running
 rows of that repository to `unknown` once, under the state lock, using a
 non-memoized Tower (`stateMemo:false`, fresh parse; a memoized read snapshot is
 never passed in or replaced by a fresh instance). That writes the terminal
-rows, appends one `tower-jobs` notice per row and no wake, and caches the no-op
-for later mutations of this boot. A new DSH process or an in-process HMR
+rows, appends one `tower-jobs` notice per row with no wake attempt and
+`notifiedAt:null`, and caches the no-op for later mutations of this boot. A new DSH process or an in-process HMR
 reload (same pid, different boot) reconciles at its first authorized mutation
 the same way; until then reads truthfully show the raw persisted `running`
 rows. Concurrent authorized mutations serialize on the lock; a second reconcile
