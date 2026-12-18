@@ -120,8 +120,9 @@
   调用以 `cancelled` 拒绝；HMR/卸载撤回 Cordis 提供并释放服务，没有 `ctx.provide` 的 Host 静默跳过，
   只有既有冲突提供才告警跳过，均不影响插件应用与 Tower 工具。类型声明见 `types/index.d.ts` 的
   `TowerUi*`。证据为经真实投影域与假 Gateway/Host 驱动的离线测试
-  （`tests/tower-ui-projection.test.mjs`、`tests/tower-ui-service.test.mjs`）；本次发布没有在真实
-  已安装 Web 外壳中实测该 Gateway 通道或面板显示。 (#269)
+  （`tests/tower-ui-projection.test.mjs`、`tests/tower-ui-service.test.mjs`）。发布负责人另外在真实
+  已安装的 Desktop DSH `0.3.0-rc.4` 上以 HMR 加载合并候选 `8bcbf3e` 后，在 Web 外壳的原生会话
+  面板中打开了 Tower 区段并展开 M307 详情，确认只读 Gateway 通道驱动了区段显示（见 COMPATIBILITY）。(#269)
 - **原生会话面板内的 Tower 区段与独立 UI bundle 0.3.0（#269，ADR 0022，M307）**：可选且私有的独立
   Client bundle `dsh-tower-ui` 由 **0.2.2** 升至 **0.3.0**，在原生 0.3.0 会话面板卡片**内部**新增
   Tower 区段，而不是替换、克隆或 fork 原生卡片。它只向 `conversation.session.panel.section`
@@ -155,8 +156,9 @@
   数据守卫（133–260 键对、值 ≤240 字符、无可执行结构）与独立 bundle 均不变；#276（合并进主 bundle）
   仍搁置且未启用。没有新增配置键或功能开关，区段由该会话的 Tower 模式开启决定。证据为经伪造模块
   加载器、有状态假 hooks、假计时器、假原语与录制连接驱动的离线渲染测试（`tests/ui-bundle.test.mjs`
-  新增用例及预算负向变异证明）；本次发布没有从该 worktree 启动已安装 Web 外壳，实机 token/几何
-  对齐、真实 RPC 信封与视觉验收留给发布负责人的已安装宿主检查。 (#269)
+  新增用例及预算负向变异证明）。发布负责人另外从合并候选 `8bcbf3e` 打包安装并在已安装的 Desktop
+  DSH `0.3.0-rc.4` 真实 Web 外壳中检查了原生面板区段显示与 mission 展开（见 COMPATIBILITY）；
+  像素级几何验收、折叠/键盘、分页与任务详情的实机交互仍未逐项演练。(#269)
 
 ### 变更
 

@@ -286,9 +286,11 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     bundle) remains shelved and is not enabled. Restart DSH or reinstall the plugin and refresh
     the page to load the updated bundle. Measured evidence in this release is offline
     fake-loader/fake-hooks/fake-timer tests (`tests/ui-bundle.test.mjs` plus budget negative
-    proofs); the installed web shell was not launched, so live visual token/geometry parity and the
-    real Gateway RPC envelope remain for the release lead's installed-host check and are not
-    claimed here.
+    proofs). Separately, the release lead packed the merge candidate `8bcbf3e`, loaded it into the
+    installed Desktop DSH `0.3.0-rc.4`, and in the real Web shell observed the native session
+    panel's Tower section (`90/101`) and expanded the M307 mission row to its localized detail
+    and 12 completed tasks. Collapse/keyboard, task-detail expansion, paging and pixel-level
+    geometry/visual acceptance were not exercised live.
 - **2.12.0 → 2.13.0 — minor release, no migration required**: the state schema stays v5 and no
   existing state field changes. The durable-job ledger adds only the optional root keys `jobs` and
   `jobSeq`; a legacy state document without them stays valid and loads as-is, so no state edit or

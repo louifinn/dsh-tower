@@ -317,9 +317,11 @@ against the owner-approved 3,300 ceiling of ADR 0011's 2026-12-18 amendment; the
 per-file cap (locale catalogue included), the 1,782-line floor and the locale data guards remain
 unchanged, and no config key or flag gates the section (Tower mode on for the session does).
 `#276` remains shelved and is not enabled. The UI, projection and section are covered by offline
-fake-loader/fake-hooks/fake-timer/fake-Gateway tests; the installed web shell was not launched for
-this evidence, so live visual token/geometry parity and the real Gateway RPC envelope remain for
-the release lead's installed-host check and are not claimed here.
+fake-loader/fake-hooks/fake-timer/fake-Gateway tests. Separately, the release lead packed the
+merge candidate `8bcbf3e`, loaded it into the installed Desktop DSH `0.3.0-rc.4` through HMR, and
+in the real Web shell observed the native session panel's Tower section and expanded M307's row to
+its localized detail and 12 completed tasks; collapse/keyboard, task-detail expansion, paging and
+pixel-level visual acceptance were not exercised live.
 
 The contract surface moved as follows: registered tools stay at 23 (18 mounted by default),
 config stays at 67 keys in 19 sections, visible components stay at 13, process-local events stay

@@ -161,11 +161,16 @@ implementation depends on.
   `.js` ≤400 lines (`client.section.js` 377, `client.locales.js` 258 with 211
   key pairs). Bundle version 0.2.2 → 0.3.0. See ADR 0011's 2026-12-18 amendment
   and the bundle README for the measured table and verification list.
-- **Not verified live.** Offline tests drive the real registered components
-  through a fake module loader, stateful React hooks, fake timers, fake
-  primitives and a recording connection. The installed web shell was not
-  launched from this worktree; visual token/geometry parity in the live native
-  panel remains for the lead's installed-host check.
+- **Offline verification, with a lead live check on 2026-12-19.** Offline tests
+  drive the real registered components through a fake module loader, stateful
+  React hooks, fake timers, fake primitives and a recording connection. The
+  release lead then packed the merge candidate `8bcbf3e` (M307 merged), loaded
+  it into the installed Desktop DSH `0.3.0-rc.4` through HMR, and opened the
+  native session panel in the real Web shell: the Tower section rendered its
+  header and mission rows, and expanding M307 showed localized status/owner,
+  tasks, scope, blockers, update time and the task list. Collapse/keyboard,
+  task-detail expansion, paging and pixel-level geometry/visual acceptance
+  were not exercised live.
 
 ## Consequences
 
