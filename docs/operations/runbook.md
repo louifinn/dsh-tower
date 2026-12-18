@@ -201,10 +201,15 @@ live turn is safe.
   `merge-failed` or `hook-failed` diagnosis.
 - **A cancelled lock wait.** The lock was never taken, so no `state-locked` recovery is needed.
   Check `tower_inspect({view:"doctor"})` only if a `kept` rollback is reported.
-- **A cancelled discovery or verify.** No test receipt was recorded; a partially written
-  diagnostics directory is harmless and the next run rewrites it. One discovery run shares
-  `tests.timeoutMs` across its commands: commands that were never started say the run budget was
-  spent, and raising the key gives the whole run more time, not just each command.
+- **A cancelled discovery or verify.** Cancellation prevents new commands and new receipt or
+  red-proof writes from starting; a cancelled job itself never claims a passing outcome. A
+  receipt or red proof already durably committed — including a write that was in flight and
+  landed while the abort raced it — stays in `mission.testRuns`/`mission.redProofs` as real
+  evidence and is not rolled back; check those ledgers and the job's cancelled error before
+  re-running. A partially written diagnostics directory is harmless and the next run rewrites
+  it. One discovery run shares `tests.timeoutMs` across its commands: commands that were never
+  started say the run budget was spent, and raising the key gives the whole run more time, not
+  just each command.
 
 Separately, each tool declares an outer `ToolDefinition.timeoutMs` above the internal budget it
 wraps (#246). Because the declaration is fixed at registration while the repo config and the

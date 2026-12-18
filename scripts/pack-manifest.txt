@@ -246,6 +246,7 @@ host/exposure.js
 host/hmr.js
 host/inspect-budget.js
 host/job-runtime.js
+host/mission-discovery.js
 host/mode-command.js
 host/mode-state.js
 host/modeState.js
@@ -258,6 +259,7 @@ host/preset-worker.js
 host/presets.js
 host/ralph-release.js
 host/ralph-stance.js
+host/repo-code-operations.js
 host/session-tools.js
 host/tasks-command.js
 host/tool-cancel-record.js
