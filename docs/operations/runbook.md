@@ -474,8 +474,13 @@ shows the bounded `checkpoints` list (`ckpt-M1-<seq>`, tip, task snapshot, note,
    silently falls back.
 3. **Retry safely; never reuse tokens.** If the first call succeeded, retrying the same
    `attemptId` is refused deterministically (`duplicate-attempt-token`, naming the existing
-   attempt) and never sends or activates twice. Calls refused before the first attempt write
-   (validation and pre-write environment/stop refusals) consume no token. If `sendMessage` was
+   attempt) and never sends or activates twice. Consumed tokens are mirrored into the durable
+   `state.attemptTokens` index, which is never pruned with the 500-record ordinary attempt
+   ledger, so an old token stays refused even after its owning attempt row is pruned. Calls
+   refused before the first attempt write (validation and pre-write environment/stop refusals)
+   consume no token; a prepared-but-late checkpoint capture never rewinds a newer `lastTip`.
+   A `retired` row is superseded and refused by worker context: use the mission's current owner
+   worker row or `context:"fresh"`. If `sendMessage` was
    not delivered, the row is left `failed` (not active), the new attempt is closed with the
    classified cause and a `resumable`/`remedy` hint, and recovery is again one explicit call
    with a **new** token — for example `environment:"recreate"` to use the recorded checkpoint.

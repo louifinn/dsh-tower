@@ -3,6 +3,7 @@
 // stays inside the 800-line architecture ceiling; pure domain code only.
 import {
   ATTEMPT_ENVIRONMENTS,
+  ATTEMPT_STATES,
   ATTEMPT_TOKEN_MAX,
   ATTEMPT_TOKEN_RE,
   CHECKPOINT_SOURCES,
@@ -62,6 +63,58 @@ export function attemptProvenanceProblem(attempts, where = '') {
       typeof attempt.priorResumable !== 'boolean'
     ) {
       return `attempt ${id} has invalid priorResumable${where}`
+    }
+  }
+  return null
+}
+
+/**
+ * #264 Phase 1 / F304-1: validate the durable consumed-token index that keeps
+ * a spent `tower_spawn.attemptId` refused after its owning attempt row is
+ * pruned from the 500-record ledger. Tokens and attempt ids are unique; each
+ * row keeps the minimal ownership snapshot plus optional agentId/state.
+ * @param {unknown} rows
+ * @param {string} where
+ * @returns {string | null}
+ */
+export function attemptTokenIndexProblem(rows, where = '') {
+  if (!Array.isArray(rows)) return `tower state attemptTokens is not an array${where}`
+  const tokens = new Set()
+  const attemptIds = new Set()
+  for (const row of rows) {
+    if (!isPlainObject(row)) return `invalid attempt token index entry${where}`
+    if (
+      typeof row.requestId !== 'string' ||
+      row.requestId.length === 0 ||
+      row.requestId.length > ATTEMPT_TOKEN_MAX ||
+      !ATTEMPT_TOKEN_RE.test(row.requestId)
+    ) {
+      return `invalid attempt token index requestId${where}`
+    }
+    if (tokens.has(row.requestId)) return `duplicate consumed attempt token ${row.requestId}${where}`
+    tokens.add(row.requestId)
+    if (typeof row.attemptId !== 'string' || row.attemptId.length === 0) {
+      return `attempt token index ${row.requestId} has no attemptId${where}`
+    }
+    if (attemptIds.has(row.attemptId)) return `duplicate attempt token index attemptId ${row.attemptId}${where}`
+    attemptIds.add(row.attemptId)
+    for (const field of ['missionId', 'rosterName']) {
+      if (typeof row[field] !== 'string' || row[field].length === 0) {
+        return `attempt token index ${row.requestId} has invalid ${field}${where}`
+      }
+    }
+    if (row.environment !== undefined && row.environment !== null) {
+      if (typeof row.environment !== 'string' || !ATTEMPT_ENVIRONMENTS.includes(row.environment)) {
+        return `attempt token index ${row.requestId} has unknown environment${where}`
+      }
+    }
+    for (const field of ['context', 'agentId']) {
+      if (row[field] !== undefined && row[field] !== null && typeof row[field] !== 'string') {
+        return `attempt token index ${row.requestId} has invalid ${field}${where}`
+      }
+    }
+    if (row.state !== undefined && row.state !== null && !ATTEMPT_STATES.includes(row.state)) {
+      return `attempt token index ${row.requestId} has unknown state ${String(row.state)}${where}`
     }
   }
   return null

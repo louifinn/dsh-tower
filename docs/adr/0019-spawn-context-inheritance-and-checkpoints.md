@@ -151,15 +151,28 @@ cloning:
   with text clipped to 160 chars; note ≤500 chars). Explicit capture is the
   tower-only single-mission `tower_mission({id, checkpoint:{note?}})` action;
   `task_done` captures automatically when a retrievable branch tip exists and
-  records an honest skip activity line otherwise. `attempt.startTip` /
+  records an honest skip activity line otherwise. Checkpoint provenance and `lastTip`
+  advancement always target the mission's current worker roster attempt
+  (`mission.owner` matching a worker row, else newest non-retired worker row),
+  never a reviewer attempt; the `lastTip` advance is a compare-and-swap under the
+  state lock against the recorded tip the lock-free ancestry proof saw, so a
+  stale capture is recorded without rewinding a newer tip, and valid-candidate
+  selection prefers the most advanced ancestor tip. `attempt.startTip` /
   `lastTip` and the additive attempt/roster provenance fields make the recorded
   tip real; `tower_inspect` shows bounded checkpoints and provenance in mission
   detail and agent views without growing the dashboard.
 - `tower_spawn.attemptId` (1–120 safe characters) is persisted as
-  `AttemptRecord.requestId`; the first durable attempt write consumes it under
-  the state lock and later retries are deterministically refused
-  (`duplicate-attempt-token`, naming the existing attempt) before any second
-  activation/send. Refusals before that first write consume nothing.
+  `AttemptRecord.requestId` and mirrored into the additive durable
+  `state.attemptTokens` index ({requestId, attemptId, missionId, rosterName,
+  environment, context, agentId, state}); the first durable attempt write
+  consumes it under the state lock and later retries are deterministically
+  refused (`duplicate-attempt-token`, naming the existing attempt) before any
+  second activation/send. The ordinary attempt ledger remains capped at 500
+  ended records, but `attemptTokens` is intentionally never pruned, so a
+  consumed token stays refused even after its owning attempt row leaves the
+  ledger. Refusals before that first write consume nothing.
+- Worker context refuses retired/superseded roster rows (use the mission's
+  current owner worker row or fresh), while `retired` remains terminal history.
 - Phase 1 does not change schema version 5, add a config key/component/tool
   row, or implement native `context:"tower"` summary injection; that remains
   Phase 2.

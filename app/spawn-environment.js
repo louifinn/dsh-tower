@@ -3,7 +3,7 @@
 // stay under the 800-line architecture ceiling.
 import path from 'node:path'
 import { TowerToolError } from '../domain/errors.js'
-import { ROSTER_INACTIVE_STATES } from '../domain/vocabulary.js'
+import { ROSTER_INACTIVE_STATES, ROSTER_STATE } from '../domain/vocabulary.js'
 import { isWorkerRole } from '../domain/roles.js'
 import { isFullSha } from '../domain/missions/checkpoints.js'
 import { worktreeBranch, worktreePath } from '../domain/integration/provision.js'
@@ -86,6 +86,20 @@ export function resolveWorkerContextTarget({ roster, missionId, request }) {
         resumable: false,
         remedy,
         details: { context: request.contextLabel, role: String(row.role) },
+      },
+    )
+  }
+  if (row.state === ROSTER_STATE.retired) {
+    // A retired row was superseded by a newer worker row; warming its old child
+    // could reactivate a stale agent on a checkout the current owner may reuse.
+    const remedy = `"${targetName}" is retired and superseded; name the mission's current owner worker row from tower_inspect view:"roster", or start a fresh worker with context:"fresh"; no worker was started`
+    throw contextRefusal(
+      `roster row "${targetName}" is retired (superseded by a newer worker row); worker context never wakes or reuses a retired child`,
+      {
+        reason: 'worker-context-target-retired',
+        resumable: true,
+        remedy,
+        details: { state: row.state, context: request.contextLabel },
       },
     )
   }

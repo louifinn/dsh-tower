@@ -8,9 +8,9 @@ import { TowerToolError } from '../domain/errors.js'
 import { shapeFor } from '../domain/shapes/index.js'
 import { fullMission } from '../domain/summary.js'
 import { validateState } from '../domain/state.js'
-import { ATTEMPT_STATE, CHECKPOINT_SOURCES } from '../domain/vocabulary.js'
+import { ATTEMPT_STATE, CHECKPOINT_SOURCES, ROSTER_STATE } from '../domain/vocabulary.js'
 import { normalizeActor } from '../domain/missions/lifecycle.js'
-import { isTowerRole } from '../domain/roles.js'
+import { isTowerRole, isWorkerRole } from '../domain/roles.js'
 import {
   CHECKPOINT_NOTE_MAX,
   appendCheckpointEntry,
@@ -24,17 +24,54 @@ function fail(message, code = 'invalid-argument', options = undefined) {
 }
 
 /**
- * The newest attempt record for one mission, or null.
+ * The mission's worker attempt whose provenance owns checkpoints and whose
+ * `lastTip` records captured worker tips. Reviewer attempts (and any other
+ * non-worker role) are never chosen, even when they are the newest started
+ * attempt on the mission. Selection uses the mission's current worker roster
+ * owner (`mission.owner` matching a worker row); without an owner match it
+ * falls back to the newest non-retired worker roster row. A mission with no
+ * worker roster row (or no attempt for that row yet) returns null, so
+ * checkpoints carry no attempt provenance/lastTip advancement.
  * @param {any} state
- * @param {string} missionId
+ * @param {any} mission
  * @returns {any | null}
  */
-export function latestAttemptForMission(state, missionId) {
-  const attempts = (Array.isArray(state?.attempts) ? state.attempts : []).filter((attempt) => attempt?.missionId === missionId)
-  if (attempts.length === 0) return null
-  return attempts.reduce((latest, attempt) =>
-    Number(attempt.startedAt ?? 0) >= Number(latest.startedAt ?? 0) ? attempt : latest,
+export function workerAttemptForMission(state, mission) {
+  const missionId = mission?.id
+  const workers = (Array.isArray(state?.roster) ? state.roster : []).filter(
+    (row) => row && row.missionId === missionId && isWorkerRole(row.role),
   )
+  if (workers.length === 0) return null
+  const owner = typeof mission?.owner === 'string' && mission.owner.length > 0 ? mission.owner : null
+  let row = owner ? workers.find((entry) => entry.name === owner) ?? null : null
+  if (!row) {
+    row = [...workers].sort((left, right) => {
+      const leftRetired = left.state === ROSTER_STATE.retired ? 1 : 0
+      const rightRetired = right.state === ROSTER_STATE.retired ? 1 : 0
+      if (leftRetired !== rightRetired) return leftRetired - rightRetired
+      const spawned = (Number(right.spawnedAt) || 0) - (Number(left.spawnedAt) || 0)
+      if (spawned !== 0) return spawned
+      return (Number(right.generation) || 0) - (Number(left.generation) || 0)
+    })[0]
+  }
+  return latestAttemptForRoster(state, missionId, row.name, row.agentId ?? null)
+}
+
+/**
+ * The newest attempt for the mission's current worker roster row (never a
+ * reviewer attempt). Accepts a mission object or mission id; the id form looks
+ * the mission up in `state.missions`.
+ * @param {any} state
+ * @param {any} missionOrId
+ * @returns {any | null}
+ */
+export function latestAttemptForMission(state, missionOrId) {
+  const mission =
+    typeof missionOrId === 'string'
+      ? (Array.isArray(state?.missions) ? state.missions : []).find((entry) => entry?.id === missionOrId)
+      : missionOrId
+  if (!mission) return null
+  return workerAttemptForMission(state, mission)
 }
 
 /**
@@ -141,6 +178,8 @@ export async function selectValidCheckpoint(tower, { mission, recordedTip }) {
   if (!recordedExists) return { checkpoint: null, recordedTip: null, skipped }
   const checkpoints = Array.isArray(mission?.checkpoints) ? [...mission.checkpoints] : []
   checkpoints.sort((left, right) => Number(right.seq ?? 0) - Number(left.seq ?? 0))
+  /** @type {any[]} */
+  const valid = []
   for (const entry of checkpoints) {
     const id = String(entry?.id ?? 'unknown')
     if (!isFullSha(entry?.tip)) {
@@ -162,18 +201,34 @@ export async function selectValidCheckpoint(tower, { mission, recordedTip }) {
       skipped.push({ id, reason: `tip ${entry.tip.slice(0, 12)} is not an ancestor of recorded attempt tip ${recorded.slice(0, 12)}` })
       continue
     }
-    return { checkpoint: entry, recordedTip: recorded, skipped }
+    // A checkpoint captured exactly at the recorded tip is unambiguously the
+    // most advanced candidate.
+    if (entry.tip === recorded) return { checkpoint: entry, recordedTip: recorded, skipped }
+    valid.push(entry)
   }
-  return { checkpoint: null, recordedTip: recorded, skipped }
+  if (valid.length === 0) return { checkpoint: null, recordedTip: recorded, skipped }
+  // Normally the highest-seq valid entry is the most advanced tip. A late
+  // committed older preparation (F304-3) can sit at a higher seq behind a newer
+  // recorded tip, so prefer a valid candidate whose tip descends from the
+  // current best. Deterministic seq order breaks branches/tie cases.
+  let best = valid[0]
+  for (let index = 1; index < valid.length; index += 1) {
+    const candidate = valid[index]
+    if (candidate.tip === best.tip) continue
+    if (await safeIsAncestor(tower, best.tip, candidate.tip)) best = candidate
+  }
+  return { checkpoint: best, recordedTip: recorded, skipped }
 }
 
 /**
- * Resolve one explicit/automatic capture's tip and decide whether the latest
- * attempt's `lastTip` may advance to it (only when the new tip descends from the
- * attempt's previously recorded tip). Lock-free.
+ * Resolve one explicit/automatic capture's tip and decide whether the current
+ * worker attempt's `lastTip` may advance to it (only when the new tip descends
+ * from the attempt's previously recorded tip). Lock-free: the returned
+ * `expectedTip` is the recorded tip the ancestry proof saw, so the locked write
+ * can compare-and-swap instead of overwriting a newer concurrent advance.
  * @param {any} tower
  * @param {string} missionId
- * @returns {Promise<{ missionId: string, tip?: string, advanceAttemptId?: string | null, skipReason?: string }>}
+ * @returns {Promise<{ missionId: string, tip?: string, advanceAttemptId?: string | null, expectedTip?: string | null, skipReason?: string }>}
  */
 async function prepareCheckpointTip(tower, missionId) {
   try {
@@ -186,15 +241,17 @@ async function prepareCheckpointTip(tower, missionId) {
     }
     const resolved = await resolveMissionTip(tower, mission)
     if (!resolved.ok) return { missionId, skipReason: resolved.reason }
-    const latest = latestAttemptForMission(state, missionId)
+    const target = workerAttemptForMission(state, mission)
     let advanceAttemptId = null
-    if (latest) {
-      const previous = recordedAttemptTip(latest)
+    let expectedTip = null
+    if (target) {
+      const previous = recordedAttemptTip(target)
+      expectedTip = previous
       if (previous === null || previous === resolved.tip || (await safeIsAncestor(tower, previous, resolved.tip))) {
-        advanceAttemptId = latest.attemptId
+        advanceAttemptId = target.attemptId
       }
     }
-    return { missionId, tip: resolved.tip, advanceAttemptId }
+    return { missionId, tip: resolved.tip, advanceAttemptId, expectedTip }
   } catch (error) {
     return { missionId, skipReason: String(error?.message ?? error).slice(0, 240) }
   }
@@ -215,7 +272,7 @@ export async function prepareAutoCheckpoint(tower, missionId) {
  * validate/write; the caller owns revision bump and `writeState`.
  * @param {any} state
  * @param {any} mission
- * @param {{ tip?: string, advanceAttemptId?: string | null, skipReason?: string }} prepared
+ * @param {{ tip?: string, advanceAttemptId?: string | null, expectedTip?: string | null, skipReason?: string }} prepared
  * @param {{ note?: unknown, source?: string, at?: number }} [options]
  * @returns {{ entry: any | null, skippedReason: string | null }}
  */
@@ -224,7 +281,9 @@ export function appendCheckpointToState(state, mission, prepared, options = {}) 
     return { entry: null, skippedReason: prepared?.skipReason ?? 'no valid branch/commit tip is available' }
   }
   const at = Number.isFinite(options.at) ? Number(options.at) : Date.now()
-  const latest = latestAttemptForMission(state, mission.id)
+  // Provenance and lastTip advancement always target the mission's current
+  // worker attempt (F304-2), never a reviewer attempt.
+  const target = workerAttemptForMission(state, mission)
   const source = typeof options.source === 'string' && CHECKPOINT_SOURCES.includes(options.source) ? options.source : 'explicit'
   const entry = appendCheckpointEntry(mission, {
     tip: prepared.tip,
@@ -232,11 +291,21 @@ export function appendCheckpointToState(state, mission, prepared, options = {}) 
     tasks: mission.tasks,
     note: options.note,
     source,
-    attemptId: latest?.attemptId ?? null,
-    rosterName: latest?.rosterName ?? null,
+    attemptId: target?.attemptId ?? null,
+    rosterName: target?.rosterName ?? null,
   })
-  if (latest && prepared.advanceAttemptId && latest.attemptId === prepared.advanceAttemptId) {
-    latest.lastTip = entry.tip
+  // F304-3: compare-and-swap inside the state lock. The ancestry proof ran
+  // lock-free against `expectedTip`; advance only while the same worker attempt
+  // and its current recorded tip still match it, so an older prepared capture
+  // can never rewind a newer lastTip. A mismatched late capture is still
+  // appended as a checkpoint above; only the tip pointer is left untouched.
+  if (
+    target &&
+    prepared.advanceAttemptId &&
+    target.attemptId === prepared.advanceAttemptId &&
+    recordedAttemptTip(target) === (prepared.expectedTip ?? null)
+  ) {
+    target.lastTip = entry.tip
   }
   return { entry, skippedReason: null }
 }

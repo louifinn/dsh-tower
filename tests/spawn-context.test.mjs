@@ -24,8 +24,11 @@ const {
   CHECKPOINT_TASK_TEXT_MAX,
   appendCheckpointEntry,
   checkpointListProblem,
+  recordedAttemptTip,
   utf8Bytes,
 } = await import('../domain/missions/checkpoints.js')
+const { ATTEMPT_HISTORY_LIMIT } = await import('../app/attempts.js')
+const { validateState } = await import('../domain/state.js')
 
 after(() => removeTemp(home))
 
@@ -1003,6 +1006,265 @@ test('worker context refuses a running row or unverified stop state without waki
     assert.equal(finalState.attempts.length, 1)
     assert.equal(subagents.sendCalls.length, 0)
     assert.equal(subagents.activations.length, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+
+test('F304-1: a consumed attemptId survives ordinary attempt-ledger pruning and still refuses duplicates', async () => {
+  const { root, repo } = seedRepo('dsh-tower-ctx-token-prune-')
+  try {
+    const subagents = fakeSubagents(['child-1', 'child-2', 'child-3'])
+    const harness = makeHarness(subagents)
+    const { tower } = await initAndPlan(repo, [{ title: 'Token durability', scope: ['README.md'], tasks: ['one'] }])
+    const first = await spawn(harness, { repoRoot: repo, missionId: 'M1', attemptId: 'durable-token-1' })
+    assert.equal(first.requestId, 'durable-token-1')
+    await waitForRowSettled(tower, 'worker-m1')
+    let state = await tower.load()
+    const tokenAttempt = state.attempts.find((attempt) => attempt.requestId === 'durable-token-1')
+    assert.ok(tokenAttempt, 'the token attempt exists before overflow')
+    assert.equal(state.attempts.length, 1)
+    // Fill the ordinary ledger past its 500-record cap so the oldest records are pruned on the next beginAttempt.
+    const base = Date.now() + 10_000
+    for (let i = 0; i < ATTEMPT_HISTORY_LIMIT; i += 1) {
+      state.attempts.push({
+        attemptId: 'attempt-dummy-' + i,
+        missionId: 'M1',
+        rosterName: 'dummy-worker',
+        agentId: null,
+        startedAt: base + i * 2,
+        endedAt: base + i * 2 + 1,
+        at: base + i * 2 + 1,
+        state: 'ended',
+        cause: 'report',
+        code: null,
+        signal: null,
+        message: null,
+        lastEvent: 'spawn outcome: inactive',
+        checkpointId: null,
+        resumable: false,
+        remedy: 'review the report',
+        partialOutputRef: null,
+      })
+    }
+    fs.writeFileSync(tower.paths.state, JSON.stringify(state, null, 2))
+    assert.ok(state.attempts.length > ATTEMPT_HISTORY_LIMIT)
+    // A new token-bearing attempt triggers pruneAttempts: the original token attempt leaves state.attempts.
+    await spawn(harness, { repoRoot: repo, missionId: 'M1', attemptId: 'filler-token-2' })
+    await waitForRowSettled(tower, 'worker-m1-2')
+    const afterFill = await tower.load()
+    assert.equal(afterFill.attempts.some((attempt) => attempt.requestId === 'durable-token-1'), false, 'owning attempt was pruned from the ordinary ledger')
+    assert.equal(afterFill.attempts.length, ATTEMPT_HISTORY_LIMIT, 'ordinary attempt ledger cap is still honored')
+    assert.equal(afterFill.attempts.some((attempt) => attempt.requestId === 'filler-token-2'), true)
+    const attemptsBefore = afterFill.attempts.length
+    const revisionBefore = afterFill.revision
+    const rosterBefore = afterFill.roster.map((row) => row.name)
+    const activationsBefore = subagents.activations.length
+    const sendsBefore = subagents.sendCalls.length
+    // Retrying the original token must be a deterministic duplicate refusal with no new attempt/reservation/activation/write.
+    await assert.rejects(
+      () => spawn(harness, { repoRoot: repo, missionId: 'M1', attemptId: 'durable-token-1' }),
+      (error) => {
+        assert.equal(error.code, 'invalid-transition')
+        assert.equal(error.details.reason, 'duplicate-attempt-token')
+        assert.equal(error.details.requestId, 'durable-token-1')
+        assert.equal(error.details.attemptId, tokenAttempt.attemptId)
+        assert.equal(error.details.existing.missionId, 'M1')
+        assert.equal(error.details.existing.rosterName, 'worker-m1')
+        assert.equal(error.details.resumable, true)
+        assert.match(error.details.remedy, /Retry with a new token or omit attemptId/)
+        return true
+      },
+    )
+    const finalState = await tower.load()
+    assert.equal(finalState.revision, revisionBefore, 'duplicate refusal writes nothing')
+    assert.equal(finalState.attempts.length, attemptsBefore, 'no new attempt was recorded')
+    assert.deepEqual(finalState.roster.map((row) => row.name), rosterBefore, 'no new roster row or replacement')
+    assert.equal(subagents.activations.length, activationsBefore, 'no second activation')
+    assert.equal(subagents.sendCalls.length, sendsBefore, 'no warm send either')
+    assert.equal(finalState.attemptTokens.some((row) => row.requestId === 'durable-token-1' && row.attemptId === tokenAttempt.attemptId), true, 'durable token index keeps the consumed token')
+    // The new additive state field validates: duplicate token rows / malformed tokens are state-corrupt.
+    const { attemptTokenIndexProblem } = await import('../domain/state/attempt-provenance.js')
+    const goodTokens = finalState.attemptTokens
+    assert.equal(attemptTokenIndexProblem(goodTokens), null)
+    assert.equal(attemptTokenIndexProblem([...goodTokens, { ...goodTokens[0] }]), `duplicate consumed attempt token ${goodTokens[0].requestId}`)
+    assert.match(attemptTokenIndexProblem([{ ...goodTokens[0], requestId: 'bad token' }]) ?? '', /invalid attempt token index requestId/)
+    assert.match(attemptTokenIndexProblem(/** @type {any} */ ({})) ?? '', /attemptTokens is not an array/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('F304-2: checkpoint provenance and lastTip target the mission worker attempt, not a newer reviewer attempt', async () => {
+  const fixture = await stoppedWorkerFixture({ tasks: ['first task', 'second task'], commit: true, checkpointNote: 'worker anchor c1' })
+  const { root, repo, tower, harness, subagents, worktree } = fixture
+  try {
+    const c1 = fixture.tip
+    let state = await tower.load()
+    const workerAttemptId = state.attempts[0].attemptId
+    assert.equal(state.missions[0].owner, 'worker-m1')
+    assert.equal(state.attempts[0].lastTip, c1)
+    // A reviewer can start once the worker completed the mission; its attempt is newer than the worker attempt.
+    state.missions[0].status = 'completed'
+    fs.writeFileSync(tower.paths.state, JSON.stringify(state, null, 2))
+    const reviewer = await spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'reviewer' })
+    assert.equal(reviewer.role, 'reviewer')
+    const reviewerRow = await waitForRowSettled(tower, 'reviewer-m1')
+    assert.equal(reviewerRow.agentId, 'child-2')
+    state = await tower.load()
+    const workerAttemptBefore = state.attempts.find((attempt) => attempt.attemptId === workerAttemptId)
+    const reviewerAttemptBefore = state.attempts.find((attempt) => attempt.rosterName === 'reviewer-m1')
+    assert.ok(reviewerAttemptBefore, 'reviewer attempt was recorded')
+    assert.notEqual(reviewerAttemptBefore.attemptId, workerAttemptId)
+    assert.ok(Number(reviewerAttemptBefore.startedAt) >= Number(workerAttemptBefore.startedAt))
+    assert.equal(workerAttemptBefore.state, 'ended')
+    // The worker is woken (no new attempt record) and commits two newer tips, one captured explicitly and one by task_done.
+    state.missions[0].status = 'active'
+    fs.writeFileSync(tower.paths.state, JSON.stringify(state, null, 2))
+    const sent = await callTool(harness.tools, 'tower_send', {
+      repoRoot: repo, to: 'worker-m1', subject: 'continue work', body: 'continue after review', wake: true,
+    })
+    assert.equal(sent.deliveries[0].woke, true)
+    const c2 = commitFile(worktree.path, 'work.txt', 'second after reviewer', 'worker commit after reviewer')
+    const explicit = await callTool(harness.tools, 'tower_mission', { repoRoot: repo, id: 'M1', checkpoint: { note: 'explicit after reviewer' } })
+    assert.equal(explicit.checkpoint.tip, c2)
+    assert.equal(explicit.checkpoint.attemptId, workerAttemptId, 'explicit checkpoint provenance names the worker attempt')
+    assert.equal(explicit.checkpoint.rosterName, 'worker-m1')
+    const c3 = commitFile(worktree.path, 'work.txt', 'third task done change', 'worker task_done commit')
+    const done = await callTool(harness.tools, 'tower_mission', { repoRoot: repo, id: 'M1', task_done: 'first task' })
+    assert.equal(done.mission.tasks[0].status, 'done')
+    state = await tower.load()
+    const checkpoints = state.missions[0].checkpoints
+    assert.equal(checkpoints.length, 3)
+    assert.equal(checkpoints[1].tip, c2)
+    assert.equal(checkpoints[1].attemptId, workerAttemptId)
+    assert.equal(checkpoints[1].rosterName, 'worker-m1')
+    assert.equal(checkpoints[2].tip, c3)
+    assert.equal(checkpoints[2].source, 'task_done')
+    assert.equal(checkpoints[2].attemptId, workerAttemptId, 'automatic task_done checkpoint provenance names the worker attempt')
+    assert.equal(checkpoints[2].rosterName, 'worker-m1')
+    const workerAttempt = state.attempts.find((attempt) => attempt.attemptId === workerAttemptId)
+    const reviewerAttempt = state.attempts.find((attempt) => attempt.attemptId === reviewerAttemptBefore.attemptId)
+    assert.equal(recordedAttemptTip(workerAttempt), c3, 'worker recordedAttemptTip advanced to the newest captured tip')
+    assert.equal(workerAttempt.lastTip, c3)
+    assert.notEqual(reviewerAttempt.lastTip, c3, 'reviewer attempt lastTip was not advanced by worker checkpoints')
+    assert.equal(reviewerAttempt.lastTip, reviewerAttempt.startTip)
+    // Stop the woken worker and force a recreate: it must choose the newest worker checkpoint (c3), not c1.
+    const stopped = await tower.recordInterrupt({ name: 'worker-m1', reason: 'stop before recreate regression' })
+    assert.equal(stopped.state, 'interrupted')
+    subagents.setHold(true)
+    const recreated = await spawn(harness, {
+      repoRoot: repo, missionId: 'M1', context: 'worker:worker-m1', environment: 'recreate', attemptId: 'recreate-after-reviewer',
+    })
+    assert.equal(recreated.checkpointId, 'ckpt-M1-3', 'recreate selects the newest worker checkpoint captured after the reviewer ran')
+    assert.equal(recreated.worktree.baseCommit, c3)
+    assert.equal(headOf(recreated.worktree.path), c3, 'new checkout is cut at the newest captured worker tip')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('F304-3: lastTip advancement is compare-and-swap under the state lock; an older prepared capture cannot rewind a newer tip', async () => {
+  const fixture = await stoppedWorkerFixture({ tasks: ['first task'], commit: true, checkpointNote: 'anchor c1' })
+  const { root, repo, tower, worktree } = fixture
+  try {
+    const c1 = fixture.tip
+    let state = await tower.load()
+    const workerAttemptId = state.attempts[0].attemptId
+    assert.equal(recordedAttemptTip(state.attempts[0]), c1, 'normal single capture advances lastTip to c1')
+    const { prepareAutoCheckpoint, appendCheckpointToState, selectValidCheckpoint } = await import('../app/checkpoints.js')
+    const commitPrepared = (prepared, note) => tower.withStateLock(async (_paths, held) => {
+      const draft = await tower.load()
+      const mission = draft.missions.find((entry) => entry.id === 'M1')
+      const result = appendCheckpointToState(draft, mission, prepared, { note, source: 'task_done', at: Date.now() })
+      draft.revision += 1
+      mission.updatedAt = Date.now()
+      draft.updatedAt = Date.now()
+      validateState(draft, tower.paths.state)
+      await tower.writeState(draft, held)
+      return result
+    })
+    const c2 = commitFile(worktree.path, 'work.txt', 'c2 content', 'commit c2')
+    const older = await prepareAutoCheckpoint(tower, 'M1')
+    assert.equal(older.tip, c2)
+    const c3 = commitFile(worktree.path, 'work.txt', 'c3 content', 'commit c3')
+    const newer = await prepareAutoCheckpoint(tower, 'M1')
+    assert.equal(newer.tip, c3)
+    // Both preparations saw recordedTip c1 (lock-free). Commit the newer capture first, then the older one.
+    const newerResult = await commitPrepared(newer, 'newer c3 capture')
+    assert.equal(newerResult.entry.tip, c3)
+    state = await tower.load()
+    assert.equal(state.attempts.find((attempt) => attempt.attemptId === workerAttemptId).lastTip, c3)
+    const olderResult = await commitPrepared(older, 'older stale c2 capture')
+    assert.ok(olderResult.entry, 'the late capture is still recorded as a checkpoint')
+    assert.equal(olderResult.entry.tip, c2)
+    state = await tower.load()
+    const attempt = state.attempts.find((entry) => entry.attemptId === workerAttemptId)
+    assert.equal(attempt.lastTip, c3, 'older prepared capture must not rewind lastTip to c2')
+    assert.equal(recordedAttemptTip(attempt), c3)
+    const mission = state.missions[0]
+    assert.ok(mission.checkpoints.some((entry) => entry.tip === c3))
+    assert.ok(mission.checkpoints.some((entry) => entry.tip === c2))
+    // Selection still prefers the most advanced valid tip (c3) even though the late c2 capture has a higher seq.
+    const selection = await selectValidCheckpoint(tower, { mission, recordedTip: recordedAttemptTip(attempt) })
+    assert.equal(selection.checkpoint?.tip, c3, 'selection does not regress to the late older-tip capture')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('N387.3: direct concurrent beginAttempt with one requestId claims only once under the state lock', async () => {
+  const { root, repo } = seedRepo('dsh-tower-ctx-lock-race-')
+  try {
+    const { tower } = await initAndPlan(repo, [{ title: 'Lock race', scope: ['README.md'], tasks: ['one'] }])
+    const towerB = await Tower.open(repo)
+    const { beginAttempt } = await import('../app/attempts.js')
+    const results = await Promise.allSettled([
+      beginAttempt(tower, { missionId: 'M1', rosterName: 'worker-a', requestId: 'lock-race-token', environment: 'fresh', context: 'fresh' }),
+      beginAttempt(towerB, { missionId: 'M1', rosterName: 'worker-b', requestId: 'lock-race-token', environment: 'fresh', context: 'fresh' }),
+    ])
+    const fulfilled = results.filter((result) => result.status === 'fulfilled')
+    const rejected = results.filter((result) => result.status === 'rejected')
+    assert.equal(fulfilled.length, 1, 'one beginAttempt wins the lock')
+    assert.equal(rejected.length, 1, 'the other is refused inside the lock')
+    assert.equal(rejected[0].reason.code, 'invalid-transition')
+    assert.equal(rejected[0].reason.details.reason, 'duplicate-attempt-token')
+    const state = await tower.load()
+    assert.equal(state.attempts.filter((attempt) => attempt.requestId === 'lock-race-token').length, 1)
+    assert.equal(state.attemptTokens.filter((row) => row.requestId === 'lock-race-token').length, 1)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('N387.1: worker context refuses a retired superseded row instead of waking it', async () => {
+  const fixture = await stoppedWorkerFixture()
+  const { root, repo, tower, harness, subagents } = fixture
+  try {
+    subagents.setHold(true)
+    const recreated = await spawn(harness, { repoRoot: repo, missionId: 'M1', context: 'worker:worker-m1', environment: 'recreate', attemptId: 'create-replacement-row' })
+    assert.equal(recreated.name, 'worker-m1-2')
+    const before = await tower.load()
+    assert.equal(before.roster.find((row) => row.name === 'worker-m1').state, 'retired')
+    const activations = subagents.activations.length
+    const sends = subagents.sendCalls.length
+    for (const environment of ['reuse', 'auto']) {
+      await assert.rejects(
+        () => spawn(harness, { repoRoot: repo, missionId: 'M1', context: 'worker:worker-m1', environment, attemptId: 'retired-target-' + environment }),
+        (error) => {
+          assert.equal(error.code, 'invalid-transition')
+          assert.equal(error.details.reason, 'worker-context-target-retired')
+          assert.match(error.details.remedy, /current owner|context:"fresh"/i)
+          return true
+        },
+      )
+    }
+    const after = await tower.load()
+    assert.equal(after.revision, before.revision)
+    assert.equal(after.attempts.length, before.attempts.length)
+    assert.equal(subagents.activations.length, activations)
+    assert.equal(subagents.sendCalls.length, sends)
   } finally {
     removeTemp(root)
   }

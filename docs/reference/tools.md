@@ -325,8 +325,10 @@ worktree and reports through `tower_complete`. See
 - `context: "fresh"` (default) starts a brand-new managed child in the mission worktree.
   `context: "worker:<roster-name>"` names a **stopped** Tower-owned roster row of the same
   mission with role `worker` on a branch-worktree, build-shaped mission (build or artifact);
-  reviewer, survey, foreign-mission, running/active/reserved and unknown targets are refused
-  with `invalid-argument`/`invalid-transition` before any write. `context: "tower"` is Phase 2
+  reviewer, survey, foreign-mission, running/active/reserved, retired/superseded and unknown targets
+  are refused with `invalid-argument`/`invalid-transition` before any write (a retired row's old
+  child is never woken; name the mission's current owner worker row or use fresh). `context:
+  "tower"` is Phase 2
   (M305) and is rejected explicitly with `invalid-argument` saying it is not implemented yet;
   it is never silently treated as fresh. `op:"takeover"` cannot be combined with worker context.
 - `environment: "auto" | "reuse" | "recreate"` (default `auto`) is valid only with
@@ -345,7 +347,17 @@ worktree and reports through `tower_complete`. See
   mission/target is refused the same way with `details.mismatch`. No second activation or
   `sendMessage` is performed. Calls refused before the first attempt write (validation errors
   and pre-write environment/stop refusals) consume nothing because the token is checked before
-  the claim/environment work and written atomically under the state lock.
+  the claim/environment work and written atomically under the state lock. The spent token is
+  mirrored into a durable additive `state.attemptTokens` index
+  (`{requestId, attemptId, missionId, rosterName, environment, context, agentId, state}`),
+  written in the same lock as the attempt and refreshed as the attempt attaches its child and
+  ends. The ordinary `state.attempts` ledger still prunes the oldest ended attempts beyond its
+  500-record cap, but `attemptTokens` is intentionally **never pruned**: after the owning attempt
+  row leaves `state.attempts`, fresh/reuse/recreate calls still check the same durable index
+  under the state lock and refuse the old token as `duplicate-attempt-token` with the same
+  `details.attemptId`/`details.existing` and remedy. The index is additive on schema v5 and
+  validated by state semantics (valid token syntax, unique requestId/attemptId, non-empty
+  mission/roster, known environment/state).
 
 **Live host limits (installed DSH 0.3.0-rc.4, M302 evidence).** Stock managed
 `subagents.startActivation` always creates a fresh independent child and has no
@@ -410,12 +422,22 @@ Recreation is checkpoint-guided fresh context, not native transcript inheritance
 `{id, seq, at, tip, tasks, note, source, attemptId?, rosterName?}`: `id` is
 `ckpt-<missionId>-<seq>` (monotonic, never reused), `at` epoch ms, `tip` a retrievable full
 40-hex commit, `tasks` the compact snapshot `[{text, status}]`, `note` at most 500 characters,
-`source` `explicit` or `task_done`, and provenance naming the newest attempt/roster row at
-capture. A mission keeps at most **24** entries and **32,768 UTF-8 bytes** of serialized
-checkpoints; oldest entries are pruned first. A snapshot keeps at most **40** tasks, texts
-clipped to **160** characters. `mission.checkpointSeq` records the last allocated sequence and
-`attempt.lastTip` advances to the checkpoint tip when it descends from the attempt's previous
-recorded tip. Surveys carry no checkpoints. Explicit capture is `tower_mission({id,
+`source` `explicit` or `task_done`, and provenance naming the mission's **worker** attempt/roster
+row at capture: the current worker roster owner (`mission.owner` matching a worker row, else the
+newest non-retired worker row) and the newest attempt for that row. Reviewer attempts are never
+chosen even when they are the newest started attempts on the mission; if no worker attempt exists
+(e.g. a mission never spawned, or a checkpoint recorded directly by the tower without a worker
+row) provenance is omitted and no `lastTip` moves. A mission keeps at most **24** entries and
+**32,768 UTF-8 bytes** of serialized checkpoints; oldest entries are pruned first. A snapshot
+keeps at most **40** tasks, texts clipped to **160** characters. `mission.checkpointSeq` records
+the last allocated sequence and the worker attempt's `lastTip` advances to the checkpoint tip
+when the tip descends from that attempt's previously recorded tip (`lastTip ?? startTip`). The
+advance is a compare-and-swap inside the state lock: the lock-free preparation returns the
+recorded tip its ancestry proof saw (`expectedTip`), and the locked write advances only when the
+same worker attempt's current recorded tip still equals that value. A late older capture after a
+newer advance is still appended as a checkpoint but never rewinds `lastTip`; valid-candidate
+selection also prefers the most advanced valid ancestor tip over a higher-seq late older-tip
+capture. Surveys carry no checkpoints. Explicit capture is `tower_mission({id,
 checkpoint:{note?}})` — a tower-only, single-mission action (`not-authorized` for workers/
 reviewers; rejected on the bulk form) that records the current mission branch tip and task
 snapshot under the state lock and refuses cleanly when no valid branch/commit tip exists or the

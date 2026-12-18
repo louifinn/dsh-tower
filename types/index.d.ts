@@ -931,6 +931,27 @@ export interface AttemptRecord {
 /** #264 Phase 1: which environment branch an attempt took. */
 export type AttemptEnvironment = 'fresh' | 'reused' | 'recreated'
 
+/**
+ * #264 Phase 1 / F304-1: one durable consumed caller-token row in
+ * `TowerState.attemptTokens`. The ordinary attempt ledger is capped at 500
+ * records, so this index is intentionally never pruned: once a token is spent
+ * it stays refused as `duplicate-attempt-token` even after the full owning
+ * `AttemptRecord` leaves `state.attempts`. `agentId`/`state` are refreshed as
+ * the attempt progresses; `environment`/`context` are the creation snapshot.
+ */
+export interface AttemptTokenRecord {
+  /** The consumed `tower_spawn.attemptId` token. */
+  requestId: string
+  /** Internal `attempt-…` id of the owning attempt (may no longer be in attempts). */
+  attemptId: string
+  missionId: string
+  rosterName: string
+  environment?: AttemptEnvironment | null
+  context?: string | null
+  agentId?: string | null
+  state?: 'started' | 'ended' | null
+}
+
 /** #295: how a turn started. */
 export type TurnReason = 'spawn' | 'wake'
 
@@ -1160,6 +1181,8 @@ export interface TowerState {
   messages?: Array<Record<string, unknown>>
   /** #265: durable attempt ledger; optional so legacy documents stay valid. */
   attempts?: AttemptRecord[]
+  /** #264 Phase 1 / F304-1: durable consumed `attemptId` tokens; never pruned with attempts. */
+  attemptTokens?: AttemptTokenRecord[]
   /** #295: durable turn ledger; optional so legacy documents stay valid. */
   turns?: TurnRecord[]
   /** #259: optional durable job ledger (ADR 0013); legacy documents have none. */

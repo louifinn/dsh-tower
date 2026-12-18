@@ -28,7 +28,7 @@ import { markBlocked } from '../domain/missions/lifecycle.js'
 import { blocker } from '../domain/shapes/blockers.js'
 import { validateState } from '../domain/state.js'
 import { closeTurnInState } from './turns.js'
-import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId } from './attempt-tokens.js'
+import { duplicateAttemptTokenError, findAttemptByRequestId, normalizeRequestId, rememberAttemptToken, updateAttemptToken } from './attempt-tokens.js'
 
 /** Keep the ledger bounded without ever discarding an attempt still in flight. */
 export const ATTEMPT_HISTORY_LIMIT = 500
@@ -84,13 +84,16 @@ function attemptsOf(state) {
  * Drop the oldest ENDED records while the ledger is over its cap. A `started`
  * record is never pruned: it is the only evidence that an attempt is in flight.
  * @param {any[]} attempts
+ * @param {any} [state] owning state document, so a pruned token-bearing attempt
+ *   is first mirrored into the durable `attemptTokens` index (never pruned).
  * @returns {number} how many records were pruned
  */
-export function pruneAttempts(attempts) {
+export function pruneAttempts(attempts, state = null) {
   let overflow = attempts.length - ATTEMPT_HISTORY_LIMIT
   let removed = 0
   for (let index = 0; index < attempts.length && overflow > 0; ) {
     if (attempts[index].state === ATTEMPT_STATE.ended) {
+      if (state && attempts[index].requestId) rememberAttemptToken(state, attempts[index])
       attempts.splice(index, 1)
       removed += 1
       overflow -= 1
@@ -240,7 +243,8 @@ export function beginAttemptInState(state, input, now = Date.now()) {
   if (input.startTip !== undefined && input.startTip !== null) record.startTip = text(input.startTip, FIELD_MAX)
   if (input.lastTip !== undefined && input.lastTip !== null) record.lastTip = text(input.lastTip, FIELD_MAX)
   attempts.push(record)
-  pruneAttempts(attempts)
+  if (requestId !== null) rememberAttemptToken(state, record)
+  pruneAttempts(attempts, state)
   return record
 }
 
@@ -295,6 +299,7 @@ export function attachAttemptChild(state, input) {
   }
   if (typeof input.lastTip === 'string' && input.lastTip.length > 0) attempt.lastTip = text(input.lastTip, FIELD_MAX)
   attempt.lastEvent = 'child activated'
+  updateAttemptToken(state, attempt)
   return attempt
 }
 
@@ -362,6 +367,7 @@ export function endAttemptInState(state, attempt, input, now = Date.now()) {
       cause === DEATH_CAUSE.interrupted ? 'interrupted' : cause === DEATH_CAUSE.cancelled ? 'cancelled' : 'died'
     closeTurnInState(state, { agentId: attempt.agentId, missionId: attempt.missionId, outcome, at: now })
   }
+  updateAttemptToken(state, attempt)
   return { attempt, message, roster: row }
 }
 
@@ -545,6 +551,7 @@ export async function recordAttemptDeath(tower, input = {}) {
       if (input.lastEvent !== undefined) attempt.lastEvent = text(input.lastEvent, FIELD_MAX)
       if (input.checkpointId !== undefined) attempt.checkpointId = text(input.checkpointId, FIELD_MAX)
       attempt.message = text(input.message) ?? attempt.message
+      updateAttemptToken(state, attempt)
       state.revision += 1
       state.updatedAt = now
       validateState(state, tower.paths.state)

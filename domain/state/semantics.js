@@ -19,7 +19,7 @@ import {
   REVIEW_FINDING_STATUSES,
 } from '../vocabulary.js'
 import { checkpointListProblem } from '../missions/checkpoints.js'
-import { attemptProvenanceProblem, rosterContextProblem } from './attempt-provenance.js'
+import { attemptProvenanceProblem, attemptTokenIndexProblem, rosterContextProblem } from './attempt-provenance.js'
 import {
   TURN_OUTCOMES,
   TURN_REASONS,
@@ -605,6 +605,12 @@ export function assertStateSemantics(state, where) {
     // #264 Phase 1: additive attempt provenance on the whole ledger (open or ended).
     const provenanceProblem = attemptProvenanceProblem(record.attempts, where)
     if (provenanceProblem !== null) fail(provenanceProblem)
+  }
+  // #264 Phase 1 / F304-1: durable consumed-token index (survives attempt-ledger
+  // pruning; additive optional root array on schema v5).
+  if (record.attemptTokens !== undefined) {
+    const tokenProblem = attemptTokenIndexProblem(record.attemptTokens, where)
+    if (tokenProblem !== null) fail(tokenProblem)
   }
   // #295: the turn ledger answers "which turn produced this?". An open turn may
   // not carry an ending, a closed one must carry a known outcome, and at most

@@ -1,9 +1,14 @@
 // #264 Phase 1: caller-supplied `tower_spawn.attemptId` idempotency tokens.
 //
 // The token is stored as `AttemptRecord.requestId`, distinct from Tower's
-// generated `attempt-<uuid>` attemptId. One token can be used by at most one
-// attempt across every mission and roster name; the first durable attempt write
-// consumes it. Refusals before that write consume nothing.
+// generated `attempt-<uuid>` attemptId, and mirrored into the durable
+// `state.attemptTokens` index. One token can be used by at most one attempt
+// across every mission and roster name; the first durable attempt write
+// consumes it. The ordinary attempt ledger prunes ended rows beyond
+// ATTEMPT_HISTORY_LIMIT (500), so the tiny token index is never pruned: it keeps
+// {requestId, attemptId, missionId, rosterName, environment, context, agentId,
+// state} for every consumed token even after the owning attempt row leaves
+// state.attempts. Refusals before that write consume nothing.
 import { TowerToolError } from '../domain/errors.js'
 import { ATTEMPT_TOKEN_MAX, ATTEMPT_TOKEN_RE } from '../domain/vocabulary.js'
 
@@ -27,14 +32,53 @@ export function normalizeRequestId(requestId) {
 }
 
 /**
- * The attempt that already owns this caller token, if any.
+ * The attempt that already owns this caller token, if any: the live ledger row
+ * first (for current provenance), otherwise the durable consumed-token index
+ * that survives attempt-ledger pruning.
  * @param {any} state
  * @param {unknown} requestId
  * @returns {any | null}
  */
 export function findAttemptByRequestId(state, requestId) {
   if (typeof requestId !== 'string' || requestId.length === 0) return null
-  return (Array.isArray(state?.attempts) ? state.attempts : []).find((attempt) => attempt?.requestId === requestId) ?? null
+  const recorded = (Array.isArray(state?.attempts) ? state.attempts : []).find((attempt) => attempt?.requestId === requestId)
+  if (recorded) return recorded
+  return (Array.isArray(state?.attemptTokens) ? state.attemptTokens : []).find((row) => row?.requestId === requestId) ?? null
+}
+
+/**
+ * Remember a consumed token and its owning attempt in the durable index. Never
+ * pruned by attempt-ledger pruning; idempotent by attempt id (a later update
+ * refreshes agentId/state for duplicate-error details without duplicating rows).
+ * @param {any} state
+ * @param {any} attempt
+ * @returns {any | null}
+ */
+export function rememberAttemptToken(state, attempt) {
+  if (!state || typeof attempt?.requestId !== 'string' || attempt.requestId.length === 0) return null
+  if (!Array.isArray(state.attemptTokens)) state.attemptTokens = []
+  let row = state.attemptTokens.find((entry) => entry?.attemptId === attempt.attemptId)
+  if (!row) {
+    row = { requestId: attempt.requestId, attemptId: attempt.attemptId }
+    state.attemptTokens.push(row)
+  }
+  row.missionId = attempt.missionId
+  row.rosterName = attempt.rosterName
+  row.environment = attempt.environment ?? null
+  row.context = attempt.context ?? null
+  row.agentId = attempt.agentId ?? null
+  row.state = attempt.state ?? 'started'
+  return row
+}
+
+/**
+ * Refresh the durable token-index snapshot after an attempt mutation.
+ * @param {any} state
+ * @param {any} attempt
+ * @returns {any | null}
+ */
+export function updateAttemptToken(state, attempt) {
+  return rememberAttemptToken(state, attempt)
 }
 
 /**

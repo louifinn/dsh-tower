@@ -312,6 +312,10 @@ export const StateSchema = Type.Object(
     findings: Type.Optional(Type.Array(FindingSchema)),
     messages: Type.Optional(Type.Array(MessageSchema)),
     attempts: Type.Optional(Type.Array(AttemptSchema)),
+    // #264 Phase 1: durable index of consumed caller attemptId tokens
+    // (`requestId` -> owning attempt summary). Never pruned by ordinary
+    // attempt-ledger pruning; additive optional root array on schema v5.
+    attemptTokens: Type.Optional(Type.Array(Type.Unknown())),
     turns: Type.Optional(Type.Array(TurnSchema)),
     // #259: optional durable job ledger and its monotonic sequence; absent in
     // legacy documents, which stay valid without a migration.
