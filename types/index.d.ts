@@ -1504,8 +1504,12 @@ export interface TowerUiRemoteBinding {
 /**
  * The read-only `towerUi` Cordis service provided by the Host entry inside its
  * apply effect (#269). The Typert Gateway discovers the two marked prototype
- * methods as `towerUi/snapshot` and `towerUi/taskDetail`; owner-only, no
- * resources are declared for non-owner peers.
+ * methods as `towerUi/snapshot` and `towerUi/taskDetail`. Owner-only access is
+ * declared through a frozen `resources` reader map on the remote-methods
+ * descriptor: the reader deliberately returns an empty list, which the Gateway
+ * treats as invalid resources and refuses non-owner peers with
+ * `remote-access/denied` reason `resource-invalid` before any remoteAccess
+ * policy decision; owner peers skip resource resolution and are allowed.
  */
 export interface TowerUiService {
   readonly typertRemote: TowerUiRemoteBinding
