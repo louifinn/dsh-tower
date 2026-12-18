@@ -700,17 +700,20 @@ for (const [name, schema] of Object.entries(SCHEMAS)) {
 // synchronous schema and the accepted-job handle. The sync branch's bytes do
 // not move; the accepted branch has no `ok` member. Built after the timing and
 // inbox loops so both branches already declare the shared optional envelopes.
+// #262/F299-1: the installed Host strict validator rejects a schema that
+// declares both `type` and `oneOf` ("schema cannot declare both type and
+// oneOf"). The union therefore carries only `oneOf`; each branch keeps its own
+// `type:"object"` and the existing nullable/cycle oneOf-only pattern.
 const mergeOutputSchema = {
-  type: 'object',
   oneOf: [SCHEMAS.merge, SCHEMAS.mergeAccepted],
 }
 
 // #260: the same exact-one union for tower_verify, tower_test and
 // tower_complete: today's synchronous schema (bytes unchanged) or the accepted
 // job handle. The sync branch still requires `ok`; the accepted branch has none.
-const verifyOutputSchema = { type: 'object', oneOf: [SCHEMAS.verify, SCHEMAS.verifyAccepted] }
-const testOutputSchema = { type: 'object', oneOf: [SCHEMAS.test, SCHEMAS.testAccepted] }
-const completeOutputSchema = { type: 'object', oneOf: [SCHEMAS.complete, SCHEMAS.completeAccepted] }
+const verifyOutputSchema = { oneOf: [SCHEMAS.verify, SCHEMAS.verifyAccepted] }
+const testOutputSchema = { oneOf: [SCHEMAS.test, SCHEMAS.testAccepted] }
+const completeOutputSchema = { oneOf: [SCHEMAS.complete, SCHEMAS.completeAccepted] }
 
 /**
  * @param {any} _args
