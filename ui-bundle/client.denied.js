@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.2.2 — the mode-aware denied-tool row surface (#12).
+// dsh-tower-ui 0.3.0 — the mode-aware denied-tool row surface (#12).
 //
 // The entries exist only while the session is in Tower mode and register at a
 // negative priority so the native toolviews return when the mode turns off.

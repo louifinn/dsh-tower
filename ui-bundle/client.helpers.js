@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.2.2 — tool vocabulary and the defensive payload helpers.
+// dsh-tower-ui 0.3.0 — tool vocabulary and the defensive payload helpers.
 //
 // Every helper is defensive: a tool result is durable user-facing data and may
 // be an older shape, a partial stream, an error, or plain text instead of
@@ -300,7 +300,58 @@ window.__ModuleLoader__.load({
         }
         return Promise.resolve(false)
       }
+      // #269 (ADR 0022): defensive readers for the bounded read-only `towerUi`
+      // projection. They keep only M306's documented fields, drop malformed rows,
+      // treat a malformed envelope as a localized error and expose no raw error text.
+      const uiMissing = { kind: 'missing' }
+      function uiCount(value) { return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0 }
+      function uiName(value) { return typeof value === 'string' && value !== '' ? value : null }
+      function uiTime(value) { return typeof value === 'number' && Number.isFinite(value) ? value : null }
+      function uiText(value, fallback) { return typeof value === 'string' && value !== '' ? value : fallback }
+      function uiHidden(raw) { return raw.active === false && raw.available === false && (raw.reason === 'mode-off' || raw.reason === 'session-unavailable') ? { kind: 'hidden', reason: raw.reason } : null }
+      function readUiList(raw) { if (!isPlainObject(raw) || !Array.isArray(raw.entries)) return { total: 0, entries: [], truncated: false }; const entries = raw.entries.filter((entry) => typeof entry === 'string'); return { total: Math.max(uiCount(raw.total), entries.length), entries, truncated: raw.truncated === true } }
+      function readUiTasks(raw) { const value = isPlainObject(raw) ? raw : {}; return { total: uiCount(value.total), done: uiCount(value.done), open: uiCount(value.open), dropped: uiCount(value.dropped), inProgress: uiCount(value.inProgress) } }
+      function readUiTotals(raw) { const value = isPlainObject(raw) ? raw : {}; return { missions: uiCount(value.missions), done: uiCount(value.done), open: uiCount(value.open), inProgress: uiCount(value.inProgress), executing: uiCount(value.executing) } }
+      function readUiTask(raw) { if (!isPlainObject(raw) || typeof raw.index !== 'number' || !Number.isInteger(raw.index) || raw.index < 0) return null; return { index: raw.index, text: uiText(raw.text, ''), status: uiText(raw.status, 'unknown'), note: uiName(raw.note) } }
+      function readUiMission(raw) { if (!isPlainObject(raw) || typeof raw.id !== 'string' || raw.id === '') return null; return { id: raw.id, title: uiText(raw.title, raw.id), status: uiText(raw.status, 'unknown'), owner: uiName(raw.owner), execution: raw.execution === 'executing' ? 'executing' : 'idle', tasks: readUiTasks(raw.tasks), updatedAt: uiTime(raw.updatedAt) } }
+      function readUiMissionDetail(raw) { if (!isPlainObject(raw) || typeof raw.id !== 'string' || raw.id === '') return null; return { id: raw.id, title: uiText(raw.title, raw.id), status: uiText(raw.status, 'unknown'), execution: raw.execution === 'executing' ? 'executing' : 'idle', owner: uiName(raw.owner), updatedAt: uiTime(raw.updatedAt), scope: readUiList(raw.scope), blockers: readUiList(raw.blockers), tasks: readUiTasks(raw.tasks) } }
+      function readUiProjection(raw) { if (!isPlainObject(raw)) return null; const hidden = uiHidden(raw); if (hidden !== null) return hidden; return raw.active === true && raw.available === true && typeof raw.revision === 'number' && Number.isFinite(raw.revision) ? raw : null }
+      function readTowerPage(raw) {
+        if (!isPlainObject(raw)) return null
+        const hidden = uiHidden(raw)
+        if (hidden !== null) return hidden
+        if (raw.active !== true || raw.available !== true || typeof raw.revision !== 'number' || !Number.isFinite(raw.revision) || raw.revision < 0) return null
+        if (!isPlainObject(raw.totals) || !Array.isArray(raw.missions) || !(raw.nextCursor === null || typeof raw.nextCursor === 'string')) return null
+        const missions = []
+        for (const item of raw.missions) { const mission = readUiMission(item); if (mission !== null) missions.push(mission) }
+        return { kind: 'page', page: { revision: raw.revision, totals: readUiTotals(raw.totals), missions, nextCursor: raw.nextCursor === '' ? null : raw.nextCursor, cursorReset: raw.cursorReset === true } }
+      }
+      function readTowerMissionResult(raw) {
+        const value = readUiProjection(raw)
+        if (value === null) return null
+        if (value.mission === null && value.tasks === null) return uiMissing
+        if (!isPlainObject(value.mission) || !Array.isArray(value.tasks)) return null
+        const mission = readUiMissionDetail(value.mission)
+        if (mission === null) return null
+        const tasks = [], seen = new Set()
+        for (const item of value.tasks) { const task = readUiTask(item); if (task !== null && !seen.has(task.index)) { seen.add(task.index); tasks.push(task) } }
+        return { kind: 'ready', revision: value.revision, detail: { mission, tasks, tasksTruncated: value.tasksTruncated === true } }
+      }
+      function readTowerTaskResult(raw) {
+        const value = readUiProjection(raw)
+        if (value === null) return null
+        if (value.task === null) return uiMissing
+        const task = readUiTask(value.task)
+        return task === null ? null : { kind: 'ready', revision: value.revision, detail: { task } }
+      }
+      function formatTowerTime(value) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return null
+        const date = new Date(value)
+        if (Number.isNaN(date.getTime())) return null
+        try { return new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date) } catch (error) { try { return date.toLocaleString() } catch (fallbackError) { return null } }
+      }
       return {
+        readTowerPage, readTowerMissionResult, readTowerTaskResult, formatTowerTime,
         MAX_TEXT,
         TOOL_NAMES,
         TOOL_SET,

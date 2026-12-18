@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.2.2 — the toolview card surface (one keyed view per tool).
+// dsh-tower-ui 0.3.0 — the toolview card surface (one keyed view per tool).
 //
 // A keyed `tool.call.toolview` entry REPLACES the native tool row (the host
 // renderSlot in `dsh-client-ui-tool` only falls back when no keyed entry

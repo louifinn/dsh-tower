@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.2.2 — the per-tool card models (toolview surface).
+// dsh-tower-ui 0.3.0 — the per-tool card models (toolview surface).
 //
 // One model per Tower tool plus the shared fallbacks for foreign/older result
 // shapes. Package-local chunk loaded by client.js (#71).
