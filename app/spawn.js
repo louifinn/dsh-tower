@@ -651,11 +651,16 @@ export async function recordSpawn(tower, input) {
 
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
+    // #264 Phase 2: a bounded-summary start names its context and summary
+    // provenance (source + length only; never the summary body).
+    const towerSummaryNote = input.summarySource === 'tower'
+      ? ` — context "tower", summarySource "tower", summaryChars ${Number(input.summaryChars) || 0}`
+      : ''
     await tower.appendActivity({
       at: now,
       type: 'spawn',
       missionId: input.missionId,
-      text: `${input.role} ${input.name} (${input.agentId})`,
+      text: `${input.role} ${input.name} (${input.agentId})${towerSummaryNote}`,
     })
     if (clearedWorkerDied) {
       await tower.appendActivity({

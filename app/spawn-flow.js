@@ -50,8 +50,10 @@ export async function dispatchSpawnInQueue(input) {
   // the state lock inside beginAttempt is the final concurrent guard.
   await assertAttemptTokenAvailable(tower, request.requestId, {
     missionId,
-    environment: request.mode === 'fresh' ? 'fresh' : request.environment,
+    // #264 Phase 2: context:"tower" is a new cold start, never a reused environment.
+    environment: request.mode === 'worker' ? request.environment : 'fresh',
     context: request.contextLabel,
+    ...(request.summarySource ? { summarySource: request.summarySource, summaryChars: request.summaryChars } : {}),
   })
   assertLive('ownership')
   if (request.mode === 'worker') {
@@ -92,9 +94,13 @@ export async function dispatchSpawnInQueue(input) {
   })
   // #237 R2 P1: provisioning and discovery are wrapped so a refusal that
   // lands after the checkout exists releases it.
+  // #264 Phase 2: context:"tower" rides this fresh cold-start path only to carry
+  // a bounded Tower-authored summary into the briefing; it never touches the
+  // worker-context reuse/sendMessage path above.
+  const towerSummary = request.mode === 'tower' ? args.instructions : null
   const { placement, agentOptions } = await provisionRefusalSafe(tower, {
     name, missionId, context, role, args, model, shape, signal, assertLive, reach,
-    buildAgentOptions, isSpawnAdmission, runMissionDiscovery,
+    buildAgentOptions, isSpawnAdmission, runMissionDiscovery, towerSummary,
   })
   return activateAndRecordSpawn({
     tower, subagents, provider, preset, name, exec, briefing: placement.briefing,
@@ -104,11 +110,13 @@ export async function dispatchSpawnInQueue(input) {
     provisioning: placement.provisioning, created: placement.created,
     placement, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
     // #264: fresh is still the default branch and the historical spawn; it
-    // just carries optional provenance + idempotency on the ledger.
+    // just carries optional provenance + idempotency on the ledger. A tower
+    // summary start adds its source/length (never the summary text).
     attemptFields: {
       requestId: request.requestId,
       context: request.contextLabel,
       environment: SPAWN_ENVIRONMENT.fresh,
+      ...(request.mode === 'tower' ? { summarySource: request.summarySource, summaryChars: request.summaryChars } : {}),
     },
   })
 }

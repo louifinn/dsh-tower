@@ -442,6 +442,9 @@ export async function runStatusView(ctx, args, exec, deps) {
             requestId: attempt.requestId ?? null,
             environment: attempt.environment ?? null,
             context: attempt.context ?? null,
+            // #264 Phase 2: bounded-summary provenance (source + character length).
+            summarySource: attempt.summarySource ?? null,
+            summaryChars: attempt.summaryChars ?? null,
             checkpointId: attempt.checkpointId ?? null,
             resumeOf: attempt.resumeOf ?? null,
             priorCause: attempt.priorCause ?? null,

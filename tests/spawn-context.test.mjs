@@ -171,7 +171,7 @@ async function stoppedWorkerFixture({ tasks = ['first task', 'second task'], com
   return { root, repo, tower, harness, subagents, worktree, tip, checkpoint }
 }
 
-test('spawn context validation rejects tower phase 2, invalid combinations, roles and shapes without writes', async () => {
+test('spawn context validation rejects invalid combinations, roles and shapes without writes', async () => {
   const { root, repo } = seedRepo('dsh-tower-ctx-validate-')
   try {
     const subagents = fakeSubagents(['child-1'])
@@ -188,9 +188,8 @@ test('spawn context validation rejects tower phase 2, invalid combinations, role
         return true
       })
     }
-    await rejects({ context: 'tower' }, /context:"tower" is not implemented yet.*Phase 2|not implemented yet/i)
-    await rejects({ context: 'tower' }, /no worker was started/i)
     await rejects({ context: 'nonsense' }, /context must be "fresh"/)
+    await rejects({ context: 'tower:worker-m1', instructions: 'summary' }, /context must be "fresh"/)
     await rejects({ context: 'fresh', environment: 'reuse' }, /environment applies only with context:"worker:<name>"/)
     await rejects({ context: 'fresh', environment: 'bogus' }, /environment must be one of/)
     await rejects({ context: 'fresh', attemptId: 'bad token!' }, /attemptId must be 1-120 safe characters/)
@@ -210,6 +209,331 @@ test('spawn context validation rejects tower phase 2, invalid combinations, role
     assert.deepEqual(after.roster ?? [], before.roster ?? [])
     assert.equal(subagents.activations.length, 0)
     assert.equal(subagents.sendCalls.length, 0)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+// #264 Phase 2 / ADR 0019: `context:"tower"` is a bounded Tower-authored summary
+// supplied as `instructions`; it is not a transcript fork and never wakes a child.
+const TOWER_SUMMARY_MAX = 8000
+
+test('context:"tower" requires a non-blank bounded summary and rejects unsupported roles, shapes and environment before any write or host call', async () => {
+  const { root, repo } = seedRepo('dsh-tower-tower-validate-')
+  try {
+    const subagents = fakeSubagents(['child-1'])
+    const harness = makeHarness(subagents)
+    const { tower } = await initAndPlan(repo, [
+      { title: 'Build mission', scope: ['README.md'], tasks: ['one'] },
+      { title: 'Survey mission', kind: 'survey', scope: [], tasks: ['read'] },
+    ])
+    const before = await tower.load()
+    const activityBefore = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity, 'utf8') : null
+    const summary = 'Decision D1: keep the cache keyed by mission id.'
+    const rejectTower = async (args, check) => {
+      await assert.rejects(() => spawn(harness, { repoRoot: repo, ...args }), (error) => {
+        assert.equal(error.code, 'invalid-argument')
+        assert.equal(typeof error.nextAction, 'string')
+        assert.ok(error.nextAction.length > 0, 'refusal carries a nextAction')
+        check(error)
+        return true
+      })
+    }
+    // Missing summary: refused before any reservation, attempt or activation.
+    await rejectTower({ missionId: 'M1', context: 'tower' }, (error) => {
+      assert.match(error.message, /requires instructions/i)
+      assert.match(error.message, new RegExp(String(TOWER_SUMMARY_MAX)))
+      assert.equal(error.details?.reason, 'tower-summary-missing')
+      assert.equal(error.details?.field, 'instructions')
+      assert.equal(error.details?.max, TOWER_SUMMARY_MAX)
+      assert.match(error.nextAction, /instructions/i)
+    })
+    // Blank / whitespace-only summaries are refused with their measured length and the limit.
+    for (const blank of ['', '   \n\t  ']) {
+      await rejectTower({ missionId: 'M1', context: 'tower', instructions: blank }, (error) => {
+        assert.match(error.message, /blank|whitespace/i)
+        assert.match(error.message, new RegExp(String(TOWER_SUMMARY_MAX)))
+        assert.equal(error.details?.reason, 'tower-summary-blank')
+        assert.equal(error.details?.length, [...blank].length)
+        assert.equal(error.details?.max, TOWER_SUMMARY_MAX)
+      })
+    }
+    // Oversized summary: names both the actual length and the limit.
+    for (const oversized of ['x'.repeat(TOWER_SUMMARY_MAX + 1), '📌'.repeat(TOWER_SUMMARY_MAX + 1)]) {
+      await rejectTower({ missionId: 'M1', context: 'tower', instructions: oversized }, (error) => {
+        assert.match(error.message, new RegExp(`${TOWER_SUMMARY_MAX + 1} characters`))
+        assert.match(error.message, new RegExp(`limit is ${TOWER_SUMMARY_MAX} characters`))
+        assert.equal(error.details?.reason, 'tower-summary-too-long')
+        assert.equal(error.details?.length, TOWER_SUMMARY_MAX + 1)
+        assert.equal(error.details?.max, TOWER_SUMMARY_MAX)
+      })
+    }
+    // Reviewer and survey shapes can never use the tower summary.
+    await rejectTower({ missionId: 'M1', role: 'reviewer', context: 'tower', instructions: summary }, (error) => {
+      assert.match(error.message, /context:"tower" is not available for a reviewer/i)
+      assert.equal(error.details?.reason, 'context-not-allowed-for-role-shape')
+      assert.match(error.nextAction, /context:"fresh"/)
+    })
+    await rejectTower({ missionId: 'M2', context: 'tower', instructions: summary }, (error) => {
+      assert.match(error.message, /only available to a worker on a branch-worktree, build-shaped mission/i)
+      assert.equal(error.details?.reason, 'context-not-allowed-for-role-shape')
+    })
+    // Takeover replaces a stale entry; tower context always starts a new worker.
+    await rejectTower({ missionId: 'M1', op: 'takeover', context: 'tower', instructions: summary }, (error) => {
+      assert.match(error.message, /op:"takeover" cannot be combined with context:"tower"/i)
+      assert.match(error.nextAction, /op:"spawn"/)
+    })
+    // environment is only meaningful for worker:<name>; tower never reuses a child environment.
+    for (const environment of ['auto', 'reuse', 'recreate']) {
+      await rejectTower({ missionId: 'M1', context: 'tower', instructions: summary, environment }, (error) => {
+        assert.match(error.message, /environment applies only with context:"worker:<name>"/)
+        assert.equal(error.details?.reason, 'environment-without-worker-context')
+      })
+    }
+    const after = await tower.load()
+    assert.equal(after.revision, before.revision, 'invalid tower context calls must not write state')
+    assert.deepEqual(after.roster ?? [], before.roster ?? [])
+    assert.deepEqual(after.attempts ?? [], before.attempts ?? [])
+    assert.equal(after.missions[0].ownerGeneration ?? 0, before.missions[0].ownerGeneration ?? 0)
+    assert.equal(subagents.activations.length, 0, 'no child was started')
+    assert.equal(subagents.sendCalls.length, 0, 'no warm message was sent')
+    assert.ok(activityBefore !== null, 'fixture recorded its plan activity')
+    const activityAfter = fs.readFileSync(tower.paths.activity, 'utf8')
+    const appended = activityAfter.slice(activityBefore.length)
+    assert.equal(/reserved (?:worker|reviewer)|"text":"attempt |"text":"worker |"text":"reviewer /.test(appended), false, 'no reservation, attempt or worker was recorded')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('parseSpawnContext accepts a summary at the 8000 Unicode-character limit and reports the same count', async () => {
+  const { parseSpawnContext } = await import('../domain/collab/spawn-context.js')
+  const { TOWER_SUMMARY_MAX_CHARS, TOWER_SUMMARY_SOURCE } = await import('../domain/vocabulary.js')
+  assert.equal(TOWER_SUMMARY_MAX_CHARS, TOWER_SUMMARY_MAX)
+  assert.equal(TOWER_SUMMARY_SOURCE, 'tower')
+  const exact = 'x'.repeat(TOWER_SUMMARY_MAX)
+  const parsed = parseSpawnContext({ context: 'tower', instructions: exact })
+  assert.equal(parsed.mode, 'tower')
+  assert.equal(parsed.contextLabel, 'tower')
+  assert.equal(parsed.environment, 'auto')
+  assert.equal(parsed.explicitEnvironment, false)
+  assert.equal(parsed.requestId, null)
+  assert.equal(parsed.summarySource, 'tower')
+  assert.equal(parsed.summaryChars, TOWER_SUMMARY_MAX)
+  // Characters are Unicode code points, so an 8,000-emoji summary is at the limit and 8,001 is over it.
+  const emoji = '📌'.repeat(TOWER_SUMMARY_MAX)
+  assert.equal(parseSpawnContext({ context: 'tower', instructions: emoji }).summaryChars, TOWER_SUMMARY_MAX)
+  assert.throws(
+    () => parseSpawnContext({ context: 'tower', instructions: `${emoji}📌` }),
+    (error) => {
+      assert.equal(error.code, 'invalid-argument')
+      assert.equal(error.details?.reason, 'tower-summary-too-long')
+      assert.equal(error.details?.length, TOWER_SUMMARY_MAX + 1)
+      assert.equal(error.details?.max, TOWER_SUMMARY_MAX)
+      return true
+    },
+  )
+  assert.throws(
+    () => parseSpawnContext({ context: 'tower', instructions: 42 }),
+    (error) => error.code === 'invalid-argument' && error.details?.reason === 'tower-summary-invalid',
+  )
+})
+
+test('context:"tower" briefing carries only the bounded summary once under the worker preset; fresh stays unchanged; no fork or sendMessage', async () => {
+  const { root, repo } = seedRepo('dsh-tower-tower-brief-')
+  try {
+    const subagents = fakeSubagents(['child-tower-1', 'child-fresh-1'])
+    const harness = makeHarness(subagents)
+    const { tower } = await initAndPlan(repo, [
+      { title: 'Tower summary mission', scope: ['README.md', 'work.txt'], tasks: ['task one'] },
+      { title: 'Fresh control mission', scope: ['README.md'], tasks: ['task two'] },
+    ])
+    const included = 'DECISION-7: keep the cache keyed by mission id; only facts written here travel.'
+    const omitted = 'DECISION-9: this fact exists only in the Tower conversation and is not in the summary.'
+    const summary = `Tower-authored note for the worker. ${included}`
+    const spawned = await spawn(harness, { repoRoot: repo, missionId: 'M1', context: 'tower', instructions: summary })
+    assert.equal(spawned.context, 'tower')
+    assert.equal(spawned.environment, 'fresh')
+    assert.equal(spawned.summarySource, 'tower')
+    assert.equal(spawned.summaryChars, [...summary].length)
+    assert.equal(spawned.created, true)
+    assert.equal(spawned.resumed, undefined)
+    assert.equal(spawned.recreated, undefined)
+    assert.equal(subagents.activations.length, 1)
+    assert.equal(subagents.sendCalls.length, 0, 'tower context never sends a warm message')
+    const activation = subagents.activations[0]
+    assert.equal(activation.provider, 'spawn')
+    assert.equal(activation.request.agentPreset, 'tower-worker', 'the child runs the worker preset')
+    const prompt = activation.request.prompt[0].text
+    // The explicit Tower-authored section is present and labelled as bounded, not a transcript.
+    assert.match(prompt, /Tower-authored context summary/i)
+    assert.match(prompt, /bounded/i)
+    assert.match(prompt, /NOT an old transcript/i)
+    assert.match(prompt, /not a forked or inherited session/i)
+    // The decision present only in the summary reaches the worker; the omitted one does not.
+    assert.equal(prompt.split(included).length - 1, 1, 'included decision appears exactly once')
+    assert.equal(prompt.split(summary).length - 1, 1, 'summary text appears exactly once')
+    assert.equal(prompt.includes(omitted), false, 'omitted decision must not reach the worker')
+    assert.equal(prompt.includes('Extra tower instructions:'), false, 'the summary is not duplicated as Extra instructions')
+    // Mission, protocol and worktree briefing are otherwise the worker briefing.
+    assert.match(prompt, /You are the tower worker for mission M1/)
+    assert.ok(prompt.includes(activation.request.cwd), 'briefing names the new worktree')
+    assert.ok(prompt.includes('Scope (only files you may touch): README.md, work.txt'))
+    assert.match(prompt, /Rules:/)
+    assert.match(prompt, /tower_complete\(/)
+    await waitForRowSettled(tower, 'worker-m1')
+    // Fresh default without instructions keeps the historical briefing: no tower section and no extra block.
+    const fresh = await spawn(harness, { repoRoot: repo, missionId: 'M2' })
+    assert.equal(subagents.activations.length, 2)
+    assert.equal(subagents.sendCalls.length, 0)
+    const freshPrompt = subagents.activations[1].request.prompt[0].text
+    assert.match(freshPrompt, /You are the tower worker for mission M2/)
+    assert.equal(freshPrompt.includes('Tower-authored context summary'), false)
+    assert.equal(freshPrompt.includes('Extra tower instructions:'), false)
+    assert.equal(Object.hasOwn(fresh, 'summarySource'), false, 'fresh spawn result keeps its historical fields')
+    assert.equal(Object.hasOwn(fresh, 'context'), false)
+    await waitForRowSettled(tower, 'worker-m2')
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('context:"tower" records summary provenance on the spawn result, roster, attempt, token index and activity; one attemptId never starts twice', async () => {
+  const { root, repo } = seedRepo('dsh-tower-tower-record-')
+  try {
+    const subagents = fakeSubagents(['child-tower-1', 'child-tower-2'])
+    const harness = makeHarness(subagents)
+    const { tower } = await initAndPlan(repo, [{ title: 'Tower provenance mission', scope: ['README.md'], tasks: ['one'] }])
+    const summary = '# Tower summary\nDecision: use one attemptId per retry.'
+    const summaryChars = [...summary].length
+    const first = await spawn(harness, { repoRoot: repo, missionId: 'M1', context: 'tower', instructions: summary, attemptId: 'tower-token-1' })
+    assert.equal(first.context, 'tower')
+    assert.equal(first.environment, 'fresh')
+    assert.equal(first.summarySource, 'tower')
+    assert.equal(first.summaryChars, summaryChars)
+    assert.equal(first.requestId, 'tower-token-1')
+    assert.ok(first.attemptId)
+    assert.equal(first.rosterEntry.summarySource, 'tower')
+    assert.equal(first.rosterEntry.summaryChars, summaryChars)
+    assert.equal(first.rosterEntry.context, 'tower')
+    assert.equal(first.rosterEntry.environment, 'fresh')
+    assert.equal(first.rosterEntry.lastAttemptId, first.attemptId)
+    await waitForRowSettled(tower, 'worker-m1')
+    const state = await tower.load()
+    assert.equal(state.attempts.length, 1)
+    const attempt = state.attempts[0]
+    assert.equal(attempt.attemptId, first.attemptId)
+    assert.equal(attempt.context, 'tower')
+    assert.equal(attempt.environment, 'fresh')
+    assert.equal(attempt.summarySource, 'tower')
+    assert.equal(attempt.summaryChars, summaryChars)
+    assert.equal(attempt.requestId, 'tower-token-1')
+    const row = state.roster.find((entry) => entry.name === 'worker-m1')
+    assert.equal(row.context, 'tower')
+    assert.equal(row.summarySource, 'tower')
+    assert.equal(row.summaryChars, summaryChars)
+    assert.equal(state.attemptTokens.length, 1)
+    assert.equal(state.attemptTokens[0].context, 'tower')
+    assert.equal(state.attemptTokens[0].environment, 'fresh')
+    assert.equal(state.attemptTokens[0].summarySource, 'tower')
+    assert.equal(state.attemptTokens[0].summaryChars, summaryChars)
+    // Only source and length are persisted; the summary body is not copied into state or activity.
+    const stateText = fs.readFileSync(tower.paths.state, 'utf8')
+    assert.equal(stateText.includes('use one attemptId per retry'), false, 'summary text is not persisted in state')
+    const log = fs.readFileSync(tower.paths.activity, 'utf8')
+    assert.equal(log.includes('use one attemptId per retry'), false, 'summary text is not written to activity')
+    const activityText = log.trim().split('\n').map((line) => JSON.parse(line).text).join('\n')
+    assert.match(activityText, /context "tower", summarySource "tower", summaryChars \d+/)
+    assert.ok(activityText.includes(`summaryChars ${summaryChars}`), 'activity names the summary length')
+    assert.ok(activityText.includes(`attempt ${first.attemptId} started`), 'activity names the attempt')
+    assert.ok(activityText.includes(`worker-m1 (child-tower-1)`), 'activity names the started worker')
+    // tower_inspect exposes the same provenance on attempt and agent projections.
+    const detail = await callTool(harness.tools, 'tower_inspect', { view: 'status', repoRoot: repo, missionId: 'M1' })
+    const projectedAttempt = detail.detail.attempts[0]
+    assert.equal(projectedAttempt.context, 'tower')
+    assert.equal(projectedAttempt.environment, 'fresh')
+    assert.equal(projectedAttempt.summarySource, 'tower')
+    assert.equal(projectedAttempt.summaryChars, summaryChars)
+    const agent = await callTool(harness.tools, 'tower_inspect', { view: 'roster', repoRoot: repo, agent: 'worker-m1' })
+    assert.equal(agent.agent.context, 'tower')
+    assert.equal(agent.agent.summarySource, 'tower')
+    assert.equal(agent.agent.summaryChars, summaryChars)
+    // Retrying the same attemptId with the same summary is refused deterministically: no second start/send/write.
+    const beforeRetry = await tower.load()
+    await assert.rejects(
+      () => spawn(harness, { repoRoot: repo, missionId: 'M1', context: 'tower', instructions: summary, attemptId: 'tower-token-1' }),
+      (error) => {
+        assert.equal(error.code, 'invalid-transition')
+        assert.equal(error.details?.reason, 'duplicate-attempt-token')
+        assert.equal(error.details?.requestId, 'tower-token-1')
+        assert.equal(error.details?.attemptId, first.attemptId)
+        assert.equal(error.details?.existing.context, 'tower')
+        assert.equal(error.details?.existing.summarySource, 'tower')
+        assert.equal(error.details?.existing.summaryChars, summaryChars)
+        assert.match(String(error.nextAction), /new token or omit attemptId/i)
+        return true
+      },
+    )
+    const afterRetry = await tower.load()
+    assert.equal(afterRetry.revision, beforeRetry.revision, 'duplicate refusal writes nothing')
+    assert.equal(afterRetry.attempts.length, 1)
+    assert.equal(afterRetry.roster.length, 1)
+    assert.equal(subagents.activations.length, 1, 'only the first call activated a child')
+    assert.equal(subagents.sendCalls.length, 0, 'tower context never calls sendMessage, even on retry')
+    // Additive provenance passes state semantics and malformed values are rejected.
+    const { attemptProvenanceProblem, attemptTokenIndexProblem, rosterContextProblem } = await import('../domain/state/attempt-provenance.js')
+    assert.equal(attemptProvenanceProblem(afterRetry.attempts), null)
+    assert.equal(rosterContextProblem(row), null)
+    assert.equal(attemptTokenIndexProblem(afterRetry.attemptTokens), null)
+    assert.match(attemptProvenanceProblem([{ ...attempt, summarySource: 'host' }]) ?? '', /unknown summarySource/)
+    assert.match(attemptProvenanceProblem([{ ...attempt, context: 'fresh' }]) ?? '', /summarySource without context "tower"/)
+    assert.match(attemptProvenanceProblem([{ ...attempt, summaryChars: TOWER_SUMMARY_MAX + 1 }]) ?? '', /invalid summaryChars/)
+    assert.match(attemptProvenanceProblem([{ ...attempt, summaryChars: 0 }]) ?? '', /invalid summaryChars/)
+    assert.match(rosterContextProblem({ ...row, summarySource: undefined }) ?? '', /summaryChars without summarySource/)
+    assert.match(rosterContextProblem({ ...row, summaryChars: 8001 }) ?? '', /invalid summaryChars/)
+    assert.match(attemptTokenIndexProblem([{ ...afterRetry.attemptTokens[0], summarySource: 'host' }]) ?? '', /unknown summarySource/)
+    assert.match(attemptTokenIndexProblem([{ ...afterRetry.attemptTokens[0], summaryChars: null }]) ?? '', /invalid summaryChars/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('a tower-started worker can later be resumed in place with context:"worker:<name>"; the row clears summary fields while the tower attempt keeps them', async () => {
+  const { root, repo } = seedRepo('dsh-tower-tower-then-reuse-')
+  try {
+    const subagents = fakeSubagents(['child-tower-1'])
+    const harness = makeHarness(subagents)
+    const { tower } = await initAndPlan(repo, [{ title: 'Tower then reuse', scope: ['README.md', 'work.txt'], tasks: ['one'] }])
+    const summary = 'Tower summary: finish the cached lookup before touching the parser.'
+    const first = await spawn(harness, { repoRoot: repo, missionId: 'M1', context: 'tower', instructions: summary, attemptId: 'tower-then-reuse-1' })
+    assert.equal(first.summarySource, 'tower')
+    await waitForRowSettled(tower, 'worker-m1')
+    subagents.setCatalog(async () => [{ id: 'child-tower-1', activity: 'inactive' }])
+    const resumed = await spawn(harness, { repoRoot: repo, missionId: 'M1', context: 'worker:worker-m1', environment: 'reuse' })
+    assert.equal(resumed.resumed, true)
+    assert.equal(resumed.environment, 'reused')
+    assert.equal(resumed.context, 'worker:worker-m1')
+    assert.equal(Object.hasOwn(resumed, 'summarySource'), false, 'a worker-context resume reports no tower summary')
+    assert.equal(subagents.activations.length, 1, 'no second cold activation for in-place reuse')
+    assert.equal(subagents.sendCalls.length, 1, 'exactly one warm message')
+    const state = await tower.load()
+    const row = state.roster.find((entry) => entry.name === 'worker-m1')
+    assert.equal(row.environment, 'reused')
+    assert.equal(row.context, 'worker:worker-m1')
+    assert.equal(Object.hasOwn(row, 'summarySource'), false, 'the live row no longer claims a tower summary')
+    assert.equal(Object.hasOwn(row, 'summaryChars'), false)
+    const [towerAttempt, resumedAttempt] = state.attempts
+    assert.equal(towerAttempt.context, 'tower')
+    assert.equal(towerAttempt.summarySource, 'tower')
+    assert.equal(towerAttempt.summaryChars, [...summary].length)
+    assert.equal(resumedAttempt.context, 'worker:worker-m1')
+    assert.equal(Object.hasOwn(resumedAttempt, 'summarySource'), false)
+    assert.equal(state.attemptTokens[0].summarySource, 'tower')
+    assert.equal(state.attemptTokens[0].summaryChars, [...summary].length)
+    // The warm briefing is the worker-context resume briefing, not the old tower summary section.
+    const warm = subagents.sendCalls[0].content[0].text
+    assert.match(warm, /Tower checkpoint briefing/)
+    assert.equal(warm.includes('Tower-authored context summary'), false)
   } finally {
     removeTemp(root)
   }

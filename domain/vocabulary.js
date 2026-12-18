@@ -46,16 +46,21 @@ export const WIDEN_RESOLVE_STATUSES = Object.freeze(['keepStatus'])
 export const WIDEN_REQUEST_LIMIT = 50
 
 /**
- * #264 Phase 1: `tower_spawn` context and environment vocabularies. `fresh` is
- * the default and preserves the historical spawn; `worker:<roster-name>` names
- * a stopped Tower-owned worker. `tower` is reserved for Phase 2 and rejected by
- * the tool until a native host seam exists.
+ * #264: `tower_spawn` context and environment vocabularies. `fresh` is the
+ * default and preserves the historical spawn; `worker:<roster-name>` names a
+ * stopped Tower-owned worker. `tower` (ADR 0019 Phase 2) starts a new worker
+ * with a bounded Tower-authored summary supplied as `instructions`; it never
+ * forks or reads a transcript and never reuses a child environment.
  */
 export const SPAWN_CONTEXT = Object.freeze({
   fresh: 'fresh',
   tower: 'tower',
   workerPrefix: 'worker:',
 })
+/** #264 Phase 2: maximum length (Unicode code points) of a context:"tower" summary. */
+export const TOWER_SUMMARY_MAX_CHARS = 8000
+/** Recorded on roster/attempt rows: the bounded summary was authored by the Tower caller. */
+export const TOWER_SUMMARY_SOURCE = 'tower'
 /** @type {readonly string[]} */
 export const SPAWN_ENVIRONMENTS = Object.freeze(['auto', 'reuse', 'recreate'])
 /** Recorded on the attempt/roster row: which environment branch was taken. */

@@ -236,6 +236,10 @@ export function beginAttemptInState(state, input, now = Date.now()) {
   if (environment !== null) record.environment = environment
   const context = text(input.context, FIELD_MAX)
   if (context !== null) record.context = context
+  // #264 Phase 2: context:"tower" records the bounded summary's source and
+  // length; the summary body is never copied into the attempt ledger.
+  if (typeof input.summarySource === 'string' && input.summarySource.length > 0) record.summarySource = text(input.summarySource, FIELD_MAX)
+  if (Number.isInteger(input.summaryChars)) record.summaryChars = input.summaryChars
   const resumeOf = text(input.resumeOf, FIELD_MAX)
   if (resumeOf !== null) record.resumeOf = resumeOf
   if (input.priorCause !== undefined && input.priorCause !== null) record.priorCause = text(input.priorCause, FIELD_MAX)
@@ -253,7 +257,7 @@ export function beginAttemptInState(state, input, now = Date.now()) {
  * reservation and before `startActivation`, so even a process that dies during
  * either window leaves a record the next reader can classify.
  * @param {any} tower
- * @param {{ missionId: string, rosterName: string, agentId?: string | null, lastEvent?: string, checkpointId?: string | null, requestId?: string | null, environment?: string | null, context?: string | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, startTip?: string | null, lastTip?: string | null }} input
+ * @param {{ missionId: string, rosterName: string, agentId?: string | null, lastEvent?: string, checkpointId?: string | null, requestId?: string | null, environment?: string | null, context?: string | null, summarySource?: string | null, summaryChars?: number | null, resumeOf?: string | null, priorCause?: string | null, priorResumable?: boolean | null, startTip?: string | null, lastTip?: string | null }} input
  * @returns {Promise<any>}
  */
 export async function beginAttempt(tower, input) {
@@ -267,11 +271,16 @@ export async function beginAttempt(tower, input) {
     state.updatedAt = now
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
+    // #264 Phase 2: name tower summary provenance on the start line (source and
+    // length only). Fresh/worker attempts keep their existing environment text.
+    const summaryNote = record.summarySource === 'tower'
+      ? `, context "tower", summarySource "tower", summaryChars ${record.summaryChars}`
+      : ''
     await tower.appendActivity({
       at: now,
       type: 'spawn',
       missionId: record.missionId,
-      text: `attempt ${record.attemptId} started: ${record.rosterName}${record.environment ? ` (environment ${record.environment})` : ''}`,
+      text: `attempt ${record.attemptId} started: ${record.rosterName}${record.environment ? ` (environment ${record.environment}${summaryNote})` : summaryNote ? ` (${summaryNote.slice(2)})` : ''}`,
     })
     return record
   })

@@ -208,6 +208,10 @@ export function recordSpawnEntry({ roster, missions = [], mission, input, spawnT
     // caller recorded the branch taken (fresh/reused/recreated) and its source.
     ...(typeof input.environment === 'string' && input.environment.length > 0 ? { environment: input.environment } : {}),
     ...(typeof input.context === 'string' && input.context.length > 0 ? { context: input.context } : {}),
+    // #264 Phase 2: bounded Tower-authored summary provenance (source and
+    // character length only; the summary text itself is never stored here).
+    ...(typeof input.summarySource === 'string' && input.summarySource.length > 0 ? { summarySource: input.summarySource } : {}),
+    ...(Number.isInteger(input.summaryChars) ? { summaryChars: input.summaryChars } : {}),
     ...(typeof input.checkpointId === 'string' && input.checkpointId.length > 0 ? { checkpointId: input.checkpointId } : {}),
     ...(typeof input.resumeOf === 'string' && input.resumeOf.length > 0 ? { resumeOf: input.resumeOf } : {}),
     ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { lastAttemptId: input.attemptId } : {}),

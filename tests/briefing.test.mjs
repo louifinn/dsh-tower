@@ -99,6 +99,27 @@ test('worker briefing: prior reviews, findings, completion report and rules are 
   assert.match(text, /Extra tower instructions:\nkeep the diff tiny/)
 })
 
+test('worker briefing: #264 towerSummary renders once as a bounded Tower-authored section, never as Extra instructions', () => {
+  const summary = 'DECISION-D4: publish the bounded summary verbatim; omitted facts do not travel.'
+  const withTower = workerBriefing(fixture({ towerSummary: summary, instructions: summary }))
+  assert.match(withTower, /Tower-authored context summary/i)
+  assert.match(withTower, /bounded/i)
+  assert.match(withTower, /NOT an old transcript/i)
+  assert.match(withTower, /not a forked or inherited session/i)
+  assert.equal(withTower.split(summary).length - 1, 1, 'summary text appears exactly once')
+  assert.equal(withTower.includes('Extra tower instructions:'), false, 'not repeated as Extra tower instructions')
+  assert.match(withTower, /Rules:/)
+  assert.match(withTower, /tower_complete\(/)
+  // Plain fresh instructions keep their historical Extra block; absent towerSummary changes nothing.
+  const plain = workerBriefing(fixture({ instructions: 'keep the diff tiny' }))
+  assert.equal(plain.includes('Tower-authored context summary'), false)
+  assert.match(plain, /Extra tower instructions:\nkeep the diff tiny/)
+  const noInstructions = workerBriefing(fixture({ instructions: null }))
+  assert.equal(noInstructions.includes('Tower-authored'), false)
+  assert.equal(noInstructions.includes('Extra tower instructions:'), false)
+  assert.equal(workerBriefing(fixture({ towerSummary: null })), workerBriefing(fixture()))
+})
+
 test('worker briefing: structured findings render id, severity, status and location', () => {
   const text = workerBriefing(
     fixture({

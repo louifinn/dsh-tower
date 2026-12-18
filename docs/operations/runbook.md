@@ -486,8 +486,12 @@ shows the bounded `checkpoints` list (`ckpt-M1-<seq>`, tip, task snapshot, note,
    with a **new** token — for example `environment:"recreate"` to use the recorded checkpoint.
 4. **Respect the live host limits.** On installed DSH 0.3.0-rc.4 the only warm resume path is
    message-driven `sendMessage` for the named stopped child; there is no stock managed
-   fork/resume API, and `context:"tower"` is rejected until a later phase provides a supported
-   seam. In-place resume returns on delivery (`resumed:true`, `waitUnsupported:true` for
+   fork/resume API. `context:"tower"` does not need one: it starts a NEW worker with a bounded
+   Tower-authored summary supplied in `instructions` (required, non-blank, at most 8,000
+   characters), rendered once in a dedicated Tower-authored context section labelled not an old
+   transcript. It never reads or forks the Tower conversation or wakes an old child, and
+   `environment` is refused with it; fresh and `worker:<name>` semantics are unchanged.
+   In-place resume returns on delivery (`resumed:true`, `waitUnsupported:true` for
    `wait:true`); completion/watchdog, interrupt and death writers close the new attempt. A
    checkpoint records committed tips only; uncommitted or untracked work survives only when the
    same checkout is resumed in place. The old checkout/branch on a recreate is left untouched
