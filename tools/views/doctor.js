@@ -396,8 +396,9 @@ export async function runDoctorView(ctx, args, exec, deps) {
       // #239: the catalog watchdog counters are additive diagnostics; the row
       // is warn-only and never changes `ok`.
       const observed = withCatalogObservations(merged, tower)
-      // #211: projections are opt-in; the default report is byte-for-byte the
-      // full diagnostic.
+      // #211/#368: projections are opt-in; the default report is byte-for-byte
+      // the full diagnostic. checks:true alone keeps every row; compact:true
+      // returns the counts summary with non-passing rows only (and wins over checks).
       return doctorProjection(observed, { checks: args.checks === true, compact: args.compact === true })
   }
 }

@@ -319,7 +319,7 @@ test('doctor and status agree: the owner mode is off and takeover is available',
   }
 })
 
-test('doctor projections: checks-only and compact shrink the report without losing a non-pass check', async () => {
+test('doctor projections: checks-only keeps every row and compact #368 summarizes counts with non-pass rows only', async () => {
   const { root, repo } = seedRepo()
   const { tools } = makeCtx()
   try {
@@ -335,15 +335,17 @@ test('doctor projections: checks-only and compact shrink the report without losi
     // process can disagree - a tick can land, or a tick can time out and flip
     // a row from pass to warn - without either projection losing a row
     // (#F164/N253.2). Their verdicts are pinned by tests/observation.test.mjs
-    // and tests/observe-bounded.test.mjs; here the rows only have to survive
-    // with their ids, so the projection comparison below stays about the
-    // projection.
+    // and tests/observe-bounded.test.mjs; the deterministic projection shapes
+    // are pinned by tests/compact-reads.test.mjs on fixed fixtures. Here live
+    // rows are excluded from cross-call equality so only the projection is
+    // compared.
     const LIVE_CHECK_IDS = new Set(['observation', 'catalog-observations'])
     const comparable = (rows) =>
       rows.map((row) => (LIVE_CHECK_IDS.has(row.id) ? { id: row.id, status: '<live>', detail: '<live>' } : row))
+    const stripLive = (rows) => rows.filter((row) => !LIVE_CHECK_IDS.has(row.id))
     const observable = (rows) => rows.filter((row) => row.id === 'observation')
-    for (const report of [full, checksOnly, compact, both]) {
-      assert.equal(observable(report.checks).length, 1, 'every projection keeps the live observation row')
+    for (const report of [full, checksOnly]) {
+      assert.equal(observable(report.checks).length, 1, 'the full and checks-only reports keep the live observation row')
     }
 
     // Default report is unchanged: the full diagnostic sections stay.
@@ -356,25 +358,54 @@ test('doctor projections: checks-only and compact shrink the report without losi
     assert.deepEqual(comparable(checksOnly.checks), comparable(full.checks))
     assert.equal(checksOnly.ok, full.ok)
 
-    // compact:true keeps only the verdict-bearing rows, and is much smaller.
-    assert.deepEqual(Object.keys(compact).sort(), ['checks', 'ok', 'view'])
+    // compact:true returns the summary shape, not a row list: counts for every
+    // status plus non-passing rows as their complete original objects.
+    assert.deepEqual(Object.keys(compact).sort(), ['checks', 'counts', 'ok', 'total', 'view'])
     assert.equal(compact.ok, full.ok)
-    const nonPassIds = comparable(full.checks).filter((row) => row.status !== 'pass').map((row) => row.id)
-    const compactNonPassIds = comparable(compact.checks).filter((row) => row.status !== 'pass').map((row) => row.id)
-    assert.deepEqual(compactNonPassIds, nonPassIds, 'every non-pass check survives compaction')
-    for (const row of compact.checks) {
-      if (LIVE_CHECK_IDS.has(row.id)) continue
-      if (row.status === 'pass') assert.deepEqual(Object.keys(row).sort(), ['id', 'status'])
-      else assert.equal(typeof row.detail, 'string')
+    assert.equal(compact.total, full.checks.length, 'total counts every row of the full report')
+    for (const status of ['pass', 'warn', 'fail', 'skip']) {
+      assert.equal(typeof compact.counts[status], 'number', `compact counts declare ${status}`)
     }
+    const counted = Object.values(compact.counts).reduce((sum, value) => sum + value, 0)
+    assert.equal(counted, compact.total, 'the per-status counts sum to the total row count')
+    assert.equal(compact.counts.pass, compact.total - compact.checks.length, 'the omitted rows are exactly counts.pass')
+    for (const row of compact.checks) {
+      assert.notEqual(row.status, 'pass', 'no passing row is enumerated in compact checks')
+      if (LIVE_CHECK_IDS.has(row.id)) {
+        assert.match(row.status, /^(warn|fail)$/, 'a live row survives only while it is non-passing')
+        continue
+      }
+      const original = full.checks.find((entry) => entry.id === row.id)
+      assert.ok(original, `compact row ${row.id} exists in the full report`)
+      assert.notEqual(original.status, 'pass')
+      assert.deepEqual(row, original, `non-pass row ${row.id} keeps its complete original detail/action copy`)
+    }
+    const nonPassIds = comparable(stripLive(full.checks)).filter((row) => row.status !== 'pass').map((row) => row.id)
+    assert.deepEqual(
+      comparable(stripLive(compact.checks)).map((row) => row.id),
+      nonPassIds,
+      'every deterministic non-pass check survives compaction with its id',
+    )
     const fullBytes = Buffer.byteLength(JSON.stringify(full))
     const compactBytes = Buffer.byteLength(JSON.stringify(compact))
     assert.ok(compactBytes * 2 < fullBytes, `compact ${compactBytes} B is much smaller than ${fullBytes} B`)
-    // compact wins when both projections are requested.
-    assert.deepEqual(
-      { ...both, checks: comparable(both.checks) },
-      { ...compact, checks: comparable(compact.checks) },
+    // compact wins when both projections are requested: same summary shape and
+    // the same non-live rows as compact alone (never the checks-only full rows).
+    assert.deepEqual(Object.keys(both).sort(), ['checks', 'counts', 'ok', 'total', 'view'])
+    assert.equal(both.ok, compact.ok)
+    assert.equal(both.total, compact.total)
+    assert.equal(
+      Object.values(both.counts).reduce((sum, value) => sum + value, 0),
+      both.total,
+      'compact-wins reply still sums its counts',
     )
+    assert.deepEqual(stripLive(both.checks), stripLive(compact.checks), 'compact wins over checks:true')
+    for (const row of both.checks) {
+      assert.notEqual(row.status, 'pass', 'checks:true + compact:true never enumerates pass rows')
+      if (!LIVE_CHECK_IDS.has(row.id)) {
+        assert.deepEqual(row, comparable(full.checks).find((entry) => entry.id === row.id), 'both keeps full detail/action')
+      }
+    }
   } finally {
     removeTemp(root)
   }

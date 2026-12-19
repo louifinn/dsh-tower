@@ -424,10 +424,11 @@ at 26, blocker codes stay at 40 and error codes stay at 47; no tool, config key,
 section, event or error code is added. `tower_spawn` gains optional `context`, `environment` and
 `attemptId`, and `tower_mission` gains the tower-only single-mission `checkpoint:{note?}` form;
 their descriptions, inputs and `types/index.d.ts` are regenerated. The re-pinned surface baseline
-and synchronized READMEs record the default host-admitted surface at 40,616 B / 15 tools, the
-all-on build surface at 54,605 B / 23 tools, `preset:worker` at 27,931 B / 7,
-`preset:survey` and `preset:survey-sandbox` at 24,294 B / 5 each and `preset:reviewer` unchanged
-at 13,948 B / 6. The UI bundle version is 0.3.0, ten chunks, 3,073 measured logic lines against
+and synchronized READMEs record the default host-admitted surface at 41,129 B / 15 tools, the
+all-on build surface at 55,118 B / 23 tools, `preset:worker` at 28,444 B / 7,
+`preset:survey` and `preset:survey-sandbox` at 24,807 B / 5 each and `preset:reviewer` at
+14,461 B / 6 (#368 keeps every count unchanged and grows only the advertised tower_inspect
+compact description and tower_finding compact/full list flags plus its description). The UI bundle version is 0.3.0, ten chunks, 3,073 measured logic lines against
 the 3,300 ceiling. The `types/index.d.ts` `TowerUiService` comment is corrected to describe the
 frozen empty-list `resources` reader mechanism (N391.1, doc-only). The EN and ZH upgrade notes
 state the patch release, unchanged schema v5 with additive optional fields, no migration, the

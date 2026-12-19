@@ -64,7 +64,9 @@ export async function perfLatencyCheck(tower, config = {}) {
     )
   }
   const reportPath = path.join(stateDir, PERF_LATEST_FILENAME)
-  const recordCommand = `npm run bench:tools -- --json <report> && npm run perf:gate -- --report <report> --record-latest`
+  // #355/F202: direct node invocations are PowerShell-safe; `npm run ... -- --flag`
+  // breaks there because PowerShell drops the `--` separator.
+  const recordCommand = `node scripts/bench-tools.mjs --json <report> && node scripts/perf-gate.mjs --report <report> --record-latest`
   let stat
   try {
     stat = await fsp.stat(reportPath)

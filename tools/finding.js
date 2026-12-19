@@ -24,7 +24,7 @@ export function registerFindingTool(ctx, deps) {
   define(ctx, {
     name: 'tower_finding',
     description:
-      'Report (op: report), list/read (op: list, default) or update (op: update) findings. report needs type bug|improve|vuln|idea, title, summary, details, suggested_fix; update needs id plus status/note. Use for anything outside your mission scope. Details: docs/reference/tools.md.',
+      'Report (op: report), list/read (op: list, default) or update (op: update) findings. report needs type bug|improve|vuln|idea, title, summary, details, suggested_fix; update needs id plus status/note. list compact:true gives short rows. Use for out-of-scope issues. Details: docs/reference/tools.md.',
     parameters: FindingInput,
     aliases: { missionId: ['mission_id'], fixCommit: ['fix_commit'], resolvedBy: ['resolved_by'] },
     // #349: only report/update mutate; list/read must not rewrite the board.
@@ -45,6 +45,11 @@ export function registerFindingTool(ctx, deps) {
       }
       if (op === FINDING_OP.update && (typeof args.id !== 'string' || args.id.trim().length === 0)) {
         throw new TowerToolError('invalid-argument', 'tower_finding op "update" requires id')
+      }
+      // #368: compact rows and full rows are opposite projections; refuse the
+      // contradictory pair instead of silently letting one win.
+      if (args.compact === true && args.full === true) {
+        throw new TowerToolError('invalid-argument', 'tower_finding compact:true and full:true cannot both be true; omit one (list rows are full by default)')
       }
     },
     async execute(args, exec) {

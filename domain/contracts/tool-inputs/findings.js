@@ -34,4 +34,8 @@ export const FindingInput = Type.Object({
   missionId: Type.Optional(Type.String({ description: 'Mission id to relate or filter by (alias: mission_id).' })),
   open: Type.Optional(Type.Boolean({ description: 'Only findings that are not fixed or wontfix (list).' })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: 'Max findings to list (default 50).' })),
+  // #368: list projection. The default (and a single-id read) stays the full
+  // row; compact keeps identity/locator/status and drops metadata/prose.
+  compact: Type.Optional(Type.Boolean({ description: 'List: compact rows with id/title/type/severity/status, missionId/location when present, fixCommit/resolvedBy and fixedAt when fixed; omits metadata and prose. Id reads and the default stay full.' })),
+  full: Type.Optional(Type.Boolean({ description: 'List: the full rows, which is already the default; full:true together with compact:true is refused as contradictory.' })),
 }, { additionalProperties: false })

@@ -313,6 +313,7 @@ test('findings tool: file, list, read and transition through the tool surface', 
           summary: 'retry loop can spin',
           details: 'no backoff',
           suggested_fix: 'add backoff',
+          location: 'src/modules.js',
           missionId: 'M1',
         },
         exec,
@@ -324,6 +325,28 @@ test('findings tool: file, list, read and transition through the tool surface', 
     validateAgainstSchema(list, tools.get('tower_finding').output.schema)
     assert.equal(list.total, 1)
     assert.equal(list.counts.open, 1)
+    assert.equal('compact' in list, false)
+
+    // #368: compact:true reaches the read projection through the tool and
+    // omits prose/metadata; full:true contradicts it and is refused.
+    const compactList = await tools.get('tower_finding').execute({ repoRoot: repo, op: 'list', compact: true }, exec)
+    validateAgainstSchema(compactList, tools.get('tower_finding').output.schema)
+    assert.equal(compactList.action, 'list')
+    assert.equal(compactList.compact, true)
+    assert.equal(compactList.total, 1)
+    assert.equal(compactList.findings[0].id, filed.id)
+    assert.equal(compactList.findings[0].location, 'src/modules.js')
+    assert.equal('details' in compactList.findings[0], false)
+    assert.equal('suggested_fix' in compactList.findings[0], false)
+    assert.equal('notes' in compactList.findings[0], false)
+    await assert.rejects(
+      () => tools.get('tower_finding').execute({ repoRoot: repo, op: 'list', compact: true, full: true }, exec),
+      /cannot both be true/,
+    )
+    const compactRead = await tools.get('tower_finding').execute({ repoRoot: repo, id: filed.id, compact: true }, exec)
+    validateAgainstSchema(compactRead, tools.get('tower_finding').output.schema)
+    assert.equal(compactRead.action, 'read')
+    assert.equal(compactRead.finding.details, 'no backoff')
 
     const read = await tools.get('tower_finding').execute({ repoRoot: repo, id: filed.id }, exec)
     validateAgainstSchema(read, tools.get('tower_finding').output.schema)
