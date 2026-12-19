@@ -187,6 +187,20 @@ export async function docConstantProblems(root = PACKAGE_ROOT) {
       const body = match[1].trim()
       const line = lineAt(text, match.index)
       const at = `${relative}:${line}`
+      // CommonMark starts an HTML block when a line begins with `<!--`, which
+      // ends the paragraph and renders the claim as a separate fragment. Require
+      // prose text before every tower-const marker on its line.
+      const isTowerConstMarker =
+        body.startsWith('tower-const:') || body === '/tower-const' || body.startsWith('/tower-const')
+      if (isTowerConstMarker) {
+        const lineStart = masked.lastIndexOf('\n', match.index - 1) + 1
+        const before = masked.slice(lineStart, match.index)
+        if (!/[\p{L}\p{N}]/u.test(before)) {
+          problems.push(
+            `${at}: tower-const marker must be inline after prose on the same line; a line beginning with <!-- starts an HTML block and splits the paragraph`,
+          )
+        }
+      }
       if (body.startsWith('tower-const:')) {
         if (pending) {
           problems.push(

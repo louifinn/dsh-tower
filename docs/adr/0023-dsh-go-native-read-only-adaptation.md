@@ -37,8 +37,7 @@ a real host has rendered it.
 `package.json` gains a `dshGo` manifest (`v: 1`, `minApp: "2.1.0"`) with
 bilingual Chinese/English strings. It contributes:
 
-- one composer strip (`id: "tower-strip"`) whose one-line text of at most
-  <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const -->
+- one composer strip (`id: "tower-strip"`) whose one-line text of at most <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const -->
   characters reports whether Tower is on for the current scope, or unavailable;
   the strip opens the panel below;
 - one `tower-overview` panel, placed in the native session panel tabs and chat
@@ -67,14 +66,11 @@ read conversation history, and never writes `state.json`, activity, locks,
 roster or mode. A missing/uninitialized tower state, a session that cannot be
 resolved, or Tower mode being off becomes an explicit empty/unavailable view;
 one failed read never throws through the bridge. Data callbacks emit an
-initial bounded snapshot and then only bounded refreshes (every
-<!-- tower-const:DSH_GO_REFRESH_INTERVAL_MS -->2000<!-- /tower-const --> ms,
+initial bounded snapshot and then only bounded refreshes (every <!-- tower-const:DSH_GO_REFRESH_INTERVAL_MS -->2000<!-- /tower-const --> ms,
 about two seconds apart, plus the platform's own throttling) while subscribed;
 cancellation and plugin disposal stop the refresh. The bridge requests the
-projection's bounded snapshot with limit
-<!-- tower-const:DSH_GO_SNAPSHOT_LIMIT -->20<!-- /tower-const --> mission rows,
-and the overview builder renders at most
-<!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const --> mission rows in
+projection's bounded snapshot with limit <!-- tower-const:DSH_GO_SNAPSHOT_LIMIT -->20<!-- /tower-const --> mission rows,
+and the overview builder renders at most <!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const --> mission rows in
 the panel's list; the bridge's own 32 KiB cap is never approached. No new config
 key, state schema field, event or component row is introduced.
 

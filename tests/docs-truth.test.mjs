@@ -1214,12 +1214,12 @@ test('#367: tower-const markers fail closed, while code examples are ignored', a
     path.join(bad, 'docs', 'bad.md'),
     [
       '# Bad claims',
-      '<!-- /tower-const -->',
-      '<!-- tower-const:NOT_REGISTERED -->7<!-- /tower-const -->',
-      '<!-- tower-const:DSH_GO_MAX_MISSIONS -->twenty<!-- /tower-const -->',
-      '<!-- tower-const:DSH_GO_MAX_MISSIONS -->20',
-      '<!-- /tower-const -->',
-      '<!-- tower-const:DSH_GO_MAX_MISSIONS -->20',
+      'Stray close: <!-- /tower-const -->',
+      'Unknown: <!-- tower-const:NOT_REGISTERED -->7<!-- /tower-const -->',
+      'Non-numeric: <!-- tower-const:DSH_GO_MAX_MISSIONS -->twenty<!-- /tower-const -->',
+      'Split pair: <!-- tower-const:DSH_GO_MAX_MISSIONS -->20',
+      'continued <!-- /tower-const -->',
+      'Unclosed: <!-- tower-const:DSH_GO_MAX_MISSIONS -->20',
     ].join('\n') + '\n',
   )
   const problems = await docConstantProblems(bad)
@@ -1251,4 +1251,61 @@ test('#367: tower-const markers fail closed, while code examples are ignored', a
     ].join('\n'),
   )
   assert.deepEqual(await docConstantProblems(clean), [], 'examples inside inline or fenced code must not be parsed as claims')
+})
+
+test('#367: tower-const markers must be inline after prose, never marker-led', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tower-doc-constants-inline-'))
+  t.after(() => removeTemp(root))
+  fs.mkdirSync(path.join(root, 'domain'), { recursive: true })
+  fs.copyFileSync(path.join(repoRoot, 'domain', 'dsh-go-native.js'), path.join(root, 'domain', 'dsh-go-native.js'))
+  fs.mkdirSync(path.join(root, 'docs'), { recursive: true })
+  const page = path.join(root, 'docs', 'marker-led.md')
+  fs.writeFileSync(
+    page,
+    [
+      '# Marker-led claims',
+      '',
+      'The overview list holds at most',
+      '<!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const --> mission rows.',
+      '',
+      '- <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const --> code points.',
+      '',
+      'The strip stays within <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24',
+      '<!-- /tower-const --> code points.',
+      '',
+    ].join('\n'),
+  )
+  const problems = await docConstantProblems(root)
+  for (const line of [4, 6, 9]) {
+    assert.ok(
+      problems.some(
+        (problem) =>
+          problem.startsWith(`docs/marker-led.md:${line}:`)
+          && problem.includes('must be inline after prose on the same line'),
+      ),
+      `line ${line} must be rejected as marker-led:\n${problems.join('\n')}`,
+    )
+  }
+  // The opening marker on line 8 follows prose; only the closing marker that
+  // leads line 9 is a marker-led line.
+  assert.ok(
+    !problems.some(
+      (problem) =>
+        problem.startsWith('docs/marker-led.md:8:')
+        && problem.includes('must be inline after prose on the same line'),
+    ),
+    problems.join('\n'),
+  )
+
+  fs.writeFileSync(
+    page,
+    [
+      '# Inline claims',
+      '',
+      'The overview list holds at most <!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const --> mission rows,',
+      'and the strip stays within <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const --> code points.',
+      '',
+    ].join('\n'),
+  )
+  assert.deepEqual(await docConstantProblems(root), [], 'markers inline after prose on one line must pass')
 })

@@ -161,9 +161,8 @@ cloning:
   v5 (bounded to <!-- tower-const:CHECKPOINT_LIMIT -->24<!-- /tower-const -->
   entries / <!-- tower-const:CHECKPOINT_TOTAL_BYTES_LIMIT -->32,768<!-- /tower-const -->
   UTF-8 bytes; up to <!-- tower-const:CHECKPOINT_TASK_LIMIT -->40<!-- /tower-const -->
-  compact task rows with text clipped to
-  <!-- tower-const:CHECKPOINT_TASK_TEXT_MAX -->160<!-- /tower-const --> chars; note
-  ≤<!-- tower-const:CHECKPOINT_NOTE_MAX -->500<!-- /tower-const --> chars). Explicit capture is the
+  compact task rows with text clipped to <!-- tower-const:CHECKPOINT_TASK_TEXT_MAX -->160<!-- /tower-const --> chars;
+  note ≤<!-- tower-const:CHECKPOINT_NOTE_MAX -->500<!-- /tower-const --> chars). Explicit capture is the
   tower-only single-mission `tower_mission({id, checkpoint:{note?}})` action;
   `task_done` captures automatically when a retrievable branch tip exists and
   records an honest skip activity line otherwise. Checkpoint provenance and `lastTip`
