@@ -148,11 +148,11 @@ no-polling wakeups, role ACL, gates, and internal-vs-model separation.
 
 ### Agreed order inside 3.0.0
 
-1. **Close the design record.** Accept durable ADRs for #357, #358 and #359
-   (the #358 ADR must encode the shared #263 × #358 contract) and update
-   #278's body, release plan, host-floor statement and exit criteria for the
-   amendments. This is documentation only and can run alongside 2.16.0. No
-   3.0.0 implementation mission starts before all three ADRs are accepted.
+1. **Design record closed (2026-12-20).** Durable ADRs **0025** (#357),
+   **0026** (#358, including the shared #263 × #358 boundary above) and
+   **0027** (#359) are accepted, and #278 records the 3.0.0 program, release
+   plan, host floor and exit criteria. After the 2.16.0 wave lands, 3.0.0
+   implementation follows the confirmed order below.
 2. **Breaking baseline.** Land #274/#275/#277 first (strict cwd identity,
    authorized `autoGitInit`, no `repoRoot`), then the #357 contract with the
    #358 facade: `tower_script`, `tower_mode`, `tower_reload`, removal of
