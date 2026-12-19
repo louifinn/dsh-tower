@@ -29,6 +29,16 @@ All manifest text is bilingual Chinese/English. The manifest declares no `wants`
 
 Chinese is selected when the App locale starts with `zh`; every other locale deterministically falls back to English.
 
+## Native tool cards
+
+Twelve high-value Tower tools also attach a read-only native card through `output.presentationMeta(args, value)` returning `{ "dsh-go/view": <view> }`: `tower_mode`, `tower_init`, `tower_inspect`, `tower_plan`, `tower_spawn`, `tower_mission`, `tower_review`, `tower_verify`, `tower_test`, `tower_complete`, `tower_merge` and `tower_wait`. The card metadata has no manifest entry and is independent of `ctx.dshGo`: DSH Go reads it from the tool result, while DSH Web ignores it and keeps its existing rendering. Every other Tower tool keeps the native generic row.
+
+Each card is a pure, deterministic summary of the already-returned result (mode/version, created/reanchored status, a view name and counts, mission status or verdict, abbreviated commit, receipt counts, bounded finding ids, wait status and elapsed time, and so on). Builders never read files, environment, Tower state or logs, never mutate arguments or the result, and never include instructions, prompts, raw output, git patches, prose findings, report bodies, absolute filesystem paths, tokens or secrets. Unknown, malformed, throwing or unrepresentable result shapes produce no view, so the App falls back to its generic tool row; a builder failure never reaches the tool call.
+
+Tool-card bounds follow the published protocol: at most 8 KiB (8192 UTF-8 bytes) of view JSON, at most 40 component nodes and at most 6 component levels, using only read-only v1 components (root `stack` with a short title, a metric `row` and at most one small `keyValue` or `list` detail block). Cards have no actions, buttons, options, inputs, data bindings, HTML, CSS or client code.
+
+`presentationMeta(args, value)` has no locale parameter, so card titles and metric labels use language-neutral field keys, IDs, booleans, numbers and short technical literals (for example `mode`, `status`, `ok`, `mergedCommit`, `role`, `checks`). Prose localization remains in the manifest, composer strip and overview panel described above; cards do not invent translated sentences inside tool results. Tool output schemas and Web renderers are unchanged by the card metadata.
+
 ## Data source, scope and refresh
 
 Data comes only from the existing read-only `towerUi` Host service (`domain/tower-ui-projection.js`, ADR 0022). The bridge resolves `ctx.get('towerUi')` lazily and calls `snapshot({ sessionId, limit: 20 }, signal)` using only the subscription's own `scope.sessionId`; a missing session never reads another session or repository. No Tower state file, activity log, lock or mode store is opened, and no write or action API is called.
@@ -41,7 +51,7 @@ Budgets: the panel data model stays within 32 KiB; the static v1 view stays with
 
 This adaptation is read-only. It never toggles Tower mode or ownership, answers reviews, spawns workers, merges or edits settings. Host tools and configuration, and the DSH Web UI, remain the authority for those actions.
 
-Deliberately not part of this manifest and bridge slice: mode switches or any write action, native settings, denied-tool rows, transient overlays or toasts, turn notes, message/session actions and composer tools. Native tool cards for selected Tower tools are a separate workstream and have no manifest slot here.
+Deliberately not part of this manifest and bridge slice: mode switches or any write action, native settings, denied-tool rows, transient overlays or toasts, turn notes, message/session actions and composer tools. Native tool cards for selected Tower tools are delivered through `output.presentationMeta` (see above) and have no manifest slot or bridge registration.
 
 ## Verification boundary
 

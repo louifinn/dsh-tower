@@ -46,6 +46,7 @@ import { registerTasksCommand } from './host/tasks-command.js'
 import { runTowerControl, runTowerMode } from './host/session-tools.js'
 import { isRoleOwnedTool, roleAllowsTool, roleDenialHint } from './host/tool-profiles.js'
 import { configureTiming, timedGuard, timedTool } from './host/tool-timing.js'
+import { attachDshGoCard } from './domain/dsh-go-cards.js'
 import { cancelledError, declareToolDeadline, isCancelled } from './host/tool-deadline.js'
 import { TowerToolError } from './domain/errors.js'
 import { timingEnvelopeSchema } from './domain/contracts/outputs.js'
@@ -359,7 +360,7 @@ export function apply(ctx, rawConfig) {
         },
         additionalProperties: false,
       },
-      output: {
+      output: attachDshGoCard({
         schema: {
           type: 'object',
           properties: {
@@ -397,7 +398,7 @@ export function apply(ctx, rawConfig) {
           additionalProperties: true,
         },
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
-      },
+      }, 'tower_mode'),
       async execute(args = {}, exec) {
         await authorizeSessionCall('tower_mode', exec, agentCwd(exec.agent))
         if (isCancelled(exec?.signal)) throw cancelledError({ tool: 'tower_mode', phase: 'entry', startedAt: Date.now() })
