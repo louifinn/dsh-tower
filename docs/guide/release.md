@@ -114,11 +114,14 @@ are frozen records.
 `npm run docs:check` — part of `npm run check` and `npm run release:prepublish` — rejects unfinished
 release markers in live release context: the newest `COMPATIBILITY.md` row, the live `CHANGELOG.md`
 sections (Unreleased plus the newest version), the newest release-evidence block in
-`tests/README.md`, and the release guides outside code examples. The refused tokens are the uppercase
+`tests/README.md`, and the release guides/reference prose. The refused tokens are the uppercase
 markers `PROVISIONAL`, hyphenated `PENDING-` markers and `@NAME@` templates such as `@MOUNT@`; every
-failure names the file, line and token. Historical rows and blocks, lowercase prose and literal
-examples in inline or fenced code are not flagged. Replace a provisional row with measured values
-before a release PR lands; a release tree that still contains one fails locally.
+failure names the file, line and token. Historical rows and blocks and lowercase prose are not
+flagged. Inline code is deliberately scanned in the newest `COMPATIBILITY.md` row and the newest
+`tests/README.md` evidence block, because a provisional value may be formatted as code there; the
+live `CHANGELOG.md` sections and the release guides ignore both inline and fenced code because those
+pages carry literal examples. Replace a provisional row with measured values before a release PR
+lands; a release tree that still contains one fails locally.
 
 #### Structured release-evidence facts (#366)
 
@@ -176,10 +179,19 @@ outside the tracked tree, for example in a temporary directory or `<git-common-d
    - the property file count equals `tests/property/*.prop.mjs`, the pack file count equals the
      manifest line count, support node/dsh equals `scripts/support.json`, and the facts release
      version equals `package.json`;
-   - every numeric claim in the newest `COMPATIBILITY.md` row — and any numeric claim present in the
-     newest `tests/README.md` release-evidence block — equals the facts; a mismatch names the file,
-     line, field, expected and actual value (for example `COMPATIBILITY.md:8: tests.pass expected …,
-     actual …`);
+   - the newest `COMPATIBILITY.md` row is **fail-closed**: it must carry a recognized numeric claim
+     for every structured category — tests totals (`total`/`pass`/`fail`/`skip`), offline file count,
+     shard batch plan (`batches`/`limit`/`sizes`), property `total`/`files`/`pass`/`fail`/`skip`, and
+     pack file count. A missing or reworded category (for example `totals:` without the recognized
+     `totals N tests: P pass / F fail / S skip` form, or `pack check:` instead of `pack:check: N
+     files`) fails naming the file, line, field, expected facts value and actual
+     missing/unrecognized; a disagreeing value names the actual value instead (for example
+     `COMPATIBILITY.md:8: tests.pass expected …, actual …`). Use `--render` for the exact canonical
+     wording;
+   - the newest `tests/README.md` release-evidence block is **optional-by-presence**: any recognized
+     numeric claim it does state must equal the facts, but it is not required to restate measured
+     numbers (the #229 rule above keeps run-local figures out of that block), so unrelated prose
+     there is untouched;
    - any recorded mount-smoke `duration`/`wall` text appears verbatim in the newest row.
 
    The facts JSON stays out of the commit; re-run `--emit` and `--check` if the tree changes. The

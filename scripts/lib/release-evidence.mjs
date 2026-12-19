@@ -184,18 +184,15 @@ export function validateFactsAgainstTree(facts, root, factsLabel = FACTS_LABEL) 
     )
     testsFilesValid = requireCount(shapeProblems, 'tests.files', tests.files)
     requireCount(shapeProblems, 'tests.batches', tests.batches)
-    if (tests.batchLimit !== undefined) {
-      requireCount(shapeProblems, 'tests.batchLimit', tests.batchLimit, { min: 1, max: MAX_BATCH_FILES })
+    // Schema v1 facts always carry the complete shard plan and file list: the
+    // emitter writes them, and the gate must not silently skip a missing list
+    // or batch plan.
+    requireCount(shapeProblems, 'tests.batchLimit', tests.batchLimit, { min: 1, max: MAX_BATCH_FILES })
+    if (!Array.isArray(tests.batchSizes) || tests.batchSizes.some((size) => !isCount(size) || size < 1)) {
+      push(`${FACTS_LABEL}: tests.batchSizes expected an array of positive integers, actual ${JSON.stringify(tests.batchSizes)}`)
     }
-    if (tests.batchSizes !== undefined) {
-      if (!Array.isArray(tests.batchSizes) || tests.batchSizes.some((size) => !isCount(size) || size < 1)) {
-        push(`${FACTS_LABEL}: tests.batchSizes expected an array of positive integers, actual ${JSON.stringify(tests.batchSizes)}`)
-      }
-    }
-    if (tests.fileList !== undefined) {
-      if (!Array.isArray(tests.fileList) || tests.fileList.some((file) => typeof file !== 'string')) {
-        push(`${FACTS_LABEL}: tests.fileList expected an array of strings, actual ${JSON.stringify(tests.fileList)}`)
-      }
+    if (!Array.isArray(tests.fileList) || tests.fileList.some((file) => typeof file !== 'string')) {
+      push(`${FACTS_LABEL}: tests.fileList expected an array of strings, actual ${JSON.stringify(tests.fileList)}`)
     }
   }
 
@@ -257,7 +254,7 @@ export function validateFactsAgainstTree(facts, root, factsLabel = FACTS_LABEL) 
   // Allowed sharding rule: the plan produced by scripts/test-shards.mjs, each
   // batch full up to batchLimit (at most 25) with only the last batch short.
   if (testsOk && testsFilesValid) {
-    const limit = tests.batchLimit ?? MAX_BATCH_FILES
+    const limit = tests.batchLimit
     if (Number.isSafeInteger(limit) && limit >= 1 && limit <= MAX_BATCH_FILES) {
       const expectedBatches = tests.files > 0 ? Math.ceil(tests.files / limit) : 0
       if (tests.batches !== expectedBatches) {
@@ -449,10 +446,13 @@ function lineAtOffset(text, startLine, offset) {
   return startLine + (before.match(/\n/g)?.length ?? 0)
 }
 
-function compareField(problems, file, line, field, expected, actual) {
+const EVIDENCE_MISSING = 'missing from the latest release evidence'
+const ROW_MISSING = 'missing or unrecognized in the newest COMPATIBILITY row'
+
+function compareField(problems, file, line, field, expected, actual, missingText = EVIDENCE_MISSING) {
   if (actual === undefined || actual === null) {
     problems.push(
-      `${file}:${line}: ${field} expected ${JSON.stringify(expected)} from recorded facts, actual missing from the latest release evidence`,
+      `${file}:${line}: ${field} expected ${JSON.stringify(expected)} from recorded facts, actual ${missingText}`,
     )
     return
   }
@@ -463,33 +463,57 @@ function compareField(problems, file, line, field, expected, actual) {
   }
 }
 
-function compareTestsClaims(problems, file, startLine, claims, facts, expectedSizes) {
+/**
+ * Compare extracted claims with facts. The newest COMPATIBILITY.md row is the
+ * sole home of measured release totals, so it runs with `requireAll: true`:
+ * every structured category must be present and recognized, or the gate fails
+ * closed with expected versus missing/unrecognized. The newest tests/README.md
+ * evidence block stays optional-by-presence (#229 keeps run-local figures out
+ * of it): only recognized numeric claims it actually states are compared.
+ */
+function compareTestsClaims(problems, file, startLine, claims, facts, expectedSizes, { requireAll = false, missingText = EVIDENCE_MISSING } = {}) {
   const tests = facts.tests
   if (claims.testsTotals) {
     const line = lineAtOffset(claims._text, startLine, claims.testsTotals.index)
     for (const key of ['total', 'pass', 'fail', 'skip']) {
-      compareField(problems, file, line, `tests.${key}`, tests[key], claims.testsTotals[key])
+      compareField(problems, file, line, `tests.${key}`, tests[key], claims.testsTotals[key], missingText)
+    }
+  } else if (requireAll) {
+    for (const key of ['total', 'pass', 'fail', 'skip']) {
+      compareField(problems, file, startLine, `tests.${key}`, tests[key], undefined, missingText)
     }
   }
   if (claims.testsFiles) {
     const line = lineAtOffset(claims._text, startLine, claims.testsFiles.index)
-    compareField(problems, file, line, 'tests.files', tests.files, claims.testsFiles.files)
+    compareField(problems, file, line, 'tests.files', tests.files, claims.testsFiles.files, missingText)
+  } else if (requireAll) {
+    compareField(problems, file, startLine, 'tests.files', tests.files, undefined, missingText)
   }
   if (claims.batches) {
     const line = lineAtOffset(claims._text, startLine, claims.batches.index)
-    compareField(problems, file, line, 'tests.batches', tests.batches, claims.batches.batches)
-    compareField(problems, file, line, 'tests.batchLimit', tests.batchLimit ?? MAX_BATCH_FILES, claims.batches.batchLimit)
-    compareField(problems, file, line, 'tests.batchSizes', expectedSizes, claims.batches.batchSizes ?? undefined)
+    compareField(problems, file, line, 'tests.batches', tests.batches, claims.batches.batches, missingText)
+    compareField(problems, file, line, 'tests.batchLimit', tests.batchLimit, claims.batches.batchLimit, missingText)
+    compareField(problems, file, line, 'tests.batchSizes', expectedSizes, claims.batches.batchSizes ?? undefined, missingText)
+  } else if (requireAll) {
+    compareField(problems, file, startLine, 'tests.batches', tests.batches, undefined, missingText)
+    compareField(problems, file, startLine, 'tests.batchLimit', tests.batchLimit, undefined, missingText)
+    compareField(problems, file, startLine, 'tests.batchSizes', expectedSizes, undefined, missingText)
   }
   if (claims.property) {
     const line = lineAtOffset(claims._text, startLine, claims.property.index)
     for (const key of ['total', 'files', 'pass', 'fail', 'skip']) {
-      compareField(problems, file, line, `property.${key}`, facts.property[key], claims.property[key])
+      compareField(problems, file, line, `property.${key}`, facts.property[key], claims.property[key], missingText)
+    }
+  } else if (requireAll) {
+    for (const key of ['total', 'files', 'pass', 'fail', 'skip']) {
+      compareField(problems, file, startLine, `property.${key}`, facts.property[key], undefined, missingText)
     }
   }
   if (claims.pack) {
     const line = lineAtOffset(claims._text, startLine, claims.pack.index)
-    compareField(problems, file, line, 'pack.files', facts.pack.files, claims.pack.files)
+    compareField(problems, file, line, 'pack.files', facts.pack.files, claims.pack.files, missingText)
+  } else if (requireAll) {
+    compareField(problems, file, startLine, 'pack.files', facts.pack.files, undefined, missingText)
   }
 }
 
@@ -525,12 +549,17 @@ function compareDocuments({ facts, root, factsLabel }) {
       }
       const rowClaims = extractReleaseClaims(located.line)
       rowClaims._text = located.line
-      compareTestsClaims(problems, COMPATIBILITY_FILE, located.number, rowClaims, facts, expectedSizes)
+      compareTestsClaims(problems, COMPATIBILITY_FILE, located.number, rowClaims, facts, expectedSizes, {
+        requireAll: true,
+        missingText: ROW_MISSING,
+      })
     }
   }
 
-  // Newest tests/README.md release-evidence block. Older blocks are frozen;
-  // numeric fields are compared only where the live block actually states them.
+  // Newest tests/README.md release-evidence block. Older blocks are frozen and
+  // this block is optional-by-presence: any recognized numeric claim it states
+  // must equal the facts, but #229 keeps measured totals in the COMPATIBILITY
+  // row, so absent categories are not errors here.
   const evidencePath = path.join(root, EVIDENCE_FILE)
   if (!fs.existsSync(evidencePath)) {
     problems.push(`${EVIDENCE_FILE} is missing: it is the one place release evidence lives`)
@@ -545,7 +574,9 @@ function compareDocuments({ facts, root, factsLabel }) {
       }
       const claims = extractReleaseClaims(evidence.text)
       claims._text = evidence.text
-      compareTestsClaims(problems, EVIDENCE_FILE, evidence.startLine, claims, facts, expectedSizes)
+      compareTestsClaims(problems, EVIDENCE_FILE, evidence.startLine, claims, facts, expectedSizes, {
+        requireAll: false,
+      })
     }
   }
   return problems

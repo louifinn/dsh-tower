@@ -64,7 +64,9 @@ export function parseNodeTestSummaryBlocks(text) {
 }
 
 function normalizeBlock(block, label) {
-  for (const key of ['tests', 'pass', 'fail', 'skipped']) {
+  // Every field is required: a missing cancelled/todo line must not be read as
+  // zero progress silently. Node's spec and TAP summaries print all six.
+  for (const key of ['tests', 'pass', 'fail', 'skipped', 'cancelled', 'todo']) {
     if (!Number.isSafeInteger(block?.[key]) || block[key] < 0) {
       throw new Error(`${label}: a Node test summary block is missing ${key} (got ${JSON.stringify(block)})`)
     }
@@ -74,8 +76,8 @@ function normalizeBlock(block, label) {
     pass: block.pass,
     fail: block.fail,
     skip: block.skipped,
-    cancelled: block.cancelled ?? 0,
-    todo: block.todo ?? 0,
+    cancelled: block.cancelled,
+    todo: block.todo,
   }
   if (normalized.cancelled !== 0 || normalized.todo !== 0) {
     throw new Error(
@@ -194,11 +196,16 @@ export function buildFacts({
   if (totals.failedBatches !== 0 || totals.failedFiles !== 0 || totals.real !== 0 || totals.loadOnly !== 0 || totals.unparsedBatches !== 0) {
     throw new Error('shards summary: the run records failed batches or files; only a plain green run can back a release claim')
   }
-  const batches = Array.isArray(shardsSummary.batches) ? shardsSummary.batches : []
+  if (!Array.isArray(shardsSummary.batches)) {
+    throw new Error(`shards summary: batches expected an array, actual ${JSON.stringify(shardsSummary.batches)}`)
+  }
+  const batches = shardsSummary.batches
   if (batches.length !== totals.batches) {
     throw new Error(`shards summary: totals.batches is ${totals.batches}, but batches has ${batches.length} entries`)
   }
-  const batchLimit = shardsSummary.command?.size ?? MAX_BATCH_FILES
+  // The command block is always written by scripts/test-shards.mjs; do not
+  // guess the default batch size when a structured producer omitted it.
+  const batchLimit = shardsSummary.command?.size
   if (!Number.isSafeInteger(batchLimit) || batchLimit < 1 || batchLimit > MAX_BATCH_FILES) {
     throw new Error(`shards summary: command.size expected an integer 1..${MAX_BATCH_FILES}, actual ${JSON.stringify(batchLimit)}`)
   }

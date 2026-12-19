@@ -143,12 +143,19 @@ The structured run summary above and the raw Node test logs feed release evidenc
 `tests/property/*.prop.mjs` outputs, derives the offline file list/count, property file count, pack
 count and support pin from the tree, and writes a temporary facts JSON (never committed, and
 excluded from the npm tarball). `--render` prints the canonical measured clause for the newest
-`COMPATIBILITY.md` row; `--check --facts <file>` re-verifies the row and the newest evidence block,
-naming the file, line, field, expected and actual for drift. The exact release-prep commands and the
-batch/arithmetic rules are in the [release guide](../guide/release.md#release-evidence--the-one-place).
+`COMPATIBILITY.md` row; `--check --facts <file>` re-verifies the newest row and the newest evidence
+block, naming the file, line, field, expected and actual for drift. The newest `COMPATIBILITY.md`
+row is fail-closed: every structured category (tests totals and file count, shard batch plan,
+property counts, pack count) must be present in recognized wording, and a missing or reworded
+category fails with actual missing/unrecognized. The newest `tests/README.md` evidence block is
+optional-by-presence: only numeric claims it actually states are compared (#229 keeps run-local
+figures out of that block). The exact release-prep commands and the batch/arithmetic rules are in
+the [release guide](../guide/release.md#release-evidence--the-one-place).
 The always-on placeholder guard in `npm run docs:check` (also inside `npm run release:prepublish`
 and `npm run check`) is separate: it rejects provisional uppercase markers in live release context
-with file, line and token while ignoring frozen history and literal examples in code.
+with file, line and token while ignoring frozen history and lowercase prose. Inline code is
+deliberately scanned in the newest `COMPATIBILITY.md` row and newest `tests/README.md` evidence
+block; the live `CHANGELOG.md` sections and release guides ignore inline and fenced code examples.
 
 ## Stress lane (#312)
 

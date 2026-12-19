@@ -1213,24 +1213,35 @@ export function releasePlaceholderProblems(root = packageRoot) {
   }
 
   // 2. CHANGELOG.md: Unreleased plus the newest version section; older release
-  // sections are frozen history.
+  // sections are frozen history. Headings are found after masking fenced code
+  // so a `##` example inside a fence cannot split the live region. With fewer
+  // than three `##` headings there is simply no third historical section; the
+  // region still stops at the next heading of any level after the live one,
+  // and reaches EOF only when no later heading exists at all.
   const changelog = readLines('CHANGELOG.md')
   if (changelog) {
+    const masked = withoutFencedCode(changelog)
     const headings = []
-    changelog.forEach((line, index) => {
+    masked.forEach((line, index) => {
       if (/^##\s+/.test(line)) headings.push(index)
     })
+    const nextHeadingAfter = (index) => {
+      for (let cursor = index + 1; cursor < masked.length; cursor += 1) {
+        if (/^#{1,6}\s/.test(masked[cursor])) return cursor
+      }
+      return changelog.length
+    }
     let end = changelog.length
     if (headings.length > 0) {
       const first = headings[0]
-      const isUnreleased = /未发布|Unreleased/i.test(changelog[first])
-      end = isUnreleased ? (headings[2] ?? changelog.length) : (headings[1] ?? changelog.length)
+      const isUnreleased = /未发布|Unreleased/i.test(masked[first])
+      const lastLive = isUnreleased ? (headings[1] ?? first) : first
+      end = headings.find((heading) => heading > lastLive) ?? nextHeadingAfter(lastLive)
     }
-    const masked = withoutFencedCode(changelog.slice(0, end))
     problems.push(
       ...placeholderProblemsIn(
         'CHANGELOG.md',
-        masked.map((line, index) => ({ line, number: index + 1 })),
+        masked.slice(0, end).map((line, index) => ({ line, number: index + 1 })),
         { skipInlineCode: true },
       ),
     )
