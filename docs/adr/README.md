@@ -33,6 +33,11 @@ alternatives, Date and Status.
 | [0020](0020-tower-owned-forge-and-pr-landing.md) | A Tower-owned forge port and a first-class PR landing mode | 2026-12-16 |
 | [0021](0021-plan-auto-review.md) | An adversarial plan auto-review with a human revise loop | 2026-12-16 |
 | [0022](0022-tower-section-in-the-native-session-panel.md) | A Tower section inside the native session-panel card | 2026-12-16 |
+| [0023](0023-dsh-go-native-read-only-adaptation.md) | Read-only native adaptation for DSH Go | 2026-12-19 |
+| [0024](0024-release-channels-and-issue-delivery.md) | Stable sets, feature-complete release candidates, and issue-bearing releases | 2026-12-20 |
+| [0025](0025-automatic-events-replace-wait-surfaces.md) | Automatic events replace wait surfaces | 2026-12-20 |
+| [0026](0026-tower-script-facade.md) | `tower_script` replaces the model-facing Tower tool list | 2026-12-20 |
+| [0027](0027-model-pool-and-routing.md) | A profile-owned model pool with per-role defaults and per-spawn overrides | 2026-12-20 |
 | [0023](0023-dsh-go-native-read-only-adaptation.md) | Read-only DSH Go native adaptation behind an optional bridge | 2026-12-19 |
 | [0024](0024-release-channels-and-issue-delivery.md) | Stable sets, feature-complete release candidates, and issue-bearing releases | 2026-12-20 |
 

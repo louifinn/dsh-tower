@@ -3,7 +3,8 @@
 Status: approved by the Tower owner on 2026-12-17; revised on 2026-12-19 after
 2.14.0 shipped, the triage of #357–#361, and the #278 tracking amendment;
 revised again on 2026-12-20 after the owner's release-policy adjudication
-(ADR 0024) and the #263 × #358 shared boundary contract.
+(ADR 0024) and the #263 × #358 shared boundary contract; the durable design ADRs
+for #357, #358 and #359 (ADRs 0025–0027) were accepted on 2026-12-20.
 
 This page records the **2.x** schedule and its hand-off into the approved
 3.0.0 program. It is a scheduling record, not a new contract: each release
@@ -137,12 +138,13 @@ no-polling wakeups, role ACL, gates, and internal-vs-model separation.
   and mutations instead of `tower_inspect` view enums, no `tower_wait`, and
   only explicitly added events in the finite catalog. #358 does not pre-build
   those feature interfaces.
-- **#357, #358 and #359** have a closed design grilling recorded in their
-  2026-12-19 close-out comments, but no accepted ADR in `docs/adr/` yet.
-  Triage records them as `ready-for-human`, in milestone 3.0.0: each needs its
-  accepted durable ADR and an owner-approved implementation slot before an
-  implementation mission starts. The #358 ADR must state the #263 × #358
-  boundary above.
+- **#357, #358 and #359** have accepted durable ADRs —
+  **0025** (automatic events replace wait surfaces), **0026**
+  (`tower_script` facade, including the shared #263 × #358 boundary above)
+  and **0027** (profile-owned model pool and routing) — accepted by the
+  Tower owner on 2026-12-20 after the design grilling recorded on the
+  issues. They stay in milestone 3.0.0 and the owner approved the order in
+  "Agreed order inside 3.0.0"; the design-record prerequisite is closed.
 
 ### Agreed order inside 3.0.0
 
