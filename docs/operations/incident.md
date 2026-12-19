@@ -54,8 +54,8 @@ $all = foreach ($n in (gh issue list --repo louifinn/dsh-tower --state all --lim
 @{ issues = @($all) } | ConvertTo-Json -Depth 8 | Set-Content tracker/issues.json -Encoding utf8
 
 # 2) Audit (offline)
-npm run audit:regressions
-npm run audit:regressions -- --tracker path/to/export.json --json
+node scripts/regression-audit.mjs
+node scripts/regression-audit.mjs --tracker path/to/export.json --json
 ```
 
 Exit codes: `0` — every closed regression names an existing test; `1` — at least

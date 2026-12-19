@@ -78,7 +78,7 @@ Windows 上通常是 `C:\Users\<you>\.dsh`）：
   保持打开时于编辑后对账 profile。
 - `/tower reload`（以及注册后的 `tower_reload` 工具）可以按需对账，即使文件不在监视范围内。
 
-停止监视：运行 `npm run dev:hmr -- --remove`，再重启一次 DSH。
+停止监视：运行 `node scripts/enable-dev-hmr.mjs --remove`，再重启一次 DSH。
 
 ## 编辑循环
 

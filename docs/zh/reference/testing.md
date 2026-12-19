@@ -88,7 +88,7 @@ agent 会话、杀毒扫描器和搜索索引服务争抢资源。这样跑出�
 这个歧义：
 
 ```powershell
-npm run test:shards -- --isolate
+node scripts/test-shards.mjs --isolate
 ```
 
 不带 `--isolate` 时运行器行为不变：同样的批次、同样的输出、任一批次失败则以退出码 1 结束。带上它
@@ -131,8 +131,8 @@ confirmed, confirmation?}`；`isolatedCommand` 是可以手工重跑的那条确
 负载敏感这一类问题真实存在，但不应该由发布 PR 来发现，所以由一条永远不会阻塞 PR 的通道每晚主动测量：
 
 ```powershell
-npm run test:stress                    # 已知负载敏感文件，同时跑 4 个
-npm run test:stress -- --concurrency 8 # 施加更大压力
+node scripts/stress.mjs                    # 已知负载敏感文件，同时跑 4 个
+node scripts/stress.mjs --concurrency 8    # 施加更大压力
 ```
 
 `scripts/stress.mjs` 会并发运行 `LOAD_SENSITIVE_FILES` 中的文件——即 #302 清单与 #312 时序敏感列表的
@@ -161,16 +161,16 @@ npm run test:stress -- --concurrency 8 # 施加更大压力
 
 ```powershell
 # 完整矩阵，同时输出两种报告与提交基线格式
-npm run bench:tools -- --json bench-report.json --md bench-report.md --baseline baseline.json
+node scripts/bench-tools.mjs --json bench-report.json --md bench-report.md --baseline baseline.json
 
 # 单个 fixture、减少重复次数的快速冒烟
-npm run bench:tools -- --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
+node scripts/bench-tools.mjs --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
 
 # 单独验证慢盘注入自检
-npm run bench:tools -- --fixtures injected-slow-disk --reps 3 --warmup 1 --json slow.json --md slow.md
+node scripts/bench-tools.mjs --fixtures injected-slow-disk --reps 3 --warmup 1 --json slow.json --md slow.md
 
 # 将 Markdown 输出到 stdout（未给任何输出参数时也是默认行为）
-npm run bench:tools -- --fixtures small --reps 1 --warmup 0
+node scripts/bench-tools.mjs --fixtures small --reps 1 --warmup 0
 ```
 
 | 参数 | 含义 |
@@ -184,9 +184,10 @@ npm run bench:tools -- --fixtures small --reps 1 --warmup 0
 | `--slow-disk-ms <n>` | `injected-slow-disk` 中每个被包装的 StorePort I/O 调用增加的延迟毫秒数（默认 10；自检要求它为正数）。 |
 | `--help` | 打印用法。 |
 
-在 Windows PowerShell 中，`npm.ps1` 包装脚本可能吞掉参数前的 `--` 分隔符，导致 `--fixtures small` 变成位置参数；
-遇到这种情况请使用 `npm.cmd run bench:tools -- --json ...`，或直接运行 `node scripts/bench-tools.mjs --json ...`；
-两者调用的是同一个 `bench:tools` 入口。
+在 Windows PowerShell 中，`npm run bench:tools -- --json ...` 不是可移植写法：`--` 之后 PowerShell 会丢掉分隔符；
+npm 接着把 `--json`（以及所有其它 `--flag`）当成自己的配置消费，脚本只收到裸位置值或什么都收不到，于是打印用法并
+以非零状态退出。直接运行 `node scripts/bench-tools.mjs --json ...` 在 PowerShell、cmd 与 bash 中都可用，调用的是同一个
+`bench:tools` 入口；npm 写法只保留在明确标注仅限 bash/CI、并同时给出这一 PowerShell 注意事项与直接 node 替代命令的说明中。
 
 输出路径可相对于当前目录，缺失的父目录会自动创建。退出码：成功为 0；慢盘自检失败、覆盖不完整、实测调用抛错或临时
 fixture 无法清理为 1；用法错误为 2。自检失败时仍会先写出请求的报告并记录失败原因，再以 1 退出。临时仓库位于 OS 临时
@@ -403,21 +404,21 @@ p99 252 ms。此前的已提交基线（同一 `--reps 5 --warmup 1` 配置、72
 
 ```powershell
 # 1. 测量与已提交基线一致的有限样本配置。
-npm run bench:tools -- --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
+node scripts/bench-tools.mjs --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
 
 # 2. 将报告与已提交基线以及粗粒度上限加基线回归规则
 #    （相对容差附带 50 ms 噪声底）比较。
-npm run perf:gate -- --report perf-report.json
+node scripts/perf-gate.mjs --report perf-report.json
 
 # 3. 同样的比较，并把报告记录到标准最新路径
 #    （<git-common-dir>/dsh-tower/perf-latest.json），让 doctor 行报告它。
 #    只要报告带有预期的 schema/version 就会原样复制供诊断：违规运行、
 #    格式错误的行以及缺少可用来源信息的报告也会被记录，doctor 提示行会
 #    如实警告，绝不会报告通过。JSON 无法解析或 schema/version 不符则拒绝记录。
-npm run perf:gate -- --report perf-report.json --record-latest
+node scripts/perf-gate.mjs --report perf-report.json --record-latest
 
 # 供工具使用的机器可读结果：
-npm run perf:gate -- --report perf-report.json --json
+node scripts/perf-gate.mjs --report perf-report.json --json
 ```
 
 | 参数 | 含义 |
@@ -509,7 +510,7 @@ npm run perf:gate -- --report perf-report.json --json
 （最多列出三个最差违规行：工具或工具/视图、fixture、variant、实测 p99 与目标，以及其余违规行数量）、说明
 `perf.asyncAcceptanceP99TargetMs` 不适用（只测同步的框架不测量异步工具），并给出报告路径。detail 限制在 600 字符以内，action 在 400 字符以内。
 该行仅作提示：状态只会是 `pass` 或 `warn`，绝不会是 `fail`，因此不能改变 doctor 的 `ok`。用
-`npm run perf:gate -- --report <report.json> --record-latest` 记录一次运行；框架把报告写到传给 `--json` 的路径，
+`node scripts/perf-gate.mjs --report <report.json> --record-latest` 记录一次运行；框架把报告写到传给 `--json` 的路径，
 门禁再把带有预期 schema 与版本的报告复制到标准最新路径（违规运行也会被复制，让 doctor 行如实警告；格式错误的
 报告在那里绝不会成为通过）。
 
@@ -518,8 +519,8 @@ npm run perf:gate -- --report perf-report.json --json
 [`.github/workflows/test.yml`](../../../.github/workflows/test.yml) 有独立的 `perf` 任务（上下文 `perf`，
 `ubuntu-latest`，Node 24.9，`timeout-minutes: 45`，`cache: npm`）。它不属于四个必需的 canonical 上下文，也不在
 `npm run check` 与 `npm test` 中运行。每次 push、pull request 与定时/手动运行都会执行 `npm ci`、有界基准
-（`npm run bench:tools -- --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`），随后运行
-`npm run perf:gate -- --report "$RUNNER_TEMP/perf-report.json" --record-latest`。豁免 id 只能通过显式引用的仓库变量
+（`node scripts/bench-tools.mjs --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`），随后运行门禁
+（`node scripts/perf-gate.mjs --report "$RUNNER_TEMP/perf-report.json" --record-latest`）。豁免 id 只能通过显式引用的仓库变量
 `PERF_WAIVER_IDS`（逗号分隔，默认空）传入，该步骤将其转换为 `--waiver <id>` 参数；不存在自动豁免。定时与手动运行
 中，只有在有界基准与门禁都成功后才还会以框架默认值（15 次重复、2 次预热）记录一份精度报告；该步骤没有
 `always()` 条件，前面的步骤失败时它会被跳过。该报告仅用于提示性跟踪；没有任何门禁读取它，push/PR 运行保持

@@ -7,8 +7,8 @@
 // Markdown and optionally the committed baseline format for later consumers.
 //
 // Usage:
-//   npm run bench:tools -- --json bench-report.json --md bench-report.md
-//   npm run bench:tools -- --fixtures injected-slow-disk --reps 3 --warmup 1 --md -
+//   node scripts/bench-tools.mjs --json bench-report.json --md bench-report.md
+//   node scripts/bench-tools.mjs --fixtures injected-slow-disk --reps 3 --warmup 1 --md -
 //
 // See docs/reference/testing.md ("Tool-latency benchmark harness (#347)").
 import fs from 'node:fs'
@@ -31,7 +31,7 @@ import {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-export const USAGE = `usage: node scripts/bench-tools.mjs [options]   (or: npm run bench:tools -- [options])
+export const USAGE = `usage: node scripts/bench-tools.mjs [options]
 
 Developer-only, opt-in tool-latency benchmark for the real registered Tower tools
 and tower_inspect views. Never part of npm test or the normal check chain.

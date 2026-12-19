@@ -357,7 +357,7 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
     （`small`、`medium`、`large`、`many-worktree`、`large-diff`、`injected-slow-disk`）上通过
     `diagnostics.timing` 信封驱动真实注册的 handler，并输出报告与稳定的基线投影；它不进入发布的 npm 包，
     也不在 `npm test` 或 `npm run check` 中运行。独立的 `perf` CI 作业按提交基线所用配置运行该框架，然后执行
-    `npm run perf:gate -- --report <report> --record-latest`。
+    `node scripts/perf-gate.mjs --report <report> --record-latest`。
   - **闸门阈值与豁免（#348）。** 闸门同时执行粗粒度绝对 p99 上限（`perf.ciCoarseCeilingMs`，默认 `30000 ms`）与
     相对已提交基线的回归（`perf.baselineRegressionTolerancePct`，默认 `200`）。正容差下，只有**持续性**变慢才失败：
     实测 p99 **与**中位数 p50 都必须超过按对应基线统计量算出的 `allowed = baseline + max(baseline × pct / 100, 50 ms)`，
@@ -697,7 +697,7 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
     `counts:{pending,deadLetter,total}`；目标行已 retired/failed/missing/interrupted 且没有 live 替代者的
     直接消息标记为 `deadLetter`。广播只按读者记入 `readBy`/`readAt`：`tower_inbox` 只确认直接消息，
     广播携带 `ackAt: null`，没有确认时间。
-  - **升级 profile 有了命令（#298）。** `npm run upgrade:profile -- --profile <profile-dir>
+  - **升级 profile 有了命令（#298）。** `node scripts/upgrade-profile.mjs --profile <profile-dir>
     --version 2.9.13` 只打印五个步骤，不写任何字节；加 `--apply` 才会备份两份文件、改写依赖、
     执行 `pnpm install --prefer-offline` 并核对安装版本。脚本随 2.9.13 发布，因此第一次升级可以
     直接运行随包带来的副本：
@@ -957,7 +957,7 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
     这三个瞬时共享错误（`EEXIST` 仍然永不重试）；心跳与合并用例改为等待可观察状态，不再押注固定
     墙上时钟。机器再慢，也不会把没碰过的测试文件判红。
   - **开发者多了可选的有界运行入口。** `npm run test:shards` 把 `tests/*.test.mjs` 按 25 个文件一批
-    顺序执行（更忙的主机可用 `npm run test:shards -- --size 10`）。这是受限机器上的本地便利，不是
+    顺序执行（更忙的主机可用 `node scripts/test-shards.mjs --size 10`）。这是受限机器上的本地便利，不是
     新要求：CI 仍运行 `npm run check`，其中包含 `npm test`。
   - 无需迁移 state 或配置。更新插件并**重启 DSH**。
 

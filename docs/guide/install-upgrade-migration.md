@@ -454,7 +454,7 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     `diagnostics.timing` envelope and emits a report plus a stable baseline projection. It is not
     in the shipped npm package and does not run in `npm test` or `npm run check`. The separate
     `perf` CI job runs the harness at the committed configuration and then
-    `npm run perf:gate -- --report <report> --record-latest`.
+    `node scripts/perf-gate.mjs --report <report> --record-latest`.
   - **Gate thresholds and waivers (#348).** The gate enforces a coarse absolute p99 ceiling
     (`perf.ciCoarseCeilingMs`, default `30000 ms`) and a relative regression against the committed
     baseline (`perf.baselineRegressionTolerancePct`, default `200`). For a positive tolerance a
@@ -900,7 +900,7 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     replacement is marked `deadLetter`. A broadcast is recorded per reader in `readBy`/`readAt` only:
     `tower_inbox` acknowledges direct messages only, so a broadcast carries `ackAt: null` and no
     acknowledgement time.
-  - **The profile upgrade has a command (#298).** `npm run upgrade:profile -- --profile <profile-dir>
+  - **The profile upgrade has a command (#298).** `node scripts/upgrade-profile.mjs --profile <profile-dir>
     --version 2.9.13` prints the five steps and changes nothing; add `--apply` to back up both files,
     edit them, run `pnpm install --prefer-offline` and verify the installed version. The script ships
     inside 2.9.13, so the first upgrade can run the copy that arrived with the package:
@@ -1227,7 +1227,7 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     retried), and the heartbeat/merge tests now wait on observable state instead of a fixed wall clock.
     A slow host no longer turns untouched test files red.
   - **Developers have an optional bounded runner.** `npm run test:shards` runs exactly
-    `tests/*.test.mjs` in sequential batches of 25 (`npm run test:shards -- --size 10` for a busier
+    `tests/*.test.mjs` in sequential batches of 25 (`node scripts/test-shards.mjs --size 10` for a busier
     host). It is a local convenience for constrained machines, not a new requirement: CI keeps running
     `npm run check`, which runs `npm test`.
   - No state or config migration is required. Update the plugin and **restart DSH**.

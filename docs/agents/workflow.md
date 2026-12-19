@@ -86,6 +86,8 @@ A cache of the current tool contracts and this machine's shells, one line per tr
 
 ### Windows shells and `gh`
 
+- `npm run <script> -- --flag` breaks on Windows PowerShell: after `--`, PowerShell drops the separator; npm then consumes `--flag` as its own config, so the script receives bare positional values or nothing and exits with a usage error (for example `npm run perf:gate -- --report report.json` exits 2). CI bash hides the failure. → call the script directly with `node scripts/<tool>.mjs --flag`: `node scripts/perf-gate.mjs --report report.json`, `node scripts/bench-tools.mjs --json perf-report.json`, or for flags forwarded to `node --test` use the script's own separator, `node scripts/test-shards.mjs -- --test-concurrency=1`. Direct `node scripts/...` works in PowerShell, cmd and bash. Keep the npm form only in an explicitly bash/CI-only note that states this PowerShell caveat and gives the direct-node alternative; `node scripts/check-docs.mjs` rejects any unqualified current example.
+
 - `node -e '...'` in PowerShell mangles quotes, regex, `#` or non-ASCII and may exit 1 with no message → write the script with a file-writing tool to `.git/<name>.mjs` in the main checkout, or to `"$env:TEMP\<name>.mjs"` in a linked worktree (where `.git` is a file), and run `node <path>`; keep anything with quotes, regex, `#` or non-ASCII out of `node -e`.
 
 - A bash heredoc (`<<'EOF'`) fails in PowerShell → write the multi-line text to `.git/<name>.md` in the main checkout, or `"$env:TEMP\<name>.md"` in a linked worktree, and pass the path, or use PowerShell's `@' ... '@` here-string.

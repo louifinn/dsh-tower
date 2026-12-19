@@ -367,6 +367,7 @@ scripts/generate-types.mjs
 scripts/issue-audit.mjs
 scripts/lib/cli.mjs
 scripts/lib/doc-constants.mjs
+scripts/lib/doc-shell.mjs
 scripts/lib/profile-surface.mjs
 scripts/lib/surface.mjs
 scripts/lib/tmp.mjs

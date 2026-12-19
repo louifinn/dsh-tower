@@ -18,6 +18,7 @@ import { SURFACE_BASELINE_FILE } from '../domain/surface.js'
 import { toolBytes } from './lib/profile-surface.mjs'
 import { loadShippedToolSurface } from './lib/tool-surface.mjs'
 import { docConstantProblems } from './lib/doc-constants.mjs'
+import { npmRunFlagProblems } from './lib/doc-shell.mjs'
 import { parseArgs, runMain } from './lib/cli.mjs'
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -27,8 +28,9 @@ const USAGE = `usage: node scripts/check-docs.mjs [--root <dir>]
   --help   print this text
 
 Checks the hand-written reference pages, the READMEs and the architecture
-overview against the live registries, and verifies that relative markdown links
-resolve. Fails with one line per problem.`
+overview against the live registries, verifies that relative markdown links
+resolve, and rejects unqualified "npm run <script> -- --flag" examples in
+current docs (#355). Fails with one line per problem.`
 
 const MARKDOWN_LINK = /\[[^\]]*\]\(([^)\s]+)\)/g
 const FENCED_CODE = /```[\s\S]*?```/g
@@ -1579,6 +1581,7 @@ export async function checkDocs(root = packageRoot) {
   problems.push(...releaseEvidenceProblems(root))
   problems.push(...releasePlaceholderProblems(root))
   problems.push(...(await docConstantProblems(root)))
+  problems.push(...npmRunFlagProblems(root))
   problems.push(...linkProblems(root))
   return {
     problems,

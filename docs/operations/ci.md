@@ -41,7 +41,7 @@ gate step after `npm run check`; the only extra steps are CI-only reports:
   fails closed on a dirty tree, a version/tag mismatch, a missing CHANGELOG section or support
   drift before npm talks to the registry;
 - **coverage** (`npm run test:coverage`) — a table, not a threshold, so one leg is enough;
-- **live-harness environment check** (`npm run test:live -- --check`) — no browser, no host install, and
+- **live-harness environment check** (`node tests/live/run.cjs --check`) — no browser, no host install, and
   it must obey the `TMPDIR`/`DSH_HOME` pairing documented in
   [tests/README.md](../../tests/README.md#2-real-web-runtime-isolated-profile).
 

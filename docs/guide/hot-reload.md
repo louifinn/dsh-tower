@@ -82,7 +82,7 @@ Notes:
 - `/tower reload` (and the `tower_reload` tool, when registered) reconciles on demand even for files
   the watcher does not cover.
 
-To stop watching, run `npm run dev:hmr -- --remove` and restart DSH once.
+To stop watching, run `node scripts/enable-dev-hmr.mjs --remove` and restart DSH once.
 
 ## The edit loop
 
