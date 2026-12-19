@@ -136,6 +136,20 @@ isolatedDurationMs, isolatedCommand, exitCode, firstLines, attempts, confirmed, 
 samples the verdict took, `confirmed` true only for a `real` that failed twice, and
 `confirmation` the retry's `{exitCode, durationMs}` when one ran.
 
+### Release evidence facts (#366)
+
+The structured run summary above and the raw Node test logs feed release evidence. The dev-only
+`scripts/release-evidence.mjs --emit` reads a plain-`green` summary plus the raw offline and
+`tests/property/*.prop.mjs` outputs, derives the offline file list/count, property file count, pack
+count and support pin from the tree, and writes a temporary facts JSON (never committed, and
+excluded from the npm tarball). `--render` prints the canonical measured clause for the newest
+`COMPATIBILITY.md` row; `--check --facts <file>` re-verifies the row and the newest evidence block,
+naming the file, line, field, expected and actual for drift. The exact release-prep commands and the
+batch/arithmetic rules are in the [release guide](../guide/release.md#release-evidence--the-one-place).
+The always-on placeholder guard in `npm run docs:check` (also inside `npm run release:prepublish`
+and `npm run check`) is separate: it rejects provisional uppercase markers in live release context
+with file, line and token while ignoring frozen history and literal examples in code.
+
 ## Stress lane (#312)
 
 The load-sensitive class is real but should not be discovered by release PRs, so it is measured on

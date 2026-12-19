@@ -103,9 +103,88 @@ Release evidence is recorded in one place, the [release-evidence section of
 `tests/README.md`](../../tests/README.md#release-evidence), never copied into the CHANGELOG or this
 guide. A release adds its block there as `### <version> release evidence (YYYY-MM-DD)` — newest
 first, heading stable because older notes link its GitHub anchor — and the block names the checked
-surface figures. Run-local numbers (declaration, pass, skip and file counts, wall-clock and
-durations) are refused by `scripts/check-docs.mjs`, which runs inside
-`npm run docs:check`: record them in the CI job log instead. Older blocks are frozen records.
+surface figures and the gates by pattern. Run-local numbers (declaration, pass, skip and file counts,
+wall-clock and durations) are refused in that newest block by `scripts/check-docs.mjs`, which runs
+inside `npm run docs:check`: record the measured totals in the newest `COMPATIBILITY.md` row instead,
+where `scripts/release-evidence.mjs` verifies them against the structured facts below. Older blocks
+are frozen records.
+
+#### Placeholder guard (#366)
+
+`npm run docs:check` — part of `npm run check` and `npm run release:prepublish` — rejects unfinished
+release markers in live release context: the newest `COMPATIBILITY.md` row, the live `CHANGELOG.md`
+sections (Unreleased plus the newest version), the newest release-evidence block in
+`tests/README.md`, and the release guides outside code examples. The refused tokens are the uppercase
+markers `PROVISIONAL`, hyphenated `PENDING-` markers and `@NAME@` templates such as `@MOUNT@`; every
+failure names the file, line and token. Historical rows and blocks, lowercase prose and literal
+examples in inline or fenced code are not flagged. Replace a provisional row with measured values
+before a release PR lands; a release tree that still contains one fails locally.
+
+#### Structured release-evidence facts (#366)
+
+The newest `COMPATIBILITY.md` row is checked by `scripts/release-evidence.mjs` against a small
+dev-only JSON facts file produced from the real measurements. The facts file is **not committed**:
+its counts describe one release run and drift as soon as a test file or packed file lands. Keep it
+outside the tracked tree, for example in a temporary directory or `<git-common-dir>`.
+
+1. Bump `package.json` and move the changelog notes first, then run the real measurements and keep
+   their structured outputs. `scripts/test-shards.mjs --summary` writes the batch plan/outcome JSON;
+   its raw stdout/stderr log and the raw `node --test tests/property/*.prop.mjs` output carry Node's
+   `tests` / `pass` / `fail` / `skipped` summaries. The mount-smoke duration and wall-clock arguments
+   are optional and must be copied verbatim from the real mount log; omit them if no measured smoke
+   exists. In a POSIX shell:
+
+   ```bash
+   tmp="$(mktemp -d)"
+   node scripts/test-shards.mjs --summary "$tmp/shards.json" -- --test-concurrency=1 > "$tmp/shards.log" 2>&1
+   node --test "tests/property/*.prop.mjs" > "$tmp/property.log" 2>&1
+   node scripts/release-evidence.mjs --emit "$tmp/release-evidence.json" \
+     --version "$VERSION" \
+     --shards-summary "$tmp/shards.json" --shards-log "$tmp/shards.log" \
+     --property-log "$tmp/property.log" \
+     --mount-status pass --mount-duration "$MOUNT_DURATION" --mount-wall "$MOUNT_WALL" \
+     --verified-on "$VERIFIED_ON"
+   ```
+
+   On PowerShell redirect the same runs to files. `--emit` derives the offline file list/count from
+   `tests/*.test.mjs`, the property file count from `tests/property/*.prop.mjs`, the pack count from
+   the non-empty lines of `scripts/pack-manifest.txt`, and the host pin/Node floor from
+   `scripts/support.json`. It refuses a non-green shard summary, failed batches, non-zero
+   cancelled/todo counts, a non-zero failure count, arithmetic drift or a plan that no longer
+   matches the live test files. It never computes or invents a duration.
+
+2. Render the canonical clause from those facts and put it in the newest row's "what was run" cell;
+   keep the measured mount-smoke prose and the host/Node/tag wording around it:
+
+   ```bash
+   node scripts/release-evidence.mjs --render --facts "$tmp/release-evidence.json"
+   ```
+
+3. Check the row and evidence block before committing the release PR. `--check` is read-only and
+   offline:
+
+   ```bash
+   node scripts/release-evidence.mjs --check --facts "$tmp/release-evidence.json"
+   ```
+
+   The check enforces:
+   - `tests.total = tests.pass + tests.skip + tests.fail`, `tests.fail = 0` (the newest row's
+     explicit pass/fail/skip words must agree), and the same total rule for the property tier;
+   - the offline file list/count equals the live `tests/*.test.mjs` set and follows the shard
+     runner's declared plan: batches of at most 25 files, `batches = ceil(files / batchLimit)`, every
+     batch full except the last, with `batchSizes` equal to that plan;
+   - the property file count equals `tests/property/*.prop.mjs`, the pack file count equals the
+     manifest line count, support node/dsh equals `scripts/support.json`, and the facts release
+     version equals `package.json`;
+   - every numeric claim in the newest `COMPATIBILITY.md` row — and any numeric claim present in the
+     newest `tests/README.md` release-evidence block — equals the facts; a mismatch names the file,
+     line, field, expected and actual value (for example `COMPATIBILITY.md:8: tests.pass expected …,
+     actual …`);
+   - any recorded mount-smoke `duration`/`wall` text appears verbatim in the newest row.
+
+   The facts JSON stays out of the commit; re-run `--emit` and `--check` if the tree changes. The
+   placeholder guard is always on inside `docs:check`; the structured `--check` is the release-prep
+   step because its dev-only facts file is not committed.
 
 Merge the release PR, then continue from a **clean clone/worktree at the merge commit** — not the
 integration worktree. The guards refuse a dirty tree, so run the remaining steps from a checkout
@@ -119,11 +198,13 @@ npm run release:prepublish
 ```
 
 That command is the same `prepublishOnly` hook `npm publish` runs, and it is deliberately
-read-only and offline: the release guard in `--mode prepublish`, `support:check`, every
-`docs:check:generated*` check and `pack:check`. It never writes the tree, installs, publishes,
-touches git/gh or reaches the network, so it is safe to run on a laptop and fast enough to run on
-every publish. It fails closed on a dirty tree, a version/tag mismatch, a missing CHANGELOG section
-for the version and support drift; if it is red, publish nothing.
+read-only and offline: the release guard in `--mode prepublish`, `support:check`, `docs:check`
+(including the release placeholder guard), every `docs:check:generated*` check and `pack:check`. It
+never writes the tree, installs, publishes, touches git/gh or reaches the network, so it is safe to
+run on a laptop and fast enough to run on every publish. It fails closed on a dirty tree, a
+version/tag mismatch, a missing CHANGELOG section for the version, support drift or a provisional
+placeholder left in live release context; if it is red, publish nothing. The structured
+`scripts/release-evidence.mjs --check` from step 1 is the release-prep companion check.
 
 ## 3. Publish — human-only (2FA)
 
