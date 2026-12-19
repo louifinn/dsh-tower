@@ -107,6 +107,7 @@ docs/adr/0019-spawn-context-inheritance-and-checkpoints.md
 docs/adr/0020-tower-owned-forge-and-pr-landing.md
 docs/adr/0021-plan-auto-review.md
 docs/adr/0022-tower-section-in-the-native-session-panel.md
+docs/adr/0023-dsh-go-native-read-only-adaptation.md
 docs/adr/README.md
 docs/agents/domain.md
 docs/agents/issue-tracker.md
