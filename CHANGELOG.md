@@ -4,6 +4,72 @@
 
 ## 未发布（Unreleased）
 
+## 2.15.0（2026-12-19）
+
+### 新增
+
+- **DSH Go 原生只读清单与概览界面（#360，ADR 0023，M309）**：`package.json` 新增可选的 `dshGo` 清单
+  （协议 `v: 1`，`minApp: "2.1.0"`，所有可见文字均为中英双语），贡献一个输入框动作 `tower-open`
+  （静态 `open` 效果，仅在 App 本地打开 `panel:tower-overview`，不调用任何 Tower 命令或处理函数）、
+  一条输入框上方状态条 `tower-strip`（单行、最多 **24** 个 Unicode 码点：开启时显示本地化的状态与
+  任务线计数，关闭或不可用时给出对应状态，点按打开概览面板）以及一个只读概览面板 `tower-overview`
+  （放在 `session.tab` 与 `chat.panel`，显示本地化标题、任务线/进行中任务/执行中/已完成四项指标与
+  最多 **20** 条最近任务线）。中文只在 App 语言以 `zh` 开头时启用，其余语言确定性地回退英文。清单
+  不声明 `wants`、`assets` 或额外能力，不携带 HTML、CSS、客户端脚本或静态视图文件；原有 `dsh` Web
+  声明保持不变。(#360)
+- **可选 `ctx.dshGo` Host 桥接与有界只读数据源（#360，ADR 0023，M309）**：只有宿主提供 `dshGo`
+  桥接时，插件才通过 `ctx.inject(['dshGo'], ...)` 注册状态条与面板的数据回调；`dshGo` 从不加入顶层
+  `inject`，因此 DSH Web 与无桥接宿主的加载、注册和行为完全不变。原生界面只读取既有的只读
+  `towerUi` Host 服务/投影：每次读取惰性解析 `ctx.get('towerUi')`，只用当前订阅自身的
+  `scope.sessionId` 调用 `snapshot({sessionId, limit:20}, signal)`，不打开第二套状态读取器、不读取
+  对话历史，也绝不写 `state.json`、活动日志、锁、roster 或模式存储。订阅建立后立即读取一次，订阅
+  期间按固定约 **2 秒** 间隔重读且不与在途读取重叠，只在完整序列化载荷发生变化时发出数据；取消
+  订阅或卸载插件会清除定时器、经 `AbortSignal` 中止在途读取并丢弃迟到结果。缺少 `towerUi`、快照
+  被拒绝或快照畸形时一律降级为明确的不可用模型，绝不向桥接抛出异常。预算为面板数据模型
+  ≤**32 KiB**、静态 v1 视图 ≤**32 KiB / 120 个组件 / 深度 8**、状态条文字 ≤**24** 个码点；不新增
+  配置键、状态 schema 字段、事件或组件。证据为纯构建器测试、注入调度器与假 `towerUi` 源的 feed
+  测试及假桥接生命周期测试（`tests/dsh-go-native.test.mjs`、`tests/dsh-go-native-feed.test.mjs`、
+  `tests/dsh-go-native-bridge.test.mjs`）。(#360)
+- **12 个 Tower 工具的原生 `dsh-go/view` 工具卡片（#360，ADR 0023，M310）**：`tower_mode`、
+  `tower_init`、`tower_inspect`、`tower_plan`、`tower_spawn`、`tower_mission`、`tower_review`、
+  `tower_verify`、`tower_test`、`tower_complete`、`tower_merge` 与 `tower_wait` 通过
+  `output.presentationMeta(args, value)` 附加只读的原生工具卡片元数据 `{"dsh-go/view": <view>}`。
+  每张卡片都是对已返回结果的纯函数、确定性、有界摘要（如模式/版本、创建或重锚状态、视图名与计数、
+  任务线状态或裁决、缩写提交号、回执计数、有界缺陷 ID、等待状态与耗时），并遵守已发布协议预算：
+  视图 JSON ≤**8 KiB**（8192 个 UTF-8 字节）、≤**40** 个组件节点、≤**6** 层组件深度，仅使用只读
+  v1 组件（带短标题的根 `stack`、指标 `row` 与至多一个小的 `keyValue` 或 `list` 明细块），没有
+  动作、按钮、选项、输入、数据绑定、HTML、CSS 或客户端代码。卡片不读取文件、环境、Tower 状态或
+  日志，不修改参数或结果，也不包含指令/提示词、原始输出、git 补丁、缺陷说明或报告正文、绝对路径、
+  令牌或密钥。由于 `presentationMeta(args, value)` 没有语言参数，卡片标题与指标标签使用语言无关的
+  字段键、ID、布尔值、数字和短技术字面量（如 `mode`、`status`、`ok`、`mergedCommit`、`role`、
+  `checks`），不在工具结果里自行生成翻译句子；文字本地化仍由清单、状态条和概览面板承担。未知、
+  畸形、抛错、循环、超大或无法表示的形状不产生视图，由 App 回退到原生通用工具行，构建器故障绝不
+  传播到工具调用。卡片元数据不依赖 `ctx.dshGo`、不占清单条目；DSH Web 忽略它并保持既有渲染，工具
+  输出 schema、Web 渲染器与其余工具的原生通用行均不变。证据为全部 12 个选中工具的确定性夹具及
+  篡改/超大/抛错/循环/Proxy 等用例（`tests/dsh-go-cards.test.mjs`），其中真实 `apply()` 与能力
+  注册证明恰好 12 个（共 23 个）工具被附加卡片。(#360)
+- **DSH Go 只读支持文档与有意省略项（#360，ADR 0023）**：新增已接受的 ADR 0023
+  （`docs/adr/0023-dsh-go-native-read-only-adaptation.md`）与中英文参考页（`docs/reference/dsh-go.md`、
+  `docs/zh/reference/dsh-go.md`），并接入 `README.md`、`README.en.md`、`docs/README.md`、
+  `docs/zh/README.md`、架构概览与 `scripts/pack-manifest.txt`。页面说明清单贡献、渲染内容、原生
+  工具卡片、数据来源/作用域/刷新与预算，并明确列出 2.15.0 的只读范围与有意省略项：不移植原生设置
+  或任何写操作/模式切换，不渲染被拒绝工具行、临时悬浮层或 toast、回合脚注、消息/会话动作与输入框
+  工具；这些操作仍以 Host 工具/配置和 DSH Web 界面为权威。(#360)
+
+### 变更
+
+- **契约表面与支持 pin 不变（#360）**：状态 schema 仍为 **v5**，注册工具数仍为 **23**（默认挂载
+  **18**），配置面仍为 **67 个键 / 19 个 section**，可见组件仍为 **13**，进程内事件仍为 **26**，
+  blocker 注册表仍为 **40** 个 code，错误码注册表仍为 **47** 个。不新增工具、配置键、组件、section、
+  事件或错误码；`dshGo` 清单与 `ctx.dshGo` 桥接都是可选增量，不改变工具输出 schema 或 Web 渲染，
+  不改变独立 `ui-bundle`/`dsh-tower-ui` 版本，也不改变支持宿主 pin（DSH `0.3.0-rc.2`，Node.js
+  `>=24.9`）。 (#360)
+- **只读适配的验证边界**：2.15.0 的验收是已发布 DSH Go 协议/manifest 与 view schema 校验、确定性
+  构建器测试、假桥接/假调度器/假 `towerUi` 测试，以及普通 DSH 桌面 mount smoke 与离线测试套件；
+  协议/schema 与假桥接验收已通过，实测的运行证据记录在 `COMPATIBILITY.md` 的最新行。**真实 DSH Go
+  2.1.0 上的渲染与交互验证仍待完成（pending）**：本地没有可用的 DSH Go 2.1.0 运行时，本次发布不
+  声称、也不得被引用为已在真实 DSH Go 2.1.0 上实测；实机证据须待有该宿主时单独观察并记录。 (#360)
+
 ## 2.14.0（2026-12-19）
 
 ### 新增
