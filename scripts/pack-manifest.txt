@@ -185,6 +185,8 @@ domain/contracts/tool-inputs/shared.js
 domain/contracts/tool-inputs/verify.js
 domain/contracts/tool-inputs/wait.js
 domain/deny-owners.js
+domain/dsh-go-card-view.js
+domain/dsh-go-cards.js
 domain/dsh-go-native.js
 domain/errors.js
 domain/events.js

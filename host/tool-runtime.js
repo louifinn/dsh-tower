@@ -29,6 +29,7 @@ import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } fro
 import { createDefaultDeps } from '../adapters/default.js'
 import path from 'node:path'
 import { fs, fsp } from '../adapters/store-fs.js'
+import { attachDshGoCard } from '../domain/dsh-go-cards.js'
 // Mutable composition state is grouped in one const object: the registration
 // aggregator is the composition root, not an ambient module-level binding.
 /**
@@ -633,7 +634,7 @@ export function define(ctx, definition) {
   // the tool already owns (`host/tool-deadline.js`), so the Host's timeout
   // policy can never cut a call short before its own window closes, and the
   // surface walk fails on any registered tool that has no declaration.
-  const declared = declareToolDeadline(rest)
+  const declared = declareToolDeadline({ ...rest, output: attachDshGoCard(rest.output, rest.name) })
   // #164: host-resolved step condition + #163 role contract; hidden means
   // UNKNOWN_TOOL, and no gate keeps the unconditional registration. #329: the
   // same facts become one per-agent mask (ADR 0016) when `agent.ctx.tools`
@@ -740,7 +741,6 @@ export function define(ctx, definition) {
       },
     }), readInboxState), admissionFor(rest.name, roles) ?? {}))
 }
-
 export function textOf(blocks) {
   if (!Array.isArray(blocks)) return null
   return blocks

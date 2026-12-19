@@ -29,6 +29,16 @@
 
 App 语言以 `zh` 开头时使用中文；其他任何语言都确定性地回退到英文。
 
+## 原生工具卡片
+
+十二个高价值 Tower 工具还会通过 `output.presentationMeta(args, value)` 返回 `{ "dsh-go/view": <view> }`，附加只读的原生工具卡片：`tower_mode`、`tower_init`、`tower_inspect`、`tower_plan`、`tower_spawn`、`tower_mission`、`tower_review`、`tower_verify`、`tower_test`、`tower_complete`、`tower_merge` 与 `tower_wait`。卡片元数据不需要清单条目，也不依赖 `ctx.dshGo`：DSH Go 从工具结果读取它，DSH Web 忽略它并保持既有渲染。其余 Tower 工具继续使用原生通用行。
+
+每张卡片都是对已经返回的结果的纯函数、确定性摘要（模式/版本、创建或重锚状态、视图名与计数、任务线状态或裁决、缩写提交号、回执计数、有界缺陷 ID、等待状态与耗时等）。构建器不读取文件、环境、Tower 状态或日志，不修改参数或结果，也不包含指令、提示词、原始输出、git 补丁、缺陷说明正文、报告正文、绝对文件系统路径、令牌或密钥。未知、畸形、抛错或无法表示的结果形状不产生视图，App 因此回退到通用工具行；构建器故障永远不会传播到工具调用。
+
+工具卡片遵循已发布协议的预算：视图 JSON 不超过 8 KiB（8192 个 UTF-8 字节）、组件节点不超过 40 个、组件层数不超过 6 层，仅使用只读 v1 组件（带短标题的根 `stack`、指标 `row`，以及至多一个小的 `keyValue` 或 `list` 明细块）。卡片没有动作、按钮、选项、输入、数据绑定、HTML、CSS 或客户端代码。
+
+`presentationMeta(args, value)` 没有语言参数，因此卡片标题和指标标签使用语言无关的字段键、ID、布尔值、数字和短技术字面量（例如 `mode`、`status`、`ok`、`mergedCommit`、`role`、`checks`）。文字本地化仍由上述清单、输入框状态条和概览面板承担；卡片不会在工具结果中自行生成翻译句子。卡片元数据不改变工具输出 schema 和 Web 渲染器。
+
 ## 数据来源、作用域与刷新
 
 数据只来自现有的只读 `towerUi` Host 服务（`domain/tower-ui-projection.js`，ADR 0022）。桥接在每次读取时惰性解析 `ctx.get('towerUi')`，并且只使用当前订阅自身的 `scope.sessionId` 调用 `snapshot({ sessionId, limit: 20 }, signal)`；缺少会话时绝不读取其他会话或仓库。不会打开 Tower 状态文件、活动日志、锁或模式存储，也不会调用任何写入或动作 API。
@@ -41,7 +51,7 @@ App 语言以 `zh` 开头时使用中文；其他任何语言都确定性地回�
 
 本次适配为只读：不会切换 Tower 模式或所有权、回应审查、派生 worker、合并或修改设置。这些操作仍以 Host 工具/配置和 DSH Web 界面为权威。
 
-本清单与桥接切片有意不包含：模式切换或任何写操作、原生设置、被拒绝工具行、临时悬浮层或 toast、回合脚注、消息/会话动作以及输入框工具。选定 Tower 工具的原生工具卡片属于另一项工作，不占用此处的清单槽位。
+本清单与桥接切片有意不包含：模式切换或任何写操作、原生设置、被拒绝工具行、临时悬浮层或 toast、回合脚注、消息/会话动作以及输入框工具。选定 Tower 工具的原生工具卡片通过 `output.presentationMeta` 单独提供（见上文），不占用清单槽位，也不经过桥接注册。
 
 ## 验证边界
 
