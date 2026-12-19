@@ -34,6 +34,7 @@ alternatives, Date and Status.
 | [0021](0021-plan-auto-review.md) | An adversarial plan auto-review with a human revise loop | 2026-12-16 |
 | [0022](0022-tower-section-in-the-native-session-panel.md) | A Tower section inside the native session-panel card | 2026-12-16 |
 | [0023](0023-dsh-go-native-read-only-adaptation.md) | Read-only DSH Go native adaptation behind an optional bridge | 2026-12-19 |
+| [0024](0024-release-channels-and-issue-delivery.md) | Stable sets, feature-complete release candidates, and issue-bearing releases | 2026-12-20 |
 
 ## Template
 

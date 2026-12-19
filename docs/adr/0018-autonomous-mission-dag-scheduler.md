@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-16
 - Deciders: Tower owner (accepted 2026-12-16; grilled 2026-11-30); proposed by the Tower lead
-- Ref: #263
+- Ref: #263, #358
 
 ## Context
 
@@ -92,6 +92,52 @@ proposal in the same issue, settle the scheduler contract as follows.
 11. **Backpressure and fairness.** A queue-depth cap, priority for human-added
     nodes and starvation protection (a ready node cannot be postponed forever
     by newly added work) are enforced under a documented policy.
+
+### 2026-12-20 boundary amendment (#263 × #358)
+
+The owner's boundary contract cross-posted to #263 and #358 on 2026-12-19
+supersedes the model-facing surfaces sketched in items 5, 6 and 10 above:
+
+- **One model-facing entry.** `tower_script` is the sole model-facing entry
+  for DAG plan and scheduler operations. The plan graph, revision,
+  ready/blocked/running/queue/attempts, needs-human and scheduler status
+  reads, and hot-edit/scheduler-control mutations (`add`, `remove`, `rewire`,
+  `retitle`, `retask`, `pause`, `resume`, `defer`, etc.), are `resource.verb`
+  methods exposed only through `tower_script`; the final method names and
+  schemas are settled jointly with #358. No dedicated model-facing plan or
+  scheduler tool is added. `tower_mode` and `tower_reload` remain the only
+  direct Tower tools. The `tower_inspect` view and `tower_wait` conditions
+  named in items 5, 6 and 10 do not survive as model-facing surface.
+- **One internal execution seam.** The scheduler engine calls internal Tower
+  domain operations, the durable job layer and event/wake services directly
+  and never invokes `tower_script`. `tower_script` reaches the same command
+  layer and cannot bypass scheduler ownership checks, CAS/revision
+  validation, ACL or gates. There is one orchestration owner and no
+  recursive model-script orchestration.
+- **Events wake; scripts do not poll.** Scheduler progress, blocked or
+  needs-human conditions and completion wake the model through the durable
+  job/wake/notice path (#357). The model uses `tower_script` to read
+  authoritative state and, when needed, hot-edit; `tower_script` does not
+  wait, sleep or poll.
+- **One execution authority.** With the scheduler default-enabled, automatic
+  advancement (`spawn` → `review` → `merge` → `teardown`) belongs to the
+  scheduler. Any direct action exposed through `tower_script` (for example
+  `agent.spawn`, `mission.merge`) is reconciled as an explicit manual or
+  override path under the same revision/CAS and ACL rules, so a script
+  cannot race the scheduler, duplicate work or bypass a gate. Final rules
+  are settled in the shared #263/#358 design before implementation.
+- **Shared state and gates.** Both sides use the same `state.json` plan
+  graph/revision and scheduler state as the single source of truth; #263's
+  review/acceptance/merge/human gates and #358's `resource.verb` ACL, stable
+  error contract and async rules apply unchanged. Plan edits and scheduler
+  controls follow #263's tower-only ACL and atomic base-revision validation.
+- **Coupled landing and acceptance.** #358 cannot be accepted without #263's
+  plan/scheduler reads, edits and events, and #263 cannot be completed
+  without its model-facing methods under the #358 facade. Development may be
+  staged, but ADR updates, review and final acceptance are joint; neither
+  lands or closes as an unrelated standalone feature. Tests must cover
+  CAS/editability, single execution authority, no-polling wakeups, role ACL,
+  gates and internal-vs-model separation.
 
 ## Consequences
 
