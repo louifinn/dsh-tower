@@ -109,6 +109,9 @@ docs/adr/0021-plan-auto-review.md
 docs/adr/0022-tower-section-in-the-native-session-panel.md
 docs/adr/0023-dsh-go-native-read-only-adaptation.md
 docs/adr/0024-release-channels-and-issue-delivery.md
+docs/adr/0025-automatic-events-replace-wait-surfaces.md
+docs/adr/0026-tower-script-facade.md
+docs/adr/0027-model-pool-and-routing.md
 docs/adr/README.md
 docs/agents/domain.md
 docs/agents/issue-tracker.md
