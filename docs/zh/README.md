@@ -48,6 +48,7 @@
 - [批次、租约与旧版导入](reference/operations.md)
 - [Doctor](reference/doctor.md)
 - [FAQ](faq.md)
+- [DSH Go 原生只读界面](reference/dsh-go.md)
 - [安全模型](operations/security.md)
 
 以下页面目前只有英文版：[架构与状态机](../architecture/overview.md)、

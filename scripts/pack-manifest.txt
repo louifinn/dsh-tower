@@ -133,6 +133,7 @@ docs/reference/config.generated.md
 docs/reference/config.md
 docs/reference/deny.md
 docs/reference/doctor.md
+docs/reference/dsh-go.md
 docs/reference/errors.generated.md
 docs/reference/errors.md
 docs/reference/events.md
@@ -154,6 +155,7 @@ docs/zh/reference/blockers.md
 docs/zh/reference/config.md
 docs/zh/reference/deny.md
 docs/zh/reference/doctor.md
+docs/zh/reference/dsh-go.md
 docs/zh/reference/errors.md
 docs/zh/reference/events.md
 docs/zh/reference/operations.md
@@ -183,6 +185,7 @@ domain/contracts/tool-inputs/shared.js
 domain/contracts/tool-inputs/verify.js
 domain/contracts/tool-inputs/wait.js
 domain/deny-owners.js
+domain/dsh-go-native.js
 domain/errors.js
 domain/events.js
 domain/evidence-red.js
@@ -254,6 +257,7 @@ host/doctor-locks.js
 host/doctor-perf.js
 host/doctor-worktrees.js
 host/doctor.js
+host/dsh-go-native.js
 host/exposure.js
 host/hmr.js
 host/inspect-budget.js

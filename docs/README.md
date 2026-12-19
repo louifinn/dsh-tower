@@ -42,6 +42,7 @@ Other useful pages: [When to use Tower](guide/scenarios-and-philosophy.md), [Ins
 - [Doctor](reference/doctor.md)
 - [Surface budget and classification](reference/surface-budget.md)
 - [Component surface: who may be switched off](reference/component-surface.md)
+- [DSH Go native surfaces (read-only)](reference/dsh-go.md)
 
 **Operations and background**
 

@@ -124,8 +124,10 @@ test('types coverage: every root entry point and host module is in the shipped r
   // pipelines). #262 added host/job-wake.js (pure wake message builder and the
   // guarded optional-agent-registry delivery helper). #269 added
   // host/tower-ui-service.js (the read-only towerUi projection service and its
-  // Gateway SRC binding). The live host/ directory carries 54 modules at this base.
-  assert.equal(hostModules.length, 54)
+  // Gateway SRC binding). #360 added host/dsh-go-native.js (the optional
+  // read-only dshGo bridge registration and bounded feeds). The live host/
+  // directory carries 55 modules at this base.
+  assert.equal(hostModules.length, 55)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 
