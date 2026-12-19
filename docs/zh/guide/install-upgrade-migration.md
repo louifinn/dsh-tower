@@ -77,6 +77,43 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 
 ## 迁移说明
 
+- **2.14.0 → 2.15.0 —— 次版本，无需迁移**：状态 schema 仍为 **v5**，既有状态字段没有变化，也没有新增
+  状态字段，旧状态文档仍然有效并按原样加载，因此不需要任何状态编辑或迁移。配置面未变，仍为 **67
+  个键 / 19 个 section**；注册工具数仍为 **23**（默认挂载 18 个），可见组件面仍为 **13**，进程内事件
+  仍为 **26**，blocker 注册表仍为 **40** 个 code，工具错误码注册表仍为 **47** 个；支持的宿主 pin
+  仍是 DSH `0.3.0-rc.2`（Node.js `>=24.9`）。独立私有 Web Client bundle `dsh-tower-ui` 保持
+  **0.3.0** 与相同的十个 chunk；工具输出 schema、Web 渲染器或 UI bundle 逻辑均不变。需要注意的
+  行为：
+  - **可选的 `dshGo` 清单与 `ctx.dshGo` 桥接（#360，ADR 0023）。** `package.json` 新增可选增量的
+    `dshGo` 清单（协议 v1，`minApp: "2.1.0"`，中英双语），贡献一个输入框动作 `tower-open`（静态
+    `open` 效果，打开 `panel:tower-overview`，从不调用 Tower 命令或处理函数）、一条输入框状态条
+    `tower-strip`（单行，最多 24 个 Unicode 码点，点按打开概览）以及一个只读概览面板
+    `tower-overview`（放在 `session.tab` 与 `chat.panel`，显示本地化标题、四项指标与最多 20 条最近
+    任务线）。在没有 `dshGo` 桥接的宿主（包括 DSH Web）上，清单被忽略，可选的
+    `ctx.inject(['dshGo'], ...)` 注册不会执行，`dshGo` 从不进入顶层 `inject`，插件加载与行为与之前
+    完全相同。存在桥接时，Host 只注册只读的状态条/面板数据读取器：数据只来自既有的有界 `towerUi`
+    投影，并且只使用当前订阅自身的会话；首次读取在订阅时立即开始，刷新按固定两秒间隔有界进行且
+    不与在途读取重叠，仅在数据变化时发出；取消或卸载会停止定时器、中止并丢弃在途工作；服务缺失、
+    读取被拒绝或快照畸形时降级为明确的不可用视图。原生界面的任何部分都不写 `state.json`、活动
+    日志、锁、roster 或模式存储，也不新增配置键、状态字段、事件或组件。App 低于 `minApp` 时宿主
+    只隐藏原生贡献。
+  - **只读范围与有意省略项。** DSH Go 界面绝不切换 Tower 模式或所有权、回应审查、派生 worker、合并、
+    批准或修改设置；这些操作仍以 Host 工具/配置和 DSH Web 界面为权威。2.15.0 有意不移植：原生设置
+    或任何写操作控件、被拒绝工具行、临时悬浮层或 toast、回合脚注、消息/会话动作以及输入框工具。
+  - **原生 `dsh-go/view` 工具卡片（#360，ADR 0023）。** 十二个工具（`tower_mode`、`tower_init`、
+    `tower_inspect`、`tower_plan`、`tower_spawn`、`tower_mission`、`tower_review`、`tower_verify`、
+    `tower_test`、`tower_complete`、`tower_merge`、`tower_wait`）通过 `output.presentationMeta`
+    附加可选的只读卡片元数据 `{"dsh-go/view": <view>}`。每张卡片都是对已返回结果的纯函数、有界
+    （JSON 至多 8 KiB、40 个组件节点、6 层）摘要；由于该 API 没有语言参数，摘要使用语言无关的字段
+    键。畸形、超大、抛错或未知的结果不产生视图，并回退到通用行。Web 宿主忽略该元数据，其余工具
+    保持原生通用行，工具输出 schema 与 Web 渲染器不变。
+  - **DSH Go 目标与验证边界。** `dshGo.minApp` 为 `2.1.0`。清单与视图已按已发布的 DSH Go 协议
+    schema 验证，并由确定性构建器与假桥接测试覆盖；真实 DSH Go 2.1.0 宿主上的实时渲染与交互
+    **仍待验证、本次不声称**（本地没有可用的 DSH Go 运行时）。DSH 桌面 mount smoke 与离线套件仍
+    针对固定的 DSH `0.3.0-rc.2` 宿主运行，它们不是 DSH Go 证据。完整的只读契约与省略项见
+    [DSH Go 原生只读界面](../reference/dsh-go.md)。
+  重启 DSH（或 DSH Go）或重装插件以加载更新后的包清单；Web Client 保持打开时请刷新页面。既有工具
+  描述、schema、类型与 UI bundle 均未变化。
 - **2.13.0 → 2.14.0 —— 补丁版本，无需迁移**：状态 schema 仍为 **v5**，既有状态字段没有变化。所有新增
   字段都是可选增量：mission 的 `checkpoints`/`checkpointSeq`（仅 build 与 artifact mission 携带，
   survey 不带）；attempt 的 `requestId`、`environment`、`context`、`summarySource`、`summaryChars`、
