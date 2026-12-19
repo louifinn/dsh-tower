@@ -80,6 +80,57 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
+- **2.14.0 → 2.15.0 — minor release, no migration required**: the state schema stays **v5**, no
+  existing state field changes and no state field is added, so a legacy state document remains
+  valid and loads as-is with no state edit or migration. The config surface is unchanged at **67
+  keys in 19 sections**, the registered tool count stays **23** (18 mounted by default), the
+  visible component surface stays **13**, process-local events stay **26**, the blocker registry
+  stays **40** codes, the error-code registry stays **47**, and the supported host pin remains DSH
+  `0.3.0-rc.2` (Node.js `>=24.9`). The private Web Client bundle `dsh-tower-ui` stays at **0.3.0**
+  with the same ten chunks; no tool output schema, Web renderer or UI bundle logic changes.
+  Behaviour to know about:
+  - **Optional `dshGo` manifest and `ctx.dshGo` bridge (#360, ADR 0023).** `package.json` gains an
+    additive, optional `dshGo` manifest (protocol v1, `minApp: "2.1.0"`, bilingual
+    Chinese/English) contributing one composer action `tower-open` (a static `open` effect to
+    `panel:tower-overview`; it never invokes a Tower command or handler), one composer strip
+    `tower-strip` (one line of at most 24 Unicode code points, opening the overview when tapped)
+    and one read-only `tower-overview` panel placed in `session.tab` and `chat.panel` (localized
+    headline, four metrics and at most 20 recent missions). On a host without the `dshGo` bridge —
+    including DSH Web — the manifest is ignored, the optional `ctx.inject(['dshGo'], ...)`
+    registration never runs, `dshGo` is never a top-level injection, and the plugin loads and
+    behaves exactly as before. When the bridge is present, the Host registers only the read-only
+    strip/panel data readers: data comes solely from the existing bounded `towerUi` projection
+    scoped to the subscription's own session, the first read starts on subscription, refreshes
+    are bounded at a fixed two-second interval without overlapping reads and emit only on change,
+    cancellation or disposal stops the timer and aborts and discards in-flight work, and a missing
+    service, rejected read or malformed snapshot degrades to an explicit unavailable view. Nothing
+    in the native surfaces writes `state.json`, activity, locks, roster or mode, and no config
+    key, state field, event or component is added. An App older than `minApp` hides only the
+    native contribution.
+  - **Read-only scope and deliberate omissions.** The DSH Go surfaces never toggle Tower mode or
+    ownership, answer reviews, spawn workers, merge, approve or edit settings; Host tools and
+    configuration and the DSH Web UI remain the authority for those actions. Not ported in 2.15.0:
+    native settings or any write controls, denied-tool rows, transient overlays or toasts, turn
+    notes, message/session actions and composer tools.
+  - **Native `dsh-go/view` tool cards (#360, ADR 0023).** Twelve tools (`tower_mode`, `tower_init`,
+    `tower_inspect`, `tower_plan`, `tower_spawn`, `tower_mission`, `tower_review`, `tower_verify`,
+    `tower_test`, `tower_complete`, `tower_merge`, `tower_wait`) attach optional read-only card
+    metadata `{"dsh-go/view": <view>}` through `output.presentationMeta`. Each card is a pure,
+    bounded (at most 8 KiB JSON, 40 component nodes, 6 levels) summary of the already-returned
+    result with language-neutral field keys because that API has no locale parameter; a
+    malformed, oversized, throwing or unknown result produces no view and falls back to the
+    generic row. Web hosts ignore the metadata, other tools keep the generic native row, and tool
+    output schemas and Web renderers are unchanged.
+  - **DSH Go target and verification boundary.** `dshGo.minApp` is `2.1.0`. The manifest and views
+    are validated against the published DSH Go protocol schemas with deterministic builder and
+    fake-bridge tests; live rendering and interaction on a real DSH Go 2.1.0 host is **pending and
+    not claimed** (no local DSH Go runtime was available). The DSH desktop mount smoke and offline
+    suites run against the pinned DSH `0.3.0-rc.2` host as before; they are not DSH Go evidence.
+    The full read-only contract and omissions are documented in
+    [DSH Go native surfaces](../reference/dsh-go.md).
+  Restart DSH (or DSH Go) or reinstall the plugin to load the updated package manifest; refresh
+  the page if the Web Client is open. Existing tool descriptions, schemas, types and the UI bundle
+  are unchanged.
 - **2.13.0 → 2.14.0 — patch release, no migration required**: the state schema stays **v5** and no
   existing state field changes. Every new field is optional and additive: per-mission
   `checkpoints`/`checkpointSeq` (build and artifact missions only; surveys carry neither), attempt

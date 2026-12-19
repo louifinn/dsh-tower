@@ -69,6 +69,10 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `ui-bundle.test.mjs` — plain-JS UI chunk format/syntax, the 400-line split budget, toolview/dock/overlay registrations, locale parity and glossary terms, localized enum labels, `/tower` command-semantics no-ops, dock storage validation/failure containment, accessibility labels/roles/live regions, theme tokens and defensive rendering; #269 adds the ten-chunk/3,300-line budget and locale guards, the native session-panel section and keyed actions driven through the real `apply()` registrations with a stateful fake React, fake timers, fake primitives and a recording Connection (mode-off probe, loading/empty/error/stale/retry states, single-flight 1,500 ms polling and unmount abort, native `DisclosureRow` expansion, lazy bounded mission/task detail, `nextCursor` paging and `cursorReset`, memory-only expansion across revisions, EN/ZH copy parity and read-only/storage-trap checks), plus mutated-chunk negative proofs for each newly gated clause and budget.
 - `tower-ui-projection.test.mjs` — #269 pure read-only `towerUi` projection: bounded snapshot fields, workspace-wide totals, stable ordering, opaque session/repository-bound cursors and `cursorReset`, absent/malformed/corrupt inputs, mode-off and unavailable answers, bounded scope/blocker/task lists with 500-code-point string clipping, taskDetail mission/task shapes and no fabricated fields, and fresh JSON-safe frozen-cache outputs without writes.
 - `tower-ui-service.test.mjs` — #269 Host `towerUi` Cordis service and typert Gateway remote over fake Host/Gateway seams: session gate and no-state-read unavailable answers, missing state as empty revision 0 without creating files, stat-grounded bounded LRU cache and invalidation on torn/corrupt reads, cancellation and dispose lifecycle, graceful degradation without `ctx.provide` or on conflicting provision, invalid-argument envelopes, frozen `resources` reader map refusing non-owner Peers with `resource-invalid` before any policy decision, and `typertRemote` binding/prototype descriptor discovery.
+- `dsh-go-native.test.mjs` — #360 / ADR 0023 DSH Go read-only manifest and pure builders: `package.json.dshGo` v1/minApp 2.1.0 bilingual bounds, unique ids, static `open` effect, no static view file, untouched `dsh` declaration and pack snapshot; zh/en overview data and static v1 view budgets/bindings/components for on/off/unavailable/null/malformed snapshots, code-point clipping without mutating input, strip text length 1..24 for all states and counts, locale fallback and no internal error/path leakage.
+- `dsh-go-native-feed.test.mjs` — #360 / ADR 0023 bounded read-only DSH Go feeds through an injected scheduler and fake `towerUi` source: immediate first read, unreffed fixed two-second refresh, session-scoped `snapshot({sessionId, limit: 20}, signal)` with change-only emit and no overlapping reads, lazy service resolution, missing/throwing service and rejected/malformed-snapshot fallback to unavailable, cancel aborting in-flight work and discarding late results, missing-session no-read, and contained emit failures.
+- `dsh-go-native-bridge.test.mjs` — #360 / ADR 0023 optional `ctx.inject(['dshGo'])` bridge over a fake bridge and injected scheduler: exact `['dshGo']` dependency and absence of top-level injection, no registration without the bridge while plugin apply stays unchanged, panel/strip registrars with no `on()` and only the declared read-only views, independent subscription cancel and registration dispose, reload idempotence, contained registration/inject failures and the read-only `towerUi` access boundary.
+- `dsh-go-cards.test.mjs` — #360 / ADR 0023 pure Host-safe native tool cards via `output.presentationMeta`: deterministic valid v1 fixtures for all twelve selected tools (`tower_mode`, `tower_init`, `tower_inspect` views, `tower_plan`, `tower_spawn`, `tower_mission` single/bulk/record_check, `tower_review`, `tower_verify`, `tower_test`, `tower_complete`, `tower_merge`, `tower_wait` plus async accepted job handles), no prose/path/stdout/secret leakage, oversize truncation, malformed/throwing/circular/BigInt/Proxy containment, the shared <8 KiB/40-node/6-level v1 validator, attachment preserving `schema`/`render` and prior metadata with isolated fresh views, contained builder failures, and real `apply()` + capability registration covering exactly the 12 selected of 23 tools once (including the direct `tower_mode` decoration).
 - `locale-copy.test.mjs` — the copy gate over the root locale, generated row locales, ui-bundle meta and the `ui-bundle/client.locales.js` client dictionary (en/zh parity, emptiness, glossary, untranslated English); banned config/tool/command/module syntax is applied to page copy and intentionally not to client tooltips that quote `/tower` and `tower_mode`.
 - `plugin-config-client.test.mjs` — the review-policy settings control: registration, three native radio options, save/refuse/restart states, and its labelled-group/described-option/live-status accessibility contract.
 - `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`. #302 adds the `--isolate` classifier: two real fixtures in a temp tree — one that only reddens while its load marker exists, one that is genuinely broken — prove the loaded-only fixture is `load-only` (first alone pass, or a passing confirmation run), the broken one is `real` after two failures and **never** `load-only`, the exit code ignores `load-only` but honours `real` (and an unparsed batch fails closed), and the JSON summary separates `green`, `green-after-isolate` and `red`. #312 adds the stress lane's classifier: a failure that passes alone is `load-sensitive`, one that still fails is `real`, and only the latter fails the lane; the concurrent pool is pinned to its requested width and order.
@@ -207,6 +211,97 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 2.15.0 release evidence (2026-12-19)
+
+2.15.0 is the read-only DSH Go native adaptation release implementing the accepted ADR 0023
+(#360), delivered by M309 (native `dshGo` manifest, optional `ctx.dshGo` bridge and overview
+surfaces) and M310 (native `dsh-go/view` tool cards). `state.json` stays schema v5 and no existing
+field changes: no state field, config key, tool, component, event or error code is added.
+Registered tools stay at 23 (18 mounted by default), the config surface stays at 67 keys in 19
+sections, visible components stay at 13, process-local events stay at 26, blocker codes stay at 40
+and error codes stay at 47; the pinned supported host remains DSH `0.3.0-rc.2` (Node.js `>=24.9`).
+The private Web Client bundle `dsh-tower-ui` stays at 0.3.0 with the same ten chunks, and no tool
+output schema, Web renderer or UI bundle logic changes.
+
+**M309 (#360, ADR 0023): read-only `dshGo` manifest, optional bridge and overview surfaces.**
+`package.json.dshGo` (protocol v1, `minApp: "2.1.0"`, bilingual zh/en) declares one composer
+action `tower-open` with a static `open` effect to `panel:tower-overview` (the App executes it
+locally; no Tower command or handler runs), one composer strip `tower-strip` (one line of at most
+24 Unicode code points reporting on/off/unavailable with mission counts when on, opening the
+overview) and one read-only `tower-overview` panel placed in `session.tab` and `chat.panel`
+(localized headline, mission / in-progress task / executing / done metrics, and at most 20 recent
+mission rows clipped by code points). Chinese is chosen only when the App locale starts with `zh`;
+every other locale falls back deterministically to English. The manifest declares no `wants`,
+`assets` or extra capabilities, ships no static view file, HTML, CSS or client script, and leaves
+the existing `dsh` Web declaration unchanged. The optional Host bridge registers only from
+`ctx.inject(['dshGo'], ...)`; `dshGo` is never a top-level injection, so DSH Web and bridge-less
+hosts load and register exactly as before. Data comes only from the existing bounded `towerUi`
+service/projection resolved lazily at read time and called as `snapshot({sessionId, limit: 20},
+signal)` with the subscription's own `scope.sessionId`; there is no second state reader, no
+conversation-history read and no write to `state.json`, activity, locks, roster or mode. The first
+read starts at subscription, refreshes run at a fixed two-second interval without overlapping an
+in-flight read and emit only when the complete serialized payload changed; cancellation or plugin
+disposal clears the timer, aborts through `AbortSignal` and discards late results. A missing
+`towerUi`, a rejected read or a malformed snapshot degrades to the explicit unavailable model and
+never throws through the bridge. Budgets are 32 KiB for the panel data model, 32 KiB / 120
+components / depth 8 for the static v1 view and 24 code points for the strip; no config key,
+state field, event or component is introduced. The feature-specific files are
+`tests/dsh-go-native.test.mjs` (manifest/schema and pure builders),
+`tests/dsh-go-native-feed.test.mjs` (injected scheduler and fake `towerUi` source) and
+`tests/dsh-go-native-bridge.test.mjs` (fake bridge lifecycle, absence of top-level injection,
+read-only boundary), plus the updated `tests/types-surface.test.mjs`; the published protocol and
+docs are the compatibility oracle.
+
+**M310 (#360, ADR 0023): native `dsh-go/view` tool cards.** Twelve selected tools —
+`tower_mode`, `tower_init`, `tower_inspect`, `tower_plan`, `tower_spawn`, `tower_mission`,
+`tower_review`, `tower_verify`, `tower_test`, `tower_complete`, `tower_merge` and `tower_wait` —
+attach optional read-only card metadata `{"dsh-go/view": <view>}` through
+`output.presentationMeta(args, value)`; the direct `tower_mode` definition is decorated as well.
+Cards are pure, deterministic, bounded summaries of the already-returned result (at most 8 KiB /
+8192 UTF-8 bytes of view JSON, 40 component nodes, 6 component levels, read-only v1 components
+only: a root `stack` with a short title, a metric `row` and at most one small `keyValue` or `list`
+detail block, with no actions, inputs, data bindings, HTML, CSS or client code). They never read
+files, environment, Tower state or logs, never mutate arguments or results, and never include
+instructions, raw output, git patches, prose findings, report bodies, absolute paths, tokens or
+secrets. `presentationMeta` has no locale parameter, so card titles and labels are
+language-neutral field keys, IDs, booleans, numbers and short technical literals; prose
+localization stays in the manifest, strip and panel. Unknown, malformed, circular, BigInt, Proxy,
+throwing or oversized shapes produce no view so the App falls back to its generic tool row, and a
+builder failure never reaches the tool call. Card metadata is independent of `ctx.dshGo` and has
+no manifest slot; DSH Web ignores it and keeps its existing renderer, tool output schemas and
+renderers are preserved, and every other Tower tool keeps the native generic row.
+`tests/dsh-go-cards.test.mjs` covers deterministic fixtures for all twelve selected tools, leak
+and bound cases, tampered/oversized/throwing inputs and real `apply()` plus capability
+registration proving exactly twelve of the 23 tools are decorated once.
+
+**Documentation and verification boundary.** ADR 0023 is accepted and the bilingual pages
+`docs/reference/dsh-go.md` / `docs/zh/reference/dsh-go.md` document the manifest contributions,
+rendering, tool cards, data source/scope/refresh/budgets and the deliberate omissions, and are
+indexed from the READMEs, docs indexes and architecture overview. The adaptation is read-only:
+native settings, write controls and mode switches, denied-tool rows, transient overlays or
+toasts, turn notes, message/session actions and composer tools are not ported; Host tools/config
+and the DSH Web UI stay authoritative. Acceptance for this release is the published
+protocol/schema validation plus deterministic builder, fake-feed and fake-bridge tests, the real
+DSH desktop mount smoke on pinned `@deepseek-ai/dsh@0.3.0-rc.2` and the offline suites. **Live
+DSH Go 2.1.0 rendering and interaction verification is pending and not claimed**: no local DSH Go
+2.1.0 runtime was available, and neither the DSH desktop smoke nor the offline suites are DSH Go
+evidence. Native cards are likewise covered by fixtures and the shared v1 view validator, not
+observed in a live DSH Go host.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by
+the run's own figures: every `tests/*.test.mjs` file for the offline suite through
+`scripts/test-shards.mjs` (the newest COMPATIBILITY row records measured totals and any
+load-only rerun), every `tests/property/*.prop.mjs` file for the property tier, and
+`npm run release:prepublish` (which includes `scripts/check-docs.mjs` / `npm run docs:check`,
+every generated-reference check, `npm run support:check` and `npm run pack:check`), plus
+`npm run surface:check`, `npm run architecture:check`, `npm run deny:check`, `npm run
+workflow:check`, `npm run docs:check:philosophy`, `npm run docs:check:components`,
+`npm run blockers:check`, `npm run types:coverage`, `npm run types:strict:check`, `npm run
+types:check`, `npm run shape:audit`, `npm run domain:check` and the real mount smoke on
+`@deepseek-ai/dsh@0.3.0-rc.2`. The known environment-only skip remains the POSIX-only `TMPDIR`
+guard in `tests/live-harness.test.mjs`. Measured totals for this release are in the newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md); they are deliberately not restated here.
 
 ### 2.14.0 release evidence (2026-12-19)
 

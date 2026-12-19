@@ -40,11 +40,13 @@ import {
   setDenyTools,
 } from './host/mode-state.js'
 import { installTowerUiService } from './host/tower-ui-service.js'
+import { installDshGoNative } from './host/dsh-go-native.js'
 import { registerTowerCommand } from './host/mode-command.js'
 import { registerTasksCommand } from './host/tasks-command.js'
 import { runTowerControl, runTowerMode } from './host/session-tools.js'
 import { isRoleOwnedTool, roleAllowsTool, roleDenialHint } from './host/tool-profiles.js'
 import { configureTiming, timedGuard, timedTool } from './host/tool-timing.js'
+import { attachDshGoCard } from './domain/dsh-go-cards.js'
 import { cancelledError, declareToolDeadline, isCancelled } from './host/tool-deadline.js'
 import { TowerToolError } from './domain/errors.js'
 import { timingEnvelopeSchema } from './domain/contracts/outputs.js'
@@ -102,6 +104,10 @@ export function apply(ctx, rawConfig) {
   // and cancels in-flight reads. A Host without `ctx.provide`, or a conflicting
   // provision, skips it without affecting the Tower tools below.
   ctx.effect(() => installTowerUiService(ctx))
+  // ADR 0023 / #360: read-only DSH Go native surfaces register only when the
+  // optional `dshGo` bridge is present; Web hosts and bridge-less hosts keep
+  // the ordinary plugin behavior and register no native callbacks.
+  ctx.effect(() => installDshGoNative(ctx))
   setDenyTools(config.mode.denyTools)
 
   // #164 stage 2/4: install the step-time exposure gate before any tower
@@ -354,7 +360,7 @@ export function apply(ctx, rawConfig) {
         },
         additionalProperties: false,
       },
-      output: {
+      output: attachDshGoCard({
         schema: {
           type: 'object',
           properties: {
@@ -392,7 +398,7 @@ export function apply(ctx, rawConfig) {
           additionalProperties: true,
         },
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
-      },
+      }, 'tower_mode'),
       async execute(args = {}, exec) {
         await authorizeSessionCall('tower_mode', exec, agentCwd(exec.agent))
         if (isCancelled(exec?.signal)) throw cancelledError({ tool: 'tower_mode', phase: 'entry', startedAt: Date.now() })

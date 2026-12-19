@@ -107,6 +107,7 @@ docs/adr/0019-spawn-context-inheritance-and-checkpoints.md
 docs/adr/0020-tower-owned-forge-and-pr-landing.md
 docs/adr/0021-plan-auto-review.md
 docs/adr/0022-tower-section-in-the-native-session-panel.md
+docs/adr/0023-dsh-go-native-read-only-adaptation.md
 docs/adr/README.md
 docs/agents/domain.md
 docs/agents/issue-tracker.md
@@ -132,6 +133,7 @@ docs/reference/config.generated.md
 docs/reference/config.md
 docs/reference/deny.md
 docs/reference/doctor.md
+docs/reference/dsh-go.md
 docs/reference/errors.generated.md
 docs/reference/errors.md
 docs/reference/events.md
@@ -153,6 +155,7 @@ docs/zh/reference/blockers.md
 docs/zh/reference/config.md
 docs/zh/reference/deny.md
 docs/zh/reference/doctor.md
+docs/zh/reference/dsh-go.md
 docs/zh/reference/errors.md
 docs/zh/reference/events.md
 docs/zh/reference/operations.md
@@ -182,6 +185,9 @@ domain/contracts/tool-inputs/shared.js
 domain/contracts/tool-inputs/verify.js
 domain/contracts/tool-inputs/wait.js
 domain/deny-owners.js
+domain/dsh-go-card-view.js
+domain/dsh-go-cards.js
+domain/dsh-go-native.js
 domain/errors.js
 domain/events.js
 domain/evidence-red.js
@@ -253,6 +259,7 @@ host/doctor-locks.js
 host/doctor-perf.js
 host/doctor-worktrees.js
 host/doctor.js
+host/dsh-go-native.js
 host/exposure.js
 host/hmr.js
 host/inspect-budget.js

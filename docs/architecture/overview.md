@@ -140,6 +140,7 @@ Host plugin (index.js — Cordis apply/effect glue)
        host/compatibility.js   COMPATIBILITY.md provenance
        host/tower.js           default-deps Tower binding for tests/embedders
        host/tower-ui-service.js #269 read-only towerUi Cordis service + Gateway SRC binding
+       host/dsh-go-native.js #360 optional dshGo bridge registration + bounded read-only feeds
  ports (explicit runtime contracts, no implementation):
        ports/contract.js      definePort/assertPort runtime contract primitives
        ports/{store,vcs,clock,ids,config,state,ownership,caseSensitivity,archive}.js
@@ -172,6 +173,7 @@ Host plugin (index.js — Cordis apply/effect glue)
        domain/scope.js      glob/scope validation and overlap
        domain/summary.js    mission/finding summaries
        domain/tower-ui-projection.js #269 pure bounded snapshot/taskDetail projection
+       domain/dsh-go-native.js #360 pure read-only DSH Go overview/strip models
        domain/planning.js   mission numbering, dependency DAG, auto-deps
        domain/state.js      load-time state validation
        domain/report.js     board rendering
