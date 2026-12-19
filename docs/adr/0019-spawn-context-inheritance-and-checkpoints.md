@@ -144,7 +144,7 @@ cloning:
   with no fallback. Undelivered/refused paths write nothing before validation.
 - `context:"tower"` (Phase 2) is implemented as a bounded Tower-authored
   summary supplied through the existing `instructions` input: required,
-  non-blank, and at most 8,000 Unicode code points, checked before any
+  non-blank, and at most <!-- tower-const:TOWER_SUMMARY_MAX_CHARS -->8,000<!-- /tower-const --> Unicode code points, checked before any
   repository read or state write. The fresh worker briefing contains it once
   in a dedicated "Tower-authored context summary" section that says it is not
   an old transcript, and never duplicates it as extra instructions. It takes
@@ -158,8 +158,12 @@ cloning:
   no private host APIs or raw `ctx.agents.resume` were used.
 - Checkpoints are Tower-owned optional `mission.checkpoints` entries
   `{id, seq, at, tip, tasks, note, source, attemptId?, rosterName?}` on schema
-  v5 (bounded to 24 entries / 32,768 UTF-8 bytes; up to 40 compact task rows
-  with text clipped to 160 chars; note ≤500 chars). Explicit capture is the
+  v5 (bounded to <!-- tower-const:CHECKPOINT_LIMIT -->24<!-- /tower-const -->
+  entries / <!-- tower-const:CHECKPOINT_TOTAL_BYTES_LIMIT -->32,768<!-- /tower-const -->
+  UTF-8 bytes; up to <!-- tower-const:CHECKPOINT_TASK_LIMIT -->40<!-- /tower-const -->
+  compact task rows with text clipped to
+  <!-- tower-const:CHECKPOINT_TASK_TEXT_MAX -->160<!-- /tower-const --> chars; note
+  ≤<!-- tower-const:CHECKPOINT_NOTE_MAX -->500<!-- /tower-const --> chars). Explicit capture is the
   tower-only single-mission `tower_mission({id, checkpoint:{note?}})` action;
   `task_done` captures automatically when a retrievable branch tip exists and
   records an honest skip activity line otherwise. Checkpoint provenance and `lastTip`
