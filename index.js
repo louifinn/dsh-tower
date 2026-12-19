@@ -40,6 +40,7 @@ import {
   setDenyTools,
 } from './host/mode-state.js'
 import { installTowerUiService } from './host/tower-ui-service.js'
+import { installDshGoNative } from './host/dsh-go-native.js'
 import { registerTowerCommand } from './host/mode-command.js'
 import { registerTasksCommand } from './host/tasks-command.js'
 import { runTowerControl, runTowerMode } from './host/session-tools.js'
@@ -102,6 +103,10 @@ export function apply(ctx, rawConfig) {
   // and cancels in-flight reads. A Host without `ctx.provide`, or a conflicting
   // provision, skips it without affecting the Tower tools below.
   ctx.effect(() => installTowerUiService(ctx))
+  // ADR 0023 / #360: read-only DSH Go native surfaces register only when the
+  // optional `dshGo` bridge is present; Web hosts and bridge-less hosts keep
+  // the ordinary plugin behavior and register no native callbacks.
+  ctx.effect(() => installDshGoNative(ctx))
   setDenyTools(config.mode.denyTools)
 
   // #164 stage 2/4: install the step-time exposure gate before any tower

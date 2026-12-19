@@ -118,6 +118,56 @@
       "immediately": true
     }
   },
+  "dshGo": {
+    "v": 1,
+    "minApp": "2.1.0",
+    "title": {
+      "zh": "Tower 任务编排",
+      "en": "Tower"
+    },
+    "icon": "tool",
+    "contributes": {
+      "composer.actions": [
+        {
+          "id": "tower-open",
+          "label": {
+            "zh": "Tower 状态",
+            "en": "Tower"
+          },
+          "icon": "panel",
+          "effect": {
+            "type": "open",
+            "page": "panel:tower-overview"
+          }
+        }
+      ],
+      "composer.strip": [
+        {
+          "id": "tower-strip",
+          "icon": "tool",
+          "text": {
+            "zh": "Tower 状态",
+            "en": "Tower status"
+          },
+          "panel": "tower-overview"
+        }
+      ],
+      "panels": [
+        {
+          "id": "tower-overview",
+          "title": {
+            "zh": "Tower 状态",
+            "en": "Tower status"
+          },
+          "icon": "list",
+          "placement": [
+            "session.tab",
+            "chat.panel"
+          ]
+        }
+      ]
+    }
+  },
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "test:shards": "node scripts/test-shards.mjs",
