@@ -15,6 +15,9 @@
 // directly") and bash/CI-only notes carrying the PowerShell caveat with the
 // alternative, and nothing else. Fenced code is scanned too, because a copyable
 // example in a `powershell` fence is exactly how the broken shape shipped.
+// Matching is per block and allows line-wrapped whitespace between every token
+// (`npm run test:live --` newline `--check`), reporting the line where `npm`
+// starts; a block boundary (blank line, new fence) is never crossed.
 // Run through `node scripts/check-docs.mjs`.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -46,8 +49,12 @@ export const FROZEN_SHELL_HISTORY_SECTIONS = Object.freeze({
   'tests/README.md': '## Release evidence',
 })
 
-/** `npm run <script> -- --flag` (with an optional `=value` suffix). */
-export const NPM_RUN_FLAG_PATTERN = /\bnpm run [A-Za-z0-9:_-]+[ \t]+--[ \t]+--[A-Za-z0-9][A-Za-z0-9-]*(?:=[^\s`'"|,);]*)?/g
+/**
+ * `npm run <script> -- --flag` (with an optional `=value` suffix), allowing any
+ * whitespace including a markdown line wrap between tokens. It is evaluated per
+ * paragraph/fenced block, so the whitespace run can never cross a block boundary.
+ */
+export const NPM_RUN_FLAG_PATTERN = /\bnpm\s+run\s+[A-Za-z0-9:_-]+\s+--\s+--[A-Za-z0-9][A-Za-z0-9-]*(?:=[^\s`'"|,);]*)?/g
 
 const POWERSHELL_PATTERN = /\b(?:Windows\s+)?PowerShell\b|\bpwsh\b/i
 const DIRECT_NODE_PATTERN = /\bnode\s+(?:scripts\/|tests\/live\/)/

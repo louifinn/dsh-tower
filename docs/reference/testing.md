@@ -182,8 +182,10 @@ cannot catch it. Current docs therefore show the direct-node form — `node scri
 `node scripts/perf-gate.mjs --report ...`, or `node scripts/test-shards.mjs -- --test-concurrency=1` when a
 script forwards arguments after its own `--` — which works in PowerShell, cmd and bash. `npm run docs:check`
 scans the docs tree without ADRs, both READMEs, `CONTRIBUTING.md` and `tests/README.md` outside frozen
-release history, and rejects every unqualified `npm run <script> -- --flag` example with file and line. A
-paragraph or fenced code block passes only when it names PowerShell and gives the direct-node alternative,
+release history, and rejects every unqualified `npm run <script> -- --flag` example with file and line. The
+shape is matched across line wraps inside one paragraph or fenced code block — for example a documented
+command split after `--` before a `--check` flag — and reported at the line where `npm run` starts; it never
+spans two blocks. A paragraph or fenced code block passes only when it names PowerShell and gives the direct-node alternative,
 so literal trap examples and explicitly bash/CI-only notes carrying that caveat pass. The guard lives in
 `scripts/lib/doc-shell.mjs`; `tests/docs-truth.test.mjs` proves unqualified tampering fails while qualified
 bash notes, literal trap examples and direct-node forms pass.

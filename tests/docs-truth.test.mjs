@@ -1387,6 +1387,77 @@ test('#355: unqualified npm-run flag examples fail with file and line', (t) => {
   }
 })
 
+test('#355: markdown-wrapped npm-run flag examples are caught at the line where npm starts', (t) => {
+  const root = shellDocsFixture(t, {
+    'docs/reference/testing.md': [
+      '# Testing',
+      '',
+      'Run `npm run test:live --',
+      '--check` to validate the harness environment on bash.',
+      '',
+      'In a list the command can wrap between the script and its separator:',
+      '',
+      '- npm run perf:gate',
+      '  -- --report perf-report.json',
+      '',
+      'A fenced example can wrap too:',
+      '',
+      '```powershell',
+      'npm run bench:tools -- --json report.json',
+      '```',
+    ],
+    'docs/zh/reference/testing.md': [
+      '# 测试',
+      '',
+      '运行 `npm run release:notes -- --version 2.0.0` 生成说明。',
+      '',
+      '或 `npm run test:shards --',
+      '--test-concurrency=1`（不加限定）。',
+    ],
+  })
+  const problems = npmRunFlagProblems(root)
+  assert.equal(problems.length, 5, problems.join('\n'))
+  const expected = [
+    ['docs/reference/testing.md', 3, 'npm run test:live --\n--check'],
+    ['docs/reference/testing.md', 8, 'npm run perf:gate\n  -- --report'],
+    ['docs/reference/testing.md', 14, 'npm run bench:tools -- --json'],
+    ['docs/zh/reference/testing.md', 3, 'npm run release:notes -- --version'],
+    ['docs/zh/reference/testing.md', 5, 'npm run test:shards --\n--test-concurrency=1'],
+  ]
+  for (const [file, line, shape] of expected) {
+    assert.ok(
+      problems.some(
+        (problem) =>
+          problem.startsWith(`${file}:${line}:`)
+          && problem.includes('unqualified npm-run flag example')
+          && problem.includes(JSON.stringify(shape)),
+      ),
+      `${file}:${line} must fail naming the wrapped ${JSON.stringify(shape)}:\n${problems.join('\n')}`,
+    )
+  }
+})
+
+test('#355: wrapped-example detection never crosses a paragraph or fence boundary', (t) => {
+  const root = shellDocsFixture(t, {
+    'docs/guide/boundaries.md': [
+      '# Boundaries',
+      '',
+      'A paragraph may end with npm run test:live --',
+      '',
+      '--check starts the next paragraph, not a continuation.',
+      '',
+      '```powershell',
+      'npm run perf:gate --',
+      '```',
+      '',
+      '--report is prose after the fence.',
+      '',
+      'On Windows PowerShell use `node scripts/perf-gate.mjs --report r.json`, never the npm form.',
+    ],
+  })
+  assert.deepEqual(npmRunFlagProblems(root), [], 'wrapped matching must stay inside one paragraph or fenced block')
+})
+
 test('#355: qualified bash notes and literal trap examples pass; partial caveats do not', (t) => {
   const good = shellDocsFixture(t, {
     'docs/guide/bash-only.md': [
