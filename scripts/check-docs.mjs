@@ -1116,6 +1116,177 @@ function compareEvidenceVersions(left, right) {
   return leftPre < rightPre ? -1 : 1
 }
 
+// Release placeholder guard (#366): release evidence is drafted during release
+// prep and completed once the measurements exist. A provisional marker left in
+// live release context must fail locally, naming the file, line and token.
+// Deliberately narrow:
+//  - claim files are scanned only in their live region (newest COMPATIBILITY.md
+//    row, CHANGELOG.md Unreleased + newest version section, newest
+//    tests/README.md release-evidence block); older rows and blocks are frozen
+//    history;
+//  - release guides are scanned outside fenced and inline code, where literal
+//    examples of the refused tokens live;
+//  - markers are uppercase (`PROVISIONAL`, `PENDING-`, `@[A-Z_]+@`), so ordinary
+//    lowercase prose and the `@deepseek-ai/...` host scope never match.
+/** Shipped guide/reference pages scanned for placeholders outside code examples. */
+export const RELEASE_PLACEHOLDER_GUIDES = [
+  'docs/guide/release.md',
+  'docs/reference/testing.md',
+  'docs/operations/runbook.md',
+  'CONTRIBUTING.md',
+]
+/** Case-sensitive provisional marker or `@NAME@` template. */
+export const RELEASE_PLACEHOLDER_PATTERN = /@[A-Z_]+@|\b(?:PROVISIONAL|PENDING-)[A-Z0-9_-]*/
+
+/** Blank fenced code blocks while keeping one entry per original line. */
+function withoutFencedCode(lines) {
+  const masked = []
+  let fence = null
+  for (const line of lines) {
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line)
+    if (marker) {
+      const kind = marker[1][0]
+      if (fence === null) {
+        fence = kind
+        masked.push('')
+        continue
+      }
+      if (fence === kind) {
+        fence = null
+        masked.push('')
+        continue
+      }
+    }
+    masked.push(fence === null ? line : '')
+  }
+  return masked
+}
+
+function placeholderProblemsIn(file, entries, { skipInlineCode = false } = {}) {
+  const problems = []
+  for (const { line, number } of entries) {
+    const scanned = skipInlineCode ? line.replace(/`[^`\n]*`/g, '') : line
+    for (const match of scanned.matchAll(new RegExp(RELEASE_PLACEHOLDER_PATTERN.source, 'g'))) {
+      problems.push(
+        `${file}:${number}: release placeholder token ${JSON.stringify(match[0])} is not allowed in live release context; replace it with the measured value before release`,
+      )
+    }
+  }
+  return problems
+}
+
+/** Locate the newest COMPATIBILITY.md data row, with its 1-based line number. */
+function newestCompatibilityRowLine(root) {
+  const file = path.join(root, 'COMPATIBILITY.md')
+  if (!fs.existsSync(file)) return null
+  const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/)
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    if (!/^\|/.test(line)) continue
+    const cells = line.split('|').slice(1, -1).map((cell) => cell.trim())
+    if (cells.length < 4 || /^[-:\s]+$/.test(cells[0])) continue
+    if (cells[0].toLowerCase() === 'dsh version') continue
+    if (/^\d+\.\d+\.\d+/.test(cells[0])) return { line, number: index + 1 }
+  }
+  return null
+}
+
+/**
+ * Provisional markers left in live release context (#366).
+ * @param {string=} root repository root
+ * @returns {string[]} one problem per placeholder token, naming file, line and token
+ */
+export function releasePlaceholderProblems(root = packageRoot) {
+  const problems = []
+  const readLines = (relative) => {
+    const file = path.join(root, relative)
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split(/\r?\n/) : null
+  }
+
+  // 1. Newest COMPATIBILITY.md row: the live release claim. Inline code is
+  // scanned too, because a placeholder may be formatted as code in the cell.
+  const row = newestCompatibilityRowLine(root)
+  if (row) {
+    problems.push(
+      ...placeholderProblemsIn('COMPATIBILITY.md', [{ line: row.line, number: row.number }]),
+    )
+  }
+
+  // 2. CHANGELOG.md: Unreleased plus the newest version section; older release
+  // sections are frozen history. Headings are found after masking fenced code
+  // so a `##` example inside a fence cannot split the live region. With fewer
+  // than three `##` headings there is simply no third historical section; the
+  // region still stops at the next heading of any level after the live one,
+  // and reaches EOF only when no later heading exists at all.
+  const changelog = readLines('CHANGELOG.md')
+  if (changelog) {
+    const masked = withoutFencedCode(changelog)
+    const headings = []
+    masked.forEach((line, index) => {
+      if (/^##\s+/.test(line)) headings.push(index)
+    })
+    const nextHeadingAfter = (index) => {
+      for (let cursor = index + 1; cursor < masked.length; cursor += 1) {
+        if (/^#{1,6}\s/.test(masked[cursor])) return cursor
+      }
+      return changelog.length
+    }
+    let end = changelog.length
+    if (headings.length > 0) {
+      const first = headings[0]
+      const isUnreleased = /未发布|Unreleased/i.test(masked[first])
+      const lastLive = isUnreleased ? (headings[1] ?? first) : first
+      end = headings.find((heading) => heading > lastLive) ?? nextHeadingAfter(lastLive)
+    }
+    problems.push(
+      ...placeholderProblemsIn(
+        'CHANGELOG.md',
+        masked.slice(0, end).map((line, index) => ({ line, number: index + 1 })),
+        { skipInlineCode: true },
+      ),
+    )
+  }
+
+  // 3. tests/README.md: only the newest release-evidence block; older blocks
+  // are frozen records.
+  const testing = readLines('tests/README.md')
+  if (testing) {
+    const heading = testing.findIndex((line) => EVIDENCE_BLOCK.test(line))
+    if (heading >= 0) {
+      let end = testing.length
+      for (let index = heading + 1; index < testing.length; index += 1) {
+        if (/^#{2,3}\s/.test(testing[index])) {
+          end = index
+          break
+        }
+      }
+      const masked = withoutFencedCode(testing.slice(heading + 1, end))
+      problems.push(
+        ...placeholderProblemsIn(
+          'tests/README.md',
+          masked.map((line, index) => ({ line, number: heading + 2 + index })),
+        ),
+      )
+    }
+  }
+
+  // 4. Release guides: literal examples live in inline/fenced code, so only
+  // prose outside code is live.
+  for (const relative of RELEASE_PLACEHOLDER_GUIDES) {
+    const lines = readLines(relative)
+    if (!lines) continue
+    const masked = withoutFencedCode(lines)
+    problems.push(
+      ...placeholderProblemsIn(
+        relative,
+        masked.map((line, index) => ({ line, number: index + 1 })),
+        { skipInlineCode: true },
+      ),
+    )
+  }
+  return problems
+}
+
 /**
  * @param {string=} root repository root
  * @returns {string[]} one problem per release-evidence drift
@@ -1402,6 +1573,7 @@ export function checkDocs(root = packageRoot) {
   problems.push(...removedImportNameProblems(root))
   problems.push(...surfaceFigureProblems(root))
   problems.push(...releaseEvidenceProblems(root))
+  problems.push(...releasePlaceholderProblems(root))
   problems.push(...linkProblems(root))
   return {
     problems,
