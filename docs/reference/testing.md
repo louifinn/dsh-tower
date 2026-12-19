@@ -157,6 +157,22 @@ with file, line and token while ignoring frozen history and lowercase prose. Inl
 deliberately scanned in the newest `COMPATIBILITY.md` row and newest `tests/README.md` evidence
 block; the live `CHANGELOG.md` sections and release guides ignore inline and fenced code examples.
 
+### Guarded documentation constants (#367)
+
+Accepted ADRs and reference pages sometimes quote a number that an exported constant owns (the DSH Go
+overview limits, the checkpoint bounds). Wrap such a claimed value in paired HTML-comment markers:
+`<!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const -->`. `npm run docs:check` scans every
+markdown page under `docs/` (including accepted ADRs and the zh mirrors), both READMEs,
+`CONTRIBUTING.md` and `tests/README.md`. For each pair it imports the owning module from the tree
+being checked and compares the live export with the claimed number; drift fails with the file, line,
+constant, owning module, expected and found values. The registry in `scripts/lib/doc-constants.mjs`
+maps constant names to modules and stores no values. Markers must be inline after prose on the same
+line, with each pair on one line: a line beginning with `<!--` starts an HTML block that splits the
+paragraph, so marker-led lines fail the gate. Unknown, malformed, non-numeric or unclosed markers
+fail closed; examples inside inline or fenced code are ignored. The check runs inside
+`npm run docs:check`, `npm run check` and `npm run release:prepublish`; `tests/docs-truth.test.mjs`
+proves a changed export or an edited doc number turns it red.
+
 ## Stress lane (#312)
 
 The load-sensitive class is real but should not be discovered by release PRs, so it is measured on

@@ -17,6 +17,7 @@ import { CAPABILITY_STANCE, CAPABILITY_STANCES } from '../domain/vocabulary.js'
 import { SURFACE_BASELINE_FILE } from '../domain/surface.js'
 import { toolBytes } from './lib/profile-surface.mjs'
 import { loadShippedToolSurface } from './lib/tool-surface.mjs'
+import { docConstantProblems } from './lib/doc-constants.mjs'
 import { parseArgs, runMain } from './lib/cli.mjs'
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -1383,11 +1384,14 @@ export function releaseEvidenceProblems(root = packageRoot) {
 /**
  * Check one repository root. The registries are imported from this package, so a
  * fixture root may carry a copy of the documentation without duplicating the
- * implementation data the counts are compared against.
+ * implementation data the counts are compared against. Guarded numeric claims
+ * (#367) are the exception: they import the owning module from `root` itself so
+ * a tampered constant in a fixture copy is observed.
  *
  * @param {string} root repository root
+ * @returns {Promise<object>} the checked counts and one problem per drift
  */
-export function checkDocs(root = packageRoot) {
+export async function checkDocs(root = packageRoot) {
   const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   const exists = (file) => fs.existsSync(path.join(root, file))
 
@@ -1574,6 +1578,7 @@ export function checkDocs(root = packageRoot) {
   problems.push(...surfaceFigureProblems(root))
   problems.push(...releaseEvidenceProblems(root))
   problems.push(...releasePlaceholderProblems(root))
+  problems.push(...(await docConstantProblems(root)))
   problems.push(...linkProblems(root))
   return {
     problems,
@@ -1598,7 +1603,7 @@ await runMain(
       console.log(USAGE)
       return 0
     }
-    const result = checkDocs(path.resolve(root))
+    const result = await checkDocs(path.resolve(root))
     if (result.problems.length > 0) {
       console.error('documentation check failed:')
       for (const problem of result.problems) console.error(`- ${problem}`)

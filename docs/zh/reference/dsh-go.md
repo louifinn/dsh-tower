@@ -17,15 +17,15 @@
 | 贡献 | Id | 行为 |
 |---|---|---|
 | `composer.actions` | `tower-open` | 静态 `open` 效果，打开 `panel:tower-overview`；App 本地执行，从不调用处理函数或 Tower 命令。 |
-| `composer.strip` | `tower-strip` | 输入框上方的一行状态，最多 24 个 Unicode 码点，点按打开 `tower-overview`。 |
+| `composer.strip` | `tower-strip` | 输入框上方的一行状态，最多 <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const --> 个 Unicode 码点，点按打开 `tower-overview`。 |
 | `panels` | `tower-overview` | 只读的 Tower 概览面板，放在 `session.tab` 与 `chat.panel`。 |
 
 清单文字全部为中文/英文双语；不声明 `wants`、`assets` 或额外能力。
 
 ## 渲染内容
 
-- **状态条**：`Tower 开启 · 2 任务线` / `Tower on · 2 missions`（零任务：`Tower 开启 · 无任务线` / `Tower on · no missions`）；`Tower 关闭` / `Tower off`；`Tower 不可用` / `Tower unavailable`。计数超过 999 显示为 `999+`，整行不超过 24 个码点。开启时色调为 `good`，其余为 `muted`；图标为 `tool`。
-- **概览面板**：本地化的标题（`Tower 已开启` / `Tower is on`、关闭或不可用）、任务线 / 进行中任务 / 执行中 / 已完成四项指标，以及最多 20 条最近任务线的列表。每行显示 `id · 标题`、本地化的状态 / 执行 / 类型与所有者（如有），以及任务计数，并按 Unicode 码点安全截断。关闭和不可用状态下指标显示为破折号、列表为空；开启但无任务线时显示真实的零计数与空列表。
+- **状态条**：`Tower 开启 · 2 任务线` / `Tower on · 2 missions`（零任务：`Tower 开启 · 无任务线` / `Tower on · no missions`）；`Tower 关闭` / `Tower off`；`Tower 不可用` / `Tower unavailable`。计数超过 999 显示为 `999+`，整行不超过 <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const --> 个码点。开启时色调为 `good`，其余为 `muted`；图标为 `tool`。
+- **概览面板**：本地化的标题（`Tower 已开启` / `Tower is on`、关闭或不可用）、任务线 / 进行中任务 / 执行中 / 已完成四项指标，以及最多 <!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const --> 条最近任务线的列表。每行显示 `id · 标题`、本地化的状态 / 执行 / 类型与所有者（如有），以及任务计数，并按 Unicode 码点安全截断。关闭和不可用状态下指标显示为破折号、列表为空；开启但无任务线时显示真实的零计数与空列表。
 
 App 语言以 `zh` 开头时使用中文；其他任何语言都确定性地回退到英文。
 
@@ -41,11 +41,11 @@ App 语言以 `zh` 开头时使用中文；其他任何语言都确定性地回�
 
 ## 数据来源、作用域与刷新
 
-数据只来自现有的只读 `towerUi` Host 服务（`domain/tower-ui-projection.js`，ADR 0022）。桥接在每次读取时惰性解析 `ctx.get('towerUi')`，并且只使用当前订阅自身的 `scope.sessionId` 调用 `snapshot({ sessionId, limit: 20 }, signal)`；缺少会话时绝不读取其他会话或仓库。不会打开 Tower 状态文件、活动日志、锁或模式存储，也不会调用任何写入或动作 API。
+数据只来自现有的只读 `towerUi` Host 服务（`domain/tower-ui-projection.js`，ADR 0022）。桥接在每次读取时惰性解析 `ctx.get('towerUi')`，以 limit <!-- tower-const:DSH_GO_SNAPSHOT_LIMIT -->20<!-- /tower-const --> 调用 `snapshot({ sessionId, limit }, signal)`，并且只使用当前订阅自身的 `scope.sessionId`；缺少会话时绝不读取其他会话或仓库。不会打开 Tower 状态文件、活动日志、锁或模式存储，也不会调用任何写入或动作 API。
 
-面板或状态条的数据回调一旦订阅就立即开始第一次读取，并在其完成后发出模型。订阅期间以固定的两秒间隔重读，且不会与前一次在途读取重叠；只有完整序列化载荷发生变化时才发出数据。取消订阅或卸载插件会清除定时器、通过 `AbortSignal` 中止在途读取并丢弃迟到结果。不引入任何新的配置键、状态 schema 字段、事件或组件。
+面板或状态条的数据回调一旦订阅就立即开始第一次读取，并在其完成后发出模型。订阅期间以固定的 <!-- tower-const:DSH_GO_REFRESH_INTERVAL_MS -->2000<!-- /tower-const --> 毫秒（两秒）间隔重读，且不会与前一次在途读取重叠；只有完整序列化载荷发生变化时才发出数据。取消订阅或卸载插件会清除定时器、通过 `AbortSignal` 中止在途读取并丢弃迟到结果。不引入任何新的配置键、状态 schema 字段、事件或组件。
 
-预算：面板数据模型不超过 32 KiB；静态 v1 视图不超过 32 KiB、120 个组件、深度 8；状态条文字不超过 24 个码点。任何可见故障——缺少 `towerUi` 服务、快照被拒绝或快照结构异常——都降级为明确的不可用模型，不会向桥接抛出异常。
+预算：面板数据模型不超过 32 KiB；静态 v1 视图不超过 32 KiB、<!-- tower-const:DSH_GO_OVERVIEW_MAX_NODES -->120<!-- /tower-const --> 个组件、深度 <!-- tower-const:DSH_GO_OVERVIEW_MAX_DEPTH -->8<!-- /tower-const -->；状态条文字不超过 <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const --> 个码点。任何可见故障——缺少 `towerUi` 服务、快照被拒绝或快照结构异常——都降级为明确的不可用模型，不会向桥接抛出异常。
 
 ## 2.15.0 只读范围与有意省略项
 

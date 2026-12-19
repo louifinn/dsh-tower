@@ -17,15 +17,15 @@ On a host without the `dshGo` bridge, including DSH Web, the plugin loads exactl
 | Contribution | Id | Behaviour |
 |---|---|---|
 | `composer.actions` | `tower-open` | A static `open` effect to `panel:tower-overview`; the App executes it locally and never invokes a handler or a Tower command. |
-| `composer.strip` | `tower-strip` | One status line above the composer, at most 24 Unicode code points, which opens `tower-overview` when tapped. |
+| `composer.strip` | `tower-strip` | One status line above the composer, at most <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const --> Unicode code points, which opens `tower-overview` when tapped. |
 | `panels` | `tower-overview` | The read-only Tower overview panel, placed in `session.tab` and `chat.panel`. |
 
 All manifest text is bilingual Chinese/English. The manifest declares no `wants`, `assets` or extra capabilities.
 
 ## What renders
 
-- **Strip**: `Tower 开启 · 2 任务线` / `Tower on · 2 missions` (zero missions: `Tower 开启 · 无任务线` / `Tower on · no missions`); `Tower 关闭` / `Tower off`; `Tower 不可用` / `Tower unavailable`. Counts above 999 render as `999+`, and the line never exceeds 24 code points. The tone is `good` while active and `muted` otherwise; the icon is `tool`.
-- **Panel**: a localized headline (`Tower 已开启` / `Tower is on`, off, or unavailable), metrics for missions, in-progress tasks, executing missions and done missions, then a bounded list of up to 20 recent missions. Each row shows `id · title`, a localized status / execution / kind line plus the owner when present, and task counts, safely clipped by Unicode code points. Off and unavailable states render an em dash for metric values and an empty list; an active empty state shows real zero totals and an empty list.
+- **Strip**: `Tower 开启 · 2 任务线` / `Tower on · 2 missions` (zero missions: `Tower 开启 · 无任务线` / `Tower on · no missions`); `Tower 关闭` / `Tower off`; `Tower 不可用` / `Tower unavailable`. Counts above 999 render as `999+`, and the line never exceeds <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const --> code points. The tone is `good` while active and `muted` otherwise; the icon is `tool`.
+- **Panel**: a localized headline (`Tower 已开启` / `Tower is on`, off, or unavailable), metrics for missions, in-progress tasks, executing missions and done missions, then a bounded list of up to <!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const --> recent missions. Each row shows `id · title`, a localized status / execution / kind line plus the owner when present, and task counts, safely clipped by Unicode code points. Off and unavailable states render an em dash for metric values and an empty list; an active empty state shows real zero totals and an empty list.
 
 Chinese is selected when the App locale starts with `zh`; every other locale deterministically falls back to English.
 
@@ -41,11 +41,11 @@ Tool-card bounds follow the published protocol: at most 8 KiB (8192 UTF-8 bytes)
 
 ## Data source, scope and refresh
 
-Data comes only from the existing read-only `towerUi` Host service (`domain/tower-ui-projection.js`, ADR 0022). The bridge resolves `ctx.get('towerUi')` lazily and calls `snapshot({ sessionId, limit: 20 }, signal)` using only the subscription's own `scope.sessionId`; a missing session never reads another session or repository. No Tower state file, activity log, lock or mode store is opened, and no write or action API is called.
+Data comes only from the existing read-only `towerUi` Host service (`domain/tower-ui-projection.js`, ADR 0022). The bridge resolves `ctx.get('towerUi')` lazily and calls `snapshot({ sessionId, limit }, signal)` with limit <!-- tower-const:DSH_GO_SNAPSHOT_LIMIT -->20<!-- /tower-const --> using only the subscription's own `scope.sessionId`; a missing session never reads another session or repository. No Tower state file, activity log, lock or mode store is opened, and no write or action API is called.
 
-The first read starts as soon as a panel or strip data callback subscribes and its model is emitted when that read settles. While subscribed, a fixed two-second interval re-reads without overlapping an in-flight read, and data is emitted only when the complete serialized payload changed. Cancelling a subscription or disposing the plugin clears the timer, aborts the in-flight read through an `AbortSignal` and discards late results. No new configuration key, state-schema field, event or component is introduced.
+The first read starts as soon as a panel or strip data callback subscribes and its model is emitted when that read settles. While subscribed, a fixed interval of <!-- tower-const:DSH_GO_REFRESH_INTERVAL_MS -->2000<!-- /tower-const --> ms (two seconds) re-reads without overlapping an in-flight read, and data is emitted only when the complete serialized payload changed. Cancelling a subscription or disposing the plugin clears the timer, aborts the in-flight read through an `AbortSignal` and discards late results. No new configuration key, state-schema field, event or component is introduced.
 
-Budgets: the panel data model stays within 32 KiB; the static v1 view stays within 32 KiB, 120 components and depth 8; strip text stays within 24 code points. Every visible failure — a missing `towerUi` service, a rejected snapshot read or a malformed snapshot — degrades to the explicit unavailable model instead of throwing through the bridge.
+Budgets: the panel data model stays within 32 KiB; the static v1 view stays within 32 KiB, <!-- tower-const:DSH_GO_OVERVIEW_MAX_NODES -->120<!-- /tower-const --> components and depth <!-- tower-const:DSH_GO_OVERVIEW_MAX_DEPTH -->8<!-- /tower-const -->; strip text stays within <!-- tower-const:DSH_GO_STRIP_MAX_CODE_POINTS -->24<!-- /tower-const --> code points. Every visible failure — a missing `towerUi` service, a rejected snapshot read or a malformed snapshot — degrades to the explicit unavailable model instead of throwing through the bridge.
 
 ## Read-only scope and omissions for 2.15.0
 
