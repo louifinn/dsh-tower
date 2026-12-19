@@ -517,6 +517,36 @@ worker 留下的残留，这样就不必再用 `git status` 加逐 hunk 读 diff
 写一条 `recovered <name>: <数字>`。两者都是普通的 `watchdog` 活动行，在 state 锁下追加，因此
 `tower_inspect({view:"status"})` 已渲染的常规活动 tail 无需专门读取就能看到该转变；而判定未变的节拍不写任何东西。
 
+### roster 上的推理健康（#365）
+
+`stalled` 只度量 worktree 产出（#309）。provider 正在重试的子代理可能仍然活着并在思考，却可以超过窗口仍然零编辑。
+因此 `tower_inspect({view:"roster"})` 为每一行以及非 compact 的单代理 roster 回复附加三个读取时字段
+（`compact:true` 仍只保留 `{name, role, missionId, state}`，`status` 视图不变）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `health` | `working`、`retrying`、`idle` 或 `unknown` |
+| `modelRetries` | Host `llmRetry` 投影当前步骤各条目中记录的最大 `retry`；`health` 已知时存在，`unknown` 时省略 |
+| `healthReason` | `health` 为 `unknown` 时说明原因的有界稳定 token；只在 `unknown` 时存在 |
+
+观测来自存活的 Host，而不是文件或转录：
+
+- `ctx.get('agents').get(agentId)` 是实时 agent 注册表。存活 agent 的 `status` 是 `running` 或 `idle`。没有 handle 表示没有存活的 agent，得到 `health:"unknown"` 与 `agent-not-live`；仅凭这一点既不是 `idle` 也不是 `stalled`。
+- 对存活的 agent，`ctx.get('sessionProjections').stateOf(agent.session, 'llmRetry')` 读取 Host `llm-retry` 插件注册的 `llmRetry` 会话投影（stateVersion 1，不是 wire 投影）。`agent.session` 只作为不透明 handle 传入；Tower 绝不读取会话日志、转录或事件。状态是以 provider 与 policy 为键的普通记录，每个值为 `{retry: 大于等于 0 的整数, retryId: string}`。`modelRetries` 是所有有效条目中最大的 `retry`，空记录为 0。
+
+判定如下：
+
+- `running` + 可读且存在正的 retry 的 `llmRetry` 记录 -> `health:"retrying"`，`modelRetries` 为该最大值。Host 在 `llm/retry` 时设置 `llmRetry`，只在 `step/start` 或 `turn/end` 时重置为 `{}`；`llm/retry-started` 不会重置。因此运行中步骤上的非空记录表示“当前步骤已经尝试过 provider 重试”。重试成功后它仍会保留到下一个步骤或回合边界，所以 `retrying` 并不证明此刻正在休眠或处于退避等待；该投影也没有时间戳，Tower 不会报告 `lastModelActivityAt` 或重试时刻。
+- `running` + 有效但为空或全零的记录 -> `health:"working"`，`modelRetries: 0`。
+- 存活的 `idle` -> `health:"idle"`。除非可读投影报告残留值，否则 `modelRetries` 为 0；该残留值绝不会让 idle 行变成 `retrying`。idle 由实时 `status` 得出，因此投影不可用或格式错误不会把存活的 idle 行变成 `unknown`。
+- 其他任何不确定情况 -> `health:"unknown"`，带 `healthReason`，不带 `modelRetries`：缺少或敌意的 agents 服务（`agents-unavailable`、`agents-lookup-threw`）、agent 查询抛错（`agent-lookup-threw`）、没有存活 handle（`agent-not-live`）、status 不可读或不在预期内（`status-unavailable`、`status-unknown`）、缺少 session（`session-unavailable`）、投影服务或 `stateOf` 缺失/不可用（`projections-unavailable`、`projections-lookup-threw`）、投影读取抛错（`projection-read-threw`）、投影状态为 `undefined`（`projection-unavailable`），或者记录/条目不是 `retry` 为有限非负整数的普通对象（`projection-malformed`）。空白或非字符串 `agentId` 为 `invalid-agent-id`；意料之外的兜底捕获为 `probe-threw`。token 都是固定字符串，绝不携带 Host 错误文本，探针也绝不会把异常抛进视图。
+
+边界与限制：
+
+- 这是已安装的 DSH 桌面 Host 0.3.0-rc.4 上核验的形状。读取入口是 `sessionProjections.stateOf`，该 Host 已将其标记为弃用并按注册表记录一次警告；它被可选地守护，如果某个 Host 没有它或改变了投影，字段会退化为 `unknown` 而不是猜测。未知既不是停摆的证据，也不是在工作的证据。
+- 只同步探测被选中的行，每行一次：`agent`/`tail` 先收窄 roster。不读取目录、转录，不使用定时器或轮询。没有新增配置键、schema 字段、工具参数、state 写入或活动行；`health`、`modelRetries`、`healthReason` 每次读取都重新计算，绝不持久化到 roster 行。
+- `stalled` 与 `progress` 保持 #309 的 worktree 规则不变。零编辑的重试中子代理在 20 分钟窗口之前是 `{health:"retrying", stalled:false}`，之后是 `{health:"retrying", stalled:true}`；working 或 unknown 的子代理独立地越过同一 worktree 窗口。
+
 ### 有界的目录读取（#239、#286、#316）
 
 每一次 roster 观测都走同一个入口 `observeCatalog`（`host/tool-observers.js`），并且有双重上限：每个父目录

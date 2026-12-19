@@ -9,6 +9,7 @@ import { deriveLiveness } from '../../domain/integration/liveness.js'
 import { agentRowSummary, compactAgentSummary, selectAgentActivity, selectRosterRows } from '../../domain/read/views.js'
 import { PARENT_STATUS_OK, ROSTER_ACTIVITY } from '../../domain/vocabulary.js'
 import { observationSummary, observeActivity } from '../../host/tool-observers.js'
+import { readModelHealth } from '../../host/model-health.js'
 import { STALLED_WINDOW_MS, formatProgressAge, progressNumbersText } from '../../host/tool-progress.js'
 
 /** The activity tail is read bounded so one agent view never walks the log. */
@@ -128,7 +129,14 @@ export async function runRosterView(ctx, args, exec, deps) {
     // flag is overridden by the read-time verdict; `stalledAt` belongs to the
     // recorded transition only.
     delete row.stalledAt
-    Object.assign(row, stallFields(entry, now))
+    // #365: inference health is a read-time projection of the live Host agent
+    // and its `llmRetry` session projection, never a persisted roster field.
+    // Drop anything inherited from the stored row before attaching the fresh
+    // probe result, so only this read's bounded answer is visible.
+    delete row.health
+    delete row.modelRetries
+    delete row.healthReason
+    Object.assign(row, stallFields(entry, now), readModelHealth(ctx, entry.agentId))
     return row
   })
 
@@ -156,6 +164,12 @@ export async function runRosterView(ctx, args, exec, deps) {
           // #309: the single-agent read is where the numbers behind a stalled
           // verdict are worth carrying; `compact` stays identity-only (#207).
           ...stallFields(selected[0] ?? {}, now),
+          // #365: the same read-time inference health as the table row. It is
+          // copied from the already-probed selected row (one probe per row)
+          // and is additive to the non-compact single-agent reply only.
+          health: target.health,
+          ...(target.modelRetries !== undefined ? { modelRetries: target.modelRetries } : {}),
+          ...(target.healthReason !== undefined ? { healthReason: target.healthReason } : {}),
         }
     return {
       revision: view.revision,

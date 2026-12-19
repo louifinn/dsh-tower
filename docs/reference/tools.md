@@ -888,6 +888,83 @@ under the state lock, so the activity tail
 `tower_inspect({view:"status"})` already renders shows the transition
 without a special read, and a tick that sees the same verdict writes nothing.
 
+### Inference health on the roster (#365)
+
+`stalled` measures worktree progress only (#309). A child whose provider is
+retrying can be alive and thinking with zero edits for longer than the window.
+`tower_inspect({view:"roster"})` therefore carries three additive, read-time
+fields per row and on the non-compact single-agent roster reply (`compact:true`
+keeps only `{name, role, missionId, state}`, and the `status` view is
+unchanged):
+
+| field | meaning |
+| --- | --- |
+| `health` | `working`, `retrying`, `idle` or `unknown` |
+| `modelRetries` | highest `retry` recorded across the Host `llmRetry` projection entries for the current step; present whenever `health` is known, absent for `unknown` |
+| `healthReason` | bounded stable token naming why `health` is `unknown`; present only with `unknown` |
+
+The observation comes from the live Host, not from files or transcripts:
+
+- `ctx.get('agents').get(agentId)` is the live-agent registry. A live agent's
+  `status` is `running` or `idle`. No handle means no live agent and yields
+  `health:"unknown"` with `agent-not-live`; that alone is neither `idle` nor
+  `stalled`.
+- For a live agent, `ctx.get('sessionProjections').stateOf(agent.session,
+  'llmRetry')` reads the `llmRetry` session projection registered by the Host
+  `llm-retry` plugin (stateVersion 1; not a wire projection). `agent.session`
+  is passed as an opaque handle; Tower never reads session logs, transcripts or
+  events. The state is a plain record keyed by provider and policy, each value
+  `{retry: integer >= 0, retryId: string}`. `modelRetries` is the highest valid
+  `retry` across entries, or 0 for an empty record.
+
+The verdict is:
+
+- `running` + readable `llmRetry` record with a positive retry ->
+  `health:"retrying"`, with `modelRetries` set to that highest value. The Host
+  sets `llmRetry` on `llm/retry` and resets it to `{}` on `step/start` or
+  `turn/end`; `llm/retry-started` does not reset it. A non-empty record on a
+  running step therefore means "the current step has attempted provider
+  retries". It remains after a retry succeeds until the next step or turn
+  boundary, so `retrying` does not prove the child is sleeping or in backoff at
+  this instant, and the projection has no timestamp: Tower does not report
+  `lastModelActivityAt` or a retry time.
+- `running` + a valid empty or all-zero record -> `health:"working"`,
+  `modelRetries: 0`.
+- live `idle` -> `health:"idle"`. `modelRetries` is 0 unless a readable
+  projection reports a residual value; that residual never makes an idle row
+  `retrying`. Idleness comes from the live `status`, so an unavailable or
+  malformed projection does not turn a live idle row `unknown`.
+- Anything uncertain -> `health:"unknown"` with `healthReason` and no
+  `modelRetries`: missing or hostile agents service (`agents-unavailable`,
+  `agents-lookup-threw`), throwing agent lookup (`agent-lookup-threw`), no live
+  handle (`agent-not-live`), unreadable or unexpected status
+  (`status-unavailable`, `status-unknown`), missing session
+  (`session-unavailable`), missing or unavailable projection service or
+  `stateOf` (`projections-unavailable`, `projections-lookup-threw`), throwing
+  projection read (`projection-read-threw`), undefined projection state
+  (`projection-unavailable`), or a record/entry that is not a plain object
+  with a finite nonnegative integer `retry` (`projection-malformed`). A blank
+  or non-string `agentId` is `invalid-agent-id`; an unexpected catch-all is
+  `probe-threw`. Tokens are fixed strings, never Host error text, and the probe
+  never throws into the view.
+
+The boundary and limits:
+
+- This is the shape verified on the installed DSH desktop Host 0.3.0-rc.4. The
+  read seam is `sessionProjections.stateOf`, which that Host marks deprecated
+  and logs once per registry; it is guarded and optional, so if a Host lacks it
+  or changes the projection the fields degrade to `unknown` rather than
+  guessing. Unknown is not evidence of a stall and not evidence of work.
+- Only selected rows are probed, once each, synchronously: `agent`/`tail`
+  narrow the roster first. There is no catalog, transcript, timer or polling
+  read. No new config key, schema field, tool argument, state write or activity
+  row is added; `health`, `modelRetries` and `healthReason` are recomputed per
+  read and never persisted on the roster row.
+- `stalled` and `progress` keep the #309 worktree rules unchanged. A retrying
+  child with zero edits is `{health:"retrying", stalled:false}` before the
+  20-minute window and `{health:"retrying", stalled:true}` after it; a working
+  or unknown child crosses the same worktree window independently.
+
 ### Bounded catalog reads (#239, #286, #316)
 
 Every roster observation goes through one entry point, `observeCatalog` in
