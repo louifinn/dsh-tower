@@ -12,6 +12,27 @@ The guard has three modes, all run by the same script:
 | `--mode tag` | after you create the release tag, before you push it | **fails closed** on everything below and exits 1 |
 | `--mode prepublish` | before `npm publish`, through `prepublishOnly` | **fails closed** on the release claim, but allows the tag to be absent or already published |
 
+## Release-train policy (owner decision 2026-12-20)
+
+[ADR 0024](../adr/0024-release-channels-and-issue-delivery.md) records the
+binding policy for version boundaries and issue delivery:
+
+- A **stable release** is the three-piece set: annotated tag `v<version>`,
+  npm publish to `latest` with `next` synced to the same version, and a GitHub
+  Release marked Latest. A **pre-release** uses an annotated tag
+  `v<version>-rc.N`, npm publish to `next` only, and a GitHub Release marked
+  Pre-release (`--latest=false`) with cumulative notes; `latest` stays on the
+  last stable. There is no separate rc dist-tag and no alpha line.
+- No issue-bearing version is tag-only: an issue may be closed only after the
+  rc or stable release that contains it has been published and verified.
+- 2.16.0 is the final planned 2.x minor; after it ships, 2.x features freeze
+  and only a critical 2.16.x repair may be cut from the `v2.16.0` tag.
+- `3.0.0-rc.1` is feature-complete. `rc.2` (and later) is cut only when the
+  published candidate needs changes. The final RC candidate soaks for at
+  least 72 hours after publication with no new unresolved P0/P1 regressions,
+  green gates, real mount smoke and verified upgrade/migration paths; any new
+  RC restarts that 72-hour window before `3.0.0` is published as stable.
+
 `--mode tag` checks that `refs/tags/<tag>` exists, that `git cat-file -t refs/tags/<tag>` answers
 `tag` (an **annotated tag**, never a lightweight `commit`), that the tag's commit is in HEAD's
 history, that the tree is clean, that `package.json` agrees with the tag, that `CHANGELOG.md` has a
@@ -316,9 +337,11 @@ Release**, up to and including the version being released.
 
 - The **previous Release** is the latest published GitHub Release by version. Pre-releases created
   with `--prerelease` count as Releases, so a `2.1.0-beta.1` Release is a boundary too.
-- **Tag-only versions have no Release.** A version that was tagged or published to npm without
-  creating a GitHub Release — 2.1.1 and 2.1.2 were tag-only, and 2.2.0 too — would otherwise lose
-  its notes; its CHANGELOG section rolls into the next Release.
+- **Historical tag-only versions have no Release.** A version that was tagged or published to npm
+  without creating a GitHub Release — 2.1.1 and 2.1.2 were tag-only, and 2.2.0 too — would
+  otherwise lose its notes; its CHANGELOG section rolls into the next Release. This is history
+  only: since ADR 0024 (2026-12-20), an issue-bearing version is never tag-only and every stable
+  or pre-release carries an npm dist-tag and a GitHub Release.
 - Example: once 2.1.0 is the previous Release, the 2.3.0 Release includes 2.1.1, 2.1.2, 2.2.0 and
   2.3.0:
 
