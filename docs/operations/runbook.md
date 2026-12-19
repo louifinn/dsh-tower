@@ -538,8 +538,8 @@ neither in `list_plugins` nor addressable), and `install_bundle` then refuses th
 `already-installed`. To uninstall rather than upgrade, quit DSH and remove the package through the CLI
 with `dsh plugin --profile <profile> remove dsh-tower` (the CLI removal was verified live for #304; see
 [Uninstall](../guide/install-upgrade-migration.md#uninstall)). To upgrade in place, use
-`scripts/upgrade-profile.mjs` from a checkout of the release being installed — `npm run upgrade:profile
--- --profile <dir> --version <version>` is the same entry point:
+`scripts/upgrade-profile.mjs` from a checkout of the release being installed: the direct-node entry point
+`node scripts/upgrade-profile.mjs --profile <dir> --version <version>` works in PowerShell, cmd and bash:
 
 ```bash
 node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version>          # dry run

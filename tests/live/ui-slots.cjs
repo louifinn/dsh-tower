@@ -10,7 +10,7 @@
 //   $env:DSH_LIVE='1'
 //   $env:DSH_HOME=(New-Item -ItemType Directory "$env:TEMP\dsh-live").FullName
 //   $env:DSH_TEST_URL='http://127.0.0.1:59001/?token=<token printed at boot>'
-//   npm run test:live -- --script ui-slots
+//   node tests/live/run.cjs --script ui-slots
 //
 // Optional environment:
 //   DSH_TEST_CHROME     force a browser executable (Playwright browser by default)
@@ -42,7 +42,7 @@
 // The script prints SKIP and exits 0 when DSH_TEST_URL is missing. A missing
 // Playwright install prints the two setup commands and exits 2. It always
 // requires the isolated live environment first (#47), so run it through
-// `npm run test:live -- --script ui-slots` with DSH_LIVE=1 and a temp DSH_HOME.
+// `node tests/live/run.cjs --script ui-slots` with DSH_LIVE=1 and a temp DSH_HOME.
 //
 // Artifacts (gitignored): tests/live/ui-slots.png and tests/live/ui-slots.log.
 'use strict'

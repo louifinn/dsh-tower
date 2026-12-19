@@ -277,7 +277,7 @@ read-only and bounded: it reads at most 512 KiB from the standard per-repository
 `<git-common-dir>/dsh-tower/perf-latest.json` (the `perf-latest.json` sibling of `state.json`; a
 missing entry, a non-file, an oversized file or malformed JSON is reported as a `warn`), never takes
 the state lock and never writes the file. Recording a run is explicit: pass `--json <report>` to the
-#347 harness, then `npm run perf:gate -- --report <report> --record-latest` copies a report with the
+#347 harness, then `node scripts/perf-gate.mjs --report <report> --record-latest` copies a report with the
 expected schema and version to that standard path after comparing it (a breaching run is copied too,
 so this row can warn honestly; a report with malformed rows or missing/unusable provenance is never a pass here).
 With no recorded run the row says `no benchmark

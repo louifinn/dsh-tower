@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Entry point for the reproducible live suite (#87, #47).
 //
-//   npm run test:live                  # env guard, resolver, then a live script
-//   npm run test:live -- --check       # env + resolution only, no browser, <10 s
-//   npm run test:live -- --script hmr  # run one tests/live/*.cjs script
-//   npm run test:live -- --list        # print the available live scripts
-//   npm run test:live -- --help
+//   node tests/live/run.cjs                  # env guard, resolver, then a live script
+//   node tests/live/run.cjs --check          # env + resolution only, no browser, <10 s
+//   node tests/live/run.cjs --script hmr     # run one tests/live/*.cjs script
+//   node tests/live/run.cjs --list           # print the available live scripts
+//   node tests/live/run.cjs --help
 //
 // The guard runs before anything else: DSH_LIVE=1 and a DSH_HOME under
 // os.tmpdir() (never the operator's real home or one of its profiles). The first
@@ -24,7 +24,7 @@ const DEFAULT_SCRIPT = 'boot-smoke'
 
 function usage() {
   return [
-    'Usage: npm run test:live [-- [--check] [--script <name>] [--list] [--help]]',
+    'Usage: node tests/live/run.cjs [--check] [--script <name>] [--list] [--help]',
     '',
     '  --check         validate the environment and Playwright resolution; no browser, no server',
     `  --script <n>    run tests/live/<n>.cjs (default: ${DEFAULT_SCRIPT})`,

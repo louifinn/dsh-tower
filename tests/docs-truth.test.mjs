@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { checkDocs, currentDocPages, DENY_DOC_PAGE, DENY_DOC_PAGE_ZH, denyTableProblems, linkProblems, releaseEvidenceProblems, removedImportNameProblems, retiredToolNameProblems, surfaceFigureProblems, toolTableRowProblems } from '../scripts/check-docs.mjs'
 import { GUARDED_CONSTANT_MODULES, docConstantProblems, guardedDocPages } from '../scripts/lib/doc-constants.mjs'
+import { FROZEN_SHELL_HISTORY_PAGES, FROZEN_SHELL_HISTORY_SECTIONS, npmRunFlagDocPages, npmRunFlagProblems } from '../scripts/lib/doc-shell.mjs'
 import { reviewerBriefing, workerBriefing } from '../app/briefing.js'
 import { apply as applyReviewer } from '../reviewer.js'
 import { apply as applyWorker } from '../worker.js'
@@ -1308,4 +1309,270 @@ test('#367: tower-const markers must be inline after prose, never marker-led', a
     ].join('\n'),
   )
   assert.deepEqual(await docConstantProblems(root), [], 'markers inline after prose on one line must pass')
+})
+
+// #355: documented `npm run <script> -- --flag` examples silently lose their
+// flags in Windows PowerShell: after `--`, PowerShell drops the separator; npm
+// then consumes `--flag` as its own config. Current docs must show the
+// direct-node form; only a trap example or a bash/CI-only note that names the
+// PowerShell caveat and gives the direct-node alternative may quote the npm
+// shape. Frozen release evidence keeps its historical commands untouched.
+
+/** Write a throwaway docs tree and return its root. */
+function shellDocsFixture(t, pages) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tower-doc-shell-'))
+  t.after(() => removeTemp(root))
+  for (const [relative, lines] of Object.entries(pages)) {
+    const file = path.join(root, relative)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, `${lines.join('\n')}\n`)
+  }
+  return root
+}
+
+test('#355: the shipped docs contain no unqualified npm-run flag examples', () => {
+  assert.deepEqual(npmRunFlagProblems(repoRoot), [])
+  const pages = npmRunFlagDocPages(repoRoot).map((page) => path.relative(repoRoot, page).split(path.sep).join('/'))
+  for (const required of [
+    'docs/agents/workflow.md',
+    'docs/reference/testing.md',
+    'docs/guide/release.md',
+    'docs/zh/reference/testing.md',
+    'README.md',
+    'README.en.md',
+    'CONTRIBUTING.md',
+    'tests/README.md',
+  ]) {
+    assert.ok(pages.includes(required), `${required} must be scanned by the npm-run flag guard`)
+  }
+  for (const frozen of FROZEN_SHELL_HISTORY_PAGES) {
+    assert.ok(!pages.includes(frozen), `${frozen} is frozen history and must not be rewritten by this guard`)
+  }
+  assert.equal(FROZEN_SHELL_HISTORY_SECTIONS['tests/README.md'], '## Release evidence')
+})
+
+test('#355: unqualified npm-run flag examples fail with file and line', (t) => {
+  const root = shellDocsFixture(t, {
+    'docs/guide/release.md': [
+      '# Release',
+      '',
+      'Run the gate:',
+      '',
+      '```powershell',
+      'npm run perf:gate -- --report perf-report.json',
+      '```',
+    ],
+    'README.en.md': ['# Readme', '', 'Use `npm run bench:tools -- --fixtures small --reps 3` to smoke.'],
+    'CONTRIBUTING.md': ['# Contributing', '', 'npm test', 'npm run test:shards -- --isolate'],
+    'tests/README.md': ['# Tests', '', '```powershell', 'npm run test:shards -- --test-concurrency=1', '```'],
+  })
+  const problems = npmRunFlagProblems(root)
+  assert.equal(problems.length, 4, problems.join('\n'))
+  const expected = [
+    ['docs/guide/release.md', 6, 'npm run perf:gate -- --report'],
+    ['README.en.md', 3, 'npm run bench:tools -- --fixtures'],
+    ['CONTRIBUTING.md', 4, 'npm run test:shards -- --isolate'],
+    ['tests/README.md', 4, 'npm run test:shards -- --test-concurrency=1'],
+  ]
+  for (const [file, line, shape] of expected) {
+    assert.ok(
+      problems.some(
+        (problem) =>
+          problem.startsWith(`${file}:${line}:`)
+          && problem.includes('unqualified npm-run flag example')
+          && problem.includes(JSON.stringify(shape)),
+      ),
+      `${file}:${line} must fail naming ${shape}:\n${problems.join('\n')}`,
+    )
+  }
+})
+
+test('#355: markdown-wrapped npm-run flag examples are caught at the line where npm starts', (t) => {
+  const root = shellDocsFixture(t, {
+    'docs/reference/testing.md': [
+      '# Testing',
+      '',
+      'Run `npm run test:live --',
+      '--check` to validate the harness environment on bash.',
+      '',
+      'In a list the command can wrap between the script and its separator:',
+      '',
+      '- npm run perf:gate',
+      '  -- --report perf-report.json',
+      '',
+      'A fenced example can wrap too:',
+      '',
+      '```powershell',
+      'npm run bench:tools -- --json report.json',
+      '```',
+    ],
+    'docs/zh/reference/testing.md': [
+      '# 测试',
+      '',
+      '运行 `npm run release:notes -- --version 2.0.0` 生成说明。',
+      '',
+      '或 `npm run test:shards --',
+      '--test-concurrency=1`（不加限定）。',
+    ],
+  })
+  const problems = npmRunFlagProblems(root)
+  assert.equal(problems.length, 5, problems.join('\n'))
+  const expected = [
+    ['docs/reference/testing.md', 3, 'npm run test:live --\n--check'],
+    ['docs/reference/testing.md', 8, 'npm run perf:gate\n  -- --report'],
+    ['docs/reference/testing.md', 14, 'npm run bench:tools -- --json'],
+    ['docs/zh/reference/testing.md', 3, 'npm run release:notes -- --version'],
+    ['docs/zh/reference/testing.md', 5, 'npm run test:shards --\n--test-concurrency=1'],
+  ]
+  for (const [file, line, shape] of expected) {
+    assert.ok(
+      problems.some(
+        (problem) =>
+          problem.startsWith(`${file}:${line}:`)
+          && problem.includes('unqualified npm-run flag example')
+          && problem.includes(JSON.stringify(shape)),
+      ),
+      `${file}:${line} must fail naming the wrapped ${JSON.stringify(shape)}:\n${problems.join('\n')}`,
+    )
+  }
+})
+
+test('#355: wrapped-example detection never crosses a paragraph or fence boundary', (t) => {
+  const root = shellDocsFixture(t, {
+    'docs/guide/boundaries.md': [
+      '# Boundaries',
+      '',
+      'A paragraph may end with npm run test:live --',
+      '',
+      '--check starts the next paragraph, not a continuation.',
+      '',
+      '```powershell',
+      'npm run perf:gate --',
+      '```',
+      '',
+      '--report is prose after the fence.',
+      '',
+      'On Windows PowerShell use `node scripts/perf-gate.mjs --report r.json`, never the npm form.',
+    ],
+  })
+  assert.deepEqual(npmRunFlagProblems(root), [], 'wrapped matching must stay inside one paragraph or fenced block')
+})
+
+test('#355: qualified bash notes and literal trap examples pass; partial caveats do not', (t) => {
+  const good = shellDocsFixture(t, {
+    'docs/guide/bash-only.md': [
+      '# Bash or CI only',
+      '',
+      'Bash/CI only: `npm run perf:gate -- --report perf-report.json` forwards the flags because bash keeps the `--` separator.',
+      'On Windows PowerShell that form loses `--` and npm consumes `--report` as its own config; call `node scripts/perf-gate.mjs --report perf-report.json` there (works in PowerShell, cmd and bash).',
+      '',
+      '```powershell',
+      '# Windows PowerShell drops the separator after -- and npm consumes --json as config; call node directly.',
+      'npm run bench:tools -- --json report.json   # broken on Windows PowerShell',
+      'node scripts/bench-tools.mjs --json report.json',
+      '```',
+      '',
+      'Direct node works everywhere: `node scripts/test-shards.mjs -- --test-concurrency=1`.',
+    ],
+  })
+  assert.deepEqual(npmRunFlagProblems(good), [])
+
+  const bad = shellDocsFixture(t, {
+    'docs/guide/partial.md': [
+      '# Partial caveats',
+      '',
+      'Bash/CI only: `npm run perf:gate -- --report perf-report.json` forwards flags in bash.',
+      '',
+      'On Windows PowerShell that form drops the separator, so prefer npm.cmd.',
+      '',
+      '```powershell',
+      'npm run bench:tools -- --json report.json',
+      '```',
+      '',
+      'On Windows PowerShell use npm.cmd for `npm run test:live -- --check`.',
+    ],
+  })
+  const problems = npmRunFlagProblems(bad)
+  // A bash-only label without the PowerShell caveat and direct-node alternative
+  // fails, a code fence without either fails, and a PowerShell caveat that only
+  // suggests npm.cmd (no direct-node alternative) fails.
+  assert.equal(problems.length, 3, problems.join('\n'))
+  assert.ok(problems.every((problem) => problem.startsWith('docs/guide/partial.md:')))
+  assert.deepEqual(problems.map((problem) => problem.split(':')[1]), ['3', '8', '11'])
+})
+
+test('#355: direct-node forms, including forwarded test flags, pass', (t) => {
+  const root = shellDocsFixture(t, {
+    'docs/reference/testing.md': [
+      '# Testing',
+      '',
+      '```powershell',
+      'node scripts/bench-tools.mjs --json report.json --md report.md',
+      'node scripts/perf-gate.mjs --report report.json --record-latest',
+      'node scripts/test-shards.mjs --size 10 -- --test-concurrency=1',
+      'node scripts/stress.mjs --concurrency 8',
+      'node tests/live/run.cjs --check',
+      '```',
+      '',
+      '`npm run test:shards` and `node --test --test-concurrency=1 tests/*.test.mjs` carry no npm-run flag shape.',
+    ],
+  })
+  assert.deepEqual(npmRunFlagProblems(root), [])
+})
+
+test('#355: frozen release evidence keeps historical npm commands while current sections are scanned', (t) => {
+  const root = shellDocsFixture(t, {
+    'tests/README.md': [
+      '# Tests',
+      '',
+      'Current: `node scripts/test-shards.mjs --isolate`.',
+      '',
+      '## Release evidence',
+      '',
+      '### 2.9.16 release evidence (2026-12-12)',
+      '',
+      'The release lane gains `npm run test:shards -- --isolate`.',
+      '',
+      '## 2. Real Web runtime',
+      '',
+      'Run `npm run test:live -- --check` is unqualified again.',
+    ],
+    'docs/operations/perf-349.md': ['# Perf evidence', '', 'Measured with `npm run perf:gate -- --report r.json`.'],
+    'docs/operations/jobs-2.13.0-evidence.md': ['# Jobs evidence', '', '`npm run bench:tools -- --json r.json`'],
+    'docs/adr/0099-fake.md': ['# ADR', '', '`npm run x -- --flag`'],
+  })
+  const problems = npmRunFlagProblems(root)
+  assert.equal(problems.length, 1, problems.join('\n'))
+  assert.ok(problems[0].startsWith('tests/README.md:13:'), problems.join('\n'))
+  assert.ok(problems[0].includes('npm run test:live -- --check'), problems.join('\n'))
+})
+
+test('#355: docs:check and its CLI name the unqualified example with file and line', async (t) => {
+  const copy = copyRepo(t)
+  const page = 'docs/reference/testing.md'
+  const file = path.join(copy, page)
+  const original = fs.readFileSync(file, 'utf8')
+  const marker = 'npm run bench:tools -- --json perf-report.json'
+  const shape = 'npm run bench:tools -- --json'
+  const injected = `${original.replace(/\r\n?/g, '\n')}\n\`\`\`powershell\n${marker}\n\`\`\`\n`
+  fs.writeFileSync(file, injected)
+  const line = injected.slice(0, injected.lastIndexOf(marker)).split('\n').length
+  try {
+    const problems = (await checkDocs(copy)).problems
+    const expected = problems.find(
+      (problem) => problem.startsWith(`${page}:${line}:`) && problem.includes('unqualified npm-run flag example'),
+    )
+    assert.ok(expected, `an unqualified example must fail docs:check with file and line:\n${problems.join('\n')}`)
+    assert.ok(expected.includes(JSON.stringify(shape)), expected)
+    const run = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', 'check-docs.mjs'), '--root', copy], {
+      encoding: 'utf8',
+      timeout: 120000,
+    })
+    assert.equal(run.status, 1, `docs:check must exit 1 on the tampered copy\n${run.stdout}\n${run.stderr}`)
+    assert.ok(run.stderr.includes(`${page}:${line}:`), `docs:check stderr must name ${page}:${line}:\n${run.stderr}`)
+    assert.ok(run.stderr.includes(shape), run.stderr)
+  } finally {
+    fs.writeFileSync(file, original)
+  }
+  assert.deepEqual(npmRunFlagProblems(copy), [], 'the restored copy must be green again')
 })

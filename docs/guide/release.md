@@ -251,10 +251,11 @@ git cat-file -t refs/tags/v2.1.0-beta.1   # tag, never commit
 Run the guard **after** creating the tag (it inspects the tag object) and **before** pushing it.
 This is the pre-push guard, so no workflow run can exist for the tag yet: pass
 `--no-tag-run-wait` to skip the tag-run poll here (step 6 runs it after the push).
-Invoke it directly with `node`: the `npm` PowerShell shim does not forward `--`-prefixed flags
-reliably (`npm.cmd` and bash do). CI never passes flags — it runs `npm run release:check` and
-derives the mode from `GITHUB_REF_TYPE`/`GITHUB_REF_NAME` — so the same guard runs on the tag push
-too.
+Invoke it directly with `node`: on Windows PowerShell, `npm run <script> -- --flag` is not a reliable
+form because after `--`, PowerShell drops the separator and npm then consumes `--flag` as its own
+config; direct `node scripts/release-check.mjs --mode tag ...` works in PowerShell, cmd and bash. CI
+never passes flags — it runs `npm run release:check` and derives the mode from
+`GITHUB_REF_TYPE`/`GITHUB_REF_NAME` — so the same guard runs on the tag push too.
 It prints one facts line — `… tag-type=tag|commit|- reachable=yes|no|- worktree=clean|N-dirty|unavailable` —
 followed by any findings, and exits 1 instead of passing when: the tag is not exactly `v<version>`,
 `refs/tags/<tag>` does not exist, the object is a lightweight tag, the tag's commit is not in HEAD's
@@ -273,14 +274,16 @@ is why tagging a commit whose `package.json` did not move fails.
 A Release body is not just its own CHANGELOG section: it carries **every** section after the
 previous GitHub Release (see [Cumulative Release notes](#cumulative-release-notes--累积发布说明)
 below). `scripts/release-notes.mjs` is the authority for that body — do not hand-extract a single
-section. The checklist step is `npm run release:notes -- --version <v> --since <prev-release> --output notes.md`, then pass that file to `gh release create`/`gh release edit` with `--notes-file notes.md`.
+section. The checklist step is `node scripts/release-notes.mjs --version <v> --since <prev-release> --output notes.md`, then pass that file to `gh release create`/`gh release edit` with `--notes-file notes.md`.
+
+On Windows PowerShell, call the script directly: `node scripts/release-notes.mjs --version <v> --since <prev-release> --output notes.md` works in PowerShell, cmd and bash. The `npm run release:notes -- --version <v> --since <prev-release> --output notes.md` form breaks there because after `--`, PowerShell drops the separator; npm then consumes `--version` (and the other flags) as its own config, so the script receives bare values or nothing and exits with a usage error. That npm form is safe only in bash/CI, where the separator survives.
 
 ```bash
 # Stable release (the common case): no pre-release flags.
 VERSION=2.3.0
 SINCE=2.1.0                 # the previous GitHub Release, not the previous tag
-npm run release:notes -- --version "$VERSION" --since "$SINCE" --output notes.md
-npm run release:notes -- --version "$VERSION" --since "$SINCE" --check notes.md
+node scripts/release-notes.mjs --version "$VERSION" --since "$SINCE" --output notes.md
+node scripts/release-notes.mjs --version "$VERSION" --since "$SINCE" --check notes.md
 gh release create "v$VERSION" --title "dsh-tower $VERSION" --notes-file notes.md --verify-tag
 # editing a Release that already exists (for example, to correct its window):
 gh release edit "v$VERSION" --notes-file notes.md
@@ -292,7 +295,7 @@ gh release view "v$VERSION" --json tagName,isPrerelease,body
 # on the previous stable Release.
 VERSION=2.5.0-beta.1
 SINCE=2.4.2                 # the previous GitHub Release; a pre-release counts as one too
-npm run release:notes -- --version "$VERSION" --since "$SINCE" --output notes.md
+node scripts/release-notes.mjs --version "$VERSION" --since "$SINCE" --output notes.md
 gh release create "v$VERSION" --title "dsh-tower $VERSION" --notes-file notes.md \
   --prerelease --verify-tag --latest=false
 ```
@@ -358,8 +361,8 @@ step is what records its URL.
 
 The separate `perf` CI job guards shared-runner performance with a **dual gate**, never with a
 precise wall-clock SLO. It runs the tool-latency benchmark from #347 at the committed baseline's
-configuration (`npm run bench:tools -- --reps 5 --warmup 1 --json <report>`) and then
-`npm run perf:gate -- --report <report> --record-latest`. The gate resolves its two thresholds
+configuration (`node scripts/bench-tools.mjs --reps 5 --warmup 1 --json <report>`) and then
+`node scripts/perf-gate.mjs --report <report> --record-latest`. The gate resolves its two thresholds
 from the `perf` config section defaults (`resolveTowerConfig({})`, see
 [config.md](../reference/config.md#performance-thresholds-perf-348)):
 
@@ -439,7 +442,7 @@ Release**, up to and including the version being released.
   2.3.0:
 
   ```bash
-  npm run release:notes -- --version 2.3.0 --since 2.1.0 --output notes.md
+  node scripts/release-notes.mjs --version 2.3.0 --since 2.1.0 --output notes.md
   ```
 
   The window is `(2.1.0, 2.3.0]`; `2.1.0-beta.1` sorts before 2.1.0 and therefore stays out.

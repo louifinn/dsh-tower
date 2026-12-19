@@ -6,9 +6,9 @@
 // itself and never asserts the precise sync SLO on shared runners.
 //
 // Usage:
-//   npm run perf:gate -- --report "$RUNNER_TEMP/perf-report.json"
-//   npm run perf:gate -- --report report.json --waiver W-2026-001
-//   npm run perf:gate                      # reads <state dir>/perf-latest.json
+//   node scripts/perf-gate.mjs --report "$RUNNER_TEMP/perf-report.json"
+//   node scripts/perf-gate.mjs --report report.json --waiver W-2026-001
+//   node scripts/perf-gate.mjs             # reads <state dir>/perf-latest.json
 //
 // See docs/reference/testing.md ("Dual performance gate (#348)").
 import fs from 'node:fs'
@@ -29,7 +29,7 @@ import {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-export const USAGE = `usage: node scripts/perf-gate.mjs [options]   (or: npm run perf:gate -- [options])
+export const USAGE = `usage: node scripts/perf-gate.mjs [options]
 
 Dual performance gate for #348. Compares a #347 benchmark report with the committed
 baseline and the resolved perf config (schema defaults overlaid by the repository

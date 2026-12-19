@@ -84,9 +84,9 @@ The offline suites are grouped by concern; each file runs as its own process wit
 > agents share the host, run the same suite through the bounded runner instead:
 >
 > ```powershell
-> npm run test:shards                # tests/*.test.mjs in sequential batches of 25
-> npm run test:shards -- --size 10   # smaller batches on a busier host
-> npm run test:shards -- --isolate   # on a red batch, re-run its failed files alone
+> node scripts/test-shards.mjs                # tests/*.test.mjs in sequential batches of 25
+> node scripts/test-shards.mjs --size 10     # smaller batches on a busier host
+> node scripts/test-shards.mjs --isolate     # on a red batch, re-run its failed files alone
 > ```
 >
 > It binds the same file set, puts at most `--size` files in flight, runs every batch even after a failure, and
@@ -109,7 +109,7 @@ Review fixtures follow `tower_review`'s structured contract (#282): a clean verd
 
 ### Windows fallback
 
-Parallel file execution is the default and stays the default: `npm test` runs one process per file, exactly as CI does. The supported constrained-machine fallback is [`npm run test:shards`](#1-offline-suite-run-before-every-change) — the same file set in sequential batches of 25, with every batch reported and a failing batch never skipping the rest. If a batch still fails, `npm run test:shards -- --isolate` re-runs its failed files alone and separates a `real` red from a `load-only` one; `node --test tests/<file>.test.mjs` isolates one file by hand, and `node --test --test-concurrency=1 tests/*.test.mjs` serialises the whole suite to confirm a resource hypothesis. Those are diagnostics, not the fix: a green run that only passes when serialised still has a real teardown or resource problem, so report it instead of weakening the test.
+Parallel file execution is the default and stays the default: `npm test` runs one process per file, exactly as CI does. The supported constrained-machine fallback is [`npm run test:shards`](#1-offline-suite-run-before-every-change) — the same file set in sequential batches of 25, with every batch reported and a failing batch never skipping the rest. If a batch still fails, `node scripts/test-shards.mjs --isolate` re-runs its failed files alone and separates a `real` red from a `load-only` one; `node --test tests/<file>.test.mjs` isolates one file by hand, and `node --test --test-concurrency=1 tests/*.test.mjs` serialises the whole suite to confirm a resource hypothesis. Those are diagnostics, not the fix: a green run that only passes when serialised still has a real teardown or resource problem, so report it instead of weakening the test.
 
 Load-sensitive tests wait on observable state, not fixed sleeps: the lock-heartbeat case derives its freshness expectations from the doctor's own reported `heartbeatAgeMs`/`staleAfterMs` (so a slow inspection cannot age a fresh record past a fixed window), the parallel-writer case raises `mode.lockTimeoutMs` — the budget `Tower.withStateLock` passes to the state lock — so a loaded runner does not time out while the exact revision delta is still asserted, and the git-mutex case waits for the merge to reach `git merge --no-ff` or the operation to settle, with a 60 s guard only against a wedged process, instead of betting on 5 s of wall clock. Residual constraint: on Windows the filesystem can still hold a handle after a child process exits, so a full parallel `npm test` can accumulate rename/unlink pressure even when each file passes; that is what `npm run test:shards` bounds. The exclusive lock-record create also retries the transient `EPERM`/`EBUSY`/`EACCES` sharing violations inside a 1.5 s budget (proven by `tests/lock-kernel.test.mjs`), so an antivirus or indexer hold on `git.lock` is waited out rather than surfacing as a false red. No assertion is weakened to make either run green.
 
@@ -166,16 +166,16 @@ The benchmark itself is **developer-only and opt-in**: it is never invoked by `n
 
 ```powershell
 # full matrix: JSON + Markdown reports and the committed baseline format
-npm run bench:tools -- --json bench-report.json --md bench-report.md --baseline baseline.json
+node scripts/bench-tools.mjs --json bench-report.json --md bench-report.md --baseline baseline.json
 
 # quick smoke on one fixture with reduced repetitions (no wall-clock assertions involved)
-npm run bench:tools -- --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
+node scripts/bench-tools.mjs --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
 
 # slow-disk injection self-check on its own (exit 1 if the injection is ineffective)
-npm run bench:tools -- --fixtures injected-slow-disk --reps 3 --warmup 1 --md slow.md
+node scripts/bench-tools.mjs --fixtures injected-slow-disk --reps 3 --warmup 1 --md slow.md
 ```
 
-On Windows PowerShell the `npm.ps1` shim can consume the `--` separator before npm sees it (the flags then arrive as positional values); use `npm.cmd run bench:tools -- ...` or `node scripts/bench-tools.mjs ...` directly in that shell. With no output flag the Markdown report prints to stdout, and `-` as a path sends that one document to stdout while progress lines go to stderr. Useful flags: `--fixtures <ids>` (comma-separated subset of `small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`), `--reps <n>` (default 15 measured calls per row), `--warmup <n>` (default 2 discarded calls), `--slow-disk-ms <n>` (default 10), `--json <path>`, `--md <path>`, `--baseline <path>`, `--help`. The command exits 0 on success and 1 for a failed self-check, incomplete coverage, a throwing call or a cleanup failure (2 for usage errors).
+On Windows PowerShell the `npm run bench:tools -- --json ...` shape is not portable: after `--`, PowerShell drops the separator; npm then consumes `--json` (and every other `--flag`) as its own config, so the script receives bare positional values or nothing and prints usage. Call `node scripts/bench-tools.mjs --json ...` directly instead; it works in PowerShell, cmd and bash. Keep the npm form only in an explicitly bash/CI-only note carrying this PowerShell caveat and the direct-node alternative. With no output flag the Markdown report prints to stdout, and `-` as a path sends that one document to stdout while progress lines go to stderr. Useful flags: `--fixtures <ids>` (comma-separated subset of `small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`), `--reps <n>` (default 15 measured calls per row), `--warmup <n>` (default 2 discarded calls), `--slow-disk-ms <n>` (default 10), `--json <path>`, `--md <path>`, `--baseline <path>`, `--help`. The command exits 0 on success and 1 for a failed self-check, incomplete coverage, a throwing call or a cleanup failure (2 for usage errors).
 
 How to read it: the harness registers the real Tower tools through `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()` and `configureTiming({ diagnostics: { timing: true } })`, then executes each measured registered handler as the tower caller. Every sample is the returned #271 timing envelope's measured `durationMs` (the envelope has `requestedAt`/`completedAt`/`durationMs` at this commit); nothing is estimated or post-processed. Each call-SLO row carries fixture, tool, `tower_inspect` view, variant, measured call count, `stats` (nearest-rank `p50`/`p95`/`p99` plus `min`/`max`), raw `samplesMs`, and `flags`/`flagCounts` for `truncated`, `degraded` and `budgetExceeded`. Every registered `tower_inspect` view (`status` dashboard and mission detail, `roster`, `diff`, `preflight`, `findings`, `doctor`) has measured rows; the unregistered `plan` view and every unmeasured tool carry an N/A reason. `tower_wait` is intentionally blocking and lives only in the separate `blocking` section, excluded from the call SLO. The six deterministic fixtures (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) are temporary local Git repositories built from exact declared sizes recorded in the report; `large-diff` exceeds the 64 KiB patch cap and reports `truncated:true`. `injected-slow-disk` wraps the real StorePort adapter seam with an explicit async delay and self-checks that the measured in-shim wait is real and contained in the returned timing envelope; a no-op injection fails the run. `--baseline` emits the stable `dsh-tower.bench-tools.baseline` format #348 can consume later; volatile timestamps and machine environment stay in the full report's `meta` only. The complete fixture construction, flag definitions, quantile rule and baseline schema are documented in [docs/reference/testing.md](../docs/reference/testing.md#tool-latency-benchmark-harness-347).
 
@@ -184,7 +184,7 @@ How to read it: the harness registers the real Tower tools through `registerTowe
 CI does not keep its own hand-maintained list of gates. The `canonical` job runs `npm run check`
 **exactly once** on each supported leg — `test (24.9)`, `test (25)` and `test (24.9, windows)` — and the
 Ubuntu Node 24.9 leg adds the tag-only release check, the coverage table and
-`npm run test:live -- --check`. `npm run check` includes `npm run workflow:check`
+the live-harness environment check (`node tests/live/run.cjs --check`). `npm run check` includes `npm run workflow:check`
 (`scripts/check-workflow.mjs`), so the workflow contract is checked locally and in every canonical leg;
 the tamper cases live in `tests/workflow-contract.test.mjs`.
 
@@ -1418,17 +1418,17 @@ $env:DSH_HOST_VERSION='0.3.0-rc.2'
 # Workspace (absolute). Defaults to <DSH_HOME>/documents.
 $env:DSH_LIVE_DOCUMENTS_DIR="$env:DSH_HOME\documents"
 
-npm run test:live                       # boot smoke against DSH_TEST_URL (default)
-npm run test:live -- --check            # environment + resolution only, no browser, < 10 s
-npm run test:live -- --script command   # the /tower command acceptance
-npm run test:live -- --list             # the selectable scripts
+node tests/live/run.cjs                       # boot smoke against DSH_TEST_URL (default)
+node tests/live/run.cjs --check               # environment + resolution only, no browser, < 10 s
+node tests/live/run.cjs --script command      # the /tower command acceptance
+node tests/live/run.cjs --list                # the selectable scripts
 ```
 
 `DSH_HOME` must exist and resolve under `os.tmpdir()`. The guard refuses the operator's real `DSH_HOME` and any profile under `$DSH_HOME/profiles`; the error names `npm run test:live`. The first line of live output names the resolved home and host version, for example `live: DSH_HOME=/tmp/dsh-live-abc host=0.3.0-rc.2`.
 
 Browsers come from Playwright by default; set `DSH_TEST_CHROME` to force a specific executable. The individual scripts still run with `node tests/live/<name>.cjs` once the same environment is exported.
 
-The browser run is **nightly-only** in CI: `.github/workflows/test.yml` schedules it against a pinned host matrix (`live (0.3.0-rc.2)`) and keeps only `npm run test:live -- --check` on push (no browser). The `nightly` script is the CI orchestrator that provisions the throwaway profile, boots the server, and runs `boot-smoke`.
+The browser run is **nightly-only** in CI: `.github/workflows/test.yml` schedules it against a pinned host matrix (`live (0.3.0-rc.2)`) and keeps only `node tests/live/run.cjs --check` on push (no browser). The `nightly` script is the CI orchestrator that provisions the throwaway profile, boots the server, and runs `boot-smoke`.
 
 `nightly` also seeds a default Workspace for a first-use CI runner (#47). An Ubuntu runner has no xdg Documents directory, so `@deepseek-ai/dsh-api-workspace-controller` cannot resolve its first-use workspace: the Web shell parks on the Preview Notice / "Choose workspace" state and the composer never renders (a Windows machine resolves Documents, which is why this was CI-only). The orchestrator creates a writable documents directory — `DSH_LIVE_DOCUMENTS_DIR` when set (must be absolute), otherwise `<DSH_HOME>/documents` — and writes a loader overlay at `<DSH_HOME>/workspace-override.patch.yml`:
 
@@ -1446,7 +1446,7 @@ It passes that file to the host server as `--patch <overlay>`, a launcher flag t
 
 ```powershell
 $env:DSH_TEST_URL='http://127.0.0.1:59001/?token=<token printed at boot>'
-npm run test:live -- --script command
+node tests/live/run.cjs --script command
 ```
 
 The script opens a new session and submits `/tower on 继续`, `/tower`, `/tower off 继续`, and `/tower 继续` in order, saving screenshots and a log under `tests/live/`.
@@ -1458,7 +1458,7 @@ The `towertest` profile name is not `desktop`, so the account route is unavailab
 ```powershell
 dsh --profile towertest --patch <repo-root>\tests\live\account.patch.yml --port 59002 --no-open
 $env:DSH_TEST_URL='http://127.0.0.1:59002/?token=<token printed in the previous step>'
-npm run test:live -- --script model
+node tests/live/run.cjs --script model
 ```
 
 `model.cjs` asks the model to: `tower_mode` with `active: true` and a reason → read `tower_mode` → call `create_goal` (must be denied by the guard) → `tower_mode` with `active: false` and a reason.
@@ -1467,8 +1467,8 @@ npm run test:live -- --script model
 
 `npm run dev:hmr` enables the DSH HMR service for this repository in the selected profile (idempotent; supports `--dry-run` and `--remove`; needs one restart). See `docs/guide/hot-reload.md` for the profile patch details.
 
-- `npm run test:live -- --script hmr` — opt-in live acceptance for `/tower reload` and the `tower_reload` tool. It drives only `DSH_TEST_URL`; a missing `DSH_TEST_URL` prints SKIP and exits 0, and a missing Playwright install prints the two setup commands and exits 2. Set `DSH_TEST_HMR_ROOT` to a scratch copy under `%TEMP%` when you want the script to touch a watched file.
-- `npm run test:live -- --script ui-slots` — read-only check for the optional `ui-bundle/`: it binds a session with a bare `/tower`, then verifies the state-aware dock chip, tool cards and `window.__TOWER_UI_DIAG__` registrations. `DSH_TEST_EXPECT_HINT=1` makes a missing dock entry a failure; `DSH_TEST_EXPECT_MODE=1` also requires the `Tower · on` chip.
+- `node tests/live/run.cjs --script hmr` — opt-in live acceptance for `/tower reload` and the `tower_reload` tool. It drives only `DSH_TEST_URL`; a missing `DSH_TEST_URL` prints SKIP and exits 0, and a missing Playwright install prints the two setup commands and exits 2. Set `DSH_TEST_HMR_ROOT` to a scratch copy under `%TEMP%` when you want the script to touch a watched file.
+- `node tests/live/run.cjs --script ui-slots` — read-only check for the optional `ui-bundle/`: it binds a session with a bare `/tower`, then verifies the state-aware dock chip, tool cards and `window.__TOWER_UI_DIAG__` registrations. `DSH_TEST_EXPECT_HINT=1` makes a missing dock entry a failure; `DSH_TEST_EXPECT_MODE=1` also requires the `Tower · on` chip.
 
 Neither live script touches the desktop profile or the live `$DSH_HOME` session state.
 

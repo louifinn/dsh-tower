@@ -93,7 +93,7 @@ To label a new row:
    matching `./<specifier>/locale/*.json` export in `package.json`, and the row
    to the coverage map in `tests/capability-locales.test.mjs`.
 3. Run `npm run docs:generate:locale`, then regenerate
-   `scripts/pack-manifest.txt` with `npm run pack:check -- --write`.
+   `scripts/pack-manifest.txt` with `node scripts/check-pack.mjs --write`.
 
 The generated row files never touch the root locale `meta`.
 

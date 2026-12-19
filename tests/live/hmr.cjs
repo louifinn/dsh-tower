@@ -13,7 +13,7 @@
 //   $env:DSH_TEST_URL='http://127.0.0.1:59001/?token=<token printed at boot>'
 //   # optional, for the automatic marker edit (must be under $env:TEMP):
 //   $env:DSH_TEST_HMR_ROOT="$env:TEMP\dsh-tower-hmr-copy"
-//   npm run test:live -- --script hmr
+//   node tests/live/run.cjs --script hmr
 //
 // Missing DSH_TEST_URL prints SKIP and exits 0. Missing Playwright prints the
 // two setup commands and exits 2 (never a MODULE_NOT_FOUND stack). Progress,

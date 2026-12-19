@@ -1,6 +1,6 @@
 // Desktop command check: exercises `/tower` (bare, repeated, off) in the real
 // desktop profile through the live Web UI, with no model turn triggered.
-// Run: npm run test:live -- --script desktop-command  (needs DSH_TEST_URL and Playwright)
+// Run: node tests/live/run.cjs --script desktop-command  (needs DSH_TEST_URL and Playwright)
 const fs = require('node:fs')
 
 const env = require('./_env.cjs')

@@ -295,8 +295,8 @@ npm test        # node --test tests/*.test.mjs
 | `test (24.9)` 的 `Release check`（Node 24.9）步骤 | tag 是一种声明：tag 是 annotated tag 对象、其 commit 在 HEAD 历史中、工作树干净、版本已越过上一个版本 tag、CHANGELOG 带有该版本的发布内容、支持清单一致 | `npm run release:check` |
 | `publish` 的 `prepublishOnly` 钩子（本地，`npm publish` 自动运行） | 发布前重跑同一套 release 断言，加上支持清单、生成文档与发布文件清单；只读、离线、不写工作树 | `npm run release:prepublish` |
 | `mount`（Node 24.9） | 打出的 tarball 经 plugin CLI 装进一次性 profile 后，真实 loader 挂载并注册了 bundle 声称的表面 | `npm run smoke:mount` |
-| `mount-fixtures`（Node 24.9，非必需检查） | mount smoke 仍会因正确的种子失败而变红（改名一个工具 id、删除 skills 段），三次运行共用一次缓存的 host 安装 | `npm run smoke:fixtures -- --host-dir <缓存的 host>` |
-| `live (<固定 host 版本>)`（nightly/手动，非必需检查） | 浏览器 live suite 在固定 host 版本矩阵上仍能驱动真实 Web 运行时；push/PR 只做无浏览器的环境与解析检查 | nightly 跑 `npm run test:live -- --script nightly`；push 跑 `npm run test:live -- --check` |
+| `mount-fixtures`（Node 24.9，非必需检查） | mount smoke 仍会因正确的种子失败而变红（改名一个工具 id、删除 skills 段），三次运行共用一次缓存的 host 安装 | `node scripts/mount-smoke/fixtures.mjs --host-dir <缓存的 host>` |
+| `live (<固定 host 版本>)`（nightly/手动，非必需检查） | 浏览器 live suite 在固定 host 版本矩阵上仍能驱动真实 Web 运行时；push/PR 只做无浏览器的环境与解析检查 | nightly 跑 `node tests/live/run.cjs --script nightly`；push 跑 `node tests/live/run.cjs --check` |
 
 canonical 三条 leg 在 job 内用 `matrix.label` 固定各自的 context 字符串：`test (24.9)`、`test (25)` 与 `test (24.9, windows)`，名字逐字节不变；把 `os` 直接塞进 matrix 会把它们改名成 `test (24.9, ubuntu-latest)`，保护规则将永远等不到该 context，所以矩阵用显式 `include` + `label`。`main` 在 `strict` 保护下有四条必需 context：`mount`、`test (24.9)`、`test (25)`、`test (24.9, windows)`。两步切换已经完成：三条 legacy `test (22)` 风格的 context 已移除，冻结的 legacy job 已删除。Windows leg 运行完整的 `npm run check`（无浏览器、无 live suite、无 release/coverage），与 Ubuntu leg 并行，不延长关键路径。切换过程、校验命令与回滚方式见 [docs/operations/ci.md](docs/operations/ci.md)。
 

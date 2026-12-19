@@ -132,7 +132,7 @@ offline example suite.
 `npm test` is the canonical full suite and CI runs it inside `npm run check`. On a constrained Windows
 machine — or when several agents share the host and the unbounded parallel run makes untouched files
 flaky — run the same files through the bounded runner: `npm run test:shards` (sequential batches of 25)
-or `npm run test:shards -- --size 10`. It enumerates exactly `tests/*.test.mjs`, runs every batch even
+or `node scripts/test-shards.mjs --size 10`. It enumerates exactly `tests/*.test.mjs`, runs every batch even
 after a failure, and exits 1 if any batch failed; `tests/test-shards.test.mjs` pins the file-set
 equality. The runner only changes how a loaded local machine runs the suite, never what CI runs.
 
@@ -141,8 +141,8 @@ The property-based PR tier (`npm run test:property`) does need the dev dependenc
 The opt-in live suite is the exception: install it once with
 `npm ci --prefix tests/live && npx --prefix tests/live playwright install chromium`, then run it with `npm run test:live`
 against a disposable `DSH_HOME` under the OS temp directory and a booted isolated profile. The guard
-refuses the operator's real `DSH_HOME` and any profile under `DSH_HOME/profiles`. `npm run test:live --
---check` validates the environment and Playwright resolution without a browser. See
+refuses the operator's real `DSH_HOME` and any profile under `DSH_HOME/profiles`. Direct
+`node tests/live/run.cjs --check` validates the environment and Playwright resolution without a browser. See
 [tests/README.md](tests/README.md#2-real-web-runtime-isolated-profile). The live suite is not part of
 the push gates; CI schedules it nightly.
 
@@ -154,8 +154,8 @@ the push gates; CI schedules it nightly.
 - `host/preset-worker.js` / `host/preset-reviewer.js` — the two Tower-owned preset declaration rows (`dsh-tower/preset-*`). They keep the row config in `cordis.patch.yml`, forward it to `ctx.agentPresets.register()`, and give each preset row its own Plugins-page label; do not mount the shared `@deepseek-ai/dsh-agent-preset` for these rows.
 - `tests/` — add a regression test for every behavior change. The offline suite is `tests/*.test.mjs`; an invariant over a pure domain function belongs in `tests/property/*.prop.mjs` (fast-check) rather than a hand-rolled randomized loop, and `tests/no-random.test.mjs` enforces that. Live-runtime scripts are documented in `tests/README.md`. Release evidence has exactly one home — the [release-evidence section of `tests/README.md`](tests/README.md#release-evidence) — which this file and the [release guide](docs/guide/release.md) both link instead of restating a run; measured run counts and durations stay in the CI job log, and `npm run docs:check` fails if either page stops naming that anchor or the newest evidence block restates a run-local number. The same gate rejects provisional markers left in live release context — the newest `COMPATIBILITY.md` row, the live `CHANGELOG.md` sections, the newest evidence block and release-guide prose — naming the file, line and token. It deliberately scans inline code in the newest `COMPATIBILITY.md` row and newest evidence block, while the live `CHANGELOG.md` sections and release guides ignore inline/fenced code examples. The measured totals belong in the newest `COMPATIBILITY.md` row, where every structured category must be present and is checked against a dev-only facts JSON by `scripts/release-evidence.mjs` as the [release guide](docs/guide/release.md#release-evidence--the-one-place) describes; the newest evidence block is checked only for numeric claims it actually states. A single release's block is cited by the versioned anchor its heading produces (`#2150-release-evidence-2026-12-19` for 2.15.0), which is stable once the release is recorded.
 - `scripts/architecture.mjs` — the fitness rules; `scripts/architecture-waivers.json` — the only exemptions, each with a `reason` and an `owner`/`ref`. An entry without a reason fails the blocking `waiver-contract` rule, The three layering rules that keep the core pure — `domain-pure`, `host-scope`, and `no-lib-from-core` — cannot be waived at all. The `let` scan behind `host-scope` is statement-aware: every binding of every top-level declaration is recorded, and only `host/**` may hold ambient state.
-- `scripts/upgrade-profile.mjs` — the profile upgrade (`npm run upgrade:profile -- --profile <dir> --version <v> [--apply]`): dry-run by default, backs up `package.json` and `pnpm-workspace.yaml` before editing the dependency and the release-age exclusion, then runs `pnpm install --prefer-offline`; see the [post-release profile upgrade](docs/operations/runbook.md#post-release-profile-upgrade) runbook section.
-- `docs/` — prose that quotes an exported numeric constant uses paired markers inline after prose on the same line, with each pair on one line, such as `at most <!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const --> rows`; a line beginning with `<!--` starts an HTML block and splits the paragraph, so marker-led lines fail. `npm run docs:check` imports the owning module from the checked tree and checks the claim, failing with file, line, constant, expected and actual. Register a new guarded export in `GUARDED_CONSTANT_MODULES` (`scripts/lib/doc-constants.mjs`), never a copy of its value; unknown, malformed or unclosed markers fail, and examples inside inline or fenced code are ignored. See [docs/reference/testing.md](docs/reference/testing.md#guarded-documentation-constants-367).
+- `scripts/upgrade-profile.mjs` — the profile upgrade (`node scripts/upgrade-profile.mjs --profile <dir> --version <v> [--apply]`): dry-run by default, backs up `package.json` and `pnpm-workspace.yaml` before editing the dependency and the release-age exclusion, then runs `pnpm install --prefer-offline`; see the [post-release profile upgrade](docs/operations/runbook.md#post-release-profile-upgrade) runbook section.
+- `docs/` — current instructions show direct-node commands (`node scripts/<tool>.mjs --flag ...`), never an unqualified `npm run <script> -- --flag` example: on Windows PowerShell, after `--`, PowerShell drops the separator and npm then consumes `--flag` as its own config, so only a note that names PowerShell and gives the direct-node alternative (a trap example or an explicitly bash/CI-only mention) may quote the npm shape. `npm run docs:check` rejects any other occurrence with file and line. Prose that quotes an exported numeric constant uses paired markers inline after prose on the same line, with each pair on one line, such as `at most <!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const --> rows`; a line beginning with `<!--` starts an HTML block and splits the paragraph, so marker-led lines fail. `npm run docs:check` imports the owning module from the checked tree and checks the claim, failing with file, line, constant, expected and actual. Register a new guarded export in `GUARDED_CONSTANT_MODULES` (`scripts/lib/doc-constants.mjs`), never a copy of its value; unknown, malformed or unclosed markers fail, and examples inside inline or fenced code are ignored. See [docs/reference/testing.md](docs/reference/testing.md#guarded-documentation-constants-367).
 - `types/` — the published declaration surface (`package.json` `types` is `types/index.d.ts`). The vocabulary block in that file is generated from the runtime constants by `npm run types:generate` and gated by `npm run docs:check:generated:types`; never edit it by hand. `tsconfig.strict.json` turns `noImplicitAny` on for an explicit file list that may grow but never silently shrink: add a file, then record it with `npm run types:strict:write` (a removal also needs `--allow-shrink`). `npm run types:coverage` fails when a shipped runtime `.js` file is outside the `tsc` program.
 
 ## Pull request checklist
@@ -288,9 +288,9 @@ $all = foreach ($n in (gh issue list --repo louifinn/dsh-tower --state all --lim
 @{ issues = @($all) } | ConvertTo-Json -Depth 8 | Set-Content tracker/issues.json -Encoding utf8
 
 # 2) Audit (offline)
-npm run audit:issues                          # every closed P0/P1 in tracker/issues.json
-npm run audit:issues -- --since 2026-10-22    # only closures on/after the convention date
-npm run audit:issues -- --tracker path/to/export.json --json
+node scripts/issue-audit.mjs                          # every closed P0/P1 in tracker/issues.json
+node scripts/issue-audit.mjs --since 2026-10-22       # only closures on/after the convention date
+node scripts/issue-audit.mjs --tracker path/to/export.json --json
 ```
 
 The bash equivalent of step 1 is the same `gh` calls piped through `jq -s '{issues: .}'`.
@@ -342,8 +342,8 @@ line is `Regression test:`, which must name a test file that exists. The same
 `tracker/issues.json` export from above is audited offline:
 
 ```powershell
-npm run audit:regressions
-npm run audit:regressions -- --tracker path/to/export.json --json
+node scripts/regression-audit.mjs
+node scripts/regression-audit.mjs --tracker path/to/export.json --json
 ```
 
 Exit codes: `0` — every closed regression names an existing test; `1` — a line is
