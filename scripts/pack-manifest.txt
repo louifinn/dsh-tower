@@ -271,6 +271,7 @@ host/mode-command.js
 host/mode-state.js
 host/modeState.js
 host/modeStore.js
+host/model-health.js
 host/ownership.js
 host/preset-reviewer.js
 host/preset-survey-sandbox.js

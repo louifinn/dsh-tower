@@ -999,6 +999,16 @@ export interface TurnRecord {
   promptedBy?: string | null
 }
 
+/**
+ * #365: read-time inference health on a roster view row. `retrying` means the
+ * live Host agent is running and its current-step `llmRetry` projection records
+ * at least one provider retry (not proof of backoff or sleep); `working` is a
+ * running agent with no recorded retry in the current step; `idle` is a live
+ * idle agent; `unknown` means the bounded Host probe could not establish it
+ * (`healthReason` names why) and is never guessed from worktree silence.
+ */
+export type ModelHealth = 'working' | 'retrying' | 'idle' | 'unknown'
+
 export interface RosterEntry {
   name: string
   role: Role
@@ -1042,6 +1052,21 @@ export interface RosterEntry {
   /** #309: present on roster view rows only — the read-time verdict detail. */
   stalledReason?: string
   progress?: RosterProgressSummary
+  /**
+   * #365: read-time inference health from the live Host agent and its opaque
+   * `llmRetry` session projection. Present on `tower_inspect` roster rows and
+   * the non-compact single-agent roster reply only — never persisted and never
+   * derived from worktree silence or elapsed time.
+   */
+  health?: ModelHealth
+  /**
+   * #365: highest recorded `retry` across the readable `llmRetry` entries
+   * (`0` when readable and empty; `0` on an idle row unless a residual value is
+   * reported). Absent when `health` is `unknown`.
+   */
+  modelRetries?: number
+  /** #365: bounded stable token explaining `health:"unknown"`; never raw Host error text. */
+  healthReason?: string
   /** #264 Phase 1: environment branch of the latest spawn/resume (fresh, reused, recreated). */
   environment?: AttemptEnvironment
   /** #264 Phase 1: context label of the latest spawn/resume (`fresh`, `tower`, or `worker:<name>`). */
