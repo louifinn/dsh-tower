@@ -366,12 +366,16 @@ const SCHEMAS = {
   ),
   findings: S.obj(
     {
+      // #368: compact list rows are a whitelisted subset of the summary row
+      // (identity/locator/status plus the fix link), so the same row schema
+      // still validates them; `compact:true` marks only a compact list reply.
       findings: S.arr(findingSummarySchema),
       finding: S.obj(),
       counts: S.obj(),
       total: S.int,
       filtered: S.int,
       action: S.str,
+      compact: S.bool,
     },
     ['counts', 'total'],
   ),

@@ -2,9 +2,9 @@
   "schema": 1,
   "date": "2026-11-12",
   "build": {
-    "date": "2026-12-18",
+    "date": "2026-12-20",
     "tools": 23,
-    "bytes": 54605,
+    "bytes": 55118,
     "mountedTools": 18
   },
   "surfaces": {
@@ -305,7 +305,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 35654,
+        "value": 36147,
         "decisions": [
           {
             "from": 17008,
@@ -534,6 +534,13 @@
             "date": "2026-12-18",
             "adr": "docs/adr/0019-spawn-context-inheritance-and-checkpoints.md",
             "note": "#264 Phase 2 (ADR 0019, budget decision under ADR 0004): tower_spawn now advertises context:\"tower\" as implemented (bounded Tower-authored summary supplied in instructions; never a transcript fork), documents the 8,000-character non-blank summary rule in the context and instructions descriptions, and notes that explicit environment is refused with tower. Only SPAWN_INPUT / tower_spawn is mounted by the tower profile, so profiles.tower.inputBytes becomes 35,654 (was 34,898, +756). The tool count stays 15 and no other advertised tower-profile input schema moves; fresh/worker:<name> behaviour is unchanged."
+          },
+          {
+            "from": 35654,
+            "to": 36147,
+            "date": "2026-12-20",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#368 (budget decision under ADR 0004): tower_inspect's InspectInput.compact description now states the bounded doctor summary shape {ok,total,counts,checks} (counts per status plus non-passing rows only, compact wins over checks), and tower_finding's FindingInput advertises the optional list flags compact and full (compact keeps identity/locator/status rows and drops metadata/prose; full is the explicit default and conflicts with compact). The two advertised schemas grow by 493 bytes together wherever they are mounted, so profiles.tower.inputBytes becomes 36,147 (was 35,654). tower_finding's advertised description is also reworded to name compact:true inside the 300-character budget (277 -> 297 chars, +20 bytes, measured by profileBytes/build rather than inputBytes). The tool count stays 15 and no other tower-profile schema moves."
           }
         ]
       }
@@ -572,7 +579,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 25565,
+        "value": 26058,
         "decisions": [
           {
             "from": 8159,
@@ -756,6 +763,13 @@
             "date": "2026-12-18",
             "adr": "docs/adr/0019-spawn-context-inheritance-and-checkpoints.md",
             "note": "#264 Phase 1 (ADR 0019, budget decision under ADR 0004): tower_mission advertises the tower-only single-form checkpoint input object (note, max 500 chars; bounded 24 entries / 32,768 bytes per mission) while its description is shortened to stay inside the 300-character budget. The worker preset mounts tower_mission (not tower_spawn), so profiles.worker.inputBytes becomes 25,565 (was 24,331, +1,234). The tool count stays 7 and profiles.reviewer.inputBytes stays 11,892 because the reviewer preset mounts neither tool."
+          },
+          {
+            "from": 25565,
+            "to": 26058,
+            "date": "2026-12-20",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#368 (budget decision under ADR 0004): the worker preset mounts both tower_inspect and tower_finding, so the same InspectInput compact summary description and FindingInput compact/full list flags recorded on the tower profile grow its advertised input schema by 493 bytes: profiles.worker.inputBytes becomes 26,058 (was 25,565). tower_finding's reworded description (+20 bytes, 297 chars) is measured by profileBytes/build rather than inputBytes. The tool count stays 7."
           }
         ]
       }
@@ -793,7 +807,7 @@
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 11892,
+        "value": 12385,
         "decisions": [
           {
             "from": 5871,
@@ -911,13 +925,20 @@
             "date": "2026-12-18",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#260 (ADR 0013, budget decision under ADR 0004): the reviewer preset mounts tower_verify, whose VerifyInput now advertises optional boolean `async` (+330 advertised schema bytes), so profiles.reviewer.inputBytes becomes 11,892 (was 11,562). The tool count stays 6; the reviewer preset does not mount tower_test or tower_complete."
+          },
+          {
+            "from": 11892,
+            "to": 12385,
+            "date": "2026-12-20",
+            "adr": "docs/adr/0004-surface-budget.md",
+            "note": "#368 (budget decision under ADR 0004): the reviewer preset mounts both tower_inspect and tower_finding, so the InspectInput compact summary description and FindingInput compact/full list flags add the same 493 advertised input-schema bytes recorded on the tower and worker profiles: profiles.reviewer.inputBytes becomes 12,385 (was 11,892). tower_finding's reworded description (+20 bytes, 297 chars) is measured by profileBytes/build rather than inputBytes. The tool count stays 6; a reviewer still can only list/read, with the same full default and id read."
           }
         ]
       }
     }
   },
   "profileBytes": {
-    "date": "2026-12-18",
+    "date": "2026-12-20",
     "profiles": {
       "host:mode-off": {
         "tools": 1,
@@ -929,23 +950,23 @@
       },
       "host:active": {
         "tools": 15,
-        "bytes": 40616
+        "bytes": 41129
       },
       "preset:worker": {
         "tools": 7,
-        "bytes": 27931
+        "bytes": 28444
       },
       "preset:reviewer": {
         "tools": 6,
-        "bytes": 13948
+        "bytes": 14461
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 24294
+        "bytes": 24807
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 24294
+        "bytes": 24807
       }
     },
     "decisions": [
@@ -1174,6 +1195,13 @@
         "from": 53849,
         "to": 54605,
         "note": "#264 Phase 2 (ADR 0019, budget decision under ADR 0004): tower_spawn advertises context:\"tower\" as implemented (a bounded Tower-authored summary supplied in instructions, never an old transcript or fork), documents that summary's non-blank 8,000-character rule in the context and instructions descriptions, and refuses environment with tower; the advertised tower_spawn schema grows by 756 bytes. Ladder: host:active becomes 15 tools / 40,616 B (was 39,860); the tower profile inputBytes becomes 35,654 B (was 34,898). preset:worker 7 / 27,931 B, preset:reviewer 6 / 13,948 B, preset:survey and preset:survey-sandbox 5 / 24,294 B each, host:mode-off 1 / 846 B and host:idle 2 / 2,842 B do not mount tower_spawn and are unchanged. The all-on build surface becomes 54,605 B (was 53,849), build.date 2026-12-18. No tool, config-key, section or component count moves; no new config key, error code, dependency or component row is added, and the state schema stays v5 with additive optional summary provenance."
+      },
+      {
+        "date": "2026-12-20",
+        "adr": "docs/adr/0004-surface-budget.md",
+        "from": 54605,
+        "to": 55118,
+        "note": "#368 (budget decision under ADR 0004): tower_inspect's InspectInput.compact description now documents the bounded doctor summary shape {ok,total,counts,checks} (counts per status plus non-passing rows only; compact wins over checks), and tower_finding's FindingInput advertises the optional compact and full list flags; tower_finding's advertised description also names compact:true within the 300-character budget (277 -> 297 chars, +20 bytes). Both tools are mounted on host:active and every role preset, so the advertised schema bytes grow by 493 and the description by 20 on each profile that mounts them: host:active becomes 15 tools / 41,129 B (was 40,616), preset:worker 7 / 28,444 B (was 27,931), preset:reviewer 6 / 14,461 B (was 13,948), preset:survey and preset:survey-sandbox 5 / 24,807 B each (was 24,294). host:mode-off 1 / 846 B and host:idle 2 / 2,842 B do not mount either tool and are unchanged. The all-on build surface becomes 55,118 B (was 54,605; +513), build.date 2026-12-20. No tool, config-key, section or component count moves; no new config key, state field or event is added, and the state schema stays v5. The surface growth buys read-side projections only: doctor compact omits passing rows and the finding list can stop returning bookkeeping metadata, while every default shape stays unchanged."
       }
     ]
   }

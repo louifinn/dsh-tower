@@ -62,6 +62,8 @@ export async function runFindingView(ctx, args, exec, deps, op) {
     missionId: args.missionId,
     open: args.open,
     limit: args.limit,
+    compact: args.compact,
+    full: args.full,
     actor: { name: self ? self.name : ROLE.tower, role: self ? self.role : ROLE.tower },
   })
 }

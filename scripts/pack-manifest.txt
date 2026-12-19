@@ -220,6 +220,7 @@ domain/missions/tasks.js
 domain/missions/widen.js
 domain/perf.js
 domain/planning.js
+domain/read/doctor.js
 domain/read/enrichedMissions.js
 domain/read/missionContext.js
 domain/read/tasksView.js

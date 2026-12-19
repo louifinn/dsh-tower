@@ -758,24 +758,9 @@ export function waitVerdictTimeoutLast(observation, revision, assessment) {
   return last
 }
 
-/**
- * #211: `tower_inspect doctor` projections. `checks:true` returns the full
- * check rows without the diagnostic sections; `compact:true` additionally strips
- * every passing row to `{id, status}` and drops `action`. Defaults are the
- * untouched report.
- * @param {any} report
- * @param {{ checks?: boolean, compact?: boolean }} [input]
- * @returns {any}
- */
-export function doctorProjection(report, input = {}) {
-  if (!input.checks && !input.compact) return report
-  const rows = (report.checks ?? []).map((row) => {
-    if (!input.compact) return row
-    if (row.status === 'pass') return { id: row.id, status: row.status }
-    return { id: row.id, status: row.status, ...(row.detail === undefined ? {} : { detail: row.detail }) }
-  })
-  return { ok: report.ok, checks: rows }
-}
+// #211/#368: doctor projections live in ./doctor.js; re-exported here so the
+// existing `domain/read/views.js` import site stays stable.
+export { DOCTOR_CHECK_STATUSES, doctorProjection } from './doctor.js'
 
 /**
  * #211: parse `git diff --numstat` output into `{path, added, deleted}` rows.

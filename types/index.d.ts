@@ -1566,6 +1566,26 @@ export interface FindingSummary {
 }
 
 /**
+ * #368: one `tower_finding({op:"list", compact:true})` row. A whitelist of
+ * follow-up identity/locator/status fields: long prose (`summary`, `details`,
+ * `suggested_fix`, `notes`) and bookkeeping metadata are never included.
+ * `missionId`/`location` appear only when present; `fixedAt` only when fixed.
+ * A single-id read is always the complete stored finding, never this shape.
+ */
+export interface CompactFindingRow {
+  id: string
+  title: string
+  type: FindingType
+  severity: FindingSeverity | null
+  status: FindingStatus
+  missionId?: string
+  location?: string
+  fixCommit: string | null
+  resolvedBy: string | null
+  fixedAt?: number
+}
+
+/**
  * #280: the bounded, read-only note a child's successful Tower result carries
  * while the caller has unread mail (ADR 0015). `latest` is newest first, at most
  * three entries, each subject truncated to 60 characters; `broadcast` marks a
