@@ -3,6 +3,7 @@
 // tools, budget/hostile-input/fallback proofs, validator tests and the real
 // registration wiring (define() + the direct tower_mode registration).
 // Run with: node --test tests/dsh-go-cards.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -732,6 +733,7 @@ function makePluginCtx() {
 test('real registrations cover all 23 tools once; exactly the 12 selected are decorated', () => {
   const { ctx, tools, calls } = makePluginCtx()
   apply(ctx, {})
+  withRepoRootCwd(tools)
   registerAllCapabilities(ctx)
   assert.equal(calls.length, 23)
   assert.equal(new Set(calls).size, 23, 'no tool registered twice')
@@ -774,6 +776,7 @@ test('real registrations cover all 23 tools once; exactly the 12 selected are de
 test('registered tower_mode still executes normally and metadata leaves the result untouched', async () => {
   const { ctx, tools, calls } = makePluginCtx()
   apply(ctx, {})
+  withRepoRootCwd(tools)
   assert.equal(calls.filter((name) => name === 'tower_mode').length, 1)
   const tool = tools.get('tower_mode')
   const agent = { id: 'agent-cards', steer() {} }

@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 
 import { registerTowerTools } from '../host/tool-registry.js'
 import { Tower } from '../host/tower.js'
@@ -47,6 +48,8 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

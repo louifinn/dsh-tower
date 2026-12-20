@@ -2,6 +2,7 @@
 // session, record the roster state, stay idempotent, and never let a non-tower
 // actor stop agents.
 // Run with: node --test tests/interrupt.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -142,6 +143,7 @@ function makeCtx(options = {}) {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   harnessCleanups.push(() => {
     for (const cleanup of cleanups.splice(0)) cleanup()
   })

@@ -313,6 +313,11 @@ export async function spawnWithWorkerContext(options) {
         claimNow,
       )
       row.resumeClaim = { attemptId: attempt.attemptId, at: claimNow }
+      // #274: persist the expected parent common dir on legacy/resumed rows
+      // too, so every live child has the child-side identity assertion.
+      if (!(typeof row.expectedCommonDir === 'string' && row.expectedCommonDir.length > 0)) {
+        row.expectedCommonDir = tower.commonDir
+      }
       current.revision += 1
       current.updatedAt = claimNow
       validateState(current, tower.paths.state)

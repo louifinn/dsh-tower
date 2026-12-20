@@ -21,6 +21,7 @@
 //      doctor renders a timed-out tick as degraded.
 //
 // Assertions match substrings only: messages are `[tower:<code>] ` prefixed.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -149,6 +150,7 @@ function makeHarness(options = {}) {
     },
   }
   apply(ctx, {})
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

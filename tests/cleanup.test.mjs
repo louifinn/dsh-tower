@@ -20,6 +20,7 @@
 // (`app/teardown-pool.js`) and commits once; the tests at the end pin serial
 // equality, per-item isolation, the single state write, and fail-closed
 // revision revalidation.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
@@ -1131,6 +1132,7 @@ test('#242: a throwing catalog keeps a live-looking checkout and names the cause
       },
     })
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
 
     const result = await tools.get('tower_teardown').execute({ repoRoot: repo, dry_run: true }, { agent: { id: 'tower-agent' } })
     const decision = result.decisions.find((entry) => entry.missionId === mission.id)
@@ -1151,6 +1153,7 @@ test('#242: an empty catalog read is absence of evidence, not proof the agent st
     const { mission, worktree } = await mergedMissionWithLiveRow(tower)
     const { ctx, tools } = makeToolCtx({ listDescendants: async () => [] })
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
 
     const result = await tools.get('tower_teardown').execute({ repoRoot: repo, dry_run: true }, { agent: { id: 'tower-agent' } })
     const decision = result.decisions.find((entry) => entry.missionId === mission.id)
@@ -1173,6 +1176,7 @@ test('#242: an authoritative catalog read with no live row still allows removal'
     // The parent answered: the catalog is readable, but agent-live is not running.
     const { ctx, tools } = makeToolCtx({ listDescendants: async () => [{ id: 'agent-other', activity: 'inactive' }] })
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
 
     const result = await tools.get('tower_teardown').execute({ repoRoot: repo, dry_run: true }, { agent: { id: 'tower-agent' } })
     const decision = result.decisions.find((entry) => entry.missionId === mission.id)
@@ -1268,6 +1272,7 @@ function countingToolCtx() {
     },
   })
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { reads, ctx, tools }
 }
 

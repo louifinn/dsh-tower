@@ -4,6 +4,7 @@
 // Gateway that mirrors the installed 0.3.0-rc.4 SRC discovery/invocation rules
 // (the live Gateway is not loaded here). Run with:
 //   node --test tests/tower-ui-service.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -1272,6 +1273,7 @@ test('Host apply installs towerUi inside its effect, keeps tools intact and degr
 
   const normal = makeApplyCtx(true)
   apply(normal.ctx, {})
+  withRepoRootCwd(normal.tools)
   const service = normal.provided.get('towerUi')
   assert.ok(service instanceof TowerUiService)
   assert.equal(service.typertRemote.namespace, 'towerUi')

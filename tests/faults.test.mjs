@@ -3,6 +3,7 @@
 // through the real tool surface so the stable [tower:<code>] mapping is part of
 // what is verified.
 // Run with: node --test tests/faults.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -59,6 +60,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

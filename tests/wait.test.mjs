@@ -7,6 +7,7 @@
 // resolution and the app load path are exercised together.
 //
 // Run with: node --test tests/wait.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -274,6 +275,7 @@ test('reached: completion returns the bound fact instead of the table', async ()
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await attachWorker(tower)
     // Record the target row once, then let the wait observe the lifecycle flip.
@@ -298,6 +300,7 @@ test('reached: a completed mission satisfies until:"completed"', async () => {
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const started = Date.now()
     const pending = waitTool(tools).execute({ repoRoot: repo, missionId: 'M1', until: 'completed', timeoutMs: 5000 }, towerExec)
@@ -325,6 +328,7 @@ test('agent settled: a completed mission never settles a live row', async () => 
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const call = (args) => waitTool(tools).execute({ repoRoot: repo, ...args }, towerExec)
   try {
     await attachWorker(tower)
@@ -363,6 +367,7 @@ test('agent settled: a paused mission with a live row still times out', async ()
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await attachWorker(tower)
     await mutateState(tower, (state) => {
@@ -434,6 +439,7 @@ test('mission inactive: a live worker row keeps the mission from being inactive'
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     // Recording the spawn moves the planned mission to `active`; the live row
     // is the fact `inactive` must consult.
@@ -473,6 +479,7 @@ test('mission settled: every settled status reaches the default wait', async () 
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     for (const status of ['completed', 'merged', 'blocked', 'paused', 'abandoned']) {
       await mutateState(tower, (state) => {
@@ -497,6 +504,7 @@ test('agent settled: every settled row state reaches the default wait', async ()
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await attachWorker(tower)
     for (const state of ['inactive', 'retired', 'failed', 'interrupted', 'missing']) {
@@ -541,6 +549,7 @@ test('timeout: a bounded wait returns the last observation, not the whole table'
   const { root, repo } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const started = Date.now()
     const result = await waitTool(tools).execute({ repoRoot: repo, missionId: 'M1', until: 'completed', timeoutMs: 1000 }, towerExec)
@@ -563,6 +572,7 @@ test('unknown: the target is absent, and that is not reported as a timeout', asy
   const { root, repo } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const mission = await waitTool(tools).execute({ repoRoot: repo, missionId: 'M999', timeoutMs: 5000 }, towerExec)
     assert.equal(mission.status, 'unknown')
@@ -580,6 +590,7 @@ test('unknown: state that disappears mid-wait is a reason, never a fake timeout'
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const pending = waitTool(tools).execute({ repoRoot: repo, missionId: 'M1', until: 'completed', timeoutMs: 5000 }, towerExec)
     await new Promise((resolve) => setTimeout(resolve, 700))
@@ -673,6 +684,7 @@ test('unreadable state fails closed before the handler instead of masquerading a
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     fs.writeFileSync(tower.paths.state, '{"schemaVersion": 1, torn')
     await assert.rejects(
@@ -689,6 +701,7 @@ test('any-change: returns on the first observed change after the baseline poll',
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const pending = waitTool(tools).execute({ repoRoot: repo, missionId: 'M1', until: 'any-change', timeoutMs: 8000 }, towerExec)
     // Keep changing the title until the wait resolves; a slow first poll may
@@ -739,6 +752,7 @@ test('any-change: a task edit is outside the observed projection', async () => {
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     let settled = false
     const pending = waitTool(tools).execute({ repoRoot: repo, missionId: 'M1', until: 'any-change', timeoutMs: 8000 }, towerExec)
@@ -770,6 +784,7 @@ test('input validation: exactly one target and a bounded integer timeout', async
   const { root, repo } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const call = (args) => waitTool(tools).execute({ repoRoot: repo, ...args }, towerExec)
   try {
     await assert.rejects(() => call({}), (error) => error.code === 'invalid-argument' && /exactly one of missionId or agent/.test(error.message))
@@ -803,6 +818,7 @@ test('a wait writes nothing and never blocks the event loop while it polls', asy
   const { root, repo, tower } = await seeded()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const stateBefore = fs.readFileSync(tower.paths.state)
     const activityBefore = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity) : null
@@ -1022,6 +1038,7 @@ test('#300 verdict reached: a reviewer stub submitting while the wait is in flig
   const { root, repo, tower, branch, tip } = await reviewableMission()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const call = (args) => waitTool(tools).execute({ repoRoot: repo, ...args }, towerExec)
   try {
     await attachReviewer(tower, { tip, branch })
@@ -1100,6 +1117,7 @@ test('#300 verdict died: a reviewer stub that stops without submitting resolves 
   const { root, repo, tower, branch, tip } = await reviewableMission()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const call = (args) => waitTool(tools).execute({ repoRoot: repo, ...args }, towerExec)
   try {
     await attachReviewer(tower, { tip, branch })

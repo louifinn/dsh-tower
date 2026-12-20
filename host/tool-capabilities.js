@@ -70,7 +70,6 @@ import {
   define,
   definedToolCount,
   enqueueSpawn,
-  ensureRepository,
   openTower,
   recordSpawnSuccess,
   recordSpawnThrottle,
@@ -93,6 +92,8 @@ import {
   verifyBatchReceiptFiles,
 } from './tool-observers.js'
 import { recordRosterProgress, STALLED_WINDOW_MS } from './tool-progress.js'
+import { ensureRepository } from './repo-init.js'
+import { rememberChildRepo } from './tool-repo.js'
 
 // #286: the catalog-read phase of one watchdog tick is bounded at 180 s.
 // Observation is bounded per parent by OBSERVATION_DEADLINE_MS; the tick also
@@ -491,7 +492,7 @@ export function registerCoreTowerTools(ctx, options = {}) {
 
   // #131: the lease precondition needs the row state, and the app layer may not
   // import the registry, so the probe travels with the other spawn deps.
-  registerSpawnTool(ctx, { openTower, define, actorFor, requireTowerActor, enqueueSpawn, observeActivity, spawnBackoffState, recordSpawnThrottle, recordSpawnSuccess, runMissionDiscovery, textOf, inspectLeases, leaseComponent: () => ({ enabled: componentEnabled('tower-leases'), reason: disabledReason('tower-leases') }) })
+  registerSpawnTool(ctx, { openTower, define, actorFor, requireTowerActor, enqueueSpawn, observeActivity, spawnBackoffState, recordSpawnThrottle, recordSpawnSuccess, runMissionDiscovery, textOf, inspectLeases, rememberChildRepo, leaseComponent: () => ({ enabled: componentEnabled('tower-leases'), reason: disabledReason('tower-leases') }) })
 
   registerInterruptTool(ctx, { openTower, define, actorFor, requireTowerActor, interruptRosterAgent })
 

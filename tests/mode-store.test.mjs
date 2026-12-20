@@ -186,7 +186,7 @@ test('/tower off reports an error when the mode store cannot be saved', async ()
     )
     apply(harness.ctx, { mode: { storePath: storeDir, lockTimeoutMs: 50 } })
     const command = harness.commands.get('tower')
-    const agent = { id: 'session-mode-off' }
+    const agent = { id: 'session-mode-off', session: { header: { cwd: root } } }
     const run = (rawInput) => command.handler({ agent, rawInput, attachments: [] })
 
     const on = await run('')

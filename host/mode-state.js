@@ -29,6 +29,8 @@ import {
   releaseWorkspaceLock,
   workspaceLockToken,
 } from '../adapters/workspaceLock.js'
+import { canonicalRepoPath, sameRepoPath } from '../adapters/repoIdentity.js'
+import { assertModeEntryIdentity } from './mode-identity.js'
 
 export const modeState = new ModeState()
 /** @type {{ status: 'missing'|'ok'|'corrupt', file: string|null, error: string|null }} */
@@ -324,6 +326,12 @@ export async function reconcileAgentTeam(ctx, agent) {
 export async function enterMode(ctx, key, agent, by, reason, options = {}) {
   const previous = modeState.get(key)
   const wasOn = Boolean(previous && previous.on)
+  // #274: identity is checked before any mode, goal or team reconciliation;
+  // a refused entry writes nothing. A non-Git cwd is allowed with the notice.
+  const entryIdentity = await assertModeEntryIdentity(agent, {
+    boundCommonDir: previous?.lock?.commonDir ?? null,
+  })
+  const identityNotice = entryIdentity.notice ?? null
   // #162: Tower and a Ralph loop cannot both own one repository. The loop is
   // detected from observable stance facts (round agents, workflow meta), so a
   // renamed entry point cannot hide it. `stop` reconciles and records; `refuse`
@@ -383,6 +391,7 @@ export async function enterMode(ctx, key, agent, by, reason, options = {}) {
     branch: detectedBranch ?? previous?.branch ?? null,
     planModeCleared: plan.cleared,
     workspace,
+    identityNotice,
     ralphReleased,
     humanAckAt: by === 'user' ? previous?.humanAckAt ?? now : previous?.humanAckAt ?? null,
     lastDisclosure: previous?.lastDisclosure ?? 'full',
@@ -400,6 +409,7 @@ export async function enterMode(ctx, key, agent, by, reason, options = {}) {
     goalNote,
     teamNote,
     workspace,
+    notice: identityNotice,
     ralphReleased,
     planModeCleared: plan.cleared,
     planModeResult: plan.result ?? null,
@@ -536,6 +546,7 @@ export function describeChange(active, outcome, forwarded, message, allowAgentCo
         : `The Agent Team left on Tower entry (members: ${names || 'none'}${suspended}) was not resumed; restart it yourself if you still want it.`,
     )
   }
+  if (outcome.notice) lines.push(`Notice: ${outcome.notice}`)
   if (outcome.goalNote) lines.push(`Goal handling: ${outcome.goalNote}`)
   if (outcome.teamNote) lines.push(`Team handling: ${outcome.teamNote}`)
   if (outcome.ralphReleased) {
@@ -605,20 +616,36 @@ export function createWorkspaceHook() {
   return {
     /** Lazily acquire the advisory workspace lock on the first repo-scoped tool. */
     async ensure(repoRoot, exec, toolName) {
-      if (runtimeConfig().mode.workspaceLock !== true) return
-      if (runtimeConfig().mode.workspaceLockScope === 'mutations' && READ_ONLY_TOOL_NAMES.has(toolName)) return
       const key = agentKey(exec?.agent)
       if (!key) return
       const entry = modeState.get(key)
       if (!entry || entry.on !== true) return
-      const repo = await resolveRepo(repoRoot)
       const existing = entry.lock
-      if (existing && existing.commonDir !== repo.commonDir) {
-        throw new TowerToolError(
-          'workspace-busy',
-          `this Tower session already owns ${existing.commonDir}; /tower off before switching repositories`,
-        )
+      const lockEnabled = runtimeConfig().mode.workspaceLock === true
+      if (!lockEnabled && !existing) return
+      const scopeSkipsRead = runtimeConfig().mode.workspaceLockScope === 'mutations' && READ_ONLY_TOOL_NAMES.has(toolName)
+      if (lockEnabled && scopeSkipsRead && !existing) return
+      const repo = await resolveRepo(repoRoot)
+      if (existing) {
+        const [existingCommonRaw, currentCommonRaw] = await Promise.all([
+          canonicalRepoPath(existing.commonDir),
+          canonicalRepoPath(repo.commonDir),
+        ])
+        const existingCommon = existingCommonRaw ?? path.resolve(existing.commonDir)
+        const currentCommon = currentCommonRaw ?? path.resolve(repo.commonDir)
+        if (!sameRepoPath(existingCommon, currentCommon)) {
+          const existingRoot = path.dirname(existingCommon)
+          throw new TowerToolError(
+            'repo-invalid',
+            `workspace lock identity mismatch: this Tower session is bound to repository ${existingRoot} (commonDir ${existingCommon}) but ${toolName} resolved repository ${repo.root} (commonDir ${currentCommon}); run /tower off in this session before switching repositories, then start a session at the Tower repository root ${repo.root}`,
+            {
+              nextAction: `run /tower off to release the binding to ${existingCommon}, then start a session at ${repo.root}`,
+              details: { lockCommonDir: existingCommon, lockRepoRoot: existingRoot, cwdRepo: repo.root, cwdCommonDir: currentCommon },
+            },
+          )
+        }
       }
+      if (!lockEnabled || scopeSkipsRead) return
       const result = await acquireWorkspaceLock(repo.commonDir, {
         token: existing?.token ?? workspaceLockToken(),
         sessionId: key,

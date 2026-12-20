@@ -11,6 +11,7 @@ It returns:
     { "id": "git", "status": "pass", "detail": "git version 2.55.0" },
     { "id": "surface", "status": "pass", "detail": "config keys: 67 · sections: 19 · tools: 23 (baseline 2026-11-12)" },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" },
+    { "id": "workspace-identity", "status": "pass", "detail": "session cwd D:/repo matches state repoRoot D:/repo and commonDir D:/repo/.git" },
     { "id": "state-schema", "status": "pass", "detail": "schemaVersion 5 is current" },
     { "id": "activity-log", "status": "pass", "detail": "activity.jsonl 1024 B live + 2 rotated segment(s) 8192 B (cap 4194304 B, retention 5)" },
     { "id": "host-version", "status": "pass", "detail": "0.2.2-rc.5: 0.2.2-rc.5 verified on 2026-11-22. Source: 0.2.2-rc.5 from the package.json at D:/app/dsh/node_modules/@deepseek-ai/dsh named by DSH_INSTALL_DIR." },
@@ -243,6 +244,17 @@ never demoted automatically: a stale lock is a `warn` whose repair is a recorded
 does not transfer the whole deny list either — a session blocked only by it keeps its session-local
 tools; see [deny.md](deny.md#scope-tower-mode-versus-a-foreign-workspace-lock-238) and
 [tools.md](tools.md#workspace-lock).
+
+The `workspace-identity` check (#274) is read-only and verifies that the calling session's canonical
+cwd, the loaded state's `repoRoot`, its `commonDir`, and an active workspace-lock binding (when one
+exists) name the same Tower repository. It reports `pass` with the canonical paths when they agree;
+`warn` when the session cwd is unavailable to a direct read-only embedder or Tower state is not
+loaded, without fabricating a pass; and `fail` with both current and required paths and an actionable
+remedy when the cwd is missing, a subdirectory, a linked worktree, a non-Git or broken repository, or
+when `state.repoRoot`, `state.commonDir`, or the lock's `commonDir` disagrees. The remedy names the
+required session cwd (and `/tower off` for a stale lock binding). Doctor never rewrites state, the
+lock, or Git, and has no check for a missing legacy authorization record (that contract belongs to
+#275).
 
 `gitLock` (and the `git-lock` check) reports the repo-scoped git mutex: `{held, pid, phase, heldMs}`
 while a merge/rebase/init/teardown/provision holds it, and `{held: false}` when free. A merge may hold

@@ -18,6 +18,7 @@
 // The fast fixtures use the injected clock/deps seam: a merge that would hold
 // the mutex for 90 s is simulated by advancing virtual time and refreshing the
 // holder's heartbeat, so the whole file adds seconds, not minutes, to CI.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -135,6 +136,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { tools }
 }
 

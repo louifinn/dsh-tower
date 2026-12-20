@@ -8,6 +8,7 @@
 // state-lock diagnostic names the explicit recovery command instead.
 //
 // Run with: node --test tests/doctor-ownership.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -111,6 +112,7 @@ function makeCtx(options = {}) {
     },
   }
   registerTowerTools(ctx, options.deps ? { deps: options.deps } : undefined)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

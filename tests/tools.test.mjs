@@ -2,6 +2,7 @@
 // the findings tool. These run the real registration against a mock Cordis
 // context and a real temporary git repository. Run with:
 //   node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -104,6 +105,7 @@ function validateAgainstSchema(value, schema, where = '$') {
 test('tool surface: every tool declares a structured object output schema', () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   // registerTowerTools defines the 22 tools that go through define(); the Host
   // entry registers tower_mode itself, so together they are the 23 measured in
   // tests/surface.test.mjs (#118, #163 Phase 4, #201, #202).
@@ -157,6 +159,7 @@ test('tool surface: every tool declares a structured object output schema', () =
 test('registered schemas never declare type alongside oneOf/anyOf/allOf, and the four async output unions are oneOf-only', () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const violations = []
   for (const definition of tools.values()) {
     violations.push(...combinatorWithTypeViolations(definition.parameters, definition.name, 'parameters'))
@@ -210,6 +213,7 @@ test('tool aliases: missionId/id and taskDone/task_done/clearBlockers all work',
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const exec = { agent: { id: 'agent-tools' } }
   try {
     const initialized = await tools.get('tower_init').execute({ repoRoot: repo }, exec)
@@ -251,6 +255,7 @@ test('tool errors: stable [tower:<code>] prefixes for common failures', async ()
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const exec = { agent: { id: 'agent-errors' } }
   try {
     await assert.rejects(
@@ -296,6 +301,7 @@ test('findings tool: file, list, read and transition through the tool surface', 
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const exec = { agent: { id: 'agent-findings' } }
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, exec)
@@ -388,6 +394,7 @@ test('tower_plan refuses before creating missions when a required preset is miss
   // review.requireReview, so a composition with only the reviewer still fails.
   const { ctx, tools } = makeCtx({ agentPresets: { list: async () => [{ id: 'tower-reviewer' }] } })
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, exec)
     await assert.rejects(
@@ -410,6 +417,7 @@ test('missing towerAgentId gives an actionable error and tower_init re-claims', 
   const restored = { agent: { id: 'restored-session' } }
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, exec)
     await tools.get('tower_plan').execute({ repoRoot: repo, missions: [{ title: 'Owner missing', scope: ['x/**'] }] }, exec)

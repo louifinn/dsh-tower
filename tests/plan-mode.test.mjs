@@ -57,7 +57,7 @@ function makeCtx(modePolicy = 'clear') {
   return { ctx, tools, commands, listeners, plan }
 }
 
-const agent = { id: 'session-plan-test', steer() {}, inject() {} }
+const agent = { id: 'session-plan-test', steer() {}, inject() {}, session: { header: { cwd: TEST_HOME } } }
 
 test('plan/tower: entering Tower clears an active plan by default', async () => {
   const { ctx, commands, plan } = makeCtx()

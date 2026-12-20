@@ -5,6 +5,7 @@
 import { shapeFor } from '../domain/shapes/index.js'
 import { roleBriefingKind, rolePlacement, roleSpawnDiscovery } from '../domain/roles.js'
 import { TowerToolError, classifyError } from '../domain/errors.js'
+import { canonicalCommonDir } from './spawn-identity.js'
 import { DEATH_CAUSE, SPAWN_OUTCOME } from '../domain/vocabulary.js'
 import { beginAttempt, deathCauseForError, deathCauseForOutcome, recordDeath } from './attempts.js'
 import { workerBriefing, reviewerBriefing } from './briefing.js'
@@ -432,6 +433,7 @@ export async function activateAndRecordSpawn(input) {
   let completed = false
   const maxLiveWorkers = config.spawn.maxLiveWorkers
   const maxDepth = config.spawn.maxDepth ?? 1
+  const expectedCommonDir = await canonicalCommonDir(tower)
   let activation = null
   let agentId = null
   let entry = null
@@ -461,6 +463,7 @@ export async function activateAndRecordSpawn(input) {
       parentSessionId: String(exec.agent.id),
       cwd,
       branch,
+      expectedCommonDir,
       reviewCommit: review?.commit,
       reviewCheckout: review?.path,
       ...(worktreeOverride ? { worktree: worktreeOverride } : {}),
@@ -489,6 +492,7 @@ export async function activateAndRecordSpawn(input) {
       parentSessionId: String(exec.agent.id),
       cwd,
       branch,
+      expectedCommonDir,
       reviewCommit: review?.commit,
       reviewCheckout: review?.path,
       takeover,

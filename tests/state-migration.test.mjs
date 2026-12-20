@@ -7,6 +7,7 @@
 // effects under the state lock, and the doctor report.
 //
 // Run with: node --test tests/state-migration.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -73,6 +74,7 @@ function makeCtx(options = {}) {
     inject(_deps, callback) { callback(ctx) },
   }
   registerTowerTools(ctx, options)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 
@@ -358,6 +360,7 @@ test('the real load path anchors a planned-but-never-provisioned legacy survey (
     const legacy = JSON.parse(fs.readFileSync(fixturePath, 'utf8'))
     legacy.base = baseBranch
     legacy.repoRoot = repo
+    legacy.commonDir = tower.commonDir
     legacy.towerAgentId = 'tower-agent'
     const text = JSON.stringify(legacy, null, 2)
     fs.writeFileSync(tower.paths.state, text)

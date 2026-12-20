@@ -2,6 +2,7 @@
 // tools owned by the worker/survey and reviewer roles, and a forged direct call
 // fails with an actionable hint instead of an unknown-tool error. Also pins the
 // tower_spawn replacement paths for the fields that moved into config/op.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -41,6 +42,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, registrations }
 }
 

@@ -11,6 +11,7 @@
   "checks": [
     { "id": "git", "status": "pass", "detail": "git version 2.55.0" },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" },
+    { "id": "workspace-identity", "status": "pass", "detail": "session cwd D:/repo matches state repoRoot D:/repo and commonDir D:/repo/.git" },
     { "id": "activity-log", "status": "pass", "detail": "activity.jsonl 1024 B live + 2 rotated segment(s) 8192 B (cap 4194304 B, retention 5)" },
     { "id": "ralph-stance", "status": "pass", "detail": "no live Ralph loop in this repository" },
     { "id": "foreign-capabilities", "status": "pass", "detail": "no non-Tower capability is available; 4 known types checked" }
@@ -105,6 +106,14 @@ takeover 会 fail closed，而不会把不可读的模式存储误判为属主�
 一次记录理由的 takeover。这把锁也不会把完整拒绝清单转嫁给其他会话——仅因它被阻塞的会话保留会话
 本地工具；见 [deny.md](deny.md#适用范围tower-模式与外部-workspace-锁238) 与
 [tools.md](tools.md#workspace-锁)。
+
+`workspace-identity` 检查（#274）是只读的，核对调用会话的规范化 cwd、已加载状态的 `repoRoot`、
+其 `commonDir`，以及生效中的 workspace 锁绑定（若存在）是否指向同一个 Tower 仓库。一致时为
+`pass` 并列出规范化路径；直接只读嵌入调用方没有会话 cwd，或 Tower 状态尚未加载时为 `warn`，绝不
+伪造通过；当 cwd 缺失、是子目录、linked worktree、非 Git 或损坏的仓库，或者 `state.repoRoot`、
+`state.commonDir`、锁的 `commonDir` 不一致时为 `fail`，并列出当前与所需路径以及可执行的补救动作。
+补救动作会指出所需的会话 cwd（锁绑定过期时还会给出 `/tower off`）。doctor 绝不改写状态、锁或 Git，
+也不会检查缺失的旧版授权记录（该契约属于 #275）。
 
 `gitLock`（以及 `git-lock` 检查）报告仓库级 git 互斥锁：被 merge/rebase/init/teardown/provision 持有时为
 `{held, pid, phase, heldMs}`，空闲时为 `{held: false}`。merge 可以合法持有到配置的 merge 超时（默认 15 分钟），

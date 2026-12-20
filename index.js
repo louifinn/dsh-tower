@@ -381,6 +381,7 @@ export function apply(ctx, rawConfig) {
             changed: { type: 'boolean' },
             changedBy: { type: 'string', enum: ['agent', 'user'] },
             reason: { type: 'string' },
+            notice: { type: 'string' },
             authorization: { type: 'string' },
             approved: { type: 'boolean' },
             transferred: { type: 'boolean' },

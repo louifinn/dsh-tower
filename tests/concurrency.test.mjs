@@ -1,6 +1,7 @@
 // Concurrency and resource policies: spawn.maxLiveWorkers, tower_send rate
 // limiting, stale roster views and parallel writers sharing the state lock.
 // Run with: node --test tests/concurrency.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -96,6 +97,7 @@ function makeCtx(options = {}) {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents }
 }
 

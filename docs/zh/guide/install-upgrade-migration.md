@@ -77,6 +77,22 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 
 ## 迁移说明
 
+- **3.0.0（未发布）—— 破坏性变更：仅以 cwd 作为工作区身份（#274）**：Tower 现在只有在调用方主会话的
+  cwd 规范化后正好是 Tower 仓库根目录（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）时
+  才可使用。子目录、作为主会话使用的 linked worktree、外来仓库、损坏的 `.git`，以及与 cwd 不一致的
+  状态/workspace 锁绑定都会以 `repo-invalid` 拒绝，并列出当前路径与所需根目录的规范化路径；非 Git
+  cwd 会得到点名 `tower_init` 的可执行拒绝。显式 `repoRoot` 与 workspace 锁绑定只能确认 cwd 所在
+  仓库，绝不能选择另一个仓库。**迁移方式：** 结束旧会话，在主 checkout 根目录（不是 mission
+  worktree 或子目录）启动新会话，并移除指向其他路径的 `repoRoot` 参数。若目录还不是 Git 仓库，
+  仍可进入 Tower 模式并收到在该目录运行 `tower_init` 的提示；现有的 `auto_git_init` /
+  `init.autoGitInit` 路径现在仅限该确切 cwd，会在那里创建仓库和空的初始提交。损坏的 `.git` 会被
+  拒绝且绝不会在其上初始化；已存在但尚无提交的 Git 根目录必须先自行创建初始提交（不弹提示，也不
+  自动提交）。被 spawn 的 worker/reviewer 仍可在 mission worktree 中运行，因为它们必须解析到 roster
+  行记录的同一 Git common dir（`expectedCommonDir`）；解析到其他位置的子代理会在工具执行前被拒绝。
+  状态 schema 仍为 **v5**（roster 字段为可选增量，旧行继续有效），不新增用户可见配置键或工具。
+  `tower_reload` 保留无仓库逃生通道。Doctor 新增只读的 `workspace-identity` 检查行（pass/warn/fail
+  并附带修复动作），核对会话 cwd、状态 `repoRoot`/`commonDir` 以及生效中的 workspace 锁绑定。见
+  [ADR 0028](../../adr/0028-cwd-only-workspace-identity.md)。
 - **2.15.0 → 2.16.0 —— 次版本，无需迁移**：状态 schema 仍为 **v5**，既有状态字段没有变化，也没有新增
   状态字段，旧状态文档仍然有效并按原样加载，因此不需要任何状态编辑或迁移。配置面未变，仍为 **67
   个键 / 19 个 section**（不新增配置键或 section）；注册工具数仍为 **23**（默认挂载 18 个，不新增

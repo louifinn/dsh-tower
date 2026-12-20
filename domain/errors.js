@@ -65,10 +65,10 @@ export const ERROR_CODES = {
     nextAction: null,
   },
   'repo-invalid': {
-    description: 'The target repository could not be resolved, or the resolved path is not inside a Git repository.',
-    trigger: 'a repository-scoped tool called with no workspace binding, outside a Git repository, and without an explicit `repoRoot`',
+    description: 'The session working directory is not the canonical Tower repository root, or a spawned child does not resolve to its parent repository common dir.',
+    trigger: 'a repo-scoped tool called from a subdirectory, linked worktree, non-Git directory, broken repository, foreign repository/state, mismatched workspace lock, or child checkout outside the parent common dir',
     retryable: false,
-    nextAction: 'bind a Tower workspace, call from inside a Git repository, or pass an absolute `repoRoot`',
+    nextAction: 'start the session whose cwd is the Tower repository root (or run tower_init in that exact cwd); a spawned child must stay inside the parent repository common dir',
   },
   'not-initialized': {
     description: 'Tower is not initialized for this repository; run tower_init.',

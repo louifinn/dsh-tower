@@ -21,6 +21,7 @@ adapters/persistence.js
 adapters/process-tree.js
 adapters/range-cache.js
 adapters/repo-cache.js
+adapters/repoIdentity.js
 adapters/stateFile.js
 adapters/store-fs.js
 adapters/store.js
@@ -73,6 +74,7 @@ app/spawn-context.js
 app/spawn-deadline.js
 app/spawn-environment.js
 app/spawn-flow.js
+app/spawn-identity.js
 app/spawn-prechecks.js
 app/spawn-support.js
 app/spawn.js
@@ -112,6 +114,7 @@ docs/adr/0024-release-channels-and-issue-delivery.md
 docs/adr/0025-automatic-events-replace-wait-surfaces.md
 docs/adr/0026-tower-script-facade.md
 docs/adr/0027-model-pool-and-routing.md
+docs/adr/0028-cwd-only-workspace-identity.md
 docs/adr/README.md
 docs/agents/domain.md
 docs/agents/issue-tracker.md
@@ -259,6 +262,7 @@ host/capability-tests.js
 host/compatibility.js
 host/config.js
 host/doctor-acceptance.js
+host/doctor-identity.js
 host/doctor-links.js
 host/doctor-locks.js
 host/doctor-perf.js
@@ -272,6 +276,7 @@ host/job-runtime.js
 host/job-wake.js
 host/mission-discovery.js
 host/mode-command.js
+host/mode-identity.js
 host/mode-state.js
 host/modeState.js
 host/modeStore.js
@@ -285,6 +290,8 @@ host/presets.js
 host/ralph-release.js
 host/ralph-stance.js
 host/repo-code-operations.js
+host/repo-expectations.js
+host/repo-init.js
 host/session-tools.js
 host/tasks-command.js
 host/tool-cancel-record.js

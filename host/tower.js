@@ -9,6 +9,7 @@
 // caller shares the same adapter instances.
 import { Tower as InjectedTower } from '../app/tower.js'
 import { defaultDeps } from '../adapters/default.js'
+import { rememberChildRepo } from './repo-expectations.js'
 
 export class Tower extends InjectedTower {
   /**
@@ -28,5 +29,12 @@ export class Tower extends InjectedTower {
     const repo = await deps.vcs.resolveRepo(repoRoot)
     const config = await deps.config.resolveRepoConfig(repo)
     return new Tower(repo, config, deps)
+  }
+
+  /** Record a direct roster write's expected child identity for #274. */
+  async recordSpawn(input) {
+    const entry = await super.recordSpawn(input)
+    if (input?.expectedCommonDir) rememberChildRepo(input.agentId, input.expectedCommonDir)
+    return entry
   }
 }

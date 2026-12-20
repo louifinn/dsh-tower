@@ -404,7 +404,7 @@ test('mode.workspaceLock: a torn record is visible and recoverable through tower
   const harness = makeModeCtx()
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
-    const agentA = { id: 'session-A' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     const runCommand = (rawInput) => command.handler({ agent: agentA, rawInput, attachments: [] })
     const call = (name, args) => harness.tools.get(name).execute(args, { agent: agentA, signal: undefined })
@@ -479,7 +479,7 @@ test('mode.workspaceLock: an unreadable record closes the gate and only a forced
   const harness = makeModeCtx()
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
-    const agentA = { id: 'session-A' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     const runCommand = (rawInput) => command.handler({ agent: agentA, rawInput, attachments: [] })
     const call = (name, args) => harness.tools.get(name).execute(args, { agent: agentA, signal: undefined })
@@ -561,7 +561,7 @@ test('mode.workspaceLock: a live foreign record still closes the gate and only f
   const harness = makeModeCtx()
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
-    const agentA = { id: 'session-A' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     const runCommand = (rawInput) => command.handler({ agent: agentA, rawInput, attachments: [] })
     const call = (name, args) => harness.tools.get(name).execute(args, { agent: agentA, signal: undefined })
@@ -628,7 +628,7 @@ test('mode.workspaceLock: an aged torn record is reclaimed without a recovery ca
   const harness = makeModeCtx()
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
-    const agentA = { id: 'session-A' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     const runCommand = (rawInput) => command.handler({ agent: agentA, rawInput, attachments: [] })
     const call = (name, args) => harness.tools.get(name).execute(args, { agent: agentA, signal: undefined })
@@ -658,8 +658,8 @@ test('mode.workspaceLock: the second Tower session is refused until the first le
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
     assert.ok(harness.tools.has('tower_inspect'), 'the tool surface is registered')
-    const agentA = { id: 'session-A' }
-    const agentB = { id: 'session-B' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
+    const agentB = { id: 'session-B', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     assert.ok(command, 'the /tower command is registered')
     const runCommand = (agent, rawInput) => command.handler({ agent, rawInput, attachments: [] })

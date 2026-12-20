@@ -22,6 +22,7 @@
 // the `tower_status` / `tower_doctor` reports. The policy must never be a
 // component row; `preset-tower-reviewer` stays a capability the mode may leave
 // unused.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -583,6 +584,7 @@ test('review tool surface: off unregisters tower_review but the build surface st
   __testResetToolSurface()
   const off = surfaceCtx()
   registerTowerTools(off.ctx)
+  withRepoRootCwd(off.tools)
   assert.equal(off.tools.has('tower_review'), false, 'review.mode:off must not register tower_review')
   assert.ok(definedToolNames().includes('tower_review'), 'the build surface still counts tower_review')
 
@@ -590,12 +592,14 @@ test('review tool surface: off unregisters tower_review but the build surface st
   __testResetToolSurface()
   const optional = surfaceCtx()
   registerTowerTools(optional.ctx)
+  withRepoRootCwd(optional.tools)
   assert.equal(optional.tools.has('tower_review'), true, 'review.mode:optional keeps tower_review')
 
   configureRuntime({ review: { mode: 'required' } })
   __testResetToolSurface()
   const required = surfaceCtx()
   registerTowerTools(required.ctx)
+  withRepoRootCwd(required.tools)
   assert.equal(required.tools.has('tower_review'), true, 'review.mode:required keeps tower_review')
 })
 
@@ -668,6 +672,7 @@ test('review modes end to end: status, doctor, reviewer spawn, preflight and mer
   const { ctx, tools } = makeCtx()
   configureRuntime({})
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'M one', scope: ['src/**'] }] })
@@ -782,6 +787,7 @@ test('review modes end to end: status, doctor, reviewer spawn, preflight and mer
     __testResetToolSurface()
     const profileOff = makeCtx()
     registerTowerTools(profileOff.ctx)
+    withRepoRootCwd(tools)
     assert.equal(profileOff.tools.has('tower_review'), false, 'a profile-level off never registers tower_review')
     const profileOffStatus = await call(profileOff.tools, 'tower_inspect', { view: 'status', repoRoot: repo })
     assert.equal(profileOffStatus.review.mode, 'off')
@@ -802,6 +808,7 @@ test('review notes: the doctor warns, never fails, and folding clears the warnin
   const { ctx, tools } = makeCtx()
   configureRuntime({})
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'M notes', scope: ['src/**'] }] })

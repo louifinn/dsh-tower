@@ -3,6 +3,11 @@
 Prerequisites: DSH `0.3.0-rc.4`+, Node.js 24.9+, Git. Install `dsh-tower` and restart DSH (see
 [install](install-upgrade-migration.md)).
 
+Start DSH in the repository root you want Tower to manage (the main checkout that owns
+`<git-common-dir>/dsh-tower/state.json`). The session working directory is Tower's repository
+identity: a subdirectory, a linked worktree used as the main session, a foreign repository or a
+broken `.git` is refused with `repo-invalid` naming the required root.
+
 ## 1. Enter Tower mode
 
 ```
@@ -10,18 +15,26 @@ Prerequisites: DSH `0.3.0-rc.4`+, Node.js 24.9+, Git. Install `dsh-tower` and re
 ```
 
 The session reports `Tower mode ON`. You are now the control tower; goal/todo/team delegation tools are
-reserved for normal mode.
+reserved for normal mode. Entering Tower mode from a non-Git directory is allowed for initialization
+and carries a notice to run `tower_init` there; repo-scoped tools remain refused until that exact
+directory is initialized.
 
 ## 2. Initialize and plan
 
 ```
-tower_init repoRoot=D:\work\repo
+tower_init
 tower_plan missions=[{"title":"Feature A","scope":["src/a/**"],"tasks":["implement the feature","commit the change"],"kind":"build"}]
 ```
 
-`tower_init` is the only tool that takes `repoRoot`; every later call resolves the repository from
-the session (workspace binding, then working directory). `tower_plan` returns mission ids (`M1`).
-Each mission gets a branch and a worktree when spawned.
+`tower_init` initializes only the session cwd. Its optional `repoRoot` may only confirm that same
+canonical directory (a different path is `invalid-argument` naming both). The existing
+`auto_git_init` / `init.autoGitInit` path is scoped to the session cwd and runs `git init` plus an
+empty initial commit there; a broken `.git` is never treated as plain non-Git, and an existing Git
+repository with an unborn HEAD is refused with “make an initial commit first” without a prompt or an
+automatic commit. Every later repo-scoped tool resolves the repository from the session cwd alone;
+an explicit `repoRoot` or workspace-lock binding can only confirm it, never select another
+repository. `tower_plan` returns mission ids (`M1`). Each mission gets a branch and a worktree when
+spawned.
 
 ## 3. Run the worker
 

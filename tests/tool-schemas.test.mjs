@@ -3,6 +3,7 @@
 // through a complete mission and checks every returned value. A nullable field
 // declared with a concrete type fails here before it can fail in the runtime.
 // Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -100,6 +101,7 @@ test('every tool output satisfies its declared schema across a full mission', as
   const { root, repo } = makeRepo()
   const { ctx, tools, activations } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = async (name, args, exec = towerExec) => {
     const tool = tools.get(name)
@@ -369,6 +371,7 @@ test('a survey spawn reports worktree: null and satisfies the real spawn schema 
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, towerExec)
@@ -400,6 +403,7 @@ test('tower_teardown admits the opt-in orphan sweep through its registered contr
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const teardown = tools.get('tower_teardown')
   assert.ok(teardown, 'tower_teardown is registered')
@@ -476,6 +480,7 @@ test('tower_complete.runId is part of the input contract, not a module-load patc
   assert.deepEqual(checkItem.required, ['name'], 'runId and redProofId stay optional')
   const first = makeCtx()
   registerTowerTools(first.ctx)
+  withRepoRootCwd(first.tools)
   const registered = first.tools.get('tower_complete')
   assert.deepEqual(
     JSON.parse(JSON.stringify(registered.parameters)),
@@ -485,6 +490,7 @@ test('tower_complete.runId is part of the input contract, not a module-load patc
   const snapshot = JSON.stringify(registered.parameters)
   const second = makeCtx()
   registerTowerTools(second.ctx)
+  withRepoRootCwd(second.tools)
   assert.equal(JSON.stringify(second.tools.get('tower_complete').parameters), snapshot)
   assert.deepEqual(Object.keys(registered.parameters.properties.checks.items.properties).sort(), [
     'command',
@@ -502,6 +508,7 @@ test('tower_complete.runId is part of the input contract, not a module-load patc
 test('tower_mission bulk form is a closed schema, not an unknown-field escape hatch', () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const parameters = tools.get('tower_mission').parameters
   assert.equal(parameters.additionalProperties, false)
   assert.equal(parameters.properties.missions.type, 'array')
@@ -535,6 +542,7 @@ test('tower_mission bulk form is a closed schema, not an unknown-field escape ha
 test('tower_review advertises the non-blocking notes channel (#221)', () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const review = tools.get('tower_review').parameters
   const notes = review.properties.notes
   assert.equal(notes.type, 'array')
@@ -558,6 +566,7 @@ test('tower_review advertises the non-blocking notes channel (#221)', () => {
 test('tower_review advertises a structured findings array and refuses prose (#282)', () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const review = tools.get('tower_review').parameters
   const findings = review.properties.findings
   assert.equal(findings.type, 'array')
@@ -602,6 +611,7 @@ test('tower_review advertises a structured findings array and refuses prose (#28
 test('#230: the 2.9.7 incident shape — task_add sent to tower_plan — is refused, not dropped', async () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   await assert.rejects(
     () =>
@@ -704,6 +714,7 @@ test('#230: an undeclared key never reaches the handler; a declared one does', a
 test('#230: every registered tool refuses an undeclared key and accepts its declared ones', async () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-argkeys-'))
   const absentRepo = path.join(base, 'no-such-repo')
@@ -835,6 +846,7 @@ test('#236: a tower_test payload is lossless JSON and a passing receipt keeps er
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const writeDiscovery = (worktree, command, message) => {
     fs.writeFileSync(path.join(worktree, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', tower: { testDiscovery: { version: 1, commands: [{ id: 'smoke', command, format: 'node-tap' }] } } }))
@@ -884,6 +896,7 @@ test('#279: tower_test reports a zero-executed run as inconclusive, never ok', a
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, towerExec)
@@ -1020,6 +1033,7 @@ test('#250 tower_inspect advertises reviews/detailFields and rejects an unknown 
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = async (name, args, exec = towerExec) => {
     const tool = tools.get(name)
@@ -1088,6 +1102,7 @@ test('#250 tower_inspect advertises reviews/detailFields and rejects an unknown 
 test('#343 tower_finding/tower_complete closure inputs and merge outputs are declared optional contract fields', () => {
   const first = makeCtx()
   registerTowerTools(first.ctx)
+  withRepoRootCwd(first.tools)
   const finding = first.tools.get('tower_finding').parameters
   assert.equal(finding.additionalProperties, false)
   assert.equal(finding.properties.fixCommit.type, 'string')

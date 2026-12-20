@@ -24,11 +24,10 @@ import { timedTool } from './tool-timing.js'
 import { inboxNoteTool, readInboxState, recordInboxCall } from './tool-inbox.js'
 import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
 import { classifyAndRecordCancellation, guardEntryCancellation } from './tool-cancel-record.js'
-import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
 import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } from './tool-observers.js'
 import { createDefaultDeps } from '../adapters/default.js'
-import path from 'node:path'
-import { fs, fsp } from '../adapters/store-fs.js'
+import { fs } from '../adapters/store-fs.js'
+export { ensureRepository } from './repo-init.js'
 import { attachDshGoCard } from '../domain/dsh-go-cards.js'
 // Mutable composition state is grouped in one const object: the registration
 // aggregator is the composition root, not an ambient module-level binding.
@@ -678,7 +677,8 @@ export function define(ctx, definition) {
               // #163: resolve the repository here, once, before authorization, so the
               // kernel, the workspace lock, the handler and the board all share one
               // value and no tool schema has to advertise `repoRoot` again.
-              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec)
+              const identityPorts = typeof runtimeState.deps?.vcs?.resolveRepo === 'function' ? { resolveRepo: runtimeState.deps.vcs.resolveRepo } : undefined
+              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec, identityPorts)
               if (typeof repoRoot === 'string') normalized.repoRoot = repoRoot
               else delete normalized.repoRoot
               // Default-deny authorization runs before any side effect: a denied
@@ -746,48 +746,6 @@ export function textOf(blocks) {
   return blocks
     .map((block) => (block && block.type === 'text' ? block.text : `[${block && block.type}]`))
     .join('\n')
-}
-
-/** autoGitInit support: Tower.open needs a repository, so prepare it first.
- * Only absolute, existing directories are eligible; a typo must not git-init the
- * DSH process cwd or create a repository at an unintended path. */
-export async function ensureRepository(repoRootInput, autoGitInit) {
-  try {
-    return await resolveRepo(repoRootInput)
-  } catch (error) {
-    if (autoGitInit !== true) throw error
-    if (typeof repoRootInput !== 'string' || !path.isAbsolute(repoRootInput)) {
-      throw new TowerToolError('repo-invalid', `autoGitInit requires an absolute directory path: ${repoRootInput}`)
-    }
-    const resolved = path.resolve(repoRootInput)
-    let stat = null
-    try {
-      stat = await fsp.stat(resolved)
-    } catch {
-      stat = null
-    }
-    if (!stat || !stat.isDirectory()) {
-      throw new TowerToolError('repo-invalid', `autoGitInit requires an existing directory: ${resolved}`)
-    }
-    if (resolved === path.parse(resolved).root) {
-      throw new TowerToolError('repo-invalid', 'autoGitInit refuses to initialize a filesystem root')
-    }
-    await git(resolved, ['init'])
-    const repo = await resolveRepo(resolved)
-    if (!(await hasAnyCommit(repo.root))) {
-      await git(repo.root, [
-        '-c',
-        'user.name=dsh-tower',
-        '-c',
-        'user.email=dsh-tower@localhost',
-        'commit',
-        '--allow-empty',
-        '-m',
-        'tower: initial empty commit',
-      ])
-    }
-    return repo
-  }
 }
 
 export const __testSpawnBackoff = {

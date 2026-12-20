@@ -9,6 +9,7 @@
 //
 // Run with: node --test tests/scope-case.test.mjs
 // TAP view: node --test --test-reporter=tap tests/scope-case.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -69,6 +70,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

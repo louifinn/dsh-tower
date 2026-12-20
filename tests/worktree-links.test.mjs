@@ -7,6 +7,7 @@
 // real teardown/doctor), plus the retry path that reuses a recorded link.
 //
 // Run with: node --test tests/worktree-links.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -100,6 +101,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, activations, failNextActivation: () => { failNextActivation = true } }
 }
 

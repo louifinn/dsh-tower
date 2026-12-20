@@ -9,7 +9,7 @@ single recovery step appended to the message as ` — next: …` (with ` (retrya
 | Code | Meaning | Retryable | Next action |
 |---|---|---|---|
 | `invalid-argument` | A tool argument is missing, malformed, or not allowed. | no | — |
-| `repo-invalid` | The target repository could not be resolved, or the resolved path is not inside a Git repository. | no | bind a Tower workspace, call from inside a Git repository, or pass an absolute `repoRoot` |
+| `repo-invalid` | The session working directory is not the canonical Tower repository root, or a spawned child does not resolve to its parent repository common dir. | no | start the session whose cwd is the Tower repository root (or run tower_init in that exact cwd); a spawned child must stay inside the parent repository common dir |
 | `not-initialized` | Tower is not initialized for this repository; run tower_init. | no | run tower_init for this repository |
 | `mission-not-found` | No mission with that id exists. | no | list missions with tower_inspect (view: status) |
 | `finding-not-found` | No finding with that id exists. | no | list findings with tower_finding |

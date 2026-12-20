@@ -15,6 +15,7 @@
 //   log nor the mode store, and never touches Tower mode.
 //
 // Run with: node --test tests/tasks-command.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -129,6 +130,7 @@ function makeHarness(options = {}) {
     commands: commandsService,
   }
   apply(ctx, {})
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents, agentPresets, sections, commands }
 }
 

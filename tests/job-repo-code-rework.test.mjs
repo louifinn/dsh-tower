@@ -8,6 +8,7 @@
 // follows what actually landed (final verify/discovery write -> real pass/fail
 // outcome; non-final write -> cancelled without claiming a pass). Discovery
 // (tower_test/complete) and sync verify/test coverage included.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -92,6 +93,7 @@ function makeCtx() {
 function installTools(options = {}) {
   const harness = makeCtx()
   registerTowerTools(harness.ctx, options)
+  withRepoRootCwd(harness.tools)
   return { ...harness, runtime: runtimeState.jobsRuntime }
 }
 

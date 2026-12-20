@@ -6,6 +6,7 @@
 // throwaway git repository, and drive the sensor through the same listeners
 // the host installs (workflow meta + the `subagent/catalog` session events
 // both Ralph implementations emit), which is what a stub loop stands in for.
+import { wrapToolWithRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -52,7 +53,8 @@ function makeCtx() {
     },
     tools: {
       register(definition) {
-        tools.set(definition.name, definition)
+        const wrapped = wrapToolWithRepoRootCwd(definition)
+        tools.set(wrapped.name, wrapped)
         return () => {}
       },
       guard(fn) {
@@ -70,7 +72,7 @@ function makeCtx() {
  * through it model the per-agent command shadowing the real DSH commands
  * service performs for `agent.ctx` registrations.
  */
-function makeAgent(id, cwd = null) {
+function makeAgent(id, cwd = home) {
   const scopedCommands = new Map()
   const steered = []
   const agent = {

@@ -7,6 +7,7 @@
 // tool, the phase that consumed the budget and the elapsed time, with the
 // mission when the arguments name one. The row is activity only: it takes no
 // state lock and never touches mission status, receipts, roster or blockers.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -142,6 +143,7 @@ function makeHarness(options = {}) {
     },
   }
   apply(ctx, {})
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 
