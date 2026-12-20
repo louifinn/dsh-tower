@@ -101,8 +101,9 @@ export function registerMissionTool(ctx, deps) {
           note: args.accept_note,
         })
         if (!decision.approved) {
-          // A declined or cancelled question records nothing; return the
-          // unchanged mission so the caller sees the acceptance is still open.
+          // A declined answer records no acceptance (the human-answer event is
+          // recorded separately); a cancelled question records nothing. Return
+          // the unchanged mission so the caller sees acceptance is still open.
           const state = await tower.load()
           const mission = state.missions.find((entry) => entry.id === missionId)
           if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${missionId}"`)

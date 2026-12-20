@@ -5,11 +5,12 @@
 // process (HMR reload), opens a fresh Tower for background work outside every
 // tool call's async-local frame, catches every background rejection, and
 // settles through the first-wins ledger. #262 wakes the captured live owner
-// once on an actual terminal completed/failed outcome: only AFTER the terminal
-// row + durable tower-jobs notice committed and the state lock released, via
-// the optional ctx.get('agents') lookup in host/job-wake.js. The wake is best
-// effort, never retried, never changes the job outcome or notice, and its
-// attempt timestamp is persisted in a second short best-effort transaction.
+// once for every terminal outcome (completed, failed, cancelled or unknown):
+// only AFTER the terminal row + durable tower-jobs notice committed and the
+// state lock released, via the optional ctx.get('agents') lookup in
+// host/job-wake.js. The wake is best effort, never retried, never changes the
+// job outcome or notice, and its attempt timestamp is persisted in a second
+// short best-effort transaction.
 // #260 links the submitting turn's signal only for verify/test/complete, and
 // never converts a successful result whose final write already landed into
 // cancelled after the fact: cancellation is enforced by the pipelines at
@@ -42,8 +43,8 @@ function abortReason(signal) {
  * reaches `reconcileAuthorizedMutation`, invoked by define() after
  * authorization, the role check, the workspace lock and inside the handler
  * frame. It reconciles that repository once per plugin instance and caches
- * the no-op for later mutations. Pure reads (tower_inspect, tower_wait and
- * read-only modes of mixed tools), a tool that opts out with `skipReconcile`
+ * the no-op for later mutations. Pure reads (tower_inspect and read-only
+ * modes of mixed tools), a tool that opts out with `skipReconcile`
  * (tower_recover's lock-record self-repair actions), authorization pre-opens,
  * denied calls and already-cancelled calls never reconcile and never write.
  * Reconciliation

@@ -84,7 +84,7 @@ function requireFact(name, value) {
  *
  * `status` is restricted to the four terminal settlement statuses; running
  * facts are rejected so they can never be turned into a wake message.
- * @param {{ jobId: string, kind: string, status: 'completed'|'failed', missionId: string, noticeId: string }} input
+ * @param {{ jobId: string, kind: string, status: 'completed'|'failed'|'cancelled'|'unknown', missionId: string, noticeId: string }} input
  */
 export function buildJobWakeMessage(input) {
   const facts = input ?? /** @type {any} */ ({})

@@ -12,7 +12,7 @@ import { assertAcceptableMission } from '../domain/missions/lifecycle.js'
 import { shapeFor } from '../domain/shapes/index.js'
 import { recordQuestionAnswer } from './human-answer-events.js'
 
-/** The option label the human must select; anything else records nothing. */
+/** The option label the human must select; anything else records no acceptance. */
 const ACCEPT_OPTION = 'Accept the committed tip'
 /** Stable id of the artifact-acceptance question. */
 const ACCEPT_QUESTION_ID = 'tower-acceptance'
@@ -64,7 +64,7 @@ export async function requestHumanAcceptance(ctx, exec, { tower, missionId, note
               label: ACCEPT_OPTION,
               description: 'Record the human acceptance of the whole committed tip; the merge gate then allows the merge.',
             },
-            { label: 'Keep unaccepted', description: 'Record nothing; the mission stays completed and unmergeable.' },
+            { label: 'Keep unaccepted', description: 'Record no acceptance; the mission stays completed and unmergeable.' },
           ],
         },
       ],

@@ -243,7 +243,7 @@ export function renderMarkdown(report) {
   const lines = []
   lines.push('# Tower tool-latency benchmark (#347)')
   lines.push('')
-  lines.push('Developer-only measurement report. Latencies are measured `durationMs` samples from the real registered Tower handlers with `diagnostics.timing` enabled; nothing is estimated or post-processed. `tower_wait` is intentionally blocking and is reported separately, outside the call SLO rows.')
+  lines.push('Developer-only measurement report. Latencies are measured `durationMs` samples from the real registered Tower handlers with `diagnostics.timing` enabled; nothing is estimated or post-processed. No separate blocking wait tool exists in 3.0: blocking waits were removed (ADR 0025), so there are no blocking cases outside the call SLO rows.')
   lines.push('')
   lines.push('## Metadata (not baseline data)')
   lines.push('')
