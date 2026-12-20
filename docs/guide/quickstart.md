@@ -1,6 +1,6 @@
 # Quick start
 
-Prerequisites: DSH `0.3.0-rc.2`+, Node.js 24.9+, Git. Install `dsh-tower` and restart DSH (see
+Prerequisites: DSH `0.3.0-rc.4`+, Node.js 24.9+, Git. Install `dsh-tower` and restart DSH (see
 [install](install-upgrade-migration.md)).
 
 ## 1. Enter Tower mode

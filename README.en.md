@@ -66,10 +66,10 @@ Tower mode refuses Team/Workflow/Ralph/ordinary subagent tools and clears plan m
 
 ## Requirements
 
-- DeepSeek Harness `0.3.0-rc.2` (see [COMPATIBILITY.md](COMPATIBILITY.md) for the verified host builds)
+- DeepSeek Harness `0.3.0-rc.4` (see [COMPATIBILITY.md](COMPATIBILITY.md) for the verified host builds)
 - On `0.3.x` hosts the second `{ when }` argument is ignored, so exposure moves to one per-agent
-  `tools.restrict({ deny })` mask (ADR 0016), capability-detected and fail-open; a 0.3.0-rc.2
-  mount loads 18 of 18 tower tools, 3 skills, 4 presets, `/tower` and 1 bundle row
+  `tools.restrict({ deny })` mask (ADR 0016), capability-detected and fail-open; the real 0.3.0-rc.4
+  mount smoke loads 18 of 18 tower tools, 3 skills, 4 presets, `/tower` and 1 bundle row
 - Node.js 24.9 or newer
 - Git (worktrees are created locally; no network access is required)
 

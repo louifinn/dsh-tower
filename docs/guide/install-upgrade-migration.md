@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- DSH `0.3.0-rc.2`+ (DSH 0.2.2-rc.1/0.2.2-rc.2 only use the legacy nested spawn contract); see
+- DSH `0.3.0-rc.4`+ (DSH 0.2.2-rc.1/0.2.2-rc.2 only use the legacy nested spawn contract); see
   [COMPATIBILITY.md](../../COMPATIBILITY.md) for the builds actually verified per release
 - Node.js 24.9+
 - Git (local worktrees; no network access is required)
@@ -86,7 +86,9 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
   keys in 19 sections** (no new config key or section), the registered tool count stays **23** (18
   mounted by default; no new tool), the visible component surface stays **13**, process-local
   events stay **26**, the blocker registry stays **40** codes, the error-code registry stays **47**,
-  and the supported host pin remains DSH `0.3.0-rc.2` (Node.js `>=24.9`). The private Web Client
+  and the supported host pin moves to DSH `0.3.0-rc.4` (Node.js `>=24.9`), the verified supported
+  host for this release (the real mount smoke passed on 0.3.0-rc.4; see
+  [COMPATIBILITY.md](../../COMPATIBILITY.md)). The private Web Client
   bundle `dsh-tower-ui` stays at **0.3.0** with the same ten chunks; there are no breaking or
   default-shape tool output schema changes — the only additions are optional additive fields —
   and the Web renderer is unchanged. Behaviour to know about:

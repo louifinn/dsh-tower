@@ -71,9 +71,9 @@ DSH 0.3.x 的 `ctx.tools.register` 只接收工具本身，静默丢弃第二个
 - 只做能力检测，不看版本（`typeof agent.ctx?.tools?.restrict === 'function'`），并且处处失败
   开放：没有 API 或 `restrict` 抛错时，该 agent 保持无条件表面。没有配置键，也没有 schema 变更。
 
-支持的 pin 是 `0.3.0-rc.2`（ADR 0016 Q5）：在 0.3.x host 上由掩码按 agent 隐藏工具。在
+支持的 pin 是 `0.3.0-rc.4`（ADR 0016 Q5）：在 0.3.x host 上由掩码按 agent 隐藏工具。在
 `0.2.2-rc.5` host 上 `{ when }` 阶梯仍是门禁，host 注册表无法枚举名字，只有当作用域
-`restrict` API 存在且接受该 deny 列表时才安装掩码。0.3.0-rc.2 上的 mount 装载 18/18 个 Tower
+`restrict` API 存在且接受该 deny 列表时才安装掩码。真实的 0.3.0-rc.4 mount smoke 装载 18/18 个 Tower
 工具、3 个 skill、4 个 preset、`/tower` 与 1 个 bundle 行。
 
 ## 默认关闭的子系统
