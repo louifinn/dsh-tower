@@ -24,6 +24,7 @@ import { VerifyInput } from '../domain/contracts/tool-inputs/verify.js'
 import { jobInputDigest, jobOutcomeForVerifyResult, jobOwnerFromActor } from '../domain/jobs.js'
 import { isCancelled, cancelledError } from '../host/tool-deadline.js'
 import { prepareVerify, runVerifyChecks } from '../host/repo-code-operations.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * @param {any} ctx
@@ -42,7 +43,7 @@ export function registerVerifyTool(ctx, deps) {
     roles: ['worker', 'reviewer'],
     output: output(verifyOutputSchema),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const jobs = deps.jobs
       const actor = await actorFor(tower, exec)
       requireKnownActor(actor, 'tower_verify')
@@ -70,8 +71,8 @@ export function registerVerifyTool(ctx, deps) {
           throw new TowerToolError('not-authorized', 'tower_verify async requires a captured submitting owner (agent id and roster address)')
         }
         // Canonical substantive input only: missionId (alias id resolved),
-        // checks and an explicitly supplied timeoutMs. async, repoRoot and
-        // signal are excluded by jobInputDigest itself.
+        // checks and an explicitly supplied timeoutMs. async and signal are
+        // excluded by jobInputDigest itself.
         const digestInput = { missionId: args.missionId, checks: args.checks }
         if (args.timeoutMs !== undefined && args.timeoutMs !== null) digestInput.timeoutMs = args.timeoutMs
         return jobs.accept({

@@ -21,6 +21,7 @@ import { CompleteInput } from '../domain/contracts/tool-inputs/index.js'
 import { jobInputDigest, jobOutcomeForCompleteResult, jobOwnerFromActor } from '../domain/jobs.js'
 import { assertNotCancelled, cancelledError, isCancelled } from '../host/tool-deadline.js'
 import { prepareCompletion, discoverForCompletion, commitCompletion } from '../host/repo-code-operations.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * @param {any} ctx
@@ -40,7 +41,7 @@ export function registerCompleteTool(ctx, deps) {
     board: true,
     output: output(completeOutputSchema),
     async execute(args, exec, resolvedActor) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const jobs = deps.jobs
       // #260: `async` is optional boolean, default false. Authorization/role
       // already ran in define(); a bad value is invalid-argument before any
@@ -69,7 +70,7 @@ export function registerCompleteTool(ctx, deps) {
           throw new TowerToolError('not-authorized', 'tower_complete async requires a captured submitting owner (agent id and roster address)')
         }
         // Canonical substantive input only: the completion fields, excluding
-        // async, repoRoot and signal through jobInputDigest itself. Absent
+        // async, full and signal through jobInputDigest itself. Absent
         // optional fields are omitted so `undefined` and absence agree.
         const digestInput = { missionId }
         for (const key of ['report', 'result', 'checks', 'files', 'resolves']) {

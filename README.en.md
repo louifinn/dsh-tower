@@ -113,19 +113,21 @@ restart DSH.
 
 ## Quick start
 
+Start the session in `D:\work\repo`: since 3.0.0 the session cwd is the only repository identity and there is no `repoRoot` argument (a call carrying it is refused).
+
 ```text
 /tower on
 
-tower_init      repoRoot=D:\work\repo            # records the base (current branch by default)
-tower_plan      repoRoot=D:\work\repo missions=[{"title":"Feature A","scope":["src/a/**"],"tasks":["implement","commit"],"kind":"build"}]
-tower_spawn     repoRoot=D:\work\repo missionId=M1 role=worker
+tower_init                                      # records the base (current branch by default)
+tower_plan      missions=[{"title":"Feature A","scope":["src/a/**"],"tasks":["implement","commit"],"kind":"build"}]
+tower_spawn     missionId=M1 role=worker
 # the worker implements and commits in its worktree, calls tower_complete; its final report returns here
 # Optional: set review.mode:required first if you need mandatory independent review
-tower_spawn     repoRoot=D:\work\repo missionId=M1 role=reviewer
+tower_spawn     missionId=M1 role=reviewer
 # the reviewer inspects read-only and calls tower_review (clean+merge, or p1-Nitems/p2-Nitems)
-tower_inspect   view=preflight repoRoot=D:\work\repo missionId=M1    # review optional by default (review.mode:optional); with review.mode:required expect no-review before review and ok:true after
-tower_merge     repoRoot=D:\work\repo missionId=M1
-tower_teardown  repoRoot=D:\work\repo
+tower_inspect   view=preflight missionId=M1    # review optional by default (review.mode:optional); with review.mode:required expect no-review before review and ok:true after
+tower_merge     missionId=M1
+tower_teardown
 
 /tower off
 ```
@@ -214,7 +216,7 @@ up to 23 tools: 18 core + 5 optional. The default profile registers 18 of them; 
 The list above is the 18 core tools plus 5 component-owned optional tools (`tower_import`, `tower_test`, `tower_batch`, `tower_resource`, `tower_reload`, the last owned by the shipped-off `tower-hmr` row). `tower_mode` is the session tool: omitting `active` only reads, while passing `active` writes; set `mode.allowAgentControl:false` to disable writes. `tower_recover` is core (registered for every configuration, #122); the doctor is the read-only `tower_inspect` `view: "doctor"` view. `tower_complete` is mounted by worker/survey role sessions, `tower_review` by reviewer role sessions, and `tower_verify` (#202, #252) by the mission's owning worker and its assigned reviewer; misuse from the tower returns an actionable `not-authorized` hint naming the `tower_spawn` role entry instead of an unknown-tool error. `tower_verify` lets the owning worker or the assigned reviewer run a fixed read-only whitelist in the mission worktree (`node --test` on chosen test files, `tsc --noEmit`, one shard batch, and since #342 the `red` kind: one named test file run at the tip and in a clean temporary checkout of the mission base commit with the tip's copy of the test); each result is recorded in `testRuns` with its source (`by`, `role`, `commit`/`tip`) and returns a `runId` that the worker's own completion checks or the reviewer's checks can cite, while a receipt from a moved tip stays inadmissible. A red proof is stored as a `red-N` receipt on `mission.redProofs` only when the test really fails at the base commit and passes at the tip; `tower_complete` checks may cite it as `redProofId`, and preflight/completion warn with `red-proof-unverified` when a check merely claims red in prose and with `red-proof-inadmissible` when a cited receipt is stale or otherwise inadmissible. `tower_init({op:"adopt"})` is the former roster reconciliation, and `tower_finding({op:"report"/"list"/"update"})` and `tower_import({op:"snapshot"/"map"})` follow the same pattern (#163 Phase 4). Mission-scoped tools also accept `id` as an alias for `missionId`; snake/camel spellings such as `task_done`/`taskDone` are both accepted.
 
 <!-- tower-surface-sync:start readme-en-role-phase -->
-**Role × phase exposure (#164).** What a session sees is a step-time projection of the role contract and the host phase. A tower session with mode off advertises only `tower_mode` (846 B); mode on with no state file adds `tower_init` (3,143 B); once state exists it advertises the default host-admitted set — 15 tools, 41,430 B (the 18 mounted tools minus `tower_complete`/`tower_review`/`tower_verify`, which #163/#202 role predicates keep on worker/survey and reviewer sessions). The 23-tool / 55,419 B figure is the all-on build surface, not a session baseline. Spawned role presets are exempt from the ladder and keep their explicit allow-lists (worker 7 tower tools, reviewer 6, survey/survey-sandbox 5 each). The admitted set is resolved once per model step, so a hidden tool resolves exactly like a missing one (`UNKNOWN_TOOL`); the gate fails open and only subtracts. Per-profile byte baselines and the gate rules are in [surface budget](docs/reference/surface-budget.md), and the design record is [ADR 0009](docs/adr/0009-role-phase-exposure.md).
+**Role × phase exposure (#164).** What a session sees is a step-time projection of the role contract and the host phase. A tower session with mode off advertises only `tower_mode` (846 B); mode on with no state file adds `tower_init` (2,886 B); once state exists it advertises the default host-admitted set — 15 tools, 41,173 B (the 18 mounted tools minus `tower_complete`/`tower_review`/`tower_verify`, which #163/#202 role predicates keep on worker/survey and reviewer sessions). The 23-tool / 55,162 B figure is the all-on build surface, not a session baseline. Spawned role presets are exempt from the ladder and keep their explicit allow-lists (worker 7 tower tools, reviewer 6, survey/survey-sandbox 5 each). The admitted set is resolved once per model step, so a hidden tool resolves exactly like a missing one (`UNKNOWN_TOOL`); the gate fails open and only subtracts. Per-profile byte baselines and the gate rules are in [surface budget](docs/reference/surface-budget.md), and the design record is [ADR 0009](docs/adr/0009-role-phase-exposure.md).
 <!-- tower-surface-sync:end readme-en-role-phase -->
 
 ## Safety and guardrails

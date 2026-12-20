@@ -148,11 +148,10 @@ test('tool surface: every tool declares a structured object output schema', () =
     }
   }
 
-  // #163 Phase 1: the repository is resolved by the runtime; only tower_init is
-  // the bootstrap tool that still advertises `repoRoot`.
+  // #163/#277: the repository is resolved by the runtime from the session cwd;
+  // since 3.0.0 no tool input schema advertises `repoRoot` (removed from every tool).
   for (const definition of tools.values()) {
-    const advertised = 'repoRoot' in definition.parameters.properties
-    assert.equal(advertised, definition.name === 'tower_init', `${definition.name} advertises repoRoot only on tower_init`)
+    assert.equal('repoRoot' in definition.parameters.properties, false, `${definition.name} does not advertise repoRoot`)
   }
 })
 

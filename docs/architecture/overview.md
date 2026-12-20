@@ -222,9 +222,10 @@ through the `deps` object:
 `index.js` is the composition root: it calls `createDefaultDeps()` once and passes the object to
 `registerCoreTowerTools` (re-exported by the `host/tool-registry.js` facade from `host/tool-runtime.js`
 and `host/tool-capabilities.js`). The tool runtime adopts and validates that object (`assertPorts`)
-instead of building its own adapter set, hands every tool an `openTower(repoRoot)` factory bound to
-those ports, and
-`Tower.open(repoRoot, deps)` / `new Tower(repo, config, deps)` validates the object again before use.
+instead of building its own adapter set, hands every tool an `openTower(root)` factory bound to
+those ports (the root is resolved from the calling session cwd only; since 3.0.0 there is no
+`repoRoot` tool input), and
+`Tower.open(root, deps)` / `new Tower(repo, config, deps)` validates the object again before use.
 `app/tower.js` itself imports no adapter and no `host/` module. The one piece of lock policy the app and
 the store share (the git-mutex budget, #93) is pure and lives in `domain/lockBudget.js`;
 `adapters/store.js` re-exports it for the infrastructure callers.

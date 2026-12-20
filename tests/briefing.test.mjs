@@ -93,9 +93,11 @@ test('worker briefing: prior reviews, findings, completion report and rules are 
   assert.match(text, /decision: needs a fix before merge/)
   assert.match(text, /Findings related to this mission:/)
   assert.match(text, /- F7 \[open\] high line too long/)
-  // Rules must tell the worker which tools to use, with the concrete ids.
-  assert.ok(text.includes('tower_mission({repoRoot:"'))
-  assert.ok(text.includes('tower_complete({repoRoot:"'))
+  // Rules must tell the worker which tools to use, with the concrete ids and
+  // without the removed repoRoot argument (#277: the session cwd is the repo).
+  assert.ok(text.includes('tower_mission({id:"M1",task_done:"..."})'))
+  assert.ok(text.includes('tower_complete({missionId:"M1",report:"<full handoff>",checks:[{name,command,exitCode,evidence}]})'))
+  assert.equal(text.includes('repoRoot:'), false, 'the briefing never advises the removed repoRoot argument')
   assert.match(text, /Extra tower instructions:\nkeep the diff tiny/)
 })
 
@@ -288,7 +290,9 @@ test('reviewer briefing: completion checks and prior rounds are injected with a 
   assert.match(text, /- R3 by reviewer-m1: p1-2items \/ fix-then-merge/)
   assert.match(text, /Related findings:/)
   assert.match(text, /Read-only: do not modify files, commit, or merge\./)
-  assert.ok(text.includes('tower_review({repoRoot:"'))
+  assert.ok(text.includes('tower_review({missionId:"M1",status:"clean",merge:"merge",findings:[],checks:["..."],decision:"..."})'))
+  assert.ok(text.includes('tower_finding({type:"bug",title:"..."'))
+  assert.equal(text.includes('repoRoot:'), false, 'the reviewer briefing never advises the removed repoRoot argument')
   assert.match(text, /Extra tower instructions:\nkeep the diff tiny/)
 })
 

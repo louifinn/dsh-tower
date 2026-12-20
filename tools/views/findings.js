@@ -1,6 +1,7 @@
 // tower_finding views: report, list/read, and update findings.
 import { TowerToolError } from '../../domain/errors.js'
 import { ROLE } from '../../domain/vocabulary.js'
+import { resolvedRepoRoot } from '../../host/tool-repo.js'
 
 /**
  * Post-authorization body of `tower_finding({ op: 'report'|'list'|'update' })`.
@@ -12,7 +13,7 @@ import { ROLE } from '../../domain/vocabulary.js'
  * @param {'report'|'list'|'update'} op
  */
 export async function runFindingView(ctx, args, exec, deps, op) {
-  const tower = await deps.openTower(args.repoRoot)
+  const tower = await deps.openTower(resolvedRepoRoot(args))
   const actor = await deps.actorFor(tower, exec)
   deps.requireKnownActor(actor, 'tower_finding')
   const view = await tower.rosterView()

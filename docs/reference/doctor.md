@@ -251,7 +251,9 @@ exists) name the same Tower repository. It reports `pass` with the canonical pat
 `warn` when the session cwd is unavailable to a direct read-only embedder or Tower state is not
 loaded, without fabricating a pass; and `fail` with both current and required paths and an actionable
 remedy when the cwd is missing, a subdirectory, a linked worktree, a non-Git or broken repository, or
-when `state.repoRoot`, `state.commonDir`, or the lock's `commonDir` disagrees. The remedy names the
+when `state.repoRoot`, `state.commonDir`, or the lock's `commonDir` disagrees. The `repoRoot` named
+here is the stored state field; since 3.0.0 the explicit `repoRoot` tool-input parameter is removed
+(#277), so doctor never reads a caller repository argument. The remedy names the
 required session cwd (and `/tower off` for a stale lock binding). Doctor never rewrites state, the
 lock, or Git, and deliberately has no check for a missing authorization record: legacy repositories
 created before #275 are never nagged. The human-authorized `git init` record is optional top-level

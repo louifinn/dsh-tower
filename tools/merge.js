@@ -22,6 +22,7 @@ import { jobInputDigest, jobOwnerFromActor } from '../domain/jobs.js'
 import { precheckMergeJob } from '../app/jobs.js'
 import { cancelledError, isCancelled } from '../host/tool-deadline.js'
 import { observationSummary } from '../host/tool-observers.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * The one merge operation both paths use: the synchronous handler and the
@@ -141,7 +142,7 @@ export function registerMergeTool(ctx, deps) {
       // #285 N353.2: the cancellation error computes details.elapsedMs from
       // this start, so a git-phase cancellation records real elapsed time.
       const startedAt = Date.now()
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const jobs = deps.jobs
       // The runtime already authorized and passed the actor; resolving again
       // through the injected actorFor keeps direct embedders/tests unchanged.
@@ -170,8 +171,9 @@ export function registerMergeTool(ctx, deps) {
         }
         // Digest the canonical substantive fields, not transport aliases the
         // runtime mirrored onto the handler args: `{id}` and `{missionId}` are
-        // the same request, as are `timeout_ms` and `timeoutMs`. async, repoRoot,
-        // full and signal are excluded by jobInputDigest itself.
+        // the same request, as are `timeout_ms` and `timeoutMs`. async, full and
+        // signal are excluded by jobInputDigest itself (repository identity is
+        // never an input argument; a repoRoot key is refused before the handler).
         const digestInput = { missionId: args.missionId }
         if (args.timeoutMs !== undefined && args.timeoutMs !== null) digestInput.timeoutMs = Number(args.timeoutMs)
         if (args.record !== undefined) digestInput.record = args.record

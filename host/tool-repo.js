@@ -1,10 +1,12 @@
-// cwd-only repository identity for every repo-scoped tool (#274).
+// cwd-only repository identity for every repo-scoped tool (#274/#277).
 //
 // Tower state lives at <git-common-dir>/dsh-tower/state.json and belongs to the
 // main checkout root (the parent of a standard `.git` common dir). A tool call
 // is admitted only when the calling session's cwd is canonically that main
-// checkout root. An explicit `repoRoot` or a workspace-lock binding may only
-// CONFIRM the cwd identity; neither can select another repository.
+// checkout root. Since 3.0.0 there is no explicit `repoRoot` parameter: the
+// caller's `repoRoot` key is an undeclared input refused by the runtime, and a
+// workspace-lock binding may only CONFIRM the cwd identity, never select
+// another repository.
 //
 // A spawned worker/reviewer is the one deliberate exception: its cwd is a
 // mission worktree (or sandbox) whose Git common dir must equal the parent
@@ -31,32 +33,25 @@ import {
 
 export { __testResetRepoIdentity, rememberChildRepo }
 
-const REPO_ROOT = 'repoRoot'
+/**
+ * Private key under which the runtime hands the already-resolved repository
+ * root to the tool handler. A Symbol can never arrive through the JSON tool
+ * arguments, so this is not a caller-supplied `repoRoot` field: #277 removed
+ * that parameter from every schema and `host/tool-runtime.js` refuses it as an
+ * undeclared key before resolution.
+ */
+export const RESOLVED_REPO_ROOT = Symbol('tower.resolvedRepoRoot')
 
 /**
- * The explicit field, normalized. It is retained for confirmation and
- * compatibility only; #277 removes it from the schemas.
+ * The repository root the runtime resolved for this call. Handlers read this
+ * private slot instead of any caller argument; direct view callers (tests) may
+ * pass an object carrying the same symbol.
  * @param {any} args
- * @returns {string | null}
+ * @returns {string | undefined}
  */
-export function explicitRepoRoot(args) {
-  const value = args?.[REPO_ROOT]
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
-}
-
-/**
- * The root named by a workspace-lock binding, for diagnostics and cancellation
- * records. Identity checks compare the binding's commonDir, never trust this
- * derived root as a repository selector.
- * @param {any} agent
- * @returns {string | null}
- */
-export function boundRepoRoot(agent) {
-  const key = agentKey(agent)
-  const commonDir = key ? modeState.get(key)?.lock?.commonDir : null
-  if (typeof commonDir !== 'string' || commonDir.trim().length === 0) return null
-  const root = path.resolve(path.dirname(path.resolve(commonDir)))
-  return root === path.parse(root).root ? null : root
+export function resolvedRepoRoot(args) {
+  const value = args?.[RESOLVED_REPO_ROOT]
+  return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
 function repoInvalid(message, nextAction, details) {
@@ -64,10 +59,6 @@ function repoInvalid(message, nextAction, details) {
     ...(nextAction ? { nextAction } : {}),
     ...(details ? { details } : {}),
   })
-}
-
-function invalidArgument(message, details) {
-  return new TowerToolError('invalid-argument', message, details ? { details } : {})
 }
 
 function agentIdOf(exec) {
@@ -143,33 +134,10 @@ async function assertBoundLock(name, agentId, identity) {
   }
 }
 
-async function assertExplicitConfirm(name, explicit, identity, allowedRoots, init = false) {
-  if (explicit === null) return
-  if (!path.isAbsolute(explicit)) {
-    const message = `${name} refused: explicit repoRoot must be an absolute path, got ${explicit}; the session cwd is ${identity.cwd}`
-    throw init ? invalidArgument(message) : repoInvalid(message, `pass the absolute Tower repository root ${allowedRoots[0]} or omit repoRoot`)
-  }
-  const canonical = await canonicalRepoPath(explicit)
-  const matches = allowedRoots.some((root) => sameRepoPath(canonical, root))
-  if (matches) return
-  const primary = allowedRoots[0]
-  if (init) {
-    throw invalidArgument(
-      `${name} refused: repoRoot ${canonical} does not match this session's working directory ${identity.cwd}; tower_init initializes only the session cwd and an explicit repoRoot may only confirm that same canonical directory`,
-      { repoRoot: canonical, cwd: identity.cwd },
-    )
-  }
-  throw repoInvalid(
-    `${name} refused: this session is in ${identity.root} (cwd ${identity.cwd}) but explicit repoRoot points to ${canonical}; explicit repoRoot can only confirm the cwd repository and never select another one — use a session whose cwd is the Tower repository root ${primary}`,
-    `start a session whose cwd is ${primary} (or remove repoRoot so the session cwd is used)`,
-    { cwdRepo: identity.root, cwdCommonDir: identity.commonDir, explicitRepoRoot: canonical, requiredRoot: primary },
-  )
-}
-
 function nonGitError(name, identity) {
   return repoInvalid(
-    `${name} refused: this session's working directory ${identity.cwd} is not a Git repository, so it cannot be the Tower repository root; run tower_init here to initialize this directory (tower_init({repoRoot:${JSON.stringify(identity.cwd)}})) and make an initial commit before using repo-scoped Tower tools`,
-    `run tower_init in ${identity.cwd} to initialize this directory, then make an initial commit`,
+    `${name} refused: this session's working directory ${identity.cwd} is not a Git repository, so it cannot be the Tower repository root; start the session at ${identity.cwd} and run tower_init there to initialize this directory, then make an initial commit before using repo-scoped Tower tools`,
+    `start the session at ${identity.cwd}, run tower_init there to initialize this directory, then make an initial commit`,
     { cwd: identity.cwd },
   )
 }
@@ -304,7 +272,7 @@ async function childIdentityFor(name, identity, exec, stateInfo) {
   return null
 }
 
-async function resolveInitTarget(args, exec, explicit, options = {}) {
+async function resolveInitTarget(args, exec, options = {}) {
   const rawCwd = agentCwd(exec?.agent)
   const cwd = await existingCanonicalDirectory(rawCwd)
   if (cwd === null) {
@@ -314,18 +282,6 @@ async function resolveInitTarget(args, exec, explicit, options = {}) {
       'start a session in an existing directory and run tower_init there',
       { cwd: shown },
     )
-  }
-  if (explicit !== null) {
-    if (!path.isAbsolute(explicit)) {
-      throw invalidArgument(`tower_init refused: repoRoot must be absolute, got ${explicit}; the session cwd is ${cwd}`)
-    }
-    const explicitCanonical = await canonicalRepoPath(explicit)
-    if (!sameRepoPath(explicitCanonical, cwd)) {
-      throw invalidArgument(
-        `tower_init refused: repoRoot ${explicitCanonical} does not match this session's working directory ${cwd}; tower_init initializes only the session cwd and an explicit repoRoot may only confirm that same canonical directory`,
-        { repoRoot: explicitCanonical, cwd },
-      )
-    }
   }
   const identity = await inspectRepository(cwd, { ...options, probeUnborn: true })
   if (identity.kind === 'invalid-cwd') throw invalidCwdError('tower_init', identity)
@@ -358,21 +314,24 @@ async function resolveInitTarget(args, exec, explicit, options = {}) {
 }
 
 /**
- * Resolve the repository for one tool call from the session cwd only.
- * Returns null for `tower_reload` without an explicit confirmation, preserving
- * its documented no-repository escape hatch.
+ * Resolve the repository for one tool call from the session cwd only (#274/#277).
+ * The caller's arguments never select a repository: the explicit `repoRoot`
+ * parameter was removed in 3.0.0 and an undeclared `repoRoot` key is refused by
+ * the runtime before this function runs. Returns null for `tower_reload`,
+ * preserving its documented no-repository escape hatch.
  * @param {string} name
  * @param {any} args
  * @param {any} exec
  * @returns {Promise<string | null>}
  */
 export async function resolveToolRepoRoot(name, args, exec, options = {}) {
-  const explicit = explicitRepoRoot(args)
   if (name === 'tower_init') {
-    const target = await resolveInitTarget(args, exec, explicit, options)
+    const target = await resolveInitTarget(args, exec, options)
     return target.repoRoot
   }
-  if (name === 'tower_reload' && explicit === null) return null
+  // tower_reload is the one repository-optional tool: it never resolves or
+  // requires a repository, so it keeps working to repair a broken profile.
+  if (name === 'tower_reload') return null
 
   const rawCwd = agentCwd(exec?.agent)
   const agentId = agentIdOf(exec)
@@ -400,18 +359,12 @@ export async function resolveToolRepoRoot(name, args, exec, options = {}) {
   const stateInfo = await readStateIdentityFile(identity.commonDir)
   const child = await childIdentityFor(name, identity, exec, stateInfo)
   if (child) {
-    if (explicit !== null) {
-      await assertExplicitConfirm(name, explicit, identity, [child.mainRoot, identity.root])
-    }
     await assertBoundLock(name, agentId, identity)
     return child.mainRoot
   }
 
   if (!identity.atRoot) throw subdirError(name, identity)
   if (identity.linkedWorktree) throw linkedWorktreeError(name, identity)
-  if (explicit !== null) {
-    await assertExplicitConfirm(name, explicit, identity, [identity.root])
-  }
   const mismatch = stateMismatch(name, identity, stateInfo)
   await mismatch.check()
   await assertBoundLock(name, agentId, identity)

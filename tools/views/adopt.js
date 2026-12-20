@@ -6,6 +6,7 @@ import { PARENT_STATUS_OK, ROSTER_STATE } from '../../domain/vocabulary.js'
 import { clearStale, setRosterState } from '../../domain/collab/roster.js'
 import { validateState } from '../../domain/state.js'
 import { observationSummary, observeActivity } from '../../host/tool-observers.js'
+import { resolvedRepoRoot } from '../../host/tool-repo.js'
 
 /**
  * #286: the explicit operator confirmation the unreadable-catalog retirement
@@ -237,7 +238,7 @@ async function missionResidues(tower) {
  * @param {{ openTower: any, actorFor: any, requireTowerActor: any, observeDeadlineMs?: number }} deps
  */
 export async function runAdoptView(ctx, args, exec, deps) {
-  const tower = await deps.openTower(args.repoRoot)
+  const tower = await deps.openTower(resolvedRepoRoot(args))
   const actor = await deps.actorFor(tower, exec)
   deps.requireTowerActor(actor, 'adopt the roster')
   const subagents = ctx.get('subagents')

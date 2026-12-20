@@ -1,7 +1,7 @@
-// #163 Phase 1: one repository resolution for every tool call
-// (session binding -> working directory -> explicit field), and the tool
-// profile registry that the worker/reviewer presets and the surface gate share.
-import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
+// #163 Phase 1 + #274/#277: one repository resolution for every tool call from
+// the session cwd only (the explicit `repoRoot` parameter was removed in 3.0.0),
+// and the tool profile registry that the worker/reviewer presets and the
+// surface gate share.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -131,17 +131,19 @@ test('tool repo resolution: subdirectories and linked worktrees are refused for 
   }
 })
 
-test('tool repo resolution: explicit repoRoot cannot replace a missing or different session cwd', async () => {
+test('tool repo resolution: repoRoot is never a selector; only the session cwd resolves (#277)', async () => {
   const { root, repo } = makeRepo()
   const other = makeRepo('dsh-tower-explicit-other-')
   try {
+    // A repoRoot argument cannot supply a missing session cwd.
     await assert.rejects(
       () => resolveToolRepoRoot('tower_inspect', { repoRoot: repo }, { agent: { id: 'agent-x' } }),
       (error) => error.code === 'repo-invalid' && /no session working directory|session cwd|working directory/i.test(error.message),
     )
-    await assert.rejects(
-      () => resolveToolRepoRoot('tower_inspect', { repoRoot: other.repo }, { agent: { id: 'agent-x', session: { header: { cwd: repo } } } }),
-      (error) => error.code === 'repo-invalid' && /repoRoot|repository root/i.test(error.message),
+    // A repoRoot argument naming another repository is not read at all: the cwd wins.
+    assert.equal(
+      fs.realpathSync.native(await resolveToolRepoRoot('tower_inspect', { repoRoot: other.repo }, { agent: { id: 'agent-x', session: { header: { cwd: repo } } } })),
+      fs.realpathSync.native(repo),
     )
     assert.equal(
       fs.realpathSync.native(await resolveToolRepoRoot('tower_inspect', { repoRoot: repo }, { agent: { id: 'agent-x', session: { header: { cwd: repo } } } })),
@@ -153,16 +155,17 @@ test('tool repo resolution: explicit repoRoot cannot replace a missing or differ
   }
 })
 
-test('tool repo resolution: a call without repoRoot uses the session working directory end to end', async () => {
+test('tool repo resolution: tower_init without repoRoot uses the session working directory end to end', async () => {
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
-  withRepoRootCwd(tools)
   const exec = { agent: { id: 'agent-e2e', session: { header: { cwd: repo } } } }
   try {
-    await tools.get('tower_init').execute({ repoRoot: repo }, exec)
+    const init = await tools.get('tower_init').execute({}, exec)
+    assert.equal(init.created, true)
+    assert.equal(fs.realpathSync(init.repoRoot), fs.realpathSync(repo))
     await tools.get('tower_plan').execute({ missions: [{ title: 'cwd mission', scope: ['src/**'] }] }, exec)
-    const status = await tools.get('tower_inspect').execute({ view: 'status',}, exec)
+    const status = await tools.get('tower_inspect').execute({ view: 'status' }, exec)
     assert.equal(fs.realpathSync(status.repoRoot), fs.realpathSync(repo))
     assert.equal(status.missions.length, 1)
   } finally {

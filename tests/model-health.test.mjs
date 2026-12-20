@@ -30,6 +30,7 @@ import { readModelHealth, MODEL_HEALTH_REASONS } from '../host/model-health.js'
 import { STALLED_WINDOW_MS } from '../host/tool-progress.js'
 import { Tower } from '../host/tower.js'
 import { runRosterView } from '../tools/views/roster.js'
+import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
 
 const MINUTE = 60_000
 /** A dummy opaque session handle: health never reads anything from it. */
@@ -463,7 +464,7 @@ test('#365 retrying stays distinguishable before and after the 20-minute worktre
   const live = new Map([['agent-live', { id: 'agent-live', session: SESSION, status: 'running' }]])
   const view = async (projectionState, agentsById = live) => {
     const host = rosterCtx({ catalog, agentsById, projectionState })
-    const result = await runRosterView(host.ctx, { repoRoot: repo }, {}, { openTower: async () => tower })
+    const result = await runRosterView(host.ctx, { [RESOLVED_REPO_ROOT]: repo }, {}, { openTower: async () => tower })
     return { row: result.roster[0], host, result }
   }
 
@@ -508,7 +509,7 @@ test('#365 retrying stays distinguishable before and after the 20-minute worktre
       return undefined
     },
   }
-  const noService = await runRosterView(missingService.ctx, { repoRoot: repo }, {}, { openTower: async () => tower })
+  const noService = await runRosterView(missingService.ctx, { [RESOLVED_REPO_ROOT]: repo }, {}, { openTower: async () => tower })
   assert.equal(noService.roster[0].health, 'unknown')
   assert.equal(noService.roster[0].healthReason, 'agents-unavailable')
   assert.equal(noService.roster[0].stalled, false)
@@ -565,7 +566,7 @@ test('#365 roster health is bounded to selected rows and the single-agent and co
 
   // Full table: every selected row is probed exactly once.
   const full = rosterCtx({ catalog, agentsById, projectionState: RETRY_PROJECTION })
-  const table = await runRosterView(full.ctx, { repoRoot: repo }, {}, { openTower: async () => tower })
+  const table = await runRosterView(full.ctx, { [RESOLVED_REPO_ROOT]: repo }, {}, { openTower: async () => tower })
   assert.equal(table.roster.length, 2)
   for (const row of table.roster) {
     assert.equal(row.health, 'retrying')
@@ -579,7 +580,7 @@ test('#365 roster health is bounded to selected rows and the single-agent and co
   // tail narrowing happens before the probe: only the newest selected row is
   // read from the Host, never the whole catalog's agents.
   const tailed = rosterCtx({ catalog, agentsById, projectionState: RETRY_PROJECTION })
-  const tailView = await runRosterView(tailed.ctx, { repoRoot: repo, tail: 1 }, {}, { openTower: async () => tower })
+  const tailView = await runRosterView(tailed.ctx, { [RESOLVED_REPO_ROOT]: repo, tail: 1 }, {}, { openTower: async () => tower })
   assert.equal(tailView.roster.length, 1)
   assert.equal(tailView.roster[0].name, 'worker-m2')
   assert.equal(tailView.roster[0].health, 'retrying')
@@ -591,7 +592,7 @@ test('#365 roster health is bounded to selected rows and the single-agent and co
   const single = rosterCtx({ catalog, agentsById, projectionState: RETRY_PROJECTION })
   const one = await runRosterView(
     single.ctx,
-    { repoRoot: repo, agent: 'worker-m1', tail: 3 },
+    { [RESOLVED_REPO_ROOT]: repo, agent: 'worker-m1', tail: 3 },
     {},
     { openTower: async () => tower },
   )
@@ -609,7 +610,7 @@ test('#365 roster health is bounded to selected rows and the single-agent and co
   const compact = rosterCtx({ catalog, agentsById, projectionState: RETRY_PROJECTION })
   const compactView = await runRosterView(
     compact.ctx,
-    { repoRoot: repo, agent: 'worker-m1', tail: 3, compact: true },
+    { [RESOLVED_REPO_ROOT]: repo, agent: 'worker-m1', tail: 3, compact: true },
     {},
     { openTower: async () => tower },
   )

@@ -81,9 +81,9 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
   cwd 规范化后正好是 Tower 仓库根目录（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）时
   才可使用。子目录、作为主会话使用的 linked worktree、外来仓库、损坏的 `.git`，以及与 cwd 不一致的
   状态/workspace 锁绑定都会以 `repo-invalid` 拒绝，并列出当前路径与所需根目录的规范化路径；非 Git
-  cwd 会得到点名 `tower_init` 的可执行拒绝。显式 `repoRoot` 与 workspace 锁绑定只能确认 cwd 所在
-  仓库，绝不能选择另一个仓库。**迁移方式：** 结束旧会话，在主 checkout 根目录（不是 mission
-  worktree 或子目录）启动新会话，并移除指向其他路径的 `repoRoot` 参数。若目录还不是 Git 仓库，
+  cwd 会得到点名 `tower_init` 的可执行拒绝。workspace 锁绑定只能确认 cwd 所在仓库，绝不能选择
+  另一个仓库；显式 `repoRoot` 参数由 #277 完全移除（见下下条）。**迁移方式：** 结束旧会话，在主 checkout 根目录（不是 mission
+  worktree 或子目录）启动新会话，并移除所有 `repoRoot` 参数（即使等于 cwd 也不再接受）。若目录还不是 Git 仓库，
   仍可进入 Tower 模式并收到在该目录运行 `tower_init` 的提示；该确切 cwd 的初始化现在还额外要求
   通过 `userQuestions` 获得明确的人类批准（#275，见下一条）。损坏的 `.git` 会被
   拒绝且绝不会在其上初始化；已存在但尚无提交的 Git 根目录必须先自行创建初始提交（不弹提示，也不
@@ -92,6 +92,20 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
   状态 schema 仍为 **v5**（roster 字段为可选增量，旧行继续有效），不新增用户可见配置键或工具。
   `tower_reload` 保留无仓库逃生通道。Doctor 新增只读的 `workspace-identity` 检查行（pass/warn/fail
   并附带修复动作），核对会话 cwd、状态 `repoRoot`/`commonDir` 以及生效中的 workspace 锁绑定。见
+  [ADR 0028](../../adr/0028-cwd-only-workspace-identity.md)。
+- **3.0.0（未发布）—— 破坏性变更：移除显式 `repoRoot` 参数（#277，ADR 0028）**：
+  Tower 工具不再接受、广告、文档化或读取 `repoRoot`。`tower_init` 不再要求或接受仓库参数，只初始化
+  会话 cwd；所有仓库级工具都只从该 cwd 加 #274 的相等性校验派生仓库，workspace 锁绑定仍只是相等性
+  确认。向任意工具（`tower_init`、`tower_reload`、`tower_mode` 及所有其他已注册工具）传入 `repoRoot`
+  都会经现有未声明键路径以 `invalid-argument` 与点名该移除及 cwd-only 替代方式的 3.0.0 迁移消息拒绝；
+  即使值等于 cwd 或为 `undefined` 也一样，且拒绝发生在授权、任何人类询问以及任何状态/活动/看板/锁
+  写入之前（不会在传入路径创建任何文件）。不存在替代的仓库选择参数。生成工具参考与 `InitInput` 都不再
+  包含该字段；`repoRoot` 只保留为已存储的 `state.repoRoot` 身份字段（状态 schema 仍为 **v5**）和
+  `tower/*` 事件 payload 字段。**迁移方式（包括 headless 与嵌入式调用方）：** 从工作目录就是仓库根
+  目录的会话/进程运行每个工具并省略 `repoRoot`。嵌入式宿主必须提供调用 agent 的会话 cwd（或
+  `agent.cwd`），不能再指定另一个仓库。切换仓库需要在另一个主 checkout 根目录启动新会话（或先运行
+  `/tower off`），而不是传 `repoRoot`。新目录请在该目录启动会话并运行 `tower_init`；启用
+  `init.autoGitInit` 时 Host 会按 #275（见下一条）询问人类批准。见
   [ADR 0028](../../adr/0028-cwd-only-workspace-identity.md)。
 - **3.0.0（未发布）—— 破坏性变更：`autoGitInit` 必须获得明确的人类授权（#275，ADR 0029）**：
   `tower_init` 只能初始化规范的会话 cwd，且只有在 Host 通过 DSH `userQuestions` 服务收集到人类的

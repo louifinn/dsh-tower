@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { buildFixture, fixtureDefinition, removeFixture, SLOW_DISK_DELAY_MS } from '../scripts/bench/fixtures.mjs'
-import { resetBenchTiming, callRegisteredTool, createBenchHarness, createSubagentsCatalog } from '../scripts/bench/harness.mjs'
+import { resetBenchTiming, callRegisteredTool, createBenchHarness, createSubagentsCatalog, towerExecFor } from '../scripts/bench/harness.mjs'
 import { createDefaultDeps } from '../adapters/default.js'
 
 /** @type {Awaited<ReturnType<typeof buildFixture>>} */
@@ -61,7 +61,7 @@ function trackingStore(base) {
 }
 
 function call(tool, args = {}) {
-  return callRegisteredTool(harness.tools, tool, { repoRoot: fixture.repo, ...args })
+  return callRegisteredTool(harness.tools, tool, args, towerExecFor(fixture.repo))
 }
 
 function snapshotTree(dir) {

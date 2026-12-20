@@ -1,9 +1,10 @@
 // tower_plan / tower_mission / tower_status / tower_complete / tower_review /
 // tower_preflight input contracts. Pure TypeBox only; no I/O.
 //
-// #163: no schema advertises `repoRoot`; the runtime resolves the calling
-// session's repository. Alias fields stay accepted through the tool
-// definitions' `aliases` maps but are no longer advertised.
+// #163/#277: no schema advertises or accepts `repoRoot`; the runtime resolves
+// the calling session's cwd and refuses an undeclared `repoRoot` key since
+// 3.0.0. Alias fields stay accepted through the tool definitions' `aliases`
+// maps but are no longer advertised.
 import {
   MERGE_VERDICTS,
   MISSION_KINDS,

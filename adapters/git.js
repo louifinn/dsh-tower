@@ -521,10 +521,10 @@ export async function diffChanges(cwd, range, options) {
  */
 export async function resolveRepo(repoRoot, options = {}) {
   if (typeof repoRoot !== 'string' || repoRoot.trim().length === 0) {
-    throw new TowerToolError('repo-invalid', 'repoRoot is required')
+    throw new TowerToolError('repo-invalid', 'a repository root is required')
   }
   if (!path.isAbsolute(repoRoot)) {
-    throw new TowerToolError('repo-invalid', `repoRoot must be an absolute path: ${repoRoot}`)
+    throw new TowerToolError('repo-invalid', `the repository root must be an absolute path: ${repoRoot}`)
   }
   const frame = callContext()
   const memo = frame?.repoResolutions instanceof Map ? frame.repoResolutions : null

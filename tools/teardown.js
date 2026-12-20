@@ -16,6 +16,7 @@ import { TeardownInput } from '../domain/contracts/tool-inputs/index.js'
 import { withFull } from '../domain/contracts/tool-inputs/missions.js'
 import { teardownSummary } from '../domain/summary.js'
 import { observationSummary } from '../host/tool-observers.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * @param {any} ctx
@@ -34,7 +35,7 @@ export function registerTeardownTool(ctx, deps) {
     readOnly: (args) => args.dry_run === true,
     output: output(SCHEMAS.teardown),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'tear down worktrees')
       // #239: teardown only acts on (or reasons about) missions that still own

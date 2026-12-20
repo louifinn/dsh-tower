@@ -11,6 +11,7 @@ import { PARENT_STATUS_OK, ROSTER_ACTIVITY } from '../../domain/vocabulary.js'
 import { observationSummary, observeActivity } from '../../host/tool-observers.js'
 import { readModelHealth } from '../../host/model-health.js'
 import { STALLED_WINDOW_MS, formatProgressAge, progressNumbersText } from '../../host/tool-progress.js'
+import { resolvedRepoRoot } from '../../host/tool-repo.js'
 
 /** The activity tail is read bounded so one agent view never walks the log. */
 export const ROSTER_ACTIVITY_TAIL = 200
@@ -62,7 +63,7 @@ function stallFields(entry, now) {
  * @param {{ define: import('../../types/index.js').DefineTool, openTower: any, observeActivity?: any }} deps
  */
 export async function runRosterView(ctx, args, exec, deps) {
-  const tower = await deps.openTower(args.repoRoot)
+  const tower = await deps.openTower(resolvedRepoRoot(args))
   const view = await tower.rosterView()
   const agentRequested = typeof args.agent === 'string' && args.agent.length > 0
   // #211: `agent`/`tail` narrow the roster before the catalog is queried, so

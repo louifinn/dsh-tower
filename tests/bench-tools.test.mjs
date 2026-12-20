@@ -963,7 +963,7 @@ test('fixtures: the small fixture builds a deterministic local repository matchi
     // The real handler can load and project the patched state.
     harness = createBenchHarness(benchDeps(), { timing: false })
     resetBenchTiming()
-    const status = await harness.tools.get('tower_inspect').execute({ repoRoot: fixture.repo, view: 'status' }, { agent: { id: 'tower-bench', session: { header: { cwd: fixture.repo } } } })
+    const status = await harness.tools.get('tower_inspect').execute({ view: 'status' }, { agent: { id: 'tower-bench', session: { header: { cwd: fixture.repo } } } })
     assert.equal(status.stateError, undefined)
     assert.equal(status.missions.length, shape.missions)
     assert.equal(status.counts.active, shape.activeWorktrees)

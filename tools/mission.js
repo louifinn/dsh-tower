@@ -5,6 +5,7 @@ import { TowerToolError } from '../domain/errors.js'
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { MissionInput } from '../domain/contracts/tool-inputs/index.js'
 import { changedTokens, fullMission, missionBatchSummary, missionUpdateSummary } from '../domain/summary.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * #268: `task_start`/`task_stop` touch the task list, but the shared change
@@ -38,7 +39,7 @@ export function registerMissionTool(ctx, deps) {
     board: true,
     output: output(SCHEMAS.mission),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       requireKnownActor(actor, 'tower_mission')
       // #290: the default reply is the compact summary; `full:true` opts into
@@ -52,7 +53,7 @@ export function registerMissionTool(ctx, deps) {
         if (args.request !== undefined && args.resolveWiden !== undefined) {
           throw new TowerToolError('invalid-argument', 'tower_mission accepts request or resolveWiden, not both')
         }
-        const allowed = new Set(['repoRoot', 'id', 'missionId', 'actor', 'request', 'resolveWiden', 'full'])
+        const allowed = new Set(['id', 'missionId', 'actor', 'request', 'resolveWiden', 'full'])
         const companions = Object.keys(args).filter((key) => !allowed.has(key) && args[key] !== undefined)
         if (companions.length > 0) {
           throw new TowerToolError(

@@ -22,7 +22,7 @@ plain `Error` without a structured code is reported as `tool-internal`.
 <!-- generated:error-table:start -->
 | Code | Meaning | Retryable | Next action | Typical trigger |
 |---|---|---|---|---|
-| `invalid-argument` | A tool argument is missing, malformed, or not allowed. | no | — | `missionId`/`id` omitted; unknown status; empty report; bad scope glob; `timeoutMs < 1000`; `status: "all"` on an update. |
+| `invalid-argument` | A tool argument is missing, malformed, or not allowed. | no | — | `missionId`/`id` omitted; unknown status; empty report; bad scope glob; `timeoutMs < 1000`; `status: "all"` on an update; an undeclared top-level input key, including the removed `repoRoot` (#230/#277). |
 | `repo-invalid` | The session working directory is not the canonical Tower repository root, or a spawned child does not resolve to its parent repository common dir. | no | start the session whose cwd is the Tower repository root (or run tower_init in that exact cwd); a spawned child must stay inside the parent repository common dir | a repo-scoped tool called from a subdirectory, linked worktree, non-Git directory, broken repository, foreign repository/state, mismatched workspace lock, or child checkout outside the parent common dir |
 | `not-initialized` | Tower is not initialized for this repository; run tower_init. | no | run tower_init for this repository | a read tool before `tower_init` |
 | `mission-not-found` | No mission with that id exists. | no | list missions with tower_inspect (view: status) | a stale or mistyped `M9` |

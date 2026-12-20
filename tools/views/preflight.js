@@ -2,6 +2,7 @@
 import { CHECK_RESOLUTION, UNVERIFIED_CHECK_WARNING, checkResolutions, resolutionPlan } from '../../domain/gate.js'
 import { PreflightInput } from '../../domain/contracts/tool-inputs/index.js'
 import { RED_PROOF_WARNING } from '../../domain/evidence-red.js'
+import { resolvedRepoRoot } from '../../host/tool-repo.js'
 
 /**
  * #301: the Host kills a tool call at 120000ms (the 60000ms state-lock budget
@@ -308,7 +309,7 @@ export async function runPreflightView(ctx, args, exec, deps) {
   const activityOutcome = await racePhase(
     clock,
     async () => {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       openedTower = tower
       // #339: a preflight judges one mission. Read only the parent catalogs of
       // that mission's live roster rows (none when no row is live) instead of
@@ -358,7 +359,7 @@ export async function runPreflightView(ctx, args, exec, deps) {
   // unproven instead of silently disappearing.
   const observation = observedValue ?? { activity: {}, parentStatus: {} }
   if (!tower) {
-    const opened = await racePhase(workClock, () => deps.openTower(args.repoRoot))
+    const opened = await racePhase(workClock, () => deps.openTower(resolvedRepoRoot(args)))
     if (!opened.timedOut) tower = opened.value
   }
 

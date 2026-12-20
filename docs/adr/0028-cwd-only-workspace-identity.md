@@ -1,8 +1,8 @@
 # 0028 — Strict cwd-only Tower workspace identity
 
-- Date: 2026-12-20
+- Date: 2026-12-20 (amended 2026-12-21 by #277: explicit `repoRoot` removed)
 - Status: Accepted
-- Deciders: Tower owner (3.0.0 baseline, #274)
+- Deciders: Tower owner (3.0.0 baseline, #274 and #277)
 
 ## Context
 
@@ -15,8 +15,8 @@ subdirectory, a linked worktree, or a non-Git directory could therefore control 
 belong to its cwd, while spawned children inherited a cwd that resolved elsewhere (#235).
 
 The 3.0.0 program deliberately narrows the supported surface. #274 is the breaking baseline for
-workspace identity; #275 adds the explicit human authorization dialog for `autoGitInit`; #277 later
-removes the explicit `repoRoot` parameter from the schemas.
+workspace identity; #275 adds the explicit human authorization dialog for `autoGitInit`; #277
+completes the baseline by removing the explicit `repoRoot` parameter from the tool contract.
 
 ## Decision
 
@@ -30,15 +30,21 @@ removes the explicit `repoRoot` parameter from the schemas.
    subdirectory, a linked worktree used as the main session, a foreign repository, a broken or
    invalid `.git`, and any state/lock mismatch are refused with `repo-invalid` naming the current
    and required canonical paths. The error code is reused; no new identity error code is added.
-3. An explicit `repoRoot` and a workspace-lock binding may only confirm the cwd repository. They
-   never select another repository. A lock whose common dir disagrees with the cwd/state is
-   `repo-invalid`, never `workspace-busy`. `tower_reload` keeps its documented no-repository escape
-   hatch, and `tower_mode` entering a plain non-Git cwd remains allowed with a notice to run
+3. A workspace-lock binding may only confirm the cwd repository. It never selects another
+   repository. A lock whose common dir disagrees with the cwd/state is `repo-invalid`, never
+   `workspace-busy`. The explicit `repoRoot` parameter is removed from every tool (#277): no tool
+   input schema advertises it, no runtime code reads it from caller arguments, and a call carrying
+   `repoRoot` is refused through the existing undeclared-key path with `invalid-argument` and a
+   3.0.0 migration message naming the removal and the cwd-only replacement. This holds even when
+   the value equals cwd or is `undefined`; there is no alternative repository-selection parameter.
+   `tower_reload` keeps its documented no-repository escape hatch (it takes no repository argument
+   at all), and `tower_mode` entering a plain non-Git cwd remains allowed with a notice to run
    `tower_init` there; repo-scoped tools remain exposed in that cwd and return actionable
    `repo-invalid` refusals naming `tower_init`.
-4. `tower_init` initializes only the session cwd. An explicit `repoRoot` is accepted only when
-   canonically identical to the cwd, otherwise `invalid-argument` naming both paths. The existing
-   `autoGitInit` path remains for now but is scoped strictly to that cwd; #275 replaces its
+4. `tower_init` initializes only the session cwd and takes no repository argument. A call carrying
+   `repoRoot` is refused before repository resolution with the same undeclared-key migration
+   refusal: it never prompts, never runs `git init` and never creates state at a supplied path.
+   The existing `autoGitInit` path remains scoped strictly to that cwd; #275 replaced its
    authorization with a host `userQuestions` approval. A broken `.git` is refused and never handed
    to `git init`; an existing Git repository with an unborn HEAD is refused with “make an initial
    commit first”, without a prompt or automatic commit. State is never created for another path.
@@ -61,7 +67,11 @@ removes the explicit `repoRoot` parameter from the schemas.
 
 - Tower is usable only from a session started at the canonical root of the repository that owns
   the state. Migrating means starting the session at that main checkout (not a subdirectory or a
-  linked worktree) and removing any explicit `repoRoot` that names a different path.
+  linked worktree) and removing every explicit `repoRoot` argument: since 3.0.0 the parameter is
+  refused with a migration message even when it equals cwd. Headless and embedded callers must run
+  with the calling agent's session cwd (or `agent.cwd`) at the repository root; they cannot name
+  another repository. Generated tool references, `InitInput`, the published `DefineTool` type and
+  the EN/ZH tools, quickstart and upgrade guides record the removal.
 - Non-Git directories remain diagnosable: mode entry carries the `tower_init` notice and every
   repo-scoped tool stays exposed so the model receives an actionable `repo-invalid` refusal rather
   than `unknown-tool`. `phaseOfFacts` is unchanged.
@@ -69,12 +79,17 @@ removes the explicit `repoRoot` parameter from the schemas.
   Switching a session to another repository requires `/tower off` and a new session at the new root.
 - A child session that drifts outside its parent repository common dir is refused before any tool
   executes; the legitimate mission-worktree configuration works without extra arguments.
-- State remains schema v5 with an additive optional roster field; legacy rows stay valid. The
-  tool/config surface counts are unchanged. `repoRoot` remains accepted for confirmation until
-  #277 removes it.
-- Tests must supply a session cwd; old fixtures that relied on explicit-only resolution were
-  updated. The matrix covers canonical symlink/case variants, broken `.git`, unborn HEAD, foreign
-  state/locks, child mismatch, doctor states and no-write refusals.
+- State remains schema v5 with an additive optional roster field; legacy rows stay valid.
+  `repoRoot` survives only as the stored `state.repoRoot` identity field and as the `tower/*` event
+  payload field, never as a tool input. The tool/config surface counts are unchanged; removing the
+  `InitInput.repoRoot` field and wording contracts the advertised surface as recorded in the dated
+  budget decisions under ADR 0004. The removal is pinned by `tests/repo-root-removal.test.mjs`
+  (schema absence, runtime source guard, every-tool refusal with zero side effects, cwd-only init
+  and the #275 approval path) and the `tests/repo-root-removal-red.test.mjs` red proof.
+- Tests supply a session cwd and never pass `repoRoot` to the real contract; the legacy
+  `withRepoRootCwd` fixture helper only translates old test arguments into that cwd. The matrix
+  covers canonical symlink/case variants, broken `.git`, unborn HEAD, foreign state/locks, child
+  mismatch, doctor states, no-write refusals and the removed `repoRoot` key.
 
 ## Rejected alternatives
 

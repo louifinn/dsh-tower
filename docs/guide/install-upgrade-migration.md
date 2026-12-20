@@ -85,11 +85,12 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
   owns `<git-common-dir>/dsh-tower/state.json`. A subdirectory, a linked worktree used as the main
   session, a foreign repository, a broken `.git`, or a state/workspace-lock binding that disagrees
   with the cwd is refused with `repo-invalid` naming the current and required canonical paths; a
-  non-Git cwd gets actionable refusals naming `tower_init`. The explicit `repoRoot` field and a
-  workspace-lock binding may only confirm the cwd repository, never select another one.
+  non-Git cwd gets actionable refusals naming `tower_init`. A workspace-lock binding may only
+  confirm the cwd repository, never select another one; the explicit `repoRoot` parameter is
+  removed entirely by #277 (next-but-one note).
   **How to move:** stop the old session and start a new one whose cwd is the main checkout root
-  (not a mission worktree or a subdirectory); remove any `repoRoot` argument that points at a
-  different path. If the directory is not yet a Git repository, Tower mode may still be entered with
+  (not a mission worktree or a subdirectory); remove every `repoRoot` argument (it is no longer
+  accepted, even when it equals cwd). If the directory is not yet a Git repository, Tower mode may still be entered with
   a notice to run `tower_init` there; initialization of that exact cwd now additionally requires an
   explicit human approval through `userQuestions` (#275, next note). A broken
   `.git` is refused and never initialized over; an existing Git root with an unborn HEAD must make
@@ -101,6 +102,25 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
   hatch. Doctor gains the read-only `workspace-identity` row (pass/warn/fail with remedies) covering
   session cwd, state `repoRoot`/`commonDir` and an active workspace-lock binding. See
   [ADR 0028](../adr/0028-cwd-only-workspace-identity.md).
+- **3.0.0 (unreleased) — breaking: the explicit `repoRoot` parameter is removed (#277, ADR 0028)**:
+  no Tower tool accepts, advertises, documents or reads `repoRoot` any more. `tower_init` requires
+  no repository argument and initializes only the session cwd; every repo-scoped tool derives the
+  repository from that cwd plus the #274 equality checks, and the workspace-lock binding remains
+  only an equality assertion. Passing `repoRoot` to any tool — `tower_init`, `tower_reload`,
+  `tower_mode` and every other registered tool — is refused through the existing undeclared-key
+  path with `invalid-argument` and a 3.0.0 migration message naming the removal and the cwd-only
+  replacement; this holds even when the value equals cwd or is `undefined`, and the refusal happens
+  before authorization, any human prompt or any state/activity/board/lock write (nothing is created
+  at a supplied path). There is no alternative repository-selection parameter. The generated tools
+  reference and `InitInput` omit the field; `repoRoot` survives only as the stored `state.repoRoot`
+  identity field (state schema stays **v5**) and as the `tower/*` event payload field.
+  **How to move (headless and embedded callers included):** run each tool from a session/process
+  whose working directory is the repository root and omit `repoRoot`. Embedded hosts must supply
+  the calling agent's session cwd (or `agent.cwd`); they can no longer name another repository.
+  Switching repositories requires a new session at the other main checkout root (or `/tower off`
+  first), not a `repoRoot` argument. For a new directory, start the session there and run
+  `tower_init`; with `init.autoGitInit` enabled the host asks the human for approval (#275, next
+  note). See [ADR 0028](../adr/0028-cwd-only-workspace-identity.md).
 - **3.0.0 (unreleased) — breaking: `autoGitInit` requires explicit human approval (#275, ADR 0029)**:
   `tower_init` can initialize only the canonical session cwd, and only after the Host collects an
   explicit `Initialize anyway` (`initialize`) answer from the human through the DSH `userQuestions`

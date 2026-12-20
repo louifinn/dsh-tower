@@ -33,7 +33,7 @@ import {
   waitVerdictTimeoutLast,
 } from '../domain/read/views.js'
 import { assertNotCancelled, raceCancellation } from '../host/tool-deadline.js'
-
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 /** Maximum time one poll pass sleeps before re-reading state. */
 const WAIT_POLL_MS = 500
 // #315: failed-read backoff starts here, doubles per retry and caps at 2 s.
@@ -101,7 +101,7 @@ export function registerWaitTool(ctx, deps) {
     async execute(args, exec, actor) {
       // Defence in depth: the authorization matrix already makes the row tower-only.
       deps.requireTowerActor?.(actor, 'wait for Tower targets')
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const target =
         typeof args.missionId === 'string'
           ? { missionId: args.missionId.trim() }

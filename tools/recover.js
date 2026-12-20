@@ -9,6 +9,7 @@ import {
   RECOVERY_CONFIRM_WORKSPACE_LOCK,
   ROLE,
 } from '../domain/vocabulary.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * The lock fields a caller can act on, without the raw record or token. An
@@ -67,7 +68,7 @@ export function registerRecoverTool(ctx, deps) {
     readOnly: (args) => args.action === RECOVERY_ACTION.status,
     output: output(SCHEMAS.recover),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'recover Tower state')
       const now = Date.now()

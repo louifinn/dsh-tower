@@ -4,7 +4,7 @@
   "build": {
     "date": "2026-12-21",
     "tools": 23,
-    "bytes": 55419,
+    "bytes": 55162,
     "mountedTools": 18
   },
   "surfaces": {
@@ -305,7 +305,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 36432,
+        "value": 36184,
         "decisions": [
           {
             "from": 17008,
@@ -555,6 +555,13 @@
             "date": "2026-12-21",
             "adr": "docs/adr/0029-human-authorized-auto-git-init.md",
             "note": "#275 (budget decision under ADR 0004, human-authorized autoGitInit): tower_init's InitInput.repoRoot, InitInput.auto_git_init and tower_init description are reworded to state the human-authorized cwd-only truth: git init runs only at the canonical session cwd after an explicit human userQuestions approval, auto_git_init:false always refuses and true can only confirm init.autoGitInit:true. The InitInput schema descriptions grow by 115 advertised bytes, so profiles.tower.inputBytes becomes 36,432 (was 36,317). The tower_init description is reworded to 287 characters (was 268; inside the 300-character budget), so host:idle becomes 2 tools / 3,143 B (was 3,009; +134 = 115 schema + 19 description), host:active becomes 15 tools / 41,430 B (was 41,296; +134), and the all-on build surface becomes 55,419 B (was 55,285; +134), build.date 2026-12-21. Worker, reviewer and survey presets do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; the state schema stays v5 with the additive optional authorization record, and the one new error code approval-declined does not grow any advertised schema."
+          },
+          {
+            "from": 36432,
+            "to": 36184,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
+            "note": "#277 (budget decision under ADR 0004, cwd-only workspace identity): 3.0.0 removes the explicit repoRoot parameter from the tool contract. InitInput loses its required repoRoot string property and description (-248 advertised bytes wherever tower_init is mounted), so profiles.tower.inputBytes becomes 36,184 (was 36,432). The tower_init description drops the repoRoot confirmation sentence and states that it initializes only the session cwd, shrinking the description by 9 bytes (278 characters, inside the 300-character budget). tower_init is mounted only by host:idle, host:active and the all-on build surface: host:idle becomes 2 tools / 2,886 B (was 3,143; -257 = -248 schema - 9 description), host:active becomes 15 tools / 41,173 B (was 41,430; -257), and the all-on build surface becomes 55,162 B (was 55,419; -257), build.date 2026-12-21. host:mode-off (846 B), worker (7 tools / 28,444 B), reviewer (6 tools / 14,461 B), survey and survey-sandbox (5 tools / 24,807 B each) do not mount tower_init and are unchanged. No tool, config-key, section, component, event or error-code count moves; the state schema stays v5 (state.repoRoot remains the stored repository identity), and no other tool schema advertises repoRoot."
           }
         ]
       }
@@ -960,11 +967,11 @@
       },
       "host:idle": {
         "tools": 2,
-        "bytes": 3143
+        "bytes": 2886
       },
       "host:active": {
         "tools": 15,
-        "bytes": 41430
+        "bytes": 41173
       },
       "preset:worker": {
         "tools": 7,
@@ -1230,6 +1237,13 @@
         "from": 55285,
         "to": 55419,
         "note": "#275 (budget decision under ADR 0004, human-authorized autoGitInit): tower_init's InitInput and description are reworded for the host-collected human authorization dialog (git init only at the canonical session cwd, autoGitInit policy master switch, approval-declined/approval-unavailable). InitInput grows by 115 schema bytes and the tower_init description grows by 19 bytes (287 chars, inside the 300-character budget), both mounted on host:idle, host:active and the all-on build. host:idle becomes 2 tools / 3,143 B (was 3,009), host:active becomes 15 tools / 41,430 B (was 41,296), and the all-on build becomes 55,419 B (was 55,285; +134). host:mode-off, worker, reviewer, survey and survey-sandbox do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; no new config key, tool or event is added; the state schema stays v5 with additive optional authorization; the one new catalog error code is approval-declined."
+      },
+      {
+        "date": "2026-12-21",
+        "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
+        "from": 55419,
+        "to": 55162,
+        "note": "#277 (budget decision under ADR 0004, cwd-only workspace identity): 3.0.0 removes the explicit repoRoot parameter from the tool contract, so tower_init's InitInput loses its required repoRoot string property and description (-248 advertised schema bytes) and the tower_init description drops the repoRoot confirmation sentence (-9 bytes, 278 characters, inside the 300-character budget). tower_init is mounted only by host:idle, host:active and the all-on build surface: host:idle becomes 2 tools / 2,886 B (was 3,143; -257), host:active becomes 15 tools / 41,173 B (was 41,430; -257), and the all-on build surface becomes 55,162 B (was 55,419; -257), build.date 2026-12-21. profiles.tower.inputBytes becomes 36,184 B (was 36,432). host:mode-off (1 tool / 846 B), preset:worker (7 tools / 28,444 B), preset:reviewer (6 tools / 14,461 B), preset:survey and preset:survey-sandbox (5 tools / 24,807 B each) do not mount tower_init and are unchanged. No tool, config-key, section, component, event or error-code count moves; the state schema stays v5 and state.repoRoot remains the stored identity, while no tool input schema advertises repoRoot."
       }
     ]
   }

@@ -26,8 +26,9 @@ tower_init
 tower_plan missions=[{"title":"Feature A","scope":["src/a/**"],"tasks":["implement the feature","commit the change"],"kind":"build"}]
 ```
 
-`tower_init` initializes only the session cwd. Its optional `repoRoot` may only confirm that same
-canonical directory (a different path is `invalid-argument` naming both). A non-Git cwd can be
+`tower_init` takes no repository argument and initializes only the session cwd. Since 3.0.0 an
+explicit `repoRoot` is refused as an undeclared key with `invalid-argument` and a 3.0.0 migration
+message (even when it equals cwd), so run it from the repository root. A non-Git cwd can be
 initialized only when `init.autoGitInit` is enabled (the shipped patch enables it) and only after
 you explicitly approve the Host's `userQuestions` dialog: it shows the canonical cwd and existing
 file count, warns that existing files stay untracked and never appear in mission worktrees, and
@@ -42,8 +43,9 @@ and a pending marker survive; retrying in a new session completes without re-ask
 the authorization in optional `state.authorization` (state schema stays v5). A broken `.git` is
 never treated as plain non-Git, and an existing Git repository with an unborn or orphan HEAD is
 refused with “make an initial commit first” without a prompt or an automatic commit. Every later
-repo-scoped tool resolves the repository from the session cwd alone; an explicit `repoRoot` or
-workspace-lock binding can only confirm it, never select another repository. `tower_plan` returns
+repo-scoped tool resolves the repository from the session cwd alone; a workspace-lock binding can
+only confirm it, never select another repository, and an explicit `repoRoot` argument is not
+accepted at all (#277). `tower_plan` returns
 mission ids (`M1`). Each mission gets a branch and a worktree when spawned.
 
 ## 3. Run the worker

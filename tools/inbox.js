@@ -14,6 +14,7 @@ import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { InboxInput } from '../domain/contracts/tool-inputs/index.js'
 import { ROLE, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * @param {any} ctx
@@ -39,7 +40,7 @@ export function registerInboxTool(ctx, deps) {
       // The reader is explicit: the tower reads the tower inbox; a known worker
       // or reviewer reads only messages addressed to its own roster name.
       const reader = isTowerRole(actor.role) ? ROLE.tower : actor.name
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       return tower.inbox({
         reader,
         limit: args.limit,
