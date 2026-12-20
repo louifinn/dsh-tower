@@ -4,8 +4,10 @@
 // transaction. Acceptance mints `job-<n>` and advances `jobSeq`; settlement is
 // first-wins running -> one terminal status and appends one durable inbox
 // notice from `tower-jobs`; reconciliation rewrites untrusted running rows to
-// `unknown` with the same notice path and no wake. The background task and
-// plugin boot identity live in host/job-runtime.js.
+// `unknown` with the same event/notice path; every terminal settlement
+// (including reconciled unknown) gets at most one post-commit best-effort wake
+// from the runtime, never from the state transaction itself. The background
+// task and plugin boot identity live in host/job-runtime.js.
 import { validateState } from '../domain/state.js'
 import { TowerToolError } from '../domain/errors.js'
 import { appendAutomaticEventInState, jobSettledEvent } from '../domain/automatic-events.js'
@@ -367,19 +369,19 @@ export async function settleJob(tower, input) {
 }
 
 /**
- * Best-effort second transaction for #262: record the wake-attempt timestamp
- * on a row that already settled `completed` or `failed` in this plugin boot.
+ * Legacy job-row helper for #262: record the wake-attempt timestamp on any
+ * terminal row of this plugin boot (`completed`, `failed`, `cancelled` or
+ * `unknown`). The ADR 0025 runtime records ordinary automatic-event attempts
+ * through `markAutomaticEventWake` on the event row and the paired job instead.
  * The caller invokes this only after the first-wins settlement (terminal row +
- * durable inbox notice) committed and the wake helper was actually invoked
- * (`attempted:true`), and never retries either the wake or this write. Only
- * `notifiedAt` changes: status, result, error, noticeId, messages, jobSeq and
- * the retention set stay as the terminal transaction wrote them, so no second
- * notice is ever appended. A second call for the same row is a no-op
- * (`already-recorded`, first timestamp wins); running rows and a foreign
- * plugin boot are refused without a write. Since ADR 0025 every terminal
- * settlement status is wakeable, so cancelled/unknown rows may record an
- * actual attempt too. A throw here is the caller's to contain; the terminal row
- * remains authoritative.
+ * durable inbox notice) committed and the wake helper actually invoked
+ * `followup` (idle) or `steer` (busy), never after a skipped lookup, and never
+ * retries either the wake or this write. Only `notifiedAt` changes: status,
+ * result, error, noticeId, messages, jobSeq and the retention set stay as the
+ * terminal transaction wrote them, so no second notice is ever appended. A
+ * second call for the same row is a no-op (`already-recorded`, first timestamp
+ * wins); running rows and a foreign plugin boot are refused without a write.
+ * A throw here is the caller's to contain; the terminal row remains authoritative.
  * @param {any} tower
  * @param {{ jobId: string, boot?: string, notifiedAt: number, now?: number }} input
  */

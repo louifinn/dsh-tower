@@ -77,7 +77,7 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 
 ## 迁移说明
 
-- **3.0.0（未发布）—— 破坏性变更：自动事件取代等待面（#357、ADR 0025）**：`tower_wait` 连同其 schema、角色暴露与生成引用一并移除；`tower_inbox` 不再接受 `minWaitMs`，`tower_spawn` 不再接受 `wait`/`waitMs`，传入它们会以 `invalid-argument` 拒绝；不存在 sleep、poll、watch、subscription 或通用 any-change 原语，state 拒绝 `watches`/`watchSeq`。**迁移方式：** 释放回合而不是等待。提交长工作（目前为带 `async:true` 的 `tower_verify`/`tower_test`/`tower_complete`/`tower_merge`；M323 的 `tower_script` facade 中同样四个方法默认 detached），依赖有限的自动事件目录：任务结算（所有终态）、子代理结算、审查结论、mission 关键迁移 `completed`/`merged`/`blocked`/`abandoned`、agent inactive/died 与人类回答。每个事件在同一 state 提交中写入恰好一条持久 inbox 通知，并在锁释放后做至多一次尽力唤醒：空闲存活属主 `followup`，忙碌存活属主 `steer`（没有 `inject`，不开启第二个并发回合），缺席/冷会话/未知属主或 agents 服务缺失仅保留通知且绝不自动恢复；没有重试循环，唤醒失败不回滚已提交状态。用现在为纯读的 `tower_inbox`/`inbox.list` 读取邮件；读取不确认任何内容。用 `tower_inbox({ack:true})`（当前页）或 `inbox.ack` 服务（`ackInbox({ids})`）显式确认；未确认的直投邮件仍阻止 `tower_complete`，广播保持已读但未被回答的语义。`spawn` 记录激活后立即返回，稍后的完成通过自动事件送达。备注、任务、scope 编辑、pause 与 planned→active 按设计不发出事件。状态 schema 仍为 **v5**，`events`/`eventSeq` 与带事件标记的消息都是可选增量，旧 state 原样加载。有界的 `job.list`/`job.get` 与 `event.list` 服务及 ACL 描述符已为 M323 准备好；现有工具保持当前同步/异步默认值，不新增配置键。`state.events` 账本保留最新 200 行，通知在 `messages` 中保持持久。见 [ADR 0025](../../adr/0025-automatic-events-replace-wait-surfaces.md)、生成的[事件参考](../../reference/events.md)与[工具参考](../../reference/tools.md)。 (#357)
+- **3.0.0（未发布）—— 破坏性变更：自动事件取代等待面（#357、ADR 0025）**：`tower_wait` 连同其 schema、角色暴露与生成引用一并移除；`tower_inbox` 不再接受 `minWaitMs`，`tower_spawn` 不再接受 `wait`/`waitMs`，传入它们会以 `invalid-argument` 拒绝；不存在 sleep、poll、watch、subscription 或通用 any-change 原语，state 拒绝 `watches`/`watchSeq`。**迁移方式：** 释放回合而不是等待。提交长工作（目前为带 `async:true` 的 `tower_verify`/`tower_test`/`tower_complete`/`tower_merge`；M323 的 `tower_script` facade 中同样四个方法默认 detached），依赖有限的自动事件目录：任务结算（所有终态）、子代理结算、审查结论、mission 关键迁移 `completed`/`merged`/`blocked`/`abandoned`、agent inactive/died 与人类回答。`human.answer` 已接入真实同步提问：artifact acceptance 将显式批准或拒绝记录给提问的控制塔而不自动接受 mission；获批的所有权 takeover 记录给新控制塔 owner；获批的 `autoGitInit` 将回答与 bootstrap state 原子提交；取消或不可用的对话框以及没有已记录提问者的拒绝不发出事件。每个事件在同一 state 提交中写入恰好一条持久 inbox 通知，并在锁释放后做至多一次尽力唤醒：空闲存活属主 `followup`，忙碌存活属主 `steer`（没有 `inject`，不开启第二个并发回合），缺席/冷会话/未知属主或 agents 服务缺失仅保留通知且绝不自动恢复；没有重试循环，唤醒失败不回滚已提交状态。用现在为纯读的 `tower_inbox`/`inbox.list` 读取邮件；读取不确认任何内容。用 `tower_inbox({ack:true})`（当前页）或 `inbox.ack` 服务（`ackInbox({ids})`）显式确认；未确认的直投邮件仍阻止 `tower_complete`，广播保持已读但未被回答的语义。`spawn` 记录激活后立即返回，稍后的完成通过自动事件送达。备注、任务、scope 编辑、pause 与 planned→active 按设计不发出事件。状态 schema 仍为 **v5**，`events`/`eventSeq` 与带事件标记的消息都是可选增量，旧 state 原样加载。有界的 `job.list`/`job.get` 与 `event.list` 服务及 ACL 描述符已为 M323 准备好；现有工具保持当前同步/异步默认值，不新增配置键。`state.events` 账本保留最新 200 行，通知在 `messages` 中保持持久。见 [ADR 0025](../../adr/0025-automatic-events-replace-wait-surfaces.md)、生成的[事件参考](../../reference/events.md)与[工具参考](../../reference/tools.md)。 (#357)
 - **3.0.0（未发布）—— 破坏性变更：仅以 cwd 作为工作区身份（#274）**：Tower 现在只有在调用方主会话的
   cwd 规范化后正好是 Tower 仓库根目录（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）时
   才可使用。子目录、作为主会话使用的 linked worktree、外来仓库、损坏的 `.git`，以及与 cwd 不一致的
@@ -413,23 +413,29 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
     未读通知仍阻止 `tower_complete`。**崩溃、DSH 退出或 reload 后没有任何工作会继续执行。** 只有
     `host.pid` 仍存活且 `host.boot` 等于当前插件实例 boot id 时，`running` 行才被信任。新进程或进程内
     HMR reload 的首次已授权且未被取消的变更类工具调用，会在 state 锁下把不可信的 `running` 行一次性
-    改写为 `unknown`，每行写一条持久 `tower-jobs` 通知，`notifiedAt:null` 且不唤醒。纯读取（包括
+    改写为 `unknown`，每行写一个 `job.settled` 自动事件与一条持久 `tower-jobs` 通知；终态写入把
+    `notifiedAt` 留为 `null`。锁释放后，运行中的实例向仍在注册表中存活的捕获属主做标准的一次
+    至多一次尽力唤醒尝试（ADR 0025）。纯读取（包括
     `tower_inspect`；只有完整的 `preflight` 仍追加其既有 `gate.aggregate` 活动行）、被拒绝的调用与
     已取消的调用绝不对账。`tower_recover` 的锁记录修复动作（`clear-stale-lock`、`clear-workspace-lock`）
     跳过这项前置对账，让工具本身能够观察并移走它正在恢复的锁。在授权变更发生前，读取会如实显示持久化的
     原始 `running` 行。失败的对账会在后续授权变更时重试。崩溃对账只是记录型的持久性：重新运行工作需要
     新调用并生成新任务。
-  - **结算唤醒是尽力而为；属主对回合中断的决定（#262）。** 只有在终态行及其持久通知提交**并且**
-    Tower state 锁已释放之后，执行结算的运行器才对真实终态 `completed` 或 `failed` 做一次尽力而为的
-    唤醒。对 `cancelled`、`unknown`、崩溃/reload 对账、重复或迟到结算、teardown、通知存储失败，或在
-    结算在途时已释放的运行器，绝不唤醒。结算通过已安装 Host 的可选注册表
+  - **结算唤醒是尽力而为；属主对回合中断的决定（#262，经 ADR 0025 #357 更新）。** 只有在终态行、
+    其 `job.settled` 自动事件及持久通知提交**并且** Tower state 锁已释放之后，运行中的实例才做至多
+    一次尽力而为的唤醒尝试，适用于每种真实终态：`completed`、`failed`、`cancelled` 与对账得到的
+    `unknown`。重复或迟到结算不产生新尝试；teardown、已释放的运行器、缺席/冷属主或 agents 服务不可用
+    不进行尝试，持久通知仍是可靠信号。结算通过已安装 Host 的可选注册表
     `ctx.get('agents')?.get(ownerId)` 重新解析捕获的 `agentId`；Tower 不新增注入依赖，也不使用
     `subagents.sendMessage`、广播、冷会话恢复，或在子代理缺失时代理到根会话。仍存活的 `idle` 属主
-    收到 `followup`，启动一个新回合；其他任何仍存活的属主收到 `inject`，作为当前回合的下一步消息，
-    不开启新回合。`user/message` 携带 `source:{kind:"tower-jobs", form:"notice", summary}`，正文只
-    点名任务 id、类型、状态、mission id 与通知 id。`notifiedAt` 只是实际调用 `followup`/`inject` 后
-    由一次短暂的尽力而为第二事务写入的尝试时间戳；它不证明回合已开始、消息被接纳或模型已回复。跳过
-    查找、取消、对账、teardown 或通知不可用的结算都将其留为 `null`。没有重试、重试队列或新配置键。
+    收到 `followup`，启动一个新回合；其他任何仍存活状态都是忙碌，收到 `steer`，通知进入当前回合且
+    不开启第二个并发回合。不存在 `inject` 路径。`user/message` 携带
+    `source:{kind:"tower-jobs", form:"notice", summary}`，正文只点名任务 id、类型、状态、mission id 与
+    通知 id。`notifiedAt` 只是实际调用 `followup`/`steer`（`attempted:true`，包括被隔离记录为 skipped
+    的抛出）后，由一次短暂的尽力而为第二事务写入的尝试时间戳；它不证明回合已开始、消息被接纳或模型
+    已回复。跳过查找、teardown 或已释放的运行器会将其留为 `null`；通知不可用时不唤醒；标记写入失败
+    时持久事件/通知仍然权威。读取状态或调用 `followup`/`steer` 抛出会被隔离并记录一次
+    （`wake-threw`）。没有重试、重试队列或新配置键。
     按属主决定，`merge` 任务**不**绑定提交回合的信号，会越过回合中断继续运行；`verify`、`test` 与
     `complete` 任务链接到提交回合的信号，随该回合一起取消。取消只在显式边界发生：观察到中止后不再
     启动新命令、测试回执或红证明；已经提交的回执/红证明仍是真实证据且绝不回滚；`cancelled` 任务的

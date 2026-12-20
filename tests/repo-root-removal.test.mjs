@@ -1,7 +1,7 @@
 // #277: 3.0.0 removes the explicit `repoRoot` parameter from the tool contract.
 //
 // Proves the whole baseline:
-//  - no advertised tool schema (all 23 registered definitions and every
+//  - no advertised tool schema (all 22 registered definitions and every
 //    ToolInputs contract) contains `repoRoot`, and the generated tools
 //    reference omits it;
 //  - no runtime source in the tool layer reads `args.repoRoot`/`normalized.repoRoot`
@@ -206,7 +206,7 @@ function assertMigrationRefusal(error, name) {
 }
 
 test('#277: repoRoot is absent from every tool input schema and the generated tools reference', () => {
-  assert.ok(surface.definitions.size >= 23, `the whole registered build surface is walked (${surface.definitions.size} tools)`)
+  assert.ok(surface.definitions.size >= 22, `the whole registered build surface is walked (${surface.definitions.size} tools)`)
   assert.ok(surface.definitions.has('tower_mode'), 'the directly registered session tool is part of the walk')
   assert.ok(surface.definitions.has('tower_init'), 'tower_init is registered')
   for (const [name, definition] of surface.definitions) {

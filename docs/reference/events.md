@@ -124,7 +124,8 @@ recorded truthfully on `event.wake` (`{ attempted, delivery: 'followup'|'steer'|
 in a short best-effort transaction; a failed wake never rolls back the committed event or notice.
 Job settlement notices keep the `tower-jobs` sender; other automatic notices use `tower-events`.
 Job settlements in every terminal state (`completed`, `failed`, `cancelled`, `unknown`) each emit one
-`job.settled` event with one notice and one wake attempt.
+`job.settled` event with one notice and at most one best-effort wake attempt: idle live owners get
+`followup`, busy live owners get `steer`, and absent or cold owners are notice-only.
 
 The model-facing read contract is the bounded cursor page `event.list({ after?, limit?, type?, missionId? })`
 (default 20, maximum 100 rows; tower sees all retained rows, other roles only rows addressed to them).

@@ -129,6 +129,7 @@ function makeCtx(options = {}) {
       if (name === 'userQuestions') return options.userQuestions
       if (name === 'subagents') return subagents
       if (name === 'agentPresets') return agentPresets
+      if (name === 'agents') return options.agents
       return undefined
     },
     provide() {},
@@ -223,7 +224,12 @@ test('#275 approval: dialog precedes git init/lock, bootstraps an empty-commit r
   })
   modeState.set('tower-a', { on: true })
   configureRuntime({ init: { autoGitInit: true }, mode: { workspaceLock: true } })
-  const { tools, events } = makeCtx({ userQuestions: service })
+  const rootAgent = {
+    id: 'tower-a', status: 'idle', calls: [],
+    followup(message) { this.calls.push({ delivery: 'followup', message }) },
+    steer() { throw new Error('an idle tower must not be steered') },
+  }
+  const { tools, events } = makeCtx({ userQuestions: service, agents: { get: (id) => (id === rootAgent.id ? rootAgent : undefined) } })
   const exec = execFor('tower-a', plain, { signal, sessionId: 'session-1' })
   try {
     const result = await call(tools, 'tower_init', { auto_git_init: true }, exec)
@@ -261,7 +267,8 @@ test('#275 approval: dialog precedes git init/lock, bootstraps an empty-commit r
 
     assert.equal(result.created, true)
     assert.equal(canon(result.repoRoot), canonical)
-    assert.equal(result.revision, 0)
+    // The bootstrap commit starts at revision 0; the recorded wake-attempt marker is one following transaction.
+    assert.equal(result.revision, 1)
     const authorization = result.authorization
     assert.ok(authorization, 'result carries the authorization summary')
     assert.ok(Number.isFinite(authorization.at) && authorization.at > 0)
@@ -287,8 +294,29 @@ test('#275 approval: dialog precedes git init/lock, bootstraps an empty-commit r
 
     const tower = await Tower.open(plain)
     const state = await tower.load()
+    assert.equal(state.revision, result.revision, 'the returned revision includes the wake-attempt marker write')
     assert.equal(state.schemaVersion, 5)
     assert.deepEqual(state.authorization, authorization)
+    // ADR 0025/R414: the approved bootstrap dialog is a real human.answer for
+    // the newly recorded tower, committed with the initial state and followed
+    // by one best-effort idle followup whose attempt marker is persisted.
+    const answers = (state.events ?? []).filter((event) => event.type === 'human.answer')
+    assert.equal(answers.length, 1)
+    assert.equal(answers[0].recipient, 'tower')
+    assert.equal(answers[0].recipientAgentId, 'tower-a')
+    assert.equal(answers[0].questionId, 'tower-git-init-authorization')
+    assert.equal(answers[0].answer, 'Initialize anyway')
+    assert.equal(answers[0].wake.attempted, true)
+    assert.equal(answers[0].wake.delivery, 'followup')
+    const answerNotice = state.messages.find((message) => message.id === answers[0].noticeId)
+    assert.equal(answerNotice.to, 'tower')
+    assert.equal(answerNotice.from, 'tower-events')
+    assert.equal(answerNotice.eventId, answers[0].id)
+    assert.equal(answerNotice.eventType, 'human.answer')
+    assert.match(answerNotice.body, /Initialize anyway/)
+    assert.equal(rootAgent.calls.length, 1)
+    assert.equal(rootAgent.calls[0].message.source.kind, 'tower-events')
+    assert.equal(rootAgent.calls[0].message.source.summary.includes('event human.answer'), true)
     assert.equal(canon(state.repoRoot), canonical)
     assert.equal(canon(state.commonDir), canon(commonDir))
     assert.equal(fs.existsSync(initAuthorizationMarkerPath(commonDir)), false, 'marker removed after success')

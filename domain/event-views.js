@@ -8,6 +8,7 @@
 import { TowerToolError } from './errors.js'
 import { EVENT_HISTORY_LIMIT, isAutomaticEventType } from './automatic-events.js'
 import { isTowerRole } from './vocabulary.js'
+import { isKnownFacadeRole } from './facade-contract.js'
 
 /** Default event.list page size. */
 export const EVENT_LIST_DEFAULT_LIMIT = 20
@@ -24,6 +25,7 @@ const EVENT_ID_RE = /^evt-([1-9]\d*)$/
 export function canReadEvent(actor, event) {
   if (!actor || !event) return false
   if (isTowerRole(actor.role) || actor.access === 'tower') return true
+  if (!isKnownFacadeRole(actor.role) || isTowerRole(actor.role)) return false
   if (typeof actor.name !== 'string' || actor.name.length === 0 || actor.name === 'tower') return false
   if (event.recipient !== actor.name) return false
   if (typeof event.recipientAgentId === 'string' && typeof actor.agentId === 'string' && event.recipientAgentId !== actor.agentId) return false
@@ -37,7 +39,7 @@ export function canReadEvent(actor, event) {
 export function canListEvents(actor) {
   if (!actor) return false
   if (isTowerRole(actor.role) || actor.access === 'tower') return true
-  return ['worker', 'reviewer'].includes(actor.role)
+  return isKnownFacadeRole(actor.role) && !isTowerRole(actor.role)
 }
 
 /**

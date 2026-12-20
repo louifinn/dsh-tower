@@ -6,6 +6,7 @@ import { InitInput } from '../domain/contracts/tool-inputs/index.js'
 import { runAdoptView } from './views/adopt.js'
 import { agentCwd, clearIdentityNoticeAfterInit } from '../host/mode-state.js'
 import { finalizeInitAuthorization, prepareAuthorizedInit } from '../host/git-init-authorization.js'
+import { flushPendingAutomaticWakes } from '../host/auto-event-wake.js'
 
 /**
  * @param {any} ctx
@@ -72,11 +73,23 @@ export function registerInitTool(ctx, deps) {
         reanchor: args.reanchor,
         towerAgentId: agentId,
         ...(prepared.authorization ? { authorization: prepared.authorization } : {}),
+        ...(prepared.humanAnswer ? { humanAnswer: prepared.humanAnswer } : {}),
       })
       // Only a successful tower_init folds the pending marker into state and
       // removes it; a failure keeps the repository and marker for the retry.
       await finalizeInitAuthorization(prepared)
       await clearIdentityNoticeAfterInit(exec.agent, prepared.repoRoot)
+      // ADR 0025: the bootstrap commit queued its human.answer event while this
+      // direct Host entry holds no define() wrapper. Drain the one best-effort
+      // wake now that the lock is released; absent/cold agents stays notice-only.
+      if (prepared.humanAnswer) {
+        await flushPendingAutomaticWakes(ctx, tower)
+        // The marker write is a second short transaction when a live owner was
+        // actually woken; report the state revision after that attempt.
+        if (result && typeof result === 'object' && typeof result.revision === 'number') {
+          result.revision = (await tower.load()).revision
+        }
+      }
       return result
     },
   })

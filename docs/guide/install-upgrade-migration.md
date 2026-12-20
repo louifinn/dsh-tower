@@ -80,7 +80,7 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
-- **3.0.0 (unreleased) — breaking: automatic events replace wait surfaces (#357, ADR 0025)**: `tower_wait` is removed together with its schema, role exposure and generated references; `tower_inbox` no longer accepts `minWaitMs` and `tower_spawn` no longer accepts `wait`/`waitMs`. Passing any of them is refused as `invalid-argument`; no sleep, poll, watch, subscription or generic any-change primitive exists, and state refuses `watches`/`watchSeq`. **How to move:** release the turn instead of waiting. Submit long work (today `tower_verify`/`tower_test`/`tower_complete`/`tower_merge` with `async:true`, and the same four as the default-detached methods of the upcoming `tower_script` facade in M323) and rely on the finite automatic event catalog: job settlement (all terminal states), subagent settlement, review verdict, mission key transitions `completed`/`merged`/`blocked`/`abandoned`, agent inactive/died, and human answers. Each event writes one durable inbox notice in the same state commit and makes at most one best-effort wake after the lock is released: idle live owner `followup`, busy live owner `steer` (no `inject`, no second concurrent turn), absent/cold/unknown owner or missing agents service notice-only and never auto-resumed, no retry loop and no wake rollback. Read mail with the now-pure `tower_inbox`/`inbox.list`; reading acknowledges nothing. Acknowledge explicitly with `tower_inbox({ack:true})` (page) or the `inbox.ack` service (`ackInbox({ids})`); unacknowledged direct mail still blocks `tower_complete`, and broadcasts stay read-not-answered. `spawn` returns after recording the activation; its later completion arrives through automatic events. Notes, tasks, scope edits, pause and planned→active emit no event by design. State schema stays **v5** with optional additive `events`/`eventSeq` and event-decorated messages; legacy states load unchanged. Bounded `job.list`/`job.get` and `event.list` services and ACL descriptors are ready for M323; the existing tools keep their current sync/async defaults and no new config key is added. The `state.events` ledger retains the newest 200 rows while notices remain durable in `messages`. See [ADR 0025](../adr/0025-automatic-events-replace-wait-surfaces.md), the generated [events reference](../reference/events.md) and [tools reference](../reference/tools.md). (#357)
+- **3.0.0 (unreleased) — breaking: automatic events replace wait surfaces (#357, ADR 0025)**: `tower_wait` is removed together with its schema, role exposure and generated references; `tower_inbox` no longer accepts `minWaitMs` and `tower_spawn` no longer accepts `wait`/`waitMs`. Passing any of them is refused as `invalid-argument`; no sleep, poll, watch, subscription or generic any-change primitive exists, and state refuses `watches`/`watchSeq`. **How to move:** release the turn instead of waiting. Submit long work (today `tower_verify`/`tower_test`/`tower_complete`/`tower_merge` with `async:true`, and the same four as the default-detached methods of the upcoming `tower_script` facade in M323) and rely on the finite automatic event catalog: job settlement (all terminal states), subagent settlement, review verdict, mission key transitions `completed`/`merged`/`blocked`/`abandoned`, agent inactive/died, and human answers. `human.answer` is wired to the real synchronous questions: artifact acceptance records an explicit approval or decline to the asking tower without accepting the mission, approved ownership takeover records the approval to the new tower owner, and approved `autoGitInit` records its answer atomically with the bootstrap state; cancelled/unavailable dialogs and declines with no recorded questioner emit nothing. Each event writes one durable inbox notice in the same state commit and makes at most one best-effort wake after the lock is released: idle live owner `followup`, busy live owner `steer` (no `inject`, no second concurrent turn), absent/cold/unknown owner or missing agents service notice-only and never auto-resumed, no retry loop and no wake rollback. Read mail with the now-pure `tower_inbox`/`inbox.list`; reading acknowledges nothing. Acknowledge explicitly with `tower_inbox({ack:true})` (page) or the `inbox.ack` service (`ackInbox({ids})`); unacknowledged direct mail still blocks `tower_complete`, and broadcasts stay read-not-answered. `spawn` returns after recording the activation; its later completion arrives through automatic events. Notes, tasks, scope edits, pause and planned→active emit no event by design. State schema stays **v5** with optional additive `events`/`eventSeq` and event-decorated messages; legacy states load unchanged. Bounded `job.list`/`job.get` and `event.list` services and ACL descriptors are ready for M323; the existing tools keep their current sync/async defaults and no new config key is added. The `state.events` ledger retains the newest 200 rows while notices remain durable in `messages`. See [ADR 0025](../adr/0025-automatic-events-replace-wait-surfaces.md), the generated [events reference](../reference/events.md) and [tools reference](../reference/tools.md). (#357)
 - **3.0.0 (unreleased) — breaking: cwd-only workspace identity (#274)**: Tower now works only when
   the calling main session's cwd is canonically the Tower repository root — the main checkout that
   owns `<git-common-dir>/dsh-tower/state.json`. A subdirectory, a linked worktree used as the main
@@ -530,30 +530,38 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     reload.** A `running` row is trusted only while `host.pid` is alive and `host.boot` equals the
     current plugin instance's boot id. At the first authorized, non-cancelled mutating tool call of
     a new process or in-process HMR reload, untrusted `running` rows are rewritten once to
-    `unknown` under the state lock, each with one durable `tower-jobs` notice, `notifiedAt:null` and
-    no wake. Pure reads (including `tower_inspect`; only a complete `preflight` still appends its
+    `unknown` under the state lock, each with one `job.settled` automatic event and durable
+    `tower-jobs` notice; the terminal write leaves `notifiedAt:null`. After the lock is released,
+    the running instance makes the standard at-most-one best-effort wake attempt for the captured
+    owner still live in the registry (ADR 0025). Pure reads (including `tower_inspect`; only a complete `preflight` still appends its
     documented `gate.aggregate` activity row), denied calls and already-cancelled calls never
     reconcile. `tower_recover`'s lock-record repairs (`clear-stale-lock`, `clear-workspace-lock`)
     skip that pre-handler reconciliation so the tool itself can observe and move the lock it is
     recovering. Until an authorized mutation runs, reads truthfully show the raw persisted
     `running` rows. A failed reconciliation is retried on a later authorized mutation. Crash
     reconciliation is record-only durability: a new call re-runs the work and mints a new job.
-  - **Settlement wake is best effort; the owner decision on turn interrupt (#262).** Only after
-    the terminal row and its durable notice have committed **and** the Tower state lock is released
-    does the settling runner make one best-effort wake for an actual terminal `completed` or
-    `failed` outcome. It never wakes for `cancelled`, `unknown`, crash/reload reconciliation,
-    duplicate or late settlement, teardown, a notice-store failure or a runtime disposed while
-    settlement was in flight. Settlement re-resolves the captured `agentId` through the installed
-    Host's optional `ctx.get('agents')?.get(ownerId)` registry; Tower adds no injected dependency
-    and does not use `subagents.sendMessage`, broadcast, a cold-session resume or a root proxy for
-    an absent child. A live `idle` owner receives `followup`, which starts a new turn; any other
-    live owner receives `inject`, a next-step message in the current turn with no new turn. The
-    `user/message` carries `source:{kind:"tower-jobs", form:"notice", summary}` and its text names
-    only the job id, kind, status, mission id and notice id. `notifiedAt` is only an attempt
-    timestamp written by one short best-effort second transaction after `followup`/`inject` was
-    actually invoked; it does not prove a turn started, the message was admitted or a model
-    replied. A skipped lookup, cancellation, reconciliation, teardown or notice-unavailable
-    settlement leaves it `null`. There is no retry, retry queue or new config key. By owner
+  - **Settlement wake is best effort; the owner decision on turn interrupt (#262, updated by
+    ADR 0025 #357).** Only after the terminal row, its `job.settled` automatic event and durable
+    notice have committed **and** the Tower state lock is released does the running instance make
+    at most one best-effort wake attempt, for every actual terminal outcome: `completed`, `failed`,
+    `cancelled` and the reconciled `unknown`. A duplicate or late settlement makes no new attempt;
+    teardown, a disposed runtime, an absent/cold owner or an unavailable agents service makes
+    none and leaves the notice as the durable signal. Settlement re-resolves the captured
+    `agentId` through the installed Host's optional `ctx.get('agents')?.get(ownerId)` registry;
+    Tower adds no injected dependency and does not use `subagents.sendMessage`, broadcast, a
+    cold-session resume or a root proxy for an absent child. A live `idle` owner receives
+    `followup`, which starts a new turn; any other live status is busy and receives `steer`, which
+    delivers the notice into the current turn without opening a second concurrent turn. There is
+    no `inject` path. The `user/message` carries
+    `source:{kind:"tower-jobs", form:"notice", summary}` and its text names only the job id, kind,
+    status, mission id and notice id. `notifiedAt` is only an attempt timestamp written by one
+    short best-effort second transaction after `followup`/`steer` was actually invoked
+    (`attempted:true`, including a contained throw recorded as skipped); it does not prove a turn
+    started, the message was admitted or a model replied. A skipped lookup, teardown, a disposed
+    runtime or notice-unavailable settlement leaves it `null`; marker-write failure leaves the
+    durable event/notice authoritative. A throw reading status or invoking `followup`/`steer` is
+    contained and recorded once (`wake-threw`). There is no retry, retry queue or new config key.
+    By owner
     decision a `merge` job is **not** tied to its submitting turn's signal and survives a turn
     interrupt; `verify`, `test` and `complete` jobs are linked to the submitting turn's signal and
     are cancelled with it. Cancellation happens only at explicit boundaries: no new command, test

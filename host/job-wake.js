@@ -6,10 +6,11 @@
 // plugin does not inject `agents`, so composition still succeeds on a Host
 // without the service and the wake degrades to the durable inbox notice.
 //
-// The wake is a synchronous best-effort handoff copied from shipped
-// `dsh-tool-jobs`: a live idle owner gets `followup` (starts a new turn); any
-// other live owner gets `inject` (next step, no new turn). There is no timer,
-// retry, await `whenIdle()`, `subagents.sendMessage` or cold-session resume.
+// The wake is a synchronous best-effort handoff. ADR 0025: a live idle owner
+// gets `followup` (starts a new turn); any other live owner is busy and gets
+// `steer` (notice delivered into the current turn, never a second concurrent
+// turn). There is no `inject` path, timer, retry, await `whenIdle()`,
+// `subagents.sendMessage` or cold-session resume.
 // Pure message construction uses no Host-only package import.
 // @ts-check
 import { randomUUID } from 'node:crypto'
@@ -121,14 +122,15 @@ function skipped(reason) {
  * `const owner = typeof agents?.get === 'function' ? agents.get(ownerId) : undefined`.
  * A missing context/service/registry/owner is skipped without attempting a
  * delivery (`attempted:false`); a throw while reading owner status or invoking
- * `followup`/`inject` is contained and reported as `{attempted:true,
+ * `followup`/`steer` is contained and reported as `{attempted:true,
  * delivery:'skipped', reason:'wake-threw'}`. The status branch, lookup and call
- * are one synchronous section so a just-finished turn cannot race into a
- * parked `inject` between the check and the call.
+ * are one synchronous section so a turn cannot change status between the
+ * check and the selected handoff.
  *
- * Returns `{attempted, delivery:'followup'|'inject'|'skipped', reason?}`.
- * `attempted` is true only when `followup` or `inject` was actually invoked
- * (even if it threw); it is an attempt report, not proof a new turn started.
+ * Returns `{attempted, delivery:'followup'|'steer'|'skipped', reason?}`.
+ * `attempted` is true only when `followup` or `steer` was actually invoked
+ * (even if it threw); it is an attempt report, not proof a new turn started
+ * (busy owners receive `steer` inside their current turn).
  * @param {any} ctx existing Cordis context (optional `ctx.get('agents')` lookup)
  * @param {{ ownerId: string, message: any }} input
  * @returns {{ attempted: boolean, delivery: 'followup'|'steer'|'skipped', reason?: string }}

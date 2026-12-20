@@ -132,8 +132,10 @@ test('types coverage: every root entry point and host module is in the shipped r
   // host/git-init-authorization.js (the Host userQuestions approval dialog,
   // same-turn fail-fast memory and pending-marker adoption for autoGitInit).
   // ADR 0025 (#357) added host/auto-event-wake.js (the automatic-event wake
-  // handoff and bounded flush), so the live host/ directory carries 62 modules.
-  assert.equal(hostModules.length, 62)
+  // handoff and bounded flush). R414 added host/human-answer-events.js (stable
+  // human-answer identities and the real question-path event drain), so the
+  // live host/ directory carries 63 modules.
+  assert.equal(hostModules.length, 63)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 

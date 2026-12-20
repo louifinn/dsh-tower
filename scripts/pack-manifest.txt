@@ -275,6 +275,7 @@ host/dsh-go-native.js
 host/exposure.js
 host/git-init-authorization.js
 host/hmr.js
+host/human-answer-events.js
 host/inspect-budget.js
 host/job-runtime.js
 host/job-wake.js

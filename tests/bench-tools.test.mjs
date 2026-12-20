@@ -55,8 +55,8 @@ import { validateJsonSchema } from './schema-validator.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-// Load the real shipped build surface (23 tools including the Host-entry
-// tower_mode) against a throwaway DSH_HOME so the test never touches the real store.
+// Load the real shipped build surface (22 tools including the Host-entry
+// tower_mode after ADR 0025 removed tower_wait) against a throwaway DSH_HOME so the test never touches the real store.
 const DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bench-tools-home-'))
 process.env.DSH_HOME = DSH_HOME
 const { loadShippedToolSurface } = await import('../scripts/lib/tool-surface.mjs')

@@ -388,16 +388,18 @@ export function agentStateEvent(state, row, status, revision) {
 
 /**
  * A human answer → only the questioner captured when the question was asked.
- * The key is the question id plus an answer sequence supplied by the caller.
- * @param {any} state
- * @param {{ questionerAgentId: string, questionId: string, answer: string, answerSeq?: string|number, missionId?: string|null, at?: number }} input
+ * The key is the question id plus a stable caller-supplied answer id; the
+ * legacy sequence/timestamp forms are accepted only for pure descriptors, never
+ * as a retrying service identity. @param {any} state
+ * @param {{ questionerAgentId: string, questionId: string, answer: string, answerId?: string, answerSeq?: string|number, missionId?: string|null, at?: number }} input
  */
 export function humanAnswerEvent(state, input) {
   const questioner = rosterRecipient(state, { name: rosterNameForAgent(state, input?.questionerAgentId), agentId: input?.questionerAgentId })
   if (!questioner) return null
   const questionId = boundEventText(input?.questionId ?? '', 120) || 'question'
   const answer = boundEventText(input?.answer ?? '', EVENT_TEXT_MAX)
-  const seqPart = input?.answerSeq === undefined || input?.answerSeq === null ? String(input?.at ?? '') : String(input.answerSeq)
+  const stable = typeof input?.answerId === 'string' && input.answerId.trim().length > 0 ? input.answerId.trim() : null
+  const seqPart = stable ?? (input?.answerSeq === undefined || input?.answerSeq === null ? String(input?.at ?? '') : String(input.answerSeq))
   return {
     type: 'human.answer',
     key: `human:${questionId}:${questioner.recipient}:${seqPart}`,

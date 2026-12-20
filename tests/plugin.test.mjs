@@ -22,6 +22,7 @@ test.after(() => removeTemp(home))
 
 const { apply } = await import('../index.js')
 const { AUTHORIZATION_MATRIX } = await import('../host/authorization.js')
+const { Tower } = await import('../host/tower.js')
 const { configureRuntime } = await import('../host/config.js')
 const { loadModes } = await import('../host/modeStore.js')
 const { __testResetComponentRegistry, presetAvailable } = await import('../host/capability-registry.js')
@@ -894,19 +895,19 @@ test('#121: turning one capability row off leaves a working Tower and is reporte
 
 test('#121: tower_doctor reports the full build surface, not the mounted subset', async () => {
   // The shipped default profile: the host plus the four capability rows that
-  // ship on; tower-hmr is off, so 22 tools are actually registered. #202 added
-  // tower_verify as the 23rd build-surface tool.
+  // ship on; tower-hmr is off, so 21 tools are actually registered after ADR
+  // 0025 removed tower_wait. The all-on build surface is 22 tools.
   const { ctx, tools } = makeCtx()
   compose(ctx, { skip: ['tower-hmr'] })
-  assert.equal(tools.size, 22, 'the shipped profile mounts 22 tools')
+  assert.equal(tools.size, 21, 'the shipped profile mounts 21 tools')
   assert.equal(tools.has('tower_reload'), false, 'tower-hmr is off')
 
   const report = await tools.get('tower_inspect').execute({ view: 'doctor', repoRoot: makeRepo().repo }, { agent: makeAgent('agent-doctor-surface') })
-  // The concept budget is the build surface (23), so it still agrees with
+  // The concept budget is the build surface (22), so it still agrees with
   // scripts/surface-baseline.json and docs; the mounted subset is not a
-  // different "23 vs 22" surface and must not be mistaken for one.
-  assert.equal(report.surface.tools, 23, 'the doctor reports every tool this build can register')
-  assert.match(report.surface.line, /tools: 23$/)
+  // different "22 vs 21" surface and must not be mistaken for one.
+  assert.equal(report.surface.tools, 22, 'the doctor reports every tool this build can register')
+  assert.match(report.surface.line, /tools: 22$/)
 })
 
 test('#121: tower_status also names a disabled component', async () => {
@@ -997,6 +998,23 @@ test('#154: model takeover asks the human and transfers an inactive owner', asyn
     const status = await tools.get('tower_inspect').execute({ view: 'status', repoRoot: repo }, { agent: next })
     assert.equal(status.ownership.owner, 'owner-b')
     assert.equal(status.ownership.sameOwner, true)
+    // ADR 0025/R414: the approved ownership question is a real human.answer for
+    // the new tower (its asking session). No agents service exists in this mock
+    // context, so the wake is honestly notice-only (wake:null, no marker).
+    const stored = await (await Tower.open(repo)).load()
+    const answers = stored.events.filter((event) => event.type === 'human.answer')
+    assert.equal(answers.length, 1)
+    assert.equal(answers[0].recipient, 'tower')
+    assert.equal(answers[0].recipientAgentId, 'owner-b')
+    assert.equal(answers[0].answer, 'Transfer ownership')
+    assert.equal(answers[0].questionId, 'tower-ownership')
+    assert.equal(answers[0].wake, null)
+    const notice = stored.messages.find((message) => message.id === answers[0].noticeId)
+    assert.equal(notice.to, 'tower')
+    assert.equal(notice.eventId, answers[0].id)
+    assert.equal(notice.eventType, 'human.answer')
+    assert.match(notice.body, /Transfer ownership/)
+    assert.equal(stored.towerAgentId, 'owner-b')
   } finally {
     removeTemp(root)
   }
@@ -1057,6 +1075,12 @@ test('#154: takeover declines, cancellation and a live owner are non-destructive
       (error) => error.code === 'owner-live',
     )
     assert.equal(asked.length, 0, 'the human is not asked when the preconditions already fail')
+    // ADR 0025/R414: a declined or cancelled dialog and a refused live-owner
+    // attempt produce no human.answer event/notice/wake and transfer nothing.
+    const stored = await (await Tower.open(repo)).load()
+    assert.equal((stored.events ?? []).filter((event) => event.type === 'human.answer').length, 0)
+    assert.equal((stored.messages ?? []).filter((message) => message.eventType === 'human.answer').length, 0)
+    assert.equal(stored.towerAgentId, 'owner-refuse-a')
   } finally {
     removeTemp(root)
   }

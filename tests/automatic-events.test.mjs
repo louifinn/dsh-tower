@@ -47,7 +47,7 @@ import {
   JOB_LIST_DEFAULT_LIMIT,
   JOB_LIST_MAX_LIMIT,
 } from '../domain/job-views.js'
-import { listEventsFromState, normalizeEventListQuery } from '../domain/event-views.js'
+import { canListEvents, canReadEvent, listEventsFromState, normalizeEventListQuery } from '../domain/event-views.js'
 import {
   DEFAULT_ASYNC_METHODS,
   FACADE_METHOD_ACL,
@@ -58,6 +58,7 @@ import {
   resolveJobBackedDispatch,
 } from '../domain/facade-contract.js'
 import { flushAutomaticEventWakes } from '../host/auto-event-wake.js'
+import { questionAnswerId } from '../host/human-answer-events.js'
 import { listJobs, getJob, listEvents, markAutomaticEventWake, recordHumanAnswer } from '../app/auto-events.js'
 import { ackInbox } from '../app/messages.js'
 import { inboxView } from '../domain/collab/messages.js'
@@ -376,7 +377,7 @@ test('flushAutomaticEventWakes: idle followup, busy steer (no second turn), abse
     let now = 5000
     const eventOf = (state, id) => state.events.find((event) => event.id === id)
     // An idle live root receives one followup carrying a frozen factual notice.
-    const answered = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'accept-M1', answer: 'approved', missionId: 'M1' }, { now: now++ })
+    const answered = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'accept-M1', answerId: 'test-accept-M1', answer: 'approved', missionId: 'M1' }, { now: now++ })
     assert.equal(answered.created, true)
     assert.equal(answered.event.recipient, 'tower')
     assert.equal(answered.event.wake, null)
@@ -420,7 +421,7 @@ test('flushAutomaticEventWakes: idle followup, busy steer (no second turn), abse
     assert.equal(eventOf(await tower.load(), stored.id).wake.delivery, 'followup', 'first attempt outcome is durable')
 
     // Busy live owner: one steer, never followup or a new concurrent turn.
-    const busy = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'busy-question', answer: 'yes' }, { now: now++ })
+    const busy = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'busy-question', answerId: 'test-busy-question', answer: 'yes' }, { now: now++ })
     const busyAgent = fakeAgent('tower-agent', 'running')
     const busyOutcomes = await flushAutomaticEventWakes(agentsContext(new Map([['tower-agent', busyAgent]])), tower, { events: [busy.event], now: () => now++ })
     assert.equal(busyOutcomes[0].attempted, true)
@@ -434,7 +435,7 @@ test('flushAutomaticEventWakes: idle followup, busy steer (no second turn), abse
     assert.equal(state.messages.length, 2)
 
     // Throwing followup: contained, recorded truthfully as attempted skipped, never retried.
-    const throwing = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'throws', answer: 'ok' }, { now: now++ })
+    const throwing = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'throws', answerId: 'test-throws', answer: 'ok' }, { now: now++ })
     let attempts = 0
     const hostile = { id: 'tower-agent', status: 'idle', followup() { attempts += 1; throw new Error('followup exploded') }, steer() { throw new Error('must not steer idle') } }
     const thrown = await flushAutomaticEventWakes(agentsContext(new Map([['tower-agent', hostile]])), tower, { events: [throwing.event], now: () => now++ })
@@ -453,7 +454,7 @@ test('flushAutomaticEventWakes: idle followup, busy steer (no second turn), abse
     assert.equal(attempts, 1, 'no retry after a throw')
 
     // Missing agents service / absent cold owner: skipped with no write, durable notice only.
-    const unavailable = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'no-service', answer: 'ok' }, { now: now++ })
+    const unavailable = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'no-service', answerId: 'test-no-service', answer: 'ok' }, { now: now++ })
     state = await tower.load()
     const rev = state.revision
     const missingService = await flushAutomaticEventWakes({ get: () => undefined }, tower, { events: [eventOf(state, unavailable.event.id)], now: () => now++ })
@@ -468,7 +469,7 @@ test('flushAutomaticEventWakes: idle followup, busy steer (no second turn), abse
     assert.deepEqual(await flushAutomaticEventWakes(agentsContext(new Map([['tower-agent', lateAgent]])), tower, { events: [unavailable.event], now: () => now++ }), [])
     assert.equal(lateAgent.calls.length, 0, 'absent/cold notice-only is never resumed')
 
-    const absent = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'absent', answer: 'noted' }, { now: now++ })
+    const absent = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'absent', answerId: 'test-absent', answer: 'noted' }, { now: now++ })
     state = await tower.load()
     const rev2 = state.revision
     const absentOut = await flushAutomaticEventWakes(agentsContext(new Map()), tower, { events: [eventOf(state, absent.event.id)], now: () => now++ })
@@ -480,7 +481,7 @@ test('flushAutomaticEventWakes: idle followup, busy steer (no second turn), abse
     assert.ok(state.messages.some((message) => message.id === absent.notice.id), 'the durable notice remains for a cold/absent owner')
 
     // Disposed runtime suppresses the attempt entirely (no call, no marker).
-    const held = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'disposed', answer: 'ok' }, { now: now++ })
+    const held = await tower.recordHumanAnswer({ questionerAgentId: 'tower-agent', questionId: 'disposed', answerId: 'test-disposed', answer: 'ok' }, { now: now++ })
     const disposedAgent = fakeAgent('tower-agent', 'idle')
     const disposed = await flushAutomaticEventWakes(agentsContext(new Map([['tower-agent', disposedAgent]])), tower, { events: [held.event], disposed: true, now: () => now++ })
     assert.equal(disposed[0].reason, 'disposed')
@@ -502,7 +503,7 @@ test('human answers route only to the recorded questioner; an unknown questioner
     await tower.recordSpawn({ missionId: 'M1', name: 'worker-a', role: 'worker', agentId: 'agent-a', parentSessionId: 'tower-agent' })
     const before = await tower.load()
     const answered = await tower.recordHumanAnswer(
-      { questionerAgentId: 'agent-a', questionId: 'scope-choice', answer: 'use option A', missionId: 'M1', recipient: 'tower', to: 'tower', agentName: 'tower' },
+      { questionerAgentId: 'agent-a', questionId: 'scope-choice', answerId: 'test-scope-choice', answer: 'use option A', missionId: 'M1', recipient: 'tower', to: 'tower', agentName: 'tower' },
       { now: 7000 },
     )
     assert.equal(answered.created, true)
@@ -521,12 +522,32 @@ test('human answers route only to the recorded questioner; an unknown questioner
     assert.equal(workerView.messages[0].acknowledged, false)
 
     const revision = state.revision
+    const messagesBeforeRetry = state.messages.length
+    const pendingBeforeRetry = tower.pendingAutoEvents.length
+    // N414.2: retrying the same answered occurrence with its stable id after
+    // commit is idempotent even though the wall clock and state revision moved:
+    // original event/notice returned, no second notice, no second wake queued.
+    const replay = await tower.recordHumanAnswer(
+      { questionerAgentId: 'agent-a', questionId: 'scope-choice', answerId: 'test-scope-choice', answer: 'use option A', missionId: 'M1' },
+      { now: 9999 },
+    )
+    assert.equal(replay.created, false)
+    assert.equal(replay.event.id, answered.event.id)
+    assert.equal(replay.notice.id, answered.notice.id)
+    assert.equal(replay.event.at, answered.event.at)
+    state = await tower.load()
+    validateState(state)
+    assert.equal(state.revision, revision, 'a duplicate answer commits no revision')
+    assert.equal(state.events.filter((event) => event.type === 'human.answer').length, 1)
+    assert.equal(state.messages.length, messagesBeforeRetry, 'one durable notice per answer id')
+    assert.equal(tower.pendingAutoEvents.length, pendingBeforeRetry, 'a duplicate does not queue another wake')
     await assert.rejects(
-      () => tower.recordHumanAnswer({ questionerAgentId: 'agent-stranger', questionId: 'q', answer: 'yes' }, { now: 8000 }),
+      () => tower.recordHumanAnswer({ questionerAgentId: 'agent-stranger', questionId: 'q', answerId: 'test-q', answer: 'yes' }, { now: 8000 }),
       (error) => error?.code === 'not-authorized',
     )
     await assert.rejects(() => tower.recordHumanAnswer({ questionerAgentId: 'agent-a', questionId: '', answer: 'yes' }), (error) => error?.code === 'invalid-argument')
-    await assert.rejects(() => tower.recordHumanAnswer({ questionerAgentId: 'agent-a', questionId: 'q', answer: '   ' }), (error) => error?.code === 'invalid-argument')
+    await assert.rejects(() => tower.recordHumanAnswer({ questionerAgentId: 'agent-a', questionId: 'q', answerId: 'test-q', answer: '   ' }), (error) => error?.code === 'invalid-argument')
+    await assert.rejects(() => tower.recordHumanAnswer({ questionerAgentId: 'agent-a', questionId: 'q', answer: 'yes' }), (error) => error?.code === 'invalid-argument' && /stable answerId/.test(error.message))
     state = await tower.load()
     assert.equal(state.revision, revision, 'refused answers write nothing')
     assert.equal(state.events.filter((event) => event.type === 'human.answer').length, 1)
@@ -840,6 +861,20 @@ test('event.list service: bounded cursor pages, recipient visibility for tower v
   assert.deepEqual(listEventsFromState(state, ACTOR_TOWER, normalizeEventListQuery({ after: 'evt-4' })).events.map((event) => event.id), ['evt-5'])
 })
 
+test('human answer ids are stable per answered occurrence, independent of clock/revision, and change for a new turn or answer', () => {
+  const signalA = new AbortController().signal
+  const signalB = new AbortController().signal
+  const exec = { agent: { id: 'tower-agent' }, signal: signalA }
+  const input = { questionId: 'tower-acceptance', answer: 'Accept the committed tip', binding: 'M1\u0000abc123' }
+  const first = questionAnswerId(exec, input)
+  assert.match(first, /^ans-[0-9a-f]{32}$/)
+  assert.equal(questionAnswerId({ ...exec }, { ...input }), first, 'retrying the same interaction in the same turn reuses the id')
+  assert.notEqual(questionAnswerId({ ...exec, signal: signalB }, input), first, 'a new turn is a new answer occurrence')
+  assert.notEqual(questionAnswerId(exec, { ...input, answer: 'Keep unaccepted' }), first, 'a different answer is distinct')
+  assert.notEqual(questionAnswerId(exec, { ...input, binding: 'M1\u0000def456' }), first, 'a different question binding is distinct')
+  assert.equal(questionAnswerId({ agent: { id: 'tower-agent' } }, input), questionAnswerId({ agent: { id: 'tower-agent' } }, input), 'direct calls without a signal are deterministic per asking agent and context')
+})
+
 test('facade contract groundwork: only the four job-backed methods default async; human gates stay synchronous; one bounded ACL descriptor matrix', () => {
   assert.deepEqual(DEFAULT_ASYNC_METHODS, ['verify.run', 'test.run', 'mission.complete', 'mission.merge'])
   assert.deepEqual(JOB_BACKED_METHODS, { 'verify.run': 'verify', 'test.run': 'test', 'mission.complete': 'complete', 'mission.merge': 'merge' })
@@ -866,6 +901,25 @@ test('facade contract groundwork: only the four job-backed methods default async
   assert.deepEqual(Object.keys(FACADE_METHOD_ACL).sort(), ['event.list', 'inbox.ack', 'inbox.list', 'job.get', 'job.list'])
   assert.deepEqual(FACADE_METHOD_ACL['job.list'].roles, FACADE_METHOD_ACL['job.get'].roles)
   assert.deepEqual([...FACADE_METHOD_ACL['job.get'].roles].sort(), [...FACADE_METHOD_ACL['inbox.list'].roles].sort(), 'survey-sandbox remains equivalent to survey')
+  // R414/N414.3: the read predicates accept the same five-role actors as the
+  // descriptors. Survey and survey-sandbox can list, but only read rows that
+  // name their own roster identity; unknown roles fail closed even on a match.
+  for (const role of ['worker', 'reviewer', 'survey', 'survey-sandbox']) {
+    const actor = { name: `${role}-actor`, role, access: role === 'tower' ? 'tower' : role, agentId: `agent-${role}` }
+    assert.equal(canListJobs(actor), true, `${role} may call job.list`)
+    assert.equal(canReadJob(actor, { agentId: actor.agentId, agentName: actor.name }), true, `${role} may read its own job`)
+    assert.equal(canReadJob(actor, { agentId: 'agent-other', agentName: 'other' }), false, `${role} cannot read another job`)
+    assert.equal(canListEvents(actor), true, `${role} may call event.list`)
+    assert.equal(canReadEvent(actor, { recipient: actor.name, recipientAgentId: actor.agentId }), true, `${role} may read its addressed event`)
+    assert.equal(canReadEvent(actor, { recipient: 'someone-else', recipientAgentId: actor.agentId }), false)
+    for (const method of ['job.list', 'job.get', 'event.list']) assert.equal(facadeRoleAllowed(method, role), true)
+  }
+  const ghost = { name: 'ghost', role: 'unknown', access: 'unknown', agentId: 'agent-ghost' }
+  assert.equal(canListJobs(ghost), false)
+  assert.equal(canListEvents(ghost), false)
+  assert.equal(canReadJob(ghost, { agentId: 'agent-ghost', agentName: 'ghost' }), false)
+  assert.equal(canReadEvent(ghost, { recipient: 'ghost', recipientAgentId: 'agent-ghost' }), false)
+  assert.equal(canReadEvent(null, { recipient: 'x' }), false)
 })
 
 test('ADR 0025 removal: no wait tool/schema/role/deadline/card/cancel surface remains; inbox ack is the only acknowledgement path', () => {

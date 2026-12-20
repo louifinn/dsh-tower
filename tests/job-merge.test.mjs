@@ -732,7 +732,7 @@ test('a background merge blocker settles failed with its underlying code and one
   }
 })
 
-test('the first authorized MUTATING call reconciles stale running rows to unknown with one notice and no wake, trusted live boot stays running, later mutations are idempotent, and a reloaded boot reconciles the same-pid row only on its first mutation', async () => {
+test('the first authorized MUTATING call reconciles stale running rows to unknown with one notice and no attempt in the write itself, trusted live boot stays running, later mutations are idempotent, and a reloaded boot reconciles the same-pid row only on its first mutation', async () => {
   const first = installTools({ jobs: { boot: 'boot-live', pid: process.pid, isAlive: (pid) => pid === process.pid } })
   const fix = await initializedRepo('dsh-tower-job-reconcile-')
   let second = null
@@ -756,7 +756,7 @@ test('the first authorized MUTATING call reconciles stale running rows to unknow
     assert.equal(byId['job-1'].status, 'unknown', 'same live pid but a different boot is not this plugin instance')
     assert.equal(byId['job-1'].result, null)
     assert.equal(byId['job-1'].error, null)
-    assert.equal(byId['job-1'].notifiedAt, null, 'reconciled unknown never wakes')
+    assert.equal(byId['job-1'].notifiedAt, null, 'the write never wakes; with no live agents service the runtime drain is skipped and records no notifiedAt')
     assert.equal(byId['job-1'].noticeId, 'msg-1')
     assert.equal(typeof byId['job-1'].settledAt, 'number')
     assert.equal(byId['job-2'].status, 'unknown', 'a dead pid is not trusted even with the current boot id')

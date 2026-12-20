@@ -619,20 +619,24 @@ durable `tower-jobs` inbox notice from the synthetic sender to the captured subm
 its id stored as `noticeId`; the terminal transaction itself never wakes and leaves `notifiedAt`
 null. Late or duplicate settlement cannot overwrite the row or append a second notice, and a
 notice-store failure leaves the terminal row with `noticeId:null`. The notice is the durable
-signal, visible to `tower_inbox`, and an unread notice still blocks `tower_complete`. Only after
-that commit and the Tower state-lock release does the settling runner make one best-effort wake
-for an actual terminal `completed` or `failed` outcome; `cancelled`, `unknown`, crash/reload
-reconciliation, duplicate or late settlement, teardown, notice-store failure and a disposed
-runtime never wake. The wake resolves the captured `agentId` through the installed Host's
-optional `ctx.get('agents')?.get(ownerId)` registry: a live idle owner receives `followup` (a new
-turn), any other live owner receives `inject` (next step of the current turn, no new turn), with
-the `tower-jobs` notice message shape and no broadcast, cold-session resume or root proxy. A wake
-throw is contained as a memory diagnostic and never fails the job; there is no retry or new
-config key. `notifiedAt` is only the attempt timestamp written by a short best-effort second
-transaction after `followup`/`inject` was invoked, not proof that a turn started or a model
-replied. Crash reconciliation runs at the first authorized, non-cancelled mutating tool call of a
-new process or HMR boot: untrusted `running` rows become `unknown` once with one durable notice
-each and no wake, while pure reads, denied calls and already-cancelled calls never reconcile.
+signal, visible to `tower_inbox`, and an unread notice still blocks `tower_complete`. Under the ADR 0025 contract, the terminal transaction also appends one `job.settled` automatic
+event. Only after that commit and the Tower state-lock release does the running instance make at
+most one best-effort wake attempt, for every actual terminal outcome: `completed`, `failed`,
+`cancelled` and the reconciled `unknown`. A duplicate or late settlement makes no new attempt; a
+disposed runtime, a teardown or an absent/cold owner makes none (notice-only, no marker). The
+wake resolves the captured `agentId` through the optional `ctx.get('agents')?.get(ownerId)`
+registry: a live idle owner receives `followup` (a new turn); any other live status is busy and
+receives `steer` (the notice enters its current turn, never a second concurrent turn). There is
+no `inject` path, broadcast, cold-session resume or root proxy. A throw reading status or invoking
+`followup`/`steer` is contained and recorded once as skipped `wake-threw`; it never fails the job
+or rolls back state, and there is no retry or new config key. `notifiedAt` is only the attempt
+timestamp written by a short best-effort second transaction after `followup`/`steer` was actually
+invoked (attempted, including a throw), not proof that a turn started or a model replied. Crash
+reconciliation runs at the first authorized, non-cancelled mutating tool call of a new process or
+HMR boot: untrusted `running` rows become `unknown` once with one durable event/notice each, then
+that live runtime makes the standard one best-effort attempt to the owner still present in the
+agents registry; absent/cold owners stay notice-only. Pure reads, denied calls and
+already-cancelled calls never reconcile.
 `tower_recover`'s lock-record self-repair actions also skip that pre-handler reconciliation so
 `clear-stale-lock` can observe and rename the dead lock itself rather than an implicit acquisition
 reclaiming it first. Durability is record-only: no job execution resumes after a crash, DSH quit, reload, closed
@@ -641,7 +645,8 @@ waits for the next turn. The recorded live go/no-go on the installed Desktop Hos
 observed an idle Tower root submit `tower_merge({missionId:"M299", async:true})`, receive accepted
 `job-1`, end its turn, and later auto-start a new turn carrying the `tower-jobs` notice after the
 job settled `completed`, merged M299 and recorded `notifiedAt`, with no human input. That proves
-only the observed idle-root completed-merge followup path; busy-owner `inject`, failed-job wake,
+only the observed idle-root completed-merge followup path; busy-owner `steer` (legacy `inject` in
+that 2.13 build), failed-job wake,
 live cancellation, live `unknown`/reconciliation, HMR/disposal and notice-only restart/cold paths
 were not exercised live and rest on fake-Host unit tests, real async-tool integration tests or
 reason-verified static coverage.

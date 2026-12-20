@@ -10,9 +10,12 @@
 import { TowerToolError } from '../domain/errors.js'
 import { assertAcceptableMission } from '../domain/missions/lifecycle.js'
 import { shapeFor } from '../domain/shapes/index.js'
+import { recordQuestionAnswer } from './human-answer-events.js'
 
 /** The option label the human must select; anything else records nothing. */
 const ACCEPT_OPTION = 'Accept the committed tip'
+/** Stable id of the artifact-acceptance question. */
+const ACCEPT_QUESTION_ID = 'tower-acceptance'
 
 /**
  * Ask the human to accept one artifact mission's committed tip.
@@ -52,7 +55,7 @@ export async function requestHumanAcceptance(ctx, exec, { tower, missionId, note
       signal: exec.signal,
       questions: [
         {
-          id: 'tower-acceptance',
+          id: ACCEPT_QUESTION_ID,
           header: 'Artifact acceptance',
           question: `Accept mission ${mission.id} — ${mission.title} — at tip ${tip.slice(0, 12)}?`,
           detail: acceptanceQuestionDetail({ mission, tip, note }),
@@ -75,9 +78,26 @@ export async function requestHumanAcceptance(ctx, exec, { tower, missionId, note
     throw error
   }
   const list = Array.isArray(answer?.answers) ? answer.answers : Array.isArray(answer) ? answer : []
-  const choice = list.find((item) => item?.id === 'tower-acceptance')
+  const choice = list.find((item) => item?.id === ACCEPT_QUESTION_ID)
   const selected = Array.isArray(choice?.selected) ? choice.selected : []
   const approved = selected.length === 1 && selected[0] === ACCEPT_OPTION && !choice?.custom
+  // ADR 0025 human.answer: an explicit selection or custom reply is an answer
+  // occurrence. Record it to the asking tower without changing `approved`:
+  // accepting still requires the domain write afterwards; declining records
+  // only the durable answer event and never accepts. Cancellation above and
+  // an absent service/empty response below are not human answers.
+  const custom = typeof choice?.custom === 'string' ? choice.custom.trim() : ''
+  const labels = selected.filter((value) => typeof value === 'string' && value.trim().length > 0).map((value) => value.trim())
+  const answerText = custom || (labels.length > 0 ? labels.join(', ') : '')
+  if (answerText.length > 0) {
+    await recordQuestionAnswer(ctx, tower, exec, {
+      questionId: ACCEPT_QUESTION_ID,
+      answer: answerText,
+      binding: `${missionId}\u0000${tip}`,
+      missionId,
+      at: Date.now(),
+    })
+  }
   return { approved, cancelled: false, tip, missionId }
 }
 

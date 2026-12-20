@@ -161,7 +161,7 @@ export function createJobRuntime(ctx, options = {}) {
     const events = [...byId.values()].sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0))
     if (events.length === 0) return
     try {
-      const outcomes = await flushAutomaticEventWakes(ctx, wakeTower, { events, disposed, now, boot })
+      const outcomes = await flushAutomaticEventWakes(ctx, wakeTower, { events, disposed, now })
       for (const outcome of /** @type {any[]} */ (outcomes)) {
         if (outcome.delivery === 'skipped' && outcome.attempted === true) {
           recordRuntimeError({ phase: 'wake', jobId: outcome.eventId, code: null, message: `wake attempt skipped: ${String(outcome.reason ?? 'wake-threw')}` })

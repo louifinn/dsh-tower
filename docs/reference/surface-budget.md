@@ -487,7 +487,7 @@ record. Recorded as growth decisions in
 | `spawn.reviewerModel` | tuning | Optional independent model route for reviewers. |
 | `spawn.maxLiveWorkers` | core | Resource-safety cap on live workers. |
 | `spawn.staleMs` | tuning | Roster staleness window before merge is blocked. |
-| `spawn.maxWaitMs` | tuning | Upper bound for a blocking spawn wait. |
+| `spawn.maxWaitMs` | tuning | Retained for configuration compatibility only; accepted and validated but ignored since blocking spawn waits were removed in 3.0.0 (ADR 0025). |
 | `spawn.preflightTimeoutMs` | tuning | One deadline for the whole `tower_spawn` pre-flight (queueing plus every read before the roster reservation); expiry refuses with `phase` and `elapsedMs`. |
 | `spawn.requireLease` | niche | Advisory-lease gate added for one multi-agent workflow. Removal note: fold into `tower_resource` policy in the next minor unless a second workflow uses it. |
 | `spawn.nodeModules` | tuning | Dependency visibility for a spawned worktree: `none` (default) leaves it without `node_modules`; `link` creates `<worktree>/node_modules` as a junction to the baseline checkout's installed dependencies and records it so teardown only ever unlinks that link. Placement tuning, not a capability row; a missing target refuses the spawn. |
@@ -546,7 +546,7 @@ them mandatory for every configuration.
 | `tower_resource` | optional | Advisory leases; component `tower-leases`. |
 | `tower_review` | core | Independent review verdicts. |
 | `tower_send` | core | Durable messages to agents. |
-| `tower_spawn` | core | Starts workers and reviewers; the takeover case is `op:"takeover"` and the wait bound is `spawn.maxWaitMs` (#163 Phase 5). |
+| `tower_spawn` | core | Starts workers and reviewers and returns after recording the activation; the takeover case is `op:"takeover"`, later completion is event-driven, and `spawn.maxWaitMs` is retained-but-ignored configuration compatibility (#163 Phase 5, ADR 0025). |
 | `tower_teardown` | core | Worktree cleanup and archiving. |
 | `tower_test` | optional | Explicit discovery; component `tower-tests`. |
 | `tower_verify` | core | Role-owned read execution for the mission's owning worker and its assigned reviewer: the fixed whitelist (node --test on tests/*.test.mjs, tsc --noEmit, one shard batch, and the #342 red-proof kind that runs one tests/*.test.mjs file at the tip and in a clean temporary checkout of the mission base commit) in the mission worktree, with each result recorded in `testRuns` with its source (`by`, `role`, `tip`) (#202, #252); a verified red proof is stored on `mission.redProofs` as an admissible `red-N` receipt. Role-owned, so never on the tower ladder. |

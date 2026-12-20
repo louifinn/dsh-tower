@@ -27,17 +27,34 @@ export const DEFAULT_ASYNC_METHODS = Object.freeze(Object.keys(JOB_BACKED_METHOD
 export const SYNC_HUMAN_GATED_METHODS = Object.freeze(['mission.accept', 'rule.set', 'repo.init', 'tower_mode'])
 
 /**
+ * The five roles of the future facade ACL. `survey-sandbox` is an independent
+ * role with identical read/action permissions to `survey`; actual roster rows
+ * may still carry the legacy `worker` role with `access:'survey'`.
+ */
+export const FACADE_ROLES = Object.freeze(['tower', 'worker', 'reviewer', 'survey', 'survey-sandbox'])
+
+/**
+ * Whether a role name is one of the five facade roles; the read predicates use
+ * this vocabulary helper rather than comparing role literals themselves.
+ * @param {unknown} role
+ * @returns {boolean}
+ */
+export function isKnownFacadeRole(role) {
+  return typeof role === 'string' && FACADE_ROLES.includes(role)
+}
+
+/**
  * Role ACL descriptors for the methods this layer owns. M323 merges these into
  * the single tower_script method matrix; the enum names follow ADR 0026. The
  * tower may call every method, subject to per-call ownership. survey and
  * survey-sandbox are independent roles with identical permissions here.
  */
 export const FACADE_METHOD_ACL = Object.freeze({
-  'inbox.list': Object.freeze({ access: 'read', roles: Object.freeze(['tower', 'worker', 'reviewer', 'survey', 'survey-sandbox']), ownership: 'own inbox' }),
-  'inbox.ack': Object.freeze({ access: 'action', roles: Object.freeze(['tower', 'worker', 'reviewer', 'survey', 'survey-sandbox']), ownership: 'own inbox' }),
-  'event.list': Object.freeze({ access: 'read', roles: Object.freeze(['tower', 'worker', 'reviewer', 'survey', 'survey-sandbox']), ownership: 'tower sees all; other roles only events addressed to them' }),
-  'job.list': Object.freeze({ access: 'read', roles: Object.freeze(['tower', 'worker', 'reviewer', 'survey', 'survey-sandbox']), ownership: 'tower sees all; other roles only jobs they submitted' }),
-  'job.get': Object.freeze({ access: 'read', roles: Object.freeze(['tower', 'worker', 'reviewer', 'survey', 'survey-sandbox']), ownership: 'tower or the job owner only' }),
+  'inbox.list': Object.freeze({ access: 'read', roles: FACADE_ROLES, ownership: 'own inbox' }),
+  'inbox.ack': Object.freeze({ access: 'action', roles: FACADE_ROLES, ownership: 'own inbox' }),
+  'event.list': Object.freeze({ access: 'read', roles: FACADE_ROLES, ownership: 'tower sees all; other roles only events addressed to them' }),
+  'job.list': Object.freeze({ access: 'read', roles: FACADE_ROLES, ownership: 'tower sees all; other roles only jobs they submitted' }),
+  'job.get': Object.freeze({ access: 'read', roles: FACADE_ROLES, ownership: 'tower or the job owner only' }),
 })
 
 /** @param {unknown} method @returns {boolean} */

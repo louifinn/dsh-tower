@@ -69,7 +69,7 @@ export function buildAutomaticWakeMessage(event) {
  * service, absent/cold owner) writes no marker: there was no attempt to retry.
  * @param {any} ctx existing Cordis context (optional ctx.get('agents'))
  * @param {any} tower fresh/mutating Tower instance
- * @param {{ events?: any[], disposed?: boolean, now?: () => number, boot?: string }} [options]
+ * @param {{ events?: any[], disposed?: boolean, now?: () => number }} [options]
  */
 /**
  * Per-Tower-instance ledger of events that already had their one wake attempt
@@ -131,7 +131,7 @@ export async function flushAutomaticEventWakes(ctx, tower, options = {}) {
     outcomes.push(outcome)
     if (wake?.attempted !== true) continue
     try {
-      const marked = await markAutomaticEventWake(tower, { eventId: event.id, wake, at, ...(typeof options?.boot === 'string' ? { boot: options.boot } : {}) })
+      const marked = await markAutomaticEventWake(tower, { eventId: event.id, wake, at })
       if (marked?.recorded !== true && marked?.reason !== 'already-recorded') {
         outcome.markerError = `notifiedAt was not recorded: ${String(marked?.reason ?? 'unknown')}`
       }
@@ -148,7 +148,7 @@ export async function flushAutomaticEventWakes(ctx, tower, options = {}) {
  * frame (detached background outcome handlers). Same one-attempt contract.
  * @param {any} ctx
  * @param {any} tower
- * @param {{ events?: any[], disposed?: boolean, now?: () => number, boot?: string }} [options]
+ * @param {{ events?: any[], disposed?: boolean, now?: () => number }} [options]
  */
 export function flushAutomaticEventWakesDetached(ctx, tower, options = {}) {
   return withCallContext({}, () => flushAutomaticEventWakes(ctx, tower, options))

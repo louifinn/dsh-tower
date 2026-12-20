@@ -626,7 +626,14 @@ export class Tower {
     return listEventViews(this, actor, query)
   }
 
-  /** Record one human answer event addressed only to its questioner. @param {any} [input] @param {any} [options] */
+  /**
+   * Record one human answer event addressed only to its questioner. Requires
+   * `input.answerId` as the stable idempotency key for one answered occurrence.
+   * Commits event + notice atomically and queues the event for the Host's
+   * single best-effort wake drain; it does not itself call the agents seam.
+   * @param {any} [input]
+   * @param {{ now?: number }} [options]
+   */
   async recordHumanAnswer(input = {}, options = {}) {
     return recordHumanAnswerEvent(this, /** @type {any} */ (input), options)
   }

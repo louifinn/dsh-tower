@@ -1298,8 +1298,9 @@ bytes and the background work cannot drift:
   (including the completed mission projection, commit count and unread count)
   and a `completed` notice even if the abort arrived during or immediately
   after that write; a landed completion is never reported as cancelled, and
-  that real `completed` outcome wakes its captured live owner exactly as any
-  other completed job below. A
+  that real `completed` outcome makes the same one best-effort wake attempt as
+  any other terminal job below (idle live owner `followup`, busy live owner
+  `steer`). A
   refusal or other post-acceptance failure settles `failed` with its underlying
   catalogued code (`invalid-argument`, `tests-failed`, `git-failed`,
   `stale-base`, …) and message; no completion write is attempted for a refused
@@ -1365,7 +1366,10 @@ only in this DSH process and are not resumed.
 version 5 — no migration, legacy documents stay valid. A row is
 `{id:"job-<n>", kind, status, missionId, agentId, agentName, inputDigest,
 requestedAt, startedAt, settledAt, host:{pid,boot}, result, error, noticeId,
-notifiedAt}`. `kind` is one of `merge|verify|test|complete` (#259 emits `merge`; #260 emits
+notifiedAt, attempts}`. `attempts` is an optional additive array of bounded
+attempt records `{attempt, status, startedAt, settledAt, host:{pid,boot}}`
+(new rows record the single attempt; legacy rows without it derive it in
+`job.get`). `kind` is one of `merge|verify|test|complete` (#259 emits `merge`; #260 emits
 `verify`, `test` and `complete`); `status` is `running` or a terminal
 `completed|failed|cancelled|unknown`. `inputDigest` is sha256 over canonical
 JSON of the substantive input with `async`, `full` and `signal` excluded
@@ -1501,7 +1505,7 @@ The first authorized mutation in a plugin instance rewrites untrusted running
 rows of that repository to `unknown` once, under the state lock, using a
 non-memoized Tower (`stateMemo:false`, fresh parse; a memoized read snapshot is
 never passed in or replaced by a fresh instance). That writes the terminal
-rows, appends one `job.settled` event and `tower-jobs` notice per row, then makes one best-effort wake attempt per reconciled event to the captured live owner (absent/cold is notice-only) before caching the no-op for later mutations of this boot. A new DSH process or an in-process HMR
+rows, appends one `job.settled` event and `tower-jobs` notice per row, then makes at most one best-effort wake attempt per reconciled event through the live registry for the captured owner (idle `followup`, busy `steer`, absent/cold notice-only) before caching the no-op for later mutations of this boot. A new DSH process or an in-process HMR
 reload (same pid, different boot) reconciles at its first authorized mutation
 the same way; until then reads truthfully show the raw persisted `running`
 rows. Concurrent authorized mutations serialize on the lock; a second reconcile
@@ -1596,7 +1600,24 @@ then delivers one durable inbox notice and at most one best-effort wake when sta
   pause, planned→active and other transitions emit nothing.
 - **Agent inactive/died** → the parent or tower (`agent.inactive`, `agent.died`).
 - **Human answers** → only the questioner captured with the question (`human.answer`); the caller
-  cannot choose another recipient.
+  cannot choose another recipient. The real synchronous question paths are wired: artifact
+  acceptance records an explicit `Accept the committed tip` or `Keep unaccepted` selection (or a
+  custom reply) to the asking tower without accepting the mission or changing the returned
+  decision; approved ownership takeover records `Transfer ownership` to the newly recorded tower
+  owner; approved `autoGitInit` records `Initialize anyway` atomically with the bootstrap state
+  for the new tower. Each commits its event and durable notice, then uses the standard idle
+  `followup` / busy `steer` / absent notice-only attempt after the lock is released. Cancelled,
+  timed-out, unavailable or empty dialogs are not answers and emit nothing. A declined ownership
+  takeover leaves the asking non-owner session unrecorded in Tower state, and declined/cancelled
+  git-init occurs before any Tower state exists; neither has a durable questioner to address, so
+  neither creates an event. If git init succeeds but the following bootstrap `tower_init` fails,
+  the repository and pending authorization marker are kept for a no-prompt retry; because no
+  Tower state committed for that failed bootstrap, its prior approval has no durable event. The service `recordHumanAnswer(tower, {questionerAgentId, questionId,
+  answer, answerId, missionId?}, {now?})` requires a stable caller `answerId` for one answered
+  occurrence: retrying it after commit returns the original `{event, notice, created:false}` with
+  no second notice, revision or wake. It commits event+notice atomically and queues the event on
+  `pendingAutoEvents`; the real Host question paths drain its one wake after lock release, and a
+  Host-managed wrapper drains any other pending automatic event the same way.
 
 Each event is one row in the optional additive `state.events` ledger paired with exactly one
 durable notice (`noticeId`) in the same state write; the schema stays v5 and old states load
@@ -1612,7 +1633,7 @@ summaries with optional `status`, `kind` and `missionId` filters and `limit`/`of
 `attempts`. Both are restricted to the tower or the submitting job owner. `event.list` is a
 bounded ascending cursor page (`after`, `limit` default 20/max 100, optional `type`/`missionId`);
 the tower sees every retained event and other roles only rows addressed to them. The app services
-`listJobs`, `getJob`, `listEvents`, `ackInbox` and `recordHumanAnswer` and the pure ACL descriptors
+`listJobs`, `getJob`, `listEvents`, `ackInbox` and `recordHumanAnswer`, and the pure ACL descriptors
 in `domain/facade-contract.js` are implemented and tested in this layer; the existing tools keep
 their current sync/async defaults until `tower_script` exposes them in M323 (the four job-backed
 methods default detached there with accepted handle `{ok:true, detached:true, fields:{jobId}}`;

@@ -304,8 +304,8 @@ async function setupMembers(prefix) {
 test('authorization: the expected map pins every shipped tool and the matrix matches it exactly', async () => {
   const { tools } = makeCtx()
   // F31/ADR 0025: registerTowerTools() defines 21 tools (tower_wait removed); the Host entry records the
-  // session tool it registers directly. The matrix must cover the recorded
-  // build surface (#202: 23) even though the define() aggregate is 22.
+  // session tool it registers directly. The matrix covers the recorded build
+  // surface (22 after ADR 0025) while the define() aggregate registers 21.
   recordToolRegistration('tower_mode')
   const shipped = definedToolNames()
   assert.equal(tools.size, 21, 'the define() aggregate registers 21 tools after tower_wait removal')

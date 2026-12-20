@@ -230,22 +230,28 @@ The per-tool values are listed in
 
 `tower_merge`, `tower_verify`, `tower_test` and `tower_complete` called with
 `async:true` settle through one first-wins state transaction that writes the
-terminal row and one durable `tower-jobs` inbox notice. Only after that commit
-and the Tower state-lock release does the settling runtime attempt one
-best-effort wake, and only for an actual terminal `completed` or `failed`
-outcome. `cancelled`, `unknown`, crash/reload reconciliation, duplicate or late
-settlement, teardown and a notice-store failure never wake. The full contract is
-in [tools.md](../reference/tools.md#durable-jobs-259-adr-0013).
+terminal row, one `job.settled` automatic event and one durable `tower-jobs`
+inbox notice. Only after that commit and the Tower state-lock release does the
+running runtime make at most one best-effort wake attempt, for every actual
+terminal outcome: `completed`, `failed`, `cancelled` or the reconciled
+`unknown`. An idle live owner receives `followup`; a busy live owner receives
+`steer` (ADR 0025). A duplicate or late settlement makes no new attempt; an
+absent/cold owner or missing agents service is notice-only, and a runtime
+disposed before settlement or a teardown suppresses the attempt. The full
+contract is in [tools.md](../reference/tools.md#durable-jobs-259-adr-0013).
 
 - **Where the wake goes.** Acceptance captures the submitting owner's Host
   Agent/Session id as `job.agentId` and its roster address as `job.agentName`
   (`tower` for the root). Settlement re-resolves that exact id through the
   installed Host's optional `ctx.get('agents')?.get(ownerId)` registry, never
   through `subagents.sendMessage`, a broadcast or a cold session resume. A live
-  `idle` owner receives `followup` (starts a new turn); any other live owner
-  receives `inject` (next step, no new turn). Absent context/service/registry/
-  owner or a throw is contained; there is no retry, no job failure and no
-  rollback.
+  `idle` owner receives `followup` (starts a new turn); any other live status is
+  busy and receives `steer` (the notice enters the current turn and opens no
+  second concurrent turn). There is no `inject` path. Absent or cold
+  context/service/registry/owner is a skipped, notice-only lookup with no
+  marker. A throw reading status or invoking `followup`/`steer` is contained
+  and recorded once as `{attempted:true, delivery:"skipped", reason:"wake-threw"}`;
+  there is no retry, no job failure and no rollback.
 - **What a successful idle wake looks like.** The submitting root turn has
   ended and the root session is idle but still registered. After job
   settlement the root status goes `running` with a new turn and a durable
@@ -253,17 +259,19 @@ in [tools.md](../reference/tools.md#durable-jobs-259-adr-0013).
   and whose summary/text name the job id, status, mission id and notice id. The
   model replies without a human prompt, then returns to idle.
 - **`notifiedAt` is only an attempt timestamp.** The terminal transaction writes
-  `notifiedAt:null`. After a `followup`/`inject` was actually invoked, one short
-  best-effort second transaction sets it on that same `completed`/`failed` row
-  (first timestamp wins; no second notice; status/result/error/`noticeId`
-  unchanged). A skipped lookup, `cancelled`, `unknown`, reconcile, teardown and
-  a notice-unavailable settlement leave it `null`. A wake attempt can be
-  recorded even when a model turn never starts; a marker-write failure leaves
-  the terminal row and notice authoritative with `notifiedAt:null` and is not
-  retried.
+  `notifiedAt:null`. After `followup` (idle) or `steer` (busy) was actually
+  invoked — `attempted:true`, including a throwing call recorded as skipped —
+  one short best-effort second transaction sets it on that same terminal row
+  (`completed`, `failed`, `cancelled` or `unknown`; first timestamp wins, no
+  second notice, status/result/error/`noticeId` unchanged). A skipped lookup,
+  a disposed runtime or teardown leaves it `null`; a marker-write failure
+  likewise leaves the committed event notice and row authoritative with the
+  marker absent, and is not retried. A wake attempt can be recorded even when
+  a model turn never starts or a busy owner receives `steer` in its current
+  turn.
 - **When no new turn appears.** Read the durable notice with `tower_inbox` or
   the state row; it is the signal that remains. Check whether the job actually
-  settled `completed`/`failed` in this live plugin instance and whether the
+  settled (any terminal status) in this live plugin instance and whether the
   captured owner was still live in the Host registry. A child worker/reviewer
   settled normally is usually disposed while idle and removed from the registry,
   so it gets the inbox notice and no wake; Tower must not wake the root as a
@@ -285,8 +293,9 @@ M299 at `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b`, wrote durable `tower-jobs` i
 `msg-206` and recorded `notifiedAt` on the best-effort wake. With no human input the root then
 auto-started turn 377 at `02:52:13.591Z` carrying `user/message` at `02:52:13.727Z` with source
 `{kind:"tower-jobs", form:"notice", summary:"job job-1 completed (merge) for mission M299;
-notice msg-206"}`. The busy-owner `inject` path, a failed-job wake, live `cancelled`/`unknown`
-or reconciliation paths, live HMR/disposal and the notice-only cold/restart path were **not**
+notice msg-206"}`. The busy-owner path (legacy `inject` in that build; `steer` under current ADR 0025),
+a failed-job wake, live `cancelled`/`unknown` or reconciliation paths, live HMR/disposal and the
+notice-only cold/restart path were **not**
 exercised by that live probe; they rest on fake-Host unit tests, real async-tool integration
 tests or reason-verified static coverage. **M299 worker status before the lead probe: static GO
 with fake-Host unit/integration tests; live probe not run by the worker — live-unverified.** The
@@ -311,7 +320,9 @@ its acceptance record.
    normally without interrupting, wait for the UI/session to show the root
    **idle while the job is still running**, then wait for the real hook and job
    settlement. If the job settles while the root is still `running`, that only
-   exercises busy `inject`; lengthen the hook and repeat on a fresh fixture/job.
+   exercises busy `steer` (the current ADR 0025 path; the historical 2.13 probe
+   used the legacy `inject` call); lengthen the hook and repeat on a fresh
+   fixture/job to observe idle `followup`.
 4. **Observe the idle-root auto-resume.** Do not send any prompt or click into
    the session. Capture from the real installed Host: (a) the root
    `agent/status` going `running` after settlement; (b) the durable root session
@@ -329,12 +340,11 @@ its acceptance record.
    `failed` (`stale-base`) while the root is idle; repeat step 4 and confirm the
    new root turn's `tower-jobs` notice names the failed outcome and there is
    one wake. (b) **Busy owner:** settle while the root is still in its running
-   turn (a fast merge, or a longer in-flight tool/model step); the Host path
-   must choose `inject`, add no new `turn/start` at that moment, and the
-   `tower-jobs` next-step input must be admitted at a later step of the same
-   turn; record the returned delivery only if you observe it with uncommitted
-   dev-only instrumentation, and do not accept it as substitute for the idle
-   proof in step 4. (c) **No stale wake:** close/archive the target session (or
+   turn (a fast merge, or a longer in-flight tool/model step); the current
+   ADR 0025 path must choose `steer`, add no new `turn/start` and open no second
+   concurrent turn, and deliver the `tower-jobs` notice into that current turn;
+   do not accept busy `steer` as a substitute for the idle `followup` proof in
+   step 4. (c) **No stale wake:** close/archive the target session (or
    settle a worker-owned cancelled/unknown job) and confirm the row/notice is
    durable with no new turn and `notifiedAt` null where no live owner existed.
    Static tests cover missing service/owner, `wake-threw`, notice-unavailable,
@@ -345,8 +355,9 @@ its acceptance record.
    plus model reply from a real idle root job settlement, the notice/wake facts
    above, and no contradiction in step 5. Attach the observed event ids,
    timestamps, lastTurn values, notice id and `notifiedAt`. If the idle root is
-   not actually resumed, or only notice-only/notice-plus-inject appears, record
-   **NO-GO** naming the observed gap and stop release of #262. The verdict and
+   not actually resumed, or only notice-only or a busy-path input appears with
+   no new root turn, record **NO-GO** naming the observed gap and stop release
+   of #262. The verdict and
    candidate commit are recorded by the lead; worker tests alone are labelled
    static GO / live-unverified.
 

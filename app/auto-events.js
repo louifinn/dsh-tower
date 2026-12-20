@@ -137,9 +137,12 @@ export function queueCommittedAutomaticEvents(tower, state) {
  * after the wake handoff returned. Only `event.wake` and `job.notifiedAt`
  * change: status, result, error, noticeId, messages and eventSeq stay as the
  * terminal transaction wrote them. A repeated call is a no-op; a missing event
- * or foreign boot is refused without a write. Never retries the wake.
+ * is refused without a write. The event row itself is the proof this live
+ * instance committed the settlement: no boot id is accepted or checked here,
+ * so a reconciled `unknown` event (whose job records the dead original host's
+ * boot) can still record its one live attempt. Never retries the wake.
  * @param {any} tower
- * @param {{ eventId: string, wake: { attempted?: boolean, delivery?: string, reason?: string }, at: number, boot?: string }} input
+ * @param {{ eventId: string, wake: { attempted?: boolean, delivery?: string, reason?: string }, at: number }} input
  */
 export async function markAutomaticEventWake(tower, input) {
   const { eventId } = input ?? {}
@@ -225,21 +228,37 @@ export async function listEvents(tower, actor, query = {}) {
 /**
  * Record one human answer as its automatic event and durable notice addressed
  * only to the questioner captured when the question was asked. The caller
- * cannot choose an arbitrary recipient: the actor's session id is resolved
- * against state.towerAgentId or the roster. The event commits in its own short
- * state transaction, then the questioner's live session gets the standard
- * single best-effort wake (when ctx is supplied).
+ * cannot choose an arbitrary recipient: the questioner's session id is
+ * resolved against state.towerAgentId or the roster.
+ *
+ * `answerId` is required and is the caller's stable idempotency key for this
+ * one answer occurrence (normally derived once from the question interaction,
+ * not from the state revision or clock). Repeating the call with the same
+ * answer id after a commit or ambiguous write returns the original
+ * `{ event, notice, created:false }` without another event, notice or wake;
+ * a different occurrence carries a different id. `options.now` supplies the
+ * commit timestamp only.
+ *
+ * Signature: `(tower, input, options)` — there is no ctx parameter. The event
+ * and notice commit atomically under one short state lock; after that commit
+ * the new event is queued on `tower.pendingAutoEvents` for the Host wrapper's
+ * single best-effort wake drain after the lock is released. Host question
+ * paths call `host/human-answer-events.js`, which invokes that drain; this
+ * service itself does not invoke the agents seam or deliver a wake.
  * @param {any} tower
- * @param {{ questionerAgentId: string, questionId: string, answer: string, missionId?: string | null, answerSeq?: string|number|null, at?: number }} input
+ * @param {{ questionerAgentId: string, questionId: string, answer: string, answerId: string, missionId?: string | null }} input
  * @param {{ now?: number }} [options]
+ * @returns {Promise<{ event: Record<string, any>, notice: Record<string, any> | null, created: boolean }>}
  */
 export async function recordHumanAnswer(tower, input, options = {}) {
-  const questionerAgentId = typeof input?.questionerAgentId === 'string' ? input.questionerAgentId : ''
+  const questionerAgentId = typeof input?.questionerAgentId === 'string' ? input.questionerAgentId.trim() : ''
   if (questionerAgentId.length === 0) fail('a human answer requires the questioner session id')
   const questionId = typeof input?.questionId === 'string' ? input.questionId.trim() : ''
   if (questionId.length === 0) fail('a human answer requires a questionId')
   const answer = typeof input?.answer === 'string' ? input.answer.trim() : ''
   if (answer.length === 0) fail('a human answer requires a non-empty answer')
+  const answerId = typeof input?.answerId === 'string' ? input.answerId.trim() : ''
+  if (answerId.length === 0 || answerId.length > 120) fail('a human answer requires a stable answerId of 1-120 characters')
   const outcome = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
@@ -249,7 +268,7 @@ export async function recordHumanAnswer(tower, input, options = {}) {
       answer,
       missionId: typeof input.missionId === 'string' ? input.missionId : null,
       at: now,
-      answerSeq: input.answerSeq ?? `r${(state.revision ?? 0) + 1}`,
+      answerId,
     })
     if (!draft) fail(`the questioner ${questionerAgentId} is not the tower or a recorded roster agent`, 'not-authorized')
     const result = appendAutomaticEventInState(state, draft, now)
@@ -263,7 +282,8 @@ export async function recordHumanAnswer(tower, input, options = {}) {
   if (outcome.created) {
     // The real Tower already queued the committed row in writeStateWithClosures;
     // memory doubles used by embedders/tests have no snapshot hook, so queue it
-    // on the instance explicitly (dedupe by event id).
+    // on the instance explicitly (dedupe by event id). A duplicate (created
+    // false) never queues or wakes again.
     if (!Array.isArray(tower.pendingAutoEvents)) tower.pendingAutoEvents = []
     if (!tower.pendingAutoEvents.some((event) => event.id === outcome.event.id)) tower.pendingAutoEvents.push(outcome.event)
   }

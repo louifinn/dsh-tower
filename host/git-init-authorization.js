@@ -19,6 +19,7 @@ import {
   isInitializeSelection,
 } from '../domain/authorization.js'
 import { agentCwd } from './mode-state.js'
+import { questionAnswerId } from './human-answer-events.js'
 import {
   canonicalRepoPath,
   existingCanonicalDirectory,
@@ -269,7 +270,7 @@ export async function pendingInitAuthorization(cwd, commonDir) {
  * @param {any} ctx
  * @param {any} exec
  * @param {{ args: any, profileInit: any, cwd: unknown }} input
- * @returns {Promise<{ cwd: string, agentId: string, repoRoot: string, commonDir: string, authorization: Record<string, any> | null, markerCommonDir: string | null }>}
+ * @returns {Promise<{ cwd: string, agentId: string, repoRoot: string, commonDir: string, authorization: Record<string, any> | null, markerCommonDir: string | null, humanAnswer?: { questionId: string, answer: string, answerId: string, at: number } }>}
  */
 export async function prepareAuthorizedInit(ctx, exec, { args, profileInit, cwd }) {
   const agentId = actorIdOf(exec)
@@ -351,6 +352,16 @@ export async function prepareAuthorizedInit(ctx, exec, { args, profileInit, cwd 
     )
   }
   const at = Date.now()
+  // ADR 0025 human.answer: the approval becomes durable only when the new
+  // Tower state commits below. The stable id is derived once from this
+  // answered interaction; the bootstrap commit pairs it with the notice and
+  // queues the tower's one best-effort wake.
+  const humanAnswer = {
+    questionId: GIT_INIT_QUESTION_ID,
+    answer: INIT_AUTHORIZATION_OPTION_LABELS.initialize,
+    answerId: questionAnswerId(exec, { questionId: GIT_INIT_QUESTION_ID, answer: INIT_AUTHORIZATION_OPTION_LABELS.initialize, binding: canonical }),
+    at,
+  }
   const initialized = await initializeGitRepositoryAtCwd(canonical)
   const authorization = initAuthorizationRecord({
     at,
@@ -367,6 +378,7 @@ export async function prepareAuthorizedInit(ctx, exec, { args, profileInit, cwd 
     commonDir: initialized.commonDir,
     authorization,
     markerCommonDir: initialized.commonDir,
+    humanAnswer,
   }
 }
 

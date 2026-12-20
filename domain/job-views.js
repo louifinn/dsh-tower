@@ -8,6 +8,7 @@
 // @ts-check
 import { JOB_KINDS, JOB_STATUSES, jobSequence } from './jobs.js'
 import { isTowerRole } from './vocabulary.js'
+import { isKnownFacadeRole } from './facade-contract.js'
 
 /** Default page size for job.list. */
 export const JOB_LIST_DEFAULT_LIMIT = 20
@@ -34,6 +35,7 @@ function isPlainObject(value) {
 export function canReadJob(actor, job) {
   if (!actor || !job) return false
   if (isTowerRole(actor.role) || actor.access === 'tower') return true
+  if (!isKnownFacadeRole(actor.role) || isTowerRole(actor.role)) return false
   if (typeof actor.agentId !== 'string' || actor.agentId.length === 0) return false
   if (job.agentId !== actor.agentId) return false
   if (typeof actor.name === 'string' && actor.name.length > 0 && job.agentName !== actor.name) return false
@@ -41,15 +43,17 @@ export function canReadJob(actor, job) {
 }
 
 /**
- * Whether an actor may list jobs at all. Known roles only; unknown actors see
- * nothing. tower sees every job, every other known role only its own rows.
+ * Whether an actor may list jobs at all. The five facade roles are recognized
+ * (`survey` and `survey-sandbox` included, alongside real worker/reviewer
+ * projections); unknown actors see nothing. tower sees every job, every other
+ * known role only its own rows.
  * @param {any} actor
  * @returns {boolean}
  */
 export function canListJobs(actor) {
   if (!actor) return false
   if (isTowerRole(actor.role) || actor.access === 'tower') return true
-  return ['worker', 'reviewer'].includes(actor.role) && typeof actor.agentId === 'string' && actor.agentId.length > 0
+  return isKnownFacadeRole(actor.role) && !isTowerRole(actor.role) && typeof actor.agentId === 'string' && actor.agentId.length > 0
 }
 
 /**
