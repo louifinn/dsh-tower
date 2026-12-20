@@ -100,6 +100,7 @@ import { exposureWhen } from './exposure.js'
 import { timedTool } from './tool-timing.js'
 import { declareToolDeadline } from './tool-deadline.js'
 import { plainSchema } from './tool-runtime.js'
+import { attachDshGoCard } from '../domain/dsh-go-cards.js'
 
 // #286: the catalog-read phase of one watchdog tick is bounded at 180 s.
 // Observation is bounded per parent by OBSERVATION_DEADLINE_MS; the tick also
@@ -575,7 +576,8 @@ export function registerCoreTowerTools(ctx, options = {}) {
 function registerTowerScript(ctx) {
   recordToolRegistration('tower_script')
   const raw = createTowerScriptDefinition(ctx)
-  const definition = declareToolDeadline(timedTool({ ...raw, parameters: plainSchema(raw.parameters) }))
+  const output = attachDshGoCard(raw.output, 'tower_script')
+  const definition = declareToolDeadline(timedTool({ ...raw, output, parameters: plainSchema(raw.parameters) }))
   const exposure = exposureWhen('tower_script')
   ctx.effect(() => ctx.tools.register(definition, exposure ? { when: exposure } : {}))
 }

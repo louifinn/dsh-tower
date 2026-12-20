@@ -28,7 +28,7 @@ import { __testResetToolSurface, define } from '../host/tool-runtime.js'
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 const ENTRY_TOOLS = ['tower_mode']
-const IDLE_TOOLS = ['tower_init', 'tower_mode']
+const IDLE_TOOLS = ['tower_mode', 'tower_script']
 
 function shippedSurface() {
   const surface = loadShippedToolSurface()
@@ -124,11 +124,7 @@ test('liveness: every legal shape transition is driven by an exposed tool (exhau
   // The driver side that owns each tool: tower-side drivers are exposed by the
   // active phase (a mission at any status implies state exists); worker-side
   // and reviewer-side drivers are exposed by their preset allow-lists.
-  const ownersOf = (tool) => {
-    if (tool === 'tower_complete') return [workerSet, surveySet]
-    if (tool === 'tower_review') return [reviewerSet]
-    return [activeSet]
-  }
+  const ownersOf = (tool) => tool === 'tower_script' ? [activeSet, workerSet, reviewerSet, surveySet] : [activeSet]
   for (const kind of SHAPE_KINDS) {
     const shape = SHAPES[kind]
     const mapped = TRANSITION_TOOLS[kind] ?? {}
@@ -155,7 +151,7 @@ test('liveness: every legal shape transition is driven by an exposed tool (exhau
     }
   }
   // Idle liveness: the only way out of idle is creating state.
-  for (const tool of ['tower_init', ...ENTRY_TOOLS]) {
+  for (const tool of ['tower_script', ...ENTRY_TOOLS]) {
     assert.ok(exposes('idle', tool), `idle hides ${tool}, the rung's only exit`)
   }
   // Mode-off liveness: the agent-side entry exists (the /tower command is the
@@ -191,20 +187,20 @@ test('gate subtracts only for host sessions and fails open', async () => {
   })
   const admits = async (name) => gate(name, { agent })
   // mode on, idle
-  assert.equal(await admits('tower_init'), true)
-  assert.equal(await admits('tower_plan'), false)
+  assert.equal(await admits('tower_script'), true)
+  assert.equal(await admits('tower_reload'), false)
   assert.equal(await admits('tower_mode'), true)
   // mode on, active (state created) — memoized: one probe per step
   stateExists = true
-  assert.equal(await admits('tower_plan'), false, 'the memoized idle fact must survive within the step')
+  assert.equal(await admits('tower_reload'), false, 'the memoized idle fact must survive within the step')
   gate.reset()
-  assert.equal(await admits('tower_plan'), true)
+  assert.equal(await admits('tower_script'), true)
   assert.equal(stateProbes.length, 2, 'state existence is probed once per step, not per tool')
   // role presets bypass the ladder (a worker has mode off)
   stateExists = false
   preset = 'tower-worker'
   gate.reset()
-  assert.equal(await admits('tower_mission'), true)
+  assert.equal(await admits('tower_script'), true)
   // failures fail open
   preset = null
   const throwing = createExposureGate({
@@ -216,8 +212,8 @@ test('gate subtracts only for host sessions and fails open', async () => {
       throw new Error('state unreadable')
     },
   })
-  assert.equal(await throwing('tower_plan', { agent }), true, 'a throwing probe must expose, not hide')
-  assert.equal(await throwing('tower_plan', {}), true, 'a missing agent must expose, not hide')
+  assert.equal(await throwing('tower_script', { agent }), true, 'a throwing probe must expose, not hide')
+  assert.equal(await throwing('tower_script', {}), true, 'a missing agent must expose, not hide')
 })
 
 test('define() carries the step-time condition only while a gate is installed', async () => {
@@ -463,13 +459,11 @@ test('per-profile byte baseline: measurement is deterministic and the gate catch
   }
   const hostNames = hostAdmittedNames(surface)
   assert.equal(hostNames.length, storedProfiles['host:active'].tools)
-  assert.equal(hostNames.includes('tower_complete'), false, 'role tools never enter the host ladder')
-  assert.equal(hostNames.includes('tower_review'), false, 'role tools never enter the host ladder')
-  assert.equal(hostNames.includes('tower_verify'), false, 'role tools never enter the host ladder even when the worker preset mounts tower_verify (#252)')
-  assert.ok(PRESET_ALLOWS['tower-worker'].includes('tower_verify'), '#252: the owning worker mounts the shared verification runner')
-  assert.ok(PRESET_ALLOWS['tower-reviewer'].includes('tower_verify'), 'the assigned reviewer keeps the shared verification runner')
-  assert.equal(PRESET_ALLOWS['tower-survey'].includes('tower_verify'), false, 'a survey has no worktree to verify')
-  assert.equal(PRESET_ALLOWS['tower-survey-sandbox'].includes('tower_verify'), false, 'the detached survey sandbox is outside the worker+reviewer contract')
+  assert.equal(hostNames.includes('tower_script'), true, 'the host ladder exposes the sole orchestration tool')
+  assert.equal(hostNames.includes('tower_reload'), false, 'optional direct tower_reload stays out of the default host surface')
+  for (const preset of TOWER_PRESET_IDS) {
+    assert.ok(PRESET_ALLOWS[preset].includes('tower_script'), preset + ' exposes tower_script; per-method ACL filters inside the script')
+  }
   // The all-on build surface is bigger by exactly the role tools and the six
   // optional rows; it is a build-surface figure, not a session profile.
   assert.equal(exposedNames('active', surface.names).length, storedBaseline.build.tools)

@@ -169,7 +169,11 @@ async function executeFacadeCall(ctx, { row, method, input, exec, signal }) {
       }
       // Pre-accept error: job-backed methods still create no row when a
       // parameter/schema/ACL check failed above.
-      const callExec = { ...exec, signal: signal ?? exec?.signal, arguments: legacy }
+      // Keep the Host turn signal as the handler signal so human-answer identity
+      // (turn scope) and cancellation attribution stay stable across facade
+      // retries in the same turn; the VM controller signal is the fallback for
+      // embedders/direct callers without a turn signal.
+      const callExec = { ...exec, signal: exec?.signal ?? signal, arguments: legacy }
       if (runtimeState.workspaceHook && validatedRepoRoot !== null) {
         await runtimeState.workspaceHook.ensure(validatedRepoRoot, callExec, oldName)
       }

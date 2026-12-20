@@ -446,6 +446,13 @@ test('rule.set: tower-only, editable only when allowed, text-only approval gate 
     assert.equal(answers.length, 1)
     assert.equal(answers[0].questionId, 'tower-rule-set')
     assert.match(answers[0].id, /^evt-/)
+    // Retrying the same approved interaction in the same turn reuses the stable
+    // answerId: the human.answer event is deduplicated (still one row), while
+    // the idempotent text write may be applied again without duplicating events.
+    const retried = await script(tools, `return await tower.rule.set({ text: 'approved rule' })`, exec)
+    assert.equal(retried.ok, true)
+    const afterRetry = await (await Tower.open(repo)).load({ persist: false })
+    assert.equal((afterRetry.events ?? []).filter((event) => event.type === 'human.answer').length, 1)
     // Declined approval is approval-declined and changes nothing.
     ctx.get = ((base) => (name) => {
       if (name === 'userQuestions') return { async ask(input) { return { answers: [{ id: input.questions[0].id, selected: ['Keep current rule'] }] } } }
@@ -454,7 +461,7 @@ test('rule.set: tower-only, editable only when allowed, text-only approval gate 
     const declined = await script(tools, `const r = await tower.rule.set({ text: 'declined rule' }); return { ok: r.ok, code: r.fields && r.fields.code }`, exec)
     assert.match(declined.output, /ok: false/)
     assert.match(declined.output, /approval-declined/)
-    assert.equal(mutations.length, 2)
+    assert.equal(mutations.length, 3)
     // Worker role cannot call rule.set at all.
     configureRuntime({ spawn: { agentCanEditRule: true } })
     for (const dispose of disposers.reverse()) dispose()

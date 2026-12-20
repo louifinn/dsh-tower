@@ -18,8 +18,8 @@
 
 import { COMPONENT_TOOLS } from '../../host/capability-registry.js'
 
-/** Tools registered by index.js rather than by a handler module under tools/. */
-export const INDEX_TOOL_IDS = ['tower_mode']
+/** Model-facing tools registered by the Host entry/facade rather than by an old handler module. M323: tower_script is the sole orchestration tool. */
+export const INDEX_TOOL_IDS = ['tower_mode', 'tower_script']
 
 /** The mandatory host group row: off equals uninstalling. */
 export const BUNDLE_ID = 'tower'
@@ -55,10 +55,12 @@ export const DEFAULT_OFF_ROW_IDS = ['tower-batch', 'tower-hmr', 'tower-import', 
 export function defaultOffToolIds() {
   const ids = new Set()
   for (const rowId of DEFAULT_OFF_ROW_IDS) {
-    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) ids.add(toolId)
+    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) if (typeof toolId === 'string' && toolId.startsWith('tower_')) ids.add(toolId)
   }
   return ids
 }
+
+/** toolIdForModule maps only the remaining direct module tool; legacy tools/*.js are internal facade handlers. */
 
 /**
  * The two preset rows the bundle declares. Each row mounts a Tower-owned
@@ -100,8 +102,8 @@ const OWNED_ROW_IDS = new Set([BUNDLE_ID, ...BUNDLE_CHILD_IDS, ...OPTIONAL_ROW_I
 export function toolIdForModule(fileName) {
   if (typeof fileName !== 'string' || !fileName.endsWith('.js')) return null
   const base = fileName.slice(0, -'.js'.length)
-  if (base.length === 0 || base === 'index' || base.includes('/') || base.includes('\\')) return null
-  return `tower_${base.replaceAll('-', '_')}`
+  if (base === 'reload') return 'tower_reload'
+  return null
 }
 
 /**
@@ -117,12 +119,15 @@ export function expectedToolIds(moduleFiles, options = {}) {
   const skipped = new Set()
   for (const rowId of DEFAULT_OFF_ROW_IDS) {
     if (enabledRows !== null && enabledRows.has(rowId)) continue
-    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) skipped.add(toolId)
+    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) if (typeof toolId === 'string' && toolId.startsWith('tower_')) skipped.add(toolId)
   }
+  // M323 / ADR 0026: the 3.0 model-facing surface is tower_script + direct
+  // tower_mode + optional direct tower_reload. Legacy tools/*.js modules are
+  // internal handlers behind the facade, never registered Host tools.
   const ids = new Set(INDEX_TOOL_IDS)
-  for (const file of moduleFiles) {
-    const id = toolIdForModule(file)
-    if (id !== null) ids.add(id)
+  for (const rowId of OPTIONAL_ROW_IDS) {
+    if (skipped.has(rowId) || (enabledRows !== null && !enabledRows.has(rowId))) continue
+    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) if (typeof toolId === 'string' && toolId.startsWith('tower_') && !skipped.has(toolId)) ids.add(toolId)
   }
   for (const id of skipped) ids.delete(id)
   return [...ids].sort()

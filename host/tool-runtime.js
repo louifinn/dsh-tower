@@ -19,7 +19,7 @@ import {
 } from './authorization.js'
 import { isTowerRole } from '../domain/vocabulary.js'
 import { RESOLVED_REPO_ROOT, resolveToolRepoRoot } from './tool-repo.js'
-import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool-profiles.js'
+import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint, roleForAgent } from './tool-profiles.js'
 import { timedTool } from './tool-timing.js'
 import { inboxNoteTool, readInboxState, recordInboxCall } from './tool-inbox.js'
 import { flushPendingAutomaticWakes } from './auto-event-wake.js'
@@ -597,7 +597,7 @@ export function plainSchema(value) {
  */
 function roleToolRegistration(name, roles) {
   if (!Array.isArray(roles) || roles.length === 0) return undefined
-  return { when: (context) => roleAllowsTool(context?.agent, name) }
+  return { when: (context) => roles.includes(roleForAgent(context?.agent) ?? '') }
 }
 
 /**
