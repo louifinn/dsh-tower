@@ -54,12 +54,24 @@ export const REPOSITORY_OPTIONAL_TOOLS = Object.freeze(['tower_reload'])
  * contract: a survey mission finishes through it.
  */
 // M323: tower_script is exposed to all five roles; per-method ownership is
-// enforced inside the generated tower.* bindings from domain/facade/acl.js, so
-// no Host tool is role-owned any more.
-export const ROLE_TOOLS = Object.freeze({})
+// enforced inside the generated tower.* bindings from domain/facade/acl.js.
+// The historical role map below is retained only for the test-only bridge's
+// define() wrappers; no 3.0 model-facing tool is role-owned.
+export const ROLE_TOOLS = Object.freeze({
+  tower_complete: Object.freeze(['worker', 'survey']),
+  tower_review: Object.freeze(['reviewer']),
+  tower_verify: Object.freeze(['worker', 'reviewer']),
+})
 
 /** Actionable denial text for a role-owned tool called from the wrong profile. */
-export const ROLE_DENIAL_HINTS = Object.freeze({})
+export const ROLE_DENIAL_HINTS = Object.freeze({
+  tower_complete:
+    'tower_complete is not a worker action available from this session; it belongs to assigned worker and survey role sessions. Spawn a worker with tower_spawn({ role: "worker" }) and let it complete the mission, or use role: "survey" for a survey mission.',
+  tower_review:
+    'tower_review is not a worker action available from this session; it belongs to assigned reviewer role sessions. Spawn a reviewer with tower_spawn({ role: "reviewer" }) after the mission is completed.',
+  tower_verify:
+    "tower_verify is not available from this session; it belongs to the mission's owning worker and assigned reviewer role sessions, which use it to record the run evidence they cite. Spawn a worker with tower_spawn({ role: \"worker\" }) or a reviewer with tower_spawn({ role: \"reviewer\" }); a survey session has no worktree to verify.",
+})
 
 /**
  * The role a parent preset id selects. Agent presets are configurable, so the

@@ -1381,7 +1381,7 @@ const PREPUBLISH_STEPS = [
   // release that restates a stale surface number must fail here, not only in CI.
   'npm run docs:check',
   'npm run docs:check:generated',
-  'npm run docs:check:generated:tools',
+  'npm run docs:check:generated:tools', 'npm run docs:check:generated:facade',
   'npm run docs:check:generated:config',
   'npm run docs:check:generated:events',
   'npm run docs:check:generated:blockers',
