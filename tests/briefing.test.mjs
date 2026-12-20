@@ -96,8 +96,8 @@ test('worker briefing: prior reviews, findings, completion report and rules are 
   assert.match(text, /- F7 \[open\] high line too long/)
   // Rules must tell the worker which tools to use, with the concrete ids and
   // without the removed repoRoot argument (#277: the session cwd is the repo).
-  assert.ok(text.includes('tower_mission({id:"M1",task_done:"..."})'))
-  assert.ok(text.includes('tower_complete({missionId:"M1",report:"<full handoff>",checks:[{name,command,exitCode,evidence}]})'))
+  assert.ok(text.includes('tower.mission.update({missionId:"M1",taskDone:"..."})'))
+  assert.ok(text.includes('tower.mission.complete({missionId:"M1",report:"<full handoff>",checks:[{name,command,exitCode,evidence}]})'))
   assert.equal(text.includes('repoRoot:'), false, 'the briefing never advises the removed repoRoot argument')
   assert.match(text, /Extra tower instructions:\nkeep the diff tiny/)
 })
@@ -112,7 +112,7 @@ test('worker briefing: #264 towerSummary renders once as a bounded Tower-authore
   assert.equal(withTower.split(summary).length - 1, 1, 'summary text appears exactly once')
   assert.equal(withTower.includes('Extra tower instructions:'), false, 'not repeated as Extra tower instructions')
   assert.match(withTower, /Rules:/)
-  assert.match(withTower, /tower_complete\(/)
+  assert.match(withTower, /tower\.mission\.complete\(/)
   // Plain fresh instructions keep their historical Extra block; absent towerSummary changes nothing.
   const plain = workerBriefing(fixture({ instructions: 'keep the diff tiny' }))
   assert.equal(plain.includes('Tower-authored context summary'), false)
@@ -291,8 +291,8 @@ test('reviewer briefing: completion checks and prior rounds are injected with a 
   assert.match(text, /- R3 by reviewer-m1: p1-2items \/ fix-then-merge/)
   assert.match(text, /Related findings:/)
   assert.match(text, /Read-only: do not modify files, commit, or merge\./)
-  assert.ok(text.includes('tower_review({missionId:"M1",status:"clean",merge:"merge",findings:[],checks:["..."],decision:"..."})'))
-  assert.ok(text.includes('tower_finding({type:"bug",title:"..."'))
+  assert.ok(text.includes('tower.review.submit({missionId:"M1",status:"clean",merge:"merge",findings:[],checks:["..."],decision:"..."})'))
+  assert.ok(text.includes('tower.finding.report({type:"bug",title:"..."'))
   assert.equal(text.includes('repoRoot:'), false, 'the reviewer briefing never advises the removed repoRoot argument')
   assert.match(text, /Extra tower instructions:\nkeep the diff tiny/)
 })
@@ -315,12 +315,12 @@ test('briefings teach the bounded read in both builders, naming this mission id'
     assert.ok(start >= 0, `${label} briefing keeps its Rules: block`)
     const rules = text.slice(start)
     // The one rule, with its concrete bounded calls.
-    assert.match(rules, /^- Read narrowly, never the whole table:/m, `${label} briefing has the bounded-read rule`)
-    assert.ok(rules.includes('tower_inspect({view:"status",missionId:"M1"})'), `${label}: mission-scoped status read`)
+    assert.match(rules, /^- Read narrowly through tower_script, never the whole table:/m, `${label} briefing has the bounded-read rule`)
+    assert.ok(rules.includes('tower.mission.get({missionId:"M1"})'), `${label}: mission-scoped status read`)
     assert.match(rules, /limit\/offset paging/, `${label}: paging when a listing is unavoidable`)
     assert.ok(rules.includes('nextOffset'), `${label}: the reply names nextOffset`)
-    assert.ok(rules.includes('tower_inspect({view:"roster",agent:"<name>",tail:N})'), `${label}: agent-scoped tail`)
-    assert.match(rules, /tower_inbox/, `${label}: inbox for messages`)
+    assert.ok(rules.includes('tower.agent.get({agent:"<name>",tail:N})'), `${label}: agent-scoped tail`)
+    assert.match(rules, /tower\.inbox\.list/, `${label}: inbox for messages`)
     // The cost of ignoring it is stated, not implied.
     assert.match(rules, /hundreds of KB/, `${label}: names the cost of an unbounded dump`)
     assert.match(rules, /can end your turn/i, `${label}: names the consequence`)
@@ -333,7 +333,7 @@ test('briefings teach the bounded read in both builders, naming this mission id'
   const reviewer = reviewerBriefing(
     fixture({ mission: { ...fixture().mission, id: 'M9', title: 'Other' } }),
   )
-  assert.ok(reviewer.includes('tower_inspect({view:"status",missionId:"M9"})'))
+  assert.ok(reviewer.includes('tower.mission.get({missionId:"M9"})'))
 })
 
 test('briefings truncate long review findings and long reports', () => {

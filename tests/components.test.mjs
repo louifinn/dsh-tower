@@ -105,13 +105,14 @@ function gateRoot(transforms = {}) {
   return dir
 }
 
-test('the shipped component surface passes every rule and classifies all 67 keys', async () => {
+test('the shipped component surface passes every rule and classifies all 69 keys', async () => {
   const report = await checkComponents(root)
   assert.deepEqual(report.findings.filter((entry) => entry.level === 'error'), [])
   assert.equal(report.surface.keys.length, configSurface().count)
   // #237 added spawn.preflightTimeoutMs; #224 adds lockHolds.maxBytes and lockHolds.retention as keys 61-62; #271 adds diagnostics.timing as key 63; #348 adds the four perf keys as keys 64-67.
-  assert.equal(report.surface.keys.length, 67)
-  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 67)
+  // M323 adds spawn.rule and spawn.agentCanEditRule as keys 68-69 (ADR 0026/0027 rule.set gate).
+  assert.equal(report.surface.keys.length, 69)
+  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 69)
   assert.deepEqual(report.live.patch.visible, [
     'tower',
     'tower-skills',
@@ -176,8 +177,8 @@ test('the review-policy decision is dated and count-consistent (#M42)', () => {
   // The dated decision is count-consistent with the source of truth and the
   // baseline: the historical reclassification moved no key and no component,
   // and later tuned additions (#348 perf keys) are counted in both.
-  assert.equal(surface.keys.length, 67)
-  assert.equal(baseline.surfaces.configKeys.value, 67)
+  assert.equal(surface.keys.length, 69)
+  assert.equal(baseline.surfaces.configKeys.value, 69)
   assert.equal(realMergedPatch().visible.length, 13)
   assert.equal(baseline.surfaces.components.value, 13)
 })

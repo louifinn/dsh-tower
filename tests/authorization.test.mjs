@@ -307,10 +307,12 @@ test('authorization: the expected map pins every shipped tool and the matrix mat
   // F31/ADR 0025: registerTowerTools() defines 21 tools (tower_wait removed); the Host entry records the
   // session tool it registers directly. The matrix covers the recorded build
   // surface (22 after ADR 0025) while the define() aggregate registers 21.
+  // M323: the bridge exposes the 21 historical handlers plus tower_script for legacy coverage.
+  // tower_script authorization is enforced by domain/facade/acl.js (the single 3.0 ACL matrix), not this legacy table.
   recordToolRegistration('tower_mode')
-  const shipped = definedToolNames()
-  assert.equal(tools.size, 21, 'the define() aggregate registers 21 tools after tower_wait removal')
-  assert.equal(shipped.length, 22, 'the shipped build surface is 22 tools after tower_wait removal')
+  const shipped = definedToolNames().filter((name) => name !== 'tower_script')
+  assert.equal(tools.size, 22, 'the legacy bridge registers 21 bridged handlers plus tower_script')
+  assert.equal(shipped.length, 22, 'the legacy build surface is 22 tools (21 handlers + tower_mode)')
   const expected = Object.keys(EXPECTED_MATRIX).sort()
   assert.deepEqual(expected, shipped, 'the expected map names exactly the shipped surface')
   assert.deepEqual(Object.keys(AUTHORIZATION_MATRIX).sort(), expected, 'every shipped tool has exactly one policy row')
