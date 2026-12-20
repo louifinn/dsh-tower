@@ -28,7 +28,7 @@ const { workspaceIdentityCheck } = await import('../host/doctor-identity.js')
 const { createExposureGate, installExposureGate } = await import('../host/exposure.js')
 const { openTowerFor } = await import('../host/mode-state.js')
 const { exists } = await import('../adapters/store.js')
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { configureRuntime } = await import('../host/config.js')
 
 function approvingQuestions(log = []) {

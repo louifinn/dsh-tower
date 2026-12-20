@@ -34,7 +34,7 @@ import {
   installTowerUiService,
 } from '../host/tower-ui-service.js'
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()

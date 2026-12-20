@@ -20,7 +20,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-ralph-'))
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { DEFAULT_DENY_TOOLS } = await import('../domain/config/schema.js')
 const { defaultDenyTools } = await import('../domain/deny-owners.js')
 const { COMMAND_OWNERS, stanceDenyCommands } = await import('../domain/config/command-owners.js')

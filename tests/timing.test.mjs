@@ -18,7 +18,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-timing-'))
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 const { configureTiming, timingEnvelope, withTiming, __testResetTiming } = await import('../host/tool-timing.js')
 const { SCHEMAS, timingEnvelopeSchema } = await import('../domain/contracts/outputs.js')

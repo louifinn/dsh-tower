@@ -12,6 +12,11 @@ import { apply as applyReal } from '../../index.js'
 
 export * from '../../host/tool-registry.js'
 
+/** Real production apply() without the legacy bridge, for surface/doctor truth tests. */
+export function applyFacadeOnly(ctx, config) {
+  return applyReal(ctx, config)
+}
+
 /** Test-only legacy bridge for suites that mount the real plugin with apply(). */
 export function apply(ctx, config) {
   const result = applyReal(ctx, config)

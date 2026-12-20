@@ -29,7 +29,7 @@ import {
 // isolate it before the dynamic import so a test never writes the real store.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-lock-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const DEAD_PID = 999999
 
 function git(cwd, args) {

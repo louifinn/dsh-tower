@@ -15,7 +15,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-dsh-go-bridge-home
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const plugin = await import('../index.js')
+const plugin = await import('./helpers/legacy-registry.mjs')
 const { apply } = plugin
 const {
   DSH_GO_INJECT_DEPENDENCY,

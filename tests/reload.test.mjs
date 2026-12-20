@@ -16,7 +16,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-reload-'))
 process.env.DSH_HOME = home
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const hmrComponent = await import('../host/capability-hmr.js')
 const { __testResetComponentRegistry } = await import('../host/capability-registry.js')
 

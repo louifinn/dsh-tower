@@ -19,7 +19,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-cancel-record-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { Tower: AppTower } = await import('../app/tower.js')
 const { Tower: HostTower } = await import('../host/tower.js')
 const { enqueueSpawn, spawnQueueView, runtimeState } = await import('../host/tool-runtime.js')
