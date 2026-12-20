@@ -101,7 +101,7 @@ function memoryStore(initial, { freezeMessages = false } = {}) {
 
 test('job-active is a catalogued retryable tool error and ErrorCode stays generated', () => {
   assert.equal(isErrorCode('job-active'), true)
-  assert.equal(Object.keys(ERROR_CODES).length, 47)
+  assert.equal(Object.keys(ERROR_CODES).length, 48)
   assert.equal(ERROR_CODES['job-active'].retryable, true)
   assert.match(ERROR_CODES['job-active'].description, /single-flight|already holds/i)
   assert.match(ERROR_CODES['job-active'].nextAction, /tower_inbox/)
