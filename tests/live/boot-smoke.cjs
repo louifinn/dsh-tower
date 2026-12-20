@@ -4,7 +4,7 @@
 //   $env:DSH_LIVE='1'
 //   $env:DSH_HOME=(New-Item -ItemType Directory "$env:TEMP\dsh-live").FullName
 //   $env:DSH_TEST_URL='http://127.0.0.1:59001/?token=...'
-//   npm run test:live -- --script boot-smoke
+//   node tests/live/run.cjs --script boot-smoke
 //
 // The first line prints the resolved DSH_HOME and the host version (#47).
 // Missing DSH_TEST_URL or a browser that cannot launch is an environment gap:

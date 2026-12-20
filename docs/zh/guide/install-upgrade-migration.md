@@ -77,6 +77,57 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 
 ## 迁移说明
 
+- **2.15.0 → 2.16.0 —— 次版本，无需迁移**：状态 schema 仍为 **v5**，既有状态字段没有变化，也没有新增
+  状态字段，旧状态文档仍然有效并按原样加载，因此不需要任何状态编辑或迁移。配置面未变，仍为 **67
+  个键 / 19 个 section**（不新增配置键或 section）；注册工具数仍为 **23**（默认挂载 18 个，不新增
+  工具），可见组件面仍为 **13**，进程内事件仍为 **26**，blocker 注册表仍为 **40** 个 code，工具错误码
+  注册表仍为 **47** 个；支持的宿主 pin 仍是 DSH `0.3.0-rc.2`（Node.js `>=24.9`）。独立私有 Web Client
+  bundle `dsh-tower-ui` 保持 **0.3.0** 与相同的十个 chunk；没有破坏性或默认工具输出形状的 schema
+  变更——唯一的新增是可选增量字段——Web 渲染器也不变。需要注意的行为：
+  - **可选的读取时 roster 健康信息（#365）。** `tower_inspect({view:"roster"})` 的每条行以及非 compact
+    的单代理 roster 回复可能额外带有 `health`（`working`/`retrying`/`idle`/`unknown`）、`modelRetries`
+    （当前步骤 Host `llmRetry` 投影中最高的 `retry`；`health` 已知时存在）与 `healthReason`（仅
+    `unknown` 时存在）。这些字段是可选的增量：每次读取时从存活的 Host agent 及其 `llmRetry` 会话投影
+    计算，绝不持久化，也绝不从 worktree 沉默或经过的时间推断，不读取转录或日志。存活 agent 的状态是
+    权威的：存活且 `idle` 的 agent 即使投影缺失、不可读或畸形也仍为 `idle`（可读到残留的 retry 时如实
+    报告，否则 `modelRetries:0`）；存活且 `running` 的 agent 在投影查询失败或畸形时降级为省略
+    `modelRetries` 的 `unknown`。只要 `health` 已知就一定存在 `modelRetries`。`agents` 注册表缺失或
+    不可用、句柄已不存活、状态无法判定，或 running agent 的投影失败时，返回带有限稳定原因 token 的
+    `unknown`，绝不猜测或携带 Host 错误文本。不新增配置键、工具参数、状态 schema 字段或状态写入；
+    `compact:true` 的 roster/status 形状以及 `stalled`/`progress` 的含义均保持原样。
+  - **紧凑的监督读取（#368）。** `tower_inspect({view:"doctor", compact:true})` 现在返回
+    `{ok, total, counts, checks}`：`total` 是完整检查行数，`counts` 统计每一种状态（始终包含
+    `pass`/`warn`/`fail`/`skip`，且总和等于 `total`），`checks` 只包含未通过的行，每行完整保留原有的
+    `id`、`status`、完整 `detail`、`action` 与文案；通过行被省略并计入 `counts.pass`。单独使用
+    `checks:true` 仍返回不含诊断的全部检查行，两者同时给出时 compact 优先，默认完整 doctor 报告不变。
+    `tower_finding` 的 `op:"list"` 接受 `compact:true`，把每个列表行投影为跟进所需的白名单字段
+    （`id`、`title`、`type`、`severity`、`status`、存在时的 `missionId`/`location`、`fixCommit`、
+    `resolvedBy` 以及 fixed 时的 `fixedAt`），省略正文（`summary`、`details`、`suggested_fix`、
+    `notes`）与簿记元数据，同时保留 `counts`、`total`、`filtered`、`action` 与过滤条件不变，并标出
+    `compact:true`。`full:true` 是默认完整行的显式写法；`compact:true` 与 `full:true` 同时给出会以
+    `invalid-argument` 拒绝。默认列表、按 `id` 的单条完整读取、过滤与 `limit` 均不变。这些只是供调用方
+    显式选择的响应形状，不需要任何状态迁移。
+  - **文档中的 PowerShell 安全命令（#355）。** 当前说明改为直接命令，例如
+    `node scripts/test-shards.mjs -- --test-concurrency=1`、`node scripts/bench-tools.mjs --json ...`
+    与 `node scripts/perf-gate.mjs --report ...`，它们在 PowerShell、cmd 与 bash 中都可用。在 Windows
+    PowerShell 中，把参数放在分隔符之后的 npm-run 写法会丢掉分隔符并让 npm 把这些参数当成自身配置，
+    因此 `npm run docs:check` 现在会拒绝当前文档中任何未加限定的该写法（包括跨行折行）；只有明确点名
+    PowerShell 并同时给出直接 node 替代命令的陷阱说明，或明确限定 bash/CI 的说明，才可引用它。doctor
+    的性能建议（`host/doctor-perf.js`）也打印同样的直接 node 形式。这只影响文档与建议文本，不改变已安装
+    版本的运行时行为。
+  - **文档中受守卫的数值常量（#367）。** 已接受的 ADR 与参考页引用由导出常量拥有的数值时，现在在同一行
+    内联于正文之后使用成对标记，例如 `<!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const -->`；
+    `npm run docs:check` 从被检查的树导入所属模块并比较声明的数值与实时导出值，漂移时指出文件、行、
+    常量、所属模块、期望值与实际值。未知、畸形、非数字、位于行首或未闭合的标记都 fail-closed；代码中的
+    示例不参与检查，注册表不保存数值。本次还把 ADR 0023 的概览任务行上限由 50 更正为 20 行，与导出的
+    `DSH_GO_MAX_MISSIONS` 和 `DSH_GO_SNAPSHOT_LIMIT` 一致——这只是文档更正，不改变运行时行为，也不声称
+    任何 3.0 功能。该约定记录于 `CONTRIBUTING.md` 与 `docs/reference/testing.md`。
+  - **发布证据工具仅供开发使用（#366）。** `scripts/release-evidence.mjs` 及其库从真实测量生成临时的
+    结构化 facts 文件，并对最新 `COMPATIBILITY.md` 行做 fail-closed 校验；它们被排除在 npm 包之外，
+    不新增随包发布的命令、工具、配置键或运行时行为。facts JSON 从不提交，`docs:check` 中常开的占位符
+    守卫也只影响文档检查。已安装用户无需为此项做任何事。
+  重启 DSH 或重装插件以加载更新后的包文件、重新生成的工具描述、schema 与类型；Web Client 保持打开时
+  请刷新页面。不需要状态迁移、配置编辑、新增 section 或 UI bundle 变更。
 - **2.14.0 → 2.15.0 —— 次版本，无需迁移**：状态 schema 仍为 **v5**，既有状态字段没有变化，也没有新增
   状态字段，旧状态文档仍然有效并按原样加载，因此不需要任何状态编辑或迁移。配置面未变，仍为 **67
   个键 / 19 个 section**；注册工具数仍为 **23**（默认挂载 18 个），可见组件面仍为 **13**，进程内事件
@@ -357,7 +408,7 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
     （`small`、`medium`、`large`、`many-worktree`、`large-diff`、`injected-slow-disk`）上通过
     `diagnostics.timing` 信封驱动真实注册的 handler，并输出报告与稳定的基线投影；它不进入发布的 npm 包，
     也不在 `npm test` 或 `npm run check` 中运行。独立的 `perf` CI 作业按提交基线所用配置运行该框架，然后执行
-    `npm run perf:gate -- --report <report> --record-latest`。
+    `node scripts/perf-gate.mjs --report <report> --record-latest`。
   - **闸门阈值与豁免（#348）。** 闸门同时执行粗粒度绝对 p99 上限（`perf.ciCoarseCeilingMs`，默认 `30000 ms`）与
     相对已提交基线的回归（`perf.baselineRegressionTolerancePct`，默认 `200`）。正容差下，只有**持续性**变慢才失败：
     实测 p99 **与**中位数 p50 都必须超过按对应基线统计量算出的 `allowed = baseline + max(baseline × pct / 100, 50 ms)`，
@@ -697,7 +748,7 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
     `counts:{pending,deadLetter,total}`；目标行已 retired/failed/missing/interrupted 且没有 live 替代者的
     直接消息标记为 `deadLetter`。广播只按读者记入 `readBy`/`readAt`：`tower_inbox` 只确认直接消息，
     广播携带 `ackAt: null`，没有确认时间。
-  - **升级 profile 有了命令（#298）。** `npm run upgrade:profile -- --profile <profile-dir>
+  - **升级 profile 有了命令（#298）。** `node scripts/upgrade-profile.mjs --profile <profile-dir>
     --version 2.9.13` 只打印五个步骤，不写任何字节；加 `--apply` 才会备份两份文件、改写依赖、
     执行 `pnpm install --prefer-offline` 并核对安装版本。脚本随 2.9.13 发布，因此第一次升级可以
     直接运行随包带来的副本：
@@ -957,7 +1008,7 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
     这三个瞬时共享错误（`EEXIST` 仍然永不重试）；心跳与合并用例改为等待可观察状态，不再押注固定
     墙上时钟。机器再慢，也不会把没碰过的测试文件判红。
   - **开发者多了可选的有界运行入口。** `npm run test:shards` 把 `tests/*.test.mjs` 按 25 个文件一批
-    顺序执行（更忙的主机可用 `npm run test:shards -- --size 10`）。这是受限机器上的本地便利，不是
+    顺序执行（更忙的主机可用 `node scripts/test-shards.mjs --size 10`）。这是受限机器上的本地便利，不是
     新要求：CI 仍运行 `npm run check`，其中包含 `npm test`。
   - 无需迁移 state 或配置。更新插件并**重启 DSH**。
 

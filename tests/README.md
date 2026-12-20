@@ -78,15 +78,19 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`. #302 adds the `--isolate` classifier: two real fixtures in a temp tree — one that only reddens while its load marker exists, one that is genuinely broken — prove the loaded-only fixture is `load-only` (first alone pass, or a passing confirmation run), the broken one is `real` after two failures and **never** `load-only`, the exit code ignores `load-only` but honours `real` (and an unparsed batch fails closed), and the JSON summary separates `green`, `green-after-isolate` and `red`. #312 adds the stress lane's classifier: a failure that passes alone is `load-sensitive`, one that still fails is `real`, and only the latter fails the lane; the concurrent pool is pinned to its requested width and order.
 - `scripts/stress.mjs` — #312 the scheduled stress lane (`npm run test:stress`): runs the known load-sensitive files (`LOAD_SENSITIVE_FILES`, the #302 and #312 ledgers) concurrently at a configurable width (default 4), re-runs every failure alone, and reports `load-sensitive` versus `real`. It is schedule-only evidence (the `stress` job in `.github/workflows/test.yml`), never a required context and never part of `npm run check`; `test-shards.test.mjs` pins the classification, the exit code and the CLI defaults.
 - `bench-tools.test.mjs` — #347 deterministic tests for the developer-only tool-latency benchmark harness: nearest-rank p50/p95/p99 from known samples (including zero-ms envelopes and even counts), result flag classification (`truncated` / `degraded` / `budget-exceeded`), row flag aggregation, exact fixture shape arithmetic, coverage completeness against the live shipped tool surface and registered `tower_inspect` views, JSON/Markdown consistency, committed baseline round-trip and rejection of volatile timestamps, the slow-disk injection self-check passing for effective evidence and failing for delay 0 / zero hits / counter-only / too-short / envelope-mismatch no-ops, a fake-clock shim test (no real sleeping), CLI flag parsing, developer-only packaging, and one real tiny fixture build pinning its deterministic seed commit. No wall-clock assertion is made anywhere in this file.
+- `model-health.test.mjs` — #365 read-time roster inference health over a fake Host `agents` registry and `sessionProjections.stateOf(..., 'llmRetry')`: `working`/`retrying`/`idle`/`unknown` verdicts, the highest retry across provider entries, residual idle retries never making `retrying`, bounded fixed `healthReason` tokens for missing/hostile/malformed services without throwing or leaking Host error text, `stalled` staying independent across the worktree window, selected-row-only probing, the full-table and non-compact single-agent shapes, unchanged `compact` identity and `status` views, and no state or activity writes.
+- `compact-reads.test.mjs` — #368 `doctorProjection` compact summary (`{ok,total,counts,checks}` with per-status counts summing to `total`, only non-passing rows keeping full detail/action/copy, malformed/missing reports degrading to zero rows without throwing) and the `tower_finding` compact list projection (whitelisted identity/locator/status rows without prose or undefined keys, retained counts/total/filtered/action, unchanged default/full/single-id reads/filters/limit, explicit compact/full conflict refusal).
+- `release-evidence.test.mjs` — #366 structured release evidence and placeholder guard: the shipped tree carries no provisional markers in live release context, the newest `COMPATIBILITY.md` row claims parse consistently, `docs:check` rejects placeholders naming file/line/token, arithmetic drift names field/expected/actual, evidence-block claims are optional-by-presence, facts drift and tree-count changes are rejected, `--emit`/`--render`/`--check` round-trip measured outputs, raw measurement parsers fail closed, and the dev-only script is wired, documented and excluded from the tarball snapshot.
+- `release-evidence-strict.test.mjs` — #366 R398 fail-closed release evidence: every structured category is required in the newest row while the newest evidence block stays optional-by-presence; the `CHANGELOG.md` head scan stays bounded with fewer than three `##` headings and fenced headings; facts require the complete shard plan and file list and logs require cancelled/todo summary lines.
 - `upgrade-profile.test.mjs` — #298 the profile upgrade (`scripts/upgrade-profile.mjs`): a dry run is byte-inert (the printed byte comparison is the proof), `--apply` backs up `package.json` and `pnpm-workspace.yaml`, edits the dependency and the `minimumReleaseAgeExclude` entry and calls a fake pnpm exactly once, a failing pnpm keeps the backups and reports what was and was not verified, and every refusal path (missing profile/manifest/dependency/exclusion/pnpm) names its piece before any write.
 
 > CI keeps running `npm run check` (and therefore `npm test`). On a constrained Windows machine, or when several
 > agents share the host, run the same suite through the bounded runner instead:
 >
 > ```powershell
-> npm run test:shards                # tests/*.test.mjs in sequential batches of 25
-> npm run test:shards -- --size 10   # smaller batches on a busier host
-> npm run test:shards -- --isolate   # on a red batch, re-run its failed files alone
+> node scripts/test-shards.mjs                # tests/*.test.mjs in sequential batches of 25
+> node scripts/test-shards.mjs --size 10     # smaller batches on a busier host
+> node scripts/test-shards.mjs --isolate     # on a red batch, re-run its failed files alone
 > ```
 >
 > It binds the same file set, puts at most `--size` files in flight, runs every batch even after a failure, and
@@ -109,7 +113,7 @@ Review fixtures follow `tower_review`'s structured contract (#282): a clean verd
 
 ### Windows fallback
 
-Parallel file execution is the default and stays the default: `npm test` runs one process per file, exactly as CI does. The supported constrained-machine fallback is [`npm run test:shards`](#1-offline-suite-run-before-every-change) — the same file set in sequential batches of 25, with every batch reported and a failing batch never skipping the rest. If a batch still fails, `npm run test:shards -- --isolate` re-runs its failed files alone and separates a `real` red from a `load-only` one; `node --test tests/<file>.test.mjs` isolates one file by hand, and `node --test --test-concurrency=1 tests/*.test.mjs` serialises the whole suite to confirm a resource hypothesis. Those are diagnostics, not the fix: a green run that only passes when serialised still has a real teardown or resource problem, so report it instead of weakening the test.
+Parallel file execution is the default and stays the default: `npm test` runs one process per file, exactly as CI does. The supported constrained-machine fallback is [`npm run test:shards`](#1-offline-suite-run-before-every-change) — the same file set in sequential batches of 25, with every batch reported and a failing batch never skipping the rest. If a batch still fails, `node scripts/test-shards.mjs --isolate` re-runs its failed files alone and separates a `real` red from a `load-only` one; `node --test tests/<file>.test.mjs` isolates one file by hand, and `node --test --test-concurrency=1 tests/*.test.mjs` serialises the whole suite to confirm a resource hypothesis. Those are diagnostics, not the fix: a green run that only passes when serialised still has a real teardown or resource problem, so report it instead of weakening the test.
 
 Load-sensitive tests wait on observable state, not fixed sleeps: the lock-heartbeat case derives its freshness expectations from the doctor's own reported `heartbeatAgeMs`/`staleAfterMs` (so a slow inspection cannot age a fresh record past a fixed window), the parallel-writer case raises `mode.lockTimeoutMs` — the budget `Tower.withStateLock` passes to the state lock — so a loaded runner does not time out while the exact revision delta is still asserted, and the git-mutex case waits for the merge to reach `git merge --no-ff` or the operation to settle, with a 60 s guard only against a wedged process, instead of betting on 5 s of wall clock. Residual constraint: on Windows the filesystem can still hold a handle after a child process exits, so a full parallel `npm test` can accumulate rename/unlink pressure even when each file passes; that is what `npm run test:shards` bounds. The exclusive lock-record create also retries the transient `EPERM`/`EBUSY`/`EACCES` sharing violations inside a 1.5 s budget (proven by `tests/lock-kernel.test.mjs`), so an antivirus or indexer hold on `git.lock` is waited out rather than surfacing as a false red. No assertion is weakened to make either run green.
 
@@ -166,16 +170,16 @@ The benchmark itself is **developer-only and opt-in**: it is never invoked by `n
 
 ```powershell
 # full matrix: JSON + Markdown reports and the committed baseline format
-npm run bench:tools -- --json bench-report.json --md bench-report.md --baseline baseline.json
+node scripts/bench-tools.mjs --json bench-report.json --md bench-report.md --baseline baseline.json
 
 # quick smoke on one fixture with reduced repetitions (no wall-clock assertions involved)
-npm run bench:tools -- --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
+node scripts/bench-tools.mjs --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
 
 # slow-disk injection self-check on its own (exit 1 if the injection is ineffective)
-npm run bench:tools -- --fixtures injected-slow-disk --reps 3 --warmup 1 --md slow.md
+node scripts/bench-tools.mjs --fixtures injected-slow-disk --reps 3 --warmup 1 --md slow.md
 ```
 
-On Windows PowerShell the `npm.ps1` shim can consume the `--` separator before npm sees it (the flags then arrive as positional values); use `npm.cmd run bench:tools -- ...` or `node scripts/bench-tools.mjs ...` directly in that shell. With no output flag the Markdown report prints to stdout, and `-` as a path sends that one document to stdout while progress lines go to stderr. Useful flags: `--fixtures <ids>` (comma-separated subset of `small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`), `--reps <n>` (default 15 measured calls per row), `--warmup <n>` (default 2 discarded calls), `--slow-disk-ms <n>` (default 10), `--json <path>`, `--md <path>`, `--baseline <path>`, `--help`. The command exits 0 on success and 1 for a failed self-check, incomplete coverage, a throwing call or a cleanup failure (2 for usage errors).
+On Windows PowerShell the `npm run bench:tools -- --json ...` shape is not portable: after `--`, PowerShell drops the separator; npm then consumes `--json` (and every other `--flag`) as its own config, so the script receives bare positional values or nothing and prints usage. Call `node scripts/bench-tools.mjs --json ...` directly instead; it works in PowerShell, cmd and bash. Keep the npm form only in an explicitly bash/CI-only note carrying this PowerShell caveat and the direct-node alternative. With no output flag the Markdown report prints to stdout, and `-` as a path sends that one document to stdout while progress lines go to stderr. Useful flags: `--fixtures <ids>` (comma-separated subset of `small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`), `--reps <n>` (default 15 measured calls per row), `--warmup <n>` (default 2 discarded calls), `--slow-disk-ms <n>` (default 10), `--json <path>`, `--md <path>`, `--baseline <path>`, `--help`. The command exits 0 on success and 1 for a failed self-check, incomplete coverage, a throwing call or a cleanup failure (2 for usage errors).
 
 How to read it: the harness registers the real Tower tools through `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()` and `configureTiming({ diagnostics: { timing: true } })`, then executes each measured registered handler as the tower caller. Every sample is the returned #271 timing envelope's measured `durationMs` (the envelope has `requestedAt`/`completedAt`/`durationMs` at this commit); nothing is estimated or post-processed. Each call-SLO row carries fixture, tool, `tower_inspect` view, variant, measured call count, `stats` (nearest-rank `p50`/`p95`/`p99` plus `min`/`max`), raw `samplesMs`, and `flags`/`flagCounts` for `truncated`, `degraded` and `budgetExceeded`. Every registered `tower_inspect` view (`status` dashboard and mission detail, `roster`, `diff`, `preflight`, `findings`, `doctor`) has measured rows; the unregistered `plan` view and every unmeasured tool carry an N/A reason. `tower_wait` is intentionally blocking and lives only in the separate `blocking` section, excluded from the call SLO. The six deterministic fixtures (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) are temporary local Git repositories built from exact declared sizes recorded in the report; `large-diff` exceeds the 64 KiB patch cap and reports `truncated:true`. `injected-slow-disk` wraps the real StorePort adapter seam with an explicit async delay and self-checks that the measured in-shim wait is real and contained in the returned timing envelope; a no-op injection fails the run. `--baseline` emits the stable `dsh-tower.bench-tools.baseline` format #348 can consume later; volatile timestamps and machine environment stay in the full report's `meta` only. The complete fixture construction, flag definitions, quantile rule and baseline schema are documented in [docs/reference/testing.md](../docs/reference/testing.md#tool-latency-benchmark-harness-347).
 
@@ -184,7 +188,7 @@ How to read it: the harness registers the real Tower tools through `registerTowe
 CI does not keep its own hand-maintained list of gates. The `canonical` job runs `npm run check`
 **exactly once** on each supported leg — `test (24.9)`, `test (25)` and `test (24.9, windows)` — and the
 Ubuntu Node 24.9 leg adds the tag-only release check, the coverage table and
-`npm run test:live -- --check`. `npm run check` includes `npm run workflow:check`
+the live-harness environment check (`node tests/live/run.cjs --check`). `npm run check` includes `npm run workflow:check`
 (`scripts/check-workflow.mjs`), so the workflow contract is checked locally and in every canonical leg;
 the tamper cases live in `tests/workflow-contract.test.mjs`.
 
@@ -211,6 +215,126 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 2.16.0 release evidence (2026-12-20)
+
+2.16.0 is the final planned 2.x minor release preparation wave (#365, #366, #367, #355 and #368),
+delivered by M312 through M316. `state.json` stays schema v5 and no existing state field changes:
+no state field, config key, config section, tool, visible component, process-local event or tool
+error code is added. Registered tools stay at 23 (18 mounted by default), the config surface stays
+at 67 keys in 19 sections, visible components stay at 13, process-local events stay at 26, blocker
+codes stay at 40 and tool error codes stay at 47; the pinned supported host remains DSH
+`0.3.0-rc.2` (Node.js `>=24.9`), and the private Web Client bundle `dsh-tower-ui` stays at 0.3.0
+with the same ten chunks. The 3.0 prerequisite ADRs 0025–0027 synced from main are documentation
+only; no 3.0 feature is claimed or shipped here.
+
+**M312 (#365): read-only inference health on the roster.** `tower_inspect({view:"roster"})` rows
+and the non-compact single-agent roster reply add optional read-time `health`
+(`working`/`retrying`/`idle`/`unknown`), `modelRetries` (the highest valid `retry` across the
+current step's Host `llmRetry` projection entries, or zero for a readable empty/all-zero record;
+zeros when a live idle agent's projection is unavailable or unreadable) and `healthReason` (a
+bounded fixed token only when `health` is `unknown`). The probe is one
+synchronous, bounded read per selected row from `ctx.get('agents').get(agentId)` and
+`ctx.get('sessionProjections').stateOf(agent.session, 'llmRetry')`; it never reads catalogs,
+transcripts, session logs, base64 or events, starts no timer, polling loop or helper process, and
+never throws into the view. A live agent's `status` is authoritative: live idle stays `idle` even
+with a residual or unreadable projection; `running` with a positive recorded retry is `retrying`
+(not proof of current backoff or sleep), running with an empty/all-zero record is `working`, and a
+running agent's unavailable, throwing or malformed projection yields `unknown`. A missing or
+hostile `agents` registry, a non-live handle or an undecidable status also yields `unknown` with a
+fixed reason token and no `modelRetries`, never a guess or Host error text. `modelRetries` is
+present whenever `health` is known. Fields are recomputed per read and never
+persisted; no config key, schema field, tool argument, state write or activity row is added.
+`stalled` and `progress` keep the #309 worktree rules independently, the `compact:true` identity
+shape and the `status` view are unchanged, and `agent`/`tail` narrow the probed rows first. The
+feature-specific file is `tests/model-health.test.mjs`; `tests/types-surface.test.mjs` pins the
+additive type surface.
+
+**M313 (#366): structured release evidence and the always-on placeholder guard.** The dev-only
+`scripts/release-evidence.mjs` and its `scripts/lib/release-evidence.mjs` /
+`scripts/lib/release-evidence-measure.mjs` core are excluded from the npm tarball and add no
+runtime command, tool or config. `--emit` derives a temporary facts JSON from the real
+`scripts/test-shards.mjs --summary` output, raw offline/property Node summary logs and the tree
+(live `tests/*.test.mjs` set, `tests/property/*.prop.mjs` count, `scripts/pack-manifest.txt` count
+and `scripts/support.json` pin); it refuses a non-plain-green summary, failed batches,
+cancelled/todo cases, arithmetic drift or a plan that disagrees with the live files, and never
+invents a duration. `--render` prints the canonical measured clause for the newest
+`COMPATIBILITY.md` row. `--check` verifies the facts against the tree and the newest row
+fail-closed on every structured category (tests totals and file count, shard batch plan,
+property counts, pack count, tag, host, Node floor and verified date), checks the newest
+`tests/README.md` evidence block only for numeric claims it actually states
+(optional-by-presence), and requires recorded mount text verbatim. The same structured check is
+the release-prep companion to `npm run release:prepublish`; the facts JSON stays outside the
+tree and is never committed. `scripts/check-docs.mjs` inside `npm run docs:check` always rejects
+provisional uppercase markers and uppercase at-sign template tokens in live release context — the newest
+`COMPATIBILITY.md` row, the live `CHANGELOG.md` sections, the newest evidence block and the
+release guides — naming file, line and token, while frozen history and qualifying code examples
+are ignored. The feature-specific files are `tests/release-evidence.test.mjs` and
+`tests/release-evidence-strict.test.mjs`; `tests/docs-truth.test.mjs` covers the live docs gate.
+
+**M314 (#367): guarded numeric constants in accepted ADRs and reference docs.** Prose that quotes
+a number owned by an exported constant wraps it in paired inline markers such as
+`<!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const -->`, placed after prose on the same
+line because a marker-led line would start an HTML block. `npm run docs:check` imports the owning
+module from the tree being checked and compares the claimed number with the live export, naming
+file, line, constant, module, expected and actual on drift; unknown, malformed, non-numeric,
+marker-led or unclosed markers fail closed, inline/fenced examples are ignored, and the registry
+in `scripts/lib/doc-constants.mjs` maps guarded names to modules without storing values. The
+correction in ADR 0023 changes the documented DSH Go overview mission-row limit from 50 to the
+exported 20 (`DSH_GO_MAX_MISSIONS`, `DSH_GO_SNAPSHOT_LIMIT`); the refresh interval, strip width,
+overview node/depth view budgets, ADR 0019 checkpoint bounds and bounded context summary length
+are guarded as well. The convention is documented in `CONTRIBUTING.md` and
+`docs/reference/testing.md`, and `tests/docs-truth.test.mjs` proves tampering fails.
+
+**M315 (#355): PowerShell-safe direct-node docs and guard.** Current instructions show direct
+`node scripts/...` invocations for flagged scripts (for example
+`node scripts/test-shards.mjs -- --test-concurrency=1`, `node scripts/bench-tools.mjs ...` and
+`node scripts/perf-gate.mjs ...`), because on Windows PowerShell the npm-run form with flags after
+the separator drops the separator and npm consumes them as its own config; direct node works in
+PowerShell, cmd and bash. `scripts/lib/doc-shell.mjs` inside `npm run docs:check` scans the docs
+tree outside ADRs and frozen release history, both READMEs, `CONTRIBUTING.md` and
+`tests/README.md`, rejecting unqualified npm-run flag examples including line-wrapped ones and
+reporting the starting line; only blocks that name PowerShell and give the direct-node alternative
+(literal trap or explicitly bash/CI-only notes) pass. F202: the `host/doctor-perf.js` runtime
+advice now prints the direct-node form, pinned by `tests/doctor-perf.test.mjs`.
+`tests/docs-truth.test.mjs` covers the guard with tamper and wrap fixtures.
+
+**M316 (#368): compact supervision reads.** `tower_inspect({view:"doctor", compact:true})` now
+returns the bounded summary `{ok, total, counts, checks}`: `total` is the full check-row count,
+`counts` reports every status (`pass`/`warn`/`fail`/`skip` always present plus any other observed
+status, summing to `total`), and `checks` keeps only non-passing rows with their full original
+`id`, `status`, `detail`, `action` and copy; passing rows are omitted and counted in
+`counts.pass`, and a missing or malformed report degrades to zero rows without throwing.
+`checks:true` alone keeps every row without diagnostics, compact wins when both are given, and
+the default full doctor report is unchanged. `tower_finding({op:"list", compact:true})` projects
+list rows to the identity/locator/status whitelist (`id`, `title`, `type`, `severity`, `status`,
+`missionId`/`location` when present, `fixCommit`, `resolvedBy`, and `fixedAt` when fixed),
+omitting prose (`summary`, `details`, `suggested_fix`, `notes`) and bookkeeping metadata while
+retaining `counts`, `total`, `filtered`, `action` and the filters and marking `compact:true`;
+`full:true` is the explicit default full-row form, the contradictory pair is refused with
+`invalid-argument`, and the default list, single-`id` full read, filters and `limit` stay
+unchanged. The read-model helper lives in `domain/read/doctor.js`; the feature-specific file is
+`tests/compact-reads.test.mjs`. `COMPATIBILITY.md` carries a dated history marker above the frozen
+v2.14.0 row whose quoted surface figures reflect its release time.
+
+The checks this block records are the ones the tree can prove, named by pattern rather than by
+the run's own figures: every `tests/*.test.mjs` file for the offline suite through
+`node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` (the newest
+COMPATIBILITY row records measured totals and any load-only rerun), every
+`tests/property/*.prop.mjs` file for the property tier through `node --test tests/property/*.prop.mjs`,
+and `npm run release:prepublish` (which includes `node scripts/release-check.mjs --mode prepublish`,
+`scripts/check-docs.mjs` / `npm run docs:check`, every generated-reference check,
+`npm run support:check` and `npm run pack:check`), plus `npm run surface:check`,
+`npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run docs:check:components`, `npm run blockers:check`,
+`npm run types:coverage`, `npm run types:strict:check`, `npm run types:check`,
+`npx --no-install tsc --noEmit`, `npm run shape:audit`, `npm run domain:check`, the structured
+`node scripts/release-evidence.mjs --check --facts <outside-tree facts file>` and the real mount
+smoke on `@deepseek-ai/dsh@0.3.0-rc.2`. The known environment-only skip remains the POSIX-only
+`TMPDIR` guard in `tests/live-harness.test.mjs`. Measured totals for this release are in the
+newest row of [COMPATIBILITY.md](../COMPATIBILITY.md); they are deliberately not restated here.
+The release-evidence tooling is developer-only and not shipped; installed users need no state,
+config or UI migration and only a normal restart or reinstall plus an open-page refresh.
 
 ### 2.15.0 release evidence (2026-12-19)
 
@@ -424,10 +548,11 @@ at 26, blocker codes stay at 40 and error codes stay at 47; no tool, config key,
 section, event or error code is added. `tower_spawn` gains optional `context`, `environment` and
 `attemptId`, and `tower_mission` gains the tower-only single-mission `checkpoint:{note?}` form;
 their descriptions, inputs and `types/index.d.ts` are regenerated. The re-pinned surface baseline
-and synchronized READMEs record the default host-admitted surface at 40,616 B / 15 tools, the
-all-on build surface at 54,605 B / 23 tools, `preset:worker` at 27,931 B / 7,
-`preset:survey` and `preset:survey-sandbox` at 24,294 B / 5 each and `preset:reviewer` unchanged
-at 13,948 B / 6. The UI bundle version is 0.3.0, ten chunks, 3,073 measured logic lines against
+and synchronized READMEs record the default host-admitted surface at 41,129 B / 15 tools, the
+all-on build surface at 55,118 B / 23 tools, `preset:worker` at 28,444 B / 7,
+`preset:survey` and `preset:survey-sandbox` at 24,807 B / 5 each and `preset:reviewer` at
+14,461 B / 6 (#368 keeps every count unchanged and grows only the advertised tower_inspect
+compact description and tower_finding compact/full list flags plus its description). The UI bundle version is 0.3.0, ten chunks, 3,073 measured logic lines against
 the 3,300 ceiling. The `types/index.d.ts` `TowerUiService` comment is corrected to describe the
 frozen empty-list `resources` reader mechanism (N391.1, doc-only). The EN and ZH upgrade notes
 state the patch release, unchanged schema v5 with additive optional fields, no migration, the
@@ -1418,17 +1543,17 @@ $env:DSH_HOST_VERSION='0.3.0-rc.2'
 # Workspace (absolute). Defaults to <DSH_HOME>/documents.
 $env:DSH_LIVE_DOCUMENTS_DIR="$env:DSH_HOME\documents"
 
-npm run test:live                       # boot smoke against DSH_TEST_URL (default)
-npm run test:live -- --check            # environment + resolution only, no browser, < 10 s
-npm run test:live -- --script command   # the /tower command acceptance
-npm run test:live -- --list             # the selectable scripts
+node tests/live/run.cjs                       # boot smoke against DSH_TEST_URL (default)
+node tests/live/run.cjs --check               # environment + resolution only, no browser, < 10 s
+node tests/live/run.cjs --script command      # the /tower command acceptance
+node tests/live/run.cjs --list                # the selectable scripts
 ```
 
 `DSH_HOME` must exist and resolve under `os.tmpdir()`. The guard refuses the operator's real `DSH_HOME` and any profile under `$DSH_HOME/profiles`; the error names `npm run test:live`. The first line of live output names the resolved home and host version, for example `live: DSH_HOME=/tmp/dsh-live-abc host=0.3.0-rc.2`.
 
 Browsers come from Playwright by default; set `DSH_TEST_CHROME` to force a specific executable. The individual scripts still run with `node tests/live/<name>.cjs` once the same environment is exported.
 
-The browser run is **nightly-only** in CI: `.github/workflows/test.yml` schedules it against a pinned host matrix (`live (0.3.0-rc.2)`) and keeps only `npm run test:live -- --check` on push (no browser). The `nightly` script is the CI orchestrator that provisions the throwaway profile, boots the server, and runs `boot-smoke`.
+The browser run is **nightly-only** in CI: `.github/workflows/test.yml` schedules it against a pinned host matrix (`live (0.3.0-rc.2)`) and keeps only `node tests/live/run.cjs --check` on push (no browser). The `nightly` script is the CI orchestrator that provisions the throwaway profile, boots the server, and runs `boot-smoke`.
 
 `nightly` also seeds a default Workspace for a first-use CI runner (#47). An Ubuntu runner has no xdg Documents directory, so `@deepseek-ai/dsh-api-workspace-controller` cannot resolve its first-use workspace: the Web shell parks on the Preview Notice / "Choose workspace" state and the composer never renders (a Windows machine resolves Documents, which is why this was CI-only). The orchestrator creates a writable documents directory — `DSH_LIVE_DOCUMENTS_DIR` when set (must be absolute), otherwise `<DSH_HOME>/documents` — and writes a loader overlay at `<DSH_HOME>/workspace-override.patch.yml`:
 
@@ -1446,7 +1571,7 @@ It passes that file to the host server as `--patch <overlay>`, a launcher flag t
 
 ```powershell
 $env:DSH_TEST_URL='http://127.0.0.1:59001/?token=<token printed at boot>'
-npm run test:live -- --script command
+node tests/live/run.cjs --script command
 ```
 
 The script opens a new session and submits `/tower on 继续`, `/tower`, `/tower off 继续`, and `/tower 继续` in order, saving screenshots and a log under `tests/live/`.
@@ -1458,7 +1583,7 @@ The `towertest` profile name is not `desktop`, so the account route is unavailab
 ```powershell
 dsh --profile towertest --patch <repo-root>\tests\live\account.patch.yml --port 59002 --no-open
 $env:DSH_TEST_URL='http://127.0.0.1:59002/?token=<token printed in the previous step>'
-npm run test:live -- --script model
+node tests/live/run.cjs --script model
 ```
 
 `model.cjs` asks the model to: `tower_mode` with `active: true` and a reason → read `tower_mode` → call `create_goal` (must be denied by the guard) → `tower_mode` with `active: false` and a reason.
@@ -1467,8 +1592,8 @@ npm run test:live -- --script model
 
 `npm run dev:hmr` enables the DSH HMR service for this repository in the selected profile (idempotent; supports `--dry-run` and `--remove`; needs one restart). See `docs/guide/hot-reload.md` for the profile patch details.
 
-- `npm run test:live -- --script hmr` — opt-in live acceptance for `/tower reload` and the `tower_reload` tool. It drives only `DSH_TEST_URL`; a missing `DSH_TEST_URL` prints SKIP and exits 0, and a missing Playwright install prints the two setup commands and exits 2. Set `DSH_TEST_HMR_ROOT` to a scratch copy under `%TEMP%` when you want the script to touch a watched file.
-- `npm run test:live -- --script ui-slots` — read-only check for the optional `ui-bundle/`: it binds a session with a bare `/tower`, then verifies the state-aware dock chip, tool cards and `window.__TOWER_UI_DIAG__` registrations. `DSH_TEST_EXPECT_HINT=1` makes a missing dock entry a failure; `DSH_TEST_EXPECT_MODE=1` also requires the `Tower · on` chip.
+- `node tests/live/run.cjs --script hmr` — opt-in live acceptance for `/tower reload` and the `tower_reload` tool. It drives only `DSH_TEST_URL`; a missing `DSH_TEST_URL` prints SKIP and exits 0, and a missing Playwright install prints the two setup commands and exits 2. Set `DSH_TEST_HMR_ROOT` to a scratch copy under `%TEMP%` when you want the script to touch a watched file.
+- `node tests/live/run.cjs --script ui-slots` — read-only check for the optional `ui-bundle/`: it binds a session with a bare `/tower`, then verifies the state-aware dock chip, tool cards and `window.__TOWER_UI_DIAG__` registrations. `DSH_TEST_EXPECT_HINT=1` makes a missing dock entry a failure; `DSH_TEST_EXPECT_MODE=1` also requires the `Tower · on` chip.
 
 Neither live script touches the desktop profile or the live `$DSH_HOME` session state.
 

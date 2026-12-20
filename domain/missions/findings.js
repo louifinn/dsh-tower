@@ -143,15 +143,53 @@ function findingView(finding) {
 }
 
 /**
+ * #368: compact list projection. A whitelist of identity, locator and status
+ * fields for follow-up; long prose (`summary`, `details`, `suggested_fix`,
+ * `notes`) and bookkeeping metadata are never copied, so the compact shape
+ * cannot leak prose even if the full list row grows one. Absent optional
+ * locators are omitted instead of emitted as undefined; the fix-link fields
+ * stay explicit nulls and `fixedAt` appears only when the finding is fixed.
+ * @param {Finding} finding
+ * @returns {any}
+ */
+function findingCompactView(finding) {
+  const record = /** @type {any} */ (finding)
+  /** @type {Record<string, any>} */
+  const row = {
+    id: record.id,
+    title: record.title,
+    type: record.type,
+    severity: record.severity ?? null,
+    status: record.status ?? 'open',
+  }
+  if (isNonEmpty(record.missionId)) row.missionId = record.missionId
+  if (isNonEmpty(record.location)) row.location = record.location
+  row.fixCommit = record.fixCommit ?? null
+  row.resolvedBy = record.resolvedBy ?? null
+  if (isNonEmpty(record.fixedAt)) row.fixedAt = record.fixedAt
+  return row
+}
+
+/**
  * Pure read/list projection. Throws on an unknown id or an invalid filter.
  * Filters by `status`, `type`, `severity`, `missionId`, `resolvedBy` (the
  * mission that fixed it) and `open` are lock-free.
+ *
+ * #368: `compact:true` projects only list rows to the whitelisted
+ * identity/locator/status shape and marks the list reply `compact:true`.
+ * `full:true` is the explicit spelling of the unchanged default full rows, so
+ * the two booleans contradict each other and are refused. A single-id read is
+ * always the complete diagnosis record and ignores `compact`/`full` (except
+ * the contradiction above).
  * @param {Finding[]} findings
  * @param {any} input
  * @returns {any}
  */
 export function readFindingsView(findings, input) {
   const counts = countFindings(findings)
+  if (input.compact === true && input.full === true) {
+    fail('finding compact:true and full:true cannot both be true; omit one (list rows are full by default)')
+  }
   if (isNonEmpty(input.id)) {
     const finding = findings.find((entry) => entry.id === input.id)
     if (!finding) fail(`unknown finding "${input.id}"`, 'finding-not-found')
@@ -187,12 +225,14 @@ export function readFindingsView(findings, input) {
   }
   const limit = Math.max(1, Math.min(200, Number.isInteger(input.limit) ? input.limit : 50))
   const page = visible.slice(-limit).reverse()
+  const compact = input.compact === true
   return {
-    findings: page.map((finding) => findingView(finding)),
+    findings: page.map((finding) => (compact ? findingCompactView(finding) : findingView(finding))),
     counts,
     total: findings.length,
     filtered: visible.length,
     action: 'list',
+    ...(compact ? { compact: true } : {}),
   }
 }
 

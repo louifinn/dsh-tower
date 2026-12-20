@@ -80,6 +80,78 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
+- **2.15.0 → 2.16.0 — minor release, no migration required**: the state schema stays **v5**, no
+  existing state field changes and no state field is added, so a legacy state document remains
+  valid and loads as-is with no state edit or migration. The config surface is unchanged at **67
+  keys in 19 sections** (no new config key or section), the registered tool count stays **23** (18
+  mounted by default; no new tool), the visible component surface stays **13**, process-local
+  events stay **26**, the blocker registry stays **40** codes, the error-code registry stays **47**,
+  and the supported host pin remains DSH `0.3.0-rc.2` (Node.js `>=24.9`). The private Web Client
+  bundle `dsh-tower-ui` stays at **0.3.0** with the same ten chunks; there are no breaking or
+  default-shape tool output schema changes — the only additions are optional additive fields —
+  and the Web renderer is unchanged. Behaviour to know about:
+  - **Optional read-time roster health (#365).** `tower_inspect({view:"roster"})` rows and the
+    non-compact single-agent roster reply may additionally carry `health`
+    (`working`/`retrying`/`idle`/`unknown`), `modelRetries` (the highest `retry` in the current
+    step's Host `llmRetry` projection; present when health is known) and `healthReason` (only for
+    `unknown`). These fields are additive and optional: they are computed on each read from the
+    live Host agent and its `llmRetry` session projection, never persisted, never derived from
+    worktree silence or elapsed time, and never read transcripts or logs. A live agent's status is
+    authoritative: a live `idle` agent stays `idle` even when its projection is absent, unreadable
+    or malformed (a readable residual retry is reported, otherwise `modelRetries:0`), and a live
+    `running` agent whose projection lookup fails or is malformed degrades to `unknown` with
+    `modelRetries` omitted. `modelRetries` is present whenever `health` is known. A missing or
+    unavailable `agents` registry, a non-live handle, an undecidable status, or a failing
+    projection on a running agent yields `unknown` with a bounded stable reason token, never a
+    guess or Host error text. No config key, tool argument, state schema field or state write is
+    added; `compact:true` roster/status shapes and `stalled`/`progress` keep their previous
+    meaning.
+  - **Compact supervision reads (#368).** `tower_inspect({view:"doctor", compact:true})` now
+    returns `{ok, total, counts, checks}`: `total` is the full check-row count, `counts` counts
+    every status (`pass`/`warn`/`fail`/`skip` are always present and the counts sum to `total`),
+    and `checks` contains only non-passing rows, each keeping its original `id`, `status`, full
+    `detail`, `action` and copy; passing rows are omitted and counted in `counts.pass`.
+    `checks:true` alone still returns every check row without diagnostics, compact wins when both
+    are given, and the default full doctor report is unchanged. `tower_finding` with `op:"list"`
+    accepts `compact:true`, which projects each list row to the follow-up whitelist (`id`,
+    `title`, `type`, `severity`, `status`, `missionId`/`location` when present, `fixCommit`,
+    `resolvedBy`, and `fixedAt` when fixed) and omits prose (`summary`, `details`,
+    `suggested_fix`, `notes`) and bookkeeping metadata while keeping `counts`, `total`,
+    `filtered`, `action` and the filters unchanged and marking `compact:true`. `full:true` is the
+    explicit default full-row form; combining `compact:true` with `full:true` is refused with
+    `invalid-argument`. The default list, single-`id` full read, filters and `limit` are
+    unchanged. These are response-shape choices for callers that opt in; no state migration is
+    needed.
+  - **PowerShell-safe commands in the docs (#355).** Current instructions show direct-node
+    commands such as `node scripts/test-shards.mjs -- --test-concurrency=1`,
+    `node scripts/bench-tools.mjs --json ...` and `node scripts/perf-gate.mjs --report ...`,
+    which work in PowerShell, cmd and bash. On Windows PowerShell the npm-run form that passes
+    flags after the separator drops the separator and lets npm consume those flags as its own
+    config, so `npm run docs:check` now rejects any unqualified example of that form (including
+    line-wrapped ones) in current documentation; only explicit PowerShell trap notes or
+    bash/CI-only notes that name PowerShell and give the direct-node alternative may quote it.
+    The doctor's performance advice (`host/doctor-perf.js`) prints the same direct-node form.
+    This affects documentation and advice text only, not installed runtime behaviour.
+  - **Guarded numeric constants in docs (#367).** Accepted ADRs and reference pages that quote a
+    number owned by an exported constant now wrap it in paired inline markers such as
+    `<!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const -->` on one line after prose;
+    `npm run docs:check` imports the owning module from the tree being checked and compares the
+    claimed number with the live export, failing with file, line, constant, module, expected and
+    actual on drift. Unknown, malformed, non-numeric, marker-led or unclosed markers fail closed;
+    examples inside code are ignored, and the registry stores no values. This release also
+    corrects ADR 0023's overview row limit from 50 to 20 mission rows, matching the exported
+    `DSH_GO_MAX_MISSIONS` and `DSH_GO_SNAPSHOT_LIMIT` — a documentation correction only, with no
+    runtime change and no claim about any 3.0 feature. The convention is described in
+    `CONTRIBUTING.md` and `docs/reference/testing.md`.
+  - **Release-evidence tooling is developer-only (#366).** `scripts/release-evidence.mjs` and its
+    library modules produce a temporary structured facts file from real measurements and verify
+    the newest `COMPATIBILITY.md` row fail-closed; they are excluded from the npm tarball and add
+    no shipped command, tool, config key or runtime behaviour. The facts JSON is never committed,
+    and the always-on placeholder guard in `docs:check` only affects documentation checks.
+    Installed users need to do nothing for this item.
+  Restart DSH or reinstall the plugin to load the updated package files, regenerated tool
+  descriptions, schemas and types; refresh the page if the Web Client is open. No state migration,
+  config edit, new section or UI bundle change is required.
 - **2.14.0 → 2.15.0 — minor release, no migration required**: the state schema stays **v5**, no
   existing state field changes and no state field is added, so a legacy state document remains
   valid and loads as-is with no state edit or migration. The config surface is unchanged at **67
@@ -454,7 +526,7 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     `diagnostics.timing` envelope and emits a report plus a stable baseline projection. It is not
     in the shipped npm package and does not run in `npm test` or `npm run check`. The separate
     `perf` CI job runs the harness at the committed configuration and then
-    `npm run perf:gate -- --report <report> --record-latest`.
+    `node scripts/perf-gate.mjs --report <report> --record-latest`.
   - **Gate thresholds and waivers (#348).** The gate enforces a coarse absolute p99 ceiling
     (`perf.ciCoarseCeilingMs`, default `30000 ms`) and a relative regression against the committed
     baseline (`perf.baselineRegressionTolerancePct`, default `200`). For a positive tolerance a
@@ -900,7 +972,7 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     replacement is marked `deadLetter`. A broadcast is recorded per reader in `readBy`/`readAt` only:
     `tower_inbox` acknowledges direct messages only, so a broadcast carries `ackAt: null` and no
     acknowledgement time.
-  - **The profile upgrade has a command (#298).** `npm run upgrade:profile -- --profile <profile-dir>
+  - **The profile upgrade has a command (#298).** `node scripts/upgrade-profile.mjs --profile <profile-dir>
     --version 2.9.13` prints the five steps and changes nothing; add `--apply` to back up both files,
     edit them, run `pnpm install --prefer-offline` and verify the installed version. The script ships
     inside 2.9.13, so the first upgrade can run the copy that arrived with the package:
@@ -1227,7 +1299,7 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     retried), and the heartbeat/merge tests now wait on observable state instead of a fixed wall clock.
     A slow host no longer turns untouched test files red.
   - **Developers have an optional bounded runner.** `npm run test:shards` runs exactly
-    `tests/*.test.mjs` in sequential batches of 25 (`npm run test:shards -- --size 10` for a busier
+    `tests/*.test.mjs` in sequential batches of 25 (`node scripts/test-shards.mjs --size 10` for a busier
     host). It is a local convenience for constrained machines, not a new requirement: CI keeps running
     `npm run check`, which runs `npm test`.
   - No state or config migration is required. Update the plugin and **restart DSH**.

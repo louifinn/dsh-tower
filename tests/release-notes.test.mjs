@@ -511,7 +511,7 @@ test('the release checklist documents the cumulative policy and the exact comman
     '2.1.2',
     '2.2.0',
     '2.3.0',
-    'npm run release:notes -- --version <v> --since <prev-release> --output notes.md',
+    'node scripts/release-notes.mjs --version <v> --since <prev-release> --output notes.md',
     '--notes-file notes.md',
     'gh release create',
     'gh release edit',

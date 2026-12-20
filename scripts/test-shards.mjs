@@ -55,7 +55,7 @@ export const USAGE = `usage: node scripts/test-shards.mjs [--size <files>] [--is
 Runs ${OFFLINE_TEST_GLOB} in sequential batches (the same file set as npm test),
 prints a summary per batch plus a total, and exits 1 when a real failure remains.
 Arguments after a bare "--" are forwarded to node --test, for example:
-  npm run test:shards -- --size 10 -- --test-name-pattern state-lock
+  node scripts/test-shards.mjs --size 10 -- --test-name-pattern state-lock
 
 --isolate parses node --test's default reporter, so a forwarded --test-reporter
 cannot be combined with it.`

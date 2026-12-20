@@ -85,8 +85,12 @@ test('missing run: an honest advisory warn naming the path and the command, neve
   assert.notEqual(rowResult.status, 'fail')
   assert.match(rowResult.detail, /no benchmark result recorded yet/)
   assert.ok(rowResult.detail.includes(reportPath), 'detail names the standard path')
-  assert.match(rowResult.detail, /npm run bench:tools/)
-  assert.match(rowResult.detail, /perf:gate/)
+  // #355/F202: runtime advice uses direct node scripts, PowerShell-safe.
+  assert.match(
+    rowResult.detail,
+    /node scripts\/bench-tools\.mjs --json <report> && node scripts\/perf-gate\.mjs --report <report> --record-latest/,
+  )
+  assert.doesNotMatch(rowResult.detail, /npm run (bench:tools|perf:gate)/, 'advice must not print the PowerShell-breaking npm form')
   assert.match(rowResult.action, /advisory only/)
   assert.ok(!fs.existsSync(reportPath), 'doctor does not create the report or the state directory contents')
   assert.deepEqual(fs.readdirSync(dir), [])

@@ -220,6 +220,7 @@ domain/missions/tasks.js
 domain/missions/widen.js
 domain/perf.js
 domain/planning.js
+domain/read/doctor.js
 domain/read/enrichedMissions.js
 domain/read/missionContext.js
 domain/read/tasksView.js
@@ -274,6 +275,7 @@ host/mode-command.js
 host/mode-state.js
 host/modeState.js
 host/modeStore.js
+host/model-health.js
 host/ownership.js
 host/preset-reviewer.js
 host/preset-survey-sandbox.js
@@ -365,6 +367,8 @@ scripts/generate-tools-reference.mjs
 scripts/generate-types.mjs
 scripts/issue-audit.mjs
 scripts/lib/cli.mjs
+scripts/lib/doc-constants.mjs
+scripts/lib/doc-shell.mjs
 scripts/lib/profile-surface.mjs
 scripts/lib/surface.mjs
 scripts/lib/tmp.mjs

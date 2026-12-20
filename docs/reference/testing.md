@@ -92,7 +92,7 @@ runner (`npm run test:shards`, documented in [tests/README.md](../../tests/READM
 the same file set and runs it in sequential batches; `--isolate` answers the ambiguity:
 
 ```powershell
-npm run test:shards -- --isolate
+node scripts/test-shards.mjs --isolate
 ```
 
 Without `--isolate` the runner is unchanged: same batches, same output, exit 1 when any batch
@@ -136,14 +136,68 @@ isolatedDurationMs, isolatedCommand, exitCode, firstLines, attempts, confirmed, 
 samples the verdict took, `confirmed` true only for a `real` that failed twice, and
 `confirmation` the retry's `{exitCode, durationMs}` when one ran.
 
+### Release evidence facts (#366)
+
+The structured run summary above and the raw Node test logs feed release evidence. The dev-only
+`scripts/release-evidence.mjs --emit` reads a plain-`green` summary plus the raw offline and
+`tests/property/*.prop.mjs` outputs, derives the offline file list/count, property file count, pack
+count and support pin from the tree, and writes a temporary facts JSON (never committed, and
+excluded from the npm tarball). `--render` prints the canonical measured clause for the newest
+`COMPATIBILITY.md` row; `--check --facts <file>` re-verifies the newest row and the newest evidence
+block, naming the file, line, field, expected and actual for drift. The newest `COMPATIBILITY.md`
+row is fail-closed: every structured category (tests totals and file count, shard batch plan,
+property counts, pack count) must be present in recognized wording, and a missing or reworded
+category fails with actual missing/unrecognized. The newest `tests/README.md` evidence block is
+optional-by-presence: only numeric claims it actually states are compared (#229 keeps run-local
+figures out of that block). The exact release-prep commands and the batch/arithmetic rules are in
+the [release guide](../guide/release.md#release-evidence--the-one-place).
+The always-on placeholder guard in `npm run docs:check` (also inside `npm run release:prepublish`
+and `npm run check`) is separate: it rejects provisional uppercase markers in live release context
+with file, line and token while ignoring frozen history and lowercase prose. Inline code is
+deliberately scanned in the newest `COMPATIBILITY.md` row and newest `tests/README.md` evidence
+block; the live `CHANGELOG.md` sections and release guides ignore inline and fenced code examples.
+
+### Guarded documentation constants (#367)
+
+Accepted ADRs and reference pages sometimes quote a number that an exported constant owns (the DSH Go
+overview limits, the checkpoint bounds). Wrap such a claimed value in paired HTML-comment markers:
+`<!-- tower-const:DSH_GO_MAX_MISSIONS -->20<!-- /tower-const -->`. `npm run docs:check` scans every
+markdown page under `docs/` (including accepted ADRs and the zh mirrors), both READMEs,
+`CONTRIBUTING.md` and `tests/README.md`. For each pair it imports the owning module from the tree
+being checked and compares the live export with the claimed number; drift fails with the file, line,
+constant, owning module, expected and found values. The registry in `scripts/lib/doc-constants.mjs`
+maps constant names to modules and stores no values. Markers must be inline after prose on the same
+line, with each pair on one line: a line beginning with `<!--` starts an HTML block that splits the
+paragraph, so marker-led lines fail the gate. Unknown, malformed, non-numeric or unclosed markers
+fail closed; examples inside inline or fenced code are ignored. The check runs inside
+`npm run docs:check`, `npm run check` and `npm run release:prepublish`; `tests/docs-truth.test.mjs`
+proves a changed export or an edited doc number turns it red.
+
+### Documented npm-run flags and PowerShell (#355)
+
+On Windows PowerShell the documented shape `npm run <script> -- --flag` does not forward the flags: after
+`--`, PowerShell drops the separator; npm then consumes `--flag` as its own config, so the script receives
+bare values or nothing and exits with a usage error. CI runs on bash, where the separator survives, so CI
+cannot catch it. Current docs therefore show the direct-node form — `node scripts/bench-tools.mjs --json ...`,
+`node scripts/perf-gate.mjs --report ...`, or `node scripts/test-shards.mjs -- --test-concurrency=1` when a
+script forwards arguments after its own `--` — which works in PowerShell, cmd and bash. `npm run docs:check`
+scans the docs tree without ADRs, both READMEs, `CONTRIBUTING.md` and `tests/README.md` outside frozen
+release history, and rejects every unqualified `npm run <script> -- --flag` example with file and line. The
+shape is matched across line wraps inside one paragraph or fenced code block — for example a documented
+command split after `--` before a `--check` flag — and reported at the line where `npm run` starts; it never
+spans two blocks. A paragraph or fenced code block passes only when it names PowerShell and gives the direct-node alternative,
+so literal trap examples and explicitly bash/CI-only notes carrying that caveat pass. The guard lives in
+`scripts/lib/doc-shell.mjs`; `tests/docs-truth.test.mjs` proves unqualified tampering fails while qualified
+bash notes, literal trap examples and direct-node forms pass.
+
 ## Stress lane (#312)
 
 The load-sensitive class is real but should not be discovered by release PRs, so it is measured on
 purpose, nightly, by a lane that never gates a pull request:
 
 ```powershell
-npm run test:stress                    # known load-sensitive files, 4 at a time
-npm run test:stress -- --concurrency 8 # more pressure
+node scripts/stress.mjs                    # known load-sensitive files, 4 at a time
+node scripts/stress.mjs --concurrency 8    # more pressure
 ```
 
 `scripts/stress.mjs` runs the files in `LOAD_SENSITIVE_FILES` — the union of the #302 ledger and the
@@ -180,16 +234,16 @@ and [performance report #349](../operations/perf-349.md). Its deterministic unit
 
 ```powershell
 # full matrix, both report formats and the committed baseline format
-npm run bench:tools -- --json bench-report.json --md bench-report.md --baseline baseline.json
+node scripts/bench-tools.mjs --json bench-report.json --md bench-report.md --baseline baseline.json
 
 # quick smoke on one fixture with reduced repetitions
-npm run bench:tools -- --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
+node scripts/bench-tools.mjs --fixtures small --reps 3 --warmup 1 --md bench-smoke.md
 
 # prove the slow-disk injection self-check on its own
-npm run bench:tools -- --fixtures injected-slow-disk --reps 3 --warmup 1 --json slow.json --md slow.md
+node scripts/bench-tools.mjs --fixtures injected-slow-disk --reps 3 --warmup 1 --json slow.json --md slow.md
 
 # print Markdown to stdout (also the default when no output flag is given)
-npm run bench:tools -- --fixtures small --reps 1 --warmup 0
+node scripts/bench-tools.mjs --fixtures small --reps 1 --warmup 0
 ```
 
 | Flag | Meaning |
@@ -203,9 +257,12 @@ npm run bench:tools -- --fixtures small --reps 1 --warmup 0
 | `--slow-disk-ms <n>` | Delay added to each wrapped StorePort I/O call in `injected-slow-disk` (default 10; must be positive for the self-check to pass). |
 | `--help` | Print usage. |
 
-On Windows PowerShell the `npm.ps1` shim can consume the `--` separator before the arguments reach npm, which
-turns `--fixtures small` into a positional value; if that happens use `npm.cmd run bench:tools -- --json ...`
-or call `node scripts/bench-tools.mjs --json ...` directly. Both invoke the same `bench:tools` entry point.
+On Windows PowerShell, `npm run bench:tools -- --json ...` is not the portable form: after `--`, PowerShell
+drops the separator; npm then consumes `--json` (and every other `--flag`) as its own config, so the script
+receives only bare positional values or nothing and prints its usage text. Direct
+`node scripts/bench-tools.mjs --json ...` works in PowerShell, cmd and bash and invokes the same `bench:tools`
+entry point; keep the npm form only in an explicitly bash/CI-only note with this PowerShell caveat and the
+direct-node alternative.
 
 Output files may be relative to the current directory; missing parent directories are created. The command
 exits 0 on success, 1 when the slow-disk self-check fails, coverage is incomplete, a measured call throws or
@@ -471,11 +528,11 @@ synchronous-only and this section describes its sync measurements.
 
 ```powershell
 # 1. Measure the bounded sample configuration that matches the committed baseline.
-npm run bench:tools -- --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
+node scripts/bench-tools.mjs --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
 
 # 2. Compare the report with the committed baseline and the coarse ceiling plus
 #    baseline-regression rule (relative tolerance with the 50 ms noise floor).
-npm run perf:gate -- --report perf-report.json
+node scripts/perf-gate.mjs --report perf-report.json
 
 # 3. Same comparison, also record the report at the standard latest path
 #    (<git-common-dir>/dsh-tower/perf-latest.json) for the doctor row. Any
@@ -483,10 +540,10 @@ npm run perf:gate -- --report perf-report.json
 #    runs, malformed rows and reports missing usable provenance are recorded
 #    too, and the advisory doctor row warns about them honestly, never a pass.
 #    Malformed JSON or a wrong schema/version is refused and never recorded.
-npm run perf:gate -- --report perf-report.json --record-latest
+node scripts/perf-gate.mjs --report perf-report.json --record-latest
 
 # Machine-readable result for tooling:
-npm run perf:gate -- --report perf-report.json --json
+node scripts/perf-gate.mjs --report perf-report.json --json
 ```
 
 | Flag | Meaning |
@@ -601,7 +658,7 @@ count of the remaining offenders), that `perf.asyncAcceptanceP99TargetMs` is not
 (the sync-only harness measures no async tool), and the report path. The detail stays within 600
 characters and the action within 400. The row is advisory:
 its status is only `pass` or `warn`, never `fail`, so it cannot change doctor's `ok`. Record a run with
-`npm run perf:gate -- --report <report.json> --record-latest`; the harness writes the report path you
+`node scripts/perf-gate.mjs --report <report.json> --record-latest`; the harness writes the report path you
 pass to `--json`, and the gate copies a report with the expected schema and version to the standard
 latest path (a breaching run is copied too, so the doctor row can warn; a malformed report is never
 a pass there).
@@ -612,8 +669,8 @@ a pass there).
 `perf`, `ubuntu-latest`, Node 24.9, `timeout-minutes: 45`, `cache: npm`). It is not one of the four
 required canonical contexts and runs outside `npm run check` and `npm test`. On every push, pull
 request and scheduled/manual run it installs dependencies with `npm ci`, runs the bounded benchmark
-(`npm run bench:tools -- --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`) and then
-`npm run perf:gate -- --report "$RUNNER_TEMP/perf-report.json" --record-latest`. Waiver ids reach the
+(`node scripts/bench-tools.mjs --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`) and then
+the gate (`node scripts/perf-gate.mjs --report "$RUNNER_TEMP/perf-report.json" --record-latest`). Waiver ids reach the
 gate only through the explicitly referenced repository variable `PERF_WAIVER_IDS` (comma-separated,
 empty by default), which the step translates into `--waiver <id>` arguments; nothing auto-waives.
 Scheduled and manual runs whose bounded benchmark and gate succeed additionally record a precision

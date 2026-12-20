@@ -103,9 +103,100 @@ Release evidence is recorded in one place, the [release-evidence section of
 `tests/README.md`](../../tests/README.md#release-evidence), never copied into the CHANGELOG or this
 guide. A release adds its block there as `### <version> release evidence (YYYY-MM-DD)` — newest
 first, heading stable because older notes link its GitHub anchor — and the block names the checked
-surface figures. Run-local numbers (declaration, pass, skip and file counts, wall-clock and
-durations) are refused by `scripts/check-docs.mjs`, which runs inside
-`npm run docs:check`: record them in the CI job log instead. Older blocks are frozen records.
+surface figures and the gates by pattern. Run-local numbers (declaration, pass, skip and file counts,
+wall-clock and durations) are refused in that newest block by `scripts/check-docs.mjs`, which runs
+inside `npm run docs:check`: record the measured totals in the newest `COMPATIBILITY.md` row instead,
+where `scripts/release-evidence.mjs` verifies them against the structured facts below. Older blocks
+are frozen records.
+
+#### Placeholder guard (#366)
+
+`npm run docs:check` — part of `npm run check` and `npm run release:prepublish` — rejects unfinished
+release markers in live release context: the newest `COMPATIBILITY.md` row, the live `CHANGELOG.md`
+sections (Unreleased plus the newest version), the newest release-evidence block in
+`tests/README.md`, and the release guides/reference prose. The refused tokens are the uppercase
+markers `PROVISIONAL`, hyphenated `PENDING-` markers and `@NAME@` templates such as `@MOUNT@`; every
+failure names the file, line and token. Historical rows and blocks and lowercase prose are not
+flagged. Inline code is deliberately scanned in the newest `COMPATIBILITY.md` row and the newest
+`tests/README.md` evidence block, because a provisional value may be formatted as code there; the
+live `CHANGELOG.md` sections and the release guides ignore both inline and fenced code because those
+pages carry literal examples. Replace a provisional row with measured values before a release PR
+lands; a release tree that still contains one fails locally.
+
+#### Structured release-evidence facts (#366)
+
+The newest `COMPATIBILITY.md` row is checked by `scripts/release-evidence.mjs` against a small
+dev-only JSON facts file produced from the real measurements. The facts file is **not committed**:
+its counts describe one release run and drift as soon as a test file or packed file lands. Keep it
+outside the tracked tree, for example in a temporary directory or `<git-common-dir>`.
+
+1. Bump `package.json` and move the changelog notes first, then run the real measurements and keep
+   their structured outputs. `scripts/test-shards.mjs --summary` writes the batch plan/outcome JSON;
+   its raw stdout/stderr log and the raw `node --test tests/property/*.prop.mjs` output carry Node's
+   `tests` / `pass` / `fail` / `skipped` summaries. The mount-smoke duration and wall-clock arguments
+   are optional and must be copied verbatim from the real mount log; omit them if no measured smoke
+   exists. In a POSIX shell:
+
+   ```bash
+   tmp="$(mktemp -d)"
+   node scripts/test-shards.mjs --summary "$tmp/shards.json" -- --test-concurrency=1 > "$tmp/shards.log" 2>&1
+   node --test "tests/property/*.prop.mjs" > "$tmp/property.log" 2>&1
+   node scripts/release-evidence.mjs --emit "$tmp/release-evidence.json" \
+     --version "$VERSION" \
+     --shards-summary "$tmp/shards.json" --shards-log "$tmp/shards.log" \
+     --property-log "$tmp/property.log" \
+     --mount-status pass --mount-duration "$MOUNT_DURATION" --mount-wall "$MOUNT_WALL" \
+     --verified-on "$VERIFIED_ON"
+   ```
+
+   On PowerShell redirect the same runs to files. `--emit` derives the offline file list/count from
+   `tests/*.test.mjs`, the property file count from `tests/property/*.prop.mjs`, the pack count from
+   the non-empty lines of `scripts/pack-manifest.txt`, and the host pin/Node floor from
+   `scripts/support.json`. It refuses a non-green shard summary, failed batches, non-zero
+   cancelled/todo counts, a non-zero failure count, arithmetic drift or a plan that no longer
+   matches the live test files. It never computes or invents a duration.
+
+2. Render the canonical clause from those facts and put it in the newest row's "what was run" cell;
+   keep the measured mount-smoke prose and the host/Node/tag wording around it:
+
+   ```bash
+   node scripts/release-evidence.mjs --render --facts "$tmp/release-evidence.json"
+   ```
+
+3. Check the row and evidence block before committing the release PR. `--check` is read-only and
+   offline:
+
+   ```bash
+   node scripts/release-evidence.mjs --check --facts "$tmp/release-evidence.json"
+   ```
+
+   The check enforces:
+   - `tests.total = tests.pass + tests.skip + tests.fail`, `tests.fail = 0` (the newest row's
+     explicit pass/fail/skip words must agree), and the same total rule for the property tier;
+   - the offline file list/count equals the live `tests/*.test.mjs` set and follows the shard
+     runner's declared plan: batches of at most 25 files, `batches = ceil(files / batchLimit)`, every
+     batch full except the last, with `batchSizes` equal to that plan;
+   - the property file count equals `tests/property/*.prop.mjs`, the pack file count equals the
+     manifest line count, support node/dsh equals `scripts/support.json`, and the facts release
+     version equals `package.json`;
+   - the newest `COMPATIBILITY.md` row is **fail-closed**: it must carry a recognized numeric claim
+     for every structured category — tests totals (`total`/`pass`/`fail`/`skip`), offline file count,
+     shard batch plan (`batches`/`limit`/`sizes`), property `total`/`files`/`pass`/`fail`/`skip`, and
+     pack file count. A missing or reworded category (for example `totals:` without the recognized
+     `totals N tests: P pass / F fail / S skip` form, or `pack check:` instead of `pack:check: N
+     files`) fails naming the file, line, field, expected facts value and actual
+     missing/unrecognized; a disagreeing value names the actual value instead (for example
+     `COMPATIBILITY.md:8: tests.pass expected …, actual …`). Use `--render` for the exact canonical
+     wording;
+   - the newest `tests/README.md` release-evidence block is **optional-by-presence**: any recognized
+     numeric claim it does state must equal the facts, but it is not required to restate measured
+     numbers (the #229 rule above keeps run-local figures out of that block), so unrelated prose
+     there is untouched;
+   - any recorded mount-smoke `duration`/`wall` text appears verbatim in the newest row.
+
+   The facts JSON stays out of the commit; re-run `--emit` and `--check` if the tree changes. The
+   placeholder guard is always on inside `docs:check`; the structured `--check` is the release-prep
+   step because its dev-only facts file is not committed.
 
 Merge the release PR, then continue from a **clean clone/worktree at the merge commit** — not the
 integration worktree. The guards refuse a dirty tree, so run the remaining steps from a checkout
@@ -119,11 +210,13 @@ npm run release:prepublish
 ```
 
 That command is the same `prepublishOnly` hook `npm publish` runs, and it is deliberately
-read-only and offline: the release guard in `--mode prepublish`, `support:check`, every
-`docs:check:generated*` check and `pack:check`. It never writes the tree, installs, publishes,
-touches git/gh or reaches the network, so it is safe to run on a laptop and fast enough to run on
-every publish. It fails closed on a dirty tree, a version/tag mismatch, a missing CHANGELOG section
-for the version and support drift; if it is red, publish nothing.
+read-only and offline: the release guard in `--mode prepublish`, `support:check`, `docs:check`
+(including the release placeholder guard), every `docs:check:generated*` check and `pack:check`. It
+never writes the tree, installs, publishes, touches git/gh or reaches the network, so it is safe to
+run on a laptop and fast enough to run on every publish. It fails closed on a dirty tree, a
+version/tag mismatch, a missing CHANGELOG section for the version, support drift or a provisional
+placeholder left in live release context; if it is red, publish nothing. The structured
+`scripts/release-evidence.mjs --check` from step 1 is the release-prep companion check.
 
 ## 3. Publish — human-only (2FA)
 
@@ -158,10 +251,11 @@ git cat-file -t refs/tags/v2.1.0-beta.1   # tag, never commit
 Run the guard **after** creating the tag (it inspects the tag object) and **before** pushing it.
 This is the pre-push guard, so no workflow run can exist for the tag yet: pass
 `--no-tag-run-wait` to skip the tag-run poll here (step 6 runs it after the push).
-Invoke it directly with `node`: the `npm` PowerShell shim does not forward `--`-prefixed flags
-reliably (`npm.cmd` and bash do). CI never passes flags — it runs `npm run release:check` and
-derives the mode from `GITHUB_REF_TYPE`/`GITHUB_REF_NAME` — so the same guard runs on the tag push
-too.
+Invoke it directly with `node`: on Windows PowerShell, `npm run <script> -- --flag` is not a reliable
+form because after `--`, PowerShell drops the separator and npm then consumes `--flag` as its own
+config; direct `node scripts/release-check.mjs --mode tag ...` works in PowerShell, cmd and bash. CI
+never passes flags — it runs `npm run release:check` and derives the mode from
+`GITHUB_REF_TYPE`/`GITHUB_REF_NAME` — so the same guard runs on the tag push too.
 It prints one facts line — `… tag-type=tag|commit|- reachable=yes|no|- worktree=clean|N-dirty|unavailable` —
 followed by any findings, and exits 1 instead of passing when: the tag is not exactly `v<version>`,
 `refs/tags/<tag>` does not exist, the object is a lightweight tag, the tag's commit is not in HEAD's
@@ -180,14 +274,16 @@ is why tagging a commit whose `package.json` did not move fails.
 A Release body is not just its own CHANGELOG section: it carries **every** section after the
 previous GitHub Release (see [Cumulative Release notes](#cumulative-release-notes--累积发布说明)
 below). `scripts/release-notes.mjs` is the authority for that body — do not hand-extract a single
-section. The checklist step is `npm run release:notes -- --version <v> --since <prev-release> --output notes.md`, then pass that file to `gh release create`/`gh release edit` with `--notes-file notes.md`.
+section. The checklist step is `node scripts/release-notes.mjs --version <v> --since <prev-release> --output notes.md`, then pass that file to `gh release create`/`gh release edit` with `--notes-file notes.md`.
+
+On Windows PowerShell, call the script directly: `node scripts/release-notes.mjs --version <v> --since <prev-release> --output notes.md` works in PowerShell, cmd and bash. The `npm run release:notes -- --version <v> --since <prev-release> --output notes.md` form breaks there because after `--`, PowerShell drops the separator; npm then consumes `--version` (and the other flags) as its own config, so the script receives bare values or nothing and exits with a usage error. That npm form is safe only in bash/CI, where the separator survives.
 
 ```bash
 # Stable release (the common case): no pre-release flags.
 VERSION=2.3.0
 SINCE=2.1.0                 # the previous GitHub Release, not the previous tag
-npm run release:notes -- --version "$VERSION" --since "$SINCE" --output notes.md
-npm run release:notes -- --version "$VERSION" --since "$SINCE" --check notes.md
+node scripts/release-notes.mjs --version "$VERSION" --since "$SINCE" --output notes.md
+node scripts/release-notes.mjs --version "$VERSION" --since "$SINCE" --check notes.md
 gh release create "v$VERSION" --title "dsh-tower $VERSION" --notes-file notes.md --verify-tag
 # editing a Release that already exists (for example, to correct its window):
 gh release edit "v$VERSION" --notes-file notes.md
@@ -199,7 +295,7 @@ gh release view "v$VERSION" --json tagName,isPrerelease,body
 # on the previous stable Release.
 VERSION=2.5.0-beta.1
 SINCE=2.4.2                 # the previous GitHub Release; a pre-release counts as one too
-npm run release:notes -- --version "$VERSION" --since "$SINCE" --output notes.md
+node scripts/release-notes.mjs --version "$VERSION" --since "$SINCE" --output notes.md
 gh release create "v$VERSION" --title "dsh-tower $VERSION" --notes-file notes.md \
   --prerelease --verify-tag --latest=false
 ```
@@ -265,8 +361,8 @@ step is what records its URL.
 
 The separate `perf` CI job guards shared-runner performance with a **dual gate**, never with a
 precise wall-clock SLO. It runs the tool-latency benchmark from #347 at the committed baseline's
-configuration (`npm run bench:tools -- --reps 5 --warmup 1 --json <report>`) and then
-`npm run perf:gate -- --report <report> --record-latest`. The gate resolves its two thresholds
+configuration (`node scripts/bench-tools.mjs --reps 5 --warmup 1 --json <report>`) and then
+`node scripts/perf-gate.mjs --report <report> --record-latest`. The gate resolves its two thresholds
 from the `perf` config section defaults (`resolveTowerConfig({})`, see
 [config.md](../reference/config.md#performance-thresholds-perf-348)):
 
@@ -346,7 +442,7 @@ Release**, up to and including the version being released.
   2.3.0:
 
   ```bash
-  npm run release:notes -- --version 2.3.0 --since 2.1.0 --output notes.md
+  node scripts/release-notes.mjs --version 2.3.0 --since 2.1.0 --output notes.md
   ```
 
   The window is `(2.1.0, 2.3.0]`; `2.1.0-beta.1` sorts before 2.1.0 and therefore stays out.

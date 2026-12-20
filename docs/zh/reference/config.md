@@ -184,9 +184,9 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 
 ### 双轨门禁、基线与豁免
 
-`npm run perf:gate -- --report <report.json>` 将完整框架报告与已提交基线 `scripts/perf-baseline.json`
+`node scripts/perf-gate.mjs --report <report.json>` 将完整框架报告与已提交基线 `scripts/perf-baseline.json`
 （schema `dsh-tower.bench-tools.baseline` v1，由
-`npm run bench:tools -- --reps 5 --warmup 1 --baseline scripts/perf-baseline.json` 生成）比较。
+`node scripts/bench-tools.mjs --reps 5 --warmup 1 --baseline scripts/perf-baseline.json` 生成）比较。
 它从 schema 默认值与仓库层 `<git-common-dir>/dsh-tower/config.json`（存在时）叠加解析 `perf` 小节
 （`resolveTowerConfig`），与 Tower 解析其他仓库级调优的方式一致；没有仓库配置文件时采用 schema 默认值，无效的仓库层
 （包括显式写为 `null` 的阈值）是显式错误，绝不静默回退默认值。通过时退出码为 `0`，失败或输入无效时为 `1`，并打印简洁的 `perf gate:`
@@ -208,7 +208,7 @@ fixture、variant、实测与基线 p99、容差、计算出的回归百分比�
 
 doctor 的 `perf-latency` 行读取标准的最新报告路径 `<git-common-dir>/dsh-tower/perf-latest.json`（每个仓库的 Tower
 状态目录，与 `state.json` 同级）。可在本地或 CI perf 任务中用
-`npm run perf:gate -- --report <report.json> --record-latest` 记录；没有已记录报告时该行如实给出提示性 `warn`，
+`node scripts/perf-gate.mjs --report <report.json> --record-latest` 记录；没有已记录报告时该行如实给出提示性 `warn`，
 绝不伪造通过。详见 [doctor.md](../../reference/doctor.md#doctor)。
 
 ## 示例
