@@ -234,7 +234,7 @@ jobs:
       fail-fast: false
       matrix:
         dsh:
-          - '0.3.0-rc.2'
+          - '0.3.0-rc.4'
     env:
       DSH_LIVE: '1'
       DSH_HOST_VERSION: ${{ matrix.dsh }}

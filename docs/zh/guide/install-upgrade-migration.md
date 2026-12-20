@@ -4,7 +4,7 @@
 
 ## 环境要求
 
-- DSH `0.3.0-rc.2`+（仅 DSH 0.2.2-rc.1/0.2.2-rc.2 使用旧的嵌套 spawn 契约）；每个版本实际验证过的 host 构建见
+- DSH `0.3.0-rc.4`+（仅 DSH 0.2.2-rc.1/0.2.2-rc.2 使用旧的嵌套 spawn 契约）；每个版本实际验证过的 host 构建见
   [COMPATIBILITY.md](../../../COMPATIBILITY.md)
 - Node.js 24.9+
 - Git（本地 worktree；不需要网络访问）
@@ -81,7 +81,8 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
   状态字段，旧状态文档仍然有效并按原样加载，因此不需要任何状态编辑或迁移。配置面未变，仍为 **67
   个键 / 19 个 section**（不新增配置键或 section）；注册工具数仍为 **23**（默认挂载 18 个，不新增
   工具），可见组件面仍为 **13**，进程内事件仍为 **26**，blocker 注册表仍为 **40** 个 code，工具错误码
-  注册表仍为 **47** 个；支持的宿主 pin 仍是 DSH `0.3.0-rc.2`（Node.js `>=24.9`）。独立私有 Web Client
+  注册表仍为 **47** 个；支持的宿主 pin 移至 DSH `0.3.0-rc.4`（Node.js `>=24.9`），它是本版本经真实
+  mount smoke 验证的支持宿主（见 [COMPATIBILITY.md](../../../COMPATIBILITY.md)）。独立私有 Web Client
   bundle `dsh-tower-ui` 保持 **0.3.0** 与相同的十个 chunk；没有破坏性或默认工具输出形状的 schema
   变更——唯一的新增是可选增量字段——Web 渲染器也不变。需要注意的行为：
   - **可选的读取时 roster 健康信息（#365）。** `tower_inspect({view:"roster"})` 的每条行以及非 compact
