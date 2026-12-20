@@ -223,8 +223,8 @@ delivered by M312 through M316. `state.json` stays schema v5 and no existing sta
 no state field, config key, config section, tool, visible component, process-local event or tool
 error code is added. Registered tools stay at 23 (18 mounted by default), the config surface stays
 at 67 keys in 19 sections, visible components stay at 13, process-local events stay at 26, blocker
-codes stay at 40 and tool error codes stay at 47; the pinned supported host remains DSH
-`0.3.0-rc.2` (Node.js `>=24.9`), and the private Web Client bundle `dsh-tower-ui` stays at 0.3.0
+codes stay at 40 and tool error codes stay at 47; the pinned supported host is DSH
+`0.3.0-rc.4` (Node.js `>=24.9`), and the private Web Client bundle `dsh-tower-ui` stays at 0.3.0
 with the same ten chunks. The 3.0 prerequisite ADRs 0025–0027 synced from main are documentation
 only; no 3.0 feature is claimed or shipped here.
 
@@ -330,11 +330,18 @@ and `npm run release:prepublish` (which includes `node scripts/release-check.mjs
 `npm run types:coverage`, `npm run types:strict:check`, `npm run types:check`,
 `npx --no-install tsc --noEmit`, `npm run shape:audit`, `npm run domain:check`, the structured
 `node scripts/release-evidence.mjs --check --facts <outside-tree facts file>` and the real mount
-smoke on `@deepseek-ai/dsh@0.3.0-rc.2`. The known environment-only skip remains the POSIX-only
+smoke on `@deepseek-ai/dsh@0.3.0-rc.4`. The known environment-only skip remains the POSIX-only
 `TMPDIR` guard in `tests/live-harness.test.mjs`. Measured totals for this release are in the
 newest row of [COMPATIBILITY.md](../COMPATIBILITY.md); they are deliberately not restated here.
 The release-evidence tooling is developer-only and not shipped; installed users need no state,
 config or UI migration and only a normal restart or reinstall plus an open-page refresh.
+
+**Support-pin correction before publication (M318, #329).** The single published support pin moved
+from DSH `0.3.0-rc.2` to `0.3.0-rc.4` (Node.js `>=24.9`) while the package version stayed 2.16.0;
+the offline-suite, property-tier and static-gate facts above remain the measured ones. The real
+mount smoke was re-run on `@deepseek-ai/dsh@0.3.0-rc.4`: the first `node scripts/mount-smoke.mjs`
+attempt timed out while installing the host and packed nothing, and the single plain retry passed,
+loading the full tower surface recorded verbatim with its durations in the newest COMPATIBILITY row.
 
 ### 2.15.0 release evidence (2026-12-19)
 

@@ -31,7 +31,7 @@
 // The exception exists for a real install constraint: 0.2.2-rc.3 republished
 // the six tool-* owners but not `dsh-experimental-tool-agent-team`, and that
 // package's last build imports `dsh-subagent/internal`, which rc.3 removed.
-// The supported pin has since moved on (0.3.0-rc.2); the owner set stays on the
+// The supported pin has since moved on (0.3.0-rc.4); the owner set stays on the
 // complete rc.1 build until that package is republished. Mixed owner pins
 // cannot be installed, so the whole set is held at the complete rc.1 build
 // instead of dropping the agent-team tools from the deny surface.
@@ -56,7 +56,7 @@ export const DENY_OWNER_PACKAGE_BUILD = '0.2.2-rc.1'
  *
  * @type {string}
  */
-export const DENY_INVENTORY_REVIEWED_PIN = '0.3.0-rc.2'
+export const DENY_INVENTORY_REVIEWED_PIN = '0.3.0-rc.4'
 
 /**
  * The foreign orchestration components whose tools Tower mode denies.
