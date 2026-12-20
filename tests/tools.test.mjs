@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Tool-surface tests: output schemas, stable error codes, input aliases and
 // the findings tool. These run the real registration against a mock Cordis
 // context and a real temporary git repository. Run with:
@@ -11,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import { validateJsonSchema } from './schema-validator.mjs'
 import { SCHEMAS, mergeOutputSchema, verifyOutputSchema, testOutputSchema, completeOutputSchema } from '../domain/contracts/outputs.js'
@@ -109,7 +110,7 @@ test('tool surface: every tool declares a structured object output schema', () =
   // registerTowerTools defines the 21 tools that go through define() after
   // ADR 0025 removed tower_wait; the Host entry registers tower_mode itself, so
   // together they are the 22 tools measured in tests/surface.test.mjs.
-  assert.equal(tools.size, 21)
+  assert.equal(tools.size, 22, 'legacy bridge: 21 historical handlers + the new tower_script facade tool')
   for (const definition of tools.values()) {
     const schema = definition.output.schema
     if (ASYNC_UNION_TOOLS.includes(definition.name)) {

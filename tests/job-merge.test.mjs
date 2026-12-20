@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #259 durable job ledger + optional async tower_merge (ADR 0013) — real tool
 // and runtime integration on temporary Git repositories.
 //
@@ -20,7 +21,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { runtimeState } from '../host/tool-runtime.js'
 import { Tower } from '../host/tower.js'
 import { createDefaultDeps } from '../adapters/default.js'

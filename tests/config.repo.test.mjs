@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Repository-level configuration: <git-common-dir>/dsh-tower/config.json.
 // Precedence: code defaults < profile config < repository config < tool args.
 // Run with: node --test "tests/*.test.mjs"

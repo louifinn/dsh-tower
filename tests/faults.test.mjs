@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Failure modes of the durable store: corrupt/unsupported state files, a held
 // writer lock, and a mission whose worktree disappeared. Every case goes
 // through the real tool surface so the stable [tower:<code>] mapping is part of
@@ -12,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { configureRuntime } from '../host/config.js'
 import { Tower } from '../host/tower.js'
 import { withLock } from '../adapters/store.js'

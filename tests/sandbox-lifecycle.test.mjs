@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Detached survey sandboxes (#148 W2): a `survey.sandbox: 'detached'` survey
 // reads in a disposable `git worktree add --detach` checkout with no branch and
 // no baseCommit. Writes and commands inside it are expected and absorbed; only

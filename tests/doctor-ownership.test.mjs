@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // tower_doctor and tower_status must describe the same ownership facts.
 //
 // Doctor's tower-owner and workspace-lock checks used to read the mode store,
@@ -17,7 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
 import { teardownWorktreeRoot } from '../app/teardown.js'

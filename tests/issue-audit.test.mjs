@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Offline tracker audit (#96).
 //
 // A closure is a pointer, not a prose assertion: every closed P0/P1 names

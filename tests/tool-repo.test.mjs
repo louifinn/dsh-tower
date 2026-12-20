@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #163 Phase 1 + #274/#277: one repository resolution for every tool call from
 // the session cwd only (the explicit `repoRoot` parameter was removed in 3.0.0),
 // and the tool profile registry that the worker/reviewer presets and the
@@ -12,7 +13,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 import { ACTOR_ACCESS, AUTHORIZATION_MATRIX } from '../host/authorization.js'
 import { modeState } from '../host/mode-state.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import {
   REPOSITORY_OPTIONAL_TOOLS,
   REVIEWER_ALLOW,

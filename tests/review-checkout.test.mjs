@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #149 W3: a review is a read of a commit, not of a mutable worktree.
 //
 // A reviewer is spawned into a disposable detached checkout at the mission

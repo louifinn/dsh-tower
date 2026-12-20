@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #51 pilot: complete prepares outside the lock and commits only on the same
 // state revision.
 import test from 'node:test'

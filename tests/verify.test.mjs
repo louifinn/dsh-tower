@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #202: a reviewer can produce verifiable run evidence instead of restating the
 // worker's prose. These tests pin the whitelist boundary (there is no shell and
 // no arbitrary command), the path rule, the timeout contract, and the recorded
@@ -11,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { killProcessTree } from '../adapters/process-tree.js'
 import { roleAllowsTool } from '../host/tool-profiles.js'
 import { PRESET_ALLOWS } from '../domain/exposure.js'

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Concept budget (#84): the live surface equals the committed baseline, the
 // generated references carry the same count line, and the brake fails for a
 // seeded growth without an ADR or a matching deletion.
@@ -37,7 +38,7 @@ import {
   definedToolNames,
   recordToolRegistration,
   __testResetToolSurface,
-} from '../host/tool-registry.js'
+} from './helpers/legacy-registry.mjs'
 import { runDoctor } from '../host/doctor.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')

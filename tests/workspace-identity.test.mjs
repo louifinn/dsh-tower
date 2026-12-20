@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #274: strict cwd-only Tower workspace identity baseline.
 //
 // Covers the enforcement matrix: canonical cwd == Tower repository root for
@@ -16,7 +17,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-ws-identity-home-'
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { registerTowerTools } = await import('../host/tool-registry.js')
+const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 const { __testResetToolSurface } = await import('../host/tool-runtime.js')
 const { __testResetComponentRegistry } = await import('../host/capability-registry.js')
 const { __testResetRepoIdentity, resolveToolRepoRoot } = await import('../host/tool-repo.js')

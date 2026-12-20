@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #347: deterministic tests for the developer-only tool-latency benchmark
 // harness. These tests never assert a wall-clock duration and never require a
 // particular machine speed: statistics, report rendering, baseline format,

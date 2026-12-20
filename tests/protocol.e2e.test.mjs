@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Protocol end-to-end test through the Tower domain class: real git repository,
 // real worktree, no DSH runtime and no model calls.
 // Run with: node --test "tests/*.test.mjs"
@@ -10,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { validateJsonSchema } from './schema-validator.mjs'
 
 function git(cwd, args) {

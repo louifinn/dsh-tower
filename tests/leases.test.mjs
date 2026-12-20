@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Repo-scoped leases: acquire/conflict/renew/release/token/expiry/force,
 // corrupt-ledger and stale-lock handling. Offline, temp dirs only.
 // Run with: node --test tests/leases.test.mjs

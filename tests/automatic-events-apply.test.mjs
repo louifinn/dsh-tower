@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // ADR 0025 / #357: the single state-commit gateway derives automatic events
 // from committed transitions only. These deterministic draft tests cover the
 // central diff for mission transitions, new review rows and roster endings,

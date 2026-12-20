@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Focused unit tests for the pure mission policy modules extracted in P3a.
 // No repository, store, Git, or adapters are involved.
 import test from 'node:test'

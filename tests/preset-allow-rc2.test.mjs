@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F189 / #336: on 0.3.0-rc.2 the web bundle moves the native tool providers
 // (dsh-tool-fs, dsh-tool-fs-search, dsh-tool-pwsh) out of the host plane and
 // into each agent preset's own scope. Their registrations are then the preset

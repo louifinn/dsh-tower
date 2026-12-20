@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // ADR 0023 / #360: optional DSH Go bridge registration, lifecycle and plugin
 // integration — deterministic through an injected scheduler and a fake bridge
 // service. No wall-clock sleeps, no live DSH Go runtime and no writes.

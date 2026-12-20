@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { MISSION_STATUSES, pauseCauseError } from '../domain/mission.js'

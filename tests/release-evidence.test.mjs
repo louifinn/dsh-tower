@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #366: release-evidence and COMPATIBILITY-row gate.
 //
 // Two mechanisms are pinned here:

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Marketplace listing assets: screenshots.json must stay a small list of
 // relative PNG paths, every listed screenshot must really exist with a PNG
 // signature, and both READMEs must embed each one for the storefront probe.

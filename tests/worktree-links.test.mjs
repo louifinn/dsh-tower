@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Verification for #284: recorded worktree dependency links (#218/F100).
 //
 // The shipped design is opt-in: spawn.nodeModules defaults to "none" and
@@ -16,7 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
 import { worktreeLinkIssue, worktreeLinksCheck } from '../host/doctor-links.js'

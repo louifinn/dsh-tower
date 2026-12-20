@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Documentation truth (#F43): the hand-written surface counts in the READMEs and
 // the architecture overview, the reference-page counts, and every local markdown
 // link must track the implementation. A tampered copy proves the check is

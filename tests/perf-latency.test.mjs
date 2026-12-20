@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #240: Tower read paths stop paying twice for the same facts. This file counts
 // the work one tool call asks for (repository resolutions, state-document loads,
 // git process invocations) and asserts the counts, never a wall clock. The #271
@@ -27,7 +28,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { createDefaultDeps } from '../adapters/default.js'
 import { callContext, withCallContext } from '../adapters/call-context.js'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { configureTiming, __testResetTiming } from '../host/tool-timing.js'
 import { validateJsonSchema } from './schema-validator.mjs'

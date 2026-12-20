@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Actor-role enforcement: the roster decides whether the calling agent is the
 // tower, a worker, or a reviewer. The real tools run against a real temporary
 // repository with fake `subagents` / `agentPresets` services.
@@ -11,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 
 function git(cwd, args) {

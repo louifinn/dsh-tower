@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Published file-list guard (#48), compatibility provenance (#59), and the
 // client-file assertion (#71).
 import test from 'node:test'

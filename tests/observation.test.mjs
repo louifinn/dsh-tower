@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #286: a catalog read is bounded, and a timed-out read is never an empty one.
 //
 // The defect: one parent read (`subagents.listDescendants`) validates that

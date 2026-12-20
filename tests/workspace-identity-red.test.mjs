@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #274 red-proof: the base build resolved a subdirectory cwd to its repository
 // root and accepted it; the strict contract refuses it with repo-invalid naming
 // the cwd and the required root. Kept as a focused file so tower_verify(kind:"red")

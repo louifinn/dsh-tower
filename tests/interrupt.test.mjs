@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // tower_interrupt and interrupt-before-send delivery: interrupt the exact child
 // session, record the roster state, stay idempotent, and never let a non-tower
 // actor stop agents.
@@ -13,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 import { parseCordisPatch } from '../domain/component-surface.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import { configureRuntime } from '../host/config.js'
 import { SEND_DELIVERY_DEADLINE_MS } from '../tools/send.js'

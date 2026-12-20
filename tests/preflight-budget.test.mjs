@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #301: the preflight view must answer inside its own budget instead of being
 // killed at the Host's 120 s call limit with nothing returned. These tests pin
 // the partial shape, the phase that spent the budget, the plan:false escape
@@ -14,7 +15,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { PREFLIGHT_BUDGET_MS, runPreflightView } from '../tools/views/preflight.js'
 import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
 import { deadlineFor } from '../host/tool-deadline.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { observeActivity } from '../host/tool-observers.js'
 import { mergeGateBlockers } from '../domain/gate.js'

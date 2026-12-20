@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // The tool contract map and the live registered surface must not drift (#M62).
 //
 // `ToolInputs` in domain/contracts/tool-inputs/index.js is the named input

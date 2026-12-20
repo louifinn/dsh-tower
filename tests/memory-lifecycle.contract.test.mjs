@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Contract test for #50: a small mission lifecycle runs entirely against the
 // in-memory store and the scripted vcs - no disk, no git.
 //

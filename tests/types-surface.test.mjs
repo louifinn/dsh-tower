@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Type-surface integrity (#115).
 //
 // The checked program is derived from the shipped program:

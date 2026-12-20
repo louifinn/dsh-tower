@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Pure decisions extracted from the integration use cases (P3b): merge
 // intent/parent/tip validation, rebase intent classification, teardown
 // eligibility, init/provision base/path decisions, and preflight blockers.

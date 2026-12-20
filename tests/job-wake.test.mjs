@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #262 settlement wake of the live job owner — pure builder/helper, app marker
 // and in-memory Host/runtime ordering, degradation, outcome filtering and
 // disposal/HMR coverage (ADR 0013). Real async-tool integration lives in

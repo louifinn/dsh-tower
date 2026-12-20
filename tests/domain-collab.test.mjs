@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Focused unit tests for the pure collaboration policy modules extracted in P3a.
 import test from 'node:test'
 import assert from 'node:assert/strict'

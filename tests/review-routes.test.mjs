@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #108: multi-route review. When the first route submits a non-clean verdict it
 // returns the mission to `active`; the remaining routes of the same round must
 // still be able to record their verdicts for the same reviewed tip. A verdict

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F105: `tower_test` used to kill the discovery shell *first* and only then ask
 // win32's `taskkill /T` for the tree. By then the pid is gone, taskkill exits 128
 // without enumerating anything, and every descendant the discovery command
@@ -21,7 +22,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 
 const TIMEOUT_MS = 3000
 const SENTINEL_SLEEP_MS = 6000

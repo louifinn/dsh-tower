@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Offline contract test for the optional Tower Web Client bundle.
 //
 // No browser, no Harness install: the test loads ui-bundle/client.js through a

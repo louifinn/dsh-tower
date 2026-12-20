@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Tower / Ralph mutual exclusion (#162): the command surface, entry
 // reconciliation with a live loop, the round-agent refusal, the command-owner
 // table and tower_doctor's environment fact.

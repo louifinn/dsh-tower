@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #245/#246: a started Tower call is cancellable, and every shipped tool
 // declares an outer deadline the Host policy can enforce.
 //

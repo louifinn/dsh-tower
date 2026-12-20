@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Mock-runtime tests for `tower_spawn`: the real tools layer against a real
 // temporary git repository, with fake `subagents` / `agentPresets` services
 // standing in for the Host catalogs. No DSH runtime and no model calls.

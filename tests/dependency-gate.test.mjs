@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #107: the dependency gate is kind-aware. A build dependency must be merged
 // (or abandoned), but a survey is terminal-success at `completed` — it is
 // read-only and has no branch to merge, so requiring `merged` would keep the

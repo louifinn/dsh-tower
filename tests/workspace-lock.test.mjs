@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Workspace lock: the unit-level advisory lock (acquire/touch/release/stale/
 // corrupt) and the mode-level integration where only one Tower session may own
 // a repository while mode.workspaceLock is on.

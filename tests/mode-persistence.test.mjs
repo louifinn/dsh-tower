@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F33 regression: a failed mode-store save must never be reported as a
 // successful `/tower off` and must never release the workspace lock. The mode
 // change is rolled back in memory so the session keeps the mode the disk still

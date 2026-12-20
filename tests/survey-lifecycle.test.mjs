@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Survey shape (#148): a survey reads one commit in the shared checkout, makes
 // no commits, is never merged, is terminal-success at `completed`, and its
 // read-only guarantee is a completion invariant rather than a merge gate.

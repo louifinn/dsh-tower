@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Scope matching on case-insensitive filesystems (#90).
 //
 // Scope text is stored exactly as the operator wrote it. Whether comparison
@@ -22,7 +23,7 @@ import { Tower } from '../host/tower.js'
 import { fileInScope, scopesOverlap } from '../domain/scope.js'
 import { outOfScopeBlocker } from '../domain/integration/gate.js'
 import { detectCaseSensitivity } from '../adapters/caseSensitivity.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #349 bounded diff/doctor views. Normal inputs keep their pre-#349 shape and
 // markers are absent; a stalled, non-cooperative or oversized Git probe returns
 // an explicit degraded / budgetExceeded / truncated result inside the budget

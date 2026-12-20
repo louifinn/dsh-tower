@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // CI workflow contract (#M72/W5-D): the canonical gate, the four final required
 // contexts (mount plus the three canonical legs), least-privilege permissions,
 // pinned actions and the nightly failure reporter are checked in

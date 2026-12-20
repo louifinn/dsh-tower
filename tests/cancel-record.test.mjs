@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #285: every cancelled Tower call is recorded once as activity, and the
 // status projection counts last-hour cancellations per mission.
 //

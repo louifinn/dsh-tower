@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #264 Phase 1 / ADR 0019: worker-context spawn (in-place resume, checkpoint
 // recreate), bounded mission checkpoints, and idempotent attemptId tokens.
 // Real temporary git repositories + the real tools layer + fake subagent

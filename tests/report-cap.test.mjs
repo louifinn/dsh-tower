@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Completion-report size cap (#89).
 //
 // `report` is the only model-supplied string written into state.json without a
@@ -16,7 +17,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import {
   DEFAULT_MAX_REPORT_BYTES,

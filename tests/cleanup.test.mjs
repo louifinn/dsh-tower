@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // The shared teardown helper is itself a contract (#91).
 //
 // Windows can keep a handle on a file inside a temp tree after the test that
@@ -30,7 +31,7 @@ import path from 'node:path'
 
 import { CLEANUP_ATTEMPTS, TRANSIENT_CLEANUP_ERRORS, assertTempPath, removeOnce, removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { inventoryOrphanWorktrees, teardown, teardownWorktreeRoot } from '../app/teardown.js'
 import { TEARDOWN_CONCURRENCY, mapBounded } from '../app/teardown-pool.js'

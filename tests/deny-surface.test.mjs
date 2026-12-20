@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #161 D2: the Tower-mode deny set is owned, not named. This test enumerates
 // every foreign-orchestration owner's tools at test time — importing the real
 // upstream packages pinned in devDependencies — and asserts the deny surface

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Mission briefing history injection: worker/reviewer briefings must carry the
 // previous review rounds, related findings, the previous completion report and
 // its checks, and truncate hostile lengths instead of growing without bound.

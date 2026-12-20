@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Stale git-lock cleanup is a compare-and-swap (#M57): only a lock that is old
 // *and* unchanged since it was observed may be removed. A foreign or newer lock
 // is never unlinked, not even when the claim rename already moved it aside.

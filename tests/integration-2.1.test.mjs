@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Integration coverage for the 2.1 additions: test discovery/admission,
 // batches, leases, legacy import/map, doctor, references/review policy,
 // stale-worker gating, board location and delivery acknowledgements.
@@ -10,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
 import { Config, resolveTowerConfig } from '../host/config.js'

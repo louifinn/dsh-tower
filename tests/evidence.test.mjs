@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #149 W4: the evidence dimension has one shape-owned contract and one reader.
 //
 // These tests pin the reader's contract, not any one caller: completion checks,

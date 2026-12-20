@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Preset, skills and configuration surface tests (no DSH runtime required).
 // Run with: node --test "tests/*.test.mjs"
 import test from 'node:test'

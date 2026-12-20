@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #251: widen requests, atomic resolveWiden, additive scope, reviewer request
 // and the bounded worker inbox wait. Drives the real registered tools against a
 // temporary git repository (no DSH runtime and no model calls).
@@ -10,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { validateState } from '../domain/state.js'
 import { validateJsonSchema } from './schema-validator.mjs'
 import {

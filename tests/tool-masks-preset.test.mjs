@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F188: a preset's allow-list is the #163 L0 contract, and on 0.3.0 the preset's
 // own `restrict({ allow })` throws as soon as one name is not a restrictable
 // inherited tool (`skill` is gone) — the preset policy swallows the throw, so a

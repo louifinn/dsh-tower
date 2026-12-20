@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #265: a child death is a first-class fact.
 //
 // The attempt ledger existed before this file, but the death record it closes
@@ -27,7 +28,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import {
   beginAttempt,

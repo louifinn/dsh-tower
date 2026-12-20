@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Release gate (#97, #76, #M74): a tag is a claim, so the version must have
 // moved, the tag must be an annotated object in HEAD's history, the tree must be
 // clean, the CHANGELOG must carry a section for the released version, and the

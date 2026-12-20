@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // ADR 0023 / #360: DSH Go read-only native adaptation — manifest and pure
 // builders. The manifest test asserts the published protocol constraints
 // (the scratch schema validator against .git/dsh-go-native/manifest.schema.json

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Regression guard: test inputs are generated, not hand-rolled with a PRNG.
 //
 // Issue #130 replaced the one hand-written generative test (a mulberry32 loop in

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Review modes A (#M39): the tri-state review policy.
 //
 // WHAT THIS FILE PINS
@@ -49,7 +50,7 @@ import { submitReview } from '../app/review.js'
 import { assertSpawnableMission, ERROR_COPY } from '../app/spawn-prechecks.js'
 import { errorNextAction } from '../domain/errors.js'
 import { assertPresetsAvailable } from '../host/presets.js'
-import { definedToolNames, registerTowerTools, __testResetToolSurface } from '../host/tool-registry.js'
+import { definedToolNames, registerTowerTools, __testResetToolSurface } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { foreignCapabilityCheck } from '../host/doctor-acceptance.js'
 import { appendDelegatedPolicyOverrides, captureDelegatedPolicyOverrides } from '@deepseek-ai/dsh-subagent'

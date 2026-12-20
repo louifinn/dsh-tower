@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Full-protocol output-schema test: DSH validates every successful tool value
 // against its declared `output.schema`, so this walks the real tool surface
 // through a complete mission and checks every returned value. A nullable field
@@ -12,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { authorizeSessionCall, registerTowerTools } from '../host/tool-registry.js'
+import { authorizeSessionCall, registerTowerTools } from './helpers/legacy-registry.mjs'
 import { SESSION_TOOL_ARG_KEYS, declaredToolArgKeys, define, undeclaredToolArgKeys } from '../host/tool-runtime.js'
 import { ToolInputs } from '../domain/contracts/tool-inputs/index.js'
 import { SCHEMAS } from '../domain/contracts/outputs.js'

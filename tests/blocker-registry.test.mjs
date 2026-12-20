@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Load-bearing tests for the single blocker registry (#M62 W2-A).
 //
 // These fail when a code exists in the implementation without a registry entry,

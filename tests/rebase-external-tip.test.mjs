@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #311: tower_rebase must judge the branch by its *real* tip and record what
 // it saw. A branch moved outside Tower (a hand rebase, a cherry-pick, a reset)
 // used to be answered with `alreadyUpToDate` from the stale recorded tip; these

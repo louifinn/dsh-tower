@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Shape registry (#149): one module owns the per-kind status set, transition
 // table, terminality, completion invariants and the merge/rebase capability.
 // Generic layers resolve a shape once; these tests pin the interface itself.

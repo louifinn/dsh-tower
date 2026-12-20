@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #368: compact read projections for doctor and tower_finding list.
 //
 // Fixed fixtures: many passing doctor rows with long detail/copy plus a few

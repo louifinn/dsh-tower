@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #69 acceptance: one full mission lifecycle runs through the real app layer
 // with in-memory port implementations supplied directly to the Tower service.
 //

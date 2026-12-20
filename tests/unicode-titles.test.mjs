@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Non-ASCII mission titles (#88): tower_plan accepts printable Unicode, the
 // title is persisted as NFC, and it round-trips unchanged through tower_status,
 // the MISSIONS.md board and the worker briefing. Mission ids stay ASCII.
@@ -11,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
 import { workerBriefing } from '../app/briefing.js'

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #309: a live child that yields nothing must be visible.
 //
 // Retro evidence: the first worker-m220 ran 75 minutes with zero edits and a

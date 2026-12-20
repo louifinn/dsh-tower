@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #348 dual performance gate: pure comparison, waiver and CLI contract tests.
 // Every evaluation test uses synthetic report/baseline objects and an explicit
 // `today`, so no test asserts or depends on wall-clock latency.

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Plugin-level tests for the `/tower` command, the mode guard, the dynamic
 // prompt section, goal pausing and `tower_mode`.
 //

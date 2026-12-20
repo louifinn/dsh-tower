@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #348 perf config section: typed defaults, bounds/out-of-range rejection,
 // component-surface classification and generated-reference coverage.
 import test from 'node:test'

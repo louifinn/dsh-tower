@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #167: the mode store distinguishes a first run (missing) from unreadable
 // bytes (corrupt), reports why a save failed, and never turns a failed save into
 // a successful `/tower off`.

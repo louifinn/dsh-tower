@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #277: 3.0.0 removes the explicit `repoRoot` parameter from the tool contract.
 //
 // Proves the whole baseline:
@@ -34,7 +35,7 @@ const { __testResetComponentRegistry } = await import('../host/capability-regist
 const { __testResetGitInitAuthorization } = await import('../host/git-init-authorization.js')
 const { configureRuntime } = await import('../host/config.js')
 const { modeState } = await import('../host/mode-state.js')
-const { registerTowerTools } = await import('../host/tool-registry.js')
+const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 
 const surface = loadShippedToolSurface()
 const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version

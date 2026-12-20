@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Finding lifecycle: tower_finding reports, lists/reads and updates.
 // Run with: node --test "tests/*.test.mjs"
 import test from 'node:test'

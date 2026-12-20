@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #259 durable job ledger and runtime primitives (ADR 0013) — pure domain and
 // app-layer transactions against an in-memory state lock.
 //

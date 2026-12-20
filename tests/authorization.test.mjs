@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Default-deny authorization kernel (Debt W1-C).
 //
 // One actor x tool matrix decides access, and the caller is resolved from the
@@ -22,7 +23,7 @@ import {
   definedToolNames,
   recordToolRegistration,
   registerTowerTools,
-} from '../host/tool-registry.js'
+} from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import { ACTOR_ACCESS, AUTHORIZATION_MATRIX, allowsAnonymous, anonymousActor, authorize, isRepositoryOptional, resolveActor } from '../host/authorization.js'
 import { isRepositoryOptionalTool } from '../host/tool-profiles.js'

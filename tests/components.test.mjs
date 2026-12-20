@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Component-surface policy (#120). Principle 11 has three enforceable halves:
 // locale coverage for every visible component, a denylist that keeps the host /
 // health / recovery / review / merge contract out of reach of any switch, and a

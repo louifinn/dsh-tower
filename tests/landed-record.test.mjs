@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #248: a mission whose work reached the base without a clean review at the tip
 // can be recorded merged — once, explicitly, with an audit trail. Before this,
 // `tower_merge` refused on `not-clean`/`tip-moved` and `tower_rebase` answered

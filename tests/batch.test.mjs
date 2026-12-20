@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Offline tests for the 2.1 batch admission module (domain/batch.js) and the
 // teardown removal pool (app/teardown-pool.js), driven through injected ports.
 // No filesystem, git, network, or DSH runtime: the teardown tower below is a

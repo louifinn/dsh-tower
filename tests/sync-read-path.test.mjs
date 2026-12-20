@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #349 read-path guarantees and output equality:
 //  * read-only tools write nothing through the StorePort — no state, activity,
 //    board or lock file changes — and in particular tower_finding list and

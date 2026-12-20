@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #237: a spawn is bounded, cancellable and visible while it runs.
 //
 // The defect: `tower_spawn` could hang forever *before* writing any state. A

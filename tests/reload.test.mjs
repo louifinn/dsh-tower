@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // HMR wiring tests: /tower reload and tower_reload must drive the DSH HMR
 // service through runExclusive + reconcileProfile, and must degrade cleanly
 // when the profile has no HMR service.

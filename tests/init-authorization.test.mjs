@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #275 human-authorized autoGitInit at the session cwd (#274/#277 cwd-only).
 //
 // Real temporary Git repositories and the real registered tool surface with a
@@ -21,7 +22,7 @@ process.env.HOME = home
 process.env.USERPROFILE = home
 process.env.XDG_CONFIG_HOME = path.join(home, '.config')
 
-const { registerTowerTools } = await import('../host/tool-registry.js')
+const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 const { __testResetToolSurface } = await import('../host/tool-runtime.js')
 const { __testResetComponentRegistry } = await import('../host/capability-registry.js')
 const { __testResetRepoIdentity } = await import('../host/tool-repo.js')

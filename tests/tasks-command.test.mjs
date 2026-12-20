@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #160: the read-only `/tasks` roster command (and its `/tower tasks` alias).
 //
 // The panel answers the cheapest human question — which roster agents are

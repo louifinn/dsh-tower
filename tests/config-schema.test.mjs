@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #M64: the Schemastery tree is the single source for the config surface.
 // These tests are load-bearing: they mutate the tree, compare the generated
 // page with the resolver, and break a copy of the docs to prove the gate fails.

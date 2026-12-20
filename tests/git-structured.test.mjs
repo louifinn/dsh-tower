@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Structured Git readers (#M57): porcelain -z worktree changes and
 // name-status -z diffs retain both sides of a rename and never parse display
 // text, so spaces, non-ASCII and case-only paths survive unchanged.

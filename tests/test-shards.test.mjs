@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F10: the bounded local runner (`npm run test:shards`) is only a safe fallback
 // if it covers exactly the files `npm test` covers and reports failures exactly
 // like it. These cases pin the contract against the live tree — the planned set

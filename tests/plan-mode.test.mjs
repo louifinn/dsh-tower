@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Plan-mode / Tower-mode mutual exclusion (2.1).
 import test from 'node:test'
 import assert from 'node:assert/strict'

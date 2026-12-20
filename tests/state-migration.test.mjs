@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // State schema migration (#72).
 //
 // The state file is guaranteed to evolve, so a version move must be a migration
@@ -23,7 +24,7 @@ import { SCHEMA_VERSION } from '../domain/mission.js'
 import { inspectStateVersion, prepareState, validateState } from '../domain/state.js'
 import { STATE_MIGRATIONS } from '../domain/state/migrations.js'
 import { V3_FIXTURE } from './property/fixtures/state-versions.mjs'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { validateJsonSchema } from './schema-validator.mjs'
 import * as store from '../adapters/store.js'
 import { loadStateFile } from '../adapters/stateFile.js'
