@@ -623,8 +623,10 @@ test('tower_send interrupt:true leaves the interrupted worker able to report com
 
     // The redirected worker is still the owner: read the delivered message,
     // commit, and report completion on the same mission.
-    const inbox = await call(tools, 'tower_inbox', { repoRoot: repo }, childId)
-    assert.equal(inbox.unreadRemaining, 0)
+    const pureInbox = await call(tools, 'tower_inbox', { repoRoot: repo }, childId)
+    assert.equal(pureInbox.unreadRemaining, 1, 'ADR 0025: the pure read leaves the delivered message unread')
+    const inbox = await call(tools, 'tower_inbox', { repoRoot: repo, ack: true }, childId)
+    assert.equal(inbox.unreadRemaining, 0, 'explicit ack settles the delivered message')
     const worktree = spawned.worktree.path
     fs.mkdirSync(path.join(worktree, 'src'), { recursive: true })
     fs.writeFileSync(path.join(worktree, 'src', 'after-interrupt.txt'), 'done\n')

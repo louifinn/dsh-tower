@@ -39,3 +39,26 @@ payload 是 JSON：`{tool, repoRoot, value}`；其中 `repoRoot` 是从会话 cw
 
 需要可持久审计的调用链时，请使用 `<git-common-dir>/dsh-tower/activity.jsonl` 与 `MISSIONS.md`；
 事件是进程内的，不会重放。
+
+## 自动事件（ADR 0025，#357）
+
+自动事件是**持久**的，不同于上面的进程内 Cordis 事件。目录有限且由系统拥有：六个来源、恰好 10 个具名类型。不存在通用 any-change 流、watch 注册表或 `watches`/`watchSeq` state；普通编辑、备注、任务与 scope 变更、pause、planned→active 都不发出事件，mission 迁移仅在 `completed`、`merged`、`blocked`、`abandoned` 时发出。
+
+| 自动事件 | 来源 | 收件人关系 | 通知发送者 |
+|---|---|---|---|
+| `job.settled` | job | 任务行上捕获的提交 owner | `tower-jobs` |
+| `subagent.settled` | subagent | roster 行记录的父会话 | `tower-events` |
+| `review.verdict` | review | 控制塔（`state.towerAgentId`） | `tower-events` |
+| `mission.completed` | mission | 控制塔 | `tower-events` |
+| `mission.merged` | mission | 有有效 roster 行时为 mission owner，否则控制塔 | `tower-events` |
+| `mission.blocked` | mission | 控制塔 | `tower-events` |
+| `mission.abandoned` | mission | 有有效 roster 行时为 mission owner，否则控制塔 | `tower-events` |
+| `agent.inactive` | agent | roster 行记录的父会话，否则控制塔 | `tower-events` |
+| `agent.died` | agent | roster 行记录的父会话，否则控制塔 | `tower-events` |
+| `human.answer` | human | 随问题捕获的提问者 | `tower-events` |
+
+每个事件是可选增量根账本 `state.events` 中的一行（`evt-<n>`、单调 `eventSeq`、保留最新 200 行），并在同一次 state 写入中配对恰好一条持久 inbox 消息（`noticeId`）。事件行记录类型、来源身份去重键 `key`、`at`、推导的 `recipient`/`recipientAgentId`、有界事实摘要（至多 300 字符）与 `wake`（在真正尝试交接前为 `null`）。通知带 `eventId`/`eventType`；两侧必须一致，否则 state 为 `state-corrupt`。相同去重键的重复或迟到发送是 no-op，绝不会追加第二条通知。写入与业务变更（任务结算或对账、尝试结束、审查结论、mission 关键迁移、agent inactive/died、显式人类回答）在同一事务提交；schema 仍为 v5。
+
+写入提交并释放锁后，每个事件通过可选存活 `ctx.get('agents')?.get(ownerId)` 接缝做**至多一次尽力唤醒**：空闲属主收到 `followup`（下一回合）；其他存活状态收到 `steer`（不开启第二个并发回合）；缺席、冷会话、未知属主或服务缺失仅保留通知，绝不自动恢复。没有定时器、重试或唤醒循环。实际尝试的结果如实记录在 `event.wake = { attempted, delivery: 'followup'|'steer'|'skipped', at, reason? }`，并在真正尝试时写入配对任务的 `notifiedAt`；失败的唤醒绝不回滚已提交的事件或通知。任务通知沿用 `tower-jobs`，其余自动通知使用 `tower-events`。所有终态任务结算（`completed`、`failed`、`cancelled`、`unknown`）各发出一个 `job.settled`、一条通知与一次唤醒尝试。
+
+模型面向的读取契约为有界游标页 `event.list({ after?, limit?, type?, missionId? })`（默认 20，最大 100 行；控制塔看到全部保留行，其他角色只看到发给自己的行），以及 `job.list({ status?, kind?, missionId?, limit?, offset? })`（默认 20，最大 100；摘要、`total` 与 `nextOffset`）和 `job.get({ jobId })`（包含 `result`、`error`、`attempts` 的完整有界记录），任务读取仅限控制塔或任务 owner。这些读取由 M323 的 `tower_script` 暴露；本层已实现纯服务与 `domain/facade-contract.js` 中的 ACL 描述符。

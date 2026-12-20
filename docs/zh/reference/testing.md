@@ -231,9 +231,8 @@ doctor 的“服务已挂载”检查需要该服务，而独立框架没有真�
 实测行。`plan` 在当前提交**不是**注册的 `tower_inspect` 视图（`domain/vocabulary.js` 的 `INSPECT_VIEWS` 没有该
 项），因此报告会带原因地把它列为 N/A 视图。`status` 的 missionId 详情模式单独计行。
 
-`tower_wait` **单独**放在 `blocking` 区段，并从调用 SLO 行与聚合中排除：它是故意阻塞的工具，会轮询到条件满足或超时。
-框架在一个已经 completed 的 fixture 任务上采样它（`until:"completed"`），因此它会立即返回，使框架保持有界；但运行的
-仍然是真实注册的、带计时的 `tower_wait` handler。
+自 3.0.0 起没有故意阻塞的已注册 Tower 工具（ADR 0025 移除了 `tower_wait`）。报告为 schema 与历史基线兼容保留独立的
+`blocking` 区段，但当前运行中它始终为空，也不会把任何已注册工具排除在调用 SLO 覆盖与聚合之外。
 
 其余每一个已注册的 Tower 工具都在报告的覆盖区段中有明确的 N/A 条目与原因：不属于实测热集合的变更类工具
 （`tower_init`、`tower_plan`、`tower_review`、`tower_merge`、`tower_rebase`、`tower_teardown`、`tower_complete`），
@@ -320,7 +319,7 @@ shim 从不制造或修改样本。
   （毫秒 `p50`、`p95`、`p99`、`min`、`max`）、`samplesMs`（按调用顺序的原始实测 `durationMs` 样本）、`flags`
   （`truncated`、`degraded`、`budgetExceeded`：该行**任一**实测调用返回该条件即为 true）与 `flagCounts`
   （在 `calls` 中有多少条）。
-- `blocking[]` —— `tower_wait` 的同形行，与 `rows` 分开并排除在调用 SLO 之外。
+- `blocking[]` —— 历史上故意阻塞工具的同形行；自 3.0.0 起没有此类注册工具，因此始终为空。
 - `slowDisk` —— 自检结果（未选择 `injected-slow-disk` 时为 `null`）：`ok`、`reason`、`delayMs`、`hits`、
   `minHitsPerProbe`、`measuredDelayMs`、`nominalDelayMs`、`requiredMeasuredDelayMs`、`injectedSamples`
   （每次探针的 `{ durationMs, hits, delayedMs }`）。
@@ -452,8 +451,7 @@ node scripts/perf-gate.mjs --report perf-report.json --json
   `perf.baselineRegressionTolerancePct: 0` 保持严格语义：超过基线 p99 的任何增长都违规，噪声底不生效，也不应用中位数
   约束。基线 p99 为 0 而实测 p99 为正时属于无界回归。已提交基线与门禁都在共享 Windows 主机上测量/运行；#347 框架仍是
   测量预言机。
-- **两类独立：** 每一行都独立评估两类违规，因此同一行可同时带有两类。只比较 `rows`（调用 SLO 行）；`blocking`
-  （`tower_wait`）按契约留在调用 SLO 之外。
+- **两类独立：** 每一行都独立评估两类违规，因此同一行可同时带有两类。只比较 `rows`（调用 SLO 行）；`blocking` 为空，并按契约留在调用 SLO 之外。
 - **显式错误，绝不静默通过：** 报告必须是 schema `dsh-tower.bench-tools.report` v1、`rows` 非空且每行 `stats.p99`
   为数值；基线必须能解析为 `dsh-tower.bench-tools.baseline` v1。重复行、报告中有基线没有的行、基线中有报告没有的行，
   以及报告测量参数（`repetitions`、`warmup`、`slowDiskDelayMs`、fixture 集合）与基线测量不一致，全部是错误。通过时

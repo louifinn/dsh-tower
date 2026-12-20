@@ -7,6 +7,7 @@
 // @ts-check
 import { TowerToolError } from '../domain/errors.js'
 import { applyPendingFindingClosures } from '../domain/missions/findings.js'
+import { applyAutomaticStateEvents, queueCommittedAutomaticEvents } from './auto-events.js'
 
 /**
  * Restate a `state-io-failed` as "what happened in Git, and what is only
@@ -71,6 +72,10 @@ export async function writeStateWithClosures(tower, state, held) {
   // move. A failed write also drops it: the next load re-reads the file.
   tower.stateCache = null
   tower.headViewCache = undefined
+  // ADR 0025: automatic event rows + their durable notices commit in this same
+  // state write, before the store call, so a crash cannot leave one without the
+  // other. Their wakes run only after this write and lock release.
+  applyAutomaticStateEvents(tower, state)
   const reports = applyPendingFindingClosures(state)
   tower.lastFindingClosures = reports.length > 0 ? reports : undefined
   const store = tower.deps.store
@@ -85,6 +90,9 @@ export async function writeStateWithClosures(tower, state, held) {
       { retryable: false, nextAction: 'pass the lock context from withLock, or use a store that implements writeStateLocked' },
     )
   }
+  // The write landed: queue the new event rows on this Tower instance so the
+  // host wrapper drains them after the handler returns and the lock releases.
+  queueCommittedAutomaticEvents(tower, state)
   const closed = reports.filter((report) => Array.isArray(report.closed) && report.closed.length > 0)
   if (closed.length > 0) {
     await appendFindingClosureActivity(

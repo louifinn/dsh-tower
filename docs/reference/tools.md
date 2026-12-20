@@ -44,12 +44,9 @@ handler runs. `tower_mode` entering/taking over from a non-Git cwd is allowed wi
 hatch (it may run without a repository to reload a broken profile).
 ## Tool sets
 
-The default profile registers **18 tools**: `tower_init` (`op:"init"`/`"adopt"`), `tower_plan`,
-`tower_spawn`, `tower_mission`, `tower_interrupt`, `tower_merge`, `tower_rebase`,
-`tower_teardown`, `tower_send`, `tower_inbox`, `tower_finding`, `tower_inspect`
-(six read-only views), `tower_complete`, `tower_review`, `tower_verify`, `tower_mode`,
-`tower_recover` and `tower_wait`.
-The build still exposes up to 23 tools when every optional row is on: the 18 default tools plus `tower_batch`
+The default profile registers **17 tools**: `tower_init` (`op:"init"`/`"adopt"`), `tower_plan`,
+`tower_spawn`, `tower_mission`, `tower_interrupt`, `tower_merge`, `tower_rebase`, `tower_teardown`, `tower_send`, `tower_inbox`, `tower_finding`, `tower_inspect` (six read-only views), `tower_complete`, `tower_review`, `tower_verify`, `tower_mode` and `tower_recover`. The bounded polling wait tool was removed in 3.0.0 (ADR 0025): automatic events replace wait surfaces; see [Automatic events replace waiting faces](#automatic-events-replace-waiting-faces-adr-0025).
+The build still exposes up to 22 tools when every optional row is on: the 17 default tools plus `tower_batch`
 (`tower-batch`), `tower_import` (`tower-import`), `tower_resource` (`tower-leases`),
 `tower_test` (`tower-tests`) and `tower_reload` (`tower-hmr`).
 
@@ -59,7 +56,7 @@ sessions, `tower_review` by reviewer role sessions, and `tower_verify` (#202, #2
 owning worker and its assigned reviewer (#163 Phase 5). Calling one from a tower session anyway fails
 with an actionable `not-authorized` hint naming the role entry (`tower_spawn({role:"worker"})` or
 `tower_spawn({role:"reviewer"})`) instead of an unknown-tool error. The measured profile surfaces are
-tower 15 tools / 36,184 B of input schema, worker 7 / 26,058 B, and reviewer 6 / 12,385 B;
+tower 14 tools / 34,659 B of input schema, worker 7 / 25,967 B, and reviewer 6 / 12,294 B;
 `docs/reference/surface-budget.md` records the baseline and every change.
 
 ## Per-agent exposure masks (0.3.x, ADR 0016)
@@ -436,8 +433,7 @@ managed APIs. The only in-place (warm) resume path is the existing message-drive
 one call only to the named stopped child after the predicate below proves its checkout; it
 cold-resumes the same session with its saved preset/cwd. No private host API or raw
 `ctx.agents.resume` is used. In-place resume returns on delivery with `resumed:true`,
-`messageId`, `environment:"reused"` and an activation without a completion result (`wait:true`
-reports `waitUnsupported:true`); later completion/watchdog, interrupt or death writers close the
+`messageId`, `environment:"reused"` and an activation without a completion result; later completion/watchdog, interrupt or death writers close the
 new attempt/turn. `tower_spawn` never claims true transcript cloning: an in-place resume sees its
 own prior transcript, while a recreated worker gets fresh context plus the bounded checkpoint
 briefing and **no transcript copy**.
@@ -548,9 +544,9 @@ only for `task_done`/`task_drop`/`task_start`/`task_stop`/`blocker`/`note` and o
 | `tower_plan` | `missions[]` (`title` — printable Unicode, NFC-normalized, ≤120 characters, `scope[]`, `tasks[]?`, `deps[]?`, `kind?` — `build`/`survey`/`artifact`, `artifacts[]?` ≤20, `context?`, `references[]?` ≤20, `reviewPolicy?`, `reviewExemptionReason?`, `allowMissingScope?`, `key?`), `dry_run?` | Create missions `M1..`; overlapping build scopes auto-add a dependency; rejects unknown deps and cycles. `dry_run:true` runs every validation without writing state, creating a mission or bumping the revision: it returns `{dry_run, ok, revision, missions:[{index, key?, wouldBeId, title, kind, scope, deps, overlaps}], problems}` where `wouldBeId` is the id the mission would receive, `deps` are resolved to ids, `overlaps` names the planned or open missions whose scopes overlap, and `problems` is the complete list (`kind` `scope`/`mission`/`key`/`deps`/`cycle`/`component`) instead of the first failure. A real plan that fails reports that same complete set in `details.problems`. A per-mission `key` is a plan-local handle for `deps` in the same call (trimmed, ≤64 characters, not `M<n>`-shaped, unique, never persisted); a dependency may name an existing mission id, a key, or a would-be id, and cycles are still rejected before anything is created. It first checks the checkout: when HEAD is not `state.base`, planning refuses with `[tower:base-mismatch]` (naming both sides and the remedies) and writes no state. Mission ids stay ASCII (`M1`, `M2`); invisible characters and over-long titles are rejected with `invalid-argument`. `kind:"artifact"` declares concrete deliverable paths in `artifacts[]` (no globs, each inside the scope); they must be committed at the tip before completion and the merge then waits for a human acceptance of that tip. `reviewPolicy:"none"` requires a non-empty reason; when the review gate is on, preflight also requires `gates.allowReviewExemption`. `scope` is a list of file globs relative to the repository root; a directory-shaped entry (`docs/guide/`, or a bare `docs/guide` that exists at plan time) is stored as the explicit subtree glob `docs/guide/**` — see [Mission scopes](#mission-scopes). Every entry is checked against `git ls-files` at plan time: an entry that names a tracked directory but matches nothing in it is rejected with `invalid-argument`, naming the nearest existing prefix and up to five tracked candidates. Pass `allowMissingScope:true` on that mission to accept paths the mission will create; the acceptance is recorded as one `scope.unverified` activity entry and the stored scope is unchanged. Planning a `**` mission while other build work is planned or active also returns a non-blocking `broad-scope` warning (see [Planned edits, deferral and pauses](#planned-edits-deferral-and-pauses)) naming the missions it would fence. |
 | `tower_mission` | `id` (alias `missionId`) or `missions[]` (each `{id, ...same fields}`) / `ids[]` shorthand, `atomic?`, `status?`, `task_done?`, `task_drop?`+`task_drop_reason?`, `task_add?`, `task_start?`, `task_stop?`, `blocker?`, `clear_blockers?`, `note?`, `scope?` (full list or additive `{add, remove}`), `allowMissingScope?`, `widen?`, `request?`, `resolveWiden?`, `deferred?`, `pause_cause?`, `authorization?`, `record_check?`, `fold_notes?`, `checkpoint?` (`{note?}`, tower-only single form), `accept?`, `accept_note?`, `full?` | Update one mission (`id`) or many (`missions`, or `ids` for lifecycle-only fields). Worker-safe fields are task/blocker/note; `merged` cannot be set here. `task_add` appends 1–20 non-empty strings (≤200 characters each) at the task-list tail as `open` tasks without reordering existing indexes; it is allowed on planned, active, paused, and blocked missions, and refused with `invalid-transition` (no state change) on completed, merged, or abandoned ones. Appended `open` tasks therefore keep `tower_complete` closed until they are done or dropped. `task_start` starts the first task containing the text (`open` → `in_progress`); at most one task per mission is in progress, so a second start is refused with `invalid-argument`, names the running task and the two ways out (`task_done` or `task_stop`), and a `done`/`dropped` match names the status it found. `task_stop` returns the in-progress task to `open` and refuses when nothing is running or the text names another task. `task_done` finishes the in-progress task. `in_progress` is persisted in `state.json` (schema v5, no migration) and is a task status, never a mission lifecycle status; pausing or abandoning a mission returns its in-progress task to `open` in the same state write. `blocked` is derived from an open blocker (record `blocker`, never `status:"blocked"`); `clear_blockers` resumes it to `active`. A paused mission records `pause_cause` (user/failure/resource/dependency); a planned mission can be paused only with an explicit cause, and `status:"planned"` returns a paused mission to planning (the cause is cleared, no authorization) while resuming to `active` honors `mode.requireResumeAuthorization`. `scope` edits a planned mission's fence (which stays planned) and widens an active or completed one (which starts), following the same tracked-file presence rule and directory expansion as planning. `allowMissingScope:true` with `scope` accepts entries that match no tracked file yet (paths the mission will create) for a plan, a planned edit, or a widening; the acceptance is recorded as one `scope.unverified` activity entry and the flag is not stored on the mission. `deferred` steps a planned or active mission that owns paths (build or artifact) out of the widen overlap ordering: while true, another mission's edit or widening may overlap it, and `false` rejoins. The flag affects ordering decisions only while the mission is planned or active. `widen` (single form only) decides in one call how a widening treats its conflicting neighbours: `mode:"refuse"` (default) names every conflict with its status and kind and changes nothing, `mode:"defer-conflicts"` defers the conflicting planned neighbours in the same call, `restoreDeferrals:true` clears exactly the flags this receiver recorded, and `keepStatus:true` leaves a completed mission completed with `scopeGeneration+1` so a reviewer can spawn at once. See [Widen modes](#widen-modes-one-call-instead-of-manual-choreography-219). Worker-only `request:{scope,reason,allowMissingScope?}` records one pending widen request (`wreq-<mission>-<n>`) in the mission's bounded `widenRequests` history (at most 50, pruning only resolved records) without changing scope, scopeGeneration, status, deferred or owner: one revision adds the record, one `mission` activity row and a notification in the tower inbox. `scope` also accepts the additive `{add, remove}` shape, preserving unlisted paths; `resolveWiden:{requestId,approve,mode?,status?,dryRun?}` is the tower-only atomic decision (idempotent on the same decision, validated tracked paths, one state revision, no leftover neighbour deferral, `dryRun` previews without writing). See [Widen requests and atomic resolveWiden](#widen-requests-and-atomic-resolvewiden-251). `fold_notes:true` (tower only, single form only) is the audit action for the review note channel: it marks this mission's own open review notes `folded` and appends one `done` historical task per note (`folded review note N3.2: …`), so a release sweep can cite them as completion evidence. It is one revision bump with one activity entry, never reopens or blocks the mission, and refuses a note whose review row names another mission. See [Blocking finding, review note, filed finding](#blocking-finding-review-note-filed-finding). `record_check:{ name, ok, commit?, detail? }` (single form only) records a run performed outside Tower — a hand gate, a CI job — against a check the completion report already declared. It appends `{name, ok, commit, recordedAt}` (plus `detail`) to the mission's `checkRuns` (at most 50) and bumps the revision once. `name` must be one of the mission's declared checks (`completionReport.checks`); an undeclared name is refused with `invalid-argument` naming the declared checks, and the field cannot be combined with other updates in one call. `commit` defaults to the mission branch tip and must otherwise be a full 40-character lowercase sha. Preflight compares the recorded commit with the branch tip on every read: a run at the tip resolves the check as `passed at <sha>` or `failed at <sha>`; a run left behind by a rebase reads `no recorded run at <tip>` (the old sha stays visible) and warns again. `accept:true` records the human acceptance of an artifact mission's committed tip: the tool asks the human through the DSH approval channel, stamps the current branch tip, and refuses with `approval-unavailable` when the channel is missing — no argument can make an acceptance agent-made (a worker call is refused with `acceptance-human-only`). The bulk form is one closed object: `missions` carries the same per-item fields as the single form except `accept`/`accept_note` (acceptance stays single-mission), `ids` only applies lifecycle fields, and `atomic` (bulk only, default `true`) makes the batch all-or-nothing — one revision, one activity per mission plus one `mission.bulk` record, and an invalid or unknown id rolls the whole batch back before any write; `atomic:false` applies items in order and reports `{id, ok, mission?, error?, code?}` per item with the successful missions. The reply is a summary by default: `{revision, mission: missionSummary, changed}` (bulk: `{revision, atomic, missions, results}` with `changed` per item), where `changed` names the touched fields (`status`, `note`, `tasks`, `scope`, `blockers`, `deferred`, `folded_notes`, …) so a caller knows what happened without the body; `full:true` returns the previous full objects. |
 | `tower_inspect` | `view` (`status`/`roster`/`diff`/`preflight`/`findings`/`doctor`), `missionId?` (required for `diff`/`preflight`/`findings`), `maxBytes?`, `offset?`, `limit?`, `includeGate?`, `includeArchived?`, `format?`, `checks?`, `compact?`, `fields?`, `reviews?` (`none`/`verdicts`/`full`; status with `missionId`: default `verdicts`; ignored by other views and by status without `missionId`), `detailFields?` (alias `detail_fields`; status with `missionId`: top-level keys of `detail` to keep after projection), `sinceRevision?` (alias `since_revision`), `agent?` (one agent's row + activity), `tail?` (with `agent`: newest N activity summaries on `status`/`roster`; with `roster` and no `agent`: newest N rows; default 5, max 50), `stat?`, `plan?` (preflight: default true; `false` skips the resolution plan) | One read-only tool for six views of the same state (#163 Phase 3; `findings` is #282). `findings`: one row per Tower-assigned id carrying `severity`, `file`, `line`, `status`, `openedRound` and `closedRound`, plus `findingsLegacy` prose for the pre-#282 rounds that have no ids (never backfilled) and `open` counts per severity. `status`: dashboard by default; both the dashboard and mission detail report `pendingWidenRequests:{count, oldestAgeMs}` (0/0 when none) and `detail.mission.widenRequests` carries the request history; `missionId` returns that mission's detail with review bodies projected by `reviews`: `verdicts` (the default) keeps one small header per linked review row (`id`, `seq`, `round`, `status`, `mergeVerdict`, `reviewer`, `reviewerRole`, `reviewedCommit`, `at`) and no `notes`/`findings`/`decision`/`checks` bodies, `none` returns `reviews: []`, and `full` returns the previous reply modulo key order (the same top-level envelope, the complete stored review rows, and no `reviewCount`); `verdicts` and `none` only project `detail.reviews` and add `reviewCount` (linked review rows loaded into the detail window, newest up to ten) — the default changed from `full` to `verdicts` (#250), and archived mission detail follows the same rules; a `missionId` read enriches only that mission and never assembles the whole mission index, while it still reads the compact archive index so the reply keeps the historical numeric `archivedMissions` and `archive` view; `offset`/`limit` page active missions (default 20, max 100; the reply carries `total`/`offset`/`limit`/`nextOffset` — a page is never the whole table, see [The status paging contract](#the-status-paging-contract)); `includeGate` adds gate digests; `includeArchived` appends archived summaries; `format:"markdown"` returns the board, always rendered in full (`sinceRevision` filters only the JSON output); `fields:["id","status"]` projects each mission row to exactly those keys and never applies to `detail`; `detailFields:["mission","reviewCount"]` keeps exactly those top-level keys of the missionId detail after projection (unknown keys are omitted, and the two fields arguments never cross levels); `reviews` and `detailFields` are accepted on every view and ignored outside status with `missionId`; every mission row and the `missionId` detail also carry the derived `execution` (`executing` while a task is `in_progress`, otherwise `idle`) and `taskInProgress` (the running task's text, or `null`) — a projection of the task list, never a lifecycle status; `sinceRevision` keeps only rows stamped at a later state revision: `missions` is the filtered mission list; `roster` is the filtered roster row **count** — roster rows themselves come from the `roster` view (`agent`/`tail`), which ignores `sinceRevision`; only the spawn, interrupt and roster writers stamp rows, while `tower_plan`, `tower_mission`, `tower_complete`, `tower_test` (test-run receipts), merge, review and the worktree writers leave no stamp and are omitted for a positive value (0 means no filter and returns every row); `status` with `missionId` returns that mission's projected detail (see `reviews`/`detailFields` above) and ignores `sinceRevision`; archived summaries carry no stamp, so `includeArchived` adds none for a positive value; test-run receipts (`testRuns`) appear only in `missionId` detail, never in list rows; #264 checkpoints appear in `missionId` detail as `detail.mission.checkpoints` and `detail.checkpoints` (bounded 24, oldest first) and the attempts projection carries environment/context/checkpoint/resume/startTip/lastTip provenance — dashboard rows carry no checkpoints; non-terminal missions with a worktree also carry `worktreeDirty` and `uncommittedPathCount` (one bounded `git status` read per mission, `null` when it cannot be read); a newer/corrupt `state.json` degrades to a read-only on-disk diagnostic instead of failing. `roster`: roster with live activity (`running`/`inactive`/`missing`/`unknown`), `stale` flags, `lastObservedAt` (the last authoritative catalog sighting), and the dead-agent diagnostics `failureReason` (why the last activation failed; any non-failure outcome clears it) and `previousOutcome` (the outcome a replacement retired); `agent` selects one row by name or agent id and `tail` keeps the newest N rows; with `agent`, `roster` returns only that row's `{agent, activity: [{at, event, text}]}` and never the whole table (`tail` defaults to 5, max 50), and `status` with `agent` returns that row plus its bound mission and bounded activity instead of a dashboard page (`agent` and `missionId` are exclusive). `status` without `agent` is the dashboard and has no tail: on `status`, `tail` requires `agent` and is otherwise refused with `invalid-argument` (on `roster` it also keeps the newest N rows when `agent` is absent), so it is never silently ignored. With `compact:true` those two agent views keep only the identity `{name, role, missionId, state}` (status also keeps the bound mission as `{id, status, kind}`) and leave the bounded activity tail as its own field. `diff` (requires `missionId`): merge-base diff, files, commits, capped patch (`maxBytes`); `stat:true` replaces `patch`/`truncated` with per-file `{path, added, deleted}` counts (binary files are `null`) and never returns patch bytes; safe for reviewers. `preflight` (requires `missionId`): `{ok, status, blockers[], warnings[], order[], cycle, branchTip, baseTip, changedFiles, review}`; `status` is `"complete"`, or `"partial"` when the view's own 60000 ms budget expired before every check finished — a partial reply also carries `phase` (the check that spent the budget: `activity`, `gate`, `state` or `plan`), `unfinished` (each skipped check and why), `hint`, `elapsedMs` and `deadlineMs`, and blockers already computed stay in `blockers[]`, but a partial result is never a clean verdict: only `status:"complete"` with an empty `blockers[]` means "no blockers"; warnings are advisory and never enter `blockers[]` or flip `ok` — for example `checks-unverified` when a declared completion check has no recorded run at the mission's current branch tip (each such warning carries the check's `state` and its resolution: `passed at <sha>` or `passed at <sha> (worker|reviewer receipt by <name>)` when sourced, `failed at <sha>` with the same optional source suffix, `no recorded run`, `no recorded run at <tip>` when only an older commit has a run, `not admissible (<reason>)` for a receipt from another mission or an unacceptable source; a sourced passing row also carries `by` and `role`), and `review-notes-open` when the mission's reviews still carry open non-blocking notes (#221); the result also carries a `checks` array with one resolution per declared check, so preflight shows evidence bound to the commit it was recorded on — a cited `runId` whose receipt was recorded by the owning worker or assigned reviewer at the tip (including a `tower_verify` receipt), a legacy `tower_test` receipt, or a `tower_mission({record_check})` outside run at the tip passes, while a run left on an older commit or a `tower_verify` receipt from a moved tip warns again after a rebase (#252); each blocker carries an ordered `resolution` list and the result carries a top-level `order` — dependency merges ancestor-first, then `rebase`, then the remaining steps — plus `cycle`, which is `null`, or a `dependency-cycle` conclusion naming the involved mission ids with a `break-dependency-cycle` step. A dependency that cannot be merged (a survey) is planned as `complete-mission`, not a merge. This is diagnosis only: preflight never merges or rebases. `plan:false` skips the resolution plan, the expensive step once blockers exist: the reply keeps the gate's `blockers` without `resolution`, with `order:[]` and `cycle:null`, and carries a `hint` only when there was a plan to omit. Review blockers only appear with `review.mode:required`, and artifact missions report `acceptance-missing`/`acceptance-stale` instead (the gate still accepts a recorded human verdict as the whole-tip approval); it rethrows state errors because no gate can be computed from unreadable state. `doctor`: concept-budget surface, git, state schema, config, presets/subagents/HMR, locks, workspace lock, roster, worktree realpath/ownership, test config, leases, the terminal-mission archive and the Ralph stance (`environmentContract.ralphLoop` plus a `ralph-stance` check); returns `{ok, checks[], surface, stateLock, gitLock, stateSchema, archive, environmentContract}` and never writes; `checks:true` returns only `{ok, checks}` with the full check rows, and `compact:true` returns the bounded summary `{ok, total, counts, checks}` (#368): `total` is the full row count, `counts` maps every status (`pass`/`warn`/`fail`/`skip` are always present, plus any other status actually reported) and sums to `total`, and `checks` lists only the non-passing rows, each keeping its complete original fields (`id`, `status`, full `detail`, `action`, copy). Passing rows are omitted (their number is `counts.pass`), and a missing or malformed `checks` degrades to zero rows instead of throwing; compact wins when both flags are set. `roster`/`diff` require a known actor, `diff` also requires mission participation; `status`/`preflight`/`doctor` stay public so a broken repository can be diagnosed. |
-| `tower_spawn` | `missionId` (alias `id`), `op?` (`spawn` default / `takeover`), `role` (`worker`/`reviewer`), `name?`, `instructions?` (extra tower instructions; with `context:"tower"` the required bounded Tower-authored summary), `worktreeRoot?`, `wait?`, `includeDirtyBase?`, `context?` (`fresh` default / `tower` bounded Tower-authored summary / `worker:<name>` stopped-worker resume), `environment?`, `attemptId?`, `full?` | Provision/reuse the worktree and start a subagent. Worker uses `tower-worker`; reviewer requires a `completed` mission and uses the read-only `tower-reviewer`; with `review.mode:off` the reviewer role is refused with `[tower:review-disabled]`. `op:"takeover"` replaces a live worker entry that is no longer running (increments ownerGeneration); the old `takeover:true` field is rejected with the replacement path. `wait:true` waits for the result, bounded by `spawn.maxWaitMs` (default 90000); a wait that expires returns `timedOut:true` with `timeoutMs` in the report and an activity line, and never changes the roster row (the child may still be running and stays takeover-able). The old `waitMs` field is rejected with that config path. Only one live worker per mission; `spawn.maxLiveWorkers` caps the repository. The report names the placement in `worktree`: `{path, branch, baseCommit}` for a branch worktree and `null` for a survey that reads the shared checkout or a detached sandbox. Spawn runs the same base check before provisioning, so a mismatched checkout starts no agent. With `spawn.nodeModules:"link"` the spawn creates `<worktree>/node_modules` as a junction to the baseline checkout's installed `node_modules` and records `{target, path, createdAt}` as `mission.worktree.nodeModulesLink` and on the roster row; the target must already exist (otherwise the spawn is refused with `invalid-argument` and a remedy) and the report carries the same `nodeModulesLink`. The whole pre-flight — the repository queue plus every read and write up to the roster reservation — runs under one `spawn.preflightTimeoutMs` deadline (default 180000), so a spawn that cannot progress fails as `[tower:spawn-unavailable]` with `details {phase, elapsedMs, rollback?}` naming the phase it reached instead of hanging. Only the mission's own non-terminal roster rows contribute a catalog read (#239), so a fresh spawn reads no catalog while a takeover reads one parent and reuses that observation. An expiry in `observe` names the phase, the elapsed time and the catalog read as the slow part, and advises a retry or raising the key rather than enabling a service that answered. `rollback` appears once a phase could have written (from `provision` on) and is absent before that, because nothing had been written yet. The deadline stops the pre-flight between its writes: every write it had already made (the reservation, the worktree, a detached sandbox) is released before the failure returns, and `details.rollback` reports each as released, removed, `none` or — when it could not be undone — `kept` with the path and reason, which is the only case that leaves cleanup to you. A `reviewer` is the placement that reads oddly but is correct: it borrows the reviewed mission's completed branch worktree for its briefing and creates only the detached review checkout, so `rollback.worktree` is `kept` while the checkout it did create is disposed of by path. That release is bounded to two seconds: when the unwind is still running, `details.rollback` is `{status:"pending", note}` instead of a per-artifact report, and the activity log records the outcome — a pending rollback means read the log, not that the writes survived. A spawn that waits behind another spawn for the same repository past that bound fails with `phase:"queue"` and `{waitedMs, depth}`, and `tower_inspect({view:"status"})` reports the live queue as `spawn.depth` and `spawn.oldestWaitMs`. One discovery run in the pre-flight is bounded cumulatively by `tests.timeoutMs`. A same-mission predecessor is refused only when liveness is `live`. A `quiet` predecessor refuses a plain spawn; pass `op:"takeover"` to replace it, and the takeover is recorded as one activity line. A `gone` or `unknown` predecessor does not block: the spawn proceeds, retires the previous row and appends one activity note naming its verdict — the internal takeover is bookkeeping, not a claim that the agent answered. With `context:"tower"` (ADR 0019 Phase 2), `instructions` is required and must be a non-blank Tower-authored summary of at most 8,000 Unicode characters; missing, blank or oversized summaries, reviewer/survey roles or shapes, `op:"takeover"` and explicit `environment` are refused with `invalid-argument` before any write and start no child. A valid tower call is an ordinary fresh cold start under the worker preset: it never forks or reads the Tower conversation or any transcript, never sends a warm message or resumes a child, adds one clearly labelled Tower-authored context summary section to the briefing (not repeated as Extra instructions; omitted facts stay absent), leaves fresh and `worker:<name>` semantics and bytes unchanged, and records `context:"tower"`, `environment:"fresh"`, `summarySource:"tower"` and `summaryChars` on the spawn result, roster row and attempt (source and length on the token index and activity; never the summary text). The driver details, reuse predicate and checkpoint fallback for `worker:<name>` are in "Worker context, bounded Tower summary, checkpoints and idempotent attempts" above. The reply is the placement summary: the report's small fields (`name`, `agentId`, `role`, `missionId`, `preset`, `provider`, `worktree`, `nodeModulesLink`, `sandbox`, `created`, …), `rosterEntry` and `activation:{childId}`; a `wait:true` reply also carries the child's `output`, `stopReason`, `timedOut`, `timeoutMs` and `diagnostic`, and `full:true` adds the report-only fields (`maxDepth`, `agentOptions`) and returns the receipt verbatim. |
+| `tower_spawn` | `missionId` (alias `id`), `op?` (`spawn` default / `takeover`), `role` (`worker`/`reviewer`), `name?`, `instructions?` (extra tower instructions; with `context:"tower"` the required bounded Tower-authored summary), `worktreeRoot?`, `includeDirtyBase?`, `context?` (`fresh` default / `tower` bounded Tower-authored summary / `worker:<name>` stopped-worker resume), `environment?`, `attemptId?`, `full?` | Provision/reuse the worktree and start a subagent. Worker uses `tower-worker`; reviewer requires a `completed` mission and uses the read-only `tower-reviewer`; with `review.mode:off` the reviewer role is refused with `[tower:review-disabled]`. `op:"takeover"` replaces a live worker entry that is no longer running (increments ownerGeneration); the old `takeover:true` field is rejected with the replacement path. There is no blocking wait: `wait` and `waitMs` are refused with `invalid-argument` (ADR 0025). Spawn returns after recording the activation; the activation result is observed in the background and its ending emits one automatic `subagent.settled`/`agent.inactive`/`agent.died` event with a durable inbox notice and one best-effort wake. Only one live worker per mission; `spawn.maxLiveWorkers` caps the repository. The report names the placement in `worktree`: `{path, branch, baseCommit}` for a branch worktree and `null` for a survey that reads the shared checkout or a detached sandbox. Spawn runs the same base check before provisioning, so a mismatched checkout starts no agent. With `spawn.nodeModules:"link"` the spawn creates `<worktree>/node_modules` as a junction to the baseline checkout's installed `node_modules` and records `{target, path, createdAt}` as `mission.worktree.nodeModulesLink` and on the roster row; the target must already exist (otherwise the spawn is refused with `invalid-argument` and a remedy) and the report carries the same `nodeModulesLink`. The whole pre-flight — the repository queue plus every read and write up to the roster reservation — runs under one `spawn.preflightTimeoutMs` deadline (default 180000), so a spawn that cannot progress fails as `[tower:spawn-unavailable]` with `details {phase, elapsedMs, rollback?}` naming the phase it reached instead of hanging. Only the mission's own non-terminal roster rows contribute a catalog read (#239), so a fresh spawn reads no catalog while a takeover reads one parent and reuses that observation. An expiry in `observe` names the phase, the elapsed time and the catalog read as the slow part, and advises a retry or raising the key rather than enabling a service that answered. `rollback` appears once a phase could have written (from `provision` on) and is absent before that, because nothing had been written yet. The deadline stops the pre-flight between its writes: every write it had already made (the reservation, the worktree, a detached sandbox) is released before the failure returns, and `details.rollback` reports each as released, removed, `none` or — when it could not be undone — `kept` with the path and reason, which is the only case that leaves cleanup to you. A `reviewer` is the placement that reads oddly but is correct: it borrows the reviewed mission's completed branch worktree for its briefing and creates only the detached review checkout, so `rollback.worktree` is `kept` while the checkout it did create is disposed of by path. That release is bounded to two seconds: when the unwind is still running, `details.rollback` is `{status:"pending", note}` instead of a per-artifact report, and the activity log records the outcome — a pending rollback means read the log, not that the writes survived. A spawn that waits behind another spawn for the same repository past that bound fails with `phase:"queue"` and `{waitedMs, depth}`, and `tower_inspect({view:"status"})` reports the live queue as `spawn.depth` and `spawn.oldestWaitMs`. One discovery run in the pre-flight is bounded cumulatively by `tests.timeoutMs`. A same-mission predecessor is refused only when liveness is `live`. A `quiet` predecessor refuses a plain spawn; pass `op:"takeover"` to replace it, and the takeover is recorded as one activity line. A `gone` or `unknown` predecessor does not block: the spawn proceeds, retires the previous row and appends one activity note naming its verdict — the internal takeover is bookkeeping, not a claim that the agent answered. With `context:"tower"` (ADR 0019 Phase 2), `instructions` is required and must be a non-blank Tower-authored summary of at most 8,000 Unicode characters; missing, blank or oversized summaries, reviewer/survey roles or shapes, `op:"takeover"` and explicit `environment` are refused with `invalid-argument` before any write and start no child. A valid tower call is an ordinary fresh cold start under the worker preset: it never forks or reads the Tower conversation or any transcript, never sends a warm message or resumes a child, adds one clearly labelled Tower-authored context summary section to the briefing (not repeated as Extra instructions; omitted facts stay absent), leaves fresh and `worker:<name>` semantics and bytes unchanged, and records `context:"tower"`, `environment:"fresh"`, `summarySource:"tower"` and `summaryChars` on the spawn result, roster row and attempt (source and length on the token index and activity; never the summary text). The driver details, reuse predicate and checkpoint fallback for `worker:<name>` are in "Worker context, bounded Tower summary, checkpoints and idempotent attempts" above. The reply is the placement summary: the report's small fields (`name`, `agentId`, `role`, `missionId`, `preset`, `provider`, `worktree`, `nodeModulesLink`, `sandbox`, `created`, …), `rosterEntry` and `activation:{childId}`; `full:true` adds the report-only fields (`maxDepth`, `agentOptions`) and returns the receipt verbatim. |
 | `tower_send` | `to`, `subject`, `body`, `scope?`, `interrupt?`, `wake?`, `consentRef?` | Durable message to a roster name, `tower`, or `all`. A running roster agent is steered into its current turn; a stopped one keeps the message for its next turn. `interrupt:true` (tower only) stops the running turn first, then delivers. It never terminates ownership: the row stays live and owned, and the turn stop is recorded as `turnInterruptedAt`/`turnInterruptReason` plus a `turn interrupted: …` activity line — only `tower_interrupt` records `state:"interrupted"`. `wake:true` starts a turn for a stopped agent, and when a turn starts it repairs the row (`state:"active"`, fresh `spawnedAt`, `wokeAt`/`wokeFrom`, terminal outcome fields cleared) so prechecks, the watchdog and `tower_inspect` see the new turn; when that agent cannot be resumed it throws `agent-not-resumable` and leaves the row untouched. Activity that cannot be observed (the catalog errors or returns no rows) is never treated as stopped: `wake:true` on a live row reports `woke:false` and says that no wake is claimed, while on a non-live row (`inactive`, `retired`, `failed`, `interrupted`, `missing`, `stale`) it refuses that target's wake before delivery and reports `pushed:false` — the message stays queued in the inbox and the row is left untouched, so retry once the catalog answers (`tower_inspect` view:`roster` shows the row); an explicit `interrupt:true` is still attempted and reported instead of silently skipped. That wake refusal is deliberately skipped when the caller asks for `interrupt:true` (tower only) or when the repo config sets `send.interruptDefault: true`: the call is an explicit interrupt, not a refused wake, so the combination is intended rather than a bug (N225.1). Each per-target delivery is bounded by `SEND_DELIVERY_DEADLINE_MS` (20000 ms, a module constant, not a config key) and by the call's cancellation signal. A target whose host does not answer within the budget does not hold the call or the rest of a broadcast: its receipt is `{target, pushed:false, interrupted:false, woke:false, delivered:false, timedOut:true, reason, details:{deadlineMs, waitedMs, phase:"deliver"}}` — the message stays persisted in its inbox, the roster row is not repaired, and no wake or turn-stop is claimed for that target. Delivery is unconfirmed, not disproved: the host may still deliver the message after the call returned, so read the roster before spawning a replacement (see [A wake that does not answer](../operations/runbook.md#a-wake-that-does-not-answer)). One `type:"send"`, `phase:"deliver"` activity line records the timeout. A call whose signal aborts during delivery fails as the catalogued `cancelled` with `details.phase:"deliver"` before `recordDelivery` and writes one corresponding activity line. `consentRef` is recorded for audit. Rate-limited by `send.maxPerMinute`. |
-| `tower_inbox` | `limit?`, `include_read?`, `minWaitMs?` (0–60000, default 0) | Read and acknowledge messages addressed to the caller; the reply reports `counts {pending, deadLetter, total}` and marks each returned dead letter; `pending` counts what still needs a decision, not ordinary child completions (#333), and unread messages block `tower_complete`. Acknowledgements are stored as `ackAt` per reader (#253). With `minWaitMs` greater than 0 and no unread mail, the call waits bounded (no state lock held across the wait) until new mail arrives or the timeout elapses, returning `waitedMs` and `timedOut`; a resolved widen request notifies the requester so one worker turn can wait for its outcome. See [Bounded inbox wait](#bounded-inbox-wait-251). |
+| `tower_inbox` | `limit?`, `include_read?`, `ack?` | Read messages addressed to the caller (plus broadcasts) newest first. Reading is **pure**: no lock, no state write, no incidental acknowledgement. `ack:true` explicitly acknowledges the returned unread page in one state write (or use the `inbox.ack` service with ids); unacknowledged direct mail still blocks `tower_complete`. The reply reports `acknowledged`, `ackable`, `broadcast` and `ackAt` per message and `counts {pending, deadLetter, total, ackable, acknowledged}` plus `unreadRemaining`; broadcasts are read per reader and never answered as direct mail. The bounded inbox wait option was removed in 3.0.0 (ADR 0025); outcomes and notices arrive through automatic events. |
 | `tower_complete` | `missionId` (alias `id`), `report`, `checks?`, `files?`, `resolves?`, `async?` | Worker reports completion (mission becomes `completed`, ready for preflight and optional review). Requires current owner, no open or in-progress tasks/blockers, ≥1 commit, no unread inbox; an artifact mission additionally needs every declared deliverable present in the committed tip. A task that is still `in_progress` is refused with the `tasks-in-progress` gate blocker (error `invalid-transition`; `details.blockers` carries the code) until it is finished with `task_done` or returned with `task_stop`, and the mission keeps its current status. `report` is capped at `gates.maxReportBytes` (default 32768 UTF-8 bytes): a larger report is rejected with `invalid-argument` and a `nextAction` to file the full text in the mission worktree, never truncated; the stored report records `reportBytes`. `checks` records `{name, runId?, redProofId?, command?, exitCode?, evidence?}` evidence: `runId` names a receipt in the mission's `testRuns` (from `tower_test` discovery or `tower_verify`), and an unknown or foreign id is rejected with `invalid-argument` before any state write; the owning worker may record verification receipts with `tower_verify` before citing them (#252). `redProofId` (#342) names a recorded red-proof receipt in `mission.redProofs` returned by `tower_verify({kind:"red"})`: an unknown or foreign-mission id, or a receipt whose shape, source or mission base is inadmissible, is refused with `invalid-argument` before any state write, while a receipt from an older tip is accepted as a citation and reported inadmissible/stale. A check whose `name`, `command` or `evidence` claims a red proof without a verified receipt is warned about as `red-proof-unverified` (or `red-proof-inadmissible` for a bad citation); a verified receipt bound to the branch tip produces no red-proof warning. The reply's `warnings[]` carries these advisory warnings plus `checks-unverified`, resolved against the completion tip, and never turns them into blockers. The red-proof receipt, its exact condition and the warning rules are under [Red-proof receipts](#red-proof-receipts-342) and [Red-proof warnings](#red-proof-warnings-claim-versus-receipt-342). A command/exit-code claim or cited receipt that no admissible passing run at the branch tip corroborates is reported by preflight as the advisory `checks-unverified` warning with its resolution (`passed at <sha>` with a source suffix when recorded, `failed`, `no recorded run`, `no recorded run at <tip>`, or `not admissible`), never a blocker; a cited receipt passes only when it is a passing run for this mission at the tip recorded by the owning worker or assigned reviewer; an outside run is recorded with `tower_mission({id, record_check})`, and a move of the tip (a rebase) brings the warning back. `gates.requireChecks` can demand checks. When configured, test discovery runs automatically and adds a `tests` check; failure throws `[tower:tests-failed]`. A mission whose worker already stopped — the row is `retired`, `failed`, `interrupted`, `missing` or `stale` — is refused with `[tower:invalid-transition]` and the message `agent <name> is <state>; a stopped worker cannot report completion`, never silently accepted. The refusal carries a `nextAction` (rendered as `— next: …`) naming the supported route: spawn a short-lived bookkeeping worker on the same mission that re-runs the gates and calls `tower_complete`, and never set the status to `completed` by hand, because a hand-set completion records no report, no checks and no evidence (#232). When the dead row carries a `residue`, the `nextAction` quotes it (`the stopped worker left 3 file(s) changed on <branch>`). `files` is the worker's own claim about which paths it touched (1–500 repository-relative strings, ≤400 characters each, deduped and sorted). It is a claim, never the authority: the recorded footprint is derived from the branch diff at completion. That diff is anchored on the merge base of the recorded base branch and the mission branch tip — the same anchor `tower_inspect({ view: "preflight" })` uses — so a branch that was rebased after another mission landed reports only its own files, never the base-side paths a rebase replayed underneath it. The stored report carries `footprint: {scope, scopeGeneration, widenAt, widenedTo, changed, insideScope, outsideScope, declared, mismatch, mismatchNote}`. `changed` is the union of the diff and the declaration, so a file the worker declares but never committed is still named; `insideScope`/`outsideScope` split that union with the mission fence as it stood at completion, compared in the checkout's detected case mode so the record and the merge gate can never disagree (a read-only shape puts everything outside); `declared` echoes the normalized claim; `widenAt` is the `at` stamp of the activity record for the widen that raised `scopeGeneration`, or `null` when the fence was never widened; `widenedTo` is the scope at completion when `scopeGeneration > 1`, otherwise `null`, so a later reader can tell a planned fence from a widened one. A disagreement between the declaration and the diff is never a refusal: `mismatch` lists `<file> (declared, absent from the branch diff)` and `<file> (changed, not declared)` (only when something was declared), and `mismatchNote` repeats them in one sentence. The footprint is omitted when the diff could not be read, because a completion is never refused for a git failure. When the completion lands outside the fence, `tower_inspect` view `preflight` names those paths in the `out-of-scope` blocker's `detail` and carries the full list as `blocker.details.outsideScope`. The reviewer briefing renders the outside-scope split, the mismatch note and a widen note only when there is one, so an in-fence completion adds no prompt noise. The footprint rides the existing `tower.mission.completed` event (`{missionId, revision, at}`); this release adds no new event for it. When test discovery runs, it is one cumulative run bounded by `tests.timeoutMs` before the receipt and completion locks. `resolves` (optional, at most 100 finding ids such as `["F188"]`) declares the findings this mission resolves (#343). Ids are validated now against this repository's ledger: an unknown id is refused with `finding-not-found` naming it before any write, while already-closed ids are tolerated and reported. The declaration is stored on `completionReport.resolves`; nothing closes at completion — the findings stay open until `tower_merge` records this mission merged, which stamps each still-open one `fixed` with the merged commit, time and `resolvedBy` in the same state write. When `resolves` is given the reply carries `resolves: {declared, pending, alreadyClosed:[{id,status}]}`. See [Finding closure at merge](#finding-closure-at-merge-343). |
 | `tower_interrupt` | `to?` (roster name), `agentId?`, `reason?` | Interrupt one running roster agent via `subagents.interrupt` and record `state:"interrupted"` — but only from evidence. A catalog read decides liveness first (#287): `live` keeps the pre-#287 behaviour; `quiet` delivers the stop but records only `turnInterruptedAt`/`turnInterruptReason` and a `turn interrupted (unconfirmed): …` activity, never the terminal `interrupted` state and never an attempt close, and the receipt is `{ok:true, interrupted:false, requested:true, reason, details:{liveness}, note}` saying the stop could not be confirmed; `gone` retires the row instead of leaving it `active`: the verdict is written through the adopt path's own retirement writer (`tower.markRetired`, one state write), and the receipt is `{ok:true, interrupted:false, retired:true, entry, reason, details:{liveness, retired}, nextAction}`; a row that is already terminal is reported with `retired:false` and is not rewritten. A catalog read that times out is weak evidence, so it takes the `quiet` path rather than refusing. Only `unknown` refuses with `invalid-argument`, `details.liveness` and a remedy, writing no state. Before the first wait the call appends exactly one `interrupt.requested` activity row (target, reason, actor) without the state lock; that row is evidence, not a latch, and the stop's landing is recorded by the normal interrupt/adopt rows. The whole path is bounded: the declared budget for `tower_interrupt` (120000 ms) minus a 15000 ms cushion is one absolute deadline shared by the roster read, the catalog read, the stop and the state write, and an expiry returns `{ok:false, interrupted:false, pending:true, requested, reason, details:{budgetMs, declaredBudgetMs, waitedMs, phase}, nextAction}` — never a bare Host timeout. `requested:true` means the stop was already delivered and only its state write did not finish; `nextAction` says to retry or let the next `tower_spawn`/reconcile retire the row. A weak read never becomes the `interrupted` state; `tower_send({interrupt:true})` remains the turn-only stop. |
 | `tower_finding` | `op?` (`report` / `list` default / `update`), `id?`, `status?`, `note?`, `fixCommit?`, `resolvedBy?`, filters (`type?`, `severity?`, `missionId?`, `resolvedBy?`, `open?`, `limit?`), `compact?`, `full?`, `title?`, `summary?`, `details?`, `suggested_fix?`, `location?` | One finding lifecycle (#163 Phase 4; provenance and fix links #343; compact list rows #368). `report` needs `type` (bug/improve/vuln/idea), `title`, `summary`, `details`, `suggested_fix`; finds start as `open`. Provenance records the reporting actor: `by` and `reportedByRole` (plus the historical `reportedBy`), and `missionId` defaults to the calling mission when one owns the call; an explicit known `missionId` overrides. `list` reads one by `id` or filters by `status` (`open`/`triaged`/`fixed`/`wontfix`/`all`), `type`, `severity`, `missionId` (the mission a finding concerns) and `resolvedBy` (the mission that fixed it); list rows carry the audit fields. By default `list` returns those full summary rows unchanged (`limit` default 50, max 200; newest first), and a single-`id` read always returns the complete stored finding (including `details`, `suggested_fix` and `notes`) for diagnosis. `compact:true` (#368) projects only list rows to a whitelist of follow-up fields — `id`, `title`, `type`, `severity`, `status`, `missionId`/`location` when present, `fixCommit`, `resolvedBy`, and `fixedAt` when fixed — omitting the prose bodies (`summary`, `details`, `suggested_fix`, `notes`) and bookkeeping metadata (`seq`, `branch`, `reportedBy`, `by`, `reportedByRole`, `at`, `updatedAt`, `closedAt`); it keeps `counts`, `total`, `filtered`, `action:'list'`, every filter and the same limit, and marks the reply `compact:true`. `full:true` is the explicit spelling of the default full rows and returns today's shape unchanged; `compact:true` together with `full:true` is refused with `invalid-argument` (omit one). A single-`id` read stays full even when `compact:true` is passed. `update` needs `id` plus `status`, `note`, `fixCommit` and/or `resolvedBy`; statuses `open → triaged → fixed`/`wontfix`, reopen allowed. Marking `fixed` stamps `fixedAt` and `closedAt`, and an explicit link may be given with it: `fixCommit` is 7-40 hex characters (stored lowercase) and `resolvedBy` must name a known mission (`mission-not-found` otherwise). `fixCommit`/`resolvedBy` may also backfill an already-fixed finding without a status edge, but are refused on a finding that is not fixed; reopening clears `closedAt`, `fixedAt`, `fixCommit` and `resolvedBy`. Only the tower or a worker may mutate; a reviewer can list/read. See [Finding closure at merge](#finding-closure-at-merge-343). |
@@ -563,7 +559,6 @@ only for `task_done`/`task_drop`/`task_start`/`task_stop`/`blocker`/`note` and o
 | `/tasks`, `/tower tasks` | — | Read-only live-roster panel for humans: one line per live roster agent (mission, role, name, short branch, state, silence since its last recorded event, that event), most silent first, capped at 20 rows, with `N live, M stale` counts and the `tower_interrupt` remedy in the footer. Costs no model turn and performs no writes (no `state.json`, activity log, or modes-store touches). Staleness is the same `spawn.staleMs` rule `tower_inspect`'s `roster` view and the merge gate use. The plugin claims `/tasks` only when the host profile defines no other `tasks` command; `/tower tasks` is the always-available alias, and which one this profile got is stated in the command description (#160). |
 | `tower_reload` | — | Dev-only: ask DSH HMR to reconcile the profile and reload the Host plugin from disk. Registered while the `tower-hmr` component row is on (the row ships off); scheduled after the result (default 50 ms); fails with `reload-unavailable` without HMR. Registered in `host/tool-profiles.js` as the one repository-optional tool, so it works without a repository to fix a broken profile; the no-repository escape hatch remains under #274, and since 3.0.0 the tool takes no repository argument — a supplied `repoRoot` is refused as an undeclared key with the 3.0.0 migration message (#277). |
 | `tower_recover` | `action` (`status`/`clear-stale-lock`/`clear-workspace-lock`), `confirm?`, `force?` | Recovery diagnostics plus an explicit stale-lock repair for the state writer lock, the short-lived state-commit mutex (`state.commit.lock`) and the repository workspace lock (`<git-common-dir>/dsh-tower/tower.lock`). Use `status` when a mutation reports `state-locked`/`state-commit-busy`, or when `tower_inspect`'s doctor reports a leftover `commit-lock`; it reports `stateLock` and `commitLock` with the owner's `{pid, startedAt, ageMs, heartbeatAgeMs, stale}`, or `{unreadable:true, path, error}` when the file exists but does not parse (a torn write — an unreadable record is a wedge, not "no lock"). `clear-stale-lock` requires `confirm:"CLEAR_STALE_LOCK"` and only moves a record whose PID is provably dead to a unique numeric `.recovered-<timestamp><tick>` backup (never colliding even when two recoveries land in one millisecond; named in the output: `backup` for the state lock, `commitBackup` for the commit mutex). `force:true` additionally clears a live-but-silent PID (a recycled PID or a stopped process) and an unreadable record; without `force` an unreadable record is refused with `state-commit-lock-unreadable`/`state-lock-unreadable` and an executable `nextAction`. A moved record is always renamed, never unlinked. `status` also reports `workspaceLock` for the repository workspace lock: `{path, bytes, mtime, held, self, stale, corrupt, unreadable, torn, aged, reclaimable, pid, sessionId}`. A torn record (empty, whitespace only, or not a lock object) is auto-reclaimed by the next acquisition only once its mtime is older than the 30s torn grace window; a fresh torn file and every parseable record keep their existing behavior. `clear-workspace-lock` requires `confirm:"CLEAR_WORKSPACE_LOCK"` and moves that record to `tower.lock.recovered-<ts>` under the same rules: without `force` only a torn record past the grace window or a record whose PID is provably dead is moved; a live holder, an unprovable PID, a fresh torn file and an unreadable file are refused with the path, byte size, mtime and an executable `nextAction`. `tower_recover` runs before the workspace-lock gate (so it stays callable while every other repository tool reports `workspace-busy`, whose message now names the lock path, size and mtime), but recovery remains ownership-bound. Recovery never resets state or worktrees, and clearing the commit mutex does not replace the writer fence: every commit still verifies the state-lock token and the exact `state.json` bytes and classifies the landed revision, so a writer that lost the race fails closed. |
-| `tower_wait` | `missionId?` (alias `id`) or `agent?` (exactly one), `until?` (`settled` default / `completed` / `inactive` / `any-change` / `verdict`), `timeoutMs?` (1000–600000, default 30000) | One bounded blocking wait over exactly one mission or roster agent (#201). Polls `state.json` once per round, never holds the state lock across the wait, never writes state or activity, and yields between rounds. Returns exactly one conclusion: `{status:"reached", waitedMs, target, detail}` when the condition holds; `{status:"died", waitedMs, target, detail}` for `until:"verdict"` when the reviewer ends without submitting a round, with the named reviewer, cause, reason and last activity (see [Waiting for a review verdict](#waiting-for-a-review-verdict)); `{status:"timeout", waitedMs, target, last}` with the last bounded observation when it does not (no full tables); or `{status:"unknown", waitedMs, target, reason}` when the target is absent (answered at once) or the state was never readable — transient reads are retried inside the wait, an immediate terminal `not-initialized`/`ENOENT` answer carries `attempts:1`, an expired deadline carries the retry count, and both carry `lastReason` — an absent target is never a timeout. `until:"verdict"` waits on a `missionId` target only; an `agent` target is refused with `invalid-argument`. Tower-only; see [Waiting on one target](#waiting-on-one-target). |
 | `tower_test` | `missionId` (alias `id`), `async?` | Run the worktree's `package.json` `tower.testDiscovery` and record a receipt; `ok:false` on failure. The receipt carries `{id, missionId, commit}`: `commit` is the worktree `HEAD` at run time, read through the git adapter, so a moved tip no longer counts the receipt as passing (#310). A run that exits `0` without executing a test is `inconclusive` (`ok:false`, `inconclusive:true`, `reason`), never a pass (#279). A run whose output carries no runner summary is never a pass either (#320): `tower_verify` records `inconclusive`, and `tower_test` records `malformed-output` or #279's `inconclusive`. Use `tower_complete` for automatic admission checks. One discovery run is bounded cumulatively by `tests.timeoutMs`. |
 | `tower_batch` | `action` (`create`/`status`/`close`/`abandon`), `missionIds?`, `exclusions?`, `requiredChecks?`, `receiptPaths?`, `batchId?`, `checks?`, `treeTip?`, `receiptHashes?`, `reason?` | Finite evidence batch. Create freezes members/checks/receipts; close verifies every required check and receipt hash; merged members are eligible; abandon retires a stale open batch without deleting missions. Membership is immutable. |
 | `tower_resource` | `action` (`acquire`/`release`/`status`), `name?`, `holder?`, `token?`, `ttlMs?`, `force?` | Advisory per-repository lease in `<common>/dsh-tower/leases.json`. No OS CPU/memory hard cap. A live lease is released only by its holder token; an **expired** lease is recovered by an explicit `force: true` release (never taken over automatically). |
@@ -738,61 +733,45 @@ An inconclusive run is not a failed run — nothing proved the code wrong. It is
 also not evidence — nothing proved the suite green. Re-run with a selection
 that executes tests, or with a runner that prints its summary.
 
-### What an acknowledgement means (#253)
+### Inbox reads, acknowledgement and counts (ADR 0025, #253, #333)
 
-`tower_inbox` acknowledges the direct messages it returns. The acknowledgement is a
-durable timestamp per reader, `ackAt: {<reader>: <ms>}`, written by the read that
-returned the message under the same single state lock and in the same revision
-as the rest of the page — not re-derived from `readBy`/`readAt` at display time.
-A broadcast has no single addressee to answer: it is recorded per reader in
-`readBy`/`readAt`, its `ackAt` stays null, and no acknowledgement is invented.
-`readBy` and `readAt` keep their old meaning; a message read before `ackAt`
-existed is backfilled from its `readAt` on its next read, so one read of a
-backlog settles every entry once.
+`tower_inbox` (the future `inbox.list` facade method) is a **pure read** since 3.0.0: it takes
+no state lock, writes nothing, and never marks mail read. Every returned row reports its own
+truthful state: `acknowledged`, `ackable` (direct mail this reader may answer), `ackAt` (the
+durable direct acknowledgement timestamp or null), `readAt`, and `broadcast` for mail addressed
+to `all`. `unreadRemaining` counts visible unacknowledged rows for the reader.
 
-The reply also reports the queue's shape without reading any body:
+Acknowledgement is explicit: `tower_inbox({ ack: true })` acknowledges the returned unread page
+in one locked state write, and the `inbox.ack` service (`ackInbox`, accepting `ids` or a bounded
+page, ready for the M323 facade) records `ackAt: {<reader>: <ms>}` plus `readBy`/`readAt` for
+each direct message. A broadcast is recorded per reader in `readBy`/`readAt` only: its `ackAt`
+stays null and it is never answered as a direct message. Legacy rows read before `ackAt` existed
+display their historical `readAt` as the acknowledgement and are backfilled once by explicit
+acknowledgement. Unacknowledged direct messages (and unread broadcasts) still block `tower_complete`.
+
+The reply also reports the queue shape without reading any body:
 
 ```json
-{"reader":"tower","counts":{"pending":3,"deadLetter":1,"total":49}}
+{"reader":"tower","counts":{"pending":3,"deadLetter":1,"total":49,"ackable":2,"acknowledged":1}}
 ```
 
-- `pending` counts messages that still need a decision: direct messages whose
-  intended target has not acknowledged them yet, excluding dead letters (they
-  can never be answered) and settled legacy ordinary child endings (#333). A
-  broadcast has no addressee, so it is never counted. A child that finishes
-  normally — cause `report` with its roster row healthy and terminal
-  (`inactive`) — is recorded in the attempt ledger and writes no inbox message
-  at all. A stored message that carries the structured attempt fields (`kind`
-  and/or `cause`) is therefore always an abnormal ending and stays pending until
-  acknowledged, even when its cause is `report` and its row is `inactive` or is
-  later retired by a replacement. Only queued text-only legacy notifications —
-  no `kind` and no `cause`, addressed to `tower`, with the subject exactly
-  `<name> died: report` / `<name> ended: report` or a body line matching the old
-  template `attempt <id> for <name> on <missionId> ended: report` (optionally
-  ` (signal)` then `.`) — may be settled from the roster row: they do not
-  inflate `pending` while that row is `inactive`, or was later `retired` by a
-  replacement after the report, and they stay visible on a plain read until read
-  so history is not rewritten. Such legacy rows cannot distinguish an ordinary
-  report from an abnormal one; every other row state, and ordinary mail that
-  merely mentions `ended: report`, still counts as pending. The rule is derived
-  from the stored message and roster row; no stored state is migrated.
-- `deadLetter` counts messages whose target roster row is `retired`, `failed`,
-  `missing` or `interrupted` **and** whose mission has no live replacement row.
-  Each returned message carries `deadLetter:true` when that applies. Dead letters
-  are visible, not errors and not silently dropped: mail to an `inactive` or
-  `stale` row, or to a mission that still has a live row, stays pending.
-- `total` is every recorded message.
-
-The counts describe the whole message store, not the reader's slice. There is no
-new input key: `limit` and `include_read` keep their meaning, and an
-`include_read` read re-reports the same acknowledgements (a second read
-acknowledges nothing new and writes nothing).
-
-`tail` bounds one target at a time. With `agent` it caps that agent's activity
-summaries on the `status` and `roster` views; on `roster` without `agent` it keeps
-the newest N rows. `status` without `agent` renders the dashboard, which has no
-bounded tail, so that combination is refused with `invalid-argument` naming
-`agent` instead of being silently ignored.
+- `pending` counts direct messages that still need a decision: intended targets that have not
+  acknowledged them, excluding dead letters and settled legacy ordinary child endings (#333).
+  A broadcast has no addressee and is never counted. An ordinary `report` ending on a healthy
+  inactive row is no longer silent under ADR 0025: it emits one automatic `subagent.settled`
+  event and a durable `tower-events` notice to its parent; it is not an `agent-died` notification.
+  Only queued text-only legacy notifications — no `kind`/`cause`, addressed to `tower`, with the
+  exact legacy subject/body template — may be settled from a healthy `inactive` or later
+  replacement-retired row, and they stay listed on a plain read until explicitly acknowledged.
+  Every structured attempt notification stays pending until acknowledged.
+- `deadLetter` counts messages whose target roster row is `retired`, `failed`, `missing` or
+  `interrupted` and whose mission has no live replacement row. Dead letters are visible, not
+  errors and not dropped; mail to an `inactive` or `stale` row, or to a mission with a live row,
+  stays pending.
+- `ackable` and `acknowledged` describe the reader's direct, non-dead, non-legacy-settled mail.
+- `total` is every recorded message. Counts describe the whole store, not the reader's slice.
+- `include_read` adds acknowledged history; a second read re-reports the same acknowledgements
+  and writes nothing.
 
 ### The status paging contract
 
@@ -1337,7 +1316,7 @@ the job's own controller (a merge ignores it), and an explicit turn abort
 aborts the run signal so the existing adapters kill the running child and the
 pipelines observe cancellation at explicit boundaries. A running child is
 still killed and settles the job `cancelled` first-wins with
-`error.code:"cancelled"`, `result:null`, one `tower-jobs` notice and no wake.
+`error.code:"cancelled"`, `result:null`, one `job.settled` automatic event and `tower-jobs` notice, and one best-effort wake attempt for the captured live owner (ADR 0025).
 
 Cancellation is enforced at boundaries before new work or new durable writes,
 never by retroactively rewriting what already landed:
@@ -1432,90 +1411,56 @@ catalogued error) settles `failed` with `result:null`, the underlying code in
 crash state. Result summaries never claim `ok:true` unless the underlying
 work actually passed, and every result/error stays bounded at 8 KiB.
 
-**Owner wake (#262, ADR 0013).** After that terminal transaction commits the row
-and its durable `tower-jobs` notice *and* the Tower state lock has been released,
-the one background runner that performed a first-wins settlement makes one
-best-effort wake handoff for an actual terminal `completed` or `failed` outcome
-only. It never wakes for `cancelled` (including a turn-interrupt cancellation
-before a boundary), `unknown`, crash/reload reconciliation, a duplicate or late
-settlement (`settled:false`), teardown, or a runtime already disposed while the
-settlement was in flight. A settled `completed` caused by a turn abort that
-arrived only after the final completion/receipt write landed is still the real
-`completed` outcome and wakes normally. A notice-store failure (`noticeId:null`)
-skips the wake because there is no durable notice to name; no synthetic notice
-id is invented.
+**Automatic events, durable notice and one owner wake (ADR 0025, extending #262/#357).**
 
-- **Only the captured submitting owner.** Acceptance records
-  `agentId = String(exec.agent.id)` (the Host Agent/Session id) and the roster
-  address `agentName` (`tower` for the root, the worker/reviewer roster name for
-  a child). Settlement resolves that same id again; there is no broadcast, no
-  cross-agent nudge, no substitution of the root for a missing child and no
-  forged sender. The wake text's source kind is `tower-jobs`, not `tower_send`.
-- **Exact Host seam (installed Host 0.3.0-rc.3, M296).** ADR 0013's earlier
-  `subagents.sendMessage` sketch is superseded: it needs another live tree-member
-  sender and refuses to wake `tower`. The composed Host service is
-  `ctx.get('agents')` (`AgentRegistry.get(ownerId)`), the same seam shipped
-  `dsh-tool-jobs` uses. Tower does not add `agents` to its plugin `inject` list;
-  absence must degrade composition rather than be fatal. `host/job-wake.js`
-  looks it up lazily at settlement with optional `ctx.get('agents')?.get(ownerId)`.
-  If the context/service/registry/owner is absent or the owner is no longer
-  live, the result is `{attempted:false, delivery:"skipped", reason}` and the
-  durable inbox notice is the only delivery. For a child worker/reviewer, a
-  naturally settled subagent is disposed while idle and removed from the
-  registry; only a still-live child is woken, otherwise it gets no wake and no
-  root proxy. The root `tower` session stays registered while idle, which is the
-  intended flagship target.
-- **Synchronous idle/busy branch.** When `owner` is live:
-  `owner.status === "idle"` calls `owner.followup(message)` and returns
-  `{attempted:true, delivery:"followup"}`: the Host starts/queues a new turn for
-  the woken owner (its `maintenance` phase reports `idle`, so the wake latches
-  until maintenance finishes). Any other status calls `owner.inject(message)`
-  and returns `{attempted:true, delivery:"inject"}`: a next-step message in the
-  current turn with no new turn. The status read and call are one synchronous
-  section; settlement never awaits `whenIdle()`, a model response or a timer,
-  and has no retry queue or retry counter. The wake call is made outside every
-  Tower state lock so a woken owner can immediately re-enter Tower tools and the
-  state lock. A throw while reading status or invoking `followup`/`inject` is
-  caught as `{attempted:true, delivery:"skipped", reason:"wake-threw"}` and
-  logged in the runtime's in-memory bounded diagnostics; it never rejects into
-  the background task.
-- **Message shape.** The pure builder in `host/job-wake.js` imports no Host
-  package and returns a fresh plain, deeply frozen UserMessage:
-  `{id: randomUUID(), role:"user", content:[{type:"text", text}], source:{kind:"tower-jobs", form:"notice", summary}}`.
-  Every attempted wake gets a unique id. The text names only the job id, kind,
-  `completed`/`failed` status, mission id and inbox notice id
-  (`Tower job notice: job-1 (merge) settled completed for mission M1; inbox notice msg-1.`);
-  it carries no instructions, prompt, result summary or error body. The
-  `notice` summary names the same job/status/kind/mission/notice facts and is
-  capped at 120 characters. A message can only be built for `completed` or
-  `failed`.
-- **`notifiedAt` is the attempt marker, not a success claim.** The terminal
-  transaction leaves it `null`. Only when `wakeJobOwner` actually invoked
-  `followup` or `inject` (`attempted:true`, including a throw from that call)
-  does the runtime make one short best-effort second state-lock transaction,
-  `markJobNotified`, setting `notifiedAt` to the attempt timestamp on that same
-  `completed`/`failed` row in the same plugin boot. It changes only
-  `notifiedAt` (plus the ordinary `revision`/`updatedAt`): status, result,
-  error, `noticeId`, messages and `jobSeq` are untouched, so no second notice
-  is appended and first timestamp wins. A skipped lookup
-  (`agents-unavailable`, `owner-not-live`, lookup throw) is not a delivery
-  attempt and leaves `notifiedAt:null`; cancelled, unknown, reconciled and
-  teardown rows always leave it `null`. `notifiedAt` proves only that Tower made
-  the attempt, not that a new turn started, the message was admitted or a model
-  answered. If the marker write itself fails, the runtime logs a bounded
-  diagnostic and does not retry the wake or the write; the terminal row and
-  durable notice remain authoritative and the error is never a job failure.
-- **Limits.** Only an owner still live in `ctx.get('agents')` can be woken.
-  There is no cold-session resume, no `session_send_message`, no
-  `whenIdle()` await and no root proxy for an absent child; after a DSH quit,
-  HMR reload, closed session or natural child disposal the durable inbox notice
-  waits for the next turn. A runtime disposed while its final settlement write
-  is in flight suppresses the stale wake: the already-committed terminal row
-  and notice still stand with `notifiedAt:null`, while a settlement suppressed
-  before commit stays `running` for the next instance to reconcile `unknown`.
-  No config key, injected Host dependency, event name, root field or job read
-  surface is added; the wake is one fixed behavior for `completed`/`failed`.
-- **Live verification status (2.13.0).** The installed Host sources were surveyed statically (M296), and this wiring is covered by fake-Host unit tests plus real async-tool integration tests in `tests/job-wake.test.mjs` and `tests/job-wake-integration.test.mjs`. The release lead's recorded installed-Host live-wake probe on the real Desktop DSH `0.3.0-rc.3` for candidate `e2f6824` passed go/no-go as **GO for the observed idle-root, completed-merge path**: the root submitted `tower_merge({missionId:"M299", async:true})` and received accepted `job-1` (`running`, no `ok`); root turn 376 ended at `2026-12-18T02:51:32.964Z`; the job settled `completed` at `02:52:13.485Z` and merged M299 at `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b` with durable `tower-jobs` notice `msg-206`; the best-effort wake recorded `notifiedAt`; and the root auto-started turn 377 at `02:52:13.591Z` with `user/message` at `02:52:13.727Z`, source `{kind:"tower-jobs", form:"notice", summary:"job job-1 completed (merge) for mission M299; notice msg-206"}`, with no human input. That live observation covers only the idle root's `followup` for a completed merge job. The busy-owner `inject` path, a failed-job wake, live `cancelled`/`unknown` or reconciliation paths, live HMR/disposal and the notice-only restart/cold path were not exercised live; they rest on fake-Host unit tests, real-tool integration tests or reason-verified static coverage. The [operations runbook](../operations/runbook.md) records the protocol and its recorded result.
+Every terminal job settlement — `completed`, `failed`, `cancelled` and `unknown` — is one
+`job.settled` row in `state.events` paired with the existing single `tower-jobs` inbox notice
+and `job.noticeId`, committed in the same first-wins state transaction. Automatic events form a
+finite catalog of six sources and ten typed names (job settlement, subagent settlement, review
+verdict, mission key transitions `completed`/`merged`/`blocked`/`abandoned`, agent inactive/died,
+human answers); the generated [events reference](events.md#automatic-events-adr-0025-357) is the
+authoritative table. Recipients are derived from relationships (job → submitting owner, subagent →
+parent, verdict → tower, mission/agent state → relevant tower/worker, human answer → questioner);
+callers never choose a recipient and ordinary edits/notes/tasks/scope/pause/planned→active emit nothing.
+
+Only after the state write commits and the lock is released does the runtime make at most one
+best-effort wake attempt through the optional `ctx.get('agents')?.get(ownerId)` seam (checked
+lazily; the plugin does not inject `agents`, so a missing service degrades to notice-only):
+
+- **Idle live owner → `followup`.** `owner.status === "idle"` calls `owner.followup(message)` and
+  returns `{attempted:true, delivery:"followup"}`: the Host starts or queues a new turn for the owner.
+- **Busy live owner → `steer`.** Any other status calls `owner.steer(message)` and returns
+  `{attempted:true, delivery:"steer"}`: the notice enters the current turn without opening a second
+  concurrent turn. There is no `inject` path. The status read and call are one synchronous section;
+  no `whenIdle()` await, timer, retry queue or retry counter exists.
+- **Absent, cold, unknown owner or missing service → durable notice only.** The result is
+  `{attempted:false, delivery:"skipped", reason}`; nothing is written and there is no automatic
+  cold-session resume or root proxy. A skipped lookup is never retried automatically.
+- **Containment.** A throw reading status or invoking `followup`/`steer` is contained as
+  `{attempted:true, delivery:"skipped", reason:"wake-threw"}`, recorded once, and never rejects into
+  the job task or rolls back the terminal row, event or notice. A wake is never invoked twice for
+  the same event even by a stale/concurrent drain.
+- **Message shape.** Job settlements use the pure frozen `tower-jobs` UserMessage from
+  `host/job-wake.js`: `{id, role:"user", content:[{type:"text", text}], source:{kind:"tower-jobs",
+  form:"notice", summary}}`; the text names only job id, kind, status, mission and notice id and
+  the summary is capped at 120 characters. Non-job events use the same shape with
+  `source.kind:"tower-events"` and name only the event type, mission and notice id. Neither carries
+  result bodies, error text or instructions.
+- **Recorded outcome.** After the handoff returns, one short best-effort state-lock transaction
+  (`markAutomaticEventWake`) records `event.wake = {attempted, delivery, at, reason?}` on the event
+  row and, when an actual attempt happened (`attempted:true`, including a thrown call), sets the
+  paired job row's `notifiedAt` to the attempt timestamp. A skipped lookup leaves `event.wake:null`
+  and `notifiedAt:null` and writes no marker. First outcome wins; the marker never appends a second
+  notice. `notifiedAt` proves only that Tower made the attempt, not that a turn started or a model
+  answered. A marker-write failure is logged in bounded runtime diagnostics and never retries the
+  wake or rolls back state.
+- **Limits and verification.** Only an owner still live in `ctx.get('agents')` can be woken; after
+  DSH quit, HMR reload, a closed session or child disposal the durable inbox notice waits for the
+  next turn. A runtime disposed before settlement suppresses the wake and leaves the committed row
+  and notice authoritative. Fake-Host unit and real async-tool tests cover idle `followup`, busy
+  `steer`, absent/cold notice-only, throw containment, crash reconciliation and disposal in
+  `tests/job-wake.test.mjs`, `tests/job-wake-integration.test.mjs` and `tests/automatic-events.test.mjs`;
+  the 2.13.0 installed-Host live probe is recorded in [ADR 0013](../adr/0013-durable-jobs-and-wakeups.md).
 
 **Crash reconciliation.** A `running` row is trusted only when its `host.pid`
 is alive and its `host.boot` equals the current plugin instance's boot id. The
@@ -1530,7 +1475,7 @@ recording) and every read-only call never reconcile and leave state bytes,
 revision, messages, job rows, notices and locks untouched even when stale
 `running` rows exist. Denied calls leave activity untouched. Pure reads never
 reconcile and write no reconciliation or `type:"job"` activity; ordinary pure
-reads (`tower_inspect` non-preflight views, `tower_wait`, list/status modes,
+reads (`tower_inspect` non-preflight views, `tower_inbox` pure reads, list/status modes,
 import status) leave activity untouched. The one documented exception is
 `tower_inspect` view `preflight`: a complete evaluation still appends its single
 `gate.aggregate` activity row (none on partial), and never state, board or
@@ -1538,13 +1483,13 @@ locks. An already-cancelled call's existing #285 cancellation recorder may
 still append its one sanctioned `type:"cancelled"` activity row, but no
 reconciliation or `type:"job"` activity comes from it.
 Pure reads are `tower_inspect` (all views; only a complete `preflight` appends
-its documented `gate.aggregate` activity row), `tower_wait`, and the read-only
+its documented `gate.aggregate` activity row), and the read-only
 modes of mixed tools: `tower_finding` default/`list`, `tower_batch`
 `status`, `tower_resource` `status`, `tower_recover` `status`, `tower_import`
 `op:"map"` `action:"status"`, plus the preview/inspection modes `tower_plan`
 `dry_run:true`, `tower_teardown` `dry_run:true`, and `tower_rebase`
 `externalTip:true` (those three also do not refresh the derived board).
-`tower_inbox` writes read receipts, so it is mutating; every tool without an
+`tower_inbox` is a pure read (`ack:true` is the explicit mutating acknowledgement path); every tool without an
 explicit `readOnly` classification defaults to mutating so a new tool
 reconciles. `tower_recover` is the one mutating tool that opts out: its
 `clear-stale-lock` and `clear-workspace-lock` actions repair lock records
@@ -1556,8 +1501,7 @@ The first authorized mutation in a plugin instance rewrites untrusted running
 rows of that repository to `unknown` once, under the state lock, using a
 non-memoized Tower (`stateMemo:false`, fresh parse; a memoized read snapshot is
 never passed in or replaced by a fresh instance). That writes the terminal
-rows, appends one `tower-jobs` notice per row with no wake attempt and
-`notifiedAt:null`, and caches the no-op for later mutations of this boot. A new DSH process or an in-process HMR
+rows, appends one `job.settled` event and `tower-jobs` notice per row, then makes one best-effort wake attempt per reconciled event to the captured live owner (absent/cold is notice-only) before caching the no-op for later mutations of this boot. A new DSH process or an in-process HMR
 reload (same pid, different boot) reconciles at its first authorized mutation
 the same way; until then reads truthfully show the raw persisted `running`
 rows. Concurrent authorized mutations serialize on the lock; a second reconcile
@@ -1567,9 +1511,7 @@ read-cache snapshot, a following `tower_inspect` sees only persisted state.
 Live pid plus the current boot is left `running`. This is record-only
 durability: nothing resumes after DSH quit; a new call re-runs the work.
 Accepted and settled transitions also append free-form `type:"job"` activity
-lines (the row is the source of truth). There is no job read surface in this
-increment: `tower_inspect` and `tower_wait` contracts are unchanged and
-operators read the ledger in state or the notice in the inbox.
+lines (the row is the source of truth). The bounded `job.list`/`job.get` and `event.list` services and their ACL descriptors are ready for the M323 `tower_script` facade; until then `tower_inspect` and the durable inbox notice are the model-facing reads.
 
 ## Liveness: live, quiet, gone, unknown
 
@@ -1630,122 +1572,51 @@ mission movement, while its `stopped-attempts` row reports ordinary endings
 (report, cancelled, interrupted) that ended without completing the mission and
 without a replacement.
 
-## Waiting on one target
+## Automatic events replace waiting faces (ADR 0025)
 
-`tower_wait` is the second half of the bounded read story (#201). Instead of
-polling `tower_inspect` in a loop, a caller names one mission or one roster agent
-and gets exactly one conclusion back:
+The 2.x bounded polling wait tool was **removed in 3.0.0** together with its input/output schemas, role exposure,
+authorization row, deadline rule, native card and cancellation attribution. `tower_inbox` no
+longer accepts a min-wait option, and `tower_spawn` no longer accepts `wait`/`waitMs`; lingering wait
+options are refused as `invalid-argument` and no sleep, poll, watch, subscription or generic
+any-change primitive exists at the tool or contract layer. There is no `watches` or `watchSeq`
+state: the state validator refuses either field.
 
-```json
-{"tool":"tower_wait","arguments":{"missionId":"M7","until":"settled","timeoutMs":120000}}
-{"tool":"tower_wait","arguments":{"agent":"worker-m7","until":"any-change"}}
-```
+Callers instead release their turn after submitting long work. The finite automatic event catalog
+then delivers one durable inbox notice and at most one best-effort wake when state changes:
 
-| Result | When | Payload |
-|---|---|---|
-| `reached` | The condition held at a poll: the mission reached `completed`/`merged` (`completed`), its status is `completed`/`merged`/`blocked`/`paused`/`abandoned` (`settled`) or every row of it is settled with no rows counting as inactive (`inactive`); the agent row state is settled (or the row is gone); or the observed projection changed (`any-change` — the mission summary, the agent summary, or a roster row of the target's mission; not task lists, notes, blockers or test runs). | `status`, `waitedMs`, `target`, `detail` (the `until` value and the mission/agent summary). |
-| `timeout` | The condition did not hold before the timeout elapsed. | `status`, `waitedMs`, `target`, `last` — the last bounded observation (revision, the target row, and at most five roster rows; never full mission/roster tables). |
-| `unknown` | The target does not exist, or the state never became readable before the timeout elapsed. | An absent target answers at once with `status`, `waitedMs`, `target` and `reason`; an unreadable state also carries `attempts` (the number of failed reads) and `lastReason` (the last failure) — including the immediate terminal `not-initialized`/`ENOENT` answer, whose `attempts` is 1 and whose `lastReason` is the same `reason`. Do not retry the same target blindly; re-read the roster or mission list. |
+- **Job settlement** → the submitting owner, in every terminal status (`completed`, `failed`,
+  `cancelled`, `unknown`). `job.settled` is recorded with the same first-wins terminal row and
+  `tower-jobs` notice; a job that settles after its original turn ended still notifies and wakes
+  the live owner.
+- **Subagent settlement** → the parent recorded on the roster row (`subagent.settled`).
+- **Review verdict** → the tower (`review.verdict`), so a reviewer round never requires a polling
+  caller.
+- **Mission key transitions** → only `mission.completed`, `mission.merged`, `mission.blocked` and
+  `mission.abandoned`, routed to the relevant tower or mission owner. Notes, tasks, scope edits,
+  pause, planned→active and other transitions emit nothing.
+- **Agent inactive/died** → the parent or tower (`agent.inactive`, `agent.died`).
+- **Human answers** → only the questioner captured with the question (`human.answer`); the caller
+  cannot choose another recipient.
 
-A failed `state.json` read is not a conclusion by itself (#315). On a loaded
-machine a poll can lose the race against a writer renaming the file, so the wait
-retries a failed read inside its own budget — first after 250 ms, then doubling
-up to a 2 s cap and never past the deadline. Only a deadline that expires while
-the state is still unreadable answers `unknown` (with `attempts` and
-`lastReason` naming the failure); a read that succeeds after one or more
-failures continues the wait normally, and `reached`/`timeout` receipts are
-unchanged. The one exception is the wait's first read reporting a tower that was
-never initialized: that answer is terminal and immediate, because there is no
-catalog to observe and waiting cannot create one.
+Each event is one row in the optional additive `state.events` ledger paired with exactly one
+durable notice (`noticeId`) in the same state write; the schema stays v5 and old states load
+unchanged. Duplicate or late emission with the same source-identity key is a no-op. See the
+generated [events reference](events.md#automatic-events-adr-0025-357) for the catalog table, wake
+outcome shape and delivery rules, and [install, upgrade and migration](../guide/install-upgrade-migration.md)
+for the migration from waits.
 
-`until:"settled"` is the default. For an agent target it means that roster row's
-state is one of `inactive`, `retired`, `failed`, `interrupted` or `missing` —
-independent of the bound mission, and a row that disappears mid-wait counts as
-`missing` for `settled`, `inactive` and `any-change`; `stale`, `reserved` and `active` are not settled, because staleness
-is an observation-health fact and not a lifecycle fact (#210/#211). For a
-mission target, settled means the mission status is `completed`, `merged`,
-`blocked`, `paused` or `abandoned`. `until:"inactive"` means every roster row of
-that mission is settled, so a mission with no rows is inactive at once.
-`until:"completed"` means the bound mission is `completed` or `merged`,
-including when the target is an agent.
-
-`until:"any-change"` compares one bounded projection of the target on each poll:
-the mission summary (`id`, `status`, `kind`, `owner`, `title`), the agent summary
-(`name`, `agentId`, `role`, `missionId`, `state`) and, for a mission target, every
-roster row of that mission. Task lists, notes, blockers and test-run receipts are
-not part of it, so a change that only touches those does not wake the wait; read
-`status` with `missionId` for them.
-
-### Waiting for a review verdict
-
-`until:"verdict"` (#300) is a mission-target mode; an `agent` target with it
-is refused with `invalid-argument`. A reviewer is spawned after its mission is
-already `completed`, so the default `settled` wait returns before any verdict
-exists. The verdict wait instead waits for a review round of that mission — or
-for its reviewer to end without one:
-
-```json
-{"tool":"tower_wait","arguments":{"missionId":"M7","until":"verdict","timeoutMs":120000}}
-```
-
-Each poll reads the mission's review rows, its reviewer roster rows and the
-attempt ledger, all through the same single read-only `state.json` load. The
-**waited-for reviewer** is the mission's newest reviewer activation: the latest
-reviewer roster row for the mission, ordered by its activation start (the newest
-of `spawnedAt`, `wokeAt` and `reservedAt`; a wake starts a new activation).
-
-A review round belongs to that activation — and can satisfy `until:"verdict"` —
-only when it is attributable to it (#300/R340):
-
-- it is for this mission, and its `reviewer` is the waited-for roster row's own
-  `name`; a late round from another reviewer is not this activation's verdict;
-- it is not a tower break-glass round (`reviewerRole:"tower"`, reviewer
-  `"tower"`). A tower break-glass review is an operator verdict on the mission,
-  never a verdict from the watched reviewer activation, so it does **not**
-  satisfy `until:"verdict"`: the wait keeps waiting and then times out while the
-  reviewer is live, or returns `died` if the reviewer ends without its own round;
-- its `at` is at or after the activation start — a round recorded before the
-  activation is history; and
-- when the waited-for roster row records a non-empty `reviewCommit` (the tip a
-  spawned reviewer was bound to), its `reviewedCommit` equals that recorded
-  commit. A verdict by the right reviewer on a stale or different tip is
-  history, not the awaited verdict. A legacy roster row without `reviewCommit`
-  falls back to reviewer identity plus activation time.
-
-When several rounds are attributable to the activation, the newest recorded one
-wins. A non-matching round never turns a later reviewer death into `reached`:
-if the watched reviewer ends without an attributable round of its own, the wait
-returns `died`.
-
-| Result | When | Payload |
-|---|---|---|
-| `reached` | A review round attributable to the waited-for activation (own reviewer name, at/after activation start, on its recorded `reviewCommit` when set, and never a tower break-glass round) landed: either it was already recorded when the wait started (the first poll returns it at once, even though the mission is `completed`) or it appeared during the wait. When several rounds belong to the activation, the newest recorded round wins. | `status`, `waitedMs`, `target`, `detail`: `until:"verdict"`, the mission summary (`id`, `status`, `kind`, `owner`, `title`), and `verdict` — `id`, `seq`, `round`, `status`, `mergeVerdict`, `reviewer`, `reviewerRole`, `reviewedCommit`, `at`. The verdict is bounded: findings, notes, checks and decision prose stay on the stored review. |
-| `died` | The waited-for reviewer ended without submitting a round for its activation. Evidence is the attempt ledger record ending (an `ended` attempt for this reviewer whose ending is at or after the activation start) and/or a terminal roster row (`inactive`, `retired`, `failed`, `interrupted` or `missing`, including a reviewer row that vanishes mid-wait). `stale` is an unconfirmed absence, not an ending, so it keeps waiting. An attempt ending recorded before the current activation (an old turn of a woken reviewer) is ignored. | `status`, `waitedMs`, `target`, `detail`: `until:"verdict"`, the mission summary, `reviewer` (`name`, `agentId`, `role`, `missionId`, `state`, plus the row's timestamps, bounded `outcome` and persisted `stalled` flag when present), `cause` (the attempt's terminal cause when the ledger recorded it, otherwise the roster state), `reason` (one bounded sentence naming the reviewer and why it ended), and `lastActivity` — `{at, event, source}`, where `event` is the attempt's last recorded event, the roster outcome or the roster state. `attempt` carries the bounded attempt ledger record (`attemptId`, `state`, `cause`, `code`, `signal`, `startedAt`, `endedAt`, `lastEvent`, `message`, `resumable`) when the ledger recorded the ending. `died` is neither success nor a timeout. |
-| `timeout` | The budget expired while the reviewer was still running or before any reviewer was spawned; no round belongs to the current activation. | The usual bounded `last` observation (revision, mission summary, at most five roster rows) plus `last.reviewer` — the waited-for reviewer row with its identity, state, timings and bounded outcome — and `last.attempt` when a started or ended attempt is known. |
-
-`died` and `reached` carry `detail` and no `last`; a `timeout` carries
-`last` and no `detail`. A wait still never writes state or activity while it runs, holds no
-lock between polls, and cancels at the next poll boundary; a cancelled wait leaves only the
-wrapper's one `cancelled` activity row described under
-[Cancellation and declared budgets](#cancellation-and-declared-budgets-245-246). It does not poll
-`state.reviews` as a separate service: the verdict is part of the same bounded
-wait result, and a reviewer that ends without submitting is reported as
-`died` rather than silent success or a bare timeout.
-
-Guarantees:
-
-- **Bounded.** `timeoutMs` is an integer between 1000 and 600000 (default
-  30000). A wait never blocks forever; out-of-range and ambiguous targets
-  (`missionId` and `agent` together) are refused with `invalid-argument` naming
-  the boundary, and `until:"verdict"` on an `agent` target is refused the same
-  way.
-- **Read-only.** A wait re-reads `state.json` once per round, takes no state
-  lock, writes no state or activity, and yields to the event loop between
-  rounds (a 500 ms poll interval; a failed read backs off 250 ms, doubling to a
-  2 s cap, never past the deadline), so it cannot starve a concurrent writer.
-- **Tower-only.** The tool is exposed in the tower profile and `host:active`;
-  the worker, reviewer and survey presets do not mount it. A worker reports
-  progress through `tower_complete`, and a role preset must stay non-blocking.
+**Observation APIs ready for the facade (M323).** `job.list` returns bounded newest-first job
+summaries with optional `status`, `kind` and `missionId` filters and `limit`/`offset` pagination
+(default 20, maximum 100) plus `total`, `count` and `nextOffset`; it never copies `result.data` or
+`error.details`. `job.get` returns the complete bounded record including `result`, `error` and
+`attempts`. Both are restricted to the tower or the submitting job owner. `event.list` is a
+bounded ascending cursor page (`after`, `limit` default 20/max 100, optional `type`/`missionId`);
+the tower sees every retained event and other roles only rows addressed to them. The app services
+`listJobs`, `getJob`, `listEvents`, `ackInbox` and `recordHumanAnswer` and the pure ACL descriptors
+in `domain/facade-contract.js` are implemented and tested in this layer; the existing tools keep
+their current sync/async defaults until `tower_script` exposes them in M323 (the four job-backed
+methods default detached there with accepted handle `{ok:true, detached:true, fields:{jobId}}`;
+`async:false` stays synchronous and the four human gates remain synchronous).
 
 ## Mission scopes
 
@@ -1971,16 +1842,7 @@ and outcome) to `requestedBy` in the same transaction. `tower_review` accepts th
 row still lands in that same revision, and `tower_inspect` counts it in the same
 `pendingWidenRequests` queue for `resolveWiden` to approve in one call.
 
-### Bounded inbox wait (#251)
 
-`tower_inbox` accepts optional `minWaitMs` (integer 0–60000, default 0). When it is positive
-and the caller has no unread mail, the call waits without holding the state lock (read-only
-polls about every 25ms) until new mail for that reader arrives or the timeout elapses. It then
-returns the ordinary inbox payload plus `waitedMs` and `timedOut` (false when mail arrived or
-no wait was requested). Only returned messages are acknowledged as before; a timeout writes
-nothing and reports its bounded wait honestly. A resolveWiden outcome message wakes a worker
-waiting in the same turn. Values outside 0–60000 or non-integers are refused with
-`invalid-argument`.
 ## Blocking finding, review note, filed finding
 
 A reviewer has three places to put an observation, and picking the wrong one is what
@@ -2154,7 +2016,7 @@ the wrapper raises a `TypeError` naming #271 rather than replacing it.
 The Host can abort a started call by aborting the `exec.signal` it passed to the tool. Tower
 honours that signal in every blocking phase that can outlive a turn: the spawn queue wait, the
 catalog read (`tower_interrupt` and spawn pre-flight), every state-lock and git-mutex wait, test
-discovery and `tower_verify` child processes, the `tower_wait` poll loop, and a running git
+discovery and `tower_verify` child processes, and a running git
 child (the `tower_merge` merge command and its `pre-merge` hook, whose process tree is killed).
 The tool wrapper installs the call's signal as ambient context for the duration of the handler,
 so a lock wait is cancellable even in a handler that does not thread the signal by hand —
@@ -2179,12 +2041,12 @@ one write and no state lock; it never changes mission status, receipts, roster o
 the phase that actually consumed the budget — `entry` before authorization, `queue`, every spawn
 pre-flight phase (`open`, `resolve`, `observe`, `roster`, `ownership`, `services`, `provision`,
 `discovery`, `reserve`, `activate`, `record`), the merge's `state-lock`/`merge`/`git` phases, and
-each tool's own blocking phase (`wait`, `verify`, `deliver`, `discovery`, `catalog`, `state-lock`,
+each tool's own blocking phase (`verify`, `deliver`, `discovery`, `catalog`, `state-lock`
 `git-mutex`) — falling back to `handler` only for a generic race with no phase fact. `missionId` is
 present when the arguments genuinely name a mission: explicit `missionId` or the `mission_id` alias,
 plus `id` only on tools whose input maps it to a mission (`tower_mission`, `tower_complete`,
 `tower_inspect`, `tower_merge`, `tower_rebase`, `tower_review`, `tower_spawn`, `tower_test`,
-`tower_verify`, `tower_wait`). `tower_finding`'s `id` is the finding id, so a cancelled finding call
+`tower_verify`). `tower_finding`'s `id` is the finding id, so a cancelled finding call
 is attributed only when it also supplies `missionId`/`mission_id`. The row is activity only, never
 one of the 26 process-local events; a non-cancellation error and a call that was never cancelled write
 no `cancelled` row. The tower_inspect status projection adds `cancellationsLastHour` to every mission
@@ -2239,7 +2101,6 @@ than silently surviving the host deadline.
 | `tower_spawn` | one 1800000 ms discovery run + the 600000 ms pre-flight cap | 2460000 |
 | `tower_complete` | the 1800000 ms discovery run + the receipt and completion state-lock waits (2 × 60000 ms) | 1980000 |
 | `tower_test` | the 1800000 ms discovery run + its receipt state-lock wait | 1920000 |
-| `tower_wait` | its 600000 ms cap | 660000 |
 | `tower_verify` | at most 10 checks × (600000 ms cap + 60000 ms state-lock receipt) | 6660000 |
 | `tower_init` | two git-mutex waits behind a merge holder (its act and restore sections; each is one 1800000 ms window + two 60000 ms state-lock waits + the 60000 ms margin) + its commit state-lock wait + the adopt catalog read (the live-roster ceiling: 64 parents × 20000 ms; a roster wider than the ceiling can exceed this) | 5360000 |
 | `tower_review` | two git-mutex waits behind a merge holder (checkout and record sections) + two state-lock waits | 4140000 |

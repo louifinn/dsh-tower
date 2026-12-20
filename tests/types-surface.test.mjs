@@ -131,8 +131,9 @@ test('types coverage: every root entry point and host module is in the shipped r
   // host/repo-expectations.js (cwd-only workspace identity helpers). #275 added
   // host/git-init-authorization.js (the Host userQuestions approval dialog,
   // same-turn fail-fast memory and pending-marker adoption for autoGitInit).
-  // The live host/ directory carries 61 modules at this base.
-  assert.equal(hostModules.length, 61)
+  // ADR 0025 (#357) added host/auto-event-wake.js (the automatic-event wake
+  // handoff and bounded flush), so the live host/ directory carries 62 modules.
+  assert.equal(hostModules.length, 62)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 
@@ -337,7 +338,7 @@ test('strict ratchet: both configs typecheck and the real gate passes', () => {
   assert.equal(strict.status, 0, strict.stdout || strict.stderr)
   const result = runStrict([])
   assert.equal(result.status, 0, result.stderr || result.stdout)
-  assert.match(result.stdout, /13 files pinned, noImplicitAny over domain\/contracts\/\*\*/)
+  assert.match(result.stdout, /12 files pinned, noImplicitAny over domain\/contracts\/\*\*/)
 })
 
 test('strict ratchet: the pinned list matches the explicit include list', () => {

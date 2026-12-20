@@ -564,6 +564,7 @@ export function createJobRow({ seq, kind, missionId, agentId, agentName, inputDi
     error: null,
     noticeId: null,
     notifiedAt: null,
+    attempts: [{ attempt: 1, status: RUNNING_JOB_STATUS, startedAt: now, settledAt: null, host: { pid: host.pid, boot: host.boot } }],
   }
 }
 
@@ -692,6 +693,15 @@ export function jobLedgerError(state, where = '') {
     if (job.startedAt < job.requestedAt) return `job ${id} started before it was requested${where}`
     if (!isPlainObject(job.host) || !Number.isInteger(job.host.pid) || job.host.pid <= 0 || typeof job.host.boot !== 'string' || job.host.boot.length === 0) {
       return `job ${id} has an invalid host identity${where}`
+    }
+    if (job.attempts !== undefined) {
+      if (!Array.isArray(job.attempts) || job.attempts.length === 0) return `job ${id} has invalid attempts${where}`
+      for (const attempt of job.attempts) {
+        if (!isPlainObject(attempt) || !Number.isInteger(attempt.attempt) || attempt.attempt < 1) return `job ${id} has an invalid attempt row${where}`
+        if (typeof attempt.startedAt !== 'number' || !Number.isFinite(attempt.startedAt)) return `job ${id} attempt has invalid startedAt${where}`
+        if (typeof attempt.status !== 'string' || !JOB_STATUSES.includes(attempt.status)) return `job ${id} attempt has invalid status${where}`
+        if (attempt.settledAt !== null && (typeof attempt.settledAt !== 'number' || !Number.isFinite(attempt.settledAt))) return `job ${id} attempt has invalid settledAt${where}`
+      }
     }
     const running = job.status === RUNNING_JOB_STATUS
     if (running) {

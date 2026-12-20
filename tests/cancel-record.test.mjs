@@ -778,7 +778,7 @@ test('#285 F283-1: mission attribution is tool-aware and a finding id is never a
   // Tools whose input maps id -> mission (or whose canonical mission field is id) keep attribution.
   assert.deepEqual(
     [...ID_IS_MISSION_ID_TOOLS].sort(),
-    ['tower_complete', 'tower_inspect', 'tower_merge', 'tower_mission', 'tower_rebase', 'tower_review', 'tower_spawn', 'tower_test', 'tower_verify', 'tower_wait'],
+    ['tower_complete', 'tower_inspect', 'tower_merge', 'tower_mission', 'tower_rebase', 'tower_review', 'tower_spawn', 'tower_test', 'tower_verify'],
   )
   for (const tool of ID_IS_MISSION_ID_TOOLS) {
     assert.equal(cancellationRow({ tool, args: { id: 'M3' }, error, now: 1000 }).missionId, 'M3', `${tool}: id is the mission id`)

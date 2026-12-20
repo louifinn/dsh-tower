@@ -204,6 +204,8 @@ function seedStaleJobs(tower, { worker = false } = {}) {
   state.jobSeq = 4
   state.messages = []
   state.messageSeq = 0
+  state.events = []
+  state.eventSeq = 0
   if (worker) {
     state.roster = [
       ...(state.roster ?? []),
@@ -232,9 +234,10 @@ async function assertPureReadsLeaveStateRaw(tools, fix) {
     const result = await inspect.execute({ repoRoot: fix.repo, ...extra }, TOWER_EXEC)
     assert.deepEqual(validateJsonSchema(inspect.output.schema, result), [], `inspect ${extra.view}`)
   }
-  const waited = await tools.get('tower_wait').execute({ repoRoot: fix.repo, missionId: 'M1', timeoutMs: 1000 }, TOWER_EXEC)
-  assert.equal(waited.status, 'timeout', 'tower_wait concludes by timeout without writing')
-  assert.deepEqual(validateJsonSchema(tools.get('tower_wait').output.schema, waited), [])
+  // ADR 0025: tower_inbox is a pure read; it must not acknowledge, lock or reconcile stale jobs.
+  const inboxRead = await tools.get('tower_inbox').execute({ repoRoot: fix.repo }, TOWER_EXEC)
+  assert.equal(inboxRead.messages.length, 0)
+  assert.deepEqual(validateJsonSchema(tools.get('tower_inbox').output.schema, inboxRead), [])
 
   // Mixed tools: default/list finding reads, batch status, resource status, recover status.
   for (const args of [{ repoRoot: fix.repo }, { repoRoot: fix.repo, op: 'list' }]) {
@@ -381,7 +384,7 @@ test('async:true returns the accepted handle promptly, runs the real merge in ba
     assert.deepEqual(job.result.data.parents, job.result.data.parents.slice(0, 2))
     assert.ok(Buffer.byteLength(JSON.stringify(job.result), 'utf8') <= 8192)
     assert.equal(job.notifiedAt, null, 'this fake Host has no agents service: #262 wake is skipped without an attempt marker')
-    assert.equal(job.noticeId, 'msg-1')
+    assert.match(job.noticeId, /^msg-\d+$/)
     assert.equal(job.result.data.mergedCommit, state.missions[0].mergedCommit)
     assert.equal(state.missions[0].status, 'merged')
 
@@ -392,8 +395,11 @@ test('async:true returns the accepted handle promptly, runs the real merge in ba
     assert.match(notices[0].subject, /job-1 completed: merge M1/)
     assert.match(notices[0].body, /merged M1 at/)
     assert.match(notices[0].body, /tower_inbox/)
+    const missionEvents = state.events.filter((event) => event.type === 'mission.merged')
+    assert.equal(missionEvents.length, 1, 'the merged key transition is one automatic event in the same commit')
+    assert.equal(state.events.filter((event) => event.type === 'job.settled').length, 1, 'the job settlement is one automatic event')
     const inbox = await tools.get('tower_inbox').execute({ repoRoot: fix.repo }, TOWER_EXEC)
-    assert.equal(inbox.messages.some((message) => message.id === 'msg-1' && message.from === 'tower-jobs'), true, 'the durable notice is visible to the tower inbox')
+    assert.equal(inbox.messages.some((message) => message.id === job.noticeId && message.from === 'tower-jobs'), true, 'the durable notice is visible to the tower inbox')
     assert.deepEqual(validateJsonSchema(tools.get('tower_inbox').output.schema, inbox), [])
 
     const activity = fs.readFileSync(fix.tower.paths.activity, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
@@ -423,7 +429,8 @@ test('sync tower_merge output bytes stay unchanged on the normal, blocker and re
       const state = readState(fix.tower)
       validateState(state)
       assert.equal(state.jobs ?? null, null, 'no job row is minted for the synchronous path')
-      assert.equal((state.messages ?? []).length, 0)
+      assert.equal((state.messages ?? []).filter((message) => message.from === 'tower-jobs').length, 0, 'no job notice on the sync path')
+      assert.equal((state.events ?? []).some((event) => event.type === 'mission.merged' && event.missionId === 'M1'), true, 'the real merged transition still emits its one automatic event')
     } finally {
       disposeAll()
       removeTemp(fix.root)
@@ -450,7 +457,8 @@ test('sync tower_merge output bytes stay unchanged on the normal, blocker and re
       const after = readState(fix.tower)
       validateState(after)
       assert.equal(after.jobs ?? null, null)
-      assert.equal((after.messages ?? []).length, 0)
+      assert.equal((after.messages ?? []).filter((message) => message.from === 'tower-jobs').length, 0)
+      assert.equal((after.events ?? []).some((event) => event.type === 'mission.merged'), false, 'a refused sync merge changes no key status')
     } finally {
       disposeAll()
       removeTemp(fix.root)
@@ -477,7 +485,8 @@ test('sync tower_merge output bytes stay unchanged on the normal, blocker and re
       validateState(state)
       assert.equal(state.missions[0].status, 'merged')
       assert.equal(state.jobs ?? null, null)
-      assert.equal((state.messages ?? []).length, 0)
+      assert.equal((state.messages ?? []).filter((message) => message.from === 'tower-jobs').length, 0)
+      assert.equal((state.events ?? []).filter((event) => event.type === 'mission.merged' && event.missionId === 'M1').length, 1, 'the recorded merged transition emits its one automatic event')
     } finally {
       disposeAll()
       removeTemp(fix.root)
@@ -524,7 +533,7 @@ test('same running key dedupes without a second runner, a different key and a sy
     validateState(state)
     assert.equal(state.jobs.length, 1)
     assert.equal(state.jobSeq, 1)
-    assert.equal((state.messages ?? []).length, 0)
+    assert.equal((state.messages ?? []).filter((message) => message.from === 'tower-jobs').length, 0, 'acceptance mints no job event or notice')
 
     await assert.rejects(
       tool.execute({ ...args, timeoutMs: 12345 }, TOWER_EXEC),
@@ -610,9 +619,10 @@ test('a merge job survives the submitting turn interrupt after acceptance while 
     assert.equal(state.jobs[0].error, null)
     assert.equal(state.jobs[0].result.ok, true)
     assert.equal(state.missions[0].status, 'merged')
-    assert.equal(state.messages.length, 1)
-    assert.equal(state.messages[0].from, 'tower-jobs')
-    assert.match(state.messages[0].subject, /job-1 completed/)
+    const jobNotices = state.messages.filter((message) => message.from === 'tower-jobs')
+    assert.equal(jobNotices.length, 1)
+    assert.equal(jobNotices[0].from, 'tower-jobs')
+    assert.match(jobNotices[0].subject, /job-1 completed/)
     assert.equal(state.jobs[0].notifiedAt, null)
 
     // The synchronous path still honours the caller's signal at entry: an
@@ -663,12 +673,14 @@ test('a background merge blocker settles failed with its underlying code and one
     assert.match(job.error.message, /stale-base/)
     assert.match(job.error.message, /does not contain base/)
     assert.ok(job.error.message.length > 0)
-    assert.equal(job.noticeId, 'msg-1')
+    assert.match(job.noticeId, /^msg-\d+$/)
     assert.equal(job.notifiedAt, null)
-    assert.equal(state.messages.filter((message) => message.from === 'tower-jobs').length, 1)
-    assert.equal(state.messages[0].to, 'tower')
-    assert.match(state.messages[0].subject, /job-1 failed: merge M1/)
-    assert.match(state.messages[0].body, /stale-base/)
+    const failedNotices = state.messages.filter((message) => message.from === 'tower-jobs')
+    assert.equal(failedNotices.length, 1)
+    assert.equal(failedNotices[0].id, job.noticeId)
+    assert.equal(failedNotices[0].to, 'tower')
+    assert.match(failedNotices[0].subject, /job-1 failed: merge M1/)
+    assert.match(failedNotices[0].body, /stale-base/)
     assert.notEqual(state.missions[0].status, 'merged')
     assert.equal(state.mergeIntent ?? null, null, 'the refused merge recorded no intent')
     assert.ok(runtime.lastSettlement.settled === true && runtime.lastSettlement.status === 'failed')
@@ -680,8 +692,8 @@ test('a background merge blocker settles failed with its underlying code and one
     assert.equal(afterLate.jobs[0].status, 'failed')
     assert.equal(afterLate.jobs[0].error.code, 'stale-base')
     assert.equal(afterLate.jobs[0].result, null)
-    assert.equal(afterLate.jobs[0].noticeId, 'msg-1')
-    assert.equal(afterLate.messages.length, 1, 'the late producer appended no second notice')
+    assert.equal(afterLate.jobs[0].noticeId, job.noticeId)
+    assert.equal(afterLate.messages.filter((message) => message.from === 'tower-jobs').length, 1, 'the late producer appended no second notice')
 
     // A thrown background error keeps the underlying catalogued code as a job outcome.
     const second = await runtime.accept({
@@ -706,10 +718,12 @@ test('a background merge blocker settles failed with its underlying code and one
     assert.equal(job.result, null)
     assert.equal(job.error.code, 'git-failed')
     assert.match(job.error.message, /failed unexpectedly/)
-    assert.equal(job.noticeId, 'msg-2')
-    assert.equal(state.messages.length, 2)
-    assert.match(state.messages[1].subject, /job-2 failed: merge M1/)
-    assert.match(state.messages[1].body, /git-failed/)
+    assert.match(job.noticeId, /^msg-\d+$/)
+    const jobNotices = state.messages.filter((message) => message.from === 'tower-jobs')
+    assert.equal(jobNotices.length, 2)
+    const secondNotice = jobNotices.find((message) => message.id === job.noticeId)
+    assert.match(secondNotice.subject, /job-2 failed: merge M1/)
+    assert.match(secondNotice.body, /git-failed/)
     assert.equal(runtime.lastSettlement.jobId, 'job-2')
   } finally {
     process.removeListener('unhandledRejection', onUnhandled)
@@ -1034,10 +1048,12 @@ test('default-denied and already-cancelled calls never reconcile or write state;
     assert.equal(stillRaw.unreadTower, 0)
     assert.equal(rawSnapshot(fix.tower).stateRaw, before.stateRaw)
 
-    // tower_inbox writes read receipts, so it is NOT a pure read: it is the
-    // first call allowed to reconcile here. The notices land durably, and the
-    // handler then acknowledges the root's notice in its own state write.
-    const inbox = await tools.get('tower_inbox').execute({ repoRoot: fix.repo }, TOWER_EXEC)
+    // A pure tower_inbox read leaves the stale rows untouched; explicit ack:true
+    // is a mutation, so it is the first call allowed to reconcile here. The
+    // notices land durably, and the handler then acknowledges the root's notice.
+    const pureInbox = await tools.get('tower_inbox').execute({ repoRoot: fix.repo }, TOWER_EXEC)
+    assert.equal(pureInbox.messages.length, 0, 'the pure read returns no mail and mutates nothing')
+    const inbox = await tools.get('tower_inbox').execute({ repoRoot: fix.repo, ack: true }, TOWER_EXEC)
     assert.deepEqual(validateJsonSchema(tools.get('tower_inbox').output.schema, inbox), [])
     const state = readState(fix.tower)
     validateState(state)
@@ -1085,11 +1101,11 @@ test('a failed reconciliation is not cached and never poisons the read snapshot;
     const rawBefore = rawSnapshot(fix.tower)
     assert.equal(runtime.errors.length, 0)
 
-    // tower_inbox is mutating (default classification), so its authorized
-    // hook attempts reconciliation. The injected write refusal aborts that
-    // state write; the runtime records the failed attempt without caching it.
+    // tower_inbox ack:true is mutating, so its authorized hook attempts
+    // reconciliation. The injected write refusal aborts that state write; the
+    // runtime records the failed attempt without caching it.
     failWrites = 1
-    const inbox = await tools.get('tower_inbox').execute({ repoRoot: fix.repo }, TOWER_EXEC)
+    const inbox = await tools.get('tower_inbox').execute({ repoRoot: fix.repo, ack: true }, TOWER_EXEC)
     assert.deepEqual(validateJsonSchema(tools.get('tower_inbox').output.schema, inbox), [])
     assert.equal(failWrites, 0, 'the reconciliation state write was attempted exactly once')
     assert.equal(runtime.errors.some((entry) => entry.phase === 'reconcile' && /injected reconciliation write failure/.test(entry.message)), true)

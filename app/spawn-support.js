@@ -716,62 +716,10 @@ export function buildSpawnBriefing({ role, towerRoot, context, worktree, review 
   return roleBriefingKind(role) === 'reviewer' ? reviewerBriefing(briefing) : workerBriefing(briefing)
 }
 
-/**
- * Wait for the activation result when wait=true, or forward the eventual
- * outcome when wait=false.
- * @param {{
- *   activation: any,
- *   report: any,
- *   recordOutcome: (state: string, detail: any) => Promise<any>,
- *   maxWaitMs: number | undefined,
- *   requestedWaitMs: number | undefined,
- *   textOf: any,
- *   onTimeout?: (waitMs: number) => Promise<any> | any,
- * }} input
- */
-export async function waitForSpawnResult({
-  activation,
-  report,
-  recordOutcome,
-  maxWaitMs,
-  requestedWaitMs,
-  textOf,
-  onTimeout,
-}) {
-  const waitMs = Math.max(1000, Math.min(maxWaitMs ?? 90000, requestedWaitMs ?? 180000))
-  let timer
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve({ __timeout: true }), waitMs)
-  })
-  let result
-  try {
-    result = await Promise.race([activation.result, timeout])
-  } catch (error) {
-    report.stopReason = 'failed'
-    report.diagnostic = String(error?.message ?? error)
-    await recordOutcome('failed', report.diagnostic)
-    throw error
-  } finally {
-    clearTimeout(timer)
-  }
-  if (result && result.__timeout) {
-    // #241: an expired wait is not a roster outcome. The child may still be
-    // running, so the row keeps the state the spawn already wrote; the timeout
-    // is reported in the result and recorded in the activity log instead of
-    // writing a state that is not in ROSTER_STATES.
-    report.timedOut = true
-    report.timeoutMs = waitMs
-    if (typeof onTimeout === 'function') await onTimeout(waitMs)
-  } else {
-    report.stopReason = result?.stopReason ?? null
-    report.output = textOf(result?.output)
-    report.diagnostic = result?.diagnostic ?? null
-    const state = report.stopReason === 'completed' ? 'inactive' : 'failed'
-    if (state === 'failed') report.diagnostic = report.diagnostic ?? report.stopReason
-    await recordOutcome(state, report.diagnostic ?? null)
-  }
-  return report
-}
+// ADR 0025 (#357): the blocking spawn wait helper was removed. Spawn records
+// the activation and returns; the activation result is observed by the tool's
+// detached outcome handler, which records the roster/attempt ending and emits
+// the automatic settlement event with one best-effort wake after commit.
 
 /**
  * Release the disarm installed by {@link suppressCancellationForCleanup}: the

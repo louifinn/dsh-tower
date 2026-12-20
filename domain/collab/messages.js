@@ -230,82 +230,167 @@ function isPending(message, roster) {
 }
 
 /**
- * Inbox page plus read-marking mutation. Returns `changed` so the use case can
- * decide whether the state file needs a write. `context.roster` classifies
- * messages whose target can no longer read (#253); it is optional so a caller
- * without a roster still gets a correct projection.
+ * Whether a direct message still owes this reader a durable acknowledgement.
+ * A legacy row written when reading implied acknowledgement carries `readBy` /
+ * `readAt` but no `ackAt`; that read already settled it.
+ * @param {any} message
+ * @param {string} reader
+ */
+function isAcknowledgedBy(message, reader) {
+  if (message.to !== reader) return (message.readBy ?? []).includes(reader)
+  return message.ackAt?.[reader] !== undefined || (message.readBy ?? []).includes(reader)
+}
+
+/**
+ * Bounded inbox projection. Pure: reading never writes `readBy`, `readAt` or
+ * `ackAt` and never takes a lock. ADR 0025 makes the list a pure read and
+ * acknowledgement an explicit separate operation (`ackInboxMessages`). Every
+ * returned row reports its own truthful acknowledgement state: `broadcast`
+ * marks mail addressed to `all`, `ackable` marks direct mail this reader may
+ * acknowledge, `acknowledged` is the reader's current ack state and `ackAt` is
+ * the durable direct acknowledgement timestamp (null for broadcasts or until
+ * acknowledged). `unreadRemaining` counts visible unacknowledged rows; the
+ * store-wide `counts` add `ackable` and `acknowledged` for this reader.
  * @param {any[]} messages
  * @param {{ reader: string, limit?: number, includeRead?: boolean }} input
- * @param {number} now
+ * @param {number} now unused (kept for the historical signature)
  * @param {{ roster?: any[] }} [context]
  * @returns {{ payload: any, changed: boolean }}
  */
 export function inboxView(messages, input, now, context = {}) {
   const reader = input.reader
-  const limit = Math.max(1, Math.min(100, input.limit ?? 20))
+  const requestedLimit = typeof input.limit === 'number' && Number.isInteger(input.limit) ? input.limit : 20
+  const limit = Math.max(1, Math.min(100, requestedLimit))
   const includeRead = input.includeRead === true
   const roster = Array.isArray(context.roster) ? context.roster : []
   const visible = [...messages]
     .reverse()
     .filter((message) => (message.to === reader || message.to === 'all') && message.from !== reader)
-  const unread = visible.filter((message) => !(message.readBy ?? []).includes(reader))
+  const unread = visible.filter((message) => !isAcknowledgedBy(message, reader))
   const page = (includeRead ? visible : unread).slice(0, limit)
-
-  let changed = false
-  for (const message of page) {
-    const read = (message.readBy ?? []).includes(reader)
-    // #253: the acknowledgement is durable. `ackAt` is written by the read that
-    // returns the message instead of being re-derived from `readAt` at display
-    // time, so the record answers "when did this reader see it?" after the fact.
-    // A message read before the field existed is backfilled from its `readAt`
-    // under this same lock, so one read of a backlog settles every entry once.
-    // A broadcast is recorded per reader by `readBy`/`readAt`; only a direct
-    // message is answered, so only a direct message carries an acknowledgement.
-    if (!read) {
-      const acknowledgedAt = now
-      message.readBy = [...(message.readBy ?? []), reader]
-      message.readAt = { ...(message.readAt ?? {}), [reader]: acknowledgedAt }
-      if (message.to === reader) message.ackAt = { ...(message.ackAt ?? {}), [reader]: acknowledgedAt }
-      changed = true
-    } else if (message.to === reader && message.ackAt?.[reader] === undefined) {
-      message.ackAt = { ...(message.ackAt ?? {}), [reader]: message.readAt?.[reader] ?? now }
-      changed = true
-    }
-  }
-  const unreadRemaining = visible.filter((message) => !(message.readBy ?? []).includes(reader)).length
+  /** @param {any} message */
+  const legacySettled = (message) => isReportEndingMessage(message) && reportRowIsSettled(message, roster)
+  /** @param {any} message */
+  const ackableForReader = (message) => message.to === reader && !isDeadLetter(message, roster) && !legacySettled(message)
+  const directForReader = messages.filter((message) => message.to === reader && !isDeadLetter(message, roster) && !legacySettled(message))
   return {
     payload: {
       reader,
-      messages: page.map((message) => ({
-        id: message.id,
-        from: message.from,
-        to: message.to,
-        subject: message.subject,
-        body: message.body,
-        scope: message.scope ?? null,
-        at: message.at,
-        delivery: message.delivery ?? [],
-        ackAt:
-          message.to === reader ? message.ackAt?.[reader] ?? message.readAt?.[reader] ?? null : null,
-        deadLetter: isDeadLetter(message, roster),
-      })),
+      messages: page.map((message) => {
+        const acknowledged = isAcknowledgedBy(message, reader)
+        return {
+          id: message.id,
+          from: message.from,
+          to: message.to,
+          subject: message.subject,
+          body: message.body,
+          scope: message.scope ?? null,
+          at: message.at,
+          delivery: message.delivery ?? [],
+          broadcast: message.to === 'all',
+          ackable: ackableForReader(message),
+          acknowledged,
+          readAt: message.readAt?.[reader] ?? null,
+          ackAt: message.to === reader ? message.ackAt?.[reader] ?? message.readAt?.[reader] ?? null : null,
+          deadLetter: isDeadLetter(message, roster),
+        }
+      }),
       pageSize: page.length,
-      unreadRemaining,
-      // #253: queue shape without reading bodies. The counts describe the whole
-      // message store: `pending` is every direct message no intended target has
-      // acknowledged yet (dead letters excluded — they can never be answered),
-      // and #333 excludes only legacy text-only ordinary report endings on a
-      // healthy terminal row: they stay listed until read, but no decision waits
-      // on them. Every structured attempt notification stays pending.
-      // `total` is every message ever recorded.
+      unreadRemaining: unread.length,
+      // #253: queue shape without reading bodies. `pending` is every direct
+      // message no intended target has acknowledged yet (dead letters excluded),
+      // with #333's legacy-report allowance. `ackable`/`acknowledged` describe
+      // this reader's direct mail. `total` is every message ever recorded.
       counts: {
         pending: messages.filter((message) => isPending(message, roster)).length,
         deadLetter: messages.filter((message) => isDeadLetter(message, roster)).length,
         total: messages.length,
+        ackable: directForReader.length,
+        acknowledged: directForReader.filter((message) => message.ackAt?.[reader] !== undefined).length,
       },
     },
-    changed,
+    changed: false,
   }
+}
+
+/**
+ * Explicit acknowledgement mutation over a state draft's messages (the caller
+ * owns the lock and the write). Without `ids`, the newest unread visible page
+ * (bounded by limit, default 20, max 100) is acknowledged. With `ids`, each id
+ * must be a visible message for this reader; unknown or foreign ids refuse
+ * with invalid-argument and no row is mutated. A direct message records
+ * `ackAt[reader]` plus `readBy`/`readAt`; a broadcast keeps the existing
+ * broadcast semantics (read by the reader, never an answered direct message,
+ * no `ackAt`). Idempotent: an already acknowledged message is not rewritten.
+ * @param {any[]} messages state draft messages, mutated in place
+ * @param {{ reader: string, ids?: string[] | null, limit?: number }} input
+ * @param {number} now
+ * @param {{ roster?: any[] }} [context]
+ * @returns {{ acked: string[], alreadyAcknowledged: string[], broadcast: string[], changed: boolean, at: number | null }}
+ */
+export function ackInboxMessages(messages, input, now, context = {}) {
+  const reader = typeof input?.reader === 'string' ? input.reader : ''
+  if (reader.length === 0) fail('inbox acknowledgement requires a reader')
+  const roster = Array.isArray(context.roster) ? context.roster : []
+  let targets
+  if (Array.isArray(input.ids)) {
+    if (input.ids.some((id) => typeof id !== 'string' || id.length === 0)) fail('inbox acknowledgement ids must be non-empty message ids')
+    const unique = [...new Set(input.ids)]
+    targets = unique.map((id) => {
+      const message = messages.find((entry) => entry?.id === id)
+      if (!message || message.from === reader || (message.to !== reader && message.to !== 'all')) {
+        fail(`message "${id}" is not addressed to ${reader}`)
+      }
+      return message
+    })
+  } else {
+    const requestedLimit = typeof input?.limit === 'number' && Number.isInteger(input.limit) ? input.limit : 20
+    const limit = Math.max(1, Math.min(100, requestedLimit))
+    targets = [...messages]
+      .reverse()
+      .filter((message) => (message.to === reader || message.to === 'all') && message.from !== reader && !isAcknowledgedBy(message, reader))
+      .slice(0, limit)
+  }
+  const acked = []
+  const alreadyAcknowledged = []
+  const broadcast = []
+  let changed = false
+  for (const message of targets) {
+    const already = isAcknowledgedBy(message, reader)
+    if (message.to === 'all') {
+      broadcast.push(message.id)
+      if (already) {
+        alreadyAcknowledged.push(message.id)
+        continue
+      }
+      message.readBy = [...(message.readBy ?? []), reader]
+      message.readAt = { ...(message.readAt ?? {}), [reader]: now }
+      acked.push(message.id)
+      changed = true
+      continue
+    }
+    if (already) {
+      alreadyAcknowledged.push(message.id)
+      // A legacy read row being acknowledged for the first time records the
+      // durable ack timestamp once, without moving the historical read time.
+      if (message.ackAt?.[reader] === undefined) {
+        message.ackAt = { ...(message.ackAt ?? {}), [reader]: message.readAt?.[reader] ?? now }
+        changed = true
+      }
+      if (!(message.readBy ?? []).includes(reader)) {
+        message.readBy = [...(message.readBy ?? []), reader]
+        message.readAt = { ...(message.readAt ?? {}), [reader]: message.ackAt[reader] }
+        changed = true
+      }
+      continue
+    }
+    message.readBy = [...(message.readBy ?? []), reader]
+    message.readAt = { ...(message.readAt ?? {}), [reader]: now }
+    message.ackAt = { ...(message.ackAt ?? {}), [reader]: now }
+    acked.push(message.id)
+    changed = true
+  }
+  return { acked, alreadyAcknowledged, broadcast, changed, at: changed ? now : null }
 }
 
 /**

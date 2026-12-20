@@ -77,6 +77,7 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 
 ## 迁移说明
 
+- **3.0.0（未发布）—— 破坏性变更：自动事件取代等待面（#357、ADR 0025）**：`tower_wait` 连同其 schema、角色暴露与生成引用一并移除；`tower_inbox` 不再接受 `minWaitMs`，`tower_spawn` 不再接受 `wait`/`waitMs`，传入它们会以 `invalid-argument` 拒绝；不存在 sleep、poll、watch、subscription 或通用 any-change 原语，state 拒绝 `watches`/`watchSeq`。**迁移方式：** 释放回合而不是等待。提交长工作（目前为带 `async:true` 的 `tower_verify`/`tower_test`/`tower_complete`/`tower_merge`；M323 的 `tower_script` facade 中同样四个方法默认 detached），依赖有限的自动事件目录：任务结算（所有终态）、子代理结算、审查结论、mission 关键迁移 `completed`/`merged`/`blocked`/`abandoned`、agent inactive/died 与人类回答。每个事件在同一 state 提交中写入恰好一条持久 inbox 通知，并在锁释放后做至多一次尽力唤醒：空闲存活属主 `followup`，忙碌存活属主 `steer`（没有 `inject`，不开启第二个并发回合），缺席/冷会话/未知属主或 agents 服务缺失仅保留通知且绝不自动恢复；没有重试循环，唤醒失败不回滚已提交状态。用现在为纯读的 `tower_inbox`/`inbox.list` 读取邮件；读取不确认任何内容。用 `tower_inbox({ack:true})`（当前页）或 `inbox.ack` 服务（`ackInbox({ids})`）显式确认；未确认的直投邮件仍阻止 `tower_complete`，广播保持已读但未被回答的语义。`spawn` 记录激活后立即返回，稍后的完成通过自动事件送达。备注、任务、scope 编辑、pause 与 planned→active 按设计不发出事件。状态 schema 仍为 **v5**，`events`/`eventSeq` 与带事件标记的消息都是可选增量，旧 state 原样加载。有界的 `job.list`/`job.get` 与 `event.list` 服务及 ACL 描述符已为 M323 准备好；现有工具保持当前同步/异步默认值，不新增配置键。`state.events` 账本保留最新 200 行，通知在 `messages` 中保持持久。见 [ADR 0025](../../adr/0025-automatic-events-replace-wait-surfaces.md)、生成的[事件参考](../../reference/events.md)与[工具参考](../../reference/tools.md)。 (#357)
 - **3.0.0（未发布）—— 破坏性变更：仅以 cwd 作为工作区身份（#274）**：Tower 现在只有在调用方主会话的
   cwd 规范化后正好是 Tower 仓库根目录（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）时
   才可使用。子目录、作为主会话使用的 linked worktree、外来仓库、损坏的 `.git`，以及与 cwd 不一致的

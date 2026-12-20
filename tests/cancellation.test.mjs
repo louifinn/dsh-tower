@@ -116,13 +116,13 @@ test('#246: every shipped tool declares an outer deadline above its internal bud
       Object.keys(TOOL_DEADLINE_RULES).sort(),
       'the deadline table covers exactly the shipped surface',
     )
-    assert.equal(surface.names.length, 23, 'the shipped surface is the 23 tools')
+    assert.equal(surface.names.length, 22, 'the shipped surface is the 22 tools after ADR 0025 removed tower_wait')
+    assert.equal(surface.definitions.has('tower_wait'), false, 'tower_wait is not registered and owns no deadline rule')
     assertEveryToolDeclaresDeadline(surface.definitions, surface.names)
 
     // The wrappers that own a documented budget stay below their declared bound.
     assert.ok(surface.definitions.get('tower_merge').timeoutMs > 900000, 'merge outlives merge.timeoutMs')
     assert.ok(surface.definitions.get('tower_test').timeoutMs > 60000, 'test outlives tests.timeoutMs')
-    assert.ok(surface.definitions.get('tower_wait').timeoutMs > 600000, 'wait outlives its 600000ms cap')
     assert.ok(surface.definitions.get('tower_spawn').timeoutMs > 180000, 'spawn outlives spawn.preflightTimeoutMs')
   } finally {
     surface.dispose()
@@ -133,15 +133,15 @@ test('#246: one tool left undeclared reddens the surface walk', () => {
   const surface = loadShippedToolSurface()
   try {
     const broken = new Map(surface.definitions)
-    const victim = broken.get('tower_wait')
+    const victim = broken.get('tower_merge')
     const undeclared = { ...victim }
     delete undeclared.timeoutMs
-    broken.set('tower_wait', undeclared)
+    broken.set('tower_merge', undeclared)
     // The same walk the green test uses must reject a missing declaration, so
     // the gate cannot pass by iterating nothing.
     assert.throws(
       () => assertEveryToolDeclaresDeadline(broken, surface.names),
-      /tower_wait: the ToolDefinition declares timeoutMs/,
+      /tower_merge: the ToolDefinition declares timeoutMs/,
     )
   } finally {
     surface.dispose()
@@ -187,8 +187,8 @@ function mountTimeoutPolicy(definition) {
 test('#246: a declared deadline surfaces TOOL_TIMEOUT instead of outliving the turn', async () => {
   // `declareToolDeadline` is what `define()` and `tower_mode` apply, so the
   // policy sees the same number the table specifies for a real tool.
-  const declared = declareToolDeadline({ name: 'tower_wait', execute: () => new Promise(() => {}) }, {})
-  assert.equal(declared.timeoutMs, deadlineFor('tower_wait', {}).timeoutMs, 'the declared value comes from the table')
+  const declared = declareToolDeadline({ name: 'tower_merge', execute: () => new Promise(() => {}) }, {})
+  assert.equal(declared.timeoutMs, deadlineFor('tower_merge', {}).timeoutMs, 'the declared value comes from the table')
 
   // A synthetic 25ms declaration keeps the test fast; the policy code path is
   // the same one a real 660000ms declaration would take.

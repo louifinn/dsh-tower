@@ -106,10 +106,10 @@ test('tool surface: every tool declares a structured object output schema', () =
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
   withRepoRootCwd(tools)
-  // registerTowerTools defines the 22 tools that go through define(); the Host
-  // entry registers tower_mode itself, so together they are the 23 measured in
-  // tests/surface.test.mjs (#118, #163 Phase 4, #201, #202).
-  assert.equal(tools.size, 22)
+  // registerTowerTools defines the 21 tools that go through define() after
+  // ADR 0025 removed tower_wait; the Host entry registers tower_mode itself, so
+  // together they are the 22 tools measured in tests/surface.test.mjs.
+  assert.equal(tools.size, 21)
   for (const definition of tools.values()) {
     const schema = definition.output.schema
     if (ASYNC_UNION_TOOLS.includes(definition.name)) {

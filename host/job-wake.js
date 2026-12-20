@@ -21,8 +21,11 @@ export const JOB_WAKE_SOURCE_KIND = JOB_NOTICE_FROM
 export const JOB_WAKE_FORM = 'notice'
 /** Host `boundContextSummary` cap for a notice summary. */
 export const JOB_WAKE_SUMMARY_MAX = 120
-/** Only actual terminal outcomes wake the owner; never cancelled/unknown. */
-export const JOB_WAKE_STATUSES = Object.freeze(['completed', 'failed'])
+/**
+ * Every terminal job settlement is one automatic event with one best-effort
+ * wake attempt (ADR 0025): completed, failed, cancelled and unknown.
+ */
+export const JOB_WAKE_STATUSES = Object.freeze(['completed', 'failed', 'cancelled', 'unknown'])
 
 /**
  * Bound a one-line summary to at most `limit` UTF-16 code units, never
@@ -78,9 +81,8 @@ function requireFact(name, value) {
  * result body, error text or prompt. The summary also names those four job and
  * notice facts and is capped at 120 characters.
  *
- * `status` is restricted to the actual terminal wake outcomes `completed` and
- * `failed`; cancelled, unknown and running facts are rejected so they cannot
- * accidentally be turned into a wake message.
+ * `status` is restricted to the four terminal settlement statuses; running
+ * facts are rejected so they can never be turned into a wake message.
  * @param {{ jobId: string, kind: string, status: 'completed'|'failed', missionId: string, noticeId: string }} input
  */
 export function buildJobWakeMessage(input) {
@@ -89,7 +91,7 @@ export function buildJobWakeMessage(input) {
   const kind = requireFact('kind', facts.kind)
   const status = requireFact('status', facts.status)
   if (!JOB_WAKE_STATUSES.includes(status)) {
-    throw new TypeError(`buildJobWakeMessage status must be completed or failed, got ${status}`)
+    throw new TypeError(`buildJobWakeMessage status must be one of ${JOB_WAKE_STATUSES.join(', ')}, got ${status}`)
   }
   const missionId = requireFact('missionId', facts.missionId)
   const noticeId = requireFact('noticeId', facts.noticeId)
@@ -129,7 +131,7 @@ function skipped(reason) {
  * (even if it threw); it is an attempt report, not proof a new turn started.
  * @param {any} ctx existing Cordis context (optional `ctx.get('agents')` lookup)
  * @param {{ ownerId: string, message: any }} input
- * @returns {{ attempted: boolean, delivery: 'followup'|'inject'|'skipped', reason?: string }}
+ * @returns {{ attempted: boolean, delivery: 'followup'|'steer'|'skipped', reason?: string }}
  */
 export function wakeJobOwner(ctx, input) {
   try {
@@ -156,15 +158,16 @@ export function wakeJobOwner(ctx, input) {
     }
     if (!owner) return skipped('owner-not-live')
     try {
-      // Mirrors shipped dsh-tool-jobs delivery: maintenance reports `idle`, so
-      // followup latches until maintenance finishes; every other phase is busy
-      // and receives a next-step inject without opening another turn.
+      // ADR 0025: an idle owner is woken with a next-turn message (`followup`);
+      // any other live phase is busy and receives the notice through `steer`,
+      // which never opens a second concurrent turn. There is no inject path or
+      // cold-session resume.
       if (owner.status === 'idle') {
         owner.followup(message)
         return { attempted: true, delivery: 'followup' }
       }
-      owner.inject(message)
-      return { attempted: true, delivery: 'inject' }
+      owner.steer(message)
+      return { attempted: true, delivery: 'steer' }
     } catch {
       return { attempted: true, delivery: 'skipped', reason: 'wake-threw' }
     }
@@ -173,3 +176,10 @@ export function wakeJobOwner(ctx, input) {
     return skipped('wake-threw')
   }
 }
+
+/**
+ * Provider-neutral name for the one best-effort wake of a live owner: any
+ * automatic event (job or otherwise) uses this exact idle→followup /
+ * busy→steer rule against the optional `ctx.get('agents')` seam.
+ */
+export const wakeLiveOwner = wakeJobOwner

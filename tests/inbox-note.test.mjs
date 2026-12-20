@@ -146,17 +146,26 @@ test('a child result carries the note on its next call, not on the first', async
   }
 })
 
-test('a real read clears the note, and tower_inbox never carries it', async () => {
+test('ADR 0025: a pure tower_inbox read leaves the note unread; explicit ack:true clears it and tower_inbox never carries the note', async () => {
   const { root, repo, tools, queue } = await workspace()
   try {
     await queue()
 
-    const read = await callTool(tools, 'tower_inbox', { repoRoot: repo }, childExec)
-    assert.equal(Object.hasOwn(read, 'inbox'), false, 'tower_inbox is skipped')
-    assert.equal(read.messages.length, 1, 'the read returned the pending message')
+    const pure = await callTool(tools, 'tower_inbox', { repoRoot: repo }, childExec)
+    assert.equal(Object.hasOwn(pure, 'inbox'), false, 'tower_inbox is skipped')
+    assert.equal(pure.messages.length, 1, 'the pure read returned the pending message')
+    assert.equal(pure.messages[0].acknowledged, false, 'reading is pure: nothing was acknowledged')
+    assert.equal(pure.unreadRemaining, 1, 'the message is still unread after a pure read')
+    const stillUnread = await callTool(tools, 'tower_inspect', { repoRoot: repo, view: 'status' }, childExec)
+    assert.equal(stillUnread.inbox.unread, 1, 'a pure read did not consume the mail')
 
+    const acked = await callTool(tools, 'tower_inbox', { repoRoot: repo, ack: true }, childExec)
+    assert.equal(Object.hasOwn(acked, 'inbox'), false, 'tower_inbox ack never carries the note')
+    assert.equal(acked.messages.length, 1, 'the explicit acknowledgement returns the unread page')
+    assert.equal(acked.messages[0].acknowledged, true)
+    assert.equal(acked.unreadRemaining, 0)
     const after = await callTool(tools, 'tower_inspect', { repoRoot: repo, view: 'status' }, childExec)
-    assert.equal(Object.hasOwn(after, 'inbox'), false, 'a real read consumed the mail')
+    assert.equal(Object.hasOwn(after, 'inbox'), false, 'explicit ack:true consumed the mail')
   } finally {
     removeTemp(root)
   }

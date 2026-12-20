@@ -59,7 +59,8 @@ import { provision } from './provision.js'
 import { provisionReviewCheckout } from './reviewCheckout.js'
 import { addFinding, readFindings, findings } from './findings.js'
 import { writeStateWithClosures } from './merge-write.js'
-import { recordMessage, recordDelivery, inbox } from './messages.js'
+import { recordMessage, recordDelivery, inbox, ackInbox as ackInboxMessagesService } from './messages.js'
+import { listJobs as listJobViews, getJob as getJobView, listEvents as listEventViews, recordHumanAnswer as recordHumanAnswerEvent } from './auto-events.js'
 import { createBatch, closeBatch, abandonBatch, batchStatus } from './batch.js'
 import { recordRosterObservations, reconcileObservedInactive, markRetired, markMissing, sweepRoster, unreadFor } from './roster.js'
 export { validateState } from '../domain/state.js'
@@ -599,40 +600,35 @@ export class Tower {
     return recordDelivery(this, messageId, results)
   }
 
+  /** Inbox read: pure by default; `ack:true` explicitly acknowledges the returned unread page (ADR 0025). */
+  /** @param {any} [input] */
   async inbox(input = {}) {
-    // #251: bounded wait for unread mail. The wait holds no state lock: it
-    // polls the read-only state every 25ms until mail arrives or the deadline.
-    // The ordinary inbox call below still owns acknowledgement and its write;
-    // a timed-out wait writes nothing. A resolved widen request enqueues one
-    // result message to the requester, so this wakes with the outcome.
-    const minWaitMs = input?.minWaitMs
-    if (minWaitMs !== undefined && (!Number.isInteger(minWaitMs) || minWaitMs < 0 || minWaitMs > 60000)) {
-      fail('tower_inbox minWaitMs must be an integer between 0 and 60000')
-    }
-    const wait = minWaitMs ?? 0
-    const started = Date.now()
-    let result = await inbox(this, input)
-    if (wait > 0 && result.messages.length === 0) {
-      const deadline = started + wait
-      while (Date.now() < deadline) {
-        const remaining = deadline - Date.now()
-        if (remaining <= 0) break
-        await new Promise((resolve) => setTimeout(resolve, Math.min(25, remaining)))
-        let state
-        try {
-          state = await this.load({ persist: false })
-        } catch {
-          continue
-        }
-        if (this.unreadFor(state, input.reader).length > 0) {
-          result = await inbox(this, input)
-          if (result.messages.length > 0) break
-        }
-      }
-    }
-    const waitedMs = Math.max(0, Date.now() - started)
-    const timedOut = wait > 0 && result.messages.length === 0
-    return { ...result, waitedMs, timedOut }
+    return inbox(this, /** @type {any} */ (input))
+  }
+
+  /** Explicit inbox acknowledgement service (ADR 0025 `inbox.ack`). @param {any} [input] */
+  async ackInbox(input = {}) {
+    return ackInboxMessagesService(this, /** @type {any} */ (input))
+  }
+
+  /** Bounded job.list service for the future facade (M323 exposes it). @param {any} actor @param {any} [query] */
+  async listJobs(actor, query = {}) {
+    return listJobViews(this, actor, query)
+  }
+
+  /** Complete bounded job.get record for the tower or the job owner. @param {any} actor @param {any} jobId */
+  async getJob(actor, jobId) {
+    return getJobView(this, actor, jobId)
+  }
+
+  /** Bounded automatic-event list for the tower or the addressed actor. @param {any} actor @param {any} [query] */
+  async listEvents(actor, query = {}) {
+    return listEventViews(this, actor, query)
+  }
+
+  /** Record one human answer event addressed only to its questioner. @param {any} [input] @param {any} [options] */
+  async recordHumanAnswer(input = {}, options = {}) {
+    return recordHumanAnswerEvent(this, /** @type {any} */ (input), options)
   }
 
   async checkCompletion(input, options = {}) {

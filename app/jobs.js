@@ -8,7 +8,7 @@
 // plugin boot identity live in host/job-runtime.js.
 import { validateState } from '../domain/state.js'
 import { TowerToolError } from '../domain/errors.js'
-import { appendStateMessage } from '../domain/collab/messages.js'
+import { appendAutomaticEventInState, jobSettledEvent } from '../domain/automatic-events.js'
 import { assertActionSupported } from '../domain/shapes/index.js'
 import { missionMissingResult } from '../domain/integration/merge.js'
 import { noWorktreeBlocker } from '../domain/integration/gate.js'
@@ -78,21 +78,38 @@ function defaultIsAlive(pid) {
 }
 
 /**
- * Append the one durable settlement notice into a state draft. A notice-store
- * failure is contained here so it can never hide or roll back the terminal
- * row: noticeId stays null and the outcome is still persisted. Returns the
- * message record or null.
+ * Emit one job-settlement automatic event in the same state draft: `evt-<n>`
+ * row, a durable `tower-jobs` notice paired to it and the job's `noticeId`.
+ * Dedupe is by the job id (`job:<id>:settled`), so a duplicate/late emit can
+ * never append a second notice. A notice-store failure is contained here so it
+ * can never hide or roll back the terminal row: noticeId stays null, no event
+ * row is left behind and the outcome is still persisted.
  * @param {Record<string, any>} state
  * @param {Record<string, any>} job
  * @param {number} now
- * @param {{ summary?: string }} [options]
+ * @returns {{ notice: any, event: any } | null}
  */
-function appendJobNotice(state, job, now, options = {}) {
+function appendJobNotice(state, job, now) {
+  const eventsBefore = Array.isArray(state.events) ? state.events.length : 0
+  const eventSeqBefore = state.eventSeq
+  const messageSeqBefore = state.messageSeq
   try {
-    const message = appendStateMessage(state, jobNotice(job, options), now)
-    job.noticeId = message.id
-    return message
+    const draft = jobSettledEvent(state, job)
+    if (!draft) {
+      job.noticeId = null
+      return null
+    }
+    const result = appendAutomaticEventInState(state, draft, now)
+    job.noticeId = result.notice?.id ?? result.event.noticeId ?? null
+    return result.notice ? { notice: result.notice, event: result.event } : null
   } catch {
+    // Roll back any partial envelope so a failed notice leaves neither event
+    // nor message behind; the terminal row remains authoritative.
+    if (Array.isArray(state.events)) state.events.length = eventsBefore
+    if (eventSeqBefore === undefined) delete state.eventSeq
+    else state.eventSeq = eventSeqBefore
+    if (messageSeqBefore === undefined) delete state.messageSeq
+    else state.messageSeq = messageSeqBefore
     job.noticeId = null
     return null
   }
@@ -114,10 +131,11 @@ async function recordJobActivity(tower, entry) {
  * caller owns the lock and the write. Idempotent: terminal rows are untouched.
  * @param {Record<string, any>} state
  * @param {{ host: { pid: number, boot: string }, isAlive: (pid: number) => boolean | null, now: number }} context
- * @returns {Array<{ job: Record<string, any>, notice: any, previousHost: { pid: number, boot: string } }>}
+ * @returns {Array<{ job: Record<string, any>, notice: any, event: any, previousHost: { pid: number, boot: string } }>}
  */
 function reconcileStaleInState(state, { host, isAlive, now }) {
   if (!Array.isArray(state.jobs) || state.jobs.length === 0) return []
+  /** @type {Array<{ job: Record<string, any>, notice: any, event: any, previousHost: { pid: number, boot: string } }>} */
   const changed = []
   for (const job of state.jobs) {
     if (!job || job.status !== RUNNING_JOB_STATUS) continue
@@ -128,10 +146,25 @@ function reconcileStaleInState(state, { host, isAlive, now }) {
     job.result = null
     job.error = null
     job.notifiedAt = null
-    const notice = appendJobNotice(state, job, now)
-    changed.push({ job, notice, previousHost })
+    settleAttempts(job, now)
+    const emitted = appendJobNotice(state, job, now)
+    changed.push({ job, notice: emitted?.notice ?? null, event: emitted?.event ?? null, previousHost })
   }
   return changed
+}
+
+/**
+ * Reflect the single first-wins settlement on the job's bounded attempt list.
+ * Legacy rows without attempts stay without (job.get derives the one implied
+ * attempt); a running attempt is the only one ever updated.
+ * @param {Record<string, any>} job
+ * @param {number} now
+ */
+function settleAttempts(job, now) {
+  if (!Array.isArray(job.attempts) || job.attempts.length === 0) return
+  const last = job.attempts[job.attempts.length - 1]
+  last.status = job.status
+  last.settledAt = now
 }
 
 /** @param {any} change */
@@ -141,7 +174,7 @@ function reconcileActivity(change, now) {
     at: now,
     type: 'job',
     missionId: job.missionId,
-    text: `reconciled ${job.id} (${job.kind} ${job.missionId}) running -> unknown: recorded host pid ${String(change.previousHost?.pid ?? 'unknown')} boot ${String(change.previousHost?.boot ?? 'unknown')} is not this live plugin instance${change.notice ? `; notice ${change.notice.id}` : '; notice unavailable'}; no wake`,
+    text: `reconciled ${job.id} (${job.kind} ${job.missionId}) running -> unknown: recorded host pid ${String(change.previousHost?.pid ?? 'unknown')} boot ${String(change.previousHost?.boot ?? 'unknown')} is not this live plugin instance${change.notice ? `; notice ${change.notice.id}` : '; notice unavailable'}; wake is one best-effort attempt after commit`,
   }
 }
 
@@ -168,18 +201,18 @@ export async function reconcileJobs(tower, options) {
   const outcome = await tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     const changed = reconcileStaleInState(state, { host, isAlive, now })
-    if (changed.length === 0) return { reconciled: [], notices: [], changed: false }
+    if (changed.length === 0) return { reconciled: [], notices: [], events: [], changed: false }
     pruneJobs(state)
     state.revision += 1
     state.updatedAt = now
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
-    return { reconciled: changed.map((change) => change.job), notices: changed.map((change) => change.notice).filter(Boolean), changed, wrote: true }
+    return { reconciled: changed.map((change) => change.job), notices: changed.map((change) => change.notice).filter(Boolean), events: changed.map((change) => change.event).filter(Boolean), changed, wrote: true }
   })
   if (outcome.wrote) {
     for (const change of outcome.changed) await recordJobActivity(tower, reconcileActivity(change, now))
   }
-  return { reconciled: outcome.reconciled, notices: outcome.notices }
+  return { reconciled: outcome.reconciled, notices: outcome.notices, events: outcome.events }
 }
 
 /**
@@ -212,6 +245,7 @@ export async function acceptJob(tower, input) {
     const key = jobAcceptanceKey({ kind, missionId, inputDigest })
     const matching = jobs.find((job) => job.status === RUNNING_JOB_STATUS && jobAcceptanceKey(job) === key)
     const activities = reconciled.map((change) => reconcileActivity(change, now))
+    const reconciledEvents = reconciled.map((change) => change.event).filter(Boolean)
     /** Persist reconciliation changes (if any) inside this acceptance transaction; returns write flag. */
     const writeReconciled = async () => {
       if (reconciled.length === 0) return false
@@ -226,14 +260,14 @@ export async function acceptJob(tower, input) {
     }
     if (matching) {
       const wrote = await writeReconciled()
-      return { created: false, deduplicated: true, job: matching, response: jobAcceptedResponse(matching, { deduplicated: true }), wrote }
+      return { created: false, deduplicated: true, job: matching, response: jobAcceptedResponse(matching, { deduplicated: true }), wrote, events: reconciledEvents }
     }
     const holder = kind === 'merge'
       ? jobs.find((job) => job.status === RUNNING_JOB_STATUS && job.kind === 'merge')
       : jobs.find((job) => job.status === RUNNING_JOB_STATUS && REPO_CODE_JOB_KINDS.includes(job.kind) && job.missionId === missionId)
     if (holder) {
       await writeReconciled()
-      return { conflict: holder }
+      return { conflict: holder, events: reconciledEvents }
     }
     const seq = (Number.isInteger(state.jobSeq) ? state.jobSeq : 0) + 1
     if (!Array.isArray(state.jobs)) state.jobs = []
@@ -252,10 +286,14 @@ export async function acceptJob(tower, input) {
       missionId: job.missionId,
       text: `${job.id} ${job.kind} accepted for ${job.missionId} by ${job.agentName} (${job.agentId}); running on host pid ${job.host.pid}`,
     })
-    return { created: true, deduplicated: false, job, response: jobAcceptedResponse(job), wrote: true }
+    return { created: true, deduplicated: false, job, response: jobAcceptedResponse(job), wrote: true, events: reconciledEvents }
   })
-  if (outcome.conflict) throw jobActiveError(outcome.conflict, { tool: `tower_${kind}${kind === 'merge' ? '' : ''}`, requested: { kind, missionId } })
-  return { created: outcome.created === true, deduplicated: outcome.deduplicated === true, job: outcome.job, response: outcome.response }
+  if (outcome.conflict) {
+    const conflictError = jobActiveError(outcome.conflict, { tool: `tower_${kind}${kind === 'merge' ? '' : ''}`, requested: { kind, missionId } })
+    Reflect.set(conflictError, 'events', outcome.events ?? [])
+    throw conflictError
+  }
+  return { created: outcome.created === true, deduplicated: outcome.deduplicated === true, job: outcome.job, response: outcome.response, events: outcome.events ?? [] }
 }
 
 /**
@@ -299,18 +337,14 @@ export async function settleJob(tower, input) {
     job.result = result
     job.error = error
     // The terminal transaction never wakes an owner and leaves notifiedAt
-    // null: #262's best-effort wake attempt runs only after this commit and lock
-    // release, then records its attempt timestamp in a second short write.
+    // null: ADR 0025's one best-effort wake attempt runs only after this commit
+    // and lock release, for every terminal settlement status, then records its
+    // outcome in a second short write.
     job.notifiedAt = null
-    let notice = null
-    if (status === 'unknown') {
-      // Reconciled unknown rows are produced by reconcileJobs; accepting a
-      // direct settlement here would have no host-loss wording, so use the
-      // same notice builder after the row is terminal.
-      notice = appendJobNotice(state, job, now)
-    } else {
-      notice = appendJobNotice(state, job, now)
-    }
+    settleAttempts(job, now)
+    const emitted = appendJobNotice(state, job, now)
+    const notice = emitted?.notice ?? null
+    const event = emitted?.event ?? null
     pruneJobs(state)
     state.revision += 1
     state.updatedAt = now
@@ -319,7 +353,7 @@ export async function settleJob(tower, input) {
     const detail = status === 'completed'
       ? String(result?.summary ?? '').slice(0, 240)
       : status === 'unknown'
-        ? 'host lost while running; no wake'
+        ? 'host lost while running'
         : `${String(error?.code ?? '')}: ${String(error?.message ?? '').slice(0, 240)}`
     await recordJobActivity(tower, {
       at: now,
@@ -327,7 +361,7 @@ export async function settleJob(tower, input) {
       missionId: job.missionId,
       text: `${job.id} ${job.kind} ${job.missionId} settled as ${status}: ${detail}${notice ? `; notice ${notice.id}` : '; notice unavailable'}`,
     })
-    return { settled: true, job, notice }
+    return { settled: true, job, notice, event }
   })
   return outcome
 }
@@ -341,9 +375,11 @@ export async function settleJob(tower, input) {
  * `notifiedAt` changes: status, result, error, noticeId, messages, jobSeq and
  * the retention set stay as the terminal transaction wrote them, so no second
  * notice is ever appended. A second call for the same row is a no-op
- * (`already-recorded`, first timestamp wins); cancelled/unknown rows and a
- * foreign plugin boot are refused without a write. A throw here is the
- * caller's to contain; the terminal row remains authoritative.
+ * (`already-recorded`, first timestamp wins); running rows and a foreign
+ * plugin boot are refused without a write. Since ADR 0025 every terminal
+ * settlement status is wakeable, so cancelled/unknown rows may record an
+ * actual attempt too. A throw here is the caller's to contain; the terminal row
+ * remains authoritative.
  * @param {any} tower
  * @param {{ jobId: string, boot?: string, notifiedAt: number, now?: number }} input
  */
@@ -360,7 +396,7 @@ export async function markJobNotified(tower, input) {
     if (!job) return { recorded: false, reason: 'missing' }
     if (typeof boot === 'string' && job.host?.boot !== boot) return { recorded: false, reason: 'foreign-host' }
     if (job.notifiedAt !== null) return { recorded: false, reason: 'already-recorded' }
-    if (job.status !== 'completed' && job.status !== 'failed') return { recorded: false, reason: 'not-wakeable' }
+    if (!TERMINAL_JOB_STATUSES.includes(job.status)) return { recorded: false, reason: 'not-wakeable' }
     job.notifiedAt = notifiedAt
     state.revision += 1
     state.updatedAt = now

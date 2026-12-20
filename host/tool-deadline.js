@@ -25,7 +25,6 @@ import { TowerToolError } from '../domain/errors.js'
 import { GIT_LOCK_MARGIN_MS, DEFAULT_MERGE_TIMEOUT_MS } from '../domain/lockBudget.js'
 import { DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS } from '../domain/config/schema.js'
 import { VERIFY_MAX_CHECKS, VERIFY_MAX_TIMEOUT_MS } from '../domain/contracts/tool-inputs/verify.js'
-import { WAIT_MAX_TIMEOUT_MS } from '../domain/contracts/tool-inputs/wait.js'
 
 /**
  * Headroom over the wrapped internal budget. A tool that legitimately spends
@@ -283,7 +282,6 @@ export const TOOL_DEADLINE_RULES = Object.freeze({
   },
   tower_test: { budget: (config) => testsBudget(config) + STATE_LOCK_BUDGET_MS, source: 'a full discovery run (tests.timeoutMs 1800000ms) plus the receipt state lock' },
   tower_verify: { budget: verifyBudget, source: `${VERIFY_MAX_CHECKS} checks x (${VERIFY_MAX_TIMEOUT_MS}ms cap + the state-lock receipt)` },
-  tower_wait: { budget: () => WAIT_MAX_TIMEOUT_MS, source: 'WAIT_MAX_TIMEOUT_MS (600000ms) plus the poll tail' },
 })
 
 /** @param {unknown} value @param {number} fallback */

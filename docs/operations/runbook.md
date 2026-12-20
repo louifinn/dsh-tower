@@ -181,8 +181,8 @@ than a wake claim. The roster row is left exactly as it was.
 
 When the Host ends the turn that started a Tower call, it aborts the call's `exec.signal`. Tower
 stops in the blocking phase that is waiting — the spawn queue, the catalog read, a state or
-git-mutex wait, test discovery or a verify child, the `tower_wait` poll loop, or a running git
-child (the `tower_merge` merge command and its `pre-merge` hook, killed by process tree) — and
+git-mutex wait, test discovery or a verify child, or a running git child (the `tower_merge` merge
+command and its `pre-merge` hook, killed by process tree) — and
 fails with `[tower:cancelled]`. `details:{cancelled:true, tool, phase, elapsedMs}` says which one;
 the message names the same facts. The call writes nothing after that phase, so retrying it from a
 live turn is safe.
@@ -368,8 +368,8 @@ What that means when you operate a repository:
   resolution is never memoised (`tower_init`'s `autoGitInit` retry must see the real failure).
 - **The state memo is a stat signature, never a timer.** Repeated `tower.load()` calls on the same Tower
   reuse the parse only while the state file's `mtimeMs` and size are unchanged before and after the read.
-  A write from another Tower (a second session, the watchdog, the next `tower_wait` poll) changes that
-  signature, so the next load reads the file again — `tower_wait` and the roster watchdog keep observing
+  A write from another Tower (a second session or the watchdog tick) changes that
+  signature, so the next load reads the file again and the roster watchdog keeps observing
   writes. The instance's own `writeState` drops the memo eagerly, and `load({persist:true})` always goes
   through the loader because the migrated document must be written, not reused. **Only `tower_inspect`
   enables the memo** (its contract forbids writes); every mutation call keeps one fresh document per
@@ -491,8 +491,9 @@ shows the bounded `checkpoints` list (`ckpt-M1-<seq>`, tip, task snapshot, note,
    characters), rendered once in a dedicated Tower-authored context section labelled not an old
    transcript. It never reads or forks the Tower conversation or wakes an old child, and
    `environment` is refused with it; fresh and `worker:<name>` semantics are unchanged.
-   In-place resume returns on delivery (`resumed:true`, `waitUnsupported:true` for
-   `wait:true`); completion/watchdog, interrupt and death writers close the new attempt. A
+   In-place resume returns on delivery (`resumed:true`) and never waits for the child's
+   completion; the automatic attempt-ended event reports how it settled. Completion/watchdog,
+   interrupt and death writers close the new attempt. A
    checkpoint records committed tips only; uncommitted or untracked work survives only when the
    same checkout is resumed in place. The old checkout/branch on a recreate is left untouched
    and is never adopted or overwritten.

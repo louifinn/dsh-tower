@@ -232,9 +232,7 @@ export function spawnSummary(report, activation) {
     briefingChars: report.briefingChars,
     takeover: report.takeover,
   }
-  for (const key of ['output', 'stopReason', 'timedOut', 'timeoutMs', 'diagnostic', 'waitUnsupported']) {
-    if (report[key] !== undefined) summary[key] = report[key]
-  }
+  // ADR 0025: spawn never blocks, so timedOut/timeoutMs/waitUnsupported are gone.
   // #264 Phase 1: name the environment branch and provenance for context calls;
   // plain fresh spawns keep the historical summary fields unchanged.
   const contextSpawn = (report.environment && report.environment !== 'fresh') || (report.context && report.context !== 'fresh')

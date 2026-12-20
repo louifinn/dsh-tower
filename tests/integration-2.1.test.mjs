@@ -760,7 +760,7 @@ test('2.8.0 config: a repository that still sets review.requireReview is rejecte
   }
 })
 
-test('2.1 delivery: inbox records an acknowledgement timestamp', async () => {
+test('2.1 delivery: pure inbox read records nothing; explicit ack:true records the acknowledgement timestamp', async () => {
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
@@ -772,14 +772,26 @@ test('2.1 delivery: inbox records an acknowledgement timestamp', async () => {
     // `tower_inbox` derives the reader from the actor, so it never declared an
     // `agent` argument; the extra key was silently dropped until #230 started
     // refusing undeclared keys (F113).
-    const inbox = await call(
+    const pure = await call(
       tools,
       'tower_inbox',
       { repoRoot: repo },
       { agent: { id: spawned.agentId } },
     )
+    assert.equal(pure.messages.length, 1)
+    assert.equal(pure.messages[0].acknowledged, false, 'ADR 0025: reading is pure and records no acknowledgement')
+    assert.equal(pure.messages[0].ackAt, null)
+    // Explicit ack is the acknowledgement path and stamps the durable ackAt.
+    const inbox = await call(
+      tools,
+      'tower_inbox',
+      { repoRoot: repo, ack: true },
+      { agent: { id: spawned.agentId } },
+    )
     assert.equal(inbox.messages.length, 1)
     assert.ok(inbox.messages[0].ackAt)
+    assert.equal(inbox.messages[0].acknowledged, true)
+    assert.equal(Object.hasOwn(inbox, 'inbox'), false)
   } finally {
     removeTemp(root)
   }

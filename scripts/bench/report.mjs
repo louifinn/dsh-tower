@@ -335,11 +335,13 @@ export function renderMarkdown(report) {
   lines.push('')
   lines.push(report.rows.length > 0 ? callTable(report.rows) : '_No measured rows._')
   lines.push('')
-  lines.push('## Blocking tool: tower_wait (excluded from the call SLO)')
+  lines.push('## Blocking tools (excluded from the call SLO)')
   lines.push('')
-  lines.push('`tower_wait` intentionally blocks while it polls. It is sampled separately on an already-completed mission so this harness stays bounded, and it is never aggregated into the call SLO rows above.')
+  lines.push(report.blocking.length > 0
+    ? 'Tools that intentionally block are sampled separately and never aggregated into the call SLO rows above.'
+    : 'None. ADR 0025 removed the 2.x polling wait tool; no registered tool is intentionally blocking, so this section is empty.')
   lines.push('')
-  lines.push(report.blocking.length > 0 ? callTable(report.blocking) : '_Not sampled in this run._')
+  lines.push(report.blocking.length > 0 ? callTable(report.blocking) : '_No blocking tools._')
   lines.push('')
   lines.push('## Slow-disk injection self-check')
   lines.push('')

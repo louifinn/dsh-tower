@@ -64,7 +64,7 @@ A cache of the current tool contracts and this machine's shells, one line per tr
 
 - `task_add` is refused for length → pass 1–20 non-empty strings of at most 200 characters each: `tower_mission({ id: "M1", task_add: ["Write the section", "Run the docs checks"] })`; completed, merged or abandoned missions cannot take new tasks.
 
-- `tower_wait` returns `invalid-argument` for a long timeout → keep `timeoutMs` an integer from 1000 to 600000 (default 30000) and call again if needed: `tower_wait({ missionId: "M1", until: "completed", timeoutMs: 600000 })`.
+- Automatic events replace waits in 3.0.0 (ADR 0025): there is no wait/poll call to retry; submit long work (for example the job-backed tools with `async:true`) and read the durable inbox notice the event produces.
 
 - `tower_finding` report is refused for missing fields → `op: "report"` requires non-empty `type` (`bug`/`improve`/`vuln`/`idea`), `title`, `summary`, `details`, `suggested_fix`: `tower_finding({ op: "report", type: "bug", title: "…", summary: "…", details: "…", suggested_fix: "…" })`.
 

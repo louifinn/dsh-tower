@@ -223,7 +223,7 @@ export const Config = Schema.object({
       .min(1000)
       .max(600000)
       .default(90000)
-      .description('Upper bound for a blocking tower_spawn wait (default 90s, Kimi-compatible).'),
+      .description('Retained for configuration compatibility only. Blocking tower_spawn waits and tower_wait were removed in 3.0.0 (ADR 0025): the value is still accepted and validated, but ignored.'),
     preflightTimeoutMs: Schema.natural()
       .min(1000)
       .max(600000)

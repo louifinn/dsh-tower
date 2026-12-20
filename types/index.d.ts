@@ -700,23 +700,7 @@ export interface ReviewVerdictInput {
   notes?: string[]
 }
 
-/**
- * #300: the conditions one bounded `tower_wait` can reach. `verdict` is a
- * mission-target mode only: it waits for a review round belonging to the
- * newest reviewer activation, or for that reviewer to end without one.
- */
-export type WaitUntil = 'settled' | 'completed' | 'inactive' | 'any-change' | 'verdict'
-
-/** #300: the bounded mission identity a wait receipt carries. */
-export interface WaitMissionSummary {
-  id: string | null
-  status: string | null
-  kind: string | null
-  owner: string | null
-  title: string | null
-}
-
-/** #300: the bounded verdict a reached `until:"verdict"` wait returns. */
+/** Bounded verdict header for a recorded review round (reviewSummary). */
 export interface ReviewVerdictWaitSummary {
   id: string | null
   seq: number | null
@@ -739,8 +723,7 @@ export type ReviewProjection = 'none' | 'verdicts' | 'full'
 
 /**
  * #250: the bounded per-round verdict header a `verdicts` mission detail
- * returns. It is the same shape as a reached verdict wait: no notes, findings
- * or decision prose.
+ * returns: no notes, findings or decision prose.
  */
 export type ReviewVerdictHeader = ReviewVerdictWaitSummary
 
@@ -755,85 +738,6 @@ export interface InspectMissionDetailProjection {
   detailFields?: string[]
   reviews?: ReviewProjection
 }
-/** #300: the bounded reviewer row a verdict-wait receipt names. */
-export interface WaitReviewerSummary {
-  name: string | null
-  agentId: string | null
-  role: Role | null
-  missionId: string | null
-  state: string | null
-  spawnedAt?: number
-  reservedAt?: number
-  wokeAt?: number
-  outcomeAt?: number
-  lastEventAt?: number
-  lastWriteAt?: number
-  edits?: number
-  commits?: number
-  /** The recorded roster outcome, bounded to 300 characters. */
-  outcome?: string
-  /** The persisted recorder flag, when the row carries one. */
-  stalled?: boolean
-  [key: string]: unknown
-}
-
-/** #300: the bounded attempt-ledger record a verdict-wait receipt names. */
-export interface WaitAttemptSummary {
-  attemptId: string | null
-  state: string | null
-  cause: DeathCause | null
-  code: string | null
-  signal: string | null
-  startedAt: number | null
-  endedAt: number | null
-  lastEvent: string | null
-  message: string | null
-  resumable: boolean | null
-}
-
-/** #300: the last recorded activity of a reviewer that ended without a verdict. */
-export interface WaitVerdictLastActivity {
-  at: number | null
-  event: string
-  source: string
-}
-
-/** #300: the reached detail of `tower_wait({ missionId, until:"verdict" })`. */
-export interface WaitVerdictReachedDetail {
-  until: 'verdict'
-  mission: WaitMissionSummary
-  verdict: ReviewVerdictWaitSummary
-}
-
-/** #300: the detail of the distinct `died` conclusion. */
-export interface WaitVerdictDiedDetail {
-  until: 'verdict'
-  mission: WaitMissionSummary
-  reviewer: WaitReviewerSummary
-  cause: string
-  reason: string
-  lastActivity: WaitVerdictLastActivity
-  attempt?: WaitAttemptSummary
-}
-
-/**
- * #300: one pure poll of the verdict wait. `waiting` is not a tool result:
- * the caller keeps polling until the budget expires and answers `timeout`.
- * R340: `verdict` is only a round by the watched reviewer's own name, stamped
- * on the row's recorded `reviewCommit` when it has one and recorded at/after
- * the activation start; tower break-glass rounds never count.
- */
-export interface WaitVerdictAssessment {
-  state: 'waiting' | 'verdict' | 'died'
-  reviewer: RosterEntry | null
-  activationAt: number | null
-  review: Review | null
-  attempt: AttemptRecord | null
-  cause: string | null
-  reason: string | null
-  lastActivity: WaitVerdictLastActivity | null
-}
-
 export interface Finding {
   id: string
   type: FindingType
@@ -1184,14 +1088,77 @@ export interface JobRecord {
   error: JobErrorSummary | null
   noticeId: string | null
   notifiedAt: number | null
+  /** Attempt rows (one for the single-flight jobs); absent on legacy rows, derived by job.get. */
+  attempts?: JobAttemptRecord[]
+}
+
+/** One bounded attempt row inside a durable job record. */
+export interface JobAttemptRecord {
+  attempt: number
+  status: JobStatus
+  startedAt: number
+  settledAt: number | null
+  host: JobHostIdentity
+}
+
+/** Bounded summary returned by the job.list service (never result.data/error.details). */
+export interface JobSummary {
+  id: string
+  kind: JobKind
+  status: JobStatus
+  missionId: string
+  agentId: string
+  agentName: string
+  requestedAt: number
+  startedAt: number
+  settledAt: number | null
+  noticeId: string | null
+  notifiedAt: number | null
+  outcome: string
+}
+
+/** Closed automatic event catalog (ADR 0025, #357). */
+export type AutomaticEventType =
+  | 'job.settled'
+  | 'subagent.settled'
+  | 'review.verdict'
+  | 'mission.completed'
+  | 'mission.merged'
+  | 'mission.blocked'
+  | 'mission.abandoned'
+  | 'agent.inactive'
+  | 'agent.died'
+  | 'human.answer'
+
+/** Recorded outcome of one best-effort wake attempt for an automatic event. */
+export interface AutomaticEventWake {
+  attempted: boolean
+  delivery: 'followup' | 'steer' | 'skipped'
+  at: number
+  reason?: string
+}
+
+/** One durable automatic event row paired with its inbox notice (optional state v5 ledger). */
+export interface AutomaticEventRecord {
+  id: string
+  seq: number
+  type: AutomaticEventType
+  key: string
+  at: number
+  recipient: string
+  recipientAgentId: string | null
+  noticeId: string
+  wake: AutomaticEventWake | null
+  [key: string]: unknown
 }
 
 /**
  * The accepted-job branch of tower_merge/tower_verify/tower_test/tower_complete
  * with `async:true` (#259/#260); deliberately has no `ok` flag. The outcome is
- * delivered later as one tower-jobs inbox notice; on completed/failed the
- * settling runtime also makes one best-effort wake of the captured live owner
- * (#262). Verify/test/complete jobs are cancelled with the submitting turn,
+ * delivered later as one tower-jobs inbox notice; every terminal settlement
+ * status (completed/failed/cancelled/unknown) also makes one best-effort wake
+ * of the captured live owner (ADR 0025, extending #262). Verify/test/complete
+ * jobs are cancelled with the submitting turn,
  * while a merge job survives it.
  */
 export interface JobAccepted {
@@ -1270,6 +1237,10 @@ export interface TowerState {
   jobs?: JobRecord[]
   /** #259: monotonic job sequence that mints `job-<n>` ids; never decreases. */
   jobSeq?: number
+  /** ADR 0025: optional durable automatic-event ledger (additive on schema v5). */
+  events?: AutomaticEventRecord[]
+  /** ADR 0025: monotonic event sequence that mints `evt-<n>` ids. */
+  eventSeq?: number
   batches?: Array<Record<string, unknown>>
   legacySnapshots?: Array<Record<string, unknown>>
   legacyMaps?: Array<Record<string, unknown>>

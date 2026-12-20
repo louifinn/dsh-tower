@@ -313,10 +313,9 @@ Every registered `tower_inspect` view at this commit (`status`, `roster`, `diff`
 (`INSPECT_VIEWS` in `domain/vocabulary.js` has no such entry), so the report includes an explicit N/A view row
 with that reason. The mission-detail mode of `status` is measured as its own row.
 
-`tower_wait` is reported **separately** in the `blocking` section and is excluded from the call-SLO rows and
-aggregates: it is intentionally blocking, polling until its condition or timeout. The harness samples it on
-an already-completed fixture mission (`until:"completed"`), so it returns immediately and the harness stays
-bounded; the handler itself is still the real registered `tower_wait` with timing enabled.
+No registered Tower tool is intentionally blocking since 3.0.0 (ADR 0025 removed `tower_wait`). The report
+keeps a separate `blocking` section for schema and historical-baseline compatibility, but it is always empty
+for a current run and excludes no registered tool from call-SLO coverage and aggregates.
 
 Every other registered tower tool has an explicit N/A entry with a reason in the report's coverage block:
 mutating tools outside the measured hot set (`tower_init`, `tower_plan`, `tower_review`, `tower_merge`,
@@ -418,7 +417,7 @@ The full report JSON has schema `dsh-tower.bench-tools.report`, version `1`:
   discarded), `stats` (`p50`, `p95`, `p99`, `min`, `max` in milliseconds), `samplesMs` (the raw measured
   `durationMs` samples in call order), `flags` (`truncated`, `degraded`, `budgetExceeded`: true when **any**
   measured call in the row returned that condition) and `flagCounts` (how many of the `calls` did).
-- `blocking[]` — the same row shape for `tower_wait`, kept separate from `rows` and excluded from the call SLO.
+- `blocking[]` — historically the same row shape for intentionally blocking tools; always empty in 3.0.0 and onward because none is registered.
 - `slowDisk` — the self-check result (or `null` when `injected-slow-disk` was not selected): `ok`, `reason`,
   `delayMs`, `hits`, `minHitsPerProbe`, `measuredDelayMs`, `nominalDelayMs`, `requiredMeasuredDelayMs`,
   `injectedSamples` (`{ durationMs, hits, delayedMs }` per probe).
@@ -587,7 +586,7 @@ back to defaults. The gate never runs the benchmark itself.
   positive measured p99 is an unbounded regression. Both the committed baseline and the gate are
   measured/run on shared Windows hosts; the #347 harness remains the measurement oracle.
 - **Independent classes:** both classes are evaluated for every row, so one row can carry both
-  breaches. Only `rows` (the call-SLO rows) are compared; `blocking` (`tower_wait`) stays outside the
+  breaches. Only `rows` (the call-SLO rows) are compared; `blocking` is empty and stays outside the
   call SLO by contract.
 - **Explicit errors, never silent passes:** the report must be schema
   `dsh-tower.bench-tools.report` v1 with a non-empty `rows` array and numeric `stats.p99` per row;

@@ -9,6 +9,15 @@ import {
   LEGACY_TOOL_EVENT_TABLE,
   MISSION_EVENT_TABLE,
 } from '../domain/events.js'
+import {
+  AUTOMATIC_EVENT_CATALOG,
+  AUTOMATIC_EVENT_SOURCES,
+  AUTOMATIC_EVENT_TYPES,
+  AUTOMATIC_MISSION_STATUSES,
+  AUTO_EVENT_FROM,
+  EVENT_HISTORY_LIMIT,
+  EVENT_TEXT_MAX,
+} from '../domain/automatic-events.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const target = path.join(root, 'docs', 'reference', 'events.md')
@@ -18,6 +27,13 @@ const missionRows = MISSION_EVENT_TABLE.map(
   (entry) => `| \`${entry.name}\` | ${payloadCell(entry)} | ${entry.description} |`,
 ).join('\n')
 const legacyRows = LEGACY_TOOL_EVENT_TABLE.map((entry) => `| \`${entry.name}\` | ${entry.description} |`).join('\n')
+const automaticRows = AUTOMATIC_EVENT_TYPES.map((type) => {
+  const entry = AUTOMATIC_EVENT_CATALOG[type]
+  return `| \`${type}\` | ${entry.source} | ${entry.relationship} | \`${entry.sender}\` |`
+}).join('\n')
+const automaticSourceRows = Object.entries(AUTOMATIC_EVENT_SOURCES)
+  .map(([source, types]) => `| ${source} | ${types.map((type) => `\`${type}\``).join(', ')} |`)
+  .join('\n')
 
 const expected = `# Tower events
 
@@ -68,6 +84,53 @@ ctx.on('tower/merge', (payload) => {
 
 For a durable audit trail use \`<git-common-dir>/dsh-tower/activity.jsonl\` and \`MISSIONS.md\` instead;
 events are process-local and are not replayed.
+
+## Automatic events (ADR 0025, #357)
+
+Automatic events are **durable** and different from the process-local Cordis
+events above. The catalog is finite and system-owned: exactly ${AUTOMATIC_EVENT_TYPES.length}
+typed names from six sources. There is no generic any-change stream, no watch
+registry and no \`watches\`/\`watchSeq\` state. Ordinary edits, notes, task and
+scope changes, pause and planned→active transitions emit nothing; mission
+transitions emit only for ${AUTOMATIC_MISSION_STATUSES.map((status) => `\`${status}\``).join(', ')}.
+
+Each event is one row in the optional additive root ledger \`state.events\`
+(\`evt-<n>\`, monotonic \`eventSeq\`, newest ${EVENT_HISTORY_LIMIT} retained) paired with exactly one
+durable inbox message in \`state.messages\` (its \`noticeId\`). The event row also records the typed
+\`type\`, source-identity dedupe \`key\`, \`at\`, derived \`recipient\`/\`recipientAgentId\`, a bounded
+factual \`summary\` (at most ${EVENT_TEXT_MAX} characters) and \`wake\` (\`null\` until an actual live
+handoff is attempted). The notice carries \`eventId\` and \`eventType\`; both sides must agree or the
+state is \`state-corrupt\`. Emission happens in the same state write as the business transition it
+describes (job settlement/reconciliation, attempt ending, review verdict, mission key transition,
+roster inactive/died transition, or an explicit human answer).
+
+Recipients are derived from persisted relationships, never supplied by a caller:
+
+| Automatic event | Source | Recipient relationship | Notice sender |
+|---|---|---|---|
+${automaticRows}
+
+| Source | Allowed event types |
+|---|---|
+${automaticSourceRows}
+
+After the state write commits and the lock is released, Tower makes **one best-effort wake attempt**
+per event through the optional live \`ctx.get('agents')?.get(ownerId)\` seam:
+an idle owner receives \`followup\` (a next turn); any other live owner receives \`steer\` (no second
+concurrent turn); an absent or cold session, unknown owner or missing service is notice-only and is
+never resumed automatically. There are no timers, retries or wake loops. The attempt outcome is
+recorded truthfully on \`event.wake\` (\`{ attempted, delivery: 'followup'|'steer'|'skipped', at, reason? }\`)
+in a short best-effort transaction; a failed wake never rolls back the committed event or notice.
+Job settlement notices keep the \`tower-jobs\` sender; other automatic notices use \`${AUTO_EVENT_FROM}\`.
+Job settlements in every terminal state (\`completed\`, \`failed\`, \`cancelled\`, \`unknown\`) each emit one
+\`job.settled\` event with one notice and one wake attempt.
+
+The model-facing read contract is the bounded cursor page \`event.list({ after?, limit?, type?, missionId? })\`
+(default 20, maximum 100 rows; tower sees all retained rows, other roles only rows addressed to them).
+Job reads are \`job.list({ status?, kind?, missionId?, limit?, offset? })\` (default 20, maximum 100;
+returns summaries plus \`total\` and \`nextOffset\`) and \`job.get({ jobId })\` (the complete bounded record
+including \`result\`, \`error\` and \`attempts\`), restricted to the tower or the job owner. \`tower_script\`
+exposes these reads in M323; the ACL descriptors live in \`domain/facade-contract.js\`.
 `
 
 if (process.argv.includes('--check')) {

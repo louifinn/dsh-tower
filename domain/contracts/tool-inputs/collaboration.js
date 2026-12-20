@@ -15,7 +15,6 @@ export const SpawnInput = Type.Object({
   name: Type.Optional(Type.String({ description: 'Unique roster name; defaults to <role>-<missionId>.' })),
   instructions: Type.Optional(Type.String({ description: 'Extra tower instructions appended to the briefing. With context:"tower" this is required and is the only source of the bounded Tower-authored summary: non-blank, at most 8,000 characters (Unicode code points). It is then rendered once in a dedicated Tower-authored context section (labelled not an old transcript) and is not repeated as Extra tower instructions; no session transcript is read or forked.' })),
   worktreeRoot: Type.Optional(Type.String({ description: 'Optional absolute parent directory for the worktree.' })),
-  wait: Type.Optional(Type.Boolean({ description: 'Wait for the child result instead of returning immediately (testing/debug).' })),
   includeDirtyBase: Type.Optional(Type.Boolean({ description: 'Use the recorded snapshotCommit baseline when true (default true).' })),
   // #264 (ADR 0019): explicit context mode and environment policy. The default
   // is fresh and preserves the historical spawn; "worker:<name>" is Phase 1
@@ -65,13 +64,7 @@ export const SendInput = Type.Object({
 export const InboxInput = Type.Object({
   limit: Type.Optional(Type.Number({ description: 'Max messages to return (default 20), newest first.' })),
   include_read: Type.Optional(Type.Boolean({ description: 'Include previously acknowledged messages for history lookup.' })),
-  minWaitMs: Type.Optional(
-    Type.Integer({
-      minimum: 0,
-      maximum: 60000,
-      description: 'Bounded wait (0-60000ms, default 0): when you have no unread mail, poll without holding the state lock until mail arrives for you or this elapses; returns waitedMs and timedOut. Wakes on a widen request outcome.',
-    }),
-  ),
+  ack: Type.Optional(Type.Boolean({ description: 'Explicitly acknowledge the returned unread page in one state write; default false makes this a pure read. Unacknowledged mail still blocks tower_complete.' })),
 }, { additionalProperties: false })
 
 export const AdoptInput = Type.Object({

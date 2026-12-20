@@ -22,8 +22,6 @@ import {
   JOB_STATUSES,
   MODE_ACTIONS,
   MODE_VALUES,
-  WAIT_CONDITIONS,
-  WAIT_STATUSES,
   addKeyValue,
   addMetric,
   arg,
@@ -644,24 +642,8 @@ function mergeCard(args, value) {
   return card(makeTitle('tower_merge', [missionId]), metrics)
 }
 
-/** 12. tower_wait: status, elapsed time, requested condition and attempts. */
-function waitCard(args, value) {
-  if (!isRecord(value)) return null
-  const status = token(own(value, 'status'), 16)
-  if (status === undefined || !WAIT_STATUSES.has(status)) return null
-  const target = own(value, 'target')
-  const missionId = isRecord(target) ? token(own(target, 'missionId'), 32) : undefined
-  const agent = isRecord(target) ? token(own(target, 'agent'), 32) : undefined
-  const detail = own(value, 'detail')
-  const candidate = token(arg(args, 'until'), 16) ?? (isRecord(detail) ? token(own(detail, 'until'), 16) : undefined)
-  const condition = candidate !== undefined && WAIT_CONDITIONS.has(candidate) ? candidate : undefined
-  const metrics = []
-  addMetric(metrics, 'status', status)
-  addMetric(metrics, 'elapsedMs', intOf(own(value, 'waitedMs')))
-  addMetric(metrics, 'condition', condition)
-  addMetric(metrics, 'attempts', intOf(own(value, 'attempts')))
-  return card(makeTitle('tower_wait', [missionId ?? agent]), metrics)
-}
+// ADR 0025 (#357): the tower_wait card was removed with the wait tool. The
+// eleven remaining cards cover the sync tools and async accepted handles.
 
 /**
  * Build one bounded native `dsh-go/view` tool card. Returns a fresh plain v1
@@ -689,7 +671,6 @@ export function buildDshGoToolView(toolName, args, value) {
     else if (toolName === 'tower_test') view = testCard(args, value)
     else if (toolName === 'tower_complete') view = completeCard(args, value)
     else if (toolName === 'tower_merge') view = mergeCard(args, value)
-    else if (toolName === 'tower_wait') view = waitCard(args, value)
     if (view === null) return null
     return isValidDshGoToolView(view) ? view : null
   } catch {

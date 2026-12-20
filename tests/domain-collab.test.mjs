@@ -276,16 +276,23 @@ test('message routing and inbox reads are validated in the domain', () => {
     { id: 'm2', from: 'tower', to: 'w', subject: 's2', body: 'b2', at: 2, readBy: [], delivery: [], readAt: {} },
     { id: 'm3', from: 'w', to: 'w', subject: 's3', body: 'b3', at: 3, readBy: [], delivery: [], readAt: {} },
   ]
+  // ADR 0025: inboxView is a pure projection — it never acks or mutates rows.
   const first = inboxView(messages, { reader: 'w', limit: 1 }, 50)
-  assert.equal(first.changed, true)
+  assert.equal(first.changed, false)
   assert.deepEqual(first.payload.messages.map((entry) => entry.id), ['m2'])
-  assert.equal(first.payload.messages[0].ackAt, 50)
-  assert.equal(first.payload.unreadRemaining, 1)
-  assert.deepEqual(messages[1].readBy, ['w'])
+  assert.equal(first.payload.messages[0].ackAt, null)
+  assert.equal(first.payload.messages[0].acknowledged, false)
+  assert.equal(first.payload.messages[0].ackable, true)
+  assert.equal(first.payload.unreadRemaining, 2, 'broadcast m1 and direct m2 are both unread')
+  assert.deepEqual(messages[1].readBy, [], 'a pure projection leaves the stored row untouched')
   const second = inboxView(messages, { reader: 'w', includeRead: true, limit: 10 }, 60)
-  assert.equal(second.changed, true)
+  assert.equal(second.changed, false)
   assert.deepEqual(second.payload.messages.map((entry) => entry.id), ['m2', 'm1'])
-  assert.equal(second.payload.unreadRemaining, 0)
+  assert.equal(second.payload.messages[0].broadcast, false)
+  assert.equal(second.payload.messages[1].broadcast, true)
+  assert.equal(second.payload.messages[1].ackable, false)
+  assert.equal(second.payload.unreadRemaining, 2)
+  assert.deepEqual(messages[1].readBy, [])
 
   assert.deepEqual(
     unreadMessages(

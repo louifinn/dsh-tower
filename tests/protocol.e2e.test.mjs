@@ -145,14 +145,22 @@ test('tower protocol: init → plan → complete → review → merge → teardo
       branch: provisioned.worktree.branch,
     })
 
-    // Unread inbox messages block completion; reading them unblocks it.
+    // Unread inbox messages block completion. ADR 0025 makes reading pure: the
+    // read alone acknowledges nothing; explicit ack:true unblocks completion.
     await tower.recordMessage({ from: 'tower', to: 'all', subject: 'gate', body: 'read me before completing' })
     await assert.rejects(
       () => tower.complete({ missionId: mission.id, agentId: fakeAgent, report: 'premature' }),
       /unread inbox/,
     )
     const page = await tower.inbox({ reader: 'worker-e2e' })
-    assert.equal(page.unreadRemaining, 0)
+    assert.equal(page.unreadRemaining, 1, 'a pure read leaves the notice unread')
+    await assert.rejects(
+      () => tower.complete({ missionId: mission.id, agentId: fakeAgent, report: 'still premature' }),
+      /unread inbox/,
+    )
+    const acked = await tower.inbox({ reader: 'worker-e2e', ack: true })
+    assert.equal(acked.unreadRemaining, 0)
+    assert.equal(acked.messages[0].acknowledged, true)
     const completed = await tower.complete({ missionId: mission.id, agentId: fakeAgent, report: 'done' })
     assert.equal(completed.mission.status, 'completed')
     assert.equal(completed.commits, 1)
