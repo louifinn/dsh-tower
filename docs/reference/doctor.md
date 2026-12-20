@@ -253,8 +253,10 @@ loaded, without fabricating a pass; and `fail` with both current and required pa
 remedy when the cwd is missing, a subdirectory, a linked worktree, a non-Git or broken repository, or
 when `state.repoRoot`, `state.commonDir`, or the lock's `commonDir` disagrees. The remedy names the
 required session cwd (and `/tower off` for a stale lock binding). Doctor never rewrites state, the
-lock, or Git, and has no check for a missing legacy authorization record (that contract belongs to
-#275).
+lock, or Git, and deliberately has no check for a missing authorization record: legacy repositories
+created before #275 are never nagged. The human-authorized `git init` record is optional top-level
+`state.authorization` (schema v5), audited through the existing `tower/init` result/event and one
+init activity line ([ADR 0029](../adr/0029-human-authorized-auto-git-init.md)).
 
 `gitLock` (and the `git-lock` check) reports the repo-scoped git mutex: `{held, pid, phase, heldMs}`
 while a merge/rebase/init/teardown/provision holds it, and `{held: false}` when free. A merge may hold

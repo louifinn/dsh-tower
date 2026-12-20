@@ -17,6 +17,12 @@ import { Type } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import { SCHEMA_VERSION } from '../mission.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
+import {
+  INIT_AUTHORIZATION_ANSWER,
+  INIT_AUTHORIZATION_CHANNEL,
+  INIT_AUTHORIZATION_FIELDS,
+  INIT_AUTHORIZATION_METHOD,
+} from '../authorization.js'
 
 const optional = { additionalProperties: true }
 
@@ -290,6 +296,25 @@ const JobSchema = Type.Object(
   { additionalProperties: false },
 )
 
+// #275: optional top-level human-authorization record for the one-shot
+// `git init` + tower_init approval at the canonical session cwd. Structured
+// metadata only (no dialog prose). Additive on schema v5: legacy documents omit
+// it and stay valid, older builds ignore the extra property.
+export const AuthorizationSchema = Type.Object(
+  {
+    at: Type.Number(),
+    method: Type.Literal(INIT_AUTHORIZATION_METHOD),
+    channel: Type.Literal(INIT_AUTHORIZATION_CHANNEL),
+    cwd: Type.String({ minLength: 1 }),
+    gitInit: Type.Literal(true),
+    answer: Type.Literal(INIT_AUTHORIZATION_ANSWER),
+    sessionId: Type.String({ minLength: 1 }),
+    actorId: Type.String({ minLength: 1 }),
+    headCommit: Type.String({ pattern: '^[0-9a-f]{40}$' }),
+  },
+  { additionalProperties: false },
+)
+
 /** Structural contract for one persisted Tower state document. */
 export const StateSchema = Type.Object(
   {
@@ -313,6 +338,8 @@ export const StateSchema = Type.Object(
     // readable by older builds (the object schema is forward compatible).
     baseCommit: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     baseTag: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // #275: recorded only on a successful human-authorized tower_init.
+    authorization: Type.Optional(AuthorizationSchema),
     missions: Type.Array(MissionSchema),
     roster: Type.Optional(Type.Array(RosterEntrySchema)),
     reviews: Type.Optional(Type.Array(ReviewSchema)),
@@ -431,6 +458,36 @@ function firstShapeMessage(state, where) {
   }
   if (state.dirtyBase !== undefined && typeof state.dirtyBase !== 'boolean') {
     return `tower state dirtyBase is not a boolean${where}`
+  }
+  if (state.authorization !== undefined) {
+    if (!isPlainObject(state.authorization)) return `tower state authorization is not an object${where}`
+    for (const key of Object.keys(state.authorization)) {
+      if (!INIT_AUTHORIZATION_FIELDS.includes(key)) return `tower state authorization has unknown field ${key}${where}`
+    }
+    if (typeof state.authorization.at !== 'number' || !Number.isFinite(state.authorization.at)) {
+      return `tower state authorization.at is not a finite timestamp${where}`
+    }
+    if (state.authorization.method !== INIT_AUTHORIZATION_METHOD) {
+      return `tower state authorization.method must be "${INIT_AUTHORIZATION_METHOD}"${where}`
+    }
+    if (state.authorization.channel !== INIT_AUTHORIZATION_CHANNEL) {
+      return `tower state authorization.channel must be "${INIT_AUTHORIZATION_CHANNEL}"${where}`
+    }
+    if (typeof state.authorization.cwd !== 'string' || state.authorization.cwd.length === 0) {
+      return `tower state authorization.cwd is not a non-empty string${where}`
+    }
+    if (state.authorization.gitInit !== true) return `tower state authorization.gitInit must be true${where}`
+    if (state.authorization.answer !== INIT_AUTHORIZATION_ANSWER) {
+      return `tower state authorization.answer must be "${INIT_AUTHORIZATION_ANSWER}"${where}`
+    }
+    for (const key of ['sessionId', 'actorId']) {
+      if (typeof state.authorization[key] !== 'string' || state.authorization[key].length === 0) {
+        return `tower state authorization.${key} is not a non-empty string${where}`
+      }
+    }
+    if (typeof state.authorization.headCommit !== 'string' || !/^[0-9a-f]{40}$/.test(state.authorization.headCommit)) {
+      return `tower state authorization.headCommit is not a 40-hex commit${where}`
+    }
   }
   if (state.caseInsensitive !== undefined && state.caseInsensitive !== null && typeof state.caseInsensitive !== 'boolean') {
     return `tower state caseInsensitive is not a boolean${where}`

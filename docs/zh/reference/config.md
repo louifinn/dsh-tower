@@ -62,7 +62,8 @@ merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON �
 或本页再次出现逐键默认值表，`npm run docs:check:generated:config` 会失败。
 
 随包的 `cordis.patch.yml` 覆盖了两个代码默认值：`init.autoGitInit` 与 `mode.workspaceLock` 在随包
-patch 中为 `true`。它还把 `send.interruptDefault` 固定为 `false`，因此普通的 `tower_send` 不会中断正在运行的
+patch 中为 `true`。即使已启用，`init.autoGitInit` 也只允许 Host 在非 Git 会话 cwd 通过 `userQuestions`
+征得人类明确的 `initialize` 回答后，才在那里执行 `git init` 与一次空初始提交（#275）。它还把 `send.interruptDefault` 固定为 `false`，因此普通的 `tower_send` 不会中断正在运行的
 agent；需要中断时请显式传 `interrupt:true`。生成页中的其他值都是解析器在合并仓库配置前返回的值。
 
 `spawn.nodeModules` 控制工作树中的依赖可见性（#218）。默认值为 `none`：工作树没有

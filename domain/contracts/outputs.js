@@ -130,6 +130,23 @@ function acceptedJobSchema(kind) {
   }
 }
 
+// #275: the human-authorization summary carried by tower_init's result (and so
+// the existing tower/init event) only when the call initialized/recorded it.
+const initAuthorizationSchema = S.obj(
+  {
+    at: S.int,
+    method: S.str,
+    channel: S.str,
+    cwd: S.str,
+    gitInit: S.bool,
+    answer: S.str,
+    sessionId: S.str,
+    actorId: S.str,
+    headCommit: S.str,
+  },
+  ['at', 'method', 'channel', 'cwd', 'gitInit', 'answer', 'sessionId', 'actorId', 'headCommit'],
+)
+
 /** @type {Record<string, any>} */
 const SCHEMAS = {
   init: S.obj(
@@ -142,6 +159,7 @@ const SCHEMAS = {
       revision: S.int,
       missions: S.int,
       caseInsensitive: S.any,
+      authorization: initAuthorizationSchema,
     },
     ['created', 'repoRoot', 'commonDir', 'statePath', 'base', 'revision', 'missions'],
   ),

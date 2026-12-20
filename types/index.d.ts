@@ -66,6 +66,7 @@ export type ErrorCode =
   | 'owner-live'
   | 'owner-busy'
   | 'approval-unavailable'
+  | 'approval-declined'
   | 'acceptance-human-only'
   | 'worker-limit'
   | 'rate-limited'
@@ -1207,6 +1208,27 @@ export interface JobAccepted {
 }
 
 /**
+ * #275: structured metadata of the one-shot human authorization that allowed
+ * `tower_init` to run `git init` plus one empty initial commit at the canonical
+ * session cwd. Collected only by the Host through the userQuestions service and
+ * recorded only on a successful tower_init (additive optional on state v5).
+ */
+export interface InitAuthorization {
+  /** Epoch milliseconds when the human approval was received. */
+  at: number
+  method: 'userQuestions'
+  channel: 'userQuestions'
+  /** Canonical absolute session cwd that was initialized. */
+  cwd: string
+  gitInit: true
+  answer: 'initialize'
+  sessionId: string
+  actorId: string
+  /** The empty initial commit created by the authorized bootstrap. */
+  headCommit: string
+}
+
+/**
  * Public state contract. This stays hand-written rather than derived from
  * `Static<typeof StateSchema>` because the validator schema is deliberately
  * tolerant of legacy rows (`additionalProperties`, optional collections) and
@@ -1232,6 +1254,8 @@ export interface TowerState {
   baseCommit?: string | null
   /** #249: annotated tag name carrying the same base commit, when one exists. */
   baseTag?: string | null
+  /** #275: human-authorized git-init record; absent on legacy and ordinary init. */
+  authorization?: InitAuthorization
   roster?: RosterEntry[]
   reviews?: Review[]
   findings?: Finding[]

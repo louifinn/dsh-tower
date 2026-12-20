@@ -39,6 +39,7 @@ alternatives, Date and Status.
 | [0026](0026-tower-script-facade.md) | `tower_script` replaces the model-facing Tower tool list | 2026-12-20 |
 | [0027](0027-model-pool-and-routing.md) | A profile-owned model pool with per-role defaults and per-spawn overrides | 2026-12-20 |
 | [0028](0028-cwd-only-workspace-identity.md) | Tower workspace identity is the canonical session cwd, with a recorded child common-dir exception | 2026-12-20 |
+| [0029](0029-human-authorized-auto-git-init.md) | `autoGitInit` requires an explicit human `userQuestions` approval, a pending marker, and folds the record into optional `state.authorization` | 2026-12-21 |
 | [0023](0023-dsh-go-native-read-only-adaptation.md) | Read-only DSH Go native adaptation behind an optional bridge | 2026-12-19 |
 | [0024](0024-release-channels-and-issue-delivery.md) | Stable sets, feature-complete release candidates, and issue-bearing releases | 2026-12-20 |
 

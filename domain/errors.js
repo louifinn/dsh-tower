@@ -239,10 +239,16 @@ export const ERROR_CODES = {
     nextAction: 'stop live workers, release the foreign workspace lock, then retry the takeover',
   },
   'approval-unavailable': {
-    description: 'The human approval channel is unavailable for an ownership transfer or an artifact acceptance.',
-    trigger: '`tower_mode({active:"takeover"})` or `tower_mission({accept:true})` in a profile without the userQuestions service',
+    description: 'The human approval channel is unavailable for an ownership transfer, an artifact acceptance or a git-init authorization.',
+    trigger: '`tower_mode({active:"takeover"})`, `tower_mission({accept:true})` or `tower_init` on a non-Git cwd with `init.autoGitInit:true` in a profile without the userQuestions service',
     retryable: false,
-    nextAction: 'use the human /tower takeover <reason> command (or accept in a session with the user-questions service available); an artifact acceptance is never auto-recorded',
+    nextAction: 'use the human /tower takeover <reason> command (or accept in a session with the user-questions service available, or start the session in an existing Git repository); an artifact acceptance or git init is never auto-approved',
+  },
+  'approval-declined': {
+    description: 'The human declined, cancelled or did not answer the git-init authorization for the session cwd; nothing was created (no .git, no Tower state, no marker).',
+    trigger: '`tower_init` on a non-Git cwd with `init.autoGitInit:true` when the human selects Cancel/closes the dialog/gives no answer; a repeated call in the same turn fails fast without asking again',
+    retryable: true,
+    nextAction: 'retry tower_init in a later turn if the human changes their mind, or start the session in an existing Git repository root',
   },
   'acceptance-human-only': {
     description: 'An artifact mission merges on a human acceptance of the committed tip; an agent cannot accept.',

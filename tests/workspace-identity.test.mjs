@@ -28,6 +28,16 @@ const { createExposureGate, installExposureGate } = await import('../host/exposu
 const { openTowerFor } = await import('../host/mode-state.js')
 const { exists } = await import('../adapters/store.js')
 const { apply } = await import('../index.js')
+const { configureRuntime } = await import('../host/config.js')
+
+function approvingQuestions(log = []) {
+  return {
+    async ask(request) {
+      log.push(request)
+      return { answers: [{ id: request.questions[0].id, selected: ['Initialize anyway'] }] }
+    },
+  }
+}
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -83,7 +93,7 @@ function fakeSubagents() {
   }
 }
 
-function makeCtx() {
+function makeCtx(options = {}) {
   __testResetComponentRegistry()
   __testResetToolSurface()
   const tools = new Map()
@@ -97,6 +107,7 @@ function makeCtx() {
     get(name) {
       if (name === 'subagents') return subagents
       if (name === 'agentPresets') return agentPresets
+      if (name === 'userQuestions') return options.userQuestions
       return undefined
     },
     tools: {
@@ -117,7 +128,7 @@ function makeCtx() {
   return { ctx, tools, subagents }
 }
 
-function makePluginCtx(storePath) {
+function makePluginCtx(storePath, userQuestions, extraConfig = {}) {
   const tools = new Map()
   const commands = new Map()
   const effects = []
@@ -127,7 +138,8 @@ function makePluginCtx(storePath) {
       if (typeof dispose === 'function') effects.push(dispose)
       return () => {}
     },
-    get() {
+    get(name) {
+      if (name === 'userQuestions') return userQuestions
       return undefined
     },
     provide() {},
@@ -158,7 +170,7 @@ function makePluginCtx(storePath) {
     },
     systemPrompt: { section() {} },
   }
-  apply(ctx, { mode: { storePath } })
+  apply(ctx, { mode: { storePath }, ...extraConfig })
   return {
     ctx,
     tools,
@@ -451,7 +463,8 @@ test('#274 tower_mode: non-Git entry is allowed with tower_init notice; exposed 
 test('#274 R409 N409.4: tower_init at cwd clears the stale non-Git tower_mode identity notice', async () => {
   const { root, plain } = makePlain('dsh-tower-ws-notice-clear-')
   const modeStore = path.join(root, 'mode-store')
-  const plugin = makePluginCtx(modeStore)
+  const asked = []
+  const plugin = makePluginCtx(modeStore, approvingQuestions(asked), { init: { autoGitInit: true } })
   const agent = execFor('owner-a', plain)
   try {
     const entered = await call(plugin.tools, 'tower_mode', { active: true, reason: 'initialize this directory next' }, agent)
@@ -461,6 +474,7 @@ test('#274 R409 N409.4: tower_init at cwd clears the stale non-Git tower_mode id
     assert.match(before.notice, /tower_init/i, 'non-Git entry carries the tower_init notice')
 
     const init = await call(plugin.tools, 'tower_init', { auto_git_init: true }, agent)
+    assert.equal(asked.length, 1, '#275: the human authorize dialog preceded git init')
     assert.equal(init.created, true)
     const after = await call(plugin.tools, 'tower_mode', {}, agent)
     assert.equal(after.mode, 'on')
@@ -472,6 +486,7 @@ test('#274 R409 N409.4: tower_init at cwd clears the stale non-Git tower_mode id
     assert.equal(persistedEntry.identityNotice, null, 'cleared notice is persisted too')
   } finally {
     plugin.dispose()
+    configureRuntime({})
     modeState.clear()
     removeTemp(root)
   }
@@ -530,7 +545,8 @@ test('#274 tower_init: cwd-only explicit confirmation, non-Git autoGitInit only 
   const a = makeRepo()
   const b = makeRepo('dsh-tower-ws-init-other-')
   const plain = makePlain('dsh-tower-ws-init-plain-')
-  const { tools } = makeCtx()
+  const asked = []
+  const { tools } = makeCtx({ userQuestions: approvingQuestions(asked) })
   try {
     // Explicit repoRoot must be canonically cwd; different path is invalid-argument naming both.
     await expectCode(
@@ -552,7 +568,15 @@ test('#274 tower_init: cwd-only explicit confirmation, non-Git autoGitInit only 
       /does not match/,
     )
     assert.equal(fs.existsSync(path.join(b.repo, '.git', 'dsh-tower', 'state.json')), false)
-    const made = await call(tools, 'tower_init', { auto_git_init: true }, execFor('owner-plain', plain.plain))
+    assert.equal(asked.length, 0, '#275: the foreign explicit repoRoot was refused before any prompt')
+    configureRuntime({ init: { autoGitInit: true } })
+    let made
+    try {
+      made = await call(tools, 'tower_init', { auto_git_init: true }, execFor('owner-plain', plain.plain))
+    } finally {
+      configureRuntime({})
+    }
+    assert.equal(asked.length, 1, '#275: the enabled autoGitInit prompt preceded the cwd bootstrap')
     assert.equal(made.created, true)
     assert.equal(canon(made.repoRoot), canon(plain.plain))
     assert.equal(git(plain.plain, ['rev-list', '--count', 'HEAD']), '1')
@@ -644,10 +668,12 @@ test('#274 tower_init: cwd-only explicit confirmation, non-Git autoGitInit only 
       )
       assert.throws(() => git(orphan, ['rev-parse', '--verify', 'HEAD']), 'Tower must not create an automatic commit on the orphan HEAD')
       assert.equal(fs.existsSync(path.join(orphan, '.git', 'dsh-tower', 'state.json')), false)
+      assert.equal(asked.length, 1, '#275: subdirectory/linked-worktree/broken/.git/unborn refusals never prompt')
     } finally {
       removeTemp(orphanRoot)
     }
   } finally {
+    configureRuntime({})
     removeTemp(a.root)
     removeTemp(b.root)
     removeTemp(plain.root)

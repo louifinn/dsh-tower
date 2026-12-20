@@ -7,7 +7,7 @@
 |---|---|---|
 | `section` | `""` | Legacy alias for mode.promptSection: replaces the whole Tower-mode system prompt text. |
 | `allowAgentControl` | `` | Legacy alias for mode.allowAgentControl: allow tower_mode writes so the model may toggle the mode. |
-| `init.autoGitInit` | `false` | tower_init may run git init and create an empty initial commit when the directory is not a repository. |
+| `init.autoGitInit` | `false` | Policy master switch for tower_init at a non-Git session cwd: when true, the host asks the human through userQuestions before any git init plus one empty initial commit. A call-level auto_git_init:false only narrows it; true never overrides false. |
 | `init.snapshotDirty` | `false` | tower_init may snapshot uncommitted tracked changes into a dangling commit used as the mission baseline. |
 | `init.autoExclude` | `true` | Add in-repo Tower artifacts (MISSIONS.md, in-repo worktree roots) to .git/info/exclude so they do not look like user dirt. |
 | `mode.promptSection` | `""` | Replacement Tower-mode system prompt text. Empty keeps the built-in reminder. |

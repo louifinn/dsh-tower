@@ -84,8 +84,8 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
   cwd 会得到点名 `tower_init` 的可执行拒绝。显式 `repoRoot` 与 workspace 锁绑定只能确认 cwd 所在
   仓库，绝不能选择另一个仓库。**迁移方式：** 结束旧会话，在主 checkout 根目录（不是 mission
   worktree 或子目录）启动新会话，并移除指向其他路径的 `repoRoot` 参数。若目录还不是 Git 仓库，
-  仍可进入 Tower 模式并收到在该目录运行 `tower_init` 的提示；现有的 `auto_git_init` /
-  `init.autoGitInit` 路径现在仅限该确切 cwd，会在那里创建仓库和空的初始提交。损坏的 `.git` 会被
+  仍可进入 Tower 模式并收到在该目录运行 `tower_init` 的提示；该确切 cwd 的初始化现在还额外要求
+  通过 `userQuestions` 获得明确的人类批准（#275，见下一条）。损坏的 `.git` 会被
   拒绝且绝不会在其上初始化；已存在但尚无提交的 Git 根目录必须先自行创建初始提交（不弹提示，也不
   自动提交）。被 spawn 的 worker/reviewer 仍可在 mission worktree 中运行，因为它们必须解析到 roster
   行记录的同一 Git common dir（`expectedCommonDir`）；解析到其他位置的子代理会在工具执行前被拒绝。
@@ -93,6 +93,25 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
   `tower_reload` 保留无仓库逃生通道。Doctor 新增只读的 `workspace-identity` 检查行（pass/warn/fail
   并附带修复动作），核对会话 cwd、状态 `repoRoot`/`commonDir` 以及生效中的 workspace 锁绑定。见
   [ADR 0028](../../adr/0028-cwd-only-workspace-identity.md)。
+- **3.0.0（未发布）—— 破坏性变更：`autoGitInit` 必须获得明确的人类授权（#275，ADR 0029）**：
+  `tower_init` 只能初始化规范的会话 cwd，且只有在 Host 通过 DSH `userQuestions` 服务收集到人类的
+  明确 `Initialize anyway`（`initialize`）回答后才能执行；任何模型参数、环境变量或配置都不能代替该
+  回答。对话框在获取任何 workspace/state/git 锁或执行 `git init` 之前出现，给出规范化 cwd、现有文件
+  数量、现有文件保持未跟踪且不会出现在 mission worktree 中的说明，以及确切步骤（在该 cwd 运行不带
+  额外参数的 `git init` 并遵循 `init.defaultBranch`，使用已配置的 `user.name`/`user.email` 或
+  `dsh-tower <dsh-tower@localhost>` 创建一次空的初始提交，然后执行 `tower_init`）。`init.autoGitInit`
+  仍是策略总开关：未启用时直接拒绝且不弹提示，`auto_git_init:false` 总是拒绝，`auto_git_init:true`
+  只能确认已启用的策略。拒绝、取消或未回答返回 `approval-declined` 且零副作用；同一回合直接失败不再
+  询问，后续回合可重新询问。没有 `userQuestions` 服务的 profile 以 `approval-unavailable` 失败关闭且
+  不创建任何内容。获批的引导会在 `<git-common-dir>/dsh-tower/init-authorization.json` 原子写入权限
+  `0600` 的待决 marker；若随后 `tower_init` 失败，保留已初始化的仓库（没有 Tower 状态），在新会话重试
+  `tower_init` 即可——无需再次询问，成功后将记录折叠进可选 `state.authorization`（schema 仍为 **v5**，
+  旧状态原样加载）并删除 marker。成功初始化在现有 `tower/init` 结果/事件与一条 init 活动记录中记录结构化
+  授权；doctor 不为旧仓库新增检查。**迁移方式：** 如上在主 checkout 根目录启动会话；新目录需启用
+  `init.autoGitInit` 后在目录中运行 `tower_init` 并批准对话框，或先自行 `git init` 并创建初始提交再启动
+  Tower。任意路径初始化与静默/自动初始化已移除。`git init`/提交失败会留下没有 Tower 状态的仓库；marker
+  仅是本地恢复记录，绝不会被来自其他 cwd 的调用信任。见
+  [ADR 0029](../../adr/0029-human-authorized-auto-git-init.md)。
 - **2.15.0 → 2.16.0 —— 次版本，无需迁移**：状态 schema 仍为 **v5**，既有状态字段没有变化，也没有新增
   状态字段，旧状态文档仍然有效并按原样加载，因此不需要任何状态编辑或迁移。配置面未变，仍为 **67
   个键 / 19 个 section**（不新增配置键或 section）；注册工具数仍为 **23**（默认挂载 18 个，不新增
