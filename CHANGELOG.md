@@ -4,6 +4,25 @@
 
 ## 未发布（Unreleased）
 
+## 2.16.0（2026-12-20）
+
+### 新增
+
+- **roster 推理健康（#365）**：`tower_inspect({view:"roster"})` 为每条 roster 行以及非 compact 的单代理 roster 回复附加三个可选的只读字段：`health`（`working` / `retrying` / `idle` / `unknown`）、`modelRetries`（当前步骤 `llmRetry` 投影各条目中最高的 `retry`；`health` 已知时存在，`unknown` 时省略）与 `healthReason`（只在 `unknown` 时给出说明原因的有界稳定 token，绝不携带 Host 错误文本）。观测只对选中行各同步探测一次，来源是存活 Host 的 `agents` 注册表与 `sessionProjections.stateOf(agent.session, 'llmRetry')` 会话投影；不读取会话日志、转录或 base64，不启动辅助进程、定时器或轮询。缺少服务、agent 不存活、投影不可读或畸形等不确定情况一律降级为 `unknown`，绝不猜测或编造；`modelRetries` 为非负整数，`retrying` 表示当前步骤已记录过 provider 重试（不证明此刻正在退避或休眠）。字段只在读取时计算，不写 state 或活动日志，不新增配置键、schema 字段、工具参数或工具；`compact:true` 与 `status` 视图形状不变，`stalled`/`progress` 仍按 #309 的 worktree 规则独立判定。证据见 `tests/model-health.test.mjs`。(#365)
+- **结构化发布证据与占位符守卫（#366）**：新增 dev-only 的 `scripts/release-evidence.mjs`（含 `scripts/lib/release-evidence.mjs`、`scripts/lib/release-evidence-measure.mjs`，均不进入 npm 包，不改变运行时行为）。`--emit` 从真实的 `scripts/test-shards.mjs --summary` JSON、原始离线日志与属性测试日志生成放在受跟踪树之外的 facts JSON，拒绝非 plain-green 的 summary、失败批次、非零 cancelled/todo、算术漂移或与实时测试文件不符的计划，且从不计算或编造耗时；`--render` 输出最新 `COMPATIBILITY.md` 行所需的规范条款；`--check` 离线校验全部结构化类别（测试总数与文件数、分片批次计划、属性测试计数、打包文件数）与支撑 pin，最新 `COMPATIBILITY.md` 行 fail-closed，最新 `tests/README.md` 证据块 optional-by-presence（只核对其实际写出的数字），挂载耗时文本须逐字出现。`npm run docs:check` 同时常开占位符守卫：在最新 `COMPATIBILITY.md` 行、`CHANGELOG.md` 的 Unreleased 与最新版本段、最新 `tests/README.md` 证据块及发布指南中，拒绝未完成的大写占位标记与 `@NAME@` 模板并指出文件、行与 token；历史行/块与普通小写文字不受影响，内联代码在最新兼容行与证据块中照常扫描。证据见 `tests/release-evidence.test.mjs`、`tests/release-evidence-strict.test.mjs`。(#366)
+
+### 变更
+
+- **紧凑的监督读取（#368）**：`tower_inspect({view:"doctor", compact:true})` 现在返回有界摘要 `{ok, total, counts, checks}`：`total` 是完整检查行数，`counts` 按状态计数（`pass`/`warn`/`fail`/`skip` 始终存在，报告中出现的其他状态也计入，总和等于 `total`），`checks` 只列出未通过的行并完整保留原有字段（`id`、`status`、`detail`、`action` 及文案）；通过行被省略，数量即 `counts.pass`，更小的报告绝不隐藏失败或警告。单独使用 `checks:true` 仍返回不含诊断的全部检查行，二者同时给出时 compact 优先；默认的完整 doctor 报告与 `{ok, checks}` 形态不变。`tower_finding` 的 `list` 新增可选 `compact:true`：列表行只保留白名单字段 `id`、`title`、`type`、`severity`、`status`、存在时的 `missionId`/`location`、`fixCommit`、`resolvedBy` 与 fixed 时的 `fixedAt`，省略 `summary`/`details`/`suggested_fix`/`notes` 等正文与簿记元数据，同时保留 `counts`、`total`、`filtered`、`action` 与过滤条件并标出 `compact:true`；`full:true` 是默认完整行的显式写法，`compact:true` 与 `full:true` 同时给出会以 `invalid-argument` 拒绝。默认列表、按 `id` 的单条完整读取、过滤与 `limit` 均不变。证据见 `tests/compact-reads.test.mjs`。(#368)
+- **PowerShell 安全的文档命令与检查（#355）**：当前文档中的带参命令改用直接 `node scripts/...` 形式（例如 `node scripts/test-shards.mjs -- --test-concurrency=1`、`node scripts/bench-tools.mjs ...`、`node scripts/perf-gate.mjs ...`），因为 Windows PowerShell 在 `npm run <script> -- --flag` 中会丢掉 `--` 分隔符，随后 npm 把 `--flag` 当作自身配置消费。仅明确点名 PowerShell 并同时给出直接 node 替代命令的陷阱示例，或明确限定 bash/CI 的说明，才可引用该 npm 写法。`npm run docs:check` 通过 `scripts/lib/doc-shell.mjs` 扫描文档树（不含 ADR）、两个 README、`CONTRIBUTING.md` 与 `tests/README.md` 的非冻结区域，拒绝任何未加限定的 `npm run <script> -- --flag` 示例（包括跨行折行的写法）并指出起始文件与行；CI 在 bash 上运行，因此无法替代这项本地守卫。证据见 `tests/docs-truth.test.mjs`。(#355)
+- **受守卫的文档数值常量（#367）**：已接受的 ADR 与参考文档在引用由导出常量拥有的数值时，使用在同一行内联于正文之后的成对 `<!-- tower-const:NAME -->值<!-- /tower-const -->` 标记（标记不能位于行首，否则会成为 HTML 块并割裂段落）。`npm run docs:check` 扫描 `docs/` 下所有 Markdown 页面（含已接受 ADR 与中文镜像）、两个 README、`CONTRIBUTING.md` 与 `tests/README.md`，从被检查的树导入所属模块并逐一比较声明的数值；漂移时指出文件、行、常量、所属模块、期望值与实际值。注册表 `scripts/lib/doc-constants.mjs` 只记录常量名到模块的映射、不保存数值；未知、畸形、非数字或未闭合的标记 fail-closed，内联或围栏代码中的示例不参与检查。当前注册表守卫 12 个导出常量（DSH Go 概览上限、刷新间隔、状态条宽度、视图预算与 ADR 0019 检查点边界等），`tests/docs-truth.test.mjs` 以篡改用例证明检查不会空转；`CONTRIBUTING.md` 与 `docs/reference/testing.md` 记录了该约定。(#367)
+- **契约表面不变（#365、#366、#367、#368）**：状态 schema 仍为 **v5**；注册工具仍为 **23** 个（默认挂载 **18** 个），配置面仍为 **67 个键 / 19 个 section**，可见组件仍为 **13** 个，进程内事件仍为 **26** 个，blocker 注册表仍为 **40** 个 code，工具错误码仍为 **47** 个；支持宿主 pin 仍为 DSH `0.3.0-rc.2`（Node.js `>=24.9`），独立 `dsh-tower-ui` / `ui-bundle` 不变。不新增工具、配置键、section、可见组件、事件、错误码或状态字段，不改变默认工具输出形状；`health`/`modelRetries`/`healthReason` 与 compact 模式都是可选增量。`scripts/release-evidence.mjs` 及其库是 dev-only，随包发布的只是既有发布文件与重新打包的清单（`scripts/pack-manifest.txt`）。 (#365, #366, #367, #368)
+
+### 修复
+
+- **ADR 0023 的概览任务行上限更正为 20（#367）**：文档此前把 DSH Go 桥接快照与概览面板的任务行上限误写为 50，与导出的 `DSH_GO_SNAPSHOT_LIMIT` 和 `DSH_GO_MAX_MISSIONS`（均为 20）不符；现已更正 ADR 0023 与中英文参考页 `docs/reference/dsh-go.md`、`docs/zh/reference/dsh-go.md`，并用受守卫的 `tower-const` 标记锁定，后续导出值或文档漂移都会让 `npm run docs:check` 失败。这是文档更正，不改变运行时行为，也不声称任何 3.0 功能。 (#367)
+- **性能诊断建议改用 PowerShell 安全的直接 node 形式（#355、#368，F202）**：`host/doctor-perf.js` 的运行时建议现在打印直接 `node scripts/bench-tools.mjs ...` 与 `node scripts/perf-gate.mjs ...` 命令，不再给出在 PowerShell 上会吞掉参数的 npm 形式；`tests/doctor-perf.test.mjs` 固定该建议文本。 (#355, #368)
+
 ## 2.15.0（2026-12-19）
 
 ### 新增
