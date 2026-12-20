@@ -8,8 +8,16 @@
 // entry imports this helper, and it adds no compatibility alias to the plugin.
 import * as real from '../../host/tool-registry.js'
 import { define, runtimeState } from '../../host/tool-runtime.js'
+import { apply as applyReal } from '../../index.js'
 
 export * from '../../host/tool-registry.js'
+
+/** Test-only legacy bridge for suites that mount the real plugin with apply(). */
+export function apply(ctx, config) {
+  const result = applyReal(ctx, config)
+  registerLegacy(ctx)
+  return result
+}
 
 function registerLegacy(ctx) {
   const previous = runtimeState.collectOnly

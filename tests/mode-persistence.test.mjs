@@ -17,7 +17,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 // store.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-mode-persist-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { workspaceLockPath } = await import('../adapters/workspaceLock.js')
 
 test.after(() => removeTemp(home))
