@@ -4,6 +4,10 @@
 - Date: 2026-12-20
 - Deciders: Tower owner (accepted 2026-12-20 after grilling; design close-out on #359)
 - Ref: #359, #357, #358, #278
+- M323 boundary note (2026-12-21): the facade reserves `inherit` and implements the human-gated
+  `rule.set` method plus only the minimal profile keys `spawn.rule {enabled,text,requireApproval}`
+  and `spawn.agentCanEditRule` needed to gate it. The model pool/routing keys, per-spawn `model`,
+  alias validation, fallback and context injection remain M324 work; decisions above are unchanged.
 
 ## Context
 

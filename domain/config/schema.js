@@ -232,6 +232,17 @@ export const Config = Schema.object({
         'One deadline for the whole tower_spawn pre-flight — queueing plus every read and write it performs up to the roster reservation — not a separate deadline per await (0 is not allowed; use 600000 for the loosest bound). When it expires the call fails with spawn-unavailable and details {phase, elapsedMs, rollback}: no worker is started, and every write the pre-flight had already made (reservation, worktree, sandbox) is released before the failure is returned, or named in details.rollback as kept when it could not be. The default (180000) is sized for the one catalog read the pre-flight can still make: since #239 a fresh spawn reads no catalog at all, while a takeover reads one parent session catalog, which the Host validates against that parent\'s whole session log — measured at tens of seconds on a 42.85 MB log, and a two-parent pre-flight here did not finish inside 30 s and completed at 180 s.',
       ),
     requireLease: Schema.string().description('Optional lease name tower_spawn must hold before starting a worker.'),
+    // M323 facade rule.set gate (ADR 0026/0027). M324 owns the full model pool
+    // and routing schema; these minimal profile-global operating-rule fields
+    // make the human-gated text edit real now.
+    rule: Schema.object({
+      enabled: Schema.boolean().default(false).description('Whether the profile-global Tower operating rule is enabled; rule.set can never change this flag.'),
+      text: Schema.string().default('').max(12000).volatile().description('Enabled Tower operating-rule text; editable only by the tower through rule.set when spawn.agentCanEditRule is true.'),
+      requireApproval: Schema.boolean().default(true).description('Require human approval through userQuestions for rule.set (default true); a profile may turn this approval off.'),
+    })
+      .default({})
+      .description('Profile-global operating rule; only text can be edited by rule.set.'),
+    agentCanEditRule: Schema.boolean().default(false).description('Allow the tower role to call rule.set for text-only operating-rule edits (default false).'),
   })
     .default({})
     .description('Worker and reviewer presets plus model routing.'),
@@ -643,6 +654,13 @@ export function resolveTowerConfig(rawConfig) {
   const reviewPolicy = resolveReviewPolicy(raw.review)
   const review = clone(parsed.review ?? {})
   review.mode = reviewPolicy.mode
+  // M323: spawn.rule.text is a volatile live reference in the raw Cordis
+  // config; the resolved snapshot exposes its current plain string value while
+  // host/config.js keeps the raw reference live for in-place settings updates.
+  const spawnResolved = clone(parsed.spawn ?? {})
+  if (spawnResolved.rule && typeof spawnResolved.rule === 'object') {
+    spawnResolved.rule = materializeVolatile(parsed.spawn?.rule ?? {})
+  }
   return {
     section: mode.promptSection,
     init: clone(parsed.init ?? {}),
@@ -651,7 +669,7 @@ export function resolveTowerConfig(rawConfig) {
     merge: clone(parsed.merge ?? {}),
     git: clone(parsed.git ?? {}),
     worktrees: clone(parsed.worktrees ?? {}),
-    spawn: clone(parsed.spawn ?? {}),
+    spawn: spawnResolved,
     send: clone(parsed.send ?? {}),
     survey: clone(parsed.survey ?? {}),
     tests: clone(parsed.tests ?? {}),

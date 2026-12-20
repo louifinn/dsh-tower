@@ -3,7 +3,7 @@
 [English](../../reference/errors.md) | **简体中文**
 
 工具失败是抛出的错误，不是 `{ok:false}` 结果（门禁结果是例外：见 [blockers.md](blockers.md)）。
-每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 48 个工具错误码。
+每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 50 个工具错误码。
 
 ```
 [tower:mission-not-found] unknown mission "M9"
@@ -37,6 +37,8 @@
 | `preset-missing` | 该 Tower 配置需要的 agent preset 未注册。 | 配置变更或升级后所需的 preset 未注册，或安装后未重启 DSH |
 | `reviewer-prerequisite` | reviewer spawn 的前置条件未满足。 | mission 尚未 `completed` 或还没有 worktree 就 spawn reviewer |
 | `review-disabled` | 本项目的插件配置已将合并前审查关闭，因此没有审查代理、审查结论或审查阻塞项。 | 在合并前审查关闭时启动审查代理，或记录一次审查 |
+| `unknown-method` | 指定的 resource.verb 方法不在 `tower_script` ACL 矩阵中，或属于当前组合已禁用的可选组件。 | 脚本调用 `tower.mission.planDag` 等保留/未知方法，或在组件行关闭时调用 `batch.*`、`lease.*`、`import.*`、`test.run` |
+| `host-unsupported` | DSH Host 未提供可用的 `ctx.ptcRuntime` 服务，3.0.0 的 `tower_script` facade 无法启动。 | DSH 低于 0.3.0-rc.2 或组合中没有 PTC 运行时服务时启动插件或运行 doctor |
 | `not-authorized` | 调用方 agent 角色无权执行该操作。 | worker 调用仅限控制塔的工具，或修改 mission 状态/scope；reviewer 修改 finding |
 | `workspace-busy` | 另一个 Tower 会话持有该仓库的 workspace 锁。 | `mode.workspaceLock:true` 时第二个会话调用仓库级工具 |
 | `mode-store-corrupt` | 持久化的 Tower 模式存储不可读或已损坏，无法确定属主的模式。 | takeover 或读取模式时 `modes.json` 被截断、不是合法 JSON，或不是 `{version,modes}` 文档 |

@@ -2,7 +2,7 @@
 
 Tool failures are thrown errors, not `{ok:false}` results (gate outcomes are the exception: see
 [blockers.md](blockers.md)). Every thrown error carries a stable code as a message prefix. This
-release defines 48 tool error codes.
+release defines 50 tool error codes.
 
 Every `TowerToolError` carries `retryable` (boolean), `nextAction` (string or `null`) and `details`
 (structured context or `null`) for programmatic callers. The model-visible surface is the message:
@@ -46,6 +46,8 @@ plain `Error` without a structured code is reported as `tool-internal`.
 | `reviewer-prerequisite` | The reviewer spawn prerequisite is not met. | no | complete the mission first, then spawn the reviewer | reviewer spawned before the mission is `completed`, or before a worktree exists |
 | `review-disabled` | Review before merging is turned off in this project's plugin configuration, so no reviewer, verdict, or review blocker exists. | no | turn review before merging back on in the plugin page, or start an agent without requiring review | a reviewer is started, or a review is recorded, while review before merging is turned off |
 | `not-authorized` | The calling agent role may not perform this action. | no | call the tool as the tower, or as the worker/reviewer it is assigned to | a worker calling a tower-only tool or changing mission status/scope; a reviewer mutating findings |
+| `unknown-method` | The named resource.verb method is not part of the tower_script ACL matrix or belongs to an optional component that is disabled in this composition. | no | call only methods listed by the generated tower_script reference for this role; enable the owning component row before calling its methods | a script calls tower.mission.planDag or another reserved/unknown method, or a batch.*, lease.*, import.* or test.run method while its component row is off |
+| `host-unsupported` | The DSH Host does not expose a usable ctx.ptcRuntime service, so the 3.0.0 tower_script facade cannot start. | yes | upgrade DSH to 0.3.0-rc.2 or newer with ctx.ptcRuntime composed, reload the plugin, and run doctor again; there is no legacy tool fallback | dsh-tower 3.0 starts or doctor runs on a Host older than DSH 0.3.0-rc.2 or a composition without the PTC runtime service |
 | `workspace-busy` | Another Tower session owns this repository workspace lock. | yes | run /tower off in the other session or wait for its lock to become stale | `mode.workspaceLock:true` and a second session calls a repo-scoped tool |
 | `mode-store-corrupt` | The persisted Tower mode store is unreadable or corrupt, so the owner's mode cannot be determined. | no | repair or move aside the mode store file, then re-enter Tower mode in the owning session and retry | a takeover or mode read while `modes.json` is truncated, invalid JSON, or not a `{version,modes}` document |
 | `mode-persist-failed` | A Tower mode change could not be saved to the mode store; for `/tower off` the change is rolled back so the session keeps the mode the disk records. | yes | fix the mode store path/permissions or remove the stale mode-store lock, then retry the mode change | `/tower on\|off`, `tower_mode` writes, or workspace-lock persistence cannot write the mode store (corrupt bytes, unwritable path, or a held mode-store lock) |

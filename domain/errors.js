@@ -208,6 +208,18 @@ export const ERROR_CODES = {
     retryable: false,
     nextAction: 'call the tool as the tower, or as the worker/reviewer it is assigned to',
   },
+  'unknown-method': {
+    description: 'The named resource.verb method is not part of the tower_script ACL matrix or belongs to an optional component that is disabled in this composition.',
+    trigger: 'a script calls tower.mission.planDag or another reserved/unknown method, or a batch.*, lease.*, import.* or test.run method while its component row is off',
+    retryable: false,
+    nextAction: 'call only methods listed by the generated tower_script reference for this role; enable the owning component row before calling its methods',
+  },
+  'host-unsupported': {
+    description: 'The DSH Host does not expose a usable ctx.ptcRuntime service, so the 3.0.0 tower_script facade cannot start.',
+    trigger: 'dsh-tower 3.0 starts or doctor runs on a Host older than DSH 0.3.0-rc.2 or a composition without the PTC runtime service',
+    retryable: true,
+    nextAction: 'upgrade DSH to 0.3.0-rc.2 or newer with ctx.ptcRuntime composed, reload the plugin, and run doctor again; there is no legacy tool fallback',
+  },
   'workspace-busy': {
     description: 'Another Tower session owns this repository workspace lock.',
     trigger: '`mode.workspaceLock:true` and a second session calls a repo-scoped tool',

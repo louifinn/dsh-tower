@@ -9,7 +9,7 @@ It returns:
   "ok": true,
   "checks": [
     { "id": "git", "status": "pass", "detail": "git version 2.55.0" },
-    { "id": "surface", "status": "pass", "detail": "config keys: 67 · sections: 19 · tools: 22 (baseline 2026-11-12)" },
+    { "id": "surface", "status": "pass", "detail": "config keys: 69 · sections: 19 · tools: 3 (baseline 2026-11-12)" },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" },
     { "id": "workspace-identity", "status": "pass", "detail": "session cwd D:/repo matches state repoRoot D:/repo and commonDir D:/repo/.git" },
     { "id": "state-schema", "status": "pass", "detail": "schemaVersion 5 is current" },
@@ -24,7 +24,7 @@ It returns:
     "sections": 19,
     "tools": 23,
     "baselineDate": "2026-11-12",
-    "line": "config keys: 67 · sections: 19 · tools: 22"
+    "line": "config keys: 69 · sections: 19 · tools: 3"
   },
   "stateLock": {
     "held": true,
@@ -153,7 +153,7 @@ the config schema and every tool the build ships — `define()`-registered tools
 the `tower_mode` tool the Host entry registers directly (#118),
 and the capability tools whose optional component row may be off (#121) —
 independent of the operational switches. The `tools` count is therefore the full
-build surface (22 today; 21 in 2.9.0, 17 default), even though the shipped profile mounts 17 because the
+ADR 0026 build surface (3 today: `tower_script`, direct `tower_mode`, optional `tower_reload`; 2 default), even though the shipped profile mounts 2 because the
 five subsystem rows ship off; the `components` check names the mounted subset and every
 disabled row.
 

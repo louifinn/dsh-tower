@@ -4,6 +4,17 @@
 - Date: 2026-12-20
 - Deciders: Tower owner (accepted 2026-12-20 after grilling; design close-out on #358)
 - Ref: #358, #263, #266, #267, #278, #357, #359
+- Implementation: M323 (2026-12-21). `domain/facade/acl.js` is the one 53-method matrix;
+  `host/facade-runtime.js` is the single dispatcher; `adapters/ptc-vm.js` is Tower's isolated
+  `node:vm` PTC provider with `codeGeneration: {strings:false,wasm:false}` and the ADR budgets.
+  Installed Host 0.3.0-rc.4 provider evidence: `@deepseek-ai/dsh-ptc-runtime` exports the abstract
+  `PtcRuntime` Cordis `Service` named `ptcRuntime` with `language`, `isolation`, `programFormat`,
+  `timeout`, `executionInstructions`, `resolve(request)` and `run(spec)`; the bundled
+  `@deepseek-ai/dsh-ptc-runtime-node` has `executionMode: vm-script` and `disableNodeApi: true`.
+  Its flat binding namespaces cannot express nested `tower.*` generated per role, so the documented
+  provider seam requires the Host service for the hard floor and uses Tower's own VM runtime for
+  nested bindings. Scheduler/forge/plan-review behavior is staged only (`domain/facade/boundary.js`).
+  Decisions above are unchanged.
 
 ## Context
 

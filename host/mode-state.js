@@ -74,14 +74,15 @@ const READ_ONLY_TOOL_NAMES = new Set([
 ])
 
 const BASE_REMINDER = [
-  'Tower mode is active for this session. You are the control tower: plan missions, spawn workers and reviewers, and integrate only through the Tower tools.',
-  'Mission tracking lives in tower_plan / tower_mission / tower_inspect with view: status, not todo_write or the Team task board.',
-  'Do not create or resume goals, do not spawn teammates, and never merge without a green tower_inspect with view: preflight.',
+  'Tower mode is active for this session. You are the control tower: plan missions, spawn workers and reviewers, and integrate through the Tower tools.',
+  'The single model-facing orchestration tool is tower_script({ code, timeoutMs? }): one isolated JavaScript program with top-level await against the generated async global tower.* API (strict camelCase inputs). It has at most 64 tower.* calls, a default 60 s / maximum 120 s timeout, and 12,000 output characters / 500 lines; there is no Node API, fetch, sleep, poll or subscribe helper.',
+  'Mission tracking lives in tower.mission.plan/update/list/get/preflight/merge and the other generated tower.* methods, not todo_write or the Team task board. Reads return structured objects; actions return { ok, output, fields, detached? }.',
+  'Do not create or resume goals, do not spawn teammates, and never merge without a green tower.mission.preflight({ missionId }). Only tower.verify.run, tower.test.run, tower.mission.complete and tower.mission.merge default async through the job ledger (async:false for sync); job.get reads status and automatic notices wake you — never poll or wait.',
   'Tower mode changes are explicit and recorded; the user can always use /tower on|off.',
 ].join(' ')
 
 const ROLE_NOTE =
-  'tower_complete belongs to worker and survey role sessions and tower_review to reviewer sessions; spawn the role with tower_spawn instead of calling those tools from the tower.'
+  'mission.complete belongs to worker and survey role sessions, review.submit to reviewer sessions, and tower-only admin methods are absent from their role bindings; spawn the role with tower.agent.spawn({ missionId, role }) instead of trying to call those methods from the tower.'
 
 const AGENT_CONTROL_NOTE =
   'You may also enter or leave Tower mode with tower_mode (active true/false) when the user intent or task state clearly calls for it; always state a concrete reason.'

@@ -237,6 +237,9 @@ export function observationBounds(options = {}, context = {}) {
  * @type {Record<string, DeadlineRule>}
  */
 export const TOOL_DEADLINE_RULES = Object.freeze({
+  // M323: the VM program's own elapsed budget is at most 120000 ms; the slack
+  // lets the Host call wait for provider cleanup and result rendering.
+  tower_script: { budget: () => 120000, source: 'tower_script VM execution budget (maximum timeoutMs 120000ms)' },
   tower_batch: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_complete: {
     budget: (config) => testsBudget(config) + 2 * STATE_LOCK_BUDGET_MS,

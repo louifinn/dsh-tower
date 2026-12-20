@@ -32,10 +32,10 @@ export const TOWER_COMPONENT_IDS = Object.freeze([
 /** Tool ids each code component owns; the preset row owns no tool. */
 export const COMPONENT_TOOLS = Object.freeze({
   'tower-skills': Object.freeze([]),
-  'tower-batch': Object.freeze(['tower_batch']),
-  'tower-import': Object.freeze(['tower_import']),
-  'tower-leases': Object.freeze(['tower_resource']),
-  'tower-tests': Object.freeze(['tower_test']),
+  'tower-batch': Object.freeze(['batch.status', 'batch.create', 'batch.close', 'batch.abandon']),
+  'tower-import': Object.freeze(['import.snapshot', 'import.map', 'import.status']),
+  'tower-leases': Object.freeze(['lease.status', 'lease.acquire', 'lease.release']),
+  'tower-tests': Object.freeze(['test.run']),
   'tower-board': Object.freeze([]),
   'tower-archive': Object.freeze([]),
   'tower-hmr': Object.freeze(['tower_reload']),

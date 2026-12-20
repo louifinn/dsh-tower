@@ -208,9 +208,9 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 <!-- tower-surface-sync:start surface-budget-ladder -->
 - `off` — Tower mode off: `tower_mode` only, **846 B / 1 tool**.
 - `idle` — mode on, no state for the repository: adds `tower_init`,
-  **2,886 B / 2 tools**.
-- `active` — mode on, state exists: the default host-admitted set, **39,273 B /
-  14 tools** (the 17 default registered tools minus the #163 role-owned
+  **1,564 B / 2 tools**.
+- `active` — mode on, state exists: the default host-admitted set, **1,564 B /
+  2 tools** (the 2 default registered tools minus the #163 role-owned
   `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role
   session never sees).
 <!-- tower-surface-sync:end surface-budget-ladder -->
@@ -218,7 +218,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 <!-- tower-surface-sync:start surface-budget-build -->
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**53,262 B / 22 tools**, and that figure is a build-surface statement, never a
+**1,874 B / 3 tools**, and that figure is a build-surface statement, never a
 session baseline.
 <!-- tower-surface-sync:end surface-budget-build -->
 
@@ -231,8 +231,8 @@ arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
 is the contract, and a role is admitted by both conditions when it also owns a
 role-gated tool. Measured over the tower tools each preset advertises:
-`preset:worker` **28,347 B / 7 tools**, `preset:reviewer` **14,364 B / 6**,
-`preset:survey` and `preset:survey-sandbox` **24,710 B / 5** each (the
+`preset:worker` **718 B / 1 tools**, `preset:reviewer` **718 B / 1**,
+`preset:survey` and `preset:survey-sandbox` **718 B / 1** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
 `host/tool-profiles.js` re-exports for the role predicates and the preset
@@ -293,7 +293,7 @@ No tool count moves.
 block, measured as the UTF-8 bytes of the advertised `name`, `description` and
 `parameters` fields in fixed key order, over the surface each profile actually
 sees: the host ladder over the default host-admitted session surface (the
-17 default registered tools minus the #163/#202 role tools), the presets over
+2 default registered tools minus the #163/#202 role tools), the presets over
 their allow-lists intersected with the mounted surface, all from the same
 shipped-surface load `surface:check` already uses, and printed as the
 `surface: profile bytes:` line. The all-on build surface and the default-mounted
@@ -305,7 +305,7 @@ needs one that names an existing ADR under `docs/adr/` (`profile-bytes-growth`).
 `tests/exposure.test.mjs` also enforces that every registered tool has a phase
 row ("no implicit all"), that every legal mission transition's driving tool is
 exposed to the profile that owns it, and that the host ladder stays on the
-default host-admitted surface (14 tools / 39,273 B) rather than the 22-tool build
+default host-admitted surface (2 tools / 1,564 B) rather than the 3-tool build
 surface (review R103).
 <!-- tower-surface-sync:end surface-budget-exposure-gate -->
 
@@ -490,6 +490,8 @@ record. Recorded as growth decisions in
 | `spawn.maxWaitMs` | tuning | Retained for configuration compatibility only; accepted and validated but ignored since blocking spawn waits were removed in 3.0.0 (ADR 0025). |
 | `spawn.preflightTimeoutMs` | tuning | One deadline for the whole `tower_spawn` pre-flight (queueing plus every read before the roster reservation); expiry refuses with `phase` and `elapsedMs`. |
 | `spawn.requireLease` | niche | Advisory-lease gate added for one multi-agent workflow. Removal note: fold into `tower_resource` policy in the next minor unless a second workflow uses it. |
+| `spawn.rule` | core | Profile-global operating rule `{enabled,text,requireApproval}`; only the tower can edit `text` through the human-gated `rule.set` when `spawn.agentCanEditRule` is true (ADR 0026/0027). Governance, not a component. |
+| `spawn.agentCanEditRule` | core | Permission rule (default false): whether the tower role may call `rule.set` for text-only operating-rule edits. Never a capability switch or self-granted permission. |
 | `spawn.nodeModules` | tuning | Dependency visibility for a spawned worktree: `none` (default) leaves it without `node_modules`; `link` creates `<worktree>/node_modules` as a junction to the baseline checkout's installed dependencies and records it so teardown only ever unlinks that link. Placement tuning, not a capability row; a missing target refuses the spawn. |
 | `send.maxPerMinute` | tuning | Process-local advisory message rate limit; zero disables it. |
 | `send.interruptDefault` | tuning | Default for the interrupt-before-deliver flag. |
@@ -528,28 +530,9 @@ them mandatory for every configuration.
 
 | Tool | Class | Note |
 |---|---|---|
-| `tower_batch` | optional | Evidence-batch workflow; component `tower-batch`. |
-| `tower_complete` | core | The only completion path for a worker. |
-| `tower_inspect` | core | The six read-only views (status, roster, diff, preflight, findings, doctor) behind one tool (#163). |
-| `tower_finding` | core | Finding lifecycle: report, list/read and update (#163 Phase 4). |
-| `tower_import` | optional | Legacy migration and audit mapping; component `tower-import` (#163 Phase 4). |
-| `tower_inbox` | core | Message delivery and acknowledgement. |
-| `tower_init` | core | Creates the repository state or adopts the roster (`op`) (#163 Phase 4). |
-| `tower_interrupt` | core | Stops a runaway worker. |
-| `tower_merge` | core | The only merge path. |
-| `tower_mission` | core | Mission progress and blockers. |
-| `tower_mode` | core | Reads the session stance; writes enter/leave/takeover with `active`; `mode.allowAgentControl:false` refuses writes (ADR 0003). |
-| `tower_plan` | core | Mission planning. |
-| `tower_rebase` | core | Keeps a mission branch current. |
-| `tower_recover` | core | Stale-lock recovery; registered for every configuration (#122). |
-| `tower_reload` | optional | Dev-only reload; component `tower-hmr` (shipped off). |
-| `tower_resource` | optional | Advisory leases; component `tower-leases`. |
-| `tower_review` | core | Independent review verdicts. |
-| `tower_send` | core | Durable messages to agents. |
-| `tower_spawn` | core | Starts workers and reviewers and returns after recording the activation; the takeover case is `op:"takeover"`, later completion is event-driven, and `spawn.maxWaitMs` is retained-but-ignored configuration compatibility (#163 Phase 5, ADR 0025). |
-| `tower_teardown` | core | Worktree cleanup and archiving. |
-| `tower_test` | optional | Explicit discovery; component `tower-tests`. |
-| `tower_verify` | core | Role-owned read execution for the mission's owning worker and its assigned reviewer: the fixed whitelist (node --test on tests/*.test.mjs, tsc --noEmit, one shard batch, and the #342 red-proof kind that runs one tests/*.test.mjs file at the tip and in a clean temporary checkout of the mission base commit) in the mission worktree, with each result recorded in `testRuns` with its source (`by`, `role`, `tip`) (#202, #252); a verified red proof is stored on `mission.redProofs` as an admissible `red-N` receipt. Role-owned, so never on the tower ladder. |
+| `tower_mode` | core | Reads the session stance; writes enter/leave/takeover with `active`; `mode.allowAgentControl:false` refuses writes (ADR 0003). Direct tower-only tool. |
+| `tower_reload` | optional | Dev-only direct tower-only reload tool; component `tower-hmr` (shipped off). |
+| `tower_script` | core | Sole model-facing orchestration entry for all five roles (ADR 0026): one strict `{code,timeoutMs?}` input; role-filtered `tower.*` methods are generated from the facade ACL matrix and documented in `tower-script.generated.md`. |
 
 ## Non-goals
 
@@ -610,8 +593,8 @@ scan. `docs:check` additionally checks the README tool-count headings;
 <!-- tower-surface-sync:start surface-budget-scanned-spelling -->
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`53,262 B`, `34,659 input bytes`,
-`12,294 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
+separator, then `B`, `input bytes` or `bytes` (`1,874 B`, `931 input bytes`,
+`386 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /
 `advertised N` / `advertising N`; those verbs are read as a
@@ -636,7 +619,7 @@ recorded in the baseline; a fenced sample of tool output needs
 One count is recorded alongside the build surface: **how many tools the default
 profile mounts**. `scripts/surface-baseline.json` stores it as `build.mountedTools`
 and `npm run surface:check` compares it with the live measurement, so the one live
-figure (`mounts 17`) is checked like any other. Where the count
-matters, the derivation is also written out (`mounted all of the 22 except those
-5 optional rows`), which is why the prose repeats it instead of hiding it.
+figure (`mounts 2`) is checked like any other. Where the count
+matters, the derivation is also written out (`mounted all of the 3 except those
+1 optional rows`), which is why the prose repeats it instead of hiding it.
 <!-- tower-surface-sync:end surface-budget-mounted-count -->

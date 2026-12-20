@@ -42,7 +42,7 @@ import { attachDshGoCard } from '../domain/dsh-go-cards.js'
  * @property {(exec: any) => Record<string, any> | null} [modeInfo]
  * @property {(entry: any, key: string) => Promise<Record<string, any>>} [status]
  */
-/** @type {{ workspaceHook: WorkspaceHook | null, hmrBridge: ReturnType<typeof import('./hmr.js').createHmrBridge> | null, deps: Record<string, any> | null, definedTools: Set<string> }} */
+/** @type {{ workspaceHook: WorkspaceHook | null, hmrBridge: ReturnType<typeof import('./hmr.js').createHmrBridge> | null, deps: Record<string, any> | null, definedTools: Set<string>, collectOnly: boolean, facadeHandlers: Map<string, any> }} */
 export const runtimeState = {
   workspaceHook: null,
   hmrBridge: null,
@@ -59,7 +59,7 @@ export const runtimeState = {
   // records the declared capability tools (COMPONENT_TOOLS) because those entry
   // points only run when their row is on. The number is reported by
   // tower_doctor and compared with the committed scripts/surface-baseline.json.
-  definedTools: new Set(),
+  definedTools: new Set(), collectOnly: false, facadeHandlers: new Map(),
 }
 
 /**
@@ -651,7 +651,7 @@ function admissionFor(name, roles) {
  */
 export function define(ctx, definition) {
   const { aliases, requiresMissionId, validateArgs, board, readOnly, roles, allowTowerExecution, execute, ...rest } = definition
-  const skipReconcile = /** @type {any} */ (definition).skipReconcile
+  const skipReconcile = /** @type {any} */ (definition).skipReconcile; if (runtimeState.collectOnly === true) { runtimeState.facadeHandlers.set(definition.name, definition); return undefined } // M323 facade: internal command definition, never registered.
   // Record the definition for the concept budget. The capability that owns the
   // tool decides whether it is registered at all (#121): the component row is
   // the switch, so `define()` no longer consults a `tools.expose*` boolean.

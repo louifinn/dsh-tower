@@ -1,5 +1,8 @@
 # 什么时候用 Tower，以及它与其他工作流的区别
 
+> **3.0.0：** 本文所有 Tower 操作均通过唯一的模型工具 `tower_script({ code, timeoutMs? })` 内的异步 `tower.<resource>.<verb>({...camelCase})` 方法执行；旧的独立 `tower_*` 工具已移除。参数、ACL、默认异步与预算见[工具参考](../reference/tools.md)。
+
+
 [English](../guide/scenarios-and-philosophy.md)
 
 Tower 不是所有多代理模式的替代品。它是**面向 Git 仓库变更的交付协议**：少量边界清晰的 mission、隔离的写入者、可选独立审查、证据与合并门禁。本页解释这些设计取舍、适用场景，以及什么时候 Agent Teams、Ralph 循环、Workflow 编排或普通并行子代理更合适。
@@ -24,17 +27,17 @@ mission 不是聊天线程或任务卡，而是绑定到分支与 worktree 的�
 
 ### 1.4 集成是独立的特权步骤
 
-worker 永远不合并。控制塔运行 preflight；只有之后 `tower_merge` 才执行 `--no-ff` 合并。门禁重新检查 scope、base 新鲜度、任务、worktree 归属、worker 状态、测试与证据。开启审查时，reviewer 还会审查特定分支 tip，门禁检查审查绑定；职责分离（写代码者不批准、批准者不合并）在审查开启时生效。
+worker 永远不合并。控制塔运行 preflight；只有之后 `tower.mission.merge` 才执行 `--no-ff` 合并。门禁重新检查 scope、base 新鲜度、任务、worktree 归属、worker 状态、测试与证据。开启审查时，reviewer 还会审查特定分支 tip，门禁检查审查绑定；职责分离（写代码者不批准、批准者不合并）在审查开启时生效。
 
 审查策略是一个三态控件：`off`、`optional`（默认）或 `required`。设为 `required` 才会强制独立审查（此时已完成 mission 必须带有绑定 tip 的 clean/merge 审查）。对敏感仓库建议设为 `required`；策略为 `required` 时仍可用 `reviewPolicy:"none"` + 理由 + `gates.allowReviewExemption:true` 做单个 mission 豁免。`optional` 会记录审查但从不阻塞合并；`off` 是受支持的模式，会移除审查工具。该策略是配置，不是组件行：插件页上只有一个控件，不是三个互斥行。
 
 ### 1.5 证据优先于断言
 
-"完成了"是声明；commit、diff、通过的测试回执、审查结论都是证据。Tower 全部记录：`tower_inspect` 的 `view: "doctor"` 视图 检查环境，`tower_test` 记录发现，`tower_complete` 记录 checks，`tower_review` 把结论绑定到提交（开启审查时），`tower_batch` 只有在有限 mission 集合的必需证据齐全时才允许收口。
+"完成了"是声明；commit、diff、通过的测试回执、审查结论都是证据。Tower 全部记录：`tower.repo.status` 的 `view: "doctor"` 视图 检查环境，`tower.test.run` 记录发现，`tower.mission.complete` 记录 checks，`tower.review.submit` 把结论绑定到提交（开启审查时），`tower.batch.close`/`tower.batch.status` 只有在有限 mission 集合的必需证据齐全时才允许收口。
 
 ### 1.6 失败关闭，显式恢复
 
-Tower 宁可显示 blocker，也不静默修复。stale worker 被标记而不是假设已死；脏 base 阻止合并；开启审查时，审查后 tip 变化阻止合并；merge 期间崩溃会留下持久 intent，由下一次 `tower_merge` 对账。代价是偶尔需要人工清理，收益是状态不会谎报已集成的内容。
+Tower 宁可显示 blocker，也不静默修复。stale worker 被标记而不是假设已死；脏 base 阻止合并；开启审查时，审查后 tip 变化阻止合并；merge 期间崩溃会留下持久 intent，由下一次 `tower.mission.merge` 对账。代价是偶尔需要人工清理，收益是状态不会谎报已集成的内容。
 
 ### 1.7 模式切换显式且可归因
 
@@ -70,13 +73,13 @@ Tower 是 Host 插件，只使用本地 Git、本地文件和 DSH subagent 服�
 
 ### 2.2 有顺序约束的迁移或重构
 
-例：重命名包、更新 import、重生成快照、再更新文档。部分工作可并行，但后续 mission 依赖前面的合并。Tower 记录 `deps`，依赖未合并时拒绝合并当前 mission，控制塔用 `tower_inspect` 的 `view: "status"` 视图/preflight 检查图，而不是靠聊天记忆。
+例：重命名包、更新 import、重生成快照、再更新文档。部分工作可并行，但后续 mission 依赖前面的合并。Tower 记录 `deps`，依赖未合并时拒绝合并当前 mission，控制塔用 `tower.repo.status` 的 `view: "status"` 视图/preflight 检查图，而不是靠聊天记忆。
 
 **为什么用 Tower：** 依赖图和分支新鲜度是被执行的，不是建议。
 
 ### 2.3 变更前需要只读调查
 
-例："找出这个 API 的所有调用者并写迁移计划" 之后 "执行迁移"。`survey` mission 不预留写范围，改了文件会被拒绝；findings 可以喂给 build mission。Tower 还允许用 `tower_finding` 记录 mission scope 之外的问题，而不静默扩界。
+例："找出这个 API 的所有调用者并写迁移计划" 之后 "执行迁移"。`survey` mission 不预留写范围，改了文件会被拒绝；findings 可以喂给 build mission。Tower 还允许用 `tower.finding.*` 记录 mission scope 之外的问题，而不静默扩界。
 
 **为什么用 Tower：** 调查与修改有不同契约；survey 不会"顺手修一下"。
 
@@ -88,13 +91,13 @@ Tower 是 Host 插件，只使用本地 Git、本地文件和 DSH subagent 服�
 
 ### 2.5 跨上下文压缩或重启的长期工作
 
-例：多日重构，期间重启、开新会话或上下文重置。mission 状态、roster、inbox、reviews、worktree 都是持久的；`tower_init({op:"adopt"})` 对账丢失的 roster；`tower_inspect` 的 `view: "doctor"` 视图 报告问题；`tower_merge` 对账已落地的合并。
+例：多日重构，期间重启、开新会话或上下文重置。mission 状态、roster、inbox、reviews、worktree 都是持久的；`tower.repo.adopt({})` 对账丢失的 roster；`tower.repo.status` 的 `view: "doctor"` 视图 报告问题；`tower.mission.merge` 对账已落地的合并。
 
 **为什么用 Tower：** 协议可以从本地状态与 Git 重建，而不是从对话窗口重建。
 
 ### 2.6 有硬集成边界的并行工作
 
-例：monorepo 中四个独立服务，各有 owner，最后统一发布合并。Tower 给每个 mission 分支/worktree 并预留写范围；控制塔可用 `tower_batch` 审计有限的发布证据。
+例：monorepo 中四个独立服务，各有 owner，最后统一发布合并。Tower 给每个 mission 分支/worktree 并预留写范围；控制塔可用 `tower.batch.close`/`tower.batch.status` 审计有限的发布证据。
 
 **为什么用 Tower：** 并行是真的，但集成仍然是一个统一的、带门禁的步骤。
 
@@ -167,7 +170,7 @@ Plan mode 决定做什么；Tower 把已决定的计划执行到仓库。进入 
 配置中对应 `review.mode`。它不是组件行，也不是三个互斥行。`optional` 让低风险仓库、临时工作或
 人类逐轮监督的会话可以在没有 reviewer 时合并已完成 mission。`required` 才启用强制独立审查门禁；
 此时检查 `no-review`、`not-clean`、`review-hold`、`review-not-approved`、`tip-moved`、
-`review-mission-mismatch`。`off` 是受支持的模式，不会注册 `tower_review`；`optional` 记录结论但
+`review-mission-mismatch`。`off` 是受支持的模式，不会注册 `tower.review.submit`；`optional` 记录结论但
 从不阻塞合并。只豁免单个 mission 时，在策略为 `required` 的前提下用 `reviewPolicy:"none"` + 理由
 + `gates.allowReviewExemption:true`。已弃用、保留一个版本的布尔别名把 `true` 映射为 `required`，
 `false` 映射为 `optional`；见[安装、升级与迁移](install-upgrade-migration.md)。
@@ -179,7 +182,7 @@ Plan mode 决定做什么；Tower 把已决定的计划执行到仓库。进入 
 - **OAuth 登录**：四个 mission（`token 模型`、`callback 路由`、`接受/拒绝 API`、`UI`）；API 依赖 token 与邮件。
 - **Node 18 → 22 升级**：先 survey 破坏性 API，再拆 codemod、测试更新、CI 配置、release notes 为独立 mission。
 - **废弃 crypto 迁移**：只读 survey 映射调用点；build mission 按包替换。
-- **发布硬化**：变更、迁移指南、release notes 三个 mission；打 tag 前用 `tower_batch` 收口必需测试。
+- **发布硬化**：变更、迁移指南、release notes 三个 mission；打 tag 前用 `tower.batch.close`/`tower.batch.status` 收口必需测试。
 - **monorepo 服务拆分**：每个包一个 scope 不重叠的 mission；最后一个审查 mission 检查集成。
 
 **Agent Teams** —— 输出是决策、设计或横切协作，而不是单个可合并分支：
@@ -227,8 +230,8 @@ Plan mode 决定做什么；Tower 把已决定的计划执行到仓库。进入 
 2. 对独立 mission 启动 worker；API 等依赖完成。
 3. 每个 worker 在自己分支提交，带 checks 完成。
 4. 若策略为 `review.mode:required`，启动 reviewer 并要求 clean + merge；否则审查可选或关闭。
-5. 逐 mission `tower_inspect` 的 `view: "preflight"` 视图 + `tower_merge`，处理 scope/base/review blocker。
-6. `tower_teardown`；`MISSIONS.md` 是人类可读记录。
+5. 逐 mission `tower.repo.status` 的 `view: "preflight"` 视图 + `tower.mission.merge`，处理 scope/base/review blocker。
+6. `tower.repo.teardown`；`MISSIONS.md` 是人类可读记录。
 
 **为什么不用 Team/Workflow？** 这是已知的仓库变更集合，需要按顺序经受控合并落地（可选独立审查）。Team 任务板不隔离写入；Workflow 会分析但不会门禁合并。
 
@@ -252,7 +255,7 @@ Plan mode 决定做什么；Tower 把已决定的计划执行到仓库。进入 
 ### 场景 E：敏感发布
 
 有外部用户的库发布。为变更、迁移指南、release notes 规划 mission；如发布需要独立审查，把策略设为
-`review.mode:required`；要求测试，并用 `tower_batch` 只有在所有必需检查齐全时才收口发布证据；
+`review.mode:required`；要求测试，并用 `tower.batch.close`/`tower.batch.status` 只有在所有必需检查齐全时才收口发布证据；
 按你的发布流程在 Tower 之外合并/打 tag。
 
 ## 6. 实践中的选择路径

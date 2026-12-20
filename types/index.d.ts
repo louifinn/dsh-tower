@@ -60,6 +60,8 @@ export type ErrorCode =
   | 'reviewer-prerequisite'
   | 'review-disabled'
   | 'not-authorized'
+  | 'unknown-method'
+  | 'host-unsupported'
   | 'workspace-busy'
   | 'mode-store-corrupt'
   | 'mode-persist-failed'
@@ -1596,6 +1598,55 @@ export interface InboxNote {
   unread: number
   latest: Array<{ from: string; subject: string; at: number; broadcast: boolean }>
 }
+
+/**
+ * #358 / ADR 0026: the five roles that expose the same single `tower_script`
+ * tool. Each role receives only its ACL-allowed generated `tower.*` bindings.
+ */
+export type TowerFacadeRole = 'tower' | 'worker' | 'reviewer' | 'survey' | 'survey-sandbox'
+
+/** One `tower_script({ code, timeoutMs? })` input; strict, no repo selector. */
+export interface TowerScriptInput {
+  /** Async JavaScript body with top-level await, optional return or inspect(...). Max 12000 chars / 500 lines. */
+  code: string
+  /** Execution budget in ms, integer 1..120000 (default 60000). */
+  timeoutMs?: number
+}
+
+/** Runtime failure kinds; parameter/schema/ACL errors instead reject the tool call. */
+export type TowerScriptRuntimeErrorKind = 'exception' | 'timeout' | 'abort' | 'call-limit' | 'output-limit' | 'worker-exit' | 'invalid-output' | 'protocol'
+
+export interface TowerScriptRuntimeError {
+  kind: TowerScriptRuntimeErrorKind
+  message: string
+  code?: string
+}
+
+/** Outer result returned by the sole model-facing `tower_script` tool. */
+export interface TowerScriptResult {
+  ok: boolean
+  /** Captured console/inspect/return output, or captured output plus the runtime error. */
+  output: string
+  error?: TowerScriptRuntimeError
+}
+
+/** Read: structured object returned unchanged. Action: `{ ok, output, fields, detached? }`. */
+export interface TowerFacadeAction {
+  ok: boolean
+  output: string
+  fields: Record<string, unknown>
+  detached?: boolean
+}
+
+/** Accepted default-async handle for verify.run, test.run, mission.complete and mission.merge. */
+export interface TowerFacadeDetached {
+  ok: true
+  detached: true
+  fields: { jobId: string }
+}
+
+/** Every strict camelCase `resource.verb` method generated from the one ACL matrix. */
+export type TowerScriptMethod = typeof import('../domain/facade/acl.js').FACADE_METHOD_NAMES[number]
 
 export interface ToolDefinition {
   name: string

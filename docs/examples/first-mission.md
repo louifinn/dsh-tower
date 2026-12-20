@@ -1,60 +1,54 @@
 # Example: first mission, end to end
 
-Assume a repository at `D:\work\demo` with a clean `main` branch and one file `README.md`. Start the session in that directory: since 3.0.0 the session cwd is the only repository identity and there is no `repoRoot` argument.
+Assume a repository at `D:\work\demo` with a clean `main` branch and one file `README.md`. Start the session in that directory: since 3.0.0 the session cwd is the only repository identity and there is no `repoRoot` input. DSH must be `0.3.0-rc.2+` with `ctx.ptcRuntime`.
 
-```
-/tower on
-tower_init
-```
+Every model-facing step below is one `tower_script({ code: "..." })` call (the code is shown as JavaScript; DSH tool JSON carries it in `code`). Methods are async, take one strict camelCase object, and return structured reads or `{ ok, output, fields, detached? }` actions.
 
-`s` is a placeholder for tool JSON arguments; DSH accepts the object form:
-
-```json
-{"missions":[{"title":"Add greeting","scope":["src/**"],"tasks":["write src/greet.txt","commit the change"],"kind":"build"}]}
-```
-
-`tower_plan` returns `M1`. Spawn the worker:
-
-```json
-{"missionId":"M1","role":"worker"}
+```js
+// 1. Enter Tower mode with the human command, then initialize and plan.
+// /tower on
+inspect(await tower.repo.init({})) // initializes only the cwd; no repoRoot selector
+inspect(await tower.mission.plan({
+  missions: [{ title: "Add greeting", scope: ["src/**"], tasks: ["write src/greet.txt", "commit the change"], kind: "build" }],
+}))
+// plan returns revision + missions; the new mission id is M1.
 ```
 
-Wait for the worker's final report (delivered to this session) or check `tower_inspect` with `view: "roster"`. The worker
-creates `src/greet.txt`, commits on `tower/m1-add-greeting`, marks both tasks done, and calls
-`tower_complete`.
+Spawn the worker:
 
-This example follows the strict workflow: set the review policy to `required` (`review.mode:required`
-in the profile or repository config, or the one tri-state control on the Plugins page) before the
-review step; the default is `optional`. Spawn the reviewer:
-
-```json
-{"missionId":"M1","role":"reviewer"}
+```js
+inspect(await tower.agent.spawn({ missionId: "M1", role: "worker" }))
 ```
 
-The read-only reviewer inspects `tower_inspect` with `view: "diff"`, then calls `tower_review` with:
+The call returns after recording the activation; it does not wait. Later settlement arrives as an automatic inbox notice, or read `await tower.agent.roster({})` / `await tower.agent.get({ agent: "<name>", tail: 10 })` without polling. Inside its own `tower_script` calls the worker creates `src/greet.txt`, commits on the mission branch, calls `tower.mission.update({ missionId: "M1", taskDone: "write src/greet.txt" })` and `taskDone: "commit the change"`, then `tower.mission.complete({ missionId: "M1", report: "<full handoff>", checks: [...] })`. Completion defaults to a durable async job (`{ ok: true, detached: true, fields: { jobId } }`); `async: false` gives the synchronous result.
 
-```json
-{"missionId":"M1","status":"clean","merge":"merge","findings":"none","decision":"single in-scope file; content correct"}
+This example follows the strict workflow: set the review policy to `required` (`review.mode: required` in profile or repository config, or the one tri-state control on the Plugins page) before the review step; the default is `optional`. Spawn the reviewer:
+
+```js
+inspect(await tower.agent.spawn({ missionId: "M1", role: "reviewer" }))
 ```
 
-Gate and merge:
+The read-only reviewer's `tower_script` exposes only its role-allowed methods. It inspects the diff, then submits one structured verdict:
 
-```json
-{"missionId":"M1"}
+```js
+inspect(await tower.mission.diff({ missionId: "M1" }))
+inspect(await tower.review.submit({
+  missionId: "M1", status: "clean", merge: "merge", findings: [], checks: ["diff reviewed"],
+  decision: "single in-scope file; content correct",
+}))
 ```
 
-Call `tower_inspect` with `view: "preflight"` with the same arguments; expect `ok: true`. Then `tower_merge`, and finally
-`tower_teardown` with `{}`.
+Gate, merge and clean up as the tower:
 
+```js
+inspect(await tower.mission.preflight({ missionId: "M1" })) // expect ok: true when every gate is green
+const accepted = await tower.mission.merge({ missionId: "M1" }) // default async: { ok:true, detached:true, fields:{ jobId } }
+inspect(await tower.job.get({ jobId: accepted.fields.jobId })) // bounded record; settlement also arrives as a notice
+inspect(await tower.repo.teardown({}))
 ```
+
+A synchronous merge result is available with `tower.mission.merge({ missionId: "M1", async: false })`; typical completed output carries `{ ok: true, mergedCommit, baseTip, branchTip, parents }`. If the merge hook is slow, add `timeoutMs: 1800000`; if a merge commit landed but the call failed, re-run the call and it records the existing commit instead of merging again. `tower_wait` is removed: end the turn and let the automatic job/event notice wake you.
+
+```text
 /tower off
 ```
-
-Typical expected output after merge:
-
-```json
-{"ok":true,"mergedCommit":"<sha>","baseTip":"<old>","branchTip":"<sha>","parents":["<old>","<sha>"]}
-```
-
-If the merge hook is slow, add `"timeoutMs": 1800000` to `tower_merge`; if a merge commit landed but the
-call failed, re-run `tower_merge` and it records the existing commit instead of merging again.
