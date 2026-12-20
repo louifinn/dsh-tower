@@ -277,6 +277,15 @@ function sessionToolParameters(name) {
   })
 }
 
+function runtimeIdentityPorts() {
+  return typeof runtimeState.deps?.vcs?.resolveRepo === 'function' ? { resolveRepo: runtimeState.deps.vcs.resolveRepo } : undefined
+}
+
+/** Entry-cancellation target resolution shares the runtime's cwd-only gate. */
+function resolveEntryRepoRoot(tool, args, exec) {
+  return resolveToolRepoRoot(tool, args, exec, runtimeIdentityPorts())
+}
+
 /**
  * Authorize a directly registered session tool through the matrix. Repository
  * resolution is best-effort (a broken repo falls back to the anonymous actor and
@@ -300,7 +309,7 @@ export async function authorizeSessionCall(name, exec, repoRoot) {
     tower = null; actor = anonymousActor(exec)
   }
   await authorize(name, actor, { args: {}, tower })
-  if (isCancelled(exec?.signal)) await guardEntryCancellation({ tool: name, args: {}, exec, repoRoot, open: openTower })
+  if (isCancelled(exec?.signal)) await guardEntryCancellation({ tool: name, args: {}, exec, resolveRoot: resolveEntryRepoRoot, open: openTower })
   return actor
 }
 
@@ -646,7 +655,7 @@ export function define(ctx, definition) {
       async execute(args, exec) {
         // #245 R234 P2-3: a call that begins after its turn was aborted must
         // not do work; the cleanup paths inside a live call are not affected.
-        await guardEntryCancellation({ tool: rest.name, args, exec, open: openTower })
+        await guardEntryCancellation({ tool: rest.name, args, exec, resolveRoot: resolveEntryRepoRoot, open: openTower })
         const normalized = normalizeToolArgs(args, aliases)
         if (requiresMissionId) {
           const id = normalized.missionId
@@ -670,6 +679,7 @@ export function define(ctx, definition) {
         // one repository resolution instead of resolving the same facts twice.
         const callFrame = createCallFrame(rest.name)
         const readsOnly = typeof readOnly === 'function' ? readOnly(normalized) === true : readOnly === true
+        let validatedRepoRoot = null
         try {
           let value
           try {
@@ -677,8 +687,8 @@ export function define(ctx, definition) {
               // #163: resolve the repository here, once, before authorization, so the
               // kernel, the workspace lock, the handler and the board all share one
               // value and no tool schema has to advertise `repoRoot` again.
-              const identityPorts = typeof runtimeState.deps?.vcs?.resolveRepo === 'function' ? { resolveRepo: runtimeState.deps.vcs.resolveRepo } : undefined
-              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec, identityPorts)
+              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec, runtimeIdentityPorts())
+              validatedRepoRoot = typeof repoRoot === 'string' ? repoRoot : null
               if (typeof repoRoot === 'string') normalized.repoRoot = repoRoot
               else delete normalized.repoRoot
               // Default-deny authorization runs before any side effect: a denied
@@ -707,7 +717,7 @@ export function define(ctx, definition) {
                 return execute(normalized, exec, actor)
               })
             })
-          } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: normalized.repoRoot, open: openTower }) }
+          } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: validatedRepoRoot, open: openTower }) }
           if (typeof normalized.repoRoot === 'string') watchRepo(normalized.repoRoot)
           const event = rest.name.startsWith('tower_') ? rest.name.slice('tower_'.length) : null
           if (event) {

@@ -7,7 +7,7 @@
 // realpath, trailing separators are stripped, and Windows comparisons fold case.
 import path from 'node:path'
 import { fs, fsp } from './store-fs.js'
-import { hasAnyCommit, resolveRepo } from './git.js'
+import { hasHeadCommit, resolveRepo } from './git.js'
 import { pathsFor } from './store.js'
 
 /**
@@ -175,8 +175,9 @@ export async function inspectRepository(input, options = {}) {
     const linkedWorktree = !sameRepoPath(root, mainRoot)
     const atRoot = sameRepoPath(canonicalCwd, root)
     // Unborn-HEAD probing is needed only by tower_init; ordinary identity
-    // checks avoid an extra git process on every tool call.
-    const unbornHead = options.probeUnborn === true ? !(await hasAnyCommit(root)) : null
+    // checks avoid an extra git process on every tool call. Verify the current
+    // HEAD specifically so an orphan branch with other refs is still refused.
+    const unbornHead = options.probeUnborn === true ? !(await hasHeadCommit(root)) : null
     return {
       kind: 'git',
       cwd: canonicalCwd,

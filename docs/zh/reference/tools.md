@@ -35,7 +35,7 @@ mission worktree/sandbox 中运行，但必须解析到父仓库的同一 Git co
 角色会话，`tower_verify`（#202、#252）属于该 mission 的属主 worker 与获派 reviewer（#163 Phase 5）。
 从控制塔会话强行调用会得到可执行的 `not-authorized` 提示（指出
 `tower_spawn({role:"worker"})` 或 `tower_spawn({role:"reviewer"})` 入口），
-而不是 unknown tool。实测 profile：tower 15 个工具 / 36,147 B 输入 schema，worker 7 / 26,058 B，
+而不是 unknown tool。实测 profile：tower 15 个工具 / 36,317 B 输入 schema，worker 7 / 26,058 B，
 reviewer 6 / 12,385 B；基线记录在 `docs/reference/surface-budget.md`。
 
 ## 按 agent 的暴露掩码（0.3.x，ADR 0016）

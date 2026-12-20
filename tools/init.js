@@ -4,6 +4,7 @@ import { TowerToolError } from '../domain/errors.js'
 import { INIT_OP, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
 import { InitInput } from '../domain/contracts/tool-inputs/index.js'
 import { runAdoptView } from './views/adopt.js'
+import { clearIdentityNoticeAfterInit } from '../host/mode-state.js'
 
 /**
  * @param {any} ctx
@@ -14,7 +15,7 @@ export function registerInitTool(ctx, deps) {
   define(ctx, {
     name: 'tower_init',
     description:
-      'Initialize Tower state under <git-common-dir>/dsh-tower for the repository at absolute repoRoot (op: init, default), or reconcile the roster with the durable subagent catalog after a restart (op: adopt). Only the tower may init or adopt. Details: docs/reference/tools.md.',
+      'Initialize Tower state under <git-common-dir>/dsh-tower for the session cwd (op: init, default), or reconcile the roster with the durable subagent catalog (op: adopt). Tower-only; an explicit repoRoot may only confirm the session cwd. Details: docs/reference/tools.md.',
     parameters: InitInput,
     aliases: {
       auto_git_init: ['autoGitInit'],
@@ -66,7 +67,9 @@ export function registerInitTool(ctx, deps) {
         }
       }
       const base = args.base ?? workspaceHook?.basePreference?.(exec) ?? undefined
-      return tower.init({ base, snapshotDirty, reanchor: args.reanchor, towerAgentId: agentId })
+      const result = await tower.init({ base, snapshotDirty, reanchor: args.reanchor, towerAgentId: agentId })
+      await clearIdentityNoticeAfterInit(exec.agent, repo.root)
+      return result
     },
   })
 }

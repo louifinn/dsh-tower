@@ -17,6 +17,21 @@ function cwdOf(agent) {
 }
 
 /**
+ * The roster row making this agent a spawned child. Only a matching row gets
+ * the #274 child common-dir rule; a main session or unknown agent must still be
+ * at the Tower repository root itself.
+ * @param {any} state
+ * @param {any} agent
+ */
+function rosterChildRow(state, agent) {
+  const id = agent?.id
+  if (id === undefined || id === null) return null
+  const wanted = String(id)
+  const roster = Array.isArray(state?.roster) ? state.roster : []
+  return roster.find((entry) => entry && (String(entry.agentId ?? '') === wanted || String(entry.sessionId ?? '') === wanted)) ?? null
+}
+
+/**
  * @param {{ tower: any, state: any, agent?: any, lockCommonDir?: string | null }} input
  * @returns {Promise<{ id: string, status: 'pass' | 'warn' | 'fail', detail: string, action?: string }>}
  */
@@ -87,12 +102,59 @@ export async function workspaceIdentityCheck({ tower, state, agent = null, lockC
       `start a session whose cwd is the Tower repository root ${stateRootCanonical} (for a non-Git directory run tower_init there first)`,
     )
   }
+  // A sanctioned spawned worker/reviewer may run in its mission worktree,
+  // review checkout or sandbox. Its cwd is validated by the same parent
+  // common-dir rule as tool execution: expectedCommonDir from its roster row
+  // when present, otherwise state.commonDir for legacy rows.
+  const childRow = rosterChildRow(state, agent)
+  if (childRow) {
+    const rowExpectedRaw = typeof childRow.expectedCommonDir === 'string' && childRow.expectedCommonDir.trim().length > 0
+      ? childRow.expectedCommonDir.trim()
+      : stateCommonDir
+    const expectedCommon = await canonicalRepoPath(rowExpectedRaw)
+    const childRoot = identity.mainRoot ?? identity.root
+    const childMismatches = []
+    if (!sameRepoPath(expectedCommon, identity.commonDir)) {
+      childMismatches.push(`spawned child cwd ${identity.cwd} resolves to repository ${childRoot} (commonDir ${identity.commonDir}) but its roster row expects parent commonDir ${expectedCommon}`)
+    }
+    if (!sameRepoPath(expectedCommon, stateCommonCanonical)) {
+      childMismatches.push(`roster expectedCommonDir ${expectedCommon} does not match state commonDir ${stateCommonCanonical}`)
+    }
+    if (!sameRepoPath(identity.commonDir, stateCommonCanonical)) {
+      childMismatches.push(`spawned child cwd ${identity.cwd} resolves to commonDir ${identity.commonDir} but parent state commonDir is ${stateCommonCanonical}`)
+    }
+    if (!sameRepoPath(childRoot, stateRootCanonical)) {
+      childMismatches.push(`spawned child cwd ${identity.cwd} resolves to repository ${childRoot} but state repoRoot is ${stateRootCanonical}`)
+    }
+    let childLockCanonical = null
+    if (typeof lockCommonDir === 'string' && lockCommonDir.trim().length > 0) {
+      childLockCanonical = await canonicalRepoPath(lockCommonDir)
+      if (!sameRepoPath(childLockCanonical, identity.commonDir) || !sameRepoPath(childLockCanonical, stateCommonCanonical)) {
+        childMismatches.push(`workspace lock commonDir is ${childLockCanonical} but the spawned child/state repository commonDir is ${identity.commonDir}`)
+      }
+    }
+    if (childMismatches.length > 0) {
+      return row(
+        'fail',
+        `${childMismatches.join('; ')}; a spawned child must stay in a checkout sharing the parent repository commonDir ${stateCommonCanonical} (state repoRoot ${stateRootCanonical})`,
+        `start the spawned child in a mission worktree, review checkout or sandbox that shares the parent repository commonDir ${stateCommonCanonical} with repository ${stateRootCanonical}; if its checkout belongs to another repository, respawn it from the Tower repository root ${stateRootCanonical}`,
+      )
+    }
+    const childLockNote = childLockCanonical !== null ? `, workspace lock commonDir ${childLockCanonical}` : ''
+    return row(
+      'pass',
+      `spawned child cwd ${identity.cwd} shares parent repository commonDir ${stateCommonCanonical} with state repoRoot ${stateRootCanonical}${childLockNote}`,
+    )
+  }
+
   const mismatches = []
   if (!sameRepoPath(identity.cwd, stateRootCanonical)) {
     mismatches.push(
-      identity.atRoot
-        ? `session cwd resolves to repository ${identity.root} (cwd ${identity.cwd}) but state repoRoot is ${stateRootCanonical}`
-        : `session cwd ${identity.cwd} is not the repository root (it resolves inside ${identity.root}) and state repoRoot is ${stateRootCanonical}`,
+      identity.linkedWorktree
+        ? `session cwd ${identity.cwd} is in a linked worktree checkout (${identity.root}) whose main checkout root is ${identity.mainRoot}, not the Tower repository root ${stateRootCanonical}`
+        : identity.atRoot
+          ? `session cwd resolves to repository ${identity.root} (cwd ${identity.cwd}) but state repoRoot is ${stateRootCanonical}`
+          : `session cwd ${identity.cwd} is not the repository root (it resolves inside ${identity.root}) and state repoRoot is ${stateRootCanonical}`,
     )
   }
   if (!sameRepoPath(identity.commonDir, stateCommonCanonical)) {

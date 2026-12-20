@@ -247,6 +247,13 @@ test('#274 main session: repository-root cwd accepts tools; symlink/case variant
       assert.equal(canon(viaCase.repoRoot), canon(repo))
     }
 
+    // Trailing separators (and repeated separators) canonicalize to the same root.
+    const trailing = `${repo}${path.sep}`
+    const viaTrailing = await call(tools, 'tower_inspect', { view: 'status', repoRoot: trailing }, execFor('owner-a', trailing))
+    assert.equal(canon(viaTrailing.repoRoot), canon(repo))
+    const viaDoubleTrailing = await call(tools, 'tower_inspect', { view: 'status', repoRoot: `${trailing}${path.sep}` }, execFor('owner-a', `${trailing}${path.sep}`))
+    assert.equal(canon(viaDoubleTrailing.repoRoot), canon(repo))
+
     // tower_init accepts an explicit path only when it canonicalizes to cwd.
     const reinitAlias = await call(tools, 'tower_init', { repoRoot: alias }, execFor('owner-a', alias))
     assert.equal(reinitAlias.created, false)
@@ -254,6 +261,9 @@ test('#274 main session: repository-root cwd accepts tools; symlink/case variant
     const reinitCanonical = await call(tools, 'tower_init', { repoRoot: repo }, execFor('owner-a', alias))
     assert.equal(reinitCanonical.created, false)
     assert.equal(canon(reinitCanonical.repoRoot), canon(repo))
+    const reinitTrailing = await call(tools, 'tower_init', { repoRoot: `${trailing}${path.sep}` }, execFor('owner-a', trailing))
+    assert.equal(reinitTrailing.created, false)
+    assert.equal(canon(reinitTrailing.repoRoot), canon(repo))
   } finally {
     if (linked) fs.unlinkSync(alias)
     removeTemp(root)
@@ -269,6 +279,8 @@ test('#274 main session: subdirectory, linked worktree and foreign repo are repo
   fs.mkdirSync(subdir)
   const worktree = path.join(root, 'linked-wt')
   git(repo, ['worktree', 'add', '-b', 'linked-check', worktree])
+  const worktreeSubdir = path.join(worktree, 'src')
+  fs.mkdirSync(worktreeSubdir)
   try {
     await initOwner(tools, repo, owner)
     const before = snapshotWriteSet(repo)
@@ -287,6 +299,19 @@ test('#274 main session: subdirectory, linked worktree and foreign repo are repo
       () => call(tools, 'tower_inspect', { view: 'status' }, execFor(owner, worktree)),
       'repo-invalid',
       /linked worktree|main checkout/i,
+    )
+    // A subdirectory inside a linked worktree reports the main checkout root
+    // as the required root, never the linked worktree root (R409 N409.1).
+    await assert.rejects(
+      () => call(tools, 'tower_inspect', { view: 'status' }, execFor(owner, worktreeSubdir)),
+      (error) => {
+        assert.equal(error.code, 'repo-invalid')
+        assert.equal(canon(error.details?.requiredRoot), canon(repo), 'requiredRoot is the main checkout root')
+        assert.notEqual(canon(error.details?.requiredRoot), canon(worktree))
+        assert.ok(error.message.includes(canon(repo)), 'message names the main checkout root')
+        assert.match(error.message, /linked worktree|main checkout/i)
+        return true
+      },
     )
     // Foreign cwd cannot select the state through an explicit repoRoot.
     await expectCode(
@@ -423,12 +448,43 @@ test('#274 tower_mode: non-Git entry is allowed with tower_init notice; exposed 
   }
 })
 
+test('#274 R409 N409.4: tower_init at cwd clears the stale non-Git tower_mode identity notice', async () => {
+  const { root, plain } = makePlain('dsh-tower-ws-notice-clear-')
+  const modeStore = path.join(root, 'mode-store')
+  const plugin = makePluginCtx(modeStore)
+  const agent = execFor('owner-a', plain)
+  try {
+    const entered = await call(plugin.tools, 'tower_mode', { active: true, reason: 'initialize this directory next' }, agent)
+    assert.equal(entered.ok, true)
+    assert.match(entered.notice, /tower_init/i)
+    const before = await call(plugin.tools, 'tower_mode', {}, agent)
+    assert.match(before.notice, /tower_init/i, 'non-Git entry carries the tower_init notice')
+
+    const init = await call(plugin.tools, 'tower_init', { auto_git_init: true }, agent)
+    assert.equal(init.created, true)
+    const after = await call(plugin.tools, 'tower_mode', {}, agent)
+    assert.equal(after.mode, 'on')
+    assert.equal('notice' in after, false, 'the stale identity notice is cleared after successful init')
+    assert.equal(modeState.get('owner-a').identityNotice, null)
+    const persisted = JSON.parse(fs.readFileSync(path.join(modeStore, 'modes.json'), 'utf8'))
+    const persistedEntry = persisted.modes?.['owner-a']
+    assert.ok(persistedEntry, 'mode entry persisted')
+    assert.equal(persistedEntry.identityNotice, null, 'cleared notice is persisted too')
+  } finally {
+    plugin.dispose()
+    modeState.clear()
+    removeTemp(root)
+  }
+})
+
 test('#274 tower_mode: subdirectory, linked worktree, broken .git and foreign state refuse repo-invalid with notice-free no write', async () => {
   const { root, repo } = makeRepo()
   const subdir = path.join(repo, 'sub')
   fs.mkdirSync(subdir)
   const worktree = path.join(root, 'wt-mode')
   git(repo, ['worktree', 'add', '-b', 'mode-linked', worktree])
+  const worktreeSubdir = path.join(worktree, 'src')
+  fs.mkdirSync(worktreeSubdir)
   const brokenRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-ws-broken-mode-'))
   fs.mkdirSync(path.join(brokenRoot, '.git'))
   const { tools } = makeCtx()
@@ -436,10 +492,16 @@ test('#274 tower_mode: subdirectory, linked worktree, broken .git and foreign st
   const plugin = makePluginCtx(modeStore)
   try {
     await initOwner(tools, repo, 'owner-a')
-    for (const cwd of [subdir, worktree, brokenRoot]) {
-      await expectCode(
+    for (const cwd of [subdir, worktree, worktreeSubdir, brokenRoot]) {
+      await assert.rejects(
         () => call(plugin.tools, 'tower_mode', { active: true, reason: 'refused entry' }, execFor('new-mode-agent', cwd)),
-        'repo-invalid',
+        (error) => {
+          assert.equal(error.code, 'repo-invalid')
+          if (cwd === worktreeSubdir) {
+            assert.equal(canon(error.details?.requiredRoot), canon(repo), 'mode refusal inside a linked worktree names the main checkout root')
+          }
+          return true
+        },
       )
       assert.equal(modeState.get('new-mode-agent'), undefined, 'refused mode entry writes no in-memory mode')
       assert.equal(fs.existsSync(path.join(modeStore, 'modes.json')), false, 'refused entry writes no mode store')
@@ -510,6 +572,17 @@ test('#274 tower_init: cwd-only explicit confirmation, non-Git autoGitInit only 
       'repo-invalid',
       /linked worktree|main checkout/i,
     )
+    const wtSubdir = path.join(wt, 'src')
+    fs.mkdirSync(wtSubdir)
+    await assert.rejects(
+      () => call(tools, 'tower_init', { auto_git_init: true }, execFor('owner-a', wtSubdir)),
+      (error) => {
+        assert.equal(error.code, 'repo-invalid')
+        assert.equal(canon(error.details?.requiredRoot), canon(a.repo), 'init refusal inside a linked worktree names the main checkout root')
+        assert.ok(error.message.includes(canon(a.repo)))
+        return true
+      },
+    )
 
     // Broken .git is never treated as non-Git and never auto-initialized.
     const broken = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-ws-init-broken-'))
@@ -547,6 +620,32 @@ test('#274 tower_init: cwd-only explicit confirmation, non-Git autoGitInit only 
       assert.equal(fs.existsSync(path.join(unborn, '.git', 'dsh-tower', 'state.json')), false)
     } finally {
       removeTemp(unbornRoot)
+    }
+
+    // An orphan/unborn current HEAD is refused even when other branches still
+    // contain commits (R409 N409.6: verify HEAD, not any ref).
+    const orphanRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-ws-init-orphan-'))
+    const orphan = path.join(orphanRoot, 'repo')
+    fs.mkdirSync(orphan)
+    try {
+      git(orphan, ['init'])
+      git(orphan, ['config', 'user.email', 'tower@test'])
+      git(orphan, ['config', 'user.name', 'Tower Test'])
+      fs.writeFileSync(path.join(orphan, 'README.md'), 'seed\n')
+      git(orphan, ['add', '-A'])
+      git(orphan, ['commit', '-m', 'seed'])
+      git(orphan, ['checkout', '--orphan', 'orphan-branch'])
+      assert.ok(git(orphan, ['rev-list', '--count', '--all']) !== '0', 'another branch still has a commit')
+      assert.throws(() => git(orphan, ['rev-parse', '--verify', 'HEAD']), 'the current orphan HEAD has no commit')
+      await expectCode(
+        () => call(tools, 'tower_init', { auto_git_init: true }, execFor('owner-orphan', orphan)),
+        'repo-invalid',
+        /make an initial commit first|unborn HEAD/i,
+      )
+      assert.throws(() => git(orphan, ['rev-parse', '--verify', 'HEAD']), 'Tower must not create an automatic commit on the orphan HEAD')
+      assert.equal(fs.existsSync(path.join(orphan, '.git', 'dsh-tower', 'state.json')), false)
+    } finally {
+      removeTemp(orphanRoot)
     }
   } finally {
     removeTemp(a.root)
@@ -609,6 +708,26 @@ test('#274 child identity: same commonDir worktree works; mismatched child or fo
       /parent repository|common dir/i,
     )
 
+    // R409 F319-2: doctor's workspace-identity row accepts a sanctioned child
+    // in its mission worktree (same parent commonDir), both with the recorded
+    // expectedCommonDir and for a legacy roster row that omits it.
+    const childDoctor = await call(tools, 'tower_inspect', { view: 'doctor' }, childExec)
+    const childDoctorRow = childDoctor.checks.find((entry) => entry.id === 'workspace-identity')
+    assert.ok(childDoctorRow, 'doctor returns a workspace-identity row for the spawned child')
+    assert.equal(childDoctorRow.status, 'pass', `sanctioned worktree child passes doctor: ${childDoctorRow.detail}`)
+    assert.match(childDoctorRow.detail, /spawned child|shares parent repository/i)
+
+    const statePath = path.join(a.repo, '.git', 'dsh-tower', 'state.json')
+    const legacy = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+    const legacyRow = legacy.roster.find((entry) => entry.agentId === childId)
+    assert.ok(typeof legacyRow.expectedCommonDir === 'string', 'new roster rows record expectedCommonDir')
+    delete legacyRow.expectedCommonDir
+    fs.writeFileSync(statePath, JSON.stringify(legacy, null, 2))
+    const legacyDoctor = await call(tools, 'tower_inspect', { view: 'doctor' }, childExec)
+    const legacyDoctorRow = legacyDoctor.checks.find((entry) => entry.id === 'workspace-identity')
+    assert.equal(legacyDoctorRow.status, 'pass', `legacy child row falls back to state.commonDir: ${legacyDoctorRow.detail}`)
+    assert.match(legacyDoctorRow.detail, /shares parent repository commonDir/i)
+
     const before = snapshotWriteSet(a.repo)
     // A child whose cwd is a foreign repository is refused before its tool handler runs.
     await expectCode(
@@ -619,7 +738,6 @@ test('#274 child identity: same commonDir worktree works; mismatched child or fo
     assert.deepEqual(snapshotWriteSet(a.repo), before, 'cross-repo child refusal writes nothing')
 
     // A roster row whose expected commonDir disagrees with the child's resolved repository is refused.
-    const statePath = path.join(a.repo, '.git', 'dsh-tower', 'state.json')
     const forged = JSON.parse(fs.readFileSync(statePath, 'utf8'))
     forged.roster.find((entry) => entry.agentId === childId).expectedCommonDir = b.commonDir
     fs.writeFileSync(statePath, JSON.stringify(forged, null, 2))

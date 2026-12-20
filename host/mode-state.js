@@ -161,6 +161,34 @@ export function persistModes() {
   })
 }
 
+/**
+ * Clear the stale non-Git entry notice after tower_init succeeds at the same
+ * cwd (#274 R409 N409.4). Best effort: the entry is only changed when this
+ * agent owns a live mode entry whose workspace canonically equals the newly
+ * initialized repository root; a failed store save restores the in-memory row.
+ * @param {any} agent
+ * @param {unknown} root
+ * @returns {Promise<boolean>}
+ */
+export async function clearIdentityNoticeAfterInit(agent, root) {
+  const key = agentKey(agent)
+  const entry = key ? modeState.get(key) : null
+  if (!entry || entry.on !== true || typeof entry.identityNotice !== 'string') return false
+  if (typeof entry.workspace !== 'string' || typeof root !== 'string' || !entry.workspace.trim() || !root.trim()) return false
+  const [workspaceCanonical, rootCanonical] = await Promise.all([
+    canonicalRepoPath(entry.workspace),
+    canonicalRepoPath(root),
+  ])
+  if (!sameRepoPath(workspaceCanonical, rootCanonical)) return false
+  modeState.set(key, { ...entry, identityNotice: null })
+  const saved = persistModes()
+  if (saved.ok !== true) {
+    modeState.set(key, entry)
+    return false
+  }
+  return true
+}
+
 /** Parse `/tower` arguments: bare and free text both mean "ensure on". */
 export function parseTowerInput(rawInput) {
   const raw = String(rawInput ?? '').trim()

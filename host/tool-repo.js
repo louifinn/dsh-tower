@@ -192,11 +192,14 @@ function brokenRepoError(name, identity) {
 }
 
 function subdirError(name, identity) {
-  const required = identity.root
+  const required = identity.linkedWorktree ? identity.mainRoot : identity.root
+  const where = identity.linkedWorktree
+    ? `is inside a linked worktree checkout (${identity.root}), which is not the Tower repository root; the main checkout root is ${required}`
+    : `is a subdirectory of the repository root ${required}`
   return repoInvalid(
-    `${name} refused: this session's working directory ${identity.cwd} is a subdirectory of the repository root ${required}; start a session whose cwd is the repository root ${required}`,
+    `${name} refused: this session's working directory ${identity.cwd} ${where}; start a session whose cwd is the repository root ${required}`,
     `start a session whose cwd is the Tower repository root ${required}`,
-    { cwd: identity.cwd, requiredRoot: required },
+    { cwd: identity.cwd, ...(identity.linkedWorktree ? { worktreeRoot: identity.root } : {}), requiredRoot: required },
   )
 }
 

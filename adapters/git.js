@@ -643,6 +643,17 @@ export async function hasAnyCommit(root) {
   return Boolean(out && out.trim())
 }
 
+/**
+ * Whether the current HEAD resolves to a commit. Unlike hasAnyCommit (which
+ * accepts any ref), an orphan/unborn checked-out branch is false even when
+ * other branches contain commits.
+ * @param {string} root @returns {Promise<boolean>}
+ */
+export async function hasHeadCommit(root) {
+  const out = await tryGit(root, ['rev-parse', '--verify', 'HEAD'])
+  return Boolean(out && out.trim())
+}
+
 /** @param {string} root @param {string} branch @returns {Promise<boolean>} */
 export async function localBranchExists(root, branch) {
   const out = await tryGit(root, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])

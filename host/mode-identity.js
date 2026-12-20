@@ -73,10 +73,14 @@ export async function assertModeEntryIdentity(agent, options = {}) {
     }
   }
   if (!identity.atRoot) {
+    const required = identity.linkedWorktree ? identity.mainRoot : identity.root
+    const where = identity.linkedWorktree
+      ? `is inside a linked worktree checkout (${identity.root}), which is not the Tower repository root; the main checkout root is ${required}`
+      : `is a subdirectory of the repository root ${required}`
     throw invalid(
-      `tower_mode refused: this session's working directory ${identity.cwd} is a subdirectory of the repository root ${identity.root}; start a session whose cwd is the repository root ${identity.root}`,
-      `start a session whose cwd is the repository root ${identity.root}`,
-      { cwd: identity.cwd, requiredRoot: identity.root },
+      `tower_mode refused: this session's working directory ${identity.cwd} ${where}; start a session whose cwd is the repository root ${required}`,
+      `start a session whose cwd is the repository root ${required}`,
+      { cwd: identity.cwd, ...(identity.linkedWorktree ? { worktreeRoot: identity.root } : {}), requiredRoot: required },
     )
   }
   if (identity.linkedWorktree) {

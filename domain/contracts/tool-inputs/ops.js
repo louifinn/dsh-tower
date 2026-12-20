@@ -18,9 +18,9 @@ import { Type, enumOf, untypedObject } from './shared.js'
 
 export const InitInput = Type.Object({
   op: Type.Optional(enumOf(INIT_OPS, { description: 'init creates/anchors Tower state (default); adopt reconciles the roster with the subagent catalog.' })),
-  repoRoot: Type.String({ description: 'Absolute path inside the target Git repository.' }),
+  repoRoot: Type.String({ description: 'Absolute path that may only confirm the session working directory when canonically equal; tower_init always initializes the session cwd and never selects another repository.' }),
   base: Type.Optional(Type.String({ description: 'Optional local base branch (defaults to the checked-out branch).' })),
-  auto_git_init: Type.Optional(Type.Boolean({ description: 'Run git init (and an empty initial commit) when repoRoot is not a repository yet.' })),
+  auto_git_init: Type.Optional(Type.Boolean({ description: 'Run git init (and an empty initial commit) when the session cwd is not a repository yet; only the session cwd is initialized.' })),
   snapshot_dirty: Type.Optional(Type.Boolean({ description: 'Snapshot uncommitted tracked changes into a dangling commit used as the mission baseline (untracked files are not included).' })),
   reanchor: Type.Optional(Type.Boolean({ description: 'Update the recorded base when no mission is active.' })),
   retire_missing: Type.Optional(Type.Boolean({ description: 'adopt: retire provably missing agents (default true); false marks them missing so the tower can inspect them.' })),
