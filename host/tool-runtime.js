@@ -22,6 +22,7 @@ import { RESOLVED_REPO_ROOT, resolveToolRepoRoot } from './tool-repo.js'
 import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool-profiles.js'
 import { timedTool } from './tool-timing.js'
 import { inboxNoteTool, readInboxState, recordInboxCall } from './tool-inbox.js'
+import { flushPendingAutomaticWakes } from './auto-event-wake.js'
 import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
 import { classifyAndRecordCancellation, guardEntryCancellation } from './tool-cancel-record.js'
 import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } from './tool-observers.js'
@@ -738,7 +739,14 @@ export function define(ctx, definition) {
                 if (!readsOnly && skipReconcile !== true && !degraded && tower && !isCancelled(exec?.signal) && typeof jobs?.reconcileAuthorizedMutation === 'function') {
                   await jobs.reconcileAuthorizedMutation(tower, { tool: rest.name })
                 }
-                return execute(normalized, exec, actor)
+                let handlerValue
+                try {
+                  handlerValue = await execute(normalized, exec, actor)
+                } finally {
+                  // ADR 0025: one best-effort wake per committed event, after the handler's commit and lock release; failures never alter the result.
+                  try { await flushPendingAutomaticWakes(ctx, tower, { disposed: /** @type {any} */ (runtimeState).jobsRuntime?.disposed === true }) } catch { /* best effort */ }
+                }
+                return handlerValue
               })
             })
           } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: validatedRepoRoot, open: openTower }) }

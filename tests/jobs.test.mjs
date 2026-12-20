@@ -402,7 +402,7 @@ test('crash reconciliation rewrites only untrusted running rows to unknown with 
   assert.equal(byId['job-1'].settledAt, 500)
   assert.equal(byId['job-1'].result, null)
   assert.equal(byId['job-1'].error, null)
-  assert.equal(byId['job-1'].notifiedAt, null, 'reconciled-unknown never wakes')
+  assert.equal(byId['job-1'].notifiedAt, null, 'reconcileJobs is only the state write; notifiedAt stays null until a live runtime attempt records it')
   assert.equal(byId['job-1'].noticeId, 'msg-1')
   assert.equal(byId['job-2'].status, 'unknown')
   assert.equal(byId['job-2'].noticeId, 'msg-2')

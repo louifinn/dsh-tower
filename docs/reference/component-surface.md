@@ -118,7 +118,7 @@ All keys from `domain/config/schema.js`, classified on the component axis.
 | `survey.sandbox` | `optional-config` | Tuning, not a capability: shared (read-only in the shared checkout) or detached (a disposable detached sandbox that may write and run commands). The tower-survey row is still the switch. |
 | `spawn.maxLiveWorkers` | `core` | Resource-safety cap on live workers. |
 | `spawn.staleMs` | `optional-config` | Roster staleness window before merge is blocked. |
-| `spawn.maxWaitMs` | `optional-config` | Upper bound for a blocking spawn wait. |
+| `spawn.maxWaitMs` | `optional-config` | Retained for configuration compatibility only; accepted and validated but ignored since blocking spawn waits were removed in 3.0.0 (ADR 0025). |
 | `spawn.preflightTimeoutMs` | `optional-config` | Bound on the whole spawn pre-flight: a read that never answers refuses instead of hanging. |
 | `spawn.requireLease` | `optional-config` | Advisory-lease gate before a worker starts. Tuning exemption: Tuning the safety level inside the optional tower-leases row; with leases off the Host refuses requireLease instead of removing the spawn capability. (2026-11-03 · #138 · [0005-component-surface.md](../adr/0005-component-surface.md)) |
 | `send.maxPerMinute` | `optional-config` | Process-local advisory message rate limit; zero disables it. |

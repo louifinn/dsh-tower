@@ -5,11 +5,12 @@
 // process (HMR reload), opens a fresh Tower for background work outside every
 // tool call's async-local frame, catches every background rejection, and
 // settles through the first-wins ledger. #262 wakes the captured live owner
-// once on an actual terminal completed/failed outcome: only AFTER the terminal
-// row + durable tower-jobs notice committed and the state lock released, via
-// the optional ctx.get('agents') lookup in host/job-wake.js. The wake is best
-// effort, never retried, never changes the job outcome or notice, and its
-// attempt timestamp is persisted in a second short best-effort transaction.
+// once for every terminal outcome (completed, failed, cancelled or unknown):
+// only AFTER the terminal row + durable tower-jobs notice committed and the
+// state lock released, via the optional ctx.get('agents') lookup in
+// host/job-wake.js. The wake is best effort, never retried, never changes the
+// job outcome or notice, and its attempt timestamp is persisted in a second
+// short best-effort transaction.
 // #260 links the submitting turn's signal only for verify/test/complete, and
 // never converts a successful result whose final write already landed into
 // cancelled after the fact: cancellation is enforced by the pipelines at
@@ -18,11 +19,11 @@ import { randomUUID } from 'node:crypto'
 import { Tower } from '../app/tower.js'
 import { processAlive } from '../adapters/lock.js'
 import { withCallContext } from '../adapters/call-context.js'
-import { acceptJob, findActiveJob, jobActiveError, markJobNotified, reconcileJobs, settleJob } from '../app/jobs.js'
+import { acceptJob, findActiveJob, jobActiveError, reconcileJobs, settleJob } from '../app/jobs.js'
 import { REPO_CODE_JOB_KINDS, jobOutcomeForError, jobOutcomeForResult } from '../domain/jobs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { towerDeps } from './tool-runtime.js'
-import { buildJobWakeMessage, wakeJobOwner } from './job-wake.js'
+import { flushAutomaticEventWakes } from './auto-event-wake.js'
 
 /**
  * An AbortError carrying the runtime/disposal reason, raised only at the
@@ -42,8 +43,8 @@ function abortReason(signal) {
  * reaches `reconcileAuthorizedMutation`, invoked by define() after
  * authorization, the role check, the workspace lock and inside the handler
  * frame. It reconciles that repository once per plugin instance and caches
- * the no-op for later mutations. Pure reads (tower_inspect, tower_wait and
- * read-only modes of mixed tools), a tool that opts out with `skipReconcile`
+ * the no-op for later mutations. Pure reads (tower_inspect and read-only
+ * modes of mixed tools), a tool that opts out with `skipReconcile`
  * (tower_recover's lock-record self-repair actions), authorization pre-opens,
  * denied calls and already-cancelled calls never reconcile and never write.
  * Reconciliation
@@ -114,8 +115,11 @@ export function createJobRuntime(ctx, options = {}) {
         try {
           const target = await reconcileTower(tower)
           if (!target) return
-          await reconcileJobs(target, { host, isAlive, now: now() })
+          const reconciledResult = await reconcileJobs(target, { host, isAlive, now: now() })
           reconciled.add(key)
+          // ADR 0025: every reconciled settlement is one automatic event with
+          // one best-effort wake attempt, after the reconciliation lock ended.
+          await wakeFrom(tower, target, { events: reconciledResult?.events ?? [] })
         } catch (error) {
           // A missing state (not-initialized) is not a failure and a transient
           // lock must not break a mutating call; do not cache the failure so a
@@ -131,67 +135,46 @@ export function createJobRuntime(ctx, options = {}) {
   }
 
   /**
-   * One best-effort wake for the runner that performed a first-wins actual
-   * `completed`/`failed` settlement (#262). Runs after `settleJob` resolved,
-   * i.e. after the terminal row and durable tower-jobs notice committed and
-   * the Tower state lock was released. The synchronous handoff itself is never
-   * inside a state lock and never awaited for turn completion: an idle owner's
-   * `followup` may immediately run Tower tools and request the state lock
-   * again. `notifiedAt` records only an actual delivery attempt
-   * (`wakeJobOwner(...).attempted === true`) and is persisted by a separate
-   * short best-effort transaction without a second notice. A missing service
-   * or owner is skipped without a marker; a notice that failed to commit is
-   * never woken; a wake or marker failure is contained and never retried,
-   * never changes the terminal row/result/error/noticeId and never rejects
-   * into the background task.
-   * @param {any} tower fresh Tower opened inside the background frame
-   * @param {{ job?: Record<string, any> }} settled first-wins settlement result
+   * Drain committed automatic event rows with one best-effort wake each
+   * (ADR 0025). Runs only after the app transaction that committed the event
+   * returned and the state lock was released: for this runtime's own fresh
+   * Tower that is `settleJob`'s first-wins terminal write; for reconciliation
+   * it is `reconcileJobs`; for acceptance it is `acceptJob`'s reconciliation.
+   * The synchronous handoff is never awaited for turn completion, is contained
+   * on every failure, is never retried, and its marker write is one short
+   * best-effort transaction that never rolls back committed state.
+   * @param {any} sourceTower Tower passed by the caller
+   * @param {any} wakeTower Tower onto which the commit queued its events
+   * @param {{ events?: any[] }} [known]
    */
-  async function wakeAfterSettlement(tower, settled) {
+  async function wakeFrom(sourceTower, wakeTower, known = {}) {
+    /** @type {any[]} */
+    let queued = []
+    for (const carrier of [wakeTower, sourceTower]) {
+      if (carrier && Array.isArray(carrier.pendingAutoEvents) && carrier.pendingAutoEvents.length > 0) {
+        queued.push(...carrier.pendingAutoEvents.splice(0, carrier.pendingAutoEvents.length))
+      }
+    }
+    const byId = new Map()
+    for (const event of [...(known.events ?? []), ...queued]) {
+      if (event && typeof event.id === 'string' && !byId.has(event.id)) byId.set(event.id, event)
+    }
+    const events = [...byId.values()].sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0))
+    if (events.length === 0) return
     try {
-      const job = settled?.job
-      if (!job) return
-      if (job.status !== 'completed' && job.status !== 'failed') return
-      const noticeId = typeof job.noticeId === 'string' && job.noticeId.length > 0 ? job.noticeId : null
-      if (!noticeId) return
-      let message
-      try {
-        message = buildJobWakeMessage({ jobId: job.id, kind: job.kind, status: job.status, missionId: job.missionId, noticeId })
-      } catch (error) {
-        recordRuntimeError({ phase: 'wake', jobId: job.id, code: error?.code ?? null, message: `wake message was not built: ${String(error?.message ?? error).slice(0, 300)}` })
-        return
-      }
-      if (disposed) return
-      const attemptedAt = now()
-      let wake
-      try {
-        wake = wakeJobOwner(ctx, { ownerId: typeof job.agentId === 'string' ? job.agentId : '', message })
-      } catch (error) {
-        wake = { attempted: true, delivery: 'skipped', reason: 'wake-threw' }
-        recordRuntimeError({ phase: 'wake', jobId: job.id, code: error?.code ?? null, message: `wake threw: ${String(error?.message ?? error).slice(0, 300)}` })
-      }
-      if (wake?.attempted !== true) {
-        if (wake?.reason === 'agents-lookup-threw' || wake?.reason === 'owner-lookup-threw' || wake?.reason === 'wake-threw') {
-          recordRuntimeError({ phase: 'wake', jobId: job.id, code: null, message: `wake lookup failed: ${String(wake.reason)}` })
+      const outcomes = await flushAutomaticEventWakes(ctx, wakeTower, { events, disposed, now })
+      for (const outcome of /** @type {any[]} */ (outcomes)) {
+        if (outcome.delivery === 'skipped' && outcome.attempted === true) {
+          recordRuntimeError({ phase: 'wake', jobId: outcome.eventId, code: null, message: `wake attempt skipped: ${String(outcome.reason ?? 'wake-threw')}` })
+        } else if (outcome.attempted === false && ['agents-lookup-threw', 'owner-lookup-threw'].includes(outcome.reason)) {
+          recordRuntimeError({ phase: 'wake', jobId: outcome.eventId, code: null, message: `wake lookup failed: ${String(outcome.reason)}` })
         }
-        return
-      }
-      if (wake.delivery === 'skipped') {
-        recordRuntimeError({ phase: 'wake', jobId: job.id, code: null, message: `wake attempt skipped: ${String(wake.reason ?? 'wake-threw')}` })
-      }
-      // One short state-lock transaction, after the wake handoff returned:
-      // only notifiedAt changes. A marker failure never retries the wake,
-      // never rolls back the terminal row and never becomes a job failure.
-      try {
-        const marked = await markJobNotified(tower, { jobId: job.id, boot, notifiedAt: attemptedAt })
-        if (marked?.recorded !== true && marked?.reason !== 'already-recorded') {
-          recordRuntimeError({ phase: 'wake-mark', jobId: job.id, code: null, message: `notifiedAt was not recorded: ${String(marked?.reason ?? 'unknown')}` })
+        if (typeof outcome.markerError === 'string') {
+          recordRuntimeError({ phase: 'wake-mark', jobId: outcome.eventId, code: null, message: outcome.markerError.slice(0, 300) })
         }
-      } catch (error) {
-        recordRuntimeError({ phase: 'wake-mark', jobId: job.id, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
       }
     } catch (error) {
-      recordRuntimeError({ phase: 'wake', jobId: settled?.job?.id ?? null, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
+      recordRuntimeError({ phase: 'wake', jobId: events[0]?.jobId ?? events[0]?.id ?? null, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
     }
   }
 
@@ -221,10 +204,13 @@ export function createJobRuntime(ctx, options = {}) {
       recordRuntimeError({ phase: 'settle', jobId: job.id, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 300) })
       return
     }
-    // A duplicate/late producer (`settled:false`), a cancelled outcome or a
-    // runtime disposed while the settlement was in flight never wakes.
+    // A duplicate/late producer (`settled:false`) or a runtime disposed while
+    // the settlement was in flight never wakes. Every actual first-wins
+    // settlement status (completed/failed/cancelled/unknown) is an automatic
+    // event with exactly one best-effort wake attempt; any mission-transition
+    // or other event committed on this same fresh Tower is drained once too.
     if (settled?.settled !== true || disposed) return
-    await wakeAfterSettlement(tower, settled)
+    await wakeFrom(tower, tower, { events: settled.event ? [settled.event] : [] })
   }
 
   /**
@@ -353,6 +339,7 @@ export function createJobRuntime(ctx, options = {}) {
       if (!target) return { reconciled: [], notices: [] }
       const result = await reconcileJobs(target, { host, isAlive, now: now() })
       if (tower && typeof tower.root === 'string') reconciled.add(tower.root)
+      await wakeFrom(tower, target, { events: result?.events ?? [] })
       return result
     },
     /**
@@ -366,16 +353,25 @@ export function createJobRuntime(ctx, options = {}) {
      */
     async accept(input) {
       if (disposed) throw new TowerToolError('tool-internal', 'this job runtime was disposed; no new background job can be accepted')
-      const accepted = await acceptJob(input.tower, {
-        kind: input.kind,
-        missionId: input.missionId,
-        agentId: input.agentId,
-        agentName: input.agentName,
-        inputDigest: input.inputDigest,
-        host,
-        isAlive,
-        now: now(),
-      })
+      let accepted
+      try {
+        accepted = await acceptJob(input.tower, {
+          kind: input.kind,
+          missionId: input.missionId,
+          agentId: input.agentId,
+          agentName: input.agentName,
+          inputDigest: input.inputDigest,
+          host,
+          isAlive,
+          now: now(),
+        })
+      } catch (error) {
+        // Reconciliation inside a refused/deduplicated acceptance may still
+        // have committed an unknown settlement; wake its events once.
+        if (Array.isArray(error?.events) && error.events.length > 0) await wakeFrom(input.tower, input.tower, { events: error.events })
+        throw error
+      }
+      await wakeFrom(input.tower, input.tower, { events: accepted.events ?? [] })
       if (accepted.created) {
         const repoRoot = input.tower.root
         if (disposed) {

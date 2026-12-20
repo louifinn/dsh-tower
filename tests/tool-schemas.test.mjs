@@ -126,14 +126,6 @@ test('every tool output satisfies its declared schema across a full mission', as
     const missionId = planned.missions[0].id
     await call('tower_inspect', { repoRoot: repo, view: 'status' })
 
-    // #201: a bounded wait returns one conclusion. The planned mission cannot
-    // reach `completed` inside the timeout, and an absent mission is unknown —
-    // never a timeout.
-    const waited = await call('tower_wait', { repoRoot: repo, missionId, timeoutMs: 1000 })
-    assert.equal(waited.status, 'timeout')
-    assert.equal(waited.target.missionId, missionId)
-    const missing = await call('tower_wait', { repoRoot: repo, missionId: 'M999', timeoutMs: 1000 })
-    assert.equal(missing.status, 'unknown')
 
     const spawned = await call('tower_spawn', { repoRoot: repo, missionId, role: 'worker' })
     assert.equal(spawned.preset, 'custom-worker', 'repo config spawn.workerPreset wins over the profile')
@@ -234,21 +226,6 @@ test('every tool output satisfies its declared schema across a full mission', as
     assert.equal(reviewer.preset, 'tower-reviewer')
     assert.equal(activations.length, 2)
     const reviewerExec = { agent: { id: reviewer.agentId } }
-    // #300: the mission is already completed, but a verdict wait is resolved by
-    // the reviewer's round, not by the mission status. This stub activation has
-    // already ended without submitting, so the wait concludes the distinct
-    // `died` outcome with the reviewer named — never "reached" and never a bare
-    // timeout.
-    const noVerdict = await call('tower_wait', { repoRoot: repo, missionId, until: 'verdict', timeoutMs: 1000 })
-    assert.equal(noVerdict.status, 'died')
-    assert.equal(noVerdict.detail.until, 'verdict')
-    assert.equal(noVerdict.detail.mission.status, 'completed')
-    assert.equal(noVerdict.detail.reviewer.name, reviewer.name)
-    assert.equal(noVerdict.detail.reviewer.role, 'reviewer')
-    assert.match(noVerdict.detail.reason, new RegExp(`reviewer ${reviewer.name} ended without submitting a review verdict`))
-    assert.equal(typeof noVerdict.detail.cause, 'string')
-    assert.equal(typeof noVerdict.detail.lastActivity.event, 'string')
-    assert.equal(noVerdict.last, undefined)
     // #202: the reviewer produces run evidence through the same read-only
     // whitelist the shipped tool advertises; this walk validates the output
     // shape (the worktree has no node_modules here, so tsc is unavailable and
@@ -270,18 +247,6 @@ test('every tool output satisfies its declared schema across a full mission', as
       },
       reviewerExec,
     )
-    // #300: the round the reviewer just submitted is newer than its activation,
-    // so the same completed mission now answers the verdict wait at once.
-    const answered = await call('tower_wait', { repoRoot: repo, missionId, until: 'verdict', timeoutMs: 1000 })
-    assert.equal(answered.status, 'reached')
-    assert.equal(answered.detail.until, 'verdict')
-    assert.equal(answered.detail.mission.status, 'completed')
-    assert.equal(answered.detail.verdict.status, 'clean')
-    assert.equal(answered.detail.verdict.mergeVerdict, 'merge')
-    assert.equal(answered.detail.verdict.round, 1)
-    assert.equal(answered.detail.verdict.reviewer, reviewer.name)
-    assert.equal(typeof answered.detail.verdict.reviewedCommit, 'string')
-    assert.equal(answered.detail.verdict.findings, undefined, 'the wait verdict is bounded')
     await call('tower_inspect', { repoRoot: repo, view: 'status', missionId })
     const merged = await call('tower_merge', { repoRoot: repo, missionId })
     assert.equal(merged.ok, true)
@@ -736,7 +701,7 @@ test('#230/#277: every registered tool refuses an undeclared key or repoRoot and
     return args
   }
   try {
-    assert.ok(tools.size >= 22, `the whole registered surface is walked (${tools.size} tools)`)
+    assert.ok(tools.size >= 21, `the whole registered surface is walked (${tools.size} tools)`)
     for (const [name, tool] of tools) {
       const parameters = tool.parameters
       assert.equal(parameters?.additionalProperties, false, `${name} still declares a closed input object`)
@@ -983,66 +948,18 @@ test('#279: tower_test reports a zero-executed run as inconclusive, never ok', a
 // #300: the advertised wait contract names the new mode and the distinct died
 // conclusion, and the output schema validates a died receipt without turning a
 // timeout or reached value into one.
-test('#300/R340: tower_wait advertises until:"verdict", its attribution rule and the died conclusion in its output contract', () => {
-  const wait = ToolInputs.tower_wait
-  assert.deepEqual(wait.properties.until.enum, ['settled', 'completed', 'inactive', 'any-change', 'verdict'])
-  const until = wait.properties.until.description
-  assert.match(until, /verdict \(missionId target only, rejected for agent\)/)
-  assert.match(until, /newest reviewer activation's own name recorded at or after its activation/)
-  assert.match(until, /recorded reviewCommit when set \(legacy rows without one fall back to name and time\)/)
-  assert.match(until, /other reviewers, stale tips and tower break-glass rounds never satisfy it/)
-  assert.match(until, /died when that reviewer ends without such a round/)
-  assert.match(until, /timeout while it is still live/)
-  assert.deepEqual(SCHEMAS.wait.properties.status.enum, ['reached', 'timeout', 'unknown', 'died'])
-  assert.equal(SCHEMAS.wait.properties.status.enum.includes('reached'), true)
-  const target = { missionId: 'M1' }
-  const mission = { id: 'M1', status: 'completed', kind: 'build', owner: 'worker-m1', title: 'wait' }
-  const reached = {
-    status: 'reached',
-    waitedMs: 4,
-    target,
-    detail: {
-      until: 'verdict',
-      mission,
-      verdict: {
-        id: 'R1', seq: 1, round: 1, status: 'clean', mergeVerdict: 'merge', reviewer: 'reviewer-m1',
-        reviewerRole: 'reviewer', reviewedCommit: 'a'.repeat(40), at: 123,
-      },
-    },
-  }
-  const died = {
-    status: 'died',
-    waitedMs: 12,
-    target,
-    detail: {
-      until: 'verdict',
-      mission,
-      reviewer: { name: 'reviewer-m1', agentId: 'agent-review', role: 'reviewer', missionId: 'M1', state: 'failed', spawnedAt: 100, outcome: 'crashed', outcomeAt: 200 },
-      cause: 'crash',
-      reason: 'reviewer reviewer-m1 ended without submitting a review verdict: attempt attempt-1 ended with cause crash',
-      lastActivity: { at: 250, event: 'child activated', source: 'attempt' },
-      attempt: {
-        attemptId: 'attempt-1', state: 'ended', cause: 'crash', code: null, signal: null,
-        startedAt: 90, endedAt: 250, lastEvent: 'child activated', message: null, resumable: false,
-      },
-    },
-  }
-  const timeout = {
-    status: 'timeout',
-    waitedMs: 1000,
-    target,
-    last: {
-      revision: 7,
-      mission,
-      roster: [{ name: 'reviewer-m1', agentId: 'agent-review', role: 'reviewer', missionId: 'M1', state: 'active' }],
-      reviewer: { name: 'reviewer-m1', agentId: 'agent-review', role: 'reviewer', missionId: 'M1', state: 'active', spawnedAt: 100 },
-      attempt: { attemptId: 'attempt-1', state: 'started', cause: null, code: null, signal: null, startedAt: 90, endedAt: null, lastEvent: 'child activated', message: null, resumable: null },
-    },
-  }
-  for (const value of [reached, died, timeout]) {
-    assert.deepEqual(validateJsonSchema(SCHEMAS.wait, value), [], `${value.status} must satisfy SCHEMAS.wait`)
-  }
-  assert.ok(validateJsonSchema(SCHEMAS.wait, { ...died, status: 'verdict' }).length > 0, 'an undeclared status is refused')
+// ADR 0025 (#357): the bounded wait contract is removed at every layer; the
+// inbox/read and spawn surfaces are pure/explicit and advertise no wait.
+test('ADR 0025: tower_wait, the wait schema, spawn.wait and minWaitMs are absent; explicit ack is advertised', () => {
+  assert.equal(Object.hasOwn(ToolInputs, 'tower_wait'), false, 'tower_wait has no input contract')
+  assert.equal(Object.hasOwn(SCHEMAS, 'wait'), false, 'the bounded wait output contract is removed')
+  assert.equal(Object.hasOwn(ToolInputs.tower_spawn.properties, 'wait'), false, 'agent.spawn.wait is removed')
+  assert.equal(Object.hasOwn(ToolInputs.tower_inbox.properties, 'minWaitMs'), false, 'tower_inbox.minWaitMs is removed')
+  assert.equal(ToolInputs.tower_inbox.properties.ack.type, 'boolean', 'tower_inbox advertises the explicit ack path')
+  assert.match(ToolInputs.tower_inbox.properties.ack.description, /Explicitly acknowledge/)
+  assert.match(ToolInputs.tower_inbox.properties.ack.description, /default false makes this a pure read/)
+  const spawnKeys = Object.keys(ToolInputs.tower_spawn.properties)
+  assert.equal(spawnKeys.some((key) => /wait/i.test(key)), false, 'no spawn wait knob remains')
 })
 
 // #250: tower_inspect advertises the review projection and detailFields, the

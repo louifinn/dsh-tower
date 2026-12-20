@@ -3,9 +3,9 @@
 // For each selected fixture the runner builds the deterministic temporary
 // repository, registers the real Tower tools with diagnostics.timing enabled and
 // drives the registered handlers for every measured row. Each sample is the
-// measured durationMs returned in that call's #271 timing envelope. tower_wait
-// is sampled in its own blocking list on an already-completed mission so it
-// stays bounded and is excluded from the call SLO rows.
+// measured durationMs returned in that call's #271 timing envelope. ADR 0025
+// removed the 2.x polling wait tool, so the separate blocking list is empty and
+// every registered tool measured here belongs to the ordinary call SLO.
 import { createStorePort } from '../../adapters/store-fs.js'
 import { INSPECT_VIEWS } from '../../domain/vocabulary.js'
 import {
@@ -149,22 +149,14 @@ export const BENCH_CASES = Object.freeze([
   },
 ])
 
-/** Intentionally blocking tool sampled separately from the call SLO. */
-export const BLOCKING_CASES = Object.freeze([
-  {
-    tool: 'tower_wait',
-    view: null,
-    variant: 'completed-mission',
-    args: (fixture) => ({
-      missionId: fixture.missionIds.completed,
-      until: 'completed',
-      timeoutMs: 1000,
-    }),
-  },
-])
+/**
+ * Intentionally blocking tools sampled separately from the call SLO. Empty in
+ * 3.0.0: ADR 0025 removed the only blocking wait face and no tool sleeps/polls.
+ */
+export const BLOCKING_CASES = Object.freeze([])
 
 export const BLOCKING_REASON =
-  'intentionally blocking tool: tower_wait polls until its condition is met or timeoutMs expires; sampled separately on an already-completed mission and excluded from the call SLO rows'
+  'no intentionally blocking tool exists in 3.0.0: ADR 0025 removed the polling wait tool; the separate blocking list is empty and excluded from the call SLO rows'
 
 /** Registered tools deliberately not measured, each with an explicit reason. */
 export const NA_TOOLS = Object.freeze([
@@ -275,9 +267,6 @@ async function measureCase(harness, benchCase, fixture, repetitions, warmup) {
   const flags = []
   for (let index = 0; index < repetitions; index += 1) {
     const result = await callRegisteredTool(harness.tools, benchCase.tool, args, exec)
-    if (benchCase.tool === 'tower_wait' && result?.status !== 'reached') {
-      throw new Error(`${label}: expected tower_wait to return reached on the completed fixture mission (got ${JSON.stringify(result?.status)})`)
-    }
     const envelope = readEnvelope(result, `${label} measured call ${index + 1}`)
     samplesMs.push(envelope.durationMs)
     flags.push(classifyResultFlags(result))

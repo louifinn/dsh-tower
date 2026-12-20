@@ -7,6 +7,8 @@
 //   commit  — one short state lock writes/claims/reanchors, revalidating the
 //             state revision captured by prepare.
 import { validateState } from '../domain/state.js'
+import { appendAutomaticEventInState, humanAnswerEvent } from '../domain/automatic-events.js'
+import { captureAutomaticSnapshot } from './auto-events.js'
 import { TowerToolError } from '../domain/errors.js'
 import { shapeFor } from '../domain/shapes/index.js'
 import { landedMissionIds, recreateBaseSteps, recordBaseAnchor } from './landing.js'
@@ -247,6 +249,27 @@ async function commitInitCreate(tower, prepared, acted, input) {
       authorization,
       now,
     })
+    // ADR 0025: the approved git-init answer and newly bound tower identity
+    // commit as one automatic event + notice with the bootstrap state. Capture
+    // the empty baseline first so the write gateway queues this event for the
+    // Host's one post-commit best-effort wake. Approval is the only answer
+    // recorded here; decline/cancel/unavailable never create a repository or
+    // Tower state (and the retry that adopts a pending marker asks nothing).
+    const human = input?.humanAnswer
+    if (human && typeof human === 'object' && typeof state.towerAgentId === 'string') {
+      const answerAt = Number.isFinite(human.at) ? Number(human.at) : now
+      const draft = humanAnswerEvent(state, {
+        questionerAgentId: state.towerAgentId,
+        questionId: human.questionId,
+        answer: human.answer,
+        answerId: human.answerId,
+        at: answerAt,
+      })
+      if (draft) {
+        tower.loadedSnapshot = captureAutomaticSnapshot(state)
+        appendAutomaticEventInState(state, draft, answerAt)
+      }
+    }
     validateState(state, tower.paths.state)
     await tower.writeState(state, held)
     await tower.appendActivity({

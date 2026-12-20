@@ -1,12 +1,3 @@
-CHANGELOG.md
-COMPATIBILITY.md
-CONTRIBUTING.md
-GLOSSARY.md
-LICENSE
-PRINCIPLES.md
-README.en.md
-README.md
-SECURITY.md
 adapters/activity-tail.js
 adapters/archive.js
 adapters/call-context.js
@@ -36,6 +27,7 @@ adapters/worktreeOwnership.js
 app/archive.js
 app/attempt-tokens.js
 app/attempts.js
+app/auto-events.js
 app/batch.js
 app/board.js
 app/briefing.js
@@ -85,9 +77,11 @@ app/teardown.js
 app/tower-paths.js
 app/tower.js
 app/turns.js
+CHANGELOG.md
 client.js
+COMPATIBILITY.md
+CONTRIBUTING.md
 cordis.patch.yml
-docs/README.md
 docs/adr/0001-ports-adapters-as-data.md
 docs/adr/0002-single-state-json.md
 docs/adr/0003-allow-agent-control-default-true.md
@@ -136,6 +130,7 @@ docs/operations/jobs-2.13.0-evidence.md
 docs/operations/perf-349.md
 docs/operations/runbook.md
 docs/operations/security.md
+docs/README.md
 docs/reference/blockers.md
 docs/reference/component-surface.md
 docs/reference/config.generated.md
@@ -153,13 +148,13 @@ docs/reference/testing.md
 docs/reference/tools.generated.md
 docs/reference/tools.md
 docs/roadmap-2.x.md
-docs/zh/README.md
 docs/zh/faq.md
 docs/zh/guide/hot-reload.md
 docs/zh/guide/install-upgrade-migration.md
 docs/zh/guide/quickstart.md
 docs/zh/guide/scenarios-and-philosophy.md
 docs/zh/operations/security.md
+docs/zh/README.md
 docs/zh/reference/blockers.md
 docs/zh/reference/config.md
 docs/zh/reference/deny.md
@@ -171,6 +166,7 @@ docs/zh/reference/operations.md
 docs/zh/reference/testing.md
 docs/zh/reference/tools.md
 domain/authorization.js
+domain/automatic-events.js
 domain/batch.js
 domain/collab/batch.js
 domain/collab/messages.js
@@ -193,16 +189,17 @@ domain/contracts/tool-inputs/missions.js
 domain/contracts/tool-inputs/ops.js
 domain/contracts/tool-inputs/shared.js
 domain/contracts/tool-inputs/verify.js
-domain/contracts/tool-inputs/wait.js
 domain/deny-owners.js
 domain/dsh-go-card-view.js
 domain/dsh-go-cards.js
 domain/dsh-go-native.js
 domain/errors.js
+domain/event-views.js
 domain/events.js
 domain/evidence-red.js
 domain/evidence.js
 domain/exposure.js
+domain/facade-contract.js
 domain/gate.js
 domain/generated/deny-surface.js
 domain/integration/gate.js
@@ -213,6 +210,7 @@ domain/integration/provision.js
 domain/integration/rebase.js
 domain/integration/review.js
 domain/integration/teardown.js
+domain/job-views.js
 domain/jobs.js
 domain/lockBudget.js
 domain/mission.js
@@ -251,8 +249,10 @@ domain/summary.js
 domain/surface.js
 domain/tower-ui-projection.js
 domain/vocabulary.js
+GLOSSARY.md
 host/acceptance.js
 host/authorization.js
+host/auto-event-wake.js
 host/capability-archive.js
 host/capability-artifact.js
 host/capability-batch.js
@@ -275,6 +275,7 @@ host/dsh-go-native.js
 host/exposure.js
 host/git-init-authorization.js
 host/hmr.js
+host/human-answer-events.js
 host/inspect-budget.js
 host/job-runtime.js
 host/job-wake.js
@@ -282,9 +283,9 @@ host/mission-discovery.js
 host/mode-command.js
 host/mode-identity.js
 host/mode-state.js
+host/model-health.js
 host/modeState.js
 host/modeStore.js
-host/model-health.js
 host/ownership.js
 host/preset-reviewer.js
 host/preset-survey-sandbox.js
@@ -314,6 +315,7 @@ host/tower-ui-service.js
 host/tower.js
 icon.svg
 index.js
+LICENSE
 locale/archive/en.json
 locale/archive/zh.json
 locale/artifact/en.json
@@ -355,6 +357,9 @@ ports/ownership.js
 ports/state.js
 ports/store.js
 ports/vcs.js
+PRINCIPLES.md
+README.en.md
+README.md
 reviewer.js
 scripts/architecture-waivers.json
 scripts/architecture.mjs
@@ -400,6 +405,7 @@ scripts/types-coverage.mjs
 scripts/types-strict-manifest.txt
 scripts/types-strict.mjs
 scripts/upgrade-profile.mjs
+SECURITY.md
 skills.js
 skills/tower-recovery.md
 skills/tower-review.md
@@ -436,10 +442,8 @@ tools/views/import.js
 tools/views/preflight.js
 tools/views/roster.js
 tools/views/status.js
-tools/wait.js
 types/cordis.d.ts
 types/index.d.ts
-ui-bundle/README.md
 ui-bundle/client.cards.js
 ui-bundle/client.denied.js
 ui-bundle/client.dock.js
@@ -457,4 +461,5 @@ ui-bundle/index.js
 ui-bundle/locale/en.json
 ui-bundle/locale/zh.json
 ui-bundle/package.json
+ui-bundle/README.md
 worker.js

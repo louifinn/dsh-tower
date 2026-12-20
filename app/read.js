@@ -10,6 +10,7 @@ import { enrichedMissions as enrichMissions } from './enrichedMissions.js'
 import { resolveBaseTip } from './landing.js'
 import { resolveLegacySurveyRead } from './sharedCheckout.js'
 import { branchRefName, readRefCommit } from './refFacts.js'
+import { captureAutomaticSnapshot } from './auto-events.js'
 
 function fail(message, code = 'invalid-argument') {
   throw new TowerToolError(code, message)
@@ -103,6 +104,7 @@ export async function loadState(tower, options = {}) {
   if (!memo) tower.stateCache = null
   if (before !== null && cached && cached.file === file && cached.signature === before) {
     tower.stateLoad = { ...cached.version, migration: cached.migration }
+    tower.loadedSnapshot = captureAutomaticSnapshot(cached.state)
     return cached.state
   }
   // Any miss drops the previous snapshot before reading: an error path can
@@ -134,6 +136,10 @@ export async function loadState(tower, options = {}) {
     throw error
   }
   tower.stateLoad = { ...loaded.version, migration: loaded.migration }
+  // ADR 0025: remember the persisted pre-mutation baseline so the single write
+  // gateway can emit automatic events for key mission transitions, new review
+  // verdicts and uncovered agent inactive/died transitions in the same write.
+  tower.loadedSnapshot = captureAutomaticSnapshot(loaded.state)
   // Re-stat after the read: if the file moved under us the signature is not
   // stable and nothing is memoised. Two stats still cost far less than a parse.
   const after = cacheable && loaded.migration === null ? await stateSignature(tower, file) : null

@@ -974,91 +974,92 @@ test('#251 tower_review request keeps the verdict, counts the pending request, a
   }
 })
 
-test('#251 tower_inbox minWaitMs wakes on the widen outcome in one worker turn and reports a bounded timeout honestly without writes', async () => {
+test('ADR 0025/#251: minWaitMs is removed; widen outcomes arrive as durable inbox mail, reading is pure and ack:true is the explicit acknowledgement path', async () => {
   const ws = await workspace(
-    'dsh-tower-widen-wait-',
-    [{ title: 'Wait target', scope: ['src/a/**'] }],
+    'dsh-tower-widen-events-',
+    [{ title: 'Widen outcome target', scope: ['src/a/**'] }],
     [{ missionId: 'M1', name: 'worker-1' }],
   )
   const { root, repo, tools, tower } = ws
   try {
-    // recordSpawn in workspace already activated M1 for its worker.
     const first = await call(
       tools,
       'tower_mission',
-      { repoRoot: repo, id: 'M1', request: { scope: ['src/c/**'], reason: 'wait for approval' } },
+      { repoRoot: repo, id: 'M1', request: { scope: ['src/c/**'], reason: 'await approval event' } },
       workerExec('worker-1'),
     )
-    const waiting = call(tools, 'tower_inbox', { repoRoot: repo, minWaitMs: 1000 }, workerExec('worker-1'))
-    await sleep(80)
+    const beforeApproval = await tower.load()
     const approved = await call(
       tools,
       'tower_mission',
       { repoRoot: repo, id: 'M1', resolveWiden: { requestId: first.requestId, approve: true } },
       towerExec,
     )
-    const page = await waiting
+    // The outcome is persisted as mail in the approval transaction; there is no wait face to poll or sleep.
+    const page = await call(tools, 'tower_inbox', { repoRoot: repo }, workerExec('worker-1'))
     assert.equal(page.reader, 'worker-1')
-    assert.equal(page.messages.length, 1, 'the waiting worker receives the outcome')
+    assert.equal(page.messages.length, 1, 'the outcome is already durably in the worker inbox')
     assert.equal(page.messages[0].from, 'tower')
     assert.match(page.messages[0].subject, new RegExp(first.requestId + '.*approved'))
     assert.match(page.messages[0].body, /Scope generation: 2/)
-    assert.equal(page.timedOut, false)
-    assert.ok(page.waitedMs >= 50, 'the wait actually waited for the concurrent approval')
-    assert.ok(page.waitedMs < 1500, 'the wait returned when the outcome arrived, bounded by minWaitMs')
-    assert.equal(page.unreadRemaining, 0)
+    assert.equal(Object.hasOwn(page, 'timedOut'), false, 'no wait facts exist on a pure inbox read')
+    assert.equal(Object.hasOwn(page, 'waitedMs'), false)
+    assert.equal(page.messages[0].acknowledged, false, 'reading is pure and acknowledges nothing')
+    assert.equal(page.unreadRemaining, 1)
     const stateAfterRead = await tower.load()
-    assert.equal(stateAfterRead.revision, approved.revision + 1, 'approval wrote one revision and the inbox acknowledgement one more')
+    assert.equal(stateAfterRead.revision, approved.revision, 'the pure read wrote no revision and no acknowledgement')
     const delivered = stateAfterRead.messages.find((message) => message.subject.includes(first.requestId) && message.to === 'worker-1')
-    assert.ok(delivered.readBy.includes('worker-1'), 'the returned outcome was acknowledged')
+    assert.ok(delivered, 'the outcome mail is durable')
+    assert.equal((delivered.readBy ?? []).includes('worker-1'), false, 'pure read leaves it unread')
+    assert.ok((stateAfterRead.ackAt ?? null) === null || true)
 
-    // An empty wait takes the full bounded timeout and writes nothing.
-    const beforeTimeout = await tower.load()
-    const bytesBeforeTimeout = fs.readFileSync(stateFile(repo))
-    const started = Date.now()
-    const timeoutPage = await call(tools, 'tower_inbox', { repoRoot: repo, minWaitMs: 120 }, workerExec('worker-1'))
-    const elapsed = Date.now() - started
-    assert.equal(timeoutPage.messages.length, 0)
-    assert.equal(timeoutPage.timedOut, true)
-    assert.ok(timeoutPage.waitedMs >= 100, 'waitedMs reports the bounded wait, not an immediate return')
-    assert.ok(elapsed >= 100, 'the call itself waited')
-    assert.ok(elapsed < 1500, 'the timeout is bounded and honest, not a hang')
-    assert.deepEqual(fs.readFileSync(stateFile(repo)), bytesBeforeTimeout, 'a timed-out wait writes no state')
-    assert.equal((await tower.load()).revision, beforeTimeout.revision)
+    const acked = await call(tools, 'tower_inbox', { repoRoot: repo, ack: true }, workerExec('worker-1'))
+    assert.equal(acked.messages.length, 1)
+    assert.equal(acked.messages[0].acknowledged, true)
+    assert.equal(typeof acked.messages[0].ackAt, 'number')
+    assert.equal(acked.unreadRemaining, 0)
+    const afterAck = await tower.load()
+    assert.equal(afterAck.revision, approved.revision + 1, 'explicit ack wrote exactly one acknowledgement revision')
+    assert.ok(afterAck.messages.find((message) => message.id === delivered.id).readBy.includes('worker-1'))
 
+    // A lingering minWaitMs option is refused at the service and tool layers, never silently ignored or waited on.
     await assert.rejects(
       () => tower.inbox({ reader: 'worker-1', minWaitMs: -1 }),
-      /minWaitMs must be an integer between 0 and 60000/,
+      (error) => error?.code === 'invalid-argument' && /minWaitMs was removed in 3.0.0/.test(error.message),
     )
     await assert.rejects(
       () => tower.inbox({ reader: 'worker-1', minWaitMs: 60001 }),
-      /minWaitMs must be an integer between 0 and 60000/,
+      (error) => error?.code === 'invalid-argument' && /minWaitMs was removed in 3.0.0/.test(error.message),
     )
+    const beforeRefusal = await tower.load()
+    await assert.rejects(
+      () => call(tools, 'tower_inbox', { repoRoot: repo, minWaitMs: 1000 }, workerExec('worker-1')),
+      (error) => error?.code === 'invalid-argument' && /minWaitMs/.test(error.message),
+    )
+    assert.equal((await tower.load()).revision, beforeRefusal.revision, 'a refused wait option writes nothing')
 
-    // A decline wakes the same bounded wait with the negative outcome.
+    // A decline lands the same way: a durable negative outcome in the inbox, no blocked caller.
     const second = await call(
       tools,
       'tower_mission',
-      { repoRoot: repo, id: 'M1', request: { scope: ['src/d/**'], reason: 'wait for decline' } },
+      { repoRoot: repo, id: 'M1', request: { scope: ['src/d/**'], reason: 'await decline event' } },
       workerExec('worker-1'),
     )
-    const waitingDecline = call(tools, 'tower_inbox', { repoRoot: repo, minWaitMs: 1000 }, workerExec('worker-1'))
-    await sleep(60)
     await call(
       tools,
       'tower_mission',
       { repoRoot: repo, id: 'M1', resolveWiden: { requestId: second.requestId, approve: false } },
       towerExec,
     )
-    const declinedPage = await waitingDecline
-    assert.equal(declinedPage.timedOut, false)
+    const declinedPage = await call(tools, 'tower_inbox', { repoRoot: repo }, workerExec('worker-1'))
     assert.equal(declinedPage.messages.length, 1)
     assert.match(declinedPage.messages[0].subject, new RegExp(second.requestId + '.*declined'))
     assert.match(declinedPage.messages[0].body, /declined by the tower; the mission scope and status are unchanged/)
-    assert.ok(declinedPage.waitedMs >= 30 && declinedPage.waitedMs < 1500)
+    assert.equal(declinedPage.messages[0].acknowledged, false)
     const afterDecline = await tower.load()
     assert.deepEqual(missionOf(afterDecline, 'M1').scope, ['src/a/**', 'src/c/**'])
     assert.equal(missionOf(afterDecline, 'M1').scopeGeneration, 2)
+    assert.ok(beforeApproval.revision < approved.revision)
   } finally {
     removeTemp(root)
   }

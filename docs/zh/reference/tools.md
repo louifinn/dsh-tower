@@ -35,11 +35,11 @@ mission worktree/sandbox 中运行，但必须解析到父仓库的同一 Git co
 仓库可选的逃生通道（可在没有仓库时重载损坏的 profile）。
 ## 工具集
 
-本构建最多 23 个工具（全开）；默认 profile 注册 **18 个工具**：`tower_init`（`op:"init"`/`"adopt"`）、`tower_plan`、
+本构建最多 22 个工具（全开）；默认 profile 注册 **17 个工具**：`tower_init`（`op:"init"`/`"adopt"`）、`tower_plan`、
 `tower_spawn`、`tower_mission`、`tower_interrupt`、`tower_merge`、`tower_rebase`、
 `tower_teardown`、`tower_send`、`tower_inbox`、`tower_finding`、`tower_inspect`（六个只读视图）、
-`tower_complete`、`tower_review`、`tower_verify`、`tower_mode`、`tower_recover` 与 `tower_wait`。全部开启的构建面为
-**23 个工具**：18 个默认工具加 `tower_batch`（`tower-batch`）、`tower_import`（`tower-import`）、
+`tower_complete`、`tower_review`、`tower_verify`、`tower_mode` 与 `tower_recover`。阻塞式轮询等待工具已在 3.0.0 移除（ADR 0025），等待面由自动事件取代。全部开启的构建面为
+**22 个工具**：17 个默认工具加 `tower_batch`（`tower-batch`）、`tower_import`（`tower-import`）、
 `tower_resource`（`tower-leases`）、`tower_test`（`tower-tests`）和 `tower_reload`
 （`tower-hmr`）。`tower_inspect` 把 status、roster、diff、preflight、findings、doctor 六个只读视图收进
 一个工具，用 `view` 选择；`tower_init`、`tower_finding` 和 `tower_import` 把同一资源的动作
@@ -50,8 +50,8 @@ mission worktree/sandbox 中运行，但必须解析到父仓库的同一 Git co
 角色会话，`tower_verify`（#202、#252）属于该 mission 的属主 worker 与获派 reviewer（#163 Phase 5）。
 从控制塔会话强行调用会得到可执行的 `not-authorized` 提示（指出
 `tower_spawn({role:"worker"})` 或 `tower_spawn({role:"reviewer"})` 入口），
-而不是 unknown tool。实测 profile：tower 15 个工具 / 36,184 B 输入 schema，worker 7 / 26,058 B，
-reviewer 6 / 12,385 B；基线记录在 `docs/reference/surface-budget.md`。
+而不是 unknown tool。实测 profile：tower 14 个工具 / 34,659 B 输入 schema，worker 7 / 25,967 B，
+reviewer 6 / 12,294 B；基线记录在 `docs/reference/surface-budget.md`。
 
 ## 按 agent 的暴露掩码（0.3.x，ADR 0016）
 
@@ -255,7 +255,7 @@ Ralph 循环不是冲突：worker 在自己的隔离 worktree 里拥有一个 mi
 
 **Tower 编写的有界摘要（`context:"tower"`，Phase 2）。** `instructions` 是唯一已有的输入字段，也是该有界摘要的唯一来源；没有第二个摘要字段，也不调用任何转录/fork API。配合 `context:"tower"` 时它必填、不得为空白，并限制为 **8,000 个 Unicode 字符**（码点；`summaryChars` 报告同一计数）。缺失、非字符串、空白/仅含空白字符或超长的摘要会在任何预检、预约、attempt 或写入之前以 `invalid-argument` 拒绝，错误中给出实测长度与 8,000 上限（`details {reason:"tower-summary-missing"|"tower-summary-invalid"|"tower-summary-blank"|"tower-summary-too-long", field:"instructions", length, max:8000}`）并带 `nextAction`。reviewer/survey 角色与形状、`op:"takeover"` 以及显式 `environment` 也会在任何写入前被拒绝。被拒绝的调用不改变 state revision、roster 行、attempt、owner generation，也不启动子代理。有效调用只走普通 fresh 冷启动路径：创建新的 checkout，并在 `worker` preset 下调用一次 `subagents.startActivation`，使用常规 worker 协议；绝不调用 `subagents.sendMessage`/唤醒，绝不复用、恢复或附着到旧子代理，也绝不读取 Tower 或 worker 的会话日志。简报保留 repo、mission、worktree 与 Rules 各段，并新增一个专门的 **Tower-authored context summary** 段，其标题说明这是 Tower 为该 worker 编写的有界摘要、**不是旧会话记录**，也不是 fork 或继承的会话；摘要正文就是 `instructions` 原文。它不会再次作为 `Extra tower instructions` 重复（该段只保留给 `fresh` 与 `worker:<name>`）。未写入摘要的信息不会到达 worker：只在 Tower 对话中出现、未写进摘要的决定不会出现在简报中。`fresh` 默认路径与 `worker:<name>` 的简报字节与语义保持不变。spawn 返回、roster 行与 attempt 记录 `context:"tower"`、`environment:"fresh"`、`summarySource:"tower"` 与 `summaryChars:<N>`（摘要正文本身永不持久化）；持久 attempt token 行与 spawn 活动行携带同样的来源与长度。`attemptId` 遵循同一幂等规则：首次持久 attempt 写入消耗令牌，同一令牌（即使摘要相同）的重试会以 `duplicate-attempt-token` 拒绝，不会发生第二次激活或 `sendMessage`；预写阶段被拒绝的调用不消耗令牌。状态 schema 仍为 v5；`summarySource`/`summaryChars` 是 schema v5 上可选增量的 attempt、roster 与 token 索引来源字段，由 state semantics 校验（`summarySource:"tower"` 只能与 `context:"tower"` 同现，`summaryChars` 为 1–8,000 的整数）。
 
-**已安装宿主的实测限制（DSH 0.3.0-rc.4，M302 证据）。** 现成托管 `subagents.startActivation` 总是新建独立子代理，没有 fork/resume/source/cwd 参数；已停止的 `tower-worker` 子代理不能通过现成托管 API fork。Phase 1 唯一的原地（warm）resume 途径是现有消息驱动的 `subagents.sendMessage(exec.agent, target.agentId, [briefing], {signal})`：只有环境谓词全部通过后才向指定已停止子代理调用恰好一次，由宿主恢复同一会话及其保存的 preset/cwd。不使用私有宿主 API 或底层 `ctx.agents.resume`。原地 resume 在消息送达时返回 `resumed:true`、`messageId`、`environment:"reused"`，其激活对象没有完成结果 promise（`wait:true` 会返回 `waitUnsupported:true`）；后续完成/看门狗、interrupt 或死亡写入会正常关闭新的 attempt/turn。Tower 不声称复制 transcript：原地 resume 能看到自己的旧 transcript，而重建 worker 只有全新上下文 + 有界检查点简报，**不会复制 transcript**。
+**已安装宿主的实测限制（DSH 0.3.0-rc.4，M302 证据）。** 现成托管 `subagents.startActivation` 总是新建独立子代理，没有 fork/resume/source/cwd 参数；已停止的 `tower-worker` 子代理不能通过现成托管 API fork。Phase 1 唯一的原地（warm）resume 途径是现有消息驱动的 `subagents.sendMessage(exec.agent, target.agentId, [briefing], {signal})`：只有环境谓词全部通过后才向指定已停止子代理调用恰好一次，由宿主恢复同一会话及其保存的 preset/cwd。不使用私有宿主 API 或底层 `ctx.agents.resume`。原地 resume 在消息送达时返回 `resumed:true`、`messageId`、`environment:"reused"`，其激活对象没有完成结果 promise；后续完成/看门狗、interrupt 或死亡写入会正常关闭新的 attempt/turn，结算结果通过自动事件送达，调用方不再等待。Tower 不声称复制 transcript：原地 resume 能看到自己的旧 transcript，而重建 worker 只有全新上下文 + 有界检查点简报，**不会复制 transcript**。
 
 **原地复用谓词（全部满足才复用）。** 目标必须是本 mission 的已停止 worker 行并具有记录中的 `agentId`；目录观测必须是权威的（至少一个后代）且报告该子代理未运行（不在目录中只是缺少证据，不等于停止）；该行没有仍 open 的旧 attempt；mission 记录了 worktree，路径是真实目录（非符号链接/junction）、是本仓库已注册的 git worktree（相同 git common dir）并通过 Tower 所有权校验（真实路径、附着在记录的分支上、非 detached）；roster 的 `cwd`/`branch` 与 mission.worktree 一致；记录的父会话匹配当前 Tower 会话；HEAD 是可读的完整 commit，且是旧 attempt 记录 tip（`lastTip ?? startTip`）的后代，记录 tip 本身可取回。允许脏文件和未跟踪文件，并在原地保留。停止状态无法证明（目录不可读/为空/unknown，或旧 attempt 仍 open）时 fail closed，不唤醒。
 
@@ -287,7 +287,7 @@ roster 角色由 `exec.agent` 与 roster 共同决定。mission 级工具（`tow
 | `tower_plan` | `missions[]`（`title`——可打印 Unicode，NFC 规范化，≤120 字符、`scope[]`、`tasks[]?`、`deps[]?`、`kind?`——`build`/`survey`/`artifact`、`artifacts[]?` ≤20、`context?`、`references[]?` ≤20、`reviewPolicy?`、`reviewExemptionReason?`、`allowMissingScope?`、`key?`），`dry_run?` | 创建 mission `M1..`；重叠的 build scope 会自动加依赖；拒绝未知依赖与依赖循环。`dry_run:true` 执行全部校验但不写状态、不创建 mission、不递增 revision：返回 `{dry_run, ok, revision, missions:[{index, key?, wouldBeId, title, kind, scope, deps, overlaps}], problems}`，其中 `wouldBeId` 是该 mission 将获得的 id，`deps` 已解析为 id，`overlaps` 列出与之 scope 重叠的已规划或开放 mission，`problems` 是完整问题列表（`kind` 为 `scope`/`mission`/`key`/`deps`/`cycle`/`component`），而不是只报第一个错误。真实创建失败时也会在 `details.problems` 中给出同一完整问题集。每个 mission 的 `key` 是本次调用中供 `deps` 引用的 plan 局部句柄（去除首尾空白、≤64 字符、不能呈 `M<n>` 形态、必须唯一且不会持久化）；依赖可以写已有 mission id、key 或 would-be id，循环仍会在创建任何内容之前被拒绝。它会先检查检出：HEAD 不是 `state.base` 时以 `[tower:base-mismatch]` 拒绝（同时给出两侧与补救路径），且不写任何状态。mission id 保持 ASCII（`M1`、`M2`）；不可见字符与超长标题会以 `invalid-argument` 拒绝。`kind:"artifact"` 在 `artifacts[]` 声明具体的交付物路径（不能是 glob，且必须位于 scope 内）；完成前这些路径必须已提交在分支末端，合并还要求人类接受该末端。`reviewPolicy:"none"` 需要非空理由；审查门禁开启时，preflight 还要求 `gates.allowReviewExemption`。`scope` 是相对仓库根目录的文件 glob 列表；目录形态的条目（`docs/guide/`，或规划时已存在的裸 `docs/guide`）会存成显式的子树 glob `docs/guide/**`——见下文“scope 条目”。规划时每个条目都会与 `git ls-files` 对照：落在已跟踪目录内却匹配不到任何已跟踪文件的条目会以 `invalid-argument` 拒绝，并指出最近的已存在前缀与该目录下最多 5 个已跟踪候选。若该路径确实是 mission 将要创建的，在对应 mission 上传 `allowMissingScope:true`；接受行为会记录为一条 `scope.unverified` 活动条目，存储的 scope 不变。在已有 planned/active build 工作时规划 `**` mission 还会返回非阻塞的 `broad-scope` 警告（见下文“planned 编辑、defer 与暂停”），指出它会把哪些 mission 挡在围栏外。 |
 | `tower_mission` | `id`（别名 `missionId`）或 `missions[]`（每项 `{id, ...同名字段}`）/ `ids[]` 简写、`atomic?`、`status?`、`task_done?`、`task_drop?`+`task_drop_reason?`、`task_add?`、`task_start?`、`task_stop?`、`blocker?`、`clear_blockers?`、`note?`、`scope?`（完整列表或增量 `{add, remove}`）、`allowMissingScope?`、`widen?`、`request?`、`resolveWiden?`、`deferred?`、`pause_cause?`、`authorization?`、`record_check?`、`fold_notes?`、`accept?`、`accept_note?`、`full?` | 更新单个 mission。`task_add` 在任务列表尾部追加 1–20 个非空字符串（每个 ≤200 字符），状态为 `open`，且不会重排既有任务索引；planned、active、paused、blocked 的 mission 都允许，completed、merged、abandoned 会以 `invalid-transition` 拒绝且不改变状态。因此追加的 `open` 任务会一直阻止 `tower_complete`，直到被完成或丢弃。`task_start` 启动第一个包含该文本的任务（`open` → `in_progress`）；每个 mission 最多只有一个进行中的任务，因此第二次 start 会以 `invalid-argument` 拒绝、点名正在运行的任务并给出两条出路（`task_done` 或 `task_stop`），若匹配到 `done`/`dropped` 任务则点名它当前的状态。`task_stop` 把进行中的任务退回 `open`；没有进行中任务、或文本指向另一个任务时拒绝。`task_done` 可以完成进行中的任务。`in_progress` 持久化在 `state.json`（schema v5，无需迁移），是任务状态而非 mission 生命周期状态；暂停或放弃 mission 会在同一次状态写入中把进行中的任务退回 `open`。worker 可安全使用的字段是 task/blocker/note；不能在这里设置 `merged`。暂停的 mission 记录 `pause_cause`（user/failure/resource/dependency）；planned mission 暂停时必须显式给出原因，`status:"planned"` 会把暂停的 mission 退回规划（清除原因，无需授权），而恢复到 `active` 仍遵循 `mode.requireResumeAuthorization`。`scope` 编辑 planned mission 的围栏（保持 planned）、扩大 active 或 completed 的围栏（并启动它），遵循与规划相同的“必须匹配已跟踪文件”规则与目录展开。`scope` 搭配 `allowMissingScope:true` 可接受尚不匹配任何已跟踪文件的条目（mission 将要创建的路径），适用于 plan、planned 编辑或扩大；接受行为记录为一条 `scope.unverified` 活动条目，该标志不会写入 mission。`deferred` 让 planned 或 active 的拥有路径（build 或 artifact）mission 退出 widen 排序：为 true 时，其他 mission 的编辑或扩大可以与其 scope 重叠，传 false 重新加入；该标志只在 mission 处于 planned/active 时影响排序决策。仅 worker 可用的 `request:{scope,reason,allowMissingScope?}` 在 mission 的有界 `widenRequests` 历史中记录一条待决 widen 请求（`wreq-<mission>-<n>`；每 mission 最多 50 条，只淘汰最旧的已处理记录，绝不在未解决时静默丢弃），不改变 scope、scopeGeneration、status、deferred 或 owner：同一 revision 写入记录、一条 `mission` 活动行并通知控制塔 inbox。`scope` 同时接受增量 `{add, remove}` 形状且保留未列出的路径；`resolveWiden:{requestId,approve,mode?,status?,dryRun?}` 是仅限控制塔的原子决策（同一决策幂等、重新校验已跟踪路径、只提升一次 revision、不遗留邻居 deferral、`dryRun` 只预览不写状态）。详见[widen 请求与原子 resolveWiden](#widen-请求与原子-resolvewiden-251)。`fold_notes:true`（仅控制塔、仅单条形式）是 review note 通道的审计动作：把本 mission 自己的 open review note 标为 `folded`，并为每条 note 追加一条 `done` 历史任务（`folded review note N3.2: …`），供发版准备引用为完成证据。整个调用只提升一个 revision、只记一条 activity，从不重开或阻塞 mission，并拒绝 review 行属于其他 mission 的 note。详见[阻塞性 finding、review note 与 filed finding](#阻塞性-findingreview-note-与-filed-finding)。`record_check:{ name, ok, commit?, detail? }`（仅单条形式）记录一次在 Tower 之外执行的检查（手工 gate、CI 任务），只对完成报告已声明的 check 生效：它把 `{name, ok, commit, recordedAt}`（以及 `detail`）追加到 mission 的 `checkRuns`（最多 50 条），并只提升一个 revision。`name` 必须是完成报告已声明的 check（`completionReport.checks`）；未声明的名字会以 `invalid-argument` 拒绝并列出已声明的 check，且该字段不能与同一次调用中的其他更新同时使用。`commit` 默认取 mission 分支末端，显式传入时必须是 40 位小写 sha。preflight 每次读取都会把记录的 commit 与分支末端比较：在末端运行的记录解析为 `passed at <sha>` 或 `failed at <sha>`；rebase 后留在旧 commit 上的记录显示为 `no recorded run at <tip>`（旧 sha 仍可见）并重新给出警告。`accept:true` 记录人类对 artifact mission 已提交末端的接受：工具会通过 DSH 审批通道询问人类，并把当前分支末端写入记录；没有该通道时以 `approval-unavailable` 拒绝，任何参数都不能让接受变成 agent 自批（worker 调用会以 `acceptance-human-only` 拒绝）。批量形式是一个封闭对象：`missions` 每项携带与单条形式相同的字段（除 `accept`/`accept_note`，接受仍只限单条），`ids` 只应用生命周期字段，`atomic`（仅批量、默认 `true`）使整批 all-or-nothing——只增加一个 revision，每个 mission 一条活动外加一条 `mission.bulk` 记录，非法或未知 id 会在任何写入前回滚整批；`atomic:false` 按顺序应用并逐项报告 `{id, ok, mission?, error?, code?}` 与成功的 mission。默认回复是摘要 `{revision, mission: missionSummary, changed}`（批量：`{revision, atomic, missions, results}`，逐项带 `changed`），`changed` 点名被触碰的字段（`status`、`note`、`tasks`、`scope`、`blockers`、`deferred`、`folded_notes` 等），调用方无需完整对象即可知道发生了什么；`full:true` 返回此前的完整对象。 |
 | `tower_inspect` | `view`（`status`/`roster`/`diff`/`preflight`/`findings`/`doctor`）、`missionId?`（diff/preflight/findings 必填）、`maxBytes?`、`offset?`、`limit?`、`includeGate?`、`includeArchived?`、`format?`、`checks?`、`compact?`、`fields?`、`reviews?`（`none`/`verdicts`/`full`；带 `missionId` 的 `status` 默认 `verdicts`；其他视图以及不带 `missionId` 的 `status` 忽略）、`detailFields?`（别名 `detail_fields`；带 `missionId` 的 `status`：投影后只保留 `detail` 的顶层键）、`sinceRevision?`（别名 `since_revision`）、`agent?`、`tail?`、`stat?`、`plan?`（preflight：默认 true；`false` 跳过 resolution plan） | 六个只读视图共用一个工具（#163 Phase 3；`findings` 由 #282 新增）。`findings`：每个 Tower 分配的 id 一行，包含 `severity`、`file`、`line`、`status`、`openedRound` 与 `closedRound`；`findingsLegacy` 保留 #282 之前没有 id 的散文轮次（不回填 id），`open` 按 severity 计数。`status`（面板、单个 mission 详情、分页与 markdown 看板；面板与详情都报告 `pendingWidenRequests:{count, oldestAgeMs}`（空队列为 0/0），带 `missionId` 时 `detail.mission.widenRequests` 携带请求历史；`offset`/`limit` 分页（缺省 20，最大 100；回复包含 `total`/`offset`/`limit`/`nextOffset`——一页绝不是整张表，见 [status 的分页契约](#status-的分页契约)）；`fields:["id","status"]` 把每个 mission 行精确投影为指定字段，绝不作用于 `detail`；`detailFields:["mission","reviewCount"]` 在投影后只保留 `missionId` 详情的这些顶层键（未知键会被省略，两个参数不会跨层级生效）；`reviews` 与 `detailFields` 在所有视图上都可接受，只在带 `missionId` 的 `status` 上生效；`reviews` 决定带 `missionId` 的 `status` 详情返回多少 review 内容（#250）：`verdicts`（默认）为每条关联 review 行保留一个紧凑裁决头（`id`、`seq`、`round`、`status`、`mergeVerdict`、`reviewer`、`reviewerRole`、`reviewedCommit`、`at`），不返回 `notes`/`findings`/`decision`/`checks` 正文；`none` 返回 `reviews: []`；这两种有界模式都附带 `reviewCount`（详情加载的关联 review 行数）；`full` 返回与以前相同的回复（忽略键顺序）：同样的顶层信封、完整 review 行且不附带 `reviewCount`；`verdicts` 与 `none` 只投影 `detail.reviews` 并新增 `reviewCount`（加载进详情窗口的关联 review 行，最新至多十条）；默认已从 `full` 改为 `verdicts`，需要正文时传 `reviews:"full"`；归档 mission 详情遵循同样的投影规则；`missionId` 读取只 enrich 所请求的 mission，绝不组装整个 mission 索引，但仍读取一次紧凑归档索引，因此回复保留历史数值型 `archivedMissions` 与 `archive` 视图；归档 mission 仍读取其归档摘要与记录；每个 mission 行与 `missionId` 详情还带有派生的 `execution`（有任务处于 `in_progress` 时为 `executing`，否则为 `idle`）与 `taskInProgress`（进行中任务的文本，或 `null`）——这是任务列表的投影，不是生命周期状态；`format:"markdown"` 始终渲染完整看板，`sinceRevision` 只过滤 JSON 输出；`sinceRevision` 只保留在该 state revision 之后被逐行标记的行：`missions` 是过滤后的 mission 列表，`roster` 是过滤后的 roster 行**数**——roster 行本身来自 `roster` 视图（`agent`/`tail`），该视图忽略 `sinceRevision`；只有 spawn、interrupt 与 roster 写路径会给行打标记，而 `tower_plan`、`tower_mission`、`tower_complete`、`tower_test`（test-run 回执）、merge、review 与 worktree 写路径不写标记，正数时会漏掉这些变化（`0` 表示不过滤并返回全部行）；带 `missionId` 的 `status` 返回该 mission 的投影详情（见上文的 `reviews`/`detailFields`）并忽略 `sinceRevision`；归档摘录不带标记，因此正数时 `includeArchived` 不会追加任何归档；test-run 回执（`testRuns`）只出现在 `missionId` 详情中，列表行里没有；每条回执带有持久 `id`（`run-N`），completion check 可用 `runId` 引用；带 worktree 的非终态 mission 还带 `worktreeDirty` 与 `uncommittedPathCount`，每个 mission 最多做一次有界 `git status` 读取，读不到时值为 null）、`roster`（子代理目录的实时活动、`stale` 标记、`lastObservedAt`（最后一次权威目录观测），以及死 agent 诊断字段 `failureReason`（最近一次激活失败的原因；任何非失败结果都会清除它）与 `previousOutcome`（被替换者退休前的 outcome）；`agent` 按名称或 agent id 选一行，`tail` 只保留最新 N 行；带 `agent` 时，`roster` 只返回该行的 `{agent, activity: [{at, event, text}]}`，不返回整张表（`tail` 默认 5，最大 50），`status` 带 `agent` 时只返回该行及其绑定 mission 与有界活动，而不是整个面板（`agent` 与 `missionId` 互斥；`status` 不带 `agent` 时是面板，没有可截断的 tail：`status` 上的 `tail` 必须搭配 `agent`，否则以 `invalid-argument` 拒绝而不是静默忽略（`roster` 不带 `agent` 时 `tail` 仍只保留最新 N 行）。带 `compact:true` 时，这两个 agent 视图只保留身份 `{name, role, missionId, state}`（`status` 还保留绑定 mission 的 `{id, status, kind}`），有界活动仍作为独立字段。）、`diff`（mission 分支的 merge-base diff；`stat:true` 用逐文件 `{path, added, deleted}` 计数替代 `patch`/`truncated`，二进制文件两项的值是 `null`，绝不返回 patch 字节；`git diff --numstat` 探测与其余范围读取共享同一次 `tower.diff` 的预算、abort 信号与 raced deadline（F293-3）：numstat 卡住/超时/溢出时返回显式的 `degraded`/`budgetExceeded`/`truncated` 降级视图且不伪造 `stat`，视图绝不自行补发探测或在可能为空的降级 ref 上运行 Git）、`preflight`（合并门禁结果 `{ok, status, blockers[], warnings[], order[], cycle, ...}`；`status` 为 `"complete"`，或视图自身的 60000 毫秒预算在全部检查完成前耗尽时的 `"partial"`——partial 回复还带 `phase`（花掉预算的检查：`activity`、`gate`、`state` 或 `plan`）、`unfinished`（每个未执行的检查及原因）、`hint`、`elapsedMs` 与 `deadlineMs`；已经算出的 blocker 仍留在 `blockers[]`，但 partial 结果绝不是干净的结论：只有 `status:"complete"` 且 `blockers[]` 为空才表示“没有 blocker”；`warnings` 只作提示，绝不进入 `blockers[]`，也不改变 `ok`——例如已声明的 completion check 在 mission 当前分支末端没有已记录 run 时给出 `checks-unverified`（带 `state` 与 resolution：`passed at <sha>`，带来源时为 `passed at <sha> (worker|reviewer receipt by <name>)`；`failed at <sha>` 同样可带来源后缀；`no recorded run`；只有旧 commit 有记录时的 `no recorded run at <tip>`；回执来自其他 mission 或来源不可接受时的 `not admissible (<原因>)`；带来源的通过行还带 `by` 与 `role`；结果另带 `checks` 数组，为每个 check 给出解析），以及 mission 的 review 仍带有 open note 时给出 `review-notes-open`（#221）；每个 blocker 带有序的 `resolution`，结果顶层带 `order`——依赖合并按祖先优先，随后是 `rebase`，再是其余步骤——以及 `cycle`：`null`，或一个指出相关 mission id 的 `dependency-cycle` 结论与 `break-dependency-cycle` 步骤；不能合并的依赖（survey）给出的步骤是完成它（`complete-mission`），而不是合并它；这里只做诊断，绝不自动 merge 或 rebase；`plan:false` 跳过 resolution plan——一旦存在 blocker，这是最贵的一步：回复保留门禁的 `blockers` 但去掉 `resolution`，`order:[]`、`cycle:null`，只有确实有 plan 可省略时才带 `hint`；artifact mission 报 `acceptance-missing`/`acceptance-stale`，而不是 review blockers）、`doctor`（环境与 state/git 锁健康，含 Ralph 姿态；`checks:true` 只返回 `{ok, checks}` 且保留完整检查行；`compact:true` 返回有界摘要 `{ok, total, counts, checks}`（#368）：`total` 是完整检查行数，`counts` 按状态计数（始终包含 `pass`/`warn`/`fail`/`skip`，并计入报告中实际出现的其他状态）且总和等于 `total`，`checks` 只列出未通过的行并完整保留其原有字段（`id`、`status`、完整 `detail`、`action` 及文案）。通过的行被省略（数量即 `counts.pass`）；`checks` 缺失或格式错误时退化为零行而不抛错；两者同时给出时 compact 优先）。从不写状态或 git；输出与原来的独立工具一致，并带 `view` 字段。diff/preflight 需要 `missionId`；roster/diff 仅对已知 roster 角色开放。 |
-| `tower_spawn` | `missionId`（别名 `id`）、`op?`（`spawn` 默认 / `takeover`）、`role`（`worker`/`reviewer`）、`name?`、`instructions?`（额外 tower 指令；`context:"tower"` 时为必填的有界 Tower 摘要）、`worktreeRoot?`、`wait?`、`includeDirtyBase?`、`context?`（`fresh` 默认 / `worker:<name>` 已停止 worker 恢复 / `tower` 有界 Tower 编写摘要）、`environment?`（`auto`/`reuse`/`recreate`，仅 `worker:<name>` 上下文）、`attemptId?`（可选幂等令牌，≤120 个安全字符）、`full?` | 准备或复用 worktree 并启动子代理。`context:"tower"`（ADR 0019 Phase 2）要求 `instructions` 为非空、至多 8,000 个 Unicode 字符的 Tower 编写摘要；缺失、空白或超长摘要，reviewer/survey 角色或形状，`op:"takeover"` 与显式 `environment` 都会在任何写入前以 `invalid-argument` 拒绝且不启动子代理。有效的 tower 调用只走普通 fresh 冷启动、使用 worker preset：绝不 fork 或读取 Tower 对话或任何 transcript，绝不发送 warm 消息或恢复旧子代理，只在简报中新增一个明确标注为有界 Tower 摘要且不是旧会话记录/不是 fork 的段落（摘要不作为 Extra instructions 重复，未写入摘要的事实不会出现），保持 fresh 与 `worker:<name>` 的语义和字节不变，并在 spawn 返回、roster 行与 attempt 记录 `context:"tower"`、`environment:"fresh"`、`summarySource:"tower"`、`summaryChars`（token 索引与活动行只记来源与长度，绝不记录摘要正文）。`worker:<name>` 的条件、复用谓词与检查点回退见上文“worker 上下文、有界 Tower 摘要、检查点与幂等尝试”。worker 使用 `tower-worker`；reviewer 要求 mission 为 `completed`，并使用只读的 `tower-reviewer`；`review.mode:off` 时 reviewer 角色会以 `[tower:review-disabled]` 被拒绝。`op:"takeover"` 替换已不再运行的 worker 条目（ownerGeneration 递增）；旧的 `takeover:true` 字段会以替代路径报错。`wait:true` 等待结果，上限由 `spawn.maxWaitMs`（默认 90000）决定；旧的 `waitMs` 字段会指向该配置路径报错。每个 mission 只能有一个活跃 worker；`spawn.maxLiveWorkers` 限制整个仓库。报告在 `worktree` 里给出放置方式：分支工作树为 `{path, branch, baseCommit}`，读取共享检出或游离 sandbox 的 survey 为 `null`。spawn 在准备前执行同样的基线检查，检出不匹配时不会启动任何 agent。`spawn.nodeModules:"link"` 时，spawn 会把 `<worktree>/node_modules` 创建为指向基线检出已安装 `node_modules` 的 junction，并在 `mission.worktree.nodeModulesLink` 与 roster 行上记录 `{target, path, createdAt}`；目标必须已经存在（否则以 `invalid-argument` 与补救建议拒绝），报告中的 `nodeModulesLink` 与之相同。整个预检——仓库队列加上直到 roster 预约的每一次读取与写入——都在同一个
+| `tower_spawn` | `missionId`（别名 `id`）、`op?`（`spawn` 默认 / `takeover`）、`role`（`worker`/`reviewer`）、`name?`、`instructions?`（额外 tower 指令；`context:"tower"` 时为必填的有界 Tower 摘要）、`worktreeRoot?`、`includeDirtyBase?`、`context?`（`fresh` 默认 / `worker:<name>` 已停止 worker 恢复 / `tower` 有界 Tower 编写摘要）、`environment?`（`auto`/`reuse`/`recreate`，仅 `worker:<name>` 上下文）、`attemptId?`（可选幂等令牌，≤120 个安全字符）、`full?` | 准备或复用 worktree 并启动子代理。`context:"tower"`（ADR 0019 Phase 2）要求 `instructions` 为非空、至多 8,000 个 Unicode 字符的 Tower 编写摘要；缺失、空白或超长摘要，reviewer/survey 角色或形状，`op:"takeover"` 与显式 `environment` 都会在任何写入前以 `invalid-argument` 拒绝且不启动子代理。有效的 tower 调用只走普通 fresh 冷启动、使用 worker preset：绝不 fork 或读取 Tower 对话或任何 transcript，绝不发送 warm 消息或恢复旧子代理，只在简报中新增一个明确标注为有界 Tower 摘要且不是旧会话记录/不是 fork 的段落（摘要不作为 Extra instructions 重复，未写入摘要的事实不会出现），保持 fresh 与 `worker:<name>` 的语义和字节不变，并在 spawn 返回、roster 行与 attempt 记录 `context:"tower"`、`environment:"fresh"`、`summarySource:"tower"`、`summaryChars`（token 索引与活动行只记来源与长度，绝不记录摘要正文）。`worker:<name>` 的条件、复用谓词与检查点回退见上文“worker 上下文、有界 Tower 摘要、检查点与幂等尝试”。worker 使用 `tower-worker`；reviewer 要求 mission 为 `completed`，并使用只读的 `tower-reviewer`；`review.mode:off` 时 reviewer 角色会以 `[tower:review-disabled]` 被拒绝。`op:"takeover"` 替换已不再运行的 worker 条目（ownerGeneration 递增）；旧的 `takeover:true` 字段会以替代路径报错。3.0.0 没有阻塞式等待：`wait` 与 `waitMs` 以 `invalid-argument` 被拒绝（ADR 0025）；`spawn.maxWaitMs`（默认 90000）仅为配置兼容保留，仍接受并校验，但会被忽略。每个 mission 只能有一个活跃 worker；`spawn.maxLiveWorkers` 限制整个仓库。报告在 `worktree` 里给出放置方式：分支工作树为 `{path, branch, baseCommit}`，读取共享检出或游离 sandbox 的 survey 为 `null`。spawn 在准备前执行同样的基线检查，检出不匹配时不会启动任何 agent。`spawn.nodeModules:"link"` 时，spawn 会把 `<worktree>/node_modules` 创建为指向基线检出已安装 `node_modules` 的 junction，并在 `mission.worktree.nodeModulesLink` 与 roster 行上记录 `{target, path, createdAt}`；目标必须已经存在（否则以 `invalid-argument` 与补救建议拒绝），报告中的 `nodeModulesLink` 与之相同。整个预检——仓库队列加上直到 roster 预约的每一次读取与写入——都在同一个
 `spawn.preflightTimeoutMs` 截止时间（默认 180000）之下运行，因此无法推进的 spawn 不会挂起，而是以
 `[tower:spawn-unavailable]` 与 `details {phase, elapsedMs, rollback?}` 失败并指出它到达的阶段。只有本
 mission 自己的非终态 roster 行会贡献目录读取（#239），因此全新 spawn 不读取任何目录，而 takeover 只读取
@@ -300,9 +300,9 @@ worktree，自己创建的只有分离的 review checkout，因此 `rollback.wor
 checkout 会按路径单独清理。该释放最多等待两秒：若 unwind 仍在运行，`details.rollback` 会是
 `{status:"pending", note}` 而不是逐项报告，最终结果记入活动日志——`pending` 意味着去读日志，而不是
 那些写入仍然存在。同一个仓库内等待其他 spawn 超过该上限时，以 `phase:"queue"` 与 `{waitedMs, depth}` 失败，
-`tower_inspect({view:"status"})` 以 `spawn.depth` 与 `spawn.oldestWaitMs` 报告实时队列。`wait:true` 超时会在报告里返回 `timedOut:true` 与 `timeoutMs`，并写入一条活动日志；它绝不改变 roster 行（子代理可能仍在运行，仍可被 takeover）。预检中的一次测试发现运行由 `tests.timeoutMs` 累计约束。同一个 mission 的前任只在存活判定为 `live` 时被拒绝。`quiet` 的前任会拒绝普通 spawn；传入 `op:"takeover"` 替换它，并以一条活动记录写下这次 takeover。`gone` 或 `unknown` 的前任不会阻塞：spawn 继续，退休前一行，并追加一条点名其判定的活动记录——内部 takeover 只是记账，不代表声称该 agent 已应答。默认回复是放置摘要：报告中的小字段（`name`、`agentId`、`role`、`missionId`、`preset`、`provider`、`worktree`、`nodeModulesLink`、`sandbox`、`created` 等）、`rosterEntry` 与 `activation:{childId}`；`wait:true` 的回复还会带上子代理的 `output`、`stopReason`、`timedOut`、`timeoutMs` 与 `diagnostic`，`full:true` 则额外给出 report 专属字段（`maxDepth`、`agentOptions`）并原样返回 receipt。 |
+`tower_inspect({view:"status"})` 以 `spawn.depth` 与 `spawn.oldestWaitMs` 报告实时队列。3.0.0 没有阻塞式 spawn 等待：`wait`/`waitMs` 以 `invalid-argument` 被拒绝（ADR 0025）。spawn 记录激活后立即返回；后台观察到的激活结果结束时发出一个自动 `subagent.settled`/`agent.inactive`/`agent.died` 事件、一条持久 inbox 通知与一次尽力唤醒。预检中的一次测试发现运行由 `tests.timeoutMs` 累计约束。同一个 mission 的前任只在存活判定为 `live` 时被拒绝。`quiet` 的前任会拒绝普通 spawn；传入 `op:"takeover"` 替换它，并以一条活动记录写下这次 takeover。`gone` 或 `unknown` 的前任不会阻塞：spawn 继续，退休前一行，并追加一条点名其判定的活动记录——内部 takeover 只是记账，不代表声称该 agent 已应答。默认回复是放置摘要：报告中的小字段（`name`、`agentId`、`role`、`missionId`、`preset`、`provider`、`worktree`、`nodeModulesLink`、`sandbox`、`created` 等）、`rosterEntry` 与 `activation:{childId}`；`full:true` 则额外给出 report 专属字段（`maxDepth`、`agentOptions`）并原样返回 receipt。 |
 | `tower_send` | `to`、`subject`、`body`、`scope?`、`interrupt?`、`wake?`、`consentRef?` | 向 roster 名称、`tower` 或 `all` 发送持久消息。运行中的 roster agent 会被 steer 进当前回合；已停止的 agent 会保留消息，等下次运行时读取。`interrupt:true`（仅 tower）先停止运行中的回合再投递；它绝不终止所有权：该行保持存活并仍归原 owner，回合停止记录为 `turnInterruptedAt`/`turnInterruptReason` 以及一条 `turn interrupted: …` 活动日志——只有 `tower_interrupt` 会记录 `state:"interrupted"`。`wake:true` 为已停止的 agent 启动新回合；一旦回合启动，它会修复该行（`state:"active"`、新的 `spawnedAt`、`wokeAt`/`wokeFrom`、清空终止性结果字段），使 precheck、watchdog 与 `tower_inspect` 都能看到新回合；若该 agent 无法恢复，则抛出 `agent-not-resumable`，且该行保持不变。无法观测的活动状态（目录报错或返回空列表）绝不会被当成已停止：当该行仍存活时，`wake:true` 返回 `woke:false` 并说明未声称唤醒；当该行已非存活（`inactive`、`retired`、`failed`、`interrupted`、`missing`、`stale`）时，会在投递前拒绝该目标的唤醒并返回 `pushed:false`，消息仍留在收件箱排队、该行保持不变，等目录恢复后即可重试（`tower_inspect` 的 roster 视图可查看该行）；显式 `interrupt:true` 仍会尝试并如实回报，而不是被静默跳过。当调用方显式传入 `interrupt:true`（仅限塔）、或仓库配置设置 `send.interruptDefault: true` 时，会刻意跳过这次唤醒拒绝：这属于显式中断而非被拒绝的唤醒，因此该组合是有意设计而不是缺陷（N225.1）。每个目标的投递都受 `SEND_DELIVERY_DEADLINE_MS`（20000 毫秒，模块常量，不是配置项）与调用方的取消信号共同约束。某个目标的宿主在预算内没有应答，不会拖住整个调用或广播中的其他目标：它的回执为 `{target, pushed:false, interrupted:false, woke:false, delivered:false, timedOut:true, reason, details:{deadlineMs, waitedMs, phase:"deliver"}}`——消息仍持久化在该 agent 的收件箱中，roster 行不会被修复，也不会为该目标声称唤醒或回合停止。投递只是未确认，并非被证伪：调用返回后宿主仍可能送达该消息，因此在派生替代者之前先读取 roster（参见英文 runbook 的 “A wake that does not answer” 一节）。每个超时都会写入一条 `type:"send"`、`phase:"deliver"` 的活动日志。若调用方的信号在投递期间中止，调用会在 `recordDelivery` 之前以目录化的 `cancelled` 失败，并带有 `details.phase:"deliver"`，同时写入一条对应的活动日志。`consentRef` 记录用于审计。受 `send.maxPerMinute` 限速。 |
-| `tower_inbox` | `limit?`、`include_read?`、`minWaitMs?`（0–60000，默认 0） | 读取并确认发给调用者的消息；回复报告 `counts {pending, deadLetter, total}` 并标记返回的死信；`pending` 只统计仍需要决定的消息，而不是普通的子代理完成（#333）；未读消息会阻止 `tower_complete`。确认以每位读者的 `ackAt` 持久保存（#253）。当 `minWaitMs` 大于 0 且没有未读邮件时，调用会有界等待（等待期间不持有 state 锁），直到收到新邮件或超时，并在回复中给出 `waitedMs` 与 `timedOut`；widen 请求有了结果会通知请求者，使 worker 可在同一回合等到结果。详见[有界 inbox 等待](#有界-inbox-等待-251)。 |
+| `tower_inbox` | `limit?`、`include_read?`、`ack?` | 按最新优先读取发给调用者的消息（以及广播）。读取是**纯读**：不加 state 锁、不写 state、不附带确认任何邮件。`ack:true` 在一次 state 写入中显式确认返回的未读页（也可用服务层 `inbox.ack` 按 id 确认）；未确认的直投邮件仍会阻止 `tower_complete`。每条消息报告 `acknowledged`、`ackable`、`broadcast` 与 `ackAt`，回复报告 `counts {pending, deadLetter, total, ackable, acknowledged}` 与 `unreadRemaining`；广播按读者记录已读，但绝不作为直投邮件被回答。有界 inbox 等待选项已在 3.0.0 移除（ADR 0025）；widen 结果与其它通知通过自动事件送达。 |
 | `tower_complete` | `missionId`（别名 `id`）、`report`、`checks?`、`files?`、`resolves?`、`async?` | worker 报告完成（mission 变为 `completed`，可进入 preflight 与可选审查）。要求当前 owner、无未完成或进行中的任务/blocker、≥1 个提交、无未读消息；artifact mission 还要求全部声明的交付物都出现在已提交的末端。若仍有任务处于 `in_progress`，则以 `tasks-in-progress` gate blocker 拒绝（错误为 `invalid-transition`，`details.blockers` 携带该代码），直到用 `task_done` 完成它或用 `task_stop` 退回 `open`；mission 保持当前状态。`report` 受 `gates.maxReportBytes`（默认 32768 UTF-8 字节）硬上限约束：超限会以 `invalid-argument` 拒绝并给出 `nextAction`（把全文写进 mission worktree 的文件），绝不截断；存储时会记录 `reportBytes`。`checks` 记录 `{name, runId?, redProofId?, command?, exitCode?, evidence?}` 证据：`runId` 指向本 mission `testRuns` 中的回执（由 `tower_test` 的 discovery 或 `tower_verify` 产生），未知或属于其他 mission 的 id 会在任何状态写入之前以 `invalid-argument` 拒绝；属主 worker 可以在引用前用 `tower_verify` 记录验证回执（#252）。`redProofId`（#342）指向 `mission.redProofs` 中由 `tower_verify({kind:"red"})` 返回的已记录红证回执：未知 id、其他 mission 的 id，或形状／来源／mission 基线不可采信的回执，都会在任何状态写入之前以 `invalid-argument` 拒绝；来自旧末端的回执会被接受为引用并报告为不可采信／stale。检查的 `name`、`command` 或 `evidence` 声称红证而没有已核验回执时，会得到 `red-proof-unverified` 警告（引用有问题时为 `red-proof-inadmissible`）；绑定在当前分支末端的已核验回执不产生红证警告。回复的 `warnings[]` 携带这些提示性警告以及 `checks-unverified`，按完成时的末端解析，且绝不把它们变成 blocker。红证回执、精确判定与警告规则见[红证回执](#红证回执342)与[红证警告](#红证警告声称与回执342)。`command`/`exitCode` 声称或引用的回执在当前分支末端没有任何可采信的通过 run 佐证时，preflight 会给出提示性 `checks-unverified` 警告并附解析（`passed at <sha>`，有来源时带来源后缀；`failed`；`no recorded run`；`no recorded run at <tip>`；或 `not admissible`），而不是 blocker；被引用的回执只有在它是本 mission 在末端记录的通过 run、且由属主 worker 或获派 reviewer 产生时才通过；外部运行用 `tower_mission({id, record_check})` 记录，末端移动（rebase）后警告会重新出现。`gates.requireChecks` 可以强制要求 checks。配置了测试发现时还会自动运行并添加 `tests` 检查；失败会抛出 `[tower:tests-failed]`。若该 mission 的 worker 已经停止——该行状态为 `retired`、`failed`、`interrupted`、`missing` 或 `stale`——则以 `[tower:invalid-transition]` 拒绝，消息为 `agent <name> is <state>; a stopped worker cannot report completion`，绝不会被静默接受。这条拒绝带有 `nextAction`（渲染为 `— next: …`），指明受支持的路径：在同一个 mission 上 spawn 一个短命的记账 worker，重新跑门禁并调用 `tower_complete`；绝不手工把状态设为 `completed`，因为手工设置的完成不会记录 report、checks 与证据（#232）。当死掉的行带有 `residue` 时，`nextAction` 会引用它（`the stopped worker left 3 file(s) changed on <branch>`）。`files` 是 worker 自己声明的、它碰过哪些路径（1–500 个仓库相对路径，每个 ≤400 字符，去重并排序）。它只是声明，不是权威：记录的 footprint 由完成时的分支 diff 推导。该 diff 以已记录基线与 mission 分支末端的 merge base 为锚点——与 `tower_inspect({ view: "preflight" })` 使用同一锚点——因此当其他 mission 落地后又被 rebase 的分支只会报告它自己的文件，绝不会把 rebase 重放到其下的基线侧路径算进来。存储的 report 带有 `footprint: {scope, scopeGeneration, widenAt, widenedTo, changed, insideScope, outsideScope, declared, mismatch, mismatchNote}`。`changed` 是 diff 与声明的并集，因此 worker 声明过但从未提交的文件仍会被点名；`insideScope`/`outsideScope` 用完成时的 mission 围栏、按该 checkout 检测到的大小写比较模式切分这个并集，因此记录与合并门禁不可能给出相反结论（只读形态会把全部路径放进 outsideScope）；`declared` 回显归一化后的声明；`widenAt` 是抬高 `scopeGeneration` 的那次 widen 活动记录的 `at` 时间戳，从未 widen 时为 `null`；当 `scopeGeneration > 1` 时 `widenedTo` 是完成时的 scope，否则为 `null`，这样后来的读者能区分计划内的围栏与 widen 后的围栏。声明与 diff 的不一致绝不会导致拒绝：`mismatch` 列出 `<file> (declared, absent from the branch diff)` 与 `<file> (changed, not declared)`（只有在存在声明时才产生），`mismatchNote` 用一句话重复它们。diff 无法读取时 footprint 会被省略，因为 git 失败绝不会让完成被拒绝。当完成落在围栏之外时，`tower_inspect` 的 `preflight` 视图会在 `out-of-scope` blocker 的 `detail` 中点名这些路径，并把完整列表放在 `blocker.details.outsideScope` 中。reviewer 简报只有在存在内容时才渲染 outside-scope 切分、mismatch 说明与 widen 说明，因此围栏内的完成不会给提示词增加噪音。footprint 搭载在既有的 `tower.mission.completed` 事件（`{missionId, revision, at}`）上；本次发布不为它新增事件。 测试发现为一次累计运行，由 `tests.timeoutMs` 约束，之后才写回执并获取完成锁。`resolves`（可选，至多 100 个 finding id，如 `["F188"]`）声明本 mission 解决哪些 finding（#343）。id 此时即对本仓库账本校验：未知 id 在任何写入前以 `finding-not-found` 点名拒绝，已关闭 id 被容忍并报告。声明保存在 `completionReport.resolves` 上；完成时不关闭任何 finding——它们保持 open，直到 `tower_merge` 把本 mission 记为 merged，并在同一次 state 写入中把每个仍 open 的 finding 标为 `fixed`、写入合并提交、时间与 `resolvedBy`。给出 `resolves` 时回复带 `resolves: {declared, pending, alreadyClosed:[{id,status}]}`。见[合并时闭合 finding（#343）](#合并时闭合-finding343)。 |
 | `tower_interrupt` | `to?`（roster 名称）、`agentId?`、`reason?` | 通过 `subagents.interrupt` 中断一个运行中的 roster agent，并记录 `state:"interrupted"`——但只能基于证据。目录读取先判定存活状态（#287）：`live` 保持 #287 之前的行为；`quiet` 会投递停止请求，但只记录 `turnInterruptedAt`/`turnInterruptReason` 与一条 `turn interrupted (unconfirmed): …` 活动日志，绝不写入终止性的 `interrupted` 状态、也绝不关闭 attempt，回执为 `{ok:true, interrupted:false, requested:true, reason, details:{liveness}, note}` 并说明停止无法确认；`gone` 会退休该行，而不是让它继续 `active`：判定通过 adopt 路径自己的退休写入器（`tower.markRetired`，一次状态写入）落地，回执为 `{ok:true, interrupted:false, retired:true, entry, reason, details:{liveness, retired}, nextAction}`；已经处于终止状态的行会以 `retired:false` 报告且不会被重写。目录读取超时属于弱证据，因此走 `quiet` 路径而不是拒绝。只有 `unknown` 会以 `invalid-argument`、`details.liveness` 与补救建议拒绝，且不写入任何状态。首次等待之前，调用会以不占状态锁的方式追加恰好一条 `interrupt.requested` 活动记录（目标、原因、执行者）；它只是证据而非闩锁，停止落地由常规的 interrupt/adopt 记录承载。整条路径有界：`tower_interrupt` 的声明预算（120000 毫秒）减去 15000 毫秒缓冲，构成 roster 读取、目录读取、停止与状态写入共享的唯一绝对截止时间；超时会返回 `{ok:false, interrupted:false, pending:true, requested, reason, details:{budgetMs, declaredBudgetMs, waitedMs, phase}, nextAction}`，绝不会是裸的宿主超时。`requested:true` 表示停止已经投递、只是状态写入未完成；`nextAction` 会说明重试或让下一次 `tower_spawn`/reconcile 退休该行。弱证据绝不会变成 `interrupted` 状态；`tower_send({interrupt:true})` 仍只是停止回合。 |
 | `tower_finding` | `op?`（`report` / `list` 默认 / `update`）、`id?`、`status?`、`note?`、`fixCommit?`、`resolvedBy?`、过滤（`type?`、`severity?`、`missionId?`、`resolvedBy?`、`open?`、`limit?`）、`compact?`、`full?`、`title?`、`summary?`、`details?`、`suggested_fix?`、`location?` | 一个 finding 生命周期（#163 Phase 4；来源与修复链接 #343；compact 列表行 #368）。`report` 需要 `type`（bug/improve/vuln/idea）、`title`、`summary`、`details`、`suggested_fix`，新 finding 初始为 `open`。来源记录报告者：`by` 与 `reportedByRole`（并保留历史字段 `reportedBy`），当调用属于某个 mission 时 `missionId` 默认取该 mission；显式给出的已知 `missionId` 优先。`list` 按 `id` 读取单条，或按 `status`（`open`/`triaged`/`fixed`/`wontfix`/`all`）、`type`、`severity`、`missionId`（finding 涉及的 mission）与 `resolvedBy`（修复它的 mission）过滤；列表行携带审计字段。默认 `list` 原样返回这些完整摘要行（`limit` 默认 50、最大 200，最新在前），按 `id` 单条读取始终返回完整存储的 finding（含 `details`、`suggested_fix` 与 `notes`）用于诊断。`compact:true`（#368）只对列表行投影为跟进所需的字段白名单——`id`、`title`、`type`、`severity`、`status`、存在时的 `missionId`/`location`、`fixCommit`、`resolvedBy`，以及 fixed 时的 `fixedAt`——省略正文（`summary`、`details`、`suggested_fix`、`notes`）和簿记元数据（`seq`、`branch`、`reportedBy`、`by`、`reportedByRole`、`at`、`updatedAt`、`closedAt`）；计数 `counts`、`total`、`filtered`、`action:'list'`、所有过滤条件与相同 limit 保持不变，并在回复中标出 `compact:true`。`full:true` 是默认完整行的显式写法，形状与今天完全一致；`compact:true` 与 `full:true` 同时给出会以 `invalid-argument` 拒绝（省略其中一个）。即使传 `compact:true`，按 `id` 的单条读取仍返回完整记录。`update` 需要 `id` 加上 `status`、`note`、`fixCommit` 和/或 `resolvedBy`；状态为 `open → triaged → fixed`/`wontfix`，允许重新打开。标为 `fixed` 时会写入 `fixedAt` 与 `closedAt`，并可同时给出显式链接：`fixCommit` 为 7–40 位十六进制字符（按小写存储），`resolvedBy` 必须是已知 mission（否则 `mission-not-found`）。`fixCommit`/`resolvedBy` 也可以在没有状态边的情况下回填到已经 fixed 的 finding，但对未 fixed 的 finding 会被拒绝；重新打开会清除 `closedAt`、`fixedAt`、`fixCommit` 与 `resolvedBy`。只有控制塔或 worker 能修改；reviewer 只能列出/读取。见[合并时闭合 finding（#343）](#合并时闭合-finding343)。 |
@@ -315,7 +315,6 @@ checkout 会按路径单独清理。该释放最多等待两秒：若 unwind 仍
 | `/tasks`、`/tower tasks` | — | 人类可用的只读实时 roster 面板：每个存活 roster agent 一行（mission、角色、名称、短分支名、状态、距其最近一条记录事件的静默时长、该事件本身），最静默者在前，最多 20 行，页脚给出 `N live, M stale` 计数与 `tower_interrupt` 处置提示。不消耗模型回合，也不做任何写入（不触碰 `state.json`、activity 日志或 modes store）。过期判定与 `tower_inspect` 的 `roster` 视图及合并门禁使用同一条 `spawn.staleMs` 规则。仅当宿主 profile 未定义其他 `tasks` 命令时插件才注册 `/tasks`；`/tower tasks` 是始终可用的别名，当前 profile 实际采用哪个会在命令描述中说明（#160）。 |
 | `tower_reload` | — | 仅开发用：请求 DSH HMR 对账 profile 并从磁盘重载 Host 插件。`tower-hmr` 组件行开启时注册（该行随包关闭）；在工具结果返回后调度（默认 50 ms）；没有 HMR 时以 `reload-unavailable` 失败。它在 `host/tool-profiles.js` 中登记为唯一的仓库可选工具，因此可以在没有仓库时修复损坏的 profile；#274 下无仓库逃生通道保持不变；自 3.0.0 起该工具不接受仓库参数，传入的 `repoRoot` 会作为未声明键以 3.0.0 迁移消息拒绝（#277）。 |
 | `tower_recover` | `action`（`status`/`clear-stale-lock`/`clear-workspace-lock`）、`confirm?`、`force?` | 恢复诊断，以及针对 state 写锁、短暂存在的 state 提交互斥锁（`state.commit.lock`）和仓库 workspace 锁（`<git-common-dir>/dsh-tower/tower.lock`）的显式 stale 锁修复。当变更报 `state-locked`/`state-commit-busy`，或 `tower_inspect` 的 doctor 报告遗留 `commit-lock` 时，用 `status` 查看 `stateLock` 与 `commitLock`：能解析时返回持有者 `{pid, startedAt, ageMs, heartbeatAgeMs, stale}`，文件存在但无法解析（撕裂写入）时返回 `{unreadable:true, path, error}`（不可读记录是死锁，不是“没有锁”）。`clear-stale-lock` 需要 `confirm:"CLEAR_STALE_LOCK"`，只把 PID 已被证明死亡的记录改名为唯一的数字备份 `.recovered-<timestamp><tick>`（同一毫秒内的两次恢复也不会互相覆盖；输出中的 `backup` 为 state 锁备份，`commitBackup` 为提交互斥锁备份）。`force:true` 还能清理 PID 仍存活但心跳静默（PID 被复用或进程已停止）的记录以及不可读记录；不带 `force` 时不可读记录会以 `state-commit-lock-unreadable`/`state-lock-unreadable` 拒绝并给出可执行的 `nextAction`。被移动的记录始终只改名、绝不 unlink。`status` 还会返回仓库 workspace 锁的 `workspaceLock`：`{path, bytes, mtime, held, self, stale, corrupt, unreadable, torn, aged, reclaimable, pid, sessionId}`。撕裂记录（空、纯空白或不是锁对象）只有在 mtime 超过 30 秒 torn 宽限期后，才会被下一次获取自动回收并改名为 `tower.lock.recovered-<ts>`；新产生的撕裂文件以及所有可解析记录保持原有行为。`clear-workspace-lock` 需要 `confirm:"CLEAR_WORKSPACE_LOCK"`；不带 `force` 时只移动超过宽限期的撕裂记录或 PID 已被证明死亡的记录，活着的持有者、无法证明死亡、新撕裂文件和不可读文件都会被拒绝，并给出路径、字节数、mtime 与可执行的 `nextAction`。`tower_recover` 在 workspace 锁门之前运行（其他仓库工具仍会报 `workspace-busy`，消息现在会带上锁路径、大小与 mtime），但恢复仍绑定 Tower 属主。恢复不会重置状态或 worktree；清理提交互斥锁不替代写者围栏：每次提交仍会校验 state 锁 token 与 `state.json` 的确切字节并对落地修订号分类，因此竞争失败的写者会失败关闭。 |
-| `tower_wait` | `missionId?`（别名 `id`）或 `agent?`（二者恰好一个）、`until?`（默认 `settled` / `completed` / `inactive` / `any-change` / `verdict`）、`timeoutMs?`（1000–600000，默认 30000） | 针对单个 mission 或 roster agent 的一次有界阻塞等待（#201）。每轮只读一次 `state.json`，等待期间从不持有 state 锁，从不写入 state 或 activity，并在轮次之间让出事件循环。只返回一种结论：条件满足时为 `{status:"reached", waitedMs, target, detail}`；`until:"verdict"` 下审查者未提交轮次就结束时为 `{status:"died", waitedMs, target, detail}`，点名审查者、原因、理由与最后一次活动（见下文“等待审查结论”）；超时未满足时为 `{status:"timeout", waitedMs, target, last}`（最后一次有界观测，绝不返回整表）；目标不存在（立即回答）或状态始终不可读时为 `{status:"unknown", waitedMs, target, reason}`——临时的读取失败会在等待自身的预算内重试，立即终结的 `not-initialized`/`ENOENT` 回答带 `attempts:1`，截止时间耗尽则带重试次数，二者都带 `lastReason`——目标不存在绝不会被伪装成 timeout。`until:"verdict"` 只能等待 `missionId` 目标；`agent` 目标会以 `invalid-argument` 拒绝。仅限控制塔；见下文“等待单个目标”。 |
 | `tower_test` | `missionId`（别名 `id`）、`async?` | 运行 worktree 的 `package.json` 中 `tower.testDiscovery` 配置的发现命令并记录回执；失败时 `ok:false`。回执携带 `{id, missionId, commit}`：`commit` 是运行时通过 git 适配器读取的 worktree `HEAD`，因此末端移动后该回执不再算通过（#310）。以 `0` 退出却没有执行任何测试的运行是 `inconclusive`（`ok:false`、`inconclusive:true`、`reason`），绝不是通过（#279）；输出中没有任何 runner 汇总的运行也绝不是通过（#320）：`tower_verify` 记为 `inconclusive`，`tower_test` 则记为 `malformed-output` 或 #279 的 `inconclusive`。自动准入检查请用 `tower_complete`。 一次测试发现运行由 `tests.timeoutMs` 累计约束。 |
 | `tower_batch` | `action`（`create`/`status`/`close`/`abandon`）、`missionIds?`、`exclusions?`、`requiredChecks?`、`receiptPaths?`、`batchId?`、`checks?`、`treeTip?`、`receiptHashes?`、`reason?` | 有限证据批次。create 冻结成员/检查/回执；close 校验每条必需检查与回执哈希；`merged` 成员也可参与 close；abandon 可退掉过期的 open batch 且不删除 mission。成员关系不可变。 |
 | `tower_resource` | `action`（`acquire`/`release`/`status`）、`name?`、`holder?`、`token?`、`ttlMs?`、`force?` | 每个仓库的咨询式租约，位于 `<common>/dsh-tower/leases.json`。没有 OS CPU/内存硬上限；过期的租约需要显式 `force` 与正确 token。 |
@@ -407,37 +406,37 @@ test 类运行的输出中**完全没有**汇总行，是另一种未知（#320�
 不确定的运行不是失败的运行——没有证明代码有问题；它也不是证据——没有证明套件是绿的。请用真正会
 执行测试的选择重新运行，或者换一个会打印汇总的 runner。
 
-### 确认（acknowledgement）意味着什么（#253）
+### 收件箱读取、确认与计数（ADR 0025、#253、#333）
 
-`tower_inbox` 会确认它返回的**直投**消息。确认是每位读者一个持久时间戳 `ackAt: {<reader>: <ms>}`，
-由返回该消息的那次读取在与整页相同的单个 state 锁、同一个 revision 内写入——不再在展示时从
-`readBy`/`readAt` 推导。广播没有可确认的收件人：按读者记录在 `readBy`/`readAt` 里，`ackAt` 保持
-null，也不会编造一份确认。`readBy` 与 `readAt` 保持原有含义；在 `ackAt` 出现之前已读过的消息会在下一次
-读取时用其 `readAt` 回填，因此一次读取就能把整个积压结算一次。
+自 3.0.0 起，`tower_inbox`（未来 facade 的 `inbox.list`）是**纯读**：不加 state 锁、不写入、绝不
+附带把邮件标为已读。每条返回的消息如实报告自己的状态：`acknowledged`、`ackable`（读者可以回答的
+直投邮件）、`ackAt`（持久的直投确认时间或 null）、`readAt`、以及 `broadcast`（发给 `all`）。
+`unreadRemaining` 统计读者可见的未确认邮件数。
 
-回复还会在不读取任何正文的情况下报告队列形态：
+确认是显式操作：`tower_inbox({ ack: true })` 在一次加锁 state 写入中确认返回的未读页；服务层
+`inbox.ack`（`ackInbox`，接受 `ids` 或有界页面，供 M323 facade 使用）为每条直投消息记录
+`ackAt: {<reader>: <ms>}` 以及 `readBy`/`readAt`。广播只按读者记录 `readBy`/`readAt`：其 `ackAt`
+保持 null，绝不作为直投邮件被回答。在 `ackAt` 出现前已读的旧消息把历史 `readAt` 显示为确认时间，
+并在第一次显式确认时回填一次。未确认的直投邮件（以及未读广播）仍会阻止 `tower_complete`。
+
+回复同时报告队列形状而不读取正文：
 
 ```json
-{"reader":"tower","counts":{"pending":3,"deadLetter":1,"total":49}}
+{"reader":"tower","counts":{"pending":3,"deadLetter":1,"total":49,"ackable":2,"acknowledged":1}}
 ```
 
-- `pending` 只统计仍需要决定的消息：目标尚未确认的直投消息，但不包括死信（它们永远无法被回答），也不包括已结算的
-  旧式纯文本普通子代理结束通知（#333）。广播没有可确认的收件人，永远不计入。正常完成的子代理——原因为 `report`，
-  且其 roster 行健康地进入终态 `inactive`——会写入尝试账本，但完全不发送 inbox 消息。因此，带有结构化尝试字段
-  （`kind` 和/或 `cause`）的已存消息一律属于异常结束，在目标确认之前始终计入 pending，即使其原因为 `report`、
-  其行处于 `inactive` 或后来被替补 `retired`。只有排队中的纯文本旧式通知——没有 `kind` 也没有 `cause`、发给
-  `tower`、主题恰好为 `<name> died: report` / `<name> ended: report`，或正文某一行匹配旧模板
-  `attempt <id> for <name> on <missionId> ended: report`（可选 ` (signal)` 后接 `.`）——才允许根据 roster 行
-  结算：该行处于 `inactive`，或在报告之后被替补 `retired` 时，它们不抬高 `pending`；在普通读取中仍会列出直至被读取，
-  历史不会被改写。这类旧行无法区分普通报告与异常报告；其他任何行状态，以及仅在行文中提到 `ended: report`
-  的普通邮件，仍然计入 pending。该规则由已存消息与 roster 行推导，不迁移任何已存状态。
-- `deadLetter` 统计目标 roster 行状态为 `retired`、`failed`、`missing` 或 `interrupted`，**且**其
-  mission 没有存活替代行的消息。返回的每条消息在适用时带 `deadLetter:true`。死信是可见的，不是错误，
-  也不会被静默丢弃：发给 `inactive` 或 `stale` 行的消息、或 mission 仍有存活行的消息，仍然是 pending。
-- `total` 是全部已记录消息。
-
-这些计数描述整个消息库，而不是读者自己的那一片。没有新增输入键：`limit` 与 `include_read` 含义不变，
-`include_read` 读取只会再次报告同样的确认（第二次读取不会再确认任何消息，也不会写 state）。
+- `pending` 只统计仍需要决定的直投消息：目标尚未确认，死信与已结算的旧式普通子代理结束通知
+  （#333）除外；广播没有收件人，永不计入。在 ADR 0025 下，健康 `inactive` 行上的普通 `report`
+  结束不再静默：它给父会话发出一条自动 `subagent.settled` 事件与持久 `tower-events` 通知，
+  而不是 `agent-died` 死亡通知。只有无 `kind`/`cause`、发给 `tower`、主题/正文完全符合旧模板的
+  纯文本旧通知，才可以依据健康 `inactive` 或后来被替换而 `retired` 的行结算；它们在被显式确认前
+  仍会出现在普通读取中。所有结构化的尝试通知在确认前始终计入 pending。
+- `deadLetter` 统计目标 roster 行为 `retired`/`failed`/`missing`/`interrupted` 且 mission 没有存活
+  替换行的消息。死信可见、不是错误、绝不静默丢弃；发给 `inactive`/`stale` 行或仍有存活行的消息
+  仍计入 pending。
+- `ackable` 与 `acknowledged` 描述读者自己的直投、非死信、非旧式已结算邮件。
+- `total` 是曾经记录的全部消息；计数描述整个消息库，而非读者分页。
+- `include_read` 包含已确认历史；再次读取只重复同样的确认事实，不写入任何内容。
 
 ### status 的分页契约
 
@@ -772,7 +771,7 @@ AbortController 信号。每种类型复用唯一一条既有流水线而不是�
   写入开始前中止，都会以 `cancelled` 结算且不写入完成（mission 保持 active，无 completion report）。
   一旦完成 state 写入持久落地，即使中止在写入期间或刚结束后到达，任务也结算为 `completed`，带真实有界
   结果（包括已完成 mission 投影、提交数、未读数）与 `completed` 通知；已落地完成绝不被报告为 cancelled，
-  且这一真实 `completed` 结果会像其他已完成任务一样唤醒捕获的存活属主。
+  且这一真实 `completed` 结果与其他终态任务一样，会向捕获的存活属主做至多一次尽力唤醒尝试（空闲 `followup`，忙碌 `steer`）。
   拒绝或其他接受后失败结算为 `failed`，保留底层编目 code（`invalid-argument`、`tests-failed`、
   `git-failed`、`stale-base` 等）与消息；准入被拒时不尝试完成写入。
 - **`tower_merge`** 保持 #259 已交付的同一条合并流水线（`observeActivity` → gate → 记录 `mergeIntent`
@@ -810,7 +809,7 @@ HMR 会中止运行时 controller 并抑制旧实例结算，未完成的行只�
 
 **任务账本。** `state.json` 在 schema 版本 5 上新增可选根字段 `jobs` 与 `jobSeq`——无需迁移，旧文档仍
 有效。行字段为 `{id:"job-<n>", kind, status, missionId, agentId, agentName, inputDigest,
-requestedAt, startedAt, settledAt, host:{pid,boot}, result, error, noticeId, notifiedAt}`。`kind`
+requestedAt, startedAt, settledAt, host:{pid,boot}, result, error, noticeId, notifiedAt, attempts}`。`attempts` 是可选增量数组，保存有界尝试记录 `{attempt, status, startedAt, settledAt, host:{pid,boot}}`（新行记录这一次尝试；旧行没有该字段时由 `job.get` 推导）。`kind`
 可为 `merge|verify|test|complete`（#259 产生 `merge`，#260 产生 `verify`、`test` 与 `complete`）；
 `status` 为 `running` 或终态 `completed|failed|cancelled|unknown`。`inputDigest` 是对实质输入的规范
 JSON 取 sha256，排除 `async`、`full` 与 `signal`（仓库身份从不是输入参数；`repoRoot` 键在进入处理函数前
@@ -842,15 +841,19 @@ JSON 取 sha256，排除 `async`、`full` 与 `signal`（仓库身份从不是�
 `cancelled`，`error.code:"cancelled"`；`unknown` 仅是崩溃对账状态。结果摘要绝不在底层工作未真正通过时
 声称 `ok:true`，所有结果/错误仍限制在 8 KiB 内。
 
-**属主唤醒（#262，ADR 0013）。** 只在上述终态事务提交任务行与持久 `tower-jobs` 通知**并且** Tower state 锁释放之后，执行首次胜出结算的那个后台 runner 才针对真实的终态 `completed` 或 `failed` 结果做一次尽力而为的唤醒交接。对 `cancelled`（包括边界前的回合中止取消）、`unknown`、崩溃/reload 对账、重复或迟到结算（`settled:false`）、teardown，或在结算进行中已 dispose 的 runtime，绝不唤醒。仅在最终完成/回执写入落地后才到达的回合中止所导致的已结算 `completed` 仍是真实 `completed` 结果，照常唤醒。通知存储失败（`noticeId:null`）会跳过唤醒，因为没有可点名的持久通知；绝不编造通知 id。
+**自动事件、持久通知与一次属主唤醒（ADR 0025，扩展 #262/#357）。**
 
-- **只唤醒捕获的提交属主。** 接受时记录 `agentId = String(exec.agent.id)`（Host Agent/Session id）与 roster 地址 `agentName`（根为 `tower`，子代理为 worker/reviewer 名称）。结算时重新解析同一 id；不广播、不向其他代理发唤醒、不在子代理缺失时以根代理、不伪造发送者。唤醒文本的 source kind 为 `tower-jobs`，不是 `tower_send`。
-- **精确 Host 接缝（已安装 Host 0.3.0-rc.3，M296）。** ADR 0013 早先的 `subagents.sendMessage` 方案已被取代：它需要另一个存活树成员作为发送者且拒绝唤醒 `tower`。组合后的 Host 服务是 `ctx.get('agents')`（`AgentRegistry.get(ownerId)`），与随 Host 发布的 `dsh-tool-jobs` 使用同一接缝。Tower 不把 `agents` 加入插件 `inject` 列表；服务缺失必须使组合降级而不是致命失败。`host/job-wake.js` 在结算时通过可选 `ctx.get('agents')?.get(ownerId)` 惰性查找。若上下文/服务/注册表/属主缺失或属主已不再存活，结果为 `{attempted:false, delivery:"skipped", reason}`，唯一投递是持久 inbox 通知。对于 worker/reviewer 子代理，正常结束的子代理空闲时会被释放并移出注册表；只有仍存活的子代理才会被唤醒，否则无唤醒且不代理到根。根 `tower` 会话空闲时仍保持注册，是指定的旗舰目标。
-- **同步的 idle/busy 分支。** 属主存活时：`owner.status === "idle"` 调用 `owner.followup(message)` 并返回 `{attempted:true, delivery:"followup"}`：Host 为被唤醒属主启动/排队一个新回合（`maintenance` 阶段报告 `idle`，因此唤醒会锁存到维护结束）。其他状态调用 `owner.inject(message)` 并返回 `{attempted:true, delivery:"inject"}`：作为当前回合的 next-step 消息，不开启新回合。状态读取与调用在同一个同步段内；结算绝不 `await whenIdle()`、模型响应或定时器，也没有重试队列或重试计数。唤醒调用发生在所有 Tower state 锁之外，使被唤醒属主可立即重新进入 Tower 工具与 state 锁。读取状态或调用 `followup`/`inject` 时抛出会被捕获为 `{attempted:true, delivery:"skipped", reason:"wake-threw"}`，并记录在 runtime 内存中的有界诊断里；绝不会以 rejection 逃入后台任务。
-- **消息形状。** `host/job-wake.js` 中的纯构造器不导入任何 Host 包，返回新的普通深度冻结 UserMessage：`{id: randomUUID(), role:"user", content:[{type:"text", text}], source:{kind:"tower-jobs", form:"notice", summary}}`。每次尝试唤醒生成唯一 id。文本只点名 job id、kind、`completed`/`failed` 状态、mission id 与 inbox 通知 id（`Tower job notice: job-1 (merge) settled completed for mission M1; inbox notice msg-1.`）；不含指令、提示、结果摘要或错误正文。`notice` 摘要同样点名 job/status/kind/mission/notice 事实，并限制在 120 字符内。只能为 `completed` 或 `failed` 构造消息。
-- **`notifiedAt` 是尝试标记，不是成功声称。** 终态事务将其留为 `null`。只有 `wakeJobOwner` 实际调用了 `followup` 或 `inject`（`attempted:true`，包括该调用抛出）后，runtime 才执行一次短暂的尽力而为第二 state 锁事务 `markJobNotified`，把 `notifiedAt` 设为该同一插件 boot 中同一条 `completed`/`failed` 行的尝试时间戳。除 `notifiedAt`（及常规 `revision`/`updatedAt`）外不改任何内容：status、result、error、`noticeId`、消息与 `jobSeq` 保持不变，因此不会追加第二条通知，第一次时间戳胜出。被跳过的查找（`agents-unavailable`、`owner-not-live`、查找抛出）不算投递尝试，`notifiedAt` 保持 `null`；cancelled、unknown、对账与 teardown 行始终为 `null`。`notifiedAt` 只证明 Tower 做了尝试，不证明新回合已开始、消息被接纳或模型已回复。若标记写入自身失败，runtime 记录有界诊断且不重试唤醒或写入；终态行与持久通知仍是权威，错误绝不成为任务失败。
-- **限制。** 只有仍在 `ctx.get('agents')` 中存活的属主能被唤醒。没有冷会话恢复、没有 `session_send_message`、没有 `await whenIdle()`，也不会在子代理缺失时以根代理；DSH 退出、HMR reload、会话关闭或子代理自然释放后，持久 inbox 通知等待下一次回合。若某个 runtime 在最终结算写入在途时被 dispose，会抑制过时唤醒：已提交的终态行和通知仍在，`notifiedAt:null`；若在提交前被抑制，行保持 `running`，留待下一实例对账为 `unknown`。不新增配置键、注入 Host 依赖、事件名、根字段或任务读取界面；唤醒只有针对 `completed`/`failed` 的一个固定行为。
-- **实机验证状态（2.13.0）。** 已安装 Host 源码做过静态调查（M296）；本接线由 `tests/job-wake.test.mjs` 的 fake-Host 单元测试与 `tests/job-wake-integration.test.mjs` 的真实异步工具集成测试覆盖。发布负责人在真实已安装的 Desktop DSH `0.3.0-rc.3` 上对候选 `e2f6824` 记录的实机根唤醒探测，其 go/no-go 为 **GO，仅限所观测的空闲根会话、合并完成路径**：根会话提交 `tower_merge({missionId:"M299", async:true})` 并收到受理的 `job-1`（`running`，无 `ok`）；根回合 376 于 `2026-12-18T02:51:32.964Z` 结束；任务于 `02:52:13.485Z` 结算 `completed` 并将 M299 合并为 `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b`，留下持久 `tower-jobs` 通知 `msg-206`；尽力而为的唤醒记录了 `notifiedAt`；根会话于 `02:52:13.591Z` 自动启动回合 377，`02:52:13.727Z` 的 `user/message` 来源为 `{kind:"tower-jobs", form:"notice", summary:"job job-1 completed (merge) for mission M299; notice msg-206"}`，没有人工输入。该实机观测只覆盖空闲根会话针对已完成合并任务的 `followup`。繁忙属主的 `inject` 路径、失败任务的唤醒、实机 `cancelled`/`unknown` 或对账路径、实机 HMR/disposal，以及仅通知的重启/冷路径，均未在实机探测中执行；它们依赖 fake-Host 单元测试、真实工具集成测试或原因核对的静态覆盖。[运维手册](../../operations/runbook.md)记录协议与其已记录的结果。
+每个终态任务结算——`completed`、`failed`、`cancelled`、`unknown`——都是一个 `job.settled` 自动事件，与既有唯一 `tower-jobs` inbox 通知及 `job.noticeId` 在同一个 first-wins state 事务中提交。自动事件目录有限：六个来源、十个具名类型（任务结算、子代理结算、审查结论、mission 关键迁移 `completed`/`merged`/`blocked`/`abandoned`、agent inactive/died、人类回答）；生成的事件参考是权威表。收件人由关系推导（任务→提交 owner；子代理→父会话；审查结论→控制塔；mission/agent 状态→相关 tower/worker；人类回答→提问者）；调用方不能选择收件人，普通备注/任务/scope/pause/planned→active 不发出事件。
+
+仅在 state 写入提交且锁释放之后，runtime 通过可选 `ctx.get('agents')?.get(ownerId)` 接缝做至多一次尽力唤醒尝试（惰性查找；插件不注入 `agents`，服务缺失退化为仅通知）：
+
+- **空闲存活属主 → `followup`**：`owner.status === "idle"` 调用 `owner.followup(message)`，返回 `{attempted:true, delivery:"followup"}`，Host 启动或排队新回合。
+- **忙碌存活属主 → `steer`**：其他状态调用 `owner.steer(message)`，返回 `{attempted:true, delivery:"steer"}`，通知进入当前回合而不开启第二个并发回合；不存在 `inject` 路径。状态读取与调用是一个同步段；没有 `whenIdle()` await、定时器、重试队列或重试计数。
+- **缺席、冷会话、未知属主或服务缺失 → 仅持久通知**：结果为 `{attempted:false, delivery:"skipped", reason}`，不写任何标记，绝不自动冷恢复或代理到根；被跳过的查找不会自动重试。
+- **隔离**：读取状态或调用 `followup`/`steer` 抛出会被隔离为 `{attempted:true, delivery:"skipped", reason:"wake-threw"}`，记录一次，绝不逃入后台任务，也绝不回滚终态行、事件或通知。同一事件即使被过期或并发排空也不会触发第二次调用。
+- **消息形状**：任务结算使用 `host/job-wake.js` 的纯冻结 `tower-jobs` UserMessage：`{id, role:"user", content:[{type:"text", text}], source:{kind:"tower-jobs", form:"notice", summary}}`；正文只点名任务 id、kind、状态、mission 与通知 id，摘要上限 120 字符。非任务事件形状相同但 `source.kind:"tower-events"`，只点名事件类型、mission 与通知 id；都不含结果正文、错误文本或指令。
+- **记录结果**：交接返回后，一次短暂的尽力而为 state 锁事务（`markAutomaticEventWake`）在事件行记录 `event.wake = {attempted, delivery, at, reason?}`；真正尝试过（`attempted:true`，包括抛出）时还把配对任务行的 `notifiedAt` 设为尝试时间戳。被跳过的查找保持 `event.wake:null` 与 `notifiedAt:null` 且不写标记；第一次结果胜出，标记写入绝不追加第二条通知。`notifiedAt` 只证明 Tower 做了尝试，不证明回合已开始或模型已回复。标记写入失败只记录有界诊断，不重试唤醒也不回滚 state。
+- **限制**：只有仍在 `ctx.get('agents')` 中存活的属主能被唤醒；DSH 退出、HMR reload、会话关闭或子代理释放后，持久通知等待下一回合。runtime 在结算前已 dispose 时抑制唤醒，但已提交的行与通知仍在。fake Host 单元测试、真实异步工具集成测试与 `tests/automatic-events.test.mjs` 覆盖空闲 followup、忙碌 steer、缺席仅通知、抛出隔离、崩溃对账与 dispose；2.13.0 实机探测记录见 ADR 0013。
 
 **崩溃对账。** 仅当 `host.pid` 仍存活且 `host.boot` 等于当前插件实例的 boot id 时，`running` 行才被
 信任。精确触发点是**已授权且未被取消的变更类工具调用**：`define()` 仅在授权、角色检查、workspace 锁
@@ -858,16 +861,16 @@ JSON 取 sha256，排除 `async`、`full` 与 `signal`（仓库身份从不是�
 纯读取、并且工具没有声明 `skipReconcile` 时才调用。通用 `openTower(root)` 保持纯净、绝不对账：授权预打开、被拒绝的调用、已取消的调用
 （包括其取消记录）以及所有只读调用，即使存在陈旧的 `running` 行，也绝不对账，且不改动 state 字节、
 revision、消息、任务行、通知与锁。被拒绝的调用不改动活动日志。纯读取绝不对账，也不写入任何对账或
-`type:"job"` 活动；普通纯读取（`tower_inspect` 非 `preflight` 视图、`tower_wait`、`list`/`status`
+`type:"job"` 活动；普通纯读取（`tower_inspect` 非 `preflight` 视图、`tower_inbox` 纯读取、`list`/`status`
 模式、导入状态查询）不改动活动日志。唯一已记录的例外是 `tower_inspect` 的 `preflight` 视图：完整求值仍会
 追加其唯一一条 `gate.aggregate` 活动行（partial 不追加），且绝不写 state、board 或锁。已取消调用沿用既有
 #285 取消记录器，可能仍会追加一条获准的 `type:"cancelled"` 活动行，但不会由此产生任何对账或
 `type:"job"` 活动（state 字节、revision、消息、任务行与锁保持不变）。纯读取包括 `tower_inspect`
-（全部视图；仅完整的 `preflight` 追加其已记录的 `gate.aggregate` 活动行）、`tower_wait`，以及混合工具
+（全部视图；仅完整的 `preflight` 追加其已记录的 `gate.aggregate` 活动行），以及混合工具
 的只读模式：`tower_finding` 默认/`list`、`tower_batch` `status`、`tower_resource` `status`、
 `tower_recover` `status`、`tower_import` `op:"map"` `action:"status"`，另有预览/检查模式
 `tower_plan` `dry_run:true`、`tower_teardown` `dry_run:true`、`tower_rebase` `externalTip:true`
-（后三者同时不刷新派生的 board）。`tower_inbox` 会写入已读回执，因此属于变更类；没有显式 `readOnly`
+（后三者同时不刷新派生的 board）。`tower_inbox` 默认是纯读取（仅 `ack:true` 是显式确认的变更路径）；没有显式 `readOnly`
 分类的工具默认按变更类处理，所以新工具会触发对账。`tower_recover` 是唯一退出对账的变更类工具：
 它的 `clear-stale-lock` 与 `clear-workspace-lock` 动作自行修复锁记录，直接进入 handler 而不先对账，
 因此 `clear-stale-lock` 能自己观察并改名那份已死亡的 state 锁，而不会被一次隐式的锁获取抢先回收；
@@ -875,13 +878,13 @@ revision、消息、任务行、通知与锁。被拒绝的调用不改动活动
 
 插件实例的第一次已授权变更会用非缓存 Tower（`stateMemo:false`、全新解析；只读快照既不会被传入，也不会
 被新实例替代）在 state 锁下把该仓库不受信任的 running 行**一次性**改写为 `unknown`。该写入落地终态行，
-每行追加一条 `tower-jobs` 通知、不做唤醒尝试且 `notifiedAt:null`，并在本 boot 后续变更中缓存为空操作。新的 DSH 进程或进程内 HMR
+每行追加一条 `job.settled` 事件与 `tower-jobs` 通知（终态写事务仍将 `notifiedAt` 留为 `null`）；锁释放后，运行中的实例对每个对账事件向仍存活的捕获属主做至多一次尽力唤醒尝试（空闲 `followup`、忙碌 `steer`，缺席或冷会话仅通知），并在本 boot 后续变更中缓存为空操作。新的 DSH 进程或进程内 HMR
 reload（同 pid、不同 boot）在它的第一次已授权变更时同样对账；在那之前，读取如实显示磁盘上原始
 `running` 行。并发已授权变更在锁上串行，第二个对账只看到终态行，不写入。对账失败不缓存，稍后的已授权
 变更会重试；由于它绝不修改只读缓存快照，随后的 `tower_inspect` 只会看到已持久化状态。存活 pid 加当前
 boot 保持 `running`。这是只记录持久性：DSH 退出后不恢复任何执行，新调用重新跑工作。接受与结算过渡还会
 追加自由形式的 `type:"job"` 活动行（以行本身为准）。本次增量没有任务读取视图：`tower_inspect` 与
-`tower_wait` 契约不变，操作者从 state 中的账本或 inbox 通知读取结果。
+有界的 `job.list`/`job.get` 与 `event.list` 服务和 ACL 描述符已为 M323 的 `tower_script` facade 准备好；在此之前模型面向的读取是 `tower_inspect` 与持久 inbox 通知。
 
 ## 存活判定：live、quiet、gone、unknown
 
@@ -908,72 +911,50 @@ boot 保持 `running`。这是只记录持久性：DSH 退出后不恢复任何�
 
 当一次权威扫描以终态死亡（普通的 `report` 结束除外——已报告的 worker 仍可调用 `tower_complete`）结束某个仍为 `active` 的 mission 的最后一条打开尝试时，同一次状态写入会把该 mission 标为 `blocked`，并带上已注册的 `worker-died` blocker：其详情点名死因、attempt id 与补救，同时写入一条活动记录；记录替代 worker 时，会在那次 spawn 的状态写入中清除该 blocker（手动路径仍是 `tower_mission({clear_blockers:true})`）。若该 mission 还有另一个存活 worker，则保持不动。doctor 的 `dead-attempts` 行会对最近 24 小时内仍无替代行、mission 也没有移动的意外死亡（crash、timeout、quota、provider）重复这条警告；`stopped-attempts` 行则报告没有完成 mission、也没有替代者的普通结束（report、cancelled、interrupted）。
 
-## 等待单个目标
+## 自动事件取代等待面（ADR 0025）
 
-`tower_wait` 是有界读取的另一半（#201）。调用方不必循环轮询 `tower_inspect`，只需指定一个 mission 或一个
-roster agent，就能拿到唯一一种结论：
+2.x 的阻塞式轮询等待工具已在 3.0.0 **移除**，连同其输入/输出 schema、角色暴露、授权行、预算规则、原生卡片与
+取消归因。`tower_inbox` 不再接受有界等待选项，`tower_spawn` 不再接受 `wait`/`waitMs`；残留的等待参数
+会以 `invalid-argument` 被拒绝，工具或契约层不存在 sleep、poll、watch、subscription 或通用 any-change
+原语。state 中也不存在 `watches`/`watchSeq`：状态校验直接拒绝这两个字段。
 
-```json
-{"tool":"tower_wait","arguments":{"missionId":"M7","until":"settled","timeoutMs":120000}}
-{"tool":"tower_wait","arguments":{"agent":"worker-m7","until":"any-change"}}
-```
+调用方提交长工作后释放回合；有限自动事件目录会在状态变化时送达一条持久 inbox 通知与至多一次尽力唤醒：
 
-| 结论 | 条件 | 载荷 |
-|---|---|---|
-| `reached` | 某轮观测时条件已满足：mission 达到 `completed`/`merged`（`completed`）、状态为 `completed`/`merged`/`blocked`/`paused`/`abandoned`（`settled`）或它的每一行都已结算且零行也算 inactive（`inactive`）；agent 行状态已结算（或该行已消失）；或观测投影发生变化（`any-change`——mission 摘要、agent 摘要，或该任务目标 mission 的 roster 行；不含任务列表、note、blocker 或 test-run 回执）。 | `status`、`waitedMs`、`target`、`detail`（`until` 值及 mission/agent 摘要）。 |
-| `timeout` | 超时前条件始终未满足。 | `status`、`waitedMs`、`target`、`last`——最后一次有界观测（revision、目标行，以及最多 5 行 roster；绝不返回完整 mission/roster 表）。 |
-| `unknown` | 目标不存在，或状态在超时前始终不可读。 | 目标不存在会立即回答，载荷为 `status`、`waitedMs`、`target` 与 `reason`；不可读状态还带 `attempts`（失败的读取次数）与 `lastReason`（最后一次失败）——立即终结的 `not-initialized`/`ENOENT` 回答同样带它们，其 `attempts` 为 1、`lastReason` 与 `reason` 相同。不要盲目重试同一目标；先重新读取 roster 或 mission 列表。 |
+- **任务结算** → 提交者 owner，覆盖所有终态（`completed`、`failed`、`cancelled`、`unknown`）。
+  `job.settled` 与 first-wins 终态行及 `tower-jobs` 通知在同一事务写入；原回合结束后才结算的任务仍会
+  通知并唤醒存活的 owner。
+- **子代理结算** → roster 行记录的父会话（`subagent.settled`）。
+- **审查结论** → 控制塔（`review.verdict`），评审轮次无需调用方轮询。
+- **mission 关键迁移** → 只有 `mission.completed`、`mission.merged`、`mission.blocked`、`mission.abandoned`，
+  路由到相关 tower 或 mission owner；备注、任务、scope 编辑、pause、planned→active 等都不发出事件。
+- **agent inactive/died** → 父会话或控制塔（`agent.inactive`、`agent.died`）。
+- **人类回答** → 只发给随问题捕获的提问者（`human.answer`）；调用方不能选择其他收件人。真实同步提问路径已接入：
+  artifact acceptance 将显式 `Accept the committed tip` 或 `Keep unaccepted` 选择（或自定义回复）记录给提问的
+  控制塔，不会自动接受 mission，也不改变返回的裁决；获批的所有权 takeover 将 `Transfer ownership` 记录给
+  新登记的控制塔 owner；获批的 `autoGitInit` 将 `Initialize anyway` 与新控制塔的 bootstrap state 原子提交。
+  每次真实回答在同一事务写入事件与持久通知，锁释放后使用标准空闲 `followup`／忙碌 `steer`／缺席仅通知尝试。
+  取消、超时、服务不可用或空回复不是回答，不发出任何事件。被拒绝的 takeover 中提问的非 owner 会话尚未登记进
+  Tower state，被拒绝或取消的 git-init 发生在任何 Tower state 存在之前；两者都没有可持久寻址的提问者，因此不创建
+  事件。若 git init 成功但随后的 bootstrap `tower_init` 失败，仓库与待决授权 marker 会保留供无需再次询问的重试；
+  由于该次失败的 bootstrap 没有提交任何 Tower state，先前的批准没有持久事件。服务 `recordHumanAnswer(tower, {questionerAgentId, questionId, answer, answerId, missionId?}, {now?})`
+  要求调用方为这一次回答提供稳定的 `answerId`：提交后重试同一 id 返回原来的 `{event, notice, created:false}`，不会
+  追加第二条通知、revision 或唤醒。该服务在一个短事务中原子写入事件与通知，并把事件排队到 `pendingAutoEvents`；
+  真实 Host 提问路径在锁释放后排空一次唤醒，Host 管理的工具包装器也如此排空其他待处理自动事件。
 
-一次失败的 `state.json` 读取本身不是结论（#315）。在负载较高的机器上，某一轮轮询可能输给正在重命名该文件的写者，因此等待会在自身预算内重试失败的读取——首次间隔 250 毫秒，随后每次翻倍、上限 2 秒，且绝不越过截止时间。只有当截止时间耗尽而状态仍不可读时才回答 `unknown`（由 `attempts` 与 `lastReason` 说明失败）；在一次或多次失败后成功的读取会照常继续等待，`reached`/`timeout` 回执保持不变。唯一例外是等待的首次读取发现控制塔从未初始化：该回答立即且终结，因为没有可观测的目录，等待也无法创建它。
+每个事件是可选增量 `state.events` 账本中的一行，与恰好一条持久通知（`noticeId`）在同一 state 写入中
+提交；schema 仍为 v5，旧 state 原样加载。相同来源身份键的重复或迟到发送是 no-op。完整目录表、唤醒结果
+字段与投递规则见生成的[事件参考](events.md#automatic-events-adr-0025-357)，迁移说明见
+[安装、升级与迁移](../guide/install-upgrade-migration.md)。
 
-`until:"settled"` 是默认值。对 agent 目标，它表示该 roster 行处于 `inactive`、`retired`、`failed`、`interrupted`
-或 `missing` 之一——与绑定的 mission 状态无关，且等待期间行消失按 `missing` 计（`settled`、`inactive` 与 `any-change` 都是如此）；`stale`、`reserved` 与 `active`
-不是已结算，因为 stale 是观测健康事实而非生命周期事实（#210/#211）。对 mission 目标，已结算表示 mission 状态为
-`completed`、`merged`、`blocked`、`paused` 或 `abandoned`；`until:"inactive"` 表示该 mission 的每一行都已结算，
-因此没有任何行的 mission 会立即被视为 inactive。`until:"completed"` 表示绑定的 mission 已 `completed` 或
-`merged`，目标为 agent 时同样如此。
-
-`until:"any-change"` 每轮比较目标的一个有界投影：mission 摘要（`id`、`status`、`kind`、`owner`、`title`）、
-agent 摘要（`name`、`agentId`、`role`、`missionId`、`state`），以及 mission 目标下该 mission 的每一行 roster。
-任务列表、note、blocker 与 test-run 回执不在其中，因此只改动这些不会唤醒等待；需要它们时用带 `missionId`
-的 `status` 读取。
-
-### 等待审查结论
-
-`until:"verdict"`（#300）是仅限 mission 目标的模式；对 `agent` 目标使用它会以 `invalid-argument` 拒绝。审查者是在 mission 已经 `completed` 之后才被派生的，因此默认的 `settled` 等待会在结论出现之前就返回。verdict 等待改为等待该 mission 的一个审查轮次，或者等待它的审查者在没有提交轮次的情况下结束：
-
-```json
-{"tool":"tower_wait","arguments":{"missionId":"M7","until":"verdict","timeoutMs":120000}}
-```
-
-每轮轮询都通过同一次只读的 `state.json` 加载来读取该 mission 的 review 行、reviewer roster 行和 attempt 账本。**被等待的审查者**是该 mission 最新的 reviewer 激活：即该 mission 最新的一条 reviewer roster 行，按其激活起点（`spawnedAt`、`wokeAt`、`reservedAt` 中最新的时间；一次 wake 会开始新的激活）排序。
-
-一条 review 轮次只有在可归属于该激活时，才属于该激活并可能满足 `until:"verdict"`（#300/R340）：
-
-- 它属于这个 mission，且其 `reviewer` 就是被等待 roster 行自己的 `name`；其他审查者迟到的轮次不是本次激活的结论；
-- 它不是控制塔破例轮次（`reviewerRole:"tower"`，reviewer 为 `"tower"`）。tower break-glass review 是控制塔对 mission 的运维结论，绝不是被等待的 reviewer 激活的结论，因此**不会**满足 `until:"verdict"`：等待会继续，审查者仍存活时最终返回 `timeout`；若审查者没有提交自己的轮次就结束，则返回 `died`；
-- 它的 `at` 不早于激活起点——在激活之前记录的轮次都是历史；且
-- 当被等待的 roster 行记录了非空 `reviewCommit`（派生的 reviewer 被绑定到的 tip）时，它的 `reviewedCommit` 必须等于该已记录的 commit。同一审查者针对过期或不同 tip 的结论属于历史，不是被等待的结论。没有 `reviewCommit` 的旧 roster 行回退为审查者身份加激活时间。
-
-当同一激活有多条可归属轮次时，取最新记录的那条。不匹配的轮次绝不会把之后审查者的死亡变成 `reached`：若被等待的审查者在没有自己可归属轮次的情况下结束，等待返回 `died`。
-
-| 结论 | 条件 | 载荷 |
-|---|---|---|
-| `reached` | 存在可归属于被等待激活的审查轮次（审查者同名、记录时间不早于激活起点、设置了 `reviewCommit` 时 `reviewedCommit` 与之相等，且绝不是 tower break-glass 轮次）：它可能在等待开始时就已经记录（第一轮轮询会立即返回它，即使 mission 已是 `completed`），也可能在等待期间出现。若同一激活期间有多条轮次，取最新记录的那条。 | `status`、`waitedMs`、`target`、`detail`：`until:"verdict"`、mission 摘要（`id`、`status`、`kind`、`owner`、`title`）以及 `verdict`——`id`、`seq`、`round`、`status`、`mergeVerdict`、`reviewer`、`reviewerRole`、`reviewedCommit`、`at`。该结论是有界的：findings、notes、checks 与 decision 正文只留在已存储的 review 行上。 |
-| `died` | 被等待的审查者结束了，却没有为其激活提交任何轮次。证据是 attempt 账本的结束记录（该审查者的一条 `ended` attempt，且其结束时间不早于激活起点）和/或终态的 roster 行（`inactive`、`retired`、`failed`、`interrupted` 或 `missing`，包括等待期间消失的 reviewer 行）。`stale` 是未经确认的缺席而非结束，因此会继续等待。在当前激活之前记录的 attempt 结束（被唤醒审查者的旧回合）会被忽略。 | `status`、`waitedMs`、`target`、`detail`：`until:"verdict"`、mission 摘要、`reviewer`（`name`、`agentId`、`role`、`missionId`、`state`，以及该行存在的时间戳、有界 `outcome` 与已持久化的 `stalled` 标志）、`cause`（账本记录了结束时为 attempt 的终态原因，否则为 roster 状态）、`reason`（一句有界说明，点名审查者以及它为何结束）和 `lastActivity`——`{at, event, source}`：`event` 是 attempt 最后记录的事件、roster outcome 或 roster 状态。当账本记录了结束时，`attempt` 携带该 attempt 的有界账本记录（`attemptId`、`state`、`cause`、`code`、`signal`、`startedAt`、`endedAt`、`lastEvent`、`message`、`resumable`）。`died` 既不是成功也不是超时。 |
-| `timeout` | 审查者仍在运行，或尚未派生任何审查者时预算已耗尽；没有属于当前激活的轮次。 | 通常的有界 `last` 观测（revision、mission 摘要、最多五行 roster）加上 `last.reviewer`——被等待的 reviewer 行的身份、状态、时间与有界 outcome——以及已知处于 started 或 ended 的 `last.attempt`。 |
-
-`died` 与 `reached` 携带 `detail` 而不带 `last`；`timeout` 携带 `last` 而不带 `detail`。等待在运行期间仍然从不写入 state 或 activity，轮询之间不持有锁，并在下一个轮询边界响应取消；被取消的等待只会留下包装器写入的一条 `cancelled` 活动行（见下文“取消与已声明的预算”）。它不把轮询 `state.reviews` 作为独立服务：结论就是同一次有界等待结果的一部分，未提交就结束的审查者会被报告为 `died`，而不是静默的成功或一个只有超时的空泛回答。
-
-保证：
-
-- **有界。** `timeoutMs` 是 1000–600000 的整数（默认 30000）。等待绝不会无限阻塞；越界值以及同时给出
-  `missionId` 与 `agent` 的目标会以 `invalid-argument` 拒绝，并指出边界；对 `agent` 目标使用 `until:"verdict"` 也会被同样拒绝。
-- **只读。** 等待每轮只读一次 `state.json`，不持有 state 锁，不写 state 或 activity，并在轮次之间让出
-  事件循环（轮询间隔 500 毫秒；读取失败会以 250 毫秒起、逐次翻倍至 2 秒上限退避，且绝不越过截止时间），
-  因此不会饿死并发写者。
-- **仅限控制塔。** 该工具只暴露在 tower profile 与 `host:active`；worker、reviewer 与 survey preset 都不
-  挂载它。worker 通过 `tower_complete` 汇报进度，角色 preset 必须保持非阻塞。
+**为 facade（M323）准备的观察 API。** `job.list` 按最新优先返回有界任务摘要，可选 `status`/`kind`/
+`missionId` 过滤及 `limit`/`offset` 分页（默认 20，最大 100），并返回 `total`、`count` 与 `nextOffset`；
+绝不复制 `result.data` 或 `error.details`。`job.get` 返回包含 `result`、`error` 与 `attempts` 的完整有界
+记录。两者仅限控制塔或任务提交者 owner。`event.list` 返回按 seq 升序的有界游标页（`after`，`limit`
+默认 20/最大 100，可选 `type`/`missionId`），控制塔看到全部保留事件，其他角色只看到发给自己的行。
+本层已实现并测试 `listJobs`、`getJob`、`listEvents`、`ackInbox`、`recordHumanAnswer` 服务与
+`domain/facade-contract.js` 的纯 ACL 描述符（`survey` 与 `survey-sandbox` 角色及读取谓词均与描述符一致）；现有工具在 M323 的 `tower_script` 暴露前保持当前同步/异步
+默认值（届时四个任务方法默认 detached，接受句柄 `{ok:true, detached:true, fields:{jobId}}`，`async:false`
+保持同步，四个人工门禁保持同步）。
 
 ## scope 条目
 
@@ -1119,9 +1100,7 @@ activity 记录（`{at, type:"mission", missionId, text}`）：接收方记录 `
 
 批准与拒绝都会在同一事务中向 `requestedBy` 入队一条结果消息（`from:"tower"`，主题含请求 id 与结果）。`tower_review` 接受同样的可选 `request` 形状（`{scope, reason, allowMissingScope?}`），并以 `requestedRole:"reviewer"` 记录在被审查 mission 上：形状与路径校验在写入前完成，结论行仍在同一 revision 内落盘，`tower_inspect` 将其计入同一个 `pendingWidenRequests` 队列，控制塔一次 `resolveWiden` 即可批准。
 
-### 有界 inbox 等待（#251）
 
-`tower_inbox` 接受可选的 `minWaitMs`（0–60000 的整数，默认 0）。当其大于 0 且调用者没有未读邮件时，调用会在不持有 state 锁的情况下等待（约每 25ms 只读轮询 state），直到该读者收到新邮件或超时；随后返回普通 inbox 载荷并加上 `waitedMs` 与 `timedOut`（收到邮件或未请求等待时为 false）。仍只确认返回的消息；超时不写任何状态并如实报告有界等待时间。resolveWiden 的结果消息会唤醒同一回合中等待的 worker。超出 0–60000 或非整数会以 `invalid-argument` 拒绝。
 ## 阻塞性 finding、review note 与 filed finding
 
 reviewer 有三个地方可以放观察，选错通道正是让一次 review 要么昂贵、要么不诚实的根源（#221）：
@@ -1250,7 +1229,7 @@ Kimi 兼容的“单活跃控制塔”行为。
 
 Host 可以通过中止传给工具的 `exec.signal` 来取消一次已开始的调用。Tower 会在所有可能超出单回合的阻塞
 阶段响应该信号：spawn 队列等待、catalog 读取（`tower_interrupt` 与 spawn 预检）、每一次 state 锁与 git
-互斥锁等待、测试发现与 `tower_verify` 子进程、`tower_wait` 轮询循环，以及正在运行的 git 子进程
+互斥锁等待、测试发现与 `tower_verify` 子进程，以及正在运行的 git 子进程
 （`tower_merge` 的 merge 命令及其 `pre-merge` hook，进程树会被杀掉）。工具包装器会把本次调用的信号安装为
 处理期间的 ambient 上下文，因此即使处理函数没有手工传递信号，锁等待也可被取消——包括 `tower_init` 与
 `tower_review`。若调用开始前信号已经中止，它会在 `phase:'entry'` 被拒绝，不会校验参数或获取任何锁。
@@ -1267,11 +1246,10 @@ Host 可以通过中止传给工具的 `exec.signal` 来取消一次已开始的
 尽力而为的 `appendActivity` 路径，只有一次写入，不持有 state 锁，也绝不修改 mission 状态、回执、roster 或
 blocker。`phase` 是实际消耗预算的阶段——授权之前的 `entry`、`queue`、spawn 预检的每个阶段（`open`、
 `resolve`、`observe`、`roster`、`ownership`、`services`、`provision`、`discovery`、`reserve`、
-`activate`、`record`）、merge 的 `state-lock`/`merge`/`git` 阶段，以及各工具自己的阻塞阶段（`wait`、
-`verify`、`deliver`、`discovery`、`catalog`、`state-lock`、`git-mutex`）；只有不带相位事实的通用竞态才回退到
+`activate`、`record`）、merge 的 `state-lock`/`merge`/`git` 阶段，以及各工具自己的阻塞阶段（`verify`、`deliver`、`discovery`、`catalog`、`state-lock`、`git-mutex`）；只有不带相位事实的通用竞态才回退到
 `handler`。`missionId` 只在参数确实点名 mission 时携带：显式的 `missionId` 或 `mission_id` 别名，以及仅在输入把
 `id` 映射为 mission 的工具上的 `id`（`tower_mission`、`tower_complete`、`tower_inspect`、`tower_merge`、
-`tower_rebase`、`tower_review`、`tower_spawn`、`tower_test`、`tower_verify`、`tower_wait`）。`tower_finding` 的
+`tower_rebase`、`tower_review`、`tower_spawn`、`tower_test`、`tower_verify`）。`tower_finding` 的
 `id` 是 finding id，因此被取消的 finding 调用只有在同时提供 `missionId`/`mission_id` 时才归属 mission。该行仅是
 活动记录，从不属于 26 个进程内事件；非取消错误和从未被取消的调用都不会写入 `cancelled` 行。`tower_inspect` 的
 status 投影会给每个 mission 行（以及 `missionId` 回复的 `detail.mission`）加上 `cancellationsLastHour`：该
@@ -1310,7 +1288,6 @@ worker 已经启动，先查看 roster，并且不要复用同一名字。为宿
 | `tower_spawn` | 一次 1800000 毫秒测试发现运行 + 600000 毫秒预检上限 | 2460000 |
 | `tower_complete` | 1800000 毫秒测试发现运行 + 回执与完成两次 state 锁等待（2 × 60000 毫秒） | 1980000 |
 | `tower_test` | 1800000 毫秒测试发现运行 + 其回执 state 锁等待 | 1920000 |
-| `tower_wait` | 其 600000 毫秒上限 | 660000 |
 | `tower_verify` | 最多 10 项检查 ×（600000 毫秒上限 + 60000 毫秒 state 锁回执） | 6660000 |
 | `tower_init` | 排在 merge 持有者之后的两次 git 互斥锁等待（其 act 与 restore 段；每次一个 1800000 毫秒窗口 + 两次 60000 毫秒 state 锁等待 + 60000 毫秒余量）+ 其提交 state 锁等待 + adopt 目录读取（live roster 上限：64 个父会话 × 20000 毫秒；比该上限更宽的 roster 可能超出） | 5360000 |
 | `tower_review` | 排在 merge 持有者之后的两次 git 互斥锁等待（checkout 与 record 段）+ 两次 state 锁等待 | 4140000 |

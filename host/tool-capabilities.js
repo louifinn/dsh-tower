@@ -22,6 +22,7 @@ import { reviewUnavailable } from '../domain/integration/review.js'
 import { runDoctor } from './doctor.js'
 import { createHmrBridge } from './hmr.js'
 import { createJobRuntime } from './job-runtime.js'
+import { flushAutomaticEventWakes } from './auto-event-wake.js'
 import { requestHumanAcceptance } from './acceptance.js'
 import { assertRuntimePreconditions } from './presets.js'
 import { readStateLock } from '../adapters/store.js'
@@ -30,7 +31,6 @@ import { acquireLease, releaseLease, inspectLeases } from '../adapters/leases.js
 import { importLegacySnapshot, validateLegacyMap } from '../adapters/legacy.js'
 import { registerInspectTool } from '../tools/inspect.js'
 import { registerRecoverTool } from '../tools/recover.js'
-import { registerWaitTool } from '../tools/wait.js'
 import { registerTestTool } from '../tools/test.js'
 import { registerVerifyTool } from '../tools/verify.js'
 import { runVerification } from '../adapters/verify.js'
@@ -227,6 +227,10 @@ export async function watchdogTick(ctx, tower, staleMs, options = {}) {
       return { skipped: 'deadline', timedOut: 0, parents: observed.parents, deadlineMs, unfinished }
     }
     const result = await tower.sweepRoster({ staleMs: window, activity: sweepActivity, authoritative: true })
+    // ADR 0025: agent inactive/died and attempt-settlement events committed by
+    // the watchdog sweep are delivered after its write and lock release. One
+    // best-effort wake each; absence/cold owner stays notice-only.
+    await flushAutomaticEventWakes(ctx, tower)
     // #309: progress is evidence about work, not a second liveness rule, so a
     // sampling failure must not turn a completed sweep into a failed tick. The
     // facts are still read from the same live rows after the sweep, which is the
@@ -527,12 +531,11 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // repairs can be left behind by any crashed mutation, so an off state would be
   // worse than uninstalling the plugin.
   registerRecoverTool(ctx, { openTower, define, actorFor, requireTowerActor, readStateLock, lockTiming })
-  // #201: the one blocking read. It is appended after every existing tool so
-  // the shipped registration order of the other 21 tools is unchanged.
-  registerWaitTool(ctx, { openTower, define, requireTowerActor })
+  // ADR 0025 (#357): tower_wait was removed. Automatic events replace every
+  // wait/poll face; no subscription or sleep primitive exists in this layer.
   // #202: reviewer-only whitelisted execution with recorded evidence. Appended
-  // after tower_wait for the same reason, and role-owned (see ROLE_TOOLS) so it
-  // never joins the tower/host ladder. The spawn primitive lives in the adapter:
+  // last in the shipped registration order, and role-owned (see ROLE_TOOLS) so
+  // it never joins the tower/host ladder. The spawn primitive lives in the adapter:
   // tools and host may not import `node:child_process`, and moving it into the
   // tool would put the very shell surface this tool exists to avoid behind the
   // reviewer's preset. `requireMissionParticipant` is the F104 binding: the role

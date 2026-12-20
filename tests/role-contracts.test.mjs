@@ -154,7 +154,7 @@ test('role contract: tower_spawn rejects fields that moved to config/op', async 
       () => tools.get('tower_spawn').execute({ repoRoot: repo, missionId: 'M1', role: 'worker', waitMs: 1000 }, execFor('tower-agent')),
       (error) => {
         assert.equal(error.code, 'invalid-argument')
-        assert.match(error.message, /spawn\.maxWaitMs/)
+        assert.match(error.message, /waitMs was removed with the blocking spawn wait \(ADR 0025\)/)
         return true
       },
     )

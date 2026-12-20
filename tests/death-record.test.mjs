@@ -240,9 +240,11 @@ test('unexpected causes block; report and deliberate stops do not', async () => 
         assert.equal(mission.status, 'active')
         assert.deepEqual(mission.blockers ?? [], [])
         assert.equal(row.state, 'inactive')
-        assert.equal(results.report.message, null, 'the ordinary ending returns no message')
-        assert.equal(messages.length, 0, 'the ordinary ending posts no inbox message')
-        assert.equal((state.messages ?? []).some((message) => message.from === name), false)
+        assert.ok(results.report.message, 'ADR 0025: the ordinary ending emits its one subagent.settled notice')
+        assert.equal(results.report.message.eventType, 'subagent.settled')
+        assert.equal(results.report.message.from, 'tower-events')
+        assert.match(results.report.message.subject, new RegExp(`^${name} settled: report$`))
+        assert.equal(messages.length, 0, 'the ordinary ending is not a death message')
         assert.match(log, new RegExp(`${name} ended: report — attempt ${ids.report}`))
         assert.doesNotMatch(log, new RegExp(`${name} died: report`))
       } else if (cause === 'interrupted') {
@@ -264,7 +266,14 @@ test('unexpected causes block; report and deliberate stops do not', async () => 
         assert.match(log, new RegExp(`${name} died: cancelled`))
       }
     }
-    assert.equal((state.messages ?? []).length, causes.filter((cause) => cause !== 'report').length)
+    // Every ending produces exactly one automatic event + durable notice; the
+    // four unexpected deaths also transition their mission to blocked.
+    assert.equal(state.events.filter((event) => event.type === 'subagent.settled').length, 1)
+    assert.equal(state.events.filter((event) => event.type === 'agent.died').length, 4)
+    assert.equal(state.events.filter((event) => event.type === 'agent.inactive').length, 2)
+    assert.equal(state.events.filter((event) => event.type === 'mission.blocked').length, 4)
+    assert.equal(state.events.length, 11)
+    assert.equal((state.messages ?? []).length, 11, 'one durable notice per event, no duplicates')
   } finally {
     removeTemp(root)
   }
@@ -416,7 +425,7 @@ test('a swallowed outcome write still records the death and notifies the tower',
 // leaves its roster row healthy and terminal still closes its attempt (the
 // durable #265 record), but it posts no inbox message and does not move
 // counts.pending. Only an abnormal ending needs the tower's attention.
-test('#333: a normal report ending on a healthy terminal row posts zero messages and leaves pending unchanged', async () => {
+test('ADR 0025/#333: a normal report ending on a healthy row emits one subagent.settled notice to the parent and stays pending until acked', async () => {
   const { root, tower } = await planned('dsh-tower-death-normal-report-', ['Normal report', 'Decision waiting'])
   try {
     // One real decision is already waiting in the store: the normal ending must
@@ -447,14 +456,20 @@ test('#333: a normal report ending on a healthy terminal row posts zero messages
     assert.equal(state.roster.find((entry) => entry.name === 'worker-m1').state, 'inactive')
 
     const later = deathMessages(state, started.attemptId)
-    assert.equal(later.length, 0, 'an ordinary ending posts no inbox message')
-    assert.equal((state.messages ?? []).length, 1, 'the only stored message is still the real decision')
-    assert.equal((state.messages ?? []).some((message) => /died: report|ended: report/.test(String(message.subject))), false)
+    assert.equal(later.length, 0, 'an ordinary ending is not an agent-died message')
+    assert.equal((state.messages ?? []).length, 2, 'the real decision plus one automatic settlement notice')
+    const settlement = state.messages.find((message) => message.from === 'tower-events')
+    assert.equal(settlement.eventType, 'subagent.settled')
+    assert.equal(settlement.to, 'tower', 'the parent recorded on the roster row receives the settlement')
+    assert.match(settlement.subject, /^worker-m1 settled: report$/)
+    assert.equal(/died: report/.test(String(settlement.subject)), false)
     assert.doesNotMatch(activityText(tower), /died: report/, 'the ordinary ending is never called a death')
 
     const view = await tower.inbox({ reader: 'tower' })
-    assert.deepEqual(view.counts, { pending: 1, deadLetter: 0, total: 1 }, 'pending still counts only the waiting decision')
-    assert.equal(view.messages.length, 0, 'the tower inbox has no new notification to read')
+    assert.deepEqual(view.counts, { pending: 2, deadLetter: 0, total: 2, ackable: 1, acknowledged: 0 }, 'the unread settlement notice is durable and pending until acknowledged')
+    assert.equal(view.messages.length, 1, 'the pure read shows the new settlement notice without acknowledging it')
+    assert.equal(view.messages[0].acknowledged, false)
+    assert.equal((await tower.inbox({ reader: 'tower', ack: true })).messages[0].acknowledged, true, 'explicit ack settles it')
   } finally {
     removeTemp(root)
   }
@@ -488,7 +503,10 @@ test('#333: a report ending on a non-inactive row still posts one message and st
     assert.doesNotMatch(activityText(tower), /died: report/)
 
     const view = inboxView(structuredClone(state.messages), { reader: 'observer' }, Date.now(), { roster: state.roster })
-    assert.deepEqual(view.payload.counts, { pending: 1, deadLetter: 0, total: 1 }, 'the abnormal report still needs a decision')
+    // markMissing already emitted one agent.died notice for the roster transition;
+    // the abnormal report ending is a second automatic event + notice.
+    assert.equal(state.events.filter((event) => event.type === 'agent.died').length, 2)
+    assert.deepEqual(view.payload.counts, { pending: 2, deadLetter: 0, total: 2, ackable: 0, acknowledged: 0 }, 'both the missing-row death and the abnormal report still ask')
   } finally {
     removeTemp(root)
   }
@@ -530,14 +548,20 @@ test('#333: an abnormal report notification stays pending after a replacement re
     const before = inboxView(structuredClone(state.messages), { reader: 'observer' }, Date.now(), { roster: state.roster })
     assert.deepEqual(
       before.payload.counts,
-      { pending: 1, deadLetter: 0, total: 1 },
-      'the still-unread abnormal report keeps counting after the replacement',
+      { pending: 2, deadLetter: 0, total: 2, ackable: 0, acknowledged: 0 },
+      'the still-unread missing-row death and abnormal report keep counting after the replacement',
     )
 
-    const read = await tower.inbox({ reader: 'tower' })
-    assert.deepEqual(read.messages.map((message) => message.id), [ended.message.id], 'the tower sees the abnormal report')
-    assert.equal(typeof read.messages[0].ackAt, 'number', 'reading acknowledges the notification')
-    assert.equal(read.counts.pending, 0, 'acknowledgement, not replacement timing, settles it')
+    const pureRead = await tower.inbox({ reader: 'tower' })
+    assert.equal(pureRead.messages.some((message) => message.id === ended.message.id), true, 'the tower sees the abnormal report')
+    assert.equal(pureRead.messages[0].id, ended.message.id, 'the newest notice is the abnormal report')
+    assert.equal(pureRead.messages.every((message) => message.ackAt === null && !message.acknowledged), true, 'a pure read acknowledges nothing')
+    assert.equal(pureRead.counts.pending, 2, 'both notices still pending after a pure read')
+    const read = await tower.inbox({ reader: 'tower', ack: true })
+    assert.equal(read.messages.length, 2, 'explicit ack returns the acknowledged unread page')
+    assert.equal(read.messages[0].id, ended.message.id)
+    assert.equal(read.messages.every((message) => typeof message.ackAt === 'number' && message.acknowledged), true, 'explicit ack acknowledges the notifications')
+    assert.equal(read.counts.pending, 0, 'acknowledgement, not replacement timing, settles them')
 
     const after = await tower.load()
     const settled = inboxView(after.messages, { reader: 'observer' }, Date.now(), { roster: after.roster })

@@ -183,11 +183,14 @@ const MessageSchema = Type.Object(
     id: Type.String(),
     to: Type.String(),
     readBy: Type.Array(Type.Unknown()),
-    // #253: the durable acknowledgement — one timestamp per reader, written by
-    // the read that returned the message, so it no longer exists only as a
-    // display-time derivation from `readAt`. Optional: a legacy document has
-    // none and the next read backfills it.
+    // #253: the durable acknowledgement — one timestamp per reader. Optional:
+    // legacy documents written when reading implied acknowledgement carry only
+    // readAt, which remains the historical acknowledgement time.
     ackAt: Type.Optional(Type.Object({}, { additionalProperties: Type.Number() })),
+    // ADR 0025 (#357): an automatic-event notice carries its event identity.
+    // Optional/additive: ordinary mail and legacy rows keep neither field.
+    eventId: Type.Optional(Type.String()),
+    eventType: Type.Optional(Type.String()),
   },
   optional,
 )
@@ -292,6 +295,10 @@ const JobSchema = Type.Object(
     error: Type.Union([JobErrorSchema, Type.Null()]),
     noticeId: Type.Union([Type.String(), Type.Null()]),
     notifiedAt: Type.Union([Type.Number(), Type.Null()]),
+    // ADR 0026 job.get reports attempts. Single-flight jobs have one attempt;
+    // the list is optional so legacy rows without it stay valid (job.get
+    // derives the implied attempt for them).
+    attempts: Type.Optional(Type.Array(Type.Object({}, { additionalProperties: true }))),
   },
   { additionalProperties: false },
 )
@@ -313,6 +320,34 @@ export const AuthorizationSchema = Type.Object(
     headCommit: Type.String({ pattern: '^[0-9a-f]{40}$' }),
   },
   { additionalProperties: false },
+)
+
+// ADR 0025 (#357): one automatic event row in the optional additive root
+// ledger. The closed catalog, routing, dedupe and notice-pairing semantics live
+// in domain/automatic-events.js (automaticEventLedgerError); this is only the
+// structural envelope. Additive on schema v5: legacy documents omit both keys.
+const EventWakeSchema = Type.Object(
+  {
+    attempted: Type.Boolean(),
+    delivery: Type.String(),
+    at: Type.Number(),
+    reason: Type.Optional(Type.String()),
+  },
+  { additionalProperties: true },
+)
+const AutomaticEventSchema = Type.Object(
+  {
+    id: Type.String(),
+    seq: Type.Integer({ minimum: 1 }),
+    type: Type.String(),
+    key: Type.String(),
+    at: Type.Number(),
+    recipient: Type.String(),
+    recipientAgentId: Type.Union([Type.String(), Type.Null()]),
+    noticeId: Type.String(),
+    wake: Type.Union([EventWakeSchema, Type.Null()]),
+  },
+  { additionalProperties: true },
 )
 
 /** Structural contract for one persisted Tower state document. */
@@ -355,6 +390,9 @@ export const StateSchema = Type.Object(
     // legacy documents, which stay valid without a migration.
     jobs: Type.Optional(Type.Array(JobSchema)),
     jobSeq: Type.Optional(NonNegativeInteger),
+    // ADR 0025 (#357): optional durable automatic-event ledger and sequence.
+    events: Type.Optional(Type.Array(AutomaticEventSchema)),
+    eventSeq: Type.Optional(NonNegativeInteger),
     batches: Type.Optional(Type.Array(Type.Unknown())),
     legacySnapshots: Type.Optional(Type.Array(Type.Unknown())),
     legacyMaps: Type.Optional(Type.Array(Type.Unknown())),
@@ -379,9 +417,9 @@ function isPlainObject(value) {
 }
 
 /** @type {readonly string[]} */
-const ARRAY_KEYS = ['batches', 'legacySnapshots', 'legacyMaps', 'deliveries', 'jobs']
+const ARRAY_KEYS = ['batches', 'legacySnapshots', 'legacyMaps', 'deliveries', 'jobs', 'events']
 /** @type {readonly string[]} */
-const SEQUENCE_KEYS = ['messageSeq', 'reviewSeq', 'findingSeq', 'batchSeq', 'deliverySeq', 'jobSeq']
+const SEQUENCE_KEYS = ['messageSeq', 'reviewSeq', 'findingSeq', 'batchSeq', 'deliverySeq', 'jobSeq', 'eventSeq']
 
 /**
  * Reproduce the historical `[tower:state-corrupt]` diagnostics for the

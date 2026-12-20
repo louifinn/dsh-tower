@@ -3,9 +3,9 @@
   "date": "2026-11-12",
   "build": {
     "date": "2026-12-21",
-    "tools": 23,
-    "bytes": 55162,
-    "mountedTools": 18
+    "tools": 22,
+    "bytes": 53262,
+    "mountedTools": 17
   },
   "surfaces": {
     "configKeys": {
@@ -175,7 +175,7 @@
     },
     "tools": {
       "seed": 27,
-      "value": 23,
+      "value": 22,
       "decisions": [
         {
           "from": 27,
@@ -212,6 +212,16 @@
           "date": "2026-11-22",
           "adr": "docs/adr/0009-role-phase-exposure.md",
           "note": "#202: tower_verify adds the reviewer's verifiable read surface (a fixed whitelist: node --test on tests/*.test.mjs files, tsc --noEmit, one shard batch) and records each run in mission.testRuns. It is a 23rd tool rather than a tower_test mode because the evidence contract differs: tower_test is the worker's own package-discovery confirmation, while tower_verify is an independent reviewer run whose runId a review check cites. The tool is role-owned, so the tower profile stays at 15."
+        },
+        {
+          "date": "2026-12-21",
+          "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+          "from": 23,
+          "to": 22,
+          "deletions": [
+            "tower_wait"
+          ],
+          "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
         }
       ]
     },
@@ -275,7 +285,7 @@
     "tower": {
       "tools": {
         "seed": 23,
-        "value": 15,
+        "value": 14,
         "decisions": [
           {
             "from": 23,
@@ -300,12 +310,22 @@
             "to": 15,
             "date": "2026-11-21",
             "note": "#201: tower_wait joins the tower profile as the 15th mounted tool. It is tower-only by authorization and exposure, so the worker, reviewer and survey presets do not mount it and their tool counts stay 6/5/5."
+          },
+          {
+            "date": "2026-12-21",
+            "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+            "from": 15,
+            "to": 14,
+            "deletions": [
+              "tower_wait"
+            ],
+            "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
           }
         ]
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 36184,
+        "value": 34659,
         "decisions": [
           {
             "from": 17008,
@@ -562,6 +582,13 @@
             "date": "2026-12-21",
             "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
             "note": "#277 (budget decision under ADR 0004, cwd-only workspace identity): 3.0.0 removes the explicit repoRoot parameter from the tool contract. InitInput loses its required repoRoot string property and description (-248 advertised bytes wherever tower_init is mounted), so profiles.tower.inputBytes becomes 36,184 (was 36,432). The tower_init description drops the repoRoot confirmation sentence and states that it initializes only the session cwd, shrinking the description by 9 bytes (278 characters, inside the 300-character budget). tower_init is mounted only by host:idle, host:active and the all-on build surface: host:idle becomes 2 tools / 2,886 B (was 3,143; -257 = -248 schema - 9 description), host:active becomes 15 tools / 41,173 B (was 41,430; -257), and the all-on build surface becomes 55,162 B (was 55,419; -257), build.date 2026-12-21. host:mode-off (846 B), worker (7 tools / 28,444 B), reviewer (6 tools / 14,461 B), survey and survey-sandbox (5 tools / 24,807 B each) do not mount tower_init and are unchanged. No tool, config-key, section, component, event or error-code count moves; the state schema stays v5 (state.repoRoot remains the stored repository identity), and no other tool schema advertises repoRoot."
+          },
+          {
+            "date": "2026-12-21",
+            "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+            "from": 36184,
+            "to": 34659,
+            "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
           }
         ]
       }
@@ -600,7 +627,7 @@
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 26058,
+        "value": 25967,
         "decisions": [
           {
             "from": 8159,
@@ -791,6 +818,13 @@
             "date": "2026-12-20",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#368 (budget decision under ADR 0004): the worker preset mounts both tower_inspect and tower_finding, so the same InspectInput compact summary description and FindingInput compact/full list flags recorded on the tower profile grow its advertised input schema by 493 bytes: profiles.worker.inputBytes becomes 26,058 (was 25,565). tower_finding's reworded description (+20 bytes, 297 chars) is measured by profileBytes/build rather than inputBytes. The tool count stays 7."
+          },
+          {
+            "date": "2026-12-21",
+            "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+            "from": 26058,
+            "to": 25967,
+            "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
           }
         ]
       }
@@ -828,7 +862,7 @@
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 12385,
+        "value": 12294,
         "decisions": [
           {
             "from": 5871,
@@ -953,6 +987,13 @@
             "date": "2026-12-20",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#368 (budget decision under ADR 0004): the reviewer preset mounts both tower_inspect and tower_finding, so the InspectInput compact summary description and FindingInput compact/full list flags add the same 493 advertised input-schema bytes recorded on the tower and worker profiles: profiles.reviewer.inputBytes becomes 12,385 (was 11,892). tower_finding's reworded description (+20 bytes, 297 chars) is measured by profileBytes/build rather than inputBytes. The tool count stays 6; a reviewer still can only list/read, with the same full default and id read."
+          },
+          {
+            "date": "2026-12-21",
+            "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+            "from": 12385,
+            "to": 12294,
+            "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
           }
         ]
       }
@@ -970,24 +1011,24 @@
         "bytes": 2886
       },
       "host:active": {
-        "tools": 15,
-        "bytes": 41173
+        "tools": 14,
+        "bytes": 39273
       },
       "preset:worker": {
         "tools": 7,
-        "bytes": 28444
+        "bytes": 28347
       },
       "preset:reviewer": {
         "tools": 6,
-        "bytes": 14461
+        "bytes": 14364
       },
       "preset:survey": {
         "tools": 5,
-        "bytes": 24807
+        "bytes": 24710
       },
       "preset:survey-sandbox": {
         "tools": 5,
-        "bytes": 24807
+        "bytes": 24710
       }
     },
     "decisions": [
@@ -1244,6 +1285,13 @@
         "from": 55419,
         "to": 55162,
         "note": "#277 (budget decision under ADR 0004, cwd-only workspace identity): 3.0.0 removes the explicit repoRoot parameter from the tool contract, so tower_init's InitInput loses its required repoRoot string property and description (-248 advertised schema bytes) and the tower_init description drops the repoRoot confirmation sentence (-9 bytes, 278 characters, inside the 300-character budget). tower_init is mounted only by host:idle, host:active and the all-on build surface: host:idle becomes 2 tools / 2,886 B (was 3,143; -257), host:active becomes 15 tools / 41,173 B (was 41,430; -257), and the all-on build surface becomes 55,162 B (was 55,419; -257), build.date 2026-12-21. profiles.tower.inputBytes becomes 36,184 B (was 36,432). host:mode-off (1 tool / 846 B), preset:worker (7 tools / 28,444 B), preset:reviewer (6 tools / 14,461 B), preset:survey and preset:survey-sandbox (5 tools / 24,807 B each) do not mount tower_init and are unchanged. No tool, config-key, section, component, event or error-code count moves; the state schema stays v5 and state.repoRoot remains the stored identity, while no tool input schema advertises repoRoot."
+      },
+      {
+        "date": "2026-12-21",
+        "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+        "from": 55162,
+        "to": 53262,
+        "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
       }
     ]
   }

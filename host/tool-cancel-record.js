@@ -25,13 +25,13 @@ export const CANCELLATION_TAIL_LIMIT = 500
  * definition in tools/*.js:
  *   - tower_mission: `id` is the canonical mission id (alias: missionId).
  *   - tower_complete, tower_inspect, tower_merge, tower_rebase, tower_review,
- *     tower_spawn, tower_test, tower_verify, tower_wait: `missionId` is
+ *     tower_spawn, tower_test, tower_verify: `missionId` is
  *     canonical and the tool's `aliases` map `id` -> `missionId`.
  * Every other tool either has no `id` input or means something else by it.
  * tower_finding is the collision: its `id` is the FINDING id (F1, F12, ...),
  * so a cancelled finding update must never be attributed to mission "F12".
- * tower_batch's `batchId`, tower_import's `oldId`/`newMissionId`, tower_send's
- * message id and tower_wait's `agent` are not mission ids either. Anything not
+ * tower_batch's `batchId`, tower_import's `oldId`/`newMissionId` and tower_send's
+ * message id are not mission ids either. Anything not
  * on this list reads only the explicit mission spellings `missionId` and
  * `mission_id`; an unknown tool never guesses from `id`.
  * @type {readonly string[]}
@@ -46,7 +46,6 @@ export const ID_IS_MISSION_ID_TOOLS = Object.freeze([
   'tower_spawn',
   'tower_test',
   'tower_verify',
-  'tower_wait',
 ])
 const ID_IS_MISSION_ID = new Set(ID_IS_MISSION_ID_TOOLS)
 

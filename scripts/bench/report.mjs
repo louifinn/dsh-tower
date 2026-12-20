@@ -243,7 +243,7 @@ export function renderMarkdown(report) {
   const lines = []
   lines.push('# Tower tool-latency benchmark (#347)')
   lines.push('')
-  lines.push('Developer-only measurement report. Latencies are measured `durationMs` samples from the real registered Tower handlers with `diagnostics.timing` enabled; nothing is estimated or post-processed. `tower_wait` is intentionally blocking and is reported separately, outside the call SLO rows.')
+  lines.push('Developer-only measurement report. Latencies are measured `durationMs` samples from the real registered Tower handlers with `diagnostics.timing` enabled; nothing is estimated or post-processed. No separate blocking wait tool exists in 3.0: blocking waits were removed (ADR 0025), so there are no blocking cases outside the call SLO rows.')
   lines.push('')
   lines.push('## Metadata (not baseline data)')
   lines.push('')
@@ -335,11 +335,13 @@ export function renderMarkdown(report) {
   lines.push('')
   lines.push(report.rows.length > 0 ? callTable(report.rows) : '_No measured rows._')
   lines.push('')
-  lines.push('## Blocking tool: tower_wait (excluded from the call SLO)')
+  lines.push('## Blocking tools (excluded from the call SLO)')
   lines.push('')
-  lines.push('`tower_wait` intentionally blocks while it polls. It is sampled separately on an already-completed mission so this harness stays bounded, and it is never aggregated into the call SLO rows above.')
+  lines.push(report.blocking.length > 0
+    ? 'Tools that intentionally block are sampled separately and never aggregated into the call SLO rows above.'
+    : 'None. ADR 0025 removed the 2.x polling wait tool; no registered tool is intentionally blocking, so this section is empty.')
   lines.push('')
-  lines.push(report.blocking.length > 0 ? callTable(report.blocking) : '_Not sampled in this run._')
+  lines.push(report.blocking.length > 0 ? callTable(report.blocking) : '_No blocking tools._')
   lines.push('')
   lines.push('## Slow-disk injection self-check')
   lines.push('')

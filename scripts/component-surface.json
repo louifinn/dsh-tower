@@ -335,7 +335,7 @@
     {
       "name": "spawn.maxWaitMs",
       "class": "optional-config",
-      "note": "Upper bound for a blocking spawn wait."
+      "note": "Retained for configuration compatibility only; accepted and validated but ignored since blocking spawn waits were removed in 3.0.0 (ADR 0025)."
     },
     {
       "name": "spawn.preflightTimeoutMs",

@@ -20,7 +20,7 @@ export const DSH_GO_TOOL_CARD_MAX_TITLE = 80
 export const DSH_GO_TOOL_CARD_MAX_TEXT = 200
 export const DSH_GO_TOOL_CARD_MAX_ITEMS = 4
 
-/** The twelve high-value Tower tools that carry a native tool card. */
+/** The eleven high-value Tower tools that carry a native tool card (ADR 0025 removed tower_wait from the surface). */
 export const DSH_GO_TOOL_CARD_TOOLS = Object.freeze([
   'tower_mode',
   'tower_init',
@@ -33,7 +33,6 @@ export const DSH_GO_TOOL_CARD_TOOLS = Object.freeze([
   'tower_test',
   'tower_complete',
   'tower_merge',
-  'tower_wait',
 ])
 
 const SELECTED_TOOLS = new Set(DSH_GO_TOOL_CARD_TOOLS)
@@ -56,8 +55,6 @@ const LIST_ITEM_KEYS = new Set(['title', 'subtitle', 'trailing', 'icon', 'tone']
 const KEY_VALUE_KEYS = new Set(['label', 'value', 'tone'])
 export const INSPECT_VIEWS = new Set(['status', 'roster', 'diff', 'preflight', 'findings', 'doctor'])
 export const JOB_STATUSES = new Set(['running', 'completed', 'failed', 'cancelled', 'unknown'])
-export const WAIT_STATUSES = new Set(['reached', 'timeout', 'unknown', 'died'])
-export const WAIT_CONDITIONS = new Set(['settled', 'completed', 'inactive', 'any-change', 'verdict'])
 export const MODE_VALUES = new Set(['on', 'off', 'unknown'])
 export const MODE_ACTIONS = new Set(['enter', 'exit', 'takeover'])
 

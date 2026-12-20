@@ -1,6 +1,6 @@
 # 0028 — Strict cwd-only Tower workspace identity
 
-- Date: 2026-12-20 (amended 2026-12-21 by #277: explicit `repoRoot` removed)
+- Date: 2026-12-20
 - Status: Accepted
 - Deciders: Tower owner (3.0.0 baseline, #274 and #277)
 
@@ -17,6 +17,7 @@ belong to its cwd, while spawned children inherited a cwd that resolved elsewher
 The 3.0.0 program deliberately narrows the supported surface. #274 is the breaking baseline for
 workspace identity; #275 adds the explicit human authorization dialog for `autoGitInit`; #277
 completes the baseline by removing the explicit `repoRoot` parameter from the tool contract.
+This record was amended on 2026-12-21 by #277 to remove that parameter.
 
 ## Decision
 

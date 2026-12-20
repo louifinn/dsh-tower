@@ -281,12 +281,7 @@ const SCHEMAS = {
       recreated: S.bool,
       replacedRosterName: S.any,
       messageId: S.any,
-      waitUnsupported: S.bool,
       stopReason: S.any,
-      timedOut: S.bool,
-      // #241: the bounded wait that expired, so a caller can tell a short
-      // configured wait from an internal stop. Declared instead of tolerated.
-      timeoutMs: S.int,
       output: S.any,
       diagnostic: S.any,
     },
@@ -330,10 +325,12 @@ const SCHEMAS = {
       // #253: queue shape without reading bodies. `deadLetter` names messages
       // whose target row is terminal, so they are visible instead of silently
       // pending forever.
-      counts: S.obj({ pending: S.int, deadLetter: S.int, total: S.int }, ['pending', 'deadLetter', 'total']),
-      // #251: bounded wait facts (0/false for a non-waiting read).
-      waitedMs: S.int,
-      timedOut: S.bool,
+      counts: S.obj({ pending: S.int, deadLetter: S.int, total: S.int, ackable: S.int, acknowledged: S.int }, ['pending', 'deadLetter', 'total']),
+      // ADR 0025: present only on the explicit `ack:true` path; reading is pure
+      // and has no waitedMs/timedOut wait facts.
+      acked: S.arr(S.str),
+      alreadyAcknowledged: S.arr(S.str),
+      broadcast: S.arr(S.str),
     },
     ['reader', 'messages', 'pageSize', 'unreadRemaining'],
   ),
@@ -656,32 +653,8 @@ const SCHEMAS = {
   // #163 Phase 3: one schema for six views; `view` identifies which shape the
   // value carries and the view-specific fields stay additive.
   inspect: S.obj({ view: S.str }, ['view']),
-  // #201: a bounded wait always concludes. `target` names what was watched;
-  // `detail` describes a reached condition (for #300 `verdict`: the bounded
-  // review round) or a #300 `died` reviewer ending (reviewer, cause, reason,
-  // lastActivity and the attempt when the ledger recorded it), `last` the final
-  // observation of a timeout (a bounded summary, never a full table; a verdict
-  // timeout also names the reviewer row and attempt it watched), and `reason`
-  // an unknown. `died` is deliberately not `reached` and not a bare timeout:
-  // the reviewer attempt ended without submitting a round.
-  wait: S.obj(
-    {
-      status: { type: 'string', enum: ['reached', 'timeout', 'unknown', 'died'] },
-      waitedMs: S.int,
-      target: S.obj({ missionId: S.str, agent: S.str }),
-      detail: S.obj(),
-      last: S.obj(),
-      reason: S.str,
-      // #315: the unknown receipt's evidence. A transient read is retried
-      // inside the wait's own budget, so an expired deadline carries the number
-      // of failed reads and the last failure; the immediate terminal
-      // `not-initialized`/`ENOENT` answer carries `attempts: 1` and the same
-      // reason. Both are optional: `reached` and `timeout` never carry them.
-      attempts: S.int,
-      lastReason: S.str,
-    },
-    ['status', 'waitedMs', 'target'],
-  ),
+  // ADR 0025 (#357): the bounded blocking `wait` output contract was removed
+  // together with tower_wait. Automatic events replace wait faces.
 }
 
 // #163 Phase 4: dispatchers carry one of several documented shapes, so no

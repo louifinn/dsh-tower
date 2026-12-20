@@ -1,7 +1,7 @@
 // #262 live-owner wake wired into real async Tower tools against a fake Host
 // `ctx.get('agents')` registry (installed Host 0.3.0-rc.3 contract). Covers
 // async merge/verify/test/complete success and failure, idle followup, busy
-// inject, absent owner, notice-before-wake ordering, lock-free wake and an
+// steer, absent owner, notice-before-wake ordering, lock-free wake and an
 // abort-after-commit completion that still settles completed and wakes.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -53,7 +53,7 @@ function createAgents(initial = []) {
   }
 }
 
-function makeAgent({ id, status = 'idle', onFollowup, onInject }) {
+function makeAgent({ id, status = 'idle', onFollowup, onSteer }) {
   const calls = []
   return {
     id,
@@ -63,9 +63,9 @@ function makeAgent({ id, status = 'idle', onFollowup, onInject }) {
       calls.push({ delivery: 'followup', message })
       onFollowup?.(message, calls)
     },
-    inject(message) {
-      calls.push({ delivery: 'inject', message })
-      onInject?.(message, calls)
+    steer(message) {
+      calls.push({ delivery: 'steer', message })
+      onSteer?.(message, calls)
     },
   }
 }
@@ -334,22 +334,26 @@ test('async tower_merge completed wakes the live idle root owner once via follow
     assert.equal(message.role, 'user')
     assert.equal(message.source.kind, 'tower-jobs')
     assert.equal(message.source.form, 'notice')
-    assert.match(message.source.summary, /job-1 completed \(merge\) for mission M1; notice msg-1/)
+    assert.match(message.source.summary, /job-1 completed \(merge\) for mission M1; notice msg-4/)
     assert.ok(message.source.summary.length <= 120)
-    assert.match(message.content[0].text, /^Tower job notice: job-1 \(merge\) settled completed for mission M1; inbox notice msg-1\.$/)
+    assert.match(message.content[0].text, /^Tower job notice: job-1 \(merge\) settled completed for mission M1; inbox notice msg-4\.$/)
     assert.equal(Object.isFrozen(message) && Object.isFrozen(message.content[0]) && Object.isFrozen(message.source), true)
     assert.equal(message.content[0].text.includes('merged M1 at'), false, 'no result summary in the wake body')
 
     assert.equal(observation.lockDepth, 0)
     assert.equal(observation.state.jobs[0].status, 'completed', 'terminal row committed before wake')
     assert.equal(observation.state.jobs[0].result.ok, true)
-    assert.equal(observation.state.jobs[0].noticeId, 'msg-1')
+    assert.equal(observation.state.jobs[0].noticeId, 'msg-4')
     assert.equal(observation.state.jobs[0].notifiedAt, null, 'attempt marker is not yet written during wake')
-    assert.equal(observation.state.messages.length, 1, 'durable inbox notice committed before wake')
-    assert.equal(observation.state.messages[0].id, 'msg-1')
-    assert.equal(observation.state.messages[0].from, 'tower-jobs')
-    assert.equal(observation.state.messages[0].to, 'tower')
-    assert.equal(observation.state.messages[0].ackAt ?? null, null)
+    const observedJobNotice = observation.state.messages.find((entry) => entry.from === 'tower-jobs')
+    assert.equal(observation.state.messages.filter((entry) => entry.from === 'tower-jobs').length, 1, 'one durable job notice committed before wake')
+    const otherEvents = observation.state.messages.filter((entry) => entry.from === 'tower-events')
+    assert.ok(otherEvents.length >= 1, 'the committed mission event notice shares the transaction')
+    assert.equal(otherEvents.some((entry) => entry.eventType === 'mission.merged'), true)
+    assert.equal(observedJobNotice.id, 'msg-4')
+    assert.equal(observedJobNotice.from, 'tower-jobs')
+    assert.equal(observedJobNotice.to, 'tower')
+    assert.equal(observedJobNotice.ackAt ?? null, null)
     assert.strictEqual(observation.message, message)
 
     const state = await readRepoState(fix.repo)
@@ -360,7 +364,7 @@ test('async tower_merge completed wakes the live idle root owner once via follow
     assert.equal(job.error, null)
     assert.equal(job.result.ok, true)
     assert.match(job.result.summary, /merged M1 at [0-9a-f]{7}/)
-    assert.equal(job.noticeId, 'msg-1')
+    assert.equal(job.noticeId, 'msg-4')
     assert.equal(typeof job.notifiedAt, 'number')
     assert.ok(job.notifiedAt >= job.settledAt)
     assert.equal(job.agentId, 'tower-agent')
@@ -374,7 +378,7 @@ test('async tower_merge completed wakes the live idle root owner once via follow
     assertNoWakeErrors(runtime)
 
     const inbox = await tools.get('tower_inbox').execute({ repoRoot: fix.repo }, TOWER_EXEC)
-    assert.equal(inbox.messages.some((entry) => entry.id === 'msg-1' && entry.from === 'tower-jobs'), true, 'the durable notice remains visible in tower_inbox')
+    assert.equal(inbox.messages.some((entry) => entry.id === 'msg-4' && entry.from === 'tower-jobs'), true, 'the durable notice remains visible in tower_inbox')
 
     const late = await settleJob(await Tower.open(fix.repo), { jobId: 'job-1', boot: runtime.boot, status: 'completed', result: { ok: true, summary: 'late overwrite attempt' } })
     assert.equal(late.settled, false)
@@ -394,7 +398,7 @@ test('async tower_merge completed wakes the live idle root owner once via follow
   }
 })
 
-test('async tower_merge failed wakes a busy live root owner via inject only (no new-turn followup), after the failed terminal row and notice', async () => {
+test('async tower_merge failed wakes a busy live root owner via steer only (no new-turn followup), after the failed terminal row and notice', async () => {
   const tracker = createTracker()
   const agents = createAgents()
   let stateFile = null
@@ -402,11 +406,11 @@ test('async tower_merge failed wakes a busy live root owner via inject only (no 
   const rootAgent = makeAgent({
     id: 'tower-agent',
     status: 'running',
-    onInject(message) {
+    onSteer(message) {
       const atWake = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
       observation = { lockDepth: tracker.lockDepth, state: atWake, message }
-      assert.equal(tracker.lockDepth, 0, 'inject runs with no Tower state lock held')
-      tracker.events.push('wake:inject')
+      assert.equal(tracker.lockDepth, 0, 'steer runs with no Tower state lock held')
+      tracker.events.push('wake:steer')
     },
   })
   agents.add(rootAgent)
@@ -425,22 +429,22 @@ test('async tower_merge failed wakes a busy live root owner via inject only (no 
     await bounded(driveIdle(runtime), 20000, 'root-owned failed merge wake')
 
     assert.equal(rootAgent.calls.length, 1)
-    assert.equal(rootAgent.calls[0].delivery, 'inject')
+    assert.equal(rootAgent.calls[0].delivery, 'steer')
     assert.equal(rootAgent.calls.some((call) => call.delivery === 'followup'), false, 'a busy owner is not given a followup')
     const message = rootAgent.calls[0].message
     assert.equal(message.source.kind, 'tower-jobs')
     assert.equal(message.source.form, 'notice')
-    assert.match(message.source.summary, /job-1 failed \(merge\) for mission M1; notice msg-1/)
-    assert.match(message.content[0].text, /^Tower job notice: job-1 \(merge\) settled failed for mission M1; inbox notice msg-1\.$/)
+    assert.match(message.source.summary, /job-1 failed \(merge\) for mission M1; notice msg-3/)
+    assert.match(message.content[0].text, /^Tower job notice: job-1 \(merge\) settled failed for mission M1; inbox notice msg-3\.$/)
     assert.equal(message.content[0].text.includes('stale-base'), false, 'no error/result body in the wake text')
 
     assert.equal(observation.lockDepth, 0)
     assert.equal(observation.state.jobs[0].status, 'failed')
     assert.equal(observation.state.jobs[0].result, null)
-    assert.equal(observation.state.jobs[0].noticeId, 'msg-1')
+    assert.equal(observation.state.jobs[0].noticeId, 'msg-3')
     assert.equal(observation.state.jobs[0].notifiedAt, null)
-    assert.equal(observation.state.messages.length, 1)
-    assert.equal(observation.state.messages[0].from, 'tower-jobs')
+    assert.equal(observation.state.messages.filter((entry) => entry.from === 'tower-jobs').length, 1)
+    assert.equal(observation.state.messages.find((entry) => entry.from === 'tower-jobs').from, 'tower-jobs')
 
     const state = await readRepoState(fix.repo)
     validateState(state)
@@ -449,7 +453,7 @@ test('async tower_merge failed wakes a busy live root owner via inject only (no 
     assert.equal(job.result, null)
     assert.equal(job.error.code, 'stale-base')
     assert.match(job.error.message, /stale-base/)
-    assert.equal(job.noticeId, 'msg-1')
+    assert.equal(job.noticeId, 'msg-3')
     assert.equal(typeof job.notifiedAt, 'number')
     assert.ok(job.notifiedAt >= job.settledAt)
     const notices = state.messages.filter((entry) => entry.from === 'tower-jobs')
@@ -458,7 +462,7 @@ test('async tower_merge failed wakes a busy live root owner via inject only (no 
     assert.match(notices[0].subject, /job-1 failed: merge M1/)
     assert.match(notices[0].body, /stale-base/)
     assert.notEqual(state.missions[0].status, 'merged')
-    assert.deepEqual(tracker.events.filter((event) => ['write:terminal-notice', 'wake:inject', 'write:notifiedAt'].includes(event)), ['write:terminal-notice', 'wake:inject', 'write:notifiedAt'])
+    assert.deepEqual(tracker.events.filter((event) => ['write:terminal-notice', 'wake:steer', 'write:notifiedAt'].includes(event)), ['write:terminal-notice', 'wake:steer', 'write:notifiedAt'])
     assertNoWakeErrors(runtime)
     assert.equal(runtime.lastSettlement.settled, true)
     assert.equal(runtime.lastSettlement.status, 'failed')
@@ -503,14 +507,14 @@ test('async tower_verify completed wakes the live idle worker owner via followup
     const message = owner.calls[0].message
     assert.equal(message.source.kind, 'tower-jobs')
     assert.equal(message.source.form, 'notice')
-    assert.match(message.source.summary, /job-1 completed \(verify\) for mission M1; notice msg-1/)
-    assert.match(message.content[0].text, /^Tower job notice: job-1 \(verify\) settled completed for mission M1; inbox notice msg-1\.$/)
+    assert.match(message.source.summary, /job-1 completed \(verify\) for mission M1; notice msg-2/)
+    assert.match(message.content[0].text, /^Tower job notice: job-1 \(verify\) settled completed for mission M1; inbox notice msg-2\.$/)
     assert.equal(observation.lockDepth, 0)
     assert.equal(observation.state.jobs[0].status, 'completed')
-    assert.equal(observation.state.jobs[0].noticeId, 'msg-1')
+    assert.equal(observation.state.jobs[0].noticeId, 'msg-2')
     assert.equal(observation.state.jobs[0].notifiedAt, null)
-    assert.equal(observation.state.messages.length, 1)
-    assert.equal(observation.state.messages[0].from, 'tower-jobs')
+    assert.equal(observation.state.messages.filter((entry) => entry.from === 'tower-jobs').length, 1)
+    assert.equal(observation.state.messages.find((entry) => entry.from === 'tower-jobs').from, 'tower-jobs')
 
     const state = await readRepoState(fix.repo)
     validateState(state)
@@ -521,12 +525,12 @@ test('async tower_verify completed wakes the live idle worker owner via followup
     assert.match(job.result.summary, /verified M1: 1\/1 checks passed/)
     assert.equal(job.agentId, fix.worker.agentId)
     assert.equal(job.agentName, fix.worker.name)
-    assert.equal(job.noticeId, 'msg-1')
+    assert.equal(job.noticeId, 'msg-2')
     assert.equal(typeof job.notifiedAt, 'number')
     assert.ok(job.notifiedAt >= job.settledAt)
     const notices = state.messages.filter((entry) => entry.from === 'tower-jobs')
     assert.equal(notices.length, 1)
-    assert.equal(notices[0].id, 'msg-1')
+    assert.equal(notices[0].id, 'msg-2')
     assert.equal(notices[0].to, fix.worker.name)
     assert.match(notices[0].subject, /job-1 completed: verify M1/)
     assert.match(notices[0].body, /verified M1: 1\/1 checks passed/)
@@ -538,7 +542,7 @@ test('async tower_verify completed wakes the live idle worker owner via followup
   }
 })
 
-test('async tower_verify failed wakes the live busy worker owner via inject only, after the failed row and notice', async () => {
+test('async tower_verify failed wakes the live busy worker owner via steer only, after the failed row and notice', async () => {
   const tracker = createTracker()
   const agents = createAgents()
   let stateFile = null
@@ -553,11 +557,11 @@ test('async tower_verify failed wakes the live busy worker owner via inject only
   owner = makeAgent({
     id: fix.worker.agentId,
     status: 'running',
-    onInject(message) {
+    onSteer(message) {
       const atWake = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
       observation = { lockDepth: tracker.lockDepth, state: atWake, message }
       assert.equal(tracker.lockDepth, 0)
-      tracker.events.push('wake:inject')
+      tracker.events.push('wake:steer')
     },
   })
   agents.add(owner)
@@ -568,20 +572,20 @@ test('async tower_verify failed wakes the live busy worker owner via inject only
     await bounded(driveIdle(fix.runtime), 20000, 'worker verify failed wake')
 
     assert.equal(owner.calls.length, 1)
-    assert.equal(owner.calls[0].delivery, 'inject')
+    assert.equal(owner.calls[0].delivery, 'steer')
     assert.equal(owner.calls.some((call) => call.delivery === 'followup'), false)
     const message = owner.calls[0].message
     assert.equal(message.source.kind, 'tower-jobs')
     assert.equal(message.source.form, 'notice')
-    assert.match(message.source.summary, /job-1 failed \(verify\) for mission M1; notice msg-1/)
-    assert.match(message.content[0].text, /^Tower job notice: job-1 \(verify\) settled failed for mission M1; inbox notice msg-1\.$/)
+    assert.match(message.source.summary, /job-1 failed \(verify\) for mission M1; notice msg-2/)
+    assert.match(message.content[0].text, /^Tower job notice: job-1 \(verify\) settled failed for mission M1; inbox notice msg-2\.$/)
     assert.equal(message.content[0].text.includes('tests-failed'), false, 'no error body in the wake text')
     assert.equal(observation.lockDepth, 0)
     assert.equal(observation.state.jobs[0].status, 'failed')
     assert.equal(observation.state.jobs[0].result, null)
-    assert.equal(observation.state.jobs[0].noticeId, 'msg-1')
+    assert.equal(observation.state.jobs[0].noticeId, 'msg-2')
     assert.equal(observation.state.jobs[0].notifiedAt, null)
-    assert.equal(observation.state.messages.length, 1)
+    assert.equal(observation.state.messages.filter((entry) => entry.from === 'tower-jobs').length, 1)
 
     const state = await readRepoState(fix.repo)
     validateState(state)
@@ -589,17 +593,17 @@ test('async tower_verify failed wakes the live busy worker owner via inject only
     assert.equal(job.status, 'failed')
     assert.equal(job.result, null)
     assert.equal(job.error.code, 'tests-failed')
-    assert.equal(job.noticeId, 'msg-1')
+    assert.equal(job.noticeId, 'msg-2')
     assert.equal(typeof job.notifiedAt, 'number')
     assert.ok(job.notifiedAt >= job.settledAt)
-    const notice = state.messages.find((entry) => entry.id === 'msg-1')
+    const notice = state.messages.find((entry) => entry.id === 'msg-2')
     assert.equal(notice.from, 'tower-jobs')
     assert.equal(notice.to, fix.worker.name)
     assert.match(notice.subject, /job-1 failed: verify M1/)
     assert.match(notice.body, /tests-failed/)
     assert.equal(state.messages.filter((entry) => entry.from === 'tower-jobs').length, 1)
     assert.equal(state.missions.find((entry) => entry.id === fix.missionId).status, 'active')
-    assert.deepEqual(tracker.events.filter((event) => ['write:terminal-notice', 'wake:inject', 'write:notifiedAt'].includes(event)), ['write:terminal-notice', 'wake:inject', 'write:notifiedAt'])
+    assert.deepEqual(tracker.events.filter((event) => ['write:terminal-notice', 'wake:steer', 'write:notifiedAt'].includes(event)), ['write:terminal-notice', 'wake:steer', 'write:notifiedAt'])
     assertNoWakeErrors(fix.runtime)
   } finally {
     fix.disposeAll()
@@ -642,13 +646,13 @@ test('async tower_test completed wakes its live idle worker once; a fresh job af
     const message = owner.calls[0].message
     assert.equal(message.source.kind, 'tower-jobs')
     assert.equal(message.source.form, 'notice')
-    assert.match(message.source.summary, /job-1 completed \(test\) for mission M1; notice msg-1/)
-    assert.match(message.content[0].text, /^Tower job notice: job-1 \(test\) settled completed for mission M1; inbox notice msg-1\.$/)
+    assert.match(message.source.summary, /job-1 completed \(test\) for mission M1; notice msg-2/)
+    assert.match(message.content[0].text, /^Tower job notice: job-1 \(test\) settled completed for mission M1; inbox notice msg-2\.$/)
     assert.equal(observation.lockDepth, 0)
     assert.equal(observation.state.jobs[0].status, 'completed')
-    assert.equal(observation.state.jobs[0].noticeId, 'msg-1')
+    assert.equal(observation.state.jobs[0].noticeId, 'msg-2')
     assert.equal(observation.state.jobs[0].notifiedAt, null)
-    assert.equal(observation.state.messages.length, 1)
+    assert.equal(observation.state.messages.filter((entry) => entry.from === 'tower-jobs').length, 1)
 
     let state = await readRepoState(fix.repo)
     validateState(state)
@@ -657,10 +661,10 @@ test('async tower_test completed wakes its live idle worker once; a fresh job af
     assert.equal(job1.error, null)
     assert.equal(job1.result.ok, true)
     assert.match(job1.result.summary, /test discovery passed for M1: 1 test\(s\), receipt run-1/)
-    assert.equal(job1.noticeId, 'msg-1')
+    assert.equal(job1.noticeId, 'msg-2')
     assert.equal(typeof job1.notifiedAt, 'number')
     assert.ok(job1.notifiedAt >= job1.settledAt)
-    assert.equal(state.messages.find((entry) => entry.id === 'msg-1').to, fix.worker.name)
+    assert.equal(state.messages.find((entry) => entry.id === 'msg-2').to, fix.worker.name)
     assert.deepEqual(tracker.events.filter((event) => ['write:terminal-notice', 'wake:followup', 'write:notifiedAt'].includes(event)), ['write:terminal-notice', 'wake:followup', 'write:notifiedAt'])
 
     // The worker child is no longer in the live registry for the next fresh job.
@@ -676,11 +680,11 @@ test('async tower_test completed wakes its live idle worker once; a fresh job af
     const job2 = state.jobs.find((entry) => entry.id === 'job-2')
     assert.equal(job2.status, 'completed')
     assert.equal(job2.result.ok, true)
-    assert.equal(job2.noticeId, 'msg-2')
+    assert.equal(job2.noticeId, 'msg-3')
     assert.equal(job2.notifiedAt, null, 'skipped owner lookup is not a wake attempt')
     const notices = state.messages.filter((entry) => entry.from === 'tower-jobs')
     assert.equal(notices.length, 2)
-    assert.deepEqual(notices.map((entry) => entry.id), ['msg-1', 'msg-2'])
+    assert.deepEqual(notices.map((entry) => entry.id), ['msg-2', 'msg-3'])
     assert.equal(notices[1].to, fix.worker.name)
     assert.match(notices[1].subject, /job-2 completed: test M1/)
     assert.equal(tracker.events.filter((event) => event === 'wake:followup').length, 1)
@@ -747,16 +751,16 @@ test('async tower_complete whose completion state write landed under turn abort 
     const message = owner.calls[0].message
     assert.equal(message.source.kind, 'tower-jobs')
     assert.equal(message.source.form, 'notice')
-    assert.match(message.source.summary, /job-1 completed \(complete\) for mission M1; notice msg-1/)
-    assert.match(message.content[0].text, /^Tower job notice: job-1 \(complete\) settled completed for mission M1; inbox notice msg-1\.$/)
+    assert.match(message.source.summary, /job-1 completed \(complete\) for mission M1; notice msg-3/)
+    assert.match(message.content[0].text, /^Tower job notice: job-1 \(complete\) settled completed for mission M1; inbox notice msg-3\.$/)
 
     assert.equal(observation.lockDepth, 0)
     assert.equal(observation.state.missions.find((mission) => mission.id === 'M1').status, 'completed', 'the real completion write landed before wake')
     assert.equal(observation.state.jobs[0].status, 'completed')
-    assert.equal(observation.state.jobs[0].noticeId, 'msg-1')
+    assert.equal(observation.state.jobs[0].noticeId, 'msg-3')
     assert.equal(observation.state.jobs[0].notifiedAt, null)
-    assert.equal(observation.state.messages.length, 1)
-    assert.equal(observation.state.messages[0].from, 'tower-jobs')
+    assert.equal(observation.state.messages.filter((entry) => entry.from === 'tower-jobs').length, 1)
+    assert.equal(observation.state.messages.find((entry) => entry.from === 'tower-jobs').from, 'tower-jobs')
 
     const state = await readRepoState(fix.repo)
     validateState(state)
@@ -766,7 +770,7 @@ test('async tower_complete whose completion state write landed under turn abort 
     assert.equal(job.result.ok, true)
     assert.equal(job.result.summary, 'completed M1 (1 commit)')
     assert.equal(job.result.data.status, 'completed')
-    assert.equal(job.noticeId, 'msg-1')
+    assert.equal(job.noticeId, 'msg-3')
     assert.equal(typeof job.notifiedAt, 'number')
     assert.ok(job.notifiedAt >= job.settledAt)
     assert.equal(job.agentId, fix.worker.agentId)
@@ -777,7 +781,7 @@ test('async tower_complete whose completion state write landed under turn abort 
     assert.equal(mission.completionReport.report, 'all work is done and verified')
     const notices = state.messages.filter((entry) => entry.from === 'tower-jobs')
     assert.equal(notices.length, 1)
-    assert.equal(notices[0].id, 'msg-1')
+    assert.equal(notices[0].id, 'msg-3')
     assert.equal(notices[0].to, fix.worker.name)
     assert.match(notices[0].subject, /job-1 completed: complete M1/)
     assert.match(notices[0].body, /completed M1 \(1 commit\)/)

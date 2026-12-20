@@ -16,9 +16,9 @@ import {
 import {
   SPAWN_PHASE_PENDING,
   createSpawnPreflightRecorder,
-  waitForSpawnResult,
   withSpawnDeadline,
 } from '../app/spawn-support.js'
+import { flushAutomaticEventWakesDetached } from '../host/auto-event-wake.js'
 import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /** @param {any} ctx
@@ -28,7 +28,7 @@ export function registerSpawnTool(ctx, deps) {
   define(ctx, {
     name: 'tower_spawn',
     description:
-      'Spawn a worker, survey, or reviewer (op: spawn, default) or replace a stale live entry (op: takeover). Returns when the agent is recorded; wait=true waits, and its timeout reports timedOut:true without changing the roster row.', parameters: withFull(SpawnInput),
+      'Spawn a worker, survey, or reviewer (op: spawn, default) or replace a stale live entry (op: takeover). Returns after recording the activation; later completion arrives through automatic events and the inbox.', parameters: withFull(SpawnInput),
     aliases: { missionId: ['id'] },
     requiresMissionId: true,
     board: true,
@@ -38,8 +38,11 @@ export function registerSpawnTool(ctx, deps) {
       if (legacy.takeover !== undefined) {
         throw new TowerToolError('invalid-argument', 'tower_spawn no longer takes takeover; pass op: "takeover" to replace a live worker entry that is no longer running')
       }
+      if (legacy.wait !== undefined) {
+        throw new TowerToolError('invalid-argument', 'tower_spawn wait was removed in 3.0.0 (ADR 0025): spawn returns after recording the activation and its later completion is delivered through automatic events and the inbox; there is no blocking spawn wait')
+      }
       if (legacy.waitMs !== undefined) {
-        throw new TowerToolError('invalid-argument', 'tower_spawn no longer takes waitMs; wait time is bounded by the spawn.maxWaitMs config (default 90000)')
+        throw new TowerToolError('invalid-argument', 'tower_spawn waitMs was removed with the blocking spawn wait (ADR 0025); spawn returns after recording the activation')
       }
     },
     async execute(args, exec) {
@@ -145,48 +148,25 @@ export function registerSpawnTool(ctx, deps) {
               ...(activation?.messageId !== undefined ? { messageId: activation.messageId } : {}),
             },
           }
-          // #264: an in-place resume is message-driven (sendMessage), which has
-          // no completion result promise; return on delivery and say so when
-          // wait:true was requested instead of pretending to wait.
+          // ADR 0025: spawn returns after recording the activation; there is no
+          // blocking wait and no wait option. The child's later settlement is
+          // observed on the Host activation result, closed in the attempt and
+          // roster ledgers, emitted as one automatic event + durable notice and
+          // followed by one best-effort wake after that commit. An in-place
+          // resume is message-driven (sendMessage) and has no result promise,
+          // so it simply returns the receipt.
           if (spawned.resumed === true || !activation || activation.result === null || typeof activation.result?.then !== 'function') {
-            if (args.wait === true) report.waitUnsupported = true
             return full ? receipt : spawnSummary(report, activation)
           }
-          if (args.wait !== true) {
-            activation.result
-              .then((result) => {
-                const state = isCompletedStopReason(result?.stopReason) ? SPAWN_OUTCOME.inactive : SPAWN_OUTCOME.failed
-                return recordOutcome(state, result?.diagnostic ?? result?.stopReason ?? null)
-              })
-              .catch((error) => recordOutcome(SPAWN_OUTCOME.failed, String(error?.message ?? error)))
-            return full ? receipt : spawnSummary(report, activation)
-          }
-          const waited = await waitForSpawnResult({
-            activation,
-            report,
-            recordOutcome,
-            maxWaitMs: config.spawn.maxWaitMs ?? 90000,
-            requestedWaitMs: undefined,
-            textOf,
-            // #241: an expired wait is reported, never stored as a roster state.
-            // The child may still be running, so the row keeps the state the
-            // spawn wrote; the timeout goes to the activity log where the caller
-            // and `tower_inspect` can see it.
-            onTimeout: async (waitMs) => {
-              try {
-                await tower.appendActivity({
-                  at: Date.now(),
-                  type: 'spawn',
-                  missionId: report.missionId,
-                  text: `${report.name} spawn wait timed out after ${waitMs}ms; the child may still be running and the roster row is unchanged`,
-                })
-              } catch {
-                // The report already carries `timedOut`; failing to append the
-                // activity line must not turn a successful spawn into an error.
-              }
-            },
-          })
-          return full ? { ...receipt, ...waited } : spawnSummary(waited, activation)
+          void activation.result
+            .then((result) => {
+              const state = isCompletedStopReason(result?.stopReason) ? SPAWN_OUTCOME.inactive : SPAWN_OUTCOME.failed
+              return recordOutcome(state, result?.diagnostic ?? result?.stopReason ?? null)
+            })
+            .catch((error) => recordOutcome(SPAWN_OUTCOME.failed, String(error?.message ?? error)))
+            .then(() => flushAutomaticEventWakesDetached(ctx, tower))
+            .catch(() => {})
+          return full ? receipt : spawnSummary(report, activation)
         },
       }).catch((error) => {
         throw describeObserveDeadline(error)
