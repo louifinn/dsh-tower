@@ -80,24 +80,30 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
 
 ## Migration notes
 
-- **2.15.0 → 2.16.0 — patch release, no migration required**: the state schema stays **v5**, no
+- **2.15.0 → 2.16.0 — minor release, no migration required**: the state schema stays **v5**, no
   existing state field changes and no state field is added, so a legacy state document remains
   valid and loads as-is with no state edit or migration. The config surface is unchanged at **67
   keys in 19 sections** (no new config key or section), the registered tool count stays **23** (18
   mounted by default; no new tool), the visible component surface stays **13**, process-local
   events stay **26**, the blocker registry stays **40** codes, the error-code registry stays **47**,
   and the supported host pin remains DSH `0.3.0-rc.2` (Node.js `>=24.9`). The private Web Client
-  bundle `dsh-tower-ui` stays at **0.3.0** with the same ten chunks; no tool output schema or Web
-  renderer changes. Behaviour to know about:
+  bundle `dsh-tower-ui` stays at **0.3.0** with the same ten chunks; there are no breaking or
+  default-shape tool output schema changes — the only additions are optional additive fields —
+  and the Web renderer is unchanged. Behaviour to know about:
   - **Optional read-time roster health (#365).** `tower_inspect({view:"roster"})` rows and the
     non-compact single-agent roster reply may additionally carry `health`
     (`working`/`retrying`/`idle`/`unknown`), `modelRetries` (the highest `retry` in the current
     step's Host `llmRetry` projection; present when health is known) and `healthReason` (only for
     `unknown`). These fields are additive and optional: they are computed on each read from the
     live Host agent and its `llmRetry` session projection, never persisted, never derived from
-    worktree silence or elapsed time, and never read transcripts or logs. A missing or unavailable
-    Host service degrades to `unknown` with a bounded stable reason token; `modelRetries` is then
-    omitted rather than fabricated. No config key, tool argument, schema field or state write is
+    worktree silence or elapsed time, and never read transcripts or logs. A live agent's status is
+    authoritative: a live `idle` agent stays `idle` even when its projection is absent, unreadable
+    or malformed (a readable residual retry is reported, otherwise `modelRetries:0`), and a live
+    `running` agent whose projection lookup fails or is malformed degrades to `unknown` with
+    `modelRetries` omitted. `modelRetries` is present whenever `health` is known. A missing or
+    unavailable `agents` registry, a non-live handle, an undecidable status, or a failing
+    projection on a running agent yields `unknown` with a bounded stable reason token, never a
+    guess or Host error text. No config key, tool argument, state schema field or state write is
     added; `compact:true` roster/status shapes and `stalled`/`progress` keep their previous
     meaning.
   - **Compact supervision reads (#368).** `tower_inspect({view:"doctor", compact:true})` now

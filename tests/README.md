@@ -231,16 +231,19 @@ only; no 3.0 feature is claimed or shipped here.
 **M312 (#365): read-only inference health on the roster.** `tower_inspect({view:"roster"})` rows
 and the non-compact single-agent roster reply add optional read-time `health`
 (`working`/`retrying`/`idle`/`unknown`), `modelRetries` (the highest valid `retry` across the
-current step's Host `llmRetry` projection entries, or zero for a readable empty/all-zero record)
-and `healthReason` (a bounded fixed token only when `health` is `unknown`). The probe is one
+current step's Host `llmRetry` projection entries, or zero for a readable empty/all-zero record;
+zeros when a live idle agent's projection is unavailable or unreadable) and `healthReason` (a
+bounded fixed token only when `health` is `unknown`). The probe is one
 synchronous, bounded read per selected row from `ctx.get('agents').get(agentId)` and
 `ctx.get('sessionProjections').stateOf(agent.session, 'llmRetry')`; it never reads catalogs,
 transcripts, session logs, base64 or events, starts no timer, polling loop or helper process, and
-never throws into the view. Missing or hostile services, a non-live handle, an unreadable or
-malformed projection all yield `unknown` with a fixed reason token and no `modelRetries`, never a
-guess or Host error text. `running` with a positive recorded retry is `retrying` (not proof of
-current backoff or sleep), running with an empty/all-zero record is `working`, live idle stays
-`idle` even with a residual or unreadable projection. Fields are recomputed per read and never
+never throws into the view. A live agent's `status` is authoritative: live idle stays `idle` even
+with a residual or unreadable projection; `running` with a positive recorded retry is `retrying`
+(not proof of current backoff or sleep), running with an empty/all-zero record is `working`, and a
+running agent's unavailable, throwing or malformed projection yields `unknown`. A missing or
+hostile `agents` registry, a non-live handle or an undecidable status also yields `unknown` with a
+fixed reason token and no `modelRetries`, never a guess or Host error text. `modelRetries` is
+present whenever `health` is known. Fields are recomputed per read and never
 persisted; no config key, schema field, tool argument, state write or activity row is added.
 `stalled` and `progress` keep the #309 worktree rules independently, the `compact:true` identity
 shape and the `status` view are unchanged, and `agent`/`tail` narrow the probed rows first. The

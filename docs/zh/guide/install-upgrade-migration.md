@@ -77,21 +77,24 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 
 ## 迁移说明
 
-- **2.15.0 → 2.16.0 —— 补丁版本，无需迁移**：状态 schema 仍为 **v5**，既有状态字段没有变化，也没有新增
+- **2.15.0 → 2.16.0 —— 次版本，无需迁移**：状态 schema 仍为 **v5**，既有状态字段没有变化，也没有新增
   状态字段，旧状态文档仍然有效并按原样加载，因此不需要任何状态编辑或迁移。配置面未变，仍为 **67
   个键 / 19 个 section**（不新增配置键或 section）；注册工具数仍为 **23**（默认挂载 18 个，不新增
   工具），可见组件面仍为 **13**，进程内事件仍为 **26**，blocker 注册表仍为 **40** 个 code，工具错误码
   注册表仍为 **47** 个；支持的宿主 pin 仍是 DSH `0.3.0-rc.2`（Node.js `>=24.9`）。独立私有 Web Client
-  bundle `dsh-tower-ui` 保持 **0.3.0** 与相同的十个 chunk；工具输出 schema 与 Web 渲染器均不变。需要
-  注意的行为：
+  bundle `dsh-tower-ui` 保持 **0.3.0** 与相同的十个 chunk；没有破坏性或默认工具输出形状的 schema
+  变更——唯一的新增是可选增量字段——Web 渲染器也不变。需要注意的行为：
   - **可选的读取时 roster 健康信息（#365）。** `tower_inspect({view:"roster"})` 的每条行以及非 compact
     的单代理 roster 回复可能额外带有 `health`（`working`/`retrying`/`idle`/`unknown`）、`modelRetries`
     （当前步骤 Host `llmRetry` 投影中最高的 `retry`；`health` 已知时存在）与 `healthReason`（仅
     `unknown` 时存在）。这些字段是可选的增量：每次读取时从存活的 Host agent 及其 `llmRetry` 会话投影
-    计算，绝不持久化，也绝不从 worktree 沉默或经过的时间推断，不读取转录或日志。Host 服务缺失或不可用
-    时降级为带有限稳定原因 token 的 `unknown`，此时省略 `modelRetries` 而不是编造。不新增配置键、工具
-    参数、schema 字段或状态写入；`compact:true` 的 roster/status 形状以及 `stalled`/`progress` 的含义
-    均保持原样。
+    计算，绝不持久化，也绝不从 worktree 沉默或经过的时间推断，不读取转录或日志。存活 agent 的状态是
+    权威的：存活且 `idle` 的 agent 即使投影缺失、不可读或畸形也仍为 `idle`（可读到残留的 retry 时如实
+    报告，否则 `modelRetries:0`）；存活且 `running` 的 agent 在投影查询失败或畸形时降级为省略
+    `modelRetries` 的 `unknown`。只要 `health` 已知就一定存在 `modelRetries`。`agents` 注册表缺失或
+    不可用、句柄已不存活、状态无法判定，或 running agent 的投影失败时，返回带有限稳定原因 token 的
+    `unknown`，绝不猜测或携带 Host 错误文本。不新增配置键、工具参数、状态 schema 字段或状态写入；
+    `compact:true` 的 roster/status 形状以及 `stalled`/`progress` 的含义均保持原样。
   - **紧凑的监督读取（#368）。** `tower_inspect({view:"doctor", compact:true})` 现在返回
     `{ok, total, counts, checks}`：`total` 是完整检查行数，`counts` 统计每一种状态（始终包含
     `pass`/`warn`/`fail`/`skip`，且总和等于 `total`），`checks` 只包含未通过的行，每行完整保留原有的
