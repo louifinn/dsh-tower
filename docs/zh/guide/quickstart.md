@@ -5,22 +5,32 @@
 前置要求：DSH `0.3.0-rc.4`+、Node.js 24.9+、Git。安装 `dsh-tower` 并重启 DSH（见
 [安装](install-upgrade-migration.md)）。
 
+在希望 Tower 管理的仓库根目录启动 DSH（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）。
+会话工作目录就是 Tower 的仓库身份：子目录、把 linked worktree 当作主会话、外来仓库或损坏的 `.git`
+都会以 `repo-invalid` 拒绝，并指出所需的根目录。
+
 ## 1. 进入 Tower 模式
 
 ```
 /tower
 ```
 
-会话会报告 `Tower mode ON`。此时你是控制塔；goal/todo/team 委派工具保留给普通模式。
+会话会报告 `Tower mode ON`。此时你是控制塔；goal/todo/team 委派工具保留给普通模式。从非 Git
+目录进入 Tower 模式是允许的，以便在此初始化，结果会附带在该目录运行 `tower_init` 的提示；在
+这个确切目录完成初始化之前，仓库级工具仍会被拒绝。
 
 ## 2. 初始化与计划
 
 ```
-tower_init repoRoot=D:\work\repo
+tower_init
 tower_plan missions=[{"title":"Feature A","scope":["src/a/**"],"tasks":["implement the feature","commit the change"],"kind":"build"}]
 ```
 
-`tower_init` 是唯一接受 `repoRoot` 的工具；后续调用都从会话解析仓库（workspace 绑定 → 工作目录）。
+`tower_init` 只初始化会话 cwd。可选的 `repoRoot` 只能确认同一个规范化目录（不同路径会以
+`invalid-argument` 拒绝并列出两个路径）。现有的 `auto_git_init` / `init.autoGitInit` 路径仅限会话
+cwd，并会在那里执行 `git init` 和空的初始提交；损坏的 `.git` 绝不会被当作普通非 Git 目录，已存在
+但尚无提交的 Git 仓库会以“先创建初始提交”拒绝，不弹提示也不自动提交。后续所有仓库级工具只从
+会话 cwd 解析仓库；显式 `repoRoot` 或 workspace 锁绑定只能确认它，绝不能选择另一个仓库。
 `tower_plan` 返回 mission id（`M1`）。每个 mission 在 spawn 时获得独立分支和 worktree。
 Tower 工具同时接受 `missionId` 与 `id` 两种写法（见[输入别名](../reference/tools.md#输入别名)）。
 

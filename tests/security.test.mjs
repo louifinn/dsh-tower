@@ -1,4 +1,5 @@
 // Security regression coverage for the 2026-10-21 audit and related issues.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -97,6 +98,7 @@ function makeCtx(services = {}) {
     emit: () => {},
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, services: resolved }
 }
 

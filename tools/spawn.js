@@ -23,7 +23,7 @@ import {
 /** @param {any} ctx
  * @param {{ define: import('../types/index.js').DefineTool, [key: string]: any }} deps */
 export function registerSpawnTool(ctx, deps) {
-  const { define, actorFor, requireTowerActor, enqueueSpawn, observeActivity, spawnBackoffState, recordSpawnThrottle, recordSpawnSuccess, runMissionDiscovery, textOf } = deps
+  const { define, actorFor, requireTowerActor, enqueueSpawn, observeActivity, spawnBackoffState, recordSpawnThrottle, recordSpawnSuccess, runMissionDiscovery, textOf, rememberChildRepo } = deps
   define(ctx, {
     name: 'tower_spawn',
     description:
@@ -130,6 +130,10 @@ export function registerSpawnTool(ctx, deps) {
             onWait: preflight.onWait,
           })
           const { report, activation, recordOutcome } = spawned
+          if (typeof rememberChildRepo === 'function') {
+            rememberChildRepo(report?.agentId, tower.commonDir)
+            if (activation?.childId && activation.childId !== report?.agentId) rememberChildRepo(activation.childId, tower.commonDir)
+          }
           const full = args.full === true
           // #290: the default reply is the placement summary plus the roster
           // row; the report-only fields (agent options, maxDepth) are opt-in.

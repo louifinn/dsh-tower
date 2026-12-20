@@ -24,11 +24,10 @@ import { timedTool } from './tool-timing.js'
 import { inboxNoteTool, readInboxState, recordInboxCall } from './tool-inbox.js'
 import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
 import { classifyAndRecordCancellation, guardEntryCancellation } from './tool-cancel-record.js'
-import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
 import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } from './tool-observers.js'
 import { createDefaultDeps } from '../adapters/default.js'
-import path from 'node:path'
-import { fs, fsp } from '../adapters/store-fs.js'
+import { fs } from '../adapters/store-fs.js'
+export { ensureRepository } from './repo-init.js'
 import { attachDshGoCard } from '../domain/dsh-go-cards.js'
 // Mutable composition state is grouped in one const object: the registration
 // aggregator is the composition root, not an ambient module-level binding.
@@ -278,6 +277,15 @@ function sessionToolParameters(name) {
   })
 }
 
+function runtimeIdentityPorts() {
+  return typeof runtimeState.deps?.vcs?.resolveRepo === 'function' ? { resolveRepo: runtimeState.deps.vcs.resolveRepo } : undefined
+}
+
+/** Entry-cancellation target resolution shares the runtime's cwd-only gate. */
+function resolveEntryRepoRoot(tool, args, exec) {
+  return resolveToolRepoRoot(tool, args, exec, runtimeIdentityPorts())
+}
+
 /**
  * Authorize a directly registered session tool through the matrix. Repository
  * resolution is best-effort (a broken repo falls back to the anonymous actor and
@@ -301,7 +309,7 @@ export async function authorizeSessionCall(name, exec, repoRoot) {
     tower = null; actor = anonymousActor(exec)
   }
   await authorize(name, actor, { args: {}, tower })
-  if (isCancelled(exec?.signal)) await guardEntryCancellation({ tool: name, args: {}, exec, repoRoot, open: openTower })
+  if (isCancelled(exec?.signal)) await guardEntryCancellation({ tool: name, args: {}, exec, resolveRoot: resolveEntryRepoRoot, open: openTower })
   return actor
 }
 
@@ -647,7 +655,7 @@ export function define(ctx, definition) {
       async execute(args, exec) {
         // #245 R234 P2-3: a call that begins after its turn was aborted must
         // not do work; the cleanup paths inside a live call are not affected.
-        await guardEntryCancellation({ tool: rest.name, args, exec, open: openTower })
+        await guardEntryCancellation({ tool: rest.name, args, exec, resolveRoot: resolveEntryRepoRoot, open: openTower })
         const normalized = normalizeToolArgs(args, aliases)
         if (requiresMissionId) {
           const id = normalized.missionId
@@ -671,6 +679,7 @@ export function define(ctx, definition) {
         // one repository resolution instead of resolving the same facts twice.
         const callFrame = createCallFrame(rest.name)
         const readsOnly = typeof readOnly === 'function' ? readOnly(normalized) === true : readOnly === true
+        let validatedRepoRoot = null
         try {
           let value
           try {
@@ -678,7 +687,8 @@ export function define(ctx, definition) {
               // #163: resolve the repository here, once, before authorization, so the
               // kernel, the workspace lock, the handler and the board all share one
               // value and no tool schema has to advertise `repoRoot` again.
-              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec)
+              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec, runtimeIdentityPorts())
+              validatedRepoRoot = typeof repoRoot === 'string' ? repoRoot : null
               if (typeof repoRoot === 'string') normalized.repoRoot = repoRoot
               else delete normalized.repoRoot
               // Default-deny authorization runs before any side effect: a denied
@@ -707,7 +717,7 @@ export function define(ctx, definition) {
                 return execute(normalized, exec, actor)
               })
             })
-          } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: normalized.repoRoot, open: openTower }) }
+          } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: validatedRepoRoot, open: openTower }) }
           if (typeof normalized.repoRoot === 'string') watchRepo(normalized.repoRoot)
           const event = rest.name.startsWith('tower_') ? rest.name.slice('tower_'.length) : null
           if (event) {
@@ -746,48 +756,6 @@ export function textOf(blocks) {
   return blocks
     .map((block) => (block && block.type === 'text' ? block.text : `[${block && block.type}]`))
     .join('\n')
-}
-
-/** autoGitInit support: Tower.open needs a repository, so prepare it first.
- * Only absolute, existing directories are eligible; a typo must not git-init the
- * DSH process cwd or create a repository at an unintended path. */
-export async function ensureRepository(repoRootInput, autoGitInit) {
-  try {
-    return await resolveRepo(repoRootInput)
-  } catch (error) {
-    if (autoGitInit !== true) throw error
-    if (typeof repoRootInput !== 'string' || !path.isAbsolute(repoRootInput)) {
-      throw new TowerToolError('repo-invalid', `autoGitInit requires an absolute directory path: ${repoRootInput}`)
-    }
-    const resolved = path.resolve(repoRootInput)
-    let stat = null
-    try {
-      stat = await fsp.stat(resolved)
-    } catch {
-      stat = null
-    }
-    if (!stat || !stat.isDirectory()) {
-      throw new TowerToolError('repo-invalid', `autoGitInit requires an existing directory: ${resolved}`)
-    }
-    if (resolved === path.parse(resolved).root) {
-      throw new TowerToolError('repo-invalid', 'autoGitInit refuses to initialize a filesystem root')
-    }
-    await git(resolved, ['init'])
-    const repo = await resolveRepo(resolved)
-    if (!(await hasAnyCommit(repo.root))) {
-      await git(repo.root, [
-        '-c',
-        'user.name=dsh-tower',
-        '-c',
-        'user.email=dsh-tower@localhost',
-        'commit',
-        '--allow-empty',
-        '-m',
-        'tower: initial empty commit',
-      ])
-    }
-    return repo
-  }
 }
 
 export const __testSpawnBackoff = {

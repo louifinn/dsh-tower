@@ -27,6 +27,7 @@ import {
 } from './mode-state.js'
 import { ralphLoopSnapshot, ralphPolicy } from './ralph-stance.js'
 import { recordRalphRelease } from './ralph-release.js'
+import { assertModeEntryIdentity } from './mode-identity.js'
 
 /** Body of `tower_mode`; the caller has already authorized the call. */
 export async function runTowerMode(ctx, exec, { config, allowAgentControl, workspace, pluginVersion }) {
@@ -67,6 +68,7 @@ export async function runTowerMode(ctx, exec, { config, allowAgentControl, works
       }
     })(),
     baseBranch: entry?.baseBranch ?? null,
+    ...(entry?.on === true && typeof entry.identityNotice === 'string' ? { notice: entry.identityNotice } : {}),
     workspaceLock: entry
       ? await workspace.status(entry, key)
       : { enabled: config.mode.workspaceLock === true, held: false },
@@ -83,6 +85,9 @@ export async function runTowerControl(ctx, args, exec, { config }) {
   const reason = args.reason.trim()
   const action = args.active === true ? 'enter' : args.active === false ? 'exit' : 'takeover'
   if (action === 'takeover') {
+    const identity = await assertModeEntryIdentity(exec.agent, {
+      boundCommonDir: modeState.get(key)?.lock?.commonDir ?? null,
+    })
     const authorization = typeof args.authorization === 'string' ? args.authorization.trim() : ''
     if (!authorization) {
       throw new TowerToolError(
@@ -106,6 +111,7 @@ export async function runTowerControl(ctx, args, exec, { config }) {
         previousOwner: null,
         unreadMessages: facts.snapshot.unreadMessages,
         reason,
+        ...(typeof identity.notice === 'string' ? { notice: identity.notice } : {}),
         mode: 'on',
       }
     }
@@ -160,6 +166,7 @@ export async function runTowerControl(ctx, args, exec, { config }) {
       changedBy: 'agent',
       reason,
       authorization,
+      ...(typeof identity.notice === 'string' ? { notice: identity.notice } : {}),
       mode: modeOn(key) ? 'on' : 'off',
     }
   }
@@ -187,6 +194,7 @@ export async function runTowerControl(ctx, args, exec, { config }) {
     changed: outcome.changed ?? (action === 'enter' ? !outcome.wasOn : outcome.wasOn),
     changedBy: 'agent',
     reason,
+    ...(typeof outcome.notice === 'string' ? { notice: outcome.notice } : {}),
     pausedGoal: outcome.pausedGoal ?? null,
     releasedTeam: outcome.releasedTeam ?? null,
     goalNote: outcome.goalNote ?? null,

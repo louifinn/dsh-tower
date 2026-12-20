@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { runtimeState, towerDeps } from '../host/tool-runtime.js'
 import { Tower } from '../host/tower.js'
@@ -179,6 +180,7 @@ function makeCtx({ agents } = {}) {
 function installTools(options = {}, { agents } = {}) {
   const harness = makeCtx({ agents })
   registerTowerTools(harness.ctx, options)
+  withRepoRootCwd(harness.tools)
   return { ...harness, runtime: runtimeState.jobsRuntime }
 }
 

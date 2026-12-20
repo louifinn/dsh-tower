@@ -6,6 +6,7 @@
 // tower_mode), the five access classes, and the tools that used to
 // promote an unknown caller to the tower: tower_inbox and tower_diff.
 // Run with: node --test tests/authorization.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -98,6 +99,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents }
 }
 
@@ -767,7 +769,7 @@ test('tower_inbox: an unknown caller cannot read, acknowledge or clear mail, and
 
     // A missing agent id and an id outside the roster are both denied before any write.
     await assert.rejects(
-      () => tools.get('tower_inbox').execute({ repoRoot: repo }, {}),
+      () => tools.get('tower_inbox').execute({ repoRoot: repo }, { agent: { session: { header: { cwd: repo } } } }),
       (error) => assertCode(error, 'not-authorized', /requires a registered roster agent or the tower/),
     )
     await assert.rejects(
@@ -923,7 +925,7 @@ test('authorization: tower_init bootstraps only while no owner exists, then the 
     const second = seedRepo('dsh-tower-auth-bootstrap-empty-')
     try {
       await assert.rejects(
-        () => tools.get('tower_init').execute({ repoRoot: second.repo }, {}),
+        () => tools.get('tower_init').execute({ repoRoot: second.repo }, { agent: { session: { header: { cwd: second.repo } } } }),
         (error) => assertCode(error, 'not-authorized', /caller agent id/),
       )
     } finally {

@@ -22,6 +22,7 @@ import {
   resolveEntryWorkspace,
 } from './mode-state.js'
 import { recordRalphRelease } from './ralph-release.js'
+import { assertModeEntryIdentity } from './mode-identity.js'
 
 export function registerTowerCommand(ctx, { config, allowAgentControl }) {
   ctx.inject(['commands'], (commandCtx) => {
@@ -86,6 +87,8 @@ export function registerTowerCommand(ctx, { config, allowAgentControl }) {
         if (parsed.action === 'takeover') {
           if (!parsed.reason) return { kind: 'error', text: 'Usage: /tower takeover <reason>. The reason is recorded in the activity log.' }
           try {
+            // #274: takeover obeys the same cwd-only repository identity rule.
+            await assertModeEntryIdentity(agent, { boundCommonDir: modeState.get(key)?.lock?.commonDir ?? null })
             const tower = await openTowerFor(agent)
             const result = await performTakeover(tower, { caller: key, reason: parsed.reason })
             if (result.alreadyOwner) {

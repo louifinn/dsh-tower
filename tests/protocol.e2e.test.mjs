@@ -1,6 +1,7 @@
 // Protocol end-to-end test through the Tower domain class: real git repository,
 // real worktree, no DSH runtime and no model calls.
 // Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -87,6 +88,7 @@ function makeCtx(services = {}) {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

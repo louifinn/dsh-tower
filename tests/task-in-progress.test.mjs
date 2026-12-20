@@ -10,6 +10,7 @@
 // schema stays v5 and `tower_inspect` derives `execution` from the task list.
 //
 // Run with: node --test tests/task-in-progress.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -347,6 +348,7 @@ test('tower_inspect derives execution and shows the in-progress task', async () 
 
     const { ctx, tools } = makeToolCtx()
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
     const inspect = tools.get('tower_inspect')
     assert.ok(inspect, 'tower_inspect is registered')
     const exec = { agent: { id: 'tower-agent' } }

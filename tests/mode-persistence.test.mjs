@@ -81,7 +81,7 @@ async function setup(id) {
   const harness = makeModeCtx()
   const storeDir = path.join(root, 'mode-store')
   apply(harness.ctx, { mode: { workspaceLock: true, storePath: storeDir } })
-  const agent = { id }
+  const agent = { id, session: { header: { cwd: repo } } }
   const command = harness.commands.get('tower')
   assert.ok(command, 'the /tower command must be registered')
   const call = (name, args) => harness.tools.get(name).execute(args, { agent, signal: undefined })

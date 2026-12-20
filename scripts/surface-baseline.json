@@ -4,7 +4,7 @@
   "build": {
     "date": "2026-12-20",
     "tools": 23,
-    "bytes": 55118,
+    "bytes": 55285,
     "mountedTools": 18
   },
   "surfaces": {
@@ -305,7 +305,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 36147,
+        "value": 36317,
         "decisions": [
           {
             "from": 17008,
@@ -541,6 +541,13 @@
             "date": "2026-12-20",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#368 (budget decision under ADR 0004): tower_inspect's InspectInput.compact description now states the bounded doctor summary shape {ok,total,counts,checks} (counts per status plus non-passing rows only, compact wins over checks), and tower_finding's FindingInput advertises the optional list flags compact and full (compact keeps identity/locator/status rows and drops metadata/prose; full is the explicit default and conflicts with compact). The two advertised schemas grow by 493 bytes together wherever they are mounted, so profiles.tower.inputBytes becomes 36,147 (was 35,654). tower_finding's advertised description is also reworded to name compact:true inside the 300-character budget (277 -> 297 chars, +20 bytes, measured by profileBytes/build rather than inputBytes). The tool count stays 15 and no other tower-profile schema moves."
+          },
+          {
+            "from": 36147,
+            "to": 36317,
+            "date": "2026-12-20",
+            "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
+            "note": "#274 R409 N409.3 (budget decision under ADR 0004, cwd-only workspace identity): tower_init's model-facing wording now states the session-cwd truth only: InitInput.repoRoot and InitInput.auto_git_init descriptions are rewritten to say the explicit path may only confirm the session cwd and autoGitInit initializes only that cwd (the field remains until #277 removes it). Those schema descriptions grow InitInput by 170 advertised bytes, so profiles.tower.inputBytes becomes 36,317 (was 36,147). The tower_init description is reworded to match and shortened to 268 characters (was 271; inside the 300-character budget), so host:idle becomes 2 tools / 3,009 B (was 2,842; +167 = 170 schema - 3 description), host:active becomes 15 tools / 41,296 B (was 41,129; +167), and the all-on build surface becomes 55,285 B (was 55,118; +167), build.date 2026-12-20. Worker, reviewer and survey presets do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; the state schema stays v5."
           }
         ]
       }
@@ -946,11 +953,11 @@
       },
       "host:idle": {
         "tools": 2,
-        "bytes": 2842
+        "bytes": 3009
       },
       "host:active": {
         "tools": 15,
-        "bytes": 41129
+        "bytes": 41296
       },
       "preset:worker": {
         "tools": 7,
@@ -1202,6 +1209,13 @@
         "from": 54605,
         "to": 55118,
         "note": "#368 (budget decision under ADR 0004): tower_inspect's InspectInput.compact description now documents the bounded doctor summary shape {ok,total,counts,checks} (counts per status plus non-passing rows only; compact wins over checks), and tower_finding's FindingInput advertises the optional compact and full list flags; tower_finding's advertised description also names compact:true within the 300-character budget (277 -> 297 chars, +20 bytes). Both tools are mounted on host:active and every role preset, so the advertised schema bytes grow by 493 and the description by 20 on each profile that mounts them: host:active becomes 15 tools / 41,129 B (was 40,616), preset:worker 7 / 28,444 B (was 27,931), preset:reviewer 6 / 14,461 B (was 13,948), preset:survey and preset:survey-sandbox 5 / 24,807 B each (was 24,294). host:mode-off 1 / 846 B and host:idle 2 / 2,842 B do not mount either tool and are unchanged. The all-on build surface becomes 55,118 B (was 54,605; +513), build.date 2026-12-20. No tool, config-key, section or component count moves; no new config key, state field or event is added, and the state schema stays v5. The surface growth buys read-side projections only: doctor compact omits passing rows and the finding list can stop returning bookkeeping metadata, while every default shape stays unchanged."
+      },
+      {
+        "date": "2026-12-20",
+        "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
+        "from": 55118,
+        "to": 55285,
+        "note": "#274 R409 N409.3 (budget decision under ADR 0004, cwd-only workspace identity): tower_init's model-facing wording now states the session-cwd truth only: InitInput.repoRoot and InitInput.auto_git_init descriptions are rewritten to say the explicit path may only confirm the session cwd and autoGitInit initializes only that cwd (the field remains until #277 removes it). Those schema descriptions grow InitInput by 170 advertised bytes, so profiles.tower.inputBytes becomes 36,317 (was 36,147). The tower_init description is reworded to match and shortened to 268 characters (was 271; inside the 300-character budget), so host:idle becomes 2 tools / 3,009 B (was 2,842; +167 = 170 schema - 3 description), host:active becomes 15 tools / 41,296 B (was 41,129; +167), and the all-on build surface becomes 55,285 B (was 55,118; +167), build.date 2026-12-20. Worker, reviewer and survey presets do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; the state schema stays v5."
       }
     ]
   }

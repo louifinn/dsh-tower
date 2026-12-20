@@ -14,6 +14,7 @@
 //   - a repository with no archive directory stays fully usable.
 //
 // Run with: node --test tests/archive.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -103,6 +104,7 @@ function makeCtx(options = {}) {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

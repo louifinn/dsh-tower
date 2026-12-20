@@ -1,6 +1,7 @@
 // #75: domain events describe what changed (not which tool ran), are emitted
 // only after the state write, and keep the tool-shaped `tower/<tool>` alias for
 // one minor release. Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -293,6 +294,7 @@ test('the tool layer emits the domain event and keeps tower/<tool> as a deprecat
   const { root, repo } = makeRepo('dsh-tower-event-tools-')
   const { ctx, tools, events, dispose } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const exec = { agent: { id: 'agent-event-tools' } }
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, exec)

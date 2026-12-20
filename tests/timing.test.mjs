@@ -3,6 +3,7 @@
 // refused call is timed without changing its code or message, that the guard
 // and the directly registered tower_mode share the wrapper, and that nothing is
 // persisted. Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -122,7 +123,7 @@ function makePluginCtx() {
   return { ctx, tools, guards, commands }
 }
 
-function makeAgent(id, cwd = null) {
+function makeAgent(id, cwd = os.tmpdir()) {
   return { id, ...(cwd ? { session: { header: { cwd } } } : {}), steer() {} }
 }
 
@@ -154,6 +155,7 @@ test('enabled: a define() result carries exactly one envelope and no field chang
   try {
     const { ctx, tools } = makeToolCtx()
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
     configureTiming({ diagnostics: { timing: true } })
     const initTool = tools.get('tower_init')
     const initial = await initTool.execute({ repoRoot: repo }, towerExec)
@@ -190,6 +192,7 @@ test('disabled is the default: a real call has no timing key at all', async () =
   try {
     const { ctx, tools } = makeToolCtx()
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
     const tool = tools.get('tower_init')
     const value = await tool.execute({ repoRoot: repo }, towerExec)
     assert.equal(Object.hasOwn(value, 'timing'), false, 'diagnostics.timing defaults to off')
@@ -203,6 +206,7 @@ test('disabled is the default: a real call has no timing key at all', async () =
 test('a refused define() call is timed and keeps its code and message', async () => {
   const { ctx, tools } = makeToolCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const tool = tools.get('tower_mission')
 
   configureTiming({ diagnostics: { timing: false } })
@@ -220,6 +224,7 @@ test('a refused define() call is timed and keeps its code and message', async ()
 test('tower_mode is timed through its direct registration', async () => {
   const { ctx, tools } = makePluginCtx()
   apply(ctx, { diagnostics: { timing: true } })
+  withRepoRootCwd(tools)
   const tool = tools.get('tower_mode')
   assert.equal(tool.output.schema.properties.timing, timingEnvelopeSchema, 'the inline schema declares the same envelope')
   const agent = makeAgent('agent-timing')
@@ -294,6 +299,7 @@ test('a timed call persists nothing: state bytes and activity lines stay equal',
   try {
     const { ctx, tools } = makeToolCtx()
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
     configureTiming({ diagnostics: { timing: true } })
     await tools.get('tower_init').execute({ repoRoot: repo }, towerExec)
 

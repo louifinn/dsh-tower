@@ -148,6 +148,9 @@ const RosterEntrySchema = Type.Object(
   {
     name: Type.String(),
     agentId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // #274: optional parent common-dir identity for spawned children (state v5,
+    // additive; legacy rows without it stay valid).
+    expectedCommonDir: Type.Optional(Type.String()),
   },
   optional,
 )

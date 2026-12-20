@@ -2,6 +2,7 @@
 // service through runExclusive + reconcileProfile, and must degrade cleanly
 // when the profile has no HMR service.
 // Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -96,6 +97,7 @@ test('HMR wiring: tower_reload and /tower reload reconcile the profile', async (
   const { ctx, tools, commands } = makeCtx(hmr)
   apply(ctx, {})
   hmrComponent.apply(ctx)
+  withRepoRootCwd(tools)
   try {
     assert.ok(tools.has('tower_reload'), 'tower_reload is registered when HMR is available')
     const result = await tools.get('tower_reload').execute({}, { agent: { id: 'agent-hmr' } })
@@ -137,6 +139,7 @@ test('HMR wiring: a repoRoot-less tower_reload needs no repository, but a suppli
   const { ctx, tools } = makeCtx(hmr)
   apply(ctx, {})
   hmrComponent.apply(ctx)
+  withRepoRootCwd(tools)
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, { agent: { id: 'agent-owner' } })
 
@@ -168,6 +171,7 @@ test('HMR wiring: a repoRoot-less tower_reload needs no repository, but a suppli
 test('HMR wiring: without HMR the tool reports reload-unavailable and /tower reload explains why', async () => {
   const { ctx, tools, commands } = makeCtx(undefined)
   apply(ctx, {})
+  withRepoRootCwd(tools)
   hmrComponent.apply(ctx)
   assert.ok(tools.has('tower_reload'), 'tower_reload is still registered so the failure is actionable')
   await assert.rejects(
@@ -186,6 +190,7 @@ test('HMR wiring: without HMR the tool reports reload-unavailable and /tower rel
 test('HMR wiring: the tower-hmr row off removes the tool and explains the component', async () => {
   const { ctx, tools, commands } = makeCtx(undefined)
   apply(ctx, {})
+  withRepoRootCwd(tools)
   // The row is off by default: the capability entry point never ran.
   assert.equal(tools.has('tower_reload'), false)
   const reply = await commands.get('tower').handler({
@@ -206,10 +211,16 @@ test('HMR wiring: /tower reload does not disturb on/off parsing', async () => {
       return { warnings: [], pending: [] }
     },
   }
-  const { ctx, commands } = makeCtx(hmr)
-  apply(ctx, {})
-  const on = await commands.get('tower').handler({ agent: { id: 'agent-parse' }, rawInput: 'on', attachments: [] })
-  assert.match(on.text, /Tower mode ON/)
-  const off = await commands.get('tower').handler({ agent: { id: 'agent-parse' }, rawInput: 'off', attachments: [] })
-  assert.match(off.text, /Tower mode OFF/)
+  const parseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-reload-cwd-'))
+  try {
+    const { ctx, commands } = makeCtx(hmr)
+    apply(ctx, {})
+    const parseAgent = { id: 'agent-parse', session: { header: { cwd: parseDir } } }
+    const on = await commands.get('tower').handler({ agent: parseAgent, rawInput: 'on', attachments: [] })
+    assert.match(on.text, /Tower mode ON/)
+    const off = await commands.get('tower').handler({ agent: parseAgent, rawInput: 'off', attachments: [] })
+    assert.match(off.text, /Tower mode OFF/)
+  } finally {
+    removeTemp(parseDir)
+  }
 })

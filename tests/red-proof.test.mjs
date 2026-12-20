@@ -4,6 +4,7 @@
 // at base is not-red and stores nothing; admissibility binds mission, base and
 // tip; tower_complete and preflight distinguish a bare claim from a verified
 // receipt.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -87,6 +88,7 @@ async function makeRedFixture({ withOther = false } = {}) {
 
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = (name, args, exec = towerExec) => {
     const tool = tools.get(name)

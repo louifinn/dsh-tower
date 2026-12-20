@@ -126,9 +126,11 @@ test('types coverage: every root entry point and host module is in the shipped r
   // host/tower-ui-service.js (the read-only towerUi projection service and its
   // Gateway SRC binding). #360 added host/dsh-go-native.js (the optional
   // read-only dshGo bridge registration and bounded feeds). #365 added host/
-  // model-health.js (the bounded inference-health probe). The live host/
-  // directory carries 56 modules at this base.
-  assert.equal(hostModules.length, 56)
+  // model-health.js (the bounded inference-health probe). #274 added
+  // host/doctor-identity.js, host/mode-identity.js, host/repo-init.js and
+  // host/repo-expectations.js (cwd-only workspace identity helpers). The live
+  // host/ directory carries 60 modules at this base.
+  assert.equal(hostModules.length, 60)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 

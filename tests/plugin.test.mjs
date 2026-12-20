@@ -5,6 +5,7 @@
 // Cordis context, so they exercise the exact code the Host loads without
 // touching the live profile or any running session. Run with:
 //   node --test "tests/*.test.mjs"
+import { wrapToolWithRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -96,7 +97,8 @@ function makeCtx(options = {}) {
     },
     tools: {
       register(definition) {
-        tools.set(definition.name, definition)
+        const wrapped = wrapToolWithRepoRootCwd(definition)
+        tools.set(wrapped.name, wrapped)
         return () => {}
       },
       guard(fn) {
@@ -124,7 +126,7 @@ function makeCtx(options = {}) {
   return { ctx, tools, guards, sections, commands, effects }
 }
 
-function makeAgent(id, cwd = null) {
+function makeAgent(id, cwd = home) {
   const steered = []
   return {
     id,

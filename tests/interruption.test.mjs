@@ -12,6 +12,7 @@
 // assertion window after `tower_test` returns covers 7 s, so a survivor has ample
 // time to leave the sentinel behind. The start marker is the vacuity guard: it
 // proves the descendant really ran inside the tree that got killed.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -91,6 +92,7 @@ test('tower_test: a timed-out discovery run kills the whole process tree (F105)'
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = (name, args, exec = towerExec) => {
     const tool = tools.get(name)

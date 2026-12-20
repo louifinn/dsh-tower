@@ -6,6 +6,7 @@
 //
 // Every case runs in a temp repo and injects the heartbeat interval / stale
 // window, so no fixture sleeps for the shipped 3 s grace period.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -353,6 +354,7 @@ function makeCtx() {
     systemPrompt: { section() {} },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { tools }
 }
 

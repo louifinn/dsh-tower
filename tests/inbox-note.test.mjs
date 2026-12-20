@@ -4,6 +4,7 @@
 // a real `tower_inbox` read, never reaches a tower caller, never rides on a
 // refusal or a non-object result, stays inside its byte budget with three unread
 // messages, and marks a broadcast. Run with: node --test tests/inbox-note.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -89,6 +90,7 @@ async function workspace() {
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeToolCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   await callTool(tools, 'tower_init', { repoRoot: repo }, towerExec)
   await callTool(
     tools,

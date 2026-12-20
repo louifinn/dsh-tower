@@ -11,6 +11,7 @@
 // after discovery with the receipt preserved, and turn-interrupt cancellation
 // (verify/test/complete) with one notice and the wake skipped when the fake
 // Host has no agents service; validation before rows.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -127,6 +128,7 @@ function makeCtx() {
 function installTools(options = {}) {
   const harness = makeCtx()
   registerTowerTools(harness.ctx, options)
+  withRepoRootCwd(harness.tools)
   return { ...harness, runtime: runtimeState.jobsRuntime }
 }
 

@@ -3,6 +3,7 @@
 // Real temporary git repositories + the real tools layer + fake subagent
 // catalog/activation/sendMessage services (no DSH runtime, no model calls).
 // Run with: node --test tests/spawn-context.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -112,6 +113,7 @@ function makeHarness(subagents) {
   // Keep the roster watchdog interval out of these fixture repos: a background
   // observation write would otherwise bump revisions during state-write assertions.
   apply(ctx, { mode: { heartbeatMs: 3_600_000 } })
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents }
 }
 

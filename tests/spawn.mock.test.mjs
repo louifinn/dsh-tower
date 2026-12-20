@@ -7,6 +7,7 @@
 // stable code catalog may grow without breaking these tests.
 //
 // Run with: node --test tests/spawn.mock.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -176,6 +177,7 @@ function makeHarness(options = {}) {
   // Keep the roster watchdog interval out of these fixture repos: a background
   // observation write would otherwise race the explicit sweeps and revision checks.
   apply(ctx, { mode: { heartbeatMs: 3_600_000 } })
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents, agentPresets, effects, sections, guards, commands }
 }
 

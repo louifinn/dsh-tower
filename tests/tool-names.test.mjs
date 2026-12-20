@@ -1,6 +1,7 @@
 // #75 folded: briefings and skills must only name tools that exist in the
 // registry. A rename would otherwise silently instruct workers to call a ghost.
 // Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -44,6 +45,7 @@ function registeredToolNames() {
   }
   try {
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
     const names = new Set(tools.keys())
     // tower_mode is registered by the Host entry itself, outside
     // the aggregator; they are part of the same registry surface.

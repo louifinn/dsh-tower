@@ -9,8 +9,7 @@
 // not one of the domain's registered process-local events.
 import { classifyError, isCancellationError } from '../domain/errors.js'
 import { cancelledError, isCancelled } from './tool-deadline.js'
-import { boundRepoRoot, explicitRepoRoot } from './tool-repo.js'
-import { agentCwd } from './mode-state.js'
+import { resolveToolRepoRoot } from './tool-repo.js'
 
 /** The activity row type; intentionally outside the 26-event domain registry. */
 export const CANCELLATION_RECORD_TYPE = 'cancelled'
@@ -132,16 +131,34 @@ export function cancellationRow({ tool, args, error, startedAt, now = Date.now()
 }
 
 /**
- * Best-effort repository for a cancelled call: the one the call resolved, the
- * explicit field, the session-bound repository, or the session's working
- * directory. Returning null means no honest target is known and no row is
- * written.
- * @param {{ args?: any, exec?: any, repoRoot?: string | null }} input
+ * Best-effort repository for a cancelled call. The value must already be a
+ * repository canonically validated from the session cwd (or confirmed by a
+ * runtime-resolved root); never infer one from an explicit field, a bound lock
+ * or a raw cwd string here (#274 R409 F319-1).
+ * @param {{ repoRoot?: string | null }} input
  * @returns {string | null}
  */
-function recordRepoRoot({ args, exec, repoRoot }) {
+function recordRepoRoot({ repoRoot }) {
   if (typeof repoRoot === 'string' && repoRoot.trim().length > 0) return repoRoot.trim()
-  return explicitRepoRoot(args) ?? boundRepoRoot(exec?.agent) ?? agentCwd(exec?.agent) ?? null
+  return null
+}
+
+/**
+ * Resolve an entry-cancelled call's activity target through the same cwd-only
+ * identity gate as a live call. Invalid identity (foreign explicit repoRoot,
+ * subdirectory, non-Git cwd, broken repository, mismatched state or lock)
+ * records nothing; tower_reload's null target also records nothing.
+ * @param {{ tool: string, args?: any, exec?: any, resolveRoot?: (tool: string, args: any, exec: any) => Promise<string | null> }} input
+ * @returns {Promise<string | null>}
+ */
+async function validatedEntryRepoRoot({ tool, args, exec, resolveRoot }) {
+  try {
+    const resolve = typeof resolveRoot === 'function' ? resolveRoot : resolveToolRepoRoot
+    const root = await resolve(tool, args ?? {}, exec)
+    return typeof root === 'string' && root.trim().length > 0 ? root.trim() : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -154,7 +171,7 @@ function recordRepoRoot({ args, exec, repoRoot }) {
 export async function recordCancelledCall({ tool, args, exec, repoRoot, error, open, startedAt, now = Date.now() }) {
   const row = cancellationRow({ tool, args, error, startedAt, now })
   if (row === null) return null
-  const root = recordRepoRoot({ args, exec, repoRoot })
+  const root = recordRepoRoot({ repoRoot })
   if (root === null || typeof open !== 'function') return null
   try {
     const tower = await open(root)
@@ -171,7 +188,7 @@ export async function recordCancelledCall({ tool, args, exec, repoRoot, error, o
  * cancellation, and return the classified error for the wrapper to throw. A
  * non-cancellation error does no extra I/O and produces no row.
  * @param {any} error
- * @param {{ tool: string, args?: any, exec?: any, repoRoot?: string | null, open: (root: string) => Promise<any>, startedAt?: number, now?: number }} facts
+ * @param {{ tool: string, args?: any, exec?: any, repoRoot?: string | null, resolveRoot?: (tool: string, args: any, exec: any) => Promise<string | null>, open: (root: string) => Promise<any>, startedAt?: number, now?: number }} facts
  * @returns {Promise<any>}
  */
 export async function classifyAndRecordCancellation(error, facts) {
@@ -185,15 +202,18 @@ export async function classifyAndRecordCancellation(error, facts) {
 /**
  * The entry-phase guard: a call whose turn is already aborted still leaves one
  * honest row naming phase 'entry' before the wrapper refuses it. It runs before
- * argument validation or any lock; the repository is only read to locate the
- * activity log, never state.
- * @param {{ tool: string, args?: any, exec?: any, repoRoot?: string | null, open: (root: string) => Promise<any>, now?: number }} facts
+ * argument validation or any lock; the repository target is validated from the
+ * session cwd only, never from an explicit field, bound lock or raw cwd string.
+ * @param {{ tool: string, args?: any, exec?: any, resolveRoot?: (tool: string, args: any, exec: any) => Promise<string | null>, open: (root: string) => Promise<any>, now?: number }} facts
  * @returns {Promise<void>}
  */
-export async function guardEntryCancellation({ tool, args, exec, repoRoot, open, now = Date.now() }) {
+export async function guardEntryCancellation({ tool, args, exec, resolveRoot, open, now = Date.now() }) {
   if (!isCancelled(exec?.signal)) return
   const error = cancelledError({ tool, phase: 'entry', startedAt: now })
-  await recordCancelledCall({ tool, args, exec, repoRoot, error, open, startedAt: now, now: Date.now() })
+  const root = await validatedEntryRepoRoot({ tool, args, exec, resolveRoot })
+  if (root !== null) {
+    await recordCancelledCall({ tool, args, exec, repoRoot: root, error, open, startedAt: now, now: Date.now() })
+  }
   throw error
 }
 

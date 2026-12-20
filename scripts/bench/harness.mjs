@@ -127,7 +127,20 @@ export async function callRegisteredTool(tools, name, args, exec = TOWER_EXEC) {
   if (!tool || typeof tool.execute !== 'function') {
     throw new Error(`bench harness: ${name} is not registered`)
   }
-  return await tool.execute(args, exec)
+  // #274: fixtures pass the fixture repository as repoRoot; mirror a real
+  // caller by giving the benchmark session that cwd when it has none.
+  let effective = exec
+  const cwd = exec?.agent?.session?.header?.cwd ?? exec?.agent?.cwd
+  if (exec?.agent && !cwd && typeof args?.repoRoot === 'string' && args.repoRoot.trim().length > 0) {
+    effective = {
+      ...exec,
+      agent: {
+        ...exec.agent,
+        session: { ...(exec.agent.session ?? {}), header: { ...(exec.agent.session?.header ?? {}), cwd: args.repoRoot } },
+      },
+    }
+  }
+  return await tool.execute(args, effective)
 }
 
 /**

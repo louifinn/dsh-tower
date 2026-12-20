@@ -1,5 +1,6 @@
 // Regression tests for bugs found during the 2.0 review round.
 // Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -92,6 +93,7 @@ test('regression: a worker-limit rejection happens before any activation or work
   writeRepoConfig(repo, { spawn: { maxLiveWorkers: 1 } })
   const { ctx, tools, activations } = makeCtx({ pending: true })
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', {
@@ -126,6 +128,7 @@ test('regression: repo config send.interruptDefault and init.snapshotDirty are h
   const { root, repo } = makeRepo()
   const { ctx, tools, interrupts } = makeCtx({ descendants: [{ id: 'child-1', activity: 'running' }] })
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     // Dirty a tracked file before init so snapshotDirty has something to capture.
     fs.appendFileSync(path.join(repo, 'README.md'), 'wip\n')
@@ -177,6 +180,7 @@ test('regression: a duplicate live worker is rejected before any activation', as
   const { root, repo } = makeRepo()
   const { ctx, tools, activations } = makeCtx({ pending: true })
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', {
@@ -199,6 +203,7 @@ test('regression: rework rounds can spawn again with unique default names and ta
   const { root, repo } = makeRepo()
   const { ctx, tools, activations } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', {
@@ -230,6 +235,7 @@ test('regression: gates.requireChecks blocks a completion without evidence', asy
   writeRepoConfig(repo, { gates: { requireChecks: true } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', {
@@ -276,6 +282,7 @@ test('regression: the tower-board row suppresses MISSIONS.md; the removed docs.b
   const offRepo = makeRepo()
   const offCtx = makeCtx()
   registerTowerTools(offCtx.ctx)
+  withRepoRootCwd(offCtx.tools)
   try {
     await call(offCtx.tools, 'tower_init', { repoRoot: offRepo.repo })
     await call(offCtx.tools, 'tower_plan', {
@@ -292,6 +299,7 @@ test('regression: the tower-board row suppresses MISSIONS.md; the removed docs.b
     registerComponent('tower-board')
     const onCtx = makeCtx()
     registerTowerTools(onCtx.ctx)
+    withRepoRootCwd(onCtx.tools)
     try {
       await call(onCtx.tools, 'tower_init', { repoRoot: onRepo.repo })
       await call(onCtx.tools, 'tower_plan', {
@@ -324,6 +332,7 @@ test('regression: user-paused resume can require authorization', async () => {
   writeRepoConfig(repo, { mode: { requireResumeAuthorization: true } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', {
@@ -408,6 +417,7 @@ test('regression: tower_plan dry_run previews per-mission ids and keys without w
   const { root, repo } = makePlanRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const tower = await Tower.open(repo)
@@ -444,6 +454,7 @@ test('regression: tower_plan resolves plan-local keys to the ids it assigns', as
   const { root, repo } = makePlanRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', {
@@ -466,6 +477,7 @@ test('regression: tower_plan reports every invalid entry instead of stopping at 
   const { root, repo } = makePlanRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const tower = await Tower.open(repo)
@@ -499,6 +511,7 @@ test('regression: tower_plan dry_run reports all problems and never throws', asy
   const { root, repo } = makePlanRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const preview = await call(tools, 'tower_plan', {
@@ -541,6 +554,7 @@ test('regression: spawn.nodeModules link creates and records a worktree junction
   writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
   const { ctx, tools, activations } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Linked worktree', scope: ['README.md'] }] })
@@ -573,6 +587,7 @@ test('regression: spawn.nodeModules defaults to none and creates no link', async
   seedNodeModules(repo)
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Plain worktree', scope: ['README.md'] }] })
@@ -597,6 +612,7 @@ test('regression: spawn.nodeModules link refuses a baseline with no installed de
   writeRepoConfig(repo, { spawn: { nodeModules: 'link' } })
   const { ctx, tools, activations } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'No dependencies', scope: ['README.md'] }] })
@@ -628,6 +644,7 @@ test('regression: tower_plan key dependencies detect cycles before creating miss
   const { root, repo } = makePlanRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const tower = await Tower.open(repo)

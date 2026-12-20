@@ -12,6 +12,7 @@
 // actions skip that pre-handler reconcile and clear their own lock record, with
 // pure-read/read-mode/denied/cache regressions; old disposed runner cannot
 // overwrite a new instance's row; output union/description budget.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -95,6 +96,7 @@ function makeCtx() {
 function installTools(options = {}) {
   const harness = makeCtx()
   registerTowerTools(harness.ctx, options)
+  withRepoRootCwd(harness.tools)
   return { ...harness, runtime: runtimeState.jobsRuntime }
 }
 

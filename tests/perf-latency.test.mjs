@@ -15,6 +15,7 @@
 // returning, so a future regression makes the counter (and this file) fail
 // instead of quietly costing time.
 // Run with: node --test tests/perf-latency.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -129,6 +130,7 @@ function makeCtx(deps) {
     },
   }
   registerTowerTools(ctx, { deps })
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

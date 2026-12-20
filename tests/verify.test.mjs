@@ -2,6 +2,7 @@
 // worker's prose. These tests pin the whitelist boundary (there is no shell and
 // no arbitrary command), the path rule, the timeout contract, and the recorded
 // runIds that tower_complete/tower_review checks cite.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -100,6 +101,7 @@ async function makeVerificationFixture() {
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = (name, args, exec = towerExec) => {
     const tool = tools.get(name)

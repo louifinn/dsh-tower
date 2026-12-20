@@ -1,6 +1,7 @@
 // #163 Phase 1: one repository resolution for every tool call
 // (session binding -> working directory -> explicit field), and the tool
 // profile registry that the worker/reviewer presets and the surface gate share.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -91,46 +92,64 @@ test('tool profiles: the registry and the authorization matrix agree', () => {
   }
 })
 
-test('tool repo resolution: session binding wins over the working directory and the explicit field', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-bound-'))
-  const bound = path.join(root, 'bound')
-  fs.mkdirSync(bound)
-  modeState.set('agent-bound', { on: true, lock: { token: 't', commonDir: path.join(bound, '.git') } })
+test('tool repo resolution: a workspace binding only confirms the cwd repository, never selects another', async () => {
+  const { root, repo } = makeRepo()
+  const other = makeRepo('dsh-tower-bound-other-')
   try {
-    const exec = { agent: { id: 'agent-bound', session: { header: { cwd: root } } } }
-    assert.equal(await resolveToolRepoRoot('tower_inspect', { repoRoot: root }, exec), bound)
+    const exec = { agent: { id: 'agent-bound', session: { header: { cwd: repo } } } }
+    modeState.set('agent-bound', { on: true, lock: { token: 't', commonDir: path.join(repo, '.git') } })
+    assert.equal(fs.realpathSync.native(await resolveToolRepoRoot('tower_inspect', {}, exec)), fs.realpathSync.native(repo))
+    modeState.set('agent-bound', { on: true, lock: { token: 't', commonDir: path.join(other.repo, '.git') } })
+    await assert.rejects(
+      () => resolveToolRepoRoot('tower_inspect', {}, exec),
+      (error) => error.code === 'repo-invalid' && /workspace lock|commonDir/i.test(error.message),
+    )
   } finally {
     modeState.delete('agent-bound')
     removeTemp(root)
+    removeTemp(other.root)
   }
 })
 
-test('tool repo resolution: the working directory resolves through git and maps a linked worktree to the main checkout', async () => {
+test('tool repo resolution: subdirectories and linked worktrees are refused for a main session', async () => {
   const { root, repo } = makeRepo()
   try {
-    const exec = { agent: { id: 'agent-cwd', session: { header: { cwd: path.join(repo, 'subdir') } } } }
-    fs.mkdirSync(path.join(repo, 'subdir'), { recursive: true })
-    assert.equal(await resolveToolRepoRoot('tower_inspect', {}, exec), repo)
-
+    const subdir = path.join(repo, 'subdir')
+    fs.mkdirSync(subdir, { recursive: true })
+    await assert.rejects(
+      () => resolveToolRepoRoot('tower_inspect', {}, { agent: { id: 'agent-cwd', session: { header: { cwd: subdir } } } }),
+      (error) => error.code === 'repo-invalid' && /subdirectory|repository root/i.test(error.message),
+    )
     const worktree = path.join(root, 'wt')
     git(repo, ['worktree', 'add', '-b', 'agent/repo-resolve', worktree])
-    const worker = { agent: { id: 'agent-wt', session: { header: { cwd: worktree } } } }
-    assert.equal(await resolveToolRepoRoot('tower_mission', {}, worker), repo)
-  } finally {
-    removeTemp(root)
-  }
-})
-
-test('tool repo resolution: the explicit field is accepted when no session is available', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-explicit-'))
-  try {
-    assert.equal(await resolveToolRepoRoot('tower_inspect', { repoRoot: root }, { agent: { id: 'agent-x' } }), root)
     await assert.rejects(
-      () => resolveToolRepoRoot('tower_inspect', {}, { agent: { id: 'agent-x' } }),
-      (error) => error.code === 'repo-invalid',
+      () => resolveToolRepoRoot('tower_mission', {}, { agent: { id: 'agent-wt', session: { header: { cwd: worktree } } } }),
+      (error) => error.code === 'repo-invalid' && /linked worktree|main checkout/i.test(error.message),
     )
   } finally {
     removeTemp(root)
+  }
+})
+
+test('tool repo resolution: explicit repoRoot cannot replace a missing or different session cwd', async () => {
+  const { root, repo } = makeRepo()
+  const other = makeRepo('dsh-tower-explicit-other-')
+  try {
+    await assert.rejects(
+      () => resolveToolRepoRoot('tower_inspect', { repoRoot: repo }, { agent: { id: 'agent-x' } }),
+      (error) => error.code === 'repo-invalid' && /no session working directory|session cwd|working directory/i.test(error.message),
+    )
+    await assert.rejects(
+      () => resolveToolRepoRoot('tower_inspect', { repoRoot: other.repo }, { agent: { id: 'agent-x', session: { header: { cwd: repo } } } }),
+      (error) => error.code === 'repo-invalid' && /repoRoot|repository root/i.test(error.message),
+    )
+    assert.equal(
+      fs.realpathSync.native(await resolveToolRepoRoot('tower_inspect', { repoRoot: repo }, { agent: { id: 'agent-x', session: { header: { cwd: repo } } } })),
+      fs.realpathSync.native(repo),
+    )
+  } finally {
+    removeTemp(root)
+    removeTemp(other.root)
   }
 })
 
@@ -138,6 +157,7 @@ test('tool repo resolution: a call without repoRoot uses the session working dir
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const exec = { agent: { id: 'agent-e2e', session: { header: { cwd: repo } } } }
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, exec)

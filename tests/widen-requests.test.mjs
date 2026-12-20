@@ -1,6 +1,7 @@
 // #251: widen requests, atomic resolveWiden, additive scope, reviewer request
 // and the bounded worker inbox wait. Drives the real registered tools against a
 // temporary git repository (no DSH runtime and no model calls).
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -80,6 +81,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

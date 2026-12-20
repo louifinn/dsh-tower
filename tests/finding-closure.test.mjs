@@ -1,5 +1,6 @@
 // #343: a fixing mission declares the findings it resolves; tower_merge closes
 // them in the same state write as the merged record, with provenance and audit links.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -124,6 +125,7 @@ test('#343 F188 shape: tower_merge closes the declared finding in the same state
   const { root, repo } = seed('dsh-tower-finding-closure-')
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const missionId = await planOne(tools, repo);
     const finding = await fileFinding(tools, repo);
@@ -226,6 +228,7 @@ test('#343 unknown ids are refused before any write; already-closed ids are repo
   const { root, repo } = seed('dsh-tower-finding-resolves-')
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const missionId = await planOne(tools, repo);
     const first = await fileFinding(tools, repo);
@@ -281,6 +284,7 @@ test('#343 a declared-by-never-merged mission stays open across other writes', a
   const { root, repo } = seed('dsh-tower-finding-unmerged-')
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const missionId = await planOne(tools, repo);
     const finding = await fileFinding(tools, repo);
@@ -312,6 +316,7 @@ test('#343 a failed merge leaves declared findings open and writes no closure', 
   const { root, repo } = seed('dsh-tower-finding-failed-merge-')
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const missionId = await planOne(tools, repo);
     const finding = await fileFinding(tools, repo);
@@ -406,6 +411,7 @@ test('#343 explicit fix links: provenance on report, validated linkage, backfill
   const { root, repo } = seed('dsh-tower-finding-links-')
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const missionId = await planOne(tools, repo);
     const tower = await Tower.open(repo);
@@ -467,6 +473,7 @@ test('#343 legacy findings without the new fields load, list, and can be linked 
   const { root, repo } = seed('dsh-tower-finding-legacy-')
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const missionId = await planOne(tools, repo);
     const tower = await Tower.open(repo);
@@ -505,6 +512,7 @@ test('#343 doctor advisory: stale high-severity findings and merged-mission clai
   const { root, repo } = seed('dsh-tower-finding-doctor-')
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const missionId = await planOne(tools, repo);
     const tower = await Tower.open(repo);

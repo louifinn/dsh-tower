@@ -20,6 +20,8 @@ import { gitVersion, inspectDoctorWorktrees } from './doctor-worktrees.js'
 import { budgetDegradeFields, budgetDegradeRow, createInspectBudget } from './inspect-budget.js'
 import { profileConfig } from './config.js'
 import { readOwnership } from './ownership.js'
+import { workspaceIdentityCheck } from './doctor-identity.js'
+import { agentKey, modeState } from './mode-state.js'
 import { componentReport, componentSummary } from './capability-registry.js'
 import { COMPONENT_ENABLE_HINTS, LEGACY_TOOL_REPLACEMENTS, isSubsystemRow } from './tool-profiles.js'
 import {
@@ -267,6 +269,11 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
   } catch (error) {
     checks.push(check('state', 'fail', String(error?.message ?? error), 'initialize the repository or restore the state file'))
   }
+  const sessionKey = agentKey(agent)
+  const lockCommonDir = (sessionKey ? modeState.get(sessionKey)?.lock?.commonDir : null)
+    ?? (sessionKey ? ownershipFacts?.modes?.[sessionKey]?.lock?.commonDir : null)
+    ?? null
+  checks.push(await workspaceIdentityCheck({ tower, state, agent, lockCommonDir }))
   const schemaReport = stateSchemaReport(schemaInfo)
   checks.push(schemaReport.check)
   // #249: a deleted base branch is not a dead repository while the recorded anchor still resolves; warn with the runnable recreate route, never fail.

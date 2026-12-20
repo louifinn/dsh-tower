@@ -4,6 +4,10 @@
 
 ## 未发布（Unreleased）
 
+### 破坏性变更
+
+- **3.0.0 基线：Tower 仅以会话 cwd 作为仓库身份（#274，ADR 0028）**：主会话只有在 cwd 规范化后正好是拥有 `<git-common-dir>/dsh-tower/state.json` 的 Tower 仓库根目录（主 checkout）时才能使用仓库级工具；子目录、作为主会话的 linked worktree、外来仓库、损坏的 `.git`、以及和 cwd 不一致的 Tower 状态或 workspace 锁绑定都会以 `repo-invalid` 拒绝，并列出当前与所需的规范化路径，拒绝调用不写入任何状态或活动日志。显式 `repoRoot` 与 workspace 锁绑定只能确认 cwd 所在仓库，不能再选择另一个仓库（`repoRoot` 本身保留到 #277 移除）。`tower_init` 只初始化会话 cwd，显式 `repoRoot` 仅在与 cwd 规范化相同时接受（否则 `invalid-argument` 并列出两个路径）；非 Git cwd 仍可走现有的 `auto_git_init`/`init.autoGitInit` 路径，但严格限于该 cwd（#275 将以人工授权替换其授权方式），损坏的 `.git` 一律拒绝且绝不执行 `git init`，已有 Git 仓库但当前 HEAD 尚无提交（unborn/orphan HEAD）时要求先自行创建初始提交，不弹提示也不自动提交。`tower_mode` 从非 Git cwd 进入仍被允许，并在结果中附带 `notice` 提示在该目录运行 `tower_init`；仓库级工具在非 Git cwd 保持暴露并返回点名 `tower_init` 的 `repo-invalid`；`tower_reload` 保留无仓库逃生通道。被 spawn 的 worker/reviewer 仍可在 mission worktree 中运行，但其 cwd 必须解析到父仓库的同一 Git common dir：roster 行新增可选增量字段 `expectedCommonDir`（状态 schema 仍为 v5，旧行继续有效），子代理在工具执行前校验，跨仓库子代理以 `repo-invalid` 拒绝。Doctor 新增只读的 `workspace-identity` 检查行，核对会话 cwd、状态 `repoRoot`/`commonDir` 与生效中的 workspace 锁绑定，以 pass/warn/fail 和可执行补救报告。迁移方式：在主 checkout 根目录启动新会话并移除指向其他路径的 `repoRoot`；详见 [迁移说明](docs/guide/install-upgrade-migration.md) 与 [ADR 0028](docs/adr/0028-cwd-only-workspace-identity.md)。不改变工具数量、配置键、状态 schema 版本或包版本。
+
 ## 2.16.0（2026-12-20）
 
 ### 新增

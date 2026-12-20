@@ -2,6 +2,7 @@
 // killed at the Host's 120 s call limit with nothing returned. These tests pin
 // the partial shape, the phase that spent the budget, the plan:false escape
 // hatch and the declared timeout that sits between the two limits.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -434,6 +435,7 @@ test('#301: the public tower_inspect input accepts plan:false and the view honou
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Budgeted', scope: ['src/**'] }] })

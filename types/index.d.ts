@@ -1017,6 +1017,12 @@ export interface RosterEntry {
   agentId?: string | null
   missionId?: string | null
   parentSessionId?: string | null
+  /**
+   * #274: canonical Git common dir the parent repository expected this spawned
+   * worker/reviewer to resolve to. Additive optional state-v5 row field; legacy
+   * rows without it remain valid and are checked against state.commonDir.
+   */
+  expectedCommonDir?: string
   spawnTip?: string | null
   /** The commit a reviewer's verdict is stamped with (#149 W3). */
   reviewCommit?: string | null
