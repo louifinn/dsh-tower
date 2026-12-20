@@ -5,17 +5,18 @@ import { INIT_OP, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
 import { InitInput } from '../domain/contracts/tool-inputs/index.js'
 import { runAdoptView } from './views/adopt.js'
 import { clearIdentityNoticeAfterInit } from '../host/mode-state.js'
+import { finalizeInitAuthorization, prepareAuthorizedInit } from '../host/git-init-authorization.js'
 
 /**
  * @param {any} ctx
  * @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, requireTowerActor: any, workspaceHook: any, ensureRepository: any, resolveRepo: any, runtimeConfig: any }} deps
  */
 export function registerInitTool(ctx, deps) {
-  const { define, actorFor, requireTowerActor, workspaceHook, ensureRepository, resolveRepo, runtimeConfig } = deps
+  const { define, actorFor, requireTowerActor, workspaceHook, runtimeConfig } = deps
   define(ctx, {
     name: 'tower_init',
     description:
-      'Initialize Tower state under <git-common-dir>/dsh-tower for the session cwd (op: init, default), or reconcile the roster with the durable subagent catalog (op: adopt). Tower-only; an explicit repoRoot may only confirm the session cwd. Details: docs/reference/tools.md.',
+      'Initialize Tower state under <git-common-dir>/dsh-tower for the session cwd (op: init, default), or reconcile the roster with the durable subagent catalog (op: adopt). Tower-only; repoRoot may only confirm the session cwd; git init needs human approval. Details: docs/reference/tools.md.',
     parameters: InitInput,
     aliases: {
       auto_git_init: ['autoGitInit'],
@@ -33,15 +34,11 @@ export function registerInitTool(ctx, deps) {
         return runAdoptView(ctx, args, exec, { openTower: deps.openTower, actorFor, requireTowerActor })
       }
       const profileInit = runtimeConfig().init ?? {}
-      let repo = null
-      try {
-        repo = await resolveRepo(args.repoRoot)
-      } catch (error) {
-        const autoGitInit =
-          args.auto_git_init === true || (args.auto_git_init === undefined && profileInit.autoGitInit === true)
-        repo = await ensureRepository(args.repoRoot, autoGitInit)
-      }
-      const tower = await deps.openTower(repo.root)
+      // #275: the only path that can run git init. It refuses a broken .git,
+      // unborn HEAD, subdirectory, linked worktree or foreign state first, then
+      // asks the human through userQuestions before any lock or state write.
+      const prepared = await prepareAuthorizedInit(ctx, exec, { args, profileInit, cwd: args.repoRoot })
+      const tower = await deps.openTower(prepared.repoRoot)
       const initConfig = tower.config.init ?? {}
       const snapshotDirty =
         args.snapshot_dirty === true || (args.snapshot_dirty === undefined && initConfig.snapshotDirty === true)
@@ -67,8 +64,17 @@ export function registerInitTool(ctx, deps) {
         }
       }
       const base = args.base ?? workspaceHook?.basePreference?.(exec) ?? undefined
-      const result = await tower.init({ base, snapshotDirty, reanchor: args.reanchor, towerAgentId: agentId })
-      await clearIdentityNoticeAfterInit(exec.agent, repo.root)
+      const result = await tower.init({
+        base,
+        snapshotDirty,
+        reanchor: args.reanchor,
+        towerAgentId: agentId,
+        ...(prepared.authorization ? { authorization: prepared.authorization } : {}),
+      })
+      // Only a successful tower_init folds the pending marker into state and
+      // removes it; a failure keeps the repository and marker for the retry.
+      await finalizeInitAuthorization(prepared)
+      await clearIdentityNoticeAfterInit(exec.agent, prepared.repoRoot)
       return result
     },
   })

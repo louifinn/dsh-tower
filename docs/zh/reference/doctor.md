@@ -113,7 +113,9 @@ takeover 会 fail closed，而不会把不可读的模式存储误判为属主�
 伪造通过；当 cwd 缺失、是子目录、linked worktree、非 Git 或损坏的仓库，或者 `state.repoRoot`、
 `state.commonDir`、锁的 `commonDir` 不一致时为 `fail`，并列出当前与所需路径以及可执行的补救动作。
 补救动作会指出所需的会话 cwd（锁绑定过期时还会给出 `/tower off`）。doctor 绝不改写状态、锁或 Git，
-也不会检查缺失的旧版授权记录（该契约属于 #275）。
+并且有意不检查缺失的授权记录：在 #275 之前创建的旧仓库绝不会被提示。经人类授权的 `git init` 记录是
+可选顶层 `state.authorization`（schema v5），通过现有的 `tower/init` 结果/事件与一条 init 活动行审计
+（[ADR 0029](../../adr/0029-human-authorized-auto-git-init.md)）。
 
 `gitLock`（以及 `git-lock` 检查）报告仓库级 git 互斥锁：被 merge/rebase/init/teardown/provision 持有时为
 `{held, pid, phase, heldMs}`，空闲时为 `{held: false}`。merge 可以合法持有到配置的 merge 超时（默认 15 分钟），

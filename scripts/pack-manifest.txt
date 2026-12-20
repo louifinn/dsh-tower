@@ -13,6 +13,7 @@ adapters/call-context.js
 adapters/caseSensitivity.js
 adapters/commitLock.js
 adapters/default.js
+adapters/git-init.js
 adapters/git.js
 adapters/leases.js
 adapters/legacy.js
@@ -115,6 +116,7 @@ docs/adr/0025-automatic-events-replace-wait-surfaces.md
 docs/adr/0026-tower-script-facade.md
 docs/adr/0027-model-pool-and-routing.md
 docs/adr/0028-cwd-only-workspace-identity.md
+docs/adr/0029-human-authorized-auto-git-init.md
 docs/adr/README.md
 docs/agents/domain.md
 docs/agents/issue-tracker.md
@@ -168,6 +170,7 @@ docs/zh/reference/events.md
 docs/zh/reference/operations.md
 docs/zh/reference/testing.md
 docs/zh/reference/tools.md
+domain/authorization.js
 domain/batch.js
 domain/collab/batch.js
 domain/collab/messages.js
@@ -270,6 +273,7 @@ host/doctor-worktrees.js
 host/doctor.js
 host/dsh-go-native.js
 host/exposure.js
+host/git-init-authorization.js
 host/hmr.js
 host/inspect-budget.js
 host/job-runtime.js

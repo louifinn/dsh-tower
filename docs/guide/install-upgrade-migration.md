@@ -90,8 +90,8 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
   **How to move:** stop the old session and start a new one whose cwd is the main checkout root
   (not a mission worktree or a subdirectory); remove any `repoRoot` argument that points at a
   different path. If the directory is not yet a Git repository, Tower mode may still be entered with
-  a notice to run `tower_init` there; the existing `auto_git_init` / `init.autoGitInit` path is now
-  scoped to that exact cwd and creates the repository plus an empty initial commit there. A broken
+  a notice to run `tower_init` there; initialization of that exact cwd now additionally requires an
+  explicit human approval through `userQuestions` (#275, next note). A broken
   `.git` is refused and never initialized over; an existing Git root with an unborn HEAD must make
   its own initial commit first (no prompt or automatic commit). Spawned workers/reviewers remain
   allowed in mission worktrees because they must resolve to the same Git common dir recorded on
@@ -101,6 +101,31 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
   hatch. Doctor gains the read-only `workspace-identity` row (pass/warn/fail with remedies) covering
   session cwd, state `repoRoot`/`commonDir` and an active workspace-lock binding. See
   [ADR 0028](../adr/0028-cwd-only-workspace-identity.md).
+- **3.0.0 (unreleased) — breaking: `autoGitInit` requires explicit human approval (#275, ADR 0029)**:
+  `tower_init` can initialize only the canonical session cwd, and only after the Host collects an
+  explicit `Initialize anyway` (`initialize`) answer from the human through the DSH `userQuestions`
+  service; no model argument, environment value or config bypass can replace that answer. The dialog
+  runs before any workspace/state/git lock or `git init` and names the canonical cwd, the existing
+  file count, that existing files stay untracked and never appear in mission worktrees, and the exact
+  steps (plain `git init` at that cwd respecting `init.defaultBranch`, one empty initial commit using
+  configured `user.name`/`user.email` or `dsh-tower <dsh-tower@localhost>`, then `tower_init`).
+  `init.autoGitInit` remains the master switch: disabled refuses without a prompt, `auto_git_init:false`
+  always refuses, and `auto_git_init:true` can only confirm an enabled policy. Declines, cancels or no
+  answer return `approval-declined` with zero side effects; the same turn fails fast without
+  re-dialoging and a later turn may ask again. A profile without the `userQuestions` service fails
+  closed with `approval-unavailable` and creates nothing. The approved bootstrap writes an atomic
+  mode-`0600` pending marker at `<git-common-dir>/dsh-tower/init-authorization.json`; if `tower_init`
+  fails afterwards, keep the initialized repository (no Tower state) and retry `tower_init` in a new
+  session — it completes without re-prompting, folds the record into optional `state.authorization`
+  (schema stays **v5**; old states load unchanged), and deletes the marker. Successful init records
+  the structured authorization in the existing `tower/init` result/event and one init activity entry;
+  doctor adds no check for legacy repositories. **How to move:** start sessions at the repository
+  root as above; for a new directory run `tower_init` there with `init.autoGitInit` enabled and
+  approve the dialog, or create the repository yourself with `git init` and an initial commit before
+  starting Tower. Arbitrary-path initialization and silent/automatic initialization are gone. A
+  failed `git init`/commit leaves the repository without Tower state; the marker is local recovery
+  only and is never trusted from a different cwd. See
+  [ADR 0029](../adr/0029-human-authorized-auto-git-init.md).
 - **2.15.0 → 2.16.0 — minor release, no migration required**: the state schema stays **v5**, no
   existing state field changes and no state field is added, so a legacy state document remains
   valid and loads as-is with no state edit or migration. The config surface is unchanged at **67

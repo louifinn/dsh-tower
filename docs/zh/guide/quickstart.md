@@ -27,11 +27,19 @@ tower_plan missions=[{"title":"Feature A","scope":["src/a/**"],"tasks":["impleme
 ```
 
 `tower_init` 只初始化会话 cwd。可选的 `repoRoot` 只能确认同一个规范化目录（不同路径会以
-`invalid-argument` 拒绝并列出两个路径）。现有的 `auto_git_init` / `init.autoGitInit` 路径仅限会话
-cwd，并会在那里执行 `git init` 和空的初始提交；损坏的 `.git` 绝不会被当作普通非 Git 目录，已存在
-但尚无提交的 Git 仓库会以“先创建初始提交”拒绝，不弹提示也不自动提交。后续所有仓库级工具只从
-会话 cwd 解析仓库；显式 `repoRoot` 或 workspace 锁绑定只能确认它，绝不能选择另一个仓库。
-`tower_plan` 返回 mission id（`M1`）。每个 mission 在 spawn 时获得独立分支和 worktree。
+`invalid-argument` 拒绝并列出两个路径）。非 Git cwd 只有在 `init.autoGitInit` 已启用（随包 patch
+已开启）且你明确批准 Host 的 `userQuestions` 对话框后才能初始化：对话框给出规范化 cwd 与现有
+文件数量，警告现有文件保持未跟踪且绝不会出现在 mission worktree 中，并列出确切步骤——在该 cwd
+执行 `git init`，用你配置的 Git 身份（否则回退为 `dsh-tower <dsh-tower@localhost>`）创建一次空的
+初始提交，然后执行 `tower_init`。选择 **Initialize anyway** 才会执行，选择 **Cancel** 则目录保持
+不变；`auto_git_init:false` 总是拒绝且不弹提示，`auto_git_init:true` 不能覆盖已禁用的策略。拒绝、
+取消或未回答返回 `approval-declined` 且不创建任何内容（同一回合重复调用直接失败，后续回合可再次
+询问）；没有 userQuestions 服务的 profile 会以 `approval-unavailable` 失败关闭。若获批的 `git init`
+之后 `tower_init` 失败，仓库与待决 marker 会保留；在新会话重试时无需再次询问并完成初始化，将授权
+记录在可选 `state.authorization` 中（状态 schema 仍为 v5）。损坏的 `.git` 绝不会被当作普通非 Git
+目录，已有 Git 仓库但 HEAD 处于 unborn 或 orphan 时会以“先创建初始提交”拒绝，不弹提示也不自动
+提交。后续所有仓库级工具只从会话 cwd 解析仓库；显式 `repoRoot` 或 workspace 锁绑定只能确认它，绝不能
+选择另一个仓库。`tower_plan` 返回 mission id（`M1`）。每个 mission 在 spawn 时获得独立分支和 worktree。
 Tower 工具同时接受 `missionId` 与 `id` 两种写法（见[输入别名](../reference/tools.md#输入别名)）。
 
 ## 3. 运行 worker

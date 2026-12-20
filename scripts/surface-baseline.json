@@ -2,9 +2,9 @@
   "schema": 1,
   "date": "2026-11-12",
   "build": {
-    "date": "2026-12-20",
+    "date": "2026-12-21",
     "tools": 23,
-    "bytes": 55285,
+    "bytes": 55419,
     "mountedTools": 18
   },
   "surfaces": {
@@ -305,7 +305,7 @@
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 36317,
+        "value": 36432,
         "decisions": [
           {
             "from": 17008,
@@ -548,6 +548,13 @@
             "date": "2026-12-20",
             "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
             "note": "#274 R409 N409.3 (budget decision under ADR 0004, cwd-only workspace identity): tower_init's model-facing wording now states the session-cwd truth only: InitInput.repoRoot and InitInput.auto_git_init descriptions are rewritten to say the explicit path may only confirm the session cwd and autoGitInit initializes only that cwd (the field remains until #277 removes it). Those schema descriptions grow InitInput by 170 advertised bytes, so profiles.tower.inputBytes becomes 36,317 (was 36,147). The tower_init description is reworded to match and shortened to 268 characters (was 271; inside the 300-character budget), so host:idle becomes 2 tools / 3,009 B (was 2,842; +167 = 170 schema - 3 description), host:active becomes 15 tools / 41,296 B (was 41,129; +167), and the all-on build surface becomes 55,285 B (was 55,118; +167), build.date 2026-12-20. Worker, reviewer and survey presets do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; the state schema stays v5."
+          },
+          {
+            "from": 36317,
+            "to": 36432,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0029-human-authorized-auto-git-init.md",
+            "note": "#275 (budget decision under ADR 0004, human-authorized autoGitInit): tower_init's InitInput.repoRoot, InitInput.auto_git_init and tower_init description are reworded to state the human-authorized cwd-only truth: git init runs only at the canonical session cwd after an explicit human userQuestions approval, auto_git_init:false always refuses and true can only confirm init.autoGitInit:true. The InitInput schema descriptions grow by 115 advertised bytes, so profiles.tower.inputBytes becomes 36,432 (was 36,317). The tower_init description is reworded to 287 characters (was 268; inside the 300-character budget), so host:idle becomes 2 tools / 3,143 B (was 3,009; +134 = 115 schema + 19 description), host:active becomes 15 tools / 41,430 B (was 41,296; +134), and the all-on build surface becomes 55,419 B (was 55,285; +134), build.date 2026-12-21. Worker, reviewer and survey presets do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; the state schema stays v5 with the additive optional authorization record, and the one new error code approval-declined does not grow any advertised schema."
           }
         ]
       }
@@ -945,7 +952,7 @@
     }
   },
   "profileBytes": {
-    "date": "2026-12-20",
+    "date": "2026-12-21",
     "profiles": {
       "host:mode-off": {
         "tools": 1,
@@ -953,11 +960,11 @@
       },
       "host:idle": {
         "tools": 2,
-        "bytes": 3009
+        "bytes": 3143
       },
       "host:active": {
         "tools": 15,
-        "bytes": 41296
+        "bytes": 41430
       },
       "preset:worker": {
         "tools": 7,
@@ -1216,6 +1223,13 @@
         "from": 55118,
         "to": 55285,
         "note": "#274 R409 N409.3 (budget decision under ADR 0004, cwd-only workspace identity): tower_init's model-facing wording now states the session-cwd truth only: InitInput.repoRoot and InitInput.auto_git_init descriptions are rewritten to say the explicit path may only confirm the session cwd and autoGitInit initializes only that cwd (the field remains until #277 removes it). Those schema descriptions grow InitInput by 170 advertised bytes, so profiles.tower.inputBytes becomes 36,317 (was 36,147). The tower_init description is reworded to match and shortened to 268 characters (was 271; inside the 300-character budget), so host:idle becomes 2 tools / 3,009 B (was 2,842; +167 = 170 schema - 3 description), host:active becomes 15 tools / 41,296 B (was 41,129; +167), and the all-on build surface becomes 55,285 B (was 55,118; +167), build.date 2026-12-20. Worker, reviewer and survey presets do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; the state schema stays v5."
+      },
+      {
+        "date": "2026-12-21",
+        "adr": "docs/adr/0029-human-authorized-auto-git-init.md",
+        "from": 55285,
+        "to": 55419,
+        "note": "#275 (budget decision under ADR 0004, human-authorized autoGitInit): tower_init's InitInput and description are reworded for the host-collected human authorization dialog (git init only at the canonical session cwd, autoGitInit policy master switch, approval-declined/approval-unavailable). InitInput grows by 115 schema bytes and the tower_init description grows by 19 bytes (287 chars, inside the 300-character budget), both mounted on host:idle, host:active and the all-on build. host:idle becomes 2 tools / 3,143 B (was 3,009), host:active becomes 15 tools / 41,430 B (was 41,296), and the all-on build becomes 55,419 B (was 55,285; +134). host:mode-off, worker, reviewer, survey and survey-sandbox do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; no new config key, tool or event is added; the state schema stays v5 with additive optional authorization; the one new catalog error code is approval-declined."
       }
     ]
   }

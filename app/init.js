@@ -10,6 +10,7 @@ import { validateState } from '../domain/state.js'
 import { TowerToolError } from '../domain/errors.js'
 import { shapeFor } from '../domain/shapes/index.js'
 import { landedMissionIds, recreateBaseSteps, recordBaseAnchor } from './landing.js'
+import { sameInitAuthorization } from '../domain/authorization.js'
 import {
   SNAPSHOT_REF_PREFIX,
   caseProbeActivityText,
@@ -20,6 +21,7 @@ import {
   explicitBase,
   fallbackBase,
   initActivityText,
+  initAuthorizationActivityText,
   initialState,
   invalidBaseMessage,
   ownedByOther,
@@ -77,6 +79,12 @@ async function prepareInit(tower, input) {
 
   if (await tower.deps.store.exists(tower.paths.state)) {
     const state = await tower.load()
+    // #275: a pending human authorization (from the marker) is folded into the
+    // existing state only on this successful init; an identical record is a
+    // no-op so a plain re-init keeps its revision and activity quiet.
+    const authorization = input.authorization && !sameInitAuthorization(state.authorization, input.authorization)
+      ? input.authorization
+      : null
     const owner = state.towerAgentId ? String(state.towerAgentId) : null
     const caller = input.towerAgentId ? String(input.towerAgentId) : null
     if (ownedByOther(owner, caller)) {
@@ -132,7 +140,7 @@ async function prepareInit(tower, input) {
       currentCommit: typeof state.baseCommit === 'string' ? state.baseCommit : null,
       currentTag: typeof state.baseTag === 'string' ? state.baseTag : null,
     })
-    if (!claim && !reanchor && caseInsensitive === null) {
+    if (!claim && !reanchor && caseInsensitive === null && authorization === null) {
       return { early: existingInitResult({ state, statePath: tower.paths.state, dirty }) }
     }
     return {
@@ -143,6 +151,7 @@ async function prepareInit(tower, input) {
       anchor: reanchorAnchor,
       dirty,
       caseInsensitive,
+      authorization,
     }
   }
 
@@ -154,6 +163,7 @@ async function prepareInit(tower, input) {
     snapshot: shouldSnapshot({ snapshotDirty: input.snapshotDirty, dirty }),
     dirty,
     caseInsensitive: await detectCaseMode(tower),
+    authorization: input.authorization ?? null,
   }
 }
 
@@ -222,6 +232,7 @@ async function commitInitCreate(tower, prepared, acted, input) {
     }
     const now = Date.now()
     const anchor = prepared.baseAnchor ?? { baseCommit: null, baseTag: null }
+    const authorization = prepared.authorization ?? null
     const state = initialState({
       repoRoot: tower.root,
       commonDir: tower.commonDir,
@@ -233,6 +244,7 @@ async function commitInitCreate(tower, prepared, acted, input) {
       caseInsensitive: prepared.caseInsensitive,
       baseCommit: anchor.baseCommit,
       baseTag: anchor.baseTag,
+      authorization,
       now,
     })
     validateState(state, tower.paths.state)
@@ -245,6 +257,7 @@ async function commitInitCreate(tower, prepared, acted, input) {
         snapshotCommit: acted.snapshotCommit,
         dirty: prepared.dirty,
         caseInsensitive: prepared.caseInsensitive,
+        authorization,
       }),
     })
     return createdInitResult({
@@ -258,6 +271,7 @@ async function commitInitCreate(tower, prepared, acted, input) {
       caseInsensitive: prepared.caseInsensitive,
       baseCommit: anchor.baseCommit,
       baseTag: anchor.baseTag,
+      authorization,
     })
   })
 }
@@ -352,7 +366,29 @@ async function commitInitExisting(tower, prepared, input) {
         })
       }
     }
-    return existingInitWriteResult({ state, statePath: tower.paths.state, dirty: prepared.dirty, reanchored })
+    // #275: fold a pending human authorization (recovered from the marker after
+    // a failed tower_init, or supplied on a retry) into the existing state once.
+    let foldedAuthorization = null
+    if (prepared.authorization && !sameInitAuthorization(state.authorization, prepared.authorization)) {
+      state.authorization = prepared.authorization
+      state.revision += 1
+      state.updatedAt = now
+      validateState(state, tower.paths.state)
+      await tower.writeState(state, held)
+      await tower.appendActivity({
+        at: now,
+        type: 'init',
+        text: initAuthorizationActivityText(prepared.authorization),
+      })
+      foldedAuthorization = prepared.authorization
+    }
+    return existingInitWriteResult({
+      state,
+      statePath: tower.paths.state,
+      dirty: prepared.dirty,
+      reanchored,
+      authorization: foldedAuthorization,
+    })
   })
 }
 

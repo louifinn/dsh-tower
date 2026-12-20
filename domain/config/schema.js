@@ -108,7 +108,7 @@ export const Config = Schema.object({
   init: Schema.object({
     autoGitInit: Schema.boolean()
       .default(false)
-      .description('tower_init may run git init and create an empty initial commit when the directory is not a repository.'),
+      .description('Policy master switch for tower_init at a non-Git session cwd: when true, the host asks the human through userQuestions before any git init plus one empty initial commit. A call-level auto_git_init:false only narrows it; true never overrides false.'),
     snapshotDirty: Schema.boolean()
       .default(false)
       .description('tower_init may snapshot uncommitted tracked changes into a dangling commit used as the mission baseline.'),

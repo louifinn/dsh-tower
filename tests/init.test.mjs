@@ -23,14 +23,24 @@ function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 }
 
-function makeCtx() {
+function approvingQuestions(log = []) {
+  return {
+    async ask(request) {
+      log.push(request)
+      return { answers: [{ id: request.questions[0].id, selected: ['Initialize anyway'] }] }
+    },
+  }
+}
+
+function makeCtx(options = {}) {
   const tools = new Map()
   const ctx = {
     effect(fn) {
       const dispose = fn()
       return typeof dispose === 'function' ? dispose : () => {}
     },
-    get() {
+    get(name) {
+      if (name === 'userQuestions') return options.userQuestions
       return undefined
     },
     tools: {
@@ -75,20 +85,35 @@ async function call(tools, name, args, exec = { agent: { id: 'tower-init' } }) {
   return value
 }
 
-test('autoGitInit: a plain directory becomes a repository with an empty initial commit', async () => {
+test('autoGitInit: a plain directory becomes a repository with an empty initial commit after human approval', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-init-auto-'))
   const plain = path.join(root, 'plain')
   fs.mkdirSync(plain)
-  const { tools } = makeCtx()
+  const asked = []
+  const { tools } = makeCtx({ userQuestions: approvingQuestions(asked) })
   try {
-    // Without the flag the directory is rejected with the stable repo code.
+    // With init.autoGitInit disabled the directory is rejected with the stable
+    // repo code, without any dialog.
     await assert.rejects(
       () => tools.get('tower_init').execute({ repoRoot: plain }, { agent: { id: 'tower-init' } }),
       /\[tower:repo-invalid\]/,
     )
+    assert.equal(asked.length, 0, 'a disabled capability never prompts')
 
-    const initialized = await call(tools, 'tower_init', { repoRoot: plain, autoGitInit: true })
+    // #275: the policy is the master switch; a human Initialize anyway answer
+    // authorizes `git init` + empty initial commit + tower_init at this cwd.
+    configureRuntime({ init: { autoGitInit: true } })
+    let initialized
+    try {
+      initialized = await call(tools, 'tower_init', { repoRoot: plain, autoGitInit: true })
+    } finally {
+      configureRuntime({})
+    }
     assert.equal(initialized.created, true)
+    assert.equal(asked.length, 1, 'exactly one human dialog authorized the bootstrap')
+    assert.equal(asked[0].questions[0].id, 'tower-git-init-authorization')
+    assert.equal(asked[0].questions[0].options[0].id, 'initialize')
+    assert.equal(asked[0].questions[0].options[1].id, 'cancel')
     assert.ok(fs.existsSync(path.join(plain, '.git')), 'git init must create .git')
     assert.equal(initialized.missions, 0)
     assert.equal(initialized.revision, 0)
@@ -105,13 +130,20 @@ test('autoGitInit: a plain directory becomes a repository with an empty initial 
     assert.equal(state.schemaVersion, SCHEMA_VERSION)
     assert.equal(state.base, branch)
     assert.equal(state.repoRoot, initialized.repoRoot)
+    assert.equal(state.authorization.answer, 'initialize')
+    assert.equal(state.authorization.headCommit, git(plain, ['rev-parse', 'HEAD']))
+    assert.deepEqual(initialized.authorization, state.authorization)
+    assert.equal(fs.existsSync(path.join(plain, '.git', 'dsh-tower', 'init-authorization.json')), false, 'marker removed after success')
 
-    // Re-running is idempotent and does not re-create the commit.
+    // Re-running is idempotent, does not re-create the commit and never re-asks.
     const again = await call(tools, 'tower_init', { repoRoot: plain })
     assert.equal(again.created, false)
     assert.equal(again.revision, 0)
+    assert.equal(again.authorization.headCommit, state.authorization.headCommit)
+    assert.equal(asked.length, 1, 'a normal Git root init never prompts')
     assert.equal(git(plain, ['rev-list', '--count', 'HEAD']), '1')
   } finally {
+    configureRuntime({})
     removeTemp(root)
   }
 })
@@ -223,10 +255,11 @@ test('reanchor: refused while missions are open, allowed after they are closed',
 
 test('init config policy: profile init.autoGitInit / init.snapshotDirty supply the defaults', async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-init-policy-'))
-  const { tools } = makeCtx()
+  const asked = []
+  const { tools } = makeCtx({ userQuestions: approvingQuestions(asked) })
   try {
-    // init.autoGitInit lets tower_init initialize a plain directory with no
-    // per-call argument.
+    // init.autoGitInit lets tower_init ask the human and initialize a plain
+    // directory with no per-call argument.
     const plain = path.join(base, 'plain')
     fs.mkdirSync(plain)
     configureRuntime({ init: { autoGitInit: true } })
@@ -234,6 +267,7 @@ test('init config policy: profile init.autoGitInit / init.snapshotDirty supply t
       const initialized = await call(tools, 'tower_init', { repoRoot: plain })
       assert.equal(initialized.created, true)
       assert.ok(fs.existsSync(path.join(plain, '.git')))
+      assert.equal(asked.length, 1, 'the enabled config policy still requires the human approval')
     } finally {
       configureRuntime({})
     }

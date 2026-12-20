@@ -2,7 +2,7 @@
 
 Tool failures are thrown errors, not `{ok:false}` results (gate outcomes are the exception: see
 [blockers.md](blockers.md)). Every thrown error carries a stable code as a message prefix. This
-release defines 47 tool error codes.
+release defines 48 tool error codes.
 
 Every `TowerToolError` carries `retryable` (boolean), `nextAction` (string or `null`) and `details`
 (structured context or `null`) for programmatic callers. The model-visible surface is the message:
@@ -51,7 +51,8 @@ plain `Error` without a structured code is reported as `tool-internal`.
 | `mode-persist-failed` | A Tower mode change could not be saved to the mode store; for `/tower off` the change is rolled back so the session keeps the mode the disk records. | yes | fix the mode store path/permissions or remove the stale mode-store lock, then retry the mode change | `/tower on\|off`, `tower_mode` writes, or workspace-lock persistence cannot write the mode store (corrupt bytes, unwritable path, or a held mode-store lock) |
 | `owner-live` | The current Tower owner is still active, so ownership cannot be transferred. | yes | run /tower off in the owning session, wait for its workspace lock to go stale, then retry the takeover | takeover while the previous owner still has Tower mode on and a live workspace lock |
 | `owner-busy` | Another live Tower participant or a foreign workspace lock blocks ownership transfer. | yes | stop live workers, release the foreign workspace lock, then retry the takeover | takeover while live roster agents exist or another session holds the workspace lock |
-| `approval-unavailable` | The human approval channel is unavailable for an ownership transfer or an artifact acceptance. | no | use the human /tower takeover <reason> command (or accept in a session with the user-questions service available); an artifact acceptance is never auto-recorded | `tower_mode({active:"takeover"})` or `tower_mission({accept:true})` in a profile without the userQuestions service |
+| `approval-unavailable` | The human approval channel is unavailable for an ownership transfer, an artifact acceptance or a git-init authorization. | no | use the human /tower takeover <reason> command (or accept in a session with the user-questions service available, or start the session in an existing Git repository); an artifact acceptance or git init is never auto-approved | `tower_mode({active:"takeover"})`, `tower_mission({accept:true})` or `tower_init` on a non-Git cwd with `init.autoGitInit:true` in a profile without the userQuestions service |
+| `approval-declined` | The human declined, cancelled or did not answer the git-init authorization for the session cwd; nothing was created (no .git, no Tower state, no marker). | yes | retry tower_init in a later turn if the human changes their mind, or start the session in an existing Git repository root | `tower_init` on a non-Git cwd with `init.autoGitInit:true` when the human selects Cancel/closes the dialog/gives no answer; a repeated call in the same turn fails fast without asking again |
 | `acceptance-human-only` | An artifact mission merges on a human acceptance of the committed tip; an agent cannot accept. | no | only the tower may ask the human through the approval channel; the recorded acceptance always says by:"human" | a worker calls tower_mission accept for an artifact mission |
 | `worker-limit` | The repository reached spawn.maxLiveWorkers live workers. | no | wait for a live worker to finish or raise spawn.maxLiveWorkers | spawning a fifth worker with the default limit |
 | `rate-limited` | The tower_send per-minute rate limit was reached. | yes | wait for the next per-minute window or raise send.maxPerMinute | `send.maxPerMinute` exceeded |

@@ -71,7 +71,9 @@ generated page drifts, when a key or default is missing from it, or when this pa
 default table again.
 
 The shipped `cordis.patch.yml` overrides two code defaults: `init.autoGitInit` and
-`mode.workspaceLock` are `true` in the bundled patch. It also pins `send.interruptDefault` to
+`mode.workspaceLock` are `true` in the bundled patch. Even when enabled, `init.autoGitInit` only
+lets the Host ask the human through `userQuestions` and then run `git init` plus one empty initial
+commit at a non-Git session cwd after an explicit `initialize` answer (#275). It also pins `send.interruptDefault` to
 `false`, so a plain `tower_send` never stops a running agent; pass `interrupt:true` explicitly to
 interrupt. Every other value in the generated page is what the resolver returns before repository
 config.
