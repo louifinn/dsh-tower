@@ -29,6 +29,7 @@ import { runDoctorView } from '../tools/views/doctor.js'
 import { runPreflightView } from '../tools/views/preflight.js'
 import { runRosterView } from '../tools/views/roster.js'
 import { runStatusView } from '../tools/views/status.js'
+import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
 
 const NEVER = () => new Promise(() => {})
 
@@ -258,7 +259,7 @@ test('#239 roster view reports a partial observation instead of waiting', async 
     observeActivity: (c, t, options) => observeActivity(c, t, { ...options, deadlineMs: 80, budgetMs: 150 }),
   }
   const started = Date.now()
-  const view = await runRosterView(ctx, { repoRoot: 'X:/repo' }, { agent: { id: 'tower-agent' } }, deps)
+  const view = await runRosterView(ctx, { [RESOLVED_REPO_ROOT]: 'X:/repo' }, { agent: { id: 'tower-agent' } }, deps)
   assert.ok(Date.now() - started < 2000)
   assert.equal(view.observation.unfinished[0].parent, 'parent-a')
   assert.equal(view.parentStatus['parent-a'], 'unavailable: observe-timeout')
@@ -296,11 +297,11 @@ test('#239 status single-agent and includeGate report a partial observation', as
     spawnQueueView: () => ({}),
   }
   const exec = { agent: { id: 'tower-agent' } }
-  const agent = await runStatusView(hangingCtx(), { repoRoot: 'X:/repo', agent: 'worker-m1' }, exec, deps)
+  const agent = await runStatusView(hangingCtx(), { [RESOLVED_REPO_ROOT]: 'X:/repo', agent: 'worker-m1' }, exec, deps)
   assert.equal(agent.observation.unfinished[0].parent, 'parent-a')
 
   const started = Date.now()
-  const page = await runStatusView(hangingCtx(), { repoRoot: 'X:/repo', includeGate: true }, exec, deps)
+  const page = await runStatusView(hangingCtx(), { [RESOLVED_REPO_ROOT]: 'X:/repo', includeGate: true }, exec, deps)
   assert.ok(Date.now() - started < 2000)
   assert.equal(page.observation.unfinished[0].parent, 'parent-a')
   assert.equal(page.missions.length, 1)
@@ -347,7 +348,7 @@ test('#239 merge/rebase/teardown return and land their write with a hanging cata
     requireTowerActor: () => {},
     observeActivity: quick,
   }, ctx)
-  const merged = await merge.execute({ repoRoot: 'X:/repo', missionId: 'M1' }, exec)
+  const merged = await merge.execute({ [RESOLVED_REPO_ROOT]: 'X:/repo', missionId: 'M1' }, exec)
   assert.equal(merged.merged, 'abc123')
   assert.equal(merged.observation.unfinished[0].parent, 'parent-a')
   assert.equal(calls.length, 1, 'the merge write still ran')
@@ -359,7 +360,7 @@ test('#239 merge/rebase/teardown return and land their write with a hanging cata
     requireTowerActor: () => {},
     observeActivity: quick,
   }, ctx)
-  const rebased = await rebase.execute({ repoRoot: 'X:/repo', missionId: 'M1' }, exec)
+  const rebased = await rebase.execute({ [RESOLVED_REPO_ROOT]: 'X:/repo', missionId: 'M1' }, exec)
   assert.equal(rebased.rebased, true)
   assert.equal(rebased.observation.unfinished[0].parent, 'parent-a')
 
@@ -373,7 +374,7 @@ test('#239 merge/rebase/teardown return and land their write with a hanging cata
     requireTowerActor: () => {},
     observeActivity: quick,
   }, ctx)
-  const torn = await teardown.execute({ repoRoot: 'X:/repo' }, exec)
+  const torn = await teardown.execute({ [RESOLVED_REPO_ROOT]: 'X:/repo' }, exec)
   assert.equal(torn.observation.unfinished[0].parent, 'parent-a')
   assert.deepEqual(torn.removed, [], 'the summary shape is preserved and the observation rides on top')
   assert.equal(calls.length, 3)
@@ -409,7 +410,7 @@ test('#239 send returns a partial observation and still records its delivery', a
     observeActivity: (c, t, options) => observeActivity(c, t, { ...options, deadlineMs: 80, budgetMs: 150 }),
   }, hangingCtx())
   const started = Date.now()
-  const result = await send.execute({ repoRoot: 'X:/repo', to: 'worker-m1', subject: 's', body: 'b' }, {
+  const result = await send.execute({ [RESOLVED_REPO_ROOT]: 'X:/repo', to: 'worker-m1', subject: 's', body: 'b' }, {
     agent: { id: 'tower-agent' },
     signal: undefined,
   })
@@ -443,7 +444,7 @@ test('#239/#339 preflight answers partial with the unread parent named and still
     now: () => Date.now(),
   }
   const started = Date.now()
-  const view = await runPreflightView(ctx, { repoRoot: 'X:/repo', missionId: 'M1' }, {}, deps)
+  const view = await runPreflightView(ctx, { [RESOLVED_REPO_ROOT]: 'X:/repo', missionId: 'M1' }, {}, deps)
   assert.ok(Date.now() - started < 2000)
   assert.equal(view.status, 'partial')
   assert.equal(view.partial, true)
@@ -500,7 +501,7 @@ test('#239 doctor includes the warn-only catalog-observations row', async () => 
     resolveTowerConfig: () => ({}),
     isConfigResolutionError: () => false,
   }
-  const report = await runDoctorView({}, { repoRoot: 'X:/repo' }, { agent: { id: 'tower-agent' } }, deps)
+  const report = await runDoctorView({}, { [RESOLVED_REPO_ROOT]: 'X:/repo' }, { agent: { id: 'tower-agent' } }, deps)
   const row = report.checks.find((check) => check.id === 'catalog-observations')
   assert.ok(row, 'the row is present')
   assert.notEqual(row.status, 'fail')
@@ -575,12 +576,12 @@ test('#239 the doctor row reads the record the watchdog files for tower.root', a
     resolveTowerConfig: () => ({}),
     isConfigResolutionError: () => false,
   }
-  const degraded = await runDoctorView({}, { repoRoot: 'X:/wired' }, { agent: { id: 'tower-agent' } }, deps)
+  const degraded = await runDoctorView({}, { [RESOLVED_REPO_ROOT]: 'X:/wired' }, { agent: { id: 'tower-agent' } }, deps)
   const row = degraded.checks.find((check) => check.id === 'catalog-observations')
   assert.equal(row.status, 'warn', 'the repository record the watchdog filed decides the row')
   assert.match(row.detail, /for this repository/)
   recordObservationTick({ parents: 1, durationMs: 4, repos: 1, skipped: 'ok' }, 'X:/wired')
-  const recovered = await runDoctorView({}, { repoRoot: 'X:/wired' }, { agent: { id: 'tower-agent' } }, deps)
+  const recovered = await runDoctorView({}, { [RESOLVED_REPO_ROOT]: 'X:/wired' }, { agent: { id: 'tower-agent' } }, deps)
   assert.equal(recovered.checks.find((check) => check.id === 'catalog-observations').status, 'pass')
 })
 

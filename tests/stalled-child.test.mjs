@@ -38,6 +38,7 @@ import {
 } from '../host/tool-progress.js'
 import { runRosterView } from '../tools/views/roster.js'
 import { rosterStallVerdict } from '../domain/collab/roster.js'
+import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
 
 const MINUTE = 60_000
 /** The watchdog's spawn.staleMs in these tests; the stalled window is the module constant. */
@@ -132,7 +133,7 @@ function transitionTexts(tower) {
 
 /** The real roster view over the real tower (its catalog says the child is running). */
 async function rosterView(tower, repo) {
-  return runRosterView(fakeCtx([{ id: 'agent-live', activity: 'running' }]), { repoRoot: repo }, {}, {
+  return runRosterView(fakeCtx([{ id: 'agent-live', activity: 'running' }]), { [RESOLVED_REPO_ROOT]: repo }, {}, {
     openTower: async () => tower,
   })
 }

@@ -17,7 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { removeTemp } from '../../tests/helpers/cleanup.mjs'
-import { benchDeps, callRegisteredTool, createBenchHarness, resetBenchTiming } from './harness.mjs'
+import { benchDeps, callRegisteredTool, createBenchHarness, resetBenchTiming, towerExecFor } from './harness.mjs'
 
 export const FIXTURE_VERSION = 1
 
@@ -402,7 +402,7 @@ export async function buildFixture(definition, options = {}) {
     resetBenchTiming()
     const build = createBenchHarness(benchDeps(), { timing: false })
     try {
-      await callRegisteredTool(build.tools, 'tower_init', { repoRoot: repo })
+      await callRegisteredTool(build.tools, 'tower_init', {}, towerExecFor(repo))
       const missions = Array.from({ length: shape.missions }, (_, index) => {
         const number = index + 1
         return {
@@ -412,7 +412,7 @@ export async function buildFixture(definition, options = {}) {
           allowMissingScope: true,
         }
       })
-      await callRegisteredTool(build.tools, 'tower_plan', { repoRoot: repo, missions })
+      await callRegisteredTool(build.tools, 'tower_plan', { missions }, towerExecFor(repo))
     } finally {
       // The seeding harness registers the same watchdog interval as every other
       // harness; dispose it so it never ticks against the fixture repository.

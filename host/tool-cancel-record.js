@@ -133,8 +133,8 @@ export function cancellationRow({ tool, args, error, startedAt, now = Date.now()
 /**
  * Best-effort repository for a cancelled call. The value must already be a
  * repository canonically validated from the session cwd (or confirmed by a
- * runtime-resolved root); never infer one from an explicit field, a bound lock
- * or a raw cwd string here (#274 R409 F319-1).
+ * runtime-resolved root); never infer one from a caller repoRoot field, a bound
+ * lock or a raw cwd string here (#274/#277 R409 F319-1).
  * @param {{ repoRoot?: string | null }} input
  * @returns {string | null}
  */
@@ -145,9 +145,10 @@ function recordRepoRoot({ repoRoot }) {
 
 /**
  * Resolve an entry-cancelled call's activity target through the same cwd-only
- * identity gate as a live call. Invalid identity (foreign explicit repoRoot,
- * subdirectory, non-Git cwd, broken repository, mismatched state or lock)
- * records nothing; tower_reload's null target also records nothing.
+ * identity gate as a live call. Invalid identity (subdirectory, non-Git cwd,
+ * broken repository, mismatched state or lock) records nothing;
+ * tower_reload's null target also records nothing. A caller-supplied repoRoot
+ * is never read (#277).
  * @param {{ tool: string, args?: any, exec?: any, resolveRoot?: (tool: string, args: any, exec: any) => Promise<string | null> }} input
  * @returns {Promise<string | null>}
  */

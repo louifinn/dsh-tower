@@ -14,6 +14,16 @@ import { configureTiming, __testResetTiming } from '../../host/tool-timing.js'
 export const TOWER_EXEC = Object.freeze({ agent: Object.freeze({ id: 'tower-bench' }) })
 
 /**
+ * The tower-role caller placed at one fixture repository. Since 3.0.0 there is
+ * no `repoRoot` tool argument (#277): the session cwd is the only repository
+ * identity, so the benchmark passes the fixture repo as the session cwd.
+ * @param {string} repo
+ */
+export function towerExecFor(repo) {
+  return { agent: { id: 'tower-bench', session: { header: { cwd: repo } } } }
+}
+
+/**
  * Register the real Tower surface against a minimal recording Cordis context.
  * Mirrors tests/perf-latency.test.mjs's fixture context.
  * `subagents` is the Host-boundary catalog service (ctx.get('subagents')). The
@@ -116,7 +126,8 @@ export function resetBenchTiming() {
 }
 
 /**
- * Execute one registered tool definition and return its raw result.
+ * Execute one registered tool definition and return its raw result. The
+ * caller's session cwd names the repository; no `repoRoot` argument exists.
  * @param {Map<string, any>} tools
  * @param {string} name
  * @param {Record<string, any>} args
@@ -127,20 +138,7 @@ export async function callRegisteredTool(tools, name, args, exec = TOWER_EXEC) {
   if (!tool || typeof tool.execute !== 'function') {
     throw new Error(`bench harness: ${name} is not registered`)
   }
-  // #274: fixtures pass the fixture repository as repoRoot; mirror a real
-  // caller by giving the benchmark session that cwd when it has none.
-  let effective = exec
-  const cwd = exec?.agent?.session?.header?.cwd ?? exec?.agent?.cwd
-  if (exec?.agent && !cwd && typeof args?.repoRoot === 'string' && args.repoRoot.trim().length > 0) {
-    effective = {
-      ...exec,
-      agent: {
-        ...exec.agent,
-        session: { ...(exec.agent.session ?? {}), header: { ...(exec.agent.session?.header ?? {}), cwd: args.repoRoot } },
-      },
-    }
-  }
-  return await tool.execute(args, effective)
+  return await tool.execute(args, exec)
 }
 
 /**

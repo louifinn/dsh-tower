@@ -25,7 +25,7 @@ export const JOB_HISTORY_LIMIT = 100
 /** Maximum UTF-8 JSON size of a persisted result or error summary. */
 export const JOB_PAYLOAD_MAX_BYTES = 8 * 1024
 /** Input keys excluded from the substantive acceptance digest. */
-export const JOB_DIGEST_EXCLUDED_KEYS = Object.freeze(['async', 'repoRoot', 'full', 'signal'])
+export const JOB_DIGEST_EXCLUDED_KEYS = Object.freeze(['async', 'full', 'signal'])
 /** Kinds that run repository code; at most one may be active per mission. */
 export const REPO_CODE_JOB_KINDS = Object.freeze(['verify', 'test', 'complete'])
 /** Marker appended to a bounded summary/error when its content was truncated. */
@@ -86,8 +86,10 @@ export function canonicalJobJson(value) {
 /**
  * Deterministic sha256 hex over the canonical substantive tool input. Keys
  * named by JOB_DIGEST_EXCLUDED_KEYS never contribute: `async` is the transport
- * flag, `repoRoot` is resolved by the host, `full` only projects the reply, and
- * `signal` is call-scoped cancellation rather than work input.
+ * flag, `full` only projects the reply, and `signal` is call-scoped
+ * cancellation rather than work input. The repository identity is never an
+ * input argument: since 3.0.0 the runtime resolves it from the session cwd only
+ * and refuses an explicit `repoRoot` before the handler runs (#277).
  * @param {Record<string, any>} input
  * @returns {string}
  */

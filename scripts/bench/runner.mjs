@@ -26,6 +26,7 @@ import {
   createSubagentsCatalog,
   readEnvelope,
   resetBenchTiming,
+  towerExecFor,
 } from './harness.mjs'
 import {
   ENVELOPE_SAMPLE_FIELD,
@@ -51,73 +52,73 @@ export const BENCH_CASES = Object.freeze([
     tool: 'tower_inspect',
     view: 'status',
     variant: 'dashboard',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'status' }),
+    args: (fixture) => ({ view: 'status' }),
   },
   {
     tool: 'tower_inspect',
     view: 'status',
     variant: 'mission-detail',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'status', missionId: fixture.missionIds.statusDetail }),
+    args: (fixture) => ({ view: 'status', missionId: fixture.missionIds.statusDetail }),
   },
   {
     tool: 'tower_inspect',
     view: 'roster',
     variant: 'default',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'roster' }),
+    args: (fixture) => ({ view: 'roster' }),
   },
   {
     tool: 'tower_inspect',
     view: 'diff',
     variant: 'patch',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'diff', missionId: fixture.missionIds.diff }),
+    args: (fixture) => ({ view: 'diff', missionId: fixture.missionIds.diff }),
   },
   {
     tool: 'tower_inspect',
     view: 'preflight',
     variant: 'default',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'preflight', missionId: fixture.missionIds.preflight }),
+    args: (fixture) => ({ view: 'preflight', missionId: fixture.missionIds.preflight }),
   },
   {
     tool: 'tower_inspect',
     view: 'findings',
     variant: 'mission',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'findings', missionId: fixture.missionIds.findings }),
+    args: (fixture) => ({ view: 'findings', missionId: fixture.missionIds.findings }),
   },
   {
     tool: 'tower_inspect',
     view: 'doctor',
     variant: 'default',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'doctor' }),
+    args: (fixture) => ({ view: 'doctor' }),
   },
   {
     tool: 'tower_finding',
     view: null,
     variant: 'list',
-    args: (fixture) => ({ repoRoot: fixture.repo, op: 'list' }),
+    args: (fixture) => ({ op: 'list' }),
   },
   {
     tool: 'tower_recover',
     view: null,
     variant: 'status',
-    args: (fixture) => ({ repoRoot: fixture.repo, action: 'status' }),
+    args: (fixture) => ({ action: 'status' }),
   },
   {
     tool: 'tower_resource',
     view: null,
     variant: 'status',
-    args: (fixture) => ({ repoRoot: fixture.repo, action: 'status' }),
+    args: (fixture) => ({ action: 'status' }),
   },
   {
     tool: 'tower_batch',
     view: null,
     variant: 'status',
-    args: (fixture) => ({ repoRoot: fixture.repo, action: 'status' }),
+    args: (fixture) => ({ action: 'status' }),
   },
   {
     tool: 'tower_import',
     view: null,
     variant: 'map-status',
-    args: (fixture) => ({ repoRoot: fixture.repo, op: 'map', action: 'status' }),
+    args: (fixture) => ({ op: 'map', action: 'status' }),
   },
   // #349: the remaining hot synchronous tools named by the Phase-1 target.
   // Each drives the real mutation path on its deterministic fixture:
@@ -128,14 +129,13 @@ export const BENCH_CASES = Object.freeze([
     tool: 'tower_mission',
     view: null,
     variant: 'note',
-    args: (fixture) => ({ repoRoot: fixture.repo, missionId: 'M1', note: 'bench latency sample' }),
+    args: (fixture) => ({ missionId: 'M1', note: 'bench latency sample' }),
   },
   {
     tool: 'tower_send',
     view: null,
     variant: 'queued-worker',
     args: (fixture) => ({
-      repoRoot: fixture.repo,
       to: 'bench-worker-1',
       subject: 'bench latency probe',
       body: 'measure tower_send',
@@ -145,7 +145,7 @@ export const BENCH_CASES = Object.freeze([
     tool: 'tower_inbox',
     view: null,
     variant: 'tower-read',
-    args: (fixture) => ({ repoRoot: fixture.repo, limit: 20 }),
+    args: (fixture) => ({ limit: 20 }),
   },
 ])
 
@@ -156,7 +156,6 @@ export const BLOCKING_CASES = Object.freeze([
     view: null,
     variant: 'completed-mission',
     args: (fixture) => ({
-      repoRoot: fixture.repo,
       missionId: fixture.missionIds.completed,
       until: 'completed',
       timeoutMs: 1000,
@@ -267,14 +266,15 @@ function normalizeOptions(options = {}) {
 async function measureCase(harness, benchCase, fixture, repetitions, warmup) {
   const label = `${fixture.id}/${benchCase.tool}${benchCase.view ? `[${benchCase.view}]` : ''}/${benchCase.variant}`
   const args = benchCase.args(fixture)
+  const exec = towerExecFor(fixture.repo)
   for (let index = 0; index < warmup; index += 1) {
-    const warm = await callRegisteredTool(harness.tools, benchCase.tool, args)
+    const warm = await callRegisteredTool(harness.tools, benchCase.tool, args, exec)
     readEnvelope(warm, `${label} warm-up ${index + 1}`)
   }
   const samplesMs = []
   const flags = []
   for (let index = 0; index < repetitions; index += 1) {
-    const result = await callRegisteredTool(harness.tools, benchCase.tool, args)
+    const result = await callRegisteredTool(harness.tools, benchCase.tool, args, exec)
     if (benchCase.tool === 'tower_wait' && result?.status !== 'reached') {
       throw new Error(`${label}: expected tower_wait to return reached on the completed fixture mission (got ${JSON.stringify(result?.status)})`)
     }
@@ -349,6 +349,7 @@ export async function runBenchmark(options = {}) {
               harness.tools,
               SLOW_DISK_REFERENCE_CASE.tool,
               SLOW_DISK_REFERENCE_CASE.args(fixture),
+              towerExecFor(fixture.repo),
             )
             const envelope = readEnvelope(result, `${fixture.id} slow-disk self-check probe ${index + 1}`)
             injectedSamples.push({

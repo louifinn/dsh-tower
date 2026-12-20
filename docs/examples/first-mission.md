@@ -1,10 +1,10 @@
 # Example: first mission, end to end
 
-Assume a repository at `D:\work\demo` with a clean `main` branch and one file `README.md`.
+Assume a repository at `D:\work\demo` with a clean `main` branch and one file `README.md`. Start the session in that directory: since 3.0.0 the session cwd is the only repository identity and there is no `repoRoot` argument.
 
 ```
 /tower on
-tower_init repoRoot=D:\work\demo
+tower_init
 ```
 
 `s` is a placeholder for tool JSON arguments; DSH accepts the object form:

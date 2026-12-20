@@ -29,6 +29,7 @@ import { runRosterView } from '../tools/views/roster.js'
 import { buildSpawnBriefing } from '../app/spawn-support.js'
 import { validateState } from '../domain/state.js'
 import { stateShapeError } from '../domain/state/schema.js'
+import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -124,7 +125,7 @@ function adopt(tower, repo, { descendants = [], args = {} } = {}) {
     actorFor: async () => ({ name: 'tower', id: 'tower-agent', role: 'tower' }),
     requireTowerActor: () => {},
   }
-  return runAdoptView(ctx, { repoRoot: repo, ...args }, { agent: { id: 'tower-agent' } }, deps)
+  return runAdoptView(ctx, { [RESOLVED_REPO_ROOT]: repo, ...args }, { agent: { id: 'tower-agent' } }, deps)
 }
 
 /** An authoritative catalog that does not list the row under test. */
@@ -544,7 +545,7 @@ test('#231 the agent-scoped read reports the dead worker residue, the table does
       get: (name) => (name === 'subagents' ? { listDescendants: async () => [] } : undefined),
     }
     const deps = { openTower: async () => tower }
-    const one = await runRosterView(ctx, { repoRoot: repo, agent: 'worker-m1' }, { agent: { id: 'tower-agent' } }, deps)
+    const one = await runRosterView(ctx, { [RESOLVED_REPO_ROOT]: repo, agent: 'worker-m1' }, { agent: { id: 'tower-agent' } }, deps)
     assert.ok(one.agent.residue, 'the per-agent read carries the residue')
     assert.equal(one.agent.residue.filesChanged, 1, 'one uncommitted file')
     assert.equal(one.agent.residue.branch, branch)
@@ -553,7 +554,7 @@ test('#231 the agent-scoped read reports the dead worker residue, the table does
     assert.equal(one.agent.state, 'stale')
     assert.match(activityText(tower), /residue worker-m1: 1 file\(s\) changed/)
 
-    const table = await runRosterView(ctx, { repoRoot: repo }, { agent: { id: 'tower-agent' } }, deps)
+    const table = await runRosterView(ctx, { [RESOLVED_REPO_ROOT]: repo }, { agent: { id: 'tower-agent' } }, deps)
     for (const row of table.roster) {
       assert.equal(row.residue, undefined, 'the default roster table never grows a residue column')
       assert.equal(row.predecessorResidue, undefined)
@@ -604,7 +605,7 @@ test('#231 a revived worker loses its residue and the mission carry-over', async
       get: (name) => (name === 'subagents' ? { listDescendants: async () => [] } : undefined),
     }
     const deps = { openTower: async () => tower }
-    const one = await runRosterView(ctx, { repoRoot: repo, agent: 'worker-m1' }, { agent: { id: 'tower-agent' } }, deps)
+    const one = await runRosterView(ctx, { [RESOLVED_REPO_ROOT]: repo, agent: 'worker-m1' }, { agent: { id: 'tower-agent' } }, deps)
     assert.equal(one.agent.state, 'active')
     assert.equal(one.agent.residue, undefined, 'a proven-live worker carries no death record')
     state = await tower.load()

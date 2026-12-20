@@ -1,9 +1,10 @@
-// #275 human-authorized autoGitInit at the session cwd.
+// #275 human-authorized autoGitInit at the session cwd (#274/#277 cwd-only).
 //
 // Real temporary Git repositories and the real registered tool surface with a
 // fake Host userQuestions service. Covers the decision table, dialog copy,
 // approval/decline/unavailable outcomes, audit/state record, marker lifecycle
-// and retry, canonical repoRoot handling and doctor's unchanged surface.
+// and retry, canonical cwd handling (an explicit repoRoot is refused since
+// 3.0.0) and doctor's unchanged surface.
 import test, { after, afterEach, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -593,12 +594,12 @@ test('#275 pending marker: folded into an existing state once; untrusted when fr
   }
   const { tools } = makeCtx({})
   try {
-    await call(tools, 'tower_init', { repoRoot: seeded.repo }, execFor('tower-legacy', seeded.repo))
+    await call(tools, 'tower_init', {}, execFor('tower-legacy', seeded.repo))
     const before = await (await Tower.open(seeded.repo)).load()
     assert.equal(before.authorization, undefined)
     const commonDir = path.join(seeded.canonical, '.git')
     await writeInitAuthorizationMarker(commonDir, markerRecord)
-    const folded = await call(tools, 'tower_init', { repoRoot: seeded.repo }, execFor('tower-legacy', seeded.repo))
+    const folded = await call(tools, 'tower_init', {}, execFor('tower-legacy', seeded.repo))
     assert.equal(folded.created, false)
     assert.equal(folded.revision, before.revision + 1)
     assert.deepEqual(folded.authorization, markerRecord)
@@ -610,7 +611,7 @@ test('#275 pending marker: folded into an existing state once; untrusted when fr
     assert.match(foldLines[0].text, /authorized git init via userQuestions by tower-fold/)
     // Already recorded identically: a later normal init is quiet and idempotent.
     await writeInitAuthorizationMarker(commonDir, markerRecord)
-    const again = await call(tools, 'tower_init', { repoRoot: seeded.repo }, execFor('tower-legacy', seeded.repo))
+    const again = await call(tools, 'tower_init', {}, execFor('tower-legacy', seeded.repo))
     assert.equal(again.revision, after.revision)
     assert.equal(fs.existsSync(initAuthorizationMarkerPath(commonDir)), false, 'matching marker cleaned up without another revision')
   } finally {
@@ -626,7 +627,7 @@ test('#275 pending marker: folded into an existing state once; untrusted when fr
     const markerFile = initAuthorizationMarkerPath(path.join(foreignTarget.canonical, '.git'))
     const forged = { ...markerRecord, cwd: canon(otherDir), actorId: 'tower-other', sessionId: 'session-other' }
     await writeInitAuthorizationMarker(path.join(foreignTarget.canonical, '.git'), forged)
-    const result = await call(tools, 'tower_init', { repoRoot: foreignTarget.repo }, execFor('tower-legacy', foreignTarget.repo))
+    const result = await call(tools, 'tower_init', {}, execFor('tower-legacy', foreignTarget.repo))
     assert.equal(result.created, true)
     assert.equal('authorization' in result, false, 'marker for another cwd is not folded into the result')
     const state = await (await Tower.open(foreignTarget.repo)).load()
@@ -636,7 +637,7 @@ test('#275 pending marker: folded into an existing state once; untrusted when fr
 
     // A malformed marker naming this cwd is also not trusted.
     fs.writeFileSync(markerFile, JSON.stringify({ ...forged, cwd: foreignTarget.canonical, answer: 'yes' }))
-    const second = await call(tools, 'tower_init', { repoRoot: foreignTarget.repo }, execFor('tower-legacy', foreignTarget.repo))
+    const second = await call(tools, 'tower_init', {}, execFor('tower-legacy', foreignTarget.repo))
     assert.equal(second.created, false)
     assert.equal('authorization' in second, false)
     assert.equal((await (await Tower.open(foreignTarget.repo)).load()).authorization, undefined)
@@ -743,13 +744,14 @@ test('#275 decision table: Git root with commits is normal init with no prompt; 
     )
     assert.throws(() => git(orphan, ['rev-parse', '--verify', 'HEAD']))
 
-    // Explicit repoRoot naming another path from a non-Git cwd.
+    // #277: explicit repoRoot is an undeclared key, refused with the 3.0.0 migration
+    // message from a non-Git cwd, before any prompt, git init or state write.
     const plainCwd = makePlain('dsh-tower-init-auth-explicit-')
     roots.push(plainCwd.root)
     await expectError(
       () => call(tools, 'tower_init', { repoRoot: normal.repo, auto_git_init: true }, execFor('tower-explicit', plainCwd.plain, { signal: new AbortController().signal })),
       'invalid-argument',
-      /does not match|only the session cwd/i,
+      /3\.0\.0 removed the explicit repoRoot parameter/,
     )
     assert.equal(fs.existsSync(path.join(plainCwd.plain, '.git')), false)
 
@@ -774,7 +776,7 @@ test('#275 decision table: Git root with commits is normal init with no prompt; 
   }
 })
 
-test('#275 repoRoot: equal canonical spelling via junction is accepted and recorded canonically; different path is invalid-argument', async () => {
+test('#275/#277 cwd-only init: a junction cwd is canonicalized and recorded canonically; repoRoot is refused before any prompt', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-init-auth-canonical-'))
   const plain = path.join(root, 'plain')
   const alias = path.join(root, 'alias')
@@ -788,10 +790,27 @@ test('#275 repoRoot: equal canonical spelling via junction is accepted and recor
     const { asked, service } = questionService(approve)
     configureRuntime({ init: { autoGitInit: true } })
     const { tools } = makeCtx({ userQuestions: service })
+
+    // #277: repoRoot is refused even when it is the canonical spelling of cwd,
+    // before any prompt, git init, marker or state write.
+    await expectError(
+      () => call(
+        tools,
+        'tower_init',
+        { repoRoot: alias, auto_git_init: true },
+        execFor('tower-alias-refused', alias, { signal: new AbortController().signal, sessionId: 'session-alias-refused' }),
+      ),
+      'invalid-argument',
+      /3\.0\.0 removed the explicit repoRoot parameter/,
+    )
+    assert.equal(asked.length, 0, 'the refused repoRoot call never opens an authorization dialog')
+    assert.equal(fs.existsSync(path.join(plain, '.git')), false, 'no git init after the refused repoRoot call')
+
+    // The cwd-only call from the junction spelling prompts once and records the canonical directory.
     const result = await call(
       tools,
       'tower_init',
-      { repoRoot: alias, auto_git_init: true },
+      { auto_git_init: true },
       execFor('tower-alias', alias, { signal: new AbortController().signal, sessionId: 'session-alias' }),
     )
     assert.equal(result.created, true)
@@ -809,9 +828,9 @@ test('#275 repoRoot: equal canonical spelling via junction is accepted and recor
     await expectError(
       () => call(tools, 'tower_init', { repoRoot: other.repo, auto_git_init: true }, execFor('tower-mismatch', second, { signal: new AbortController().signal })),
       'invalid-argument',
-      /does not match|only the session cwd/i,
+      /3\.0\.0 removed the explicit repoRoot parameter/,
     )
-    assert.equal(asked.length, 1, 'mismatched repoRoot never prompts')
+    assert.equal(asked.length, 1, 'a call carrying repoRoot never prompts')
     assert.equal(fs.existsSync(path.join(second, '.git')), false)
     assert.equal(fs.existsSync(path.join(other.canonical, '.git', 'dsh-tower', 'state.json')), false)
   } finally {
@@ -826,7 +845,7 @@ test('#275 doctor unchanged: no authorization check for legacy or authorized rep
   const plain = makePlain('dsh-tower-init-auth-doctor-', { 'notes.txt': 'x\n' })
   try {
     const { tools } = makeCtx({})
-    await call(tools, 'tower_init', { repoRoot: legacyRepo.repo }, execFor('tower-doc-legacy', legacyRepo.repo))
+    await call(tools, 'tower_init', {}, execFor('tower-doc-legacy', legacyRepo.repo))
     const legacyTower = await Tower.open(legacyRepo.repo)
     const legacyState = await legacyTower.load()
     assert.equal(legacyState.authorization, undefined)

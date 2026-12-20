@@ -3,6 +3,7 @@ import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { BatchInput } from '../domain/contracts/tool-inputs/index.js'
 import { BATCH_ACTION } from '../domain/vocabulary.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * @param {any} ctx
@@ -21,7 +22,7 @@ export function registerBatchTool(ctx, deps) {
     readOnly: (args) => args.action === BATCH_ACTION.status,
     output: output(SCHEMAS.batch),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       if (args.action === BATCH_ACTION.status) {
         const state = await tower.load()

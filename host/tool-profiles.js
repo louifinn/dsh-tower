@@ -9,7 +9,8 @@
 // role predicates below. `TOWER_ONLY_TOOLS` and `REPOSITORY_OPTIONAL_TOOLS`
 // are tool identity, not a guess about the arguments a caller happened to
 // pass: the runtime consults this registry instead of inferring the contract
-// from a present `repoRoot`.
+// from any caller-supplied repository field (since 3.0.0 an explicit `repoRoot`
+// is not a tool input at all, #277).
 //
 // #163 Phases 3-4 already folded the read-only views into `tower_inspect`
 // (six today: status, roster, diff, preflight, findings, doctor) and the

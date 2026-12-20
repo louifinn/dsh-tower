@@ -88,8 +88,8 @@ async function setup(id) {
   const run = (rawInput) => command.handler({ agent, rawInput, attachments: [] })
 
   assert.match((await run('')).text, /Tower mode ON/)
-  await call('tower_init', { repoRoot: repo })
-  await call('tower_inspect', { view: 'status', repoRoot: repo })
+  await call('tower_init', {})
+  await call('tower_inspect', { view: 'status' })
 
   const lockFile = workspaceLockPath(path.join(repo, '.git'))
   const storeFile = path.join(storeDir, 'modes.json')

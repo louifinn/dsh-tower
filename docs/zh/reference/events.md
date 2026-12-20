@@ -7,7 +7,7 @@ Tower 在工具成功调用（变更与只读）后发出进程内 Cordis 事件
 
 ```js
 ctx.on('tower/merge', (payload) => {
-  // payload.tool, payload.repoRoot, payload.value (the tool's JSON result)
+  // payload.tool, payload.repoRoot (resolved from the session cwd), payload.value (the tool's JSON result)
 })
 ```
 
@@ -35,7 +35,7 @@ ctx.on('tower/merge', (payload) => {
 | `tower/mode` | `tower_mode` 读取、进入、退出或接管会话模式之后（`value.mode`、`value.action`，操作者/理由在 `value` 中） |
 | `tower/reload` | `tower_reload` 返回重载调度/结果之后 |
 
-payload 是 JSON：`{tool, repoRoot, value}`。监听器抛错不会影响工具结果。
+payload 是 JSON：`{tool, repoRoot, value}`；其中 `repoRoot` 是从会话 cwd 解析出的仓库根，自 3.0.0 起绝不是工具输入参数（#277）。监听器抛错不会影响工具结果。
 
 需要可持久审计的调用链时，请使用 `<git-common-dir>/dsh-tower/activity.jsonl` 与 `MISSIONS.md`；
 事件是进程内的，不会重放。

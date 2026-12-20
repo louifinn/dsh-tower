@@ -19,6 +19,7 @@ import {
   waitForSpawnResult,
   withSpawnDeadline,
 } from '../app/spawn-support.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /** @param {any} ctx
  * @param {{ define: import('../types/index.js').DefineTool, [key: string]: any }} deps */
@@ -64,7 +65,7 @@ export function registerSpawnTool(ctx, deps) {
         details: preflight.details,
         run: async ({ signal, reach, assertLive, retune, markStarted }) => {
           reach('open')
-          tower = await deps.openTower(args.repoRoot)
+          tower = await deps.openTower(resolvedRepoRoot(args))
           preflight.attach(tower)
           reach('resolve')
           const actor = await actorFor(tower, exec)

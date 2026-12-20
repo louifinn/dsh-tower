@@ -50,7 +50,8 @@ ctx.on('tower.mission.merged', ({ missionId, revision, at, commit }) => {
 
 The older \`tower/<tool>\` events are kept for one minor release as a **deprecated** alias for the
 tool-shaped observation channel; prefer the domain events above and expect the alias to be removed in
-the next minor. They carry \`{ tool, repoRoot, value }\`, fire after a successful tool call, and never
+the next minor. They carry \`{ tool, repoRoot, value }\` (\`repoRoot\` is the repository resolved from
+the session cwd, never a tool input argument since 3.0.0, #277), fire after a successful tool call, and never
 fail a tool when a listener throws. For \`tower_merge\` the alias also fires for a gate failure whose
 \`value.ok\` is false.
 
@@ -61,7 +62,7 @@ ${legacyRows}
 \`\`\`js
 ctx.on('tower/merge', (payload) => {
   // deprecated: prefer tower.mission.merged
-  // payload.tool, payload.repoRoot, payload.value (the tool's JSON result)
+  // payload.tool, payload.repoRoot (resolved from the session cwd), payload.value (the tool's JSON result)
 })
 \`\`\`
 

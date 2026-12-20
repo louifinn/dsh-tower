@@ -25,6 +25,7 @@ import { recentTurns } from '../../app/turns.js'
 import { reviewPolicyView } from '../../domain/integration/review.js'
 import { observationSummary } from '../../host/tool-observers.js'
 import { cancellationsLastHour } from '../../host/tool-cancel-record.js'
+import { resolvedRepoRoot } from '../../host/tool-repo.js'
 
 /** #207: the bounded activity tail one agent-status call may scan. */
 const STATUS_ACTIVITY_TAIL = 200
@@ -331,7 +332,7 @@ async function agentStatusView(ctx, tower, args, state, deps) {
  */
 export async function runStatusView(ctx, args, exec, deps) {
   const { define, workspaceHook, spawnBackoffView, spawnQueueView, observeActivity, componentReport, ownershipView } = deps
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       // #215: the live HEAD label is a read-only git fact, available even when
       // the state file itself is unreadable (degraded status below).
       const headView = await tower.currentHeadView()

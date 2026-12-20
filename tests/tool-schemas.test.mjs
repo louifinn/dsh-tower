@@ -631,9 +631,10 @@ test('#230: the 2.9.7 incident shape — task_add sent to tower_plan — is refu
 
 // #230: the accepted set is derived from the tool's own TypeBox schema, so a
 // build that declares a key accepts it and a build that does not refuses it.
-// The three non-schema cases are the alias names the definition accepts and the
-// explicit `repoRoot` field the runtime keeps accepting (#163 Phase 1).
-test('#230: declared keys, alias names and repoRoot pass; anything else does not', () => {
+// The one non-schema case is the alias names the definition accepts. #277:
+// `repoRoot` is no longer a special accepted key; it is refused like any other
+// undeclared input.
+test('#230/#277: declared keys and alias names pass; anything else, including repoRoot, does not', () => {
   const parameters = {
     type: 'object',
     properties: { id: { type: 'string' }, task_add: { type: 'array' } },
@@ -642,7 +643,8 @@ test('#230: declared keys, alias names and repoRoot pass; anything else does not
   const aliases = { id: ['missionId'], task_add: ['taskAdd'] }
   assert.deepEqual(undeclaredToolArgKeys(parameters, { id: 'M1', task_add: ['x'] }), [], 'declared keys pass')
   assert.deepEqual(undeclaredToolArgKeys(parameters, { missionId: 'M1', taskAdd: ['x'] }, aliases), [], 'alias names pass')
-  assert.deepEqual(undeclaredToolArgKeys(parameters, { repoRoot: '/tmp/repo' }), [], 'repoRoot is accepted')
+  assert.deepEqual(undeclaredToolArgKeys(parameters, { repoRoot: '/tmp/repo' }), ['repoRoot'], 'repoRoot is refused as undeclared (#277)')
+  assert.deepEqual(undeclaredToolArgKeys(parameters, { repoRoot: undefined }), ['repoRoot'], 'even an undefined repoRoot key is refused')
   assert.deepEqual(undeclaredToolArgKeys(parameters, { taskAdds: ['x'] }, aliases), ['taskAdds'], 'a near-miss key is refused')
   // The schema decides: a newer build's schema that declares the key accepts it,
   // and an open schema keeps accepting extra keys by contract.
@@ -658,7 +660,7 @@ test('#230: declared keys, alias names and repoRoot pass; anything else does not
   assert.deepEqual(undeclaredToolArgKeys(parameters, undefined), [], 'absent arguments are not a refusal')
   assert.deepEqual(undeclaredToolArgKeys(parameters, '{"id":"M1"}'), [], 'an unparsed body is not a refusal')
   assert.deepEqual(undeclaredToolArgKeys(parameters, ['id']), [], 'an array is not an argument object')
-  assert.deepEqual([...declaredToolArgKeys(parameters, aliases)].sort(), ['id', 'missionId', 'repoRoot', 'taskAdd', 'task_add'])
+  assert.deepEqual([...declaredToolArgKeys(parameters, aliases)].sort(), ['id', 'missionId', 'taskAdd', 'task_add'])
 })
 
 // #230: the refusal runs in front of the handler, so a tool whose own forwarding
@@ -711,10 +713,11 @@ test('#230: an undeclared key never reaches the handler; a declared one does', a
 // object that lets the key through to a forwarding table, fails here.
 // The second arm is the control: declared-only arguments pass the seam and stop
 // at repository resolution, which is what a call naming no repository gets.
-test('#230: every registered tool refuses an undeclared key and accepts its declared ones', async () => {
+// The third arm is #277: `repoRoot` is refused by every tool with the 3.0.0
+// migration message naming its removal, never reaching the handler.
+test('#230/#277: every registered tool refuses an undeclared key or repoRoot and accepts its declared ones', async () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
-  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-argkeys-'))
   const absentRepo = path.join(base, 'no-such-repo')
@@ -739,21 +742,39 @@ test('#230: every registered tool refuses an undeclared key and accepts its decl
       assert.equal(parameters?.additionalProperties, false, `${name} still declares a closed input object`)
       // Arm 1: the undeclared key is refused and never reaches the handler.
       await assert.rejects(
-        () => tool.execute({ ...declaredArgs(parameters), undeclaredProbe: 1, repoRoot: absentRepo }, towerExec),
+        () => tool.execute({ ...declaredArgs(parameters), undeclaredProbe: 1 }, towerExec),
         (error) => {
           assert.equal(error.code, 'invalid-argument', `${name} refuses the undeclared key`)
           assert.match(error.message, /does not declare the top-level input key "undeclaredProbe"/)
           assert.ok(error.message.includes(name), `${name} is named in its own refusal: ${error.message}`)
           assert.ok(error.message.includes(PLUGIN_VERSION), `${name} names the plugin version: ${error.message}`)
+          assert.equal(/repoRoot/.test(error.message), false, `${name}: a generic refusal does not advertise repoRoot`)
           return true
         },
       )
       // Arm 2: declared arguments are not refused; the call stops where a call
-      // without a repository always stops.
+      // without a repository always stops. tower_reload is the one
+      // repository-optional tool, so it reaches its handler and reports the
+      // absent HMR service instead of a repository error.
+      const expectedControl = name === 'tower_reload' ? 'reload-unavailable' : 'repo-invalid'
+      await assert.rejects(
+        () => tool.execute({ ...declaredArgs(parameters) }, towerExec),
+        (error) => {
+          assert.equal(error.code, expectedControl, `${name} accepts its declared arguments: ${error.message}`)
+          return true
+        },
+      )
+      // Arm 3 (#277): repoRoot is undeclared on every tool, even when it equals a
+      // real directory, and the refusal names the 3.0.0 removal and cwd migration.
       await assert.rejects(
         () => tool.execute({ ...declaredArgs(parameters), repoRoot: absentRepo }, towerExec),
         (error) => {
-          assert.equal(error.code, 'repo-invalid', `${name} accepts its declared arguments: ${error.message}`)
+          assert.equal(error.code, 'invalid-argument', `${name} refuses repoRoot`)
+          assert.match(error.message, /does not declare the top-level input key "repoRoot"/)
+          assert.match(error.message, /dsh-tower 3\.0\.0 removed the explicit repoRoot parameter \(#277\)/)
+          assert.match(error.message, /session cwd is the only repository identity/)
+          assert.match(error.message, /omit repoRoot/)
+          assert.ok(error.message.includes(name), `${name} is named in its repoRoot refusal: ${error.message}`)
           return true
         },
       )
@@ -797,6 +818,17 @@ test('#230: the session-tool seam restates the live tower_mode registration', as
       assert.match(error.message, /"unexpected"/)
       assert.match(error.message, /tower_mode/)
       assert.ok(error.message.includes(PLUGIN_VERSION), `the refusal names plugin ${PLUGIN_VERSION}: ${error.message}`)
+      return true
+    },
+  )
+  // #277: the directly registered session tool refuses repoRoot with the same
+  // undeclared-key migration message as every define() tool.
+  await assert.rejects(
+    () => authorizeSessionCall('tower_mode', { agent: { id: 'agent-mystery' }, arguments: { repoRoot: absentRepo } }, absentRepo),
+    (error) => {
+      assert.equal(error.code, 'invalid-argument')
+      assert.match(error.message, /tower_mode does not declare the top-level input key "repoRoot"/)
+      assert.match(error.message, /dsh-tower 3\.0\.0 removed the explicit repoRoot parameter \(#277\)/)
       return true
     },
   )

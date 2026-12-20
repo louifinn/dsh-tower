@@ -13,6 +13,7 @@ import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { RebaseInput } from '../domain/contracts/tool-inputs/index.js'
 import { TowerToolError } from '../domain/errors.js'
 import { observationSummary } from '../host/tool-observers.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * The optional modes (#311). At most one per call: `externalTip` inspects,
@@ -50,7 +51,7 @@ export function registerRebaseTool(ctx, deps) {
       }
     },
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'rebase missions')
       // #239: rebase decides about this one mission; only its live rows (if

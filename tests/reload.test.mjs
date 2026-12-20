@@ -123,7 +123,7 @@ test('HMR wiring: tower_reload and /tower reload reconcile the profile', async (
   }
 })
 
-test('HMR wiring: a repoRoot-less tower_reload needs no repository, but a supplied one stays tower-only', async () => {
+test('HMR wiring: tower_reload is repository-optional; a supplied repoRoot is refused with the 3.0.0 migration message', async () => {
   const calls = []
   const hmr = {
     async runExclusive(operation) {
@@ -139,25 +139,36 @@ test('HMR wiring: a repoRoot-less tower_reload needs no repository, but a suppli
   const { ctx, tools } = makeCtx(hmr)
   apply(ctx, {})
   hmrComponent.apply(ctx)
-  withRepoRootCwd(tools)
+  // Raw tools: this test drives the real contract, not the legacy fixture wrapper.
+  const execAt = (id, cwd) => ({ agent: { id, ...(cwd ? { session: { header: { cwd } } } : {}) } })
   try {
-    await tools.get('tower_init').execute({ repoRoot: repo }, { agent: { id: 'agent-owner' } })
+    await tools.get('tower_init').execute({}, execAt('agent-owner', repo))
 
-    // F39: the documented no-repoRoot call is a profile operation. It must not
-    // open a repository at all, or this call would fail with repo-invalid.
-    const profile = await tools.get('tower_reload').execute({}, { agent: { id: 'agent-stranger' } })
+    // F39/#274/#277: tower_reload is the one repository-optional tool. With no
+    // repository argument it is a profile operation and must not open a
+    // repository at all, or this call would fail with repo-invalid.
+    const profile = await tools.get('tower_reload').execute({}, execAt('agent-stranger'))
     assert.equal(profile.ok, true)
     assert.equal(profile.scheduled, true)
 
-    // The same non-owner supplying the repository is denied by the tower-only
-    // row: repository ownership is still enforced when it is named.
-    await assert.rejects(
-      () => tools.get('tower_reload').execute({ repoRoot: repo }, { agent: { id: 'agent-stranger' } }),
-      (error) => error.code === 'not-authorized' && /tower_reload|only the tower/.test(error.message),
-    )
+    // #277: repoRoot was removed from every tool, tower_reload included. Even
+    // the owner at the repository root is refused with the migration message;
+    // the non-owner is refused the same way before any authorization decision.
+    for (const exec of [execAt('agent-stranger', repo), execAt('agent-owner', repo)]) {
+      await assert.rejects(
+        () => tools.get('tower_reload').execute({ repoRoot: repo }, exec),
+        (error) => {
+          assert.equal(error.code, 'invalid-argument')
+          assert.match(error.message, /tower_reload does not declare the top-level input key "repoRoot"/)
+          assert.match(error.message, /dsh-tower 3\.0\.0 removed the explicit repoRoot parameter \(#277\)/)
+          return true
+        },
+      )
+    }
 
-    // Positive control: the repository owner reaches the handler on that path.
-    const owned = await tools.get('tower_reload').execute({ repoRoot: repo }, { agent: { id: 'agent-owner' } })
+    // Positive control: the repository owner still reaches the handler through
+    // the same repository-optional path without any repository argument.
+    const owned = await tools.get('tower_reload').execute({}, execAt('agent-owner', repo))
     assert.equal(owned.ok, true)
     assert.equal(owned.scheduled, true)
 

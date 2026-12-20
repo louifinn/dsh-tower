@@ -112,7 +112,8 @@ takeover 会 fail closed，而不会把不可读的模式存储误判为属主�
 `pass` 并列出规范化路径；直接只读嵌入调用方没有会话 cwd，或 Tower 状态尚未加载时为 `warn`，绝不
 伪造通过；当 cwd 缺失、是子目录、linked worktree、非 Git 或损坏的仓库，或者 `state.repoRoot`、
 `state.commonDir`、锁的 `commonDir` 不一致时为 `fail`，并列出当前与所需路径以及可执行的补救动作。
-补救动作会指出所需的会话 cwd（锁绑定过期时还会给出 `/tower off`）。doctor 绝不改写状态、锁或 Git，
+这里的 `repoRoot` 指已存储的状态字段；自 3.0.0 起显式 `repoRoot` 工具输入参数已移除（#277），因此 doctor
+绝不读取调用方的仓库参数。补救动作会指出所需的会话 cwd（锁绑定过期时还会给出 `/tower off`）。doctor 绝不改写状态、锁或 Git，
 并且有意不检查缺失的授权记录：在 #275 之前创建的旧仓库绝不会被提示。经人类授权的 `git init` 记录是
 可选顶层 `state.authorization`（schema v5），通过现有的 `tower/init` 结果/事件与一条 init 活动行审计
 （[ADR 0029](../../adr/0029-human-authorized-auto-git-init.md)）。

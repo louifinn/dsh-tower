@@ -35,9 +35,10 @@ can never be proof that a human agreed to create a repository in their working d
    only a single `initialize` selection without custom text approves. There is no new
    timeout or config key.
 3. **Decision table.** A Git root with commits runs normal `tower_init` with no dialog. A
-   subdirectory, linked worktree used as the main session, foreign repository/state or
-   explicit `repoRoot` that is not canonically identical to the cwd is refused per #274
-   before any prompt or initialization. A broken or unreadable `.git` is refused with a
+   subdirectory, linked worktree used as the main session, foreign repository/state or a call
+   carrying `repoRoot` is refused per #274 before any prompt or initialization. (Amended by #277:
+   the explicit `repoRoot` parameter is removed from every tool; any call carrying it is refused as
+   an undeclared key with the 3.0.0 migration message before prompting — see ADR 0028.) A broken or unreadable `.git` is refused with a
    diagnostic and never treated as a non-Git directory. A Git root whose current HEAD is
    unborn (including an orphan branch) is refused with “make an initial commit first” and
    never receives an automatic commit or prompt. Non-Git cwds follow the policy rows above.

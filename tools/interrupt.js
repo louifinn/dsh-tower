@@ -21,6 +21,7 @@ import { recordInterruptRequest, retireGoneEntry } from '../app/attempts.js'
 import { recordTurnInterrupt } from '../app/spawn.js'
 import { observeActivity } from '../host/tool-observers.js'
 import { deadlineFor, raceDeadline } from '../host/tool-deadline.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /** The Host kills tower_interrupt at its declared ToolDefinition.timeoutMs. */
 export const INTERRUPT_BUDGET_MS = /** @type {{ timeoutMs: number }} */ (deadlineFor('tower_interrupt')).timeoutMs
@@ -72,7 +73,7 @@ export function registerInterruptTool(ctx, deps) {
     async execute(args, exec) {
       const startedAt = Date.now()
       const workDeadline = startedAt + INTERRUPT_WORK_DEADLINE_MS
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'interrupt tower agents')
       if (!args.to && !args.agentId) throw new TowerToolError('invalid-argument', 'tower_interrupt requires to (roster name) or agentId')

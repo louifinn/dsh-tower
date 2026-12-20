@@ -500,7 +500,9 @@ test('same running key dedupes without a second runner, a different key and a sy
       missionId: 'M1',
       agentId: 'tower-agent',
       agentName: 'tower',
-      inputDigest: jobInputDigest(args),
+      // #277: repoRoot is only the legacy fixture cwd marker, never a tool
+      // input, so the substantive digest is computed over the declared fields.
+      inputDigest: jobInputDigest({ missionId: 'M1', async: true }),
       run: async () => {
         calls += 1
         return await gate

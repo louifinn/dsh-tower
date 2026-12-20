@@ -10,6 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import {
+  JOB_DIGEST_EXCLUDED_KEYS,
   JOB_HISTORY_LIMIT,
   JOB_PAYLOAD_MAX_BYTES,
   JOB_TRUNCATION_MARKER,
@@ -109,9 +110,12 @@ test('job-active is a catalogued retryable tool error and ErrorCode stays genera
 
 test('input digest is canonical sha256 of substantive input only', () => {
   const substantive = { missionId: 'M1', timeoutMs: 5000, record: { reason: 'landed by hand', commits: ['abc1234'] } }
-  const digest = jobInputDigest({ ...substantive, async: true, repoRoot: 'D:/repo', full: true, signal: {} })
+  const digest = jobInputDigest({ ...substantive, async: true, full: true, signal: {} })
   assert.match(digest, /^[0-9a-f]{64}$/)
-  assert.equal(digest, jobInputDigest({ ...substantive, async: false, repoRoot: 'other/place' }))
+  assert.equal(digest, jobInputDigest({ ...substantive, async: false }))
+  // #277: repoRoot is not a tool input any more and is not a digest exclusion:
+  // the runtime refuses it before the handler, so only transport flags are excluded.
+  assert.equal(JOB_DIGEST_EXCLUDED_KEYS.includes('repoRoot'), false)
   assert.equal(digest, jobInputDigest({ signal: new AbortController().signal, record: { commits: ['abc1234'], reason: 'landed by hand' }, timeoutMs: 5000, missionId: 'M1' }))
   assert.equal(digest, createHash('sha256').update(canonicalJobJson(substantive), 'utf8').digest('hex'))
   assert.notEqual(digest, jobInputDigest({ ...substantive, timeoutMs: 5001 }), 'timeoutMs is substantive')

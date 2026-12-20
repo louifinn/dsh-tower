@@ -4,7 +4,7 @@ import { TowerToolError } from '../domain/errors.js'
 import { INIT_OP, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
 import { InitInput } from '../domain/contracts/tool-inputs/index.js'
 import { runAdoptView } from './views/adopt.js'
-import { clearIdentityNoticeAfterInit } from '../host/mode-state.js'
+import { agentCwd, clearIdentityNoticeAfterInit } from '../host/mode-state.js'
 import { finalizeInitAuthorization, prepareAuthorizedInit } from '../host/git-init-authorization.js'
 
 /**
@@ -16,7 +16,7 @@ export function registerInitTool(ctx, deps) {
   define(ctx, {
     name: 'tower_init',
     description:
-      'Initialize Tower state under <git-common-dir>/dsh-tower for the session cwd (op: init, default), or reconcile the roster with the durable subagent catalog (op: adopt). Tower-only; repoRoot may only confirm the session cwd; git init needs human approval. Details: docs/reference/tools.md.',
+      'Initialize Tower state under <git-common-dir>/dsh-tower for the session cwd (op: init, default), or reconcile the roster with the durable subagent catalog (op: adopt). Tower-only; initializes only the session cwd; git init needs human approval. Details: docs/reference/tools.md.',
     parameters: InitInput,
     aliases: {
       auto_git_init: ['autoGitInit'],
@@ -34,10 +34,12 @@ export function registerInitTool(ctx, deps) {
         return runAdoptView(ctx, args, exec, { openTower: deps.openTower, actorFor, requireTowerActor })
       }
       const profileInit = runtimeConfig().init ?? {}
-      // #275: the only path that can run git init. It refuses a broken .git,
-      // unborn HEAD, subdirectory, linked worktree or foreign state first, then
-      // asks the human through userQuestions before any lock or state write.
-      const prepared = await prepareAuthorizedInit(ctx, exec, { args, profileInit, cwd: args.repoRoot })
+      // #274/#275/#277: tower_init has no repository selector. It initializes
+      // only the session cwd: the authorization helper canonicalizes that cwd,
+      // refuses a broken .git, unborn HEAD, subdirectory, linked worktree or
+      // foreign state first, then asks the human through userQuestions before
+      // any lock or state write.
+      const prepared = await prepareAuthorizedInit(ctx, exec, { args, profileInit, cwd: agentCwd(exec?.agent) })
       const tower = await deps.openTower(prepared.repoRoot)
       const initConfig = tower.config.init ?? {}
       const snapshotDirty =

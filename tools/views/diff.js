@@ -12,6 +12,7 @@
 // See docs/reference/tools.generated.md for the public shape.
 import { TowerToolError } from '../../domain/errors.js'
 import { isUnknownRole } from '../../domain/vocabulary.js'
+import { resolvedRepoRoot } from '../../host/tool-repo.js'
 
 /**
  * @param {any} args
@@ -26,7 +27,7 @@ export async function runDiffView(args, exec, actor, deps) {
   if (!actor || isUnknownRole(actor.role)) {
     throw new TowerToolError('not-authorized', 'tower_inspect view "diff" requires a registered roster agent or the tower')
   }
-  const tower = await deps.openTower(args.repoRoot)
+  const tower = await deps.openTower(resolvedRepoRoot(args))
   // A reviewer's diff is bound to its recorded review commit (#149 W3).
   // Rework F293-3: #211 `stat:true` is served by tower.diff itself so the
   // numstat probe shares the diff budget and abort signal with the other range

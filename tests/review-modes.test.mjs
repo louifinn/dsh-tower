@@ -787,7 +787,7 @@ test('review modes end to end: status, doctor, reviewer spawn, preflight and mer
     __testResetToolSurface()
     const profileOff = makeCtx()
     registerTowerTools(profileOff.ctx)
-    withRepoRootCwd(tools)
+    withRepoRootCwd(profileOff.tools)
     assert.equal(profileOff.tools.has('tower_review'), false, 'a profile-level off never registers tower_review')
     const profileOffStatus = await call(profileOff.tools, 'tower_inspect', { view: 'status', repoRoot: repo })
     assert.equal(profileOffStatus.review.mode, 'off')

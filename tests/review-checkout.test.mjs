@@ -18,6 +18,7 @@ import { Tower } from '../host/tower.js'
 import { reapStalledReservations, STALLED_RESERVATION_GRACE_MS } from '../app/roster.js'
 import { precheckWorkerOwnership } from '../app/spawn-prechecks.js'
 import { runAdoptView } from '../tools/views/adopt.js'
+import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
 
 /**
  * Test-only age for a reservation: the shell of a dispatch that never returned
@@ -108,7 +109,7 @@ function adopt(tower, repo) {
     actorFor: async () => ({ name: 'tower', id: 'tower-agent', role: 'tower' }),
     requireTowerActor: () => {},
   }
-  return runAdoptView(ctx, { repoRoot: repo }, { agent: { id: 'tower-agent' } }, deps)
+  return runAdoptView(ctx, { [RESOLVED_REPO_ROOT]: repo }, { agent: { id: 'tower-agent' } }, deps)
 }
 
 test('a reviewer verdict is stamped with the recorded commit and the checkout is disposable', async () => {

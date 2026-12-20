@@ -19,6 +19,7 @@ import { jobInputDigest, jobOutcomeForTestResult, jobOwnerFromActor } from '../d
 import { isReviewerRole, isWorkerRole } from '../domain/vocabulary.js'
 import { inspectMissionDiscovery } from '../host/mission-discovery.js'
 import { cancelledError, isCancelled } from '../host/tool-deadline.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * Project one `runMissionDiscovery` answer into the existing synchronous
@@ -109,7 +110,7 @@ export function registerTestTool(ctx, deps) {
     requiresMissionId: true,
     output: output(testOutputSchema),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const jobs = deps.jobs
       const actor = await actorFor(tower, exec)
       requireKnownActor(actor, 'tower_test')

@@ -1661,10 +1661,11 @@ export type DefineTool = <S extends TSchema>(
     name: string
     description: string
     parameters: S
-    // #163: the runtime resolves the repository once (session binding -> working
-    // directory -> explicit field) and injects `repoRoot` before the handler, so
-    // no input schema advertises it but every handler can still read it.
-    execute(args: Static<S> & { repoRoot?: string }, exec: any): Promise<unknown>
+    // #163/#274/#277: the runtime resolves the repository once from the session
+    // cwd and hands the root to the handler under a private Symbol key, so no
+    // input schema advertises `repoRoot` and no handler argument carries it.
+    // The 3.0.0 tool contract has no explicit `repoRoot` parameter.
+    execute(args: Static<S>, exec: any): Promise<unknown>
     aliases?: any
     requiresMissionId?: any
     // #163 Phase 5: role-owned tools register a role predicate and denial hint.
@@ -1672,12 +1673,12 @@ export type DefineTool = <S extends TSchema>(
     allowTowerExecution?: boolean
     // #163 Phase 3: a dispatcher (tower_inspect) can validate operation-specific
     // arguments before authorization, so bad input is invalid-argument.
-    validateArgs?: (args: Static<S> & { repoRoot?: string }) => void
+    validateArgs?: (args: Static<S>) => void
     board?: any
     // #259/F297-1: explicit read-only classification for durable-job
     // reconciliation. True or a predicate over normalized args marks a pure
     // read that must never reconcile/write; omitted defaults to mutating.
-    readOnly?: boolean | ((args: Static<S> & { repoRoot?: string }) => boolean)
+    readOnly?: boolean | ((args: Static<S>) => boolean)
     output?: any
   },
 ) => void

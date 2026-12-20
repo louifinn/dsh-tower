@@ -208,8 +208,8 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 <!-- tower-surface-sync:start surface-budget-ladder -->
 - `off` — Tower mode off: `tower_mode` only, **846 B / 1 tool**.
 - `idle` — mode on, no state for the repository: adds `tower_init`,
-  **3,143 B / 2 tools**.
-- `active` — mode on, state exists: the default host-admitted set, **41,430 B /
+  **2,886 B / 2 tools**.
+- `active` — mode on, state exists: the default host-admitted set, **41,173 B /
   15 tools** (the 18 default registered tools minus the #163 role-owned
   `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role
   session never sees).
@@ -218,7 +218,7 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 <!-- tower-surface-sync:start surface-budget-build -->
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**55,419 B / 23 tools**, and that figure is a build-surface statement, never a
+**55,162 B / 23 tools**, and that figure is a build-surface statement, never a
 session baseline.
 <!-- tower-surface-sync:end surface-budget-build -->
 
@@ -305,7 +305,7 @@ needs one that names an existing ADR under `docs/adr/` (`profile-bytes-growth`).
 `tests/exposure.test.mjs` also enforces that every registered tool has a phase
 row ("no implicit all"), that every legal mission transition's driving tool is
 exposed to the profile that owns it, and that the host ladder stays on the
-default host-admitted surface (15 tools / 41,430 B) rather than the 23-tool build
+default host-admitted surface (15 tools / 41,173 B) rather than the 23-tool build
 surface (review R103).
 <!-- tower-surface-sync:end surface-budget-exposure-gate -->
 
@@ -611,7 +611,7 @@ scan. `docs:check` additionally checks the README tool-count headings;
 <!-- tower-surface-sync:start surface-budget-scanned-spelling -->
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`55,419 B`, `36,432 input bytes`,
+separator, then `B`, `input bytes` or `bytes` (`55,162 B`, `36,184 input bytes`,
 `12,385 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /

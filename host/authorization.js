@@ -114,8 +114,8 @@ export const AUTHORIZATION_MATRIX = Object.freeze({
   // tower_reload is repository-optional (#163): the tool may run without a
   // repository so a broken profile can still be reloaded. That contract is tool
   // identity registered in `host/tool-profiles.js`, not a guess about whether a
-  // caller happened to pass repoRoot; supplying one still follows this
-  // tower-only row.
+  // caller happened to pass repoRoot; since 3.0.0 that field is not an input at
+  // all (#277) and tower_reload always takes the repository-absent path.
   tower_reload: Object.freeze({ ...towerOnly('reload the Tower plugin') }),
   // Session tools: these report or change the calling session's Tower stance,
   // not repository state, so a repository access class cannot decide them.

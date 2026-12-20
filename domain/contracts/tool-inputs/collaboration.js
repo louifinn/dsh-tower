@@ -1,9 +1,10 @@
 // tower_spawn / tower_roster / tower_interrupt / tower_send / tower_inbox /
 // tower_adopt input contracts. Pure TypeBox only; no I/O.
 //
-// #163: no schema advertises `repoRoot` (the runtime resolves the calling
-// session's repository) and alias fields are no longer advertised; the server
-// still accepts them through the tool definitions' `aliases` maps.
+// #163/#277: no schema advertises or accepts `repoRoot` (the runtime resolves
+// the calling session's repository from its cwd; an explicit `repoRoot` key is
+// refused as undeclared since 3.0.0) and alias fields are no longer advertised;
+// the server still accepts them through the tool definitions' `aliases` maps.
 import { ROLES, SPAWN_ENVIRONMENTS, SPAWN_OPS } from '../../vocabulary.js'
 import { Type, enumOf } from './shared.js'
 

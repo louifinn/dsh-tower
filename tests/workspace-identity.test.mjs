@@ -219,7 +219,7 @@ function snapshotWriteSet(repo) {
 }
 
 async function initOwner(tools, repo, owner = 'owner-a') {
-  await call(tools, 'tower_init', { repoRoot: repo }, execFor(owner, repo))
+  await call(tools, 'tower_init', {}, execFor(owner, repo))
   return owner
 }
 
@@ -237,43 +237,47 @@ test('#274 main session: repository-root cwd accepts tools; symlink/case variant
   const alias = path.join(root, 'repo-alias')
   let linked = false
   try {
-    await call(tools, 'tower_init', { repoRoot: repo }, exec)
+    await call(tools, 'tower_init', {}, exec)
     const planned = await call(tools, 'tower_plan', { missions: [{ title: 'cwd identity', scope: ['src/**'], kind: 'build' }] }, exec)
     assert.equal(planned.missions.length, 1)
     const status = await call(tools, 'tower_inspect', { view: 'status' }, exec)
     assert.equal(canon(status.repoRoot), canon(repo))
 
-    // Explicit repoRoot may confirm the same canonical directory.
-    const confirmed = await call(tools, 'tower_inspect', { view: 'status', repoRoot: repo }, exec)
-    assert.equal(canon(confirmed.repoRoot), canon(repo))
+    // #277: repoRoot is no longer accepted, even when it equals cwd.
+    await expectCode(
+      () => call(tools, 'tower_inspect', { view: 'status', repoRoot: repo }, exec),
+      'invalid-argument',
+      /3\.0\.0 removed the explicit repoRoot parameter/,
+    )
 
     // A symlink/junction spelling of the root resolves to the same identity.
     fs.symlinkSync(repo, alias, process.platform === 'win32' ? 'junction' : 'dir')
     linked = true
-    const viaAlias = await call(tools, 'tower_inspect', { view: 'status', repoRoot: alias }, execFor('owner-a', alias))
+    const viaAlias = await call(tools, 'tower_inspect', { view: 'status' }, execFor('owner-a', alias))
     assert.equal(canon(viaAlias.repoRoot), canon(repo))
 
     if (process.platform === 'win32') {
       const upper = repo.toUpperCase()
-      const viaCase = await call(tools, 'tower_inspect', { view: 'status', repoRoot: upper }, execFor('owner-a', upper))
+      const viaCase = await call(tools, 'tower_inspect', { view: 'status' }, execFor('owner-a', upper))
       assert.equal(canon(viaCase.repoRoot), canon(repo))
     }
 
     // Trailing separators (and repeated separators) canonicalize to the same root.
     const trailing = `${repo}${path.sep}`
-    const viaTrailing = await call(tools, 'tower_inspect', { view: 'status', repoRoot: trailing }, execFor('owner-a', trailing))
+    const viaTrailing = await call(tools, 'tower_inspect', { view: 'status' }, execFor('owner-a', trailing))
     assert.equal(canon(viaTrailing.repoRoot), canon(repo))
-    const viaDoubleTrailing = await call(tools, 'tower_inspect', { view: 'status', repoRoot: `${trailing}${path.sep}` }, execFor('owner-a', `${trailing}${path.sep}`))
+    const viaDoubleTrailing = await call(tools, 'tower_inspect', { view: 'status' }, execFor('owner-a', `${trailing}${path.sep}`))
     assert.equal(canon(viaDoubleTrailing.repoRoot), canon(repo))
 
-    // tower_init accepts an explicit path only when it canonicalizes to cwd.
-    const reinitAlias = await call(tools, 'tower_init', { repoRoot: alias }, execFor('owner-a', alias))
+    // tower_init takes no repository argument: the cwd alone selects the root,
+    // and symlink/canonical/trailing spellings of it are all the same identity.
+    const reinitAlias = await call(tools, 'tower_init', {}, execFor('owner-a', alias))
     assert.equal(reinitAlias.created, false)
     assert.equal(canon(reinitAlias.repoRoot), canon(repo))
-    const reinitCanonical = await call(tools, 'tower_init', { repoRoot: repo }, execFor('owner-a', alias))
+    const reinitCanonical = await call(tools, 'tower_init', {}, execFor('owner-a', repo))
     assert.equal(reinitCanonical.created, false)
     assert.equal(canon(reinitCanonical.repoRoot), canon(repo))
-    const reinitTrailing = await call(tools, 'tower_init', { repoRoot: `${trailing}${path.sep}` }, execFor('owner-a', trailing))
+    const reinitTrailing = await call(tools, 'tower_init', {}, execFor('owner-a', trailing))
     assert.equal(reinitTrailing.created, false)
     assert.equal(canon(reinitTrailing.repoRoot), canon(repo))
   } finally {
@@ -325,11 +329,12 @@ test('#274 main session: subdirectory, linked worktree and foreign repo are repo
         return true
       },
     )
-    // Foreign cwd cannot select the state through an explicit repoRoot.
+    // #277: a foreign cwd cannot select the state by naming repoRoot; the
+    // removed key is refused as undeclared before any repository lookup.
     await expectCode(
       () => call(tools, 'tower_inspect', { view: 'status', repoRoot: repo }, execFor(owner, foreign.repo)),
-      'repo-invalid',
-      /repoRoot|repository root/i,
+      'invalid-argument',
+      /3\.0\.0 removed the explicit repoRoot parameter/,
     )
     // A copied/mismatched state under the foreign repo is refused with both paths.
     fs.mkdirSync(path.join(foreign.repo, '.git', 'dsh-tower'), { recursive: true })
@@ -346,7 +351,7 @@ test('#274 main session: subdirectory, linked worktree and foreign repo are repo
   }
 })
 
-test('#274 state/lock mismatch: explicit foreign repo, mismatched commonDir and workspace lock are identity errors', async () => {
+test('#274/#277 state/lock mismatch: undeclared repoRoot, mismatched commonDir and workspace lock are refused', async () => {
   const a = makeRepo('dsh-tower-ws-a-')
   const b = makeRepo('dsh-tower-ws-b-')
   const { tools } = makeCtx()
@@ -354,11 +359,13 @@ test('#274 state/lock mismatch: explicit foreign repo, mismatched commonDir and 
     await initOwner(tools, a.repo, 'owner-a')
     const before = snapshotWriteSet(a.repo)
 
+    // #277: the removed repoRoot is an undeclared key, refused before any write.
     await expectCode(
       () => call(tools, 'tower_plan', { repoRoot: b.repo, missions: [{ title: 'foreign explicit', scope: ['x/**'] }] }, execFor('owner-a', a.repo)),
-      'repo-invalid',
-      /explicit repoRoot|repoRoot points/i,
+      'invalid-argument',
+      /3\.0\.0 removed the explicit repoRoot parameter/,
     )
+    assert.deepEqual(snapshotWriteSet(a.repo), before, 'the refused repoRoot call writes nothing to the cwd repository')
     // A bound workspace lock pointing at another commonDir is identity, not workspace-busy.
     modeState.set('owner-a', { on: true, lock: { token: 't', commonDir: b.commonDir } })
     await expectCode(
@@ -541,31 +548,32 @@ test('#274 tower_mode: subdirectory, linked worktree, broken .git and foreign st
   }
 })
 
-test('#274 tower_init: cwd-only explicit confirmation, non-Git autoGitInit only at cwd, broken/unborn/subdir/linked refused', async () => {
+test('#274/#277 tower_init: cwd-only without repoRoot, non-Git autoGitInit only at cwd, broken/unborn/subdir/linked refused', async () => {
   const a = makeRepo()
   const b = makeRepo('dsh-tower-ws-init-other-')
   const plain = makePlain('dsh-tower-ws-init-plain-')
   const asked = []
   const { tools } = makeCtx({ userQuestions: approvingQuestions(asked) })
   try {
-    // Explicit repoRoot must be canonically cwd; different path is invalid-argument naming both.
+    // #277: repoRoot is no longer part of tower_init; any supplied value is an
+    // undeclared key refused with the 3.0.0 migration message, even a different path.
     await expectCode(
       () => call(tools, 'tower_init', { repoRoot: b.repo }, execFor('owner-a', a.repo)),
       'invalid-argument',
-      /does not match|tower_init.*only/i,
+      /3\.0\.0 removed the explicit repoRoot parameter/,
     )
     assert.equal(fs.existsSync(path.join(a.repo, '.git', 'dsh-tower', 'state.json')), false)
     assert.equal(fs.existsSync(path.join(b.repo, '.git', 'dsh-tower', 'state.json')), false)
 
-    const init = await call(tools, 'tower_init', { repoRoot: a.repo }, execFor('owner-a', a.repo))
+    const init = await call(tools, 'tower_init', {}, execFor('owner-a', a.repo))
     assert.equal(init.created, true)
     assert.equal(canon(init.repoRoot), canon(a.repo))
 
-    // autoGitInit initializes only the session cwd; explicit foreign cannot select b.
+    // autoGitInit initializes only the session cwd; a foreign repoRoot cannot select b and never prompts.
     await expectCode(
       () => call(tools, 'tower_init', { repoRoot: b.repo, auto_git_init: true }, execFor('owner-b', plain.plain)),
       'invalid-argument',
-      /does not match/,
+      /3\.0\.0 removed the explicit repoRoot parameter/,
     )
     assert.equal(fs.existsSync(path.join(b.repo, '.git', 'dsh-tower', 'state.json')), false)
     assert.equal(asked.length, 0, '#275: the foreign explicit repoRoot was refused before any prompt')

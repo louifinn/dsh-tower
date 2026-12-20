@@ -335,7 +335,7 @@ export function assertCheckpointSingleForm(args) {
  */
 export async function recordMissionCheckpoint(tower, input) {
   const rawCheckpoint = input?.checkpoint
-  const allowed = new Set(['id', 'missionId', 'actor', 'checkpoint', 'repoRoot'])
+  const allowed = new Set(['id', 'missionId', 'actor', 'checkpoint'])
   const extra = Object.keys(input ?? {}).filter((key) => !allowed.has(key) && input[key] !== undefined)
   if (extra.length > 0) {
     fail(

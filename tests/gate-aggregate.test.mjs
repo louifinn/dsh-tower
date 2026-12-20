@@ -15,6 +15,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
 import { runPreflightView } from '../tools/views/preflight.js'
 import { runDoctorView } from '../tools/views/doctor.js'
+import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
 
 const TIP = '1'.repeat(40)
 const BASE = '2'.repeat(40)
@@ -138,12 +139,12 @@ async function doctorReport(tower) {
     resolveTowerConfig: () => ({}),
     isConfigResolutionError: () => false,
   }
-  return runDoctorView({}, { repoRoot: tower.root }, { agent: { id: 'tower-agent' } }, deps)
+  return runDoctorView({}, { [RESOLVED_REPO_ROOT]: tower.root }, { agent: { id: 'tower-agent' } }, deps)
 }
 
 test('#294 a complete preflight writes exactly one gate.aggregate row naming tip, base and corroboration', async () => {
   const { rows, deps } = fakePreflight(cleanGate)
-  const result = await runPreflightView({}, { repoRoot: '/repo', missionId: 'M1' }, {}, deps)
+  const result = await runPreflightView({}, { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' }, {}, deps)
 
   assert.equal(result.status, 'complete')
   assert.equal(rows.length, 1, 'one full evaluation writes one row')
@@ -158,7 +159,7 @@ test('#294 a complete preflight writes exactly one gate.aggregate row naming tip
   assert.match(row.text, /M1 full gate at tip/)
   assert.match(row.text, /corroborated 1\/2 declared checks/)
 
-  const second = await runPreflightView({}, { repoRoot: '/repo', missionId: 'M1' }, {}, deps)
+  const second = await runPreflightView({}, { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' }, {}, deps)
   assert.equal(second.status, 'complete')
   assert.equal(rows.length, 2, 'a second full evaluation is a second row, never a rewrite')
   assert.equal(rows[1].tip, TIP)
@@ -167,7 +168,7 @@ test('#294 a complete preflight writes exactly one gate.aggregate row naming tip
 
 test('#294 plan:false still completes and writes its one row', async () => {
   const { rows, deps } = fakePreflight(cleanGate)
-  const result = await runPreflightView({}, { repoRoot: '/repo', missionId: 'M1', plan: false }, {}, deps)
+  const result = await runPreflightView({}, { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1', plan: false }, {}, deps)
 
   assert.equal(result.status, 'complete')
   assert.deepEqual(result.order, [])
@@ -192,7 +193,7 @@ test('#294 a partial preflight writes no gate.aggregate row', async () => {
       rows.push(entry)
     },
   }
-  const result = await runPreflightView({}, { repoRoot: '/repo', missionId: 'M1' }, {}, {
+  const result = await runPreflightView({}, { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' }, {}, {
     now: () => now,
     openTower: async () => tower,
     observeActivity: async () => ({ activity: {}, parentStatus: {} }),
@@ -256,7 +257,7 @@ test('#294 a blocked complete preflight writes ok:false and the doctor never cal
       },
     }
     const { rows, deps } = fakePreflight(blockedGate)
-    const result = await runPreflightView({}, { repoRoot: repo, missionId: 'M1' }, {}, deps)
+    const result = await runPreflightView({}, { [RESOLVED_REPO_ROOT]: repo, missionId: 'M1' }, {}, deps)
     assert.equal(result.status, 'complete')
     assert.equal(rows.length, 1)
     assert.equal(rows[0].ok, false, 'the row records the refusal, not a pass')
@@ -291,7 +292,7 @@ test('#294 the aggregate row never changes the merge or preflight blockers for t
       rows.push(entry)
       return append(entry)
     }
-    const view = await runPreflightView({}, { repoRoot: repo, missionId: 'M1', plan: false }, {}, {
+    const view = await runPreflightView({}, { [RESOLVED_REPO_ROOT]: repo, missionId: 'M1', plan: false }, {}, {
       openTower: async () => tower,
       observeActivity: async () => ({ activity: {}, parentStatus: {} }),
     })

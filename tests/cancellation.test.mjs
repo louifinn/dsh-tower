@@ -403,7 +403,7 @@ test('#245 R234 P2-3: a tool blocked on a lock is cancelled through the ambient 
     const definition = surface.definitions.get('tower_init')
     assert.ok(definition, 'tower_init is registered')
     const controller = new AbortController()
-    const pending = definition.execute({ repoRoot: repo }, { signal: controller.signal, agent: { id: 'tower-agent', session: { header: { cwd: repo } } } })
+    const pending = definition.execute({}, { signal: controller.signal, agent: { id: 'tower-agent', session: { header: { cwd: repo } } } })
     setTimeout(() => controller.abort(new Error('the caller left while init waited for the git mutex')), 50)
     const error = await bounded(pending.catch((caught) => caught), 5000, 'the cancelled tower_init')
     assert.ok(error instanceof Error, 'the abort rejects the tool call instead of leaving it queued')

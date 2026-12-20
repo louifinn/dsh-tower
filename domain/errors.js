@@ -60,7 +60,7 @@ export class GitError extends Error {
 export const ERROR_CODES = {
   'invalid-argument': {
     description: 'A tool argument is missing, malformed, or not allowed.',
-    trigger: '`missionId`/`id` omitted; unknown status; empty report; bad scope glob; `timeoutMs < 1000`; `status: "all"` on an update.',
+    trigger: '`missionId`/`id` omitted; unknown status; empty report; bad scope glob; `timeoutMs < 1000`; `status: "all"` on an update; an undeclared top-level input key, including the removed `repoRoot` (#230/#277).',
     retryable: false,
     nextAction: null,
   },

@@ -12,6 +12,7 @@ import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 import { PREFLIGHT_BUDGET_MS, runPreflightView } from '../tools/views/preflight.js'
+import { RESOLVED_REPO_ROOT } from '../host/tool-repo.js'
 import { deadlineFor } from '../host/tool-deadline.js'
 import { registerTowerTools } from '../host/tool-registry.js'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
@@ -110,7 +111,7 @@ test('#301/#339: a catalog that never answers still returns the gate verdict ins
   let gateCalls = 0
   const resultPromise = runPreflightView(
     {},
-    { repoRoot: '/repo', missionId: 'M1' },
+    { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' },
     {},
     fakeDeps({
       activity: (...args) => {
@@ -167,7 +168,7 @@ test('#339: an unobserved catalog turns a clean-looking mission into a real live
   ]
   const resultPromise = runPreflightView(
     {},
-    { repoRoot: '/repo', missionId: 'M1' },
+    { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' },
     {},
     fakeDeps({
       activity: () => new Promise(() => {}),
@@ -228,7 +229,7 @@ test('#339: a partial activity observation still carries deterministic blockers 
   }
   const result = await runPreflightView(
     {},
-    { repoRoot: '/repo', missionId: 'M1' },
+    { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' },
     {},
     fakeDeps({
       activity: async () => partialObservation,
@@ -308,7 +309,7 @@ test('#339: preflight reads only its mission live parent catalog, never an unrel
   const ctx = countingCatalogCtx((parent) => (parent === 'parent-hang' ? new Promise(() => {}) : Promise.resolve([])))
   const tower = scopedTower(roster)
   const started = Date.now()
-  const result = await runPreflightView(ctx, { repoRoot: '/repo', missionId: 'M1' }, {}, {
+  const result = await runPreflightView(ctx, { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' }, {}, {
     openTower: async () => tower,
     observeActivity,
   })
@@ -331,7 +332,7 @@ test('#339: a mission with no live roster rows finishes without reading any pare
   const ctx = countingCatalogCtx(() => new Promise(() => {}))
   const tower = scopedTower(roster)
   const started = Date.now()
-  const result = await runPreflightView(ctx, { repoRoot: '/repo', missionId: 'M1' }, {}, {
+  const result = await runPreflightView(ctx, { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' }, {}, {
     openTower: async () => tower,
     observeActivity,
   })
@@ -348,7 +349,7 @@ test('#301: a slow check that finishes keeps its verdict and names only the chec
   let now = 1_000_000
   const result = await runPreflightView(
     {},
-    { repoRoot: '/repo', missionId: 'M1' },
+    { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' },
     {},
     fakeDeps({
       now: () => now,
@@ -378,7 +379,7 @@ test('#301: plan:false skips the resolution plan and keeps the gate blockers', a
     gate: async () => gateWithBlocker,
     state: async () => stateWithDependency,
   })
-  const skipped = await runPreflightView({}, { repoRoot: '/repo', missionId: 'M1', plan: false }, {}, deps)
+  const skipped = await runPreflightView({}, { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1', plan: false }, {}, deps)
 
   assert.equal(skipped.status, 'complete')
   assert.equal(skipped.ok, false)
@@ -388,7 +389,7 @@ test('#301: plan:false skips the resolution plan and keeps the gate blockers', a
   assert.equal(skipped.blockers[0].resolution, undefined, 'plan:false omits the ordered steps')
   assert.match(skipped.hint, /resolution omitted by plan:false/)
 
-  const planned = await runPreflightView({}, { repoRoot: '/repo', missionId: 'M1' }, {}, deps)
+  const planned = await runPreflightView({}, { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' }, {}, deps)
   assert.equal(planned.status, 'complete')
   assert.ok(Array.isArray(planned.blockers[0].resolution) && planned.blockers[0].resolution.length > 0)
   assert.deepEqual(
@@ -402,7 +403,7 @@ test('#301: plan:false skips the resolution plan and keeps the gate blockers', a
 test('#301: a healthy fast preflight still returns the complete ordered result', async () => {
   const result = await runPreflightView(
     {},
-    { repoRoot: '/repo', missionId: 'M1' },
+    { [RESOLVED_REPO_ROOT]: '/repo', missionId: 'M1' },
     {},
     fakeDeps({
       activity: async () => ({ activity: {}, parentStatus: {} }),
