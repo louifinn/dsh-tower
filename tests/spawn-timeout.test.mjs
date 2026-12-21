@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #237: a spawn is bounded, cancellable and visible while it runs.
 //
 // The defect: `tower_spawn` could hang forever *before* writing any state. A
@@ -28,7 +29,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-spawn-timeout-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { enqueueSpawn, spawnQueueView } = await import('../host/tool-runtime.js')
 
 after(() => removeTemp(home))

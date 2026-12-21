@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Type-surface integrity (#115).
 //
 // The checked program is derived from the shipped program:
@@ -134,8 +135,9 @@ test('types coverage: every root entry point and host module is in the shipped r
   // ADR 0025 (#357) added host/auto-event-wake.js (the automatic-event wake
   // handoff and bounded flush). R414 added host/human-answer-events.js (stable
   // human-answer identities and the real question-path event drain), so the
-  // live host/ directory carries 63 modules.
-  assert.equal(hostModules.length, 63)
+  // live host/ directory carries 63 modules. M323 adds host/ptc-floor.js,
+  // host/facade-runtime.js and host/facade-rule.js, so the 3.0.0 directory carries 66.
+  assert.equal(hostModules.length, 66)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 

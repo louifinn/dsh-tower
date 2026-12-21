@@ -31,7 +31,7 @@ App 语言以 `zh` 开头时使用中文；其他任何语言都确定性地回�
 
 ## 原生工具卡片
 
-十一个高价值 Tower 工具还会通过 `output.presentationMeta(args, value)` 返回 `{ "dsh-go/view": <view> }`，附加只读的原生工具卡片：`tower_mode`、`tower_init`、`tower_inspect`、`tower_plan`、`tower_spawn`、`tower_mission`、`tower_review`、`tower_verify`、`tower_test`、`tower_complete` 与 `tower_merge`（2.x 的等待工具已移除，不再有卡片；ADR 0025）。卡片元数据不需要清单条目，也不依赖 `ctx.dshGo`：DSH Go 从工具结果读取它，DSH Web 忽略它并保持既有渲染。其余 Tower 工具继续使用原生通用行。
+当前 3.0 工具通过 `output.presentationMeta(args, value)` 返回 `{ "dsh-go/view": <view> }`，附加只读的原生工具卡片：`tower_mode` 保留会话模式卡片，`tower_script` 拥有有界的 ok/error/detached/输出预览卡片，且绝不包含脚本代码或原始错误细节；可选的直接 `tower_reload` 仍走通用行。历史 2.x 构建器（`tower_init`、`tower_inspect`、`tower_plan`、`tower_spawn`、`tower_mission`、`tower_review`、`tower_verify`、`tower_test`、`tower_complete`、`tower_merge`）仅作为渲染旧记录结果的纯测试夹具保留，这些已移除工具从不注册（ADR 0025/0026）。卡片元数据不需要清单条目，也不依赖 `ctx.dshGo`：DSH Go 从结果读取它，DSH Web 忽略它并保持既有渲染。
 
 每张卡片都是对已经返回的结果的纯函数、确定性摘要（模式/版本、创建或重锚状态、视图名与计数、任务线状态或裁决、缩写提交号、回执计数、有界缺陷 ID、等待状态与耗时等）。构建器不读取文件、环境、Tower 状态或日志，不修改参数或结果，也不包含指令、提示词、原始输出、git 补丁、缺陷说明正文、报告正文、绝对文件系统路径、令牌或密钥。未知、畸形、抛错或无法表示的结果形状不产生视图，App 因此回退到通用工具行；构建器故障永远不会传播到工具调用。
 

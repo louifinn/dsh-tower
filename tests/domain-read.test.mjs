@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Pure read-model projections extracted from app/read.js, app/missionContext.js,
 // and app/enrichedMissions.js (P3b).
 import test from 'node:test'

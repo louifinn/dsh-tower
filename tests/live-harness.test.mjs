@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #87 / #47: contract tests for the reproducible, safe live harness.
 //
 // These run on every push and never launch a browser. They pin the install path

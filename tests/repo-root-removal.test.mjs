@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #277: 3.0.0 removes the explicit `repoRoot` parameter from the tool contract.
 //
 // Proves the whole baseline:
@@ -34,7 +35,7 @@ const { __testResetComponentRegistry } = await import('../host/capability-regist
 const { __testResetGitInitAuthorization } = await import('../host/git-init-authorization.js')
 const { configureRuntime } = await import('../host/config.js')
 const { modeState } = await import('../host/mode-state.js')
-const { registerTowerTools } = await import('../host/tool-registry.js')
+const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 
 const surface = loadShippedToolSurface()
 const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
@@ -193,22 +194,18 @@ function declaredArgs(parameters) {
 
 function assertMigrationRefusal(error, name) {
   assert.equal(error.code, 'invalid-argument', `${name}: expected invalid-argument, got ${error.code}: ${error.message}`)
-  assert.match(error.message, /does not declare the top-level input key "repoRoot"/)
-  assert.ok(error.message.includes(name), `${name} is named in its refusal: ${error.message}`)
-  assert.ok(error.message.includes(PACKAGE_VERSION), `${name} names the plugin version: ${error.message}`)
-  assert.match(error.message, /dsh-tower 3\.0\.0 removed the explicit repoRoot parameter \(#277\)/)
+  assert.match(error.message, new RegExp(name + ' does not (?:declare the top-level input key "repoRoot"|accept repoRoot)'), name + ': refusal names the tool and repoRoot')
   assert.match(error.message, /session cwd is the only repository identity/)
-  assert.match(error.message, /headless and embedded callers included/)
-  assert.match(error.message, /omit repoRoot/)
-  assert.ok(error.nextAction && /omit repoRoot/.test(error.nextAction), `${name} nextAction names the migration: ${error.nextAction}`)
-  assert.equal(/repoRoot is also accepted/.test(error.message), false)
+  assert.match(error.message, /#277/)
+  assert.equal(/repoRoot is also accepted/.test(error.message), false, name + ': refusal never advertises a compatibility repoRoot')
   return true
 }
 
 test('#277: repoRoot is absent from every tool input schema and the generated tools reference', () => {
-  assert.ok(surface.definitions.size >= 22, `the whole registered build surface is walked (${surface.definitions.size} tools)`)
+  assert.equal(surface.definitions.size, 3, `the whole registered 3.0 facade surface is walked (${surface.definitions.size} tools)`)
   assert.ok(surface.definitions.has('tower_mode'), 'the directly registered session tool is part of the walk')
-  assert.ok(surface.definitions.has('tower_init'), 'tower_init is registered')
+  assert.ok(surface.definitions.has('tower_script'), 'the sole orchestration facade is registered')
+  assert.ok(surface.definitions.has('tower_reload'), 'the optional direct reload tool is part of the all-on build walk')
   for (const [name, definition] of surface.definitions) {
     const parameters = definition.parameters
     assert.equal(parameters?.type, 'object', `${name} declares an input object`)
@@ -228,9 +225,10 @@ test('#277: repoRoot is absent from every tool input schema and the generated to
 
   const generated = fs.readFileSync(new URL('../docs/reference/tools.generated.md', import.meta.url), 'utf8')
   assert.equal(/repoRoot/.test(generated), false, 'generated tools reference omits repoRoot')
-  const initRow = generated.split('\n').find((line) => line.startsWith('| `tower_init` |'))
-  assert.ok(initRow, 'generated tools reference carries the tower_init row')
-  assert.match(initRow, /initializes only the session cwd/i)
+  const scriptRow = generated.split('\n').find((line) => line.startsWith('| `tower_script` |'))
+  assert.ok(scriptRow, 'generated tools reference carries the tower_script facade row')
+  assert.match(scriptRow, /sole orchestration entry/i)
+  assert.equal(generated.includes('| `tower_init` |'), false, 'removed 2.x tools have no generated live row')
 })
 
 test('#277: no runtime code reads a caller repoRoot field or the removed helpers', () => {

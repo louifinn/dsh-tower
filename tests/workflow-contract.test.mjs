@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // CI workflow contract (#M72/W5-D): the canonical gate, the four final required
 // contexts (mount plus the three canonical legs), least-privilege permissions,
 // pinned actions and the nightly failure reporter are checked in
@@ -480,7 +481,7 @@ test('#348: the perf job is separate from the canonical gate and bounded', () =>
   assert.match(perf, /timeout-minutes: 45/)
   assert.match(perf, /name: perf/)
   assert.ok(perf.indexOf('npm run bench:tools') < perf.indexOf('npm run perf:gate --'), 'benchmark runs before the gate')
-  assert.match(perf, /--reps 5 --warmup 1/)
+  assert.match(perf, /--reps 15 --warmup 2/)
   assert.match(perf, /PERF_WAIVER_IDS: \$\{\{ vars\.PERF_WAIVER_IDS \}\}/)
   assert.doesNotMatch(perf, /syncP99TargetMs/, 'the shared-runner perf job never asserts the precise sync SLO target')
   assert.doesNotMatch(perf, /--waiver\s+["']?[^\s"'$]*[*?]/, 'no wildcard waiver in CI')
@@ -510,9 +511,9 @@ test('tamper #348: a perf job that does not run the gate is rejected', () => {
 })
 
 test('tamper #348: a perf benchmark with different sample parameters from the baseline is rejected', () => {
-  const text = tamper('--reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json"', '--reps 15 --warmup 2 --json "$RUNNER_TEMP/perf-report.json"')
+  const text = tamper('--reps 15 --warmup 2 --json "$RUNNER_TEMP/perf-report.json"', '--reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json"')
   assert.ok(
-    problemsFor(text).some((problem) => problem.includes('baseline measurement configuration (--reps 5 --warmup 1)')),
+    problemsFor(text).some((problem) => problem.includes('baseline measurement configuration (--reps 15 --warmup 2)')),
     JSON.stringify(problemsFor(text)),
   )
 })

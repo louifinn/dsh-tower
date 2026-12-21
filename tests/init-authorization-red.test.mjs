@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #275 red-proof: at the mission base commit `ensureRepository(plain, true)`
 // ran `git init` plus an empty commit in a non-Git directory with no human
 // approval at all (and a call-level auto_git_init:true overrode a disabled

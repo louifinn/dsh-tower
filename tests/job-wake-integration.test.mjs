@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #262 live-owner wake wired into real async Tower tools against a fake Host
 // `ctx.get('agents')` registry (installed Host 0.3.0-rc.3 contract). Covers
 // async merge/verify/test/complete success and failure, idle followup, busy
@@ -11,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { runtimeState, towerDeps } from '../host/tool-runtime.js'
 import { Tower } from '../host/tower.js'
 import { validateState } from '../domain/state.js'

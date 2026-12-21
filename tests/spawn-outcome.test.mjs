@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #241/#243/#244: the roster vocabulary is one closed set, and every write of a
 // row's lifecycle state goes through one guarded chokepoint.
 //

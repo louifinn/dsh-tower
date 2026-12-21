@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Mock-runtime tests for `tower_spawn`: the real tools layer against a real
 // temporary git repository, with fake `subagents` / `agentPresets` services
 // standing in for the Host catalogs. No DSH runtime and no model calls.
@@ -21,7 +22,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-spawn-home-'))
 process.env.DSH_HOME = home
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { Tower } = await import('../host/tower.js')
 const { buildActivationSpec, resolveSpawnProvider, usesNestedActivation } = await import('../app/host-contract.js')
 const { validateState } = await import('../domain/state.js')
@@ -1006,8 +1007,8 @@ test('spawn refuses a checkout that is not state.base before provisioning', asyn
         assert.match(error.message, new RegExp(`state\\.base is "${base}"`))
         assert.match(error.message, /spawn-side/)
         assert.match(error.message, new RegExp(`check out "${base}"`))
-        assert.match(error.message, /tower_init/)
-        assert.match(error.message, /reanchor:true/)
+        assert.match(error.message, /tower\.repo\.init\(\{ base: "spawn-side", reanchor: true \}\) inside tower_script/)
+        assert.match(error.message, /reanchor: true/)
         return true
       },
     )

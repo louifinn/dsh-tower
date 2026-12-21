@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #154: explicit, audited Tower ownership transfer.
 //
 // The decision surface is pure (`ownershipSnapshot`) so every refusal has one

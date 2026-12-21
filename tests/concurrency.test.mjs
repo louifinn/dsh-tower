@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Concurrency and resource policies: spawn.maxLiveWorkers, tower_send rate
 // limiting, stale roster views and parallel writers sharing the state lock.
 // Run with: node --test tests/concurrency.test.mjs
@@ -10,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import { validateState } from '../app/tower.js'
 import { countLiveWorkers } from '../domain/roster.js'

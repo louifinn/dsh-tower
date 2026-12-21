@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Survey dependency freshness (#148 W2 / D5): a build whose survey dependency
 // read a commit that is not ancestor-or-equal of the build base gets a
 // `survey-stale` warning at plan/preflight time. It blocks only when

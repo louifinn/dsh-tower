@@ -38,6 +38,7 @@ import { observationTickCheck, observationTickStatus } from './tool-observers.js
 import { toolMaskCheck } from './tool-masks.js'
 import { ralphStanceDoctorFact } from './ralph-stance.js'
 import { resolveBaseTip } from '../app/landing.js'
+import { inspectHostPtcRuntime } from './ptc-floor.js'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -183,6 +184,10 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
   const hostAssessment = assessHostVersion(hostReport.version, readCompatibility(compatibilityFile))
   const hostDiagnosis = diagnoseHostVersion(hostReport, hostAssessment)
   checks.push(check('host-version', hostDiagnosis.status, hostDiagnosis.detail, hostDiagnosis.action))
+  // ADR 0026 hard floor: doctor reports a missing/unsupported ctx.ptcRuntime
+  // as a failure with the same remedy startup uses; never a legacy fallback.
+  const ptcRuntime = inspectHostPtcRuntime(ctx)
+  checks.push(check('ptc-runtime', ptcRuntime.status, ptcRuntime.detail, ptcRuntime.action))
 
   const rows = Array.isArray(loaderRows)
     ? loaderRows

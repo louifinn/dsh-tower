@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #167: the mode store distinguishes a first run (missing) from unreadable
 // bytes (corrupt), reports why a save failed, and never turns a failed save into
 // a successful `/tower off`.
@@ -14,7 +15,7 @@ import { loadModes, loadModesDetailed, saveModes, saveModesDetailed, storePath }
 // dynamic import so the command test can never write the real mode store.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-mode-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))

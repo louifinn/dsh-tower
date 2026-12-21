@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Non-destructive merges (#M57): a checkout that became dirty between the gate
 // and the Git mutation must be refused with `worktree-dirty`, and a merge that
 // fails after creating its commit must leave the operator's files alone.

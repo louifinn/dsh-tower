@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #121: the mandatory host anchor plus individually switchable optional rows.
 // #122: the host owns the health contract and the recovery escape; they are
 // never rows and never config keys.

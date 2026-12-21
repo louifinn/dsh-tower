@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Plan-mode / Tower-mode mutual exclusion (2.1).
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -14,7 +15,7 @@ const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-plan-mode-'))
 process.env.DSH_HOME = TEST_HOME
 test.after(() => removeTemp(TEST_HOME))
 
-const { apply } = await import('../index.js')
+const { applyFacadeOnly: apply } = await import('./helpers/legacy-registry.mjs')
 
 function makeCtx(modePolicy = 'clear') {
   const tools = new Map()

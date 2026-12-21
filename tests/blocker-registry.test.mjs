@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Load-bearing tests for the single blocker registry (#M62 W2-A).
 //
 // These fail when a code exists in the implementation without a registry entry,
@@ -133,7 +134,7 @@ test('warning rows get their own generated paragraph, not the survey-stale one',
   }
   assert.match(broadEn, /plan-only/)
   assert.match(broadEn, /never becomes a merge blocker/)
-  assert.match(broadZh, /只出现在 `tower_plan`/)
+  assert.match(broadZh, /只出现在 `tower\.mission\.plan`/)
   assert.match(broadZh, /永远不会成为合并 blocker/)
   // The survey-stale paragraph itself stays as it was: it is the only warning
   // that a gate can promote, and its payload names the freshness evidence.

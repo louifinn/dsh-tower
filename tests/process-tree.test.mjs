@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F107: the POSIX branch of the shared tree kill must reach a descendant that
 // called setsid.
 //

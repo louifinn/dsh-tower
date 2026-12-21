@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // M63 W2-B: one review resolver. "Latest review" is defined exactly once
 // (`latestReview` in domain/integration/review.js): the highest round wins, and
 // inside one round the most recently recorded verdict (highest `seq`) wins. The

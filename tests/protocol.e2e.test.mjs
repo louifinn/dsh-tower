@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Protocol end-to-end test through the Tower domain class: real git repository,
 // real worktree, no DSH runtime and no model calls.
 // Run with: node --test "tests/*.test.mjs"
@@ -10,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { validateJsonSchema } from './schema-validator.mjs'
 
 function git(cwd, args) {
@@ -777,8 +778,8 @@ test('tower_plan refuses a checkout that is not state.base and writes no state',
         assert.match(error.message, new RegExp(`state\\.base is "${base}"`))
         assert.match(error.message, /side-branch/)
         assert.match(error.message, new RegExp(`check out "${base}"`))
-        assert.match(error.message, /tower_init/)
-        assert.match(error.message, /reanchor:true/)
+        assert.match(error.message, /tower\.repo\.init\(\{ base: "side-branch", reanchor: true \}\) inside tower_script/)
+        assert.match(error.message, /reanchor: true/)
         return true
       },
     )

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // One persistence contract for state.json and modes.json (#56 P2b).
 //
 // Each case is exercised through both public surfaces (adapters/store.js and

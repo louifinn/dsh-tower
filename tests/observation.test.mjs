@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #286: a catalog read is bounded, and a timed-out read is never an empty one.
 //
 // The defect: one parent read (`subagents.listDescendants`) validates that
@@ -32,7 +33,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-observation-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { Tower } = await import('../host/tower.js')
 const { observeActivity } = await import('../host/tool-observers.js')
 

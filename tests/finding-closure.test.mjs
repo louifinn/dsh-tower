@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #343: a fixing mission declares the findings it resolves; tower_merge closes
 // them in the same state write as the merged record, with provenance and audit links.
 import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
@@ -8,7 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import { validateJsonSchema } from './schema-validator.mjs'
 import { applyMergeFindingClosures, findingAdvisory, normalizeResolves } from '../domain/missions/findings.js'

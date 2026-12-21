@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #259 durable job ledger and runtime primitives (ADR 0013) — pure domain and
 // app-layer transactions against an in-memory state lock.
 //
@@ -102,10 +103,10 @@ function memoryStore(initial, { freezeMessages = false } = {}) {
 
 test('job-active is a catalogued retryable tool error and ErrorCode stays generated', () => {
   assert.equal(isErrorCode('job-active'), true)
-  assert.equal(Object.keys(ERROR_CODES).length, 48)
+  assert.equal(Object.keys(ERROR_CODES).length, 50)
   assert.equal(ERROR_CODES['job-active'].retryable, true)
   assert.match(ERROR_CODES['job-active'].description, /single-flight|already holds/i)
-  assert.match(ERROR_CODES['job-active'].nextAction, /tower_inbox/)
+  assert.match(ERROR_CODES['job-active'].nextAction, /tower\.inbox\.list/)
 })
 
 test('input digest is canonical sha256 of substantive input only', () => {

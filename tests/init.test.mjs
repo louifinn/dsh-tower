@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // tower_init policy: autoGitInit in a plain directory, snapshotDirty baselines
 // for a dirty working tree, reanchor preconditions and dirty reporting.
 //
@@ -13,7 +14,7 @@ import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import { SCHEMA_VERSION } from '../app/tower.js'
 import { configureRuntime } from '../host/config.js'

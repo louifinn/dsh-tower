@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // HMR wiring tests: /tower reload and tower_reload must drive the DSH HMR
 // service through runExclusive + reconcileProfile, and must degrade cleanly
 // when the profile has no HMR service.
@@ -15,7 +16,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-reload-'))
 process.env.DSH_HOME = home
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const hmrComponent = await import('../host/capability-hmr.js')
 const { __testResetComponentRegistry } = await import('../host/capability-registry.js')
 

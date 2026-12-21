@@ -22,7 +22,7 @@
 
 每次 Tower 工具打开仓库时都会读取仓库配置层，因此仓库可以在不修改 profile 的情况下调整 review、
 merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON 形状（相同的分组与兼容别名），
-并按分组合并：仓库设置的键优先，仓库未设置的 profile 键保留。`tower_inspect` 的 `view: "status"` 视图 会报告
+并按分组合并：仓库设置的键优先，仓库未设置的 profile 键保留。在 `tower_script` 内调用 `tower.repo.status({})` 会报告
 `config.path` 与 `config.repoConfigPresent`。
 
 ```json
@@ -38,7 +38,7 @@ merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON �
 `review.requireReview` 已在 2.8.0 中彻底移除：仍在 profile 或仓库配置中设置它的配置会以
 `config-unknown-key` 被拒绝，错误会点名 `review.mode` 并给出映射（`true` → `required`，`false` →
 `optional`）作为升级办法。现在不再有第二个需要保持一致的 review 键。仓库层会独立解析：它可以放宽审查，
-但若 profile 已是 `review.mode:off`，`tower_review` 根本没有注册，仓库层不能自行提高 mode。
+但若 profile 已是 `review.mode:off`，`tower.review.submit` 根本没有注册，仓库层不能自行提高 mode。
 
 插件页控件显示的正是运行时解析出的策略：以 `review.mode` 为准，未设置 mode 时显示「可选」（默认值）。
 保存任何选择都只会在同一份 profile patch 中写入 `review.mode`，已不存在需要归一化的废弃别名。
@@ -46,7 +46,7 @@ merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON �
 同样的三个选项也出现在插件页的 `dsh-tower` 配置区：**关闭**、**可选**（默认）和 **必需**，每个选项都有一行效果说明。
 该控件通过宿主设置表单写入 profile 配置，因此无需手动编辑文件，页面就会接受并显示所选值。
 
-但已挂载的工具面无法实时重建：启动时审查为关闭的 profile 没有注册 `tower_review`。通过页面切换到「可选」
+但已挂载的工具面无法实时重建：启动时审查为关闭的 profile 没有注册 `tower.review.submit`。通过页面切换到「可选」
 或「必需」会立即改变合并门禁，但审查工具本身需要重启（或重新加载配置）后才会出现；出现这种情况后控件会给出提示。
 
 `mode.*` 分组是会话级的，不是仓库级的：为兼容 schema，它可以在仓库文件中出现，但只有 profile
@@ -63,11 +63,11 @@ merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON �
 
 随包的 `cordis.patch.yml` 覆盖了两个代码默认值：`init.autoGitInit` 与 `mode.workspaceLock` 在随包
 patch 中为 `true`。即使已启用，`init.autoGitInit` 也只允许 Host 在非 Git 会话 cwd 通过 `userQuestions`
-征得人类明确的 `initialize` 回答后，才在那里执行 `git init` 与一次空初始提交（#275）。它还把 `send.interruptDefault` 固定为 `false`，因此普通的 `tower_send` 不会中断正在运行的
+征得人类明确的 `initialize` 回答后，才在那里执行 `git init` 与一次空初始提交（#275）。它还把 `send.interruptDefault` 固定为 `false`，因此普通的 `tower.agent.send` 不会中断正在运行的
 agent；需要中断时请显式传 `interrupt:true`。生成页中的其他值都是解析器在合并仓库配置前返回的值。
 
 `spawn.nodeModules` 控制工作树中的依赖可见性（#218）。默认值为 `none`：工作树没有
-`node_modules`，因此依赖安装或依赖检查命令无法在其中运行。设为 `link` 时，`tower_spawn` 会在 roster
+`node_modules`，因此依赖安装或依赖检查命令无法在其中运行。设为 `link` 时，`tower.agent.spawn` 会在 roster
 预约提交之前，把 `<worktree>/node_modules` 创建为指向基线检出已安装 `node_modules` 的 junction，
 并把 `{target, path, createdAt}` 记录到 `mission.worktree.nodeModulesLink` 与 roster 行上。目标必须
 已经存在：目标缺失会以 `invalid-argument` 拒绝 spawn 并给出补救建议；若该路径已被占用但未登记，
@@ -75,11 +75,11 @@ agent；需要中断时请显式传 `interrupt:true`。生成页中的其他值�
 链接（绝不删除其目标或任何目录）；解析出的目标不同或无法验证的链接会被视为未登记并保留。
 如果无法检查顶层条目（`readdir` 或 `lstat` 缺失或抛出错误，或某个条目的 `lstat` 抛出
 `ENOENT`/`ENOTDIR` 以外的错误），teardown 会按 fail-closed 处理，保留检出并写出无法检查的条目或路径。
-`tower_inspect({view:"doctor"})` 的 `worktree-links` 检查会报告悬挂、缺失、被替换、目标被改写
+`tower.repo.doctor({})` 的 `worktree-links` 检查会报告悬挂、缺失、被替换、目标被改写
 （retargeted）、无法验证或未登记的链接。由于链接直接指向
 基线安装，工作树无需二次安装即可看到相同版本的依赖；需要自行安装依赖的 worker 应保持 `none`。
 
-`spawn.preflightTimeoutMs` 用同一个截止时间约束整个 `tower_spawn` 预检（#237）：仓库的队列等待，
+`spawn.preflightTimeoutMs` 用同一个截止时间约束整个 `tower.agent.spawn` 预检（#237）：仓库的队列等待，
 加上 roster 预约提交之前 spawn 执行的每一次读取与写入——子代理目录、roster、所有权检查、preset 列表、
 准备工作树与测试准入。它不是每个 await 各自的超时，所以一百次快速读取和一个慢读取共享同一份预算；
 默认值为 180000，下限（`1000`）与上限（`600000`）会拒绝无法真正保护调用的取值。该默认值以预检仍可能
@@ -96,7 +96,7 @@ worktree、分离的 sandbox——`details.rollback` 会逐项报告 released、
 `kept` 以及路径与原因。调用前就属于该 mission 的 worktree 不会被删除；已经启动的子代理也不会被报告为
 未启动。自 #245 起，调用方中止调用信号时同一预检也会停止：失败是目录中的 `cancelled` code（而不是
 `spawn-unavailable`），消息会说明 worker 是否已经启动，已启动时带有 `details.agent:{name, agentId}`。
-`tower_spawn` 声明的外层 `ToolDefinition.timeoutMs` 是该键所有可接受取值加上 60000 毫秒激活余量的上界——
+`tower.agent.spawn` 声明的外层 `ToolDefinition.timeoutMs` 是该键所有可接受取值加上 60000 毫秒激活余量的上界——
 660000 毫秒，因为声明在注册时固定，而实际配置可以是任意合法值（#246）——因此对每个合法键值，Host 超时策略
 与内部预算都一致；其他每个工具同样由其文档化的最大值推导上界（见
 [tools.md](tools.md#取消与已声明的预算245246)）。reviewer 是看起来反常但正确的情况：它只为简报借用被评审
@@ -105,7 +105,7 @@ mission 已完成的 branch worktree，
 checkout 会按路径单独清理。调用方取消自己的 signal 时会得到同一个错误（消息为 `cancelled`），而不必等到
 截止时间。同一个键也
 限制一个 spawn 在等待同仓库其他 spawn 时的排队时长；该失败报告 `phase: "queue"` 与
-`{waitedMs, depth}`，而 `tower_inspect({view:"status"})` 以 `spawn.depth` 与
+`{waitedMs, depth}`，而 `tower.repo.status({})` 以 `spawn.depth` 与
 `spawn.oldestWaitMs` 暴露实时队列。
 
 释放本身是有界的：拒绝最多等待两秒，让进行中的阶段观察到中止，并报告那一刻的释放状态。若 unwind 仍在
@@ -118,7 +118,7 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 `<git-common-dir>/dsh-tower/lock-holds.jsonl` 这份锁持有遥测日志（#224）：默认 4 MiB 上限、保留 5 个分段，
 设为 `0` 则关闭轮转、保留单个无界文件。两份日志共用 `<file>.<index>` 分段命名，因此一个读取器即可覆盖两者。
 轮转发生在下一次锁释放时，位于「锁已释放之后」的那次遥测追加中：轮转失败绝不会阻塞或使释放失败，而是向
-`activity.jsonl` 报告一次，并由后续每次释放重试。`tower_inspect({view:"doctor"})` 只采样有界的一个窗口（合计最多
+`activity.jsonl` 报告一次，并由后续每次释放重试。`tower.repo.doctor({})` 只采样有界的一个窗口（合计最多
 64 KiB：先取当前文件尾部，再按从新到旧读取轮转分段），不再读取整个文件，并在详情中同时给出采样窗口与总大小；
 当当前文件超过上限的两倍时会给出警告——这正是轮转失效的表现。
 
@@ -149,10 +149,13 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
   doctor 行会校验该键并如实报告为 `not applicable (no async tool measured)`；没有代码拿实测行与它比较，
   它也不是异步准入开关，异步执行由 [ADR 0013](../../adr/0013-durable-jobs-and-wakeups.md) 管。
 - `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁执行的**粗粒度绝对上限**。已提交基线为
-  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，共 90 行，在共享 Windows 主机上以 `--reps 5 --warmup 1`
-  从干净提交 `dad096a` 测得；其最差调用 SLO 行为 `injected-slow-disk/tower_inspect[doctor]`，p99 为 252 ms。默认
-  30,000 ms 约为该最差行的 **119 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms
-  的 Phase-1 热点目标；门禁不强制执行 300 ms。（#348 时期 72 行 `8d5eed3` 基线及其 11,150 ms 最差行仅属历史。）
+  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，已针对 3.0 facade 以真实框架默认参数
+  `--reps 15 --warmup 2` 在共享 Windows 主机上从干净提交 `c3ef7d5` 重新采集：共 **78 条调用 SLO 行**，每个
+  fixture 13 条真实 `tower_script` 行，覆盖六个 fixture；最差实测行为 `injected-slow-disk` 行，p99 **389 ms**。
+  默认 30,000 ms 约为该最差行的 **77 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是
+  300 ms 的 Phase-1 热点目标；门禁不强制执行 300 ms。#349 时期 90 行 `dad096a` 基线（最差
+  `injected-slow-disk/tower_script operational read[doctor]` 252 ms，测的是已移除的直接工具）与 #348 时期 72 行 `8d5eed3` 基线
+  （11,150 ms）仅属历史，保留在[#349 性能报告](../../operations/perf-349.md)。
 - `perf.baselineRegressionTolerancePct`（自然数，`0..1000`，默认 `200`）：相对已提交基线的**相对回归容差**。容差为正
   时，只有**持续性**变慢才算基线回归：实测 p99 **与**实测中位数 p50 都必须超过按对应基线统计量算出的余量，
 
@@ -176,7 +179,7 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
    不适用。CI 门禁绝不在共享 runner 上把实测行与这些目标比较；同步路径的准入由 ADR 0013 的独立阈值决定。
 2. **CI 双轨门禁** 描述共享 runner 何时让构建失败：粗粒度绝对上限（`perf.ciCoarseCeilingMs`）加上相对已提交
    基线的比较（`perf.baselineRegressionTolerancePct`，正容差时附带上述 50 ms 噪声底与中位数约束）。已提交基线是在共享 Windows
-   主机上以框架的有限 `--reps 5 --warmup 1` 配置测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
+   主机上从干净提交 `c3ef7d5` 以框架默认 `--reps 15 --warmup 2` 测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
    跟踪属于基准报告以及噪声受控或定时的精度基准，绝不属于单次嘈杂共享 runner 的 p99。`perf:gate` 只检查粗粒度
    上限与基线回归规则，**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标。
 3. **异步准入** 仍由 ADR 0013 的门禁管理，本任务不改动：同步 p95 > 120 秒，或超过 5% 的调用接近其声明截止时间，
@@ -187,7 +190,7 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 
 `node scripts/perf-gate.mjs --report <report.json>` 将完整框架报告与已提交基线 `scripts/perf-baseline.json`
 （schema `dsh-tower.bench-tools.baseline` v1，由
-`node scripts/bench-tools.mjs --reps 5 --warmup 1 --baseline scripts/perf-baseline.json` 生成）比较。
+`node scripts/bench-tools.mjs --reps 15 --warmup 2 --baseline scripts/perf-baseline.json` 生成）比较。
 它从 schema 默认值与仓库层 `<git-common-dir>/dsh-tower/config.json`（存在时）叠加解析 `perf` 小节
 （`resolveTowerConfig`），与 Tower 解析其他仓库级调优的方式一致；没有仓库配置文件时采用 schema 默认值，无效的仓库层
 （包括显式写为 `null` 的阈值）是显式错误，绝不静默回退默认值。通过时退出码为 `0`，失败或输入无效时为 `1`，并打印简洁的 `perf gate:`

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #75: domain events describe what changed (not which tool ran), are emitted
 // only after the state write, and keep the tool-shaped `tower/<tool>` alias for
 // one minor release. Run with: node --test "tests/*.test.mjs"
@@ -12,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 import { createDefaultDeps } from '../adapters/default.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import {
   MISSION_EVENT_TABLE,

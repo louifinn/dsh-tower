@@ -1,6 +1,6 @@
 # Doctor
 
-`tower_inspect({ view: "doctor" })` is read-only. It never takes the state lock, writes state, or changes Git.
+`tower.repo.doctor({})` inside `tower_script` is read-only. It never takes the state lock, writes state, or changes Git.
 It returns:
 
 <!-- tower-surface-sample: sample activity-log counters from a doctor run, not surface measurements -->
@@ -9,7 +9,7 @@ It returns:
   "ok": true,
   "checks": [
     { "id": "git", "status": "pass", "detail": "git version 2.55.0" },
-    { "id": "surface", "status": "pass", "detail": "config keys: 67 · sections: 19 · tools: 22 (baseline 2026-11-12)" },
+    { "id": "surface", "status": "pass", "detail": "config keys: 69 · sections: 19 · tools: 3 (baseline 2026-11-12)" },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" },
     { "id": "workspace-identity", "status": "pass", "detail": "session cwd D:/repo matches state repoRoot D:/repo and commonDir D:/repo/.git" },
     { "id": "state-schema", "status": "pass", "detail": "schemaVersion 5 is current" },
@@ -20,11 +20,11 @@ It returns:
     { "id": "case-mode", "status": "pass", "detail": "caseInsensitive: true; scope matching uses case-insensitive comparison" }
   ],
   "surface": {
-    "configKeys": 67,
+    "configKeys": 69,
     "sections": 19,
-    "tools": 23,
+    "tools": 3,
     "baselineDate": "2026-11-12",
-    "line": "config keys: 67 · sections: 19 · tools: 22"
+    "line": "config keys: 69 · sections: 19 · tools: 3"
   },
   "stateLock": {
     "held": true,
@@ -112,7 +112,7 @@ attempt actually made, including unset variables and readable candidates a highe
 
 Doctor is the one diagnostic that stays reachable when the configuration cannot be resolved: an unknown
 key, an invalid value, or an unreadable/corrupt repository config. Every other tool opens the Tower
-first, so config resolution runs before the handler and the call fails closed. For `tower_inspect` with `view: "doctor"` only,
+first, so config resolution runs before the handler and the call fails closed. For the facade method `tower.repo.doctor({})` only,
 `config-invalid`/`config-unknown-key` from that open path is not rethrown: the call continues with an
 anonymous actor, the handler opens the repository without the layer that failed, and it returns a
 degraded report instead:
@@ -126,7 +126,7 @@ degraded report instead:
       "id": "config",
       "status": "fail",
       "detail": "[tower:config-unknown-key] Tower config has unknown key(s) ...",
-      "action": "repair the config named in the detail (profile config or <git-common-dir>/dsh-tower/config.json), then re-run tower_inspect with view: \"doctor\""
+      "action": "repair the config named in the detail (profile config or <git-common-dir>/dsh-tower/config.json), then re-run tower.repo.doctor({}) inside tower_script"
     },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" }
   ]
@@ -142,7 +142,7 @@ lazy workspace-lock hook, which would resolve the config it just reported and co
 read-only diagnostic must not write.
 
 The exception is opt-in per authorization-matrix row (`configDiagnostic: true`, set only on the public
-`tower_inspect` with `view: "doctor"` row). `tower_inspect` with `view: "status"`, `tower_plan`, every writer and every other read-only tool still fail
+`tower.repo.doctor` facade method). `tower.repo.status` / `tower.repo.gate`, `tower.mission.plan`, every writer and every other read-only method still fail
 closed with `[tower:config-invalid]`/`[tower:config-unknown-key]`, so a broken config is never reported
 as a healthy repository.
 
@@ -153,7 +153,7 @@ the config schema and every tool the build ships — `define()`-registered tools
 the `tower_mode` tool the Host entry registers directly (#118),
 and the capability tools whose optional component row may be off (#121) —
 independent of the operational switches. The `tools` count is therefore the full
-build surface (22 today; 21 in 2.9.0, 17 default), even though the shipped profile mounts 17 because the
+ADR 0026 build surface (3 today: `tower_script`, direct `tower_mode`, optional `tower_reload`; 2 default), even though the shipped profile mounts 2 because the
 five subsystem rows ship off; the `components` check names the mounted subset and every
 disabled row.
 
@@ -192,7 +192,7 @@ than thrown so doctor remains useful on a broken repository.
 `state.base` still resolves as a local branch the row is a `pass` naming the commit. When the branch is
 gone but the recorded `state.baseCommit` (or tag/origin ref) still resolves, the row is a `warn` that
 names the missing `refs/heads/<base>`, the surviving anchor commit and the runnable remedy:
-`git branch <base> <commit>` followed by `tower_init({ base: "<base>", reanchor: true })`. It never
+`git branch <base> <commit>` followed by `tower.repo.init({ base: "<base>", reanchor: true })` inside `tower_script`. It never
 fails a repository that can still merge on the anchor: a deleted release branch is not a dead
 repository. When neither anchor resolves no `base` row is added, because the merge/provision gate
 already stops with the same recreate steps — doctor does not duplicate that failure.
@@ -203,7 +203,7 @@ already stops with the same recreate steps — doctor does not duplicate that fa
 heartbeating is reported as `stale: true`, but a live-but-silent holder is **never reclaimed
 automatically**. Only a lock whose PID is provably dead is reclaimed, atomically, by the next
 mutation. Recovering a live-but-silent lock requires the operator to confirm the process is gone and
-run `tower_recover clear-stale-lock force:true` with `confirm:"CLEAR_STALE_LOCK"`; that moves the
+run `tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })` inside `tower_script`; that moves the
 lock record to a backup instead of deleting it. This makes a recycled PID diagnosable without
 reading `state.lock` by hand. A lock file that exists but cannot be parsed (a torn write) is reported
 as `unreadable: true` with `path` and the reader `error`; the `state-lock` check is a `warn` (never a
@@ -216,7 +216,7 @@ staleAfterMs, stale}`. This mutex fences one serialise→rename→read-back wind
 outlives its process is a leftover fence and every later state write fails with `state-commit-busy`.
 A dead holder is reclaimed atomically by the next mutation; a live-but-silent holder is never
 reclaimed automatically. After confirming the writer is gone (or stopping it), run
-`tower_recover clear-stale-lock force:true` with `confirm:"CLEAR_STALE_LOCK"`; the record is renamed
+`tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })` inside `tower_script`; the record is renamed
 to a unique numeric `.recovered-<timestamp><tick>` backup (`commitBackup` in the recover output),
 never deleted.
 An unreadable mutex — a prefix of the JSON record left by a crash — is reported with
@@ -229,7 +229,7 @@ rename and classifies the landed revision afterwards, so a stale writer that los
 closed instead of overwriting the successor's document.
 
 `ownership` (and the `tower-owner`/`workspace-lock` checks) is the same read-only ownership snapshot
-`tower_inspect` with `view: "status"` returns, or `null` when the state or ownership facts could not be read. It contains
+`tower.repo.status({})` / `tower.repo.gate({})` inside `tower_script` returns, or `null` when the state or ownership facts could not be read. It contains
 `owner`, `caller`, `sameOwner`, `ownerMode`, `modeStoreStatus`, `modeStoreFile`, `modeStoreError`,
 `ownerLock`, `foreignLock`, `liveRoster`, `unreadMessages`, `orphanLock`, `blockers` and
 `takeoverAvailable`. `modeStoreStatus` is `missing`, `ok`, or `corrupt`. When it is `corrupt`,
@@ -263,7 +263,7 @@ init activity line ([ADR 0029](../adr/0029-human-authorized-auto-git-init.md)).
 `gitLock` (and the `git-lock` check) reports the repo-scoped git mutex: `{held, pid, phase, heldMs}`
 while a merge/rebase/init/teardown/provision holds it, and `{held: false}` when free. A merge may hold
 it for the configured merge timeout (15 minutes by default), so a held lock is a `warn` rather than a
-failure; the holder's phase and age make a stalled tower diagnosable. `tower_inspect` with `view: "status"` returns the same
+failure; the holder's phase and age make a stalled tower diagnosable. `tower.repo.status({})` inside `tower_script` returns the same
 `gitLock` object.
 
 The `lock-holds` check reads the newest bounded sample window of `dsh-tower/lock-holds.jsonl`
@@ -276,7 +276,7 @@ keep their `kind`, `phase`, `budgetMs` and `waitedMs` fields, but are excluded f
 percentiles.
 
 When the p95 can be attributed, the row names the operation holding the p95 worst case, for
-example `; p95 22463ms held by tower_teardown (mutate) across 12 samples`. Attribution is
+example `; p95 22463ms held by tower.repo.teardown (mutate) across 12 samples`. Attribution is
 deterministic: the p95 tail is every sampled state hold at or above the p95 latency; every sample
 exactly at p95 must carry the same operation label, and that operation must own at least half of
 the p95 tail. The named count is the operation's total state-lock holds in the sampled window; the
@@ -327,11 +327,11 @@ missions stay hot and `state.json` keeps growing. A missing archive directory is
 paused until it is repaired rather than overwriting it. Nothing is lost while the archive is unreadable:
 the eligible missions stay in `state.json`.
 
-`caseInsensitive` is the mode `tower_init` detected once on the checkout's filesystem; `null` means
+`caseInsensitive` is the mode `tower.repo.init` detected once on the checkout's filesystem; `null` means
 "not detected yet" and the `case-mode` check is a `warn`. `comparisonMode` is the comparison scope
 matching actually uses: `case-insensitive` folds both sides, `case-sensitive` stays byte-exact. Doctor
 never probes — a probe creates a temporary file, and a read-only call must not write. Run
-`tower_init` on a writable checkout to record the mode; until then the safe `case-sensitive` default
+`tower.repo.init({})` inside `tower_script` on a writable checkout to record the mode; until then the safe `case-sensitive` default
 applies.
 
 `environmentContract.ralphLoop` (and the `ralph-stance` check) reports a live Ralph loop as an
@@ -394,18 +394,18 @@ by the `roster` and single-agent `status` views, so a working-but-unobservable c
 for a dead one there), worktree
 existence/ownership/dirtiness, test-discovery policy, completion-report sizes, archive health, legacy
 snapshots, batches, leases, the Ralph stance, and the stance for non-Tower capabilities that can
-orchestrate agents or land changes. Missions intentionally cleaned up by `tower_teardown` are skipped (the
+orchestrate agents or land changes. Missions intentionally cleaned up by `tower.repo.teardown` are skipped (the
 check notes the removed count) instead of being reported as missing. A **terminal** mission
 (merged/abandoned) whose checkout directory no longer exists is likewise advisory: the `worktrees`
-check is a `warn` naming the count and pointing at `tower_teardown` as the repair, so a merged mission
+check is a `warn` naming the count and pointing at `tower.repo.teardown` as the repair, so a merged mission
 never fails the check merely because its directory was deleted. A missing or invalid worktree on a
-**non-terminal** mission still fails: a live worker cannot work in it. `tower_teardown` repairs the
+**non-terminal** mission still fails: a live worker cannot work in it. `tower.repo.teardown` repairs the
 terminal case by pruning any surviving registration, deleting the branch when it still exists, and
 stamping `worktreeRemovedAt`; the removal decision carries `repaired: true`.
 
 A terminal mission that still owns its checkout while no live roster row names it is also a prompt
 rather than a fault: the `worktrees` check reports `N terminal mission worktree(s) awaiting
-teardown; run tower_teardown` and names the teardown step as the action. That keeps a finished
+teardown; run tower.repo.teardown` and names the teardown step as the action. That keeps a finished
 mission from sitting hot forever without a hook (#182). Two limits are deliberate: doctor never
 removes a worktree itself, and there is no automatic teardown policy or config key — the operator
 runs the teardown step when the finished mission's checkout can go. A mission whose roster row is
@@ -417,8 +417,8 @@ reads it as two checks (#265, #287/R248). The `dead-attempts` check covers unexp
 (`crash`, `timeout`, `quota`, `provider`): an ending in the last 24 hours still with no replacement
 roster row on its mission, and whose mission has not moved (still `active`, its `updatedAt` at or
 before the death), is a `warn` — the detail names the roster name, mission, cause, attempt id and
-time, and the action gives the remedies: spawn a replacement with `tower_spawn`, or close the
-mission with `tower_mission`. The `stopped-attempts` check applies the same window, replacement and
+time, and the action gives the remedies: spawn a replacement with `tower.agent.spawn`, or close the
+mission with `tower.mission.update` inside `tower_script`. The `stopped-attempts` check applies the same window, replacement and
 movement filters to ordinary endings (`report`, `cancelled`, `interrupted`) and says the attempt
 ended without completing the mission instead of calling it a death: a reported child that never
 completed still needs a replacement or a closed mission, but it did not disappear. A mission that
@@ -462,9 +462,9 @@ legacy inconsistent data — or stale: no update for more than 14 days, measured
 `updatedAt` with a fallback to `at`. The detail names up to five findings with severity,
 status and the reason (`claimed by merged M…` or `stale Nd`) and the threshold; the row is
 `pass` when none qualifies and is never `fail`, so health and merge outcomes do not depend
-on it. Its action names the backfill route: `tower_finding({ op: "update", id, status:
-"fixed", fixCommit, resolvedBy })`. A finding declared by a mission that has not merged is
-not claimed by that mission; its declaration stays pending until `tower_merge`. See
+on it. Its action names the backfill route: `tower.finding.update({ id, status: "fixed", fixCommit, resolvedBy })`
+inside `tower_script`. A finding declared by a mission that has not merged is
+not claimed by that mission; its declaration stays pending until `tower.mission.merge` inside `tower_script`. See
 [tools.md](tools.md#finding-closure-at-merge-343).
 
 Git registrations that no state record owns are reported separately by the `worktrees-orphans`
@@ -479,7 +479,7 @@ being removable.
 The same check also counts leftover directories (#214, #227): a review checkout whose contents were
 removed can leave an ordinary directory directly under the worktree root, and because git no longer
 registers it, no worktree row shows it. Such a shell is a `warn` that names the count and up to five
-directory names and points at `tower_teardown` with `orphans: true`; that sweep removes only
+directory names and points at `tower.repo.teardown` with `orphans: true`; that sweep removes only
 directories strictly inside the root that are empty or hold nothing but dependency links (the
 `node_modules` junction `spawn.nodeModules:"link"` creates, whose target must resolve inside the
 repository or the root). Any other entry keeps the directory and is named in the reason, and doctor
@@ -489,7 +489,7 @@ checkout is gone, so this warning is for shells left by an interrupted or out-of
 A path is only a hard exclusion while it is live (#234). A mission whose teardown ran keeps its
 `worktree` record and carries a `worktreeRemovedAt` stamp; that stamped path is released, so a shell
 recreated at it is reported and swept instead of being hidden by a record that no longer describes a
-checkout. A recorded path without the stamp stays protected. `tower_teardown` reports how many paths
+checkout. A recorded path without the stamp stays protected. `tower.repo.teardown` reports how many paths
 a stamp released as `orphanWorktrees.leftoversReleased`, so a clean `leftovers: []` is not mistaken
 for a scan that never looked.
 
@@ -600,8 +600,8 @@ against the `gates.maxReportBytes` cap); the same numbers are returned as
 `reports: { count, largest: { missionId, bytes } | null, capBytes }`. Reports written before the cap
 only produce a `warn`; doctor never rewrites them.
 
-The environment contract is informational; it is not an identity or authorization proof. `tower_init`
-still requires the tower role, and `tower_spawn` still checks the live subagent catalog.
+The environment contract is informational; it is not an identity or authorization proof. `tower.repo.init`
+still requires the tower role, and `tower.agent.spawn` still checks the live subagent catalog.
 
 ## Bounded doctor report (#349)
 

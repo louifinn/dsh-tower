@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #167: state.json is written only by the process that holds the state lock.
 // A direct call, a stale token, or a token from a different paths object is
 // refused, so a reader or a late writer cannot overwrite a concurrent writer's

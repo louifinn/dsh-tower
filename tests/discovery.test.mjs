@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Offline tests for the 2.1 test-discovery admission module (adapters/tests.js).
 // Every command is a local shell snippet (PowerShell/bash) or a fake runner;
 // no network, no DSH runtime, no real $DSH_HOME.

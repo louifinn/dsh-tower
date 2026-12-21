@@ -21,7 +21,7 @@ This repository uses two workflows together. They are not alternatives: the **Ma
 2. **Plan.** Multi-session work goes `/to-spec` → `/to-tickets`. Tickets are tracer bullets with native blocking edges; the frontier is whatever has no open blockers. Small work may skip the spec when the issue already states acceptance criteria (e.g. a patch ticket).
 3. **Choose the orchestrator.**
    - **One-session wave (≤3 tickets, mostly independent):** `/implement-spec`-style: an integration branch, one implementer subagent per ticket in its own worktree, merger merges to the integration branch, one PR to `main`.
-   - **Parallel or long-lived wave (architecture epics, >3 tickets, review needed):** **Tower**. `tower_init` → `tower_plan` with one mission per ticket, `scope` = the ticket's write fence, `deps` = the ticket's blocking edges → `tower_spawn` a worker per mission → optional reviewer (`tower-reviewer`) → `tower_merge` (gate checks scope, branch freshness, review, tasks) → `tower_teardown`. Tower's persistent state makes the wave resumable after a restart.
+   - **Parallel or long-lived wave (architecture epics, >3 tickets, review needed):** **Tower**. `tower.repo.init` → `tower.mission.plan` with one mission per ticket, `scope` = the ticket's write fence, `deps` = the ticket's blocking edges → `tower.agent.spawn` a worker per mission → optional reviewer (`tower-reviewer`) → `tower.mission.merge` (gate checks scope, branch freshness, review, tasks) → `tower.repo.teardown`. Tower's persistent state makes the wave resumable after a restart.
    - Never run both orchestrators over the same files at once.
 4. **Build.** Each unit starts with `/tdd`: one failing test, then the implementation, then the next slice. Commit messages carry `Refs #n`; the completing commit uses `Fixes #n`. Workers do not merge; they hand off a branch.
 5. **Verify before landing.** Run `npm test` (`npm run test:shards` on a constrained Windows host, or when several agents share the machine: the same files in sequential batches of 25, bounded so untouched files do not go red under load; CI still runs `npm test` inside `npm run check`), `npm run test:property`, `npm run support:check`, `npm run docs:check`, all nine `docs:check:generated*` checks (`docs:check:generated` for the error reference, then `:tools`, `:config`, `:events`, `:blockers`, `:types`, `:components`, `:locale`, `:shapes`), `npm run pack:check`, `npm run architecture:check`, `npm run types:coverage`, `npm run types:strict:check`, `npm run types:check` (all three tsconfigs: `tsconfig.json`, `tsconfig.strict.json`, `tsconfig.types.json` via `types:check:declarations`), `npm run domain:check`. Bundle changes also run `npm run smoke:mount`. CI must be green on all four required checks (`mount`, `test (24.9)`, `test (25)`, `test (24.9, windows)`); the two-step branch-protection cutover is complete, so those are the only required contexts. Then `/code-review` runs both axes on the diff (Standards against CONTRIBUTING/architecture docs, Spec against the ticket); every finding is fixed in the same PR or explicitly deferred with a reason.
@@ -56,33 +56,22 @@ A cache of the current tool contracts and this machine's shells, one line per tr
 
 ### Tower tools
 
-- Spawned child gets only the automatic role briefing (or `prompt`/`briefing` is refused as undeclared) → pass the task text in `instructions`: `tower_spawn({ missionId: "M1", instructions: "Read #313 and implement it." })`.
+All Tower actions run through the sole `tower_script` tool using strict camelCase `tower.<resource>.<verb>({ ... })` methods. Legacy snake_case names, `op` selectors and the old direct tools are not accepted.
 
-- A reviewer is spawned as a worker → set `role: "reviewer"` explicitly (the default is `"worker"`): `tower_spawn({ missionId: "M1", role: "reviewer", instructions: "Review the branch for X." })`; the mission must be `completed`.
-
-- `tower_mission` bulk update is refused or applies the wrong form → `ids` is the lifecycle-only shorthand: `tower_mission({ ids: ["M1", "M2"], status: "paused", pause_cause: "user", note: "why" })`; for task or scope edits use `missions: [{ id: "M1", task_add: ["..."] }, ...]` (pass only one of `id`, `ids`, `missions`).
-
-- `task_add` is refused for length → pass 1–20 non-empty strings of at most 200 characters each: `tower_mission({ id: "M1", task_add: ["Write the section", "Run the docs checks"] })`; completed, merged or abandoned missions cannot take new tasks.
-
-- Automatic events replace waits in 3.0.0 (ADR 0025): there is no wait/poll call to retry; submit long work (for example the job-backed tools with `async:true`) and read the durable inbox notice the event produces.
-
-- `tower_finding` report is refused for missing fields → `op: "report"` requires non-empty `type` (`bug`/`improve`/`vuln`/`idea`), `title`, `summary`, `details`, `suggested_fix`: `tower_finding({ op: "report", type: "bug", title: "…", summary: "…", details: "…", suggested_fix: "…" })`.
-
-- A non-`tower` `actor` string (e.g. `"worker"`) is refused on the facade → pass `actor: { name, role }` or the literal `"tower"`; the `tower_mission` tool has no `actor` key and uses the session actor.
-
-- A worker tries to fold review notes → `fold_notes: true` is tower-only and single-mission: from the tower session call `tower_mission({ id: "M1", fold_notes: true })`, or from the facade `tower.mission({ id: "M1", fold_notes: true })` with the tower actor (or actor omitted); bulk forms and workers are refused.
-
-- `tower_teardown` rejects `missionIds`, and it has no per-mission argument → it acts on every eligible terminal worktree; keep some with the `exclude` array: preview `tower_teardown({ dry_run: true, exclude: ["M1", "M2"] })`, then `tower_teardown({ exclude: ["M1", "M2"] })`; `force: true` covers dirty worktrees (live agents are always kept).
-
-- `tower_teardown` keeps a checkout carrying an unrecorded `node_modules` junction → only the junction recorded by `spawn.nodeModules: "link"` is unlinked automatically; remove a hand-made link first with `cmd /c rmdir "<worktree>\node_modules"` (the link, not its target), then rerun teardown.
-
-- `tower_mission` rejects top-level widen flags → nest them inside `widen`: `tower_mission({ id: "M1", scope: ["docs/**"], widen: { mode: "defer-conflicts", keepStatus: true } })`; `widen` is tower-only and single-form.
-
-- `tower_mission` rejects `reason` as undeclared → use `note`: `tower_mission({ id: "M1", status: "abandoned", note: "why" })`.
-
-- A merge-gate check is needed → `tower_inspect({ view: "preflight", missionId: "M1" })`.
-
-- `tower_review.findings` is refused as prose or bare strings → pass `findings: []` for a clean verdict, or structured objects: `findings: [{ severity: "p2", file: "docs/agents/workflow.md", line: 42, requirement: "..." }]`; a later round copies an open `id` with `status: "fixed"` and a `note`.
+- Spawned child gets only the automatic role briefing (or `prompt`/`briefing` is refused as undeclared) → pass the task text in `instructions`: `tower.agent.spawn({ missionId: "M1", instructions: "Read #313 and implement it." })` inside `tower_script`.
+- A reviewer is spawned as a worker → set `role: "reviewer"` explicitly (the default is `"worker"`): `tower.agent.spawn({ missionId: "M1", role: "reviewer", instructions: "Review the branch for X." })`; the mission must be `completed`.
+- Bulk mission updates are strict nested camelCase: `tower.mission.updateMany({ missions: [{ missionId: "M1", status: "paused", pauseCause: "user", note: "why" }, { missionId: "M2", taskAdd: ["..."] }] })`. Each item requires `missionId`; `id`, snake_case keys, unknown keys and single-mission-only controls are refused before translation. Use `tower.mission.update({ missionId: "M1", ... })` for one mission.
+- `taskAdd` is refused for length → pass 1–20 non-empty strings: `tower.mission.update({ missionId: "M1", taskAdd: ["Write the section", "Run the docs checks"] })`; completed, merged or abandoned missions cannot take new tasks.
+- Automatic events replace waits in 3.0.0 (ADR 0025): there is no wait/poll method. `tower.mission.complete`, `tower.mission.merge`, `tower.verify.run` and `tower.test.run` default to durable async jobs and return `{ ok: true, detached: true, fields: { jobId } }`; pass `async: false` for the synchronous result, then read job state with `tower.job.list({})` / `tower.job.get({ jobId })` and the durable inbox notice.
+- `tower.finding.report` requires non-empty `type` (`bug`/`improve`/`vuln`/`idea`), `title`, `summary`, `details` and `suggestedFix`: `tower.finding.report({ type: "bug", title: "…", summary: "…", details: "…", suggestedFix: "…" })`. Read/filter with `tower.finding.list({...})`; update with `tower.finding.update({ id, status, note, fixCommit, resolvedBy })`.
+- The facade derives the actor from the session. Never pass `actor`, `role` overrides or legacy `op`/`action` keys; the generated bindings already omit tower-only methods from worker/reviewer/survey roles.
+- A worker cannot fold review notes. From the tower session use `tower.mission.foldNotes({ missionId: "M1" })`; bulk forms and workers are refused.
+- `tower.repo.teardown` rejects `missionIds` and has no per-mission argument → it acts on eligible terminal worktrees; keep some with the `exclude` array: preview `tower.repo.teardown({ dryRun: true, exclude: ["M1", "M2"] })`, then `tower.repo.teardown({ exclude: ["M1", "M2"] })`; `force: true` covers dirty worktrees (live agents are always kept).
+- `tower.repo.teardown` keeps a checkout carrying an unrecorded `node_modules` junction → only the junction recorded by `spawn.nodeModules: "link"` is unlinked automatically; remove a hand-made link first with `cmd /c rmdir "<worktree>\node_modules"` (the link, not its target), then rerun teardown.
+- Scope widen flags are tower-only and single-mission: `tower.mission.update({ missionId: "M1", scope: ["docs/**"], widen: { mode: "defer-conflicts", keepStatus: true } })`.
+- Positional top-level `reason` is undeclared → use `note`: `tower.mission.update({ missionId: "M1", status: "abandoned", note: "why" })`.
+- A merge-gate check is needed → `tower.mission.preflight({ missionId: "M1" })` inside `tower_script`.
+- `tower.review.submit` findings are structured objects, never prose or bare strings → pass `findings: []` for a clean verdict, or `findings: [{ severity: "p2", file: "docs/agents/workflow.md", line: 42, requirement: "..." }]`; a later round copies an open `id` with `status: "fixed"` and a `note`.
 
 ### Windows shells and `gh`
 

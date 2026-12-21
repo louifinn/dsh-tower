@@ -393,8 +393,7 @@ ${forbiddenRows}
 The allowlist of boolean routes in \`host/tool-registry.js\`. Every shipped
 \`tools.expose*\` route must match this table. A route to a tool that is not listed
 here is refused, so no boolean key can quietly remove a review, merge or host
-tool. Since #122 the shipped table is empty: \`tower_inspect\` (including its
-\`doctor\` view) and \`tower_recover\` are registered for every configuration and
+tool. Since #122 the shipped table is empty: the read-only \`tower.repo.doctor\` method and recovery \`tower.lock.*\` methods remain available through the always-registered \`tower_script\` for every configuration and
 no other capability may become a boolean switch.
 
 | Tool | Switch key |

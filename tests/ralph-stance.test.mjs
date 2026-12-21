@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Tower / Ralph mutual exclusion (#162): the command surface, entry
 // reconciliation with a live loop, the round-agent refusal, the command-owner
 // table and tower_doctor's environment fact.
@@ -19,7 +20,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-ralph-'))
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { apply } = await import('../index.js')
+const { apply, applyFacadeOnly } = await import('./helpers/legacy-registry.mjs')
 const { DEFAULT_DENY_TOOLS } = await import('../domain/config/schema.js')
 const { defaultDenyTools } = await import('../domain/deny-owners.js')
 const { COMMAND_OWNERS, stanceDenyCommands } = await import('../domain/config/command-owners.js')
@@ -161,7 +162,7 @@ test('guard: the Ralph tool names are denied while Tower mode is active (D4)', a
 
 test('commands: /ralph is refused with an actionable message while Tower mode is active (D1)', async () => {
   const { ctx, commands } = makeCtx()
-  apply(ctx, {})
+  applyFacadeOnly(ctx, {})
   const { agent, scopedCommands } = makeAgent('agent-ralph-command')
   await callCommand(commands, agent, 'on')
   const shadow = scopedCommands.get('ralph')
@@ -177,7 +178,7 @@ test('commands: /ralph is refused with an actionable message while Tower mode is
 
 test('commands: the shadow is re-mounted by the pre-step listener after a restart (D1)', async () => {
   const { ctx, commands, listeners } = makeCtx()
-  apply(ctx, {})
+  applyFacadeOnly(ctx, {})
   const { agent, scopedCommands } = makeAgent('agent-ralph-remount')
   await callCommand(commands, agent, 'on')
   // A process restart loses the mounted guard; the mode entry survives on
@@ -227,7 +228,7 @@ test('entry: the default policy stops the loop and records the release in the ac
 
 test('rounds: a Ralph round agent is refused while its repository is under Tower mode (criterion 5)', async () => {
   const { ctx, commands, listeners } = makeCtx()
-  apply(ctx, {})
+  applyFacadeOnly(ctx, {})
   const { repo } = makeRepo()
   const { agent } = makeAgent('agent-ralph-rounds', repo)
   seedStubLoop(listeners, repo, { childId: 'ralph-round-agent', label: 'ralph #2 polish-ui' })
@@ -257,7 +258,7 @@ test('rounds: a renamed Ralph entry point cannot restart a loop under a live tow
   // command are gone; only the round labels (not configurable in either
   // implementation) identify the stance.
   const { ctx, commands, listeners } = makeCtx()
-  apply(ctx, {})
+  applyFacadeOnly(ctx, {})
   const { repo } = makeRepo()
   const { agent } = makeAgent('agent-ralph-renamed', repo)
   await callCommand(commands, agent, 'on')

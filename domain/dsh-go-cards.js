@@ -55,6 +55,7 @@ export {
   DSH_GO_TOOL_CARD_MAX_TEXT,
   DSH_GO_TOOL_CARD_MAX_TITLE,
   DSH_GO_TOOL_CARD_META_KEY,
+  DSH_GO_TOOL_CARD_FACADE_TOOLS,
   DSH_GO_TOOL_CARD_TOOLS,
   isDshGoToolCardTool,
   isValidDshGoToolView,
@@ -656,11 +657,30 @@ function mergeCard(args, value) {
  * @param {unknown} [value]
  * @returns {Record<string, any> | null}
  */
+/** 3.0.0 tower_script: bounded ok/error/preview summary; never the code or raw payloads. */
+function scriptCard(_args, value) {
+  if (!isRecord(value)) return null
+  const output = own(value, 'output')
+  if (typeof output !== 'string') return null
+  const ok = boolOf(own(value, 'ok'))
+  const metrics = []
+  addMetric(metrics, 'ok', ok)
+  addMetric(metrics, 'chars', output.length)
+  const detached = boolOf(own(value, 'detached'))
+  if (detached !== undefined) addMetric(metrics, 'detached', detached)
+  const error = own(value, 'error')
+  if (isRecord(error)) addMetric(metrics, 'error', token(own(error, 'kind'), 24))
+  const items = []
+  addKeyValue(items, 'output', token(output, 180))
+  return card(makeTitle('tower_script', [ok === false ? 'failed' : 'ok']), metrics, keyValueNode(metrics, items))
+}
+
 export function buildDshGoToolView(toolName, args, value) {
   try {
     if (typeof toolName !== 'string' || !isDshGoToolCardTool(toolName)) return null
     let view = null
-    if (toolName === 'tower_mode') view = modeCard(args, value)
+    if (toolName === 'tower_script') view = scriptCard(args, value)
+    else if (toolName === 'tower_mode') view = modeCard(args, value)
     else if (toolName === 'tower_init') view = initCard(args, value)
     else if (toolName === 'tower_inspect') view = inspectCard(args, value)
     else if (toolName === 'tower_plan') view = planCard(args, value)

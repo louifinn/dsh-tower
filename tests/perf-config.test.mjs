@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #348 perf config section: typed defaults, bounds/out-of-range rejection,
 // component-surface classification and generated-reference coverage.
 import test from 'node:test'
@@ -33,16 +34,17 @@ test('perf defaults are materialized by resolveTowerConfig and are a fixed point
   assert.deepEqual(resolveTowerConfig({ perf: {} }).perf, DEFAULT_PERF)
   assert.equal(resolved.perf.syncP99TargetMs, 1000, 'sync SLO target default is 1000 ms')
   assert.equal(resolved.perf.asyncAcceptanceP99TargetMs, 200, 'async acceptance SLO target default is 200 ms')
-  // Current committed baseline: 90 rows from clean dad096a on a shared Windows
-  // host at --reps 5 --warmup 1, worst p99 252 ms (the #348-era 72-row
-  // baseline with an 11,150 ms worst row is historical only). The 30,000 ms
-  // coarse ceiling is about 119x that worst row.
+  // Current committed baseline: real M323 facade recapture at c3ef7d5 on this
+  // Windows host, --reps 15 --warmup 2, 13 tower_script rows x 6 fixtures = 78,
+  // worst p99 389 ms. The 30,000 ms coarse ceiling is about 77x that worst row.
   const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'perf-baseline.json'), 'utf8'))
-  assert.equal(baseline.rows.length, 90)
-  assert.match(baseline.provenance.sourceCommit, /^dad096a/)
+  assert.equal(baseline.rows.length, 78)
+  assert.match(baseline.provenance.sourceCommit, /^c3ef7d5/)
+  assert.equal(baseline.provenance.sourceDirty, false)
+  assert.ok(baseline.rows.every((row) => row.tool === 'tower_script'))
   const worst = Math.max(...baseline.rows.map((row) => row.stats.p99))
-  assert.equal(worst, 252, 'committed baseline worst p99 is the documented 252 ms')
-  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 100, 'default CI coarse ceiling sits about 119x above the committed baseline worst p99 252 ms')
+  assert.equal(worst, 389, 'committed baseline worst p99 is the measured 389 ms')
+  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 50, 'default CI coarse ceiling sits about 77x above the committed baseline worst p99 389 ms')
   assert.ok(resolved.perf.ciCoarseCeilingMs <= 600000)
   assert.ok(resolved.perf.baselineRegressionTolerancePct >= 100, 'default regression tolerance leaves shared-runner noise headroom')
 })
@@ -154,15 +156,15 @@ test('perf keys are classified optional-config in the component surface and coun
   }
   assert.ok(surface.keys.every((entry) => !/^perf\.(nope|all)/.test(entry.name)))
   assert.ok(configSurface().sections.includes('perf'))
-  assert.equal(configSurface().count, 67)
+  assert.equal(configSurface().count, 69)
   assert.equal(configSurface().sections.length, 19)
   const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'surface-baseline.json'), 'utf8'))
-  assert.equal(baseline.surfaces.configKeys.value, 67)
+  assert.equal(baseline.surfaces.configKeys.value, 69)
   assert.equal(baseline.surfaces.sections.value, 19)
-  assert.equal(baseline.surfaces.tools.value, 23)
+  assert.equal(baseline.surfaces.tools.value, 3)
   const lastKeys = baseline.surfaces.configKeys.decisions.at(-1)
-  assert.deepEqual({ from: lastKeys.from, to: lastKeys.to }, { from: 63, to: 67 })
-  assert.equal(lastKeys.adr, 'docs/adr/0017-latency-slos-and-perf-gate.md')
+  assert.deepEqual({ from: lastKeys.from, to: lastKeys.to }, { from: 67, to: 69 })
+  assert.equal(lastKeys.adr, 'docs/adr/0026-tower-script-facade.md')
   assert.match(lastKeys.date, /^\d{4}-\d{2}-\d{2}$/)
   const lastSections = baseline.surfaces.sections.decisions.at(-1)
   assert.deepEqual({ from: lastSections.from, to: lastSections.to }, { from: 18, to: 19 })

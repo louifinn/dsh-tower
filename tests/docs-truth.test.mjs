@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Documentation truth (#F43): the hand-written surface counts in the READMEs and
 // the architecture overview, the reference-page counts, and every local markdown
 // link must track the implementation. A tampered copy proves the check is
@@ -107,49 +108,42 @@ test('docs references resolve locally', () => {
   assert.deepEqual(linkProblems(repoRoot), [])
 })
 
-test('F60: the English and Chinese tool tables list the same rows', async (t) => {
+test('F60: English and Chinese tool references name every live facade tool and link the generated ACL matrix', async (t) => {
   assert.deepEqual(toolTableRowProblems(repoRoot), [])
 
-  const copy = copyRepo(t)
-  const zh = path.join(copy, 'docs', 'zh', 'reference', 'tools.md')
-  const original = fs.readFileSync(zh, 'utf8')
-  const row = original.split('\n').find((line) => line.startsWith('| `tower_inbox` '))
-  assert.ok(row, 'docs/zh/reference/tools.md must carry the tower_inbox row')
-  fs.writeFileSync(zh, original.replace(`${row}\n`, ''))
+  const enCopy = copyRepo(t)
+  const en = path.join(enCopy, 'docs', 'reference', 'tools.md')
+  const enOriginal = fs.readFileSync(en, 'utf8')
+  assert.ok(enOriginal.includes('`tower_reload`'), 'English reference names the optional live tool')
+  fs.writeFileSync(en, enOriginal.replaceAll('`tower_reload`', '`tower_reload_renamed`'))
+  let problems = (await checkDocs(enCopy)).problems
+  assert.ok(problems.includes('docs/reference/tools.md must name the live tool tower_reload'), problems.join('\n'))
 
-  const problems = (await checkDocs(copy)).problems
-  assert.ok(
-    problems.includes('docs/zh/reference/tools.md is missing tool rows: tower_inbox'),
-    problems.join('\n'),
-  )
+  const zhCopy = copyRepo(t)
+  const zh = path.join(zhCopy, 'docs', 'zh', 'reference', 'tools.md')
+  const original = fs.readFileSync(zh, 'utf8')
+  assert.ok(original.includes('`tower_script`'), 'Chinese reference names the sole orchestration tool')
+  fs.writeFileSync(zh, original.replaceAll('`tower_script`', '`tower_script_renamed`'))
+  problems = (await checkDocs(zhCopy)).problems
+  assert.ok(problems.includes('docs/zh/reference/tools.md must name the live tool tower_script'), problems.join('\n'))
 })
 
-test('F60: both tower_spawn rows must keep the survey null placement', (t) => {
-  // English: the placement sentence is the documented output contract.
-  const english = copyRepo(t)
-  const enPage = path.join(english, 'docs', 'reference', 'tools.md')
-  const enText = fs.readFileSync(enPage, 'utf8')
-  assert.ok(enText.includes('`null` for a survey'), 'the English row must state the survey placement')
-  fs.writeFileSync(enPage, enText.replace('`null` for a survey', '`nil` for a survey'))
-  assert.ok(
-    toolTableRowProblems(english).some((problem) =>
-      problem.includes('must state that a survey placement is null'),
-    ),
-    'an English row without the null placement must be reported',
-  )
+test('F60: both language references must keep linking the generated tower_script ACL reference', async (t) => {
+  const enCopy = copyRepo(t)
+  const en = path.join(enCopy, 'docs', 'reference', 'tools.md')
+  const enText = fs.readFileSync(en, 'utf8')
+  assert.ok(enText.includes('tower-script.generated.md'), 'English reference links the generated ACL reference')
+  fs.writeFileSync(en, enText.replaceAll('tower-script.generated.md', 'tower-script-renamed.md'))
+  let problems = (await checkDocs(enCopy)).problems
+  assert.ok(problems.includes('docs/reference/tools.md must link the generated tower_script ACL reference'), problems.join('\n'))
 
-  // Chinese: the same shape, translated — a dropped sentence is the drift.
-  const chinese = copyRepo(t)
-  const zhPage = path.join(chinese, 'docs', 'zh', 'reference', 'tools.md')
-  const zhText = fs.readFileSync(zhPage, 'utf8')
-  assert.ok(zhText.includes('为 `null`'), 'the Chinese row must state the survey placement')
-  fs.writeFileSync(zhPage, zhText.replace('为 `null`', '为 `nil`'))
-  assert.ok(
-    toolTableRowProblems(chinese).some((problem) =>
-      problem.includes('must state that a survey placement is null'),
-    ),
-    'a Chinese row without the null placement must be reported',
-  )
+  const zhCopy = copyRepo(t)
+  const zh = path.join(zhCopy, 'docs', 'zh', 'reference', 'tools.md')
+  const zhText = fs.readFileSync(zh, 'utf8')
+  assert.ok(zhText.includes('tower-script.generated.md'), 'Chinese reference links the generated ACL reference')
+  fs.writeFileSync(zh, zhText.replaceAll('tower-script.generated.md', 'tower-script-renamed.md'))
+  problems = (await checkDocs(zhCopy)).problems
+  assert.ok(problems.includes('docs/zh/reference/tools.md must link the generated tower_script ACL reference'), problems.join('\n'))
 })
 
 test('F43: a tampered README blocker count fails the docs check', async (t) => {
@@ -351,32 +345,28 @@ test('linkProblems reports a broken relative link', (t) => {
 // state lock, the short-lived state-commit mutex (M103) and the repository
 // workspace lock (F87, the door out of a torn workspace lock). Assert the
 // registered description AND its generated row; dropping one record is drift.
-test('F76: the tower_recover description covers every writer fence', () => {
+// F76 migrated to M323: the generated live surface row and registered description
+// are both renderings of tower_script's contract, so dropping its safety limits is drift.
+test('F76: the tower_script description and generated row agree on isolation and budgets', () => {
   const generated = fs.readFileSync(path.join(repoRoot, 'docs', 'reference', 'tools.generated.md'), 'utf8')
-  const row = generated.split('\n').find((line) => line.startsWith('| `tower_recover` |'))
-  assert.ok(row, 'docs/reference/tools.generated.md must carry the tower_recover row')
-  assert.match(row, /state[- ]lock/i, 'the generated description must mention the state lock')
-  assert.match(row, /commit/i, 'the generated description must mention the commit mutex')
-  assert.match(row, /workspace[- ]lock/i, 'the generated description must mention the workspace lock')
-
-  // The generated row is a rendering of the registered description; check the
-  // source too so a stale generated file cannot hide a drift in tools/recover.js.
+  const row = generated.split('\n').find((line) => line.startsWith('| `tower_script` |'))
+  assert.ok(row, 'docs/reference/tools.generated.md must carry the tower_script row')
+  assert.match(row, /isolated JavaScript/i, 'the generated description must state isolation')
+  assert.match(row, /tower\.\*/, 'the generated description must name the generated tower.* API')
+  assert.match(row, /No Node/i, 'the generated description must state the Node-free runtime')
   const surface = loadShippedToolSurface()
   try {
-    const definition = surface.definitions.get('tower_recover')
-    assert.ok(definition, 'the shipped surface must register tower_recover')
-    assert.match(definition.description, /state[- ]lock/i, 'tower_recover must advertise the state lock')
-    assert.match(definition.description, /commit/i, 'tower_recover must advertise the commit mutex')
-    assert.match(definition.description, /workspace[- ]lock/i, 'tower_recover must advertise the workspace lock')
+    const definition = surface.definitions.get('tower_script')
+    assert.ok(definition, 'the shipped surface must register tower_script')
+    assert.match(definition.description, /isolated JavaScript/i, 'tower_script must advertise isolation')
+    assert.match(definition.description, /tower\.\*/, 'tower_script must advertise generated bindings')
+    assert.match(definition.description, /No Node/i, 'tower_script must advertise the Node-free runtime')
+    assert.equal(surface.definitions.has('tower_recover'), false, 'removed 2.x tools own no live description')
   } finally {
     surface.dispose()
   }
 })
 
-// F81: README.md and README.en.md state the window the bundled patch installs.
-// The number there is the install-time behavior a reader trusts, so compare it
-// against cordis.patch.yml itself rather than a second hard-coded constant.
-// (The comment in tests/tasks-command.test.mjs is not the install contract.)
 test('F81: both READMEs quote the bundled spawn.staleMs window', () => {
   const patch = fs.readFileSync(path.join(repoRoot, 'cordis.patch.yml'), 'utf8')
   const patchMatch = patch.match(/^\s*staleMs:\s*(\d+)\s*$/m)
@@ -485,7 +475,7 @@ test('#191: a malformed deny row fails instead of being trusted', (t) => {
     ),
   )
 
-  // A "full" replacement that names no tower_ tool is a claim with no mechanism.
+  // A "full" replacement that names no live Tower tool or tower.* facade method is a claim with no mechanism.
   const replacementCopy = copyRepo(t)
   const replacementPage = path.join(replacementCopy, DENY_DOC_PAGE)
   const replacementRow = denyRow(replacementPage, 'tool-subagent')
@@ -497,7 +487,7 @@ test('#191: a malformed deny row fails instead of being trusted', (t) => {
   )
   assert.ok(
     denyTableProblems(replacementCopy).some((problem) =>
-      problem.includes('tool-subagent has coverage full, so its replacement must name at least one tower_ tool'),
+      problem.includes('tool-subagent has coverage full, so its replacement must name at least one live Tower tool or tower.* facade method'),
     ),
   )
 
@@ -646,10 +636,10 @@ test("#223: a changed Chinese tool total fails with file, line and expected valu
   const page = path.join(copy, "docs", "zh", "README.md")
   const text = fs.readFileSync(page, "utf8")
   const total = raw.surfaces.tools.value
-  const needle = `本构建最多 ${total} 个工具`
+  const needle = `最多 ${total} 个工具`
   assert.ok(text.includes(needle), "the zh README states the stored build total")
   const wrong = inventedTools(raw)
-  fs.writeFileSync(page, text.replace(needle, `本构建最多 ${wrong} 个工具`))
+  fs.writeFileSync(page, text.replace(needle, `最多 ${wrong} 个工具`))
   const problems = surfaceFigureProblems(copy)
   const expectedToolsList = liveSurfaceToolValues(raw).join(", ")
   assert.ok(
@@ -668,9 +658,10 @@ test("#223: a labeled byte figure must match its own subject, and the message ca
   const worker = raw.profileBytes.profiles["preset:worker"]
   const expected = formatSurfaceFigure(worker.bytes)
   const wrong = formatSurfaceFigure(inventedBytes(raw))
-  const needle = `\`preset:worker\` **${expected} B / ${worker.tools} tools**`
+  const unit = `${worker.tools} ${worker.tools === 1 ? 'tool' : 'tools'}`
+  const needle = `\`preset:worker\` **${expected} B / ${unit}**`
   assert.ok(text.includes(needle), "the presets paragraph carries the stored worker bytes")
-  fs.writeFileSync(page, text.replace(needle, `\`preset:worker\` **${wrong} B / ${worker.tools} tools**`))
+  fs.writeFileSync(page, text.replace(needle, `\`preset:worker\` **${wrong} B / ${unit}**`))
   const problems = surfaceFigureProblems(copy)
   assert.ok(
     problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: /.test(problem)

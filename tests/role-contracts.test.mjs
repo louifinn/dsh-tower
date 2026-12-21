@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Role-contract tests (#163 Phase 5): the tower profile does not mount the
 // tools owned by the worker/survey and reviewer roles, and a forged direct call
 // fails with an actionable hint instead of an unknown-tool error. Also pins the
@@ -11,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { ROLE_TOOLS, roleAllowsTool, roleDenialHint, roleForAgent, roleForPreset } from '../host/tool-profiles.js'
 
 function makeCtx() {

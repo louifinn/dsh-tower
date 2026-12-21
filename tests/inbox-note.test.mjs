@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #280: the child inbox note (docs/adr/0015-child-inbox-note.md).
 //
 // Proves the note appears on a child's next successful result, disappears after
@@ -18,7 +19,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-inbox-note-'))
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { registerTowerTools } = await import('../host/tool-registry.js')
+const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 const { openTower } = await import('../host/tool-runtime.js')
 const { inboxNoteFor, inboxNoteTool, recordInboxCall } = await import('../host/tool-inbox.js')
 const { SCHEMAS, inboxNoteSchema } = await import('../domain/contracts/outputs.js')

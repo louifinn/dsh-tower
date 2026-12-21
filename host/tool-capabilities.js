@@ -94,6 +94,13 @@ import {
 import { recordRosterProgress, STALLED_WINDOW_MS } from './tool-progress.js'
 import { ensureRepository } from './repo-init.js'
 import { rememberChildRepo } from './tool-repo.js'
+import { createTowerScriptDefinition } from './facade-runtime.js'
+import { assertHostPtcRuntime } from './ptc-floor.js'
+import { exposureWhen } from './exposure.js'
+import { timedTool } from './tool-timing.js'
+import { declareToolDeadline } from './tool-deadline.js'
+import { plainSchema } from './tool-runtime.js'
+import { attachDshGoCard } from '../domain/dsh-go-cards.js'
 
 // #286: the catalog-read phase of one watchdog tick is bounded at 180 s.
 // Observation is bounded per parent by OBSERVATION_DEADLINE_MS; the tick also
@@ -396,8 +403,12 @@ export async function watchdogPass(ctx, options = {}) {
  * exactly that capability while the host keeps working.
  */
 export function registerCoreTowerTools(ctx, options = {}) {
+  // Hard 3.0.0 Host floor (ADR 0026): fail startup clearly when the Host has
+  // no usable ctx.ptcRuntime; no legacy tool surface is registered as fallback.
+  assertHostPtcRuntime(ctx)
   runtimeState.workspaceHook = options.workspace ?? null
   runtimeState.hmrBridge = options.hmrBridge ?? null
+  runtimeState.facadeHandlers.clear()
   // #259 (ADR 0013): one durable-job runtime per plugin instance. Its boot id
   // is minted here; define() calls jobs.reconcileAuthorizedMutation only for
   // authorized, non-cancelled mutating calls (inside the handler frame), never
@@ -412,8 +423,13 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // surface in every profile. `componentReport` is what names the subset that
   // is actually mounted; this count never shrinks because a user switched a
   // component off.
+  // M323: the only model-facing tools are tower_script (registered below),
+  // tower_mode (index.js) and optional tower_reload (tower-hmr row). Record the
+  // declared direct-tool build surface before any row gates registration.
   for (const toolIds of Object.values(COMPONENT_TOOLS)) {
-    for (const toolId of toolIds) recordToolRegistration(toolId)
+    for (const toolId of toolIds) {
+      if (typeof toolId === 'string' && toolId.startsWith('tower_')) recordToolRegistration(toolId)
+    }
   }
   // #69: the host entry (index.js) is the composition root. When it supplies the
   // port set, adopt it — validated once — instead of constructing a second set
@@ -463,6 +479,11 @@ export function registerCoreTowerTools(ctx, options = {}) {
   }, watchMs)
   timer.unref?.()
   ctx.effect(() => () => clearInterval(timer))
+  // M323: the legacy registrars below build the internal command catalog only.
+  // define() stores each raw definition in runtimeState.facadeHandlers and
+  // registers no Host tool while collectOnly is true.
+  runtimeState.collectOnly = true
+  try {
   registerInitTool(ctx, { openTower, define, actorFor, requireTowerActor, workspaceHook: runtimeState.workspaceHook, ensureRepository, resolveRepo, runtimeConfig })
 
   // #121: planning validates the mounted component rows as well as the presets,
@@ -518,7 +539,6 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // shipped-off component rows follow), and status/doctor report the mode as
   // intentionally unavailable. A repository layer cannot re-enable the tool
   // (host/config.js refuses that); the profile owns the mounted surface.
-  recordToolRegistration('tower_review')
   if (!reviewUnavailable(runtimeConfig())) registerReviewTool(ctx, { openTower, define, actorFor })
 
   registerMergeTool(ctx, { openTower, define, actorFor, requireTowerActor, observeActivity, jobs })
@@ -541,29 +561,59 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // reviewer's preset. `requireMissionParticipant` is the F104 binding: the role
   // gate says "a reviewer", this says "this mission's reviewer".
   registerVerifyTool(ctx, { openTower, define, actorFor, requireKnownActor, requireMissionParticipant, runVerification, jobs })
+  } finally {
+    runtimeState.collectOnly = false
+  }
+  registerTowerScript(ctx)
 }
 
-/** Evidence batches — the `tower-batch` component. */
+/**
+ * Register the sole model-facing orchestration tool (ADR 0026). Its schema is
+ * stable ({code, timeoutMs?}); role-filtered methods exist only inside the
+ * generated tower.* bindings and in docs generated from the ACL matrix.
+ * @param {any} ctx
+ */
+function registerTowerScript(ctx) {
+  recordToolRegistration('tower_script')
+  const raw = createTowerScriptDefinition(ctx)
+  const output = attachDshGoCard(raw.output, 'tower_script')
+  const definition = declareToolDeadline(timedTool({ ...raw, output, parameters: plainSchema(raw.parameters) }))
+  const exposure = exposureWhen('tower_script')
+  ctx.effect(() => ctx.tools.register(definition, exposure ? { when: exposure } : {}))
+}
+
+/** Collect one optional capability's internal handler without registering a tool. */
+function collectFacadeDefinition(register) {
+  const previous = runtimeState.collectOnly
+  runtimeState.collectOnly = true
+  try {
+    return register()
+  } finally {
+    runtimeState.collectOnly = previous
+  }
+}
+
+/** Evidence batches — the `tower-batch` component (batch.* methods). */
 export function registerBatchCapability(ctx) {
-  registerBatchTool(ctx, { openTower, define, actorFor, requireTowerActor, summarizeBatch, verifyBatchReceiptFiles })
+  collectFacadeDefinition(() => registerBatchTool(ctx, { openTower, define, actorFor, requireTowerActor, summarizeBatch, verifyBatchReceiptFiles }))
 }
 
-/** Advisory leases — the `tower-leases` component. */
+/** Advisory leases — the `tower-leases` component (lease.* methods). */
 export function registerLeasesCapability(ctx) {
-  registerResourceTool(ctx, { openTower, define, actorFor, requireTowerActor, acquireLease, releaseLease, inspectLeases })
+  collectFacadeDefinition(() => registerResourceTool(ctx, { openTower, define, actorFor, requireTowerActor, acquireLease, releaseLease, inspectLeases }))
 }
 
-/** Legacy import and its audit map — the `tower-import` component. */
+/** Legacy import and its audit map — the `tower-import` component (import.* methods). */
 export function registerImportCapability(ctx) {
-  registerImportTool(ctx, { openTower, define, actorFor, requireTowerActor, importLegacySnapshot, validateLegacyMap })
+  collectFacadeDefinition(() => registerImportTool(ctx, { openTower, define, actorFor, requireTowerActor, importLegacySnapshot, validateLegacyMap }))
 }
 
-/** Declared test discovery — the `tower-tests` component. */
+/** Declared test discovery — the `tower-tests` component (test.run method). */
 export function registerTestsCapability(ctx) {
   // #260: the tests capability may register after core; read the runtime the
   // core attached to this plugin instance for async acceptance/sync collision.
   const jobs = /** @type {any} */ (runtimeState).jobsRuntime
-  registerTestTool(ctx, { openTower, define, actorFor, requireKnownActor, runMissionDiscovery, jobs })
+  collectFacadeDefinition(() => registerTestTool(ctx, { openTower, define, actorFor, requireKnownActor, runMissionDiscovery, jobs }))
 }
 
 /**

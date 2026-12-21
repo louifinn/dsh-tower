@@ -4,7 +4,7 @@
 
 ## 环境要求
 
-- DSH `0.3.0-rc.4`+（仅 DSH 0.2.2-rc.1/0.2.2-rc.2 使用旧的嵌套 spawn 契约）；每个版本实际验证过的 host 构建见
+- DSH **`0.3.0-rc.2`+ 且提供 `ctx.ptcRuntime`**（3.0.0 硬性宿主下限；已验证安装版本 `0.3.0-rc.4`）。缺失或不支持时启动以 `host-unsupported` 失败、doctor 的 `ptc-runtime` 行失败并给出升级 remedy，没有旧工具回退。每个版本实际验证过的 host 构建见
   [COMPATIBILITY.md](../../../COMPATIBILITY.md)
 - Node.js 24.9+
 - Git（本地 worktree；不需要网络访问）
@@ -24,6 +24,42 @@ dsh plugin --profile web add github:louifinn/dsh-tower
 Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 升级
+
+### 3.0.0 破坏性升级：`tower_script` 取代模型可见的 Tower 工具（#358，ADR 0026）
+
+- **宿主下限：** DSH `0.3.0-rc.2+` 且组合提供 `ctx.ptcRuntime`。缺失或不支持时启动以 `host-unsupported` 失败，doctor 报 `ptc-runtime: fail` 并给出升级 remedy；绝不回退旧工具。包版本在发布准备 M328 前仍为 `2.16.0`。
+- **唯一模型入口：** 所有旧 `tower_*` 模型工具移除且无别名。五种角色（tower、worker、reviewer、survey、survey-sandbox）都只暴露 `tower_script({code,timeoutMs?})`，另有仅塔可用的直接工具 `tower_mode` 与可选的 `tower_reload`（仍只在 `tower-hmr` 开启时注册）。脚本是带顶层 `await` 的异步函数体，调用全局 `tower.<resource>.<verb>({...camelCase})`；中间 payload 留在 Tower 自有隔离 VM PTC 运行时内，只有 `inspect`/`return` 输出、结果与自动通知进入上下文。预算：每脚本最多 64 次 `tower.*` 调用；默认 60 秒、最大 120 秒；输出最多 12,000 字符 / 500 行；`code` 最多 12,000 字符 / 500 行，超限中断。VM 不提供 Node API、`process`、`require`、`import`、`fetch`、文件系统、sleep、poll 或 subscribe（按 Host PTC 保留 ECMAScript、定时器、`console`、`inspect`、`Image`；不是安全边界）。
+- **严格 camelCase 与单一 ACL 矩阵：** 每个方法只接受一个普通对象，键必须为 camelCase；旧 `op`/`ids` 多路复用、批量 `ids` 简写、snake_case 与历史别名以 `invalid-argument` 拒绝并终止整段脚本。`inherit` 为 M324 模型路由保留。每个角色的 `tower.*` 绑定与生成参考都来自 `domain/facade/acl.js`：禁用方法不存在于该角色的代理/绑定中，调用抛稳定 `not-authorized`；未知或因组件关闭不可用的方法抛 `unknown-method`。`tower` 可调用所有可用方法但仍受所有权/状态检查约束。读取返回结构化对象；动作返回 `{ok,output,fields,detached?}`；业务/操作拒绝返回 `ok:false` 不抛出；参数、schema、ACL、未知方法与读取失败整段抛出且不创建 job。
+- **仅四个方法默认异步：** `verify.run`、`test.run`、`mission.complete`、`mission.merge` 默认走持久 job 层，返回 `{ok:true,detached:true,fields:{jobId}}`；传 `async:false` 得到同步结果。通过 `job.list`/`job.get` 读取详情，结算通过有限自动事件、一条 inbox 通知与一次尽力唤醒送达。接受前错误与业务拒绝不创建 job；接受后失败落在 job 上而不抛回已返回的脚本。其他方法均为同步且拒绝 `async` 输入。
+- **人类门禁：** `mission.accept`、`rule.set`、需要 #275 授权的 `repo.init` 与直接 `tower_mode` takeover 仍是同步显式人类门禁；缺失审批通道或策略拒绝返回 `approval-unavailable`/`approval-declined`，获批回答以稳定 id 记录一次 `human.answer`。新配置键 `spawn.rule`（`enabled`、`text`、`requireApproval`）与 `spawn.agentCanEditRule`（默认 false）控制 `rule.set`，只能改 `text`；完整模型池/路由键仍归 M324。新错误码：`unknown-method`、`host-unsupported`。
+- **计数/参考：** 注册工具 3 个（默认 2 个：`tower_script`、`tower_mode`；可选直接 `tower_reload`）；53 个方法全部在 `tower_script` 内，由 `docs/reference/tower-script.generated.md` 生成列出。配置键 69 个，工具错误码 50 个。旧的 profile/preset allow-list 与脚本需改为 `tower_script` 与 `tower.<resource>.<verb>` camelCase 调用；需要旧同步结果时传 `async:false`。
+
+| 2.16 工具 | 3.0.0 替代 |
+|---|---|
+| `tower_init` | `repo.init` / `repo.adopt` |
+| `tower_plan` | `mission.plan` |
+| `tower_mission` | `mission.update`、`mission.updateMany`、`mission.accept`、`mission.requestWiden`、`mission.resolveWiden`、`mission.foldNotes`；外部检查记录改用 `verify.record` |
+| `tower_inspect` | `repo.status`、`repo.gate`、`repo.doctor`、`mission.list/get/diff/preflight/findings`、`agent.roster/get/transcript` |
+| `tower_spawn` | `agent.spawn` / `agent.takeover` |
+| `tower_send` | `agent.send`；`interrupt` 改名 `preempt`（仅塔可用，只抢占投递回合，绝不停止 agent 或写 roster `interrupted`）；保留 `wake` |
+| `tower_inbox` | `inbox.list`（纯读取） / `inbox.ack`（显式确认）；移除 `minWaitMs` |
+| `tower_complete` | `mission.complete`（默认异步） |
+| `tower_interrupt` | `agent.interrupt` |
+| `tower_finding` | `finding.report/list/update`；`suggestedFix` 为 camelCase |
+| `tower_review` | `review.submit`（可选 `request` 与结论原子提交） |
+| `tower_verify` | `verify.run`（默认异步）与 `verify.record`（仅 tower、所属 worker、指派 reviewer） |
+| `tower_merge` | `mission.merge`（默认异步） |
+| `tower_rebase` | `mission.rebase` |
+| `tower_teardown` | `repo.teardown` |
+| `tower_recover` | `lock.status/clearStale/clearWorkspace` |
+| `tower_test` | `test.run`（默认异步；仅 `tower-tests` 开启时可用） |
+| `tower_batch` | `batch.status/create/close/abandon`（`tower-batch`） |
+| `tower_resource` | `lease.status/acquire/release`（`tower-leases`） |
+| `tower_import` | `import.snapshot/map/status`（`tower-import`） |
+| `tower_wait` | **已移除**，无替代；自动事件、通知与 job 取代等待/轮询 |
+| `tower_mode`、`tower_reload` | 保留为直接工具（后者仍只在 `tower-hmr` 开启时注册） |
+
+完整指南见 `docs/reference/tools.md` 与生成的 `docs/reference/tower-script.generated.md`。
 
 1. 阅读 [CHANGELOG.md](../../../CHANGELOG.md) 了解行为变化。
 2. 在你要安装的版本的 checkout 中运行 profile 升级；不加 `--apply` 时只做试运行：

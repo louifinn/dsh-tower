@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #277 red proof: at the mission base commit (6c1c8c4) tower_init still accepts
 // an explicit `repoRoot` when it equals the session cwd; at the fixed tip the
 // same call is refused through the undeclared-key seam with the 3.0.0 migration
@@ -11,7 +12,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 
 test('#277 red proof: an explicit repoRoot equal to cwd is refused, not accepted', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-red-reporoot-'))

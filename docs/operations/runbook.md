@@ -2,24 +2,24 @@
 
 ## Daily checks
 
-- `tower_inspect` with `view: "status"` — counts, open tasks, roster, unread messages, recent activity.
-- `tower_inspect` with `view: "roster"` — live activity; retired agents are recorded but never resumed.
-- `tower_inspect` with `view: "preflight"` before every merge.
+- `tower.repo.status({})` inside `tower_script` — counts, open tasks, roster, unread messages, recent activity.
+- `tower.agent.roster({})` inside `tower_script` — live activity; retired agents are recorded but never resumed.
+- `tower.mission.preflight({ missionId })` inside `tower_script` before every merge.
 
 ## Recover from a failed merge
 
 1. Read the blocker: `merge-hook-failed` (retryable) vs `merge-conflict` (mission blocked) vs
    `merge-shape` (inspect manually).
 2. For a slow `pre-merge-commit` hook, retry with a larger timeout:
-   `tower_merge({ missionId, timeoutMs: 1800000 })`.
-3. If a merge commit landed but the call failed, re-run `tower_merge`; it records the commit
+   `tower.mission.merge({ missionId, timeoutMs: 1800000 })`.
+3. If a merge commit landed but the call failed, re-run `tower.mission.merge`; it records the commit
    (`recoveredFromFailure`) or reconciles an already-landed merge (`reconciled`) without a second merge.
 4. Never reset or rewrite the base branch by hand while Tower state exists; use Tower tools so state and
    Git stay aligned.
 
 ## Recover when the recorded base ref was deleted
 
-`state.base` is the human-facing name of the base branch, not the only copy of it. `tower_init` also
+`state.base` is the human-facing name of the base branch, not the only copy of it. `tower.repo.init` also
 records `state.baseCommit` (the commit the name pointed at, 40-hex) and, when the base has an annotated
 tag of the same name, `state.baseTag`. Release cleanup that deletes `release/<version>` after tagging
 therefore does not break the gate, merge, provision, rebase, diff, landed-record, completion or
@@ -30,14 +30,14 @@ legacy-survey reads: they resolve the base tip in one place, in this order:
 3. `refs/tags/<state.baseTag>` — the annotated tag recorded alongside the anchor.
 4. `refs/remotes/origin/<base>` — a fresh clone may only have the branch on origin.
 
-Only `tower_init` writes the anchor. A merge, preflight, rebase, diff, landed-record, completion or
+Only `tower.repo.init` writes the anchor. A merge, preflight, rebase, diff, landed-record, completion or
 survey-freshness read keeps working from whatever the anchor already records and never moves it. A base
 that moved after the last init and was then deleted therefore resolves to the older recorded tip, not the
 tip it had at deletion. Reanchor at the landing while the branch still exists
-(`tower_init({ base: "<branch>", reanchor: true })`) so the final tip is captured; a reanchor is refused
+(`tower.repo.init({ base: "<branch>", reanchor: true })`) so the final tip is captured; a reanchor is refused
 while non-terminal missions exist, exactly as before.
 
-Planning is the exception: the public `tower_plan` refuses before it reaches the resolver when `HEAD` is
+Planning is the exception: the public `tower.mission.plan` refuses before it reaches the resolver when `HEAD` is
 not the base branch (app/tower.js:499-507 → app/mission.js:150-161 `assertBaseCheckout`), so planning
 from a deleted base can fail as a base mismatch. That guard is tracked separately as F130 and is not
 changed here; reanchor while the branch exists, or check the base branch out at the anchor before
@@ -48,8 +48,8 @@ completion results (and inside the completion footprint), with a `(base from <so
 rebase and provision activity lines and on a `survey-stale` warning that needed a fallback, so a fallback
 is visible rather than silent. Resolving a base is a read: it never writes the anchor, and a legacy state
 without one still resolves through step 1. Backfill (or move) the anchor with
-`tower_init({ base: "<branch>", reanchor: true })`; a same-name reanchor is enough to record a missing
-anchor. `tower_init` always requires `refs/heads/<base>` to exist — it will not accept the recorded commit
+`tower.repo.init({ base: "<branch>", reanchor: true })`; a same-name reanchor is enough to record a missing
+anchor. `tower.repo.init` always requires `refs/heads/<base>` to exist — it will not accept the recorded commit
 or tag name alone.
 
 If every step fails, the error names the base name, `baseCommit`, `baseTag` and the origin ref, then
@@ -59,7 +59,7 @@ prints only commands that can recreate the branch. Run one of the first three, t
   - from a clone that still has the recorded commit <sha>: git branch <base> <sha>
   - from a clone that still has the recorded tag <tag>: git branch <base> refs/tags/<tag>
   - from origin: git fetch origin +<base>:refs/remotes/origin/<base> && git branch <base> refs/remotes/origin/<base>
-  - then re-record the base: tower_init({ base: "<base>", reanchor: true })
+  - then re-record the base: tower.repo.init({ base: "<base>", reanchor: true })
 ```
 
 `git fetch origin <base>` on its own does not create `refs/remotes/origin/<base>`; the explicit refspec in
@@ -67,17 +67,17 @@ the origin line does. There is no bare `ambiguous argument ... unknown revision`
 
 ## Recover from a stale branch
 
-`tower_rebase` first. If the branch is already contained in the base it returns `alreadyMerged` and
-leaves the branch untouched — then call `tower_merge` to record it. A conflict marks the mission
-`blocked`; resolve in the worktree, then `tower_mission({clear_blockers:true})` resumes it to `active`, retry.
+`tower.mission.rebase` first. If the branch is already contained in the base it returns `alreadyMerged` and
+leaves the branch untouched — then call `tower.mission.merge` to record it. A conflict marks the mission
+`blocked`; resolve in the worktree, then `tower.mission.update({ missionId: "M1", clearBlockers: true })` resumes it to `active`, retry.
 
 ## Interrupt, stale roster and takeover
 
-A runaway agent: `tower_interrupt({to:"worker-m1",reason:"..."})` interrupts the host subagent turn and
-records `state:"interrupted"`. `tower_inspect` with `view: "roster"` shows `stale:true` when an active entry has no catalog
-activity beyond `spawn.staleMs`; `tower_init({op:"adopt"})` retires such entries (`retire_missing:false` marks them
+A runaway agent: `tower.agent.interrupt({to:"worker-m1",reason:"..."})` interrupts the host subagent turn and
+records `state:"interrupted"`. `tower.agent.roster({})` inside `tower_script` shows `stale:true` when an active entry has no catalog
+activity beyond `spawn.staleMs`; `tower.repo.adopt({})` retires such entries (`retireMissing: false` marks them
 `missing` instead). After the old owner is interrupted/failed/missing, spawn a replacement with
-`op:"takeover"`; a still-running owner returns `takeover-refused`.
+`tower.agent.takeover({ missionId, role: "worker" })`; a still-running owner returns `takeover-refused`.
 
 Adopt judges a row only when its parent's catalog is authoritative: the call must return at least one
 descendant. An **empty answer or a failing catalog is not evidence that a child stopped** — a just-spawned
@@ -85,13 +85,13 @@ child or a catalog race can answer `[]`, and a throw only says the catalog could
 rows are reported in `unjudged` (`{name, missionId, agentId, reason}`) and their observation counters are
 left untouched; `parentStatus` carries the per-parent status (`empty: …` / `unavailable: …`) and
 `skippedUnknownParents` names the parents that could not judge. Retirement (or `missing` with
-`retire_missing:false`) needs **two observations against an authoritative catalog** in which the row is
+`retireMissing: false`) needs **two observations against an authoritative catalog** in which the row is
 positively absent. If adopt keeps reporting `empty:` for a session that still has live workers, retry once
 the catalog settles; do not force the rows to `retired` by hand.
 
 ## A spawn that appears hung
 
-A `tower_spawn` call used to be able to hang before it wrote anything: the queue for the repository
+A `tower.agent.spawn` call used to be able to hang before it wrote anything: the queue for the repository
 or one of its pre-flight reads (the descendant catalog, the roster, the preset list, provisioning)
 could never settle, so no roster row, worktree or `reserve` entry appeared and the mission stayed
 `planned` with no trace of why. The pre-flight is now bounded by `spawn.preflightTimeoutMs`
@@ -115,7 +115,7 @@ loses to steps that keep going.
   another appends `pre-flight queued <n>ms behind <n> other spawn(s)` when it starts running. Since
   #239 a fresh spawn reads no catalog at all; only a takeover observes one parent, and it reuses that
   observation instead of reading the same parent twice.
-- **What `tower_inspect({view:"status"})` shows.** `spawn.depth` is how many spawns hold or wait for
+- **What `tower.repo.status({})` shows.** `spawn.depth` is how many spawns hold or wait for
   the repository's spawn slot and `spawn.oldestWaitMs` is the oldest wait; both are read-only
   snapshots, so a wedged queue is visible from another session while the first call is still stuck.
   `spawn.budget` and `spawn.blockedUntil` still carry the provider-cooldown state.
@@ -130,8 +130,8 @@ loses to steps that keep going.
   worktree the mission already owned before the call is never removed, because it
   is not this call's to delete. If `rollback` names a kept reservation, the next spawn's pre-check
   reaps it once it has been stalled for `STALLED_RESERVATION_GRACE_MS` (60s), so waiting that long and
-  retrying is one option; removing the checkout with `tower_teardown` is the other. If `rollback`
-  names a kept worktree, `tower_teardown` is the path that also prunes the branch. Nothing else needs
+  retrying is one option; removing the checkout with `tower.repo.teardown` is the other. If `rollback`
+  names a kept worktree, `tower.repo.teardown` is the path that also prunes the branch. Nothing else needs
   cleanup, and once the cause is fixed the same call can simply be retried. If the mission is no
   longer `planned`, a child did start: the refusal then reports the activation it could not undo in
   `details.rollback.reservation` and the normal paths apply — see
@@ -149,13 +149,13 @@ loses to steps that keep going.
 
 ## A wake that does not answer
 
-A `tower_send` delivery to one target is bounded by `SEND_DELIVERY_DEADLINE_MS` (20000 ms, a module
+A `tower.agent.send` delivery to one target is bounded by `SEND_DELIVERY_DEADLINE_MS` (20000 ms, a module
 constant, not a config key) and by the call's cancellation signal. The message is persisted before
 any delivery is attempted, so a target whose host never answers ends the wait for that target instead
 of holding the call: the rest of a broadcast is still delivered, and the target gets a receipt rather
 than a wake claim. The roster row is left exactly as it was.
 
-1. **Read the roster before doing anything else.** `tower_inspect({view:"roster",agent:"worker-m1"})`
+1. **Read the roster before doing anything else.** `tower.agent.get({ agent: "worker-m1", tail: 20 })`
    returns the row, its `liveness` (`catalog`, `verdict`, `lastObservedAgoMs`, `attemptId`) and the
    newest activity. A `timedOut` receipt with `delivered:false` is unconfirmed, not disproved: the
    host may still deliver the persisted message after the call returned, so spawning a replacement on
@@ -163,9 +163,9 @@ than a wake claim. The roster row is left exactly as it was.
    before this read answers.
 2. **Retry the send when the row is live or quiet; replace it only when liveness says gone.** The
    message already sits in the target's inbox, so a retry adds a second copy and never loses the
-   first. A live or `quiet` row gets a retry (or `tower_interrupt` when its turn is wedged). Only when
+   first. A live or `quiet` row gets a retry (or `tower.agent.interrupt` when its turn is wedged). Only when
    the same read reports the row `gone`/`retired` and the mission still needs a worker, use
-   `tower_spawn` (or `op:"takeover"` when the old owner must be replaced); the ordinary spawn
+   `tower.agent.spawn` (or `tower.agent.takeover({ missionId, role: "worker" })` when the old owner must be replaced); the ordinary spawn
    pre-flight still applies, including the takeover checks.
 3. **What the caller sees.** The timed-out target's receipt is
    `{target, pushed:false, interrupted:false, woke:false, delivered:false, timedOut:true, reason,
@@ -181,7 +181,7 @@ than a wake claim. The roster row is left exactly as it was.
 
 When the Host ends the turn that started a Tower call, it aborts the call's `exec.signal`. Tower
 stops in the blocking phase that is waiting — the spawn queue, the catalog read, a state or
-git-mutex wait, test discovery or a verify child, or a running git child (the `tower_merge` merge
+git-mutex wait, test discovery or a verify child, or a running git child (the `tower.mission.merge` merge
 command and its `pre-merge` hook, killed by process tree) — and
 fails with `[tower:cancelled]`. `details:{cancelled:true, tool, phase, elapsedMs}` says which one;
 the message names the same facts. The call writes nothing after that phase, so retrying it from a
@@ -190,17 +190,17 @@ live turn is safe.
 - **A cancelled spawn.** `details.phase` says where it stopped. Before `activate` nothing was
   written and nothing was started. After activation the message says the worker WAS started, and
   `details.agent:{name, agentId}` names the roster entry and child; do **not** retry the same name.
-  `tower_inspect({view:"status"})` shows the roster row, and `tower_interrupt` stops the child.
+  `tower.repo.status({})` shows the roster row, and `tower.agent.interrupt` stops the child.
   The rollback runs with cancellation suppressed for the rest of the call, so it still releases
   the reservation it wrote; `details.rollback` reports what the cancellation released.
 - **A cancelled merge.** The merge child is killed, but the commit may already exist. The refusal
   carries `details.mergeLanded` (with `newTip`, `branchTip`, `baseTip`): `false` means the intent
-  was retained and nothing landed, so re-running `tower_merge` is the recovery; `true` means the
-  merge commit exists and the record was not written — run `tower_merge` again so it reconciles
+  was retained and nothing landed, so re-running `tower.mission.merge` is the recovery; `true` means the
+  merge commit exists and the record was not written — run `tower.mission.merge` again so it reconciles
   and records the commit, **not** as a retry that merges twice. A cancelled merge is never a
   `merge-failed` or `hook-failed` diagnosis.
 - **A cancelled lock wait.** The lock was never taken, so no `state-locked` recovery is needed.
-  Check `tower_inspect({view:"doctor"})` only if a `kept` rollback is reported.
+  Check `tower.repo.doctor({})` only if a `kept` rollback is reported.
 - **A cancelled discovery or verify.** Cancellation prevents new commands and new receipt or
   red-proof writes from starting; a cancelled job itself never claims a passing outcome. A
   receipt or red proof already durably committed — including a write that was in flight and
@@ -217,7 +217,7 @@ per-call argument are not, the declared value is a ceiling over every accepted c
 per-call value — the merge window is clamped to its 1800000 ms ceiling, and the spawn/test
 budgets are clamped to their schema maxima. The budget counts every state-lock and git-mutex wait
 the path can enter — including a merge holder's own in-window lock waits, each separate git-mutex
-section (`tower_init`'s act and restore, `tower_review`'s two checkout sections, `tower_teardown`'s
+section (`tower.repo.init`'s act and restore, `tower.review.submit`'s two checkout sections, `tower.repo.teardown`'s
 two removal sections), and the per-run discovery budget — so a call that waits on several locks
 cannot exhaust its declaration while still healthy.
 A Host that mounts a timeout policy stops a call past that bound with the Host's `TOOL_TIMEOUT`,
@@ -228,7 +228,7 @@ The per-tool values are listed in
 
 ## Durable job settlement notice and owner wake (#262)
 
-`tower_merge`, `tower_verify`, `tower_test` and `tower_complete` called with
+`tower.mission.merge`, `tower.verify.run`, `tower.test.run` and `tower.mission.complete` called with
 `async:true` settle through one first-wins state transaction that writes the
 terminal row, one `job.settled` automatic event and one durable `tower-jobs`
 inbox notice. Only after that commit and the Tower state-lock release does the
@@ -269,7 +269,7 @@ contract is in [tools.md](../reference/tools.md#durable-jobs-259-adr-0013).
   marker absent, and is not retried. A wake attempt can be recorded even when
   a model turn never starts or a busy owner receives `steer` in its current
   turn.
-- **When no new turn appears.** Read the durable notice with `tower_inbox` or
+- **When no new turn appears.** Read the durable notice with `tower.inbox.list` or
   the state row; it is the signal that remains. Check whether the job actually
   settled (any terminal status) in this live plugin instance and whether the
   captured owner was still live in the Host registry. A child worker/reviewer
@@ -286,7 +286,7 @@ contract is in [tools.md](../reference/tools.md#durable-jobs-259-adr-0013).
 
 **Recorded result for M299 (release lead, 2026-12-18): GO — live-verified for the observed
 idle-root, completed-merge path only.** On the real installed Desktop Host `0.3.0-rc.3` with the
-recorded candidate `e2f6824` installed, the root submitted `tower_merge({missionId:"M299",
+recorded candidate `e2f6824` installed, the root submitted `tower.mission.merge({missionId:"M299",
 async:true})` and received the accepted `job-1` handle (`running`, no `ok`). Root turn 376 ended
 normally at `2026-12-18T02:51:32.964Z`; the job settled `completed` at `02:52:13.485Z`, merged
 M299 at `62cb05c15c9d1b40fd570baaf3fa0cae5ba6cf6b`, wrote durable `tower-jobs` inbox notice
@@ -308,14 +308,14 @@ its acceptance record.
    Keep all probe repositories outside the Tower production checkout.
 2. **Prepare a disposable live fixture.** In a temporary repository, initialize
    Tower and prepare one reviewed clean completed mission whose worktree branch
-   is ready for a real `tower_merge`; add a real `.git/hooks/pre-merge-commit`
+   is ready for a real `tower.mission.merge`; add a real `.git/hooks/pre-merge-commit`
    that sleeps long enough — for example `#!/bin/sh` plus `sleep 45` — so the
    root can finish its submitting turn while the merge job still runs. Use the
    real fixture shape in `tests/job-wake-integration.test.mjs` as a guide. This
    is only a slow real hook; no Tower code or job behavior is stubbed.
 3. **Submit as the live Tower root and yield the turn.** In a fresh Desktop
    session opened as the Tower root on that repository, call
-   `tower_merge({missionId:"M1", async:true})`. Confirm the reply is the
+   `tower.mission.merge({ missionId: "M1", async: true })`. Confirm the reply is the
    accepted handle (no `ok` flag) and record its `job.id`. End the root turn
    normally without interrupting, wait for the UI/session to show the root
    **idle while the job is still running**, then wait for the real hook and job
@@ -333,7 +333,7 @@ its acceptance record.
    Record the exact event ids/sequence/timestamps and prior/next `lastTurn`.
    Cross-check `state.json`: the job row is `completed`, has the recorded
    `noticeId`, and has a numeric `notifiedAt` at or after `settledAt`; there is
-   one `tower-jobs` message to `tower` (the notice id), visible in `tower_inbox`;
+   one `tower-jobs` message to `tower` (the notice id), visible in `tower.inbox.list`;
    exactly one wake/new turn occurs, with no duplicate notice or wake.
 5. **Exercise the failure and degradation paths.** (a) **Failed job:** move the
    base after review on a fresh fixture so the real async merge settles
@@ -363,7 +363,7 @@ its acceptance record.
 
 ## One read path, one copy of each fact (#240)
 
-A read call used to pay for the same fact several times: `tower_inspect({view:"status"})` resolved the
+A read call used to pay for the same fact several times: `tower.repo.status({})` resolved the
 repository twice (authorization opened one Tower, the handler opened another), parsed the state document
 six times (the status view's diagnostics load, the dashboard load, the ownership snapshot, the roster, the
 dashboard page and the status projection itself), and spawned a git process per needs instead of per call. The
@@ -376,14 +376,13 @@ What that means when you operate a repository:
 - **One Tower instance per call.** The call frame carries both the repository memo (keyed by the resolved
   path) and the opened Tower, so authorization, the workspace lock, the handler and every view in that
   call share one instance. This is per call, not process-wide: the next call resolves again, and a failed
-  resolution is never memoised (`tower_init`'s `autoGitInit` retry must see the real failure).
+  resolution is never memoised (`tower.repo.init`'s `autoGitInit` retry must see the real failure).
 - **The state memo is a stat signature, never a timer.** Repeated `tower.load()` calls on the same Tower
   reuse the parse only while the state file's `mtimeMs` and size are unchanged before and after the read.
   A write from another Tower (a second session or the watchdog tick) changes that
   signature, so the next load reads the file again and the roster watchdog keeps observing
   writes. The instance's own `writeState` drops the memo eagerly, and `load({persist:true})` always goes
-  through the loader because the migrated document must be written, not reused. **Only `tower_inspect`
-  enables the memo** (its contract forbids writes); every mutation call keeps one fresh document per
+  through the loader because the migrated document must be written, not reused. **Only pure read methods such as `tower.repo.status({})` enable the memo** (its contract forbids writes); every mutation call keeps one fresh document per
   load, because a two-phase write prepares against a revision and would no longer notice a same-instance
   writer if a shared object were mutated in place under it.
 - **One HEAD read and one `for-each-ref` for the visible page.** The dashboard and the per-mission status
@@ -404,16 +403,16 @@ counters when you need the per-call split, and it stays opt-in.
 
 ## A worker died mid-mission
 
-A worker that exits without calling `tower_complete` leaves an attempt whose ending the sweep must
+A worker that exits without calling `tower.mission.complete` leaves an attempt whose ending the sweep must
 classify first. Read the verdict before touching the mission: the roster row and the mission status
 alone cannot distinguish a quiet child from a dead one (#287).
 
-1. **Read the evidence, not just the row.** `tower_inspect({view:"roster",agent:"worker-m1"})`
+1. **Read the evidence, not just the row.** `tower.agent.get({ agent: "worker-m1", tail: 20 })`
    returns the row with its `liveness` object (`catalog`, `verdict`, `lastObservedAgoMs`, `attemptId`).
    The sweep records the ending on the attempt: only an unexpected death (`crash`, `timeout`, `quota`,
    `provider`) with no replacement and no mission movement marks the mission `blocked` with a
    `worker-died` blocker naming the cause, the attempt and the remedies; an ordinary `report` ending
-   does not block, because a reported child may still call `tower_complete`; `quiet` and `unknown` are
+   does not block, because a reported child may still call `tower.mission.complete`; `quiet` and `unknown` are
    never proof of death, so they keep the row and its checkout. The same sweep records what the worker
    left behind — `{at, filesChanged, branch, tip, dirty, cause?}` — so you never have to reconstruct
    the death with `git status` and a hunk-by-hunk read of the diff. That record is counts and shas
@@ -421,14 +420,14 @@ alone cannot distinguish a quiet child from a dead one (#287).
    (`residue worker-m1: 3 file(s) changed on tower/m1-… at 4f2a…`), and the mission carries it as
    `predecessorResidue` so the next worker's briefing opens with it. Only the most recent worker death
    is carried: a later clean death erases the record, and an accepted completion clears it.
-2. **Spawn a replacement** with `tower_spawn({missionId:"M1",role:"worker"})` — pass `op:"takeover"`
+2. **Spawn a replacement** with `tower.agent.spawn({ missionId: "M1", role: "worker" })` — pass `tower.agent.takeover({ missionId, role: "worker" })`
    once the dead child is no longer running (a `quiet` predecessor requires that explicit takeover).
    The spawn inherits the residue sentence, re-runs the gates against the tip, and calls
-   `tower_complete` itself, so its report is the handoff you would have written by hand. Recording the
+   `tower.mission.complete` itself, so its report is the handoff you would have written by hand. Recording the
    replacement clears the `worker-died` blocker in the same state write and writes one activity line
    naming it; the mission returns to `active` without a status assignment.
 3. **Clear the blocker by hand only when there is no replacement.**
-   `tower_mission({id:"M1",clear_blockers:true})` clears it for a mission you are abandoning or one
+   `tower.mission.update({ missionId: "M1", clearBlockers: true })` clears it for a mission you are abandoning or one
    whose work is genuinely finished; it is the manual remedy, not a substitute for a report.
 
 Never set `status:"completed"` yourself. The refusal itself
@@ -437,12 +436,12 @@ because the status is not a label — it is the record. A hand-set completion wr
 no `checks`, and no `by` attribution, so the mission looks finished while the evidence that justifies
 completion (which commit, which gates, who vouches for it) is missing. And a stale row that reports its own
 completion is a lie the roster cannot detect: the watchdog marks rows `stale` because the catalog stopped
-answering, and `tower_complete` is the one call that proves a worker is alive by producing work. A tower
+answering, and `tower.mission.complete` is the one call that proves a worker is alive by producing work. A tower
 that accepts a hand-set status loses the only signal that distinguishes "finished" from "abandoned".
 
 If a worker says it finished and the tower cannot tie the claim to a turn — a completion whose commit is
 not the branch tip, or resumed rework whose author you cannot name — read the turn ledger before trusting
-or re-running anything: `tower_inspect({view:"status",missionId:"M1"})` projects the mission's last three
+or re-running anything: `tower.mission.get({ missionId: "M1" })` projects the mission's last three
 turns (`reason`, `openedAt`, `closedAt`, `outcome`, `tip`, `promptedBy`). The newest `completed` turn names
 the commit its turn ended on and, for a resumed worker, the wake message that started it; a `died` turn with
 no later turn explains why a resumed worker's report does not cover the earlier work; a turn still open
@@ -453,24 +452,24 @@ review, and only closed turns are evicted when the 500-record cap is reached.
 ## Resume or recreate a stopped worker from a checkpoint (#264 Phase 1)
 
 When a worker stops on quota, provider error, crash or an interrupt, recovery is one explicit
-`tower_spawn` call rather than an implicit retry. First inspect the row and its attempt with
-`tower_inspect({view:"status",missionId:"M1"})` / `tower_inspect({view:"roster",agent:"worker-m1"})`.
+`tower.agent.spawn` call rather than an implicit retry. First inspect the row and its attempt with
+`tower.mission.get({ missionId: "M1" })` / `tower.agent.get({ agent: "worker-m1", tail: 20 })`.
 The attempt carries `cause`, `resumable`, `remedy`, `startTip`/`lastTip`, and the mission detail
 shows the bounded `checkpoints` list (`ckpt-M1-<seq>`, tip, task snapshot, note, source).
 
 1. **Anchor progress with a checkpoint.** While the branch has a retrievable committed tip,
-   record `tower_mission({id:"M1",checkpoint:{note:"what is done"}})` (tower-only, single-mission
-   form). `task_done` also records an automatic checkpoint at the branch tip; when no branch tip
+   record `tower.mission.update({ missionId: "M1", checkpoint: { note: "what is done" } })` (tower-only, single-mission
+   form). `taskDone` also records an automatic checkpoint at the branch tip; when no branch tip
    exists the task still completes and an activity line says the checkpoint was skipped. A
    checkpoint is a commit tip plus compact task snapshot, never uncommitted work: commit before
    relying on it. At most 24 entries / 32,768 UTF-8 bytes are kept per mission; oldest entries
    are pruned first.
-2. **Call `tower_spawn` with a worker context and a fresh idempotency token.**
-   `tower_spawn({missionId:"M1",context:"worker:worker-m1",attemptId:"recover-1"})`. With the
+2. **Call `tower.agent.spawn` with a worker context and a fresh idempotency token.**
+   `tower.agent.spawn({ missionId: "M1", context: "worker:worker-m1", attemptId: "recover-1" })`. With the
    default `environment:"auto"`, Tower first proves the recorded checkout is still owned by this
    mission, on the recorded branch, with HEAD descended from the attempt's recorded tip (dirty
    or untracked work is fine). If so it resumes that exact stopped child in place through one
-   guarded `sendMessage` (the same message-driven host path as `tower_send(wake:true)`), keeping
+   guarded `sendMessage` (the same message-driven host path as `tower.agent.send(wake:true)`), keeping
    the roster row/agentId and recording a new attempt, turn and generation. If the checkout is
    missing, stale, foreign or unverifiable, it never wakes the old child: it retires the old row
    with `previousOutcome` preserved and starts a fresh worker in a **new** branch/worktree
@@ -515,23 +514,23 @@ With `mode.workspaceLock:true`, `<git-common-dir>/dsh-tower/tower.lock` names th
 Tower session gets `[tower:workspace-busy]`; the message names the lock path, its byte size and mtime.
 Heartbeats refresh the lock every `mode.heartbeatMs`. Let the owner run `/tower off`; if the owner is gone,
 wait `mode.workspaceStaleMs` (default 5 min) for the stale takeover, or move the record aside with
-`tower_recover` (below) rather than deleting it by hand.
+`tower.lock.status / tower.lock.clearStale / tower.lock.clearWorkspace` (below) rather than deleting it by hand.
 
 A torn record — a session killed between the exclusive create and its write — used to wedge every tool,
-`tower_recover` included. It no longer does:
+`tower.lock.status / tower.lock.clearStale / tower.lock.clearWorkspace` included. It no longer does:
 
-- `tower_recover({action:"status"})` reports `workspaceLock` with `path`, `bytes`, `mtime`, `held`, `self`,
+- `tower.lock.status({})` reports `workspaceLock` with `path`, `bytes`, `mtime`, `held`, `self`,
   `stale`, `corrupt`, `unreadable`, `torn`, `aged`, `reclaimable` and the record owner (`pid`, `sessionId`).
 - A torn record (zero bytes, whitespace only, or not a lock object) is **reclaimed automatically** once its
   mtime is older than the 30s torn grace window: the next repository tool renames it to
   `tower.lock.recovered-<ts>` and takes the lock. A fresh torn file is not stolen from a writer that may
   still be finishing its write, and a parseable record is never treated as torn.
-- `tower_recover({action:"clear-workspace-lock", confirm:"CLEAR_WORKSPACE_LOCK"})` is the manual path.
+- `tower.lock.clearWorkspace({ confirm: "CLEAR_WORKSPACE_LOCK" })` is the manual path.
   Without `force` it moves only a torn record older than the grace window or a record whose PID is provably
   dead; a live holder, an unprovable PID, a fresh torn file and an unreadable file are refused with the lock
   path, size, mtime and an executable next step. `force:true` overrides after you confirm no Tower session is
   writing. The record is always renamed to `tower.lock.recovered-<ts>`, never deleted.
-- `tower_recover` runs before the workspace gate, so it stays callable while every other repository tool
+- `tower.lock.status / tower.lock.clearStale / tower.lock.clearWorkspace` runs before the workspace gate, so it stays callable while every other repository tool
   reports `[tower:workspace-busy]`; recovery is still ownership-bound to the Tower session.
 
 ## Hot reload
@@ -619,8 +618,8 @@ A stale heartbeat is diagnostic, not a death certificate: a live PID whose heart
 record whose PID is provably dead (ESRCH) is reclaimed, atomically and after byte verification, by
 the next mutation.
 
-If a lock never clears, `tower_recover({action:"status"})` reports the owner's `pid`, `startedAt`,
-`ageMs` and `heartbeatAgeMs`, and `tower_inspect` with `view: "doctor"` reports the same. `tower_recover
+If a lock never clears, `tower.lock.status({})` reports the owner's `pid`, `startedAt`,
+`ageMs` and `heartbeatAgeMs`, and `tower.repo.doctor({})` inside `tower_script` reports the same. `tower.lock.status / tower.lock.clearStale / tower.lock.clearWorkspace
 clear-stale-lock` with `confirm:"CLEAR_STALE_LOCK"` moves a provably dead lock to
 `state.lock.recovered-<ts>`; add `force: true` to clear a live-but-silent PID (the recycled-PID case)
 after confirming no writer is active. The repair always renames, never deletes, so the bytes stay
@@ -628,8 +627,8 @@ auditable. Never delete `state.lock` by hand while an agent may still be running
 
 ## Worktrees and teardown
 
-`tower_teardown` removes worktrees only for `merged`/`abandoned` missions; a running agent is always
-kept, and a dirty worktree requires `force: true`. Use `dry_run: true` to preview decisions. A missing
+`tower.repo.teardown` removes worktrees only for `merged`/`abandoned` missions; a running agent is always
+kept, and a dirty worktree requires `force: true`. Use `tower.repo.teardown({ dryRun: true })` to preview decisions. A missing
 worktree can be re-added from its branch with `git worktree add`, but do not do this while the mission
 is active without updating the roster.
 
@@ -639,14 +638,14 @@ decisions keep mission order. One candidate failing (a dirty checkout, a failed 
 `git worktree remove`) keeps only that candidate and the batch continues. Every successful removal is
 recorded in a single commit under one short state lock: the revision is revalidated before the write, so
 N removals bump `state.json` once. If the revision moved while the batch ran, the call fails closed with
-`stale-base` and names the mission ids whose checkouts it already removed; rerun `tower_teardown` to
+`stale-base` and names the mission ids whose checkouts it already removed; rerun `tower.repo.teardown` to
 record them rather than hand-editing state to claim a checkout is gone.
 
 Teardown can only conclude that a worker stopped from evidence it actually has. The activity map alone
 is not proof: when the subagent catalog could not be read (it threw, the read was cancelled, or it
 answered with no rows), a roster row still in a live state (`reserved`/`active`) keeps its worktree and
 the decision reason names the catalog failure — inspect that row, retry once the catalog answers, or
-use `tower_interrupt`/`tower_send` to settle it first. An authoritative catalog read that shows no
+use `tower.agent.interrupt`/`tower.agent.send` to settle it first. An authoritative catalog read that shows no
 running row still allows removal, and a direct `tower.teardown({activity})` call that passes no catalog
 maps keeps the old activity-only meaning. The landed check resolves the recorded base through
 `refs/heads/<base>`, then the recorded `baseCommit` anchor, then `baseTag`, then
@@ -655,7 +654,7 @@ mission whose branch content is already in that anchor is reported `record it fi
 missing branch; only a base that none of those refs resolves raises `git-failed` with the recovery
 steps.
 
-Orphan cleanup is opt-in: `tower_teardown({orphans: true})` also removes clean checkouts that git
+Orphan cleanup is opt-in: `tower.repo.teardown({ orphans: true })` also removes clean checkouts that git
 registers but no mission or roster row owns, and leftover directories directly under the worktree
 root that are empty **or hold nothing but dependency links**. Those shells are usually the remains of a
 review checkout whose contents were removed (the `git worktree remove` step unregistered it while the
@@ -665,7 +664,7 @@ junction into the checkout. A link is unlinked without being followed, the direc
 empty, and only then removed, so the target itself is never touched. Doctor's `worktrees-orphans` check
 names them and points here. The sweep never touches the main checkout, a state-referenced path, a path
 outside the root, a directory holding a real file (it names the file that stopped it), a link pointing
-outside the repository or the worktree root, or a registered checkout, and `dry_run: true` previews
+outside the repository or the worktree root, or a registered checkout, and `dryRun: true` previews
 every decision. A checkout another tool registered outside the worktree root is foreign to Tower:
 doctor names it on a passing row and the sweep keeps it, so reclaim it with the tool that created it. If the
 configured store does not expose directory enumeration (the optional `readdir`/`rmdir` capabilities),
@@ -683,23 +682,23 @@ approval dialog. Both paths refuse while the previous owner still has Tower mode
 workspace lock ([tower:owner-live]), while live roster agents or a foreign workspace lock exist
 ([tower:owner-busy]). The transfer keeps all missions, reviews, findings and unread messages, writes
 one `takeover` activity line, and releases an orphaned previous-owner lock. There is no automatic
-release of ownership. See `tower_inspect` with `view: "doctor"`'s `tower-owner` check for the current facts.
+release of ownership. See `tower.repo.doctor({})` inside `tower_script`'s `tower-owner` check for the current facts.
 
 ## Stale or corrupt state
 
 If `state.json` is unreadable, stop all agents first. The plugin reports corruption instead of guessing.
 For a live repository whose owner session is merely gone, prefer the ownership handoff above; it keeps
 history. Restore from a backup if you have one. Removing `<git-common-dir>/dsh-tower/` and re-running
-`tower_init` is the last resort: it loses mission history but not Git branches/worktrees.
+`tower.repo.init` is the last resort: it loses mission history but not Git branches/worktrees.
 
 ## Full recovery of a repo's Tower data
 
 Only when no mission is in flight and you accept losing history:
 
 1. Stop all tower agents.
-2. Remove merged/abandoned worktrees (`tower_teardown` first when the state is readable).
+2. Remove merged/abandoned worktrees (`tower.repo.teardown` first when the state is readable).
 3. Remove `<git-common-dir>/dsh-tower/`.
-4. `tower_init` again; re-plan any work still needed.
+4. `tower.repo.init` again; re-plan any work still needed.
 
 ## Mode state
 

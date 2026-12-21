@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #264 Phase 1 / ADR 0019: worker-context spawn (in-place resume, checkpoint
 // recreate), bounded mission checkpoints, and idempotent attemptId tokens.
 // Real temporary git repositories + the real tools layer + fake subagent
@@ -15,7 +16,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-spawn-context-home-'))
 process.env.DSH_HOME = home
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { Tower } = await import('../host/tower.js')
 const { evaluateReuseEnvironment } = await import('../app/spawn-environment.js')
 const {
@@ -384,7 +385,7 @@ test('context:"tower" briefing carries only the bounded summary once under the w
     assert.ok(prompt.includes(activation.request.cwd), 'briefing names the new worktree')
     assert.ok(prompt.includes('Scope (only files you may touch): README.md, work.txt'))
     assert.match(prompt, /Rules:/)
-    assert.match(prompt, /tower_complete\(/)
+    assert.match(prompt, /tower\.mission\.complete\(/)
     await waitForRowSettled(tower, 'worker-m1')
     // Fresh default without instructions keeps the historical briefing: no tower section and no extra block.
     const fresh = await spawn(harness, { repoRoot: repo, missionId: 'M2' })

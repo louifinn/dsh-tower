@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #137/#F22: component labels are user-facing copy, not a config dump. These
 // are the unit proofs for the copy gate that `docs:check:components` runs over
 // the root locale, the generated row locales, the ui-bundle meta label, the Web

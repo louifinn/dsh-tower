@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #282: the 56 review rounds already in a live store carry prose findings from
 // before the structured shape. They must stay readable and must never be
 // backfilled with Tower-assigned ids: a legacy row is projected as
@@ -16,7 +17,7 @@ import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { validateState } from '../domain/state.js'
 import { validateJsonSchema } from './schema-validator.mjs'

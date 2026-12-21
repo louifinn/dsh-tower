@@ -1,128 +1,94 @@
 # 快速开始
 
-[English](../../guide/quickstart.md) | **简体中文**
+前提：DSH **`0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`**（已验证 `0.3.0-rc.4`）、Node.js 24.9+、Git。安装 `dsh-tower` 后重启 DSH（见[安装与升级](install-upgrade-migration.md)）。缺少 `ctx.ptcRuntime` 时启动报 `host-unsupported`，doctor 的 `ptc-runtime` 行失败并给出升级 remedy；没有旧工具回退。
 
-前置要求：DSH `0.3.0-rc.4`+、Node.js 24.9+、Git。安装 `dsh-tower` 并重启 DSH（见
-[安装](install-upgrade-migration.md)）。
+请在仓库根目录（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）启动 DSH。会话 cwd 是唯一仓库身份：子目录、作为主会话的 linked worktree、外来仓库、损坏 `.git` 或任何 `repoRoot` 输入都会以 `invalid-argument`/`repo-invalid` 拒绝。派生的 worker/reviewer 可在共享父仓库 common dir 的 mission worktree 中运行。
 
-在希望 Tower 管理的仓库根目录启动 DSH（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）。
-会话工作目录就是 Tower 的仓库身份：子目录、把 linked worktree 当作主会话、外来仓库或损坏的 `.git`
-都会以 `repo-invalid` 拒绝，并指出所需的根目录。
+模型可见的编排面只有一个 **`tower_script({ code, timeoutMs? })`**，外加仅塔可用的直接工具 `tower_mode` 与可选 `tower_reload`。脚本内全局 `tower` 提供按资源分组的生成异步方法，每个方法只接受一个严格 camelCase 对象。中间 payload 留在隔离 VM 内，只有 `inspect`/`return` 输出、结果与自动通知进入上下文。VM 没有 Node API、`fetch`、sleep、poll、wait、subscribe。预算：每脚本最多 64 次 `tower.*` 调用，默认 60 秒、最大 120 秒，输出最多 12,000 字符 / 500 行，`code` 最多 12,000 字符 / 500 行，超限中断。
 
 ## 1. 进入 Tower 模式
 
-```
+```text
 /tower
 ```
 
-会话会报告 `Tower mode ON`。此时你是控制塔；goal/todo/team 委派工具保留给普通模式。从非 Git
-目录进入 Tower 模式是允许的，以便在此初始化，结果会附带在该目录运行 `tower_init` 的提示；在
-这个确切目录完成初始化之前，仓库级工具仍会被拒绝。
+`/tower on` 进入或保持；`/tower off` 退出；`/tower on|off <指令>` 同时转发指令；`/tower reload` 让 DSH HMR 重载插件；`/tower tasks` 与 `/tasks` 显示只读 roster 面板。直接工具 `tower_mode` 省略 `active` 为读取，`active:true/false` 进入/退出，`active:"takeover", reason, authorization` 在人类批准后请求接管所有权。
 
 ## 2. 初始化与计划
 
-```
-tower_init
-tower_plan missions=[{"title":"Feature A","scope":["src/a/**"],"tasks":["implement the feature","commit the change"],"kind":"build"}]
+```js
+// tower_script({ code: `...` })：顶层 await，可 return 或 inspect(...)
+inspect(await tower.repo.init({})) // 仅初始化会话 cwd，记录 base 分支
+inspect(await tower.mission.plan({
+  missions: [{ title: "Feature A", scope: ["src/a/**"], tasks: ["implement the feature", "commit the change"], kind: "build" }],
+}))
 ```
 
-`tower_init` 不接受仓库参数，只初始化会话 cwd。自 3.0.0 起显式 `repoRoot` 会作为未声明键以
-`invalid-argument` 与 3.0.0 迁移消息拒绝（即使值等于 cwd），请从仓库根目录运行。非 Git cwd 只有在 `init.autoGitInit` 已启用（随包 patch
-已开启）且你明确批准 Host 的 `userQuestions` 对话框后才能初始化：对话框给出规范化 cwd 与现有
-文件数量，警告现有文件保持未跟踪且绝不会出现在 mission worktree 中，并列出确切步骤——在该 cwd
-执行 `git init`，用你配置的 Git 身份（否则回退为 `dsh-tower <dsh-tower@localhost>`）创建一次空的
-初始提交，然后执行 `tower_init`。选择 **Initialize anyway** 才会执行，选择 **Cancel** 则目录保持
-不变；`auto_git_init:false` 总是拒绝且不弹提示，`auto_git_init:true` 不能覆盖已禁用的策略。拒绝、
-取消或未回答返回 `approval-declined` 且不创建任何内容（同一回合重复调用直接失败，后续回合可再次
-询问）；没有 userQuestions 服务的 profile 会以 `approval-unavailable` 失败关闭。若获批的 `git init`
-之后 `tower_init` 失败，仓库与待决 marker 会保留；在新会话重试时无需再次询问并完成初始化，将授权
-记录在可选 `state.authorization` 中（状态 schema 仍为 v5）。损坏的 `.git` 绝不会被当作普通非 Git
-目录，已有 Git 仓库但 HEAD 处于 unborn 或 orphan 时会以“先创建初始提交”拒绝，不弹提示也不自动
-提交。后续所有仓库级工具只从会话 cwd 解析仓库；workspace 锁绑定只能确认它，绝不能选择另一个仓库；
-显式 `repoRoot` 参数完全不被接受（#277）。`tower_plan` 返回 mission id（`M1`）。每个 mission 在 spawn 时获得独立分支和 worktree。
-Tower 工具同时接受 `missionId` 与 `id` 两种写法（见[输入别名](../reference/tools.md#输入别名)）。
+`repo.init` 没有仓库选择器。非 Git cwd 只有在 `init.autoGitInit` 开启并经 Host `userQuestions` 对话框获得真人批准后才能初始化（展示规范化 cwd、现有文件数、既有文件保持未跟踪；随后执行 `git init`、一次空提交并由 facade 的 `repo.init` 完成）。拒绝/取消/无回答返回 `approval-declined` 且零副作用；没有通道返回 `approval-unavailable`。获批回答以稳定 id 记录一次 `human.answer`；重试折叠待决授权而不再次询问。`tower.repo.adopt({})` 与 HOST 目录对账；`tower.repo.doctor({})` 是只读健康报告。
 
 ## 3. 运行 worker
 
-```
-tower_spawn missionId=M1 role=worker
+```js
+inspect(await tower.agent.spawn({ missionId: "M1", role: "worker" }))
 ```
 
-调用立即返回子代理 id。worker 在 mission worktree 内工作、提交、把任务标记完成，并调用
-`tower_complete`；它的最终报告会送回本会话。用 `tower_inspect` 的 `view: "roster"` 视图 观察活动，不要循环轮询。
+调用在记录激活后立即返回，不等待。worker 同样只有 `tower_script`，但只生成其角色允许的 `tower.*` 绑定（本职 mission 的 `mission.update`/`requestWiden`/`complete`、`verify.run`、`verify.record`、finding 写入、`agent.send`、`inbox.list`/`ack` 与操作读取）。它在 mission worktree 中实现并提交，用 `tower.mission.update({ missionId, taskDone, note? })` 更新任务，用纯读取 `tower.inbox.list({})` 读邮件、`tower.inbox.ack({})` 显式确认，最后在脚本内调用 `tower.mission.complete({ missionId, report, checks })`。完成默认异步 job（`async:false` 同步）。用 `tower.agent.roster({})` 或 `tower.agent.get({ agent: "<name>" })` 观察；不要循环轮询，结算与状态变化通过自动通知送达。
 
 ## 4. 可选：审查
 
-审查策略是插件页 `dsh-tower` 配置区里的一个三态控件：`off`、`optional`（默认）或 `required`；
-也可以在 profile 或仓库配置中写 `review.mode`。它是一个控件，不是组件行，也不是三个行。需要严格
-流程时设为 `required`，然后：
+审查策略是单个三态控件 `review.mode`：`off`、`optional`（默认）、`required`。设为 `required` 时必须有绑定分支 tip 的 clean 结论才能合并。
 
-```
-tower_spawn missionId=M1 role=reviewer
+```js
+inspect(await tower.agent.spawn({ missionId: "M1", role: "reviewer" }))
 ```
 
-reviewer 使用只读的 `tower-reviewer` preset，查看 `tower_inspect` 的 `view: "diff"` 视图 并提交 `tower_review`。设为
-`review.mode:required` 后，只有 `clean` + `merge` 的结论才允许合并。`optional` 会记录审查但从不
-阻塞合并；`off` 是受支持的模式，不会注册 `tower_review`。
+reviewer 的绑定包括 `tower.mission.diff({ missionId })`、`tower.verify.run({ missionId, checks })`、`tower.review.submit({...})`、`tower.finding.*`、`tower.agent.send({...})`、`tower.inbox.*` 与操作读取。提交一次结论：
 
-旧布尔审查开关是保留一个版本的别名（`true` → `required`，`false` → `optional`；不设置 →
-`optional`）。请优先使用 `review.mode`。以 `off` 启动的 profile 需要
-重启或重载后才会注册 `tower_review`，但合并门禁会立即改变。完整迁移说明见
-[安装、升级与迁移](install-upgrade-migration.md)。
+```js
+inspect(await tower.review.submit({
+  missionId: "M1",
+  status: "clean",              // 或 "p1-Nitems" / "p2-Nitems"
+  merge: "merge",               // 或 "fix-then-merge" / "hold"
+  findings: [],                 // 非 clean 时为结构化 [{ severity, file?, line?, requirement, note? }]
+  checks: ["tests pass", "diff reviewed"],
+  decision: "为何 diff 支持该结论。",
+}))
+```
+
+`review.submit` 可用可选 `request:{ scope, reason, allowMissingScope? }` 与结论原子提交扩界请求。非阻塞观察写入 `notes`（≤10 条，每条 ≤400 字符），tower 之后用 `tower.mission.foldNotes({ missionId })` 折叠。越界问题写入上报 finding 账本：`tower.finding.report({ type, title, summary, details, suggestedFix })`。
 
 ## 5. 门禁、合并与清理
 
-```
-tower_inspect   view=preflight missionId=M1
-tower_merge     missionId=M1
-tower_teardown
+```js
+inspect(await tower.mission.preflight({ missionId: "M1" })) // 只读门禁摘要与有序 blocker 计划
+const job = await tower.mission.merge({ missionId: "M1" })    // { ok:true, detached:true, fields:{jobId} }
+const record = await tower.job.get({ jobId: job.fields.jobId }) // 也可结束回合，由自动通知唤醒
+inspect(await tower.repo.teardown({}))                         // 仅清理符合条件的已合并/放弃 worktree
 ```
 
-策略为 `review.mode:required` 时，审查前运行 `tower_inspect` 的 `view: "preflight"` 视图 会报告 `no-review`；干净审查之后应为
-`ok:true`。默认 `optional` 时没有审查 blocker。存在其他 blocker 时 `tower_merge` 拒绝合并。
-`tower_teardown` 移除已 merged/abandoned 的 worktree 与分支。
-
-```
-/tower off
-```
+只有 `verify.run`、`test.run`、`mission.complete`、`mission.merge` 默认异步，传 `async:false` 得同步结果；其余方法同步且拒绝 `async`。`job.list({ status?, kind?, missionId?, limit?, offset? })` 分页摘要，`job.get({ jobId })` 返回有界记录。业务/门禁拒绝返回 `{ ok:false, output, fields }`；参数/schema/ACL/未知方法错误整段抛出。`tower.lock.status({})` 与 `tower.repo.doctor({})` 仅塔可用；`tower.lock.clearStale({ confirm: "CLEAR_STALE_LOCK" })` / `tower.lock.clearWorkspace({ confirm: "CLEAR_WORKSPACE_LOCK" })` 是显式恢复动作。
 
 ## 如果失败
 
-阅读 blocker code 并查阅 [blocker 参考](../reference/blockers.md)。最常见的情况：`stale-base`
-（执行 `tower_rebase`；基线已包含的分支属于已落地——`details.landed:true`——改用
-`tower_merge({record})` 记录）、`no-review`（仅在 `review.mode:required` 时；spawn reviewer）、
-`merge-hook-failed`（重试，或调大 `timeoutMs`）、`tip-moved`（仅在策略为 `required` 时；审查后
-分支已变化，需要重新审查）。
-
-工具抛出的错误带 `[tower:<code>]` 前缀；见[错误码](../reference/errors.md)（例如
-`preset-missing` 表示安装 bundle 后需要重启 DSH，`not-initialized` 表示先运行 `tower_init`）。
+- **合并被阻止：** 读取 `tower.mission.preflight({ missionId })` 的稳定 blocker code；`stale-base` 先运行 `tower.mission.rebase({ missionId })`。
+- **异步 job 失败或被拒：** `tower.job.get({ jobId })` 显示结算错误；提交时的业务拒绝返回 `ok:false` 且不创建 job；接受后的失败绝不抛回已返回 `detached:true` 的脚本。
+- **输出或超时中断：** 脚本在 64 次 `tower.*` 调用、默认 60 s / 最大 120 s、12,000 输出字符 / 500 行或过大 `code` 时停止；保持脚本精简，只打印提炼结果。
+- **worker/reviewer/survey 调用塔专用方法：** 整段 `not-authorized`，禁用方法不存在于其绑定；未知或组件关闭的方法为 `unknown-method`。
+- **agent 卡住：** `tower.agent.interrupt({ agentId?, to?, reason? })` 是仅塔可用的生命周期停止。`tower.agent.send({ to, subject, body, preempt:true })` 是仅塔可用的投递抢占，绝不停止 agent 或写 roster `interrupted`；`wake:true` 在需要时恢复已停止的收件人。
+- **缺少宿主 PTC 运行时：** 升级 DSH 到 `0.3.0-rc.2+` 并组合 `ctx.ptcRuntime`，重启后用 `tower.repo.doctor({ compact:true })` 检查 `ptc-runtime` 行；不要删除 Tower 状态作为诊断捷径。
 
 ## 可选：仓库级配置
 
-不修改 DSH profile，仓库也能调整 review、merge、worktree 与 spawn 策略。把 JSON 文件放到
-`<git-common-dir>/dsh-tower/config.json`（普通检出通常是 `.git/dsh-tower/config.json`）：
-
-```json
-{
-  "review": { "mode": "required", "maxRoundsPerReviewer": 3 },
-  "merge": { "timeoutMs": 1800000 },
-  "worktrees": { "root": "D:/tower-worktrees" }
-}
-```
-
-仓库配置层覆盖 profile 配置；单次工具参数又覆盖两者。完整键表与优先级见
-[配置参考](../reference/config.md)。
+在 `<git-common-dir>/dsh-tower/config.json` 放入 `review`/`merge`/`worktrees`/`spawn` 的 JSON 覆盖；优先级为默认 < profile < 仓库 < 逐调用参数。`mode.*` 属 profile/会话层。所有键见 [config.generated.md](../../reference/config.generated.md)。profile 级操作规则为 `spawn.rule { enabled, text, requireApproval }` 与 `spawn.agentCanEditRule`（默认 false）：只有塔在 `agentCanEditRule:true` 时可调用 `tower.rule.set({ text })`，只能改 `text`，默认需人类批准。完整模型池/路由键（`spawn.models`、`spawn.defaults`、`spawn.followMain`、逐 spawn `model`）归 M324，本 facade 不依赖它们。
 
 ## 可选：finding
 
-scope 之外的观察用 `tower_finding` 记录。之后可以列出或关闭它们，而不必改代码：
+`tower.finding.report({ type, title, summary, details, suggestedFix, missionId?, severity?, location? })` 上报；`tower.finding.list({ id?, status?, type?, severity?, missionId?, resolvedBy?, open?, limit?, compact?, full? })` 列表/读取；`tower.finding.update({ id, status?, note?, fixCommit?, resolvedBy? })` 在 `open → triaged → fixed`/`wontfix` 间流转。mission 审查轮次里的 review finding 用 `tower.mission.findings({ missionId })` 读取。
 
-```
-tower_finding({op: "list"})
-tower_finding({op: "update", id: "F1", status: "fixed", note: "fixed in M2"})
-```
+## 组件行、运行前提与消息语言
 
-状态为 `open → triaged → fixed` / `wontfix`，且 `fixed`/`wontfix` 可重新打开为 `open`。只有控制塔
-或 worker 可以修改 finding；reviewer 只能列出和读取。
+可选行是唯一能力开关：`tower-batch` 拥有 `batch.status/create/close/abandon`；`tower-leases` 拥有 `lease.status/acquire/release`；`tower-import` 拥有 `import.snapshot/map/status`；`tower-tests` 拥有 `test.run`；`tower-hmr` 拥有直接工具 `tower_reload`。关闭一行会从所有角色的生成绑定中移除这些方法（调用为 `unknown-method`），`tower_script` 与其余能力继续工作。强制 Host 插件、`tower_mode`、健康检查（`repo.doctor`）、锁恢复与合并门禁永不关闭。
 
-完整可复制示例：[examples/first-mission.md](../../examples/first-mission.md)（英文）。
+进入模式与 `mission.plan` 会预先校验 preset：worker preset 强制；reviewer preset 仅在 `review.mode:required` 时强制；`tower-tests` 关闭且 `gates.requireTests:true` 时同样以可操作错误拒绝。`tower.repo.doctor({ compact:true })` 逐条列出已关闭组件行与开启步骤。
+
+工具结果与错误使用稳定 `[tower:<code>]` 前缀；脚本绑定 reject 的 Error 带 `.code`（如 `not-authorized`、`unknown-method`、`invalid-argument`）。消息按用户 profile 语言本地化；code 与 JSON 字段名保持稳定英文。

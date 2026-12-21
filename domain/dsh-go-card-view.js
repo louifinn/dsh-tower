@@ -35,7 +35,10 @@ export const DSH_GO_TOOL_CARD_TOOLS = Object.freeze([
   'tower_merge',
 ])
 
-const SELECTED_TOOLS = new Set(DSH_GO_TOOL_CARD_TOOLS)
+/** M323 / ADR 0026: the sole model-facing orchestration tool has its own compact script card. */
+export const DSH_GO_TOOL_CARD_FACADE_TOOLS = Object.freeze(['tower_script'])
+
+const SELECTED_TOOLS = new Set([...DSH_GO_TOOL_CARD_TOOLS, ...DSH_GO_TOOL_CARD_FACADE_TOOLS])
 const MAX_SAFE = Number.MAX_SAFE_INTEGER
 const ELLIPSIS = '\u2026'
 

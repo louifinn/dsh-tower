@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #93: the git mutex waiter owns a budget derived from the merge timeout, the
 // timeout names the holder, and the holder is visible in tower_status/doctor.
 //
@@ -35,7 +36,7 @@ import {
 } from '../adapters/store.js'
 import { touchLock } from '../adapters/persistence.js'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 

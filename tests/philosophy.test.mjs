@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Engineering philosophy (#83): a principle's enforcement pointer must resolve,
 // ADRs must stay dated and structured, and every docs/ "Non-goals" heading must
 // be enforceable or explicitly unowned.

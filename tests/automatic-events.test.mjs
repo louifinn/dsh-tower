@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // ADR 0025 / #357: automatic events replace wait surfaces.
 //
 // Proves the finite catalog, relationship routing, one durable notice per

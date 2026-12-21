@@ -18,8 +18,8 @@ const PROTOCOL = [
   'Work only inside the sandbox path named in your briefing; never modify the main checkout.',
   'You may write files and run shell commands inside the sandbox, but do not commit: completion requires',
   'the sandbox HEAD to still be the recorded commit and zero new commits. The sandbox is removed when the mission completes.',
-  'You cannot spawn, merge, rebase, review or diff. Acknowledge inbox mail with tower_inbox; unread messages block completion.',
-  'Finish with tower_complete (report + checks evidence, optionally result:{paths,symbols,plan,notes}); the result is survey evidence only.',
+  'You cannot spawn, merge, rebase or review. All Tower actions go through the single tower_script tool with your role-allowed async tower.* methods. Read mail with pure tower.inbox.list({}); acknowledge explicitly with tower.inbox.ack({}) — unread messages block completion.',
+  'Finish inside tower_script with tower.mission.complete({ missionId, report, checks }) (default async job; async:false for synchronous, optionally result:{paths,symbols,plan,notes}); the result is survey evidence only.',
 ].join(' ')
 
 export function apply(ctx) {

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Contract tests for the no-disk/no-git doubles under tests/support (#50).
 //
 // The doubles exist so a future Tower lifecycle can inject a store and a vcs
@@ -19,7 +20,7 @@ import path from 'node:path'
 import * as realStore from '../adapters/store.js'
 import * as realGit from '../adapters/git.js'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { PORTS } from '../ports/index.js'
 import { STORE_OPTIONAL_METHODS } from '../ports/store.js'
 import { VCS_OPTIONAL_METHODS, VCS_PORT } from '../ports/vcs.js'

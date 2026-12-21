@@ -2,18 +2,18 @@
 
 ## Evidence batches
 
-`tower_batch` groups finite mission completion evidence.
+The `tower.batch.*` facade methods (inside `tower_script`) group finite mission completion evidence.
 
-- `create` freezes `missionIds`, `exclusions`, `requiredChecks` (default `["check"]`) and exact
+- `tower.batch.create({ missionIds, exclusions, requiredChecks, receiptPaths })` freezes `missionIds`, `exclusions`, `requiredChecks` (default `["check"]`) and exact
   relative `receiptPaths`. Members must be known missions and only paused legacy missions may be
   excluded; membership is immutable after create.
-- `status` summarizes members and pending/failed checks.
-- `close` verifies every required check for completed, **merged**, or abandoned members (from
+- `tower.batch.status({ batchId })` summarizes members and pending/failed checks.
+- `tower.batch.close({ batchId, checks, treeTip, receiptHashes, receipts })` verifies every required check for completed, **merged**, or abandoned members (from
   `completionReport.checks`, `testRuns`, or close-time `checks`), checks `treeTip` when provided, and
   requires every frozen receipt path to be supplied in `receiptHashes`/`receipts` (or bound to a
   passing check with `receiptHash`). Missing evidence returns `{ok:false, blockers}`; nothing is
   deleted.
-- `abandon` retires a stale open batch (`batchId`, optional `reason`) without touching mission state;
+- `tower.batch.abandon({ batchId, reason })` retires a stale open batch (`batchId`, optional `reason`) without touching mission state;
   it is the escape hatch when the evidence window has passed (for example after merging before close).
 
 A failed close is not a partial close: the batch stays `open` and can be retried after evidence is
@@ -21,12 +21,13 @@ fixed.
 
 ## Advisory leases
 
-`tower_resource` manages per-repository leases in `<git-common-dir>/dsh-tower/leases.json`:
+The `tower.lease.*` facade methods manage per-repository leases in `<git-common-dir>/dsh-tower/leases.json`:
 
-```text
-tower_resource({action:"acquire", name:"heavy-ci", ttlMs:900000})
-tower_resource({action:"status"})
-tower_resource({action:"release", name:"heavy-ci", token:"<token from acquire>"})
+```js
+// inside tower_script
+await tower.lease.acquire({ name: "heavy-ci", ttlMs: 900000 })
+await tower.lease.status({})
+await tower.lease.release({ name: "heavy-ci", token: "<token from acquire>" })
 ```
 
 - acquire is tower-only; the caller gets a token, pid, holder, created/expiry timestamps;
@@ -41,7 +42,7 @@ cap and your OS/CI scheduler for those.
 
 ## Legacy import and mapping
 
-`tower_import({op:"snapshot", sourcePath})` accepts a legacy DSH `state.json`. It:
+`tower.import.snapshot({ sourcePath })` (inside `tower_script`) accepts a legacy DSH `state.json`. It:
 
 - requires an absolute source path outside `<git-common-dir>/dsh-tower`;
 - validates the schema (16 MiB cap), stores the raw payload byte-for-byte under
@@ -49,6 +50,6 @@ cap and your OS/CI scheduler for those.
   `state.legacySnapshots`;
 - never activates, adopts, or resumes paused missions.
 
-`tower_import({op:"map"})` records an audit-only `sourceHash + oldId → newMissionId?` mapping. Mappings are
+`tower.import.map({ sourceHash, oldId, newMissionId? })` records an audit-only `sourceHash + oldId → newMissionId?` mapping. Mappings are
 append-only; rewriting an existing mapping to another mission is rejected. Mapping does not change
 mission state.

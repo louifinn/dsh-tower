@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #167: the shared lock kernel must never steal a live holder. A stale
 // heartbeat is diagnostic; only a provably dead PID is reclaimed, and every
 // release is a token + byte CAS so a late release cannot unlink a newer record.

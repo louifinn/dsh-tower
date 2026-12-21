@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Published support floor (#M71 W4-A): scripts/support.json is the single
 // manifest, and the manifest, package engines, lock root engines, mount-smoke
 // host pin, live CI matrix and newest COMPATIBILITY row must all say the same

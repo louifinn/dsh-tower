@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #269 / ADR 0022: Host `towerUi` read-only service, Gateway SRC contract and
 // lifecycle. Uses a real temporary git repository and the real Tower state
 // loader for the read-only invariants, plus a Cordis-like fake ctx and a fake
@@ -33,7 +34,7 @@ import {
   installTowerUiService,
 } from '../host/tower-ui-service.js'
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()

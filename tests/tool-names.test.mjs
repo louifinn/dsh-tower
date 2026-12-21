@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #75 folded: briefings and skills must only name tools that exist in the
 // registry. A rename would otherwise silently instruct workers to call a ghost.
 // Run with: node --test "tests/*.test.mjs"
@@ -10,7 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 

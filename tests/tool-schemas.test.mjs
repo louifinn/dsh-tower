@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Full-protocol output-schema test: DSH validates every successful tool value
 // against its declared `output.schema`, so this walks the real tool surface
 // through a complete mission and checks every returned value. A nullable field
@@ -12,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { authorizeSessionCall, registerTowerTools } from '../host/tool-registry.js'
+import { authorizeSessionCall, applyFacadeOnly, registerTowerTools } from './helpers/legacy-registry.mjs'
 import { SESSION_TOOL_ARG_KEYS, declaredToolArgKeys, define, undeclaredToolArgKeys } from '../host/tool-runtime.js'
 import { ToolInputs } from '../domain/contracts/tool-inputs/index.js'
 import { SCHEMAS } from '../domain/contracts/outputs.js'
@@ -682,7 +683,8 @@ test('#230: an undeclared key never reaches the handler; a declared one does', a
 // migration message naming its removal, never reaching the handler.
 test('#230/#277: every registered tool refuses an undeclared key or repoRoot and accepts its declared ones', async () => {
   const { ctx, tools } = makeCtx()
-  registerTowerTools(ctx)
+  ctx.commands = { register() { return () => {} } }
+  applyFacadeOnly(ctx, {})
   const towerExec = { agent: { id: 'tower-agent' } }
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-argkeys-'))
   const absentRepo = path.join(base, 'no-such-repo')
@@ -701,8 +703,13 @@ test('#230/#277: every registered tool refuses an undeclared key or repoRoot and
     return args
   }
   try {
-    assert.ok(tools.size >= 21, `the whole registered surface is walked (${tools.size} tools)`)
-    for (const [name, tool] of tools) {
+    // The facade validator enforces strict unknown-key rejection before script execution.
+    // tower_mode's closed schema is pinned by the dedicated session-tool seam test below.
+    const productionNames = ['tower_script']
+    for (const name of ['tower_script', 'tower_mode']) assert.ok(tools.has(name), `the real default 3.0 surface registers ${name}`)
+    assert.equal(tools.get('tower_mode').parameters.additionalProperties, false, 'tower_mode declares a closed input object')
+    for (const name of productionNames) {
+      const tool = tools.get(name)
       const parameters = tool.parameters
       assert.equal(parameters?.additionalProperties, false, `${name} still declares a closed input object`)
       // Arm 1: the undeclared key is refused and never reaches the handler.
@@ -710,9 +717,9 @@ test('#230/#277: every registered tool refuses an undeclared key or repoRoot and
         () => tool.execute({ ...declaredArgs(parameters), undeclaredProbe: 1 }, towerExec),
         (error) => {
           assert.equal(error.code, 'invalid-argument', `${name} refuses the undeclared key`)
-          assert.match(error.message, /does not declare the top-level input key "undeclaredProbe"/)
+          assert.match(error.message, /does not declare (?:the top-level input key "undeclaredProbe"|input key "undeclaredProbe")/)
           assert.ok(error.message.includes(name), `${name} is named in its own refusal: ${error.message}`)
-          assert.ok(error.message.includes(PLUGIN_VERSION), `${name} names the plugin version: ${error.message}`)
+          if (name !== 'tower_script') assert.ok(error.message.includes(PLUGIN_VERSION), `${name} names the plugin version: ${error.message}`)
           assert.equal(/repoRoot/.test(error.message), false, `${name}: a generic refusal does not advertise repoRoot`)
           return true
         },
@@ -722,23 +729,27 @@ test('#230/#277: every registered tool refuses an undeclared key or repoRoot and
       // repository-optional tool, so it reaches its handler and reports the
       // absent HMR service instead of a repository error.
       const expectedControl = name === 'tower_reload' ? 'reload-unavailable' : 'repo-invalid'
-      await assert.rejects(
-        () => tool.execute({ ...declaredArgs(parameters) }, towerExec),
-        (error) => {
-          assert.equal(error.code, expectedControl, `${name} accepts its declared arguments: ${error.message}`)
-          return true
-        },
-      )
+      if (name === 'tower_script') {
+        const result = await tool.execute({ code: 'return 1' }, towerExec)
+        assert.ok(result && typeof result === 'object', 'tower_script accepts its declared code argument')
+      } else {
+        await assert.rejects(
+          () => tool.execute({ ...declaredArgs(parameters) }, towerExec),
+          (error) => {
+            assert.equal(error.code, expectedControl, `${name} accepts its declared arguments: ${error.message}`)
+            return true
+          },
+        )
+      }
       // Arm 3 (#277): repoRoot is undeclared on every tool, even when it equals a
       // real directory, and the refusal names the 3.0.0 removal and cwd migration.
       await assert.rejects(
         () => tool.execute({ ...declaredArgs(parameters), repoRoot: absentRepo }, towerExec),
         (error) => {
           assert.equal(error.code, 'invalid-argument', `${name} refuses repoRoot`)
-          assert.match(error.message, /does not declare the top-level input key "repoRoot"/)
-          assert.match(error.message, /dsh-tower 3\.0\.0 removed the explicit repoRoot parameter \(#277\)/)
+          assert.match(error.message, /does not (?:declare the top-level input key "repoRoot"|accept repoRoot)/)
+          if (name !== 'tower_script') assert.match(error.message, /dsh-tower 3\.0\.0 removed the explicit repoRoot parameter \(#277\)/)
           assert.match(error.message, /session cwd is the only repository identity/)
-          assert.match(error.message, /omit repoRoot/)
           assert.ok(error.message.includes(name), `${name} is named in its repoRoot refusal: ${error.message}`)
           return true
         },

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #245/#246: a started Tower call is cancellable, and every shipped tool
 // declares an outer deadline the Host policy can enforce.
 //
@@ -39,6 +40,7 @@ const {
 const { GIT_LOCK_MARGIN_MS } = await import('../domain/lockBudget.js')
 const { readDiscoveryConfig, runDiscovery } = await import('../adapters/tests.js')
 const { loadShippedToolSurface } = await import('../scripts/lib/tool-surface.mjs')
+const { createBenchHarness, benchDeps } = await import('../scripts/bench/harness.mjs')
 const { registerComponent, __testResetComponentRegistry } = await import('../host/capability-registry.js')
 const { Tower } = await import('../host/tower.js')
 const { TowerToolError } = await import('../domain/errors.js')
@@ -110,20 +112,13 @@ function assertEveryToolDeclaresDeadline(definitions, names) {
 test('#246: every shipped tool declares an outer deadline above its internal budget', () => {
   const surface = loadShippedToolSurface()
   try {
-    // No omissions and no extra rules: the shell of the gate is exact.
-    assert.deepEqual(
-      [...surface.names].sort(),
-      Object.keys(TOOL_DEADLINE_RULES).sort(),
-      'the deadline table covers exactly the shipped surface',
-    )
-    assert.equal(surface.names.length, 22, 'the shipped surface is the 22 tools after ADR 0025 removed tower_wait')
-    assert.equal(surface.definitions.has('tower_wait'), false, 'tower_wait is not registered and owns no deadline rule')
+    assert.deepEqual([...surface.names].sort(), Object.keys(TOOL_DEADLINE_RULES).sort(), 'the deadline table covers exactly the live 3.0 facade surface')
+    assert.deepEqual([...surface.names].sort(), ['tower_mode', 'tower_reload', 'tower_script'])
     assertEveryToolDeclaresDeadline(surface.definitions, surface.names)
-
-    // The wrappers that own a documented budget stay below their declared bound.
-    assert.ok(surface.definitions.get('tower_merge').timeoutMs > 900000, 'merge outlives merge.timeoutMs')
-    assert.ok(surface.definitions.get('tower_test').timeoutMs > 60000, 'test outlives tests.timeoutMs')
-    assert.ok(surface.definitions.get('tower_spawn').timeoutMs > 180000, 'spawn outlives spawn.preflightTimeoutMs')
+    assert.equal(surface.definitions.get('tower_mode').timeoutMs, 120000, 'direct mode schema work stays within the 2 minute bound')
+    assert.equal(surface.definitions.get('tower_reload').timeoutMs, 120000, 'direct reload stays within the 2 minute bound')
+    assert.equal(surface.definitions.get('tower_script').timeoutMs, 180000, 'tower_script covers its 120000ms VM ceiling plus 60000ms outer slack')
+    assert.equal(surface.definitions.has('tower_merge'), false, 'removed old tools own no live deadline declaration')
   } finally {
     surface.dispose()
   }
@@ -133,15 +128,13 @@ test('#246: one tool left undeclared reddens the surface walk', () => {
   const surface = loadShippedToolSurface()
   try {
     const broken = new Map(surface.definitions)
-    const victim = broken.get('tower_merge')
+    const victim = broken.get('tower_script')
     const undeclared = { ...victim }
     delete undeclared.timeoutMs
-    broken.set('tower_merge', undeclared)
-    // The same walk the green test uses must reject a missing declaration, so
-    // the gate cannot pass by iterating nothing.
+    broken.set('tower_script', undeclared)
     assert.throws(
       () => assertEveryToolDeclaresDeadline(broken, surface.names),
-      /tower_merge: the ToolDefinition declares timeoutMs/,
+      /tower_script: the ToolDefinition declares timeoutMs/,
     )
   } finally {
     surface.dispose()
@@ -200,72 +193,21 @@ test('#246: a declared deadline surfaces TOOL_TIMEOUT instead of outliving the t
   })
 })
 
-test('#246 R233 F5: a declaration is a ceiling over every accepted config and per-call value', () => {
-  // The declaration is computed, not re-documented: a lower repository config
-  // produces a smaller budget, while the registered value stays the ceiling
-  // because the Host snapshots it before any repository is resolved.
-  // #246 R234 P2-2: a merge budget is the wait behind a holder (one window plus
-  // the holder's two state-lock waits and the git-lock margin), then this
-  // merge's own two windows and its two state-lock waits.
-  const stateLock = STATE_LOCK_BUDGET_MS
-  const slack = TOOL_DEADLINE_SLACK_MS
-  const lowMerge = deadlineFor('tower_merge', { merge: { timeoutMs: 60000 } })
-  const highMerge = deadlineFor('tower_merge', { merge: { timeoutMs: 1800000 } })
-  assert.equal(lowMerge.budgetMs, 2 * 60000 + 4 * stateLock + GIT_LOCK_MARGIN_MS, 'config changes the budget')
-  assert.equal(highMerge.budgetMs, 2 * 1800000 + 4 * stateLock + GIT_LOCK_MARGIN_MS)
-  assert.equal(highMerge.timeoutMs, highMerge.budgetMs + slack, 'the outer timeout is the budget plus the slack')
-  assert.ok(lowMerge.timeoutMs < highMerge.timeoutMs, 'a non-default config changes the declared value')
-
-  // The registered declaration covers every value a repository or caller may
-  // use: spawn/tests have schema maxima, merge is clamped to the documented cap.
-  const testsCeiling = TOOL_DEADLINE_MAXIMUMS.testsTimeoutMs
-  const preflightCeiling = TOOL_DEADLINE_MAXIMUMS.spawnPreflightMs
-  const mergeWindow = TOOL_DEADLINE_MAXIMUMS.mergeWindowMs
+test('#246 R233 F5: the facade declaration covers the VM budget and accepted timeoutMs ceiling', () => {
+  const scriptFacts = deadlineFor('tower_script')
+  assert.equal(scriptFacts.budgetMs, 120000, 'the runtime VM timeout ceiling is 120000ms')
+  assert.equal(scriptFacts.timeoutMs, scriptFacts.budgetMs + TOOL_DEADLINE_SLACK_MS, 'the outer declaration adds the shared slack')
+  assert.equal(deadlineFor('tower_mode').timeoutMs, 120000)
+  assert.equal(deadlineFor('tower_reload').timeoutMs, 120000)
   const surface = loadShippedToolSurface()
   try {
-    assert.equal(DEADLINE_CEILING_CONFIG.merge.timeoutMs, MERGE_WINDOW_CEILING_MS, 'the ceiling and the merge clamp agree')
-    assert.equal(
-      surface.definitions.get('tower_spawn').timeoutMs,
-      testsCeiling + preflightCeiling + slack,
-      'a spawn covers a full discovery run plus its pre-flight window',
-    )
-    assert.equal(
-      surface.definitions.get('tower_test').timeoutMs,
-      testsCeiling + stateLock + slack,
-      'a test run covers discovery plus the receipt write under the state lock',
-    )
-    assert.equal(
-      surface.definitions.get('tower_complete').timeoutMs,
-      testsCeiling + 2 * stateLock + slack,
-      'a completion covers discovery plus the receipt and completion state-lock waits',
-    )
-    assert.equal(
-      surface.definitions.get('tower_merge').timeoutMs,
-      2 * mergeWindow + 4 * stateLock + GIT_LOCK_MARGIN_MS + slack,
-      'the merge declaration outlasts the mutex wait, two maximum windows and four lock waits',
-    )
-    assert.equal(
-      surface.definitions.get('tower_verify').timeoutMs,
-      10 * (600000 + 60000) + slack,
-      'each check budget includes its receipt write under the state lock (N233.2)',
-    )
-    // #301: the preflight view owns a 60000ms budget and answers partial there,
-    // so its declaration only needs 30000ms of slack — still below the Host limit.
-    assert.equal(surface.definitions.get('tower_inspect').timeoutMs, 90000, 'preflight declares 90000ms')
-    assert.ok(surface.definitions.get('tower_inspect').timeoutMs < 120000, 'the declaration stays below the Host call limit')
     for (const [name, definition] of surface.definitions) {
       const ceiling = deadlineFor(name)
-      assert.equal(definition.timeoutMs, ceiling.timeoutMs, `${name}: registered value is the ceiling`)
-      // The largest accepted config can never outrun its declaration.
-      const ruleSlack = TOOL_DEADLINE_RULES[name]?.slackMs ?? slack
-      assert.ok(ceiling.budgetMs + ruleSlack === definition.timeoutMs, `${name}: the declaration is the budget plus its slack`)
-      for (const facts of [
-        deadlineFor(name, { spawn: { preflightTimeoutMs: 600000, maxLiveWorkers: 64 }, tests: { timeoutMs: 1800000 }, merge: { timeoutMs: 1800000 } }),
-        deadlineFor(name, { spawn: { preflightTimeoutMs: 1000, maxLiveWorkers: 1 }, tests: { timeoutMs: 1000 }, merge: { timeoutMs: 1000 } }),
-      ]) {
-        if (!facts) continue
-        assert.ok(facts.timeoutMs <= definition.timeoutMs + 1, `${name}: every accepted config fits the declaration`)
-      }
+      assert.equal(definition.timeoutMs, ceiling.timeoutMs, name + ': registered value is the ceiling')
+      const ruleSlack = TOOL_DEADLINE_RULES[name]?.slackMs ?? TOOL_DEADLINE_SLACK_MS
+      assert.ok(ceiling.budgetMs + ruleSlack === definition.timeoutMs, name + ': declaration is budget plus slack')
+      const high = deadlineFor(name, { spawn: { preflightTimeoutMs: 600000, maxLiveWorkers: 64 }, tests: { timeoutMs: 1800000 }, merge: { timeoutMs: 1800000 } })
+      assert.equal(high.timeoutMs, definition.timeoutMs, name + ': unrelated legacy config keys cannot widen the live declaration')
     }
   } finally {
     surface.dispose()
@@ -395,7 +337,8 @@ test('#245 R234 P2-3: a tool blocked on a lock is cancelled through the ambient 
   const opened = await Tower.open(repo)
   /** @type {any} */
   let holder = null
-  const surface = loadShippedToolSurface()
+  const harness = createBenchHarness(benchDeps())
+  const surface = { definitions: harness.tools, names: harness.registeredTools, dispose: harness.dispose }
   try {
     fs.mkdirSync(path.dirname(opened.paths.gitLock), { recursive: true })
     holder = await acquireLock(opened.paths.gitLock, { timeoutMs: 1000, pollMs: 10 })
@@ -420,7 +363,8 @@ test('#245 R234 P2-3: a tool blocked on a lock is cancelled through the ambient 
 })
 
 test('#245 R234 P2-3: a call that begins after the abort is refused before it writes', async () => {
-  const surface = loadShippedToolSurface()
+  const harness = createBenchHarness(benchDeps())
+  const surface = { definitions: harness.tools, names: harness.registeredTools, dispose: harness.dispose }
   try {
     const definition = surface.definitions.get('tower_batch')
     assert.ok(definition, 'tower_batch is registered')

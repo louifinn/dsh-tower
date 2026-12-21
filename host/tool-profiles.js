@@ -31,12 +31,10 @@ export const REVIEWER_ALLOW = PRESET_ALLOWS['tower-reviewer']
  * `tests/tool-repo.test.mjs`.
  */
 export const TOWER_ONLY_TOOLS = Object.freeze([
-  'tower_batch',
-  'tower_import',
+  // M323 / ADR 0026: the direct Tower-only tools. Every other model-facing
+  // capability is a tower_script method filtered by the facade ACL matrix.
+  'tower_mode',
   'tower_reload',
-  'tower_resource',
-  // ADR 0025 (#357): tower_wait was removed from the tower profile too; no
-  // role or phase mounts a wait/poll tool.
 ])
 
 /**
@@ -55,13 +53,13 @@ export const REPOSITORY_OPTIONAL_TOOLS = Object.freeze(['tower_reload'])
  * work are worker/reviewer contracts. `tower_complete` is also a survey
  * contract: a survey mission finishes through it.
  */
+// M323: tower_script is exposed to all five roles; per-method ownership is
+// enforced inside the generated tower.* bindings from domain/facade/acl.js.
+// The historical role map below is retained only for the test-only bridge's
+// define() wrappers; no 3.0 model-facing tool is role-owned.
 export const ROLE_TOOLS = Object.freeze({
   tower_complete: Object.freeze(['worker', 'survey']),
   tower_review: Object.freeze(['reviewer']),
-  // #202/#252: run evidence, not a verdict. Both the mission's owning worker
-  // and its assigned reviewer must be able to record the run they cite. The
-  // tool stays role-owned, so it is off the tower ladder measured by
-  // surface:check and off the survey presets, which have no worktree.
   tower_verify: Object.freeze(['worker', 'reviewer']),
 })
 
@@ -629,10 +627,10 @@ export const SUBSYSTEM_ROWS = Object.freeze(['tower-batch', 'tower-import', 'tow
 
 /** The tool each default-off subsystem row owns and the exact enable step. */
 export const COMPONENT_ENABLE_HINTS = Object.freeze({
-  'tower-batch': Object.freeze({ tool: 'tower_batch', enable: 'remove `disabled: true` from the tower-batch row in cordis.patch.yml and restart DSH' }),
-  'tower-import': Object.freeze({ tool: 'tower_import', enable: 'remove `disabled: true` from the tower-import row in cordis.patch.yml and restart DSH' }),
-  'tower-leases': Object.freeze({ tool: 'tower_resource', enable: 'remove `disabled: true` from the tower-leases row in cordis.patch.yml and restart DSH' }),
-  'tower-tests': Object.freeze({ tool: 'tower_test', enable: 'remove `disabled: true` from the tower-tests row in cordis.patch.yml and restart DSH' }),
+  'tower-batch': Object.freeze({ tool: 'batch.*', enable: 'remove `disabled: true` from the tower-batch row in cordis.patch.yml and restart DSH' }),
+  'tower-import': Object.freeze({ tool: 'import.*', enable: 'remove `disabled: true` from the tower-import row in cordis.patch.yml and restart DSH' }),
+  'tower-leases': Object.freeze({ tool: 'lease.*', enable: 'remove `disabled: true` from the tower-leases row in cordis.patch.yml and restart DSH' }),
+  'tower-tests': Object.freeze({ tool: 'test.run', enable: 'remove `disabled: true` from the tower-tests row in cordis.patch.yml and restart DSH' }),
   'tower-hmr': Object.freeze({ tool: 'tower_reload', enable: 'remove `disabled: true` from the tower-hmr row in cordis.patch.yml and restart DSH (developer tooling)' }),
 })
 

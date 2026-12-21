@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #149 W4: scope ownership is one shape declaration (`reach`) and one fence.
 //
 // The gate, planning and mission-input rules all derive from the same reach;

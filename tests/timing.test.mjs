@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #271: the opt-in per-call timing envelope. Proves the disabled default is
 // byte-identical, that an enabled call adds exactly one `timing` key, that a
 // refused call is timed without changing its code or message, that the guard
@@ -17,8 +18,8 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-timing-'))
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { apply } = await import('../index.js')
-const { registerTowerTools } = await import('../host/tool-registry.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
+const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 const { configureTiming, timingEnvelope, withTiming, __testResetTiming } = await import('../host/tool-timing.js')
 const { SCHEMAS, timingEnvelopeSchema } = await import('../domain/contracts/outputs.js')
 const { DEFAULT_DENY_TOOLS } = await import('../domain/deny-owners.js')

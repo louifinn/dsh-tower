@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #274: strict cwd-only Tower workspace identity baseline.
 //
 // Covers the enforcement matrix: canonical cwd == Tower repository root for
@@ -16,7 +17,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-ws-identity-home-'
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { registerTowerTools } = await import('../host/tool-registry.js')
+const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 const { __testResetToolSurface } = await import('../host/tool-runtime.js')
 const { __testResetComponentRegistry } = await import('../host/capability-registry.js')
 const { __testResetRepoIdentity, resolveToolRepoRoot } = await import('../host/tool-repo.js')
@@ -27,7 +28,7 @@ const { workspaceIdentityCheck } = await import('../host/doctor-identity.js')
 const { createExposureGate, installExposureGate } = await import('../host/exposure.js')
 const { openTowerFor } = await import('../host/mode-state.js')
 const { exists } = await import('../adapters/store.js')
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { configureRuntime } = await import('../host/config.js')
 
 function approvingQuestions(log = []) {
@@ -429,14 +430,14 @@ test('#274 tower_mode: non-Git entry is allowed with tower_init notice; exposed 
         }
       },
     })
-    assert.equal(await gate('tower_plan', { agent: agent.agent }), true)
+    assert.equal(await gate('tower_script', { agent: agent.agent }), true)
     const dispose = installExposureGate({
       modeOn: (key) => key === 'owner-a',
       presetOf: () => null,
       stateExists: async () => true,
     })
     try {
-      assert.equal(await gate('tower_inspect', { agent: agent.agent }), true)
+      assert.equal(await gate('tower_script', { agent: agent.agent }), true)
     } finally {
       dispose()
     }

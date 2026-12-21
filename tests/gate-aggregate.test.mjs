@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #294: the aggregate gate reports what a complete preflight saw instead of
 // blocking anything. A full evaluation leaves one `gate.aggregate` activity row
 // naming the tip it judged, the base it compared against and how many declared

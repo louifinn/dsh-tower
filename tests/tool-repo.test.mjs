@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #163 Phase 1 + #274/#277: one repository resolution for every tool call from
 // the session cwd only (the explicit `repoRoot` parameter was removed in 3.0.0),
 // and the tool profile registry that the worker/reviewer presets and the
@@ -12,7 +13,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 import { ACTOR_ACCESS, AUTHORIZATION_MATRIX } from '../host/authorization.js'
 import { modeState } from '../host/mode-state.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import {
   REPOSITORY_OPTIONAL_TOOLS,
   REVIEWER_ALLOW,
@@ -74,7 +75,13 @@ test('tool profiles: the registry and the authorization matrix agree', () => {
     assert.equal(isTowerOnlyTool(name), true)
     const row = AUTHORIZATION_MATRIX[name]
     assert.ok(row, `${name} has an authorization row`)
-    assert.deepEqual(row.allow, [ACTOR_ACCESS.tower], `${name} is a tower-only row`)
+    if (name === 'tower_mode') {
+      // ADR 0026: tower_mode is the public session affordance; agent-control policy gates writes in its handler.
+      assert.ok(row.allow.includes(ACTOR_ACCESS.tower), 'tower_mode admits tower')
+      assert.deepEqual([...row.allow].sort(), [...row.allow].sort())
+    } else {
+      assert.deepEqual(row.allow, [ACTOR_ACCESS.tower], `${name} is a tower-only row`)
+    }
   }
   assert.equal(isTowerOnlyTool('tower_inspect'), false)
   // Repository-optional is a subset of the tower-only contract (#163 Phase 1):

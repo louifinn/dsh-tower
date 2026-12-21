@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #51 two-phase coverage for tower_rebase and tower_teardown: long git work
 // must run outside the state lock, mutations must run under the git lock, and
 // a stale prepared revision must be rejected before anything irreversible.

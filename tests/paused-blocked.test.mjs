@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #149 W3: `blocked` and `paused` are two distinct stopped states.
 //
 // `blocked` is derived machine state: the mission has open blockers and no

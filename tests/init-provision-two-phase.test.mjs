@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #51 two-phase coverage for tower_init and tower_provision: every git spawn
 // runs outside the state lock, the mutating ones run under the repo-scoped git
 // mutex, and a state revision that moves while the operation is prepared/acted

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Seeded retry contracts for the shared test teardown helper (#341).
 //
 // ENOTEMPTY from a Windows recursive delete is the same handle race as EPERM:

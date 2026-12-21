@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Scope enforcement across a rename (#M57). A branch must not be able to move
 // an out-of-scope file *into* scope and pass the fence: both sides of the
 // rename are changed paths, so the source is checked too.

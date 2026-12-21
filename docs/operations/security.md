@@ -4,7 +4,7 @@ Tower's guarantees are **coordination guarantees**, not a sandbox. Understand wh
 
 ## Enforced by the plugin
 
-- **Review binding (when required).** `tower_review` records the branch tip it inspected; with
+- **Review binding (when required).** `tower.review.submit` records the branch tip it inspected; with
   `review.mode:required`, the gate rejects a moved tip (`tip-moved`) unless a clean conflict-free
   rebase waived it. A reviewer that modifies the branch after spawning is rejected
   (`reviewer must not modify the mission branch`).
@@ -16,12 +16,10 @@ Tower's guarantees are **coordination guarantees**, not a sandbox. Understand wh
   one control on the plugin page, not a component row.
 - **Role enforcement.** The caller is resolved against the roster. Worker mission updates are limited to
   task/blocker/note; `completed`, `abandoned`, scope widening and blocker clearing are tower-only, and
-  completion (with its unread-inbox/commit gates) must go through `tower_complete`. Tower-only tools reject
+  completion (with its unread-inbox/commit gates) must go through `tower.mission.complete`. Tower-only tools reject
   roster workers with `[tower:not-authorized]`. One live worker per mission; taking over a stopped worker
   is explicit.
-- **Read-only reviewer preset.** The `tower-reviewer` preset removes `write`, `edit`, `pwsh`,
-  `tower_mission` and `tower_complete` from the tool surface; reviewers can only read, diff, message,
-  file findings, and submit a review.
+- **Read-only reviewer preset.** The `tower-reviewer` preset allows only `read`, `glob`, `grep`, `skill` and `tower_script`; the generated script bindings omit write/edit/pwsh and tower-only or mission-mutation methods such as `mission.update`, `mission.complete`, `mission.merge`, `agent.spawn` and `rule.set`; reviewers can read, diff, message, report findings, record verification and submit a review.
 - **Scope gate.** A mission may only change files matched by its declared scope globs; out-of-scope
   changes block the merge.
 - **Mode control is explicit and configurable.** `/tower` is always available. With
@@ -37,15 +35,15 @@ Tower's guarantees are **coordination guarantees**, not a sandbox. Understand wh
 - **No automatic goal resume.** Entering pauses the active goal; leaving does not resume it.
 - **Advisory workspace lock.** `mode.workspaceLock` prevents two Tower sessions from accidentally driving
   one repository; it is a same-user coordination lock, not authentication between users.
-- **Test discovery is repository code.** `tower_test`/`tower_complete` can execute `package.json`
+- **Test discovery is repository code.** `tower.test.run`/`tower.mission.complete` can execute `package.json`
   `tower.testDiscovery` commands in the mission worktree with the DSH process's OS permissions.
-  `tests.admission` defaults to `off`, so this happens only on an explicit `tower_test`; set
+  `tests.admission` defaults to `off`, so this happens only on an explicit `tower.test.run`; set
   `tests.allowPackageDiscovery:false` for untrusted repositories. Output/time budgets fail closed but
   are not a sandbox.
 - **Review exemption is opt-in.** `reviewPolicy:"none"` requires `gates.allowReviewExemption:true` and a
   non-empty reason. It is off by default because a model-driven tower could otherwise self-exempt; the
   exemption and its reason are recorded in state/events and never granted to workers.
-- **Leases are coordination, not quotas.** `tower_resource` prevents accidental co-scheduling via a local
+- **Leases are coordination, not quotas.** `tower.lease.*` prevents accidental co-scheduling via a local
   JSON ledger; it does not cap CPU, memory, or process count. DSH exposes no public Job-object quota API,
   so OS-level isolation remains a deployment concern.
 - **Spawn backoff and send rate limits are process-local advisory budgets.** `SPAWN_BACKOFF` and
@@ -90,8 +88,7 @@ remain deployment concerns. The settings, their rationale and a verification com
 page can ask the model to “enter tower mode and fix this”. Tower does **not** authenticate the human
 intent behind that entry. What it does provide:
 
-- the entry is recorded with actor, action, reason, and timestamp; `tower_inspect` with `view:
-  "status"` surfaces the recent transitions without grepping the activity log;
+- the entry is recorded with actor, action, reason, and timestamp; `tower.repo.status({})` inside `tower_script` surfaces the recent transitions without grepping the activity log;
 - the model cannot merge without the preflight gate, review policy, scope checks, tests, and
   clean-base checks; writing the plan does not bypass them;
 - workers are tool-restricted and instructed to stay in their worktree, but the main-checkout

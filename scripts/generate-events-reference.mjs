@@ -68,7 +68,7 @@ The older \`tower/<tool>\` events are kept for one minor release as a **deprecat
 tool-shaped observation channel; prefer the domain events above and expect the alias to be removed in
 the next minor. They carry \`{ tool, repoRoot, value }\` (\`repoRoot\` is the repository resolved from
 the session cwd, never a tool input argument since 3.0.0, #277), fire after a successful tool call, and never
-fail a tool when a listener throws. For \`tower_merge\` the alias also fires for a gate failure whose
+fail a tool when a listener throws. For the tower.mission.merge facade call the bridged tool-shaped alias also fires for a gate failure whose
 \`value.ok\` is false.
 
 | Event | Emitted after |

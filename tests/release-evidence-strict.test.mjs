@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #366 rework (R398): fail-closed newest-row categories, evidence-block
 // optional-by-presence, CHANGELOG head bounds and emitter fail-closed hardening.
 import test from 'node:test'

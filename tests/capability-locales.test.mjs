@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Optional capability rows and preset-declaring rows must explain themselves
 // on the Plugins page (#121).
 //

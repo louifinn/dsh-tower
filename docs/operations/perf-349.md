@@ -1,5 +1,7 @@
 # Performance report #349 — synchronous fast path on the fixture matrix
 
+> **M323 historical note.** The tables below record 2.16-era measurements of the removed direct `tower_*` tools and are retained only as optimization history. The live 3.0 committed baseline is `scripts/perf-baseline.json`: 78 real `tower_script` rows recaptured on clean `c3ef7d5` (see [testing](../reference/testing.md#committed-baseline-format)); the 90-row `dad096a` baseline described below is no longer the live baseline.
+
 This report records the measured before/after numbers for issue #349 on the #347 six-fixture matrix. All timing samples come from the #271 `diagnostics.timing` envelope (`durationMs = completedAt - requestedAt`) returned by the real registered Tower tool handlers; the harness never edits, drops or estimates a sample. Percentiles use the harness nearest-rank rule. Measurements were taken on a shared Windows x64 host (Node v25.8.1), not a quiet lab, so absolute milliseconds move with host load; each row's before and after are read against the same fixture shape only.
 
 ## Measurement provenance

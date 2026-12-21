@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #M40: contract test for the core `dsh-tower` Web Client half.
 //
 // No browser, no Harness install: this loads client.js through a fake

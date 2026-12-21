@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Schema v3 -> v4 (#149): a captured 2.4.x/2.6 branch-shaped state migrates to
 // per-shape missions. A legacy survey keeps the commit it read, drops the
 // branch/worktree/merge fields it never owned, and becomes terminal-success at

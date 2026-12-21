@@ -129,7 +129,7 @@ export function coverageProblems({ registeredTools, rows, blockingRows, naTools,
   }
   if (rows.length === 0) problems.push('no measured rows were recorded')
   const registeredViewSet = new Set(registeredViews)
-  const measuredViews = new Set(rows.filter((row) => row.tool === 'tower_inspect' && row.view).map((row) => row.view))
+  const measuredViews = new Set(rows.filter((row) => row.tool === 'tower_script' && row.view).map((row) => row.view))
   const naViews = new Set()
   for (const entry of viewNa) {
     if (!entry || typeof entry.view !== 'string' || typeof entry.reason !== 'string' || entry.reason.trim().length === 0) {
@@ -141,15 +141,15 @@ export function coverageProblems({ registeredTools, rows, blockingRows, naTools,
     naViews.add(entry.view)
   }
   for (const view of measuredViews) {
-    if (!registeredViewSet.has(view)) problems.push(`measured tower_inspect view ${view} is not registered`)
+    if (!registeredViewSet.has(view)) problems.push(`measured tower_script read concern ${view} is not registered`)
   }
   for (const view of registeredViewSet) {
     if (!measuredViews.has(view) && !naViews.has(view)) {
-      problems.push(`registered tower_inspect view ${view} is neither measured nor explained as N/A`)
+      problems.push(`registered tower_script read concern ${view} is neither measured nor explained as N/A`)
     }
   }
   for (const view of naViews) {
-    if (registeredViewSet.has(view)) problems.push(`registered tower_inspect view ${view} is listed N/A; it must be measured or the reason must say it is not registered`)
+    if (registeredViewSet.has(view)) problems.push(`registered tower_script read concern ${view} is listed N/A; it must be measured or the reason must say it is not registered`)
   }
   return problems
 }
@@ -161,7 +161,7 @@ export function coverageSummary({ registeredTools, rows, blockingRows, naTools, 
   const problems = coverageProblems({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa })
   const measuredTools = [...new Set(rows.map((row) => row.tool))].sort()
   const blockingTools = [...new Set(blockingRows.map((row) => row.tool))].sort()
-  const measuredViews = [...new Set(rows.filter((row) => row.tool === 'tower_inspect' && row.view).map((row) => row.view))].sort()
+  const measuredViews = [...new Set(rows.filter((row) => row.tool === 'tower_script' && row.view).map((row) => row.view))].sort()
   return {
     registeredTools: [...new Set(registeredTools)].sort(),
     measuredTools,
@@ -387,7 +387,7 @@ export function renderMarkdown(report) {
       : '_None._',
   )
   lines.push('')
-  lines.push('### tower_inspect views')
+  lines.push('### tower_script read concerns')
   lines.push('')
   const views = coverage.inspectViews ?? {}
   lines.push(`- Registered views (${(views.registered ?? []).length}): ${(views.registered ?? []).map((view) => `\`${view}\``).join(', ') || '—'}`)

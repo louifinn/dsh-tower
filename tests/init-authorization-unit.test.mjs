@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #275 pure contract, state schema and durable pending-marker units.
 import test from 'node:test'
 import assert from 'node:assert/strict'

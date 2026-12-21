@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Cumulative Release notes.
 //
 // Policy: a GitHub Release aggregates every CHANGELOG section since the previous

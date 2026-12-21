@@ -386,25 +386,16 @@ export function toolTableRowProblems(root = packageRoot) {
 
   const enText = fs.readFileSync(path.join(root, enPage), 'utf8')
   const zhText = fs.readFileSync(path.join(root, zhPage), 'utf8')
-  const enNames = toolTableNames(enText)
-  const zhNames = toolTableNames(zhText)
-  const missingInZh = enNames.filter((name) => !zhNames.includes(name))
-  const missingInEn = zhNames.filter((name) => !enNames.includes(name))
-  if (missingInZh.length > 0) problems.push(`${zhPage} is missing tool rows: ${missingInZh.join(', ')}`)
-  if (missingInEn.length > 0) problems.push(`${enPage} is missing tool rows: ${missingInEn.join(', ')}`)
-
+  // M323 / ADR 0026: the 22 former tool rows are historical mappings, not live
+  // tools. Both language pages must name the three live tools and the complete
+  // generated ACL reference; the old placement-specific tower_spawn row check
+  // belonged to the removed tool surface.
+  for (const name of ['tower_script', 'tower_mode', 'tower_reload']) {
+    if (!enText.includes(`\`${name}\``)) problems.push(`${enPage} must name the live tool ${name}`)
+    if (!zhText.includes(`\`${name}\``)) problems.push(`${zhPage} must name the live tool ${name}`)
+  }
   for (const [page, text] of [[enPage, enText], [zhPage, zhText]]) {
-    const row = toolRow(text, 'tower_spawn')
-    if (row === '') {
-      problems.push(`${page} has no table row for tower_spawn`)
-      continue
-    }
-    if (!row.includes('`worktree`')) {
-      problems.push(`${page}: the tower_spawn row must name the worktree placement`)
-    }
-    if (!/\bnull\b/.test(row)) {
-      problems.push(`${page}: the tower_spawn row must state that a survey placement is null`)
-    }
+    if (!text.includes('tower-script.generated.md')) problems.push(`${page} must link the generated tower_script ACL reference`)
   }
   return problems
 }
@@ -509,8 +500,8 @@ function denyRowShapeProblems(page, row) {
     if (!/^none\b/i.test(replacement)) {
       problems.push(`${page}: ${row.id} has coverage none, so its replacement must start with "none"`)
     }
-  } else if (!denyCellTokens(replacement).some((token) => token.startsWith('tower_'))) {
-    problems.push(`${page}: ${row.id} has coverage ${coverage}, so its replacement must name at least one tower_ tool`)
+  } else if (!denyCellTokens(replacement).some((token) => token.startsWith('tower_') || token.startsWith('tower_script') || /^tower\.[a-z]/.test(token))) {
+    problems.push(`${page}: ${row.id} has coverage ${coverage}, so its replacement must name at least one live Tower tool or tower.* facade method`)
   }
   return problems
 }
@@ -1397,16 +1388,21 @@ export async function checkDocs(root = packageRoot) {
   const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   const exists = (file) => fs.existsSync(path.join(root, file))
 
+  // M323 / ADR 0026: the live model-facing surface is one tower_script tool
+  // (host/facade-runtime.js), the direct tower_mode (index.js) and optional
+  // tower_reload (tools/reload.js). tools/*.js in general are internal command
+  // definitions behind the facade, not registered Host tools.
+  const indexSource = read('index.js')
+  const liveToolSources = read('host/facade-runtime.js') + read('tools/reload.js') + indexSource
   const toolModuleSources = fs.existsSync(path.join(root, 'tools'))
     ? fs.readdirSync(path.join(root, 'tools'))
         .filter((name) => name.endsWith('.js'))
         .map((name) => read(`tools/${name}`))
         .join('\n')
     : ''
-  const indexSource = read('index.js')
   const toolsSource = read('tools/index.js') + toolModuleSources + read('host/tool-registry.js') + indexSource
   const documentedTools = read('docs/reference/tools.md')
-  const toolNames = [...new Set([...toolsSource.matchAll(/name: '(tower_[a-z_]+)'/g)].map((match) => match[1]))]
+  const toolNames = [...new Set([...liveToolSources.matchAll(/name: '(tower_[a-z_]+)'/g)].map((match) => match[1]))]
     .filter((name) => name !== 'tower-control')
     .sort()
   const missingTools = toolNames.filter((name) => !documentedTools.includes(`\`${name}\``))

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #M42: the review policy is one tri-state control, and its docs/copy have to
 // say so. These tests pin the user-facing contract that the component gate
 // cannot see: the three modes, the plugin-page location, the one-release alias

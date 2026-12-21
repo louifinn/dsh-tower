@@ -32,34 +32,30 @@ import {
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-test('a tool module file name is its tool id', () => {
-  assert.equal(toolIdForModule('inspect.js'), 'tower_inspect')
-  assert.equal(toolIdForModule('views/doctor.js'), null, 'view implementations under tools/views/ are not tool modules (#163)')
-  assert.equal(toolIdForModule('import.js'), 'tower_import')
+test('tool module names are internal facade handlers; only the optional reload module is a direct tool', () => {
+  assert.equal(toolIdForModule('inspect.js'), null, 'tower_inspect is now an internal read handler behind tower_script')
+  assert.equal(toolIdForModule('views/doctor.js'), null, 'view implementations under tools/views/ are not tool modules')
+  assert.equal(toolIdForModule('import.js'), null, 'import.* methods live inside tower_script')
+  assert.equal(toolIdForModule('reload.js'), 'tower_reload', 'the optional HMR row still owns the direct tower_reload tool')
   assert.equal(toolIdForModule('index.js'), null, 'the wiring module registers nothing itself')
-  assert.equal(toolIdForModule('README.md'), null)
 })
 
-test('expected tool ids are the tool modules plus the host entry tools, minus default-off rows', () => {
+test('expected tool ids are the 3.0 facade surface: tower_script + tower_mode default, optional tower_reload', () => {
   const modules = fs.readdirSync(path.join(root, 'tools')).filter((name) => name.endsWith('.js'))
   const off = defaultOffToolIds()
   const ids = expectedToolIds(modules)
-  // The shipped profile: one id per tool module (index.js registers none) plus
-  // the Host entry session tool, minus the tools of rows that ship off (#121).
-  // ADR 0025 removed tower_wait, so the default profile mounts 17 tools.
-  assert.equal(ids.length, modules.filter((name) => toolIdForModule(name) !== null).length + INDEX_TOOL_IDS.length - off.size)
-  assert.equal(ids.length, 17, 'the shipped profile mounts 17 tools after tower_wait removal (the five subsystem rows ship off)')
+  // ADR 0026: every declared role exposes tower_script; the host tower adds direct tower_mode and optional tower_reload.
+  assert.equal(ids.length, 2, 'the shipped profile mounts tower_mode and tower_script (tower-hmr ships off)')
+  assert.deepEqual(ids, ['tower_mode', 'tower_script'])
   assert.deepEqual(ids, [...ids].sort(), 'ids stay sorted for stable diagnostics')
-  assert.ok(ids.includes('tower_inspect'))
   for (const id of INDEX_TOOL_IDS) assert.ok(ids.includes(id))
-  for (const id of off) assert.ok(!ids.includes(id), `${id} belongs to a default-off row and must not be expected`)
+  assert.deepEqual([...off], ['tower_reload'])
   assert.ok(!ids.includes('tower_reload'), 'tower_reload is owned by the shipped-off tower-hmr row')
-
-  // The build surface with every optional row on is 22 after ADR 0025, so both
-  // numbers are pinned: the smoke must not silently accept the wrong one.
+  for (const old of ['tower_init', 'tower_inspect', 'tower_plan', 'tower_mission', 'tower_spawn', 'tower_complete', 'tower_review', 'tower_merge', 'tower_test', 'tower_batch', 'tower_wait']) {
+    assert.ok(!ids.includes(old), `${old} must not be an expected direct tool`)
+  }
   const allRowsOn = expectedToolIds(modules, { enabledRows: [...BUNDLE_CHILD_IDS, ...OPTIONAL_ROW_IDS] })
-  assert.equal(allRowsOn.length, 22, 'enabling tower-hmr yields the full 22-tool build surface')
-  assert.ok(allRowsOn.includes('tower_reload'))
+  assert.deepEqual(allRowsOn, ['tower_mode', 'tower_reload', 'tower_script'], 'enabling tower-hmr yields the full 3-tool build surface')
 })
 
 test('expected skill ids are the bundled skill files', () => {

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Concept budget (#84): the live surface equals the committed baseline, the
 // generated references carry the same count line, and the brake fails for a
 // seeded growth without an ADR or a matching deletion.
@@ -37,7 +38,7 @@ import {
   definedToolNames,
   recordToolRegistration,
   __testResetToolSurface,
-} from '../host/tool-registry.js'
+} from './helpers/legacy-registry.mjs'
 import { runDoctor } from '../host/doctor.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -47,19 +48,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
  * the same definition of "documented surface" the docs gate uses.
  */
 function documentedToolNames() {
-  const modules = fs
-    .readdirSync(path.join(root, 'tools'))
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => fs.readFileSync(path.join(root, 'tools', name), 'utf8'))
-    .join('\n')
-  const source =
-    fs.readFileSync(path.join(root, 'tools', 'index.js'), 'utf8') +
-    modules +
-    fs.readFileSync(path.join(root, 'host', 'tool-registry.js'), 'utf8') +
-    fs.readFileSync(path.join(root, 'index.js'), 'utf8')
-  return [...new Set([...source.matchAll(/name: '(tower_[a-z_]+)'/g)].map((match) => match[1]))]
-    .filter((name) => name !== 'tower-control')
-    .sort()
+  // M323 / ADR 0026: docs:check derives the live surface from the facade
+  // declaration and host registration (generated tools reference is its
+  // rendering). Legacy tools/*.js are internal handlers, not documented tools.
+  const generated = fs.readFileSync(path.join(root, 'docs', 'reference', 'tools.generated.md'), 'utf8')
+  return [...new Set([...generated.matchAll(/^\| `(tower_[a-z_]+)` \|/gm)].map((match) => match[1]))].sort()
 }
 
 /**
@@ -635,9 +628,10 @@ test('#340: a tampered reference-doc figure fails with file, expected and actual
   const wrong = formatSurfaceFigure(worker.bytes + 100000)
   const page = path.join(dir, 'docs', 'reference', 'surface-budget.md')
   const before = fs.readFileSync(page, 'utf8')
-  const needle = `\`preset:worker\` **${expected} B / ${worker.tools} tools**`
+  const unit = `${worker.tools} ${worker.tools === 1 ? 'tool' : 'tools'}`
+  const needle = `\`preset:worker\` **${expected} B / ${unit}**`
   assert.ok(before.includes(needle), 'surface-budget.md carries the derived worker preset figure')
-  fs.writeFileSync(page, before.replace(needle, `\`preset:worker\` **${wrong} B / ${worker.tools} tools**`))
+  fs.writeFileSync(page, before.replace(needle, `\`preset:worker\` **${wrong} B / ${unit}**`))
   const findings = checkDerivedSurfaceCopies(dir, raw)
   const finding = findings.find((entry) => entry.file === 'docs/reference/surface-budget.md' && entry.code === 'derived-copy-stale')
   assert.ok(finding, findings.map((entry) => entry.message).join('\n'))

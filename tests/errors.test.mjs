@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Error-code classification: stable codes for the conditions documented in
 // docs/reference/errors.md. Run with: node --test "tests/*.test.mjs"
 import test from 'node:test'
@@ -39,7 +40,7 @@ test('classifyError: prose alone no longer classifies', () => {
 })
 
 test('spawn backoff: three retryable failures trigger cooldown and success restores budget', async () => {
-  const { __testSpawnBackoff: backoff } = await import('../host/tool-registry.js')
+  const { __testSpawnBackoff: backoff } = await import('./helpers/legacy-registry.mjs')
   const key = 'C:/tmp/backoff-test'
   backoff.spawnBackoffState(key, 4)
   for (let i = 0; i < 3; i += 1) backoff.recordSpawnThrottle(key, 4)

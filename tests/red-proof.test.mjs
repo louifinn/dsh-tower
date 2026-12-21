@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #342: red-proof receipts. A regression test that actually fails at the
 // mission base commit and passes at the tip is recorded as bounded,
 // attributable evidence on tower_verify {kind:"red"}; a test that also passes
@@ -13,7 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import {
   RED_CLAIM_PATTERN,

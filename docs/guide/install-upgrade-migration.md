@@ -2,8 +2,8 @@
 
 ## Requirements
 
-- DSH `0.3.0-rc.4`+ (DSH 0.2.2-rc.1/0.2.2-rc.2 only use the legacy nested spawn contract); see
-  [COMPATIBILITY.md](../../COMPATIBILITY.md) for the builds actually verified per release
+- DSH **`0.3.0-rc.2`+ with `ctx.ptcRuntime`** (hard 3.0.0 Host floor; the installed verified build is `0.3.0-rc.4`); see
+  [COMPATIBILITY.md](../../COMPATIBILITY.md) for the builds actually verified per release. A missing/unsupported service fails startup with `host-unsupported` and doctor's `ptc-runtime` row, with no legacy fallback.
 - Node.js 24.9+
 - Git (local worktrees; no network access is required)
 
@@ -22,6 +22,81 @@ dsh plugin --profile web add github:louifinn/dsh-tower
 The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Upgrade
+
+### 3.0.0 breaking upgrade: `tower_script` replaces the model-facing Tower tools (#358, ADR 0026)
+
+**Host floor.** DSH `0.3.0-rc.2` or newer with the Host PTC service `ctx.ptcRuntime` is mandatory. Startup
+throws `host-unsupported` and doctor reports `ptc-runtime: fail` with an upgrade remedy when it is absent or
+unsupported. There is no fallback to the old tools. Package version stays `2.16.0` until release prep.
+
+**One model-facing tool.** All former `tower_*` tools are removed, with no aliases. Every role (tower,
+worker, reviewer, survey, survey-sandbox) exposes only `tower_script({ code, timeoutMs? })` plus the direct
+tower-only `tower_mode` and optional `tower_reload` (still only while `tower-hmr` is on). The script runs
+top-level `await` against a generated async global `tower.*` API grouped by singular resource. Payloads stay
+inside the isolated VM-backed PTC runtime; only printed output, return/inspect values and automatic notices
+reach the model. Budgets: at most 64 `tower.*` calls; default 60 s / maximum 120 s; output at most 12,000
+characters and 500 lines; `code` at most 12,000 characters and 500 lines; over-limit execution is
+interrupted. The VM exposes no Node API, `process`, `require`, `import`, `fetch`, filesystem, sleep, poll or
+subscribe primitive (ECMAScript, timers, `console`, `inspect`, `Image` follow Host PTC; not a security
+boundary).
+
+**Strict camelCase inputs and one ACL matrix.** Inputs are one plain object per method with camelCase keys
+only. Old `op`/`ids` multiplexers, bulk `ids` shorthand and historical aliases/snake_case spellings are
+refused with `invalid-argument` whole-script. `inherit` is reserved for the model-routing extension (M324).
+Every role's `tower.*` bindings and the generated reference derive from `domain/facade/acl.js`; forbidden
+methods are absent from that role's proxy/bindings, and calling one throws stable `not-authorized`; unknown
+or component-disabled methods throw `unknown-method`. `tower` can call every available method subject to
+ownership/state checks. Operational/business refusals return `{ ok:false, output, fields }`; reads return
+structured objects; actions return `{ ok, output, fields, detached? }`; parameter/schema/ACL/read failures
+throw whole-script and create no job.
+
+**Default async only for four methods.** `verify.run`, `test.run`, `mission.complete` and `mission.merge`
+default to the durable job layer and return `{ ok: true, detached: true, fields: { jobId } }`; pass
+`async: false` for the previous synchronous result. Read details with `job.list`/`job.get`; settlement
+arrives through the finite automatic event catalog, one inbox notice and one best-effort wake. Pre-accept
+errors and business refusals create no job; post-accept failures settle on the job, not into the returned
+script. All other methods are synchronous and reject an `async` input.
+
+**Mapping from the 2.16 tool list:**
+
+| 2.16 tool | 3.0.0 replacement |
+|---|---|
+| `tower_init` | `repo.init`; `repo.adopt` for adopt |
+| `tower_plan` | `mission.plan` (`dryRun`) |
+| `tower_mission` | `mission.update` (single), `mission.updateMany` (atomic multi), `mission.accept`, `mission.requestWiden`, `mission.resolveWiden`, `mission.foldNotes`; outside check recording moves to `verify.record` |
+| `tower_inspect` | `repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.diff`, `mission.preflight`, `mission.findings`, `agent.roster`, `agent.get`, `agent.transcript` |
+| `tower_spawn` | `agent.spawn`; `agent.takeover` for takeover |
+| `tower_send` | `agent.send`; `interrupt` is renamed `preempt` (tower-only delivery preemption: never stops the agent or writes roster `interrupted`); `wake` stays |
+| `tower_inbox` | `inbox.list` (pure read) and `inbox.ack` (explicit acknowledgement); `minWaitMs` removed |
+| `tower_complete` | `mission.complete` (default async) |
+| `tower_interrupt` | `agent.interrupt` |
+| `tower_finding` | `finding.report`, `finding.list`, `finding.update`; `suggestedFix` is camelCase |
+| `tower_review` | `review.submit` (optional `request` stays atomic) |
+| `tower_verify` | `verify.run` (default async) and `verify.record` (tower + owning worker + assigned reviewer only) |
+| `tower_merge` | `mission.merge` (default async) |
+| `tower_rebase` | `mission.rebase` |
+| `tower_teardown` | `repo.teardown` |
+| `tower_recover` | `lock.status`, `lock.clearStale`, `lock.clearWorkspace` |
+| `tower_test` | `test.run` (default async; only while `tower-tests` is on) |
+| `tower_batch` | `batch.status`, `batch.create`, `batch.close`, `batch.abandon` (`tower-batch`) |
+| `tower_resource` | `lease.status`, `lease.acquire`, `lease.release` (`tower-leases`) |
+| `tower_import` | `import.snapshot`, `import.map`, `import.status` (`tower-import`) |
+| `tower_wait` | **removed**, no replacement; automatic events, notices and jobs replace waits/polling |
+| `tower_mode`, `tower_reload` | unchanged direct tower-only tools (`tower_reload` only while `tower-hmr` is on) |
+
+**Human gates.** `mission.accept`, `rule.set`, `repo.init` when `autoGitInit` needs #275 authorization, and
+direct `tower_mode` takeover remain synchronous explicit human gates. Missing approval channel or refused
+policy returns `approval-unavailable`/`approval-declined`; approved answers are recorded once as
+`human.answer` with stable ids. The new profile keys `spawn.rule` (`enabled`, `text`, `requireApproval`) and
+`spawn.agentCanEditRule` (default false) gate `rule.set`, which may edit only `text`; the full model pool and
+routing keys remain M324 work. New error codes: `unknown-method`, `host-unsupported`.
+
+**Configuration/reference updates.** Tool count is now 3 build tools / 2 default (`tower_script`,
+`tower_mode`; optional direct `tower_reload`), all 53 methods live inside `tower_script` and are listed in
+`docs/reference/tower-script.generated.md`. Config keys are 69 (the two new rule keys above), tool error
+codes 50. Update any profile presets/allow-lists that still name old Tower tools to `tower_script`; update
+scripts calling old tools to `tower.<resource>.<verb>` with camelCase inputs and `async: false` where the
+synchronous result is still required. The complete curated guide is `docs/reference/tools.md`.
 
 1. Read [CHANGELOG.md](../../CHANGELOG.md) for behavior changes.
 2. From a checkout of the release you are installing, run the profile upgrade. It is a dry run unless

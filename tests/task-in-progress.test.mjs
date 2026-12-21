@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #268: persist which task is in progress.
 //
 // A worker that starts task 3 and then dies used to leave no trace: every task
@@ -27,7 +28,7 @@ import {
   missionExecution,
 } from '../domain/missions/lifecycle.js'
 import { SCHEMA_VERSION } from '../domain/mission.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 
 function git(cwd, args) {

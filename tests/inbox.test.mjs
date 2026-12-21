@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #253: the inbox acknowledges, counts, and names dead letters.
 //
 // An acknowledgement is durable state (`ackAt` per reader), written under the

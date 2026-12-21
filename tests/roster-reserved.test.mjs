@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F57: a dispatch that failed before activation must never wedge a mission.
 //
 // `tower_spawn` claims a roster name before activation, so a dispatch that never

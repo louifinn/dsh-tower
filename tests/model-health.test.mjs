@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #365: inference health on the roster.
 //
 // The roster could say an agent was listed and whether its worktree moved, but

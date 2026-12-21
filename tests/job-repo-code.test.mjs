@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #260 durable background verify, test and completion-discovery jobs
 // (ADR 0013). Real tool/runtime integration on temporary Git repositories plus
 // pure outcome/contract checks.
@@ -19,7 +20,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { runtimeState } from '../host/tool-runtime.js'
 import { Tower } from '../host/tower.js'
 import { registerComponent, unregisterComponent } from '../host/capability-registry.js'

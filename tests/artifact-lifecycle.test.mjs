@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Artifact shape (#159): a mission that writes deliverables a code review
 // cannot judge. It owns a branch/worktree like a build, declares its
 // deliverables at plan time, completes only with them committed at the branch

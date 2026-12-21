@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #348 advisory doctor latency row: missing, malformed, passing and breaching
 // recorded runs, bounded output and advisory-only behaviour. No wall-clock
 // latency is asserted anywhere; every fixture is a synthetic recorded report.

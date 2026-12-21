@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #92/#167: liveness is proven only when the OS reports the PID as gone
 // (ESRCH). A live PID whose heartbeat looks stale is diagnostic: a paused
 // process must not be mistaken for a crash, because stealing its lock lets two
@@ -27,7 +28,7 @@ import {
   touchLock,
 } from '../adapters/lock.js'
 import { pathsFor, withLock } from '../adapters/store.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 
 const DEAD_PID = 999999

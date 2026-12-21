@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Terminal-mission archival (#73).
 //
 // A merged/abandoned mission keeps its tasks, reviews, findings and completion
@@ -25,7 +26,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, componentEnabled, registerComponent } from '../host/capability-registry.js'
 import { boardEnabled, writeBoard } from '../app/board.js'
 import { sweepArchive } from '../app/archive.js'

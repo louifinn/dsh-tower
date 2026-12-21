@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #239: every catalog observation is bounded and every partial read is named.
 //
 // One never-answering parent catalog used to be able to hold a tool before its

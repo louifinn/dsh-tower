@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Regression tests for bugs found during the 2.0 review round.
 // Run with: node --test "tests/*.test.mjs"
 import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
@@ -9,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
 import { loadModes, saveModes } from '../host/modeStore.js'

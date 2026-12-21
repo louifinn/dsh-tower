@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #349 deterministic cache tests: every cross-call cache is revision-correct.
 // A cached read is re-used only while its filesystem/revision facts agree; a
 // workspace, ref, index, config or state change between calls must be observed

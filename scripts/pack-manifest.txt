@@ -1,3 +1,12 @@
+CHANGELOG.md
+COMPATIBILITY.md
+CONTRIBUTING.md
+GLOSSARY.md
+LICENSE
+PRINCIPLES.md
+README.en.md
+README.md
+SECURITY.md
 adapters/activity-tail.js
 adapters/archive.js
 adapters/call-context.js
@@ -11,6 +20,7 @@ adapters/legacy.js
 adapters/lock.js
 adapters/persistence.js
 adapters/process-tree.js
+adapters/ptc-vm.js
 adapters/range-cache.js
 adapters/repo-cache.js
 adapters/repoIdentity.js
@@ -77,11 +87,9 @@ app/teardown.js
 app/tower-paths.js
 app/tower.js
 app/turns.js
-CHANGELOG.md
 client.js
-COMPATIBILITY.md
-CONTRIBUTING.md
 cordis.patch.yml
+docs/README.md
 docs/adr/0001-ports-adapters-as-data.md
 docs/adr/0002-single-state-json.md
 docs/adr/0003-allow-agent-control-default-true.md
@@ -130,7 +138,6 @@ docs/operations/jobs-2.13.0-evidence.md
 docs/operations/perf-349.md
 docs/operations/runbook.md
 docs/operations/security.md
-docs/README.md
 docs/reference/blockers.md
 docs/reference/component-surface.md
 docs/reference/config.generated.md
@@ -147,14 +154,15 @@ docs/reference/surface-budget.md
 docs/reference/testing.md
 docs/reference/tools.generated.md
 docs/reference/tools.md
+docs/reference/tower-script.generated.md
 docs/roadmap-2.x.md
+docs/zh/README.md
 docs/zh/faq.md
 docs/zh/guide/hot-reload.md
 docs/zh/guide/install-upgrade-migration.md
 docs/zh/guide/quickstart.md
 docs/zh/guide/scenarios-and-philosophy.md
 docs/zh/operations/security.md
-docs/zh/README.md
 docs/zh/reference/blockers.md
 docs/zh/reference/config.md
 docs/zh/reference/deny.md
@@ -200,6 +208,11 @@ domain/evidence-red.js
 domain/evidence.js
 domain/exposure.js
 domain/facade-contract.js
+domain/facade/acl.js
+domain/facade/boundary.js
+domain/facade/input.js
+domain/facade/limits.js
+domain/facade/results.js
 domain/gate.js
 domain/generated/deny-surface.js
 domain/integration/gate.js
@@ -249,7 +262,6 @@ domain/summary.js
 domain/surface.js
 domain/tower-ui-projection.js
 domain/vocabulary.js
-GLOSSARY.md
 host/acceptance.js
 host/authorization.js
 host/auto-event-wake.js
@@ -273,6 +285,8 @@ host/doctor-worktrees.js
 host/doctor.js
 host/dsh-go-native.js
 host/exposure.js
+host/facade-rule.js
+host/facade-runtime.js
 host/git-init-authorization.js
 host/hmr.js
 host/human-answer-events.js
@@ -283,15 +297,16 @@ host/mission-discovery.js
 host/mode-command.js
 host/mode-identity.js
 host/mode-state.js
-host/model-health.js
 host/modeState.js
 host/modeStore.js
+host/model-health.js
 host/ownership.js
 host/preset-reviewer.js
 host/preset-survey-sandbox.js
 host/preset-survey.js
 host/preset-worker.js
 host/presets.js
+host/ptc-floor.js
 host/ralph-release.js
 host/ralph-stance.js
 host/repo-code-operations.js
@@ -315,7 +330,6 @@ host/tower-ui-service.js
 host/tower.js
 icon.svg
 index.js
-LICENSE
 locale/archive/en.json
 locale/archive/zh.json
 locale/artifact/en.json
@@ -357,9 +371,6 @@ ports/ownership.js
 ports/state.js
 ports/store.js
 ports/vcs.js
-PRINCIPLES.md
-README.en.md
-README.md
 reviewer.js
 scripts/architecture-waivers.json
 scripts/architecture.mjs
@@ -378,6 +389,7 @@ scripts/generate-component-surface.mjs
 scripts/generate-config-reference.mjs
 scripts/generate-error-reference.mjs
 scripts/generate-events-reference.mjs
+scripts/generate-facade-reference.mjs
 scripts/generate-shapes-reference.mjs
 scripts/generate-tools-reference.mjs
 scripts/generate-types.mjs
@@ -405,7 +417,6 @@ scripts/types-coverage.mjs
 scripts/types-strict-manifest.txt
 scripts/types-strict.mjs
 scripts/upgrade-profile.mjs
-SECURITY.md
 skills.js
 skills/tower-recovery.md
 skills/tower-review.md
@@ -444,6 +455,7 @@ tools/views/roster.js
 tools/views/status.js
 types/cordis.d.ts
 types/index.d.ts
+ui-bundle/README.md
 ui-bundle/client.cards.js
 ui-bundle/client.denied.js
 ui-bundle/client.dock.js
@@ -461,5 +473,4 @@ ui-bundle/index.js
 ui-bundle/locale/en.json
 ui-bundle/locale/zh.json
 ui-bundle/package.json
-ui-bundle/README.md
 worker.js

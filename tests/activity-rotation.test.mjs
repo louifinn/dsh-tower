@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Bounded activity-log rotation (#M76, W5-B).
 //
 // activity.jsonl is the append-only audit trail. It must stay bounded without

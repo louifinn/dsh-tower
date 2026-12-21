@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Plugin-level tests for the `/tower` command, the mode guard, the dynamic
 // prompt section, goal pausing and `tower_mode`.
 //
@@ -20,7 +21,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-plugin-'))
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { apply } = await import('../index.js')
+const { apply, applyFacadeOnly } = await import('./helpers/legacy-registry.mjs')
 const { AUTHORIZATION_MATRIX } = await import('../host/authorization.js')
 const { Tower } = await import('../host/tower.js')
 const { configureRuntime } = await import('../host/config.js')
@@ -52,8 +53,12 @@ const CAPABILITY_MODULES = [
  * then the optional component rows. `skip` turns one row off without touching
  * the others, which is the per-component fallback contract (#121).
  */
-function compose(ctx, { skip = [] } = {}) {
+function compose(ctx, { skip = [], facadeOnly = false } = {}) {
   __testResetComponentRegistry()
+  if (facadeOnly) {
+    applyFacadeOnly(ctx, {})
+    return
+  }
   apply(ctx, {})
   for (const [id, module] of CAPABILITY_MODULES) {
     if (!skip.includes(id)) module.apply(ctx)
@@ -899,15 +904,16 @@ test('#121: tower_doctor reports the full build surface, not the mounted subset'
   // 0025 removed tower_wait. The all-on build surface is 22 tools.
   const { ctx, tools } = makeCtx()
   compose(ctx, { skip: ['tower-hmr'] })
-  assert.equal(tools.size, 21, 'the shipped profile mounts 21 tools')
+  assert.equal(tools.size, 18, 'the bridged shipped profile mounts 16 historical handlers plus tower_script and tower_mode')
   assert.equal(tools.has('tower_reload'), false, 'tower-hmr is off')
 
-  const report = await tools.get('tower_inspect').execute({ view: 'doctor', repoRoot: makeRepo().repo }, { agent: makeAgent('agent-doctor-surface') })
-  // The concept budget is the build surface (22), so it still agrees with
-  // scripts/surface-baseline.json and docs; the mounted subset is not a
-  // different "22 vs 21" surface and must not be mistaken for one.
-  assert.equal(report.surface.tools, 22, 'the doctor reports every tool this build can register')
-  assert.match(report.surface.line, /tools: 22$/)
+  // The doctor's full-build concept budget is 3 (tower_script, tower_mode, optional tower_reload),
+  // independent of which optional rows are mounted in this profile.
+  const repo = makeRepo().repo
+  // Bridge surface: 16 historical handlers + tower_script + tower_mode + tower_reload registered by compose.
+  const report = await tools.get('tower_inspect').execute({ view: 'doctor' }, { agent: makeAgent('agent-doctor-surface', makeRepo().repo) })
+  assert.equal(report.surface.tools, 19, 'the doctor reports the full registered surface, not just mounted optional rows')
+  assert.match(report.surface.line, /tools: 19$/)
 })
 
 test('#121: tower_status also names a disabled component', async () => {

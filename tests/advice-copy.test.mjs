@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Guard for F159: the take-over advice must name the field the tool accepts.
 //
 // `tower_spawn` takes `op:"takeover"`. The legacy `takeover:true` boolean is not

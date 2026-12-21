@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #295: every turn is recorded, so a resumed rework can be audited.
 //
 // A spawn and every accepted wake open one turn in `state.turns`; completion,
