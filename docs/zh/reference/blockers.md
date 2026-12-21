@@ -5,7 +5,7 @@
 [English](../../reference/blockers.md) | **简体中文**
 
 在 `tower_script` 内调用 `tower.mission.preflight({ missionId })` 返回 `{ok:false, blockers:[{code, detail}]}`。`tower.mission.merge` 与 `tower.mission.rebase`
-在操作失败时返回相同结构。code 稳定；detail 面向人。下表共定义 40 个稳定 blocker/failure code。
+在操作失败时返回相同结构。code 稳定；detail 面向人。下表共定义 48 个稳定 blocker/failure code。
 
 `survey-stale` 比较特殊：默认只是 `plan`/`preflight` 的稳定警告；当 `gates.requireFreshSurvey` 为 `true` 时才会
 变成合并 blocker。其警告对象带有 `{code, missionId, depId, readCommit, baseCommit, message}`，调用方无需解析散文即可处理。
@@ -53,7 +53,7 @@
 | `review-exemption-invalid` | `review.mode:required` 且 mission 请求 `reviewPolicy:"none"`，但 `gates.allowReviewExemption` 关闭（或缺少理由）。 |
 | `merge-intent-pending` | 崩溃/失败前记录了合并意图；先运行 `tower.mission.merge` 对账，再进行其他门禁。 |
 
-## 合并失败（6 个）
+## 合并失败（14 个）
 
 | Code | 含义 / 下一步 |
 |---|---|
@@ -63,6 +63,14 @@
 | `batch-invalid` | batch id/成员/回执/检查引用无效，或 close 证据不完整。 |
 | `review-stale` | 已审查的提交包含在基线中，但分支 tip 不在：分支被部分合入或移动过。重新审查或手工修复分支；`tower.mission.merge` 不会强制合并。 |
 | `landed-unrecorded` | 工作已在基线中，但仅凭审查无法完成记录对账：最新审查不是 clean（因为控制塔在此后自行修复了它的发现），或工作以 cherry-pick 方式落地使分支 tip 不再是祖先。用 `tower.mission.merge({ missionId, record: { reason, commits } })` 说明谁解决了什么即可记录；该调用只对已落地的提交写 `merged`。 |
+| `forge-unavailable` | 请求了 PR landing，但前置条件缺失或不一致（forge provider/remote/config、凭据接缝、PR 身份或 Tower review gate）。请补齐配置或明确选择 `landing: "branch"`；Tower 不会自动回退。 |
+| `unauthenticated` | forge 凭据缺失、被拒绝或权限不足。请通过 DSH credential seam 配置 token 或执行 `gh auth login` 后重试；token 不会被保存或记录。 |
+| `unreachable` | forge provider 或网络不可达、被限流，或上一次变更调用结果未知。重新运行 `landing.sync` 或同一调用：已记录的意图会先与 provider 对账，再决定是否重试。 |
+| `stale-head` | 评审/接受的 SHA 与合并时 provider head（或本地分支 tip）不一致。blocker 会同时列出两个 SHA；请推送并重新评审新的 head 后重试。本地评审漂移仍保留原有 `tip-moved` 语义。 |
+| `protected` | GitHub 分支保护、必需评审/检查或可合并性拒绝了合并。满足所列检查/评审或放宽规则后重试；未发生任何合并。 |
+| `method-not-allowed` | 仓库不允许配置的 `landing.mergeMethod`（merge/squash/rebase）。请选择 provider 支持的方法或在仓库设置中启用；未发生任何合并。 |
+| `pr-closed` | PR 在未合并的情况下被关闭。Tower 记录 closed 状态，绝不把 mission 标记为 merged，也不回退到 branch 模式；请显式重新打开或新建 PR。 |
+| `forge-intent-pending` | 已记录另一个 forge 操作（或本 mission 尚未对账的意图）。请先运行 `landing.sync` 或待处理操作完成对账，再发起新的 forge 变更。 |
 
 已经落地的合并不是 blocker：`tower.mission.merge` 会记录它（`reconciled`、`alreadyLanded`），或从失败调用中恢复
 （`recoveredFromFailure`、`warnings`）。
@@ -78,4 +86,4 @@
 分支已包含在基线中时，`tower.mission.rebase` 返回 `alreadyMerged: true`；此时调用 `tower.mission.merge` 记录这次
 已落地的合并。
 
-稳定的 blocker code 共 40 个（32 个门禁 + 6 个合并失败 + 2 个 rebase 专属；`worker-busy` 与门禁共用）。
+稳定的 blocker code 共 48 个（32 个门禁 + 14 个合并失败 + 2 个 rebase 专属；`worker-busy` 与门禁共用）。

@@ -83,8 +83,12 @@ orchestration protocols do not fight over one session.
 
 ### 1.8 Local-first, no hidden service
 
-Tower is a Host plugin. It uses local Git, local files, and the DSH subagent service. It does not push,
-does not call a cloud service, and does not send telemetry. The durable state lives in the repository's
+Tower is a Host plugin. It uses local Git, local files, and the DSH subagent service. By default it
+does not push, does not call a cloud service, and does not send telemetry. The one opt-in exception is
+PR landing (#266, ADR 0020): when you configure `forge.provider:"github"` and a mission uses
+`landing:"pr"`, Tower's own forge adapter pushes the mission branch to your configured git remote and
+calls GitHub (REST or the `gh` CLI) through per-call host-seam/CLI credentials, never storing tokens.
+Branch landing remains the default. The durable state lives in the repository's
 Git metadata, so it survives restarts and is visible to a human with ordinary Git tools.
 
 ## 2. Situations where Tower is a good fit

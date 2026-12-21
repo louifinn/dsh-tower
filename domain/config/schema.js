@@ -19,6 +19,9 @@ import { DEFAULT_MAX_REPORT_BYTES } from '../missions/completion.js'
 import { materializeVolatile, resolveReviewPolicy } from '../integration/review.js'
 import { DEFAULT_DENY_TOOLS } from '../deny-owners.js'
 import { RULE_TEXT_MAX_CHARS, legacySpawnModelNote, validateSpawnRoutingRaw } from '../routing/model-pool.js'
+import { assertForgeValues } from './forge.js'
+
+export { assertForgeValues }
 
 // #161: `mode.denyTools` has no hand-written default here. The default is the
 // union of every tool the foreign-orchestration owners register — see
@@ -201,6 +204,29 @@ export const Config = Schema.object({
   })
     .default({})
     .description('Plan-wide policy (currently only plan.autoReview).'),
+  // #266 (M327, ADR 0020): Tower-owned forge + first-class PR landing. Off by
+  // default (provider none, landing branch). Deliberately holds NO token or
+  // credential field: credentials resolve per call through the Host seam.
+  forge: Schema.object({
+    provider: Schema.union(['none', 'github'])
+      .default('none')
+      .description('Tower-owned forge provider (default none = branch-only; github enables the built-in REST + gh CLI fallback adapter). No provider configured keeps branch-only behaviour and forge-by-default off.'),
+    remote: Schema.string()
+      .default('origin')
+      .description('Git remote pushed by PR landing (default origin). Its configured URL must identify a credential-free GitHub repository.'),
+  })
+    .default({})
+    .description('Tower-owned forge provider selection: provider and remote only. Credentials are never config values; the adapter reads them per call through the DSH credential seam or the gh CLI own auth.'),
+  landing: Schema.object({
+    default: Schema.union(['branch', 'pr'])
+      .default('branch')
+      .description('Repository default landing mode applied to newly planned missions that omit landing (default branch). PR mode requires forge.provider, forge.remote, a credential and Tower review gate; missing prerequisites refuse PR planning up front and never fall back to branch.'),
+    mergeMethod: Schema.union(['merge', 'squash', 'rebase'])
+      .default('merge')
+      .description('Provider merge method used when PR landing merges through the forge with a head-SHA guard (default merge; squash/rebase record the provider landed commit and reconcile mergedCommit).'),
+  })
+    .default({})
+    .description('Landing policy: default mode for newly planned missions and the PR merge method. branch stays the default everywhere; existing missions keep their stored landing mode.'),
   review: Schema.object({
     // #M39: deliberately *no* schema default here. Cordis resolves the schema
     // before `apply()` on some paths, and the resolver (`resolveTowerConfig`)
@@ -690,6 +716,7 @@ export function resolveTowerConfig(rawConfig) {
   assertKnownKeys(raw, 'Tower config')
   assertPerfValues(raw, 'Tower config')
   assertUiValues(raw, 'Tower config')
+  assertForgeValues(raw, 'Tower config')
   // ADR 0027: strict profile validation of spawn.models/defaults/followMain/rule
   // (unknown route keys, required provider/model, reserved inherit, fallback
   // membership/dedupe/max 4, default alias references and rule shape).
@@ -748,6 +775,8 @@ export function resolveTowerConfig(rawConfig) {
     mode,
     scheduler: clone(parsed.scheduler ?? {}),
     plan: clone(parsed.plan ?? {}),
+    forge: clone(parsed.forge ?? {}),
+    landing: clone(parsed.landing ?? {}),
     review,
     ui: clone(ui),
     merge: clone(parsed.merge ?? {}),

@@ -277,13 +277,13 @@ const AUTO_PRESET = 'auto'
 export const FOREIGN_CAPABILITIES = Object.freeze([
   Object.freeze({
     id: 'forge',
-    name: 'Forge change requests',
+    name: 'Experimental Forge change requests (raw forge tools)',
     detection: `the loader row for ${FORGE_PACKAGE}, or a mounted forge service`,
     stance: CAPABILITY_STANCE.warnAllow,
     denialCost:
-      'forge would lose its change-request and merge-on-request path, and Tower would have no record of what it refused',
+      'the experimental plugin raw forge tools would lose their own change-request path; Tower-owned PR landing is independent of this plugin and records every PR action through the Tower gate and head-SHA guard',
     remedy:
-      'keep forge mounted and land changes through one path at a time, or disable its row for a run that lands through Tower',
+      'Tower owns PR landing now (forge.provider + landing:"pr" through tower_script landing.*); keep the experimental forge plugin unmounted during Tower PR runs, or land through one path at a time — raw forge calls are not bound to Tower review/head-SHA protection and Tower reports this row without disabling the plugin',
   }),
   Object.freeze({
     id: 'liveshare',

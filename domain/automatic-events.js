@@ -9,6 +9,7 @@
 // @ts-check
 import { JOB_NOTICE_FROM } from './jobs.js'
 import { attemptEndingWording } from './vocabulary.js'
+import { PR_FORGE_EVENT_CATALOG, PR_FORGE_EVENT_OPTIONAL_FIELDS, PR_FORGE_EVENT_SOURCE, prAutomaticNotice } from './forge/events.js'
 
 /** Synthetic sender for system notices other than job settlements. */
 export const AUTO_EVENT_FROM = 'tower-events'
@@ -38,6 +39,7 @@ export const AUTOMATIC_EVENT_SOURCES = Object.freeze({
   // ordinary ticks, readiness changes and queue movement emit nothing.
   planReview: Object.freeze(['plan.review.verdict']),
   scheduler: Object.freeze(['scheduler.attention']),
+  forge: PR_FORGE_EVENT_SOURCE,
 })
 
 /**
@@ -58,6 +60,7 @@ export const AUTOMATIC_EVENT_CATALOG = Object.freeze({
   'human.answer': Object.freeze({ source: 'human', relationship: 'the questioner captured when the question was asked', sender: AUTO_EVENT_FROM }),
   'plan.review.verdict': Object.freeze({ source: 'planReview', relationship: 'tower (state.towerAgentId)', sender: AUTO_EVENT_FROM }),
   'scheduler.attention': Object.freeze({ source: 'scheduler', relationship: 'tower (state.towerAgentId)', sender: AUTO_EVENT_FROM }),
+  ...PR_FORGE_EVENT_CATALOG,
 })
 
 /** Closed list of automatic event type strings. */
@@ -81,6 +84,7 @@ export const EVENT_OPTIONAL_FIELDS = Object.freeze([
   'code', 'signal', 'resume', 'nextAction', 'detail', 'questionId', 'answer', 'summary',
   // #263/#267 (M326): plan revision, plan-review verdict/round and scheduler attention kind.
   'planRevision', 'round', 'verdict', 'decision',
+  ...PR_FORGE_EVENT_OPTIONAL_FIELDS,
 ])
 
 const CATALOG_KEYS = new Set(Object.keys(AUTOMATIC_EVENT_CATALOG))
@@ -524,6 +528,7 @@ export function automaticEventNotice(draft) {
       body: boundEventBody(`${boundEventText(draft.summary ?? 'the scheduler needs a human decision', EVENT_TEXT_MAX)}. Read authoritative state with tower.mission.planDag inside tower_script; no automatic retry will start.`),
     }
   }
+  if (type.startsWith('tower.mission.pr-')) return prAutomaticNotice(draft, type, entry, boundEventBody)
   if (type === 'human.answer') {
     const answer = boundEventText(draft.answer ?? '', EVENT_TEXT_MAX)
     return {

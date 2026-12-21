@@ -30,6 +30,8 @@ import {
   widenResolutionMessage,
 } from '../domain/missions/widen.js'
 import { plannedScopeEdit, scopeDirectories, trackedPathList } from './mission-scope.js'
+import { landingEditRefusal } from '../domain/forge/state.js'
+import { prPreflight, refusePrUpfront } from './forge-support.js'
 export { plannedDirectorySet, plannedScopeEdit, scopeDirectories, trackedPathList } from './mission-scope.js'
 
 /**
@@ -423,6 +425,22 @@ export async function updateMission(tower, input = {}) {
   // #292: normalise once, before the fold and the lifecycle patch read it, so
   // both see the same object shape. An omitted actor keeps today's default.
   const actor = normalizeActor(input.actor)
+  // #266 (ADR 0020): switching a mission to landing:"pr" is refused up front
+  // when provider/remote/credential/review prerequisites or editability are
+  // missing. The pure lifecycle transaction below re-checks editability.
+  if (input.landing !== undefined) {
+    if (typeof input.landing !== 'string' || !['branch', 'pr'].includes(input.landing)) fail('landing must be "branch" or "pr"')
+    if (input.landing === 'pr') {
+      const preview = await tower.load({ persist: false })
+      const target = (preview.missions ?? []).find((entry) => entry?.id === missionId)
+      if (target) {
+        const refusal = landingEditRefusal(target, 'pr', preview)
+        if (refusal) throw new TowerToolError(refusal.code, refusal.message)
+        const readiness = await prPreflight(tower, { ...target, landing: 'pr' })
+        if (!readiness.ok) refusePrUpfront(readiness.blocker)
+      }
+    }
+  }
   // #264 Phase 1: task_done auto-capture reads the mission branch tip before the
   // state lock; a missing tip degrades to a recorded skip, never a failed task_done.
   const autoCheckpoint = input.task_done !== undefined ? await prepareAutoCheckpoint(tower, missionId) : null

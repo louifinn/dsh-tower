@@ -7,6 +7,7 @@ import { TowerToolError } from '../errors.js'
 import { plannedEvents } from '../events.js'
 import { normalizeScope, validateTitle } from '../scope.js'
 import { SHAPE_KINDS, shapeFor } from '../shapes/index.js'
+import { LANDING_MODES } from '../forge/model.js'
 
 /** @typedef {import('../../types/index.js').Mission} Mission */
 /** @typedef {import('../../types/index.js').TowerState} TowerState */
@@ -36,9 +37,10 @@ function isPlainObject(value) {
  * @param {any} input
  * @param {number} index
  * @param {{ commit?: string, dirty?: string[] }} [read]
+ * @param {{ defaultLanding?: 'branch'|'pr' }} [options] repository landing default (#266)
  * @returns {any}
  */
-export function normalizeMissionInput(input, index, read = {}) {
+export function normalizeMissionInput(input, index, read = {}, options = {}) {
   if (!isPlainObject(input)) fail(`missions[${index}] must be an object`)
   const title = validateTitle(input.title)
   const kind = input.kind === undefined ? 'build' : input.kind
@@ -108,20 +110,37 @@ export function normalizeMissionInput(input, index, read = {}) {
     readDirty: read.dirty,
     artifacts: input.artifacts,
   })
-  return { title, kind, ...fields, tasks, deps, context, references, reviewPolicy, reviewExemptionReason }
+  // #266 (ADR 0020): landing is chosen at plan time, filled from the repository
+  // default when omitted, and stored explicitly whenever it is non-default or
+  // was named. A survey owns no branch and cannot select a landing mode. The
+  // default 'branch' + omitted stays absent so branch-mode mission bytes do not
+  // change for legacy readers.
+  let landing
+  if (shape.fields.worktree) {
+    if (input.landing !== undefined && !LANDING_MODES.includes(input.landing)) {
+      fail(`missions[${index}].landing must be "branch" or "pr"`)
+    }
+    const defaultLanding = options.defaultLanding === 'pr' ? 'pr' : 'branch'
+    const resolved = input.landing ?? defaultLanding
+    if (resolved === 'pr' || input.landing !== undefined) landing = resolved
+  } else if (input.landing !== undefined) {
+    fail(`missions[${index}] is a ${shape.kind}: it reads a commit and cannot select a landing mode`)
+  }
+  return { title, kind, ...fields, tasks, deps, context, references, reviewPolicy, reviewExemptionReason, ...(landing ? { landing } : {}) }
 }
 
 /**
  * Validate the plan envelope and normalize every mission entry.
  * @param {any} input
  * @param {{ commit?: string, dirty?: string[] }} [read]
+ * @param {{ defaultLanding?: 'branch'|'pr' }} [options]
  * @returns {any[]}
  */
-export function normalizePlanMissions(input, read = {}) {
+export function normalizePlanMissions(input, read = {}, options = {}) {
   if (!Array.isArray(input.missions) || input.missions.length === 0) {
     fail('tower_plan needs at least one mission')
   }
-  return input.missions.map((mission, index) => normalizeMissionInput(mission, index, read))
+  return input.missions.map((mission, index) => normalizeMissionInput(mission, index, read, options))
 }
 
 /**
@@ -179,6 +198,7 @@ export function newMission(id, input, now) {
     ...(input.readCommit === undefined ? {} : { readCommit: input.readCommit }),
     ...(input.readDirty === undefined ? {} : { readDirty: input.readDirty }),
     ...(input.artifacts === undefined ? {} : { artifacts: input.artifacts }),
+    ...(input.landing === undefined ? {} : { landing: input.landing }),
   }))
 }
 

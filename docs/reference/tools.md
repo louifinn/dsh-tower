@@ -109,7 +109,8 @@ are in [tower-script.generated.md](tower-script.generated.md). Do not duplicate 
 | Namespace | Methods |
 |---|---|
 | `repo` | `init`, `adopt`, `status`, `gate`, `doctor`, `teardown` |
-| `mission` | `plan`, `list`, `get`, `update`, `updateMany`, `accept`, `complete`, `diff`, `preflight`, `findings`, `requestWiden`, `resolveWiden`, `foldNotes`, `merge`, `rebase` |
+| `mission` | `plan`, `list`, `get`, `update`, `updateMany`, `accept`, `complete`, `diff`, `preflight`, `findings`, `requestWiden`, `resolveWiden`, `foldNotes`, `merge`, `rebase`, `planDag`, `schedulerStatus`, `hotEdit`, `pauseScheduler`, `resumeScheduler`, `requestPlanReview`, `revisePlan` |
+| `landing` | `status` (read, all roles); `open`, `sync`, `land` (tower-only synchronous PR landing actions, #266 / ADR 0020; no dedicated forge tool) |
 | `agent` | `spawn`, `takeover`, `roster`, `get`, `transcript`, `send`, `interrupt` |
 | `inbox` | `list`, `ack` |
 | `review` | `submit` |
@@ -144,6 +145,8 @@ survey-sandbox have identical initial permissions: own-mission
 `agent.spawn/takeover/interrupt`, `test.run`, `lock.*`, batch/lease writes, `import.snapshot/map`,
 `rule.set`) are tower-only; `lock.status`, `batch.status`, `lease.status` and `import.status` are
 also tower-only reads. `preempt` is tower-only.
+
+**Forge / PR landing (#266, ADR 0020).** `landing.status({ missionId })` is a pure persisted-state read (PR identity, head, checks, stale record, landing origin, merged commit, pending intent) open to every role. `landing.open({ missionId, title?, body? })`, `landing.sync({ missionId })` and `landing.land({ missionId })` are tower-only synchronous actions: they never accept `async` and are not default-async. They are the only model-facing forge surface; there is no dedicated forge/landing tool. `mission.update` accepts optional `landing:"branch"|"pr"` only while the mission is `planned`, `paused` or `blocked` and before any PR/intent exists. `mission.merge` for a PR-mode mission runs inside the existing durable merge job (default async) and shares the Tower review/acceptance gate, configured `landing.mergeMethod` and head-SHA guard; external/human merges reconcile to `merged` with `landingOrigin:"pr-external"` and are never double-merged. See [forge.md](forge.md) for blockers, events, state fields and boundaries.
 
 Component rows own method groups: disabling `tower-batch`, `tower-leases`, `tower-import` or
 `tower-tests` removes the corresponding methods from every role's bindings (calling one is

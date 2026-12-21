@@ -117,6 +117,12 @@ export async function evaluateGate(tower, input) {
       push(blocker.code, blocker.detail)
     }
 
+    // #266 (ADR 0020): PR landing reuses the same Tower gate for completion,
+    // tasks, blockers, scope, dependencies, tests and review/acceptance bound to
+    // the head SHA. Local-target checks (base branch checked out, pre-merge
+    // cleanliness, base tip ancestry) belong to the local --no-ff path only;
+    // the provider's readiness/head-SHA guard decides remote mergeability.
+    const prLanding = mission.landing === 'pr' || input.remote === true
     const worktree = mission.worktree ?? null
     let branchTip = null
     let baseTip = null
@@ -179,7 +185,7 @@ export async function evaluateGate(tower, input) {
         changedFiles = /** @type {any} */ (changedOutcome).value
         const ancestryResult = await ancestryOutcome
         if (!ancestryResult.ok) throw ancestryResult.error
-        if (!ancestryResult.value) {
+        if (!ancestryResult.value && !prLanding) {
           // #291/F162: the same refusal has two remedies. When the base already
           // contains the branch tip the work landed and only the record is
           // missing; one ancestry read on this refusal path tells the two
@@ -197,7 +203,7 @@ export async function evaluateGate(tower, input) {
         if (scopeBlocker) push(scopeBlocker.code, scopeBlocker.detail, /** @type {any} */ (scopeBlocker).details)
         const dirtyResult = await dirtyOutcome
         if (!/** @type {any} */ (dirtyResult).ok) throw /** @type {any} */ (dirtyResult).error
-        const dirtyBlocker = baseDirtyBlocker(overwrittenPaths(changedFiles, /** @type {any} */ (dirtyResult).value))
+        const dirtyBlocker = prLanding ? null : baseDirtyBlocker(overwrittenPaths(changedFiles, /** @type {any} */ (dirtyResult).value))
         if (dirtyBlocker) push(dirtyBlocker.code, dirtyBlocker.detail)
       } catch (error) {
         push('branch-missing', String(error?.message ?? error))
@@ -255,8 +261,8 @@ export async function evaluateGate(tower, input) {
     // #349: the shipped vcs adapter reads HEAD fresh from the git dir without a
     // Git process (falling back to the probe for detached/unusual checkouts);
     // non-default/scripted ports keep their own currentBranch contract.
-    const checkoutBranch = await tower.deps.vcs.currentBranch(tower.root)
-    const wrongBranch = baseWrongBranchBlocker({ checkoutBranch, base: state.base })
+    const checkoutBranch = prLanding ? null : await tower.deps.vcs.currentBranch(tower.root)
+    const wrongBranch = prLanding ? null : baseWrongBranchBlocker({ checkoutBranch, base: state.base })
     if (wrongBranch) push(wrongBranch.code, wrongBranch.detail)
 
     return {

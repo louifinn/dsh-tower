@@ -15,7 +15,7 @@ import { runVmProgram } from '../adapters/ptc-vm.js'
 
 test('ACL metadata: every ADR method exists once with closed access/roles/ownership and every declared input is validated', () => {
   assert.deepEqual(Object.keys(FACADE_ACL), FACADE_METHOD_NAMES)
-  assert.equal(new Set(FACADE_METHOD_NAMES).size, 60)
+  assert.equal(new Set(FACADE_METHOD_NAMES).size, 64)
   assert.deepEqual(FACADE_ACCESS_CLASSES, ['read', 'write', 'action', 'admin'])
   const namespaceSet = new Set(FACADE_NAMESPACES)
   for (const method of FACADE_METHOD_NAMES) {
@@ -51,7 +51,7 @@ test('ACL metadata: every ADR method exists once with closed access/roles/owners
 
 test('ACL enforcement: role visibility, component gating and stable pre-handler errors', () => {
   const allOn = () => true
-  assert.equal(methodsForRole('tower', allOn).length, 60)
+  assert.equal(methodsForRole('tower', allOn).length, 64)
   assert.equal(methodsForRole('unknown', allOn).length, 0)
   assert.equal(methodsForRole(null, allOn).length, 0)
   assert.deepEqual(methodsForRole('survey', allOn), methodsForRole('survey-sandbox', allOn))
@@ -62,7 +62,13 @@ test('ACL enforcement: role visibility, component gating and stable pre-handler 
     for (const method of FACADE_METHOD_NAMES) if (!visible.includes(method)) assert.equal(facadeMethodAllowed(method, role, allOn), false)
   }
   // M326 implements the #263/#267 plan and scheduler methods inside this one
-  // matrix; #266 forge/PR landing stays future/reserved.
+  // matrix; M327 (#266, ADR 0020) adds the four landing.* forge methods.
+  assert.equal(checkFacadeAccess('landing.status', 'worker').ok, true)
+  for (const verb of ['open', 'sync', 'land']) {
+    assert.equal(checkFacadeAccess(`landing.${verb}`, 'tower').ok, true)
+    assert.equal(checkFacadeAccess(`landing.${verb}`, 'worker').code, 'not-authorized')
+    assert.equal(checkFacadeAccess(`landing.${verb}`, 'reviewer').code, 'not-authorized')
+  }
   assert.equal(checkFacadeAccess('mission.planDag', 'tower').ok, true)
   assert.equal(checkFacadeAccess('mission.planDag', 'worker').ok, true, 'planDag is a permitted read for workers')
   assert.equal(checkFacadeAccess('mission.schedulerStatus', 'reviewer').ok, true)
@@ -85,7 +91,7 @@ test('ACL enforcement: role visibility, component gating and stable pre-handler 
   const noTests = (id) => id !== 'tower-tests'
   assert.equal(methodsForRole('tower', noTests).includes('test.run'), false)
   assert.equal(methodsForRole('worker', noTests).includes('test.run'), false)
-  assert.equal(methodsForRole('tower', noTests).length, 59)
+  assert.equal(methodsForRole('tower', noTests).length, 63)
 })
 
 test('strict schemas: enums, patterns, array bounds and camelCase translation for high-risk methods', () => {
@@ -187,7 +193,7 @@ test('limits: input validation and runtime budget constants cover every boundary
   assert.throws(() => validateTowerScriptInput({ code: maxCode + '\n// 501' }), (e) => e.code === 'invalid-argument')
 })
 
-test('M326 boundary: scheduler and plan-review methods live only in the one matrix; forge/wait surfaces stay absent', async () => {
+test('M326/M327 boundary: scheduler, plan-review and forge methods live only in the one matrix; reserved/wait surfaces stay absent', async () => {
   assert.deepEqual(Object.keys(INTERNAL_FACADE_SERVICES).sort(), ['authorization', 'events', 'gates', 'jobs', 'state'])
   assert.deepEqual(Object.keys(FACADE_EXTENSION_SLOTS).sort(), ['forge', 'planReview', 'scheduler'])
   assert.equal(RESERVED_MODEL_ALIAS, 'inherit')
@@ -207,13 +213,21 @@ test('M326 boundary: scheduler and plan-review methods live only in the one matr
       assert.equal(checkFacadeAccess(full, 'tower').ok, true)
     }
   }
-  // Forge (#266) stays reserved: absent from the matrix and unknown to the VM.
+  // Forge (#266, M327) is implemented as landing.* methods inside the one
+  // matrix; the M323 placeholder names mission.land / mission.forgeStatus were
+  // never model-facing and remain unknown.
   const forge = FACADE_EXTENSION_SLOTS.forge
-  assert.deepEqual([...forge.reserved], ['land', 'forgeStatus'])
-  for (const name of forge.reserved) {
+  assert.equal(forge.namespace, 'landing')
+  assert.deepEqual([...forge.methods].sort(), ['land', 'open', 'status', 'sync'])
+  assert.equal(forge.reserved, undefined)
+  for (const name of forge.methods) {
     const full = `${forge.namespace}.${name}`
-    assert.equal(FACADE_METHOD_NAMES.includes(full), false, `${full} is not implemented by M326`)
-    assert.equal(checkFacadeAccess(full, 'tower').code, 'unknown-method')
+    assert.equal(FACADE_METHOD_NAMES.includes(full), true, `${full} is implemented in the matrix`)
+    assert.equal(checkFacadeAccess(full, 'tower').ok, true)
+  }
+  for (const legacy of ['mission.land', 'mission.forgeStatus']) {
+    assert.equal(FACADE_METHOD_NAMES.includes(legacy), false, `${legacy} stays absent from the matrix`)
+    assert.equal(checkFacadeAccess(legacy, 'tower').code, 'unknown-method')
   }
   assert.equal(FACADE_METHOD_NAMES.includes('mission.planDag'), true)
   assert.equal(FACADE_METHOD_NAMES.includes('mission.hotEdit'), true)

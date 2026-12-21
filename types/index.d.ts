@@ -94,6 +94,7 @@ export type ErrorCode =
   | 'plan-edit-refused'
   | 'plan-review-blocked'
   | 'scheduler-paused'
+  | 'forge-unavailable'
   | 'tool-internal'
 // generated:vocabulary:end
 
@@ -453,6 +454,79 @@ export interface PendingWidenRequestsSummary {
   oldestAgeMs: number
 }
 
+// ---------------------------------------------------------------------------
+// #266 / ADR 0020 (M327): Tower-owned forge and first-class PR landing.
+// Additive optional mission/state fields on schema v5; branch/legacy rows omit
+// them. Provider identity strings in state are validated against FORGE_PROVIDERS.
+// ---------------------------------------------------------------------------
+
+/** Per-mission landing mode; legacy missions without the field are `branch`. */
+export type LandingMode = 'branch' | 'pr'
+/** Persisted origin of a PR landing. Branch merges keep their existing shape. */
+export type LandingOrigin = 'pr-tower' | 'pr-external'
+/** Configured forge provider (`none` = branch-only, forge off by default). */
+export type ForgeProvider = 'none' | 'github'
+/** Merge methods mapped through the forge port with a head-SHA guard. */
+export type ForgeMergeMethod = 'merge' | 'squash' | 'rebase'
+/** Closed failure/blocker class vocabulary for PR operations. */
+export type ForgeFailureClass = 'unauthenticated' | 'unreachable' | 'stale-head' | 'protected' | 'method-not-allowed'
+/** Last observed provider check summary (counts only, never credentials). */
+export interface ForgeChecks {
+  total: number
+  passing: number
+  failing: number
+  pending: number
+  state: 'none' | 'passing' | 'failing' | 'pending' | 'unknown'
+}
+/** Recorded accepted-vs-provider head mismatch; both SHAs are full 40-hex commits. */
+export interface ForgeStaleHead {
+  acceptedSha: string
+  landedSha: string
+  at: number
+}
+/** Validated PR identity plus last observed provider facts, persisted as `mission.pr`. */
+export interface PullRequestRecord {
+  provider: string
+  repo: string
+  number: number
+  url: string
+  headSha: string
+  baseRef: string
+  headRef?: string
+  state?: 'open' | 'merged' | 'closed'
+  draft?: boolean
+  mergeable?: boolean | null
+  mergeableState?: string | null
+  mergeReady?: boolean
+  protectedReason?: string | null
+  checks?: ForgeChecks
+  mergeMethods?: ForgeMergeMethod[]
+  mergedCommit?: string | null
+  mergedAt?: number | null
+  mergedBy?: string | null
+  stale?: ForgeStaleHead | null
+  observedAt?: number
+  createdAt?: number
+  updatedAt?: number
+  closedAt?: number
+}
+/** Single write-ahead forge intent (`state.forgeIntent`), reconciled before resubmission. */
+export interface ForgeIntentRecord {
+  id: string
+  op: 'open' | 'merge'
+  missionId: string
+  provider: string
+  repo: string
+  remote: string
+  headRef: string
+  baseRef: string
+  localTip: string
+  expectedHeadSha?: string
+  method?: ForgeMergeMethod
+  prNumber?: number
+  startedAt: number
+}
+
 export interface MissionBase {
   id: string
   title: string
@@ -500,6 +574,12 @@ export interface MissionBase {
    * does not accept one, so the type stays permissive for the shared draft.
    */
   result?: SurveyResult | null
+  /** #266: optional landing mode (branch|pr); omitted legacy rows read as branch. */
+  landing?: LandingMode
+  /** #266: persisted PR landing origin once merged through a PR (`pr-tower` or `pr-external`). */
+  landingOrigin?: LandingOrigin | null
+  /** #266: validated PR identity and last observed checks/head facts for PR-mode missions. */
+  pr?: PullRequestRecord | null
 }
 
 /**
@@ -1185,6 +1265,12 @@ export type AutomaticEventType =
   | 'agent.inactive'
   | 'agent.died'
   | 'human.answer'
+  | 'plan.review.verdict'
+  | 'scheduler.attention'
+  | 'tower.mission.pr-opened'
+  | 'tower.mission.pr-merged'
+  | 'tower.mission.pr-stale'
+  | 'tower.mission.pr-closed'
 
 /** Recorded outcome of one best-effort wake attempt for an automatic event. */
 export interface AutomaticEventWake {
@@ -1448,6 +1534,10 @@ export interface TowerState {
   deliveries?: Array<Record<string, unknown>>
   mergeIntent?: Record<string, unknown> | null
   rebaseIntent?: Record<string, unknown> | null
+  /** #266: single write-ahead forge intent for push/open/merge reconciliation; additive v5. */
+  forgeIntent?: ForgeIntentRecord | null
+  /** #266: monotonic forge intent sequence that mints `forge-<n>` ids. */
+  forgeSeq?: number
   messageSeq?: number
   reviewSeq?: number
   findingSeq?: number
@@ -1495,6 +1585,12 @@ export interface MissionSummary {
   reviewPolicy: ReviewPolicy
   mergedCommit: string | null
   mergedAt: number | null
+  /** #266: explicit landing mode when stored on the mission (branch|pr); omitted on legacy rows. */
+  landing?: LandingMode
+  /** #266: persisted PR landing origin (`pr-tower` | `pr-external`) once merged through a PR. */
+  landingOrigin?: LandingOrigin
+  /** #266: PR identity, head SHA, observed checks and stale facts (public projection). */
+  pr?: PullRequestRecord | null
   /** Survey projection: the commit the survey read (null for a build). */
   readCommit?: string | null
   /** Survey projection: the tracked-status fingerprint captured at plan time. */

@@ -373,6 +373,71 @@ const DEFINITIONS = [
       zh: '真实冲突；mission 变为 `blocked`。手工解决后把 mission 恢复为 `active`，再重试。',
     },
   },
+  // #266 (M327, ADR 0020): Tower-owned forge / PR landing classifications.
+  {
+    code: 'forge-unavailable',
+    kinds: ['merge'],
+    summary: {
+      en: 'PR landing was requested but its prerequisites are missing or inconsistent (forge provider/remote/config, credential seam, PR identity, or the Tower review gate). Configure them or explicitly choose `landing: "branch"`; Tower never falls back automatically.',
+      zh: '请求了 PR landing，但前置条件缺失或不一致（forge provider/remote/config、凭据接缝、PR 身份或 Tower review gate）。请补齐配置或明确选择 `landing: "branch"`；Tower 不会自动回退。',
+    },
+  },
+  {
+    code: 'unauthenticated',
+    kinds: ['merge'],
+    summary: {
+      en: 'The forge credential is missing, rejected or lacks permission. Configure a token through the DSH credential seam or `gh auth login`, then retry; tokens are never stored or logged.',
+      zh: 'forge 凭据缺失、被拒绝或权限不足。请通过 DSH credential seam 配置 token 或执行 `gh auth login` 后重试；token 不会被保存或记录。',
+    },
+  },
+  {
+    code: 'unreachable',
+    kinds: ['merge'],
+    summary: {
+      en: 'The forge provider or network is unreachable, rate-limited, or a previous mutating call had an unknown outcome. Re-run `landing.sync` or the same call: recorded intents reconcile with the provider before any resubmission.',
+      zh: 'forge provider 或网络不可达、被限流，或上一次变更调用结果未知。重新运行 `landing.sync` 或同一调用：已记录的意图会先与 provider 对账，再决定是否重试。',
+    },
+  },
+  {
+    code: 'stale-head',
+    kinds: ['merge'],
+    summary: {
+      en: 'The reviewed/accepted SHA differs from the provider head (or local branch tip) at merge time. Both SHAs are named; push/review the new head and retry. Existing `tip-moved` semantics for local review drift are preserved.',
+      zh: '评审/接受的 SHA 与合并时 provider head（或本地分支 tip）不一致。blocker 会同时列出两个 SHA；请推送并重新评审新的 head 后重试。本地评审漂移仍保留原有 `tip-moved` 语义。',
+    },
+  },
+  {
+    code: 'protected',
+    kinds: ['merge'],
+    summary: {
+      en: 'GitHub branch protection, required reviews/checks or mergeability rejected the merge. Satisfy the named checks/reviews or relax the rule, then retry; nothing was merged.',
+      zh: 'GitHub 分支保护、必需评审/检查或可合并性拒绝了合并。满足所列检查/评审或放宽规则后重试；未发生任何合并。',
+    },
+  },
+  {
+    code: 'method-not-allowed',
+    kinds: ['merge'],
+    summary: {
+      en: 'The configured `landing.mergeMethod` (merge/squash/rebase) is not allowed by this repository. Choose a provider-supported method or enable it in repository settings; nothing was merged.',
+      zh: '仓库不允许配置的 `landing.mergeMethod`（merge/squash/rebase）。请选择 provider 支持的方法或在仓库设置中启用；未发生任何合并。',
+    },
+  },
+  {
+    code: 'pr-closed',
+    kinds: ['merge'],
+    summary: {
+      en: 'The PR was closed without merging. Tower records the closed state and never marks the mission merged or falls back to branch mode; reopen or open a new PR explicitly.',
+      zh: 'PR 在未合并的情况下被关闭。Tower 记录 closed 状态，绝不把 mission 标记为 merged，也不回退到 branch 模式；请显式重新打开或新建 PR。',
+    },
+  },
+  {
+    code: 'forge-intent-pending',
+    kinds: ['merge'],
+    summary: {
+      en: 'Another forge operation (or an unreconciled intent for this mission) is recorded. Run `landing.sync` or the pending operation to reconcile it before starting another forge mutation.',
+      zh: '已记录另一个 forge 操作（或本 mission 尚未对账的意图）。请先运行 `landing.sync` 或待处理操作完成对账，再发起新的 forge 变更。',
+    },
+  },
 ]
 
 const seen = new Set()

@@ -159,6 +159,17 @@ These keys are tuning/settings, not component rows: `scheduler.enabled`, `schedu
 editability matrix, admission policy and human loop are documented in
 [scheduler.md](scheduler.md).
 
+## Forge and PR landing (`forge`, `landing`, #266, ADR 0020)
+
+Four keys in two sections were added by M327; both default to the pre-existing branch-only behaviour. They are classified `optional-config` in `scripts/component-surface.json` and are not component rows. **No token, credential or secret key exists in the schema**: unknown keys such as `forge.token` or `landing.tokens` are refused with `config-unknown-key`.
+
+- `forge.provider`: `none` (default) or `github`. `none` keeps branch-only landing and forge-by-default off; `github` enables Tower's built-in adapter (REST with a resolved token, else `gh api` with the CLI's own auth). Missing provider refuses PR planning with `forge-unavailable`; there is no automatic fallback.
+- `forge.remote`: git remote name (default `origin`, validated as a safe remote name). Its configured URL must identify a credential-free GitHub `owner/repo` (`https`/`ssh`/SCP or `ssh://git@github.com/...`). Local paths, other hosts, query/hash fragments and URLs with userinfo are refused. The raw URL is never echoed in errors or state.
+- `landing.default`: `branch` (default) or `pr`. Applied to newly planned missions that omit `landing`; `pr` is stored on the mission, while omitted `branch` leaves the legacy mission shape unchanged. Existing missions are never switched by a later config change. Planning/updating to `pr` also requires the Tower review gate to be usable (`review.mode` not `off`, and no `reviewPolicy:"none"` exemption for build missions) and is refused up front otherwise.
+- `landing.mergeMethod`: `merge` (default), `squash` or `rebase`. Passed to the provider merge together with the accepted head SHA. If the repository's merge settings do not support the method, `landing.land`/`mission.merge` reports `method-not-allowed` with the supported list and merges nothing.
+
+Credentials resolve per call through the optional Host Cordis `credentials` service (`ctx.get('credentials').resolve('GITHUB_TOKEN')`), falling back only to the configured `GITHUB_TOKEN` environment reference or the `gh` CLI's own credential store when the service is absent. A repository `dsh-tower/config.json` may set `forge.*`/`landing.*` like profile config; secret keys are rejected in every layer. See [forge.md](forge.md) for the full lifecycle, state fields, events, blockers and boundaries.
+
 ## All keys and defaults
 
 The key list, each resolved default and the one-line meaning are generated from

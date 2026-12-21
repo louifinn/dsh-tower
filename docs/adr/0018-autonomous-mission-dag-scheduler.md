@@ -289,8 +289,11 @@ Decisions above are unchanged; this note records how they were realized.
   implemented (`repo.teardown` stays an explicit operator step), so decision
   item 6's end-to-end phrase "merge → teardown" is satisfied only through merge
   automation with explicit teardown; `scheduler.autoMerge` defaults false as the
-  safe opt-in gate-reuse policy noted in item 6. Forge/PR landing (#266) is not
-  implemented. No automatic retry of reviewer failures exists after R424.
+  safe opt-in gate-reuse policy noted in item 6. Forge/PR landing (#266) was not
+  part of M326; M327 implemented it (ADR 0020 implementation notes), and the
+  scheduler's internal `tower.merge` call routes PR-mode missions through the
+  same gated forge use case, never through `tower_script` and never bypassing
+  blockers. No automatic retry of reviewer failures exists after R424.
 
 ### R425 hardening evidence
 

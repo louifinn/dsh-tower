@@ -437,6 +437,12 @@ export const ERROR_CODES = {
     retryable: true,
     nextAction: 'finish the pending human decision, then call mission.resumeScheduler inside tower_script to continue automatic advancement',
   },
+  'forge-unavailable': {
+    description: 'PR landing was requested but the forge provider, remote, credential, review gate or recorded PR identity is missing or inconsistent.',
+    trigger: 'planning a mission with landing "pr" (or editing landing to "pr") while forge.provider is none, the remote is not a GitHub repository, no credential/gh auth is available, review.mode is off, or landing is edited once the mission is in progress',
+    retryable: false,
+    nextAction: 'configure forge.provider/forge.remote and a credential through the DSH credential seam (or gh auth login), keep Tower review enabled, or explicitly plan with landing "branch"; Tower never falls back automatically',
+  },
   'tool-internal': {
     description: 'An unexpected failure; read the message and the activity log.',
     trigger: 'a bug; read the message and the activity log',

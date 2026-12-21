@@ -23,6 +23,7 @@ import { surveyStaleWarnings } from './freshness.js'
 import { readFacts } from './sharedCheckout.js'
 import { resolveBaseTip } from './landing.js'
 import { registerCreatedPlan, emitPlanRevised } from './plan-control.js'
+import { prPreflight } from './forge-support.js'
 
 /** @typedef {{ kind: string, index?: number, message: string, nextAction?: string, entry?: string, closestPrefix?: string, candidates?: string[] }} PlanProblem */
 
@@ -388,9 +389,19 @@ export async function plan(tower, input = {}, options = {}) {
     for (let index = 0; index < input.missions.length; index += 1) {
       if (broken.has(index)) continue
       try {
-        prepared.set(index, normalizeMissionInput(input.missions[index], index, read))
+        prepared.set(index, normalizeMissionInput(input.missions[index], index, read, { defaultLanding: tower.config?.landing?.default }))
       } catch (error) {
         problems.push({ kind: 'mission', index, message: errorMessage(error), ...(error instanceof TowerToolError && error.nextAction ? { nextAction: error.nextAction } : {}) })
+      }
+    }
+    // #266 (ADR 0020): PR mode is refused up front when provider, remote,
+    // credential/gh auth, adapter or the Tower review gate is unavailable. No
+    // mission, intent or half-landing state is written on refusal.
+    for (const [index, mission] of prepared) {
+      if (mission.landing !== 'pr') continue
+      const readiness = await prPreflight(tower, mission)
+      if (!readiness.ok) {
+        problems.push({ kind: 'forge', index, message: `missions[${index}] landing "pr" refused: ${readiness.blocker.detail}`, ...(readiness.blocker.remedy ? { nextAction: readiness.blocker.remedy } : {}) })
       }
     }
 

@@ -2,7 +2,7 @@
 
 Tool failures are thrown errors, not `{ok:false}` results (gate outcomes are the exception: see
 [blockers.md](blockers.md)). Every thrown error carries a stable code as a message prefix. This
-release defines 59 tool error codes.
+release defines 60 tool error codes.
 
 Every `TowerToolError` carries `retryable` (boolean), `nextAction` (string or `null`) and `details`
 (structured context or `null`) for programmatic callers. The model-visible surface is the message:
@@ -80,6 +80,7 @@ plain `Error` without a structured code is reported as `tool-internal`.
 | `plan-edit-refused` | One atomic plan hot-edit transaction was refused without changing the plan revision or any mission; the message and details name the conflicting neighbours, dependants, cycle or editability rule. | no | fix the named conflict or editability rule and retry the whole hot edit with the same expectedRevision | hotEdit add/remove/rewire/retitle/retask/pause/resume/defer touching an in-progress, completed or terminal mission illegally; a cyclic or scope-overlapping result; an unknown dependency; removing a node with dependants; exceeding plan bounds |
 | `plan-review-blocked` | The current plan revision has no valid plan auto-review pass, so spawning or merging under it is refused (fail closed). | no | read mission.planDag for the review state; wait for the reviewer round, or use mission.revisePlan to pass/revise/reject a needs-human plan explicitly | plan.autoReview is enabled and the revision is pending, running, needs-human, exhausted, rejected or stale relative to its pass |
 | `scheduler-paused` | The repository scheduler workflow is paused, so the requested automatic advancement is held until it is explicitly resumed. | yes | finish the pending human decision, then call mission.resumeScheduler inside tower_script to continue automatic advancement | mission.resumeScheduler is needed after mission.pauseScheduler (or the workflow was paused for a human decision) |
+| `forge-unavailable` | PR landing was requested but the forge provider, remote, credential, review gate or recorded PR identity is missing or inconsistent. | no | configure forge.provider/forge.remote and a credential through the DSH credential seam (or gh auth login), keep Tower review enabled, or explicitly plan with landing "branch"; Tower never falls back automatically | planning a mission with landing "pr" (or editing landing to "pr") while forge.provider is none, the remote is not a GitHub repository, no credential/gh auth is available, review.mode is off, or landing is edited once the mission is in progress |
 | `tool-internal` | An unexpected failure; read the message and the activity log. | no | — | a bug; read the message and the activity log |
 <!-- generated:error-table:end -->
 

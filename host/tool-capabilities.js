@@ -16,6 +16,7 @@ import {
   requireTowerActor,
 } from './authorization.js'
 import { resolveRepo } from '../adapters/git.js'
+import { createGitHubForge } from '../adapters/forge-github.js'
 import { resolveTowerConfig, runtimeConfig } from './config.js'
 import { isConfigResolutionError } from './authorization.js'
 import { reviewUnavailable } from '../domain/integration/review.js'
@@ -404,6 +405,25 @@ export async function watchdogPass(ctx, options = {}) {
  * (`registerBatchCapability`, ...), so switching a component row off removes
  * exactly that capability while the host keeps working.
  */
+/**
+ * #266 (ADR 0020): assemble the Tower-owned GitHub forge adapter from the Host
+ * context. The optional Cordis `credentials` service is read with the safe
+ * `ctx.get('credentials')` seam (property access throws on rc.4 when absent);
+ * its per-call `resolve(ref)` stays inside the adapter and no secret is copied
+ * into Tower config, state, prompts, logs or activity. No service mounted is
+ * valid: the adapter then falls back to the configured GITHUB_TOKEN environment
+ * reference or the gh CLI's own credential store, else `unauthenticated`.
+ */
+function createHostForge(ctx) {
+  let credentials = null
+  try {
+    credentials = typeof ctx?.get === 'function' ? ctx.get('credentials') ?? null : null
+  } catch {
+    credentials = null
+  }
+  return createGitHubForge({ credentials: credentials && typeof credentials === 'object' ? credentials : null })
+}
+
 export function registerCoreTowerTools(ctx, options = {}) {
   // Hard 3.0.0 Host floor (ADR 0026): fail startup clearly when the Host has
   // no usable ctx.ptcRuntime; no legacy tool surface is registered as fallback.
@@ -478,6 +498,9 @@ export function registerCoreTowerTools(ctx, options = {}) {
         }
       },
     },
+    // #266: Tower's own forge adapter; tests/embedders may inject options.forge
+    // or a deps.forge fake provider. It is optional: branch mode never touches it.
+    forge: options.forge ?? /** @type {any} */ (baseDeps).forge ?? createHostForge(ctx),
   }
   // A lightweight roster watchdog: the authoritative activity comes from the
   // subagents catalog; a missing observation after the confirmation window is

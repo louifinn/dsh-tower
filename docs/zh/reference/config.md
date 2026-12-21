@@ -138,6 +138,17 @@ Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revi
 与 `plan.autoReview` 已在 `docs/reference/surface-budget.md` 与 `scripts/component-surface.json` 分类。
 完整行为、可编辑矩阵、准入策略与人类循环见 [scheduler.md](scheduler.md)。
 
+## Forge 与 PR landing（`forge`、`landing`，#266，ADR 0020）
+
+M327 在两个 section 中新增四个键，默认全部保持原有 branch-only 行为；在 `scripts/component-surface.json` 中分类为 `optional-config`，不是组件行。**schema 中不存在 token、凭据或密钥键**：`forge.token`、`landing.tokens` 等未知键以 `config-unknown-key` 拒绝。
+
+- `forge.provider`：`none`（默认）或 `github`。`none` 保持仅 branch landing，forge-by-default 关闭；`github` 启用 Tower 内置适配器（解析到 token 时走 REST，否则走使用 CLI 自身认证的 `gh api`）。缺少 provider 时 PR 规划以 `forge-unavailable` 拒绝，绝不自动回退。
+- `forge.remote`：git remote 名称（默认 `origin`，按安全 remote 名校验）。其 URL 必须是无凭据 GitHub `owner/repo`；本地路径、其他 host、query/hash 与携带 userinfo 的 URL 一律拒绝；原始 URL 绝不出现在错误或状态中。
+- `landing.default`：`branch`（默认）或 `pr`。应用于省略 `landing` 的新规划 mission；`pr` 写入 mission，省略的 `branch` 保持旧 mission 形状；之后修改配置绝不切换既有 mission。规划/修改为 `pr` 还要求 Tower review gate 可用（`review.mode` 非 `off`，构建 mission 无 `reviewPolicy:"none"` 豁免），否则预先拒绝。
+- `landing.mergeMethod`：`merge`（默认）、`squash` 或 `rebase`，随接受的 head SHA 传给 provider merge。仓库设置不支持该方法时返回带可用列表的 `method-not-allowed`，不合并任何内容。
+
+凭据每次调用经可选 Host Cordis `credentials` 服务（`ctx.get('credentials').resolve('GITHUB_TOKEN')`）解析；服务缺失时只回退到已配置的 `GITHUB_TOKEN` 环境引用或 `gh` CLI 自己的凭据存储。仓库 `dsh-tower/config.json` 与 profile 一样可设置 `forge.*`/`landing.*`，任何层都拒绝密钥键。完整生命周期、状态字段、事件、blocker 与边界见 [forge.md](forge.md)。
+
 ## 全部键与默认值
 
 键列表、每个解析后的默认值与一行含义都从 `domain/config/schema.js` 生成到

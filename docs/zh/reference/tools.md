@@ -55,6 +55,8 @@ event/notice 上。其他方法均为同步快路径。`mission.accept`、`rule.
 `tower-import`、`tower-tests` 会从所有角色绑定移除对应方法；关闭 `tower-hmr` 移除直接
 `tower_reload`。
 
+**Forge / PR landing（#266，ADR 0020）。** `landing.status({ missionId })` 是纯持久状态读取（PR 身份、head、checks、stale 记录、landing origin、merged commit、待决 intent），所有角色可读。`landing.open({ missionId, title?, body? })`、`landing.sync({ missionId })`、`landing.land({ missionId })` 是仅塔可用的同步动作，不接受 `async`，不属默认异步；它们是唯一模型可见的 forge 面，没有专用 forge/landing 工具。`mission.update` 仅在 mission 为 `planned`、`paused`、`blocked` 且尚无 PR/intent 时接受可选 `landing:"branch"|"pr"`。PR 模式 `mission.merge` 运行在既有持久 merge job 中（默认异步），共享 Tower review/acceptance 门禁、配置的 `landing.mergeMethod` 与 head-SHA 守卫；外部/人工合并对账为 `merged` 并记录 `landingOrigin:"pr-external"`，绝不双重合并。blocker、事件、状态字段与边界见 [forge.md](forge.md)。
+
 ## 旧工具到新方法的映射
 
 - `tower_init` → `repo.init` / `repo.adopt`

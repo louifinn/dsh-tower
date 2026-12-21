@@ -10,6 +10,7 @@ import { pauseCauseError } from '../mission.js'
 import { normalizeScope, scopesOverlap } from '../scope.js'
 import { shapeFor } from '../shapes/index.js'
 import { acceptanceRecord } from '../shapes/artifact.js'
+import { landingEditRefusal } from '../forge/state.js'
 import { isReviewerRole, isWorkerRole } from '../vocabulary.js'
 import { isAdditiveScope, normalizeAdditiveScope, pendingWidenRequestId } from './widen.js'
 import { TASK_STATUSES, applyTaskEdits, inProgressTask, missionExecution, normalizeTaskAdd } from './tasks.js'
@@ -408,6 +409,18 @@ export function applyMissionUpdate({ mission, state, input, config }) {
   // edits a fence; capture the status before any transition can move it.
   const statusBefore = mission.status
   const taskAdd = input.task_add === undefined ? [] : normalizeTaskAdd(input.task_add, mission, statusBefore, input.status)
+
+  // #266 (ADR 0020): landing mode is a plan-time choice, editable only while
+  // the mission is not in progress and before any PR identity/forge intent is
+  // recorded. The app layer additionally probes provider/credential readiness
+  // for a switch to "pr" before entering this pure transaction.
+  if (input.landing !== undefined) {
+    if (typeof input.landing !== 'string') fail('landing must be "branch" or "pr"')
+    const refusal = landingEditRefusal(mission, input.landing, state)
+    if (refusal) fail(refusal.message, refusal.code)
+    mission.landing = input.landing
+    changes.push(`landing=${input.landing}`)
+  }
 
   const shape = shapeFor(mission.kind)
   // #205: a planned or active mission that owns paths (build or artifact) can

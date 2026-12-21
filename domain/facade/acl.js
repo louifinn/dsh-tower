@@ -119,6 +119,10 @@ function legacyNameFor(handler) {
     'import.snapshot': 'tower_import',
     'import.map': 'tower_import',
     'import.status': 'tower_import',
+    'landing.status': 'tower_inspect',
+    'landing.open': 'tower_merge',
+    'landing.sync': 'tower_merge',
+    'landing.land': 'tower_merge',
   }))[handler] ?? 'tower_inspect'
 }
 
@@ -208,6 +212,7 @@ export const FACADE_INPUTS = Object.freeze({
     widen: opt(obj('Tower: how a scope widen treats conflicting neighbours.')),
     pauseCause: opt(str('With status paused: why the mission was paused: user, failure, resource or dependency.', { enum: ['user', 'failure', 'resource', 'dependency'] })),
     authorization: opt(str('Audit reference recorded when resuming a user-paused mission.')),
+    landing: opt(str('Landing mode: branch or pr. PR requires forge provider/remote/credential and Tower review gate; editable only while the mission is not in progress and before any PR/forge intent exists.', { enum: ['branch', 'pr'] })),
     checkpoint: opt(obj('Tower: record a bounded checkpoint at the mission branch tip.')),
     full: opt(bool('Return full mission objects instead of the compact summary.')),
   },
@@ -439,6 +444,22 @@ export const FACADE_INPUTS = Object.freeze({
   'rule.set': {
     text: str('New enabled operating-rule text. Only text can be changed; enabled, permissions and other config are immutable here.', { required: true, maxLength: 12000 }),
   },
+  // #266 / ADR 0020 (M327): Tower-owned forge PR landing is exposed only as
+  // these tower_script resource methods; there is no dedicated forge tool.
+  'landing.status': {
+    missionId: str('Mission id whose landing mode, PR identity, head/checks and origin to read.', { required: true }),
+  },
+  'landing.open': {
+    missionId: str('PR-mode mission id whose branch to push and single PR to find or create.', { required: true }),
+    title: opt(str('Optional PR title (default tower: <id> — <mission title>).', { maxLength: 256 })),
+    body: opt(str('Optional PR body (bounded, factual).', { maxLength: 60000 })),
+  },
+  'landing.sync': {
+    missionId: str('PR-mode mission id whose recorded PR to refresh and reconcile.', { required: true }),
+  },
+  'landing.land': {
+    missionId: str('PR-mode mission id to merge through the Tower gate and head-SHA-guarded forge merge.', { required: true }),
+  },
   'batch.status': {
     batchId: opt(str('Batch id to summarize.')),
   },
@@ -548,6 +569,12 @@ export const FACADE_ACL = Object.freeze({
   'lock.clearStale': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'lock.clearStale', summary: 'Move one confirmed stale state lock record to a backup.', fields: FACADE_INPUTS['lock.clearStale'] }),
   'lock.clearWorkspace': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'lock.clearWorkspace', summary: 'Move one confirmed stale workspace lock record to a backup.', fields: FACADE_INPUTS['lock.clearWorkspace'] }),
   'rule.set': method({ access: 'admin', roles: TOWER, ownership: 'tower only, only when spawn.agentCanEditRule is enabled; text only; human approval by default', handler: 'rule.set', humanGate: true, summary: 'Edit the enabled operating-rule text through the Host settings API after human approval.', fields: FACADE_INPUTS['rule.set'] }),
+  // #266 / ADR 0020: explicit PR reads/actions; all mutations are tower-only
+  // sync commands (only the four adjudicated methods default async).
+  'landing.status': method({ access: 'read', roles: ALL, ownership: 'all roles; pure state read, never calls the provider or reads a credential', handler: 'landing.status', summary: 'Read a mission landing mode, persisted PR identity/head/checks/stale facts and landing origin.', fields: FACADE_INPUTS['landing.status'] }),
+  'landing.open': method({ access: 'action', roles: TOWER, ownership: 'tower only; idempotent push + find-or-create PR through the configured remote and Tower-owned forge', handler: 'landing.open', summary: 'Push a PR-mode mission branch and find or create exactly one PR, persisting its validated identity; emits pr-opened once.', fields: FACADE_INPUTS['landing.open'] }),
+  'landing.sync': method({ access: 'action', roles: TOWER, ownership: 'tower only; refresh one recorded PR, reconcile external merges/closes and moved heads', handler: 'landing.sync', summary: 'Refresh a recorded PR from the provider: update checks/head, reconcile external or human merges, closed PRs and stale heads.', fields: FACADE_INPUTS['landing.sync'] }),
+  'landing.land': method({ access: 'action', roles: TOWER, ownership: 'tower only; shared Tower gate + configured merge method + head-SHA-guarded provider merge', handler: 'landing.land', summary: 'Merge a PR-mode mission through the Tower review/acceptance gate and the forge with a head-SHA guard; never bypasses gates or auto-falls back.', fields: FACADE_INPUTS['landing.land'] }),
   'batch.status': method({ access: 'read', roles: TOWER, ownership: 'tower only; component tower-batch', handler: 'batch.status', component: 'tower-batch', summary: 'Summarize open and closed evidence batches.', fields: FACADE_INPUTS['batch.status'] }),
   'batch.create': method({ access: 'admin', roles: TOWER, ownership: 'tower only; component tower-batch', handler: 'batch.create', component: 'tower-batch', summary: 'Create a finite evidence batch.', fields: FACADE_INPUTS['batch.create'] }),
   'batch.close': method({ access: 'admin', roles: TOWER, ownership: 'tower only; component tower-batch', handler: 'batch.close', component: 'tower-batch', summary: 'Close a batch after checking its required receipts.', fields: FACADE_INPUTS['batch.close'] }),
@@ -575,7 +602,7 @@ for (const [name, row] of Object.entries(FACADE_METHOD_ACL)) {
 export const FACADE_METHOD_NAMES = Object.freeze(Object.keys(FACADE_ACL))
 
 /** Every namespace, including empty optional ones, in ADR 0026 order. */
-export const FACADE_NAMESPACES = Object.freeze(['repo', 'mission', 'agent', 'inbox', 'review', 'finding', 'verify', 'test', 'job', 'lock', 'rule', 'batch', 'lease', 'import'])
+export const FACADE_NAMESPACES = Object.freeze(['repo', 'mission', 'agent', 'inbox', 'review', 'finding', 'verify', 'test', 'job', 'lock', 'rule', 'landing', 'batch', 'lease', 'import'])
 
 /** Methods removed from the facade; kept only as explicit refusal vocabulary. */
 export const REMOVED_FACADE_METHODS = Object.freeze(['wait', 'poll', 'sleep', 'subscribe', 'watch'])

@@ -111,8 +111,9 @@ test('the shipped component surface passes every rule and classifies all 70 keys
   // M323 adds spawn.rule and spawn.agentCanEditRule as keys 68-69 (ADR 0026/0027 rule.set gate).
   // M325 (#276) adds ui.enabled as key 70 and retires the tower-ui visible row.
   // M326 (#263/#267) adds scheduler.{enabled,autoMerge,fallbackIntervalMs} and plan.autoReview: 74 keys.
-  assert.equal(report.surface.keys.length, 74)
-  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 74)
+  // M327 (#266, ADR 0020) adds forge.{provider,remote} and landing.{default,mergeMethod}: 78 keys.
+  assert.equal(report.surface.keys.length, 78)
+  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 78)
   assert.ok(report.surface.keys.some((key) => key.name === 'ui.enabled' && key.class === 'optional-config'))
   const uiKey = report.surface.keys.find((key) => key.name === 'ui.enabled')
   assert.match(uiKey.exemption.reason, /Tuning-only presentation preference/)
@@ -182,8 +183,8 @@ test('the review-policy decision is dated and count-consistent (#M42)', () => {
   // baseline: the historical reclassification moved no key and no component,
   // later tuned additions (#348 perf keys, #276 ui.enabled) are counted in both,
   // and the #276 retirement removes the tower-ui row (13 -> 12 visible).
-  assert.equal(surface.keys.length, 74)
-  assert.equal(baseline.surfaces.configKeys.value, 74)
+  assert.equal(surface.keys.length, 78)
+  assert.equal(baseline.surfaces.configKeys.value, 78)
   assert.equal(realMergedPatch().visible.length, 12)
   assert.equal(baseline.surfaces.components.value, 12)
 })

@@ -26,6 +26,7 @@ Tower 模式与 mission/审查工作流的灵感来自 Moonshot AI 的 **Kimi Co
   `npm run shape:audit` 会拒绝第二套词汇、`domain/shapes/` 之外的按 kind 条件、
   `domain/evidence.js` 之外的证据读取，以及角色检查与 shape 检查混合的写法。
 - **审查门禁合并。** 审查策略是插件页上的一个三态控件：`off`、`optional`（默认）或 `required`（配置键 `review.mode`）。设为 `required` 时，审查者针对当前分支 tip 给出 `clean` / `merge` 结论；合并门禁重新校验 scope、分支新鲜度、任务完成度、审查记录与 worktree 归属，通过后才执行 `--no-ff` 合并。独立审查默认可选；策略为 `required` 时，单个 mission 可用 `reviewPolicy:"none"` + 理由并开启 `gates.allowReviewExemption:true` 做更窄豁免。升级提示：旧的布尔审查开关是保留一个版本的别名；映射关系见[安装、升级与迁移](docs/zh/guide/install-upgrade-migration.md)。
+- **通过 Tower 自有 forge 的 PR landing（3.0.0，ADR 0020）。** branch landing 仍是默认，forge-by-default 关闭。配置 `forge.provider:"github"` 与 `forge.remote`（凭据每次调用经 Host credential seam 或 `gh` CLI 自身认证解析——绝不进入配置/状态/日志），规划 mission 时设 `landing:"pr"` 或仓库 `landing.default:"pr"`。`tower_script` 中仅塔可用的 `tower.landing.open/sync/land` 推送分支、幂等地查找或创建唯一 PR，并且只通过同一 Tower review/acceptance 门禁、配置的 `merge`/`squash`/`rebase` 方法与 head-SHA 守卫合并。外部或人工合并对账为 `merged` 并记录 `landingOrigin:"pr-external"`，绝不双重合并；squash/rebase 记录 provider 返回的落地 commit；失败归类为带 remedy 的显式 `unauthenticated`/`unreachable`/`stale-head`/`protected`/`method-not-allowed` blocker。`landing.status` 是纯读取；默认异步仍只有原有四个方法。详见 [forge.md](docs/zh/reference/forge.md)。
 - **可恢复的协作状态。** roster、inbox、findings、reviews 与 mission 状态持久化在 `.git/dsh-tower/` 下，重启不会丢计划。
 - **受控的状态增长。** worktree 已移除的终态任务在达到 `archive.afterDays`/`archive.maxMissions` 后移入 `.git/dsh-tower/archive/`，保留 tasks、reviews、findings 与完成报告；此后 mutation 只重写活跃工作。`tower.repo.status({includeArchived:true})` 列出压缩后的归档摘要，`tower.repo.doctor()` 报告归档大小、数量与策略。
 - **默认安全。** Tower 模式开启期间拒绝 `create_goal`、`update_goal(resume)`、`todo_write`、Team 任务板与 `spawn_teammate`；被暂停的 goal 不会被自动恢复。
@@ -235,7 +236,7 @@ reviewer 行，策略为 `required` 时会以带解释的 `preset-missing` 锁�
 - **worktree 归属。** 脏工作树、运行中的 worker、已关闭 mission 的分支都会阻止合并或 teardown。
 - **goal 隔离。** 进入 Tower 模式会暂停活跃 goal 并记录；退出不会自动恢复，需要你自行恢复。
 
-表面计数（实时，由 `npm run docs:check` 校验）：3 个工具、59 个工具错误码、28 个进程内事件、74 个配置键、40 个稳定 blocker/failure code、12 个可见组件。默认塔 profile 注册其中 2 个工具（`tower_script` 与 `tower_mode`）。
+表面计数（实时，由 `npm run docs:check` 校验）：3 个工具、60 个工具错误码、28 个进程内事件、78 个配置键、48 个稳定 blocker/failure code、12 个可见组件。默认塔 profile 注册其中 2 个工具（`tower_script` 与 `tower_mode`）。
 
 五个子系统行默认关闭；`tower.repo.doctor()` 逐条显示「已关闭 + 开启方式」，同一张表在 [docs/reference/tools.md](docs/reference/tools.md)：
 
@@ -251,9 +252,9 @@ reviewer 行，策略为 `required` 时会以带解释的 `preset-missing` 锁�
 
 ## 数据与外部服务
 
-- **本地优先。** Tower 在 DSH 进程内本地运行：没有 Tower 运营的服务器，没有遥测；Tower 本身不发起自己的网络请求，也没有自带的 API key，模型凭据由 DSH 宿主持有。
+- **本地优先，可选 PR landing。** Tower 在 DSH 进程内本地运行：没有 Tower 运营的服务器，没有遥测，branch landing 不发起网络请求。Tower 唯一的出站网络路径是你显式配置的可选 PR landing（`forge.provider:"github"`）：它向配置的 git remote 推送，并经 Host credential seam 或 `gh` CLI 认证调用 GitHub。Tower 不自带 API key、不存储 token；模型凭据由 DSH 宿主持有。实验性原始 forge 插件仅由 doctor 报告、绝不静默禁用。
 - **读写位置。** Tower 读写仓库的 `<git-common-dir>/dsh-tower/` 状态（missions、roster、reviews、findings、inbox、归档与仓库配置）、配置的 worktree 根目录（`worktrees.root`）下的 Git worktree，以及 `$DSH_HOME/tower-mode/modes.json` 中按会话保存的模式状态。
-- **由宿主完成的外部访问。** 模型调用与 Web 访问等出站请求由 DSH 宿主发起，而不是 Tower；安装 npm 包时由 npm 从 npm registry 下载依赖。
+- **外部访问。** 模型调用与 Web 访问等出站请求由 DSH 宿主发起；启用可选 PR landing 时，Tower 自有 GitHub 适配器才会按配置向 git remote 推送并经 REST 或 `gh api` 调用 GitHub。安装 npm 包时由 npm 从 npm registry 下载依赖。
 
 ## 工作原理
 

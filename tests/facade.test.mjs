@@ -112,8 +112,8 @@ test('surface: only tower_script + direct tower_mode/optional tower_reload regis
 test('ACL matrix: one source for enforcement, role bindings and generated docs', async () => {
   assert.deepEqual([...FACADE_DEFAULT_ASYNC_METHODS].sort(), ['mission.complete', 'mission.merge', 'test.run', 'verify.run'])
   assert.deepEqual([...FACADE_HUMAN_GATE_METHODS].sort(), ['mission.accept', 'mission.revisePlan', 'repo.init', 'rule.set'])
-  assert.equal(FACADE_METHOD_NAMES.length, 60)
-  assert.equal(new Set(FACADE_METHOD_NAMES).size, 60)
+  assert.equal(FACADE_METHOD_NAMES.length, 64)
+  assert.equal(new Set(FACADE_METHOD_NAMES).size, 64)
   // Operational reads are available to all five roles.
   for (const method of ['repo.status', 'repo.gate', 'repo.doctor', 'mission.list', 'mission.get', 'mission.diff', 'mission.preflight', 'mission.findings', 'agent.roster', 'agent.get', 'agent.transcript', 'inbox.list', 'finding.list']) {
     assert.deepEqual([...FACADE_ACL[method].roles].sort(), [...FACADE_ROLES].sort(), method)
