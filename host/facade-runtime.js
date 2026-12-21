@@ -457,7 +457,7 @@ export function createTowerScriptDefinition(ctx) {
       // and is registered directly, so attach the same bounded read-only note
       // define()'s wrapper provides. Tower callers pay no read; scripts that
       // already touched inbox.* advertise their own mail view and are skipped.
-      if (!inboxTouched && role !== 'tower') {
+      if (!inboxTouched && !isTowerRole(role)) {
         try {
           const cwd = agentCwd(exec?.agent)
           if (typeof cwd === 'string' && cwd.length > 0) {

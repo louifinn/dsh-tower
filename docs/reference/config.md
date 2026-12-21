@@ -22,7 +22,7 @@ Lowest precedence first:
 The repository layer is read every time a Tower tool opens a repository, so a repository can tune
 review, merge, worktree and spawn policy without editing the profile. It uses the same JSON shape as
 the profile config (the same groups and the legacy aliases) and is merged group by group: repo keys
-win, profile keys survive when the repo does not set them. `tower_inspect` with `view: "status"` reports
+win, profile keys survive when the repo does not set them. `tower.repo.status({})` inside `tower_script` reports
 `config.path` and `config.repoConfigPresent`.
 
 ```json
@@ -39,7 +39,7 @@ win, profile keys survive when the repo does not set them. `tower_inspect` with 
 it is rejected with `config-unknown-key`, and the error names `review.mode` plus the mapping (`true` →
 `required`, `false` → `optional`) as the upgrade remedy. There is no second review key to keep
 consistent any more. A repository layer is resolved on its own: it may relax review, but a profile
-with `review.mode:off` never registered `tower_review`, so a repository cannot raise its own mode.
+with `review.mode:off` never registered `tower.review.submit`, so a repository cannot raise its own mode.
 
 The Plugins-page control shows the policy exactly as the runtime resolves it: `review.mode` decides,
 and an unset mode displays Optional (the default). Saving a choice writes only `review.mode` in the
@@ -51,7 +51,7 @@ its effect. That control writes the profile config through the Host settings for
 value is reflected on the page without a manual file edit.
 
 One live change cannot rebuild the mounted tool surface: a profile that started with review off did
-not register `tower_review`. Switching to Optional or Required through the page immediately changes
+not register `tower.review.submit`. Switching to Optional or Required through the page immediately changes
 the merge gate, but the review tool itself appears only after a restart (or a profile reload); the
 control states that after such a save.
 
@@ -74,13 +74,13 @@ The shipped `cordis.patch.yml` overrides two code defaults: `init.autoGitInit` a
 `mode.workspaceLock` are `true` in the bundled patch. Even when enabled, `init.autoGitInit` only
 lets the Host ask the human through `userQuestions` and then run `git init` plus one empty initial
 commit at a non-Git session cwd after an explicit `initialize` answer (#275). It also pins `send.interruptDefault` to
-`false`, so a plain `tower_send` never stops a running agent; pass `interrupt:true` explicitly to
+`false`, so a plain `tower.agent.send` never stops a running agent; pass `interrupt:true` explicitly to
 interrupt. Every other value in the generated page is what the resolver returns before repository
 config.
 
 `spawn.nodeModules` controls dependency visibility in a provisioned worktree (#218). It defaults to
 `none`: the worktree has no `node_modules`, so dependency-installing or dependency-checking commands
-cannot run there. `link` makes `tower_spawn` create `<worktree>/node_modules` as a junction to the
+cannot run there. `link` makes `tower.agent.spawn` create `<worktree>/node_modules` as a junction to the
 baseline checkout's installed `node_modules` before the roster reservation commits, and records
 `{target, path, createdAt}` on `mission.worktree.nodeModulesLink` and the roster row. The target must
 already exist: a missing target refuses the spawn with `invalid-argument` and a remedy, and an
@@ -89,13 +89,13 @@ while its canonical resolved target still matches the recorded `target` (never i
 directory); a link whose resolved target differs or cannot be verified is treated as unrecorded and
 kept. If top-level inspection is unavailable or unreadable (missing or throwing `readdir`/`lstat`, or
 an entry `lstat` failure other than `ENOENT`/`ENOTDIR`), teardown fails closed and keeps the checkout
-with the uninspectable entry or path named. `tower_inspect({view:"doctor"})` reports a dangling,
+with the uninspectable entry or path named. `tower.repo.doctor({})` reports a dangling,
 missing, replaced, retargeted, unverifiable
 or unrecorded link under the `worktree-links` check. Because the link resolves to
 the baseline install, the worktree sees the same dependency versions without a second install; a
 worker that must install its own dependencies should keep `none`.
 
-`spawn.preflightTimeoutMs` bounds the whole `tower_spawn` pre-flight with one deadline (#237): the
+`spawn.preflightTimeoutMs` bounds the whole `tower.agent.spawn` pre-flight with one deadline (#237): the
 queue for the repository plus every read and write the spawn performs up to the roster reservation
 committing — the descendant catalog, the roster, the ownership check, the preset list, provisioning
 and test admission. It is not a per-await timeout, so a hundred fast reads share the same budget as
@@ -120,7 +120,7 @@ is never removed; a child that was already started is never reported as unstarte
 same pre-flight also stops when the caller aborts the call signal: the failure is the catalogued
 `cancelled` code (not `spawn-unavailable`) and the message says whether a worker was started, with
 `details.agent:{name, agentId}` when one was. The declared outer `ToolDefinition.timeoutMs` for
-`tower_spawn` is the ceiling over this key plus 60000 ms of activation slack — 660000 ms, because
+`tower.agent.spawn` is the ceiling over this key plus 60000 ms of activation slack — 660000 ms, because
 the declaration is fixed at registration while the effective config can be any accepted value
 (#246) — so a Host timeout policy and the internal budget agree for every legal key; the other
 budgets derive their bound the same way from their documented maxima (see
@@ -131,7 +131,7 @@ its briefing and creates only the detached review checkout, so `details.rollback
 cancels its own signal gets the same error with a `cancelled` message instead of waiting for the
 deadline. The same key bounds how long a spawn may wait behind another spawn for the same
 repository; that failure reports `phase: "queue"` with `{waitedMs, depth}`, and
-`tower_inspect({view:"status"})` exposes the live queue as `spawn.depth` and `spawn.oldestWaitMs`.
+`tower.repo.status({})` exposes the live queue as `spawn.depth` and `spawn.oldestWaitMs`.
 
 The release itself is bounded: the refusal waits up to two seconds for an in-flight phase to observe
 the abort, and reports the release as it stands at that moment. When the unwind is still running,
@@ -147,7 +147,7 @@ because nothing had been written yet.
 unbounded file. Both logs share the `<file>.<index>` segment naming, so one reader covers them.
 Rotation happens at the next lock release, inside the telemetry append that already runs after the lock
 is released: a rotation failure never blocks or fails the release, it is reported once to
-`activity.jsonl`, and every later release retries it. `tower_inspect({view:"doctor"})` samples one bounded
+`activity.jsonl`, and every later release retries it. `tower.repo.doctor({})` samples one bounded
 window (at most 64 KiB in total: the live file's tail first, then the newest rotated segments) instead of
 reading the whole log, names that sample window beside the total size, and warns once the live file is
 past twice the cap — that is what a failing rotation looks like.
@@ -192,12 +192,15 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
   execution is governed by [ADR 0013](../adr/0013-durable-jobs-and-wakeups.md).
 - `perf.ciCoarseCeilingMs` (natural, `1..600000`, default `30000`): the **coarse absolute ceiling**
   the dual CI gate enforces. The committed baseline is
-  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), 90 rows measured at `--reps 5
-  --warmup 1` from clean `dad096a` on a shared Windows host; its worst call-SLO row is
-  `injected-slow-disk/tower_inspect[doctor]` at p99 252 ms. The default 30,000 ms is about **119×**
-  that worst row. It is a coarse catastrophic-regression bound only, intentionally not the 1000 ms
-  SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.
-  (The #348-era 72-row `8d5eed3` baseline with an 11,150 ms worst row is history only.)
+  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), recaptured for the 3.0 facade with the
+  real harness defaults `--reps 15 --warmup 2` from clean `c3ef7d5` on a shared Windows host: **78
+  call-SLO rows** — 13 real `tower_script` rows per fixture across six fixtures. Its worst measured row
+  is an `injected-slow-disk` row at p99 **389 ms**. The default 30,000 ms is about **77×** that worst
+  row. It is a coarse catastrophic-regression bound only, intentionally not the 1000 ms SLO target and
+  not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms. The #349-era 90-row
+  `dad096a` baseline (worst `injected-slow-disk/tower_script operational read[doctor]` 252 ms, measured removed direct
+  tools) and the #348-era 72-row `8d5eed3` baseline (11,150 ms) are history only, retained in the
+  [#349 performance report](../operations/perf-349.md).
 - `perf.baselineRegressionTolerancePct` (natural, `0..1000`, default `200`): the **relative
   regression tolerance** against the committed baseline. For a positive tolerance a row is a
   baseline regression only on a **sustained** slowdown: its measured p99 **and** its measured
@@ -234,8 +237,8 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
 2. **The CI dual gate** describes when a shared runner fails the build: the coarse absolute
    ceiling (`perf.ciCoarseCeilingMs`) plus the relative comparison (with the 50 ms noise floor
    above) against the committed baseline (`perf.baselineRegressionTolerancePct`). The committed
-   baseline was measured on a shared Windows host at the harness's bounded `--reps 5 --warmup 1`
-   configuration, not in a quiet lab; the #347 harness is the measurement oracle. Precise SLO
+   baseline was measured on a shared Windows host with the harness defaults `--reps 15 --warmup 2`
+   on clean `c3ef7d5`, not in a quiet lab; the #347 harness is the measurement oracle. Precise SLO
    tracking belongs to the benchmark report and a noise-controlled or scheduled precision bench,
    never to a single noisy shared-runner p99. `perf:gate` checks only the coarse ceiling and the
    baseline regression rule and does **not** enforce the 300 ms Phase-1 target or the 1000 ms sync
@@ -250,7 +253,7 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
 
 `node scripts/perf-gate.mjs --report <report.json>` compares a full harness report with the committed
 baseline `scripts/perf-baseline.json` (schema `dsh-tower.bench-tools.baseline` v1, generated by
-`node scripts/bench-tools.mjs --reps 5 --warmup 1 --baseline scripts/perf-baseline.json`). It resolves
+`node scripts/bench-tools.mjs --reps 15 --warmup 2 --baseline scripts/perf-baseline.json`). It resolves
 this `perf` section from the schema defaults overlaid by the repository layer at
 `<git-common-dir>/dsh-tower/config.json` when that file exists (`resolveTowerConfig`), the same way
 Tower resolves repository tuning; with no repository file the schema defaults apply, and an

@@ -475,7 +475,7 @@ test('#191: a malformed deny row fails instead of being trusted', (t) => {
     ),
   )
 
-  // A "full" replacement that names no tower_ tool is a claim with no mechanism.
+  // A "full" replacement that names no live Tower tool or tower.* facade method is a claim with no mechanism.
   const replacementCopy = copyRepo(t)
   const replacementPage = path.join(replacementCopy, DENY_DOC_PAGE)
   const replacementRow = denyRow(replacementPage, 'tool-subagent')
@@ -487,7 +487,7 @@ test('#191: a malformed deny row fails instead of being trusted', (t) => {
   )
   assert.ok(
     denyTableProblems(replacementCopy).some((problem) =>
-      problem.includes('tool-subagent has coverage full, so its replacement must name at least one tower_ tool'),
+      problem.includes('tool-subagent has coverage full, so its replacement must name at least one live Tower tool or tower.* facade method'),
     ),
   )
 

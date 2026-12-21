@@ -225,7 +225,7 @@ reviewer 行，策略为 `required` 时会以带解释的 `preset-missing` 锁�
 - **返回契约与异步。** 读取返回结构化对象；动作返回 `{ ok, output, fields, detached? }`；业务/操作拒绝以 `ok:false` 返回而不抛出；参数、schema、ACL、未知方法与读取失败整段抛出。只有 `verify.run`、`test.run`、`mission.complete`、`mission.merge` 默认异步（持久 job 层），接受句柄为 `{ ok: true, detached: true, fields: { jobId } }`，`async:false` 为同步，通过 `job.list`/`job.get` 读取详情；接受前错误和异步路径业务拒绝不创建 job，接受后失败落在 job 与自动通知上。其余方法同步。`mission.accept`、`rule.set`、需要 #275 授权的 `repo.init` 与直接 `tower_mode` takeover 是显式同步人类门禁，缺失/拒绝审批返回 `approval-unavailable`/`approval-declined`。`inbox.list` 纯读取，`inbox.ack` 显式确认，未读仍阻塞完成。
 - **生成参考与升级。** 完整 53 个方法、访问类别、角色、所有权、默认异步/人类门禁标记与严格 camelCase 输入见 [docs/reference/tower-script.generated.md](docs/reference/tower-script.generated.md)；策展指南见 [docs/reference/tools.md](docs/reference/tools.md)，旧工具到新方法的完整映射见[安装、升级与迁移](docs/zh/guide/install-upgrade-migration.md)。调度器/forge/plan-review 仅预留扩展槽位，本版本不实现。
 <!-- tower-surface-sync:start readme-zh-role-phase -->
-**角色 × 阶段暴露（#164）。** 会话看到的工具是角色契约与宿主阶段的步时投影。Tower 模式关闭的塔会话只暴露 `tower_mode`（846 B）；模式开启但仓库尚无状态文件时加上 `tower_init`（1,564 B）；状态存在后暴露默认宿主准入的 2 个工具（1,564 B；随包挂载 2 个，减去 #163/#202 角色谓词保留给 worker/survey 与 reviewer 的 `tower_complete`/`tower_review`/`tower_verify`）。3 个工具 / 1,874 B 是全部可选行开启时的构建表面，不是任何会话的基线。由 `tower_spawn` 派生的角色 preset 不受阶段梯子影响，继续使用各自的显式 allow-list（worker 1 个塔工具，reviewer 1 个，survey/survey-sandbox 各 1 个）。允许集合每个模型步解析一次并冻结，所以被隐藏的工具与不存在的工具完全一样（`UNKNOWN_TOOL`）；门禁只做减法且失败时放开。逐 profile 的字节基线与门禁规则见[表面预算](docs/reference/surface-budget.md)，设计记录见 [ADR 0009](docs/adr/0009-role-phase-exposure.md)。
+**角色 × 阶段暴露（#164）。** 会话看到的工具是角色契约与宿主阶段的步时投影。Tower 模式关闭的塔会话只暴露 `tower_mode`（846 B）；模式开启但仓库尚无状态文件时加上 `tower_script`（1,564 B）；状态存在后暴露默认宿主准入的 2 个工具（1,564 B；即 `tower_mode` + `tower_script`，3.0 不再按角色专属旧工具做减法）。3 个工具 / 1,874 B 是全部可选行开启时的构建表面（默认关闭的 `tower-hmr` 行开启时多出直接工具 `tower_reload`），不是任何会话的基线。派生的角色 preset 不受阶段梯子影响，继续使用各自的显式 allow-list（worker 1 个塔工具，reviewer 1 个，survey/survey-sandbox 各 1 个）。允许集合每个模型步解析一次并冻结，所以被隐藏的工具与不存在的工具完全一样（`UNKNOWN_TOOL`）；门禁只做减法且失败时放开。逐 profile 的字节基线与门禁规则见[表面预算](docs/reference/surface-budget.md)，设计记录见 [ADR 0009](docs/adr/0009-role-phase-exposure.md)。
 <!-- tower-surface-sync:end readme-zh-role-phase -->
 
 ## 安全与约束
@@ -311,7 +311,7 @@ live suite 需要下载浏览器并真实启动 host，因此移出 push/PR，�
 
 `tests/platform.test.mjs` 用注入的 `platform`/`rename`/`unlink` 在任意 OS 上同时断言 win32 与 POSIX 两条分支；唯一需要真实 Windows 的“rename 覆盖被打开的目标文件”用例在 Linux 上以 `# SKIP` 计入 TAP（`tests 11`、`skipped 1`），而不是静默消失。macOS 不单设 runner：它与 Linux 走同一条 POSIX 分支，这是 #86 的非目标。
 
-`mount` 断言一次性 profile 的**已加载表面**，而不是 `cordis.patch.yml` 的文本：随包 profile 加载 18 个 `tower_*` 工具（22 个 `tools/*.js` 工具模块 + `tower_mode`，减去五个默认关闭子系统行的 `tower_batch`/`tower_import`/`tower_resource`/`tower_test`/`tower_reload`；所有可选能力行全开时为 23 个）、3 个内置 skill、`tower-worker` / `tower-reviewer` 两个 preset、`/tower` 命令、一个顶层 `tower` host group 以及可选的顶层能力行（`tower-hmr` 随包关闭）。它不调用模型、不打开浏览器。在维护者的 Windows 机器上实测：host 冷装（含安装）约 100 秒，host 已缓存约 85 秒；CI 中该步骤上限为 3 分钟（`timeout-minutes: 3`），`mount` job 上限 5 分钟。红叉会打印解析后的 profile 路径、host build、已加载计数与每一条未满足的声明。
+`mount` 断言一次性 profile 的**已加载表面**，而不是 `cordis.patch.yml` 的文本：随包默认 profile 恰好加载 2 个直接 tower 工具——唯一编排入口 `tower_script` 与直接工具 `tower_mode`；可选的直接 `tower_reload` 属于随包关闭的 `tower-hmr` 行，所有可选行开启时构建表面为 3 个工具。旧的 `tools/*.js` 模块是 facade 内部处理器，不再作为工具加载。smoke 同时断言 3 个内置 skill、四个内置 preset（`tower-worker`、`tower-reviewer`、`tower-survey`、`tower-survey-sandbox`）及其不同标签、`/tower` 命令、一个顶层 `tower` host group 以及可选的顶层能力行（`tower-hmr` 随包关闭）。它不调用模型、不打开浏览器。在维护者的 Windows 机器上实测：host 冷装（含安装）约 100 秒，host 已缓存约 85 秒；CI 中该步骤上限为 3 分钟（`timeout-minutes: 3`），`mount` job 上限 5 分钟。红叉会打印解析后的 profile 路径、host build、已加载计数与每一条未满足的声明。
 
 host build 固定在 `scripts/mount-smoke/host.json`；`scripts/support.json` 记录公开支持基线，`npm run support:check` 保证 package engines、host pin、live 矩阵与 `COMPATIBILITY.md` 最新行一致，单元测试再保证该行与 pin 相等，发布时不再各写一遍。`npm run smoke:fixtures` 用两种种子失败（改名一个工具 id、删除 skills 段）证明 smoke 会以正确原因变红；CI 中它作为非必需的 `mount-fixtures` job 运行，control 与两个种子通过 `--host-dir` 共用一次缓存的 host 安装（本机热跑约 2 分钟）。
 
@@ -329,7 +329,7 @@ host build 固定在 `scripts/mount-smoke/host.json`；`scripts/support.json` �
 - **安装/更新后插件不出现。** Host 插件在 DSH 启动时加载，请重启 DSH；并确认安装目标指向本仓库根目录（含 `package.json` 与 `cordis.patch.yml` 的那一层），而不是子目录。
 - **`tower_mode` 写操作不可用。** 配置中被设为 `allowAgentControl:false`；改回 `true` 并重启（读取模式不受影响）。
 - **合并被阻止。** 运行 `tower.mission.preflight({ missionId })`（在 `tower_script` 内）查看 blocker code；`stale-base` 表示先执行 `tower.mission.rebase`。
-- **基线前进后分支过期。** `tower_rebase` 在 worktree 内完成 rebase；干净且无冲突的 rebase 可免去上一轮审查的重审。
+- **基线前进后分支过期。** 在 `tower_script` 内调用 `tower.mission.rebase` 在 worktree 内完成 rebase；干净且无冲突的 rebase 可免去上一轮审查的重审。
 - **合并提交已经存在，但 `tower.mission.merge` 报了失败。** 重新执行 `tower.mission.merge` 即可：它会检测已落地的合并提交（或分支已包含在 base 中）并记录为 reconciled，不会重复合并。
 - **仓库的 `pre-merge-commit` 钩子很慢。** 合并超时默认 15 分钟，可按次通过 `tower.mission.merge({ missionId, timeoutMs: 900000, async:false })` 调大；钩子输出缓冲上限 64 MB。钩子失败返回 `merge-hook-failed`（超时带 `timeout: true`），并保持仓库干净以便重试。
 

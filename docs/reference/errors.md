@@ -13,7 +13,7 @@ already contains its action is not suffixed twice. The table below is generated 
 `domain/errors.js`, the same catalog the runtime uses.
 
 ```
-[tower:mission-not-found] unknown mission "M9" — next: list missions with tower_inspect (view: status)
+[tower:mission-not-found] unknown mission "M9" — next: list missions with tower.mission.list({}) inside tower_script
 ```
 
 Callers can match the prefix instead of the prose. Codes are reserved for the conditions below; a
@@ -23,13 +23,13 @@ plain `Error` without a structured code is reported as `tool-internal`.
 | Code | Meaning | Retryable | Next action | Typical trigger |
 |---|---|---|---|---|
 | `invalid-argument` | A tool argument is missing, malformed, or not allowed. | no | — | `missionId`/`id` omitted; unknown status; empty report; bad scope glob; `timeoutMs < 1000`; `status: "all"` on an update; an undeclared top-level input key, including the removed `repoRoot` (#230/#277). |
-| `repo-invalid` | The session working directory is not the canonical Tower repository root, or a spawned child does not resolve to its parent repository common dir. | no | start the session whose cwd is the Tower repository root (or run tower_init in that exact cwd); a spawned child must stay inside the parent repository common dir | a repo-scoped tool called from a subdirectory, linked worktree, non-Git directory, broken repository, foreign repository/state, mismatched workspace lock, or child checkout outside the parent common dir |
-| `not-initialized` | Tower is not initialized for this repository; run tower_init. | no | run tower_init for this repository | a read tool before `tower_init` |
-| `mission-not-found` | No mission with that id exists. | no | list missions with tower_inspect (view: status) | a stale or mistyped `M9` |
-| `finding-not-found` | No finding with that id exists. | no | list findings with tower_finding | `tower_finding({op:"list", id:"F99"})` |
+| `repo-invalid` | The session working directory is not the canonical Tower repository root, or a spawned child does not resolve to its parent repository common dir. | no | start the session whose cwd is the Tower repository root (or run tower.repo.init({}) inside tower_script in that exact cwd); a spawned child must stay inside the parent repository common dir | a repo-scoped tool called from a subdirectory, linked worktree, non-Git directory, broken repository, foreign repository/state, mismatched workspace lock, or child checkout outside the parent common dir |
+| `not-initialized` | Tower is not initialized for this repository; run tower.repo.init({}) inside tower_script. | no | run tower.repo.init({}) inside tower_script for this repository | a read tool before `tower.repo.init({})` |
+| `mission-not-found` | No mission with that id exists. | no | list missions with tower.mission.list({}) inside tower_script | a stale or mistyped `M9` |
+| `finding-not-found` | No finding with that id exists. | no | list findings with tower.finding.list({}) inside tower_script | `tower.finding.list({ id: "F99" })` |
 | `invalid-transition` | The requested state transition is not allowed. | no | — | a blocked→merged attempt; a finding transition not in the graph; a reviewer mutating findings; completing a mission with open tasks, blockers, no commits, or unread inbox messages. |
-| `stale-base` | The repository state changed while the operation was being prepared; retry. | yes | retry the tool; if it keeps failing, run tower_inspect with view: preflight and view: status | two-phase mutation revalidation |
-| `base-mismatch` | The checked-out branch differs from the recorded state.base, so planning and spawning would split the repository. | no | check out the recorded base branch; if this checkout is the intended base, run tower_init({base:"<branch>", reanchor:true}) when no mission is in flight | `tower_plan` or `tower_spawn` while HEAD is on another branch (or detached) instead of `state.base` |
+| `stale-base` | The repository state changed while the operation was being prepared; retry. | yes | retry the tool; if it keeps failing, run tower.mission.preflight({ missionId }) and tower.repo.status({}) inside tower_script | two-phase mutation revalidation |
+| `base-mismatch` | The checked-out branch differs from the recorded state.base, so planning and spawning would split the repository. | no | check out the recorded base branch; if this checkout is the intended base, run tower.repo.init({ base: "<branch>", reanchor: true }) inside tower_script when no mission is in flight | `tower.mission.plan` or `tower.agent.spawn` while HEAD is on another branch (or detached) instead of `state.base` |
 | `state-locked` | Another Tower writer holds the state lock. | yes | wait for the other Tower writer to finish, then retry | concurrent mutation after the lock timeout |
 | `state-corrupt` | The Tower state file is unreadable or invalid. | no | restore state.json from a backup, or re-initialize after filing the corruption | hand-edited `state.json`; invalid JSON; no usable `schemaVersion` |
 | `state-version-unsupported` | The Tower state file uses a schema version this build cannot read or downgrade. | no | upgrade dsh-tower to a release that supports this state schemaVersion | opening a repository written by a newer plugin; an unknown older version; this build refuses to downgrade |
@@ -38,7 +38,7 @@ plain `Error` without a structured code is reported as `tool-internal`.
 | `config-unknown-key` | Tower configuration has an unknown top-level key. | no | remove the unknown key from the repository config file, then retry | a typo such as `allowAgentToggle` |
 | `git-failed` | A git command failed. | no | — | a rejected merge command, invalid ref |
 | `git-timeout` | A git command timed out or exceeded its output buffer. | yes | retry; if it persists, raise git.timeoutMs or merge.timeoutMs | slow pre-merge hook, huge diff |
-| `worktree-dirty` | The mission worktree has uncommitted changes and cannot complete. | no | commit or remove the worktree changes, then retry tower_complete | staged, modified, or untracked files left behind before `tower_complete` |
+| `worktree-dirty` | The mission worktree has uncommitted changes and cannot complete. | no | commit or remove the worktree changes, then retry tower.mission.complete inside tower_script | staged, modified, or untracked files left behind before `tower.mission.complete` |
 | `spawn-unavailable` | The subagents service is unavailable. | no | enable the DSH subagents service, then retry | a Host without `subagents` |
 | `provider-missing` | No subagent provider is registered. | no | register a subagent provider in the DSH profile, then retry | an empty provider list |
 | `provider-cooldown` | The provider is throttled; spawn is in a short cooldown. | yes | wait for the cooldown to expire, then retry | repeated retryable provider failures; wait for `blockedUntil` |
@@ -53,31 +53,31 @@ plain `Error` without a structured code is reported as `tool-internal`.
 | `mode-persist-failed` | A Tower mode change could not be saved to the mode store; for `/tower off` the change is rolled back so the session keeps the mode the disk records. | yes | fix the mode store path/permissions or remove the stale mode-store lock, then retry the mode change | `/tower on\|off`, `tower_mode` writes, or workspace-lock persistence cannot write the mode store (corrupt bytes, unwritable path, or a held mode-store lock) |
 | `owner-live` | The current Tower owner is still active, so ownership cannot be transferred. | yes | run /tower off in the owning session, wait for its workspace lock to go stale, then retry the takeover | takeover while the previous owner still has Tower mode on and a live workspace lock |
 | `owner-busy` | Another live Tower participant or a foreign workspace lock blocks ownership transfer. | yes | stop live workers, release the foreign workspace lock, then retry the takeover | takeover while live roster agents exist or another session holds the workspace lock |
-| `approval-unavailable` | The human approval channel is unavailable for an ownership transfer, an artifact acceptance or a git-init authorization. | no | use the human /tower takeover <reason> command (or accept in a session with the user-questions service available, or start the session in an existing Git repository); an artifact acceptance or git init is never auto-approved | `tower_mode({active:"takeover"})`, `tower_mission({accept:true})` or `tower_init` on a non-Git cwd with `init.autoGitInit:true` in a profile without the userQuestions service |
-| `approval-declined` | The human declined, cancelled or did not answer the git-init authorization for the session cwd; nothing was created (no .git, no Tower state, no marker). | yes | retry tower_init in a later turn if the human changes their mind, or start the session in an existing Git repository root | `tower_init` on a non-Git cwd with `init.autoGitInit:true` when the human selects Cancel/closes the dialog/gives no answer; a repeated call in the same turn fails fast without asking again |
-| `acceptance-human-only` | An artifact mission merges on a human acceptance of the committed tip; an agent cannot accept. | no | only the tower may ask the human through the approval channel; the recorded acceptance always says by:"human" | a worker calls tower_mission accept for an artifact mission |
+| `approval-unavailable` | The human approval channel is unavailable for an ownership transfer, an artifact acceptance or a git-init authorization. | no | use the human /tower takeover <reason> command (or accept in a session with the user-questions service available, or start the session in an existing Git repository); an artifact acceptance or git init is never auto-approved | `tower_mode({ active: "takeover" })`, `tower.mission.accept({ missionId })` or `tower.repo.init({})` on a non-Git cwd with `init.autoGitInit:true` in a profile without the userQuestions service |
+| `approval-declined` | The human declined, cancelled or did not answer the git-init authorization for the session cwd; nothing was created (no .git, no Tower state, no marker). | yes | retry tower.repo.init({}) in a later turn if the human changes their mind, or start the session in an existing Git repository root | `tower.repo.init({})` inside tower_script on a non-Git cwd with `init.autoGitInit:true` when the human selects Cancel/closes the dialog/gives no answer; a repeated call in the same turn fails fast without asking again |
+| `acceptance-human-only` | An artifact mission merges on a human acceptance of the committed tip; an agent cannot accept. | no | only the tower may ask the human through the approval channel; the recorded acceptance always says by:"human" | a worker calls tower.mission.accept for an artifact mission |
 | `worker-limit` | The repository reached spawn.maxLiveWorkers live workers. | no | wait for a live worker to finish or raise spawn.maxLiveWorkers | spawning a fifth worker with the default limit |
-| `rate-limited` | The tower_send per-minute rate limit was reached. | yes | wait for the next per-minute window or raise send.maxPerMinute | `send.maxPerMinute` exceeded |
-| `agent-not-resumable` | A wake:true target cannot be resumed, so its persisted message cannot start a turn. | no | choose a running agent or a resumable direct child (tower_inspect view:"roster"); the message stays in the target's inbox until that agent runs again | `tower_send({wake:true})` to a stopped agent with no continuation state |
-| `takeover-refused` | The mission already has a live worker that was not stopped first. | no | run tower_interrupt for the live worker, then retry the takeover | `tower_spawn({op:"takeover"})` before `tower_interrupt` |
+| `rate-limited` | The tower.agent.send per-minute rate limit was reached. | yes | wait for the next per-minute window or raise send.maxPerMinute | `send.maxPerMinute` exceeded |
+| `agent-not-resumable` | A wake:true target cannot be resumed, so its persisted message cannot start a turn. | no | choose a running agent or a resumable direct child (tower.agent.roster({}) inside tower_script); the message stays in the target's inbox until that agent runs again | `tower.agent.send({ wake: true })` to a stopped agent with no continuation state |
+| `takeover-refused` | The mission already has a live worker that was not stopped first. | no | run tower.agent.interrupt({ ... }) inside tower_script for the live worker, then retry tower.agent.takeover({ ... }) | `tower.agent.takeover({ ... })` before `tower.agent.interrupt({ ... })` |
 | `reload-unavailable` | The DSH HMR service is not available in this profile. | no | restart DSH instead of reloading | `tower_reload` / `/tower reload` on a profile without HMR |
 | `reload-failed` | The HMR reload failed; check the DSH log and restart if needed. | no | check the DSH log and restart DSH | `reconcileProfile` threw |
-| `tests-failed` | Declared test discovery failed or did not meet its admission requirements. | no | fix the failing tests, then retry tower_complete | nonzero command, malformed output, minCount/required shortfall |
+| `tests-failed` | Declared test discovery failed or did not meet its admission requirements. | no | fix the failing tests, then retry tower.mission.complete inside tower_script | nonzero command, malformed output, minCount/required shortfall |
 | `tests-timeout` | Test discovery exceeded its time or output budget. | no | raise tests.timeoutMs or tests.maxBytes (or speed up the suite), then retry | `tests.timeoutMs`, or stdout over `tests.maxBytes` |
-| `lease-busy` | Another holder owns the requested advisory lease. | no | release the lease or wait for it to expire, then retry | `tower_resource acquire` while `heavy-ci` is held |
+| `lease-busy` | Another holder owns the requested advisory lease. | no | release the lease or wait for it to expire, then retry | `tower.lease.acquire` inside tower_script while `heavy-ci` is held |
 | `lease-token` | The lease release token does not match the current holder. | no | use the token returned when the lease was acquired | releasing with another session's token |
 | `batch-invalid` | The batch request or its close evidence is invalid. | no | fix the batch request or the receipt hashes, then retry | unknown member, duplicate id, unsafe receipt path, missing receipt hash |
 | `legacy-invalid` | The legacy snapshot or mapping is invalid. | no | check the legacy snapshot path, schema and mapping, then retry | unknown schema, source inside the Tower state dir, mapping rewrite |
 | `state-io-failed` | A Tower state, activity, lock, commit-mutex or mode document could not be read or written because the host filesystem refused the operation; the previous document is left in place. | no | free space on the volume named in the message (or close the open file handles), confirm the directory is writable, remove any lock record named in the message, then retry the same tool call | ENOSPC/EMFILE/ENFILE/EIO while writing state.json, the activity log, a lock record, the state commit mutex, the merge record or the mode store |
 | `cancelled` | The call was cancelled by the Host before it finished; it stopped at the named phase and details reports the phase, the tool and anything it had already written. | yes | retry the same call from a live turn; if details.rollback or details.agent is present, inspect what the cancelled call left behind first | the Host aborted the call signal while the tool waited in a blocking phase (catalog read, spawn queue, state or git lock, discovery, verify, wait) or while a git child ran (the merge or its pre-merge hook) |
-| `job-active` | Another durable background job already holds the single-flight slot for this repository or mission, so this call was refused instead of queued. | yes | wait for the active job to settle and read its durable inbox notice with tower_inbox, or repeat the same async call to deduplicate onto the running job, then retry | tower_merge({async:true}) while a different merge job is running for this repository; a synchronous tower_merge while any merge job is active; a conflicting verify/test/complete job for the same mission |
+| `job-active` | Another durable background job already holds the single-flight slot for this repository or mission, so this call was refused instead of queued. | yes | wait for the active job to settle and read its durable inbox notice with tower.inbox.list({}) inside tower_script, or repeat the same async call to deduplicate onto the running job, then retry | tower.mission.merge({ missionId, async: true }) while a different merge job is running for this repository; a synchronous tower.mission.merge while any merge job is active; a conflicting verify/test/complete job for the same mission |
 | `tool-internal` | An unexpected failure; read the message and the activity log. | no | — | a bug; read the message and the activity log |
 <!-- generated:error-table:end -->
 
 A git-mutex timeout is a `state-locked` error that names the holder. Its `details` is
 `{ holderPid, holderPhase, heldMs, waitedMs }`, and the message renders the same facts as
 `held by pid 1234 (merge) for 92 s; waited 60 s`. `holderPhase` is the operation that holds the lock
-(`merge`, `rebase`, `init`, `teardown`, `provision`); `tower_inspect` with `view: "status"` and `tower_inspect` with `view: "doctor"` expose the same
+(`merge`, `rebase`, `init`, `teardown`, `provision`); `tower.repo.status({})` and `tower.repo.doctor({})` inside `tower_script` expose the same
 holder as `gitLock: { held, pid, phase, heldMs }` while it is held.
 
 A `state-io-failed` error carries `details: { code, path, phase }`: the raw errno, the exact file
@@ -106,7 +106,7 @@ successful state write adds `details.released: false` and warns that the next wr
 ## Why thrown?
 
 Returned `{ok:false}` shapes are reserved for expected policy outcomes that the tower decides on
-(`tower_merge`/`tower_rebase` gate blockers and `tower_inspect` with `view: "preflight"`). Anything that prevents the tool
+(`tower.mission.merge` / `tower.mission.rebase` gate blockers and `tower.mission.preflight` inside `tower_script`). Anything that prevents the tool
 from producing a decision is thrown so the model does not mistake it for a normal negative result.
 
 ## Death causes are not error codes
@@ -116,7 +116,7 @@ The cause is stored on the attempt ledger (`state.attempts`) and on the roster r
 `failureReason`, and the closed vocabulary is: `report`, `crash`, `quota`, `timeout`, `cancelled`,
 `interrupted`, `provider`, `unknown` (`DEATH_CAUSES` in `domain/vocabulary.js`).
 
-Only `tower_interrupt` writes `interrupted`; a refusal before activation returns writes `cancelled`,
+Only `tower.agent.interrupt` inside `tower_script` writes `interrupted`; a refusal before activation returns writes `cancelled`,
 while a refusal after activation leaves the child started and the attempt open as `unknown`; a reaped stalled
 reservation writes `timeout`; a provider or quota failure writes `provider`/`quota`; a disappearance the
 catalog confirms — a retired, missing, stale or absent row — writes `crash`, because the row vanished

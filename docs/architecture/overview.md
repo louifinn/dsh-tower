@@ -10,7 +10,7 @@ that mounts the Host plugin and the mandatory worker preset), then
 off removes exactly that capability; the host, the diagnostics and the recovery
 escape keep working.
 
-Surface counts (live, checked by `npm run docs:check`): 3 tools, 50 tool error codes, 26 process-local events, 69 config keys, 40 stable blocker/failure codes, 13 visible components. The default profile mounts 2 (`tower_script`, `tower_mode`); the optional `tower-hmr` row adds direct `tower_reload`. A host session does not advertise all mounted tools at once: since #164 the role × phase gate (ADR 0009) projects them onto the session phase — mode off exposes only `tower_mode`, mode on without state adds `tower_script`, and state existence exposes the same default set — while spawned role presets keep their explicit allow-lists (all allow `tower_script`). The 3-tool figure is the all-on build surface, not a session baseline (ADR 0025 removed `tower_wait`; ADR 0026 replaced the former large tool list with the script facade).
+Surface counts (live, checked by `npm run docs:check`): 3 tools, 50 tool error codes, 26 process-local events, 69 config keys, 40 stable blocker/failure codes, 13 visible components. The default profile mounts 2 (`tower_script`, `tower_mode`); the optional `tower-hmr` row adds direct `tower_reload`. A host session does not advertise all mounted tools at once: since #164 the role × phase gate (ADR 0009) projects them onto the session phase — mode off exposes only `tower_mode`, mode on without state adds `tower_script`, and state existence exposes the same default set — while spawned role presets keep their explicit allow-lists (all allow `tower_script`). The 3-tool figure is the all-on build surface, not a session baseline (ADR 0025 removed the old polling wait tool; ADR 0026 replaced the former large tool list with the script facade).
 
 [Principle 11](../../PRINCIPLES.md) and
 [ADR 0005](../adr/0005-component-surface.md) say a component may exist only for
@@ -185,17 +185,17 @@ Host plugin (index.js — Cordis apply/effect glue)
  tools layer:
        tools/index.js           thin public wiring (re-exports only)
        tools/*.js               one module per tool, handler + imported input schema
-       tools/views/*.js         internal implementations behind tower_inspect/tower_init/
-                                 tower_finding/tower_import (they register nothing)
+       tools/views/*.js         internal implementations behind tower_script operational read/tower.repo.init/
+                                 tower.finding.*/tower.import.* (they register nothing)
  Subagents
- ├─ tower-worker   (dsh-tower/worker)   read/write/edit/pwsh + mission tools + tower_complete + findings
- └─ tower-reviewer (dsh-tower/reviewer) read/glob/grep + tower_inspect view diff + tower_verify/tower_review/finding
+ ├─ tower-worker   (dsh-tower/worker)   read/write/edit/pwsh + mission tools + tower.mission.complete + findings
+ └─ tower-reviewer (dsh-tower/reviewer) read/glob/grep + tower_script operational read view diff + tower.verify.run/tower.review.submit/finding
                                         (read-only; the fixed verification whitelist runs in the mission worktree)
 
- Role contract (#163 Phase 5, #202): the tower profile does not mount tower_complete,
- tower_review or tower_verify; those tools are registered with a role predicate and belong to
+ Role contract (#163 Phase 5, #202): the tower profile does not mount tower.mission.complete,
+ tower.review.submit or tower.verify.run; those tools are registered with a role predicate and belong to
  the worker/survey and reviewer presets. The tower prompt and the role-denial hint point at
- tower_spawn({ role: "worker" }) / tower_spawn({ role: "reviewer" }).
+ tower.agent.spawn({ role: "worker" }) / tower.agent.spawn({ role: "reviewer" }).
 ```
 
 
@@ -236,7 +236,7 @@ the store share (the git-mutex budget, #93) is pure and lives in `domain/lockBud
 
 `store.rename` and `store.renameWithRetry` are both declared because they are not interchangeable: the
 retrying helper has temp-file semantics and removes its source when the rename finally fails, which is
-right for a disposable temp file but would destroy the lock bytes `tower_recover` must keep auditable.
+right for a disposable temp file but would destroy the lock bytes `tower.lock.status / tower.lock.clearStale / tower.lock.clearWorkspace` must keep auditable.
 The audit rename therefore uses the plain `rename`. `worktreeChanges` and `diffChanges` are optional
 VcsPort capabilities, declared in `VCS_OPTIONAL_METHODS` rather than required: a scripted or in-memory
 vcs need not observe a checkout, and the gate feature-detects them before falling back to name-only Git
@@ -261,7 +261,7 @@ against the same port contracts in `tests/memory-adapters.contract.test.mjs`.
 ## Mission state machine
 
 ```
-planned ──spawn worker──▶ active ──tower_complete──▶ completed ──tower_merge──▶ merged
+planned ──spawn worker──▶ active ──tower.mission.complete──▶ completed ──tower.mission.merge──▶ merged
    │                        │  ▲                         │
    │                        │  └──── review round not clean ────┐
    └── abandon ──▶ abandoned│                                   │
@@ -270,11 +270,11 @@ planned ──spawn worker──▶ active ──tower_complete──▶ complet
 ```
 
 `merged` and `abandoned` are terminal. `blocked` is derived: it holds exactly while the mission has an open
-blocker, `clear_blockers` resumes it to `active`, and `tower_mission` refuses to set `status: "blocked"` directly.
+blocker, `clear_blockers` resumes it to `active`, and `tower.mission.update` refuses to set `status: "blocked"` directly.
 `paused` is a deliberate stop (`pause_cause`); a blocker supersedes a pause. `merged` is only set by
-`tower_merge`/reconciliation.
+`tower.mission.merge`/reconciliation.
 
-## Gate pipeline (`tower_inspect` with `view: "preflight"`)
+## Gate pipeline (`tower.mission.preflight({ missionId })` inside `tower_script`)
 
 1. Mission status must be `completed`; tasks and blockers are checked.
 2. The worktree exists; the base tip is an ancestor of the branch tip; changed files are computed
@@ -292,7 +292,7 @@ blocker, `clear_blockers` resumes it to `active`, and `tower_mission` refuses to
 
 ## Merge
 
-`tower_merge` runs `git merge --no-ff` with a configurable timeout (default 15 min) and 64 MB buffer.
+`tower.mission.merge` runs `git merge --no-ff` with a configurable timeout (default 15 min) and 64 MB buffer.
 After the command, regardless of exit status, it inspects `HEAD`:
 
 - merge commit with parents `[baseTip, branchTip]` → record merged (including `recoveredFromFailure`);
@@ -318,7 +318,7 @@ After the command, regardless of exit status, it inspects `HEAD`:
 `state.json` and `modes.json` both use an atomic write (temp + rename), token-checked lock release,
 dead-PID reclamation (a stale heartbeat is diagnostic only: a live PID, silent or not, is never
 reclaimed automatically; only a record whose PID is provably dead — ESRCH — is reclaimed by the next
-mutation), and bounded lock waits. Recovering a live-but-silent holder is explicit: `tower_recover
+mutation), and bounded lock waits. Recovering a live-but-silent holder is explicit: `tower.lock.status / tower.lock.clearStale / tower.lock.clearWorkspace
 clear-stale-lock` with `confirm:"CLEAR_STALE_LOCK"` and `force:true` renames the record to a
 `.recovered-<ts>` backup instead of deleting it. `state.json` is the mission persistence contract;
 `modes.json` is the per-agent mode contract; neither is written without its own lock.

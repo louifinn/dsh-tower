@@ -16,13 +16,13 @@
 |---|---|---|
 | `invalid-argument` | 工具参数缺失、格式错误或不被允许。 | 缺少 `missionId`/`id`；未知状态；空 report；非法 scope glob；`timeoutMs < 1000`；更新时传入 `status: "all"`；未声明的顶层输入键，包括已移除的 `repoRoot`（#230/#277）。 |
 | `repo-invalid` | 会话工作目录不是规范的 Tower 仓库根目录，或生成的子 agent 未解析到父仓库的同一 common dir。 | 从子目录、linked worktree、非 Git 目录、损坏的仓库、外来仓库/状态、不匹配的 workspace 锁，或位于父 common dir 之外的子 checkout 调用仓库级工具 |
-| `not-initialized` | 该仓库尚未初始化 Tower。 | 在 `tower_init` 之前调用读取类工具 |
+| `not-initialized` | 该仓库尚未初始化 Tower。 | 在 `tower_script` 内调用 `tower.repo.init({})` 之前调用读取类工具 |
 | `mission-not-found` | 不存在该 id 的 mission。 | 过期或拼错的 `M9` |
-| `finding-not-found` | 不存在该 id 的 finding。 | `tower_finding({op:"list", id:"F99"})` |
+| `finding-not-found` | 不存在该 id 的 finding。 | `tower.finding.list({ id: "F99" })` |
 | `invalid-transition` | 请求的状态转换不被允许。 | 尝试 blocked→merged；finding 状态图之外的流转；reviewer 修改 finding；在还有未完成任务、blocker、无提交或未读消息时完成 mission。 |
 | `stale-base` | 操作准备期间仓库状态已变化，需要重试。 | two-phase mutation 重校验 |
-| `base-mismatch` | 检出分支与记录的 `state.base` 不一致，规划或 spawn 会把仓库拆散。 | 在 `tower_plan` / `tower_spawn` 时 HEAD 位于其他分支（或 detached），而不是 `state.base` |
-| `worktree-dirty` | mission worktree 有未提交改动，不能完成。 | `tower_complete` 前遗留 staged/modified/untracked 文件 |
+| `base-mismatch` | 检出分支与记录的 `state.base` 不一致，规划或 spawn 会把仓库拆散。 | 在 `tower.mission.plan` / `tower.agent.spawn` 时 HEAD 位于其他分支（或 detached），而不是 `state.base` |
+| `worktree-dirty` | mission worktree 有未提交改动，不能完成。 | `tower.mission.complete` 前遗留 staged/modified/untracked 文件 |
 | `state-locked` | 另一个 Tower 写入者持有 state 锁。 | 锁超时后的并发写 |
 | `state-corrupt` | Tower state 文件不可读或无效。 | 手工编辑过的 `state.json`；非法 JSON；没有可用的 `schemaVersion` |
 | `state-version-unsupported` | state 文件的 schema 版本高于本构建支持的版本，或无法迁移。 | 打开由更新插件写入的仓库；未知的旧版本；本构建拒绝降级 |
@@ -45,30 +45,30 @@
 | `mode-persist-failed` | Tower 模式变更无法写入模式存储；执行 `/tower off` 时会回滚，使会话保持磁盘记录的模式。 | `/tower on/off`、`tower_mode` 或 workspace 锁持久化无法写入模式存储（损坏的字节、不可写路径，或模式存储锁被占用） |
 | `owner-live` | 当前 Tower 属主仍在活动，无法转移所有权。 | 旧属主 Tower 模式仍开启且持有活动 workspace 锁时执行 takeover |
 | `owner-busy` | 仍有活动的 roster Agent 或外部 workspace 锁，阻止所有权转移。 | 有运行中的 worker，或另一个会话持有 workspace 锁时执行 takeover |
-| `approval-unavailable` | 所有权转移、交付物接受或 git-init 授权所需的人类批准通道不可用。 | 没有 userQuestions 服务的 profile 中调用 `tower_mode({active:"takeover"})`、`tower_mission({accept:true})`，或在非 Git cwd 且 `init.autoGitInit:true` 时调用 `tower_init` |
-| `approval-declined` | 人类拒绝、取消或未回答会话 cwd 的 git-init 授权；未创建任何内容（没有 `.git`、Tower 状态或待决 marker）。 | 非 Git cwd 且 `init.autoGitInit:true` 时调用 `tower_init`，人类选择取消、关闭对话框或不作答；同一回合的重复调用直接失败且不再询问（下一回合可重新询问） |
-| `acceptance-human-only` | artifact mission 只有在人类接受整个已提交 tip 后才能合并；agent 不能代为接受。 | worker 对 artifact mission 调用 tower_mission accept |
+| `approval-unavailable` | 所有权转移、交付物接受或 git-init 授权所需的人类批准通道不可用。 | 没有 userQuestions 服务的 profile 中调用 `tower_mode({active:"takeover"})`、`tower.mission.accept({ missionId })`，或在非 Git cwd 且 `init.autoGitInit:true` 时在 `tower_script` 内调用 `tower.repo.init({})` |
+| `approval-declined` | 人类拒绝、取消或未回答会话 cwd 的 git-init 授权；未创建任何内容（没有 `.git`、Tower 状态或待决 marker）。 | 非 Git cwd 且 `init.autoGitInit:true` 时调用 在 `tower_script` 内调用 `tower.repo.init({})`，人类选择取消、关闭对话框或不作答；同一回合的重复调用直接失败且不再询问（下一回合可重新询问） |
+| `acceptance-human-only` | artifact mission 只有在人类接受整个已提交 tip 后才能合并；agent 不能代为接受。 | worker 对 artifact mission 调用 tower.mission.accept |
 | `worker-limit` | 仓库达到 `spawn.maxLiveWorkers` 个活跃 worker。 | 默认上限下 spawn 第五个 worker |
-| `rate-limited` | 达到 `tower_send` 的每分钟速率限制。 | 超出 `send.maxPerMinute`；稍后重试 |
-| `agent-not-resumable` | `wake:true` 的目标无法恢复，已持久化的消息因此无法启动一回合。 | 向处于 stopped 状态且没有续接状态的 agent 调用 `tower_send({wake:true})` |
-| `takeover-refused` | mission 仍有运行中的 worker。 | 在 `tower_interrupt` 之前调用 `tower_spawn({op:"takeover"})` |
+| `rate-limited` | 达到 `tower.agent.send` 的每分钟速率限制。 | 超出 `send.maxPerMinute`；稍后重试 |
+| `agent-not-resumable` | `wake:true` 的目标无法恢复，已持久化的消息因此无法启动一回合。 | 向处于 stopped 状态且没有续接状态的 agent 调用 `tower.agent.send({ wake: true })` |
+| `takeover-refused` | mission 仍有运行中的 worker。 | 在 `tower.agent.interrupt` 之前调用 `tower.agent.takeover({ ... })` |
 | `reload-unavailable` | 当前 profile 中没有可用的 DSH HMR 服务。 | 在没有 HMR 的 profile 上调用 `tower_reload` / `/tower reload` |
 | `reload-failed` | HMR reload 失败。 | `reconcileProfile` 抛错；检查 DSH 日志并重启 |
 | `tests-failed` | 声明的测试发现失败，或不满足准入要求。 | 命令非零退出、输出格式错误、minCount/required 不足 |
 | `tests-timeout` | 测试发现超出时间或输出预算。 | `tests.timeoutMs`，或 stdout 超过 `tests.maxBytes` |
-| `lease-busy` | 另一个持有者拥有请求的咨询式租约。 | `heavy-ci` 被持有时调用 `tower_resource acquire` |
+| `lease-busy` | 另一个持有者拥有请求的咨询式租约。 | `heavy-ci` 被持有时在 `tower_script` 内调用 `tower.lease.acquire` |
 | `lease-token` | 租约释放 token 与持有者不匹配。 | 用另一个会话的 token 释放 |
 | `batch-invalid` | batch 请求或其 close 证据无效。 | 未知成员、重复 id、不安全的回执路径、缺少回执哈希 |
 | `legacy-invalid` | 旧版快照或映射无效。 | 未知 schema、源路径位于 Tower state 目录内、映射重写 |
 | `state-io-failed` | 宿主文件系统拒绝读写 Tower 文档（state、activity、锁记录、合并记录或模式存储）；磁盘上原有文档保持不变。 | 写 `state.json`、activity 日志、锁记录、合并记录或模式存储时遇到 ENOSPC/EMFILE/ENFILE/EIO |
 | `cancelled` | 调用在完成前被 Host 取消；它在所述 phase 停下，`details` 报告 phase、工具以及已经写入的内容。被取消的合并只在合并子进程被杀时报告 `details.mergeLanded`。 | Host 在阻塞阶段（catalog 读取、spawn 队列、state/git 锁、discovery、verify、wait）中止调用信号，或在 git 子进程（merge 或其 pre-merge hook）运行时中止 |
-| `job-active` | 另一个持久后台任务已占用该仓库或该 mission 的单飞槽位，本次调用被拒绝而不是排队。 | 同一仓库已有不同的 merge 任务运行时调用 `tower_merge({async:true})`；有 merge 任务活动时同步调用 `tower_merge`；同一 mission 有冲突的 verify/test/complete 任务 |
+| `job-active` | 另一个持久后台任务已占用该仓库或该 mission 的单飞槽位，本次调用被拒绝而不是排队。 | 同一仓库已有不同的 merge 任务运行时调用 `tower.mission.merge({ missionId, async: true })`；有 merge 任务活动时同步调用 `tower.mission.merge`；同一 mission 有冲突的 verify/test/complete 任务 |
 | `tool-internal` | 意外失败。 | bug；阅读消息与 activity 日志 |
 
 ## 为什么抛出？
 
-返回 `{ok:false}` 的形状保留给控制塔能决定的预期策略结果（`tower_merge`/`tower_rebase` 的门禁
-blocker 以及 `tower_inspect` 的 `view: "preflight"` 视图）。任何阻止工具给出决策的问题都会抛出，以免模型把它误当成正常的
+返回 `{ok:false}` 的形状保留给控制塔能决定的预期策略结果（`tower.mission.merge` / `tower.mission.rebase` 的门禁
+blocker 以及在 `tower_script` 内调用 `tower.mission.preflight` 的视图）。任何阻止工具给出决策的问题都会抛出，以免模型把它误当成正常的
 否定结果。
 
 ## 死因不是错误码
@@ -78,7 +78,7 @@ blocker 以及 `tower_inspect` 的 `view: "preflight"` 视图）。任何阻止�
 `timeout`、`cancelled`、`interrupted`、`provider`、`unknown`（`domain/vocabulary.js` 中的
 `DEATH_CAUSES`）。
 
-只有 `tower_interrupt` 写入 `interrupted`；激活返回前的拒绝写入 `cancelled`，激活之后的拒绝则保持子代理已启动、
+只有 `tower.agent.interrupt`（在 `tower_script` 内）写入 `interrupted`；激活返回前的拒绝写入 `cancelled`，激活之后的拒绝则保持子代理已启动、
 尝试以 `unknown` 保持打开；被回收的停滞预留写入 `timeout`；provider 或配额失败写入 `provider`/`quota`；
 目录确认的消失——行已 retired、missing、stale 或根本不存在——写入 `crash`，因为行是在没有报告的情况下消失的；
 子进程自行退出且没有报告写入 `crash`；有报告的子代理写入 `report`。`unknown` 是唯一的非终态成员：它记录此刻还无法观测到死因，让尝试

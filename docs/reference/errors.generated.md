@@ -9,13 +9,13 @@ single recovery step appended to the message as ` — next: …` (with ` (retrya
 | Code | Meaning | Retryable | Next action |
 |---|---|---|---|
 | `invalid-argument` | A tool argument is missing, malformed, or not allowed. | no | — |
-| `repo-invalid` | The session working directory is not the canonical Tower repository root, or a spawned child does not resolve to its parent repository common dir. | no | start the session whose cwd is the Tower repository root (or run tower_init in that exact cwd); a spawned child must stay inside the parent repository common dir |
-| `not-initialized` | Tower is not initialized for this repository; run tower_init. | no | run tower_init for this repository |
-| `mission-not-found` | No mission with that id exists. | no | list missions with tower_inspect (view: status) |
-| `finding-not-found` | No finding with that id exists. | no | list findings with tower_finding |
+| `repo-invalid` | The session working directory is not the canonical Tower repository root, or a spawned child does not resolve to its parent repository common dir. | no | start the session whose cwd is the Tower repository root (or run tower.repo.init({}) inside tower_script in that exact cwd); a spawned child must stay inside the parent repository common dir |
+| `not-initialized` | Tower is not initialized for this repository; run tower.repo.init({}) inside tower_script. | no | run tower.repo.init({}) inside tower_script for this repository |
+| `mission-not-found` | No mission with that id exists. | no | list missions with tower.mission.list({}) inside tower_script |
+| `finding-not-found` | No finding with that id exists. | no | list findings with tower.finding.list({}) inside tower_script |
 | `invalid-transition` | The requested state transition is not allowed. | no | — |
-| `stale-base` | The repository state changed while the operation was being prepared; retry. | yes | retry the tool; if it keeps failing, run tower_inspect with view: preflight and view: status |
-| `base-mismatch` | The checked-out branch differs from the recorded state.base, so planning and spawning would split the repository. | no | check out the recorded base branch; if this checkout is the intended base, run tower_init({base:"<branch>", reanchor:true}) when no mission is in flight |
+| `stale-base` | The repository state changed while the operation was being prepared; retry. | yes | retry the tool; if it keeps failing, run tower.mission.preflight({ missionId }) and tower.repo.status({}) inside tower_script |
+| `base-mismatch` | The checked-out branch differs from the recorded state.base, so planning and spawning would split the repository. | no | check out the recorded base branch; if this checkout is the intended base, run tower.repo.init({ base: "<branch>", reanchor: true }) inside tower_script when no mission is in flight |
 | `state-locked` | Another Tower writer holds the state lock. | yes | wait for the other Tower writer to finish, then retry |
 | `state-corrupt` | The Tower state file is unreadable or invalid. | no | restore state.json from a backup, or re-initialize after filing the corruption |
 | `state-version-unsupported` | The Tower state file uses a schema version this build cannot read or downgrade. | no | upgrade dsh-tower to a release that supports this state schemaVersion |
@@ -24,7 +24,7 @@ single recovery step appended to the message as ` — next: …` (with ` (retrya
 | `config-unknown-key` | Tower configuration has an unknown top-level key. | no | remove the unknown key from the repository config file, then retry |
 | `git-failed` | A git command failed. | no | — |
 | `git-timeout` | A git command timed out or exceeded its output buffer. | yes | retry; if it persists, raise git.timeoutMs or merge.timeoutMs |
-| `worktree-dirty` | The mission worktree has uncommitted changes and cannot complete. | no | commit or remove the worktree changes, then retry tower_complete |
+| `worktree-dirty` | The mission worktree has uncommitted changes and cannot complete. | no | commit or remove the worktree changes, then retry tower.mission.complete inside tower_script |
 | `spawn-unavailable` | The subagents service is unavailable. | no | enable the DSH subagents service, then retry |
 | `provider-missing` | No subagent provider is registered. | no | register a subagent provider in the DSH profile, then retry |
 | `provider-cooldown` | The provider is throttled; spawn is in a short cooldown. | yes | wait for the cooldown to expire, then retry |
@@ -40,15 +40,15 @@ single recovery step appended to the message as ` — next: …` (with ` (retrya
 | `owner-live` | The current Tower owner is still active, so ownership cannot be transferred. | yes | run /tower off in the owning session, wait for its workspace lock to go stale, then retry the takeover |
 | `owner-busy` | Another live Tower participant or a foreign workspace lock blocks ownership transfer. | yes | stop live workers, release the foreign workspace lock, then retry the takeover |
 | `approval-unavailable` | The human approval channel is unavailable for an ownership transfer, an artifact acceptance or a git-init authorization. | no | use the human /tower takeover <reason> command (or accept in a session with the user-questions service available, or start the session in an existing Git repository); an artifact acceptance or git init is never auto-approved |
-| `approval-declined` | The human declined, cancelled or did not answer the git-init authorization for the session cwd; nothing was created (no .git, no Tower state, no marker). | yes | retry tower_init in a later turn if the human changes their mind, or start the session in an existing Git repository root |
+| `approval-declined` | The human declined, cancelled or did not answer the git-init authorization for the session cwd; nothing was created (no .git, no Tower state, no marker). | yes | retry tower.repo.init({}) in a later turn if the human changes their mind, or start the session in an existing Git repository root |
 | `acceptance-human-only` | An artifact mission merges on a human acceptance of the committed tip; an agent cannot accept. | no | only the tower may ask the human through the approval channel; the recorded acceptance always says by:"human" |
 | `worker-limit` | The repository reached spawn.maxLiveWorkers live workers. | no | wait for a live worker to finish or raise spawn.maxLiveWorkers |
-| `rate-limited` | The tower_send per-minute rate limit was reached. | yes | wait for the next per-minute window or raise send.maxPerMinute |
-| `agent-not-resumable` | A wake:true target cannot be resumed, so its persisted message cannot start a turn. | no | choose a running agent or a resumable direct child (tower_inspect view:"roster"); the message stays in the target's inbox until that agent runs again |
-| `takeover-refused` | The mission already has a live worker that was not stopped first. | no | run tower_interrupt for the live worker, then retry the takeover |
+| `rate-limited` | The tower.agent.send per-minute rate limit was reached. | yes | wait for the next per-minute window or raise send.maxPerMinute |
+| `agent-not-resumable` | A wake:true target cannot be resumed, so its persisted message cannot start a turn. | no | choose a running agent or a resumable direct child (tower.agent.roster({}) inside tower_script); the message stays in the target's inbox until that agent runs again |
+| `takeover-refused` | The mission already has a live worker that was not stopped first. | no | run tower.agent.interrupt({ ... }) inside tower_script for the live worker, then retry tower.agent.takeover({ ... }) |
 | `reload-unavailable` | The DSH HMR service is not available in this profile. | no | restart DSH instead of reloading |
 | `reload-failed` | The HMR reload failed; check the DSH log and restart if needed. | no | check the DSH log and restart DSH |
-| `tests-failed` | Declared test discovery failed or did not meet its admission requirements. | no | fix the failing tests, then retry tower_complete |
+| `tests-failed` | Declared test discovery failed or did not meet its admission requirements. | no | fix the failing tests, then retry tower.mission.complete inside tower_script |
 | `tests-timeout` | Test discovery exceeded its time or output budget. | no | raise tests.timeoutMs or tests.maxBytes (or speed up the suite), then retry |
 | `lease-busy` | Another holder owns the requested advisory lease. | no | release the lease or wait for it to expire, then retry |
 | `lease-token` | The lease release token does not match the current holder. | no | use the token returned when the lease was acquired |
@@ -56,5 +56,5 @@ single recovery step appended to the message as ` — next: …` (with ` (retrya
 | `legacy-invalid` | The legacy snapshot or mapping is invalid. | no | check the legacy snapshot path, schema and mapping, then retry |
 | `state-io-failed` | A Tower state, activity, lock, commit-mutex or mode document could not be read or written because the host filesystem refused the operation; the previous document is left in place. | no | free space on the volume named in the message (or close the open file handles), confirm the directory is writable, remove any lock record named in the message, then retry the same tool call |
 | `cancelled` | The call was cancelled by the Host before it finished; it stopped at the named phase and details reports the phase, the tool and anything it had already written. | yes | retry the same call from a live turn; if details.rollback or details.agent is present, inspect what the cancelled call left behind first |
-| `job-active` | Another durable background job already holds the single-flight slot for this repository or mission, so this call was refused instead of queued. | yes | wait for the active job to settle and read its durable inbox notice with tower_inbox, or repeat the same async call to deduplicate onto the running job, then retry |
+| `job-active` | Another durable background job already holds the single-flight slot for this repository or mission, so this call was refused instead of queued. | yes | wait for the active job to settle and read its durable inbox notice with tower.inbox.list({}) inside tower_script, or repeat the same async call to deduplicate onto the running job, then retry |
 | `tool-internal` | An unexpected failure; read the message and the activity log. | no | — |

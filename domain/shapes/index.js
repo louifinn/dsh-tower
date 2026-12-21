@@ -174,7 +174,7 @@ export function assertActionSupported(mission, action) {
     throw new TowerToolError(
       'invalid-transition',
       `mission ${mission.id} is a ${shape.kind}: it has no branch to merge and is never merged; a completed ${shape.kind} already satisfies its dependents`,
-      { nextAction: `use tower_complete to finish the ${shape.kind}; its ${evidence} is the evidence` },
+      { nextAction: `use tower.mission.complete inside tower_script to finish the ${shape.kind}; its ${evidence} is the evidence` },
     )
   }
   if (action === 'rebase' && !shape.canRebase) {
@@ -188,7 +188,7 @@ export function assertActionSupported(mission, action) {
     throw new TowerToolError(
       'invalid-transition',
       `mission ${mission.id} is a ${shape.kind}: it has no merge gate; tower_complete checks HEAD, tracked files and zero commits`,
-      { nextAction: `use tower_complete to finish the ${shape.kind}; ${shape.kind}s are not preflighted or merged` },
+      { nextAction: `use tower.mission.complete inside tower_script to finish the ${shape.kind}; ${shape.kind}s are not preflighted or merged` },
     )
   }
   if (action === 'diff' && !shape.canMerge) {

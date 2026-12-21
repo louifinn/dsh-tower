@@ -68,25 +68,25 @@ export const ERROR_CODES = {
     description: 'The session working directory is not the canonical Tower repository root, or a spawned child does not resolve to its parent repository common dir.',
     trigger: 'a repo-scoped tool called from a subdirectory, linked worktree, non-Git directory, broken repository, foreign repository/state, mismatched workspace lock, or child checkout outside the parent common dir',
     retryable: false,
-    nextAction: 'start the session whose cwd is the Tower repository root (or run tower_init in that exact cwd); a spawned child must stay inside the parent repository common dir',
+    nextAction: 'start the session whose cwd is the Tower repository root (or run tower.repo.init({}) inside tower_script in that exact cwd); a spawned child must stay inside the parent repository common dir',
   },
   'not-initialized': {
-    description: 'Tower is not initialized for this repository; run tower_init.',
-    trigger: 'a read tool before `tower_init`',
+    description: 'Tower is not initialized for this repository; run tower.repo.init({}) inside tower_script.',
+    trigger: 'a read tool before `tower.repo.init({})`',
     retryable: false,
-    nextAction: 'run tower_init for this repository',
+    nextAction: 'run tower.repo.init({}) inside tower_script for this repository',
   },
   'mission-not-found': {
     description: 'No mission with that id exists.',
     trigger: 'a stale or mistyped `M9`',
     retryable: false,
-    nextAction: 'list missions with tower_inspect (view: status)',
+    nextAction: 'list missions with tower.mission.list({}) inside tower_script',
   },
   'finding-not-found': {
     description: 'No finding with that id exists.',
-    trigger: '`tower_finding({op:"list", id:"F99"})`',
+    trigger: '`tower.finding.list({ id: "F99" })`',
     retryable: false,
-    nextAction: 'list findings with tower_finding',
+    nextAction: 'list findings with tower.finding.list({}) inside tower_script',
   },
   'invalid-transition': {
     description: 'The requested state transition is not allowed.',
@@ -98,13 +98,13 @@ export const ERROR_CODES = {
     description: 'The repository state changed while the operation was being prepared; retry.',
     trigger: 'two-phase mutation revalidation',
     retryable: true,
-    nextAction: 'retry the tool; if it keeps failing, run tower_inspect with view: preflight and view: status',
+    nextAction: 'retry the tool; if it keeps failing, run tower.mission.preflight({ missionId }) and tower.repo.status({}) inside tower_script',
   },
   'base-mismatch': {
     description: 'The checked-out branch differs from the recorded state.base, so planning and spawning would split the repository.',
-    trigger: '`tower_plan` or `tower_spawn` while HEAD is on another branch (or detached) instead of `state.base`',
+    trigger: '`tower.mission.plan` or `tower.agent.spawn` while HEAD is on another branch (or detached) instead of `state.base`',
     retryable: false,
-    nextAction: 'check out the recorded base branch; if this checkout is the intended base, run tower_init({base:"<branch>", reanchor:true}) when no mission is in flight',
+    nextAction: 'check out the recorded base branch; if this checkout is the intended base, run tower.repo.init({ base: "<branch>", reanchor: true }) inside tower_script when no mission is in flight',
   },
   'state-locked': {
     description: 'Another Tower writer holds the state lock.',
@@ -156,9 +156,9 @@ export const ERROR_CODES = {
   },
   'worktree-dirty': {
     description: 'The mission worktree has uncommitted changes and cannot complete.',
-    trigger: 'staged, modified, or untracked files left behind before `tower_complete`',
+    trigger: 'staged, modified, or untracked files left behind before `tower.mission.complete`',
     retryable: false,
-    nextAction: 'commit or remove the worktree changes, then retry tower_complete',
+    nextAction: 'commit or remove the worktree changes, then retry tower.mission.complete inside tower_script',
   },
   'spawn-unavailable': {
     description: 'The subagents service is unavailable.',
@@ -252,19 +252,19 @@ export const ERROR_CODES = {
   },
   'approval-unavailable': {
     description: 'The human approval channel is unavailable for an ownership transfer, an artifact acceptance or a git-init authorization.',
-    trigger: '`tower_mode({active:"takeover"})`, `tower_mission({accept:true})` or `tower_init` on a non-Git cwd with `init.autoGitInit:true` in a profile without the userQuestions service',
+    trigger: '`tower_mode({ active: "takeover" })`, `tower.mission.accept({ missionId })` or `tower.repo.init({})` on a non-Git cwd with `init.autoGitInit:true` in a profile without the userQuestions service',
     retryable: false,
     nextAction: 'use the human /tower takeover <reason> command (or accept in a session with the user-questions service available, or start the session in an existing Git repository); an artifact acceptance or git init is never auto-approved',
   },
   'approval-declined': {
     description: 'The human declined, cancelled or did not answer the git-init authorization for the session cwd; nothing was created (no .git, no Tower state, no marker).',
-    trigger: '`tower_init` on a non-Git cwd with `init.autoGitInit:true` when the human selects Cancel/closes the dialog/gives no answer; a repeated call in the same turn fails fast without asking again',
+    trigger: '`tower.repo.init({})` inside tower_script on a non-Git cwd with `init.autoGitInit:true` when the human selects Cancel/closes the dialog/gives no answer; a repeated call in the same turn fails fast without asking again',
     retryable: true,
-    nextAction: 'retry tower_init in a later turn if the human changes their mind, or start the session in an existing Git repository root',
+    nextAction: 'retry tower.repo.init({}) in a later turn if the human changes their mind, or start the session in an existing Git repository root',
   },
   'acceptance-human-only': {
     description: 'An artifact mission merges on a human acceptance of the committed tip; an agent cannot accept.',
-    trigger: 'a worker calls tower_mission accept for an artifact mission',
+    trigger: 'a worker calls tower.mission.accept for an artifact mission',
     retryable: false,
     nextAction: 'only the tower may ask the human through the approval channel; the recorded acceptance always says by:"human"',
   },
@@ -275,22 +275,22 @@ export const ERROR_CODES = {
     nextAction: 'wait for a live worker to finish or raise spawn.maxLiveWorkers',
   },
   'rate-limited': {
-    description: 'The tower_send per-minute rate limit was reached.',
+    description: 'The tower.agent.send per-minute rate limit was reached.',
     trigger: '`send.maxPerMinute` exceeded',
     retryable: true,
     nextAction: 'wait for the next per-minute window or raise send.maxPerMinute',
   },
   'agent-not-resumable': {
     description: 'A wake:true target cannot be resumed, so its persisted message cannot start a turn.',
-    trigger: '`tower_send({wake:true})` to a stopped agent with no continuation state',
+    trigger: '`tower.agent.send({ wake: true })` to a stopped agent with no continuation state',
     retryable: false,
-    nextAction: 'choose a running agent or a resumable direct child (tower_inspect view:"roster"); the message stays in the target\'s inbox until that agent runs again',
+    nextAction: 'choose a running agent or a resumable direct child (tower.agent.roster({}) inside tower_script); the message stays in the target\'s inbox until that agent runs again',
   },
   'takeover-refused': {
     description: 'The mission already has a live worker that was not stopped first.',
-    trigger: '`tower_spawn({op:"takeover"})` before `tower_interrupt`',
+    trigger: '`tower.agent.takeover({ ... })` before `tower.agent.interrupt({ ... })`',
     retryable: false,
-    nextAction: 'run tower_interrupt for the live worker, then retry the takeover',
+    nextAction: 'run tower.agent.interrupt({ ... }) inside tower_script for the live worker, then retry tower.agent.takeover({ ... })',
   },
   'reload-unavailable': {
     description: 'The DSH HMR service is not available in this profile.',
@@ -308,7 +308,7 @@ export const ERROR_CODES = {
     description: 'Declared test discovery failed or did not meet its admission requirements.',
     trigger: 'nonzero command, malformed output, minCount/required shortfall',
     retryable: false,
-    nextAction: 'fix the failing tests, then retry tower_complete',
+    nextAction: 'fix the failing tests, then retry tower.mission.complete inside tower_script',
   },
   'tests-timeout': {
     description: 'Test discovery exceeded its time or output budget.',
@@ -318,7 +318,7 @@ export const ERROR_CODES = {
   },
   'lease-busy': {
     description: 'Another holder owns the requested advisory lease.',
-    trigger: '`tower_resource acquire` while `heavy-ci` is held',
+    trigger: '`tower.lease.acquire` inside tower_script while `heavy-ci` is held',
     retryable: false,
     nextAction: 'release the lease or wait for it to expire, then retry',
   },
@@ -376,10 +376,10 @@ export const ERROR_CODES = {
     description:
       'Another durable background job already holds the single-flight slot for this repository or mission, so this call was refused instead of queued.',
     trigger:
-      'tower_merge({async:true}) while a different merge job is running for this repository; a synchronous tower_merge while any merge job is active; a conflicting verify/test/complete job for the same mission',
+      'tower.mission.merge({ missionId, async: true }) while a different merge job is running for this repository; a synchronous tower.mission.merge while any merge job is active; a conflicting verify/test/complete job for the same mission',
     retryable: true,
     nextAction:
-      'wait for the active job to settle and read its durable inbox notice with tower_inbox, or repeat the same async call to deduplicate onto the running job, then retry',
+      'wait for the active job to settle and read its durable inbox notice with tower.inbox.list({}) inside tower_script, or repeat the same async call to deduplicate onto the running job, then retry',
   },
   'tool-internal': {
     description: 'An unexpected failure; read the message and the activity log.',

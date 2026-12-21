@@ -356,16 +356,17 @@ preflight 227 ms、`tower_mission` note 206 ms、`tower_send` queued worker 193 
 `slowDiskDelayMs`、`quantileMethod`、`timingEnvelope`、`sample`、`fixtures`）、`fixtures`、`rows`、`blocking`、
 `slowDisk`、`coverage`。基线只包含可比较的测量数据：易变的 `generatedAt` 时间戳与 `environment`
 （`node`/`platform`/`arch`）留在完整报告的元数据中，绝不进入基线；`parseBaseline(text)` 校验 schema、版本与行形态，
-并拒绝注入易变时间戳。已提交基线为 [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量
-基准在**共享 Windows 主机**上（不是安静实验室）生成：#349 在干净提交 `dad096ac2daf45be9d236d3b411ab4e7163e72b0`
-上以 CI 的 `--reps 5 --warmup 1` 配置重新生成，产出覆盖六个 fixture 的 90 条调用 SLO 行。行数从 72 增加到 90，
-是因为 #349 点名的三个热工具（`tower_mission` note、`tower_send` queued worker 与 `tower_inbox` tower read）
-现在是实测行而不是 N/A；所有实测数字都改善了。已提交基线最差行为 `injected-slow-disk/tower_inspect[doctor]`，实测
-p99 252 ms。此前的已提交基线（同一 `--reps 5 --warmup 1` 配置、72 行，来自干净提交
-`8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`）最差行为 `many-worktree/tower_inspect[doctor]` 的实测 p99 11,150 ms；
-那只是历史记录，保留在 #349 性能报告中。策略阈值只存在于 `perf` 配置小节与门禁中，绝不进入基线文档。只有明确需要
-更新文档所载测量配置时，才在与本基线可比共享 Windows 主机上用上述参数重新生成基线（绝不静默改在安静实验室重测，
-否则共享 runner 的门禁策略与基线会不一致）。`dad096a` 之后 #349 分支上的正确性/缓存修复提交不在已提交基线中。
+并拒绝注入易变时间戳。已提交基线为
+[`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，以框架作为测量基准在**共享 Windows 主机**上
+（不是安静实验室）生成：M323 已针对 3.0 facade 重新采集，使用框架默认参数 `--reps 15 --warmup 2`，来源为干净提交
+`c3ef7d5361d04b6f973e707da57301df5e8c49ca`（`sourceDirty:false`）。每个 fixture 有 13 条真实 `tower_script`
+调用行，六个 fixture 共 **78 条调用 SLO 行**；每一行都通过已注册的 `tower_script` 调用生成的 `tower.*` 方法，
+已移除的 2.x 工具名不再是实测行。六个读关注点保留历史标签（status、roster、diff、preflight、findings、doctor）；
+`tower_mode` 与可选的 `tower_reload` 是仅有的两个带原因 N/A 工具。本次重采最差实测行为 `injected-slow-disk` 行，
+p99 **389 ms**；`npm run perf:gate` 会与已提交基线往返核对。#349 时期的 90 行 `dad096a`（`--reps 5 --warmup 1`，
+最差 252 ms）与 72 行 `8d5eed3`（11,150 ms）基线只记录在[#349 性能报告](../../operations/perf-349.md)作为历史，
+它们测的是已移除的 2.x 工具，不再是当前基线。策略阈值只存在于 `perf` 配置小节与门禁中，绝不进入基线文档。只有明确
+需要更新文档所载测量配置时，才在与本基线可比共享 Windows 主机上用上述参数重新生成基线，并在同一变更中更新文档。
 
 ## 双轨性能门禁（#348）
 
@@ -381,7 +382,7 @@ p99 252 ms。此前的已提交基线（同一 `--reps 5 --warmup 1` 配置、72
   因为 #347 框架只记录同步调用行、不测量异步工具，即使 2.13.0 已新增可选异步工具。该框架也不测量异步受理或按任务
   种类的 job 延迟。它记录同步实测 p99，提示性 doctor 行将最新记录报告与同步目标比较；共享 runner 绝不把它们当作硬性目标。
 - **CI 双轨门禁** 描述共享 runner 何时失败：粗粒度绝对上限 `perf.ciCoarseCeilingMs`（自然数 `1..600000`，默认
-  `30000` ms，约为在共享 Windows 主机上从干净 `dad096a` 测得的已提交 90 行基线最差行 252 ms 的 **119 倍**）加上由
+  `30000` ms，约为在共享 Windows 主机上从干净 `c3ef7d5` 测得的已提交 78 行 facade 基线最差行 389 ms 的 **77 倍**）加上由
   `perf.baselineRegressionTolerancePct`（自然数 `0..1000`，默认 `200` %）驱动的基线回归规则。容差为正时，只有
   **持续性**变慢才算回归：实测 p99 **与**实测中位数 p50 都必须超过各自按对应基线统计量算出的余量
   `allowed = baseline + max(baseline × tolerancePct / 100, 50 ms)`，因此固定的 **50 ms 绝对噪声底** 仍然保护
@@ -403,7 +404,7 @@ p99 252 ms。此前的已提交基线（同一 `--reps 5 --warmup 1` 配置、72
 
 ```powershell
 # 1. 测量与已提交基线一致的有限样本配置。
-node scripts/bench-tools.mjs --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
+node scripts/bench-tools.mjs --reps 15 --warmup 2 --json perf-report.json --md perf-report.md
 
 # 2. 将报告与已提交基线以及粗粒度上限加基线回归规则
 #    （相对容差附带 50 ms 噪声底）比较。
@@ -517,7 +518,7 @@ node scripts/perf-gate.mjs --report perf-report.json --json
 [`.github/workflows/test.yml`](../../../.github/workflows/test.yml) 有独立的 `perf` 任务（上下文 `perf`，
 `ubuntu-latest`，Node 24.9，`timeout-minutes: 45`，`cache: npm`）。它不属于四个必需的 canonical 上下文，也不在
 `npm run check` 与 `npm test` 中运行。每次 push、pull request 与定时/手动运行都会执行 `npm ci`、有界基准
-（`node scripts/bench-tools.mjs --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`），随后运行门禁
+（`node scripts/bench-tools.mjs --reps 15 --warmup 2 --json "$RUNNER_TEMP/perf-report.json" ...`），随后运行门禁
 （`node scripts/perf-gate.mjs --report "$RUNNER_TEMP/perf-report.json" --record-latest`）。豁免 id 只能通过显式引用的仓库变量
 `PERF_WAIVER_IDS`（逗号分隔，默认空）传入，该步骤将其转换为 `--waiver <id>` 参数；不存在自动豁免。定时与手动运行
 中，只有在有界基准与门禁都成功后才还会以框架默认值（15 次重复、2 次预热）记录一份精度报告；该步骤没有

@@ -24,7 +24,7 @@ inspect(await tower.mission.plan({
 }))
 ```
 
-`repo.init` has no repository selector. A non-Git cwd can be initialized only when `init.autoGitInit` is enabled and only after a human approves the Host `userQuestions` dialog (canonical cwd, existing file count, existing files stay untracked, then `git init`, one empty commit, `tower_init`). Decline/cancel/no answer returns `approval-declined` with zero side effects; a missing channel returns `approval-unavailable`. An approved answer is recorded once as a `human.answer` event; a retry folds the pending authorization without asking again. `tower.repo.adopt({})` reconciles the roster with the HOST catalog. `mission.plan` returns mission ids (`M1`); `tower.repo.doctor({})` is the read-only health report.
+`repo.init` has no repository selector. A non-Git cwd can be initialized only when `init.autoGitInit` is enabled and only after a human approves the Host `userQuestions` dialog (canonical cwd, existing file count, existing files stay untracked, then `git init`, one empty commit, and the facade `repo.init` completes). Decline/cancel/no answer returns `approval-declined` with zero side effects; a missing channel returns `approval-unavailable`. An approved answer is recorded once as a `human.answer` event; a retry folds the pending authorization without asking again. `tower.repo.adopt({})` reconciles the roster with the HOST catalog. `mission.plan` returns mission ids (`M1`); `tower.repo.doctor({})` is the read-only health report.
 
 ## 3. Run the worker
 

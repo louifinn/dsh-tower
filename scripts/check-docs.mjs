@@ -500,8 +500,8 @@ function denyRowShapeProblems(page, row) {
     if (!/^none\b/i.test(replacement)) {
       problems.push(`${page}: ${row.id} has coverage none, so its replacement must start with "none"`)
     }
-  } else if (!denyCellTokens(replacement).some((token) => token.startsWith('tower_'))) {
-    problems.push(`${page}: ${row.id} has coverage ${coverage}, so its replacement must name at least one tower_ tool`)
+  } else if (!denyCellTokens(replacement).some((token) => token.startsWith('tower_') || token.startsWith('tower_script') || /^tower\.[a-z]/.test(token))) {
+    problems.push(`${page}: ${row.id} has coverage ${coverage}, so its replacement must name at least one live Tower tool or tower.* facade method`)
   }
   return problems
 }

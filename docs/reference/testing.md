@@ -471,7 +471,8 @@ per fixture across the six fixtures, **78 rows total**. Every measured row invok
 `tower_script` tool and awaits a generated `tower.*` method; removed 2.x tool names are not live rows.
 The six read concerns keep their historical labels (status, roster, diff, preflight, findings, doctor).
 `tower_mode` and optional `tower_reload` are the two explicit N/A tools. The worst measured row in this
-recapture is an injected-slow-disk row at p99 **389 ms**; all sample values and flags are in
+recapture is an injected-slow-disk row at p99 **389 ms**; the slow-disk self-check passed with
+hits 33, nominal 330 ms and measured in-shim delay **511 ms**; all sample values and flags are in
 [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), and `npm run perf:gate` round-trips it.
 Earlier #349 numbers (90 rows from `dad096a` at `--reps 5 --warmup 1`, worst 252 ms) and the 72-row
 `8d5eed3` baseline are history recorded in the #349 performance report; they measured removed 2.x tools

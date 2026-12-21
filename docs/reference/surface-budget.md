@@ -49,11 +49,13 @@ always 29. The 27 → 29 step is an explicit
 change still needs an ADR or a provably matching deletion.
 
 The tool count is the **build** surface, not one profile's mounted subset (#121):
-the recorder includes every tool this build can register, so a component row that
-ships off (`tower-hmr`, whose `tower_reload` keeps the count at 23) does not
-shrink the budget. `tower_inspect`'s `doctor` view reports the same 23 and names
-the mounted subset through its `components` check; the mount smoke asserts the
-shipped profile's 18 loaded tools and pins 23 for the all-rows-on surface.
+the recorder includes every live model-facing tool this build can register: the
+shipped default profile mounts `tower_script` and direct `tower_mode` (2), and
+the optional `tower-hmr` row adds direct `tower_reload`, so the all-on build
+surface is 3. The `doctor` check reports that full build count and names the
+mounted subset through `components`; the mount smoke asserts the shipped
+profile's 2 loaded tools and pins 3 for the all-rows-on surface. Legacy
+`tools/*.js` modules are internal facade handlers and are not registered tools.
 
 ## Per-profile surfaces (#163)
 
@@ -207,12 +209,11 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 
 <!-- tower-surface-sync:start surface-budget-ladder -->
 - `off` — Tower mode off: `tower_mode` only, **846 B / 1 tool**.
-- `idle` — mode on, no state for the repository: adds `tower_init`,
+- `idle` — mode on, no state for the repository: adds `tower_script`,
   **1,564 B / 2 tools**.
 - `active` — mode on, state exists: the default host-admitted set, **1,564 B /
-  2 tools** (the 2 default registered tools minus the #163 role-owned
-  `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role
-  session never sees).
+  2 tools** (the shipped default host-admitted `tower_mode` + `tower_script`;
+  the optional direct `tower_reload` belongs to the shipped-off `tower-hmr` row).
 <!-- tower-surface-sync:end surface-budget-ladder -->
 
 <!-- tower-surface-sync:start surface-budget-build -->
@@ -222,15 +223,18 @@ the all-on build surface: with every optional capability row on the build is
 session baseline.
 <!-- tower-surface-sync:end surface-budget-build -->
 
-Entering Tower mode and creating state are the only two transitions, so a
-mode-off session stops paying for 14 of the 15 host-admitted schemas and a
-mode-on session pays a prefix that stays stable for its lifetime (the
-arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
+Entering Tower mode and creating state are the only two transitions: a
+mode-off session sees only `tower_mode`; entering mode adds the sole
+orchestration schema `tower_script`, while state creation keeps that same
+host-admitted prefix stable for its lifetime (the arithmetic is in
+[ADR 0009](../adr/0009-role-phase-exposure.md)). The optional direct
+`tower_reload` is active only in the all-on build/profile where `tower-hmr`
+is enabled, never in the shipped default profile.
 
 <!-- tower-surface-sync:start surface-budget-presets -->
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
-is the contract, and a role is admitted by both conditions when it also owns a
-role-gated tool. Measured over the tower tools each preset advertises:
+is the contract; per-method role ownership is enforced inside the facade ACL.
+Measured over the tower tools each preset advertises:
 `preset:worker` **718 B / 1 tools**, `preset:reviewer` **718 B / 1**,
 `preset:survey` and `preset:survey-sandbox` **718 B / 1** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
@@ -431,9 +435,10 @@ default 200: advisory async acceptance target, reported as not applicable by the
 harness), `perf.ciCoarseCeilingMs`
 (natural, 1..600000, default 30000: coarse absolute ceiling of the dual CI gate. The
 M291 baseline sizing row with worst p99 11,150 ms is **historical**, from the #348 decision time,
-not the current committed baseline: the current `scripts/perf-baseline.json` has 90 rows measured
-on a shared Windows host from clean `dad096a` with worst p99 252 ms, so 30,000 ms is about 119×
-that worst row. The ceiling is a coarse catastrophic bound, not the 300 ms Phase-1 goal or the
+not the current committed baseline: the current `scripts/perf-baseline.json` is the M323 recapture
+of 78 real `tower_script` rows measured on a shared Windows host from clean `c3ef7d5` at
+`--reps 15 --warmup 2`, with worst p99 389 ms, so 30,000 ms is about 77× that worst row. The earlier
+#349 90-row `dad096a` direct-tool baseline with worst p99 252 ms is history only. The ceiling is a coarse catastrophic bound, not the 300 ms Phase-1 goal or the
 1000 ms sync target; `perf:gate` does not enforce 300 ms) and `perf.baselineRegressionTolerancePct`
 (natural, 0..1000, default 200: relative regression tolerance against the committed baseline; for
 a positive tolerance it also requires exceeding the fixed 50 ms absolute noise floor for sub-noise
@@ -517,7 +522,7 @@ record. Recorded as growth decisions in
 | `diagnostics.timing` | tuning | Opt-in per-call timing envelope: when on, tool results, refusals and guard denials carry `{ requestedAt, completedAt, durationMs }`. Off adds no field and nothing is persisted (#271). |
 | `perf.syncP99TargetMs` | tuning | Advisory SLO target (default 1000, range 1..600000) for each synchronous call-SLO row's p99; compared by the benchmark report consumer and the doctor `perf-latency` row, never asserted as a hard shared-runner CI target (#348). |
 | `perf.asyncAcceptanceP99TargetMs` | tuning | Advisory async acceptance SLO target (default 200, range 1..600000); validated and reported as not applicable because the #347 harness records only synchronous call rows and measures no async tool (async tools exist since 2.13.0). Async admission stays ADR 0013's gate, separate from this key (#348). |
-| `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; about 119× the 252 ms worst row of the current 90-row committed baseline (clean `dad096a`, shared Windows host), the historical M291 11,150 ms sizing row is not current; a breach fails unless an explicit dated waiver covers the exact row and class. Not the 300 ms target; the gate does not enforce that target (#348, #349 rework). |
+| `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; about 77× the 389 ms worst row of the current M323 78-row `tower_script` committed baseline (clean `c3ef7d5`, `--reps 15 --warmup 2`, shared Windows host); the earlier #349 90-row `dad096a` 252 ms baseline and M291 11,150 ms sizing row are historical, not current; a breach fails unless an explicit dated waiver covers the exact row and class. Not the 300 ms target; the gate does not enforce that target (#348, #349 rework). |
 | `perf.baselineRegressionTolerancePct` | tuning | Allowed relative regression above the committed baseline (default 200, range 0..1000) before the dual CI perf gate fails; with a positive tolerance a row regresses only when measured p99 and median p50 each exceed allowed = baseline + max(baseline × pct / 100, 50 ms), so a lone p99 spike is an ignored `[tail-spike]` note (0 is strict p99 any-increase with no floor and no median bound), noise headroom for shared runners, separate from the SLO targets (#348, #349 rework F197, F199). |
 
 ## Tools

@@ -80,15 +80,10 @@ export function registerRecoverTool(ctx, deps) {
       // #F71: the commit mutex is an optional store capability (an in-memory
       // store has no second writer); both reads use the declared optional
       // methods so the port-call guard sees the capability.
-      const commit =
-        typeof tower.deps?.store?.readStateCommitLock === 'function'
-          ? await tower.deps?.store?.readStateCommitLock(tower.paths, { now })
-          : null
+      const commit = typeof tower.deps?.store?.readStateCommitLock === 'function' ? await tower.deps.store.readStateCommitLock(tower.paths, { now }) : null
       const commitTiming = commit ?? timing
       const commitUnreadable = Boolean(commit?.error)
-      const commitLock = commit?.record
-        ? { ...publicLock(commit, commitTiming), token: commit.record.token ?? null, kind: commit.record.kind ?? null }
-        : publicLock(commit, commitTiming)
+      const commitLock = commit?.record ? { ...publicLock(commit, commitTiming), token: commit.record.token ?? null, kind: commit.record.kind ?? null } : publicLock(commit, commitTiming)
       const workspace = workspaceTarget(tower)
       if (args.action === RECOVERY_ACTION.status) {
         const workspaceLock = workspace ? await workspace.capability.status(workspace.commonDir, { now, sessionId: actor.agentId, agentId: actor.agentId }) : null
@@ -139,8 +134,6 @@ export function registerRecoverTool(ctx, deps) {
           },
         )
       }
-      // Recovery reads above are async; never begin moving a lock after a
-      // turn/VM abort was observed. Re-check immediately before each writer.
       if (isCancelled(exec?.signal)) assertNotCancelled(exec.signal, { tool: 'lock.clearStale', phase: 'recovery' })
       // Recover the commit mutex first: if it refuses, the writer fence has not moved and both records stay visible for the next recovery.
       let commitBackup = null

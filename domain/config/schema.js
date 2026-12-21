@@ -108,10 +108,10 @@ export const Config = Schema.object({
   init: Schema.object({
     autoGitInit: Schema.boolean()
       .default(false)
-      .description('Policy master switch for tower_init at a non-Git session cwd: when true, the host asks the human through userQuestions before any git init plus one empty initial commit. A call-level auto_git_init:false only narrows it; true never overrides false.'),
+      .description('Policy master switch for tower.repo.init at a non-Git session cwd: when true, the host asks the human through userQuestions before any git init plus one empty initial commit. A call-level auto_git_init:false only narrows it; true never overrides false.'),
     snapshotDirty: Schema.boolean()
       .default(false)
-      .description('tower_init may snapshot uncommitted tracked changes into a dangling commit used as the mission baseline.'),
+      .description('tower.repo.init may snapshot uncommitted tracked changes into a dangling commit used as the mission baseline.'),
     autoExclude: Schema.boolean()
       .default(true)
       .description('Add in-repo Tower artifacts (MISSIONS.md, in-repo worktree roots) to .git/info/exclude so they do not look like user dirt.'),
@@ -173,14 +173,14 @@ export const Config = Schema.object({
     mode: Schema.union(['off', 'optional', 'required'])
       .volatile()
       .description(
-      'Review policy. off = review is intentionally unavailable (recording a review is refused, reviewer spawn is refused, and the merge gate ignores review; a profile-level off also does not register tower_review); optional = review is available but never blocks a merge (default); required = a clean review bound to the branch tip is a merge blocker.',
+      'Review policy. off = review is intentionally unavailable (recording a review is refused, reviewer spawn is refused, and the merge gate ignores review; a profile-level off also omits the tower.review.submit binding); optional = review is available but never blocks a merge (default); required = a clean review bound to the branch tip is a merge blocker.',
     ),
     maxRoundsPerReviewer: Schema.natural().min(1).default(5).description('Review-round cap per reviewer per mission branch.'),
   })
     .default({})
     .description('Review policy: off, optional (default) or required.'),
   merge: Schema.object({
-    timeoutMs: Schema.natural().min(1000).default(900000).description('Default tower_merge timeout, including pre-merge hooks.'),
+    timeoutMs: Schema.natural().min(1000).default(900000).description('Default tower.mission.merge timeout, including pre-merge hooks.'),
     maxBufferBytes: Schema.natural().min(65536).default(67108864).description('Captured merge output buffer.'),
   })
     .default({})
@@ -217,21 +217,21 @@ export const Config = Schema.object({
     nodeModules: Schema.union(['none', 'link'])
       .default('none')
       .description(
-        'Dependency visibility for a spawned worker. none = the worktree has no node_modules; link = tower_spawn creates <worktree>/node_modules as a junction to the baseline checkout\'s installed node_modules and records it on the worktree, so commands in the worktree see the dependencies without a second install. The target must already exist; teardown removes only the recorded link (never the target or a directory), and doctor reports dangling or unrecorded links.',
+        'Dependency visibility for a spawned worker. none = the worktree has no node_modules; link = tower.agent.spawn creates <worktree>/node_modules as a junction to the baseline checkout\'s installed node_modules and records it on the worktree, so commands in the worktree see the dependencies without a second install. The target must already exist; teardown removes only the recorded link (never the target or a directory), and doctor reports dangling or unrecorded links.',
       ),
     maxWaitMs: Schema.natural()
       .min(1000)
       .max(600000)
       .default(90000)
-      .description('Retained for configuration compatibility only. Blocking tower_spawn waits and tower_wait were removed in 3.0.0 (ADR 0025): the value is still accepted and validated, but ignored.'),
+      .description('Retained for configuration compatibility only. Blocking agent spawn waits and the old polling wait tool were removed in 3.0.0 (ADR 0025): the value is still accepted and validated, but ignored.'),
     preflightTimeoutMs: Schema.natural()
       .min(1000)
       .max(600000)
       .default(DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS)
       .description(
-        'One deadline for the whole tower_spawn pre-flight — queueing plus every read and write it performs up to the roster reservation — not a separate deadline per await (0 is not allowed; use 600000 for the loosest bound). When it expires the call fails with spawn-unavailable and details {phase, elapsedMs, rollback}: no worker is started, and every write the pre-flight had already made (reservation, worktree, sandbox) is released before the failure is returned, or named in details.rollback as kept when it could not be. The default (180000) is sized for the one catalog read the pre-flight can still make: since #239 a fresh spawn reads no catalog at all, while a takeover reads one parent session catalog, which the Host validates against that parent\'s whole session log — measured at tens of seconds on a 42.85 MB log, and a two-parent pre-flight here did not finish inside 30 s and completed at 180 s.',
+        'One deadline for the whole tower.agent.spawn pre-flight — queueing plus every read and write it performs up to the roster reservation — not a separate deadline per await (0 is not allowed; use 600000 for the loosest bound). When it expires the call fails with spawn-unavailable and details {phase, elapsedMs, rollback}: no worker is started, and every write the pre-flight had already made (reservation, worktree, sandbox) is released before the failure is returned, or named in details.rollback as kept when it could not be. The default (180000) is sized for the one catalog read the pre-flight can still make: since #239 a fresh spawn reads no catalog at all, while a takeover reads one parent session catalog, which the Host validates against that parent\'s whole session log — measured at tens of seconds on a 42.85 MB log, and a two-parent pre-flight here did not finish inside 30 s and completed at 180 s.',
       ),
-    requireLease: Schema.string().description('Optional lease name tower_spawn must hold before starting a worker.'),
+    requireLease: Schema.string().description('Optional lease name tower.agent.spawn must hold before starting a worker.'),
     // M323 facade rule.set gate (ADR 0026/0027). M324 owns the full model pool
     // and routing schema; these minimal profile-global operating-rule fields
     // make the human-gated text edit real now.
@@ -250,10 +250,10 @@ export const Config = Schema.object({
     maxPerMinute: Schema.natural()
       .min(0)
       .default(120)
-      .description('Process-local advisory tower_send rate limit per minute (0 disables): an in-memory counter per process and repository, not a cross-process quota.'),
+      .description('Process-local advisory tower.agent.send rate limit per minute (0 disables): an in-memory counter per process and repository, not a cross-process quota.'),
     interruptDefault: Schema.boolean()
       .default(false)
-      .description('Default value of tower_send.interrupt when the caller omits it.'),
+      .description('Default value of the tower.agent.send interrupt/preempt behavior when the caller omits it.'),
   })
     .default({})
     .description('Message delivery policy.'),
@@ -269,10 +269,10 @@ export const Config = Schema.object({
   tests: Schema.object({
     // #136: no `enabled` switch. The `tower-tests` component row *is* the
     // switch; a second boolean could only disagree with it, and a row-off
-    // profile has no tower_test tool and no receipt to gate on.
+    // profile has no tower.test.run tool and no receipt to gate on.
     admission: Schema.union(['spawn', 'complete', 'off'])
       .default('off')
-      .description('Run discovery before spawning a worker, when completing, or only on explicit tower_test (default off: repository code runs only on an explicit tower_test).'),
+      .description('Run discovery before spawning a worker, when completing, or only on explicit tower.test.run (default off: repository code runs only on an explicit tower.test.run).'),
     timeoutMs: Schema.natural().min(1000).max(1800000).default(60000).description('Budget for one test discovery run, shared by every configured command: each command gets the smaller of this value and the time remaining, and later commands are recorded as not started once it is spent.'),
     maxBytes: Schema.natural().min(1024).max(16 * 1024 * 1024).default(16 * 1024 * 1024).description('Maximum captured stdout bytes per command.'),
     allowPackageDiscovery: Schema.boolean()
@@ -284,7 +284,7 @@ export const Config = Schema.object({
   gates: Schema.object({
     requireChecks: Schema.boolean()
       .default(false)
-      .description('Require at least one recorded check (tower_complete.checks) or test-discovery receipt before a mission can merge.'),
+      .description('Require at least one recorded check (tower.mission.complete.checks) or test-discovery receipt before a mission can merge.'),
     requireTests: Schema.boolean()
       .default(false)
       .description('Require a passing test-discovery receipt for the reviewed worktree tip before merge.'),
@@ -298,7 +298,7 @@ export const Config = Schema.object({
       .min(1024)
       .max(16 * 1024 * 1024)
       .default(DEFAULT_MAX_REPORT_BYTES)
-      .description('Hard cap, in UTF-8 bytes, for tower_complete.report; a larger report is rejected with an actionable nextAction, never truncated.'),
+      .description('Hard cap, in UTF-8 bytes, for tower.mission.complete.report; a larger report is rejected with an actionable nextAction, never truncated.'),
   })
     .default({})
     .description('Merge-gate strictness.'),
@@ -399,7 +399,7 @@ export const Config = Schema.object({
       .max(600000)
       .default(30000)
       .description(
-        'Absolute p99 ceiling, in milliseconds, enforced by the CI perf gate (npm run perf:gate): a measured p99 above it fails unless an explicit dated waiver covers that exact row and breach class (default 30000, about 119x the 252 ms worst p99 of the committed 90-row baseline measured at --reps 5 --warmup 1 from clean dad096a on a shared Windows host). This is a coarse catastrophic-regression bound, not the sync SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.',
+        'Absolute p99 ceiling, in milliseconds, enforced by the CI perf gate (npm run perf:gate): a measured p99 above it fails unless an explicit dated waiver covers that exact row and breach class (default 30000, about 77x the 389 ms worst p99 of the committed M323 78-row tower_script baseline from clean c3ef7d5 at --reps 15 --warmup 2 on a shared Windows host; the #349 90-row dad096a 252 ms baseline is historical only). This is a coarse catastrophic-regression bound, not the sync SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.',
       ),
     baselineRegressionTolerancePct: Schema.natural()
       .min(0)

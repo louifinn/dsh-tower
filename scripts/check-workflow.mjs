@@ -632,9 +632,9 @@ function evaluatePerfJob(jobs, problems) {
     problems.push(`perf gate: the perf job must run the ungated "npm run bench:tools" exactly once, found ${bench.length}`)
   } else {
     const command = bench[0].run.trim()
-    if (!/--reps 5\b/.test(command) || !/--warmup 1\b/.test(command)) {
+    if (!/--reps 15\b/.test(command) || !/--warmup 2\b/.test(command)) {
       problems.push(
-        'perf gate: the bounded perf benchmark must use the baseline measurement configuration (--reps 5 --warmup 1) so its report matches the committed baseline measurement',
+        'perf gate: the bounded perf benchmark must use the baseline measurement configuration (--reps 15 --warmup 2) so its report matches the committed baseline measurement',
       )
     }
     if (!/--json\b/.test(command)) {

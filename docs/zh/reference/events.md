@@ -13,25 +13,25 @@ ctx.on('tower/merge', (payload) => {
 
 | 事件 | 触发时机 |
 |---|---|
-| `tower/init` | `tower_init` 创建/重新锚定 state 或对账 roster 之后（`value.op`） |
-| `tower/plan` | `tower_plan` 创建 mission 之后 |
-| `tower/mission` | `tower_mission` 修改单个 mission 之后 |
-| `tower/spawn` | `tower_spawn` 记录 worker/reviewer 之后 |
-| `tower/complete` | `tower_complete` 记录完成报告之后 |
-| `tower/review` | `tower_review` 记录审查结论之后 |
-| `tower/merge` | `tower_merge` 返回之后（包括门禁失败；检查 `value.ok`） |
-| `tower/rebase` | `tower_rebase` 返回之后 |
-| `tower/teardown` | `tower_teardown` 移除 worktree 之后 |
-| `tower/finding` | `tower_finding` 报告、列出或更新 finding 之后 |
-| `tower/send` | `tower_send` 持久化消息之后 |
-| `tower/inbox` | `tower_inbox` 确认消息之后 |
-| `tower/interrupt` | `tower_interrupt` 停止运行中的 agent 之后 |
-| `tower/inspect` | `tower_inspect` 渲染只读视图之后（`value.view`） |
-| `tower/recover` | `tower_recover` 查看或清理 stale state 锁之后 |
-| `tower/test` | `tower_test` 运行测试发现之后 |
-| `tower/batch` | `tower_batch` 创建、查看或关闭 batch 之后 |
-| `tower/resource` | `tower_resource` 获取/释放/查看租约之后 |
-| `tower/import` | `tower_import` 保存旧版快照或映射旧 id 之后 |
+| `tower/init` | `tower.repo.init` 创建/重新锚定 state 或对账 roster 之后（`value.op`） |
+| `tower/plan` | `tower.mission.plan` 创建 mission 之后 |
+| `tower/mission` | `tower.mission.update` 修改单个 mission 之后 |
+| `tower/spawn` | `tower.agent.spawn` 记录 worker/reviewer 之后 |
+| `tower/complete` | `tower.mission.complete` 记录完成报告之后 |
+| `tower/review` | `tower.review.submit` 记录审查结论之后 |
+| `tower/merge` | `tower.mission.merge` 返回之后（包括门禁失败；检查 `value.ok`） |
+| `tower/rebase` | `tower.mission.rebase` 返回之后 |
+| `tower/teardown` | `tower.repo.teardown` 移除 worktree 之后 |
+| `tower/finding` | `tower.finding.*` 报告、列出或更新 finding 之后 |
+| `tower/send` | `tower.agent.send` 持久化消息之后 |
+| `tower/inbox` | `tower.inbox.list` 确认消息之后 |
+| `tower/interrupt` | `tower.agent.interrupt` 停止运行中的 agent 之后 |
+| `tower/inspect` | `tower_script operational read` 渲染只读视图之后（`value.view`） |
+| `tower/recover` | `tower.lock.status / tower.lock.clearStale / tower.lock.clearWorkspace` 查看或清理 stale state 锁之后 |
+| `tower/test` | `tower.test.run` 运行测试发现之后 |
+| `tower/batch` | `tower.batch.*` 创建、查看或关闭 batch 之后 |
+| `tower/resource` | `tower.lease.*` 获取/释放/查看租约之后 |
+| `tower/import` | `tower.import.*` 保存旧版快照或映射旧 id 之后 |
 | `tower/mode` | `tower_mode` 读取、进入、退出或接管会话模式之后（`value.mode`、`value.action`，操作者/理由在 `value` 中） |
 | `tower/reload` | `tower_reload` 返回重载调度/结果之后 |
 

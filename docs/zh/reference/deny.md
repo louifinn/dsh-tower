@@ -17,7 +17,7 @@ Tower 模式会关闭它并不拥有的编排面。外部编排工具会从 work
 立场取自 `domain/vocabulary.js` 的 `CAPABILITY_STANCE` 值：
 
 - `deny` —— Tower 从 preset 中移除该能力；这些工具不会为会话注册。
-- `warn+allow` —— 该能力可以被挂载，但 `tower_inspect`（doctor 视图）会警告，并且这一
+- `warn+allow` —— 该能力可以被挂载，但 `tower.repo.doctor`（在 `tower_script` 内 视图）会警告，并且这一
   限制会被记录下来，而不是被静默接受。
 - `compatibility` —— 仍可加载的已弃用写法。
 - `deployment-config` —— 在会话之外配置。
@@ -29,18 +29,18 @@ Tower 模式会关闭它并不拥有的编排面。外部编排工具会从 work
 <!-- tower-deny-table:begin -->
 | 能力 | 被拒绝的工具 | 立场 | 替代方案 | 覆盖度 | 代价 |
 | --- | --- | --- | --- | --- | --- |
-| `tool-agent-team` | `interrupt_agent`, `list_agents`, `send_message`, `spawn_teammate`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update`, `wait_agent` | deny | `tower_spawn` 加上 roster（`tower_inspect`）、`tower_send`/`tower_inbox`、`tower_interrupt` 以及 mission 依赖 | full | worker 无法自行组建私有团队；每个子代理都是 tower 派生的 mission，并被记录 |
-| `tool-goal` | `create_goal`, `get_goal`, `update_goal` | deny | `tower_mission` 的任务、状态、paused/blocked 与 note | full | mission 之外的目标无法追踪；worker 通过它的 mission 汇报进度 |
-| `tool-todo` | `todo_write` | deny | `tower_mission` 任务 | full | 会话 todo 列表不复存在；任务状态保存在 mission 上，tower 可见 |
-| `tool-subagent` | `subagent` | deny | `tower_spawn` 加上 `tower_send`/`tower_inbox` 与 mission 结果 | full | worker 不能自行委派；只有 tower 能打开子代理 |
-| `tool-subagent-fork` | `subagent_fork` | deny | 使用全新上下文的 `tower_spawn` | partial | 没有当前对话的 fork；子代理从 briefing 开始，而不是父代理的上下文 |
-| `tool-subagent-control` | `interrupt_agent`, `list_agents`, `send_message` | deny | `tower_inspect` roster、`tower_send`/`tower_inbox`、`tower_interrupt` | full | 寻址子代理是 tower 的动作；worker 升级问题并停下 |
+| `tool-agent-team` | `interrupt_agent`, `list_agents`, `send_message`, `spawn_teammate`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update`, `wait_agent` | deny | `tower.agent.spawn` 加上 roster（`tower.agent.roster`）、`tower.agent.send`/`tower.inbox.list`/`tower.inbox.ack`、`tower.agent.interrupt` 以及 mission 依赖 | full | worker 无法自行组建私有团队；每个子代理都是 tower 派生的 mission，并被记录 |
+| `tool-goal` | `create_goal`, `get_goal`, `update_goal` | deny | `tower.mission.update` 的任务、状态、paused/blocked 与 note | full | mission 之外的目标无法追踪；worker 通过它的 mission 汇报进度 |
+| `tool-todo` | `todo_write` | deny | `tower.mission.update` 任务 | full | 会话 todo 列表不复存在；任务状态保存在 mission 上，tower 可见 |
+| `tool-subagent` | `subagent` | deny | `tower.agent.spawn` 加上 `tower.agent.send`/`tower.inbox.list`/`tower.inbox.ack` 与 mission 结果 | full | worker 不能自行委派；只有 tower 能打开子代理 |
+| `tool-subagent-fork` | `subagent_fork` | deny | 使用全新上下文的 `tower.agent.spawn` | partial | 没有当前对话的 fork；子代理从 briefing 开始，而不是父代理的上下文 |
+| `tool-subagent-control` | `interrupt_agent`, `list_agents`, `send_message` | deny | `tower.agent.roster` inside `tower_script`、`tower.agent.send`/`tower.inbox.list`/`tower.inbox.ack`、`tower.agent.interrupt` | full | 寻址子代理是 tower 的动作；worker 升级问题并停下 |
 | `tool-ralph` | `ralph` | deny | none —— Ralph 循环是第二个编排器；worker 必须停下并报告这一需求 | none | mission 以 blocker 或放弃任务结束，而不是自主循环 |
-| `tool-workflow` | `workflow` | deny | none —— workflow 在 Tower 协议之外扇出子代理；`tower_plan` 是静态计划，不是 runner | none | 静态计划可以被记录，但没有 workflow 引擎执行它 |
+| `tool-workflow` | `workflow` | deny | none —— workflow 在 Tower 协议之外扇出子代理；`tower.mission.plan` 是静态计划，不是 runner | none | 静态计划可以被记录，但没有 workflow 引擎执行它 |
 | `forge` | — | warn+allow | none —— Tower 在其 mission 分支上落地变更，并在 review 后合并；它没有 change-request 模式 | none | forge 失去 change-request 与 merge-on-request 路径，Tower 也没有它的拒绝记录 |
 | `liveshare` | — | warn+allow | none —— `tower_mode` takeover 转移所有权，而不是共享实时会话 | none | 共享会话失去查看与受限写入，Tower 也没有这次共享的记录 |
-| `plugin-manager` | — | warn+allow | none —— 在 Tower 运行之外安装或启用插件；`tower_inspect`（doctor）会报告这一缺口 | none | profile 无法从会话内安装或启用插件，Tower 也没有这次变更的记录 |
-| `auto-review` | — | warn+allow | `tower_review` 加上 `review.mode` 闸门：reviewer 会阅读分支，但工具调用的自动批准并未被替代 | partial | 被委派的子代理无法使用自动批准；被拒绝的调用失败关闭，只有 review 闸门评判结果 |
+| `plugin-manager` | — | warn+allow | none —— 在 Tower 运行之外安装或启用插件；`tower.repo.doctor`（在 `tower_script` 内）会报告这一缺口 | none | profile 无法从会话内安装或启用插件，Tower 也没有这次变更的记录 |
+| `auto-review` | — | warn+allow | `tower.review.submit` 加上 `review.mode` 闸门：reviewer 会阅读分支，但工具调用的自动批准并未被替代 | partial | 被委派的子代理无法使用自动批准；被拒绝的调用失败关闭，只有 review 闸门评判结果 |
 <!-- tower-deny-table:end -->
 
 ## 适用范围：Tower 模式与外部 workspace 锁（#238）
@@ -55,7 +55,7 @@ Tower 模式会关闭它并不拥有的编排面。外部编排工具会从 work
   则把最后心跳显示为 `last active`，绝不会显示成开始时间。只有在持有者的模式条目仍在本进程内时，拒绝
   信息才会指出其 branch；跨进程的持有者不打印 branch，这一缺口是 F147。出路只有按字面可执行的这两条：
   在持有会话中执行 `/tower off`，或——仅在记录的 PID 被证明已死亡、或撕裂记录已超过宽限期时——用
-  `tower_recover`（`action:"clear-workspace-lock"`、`confirm:"CLEAR_WORKSPACE_LOCK"`）把记录移开后
+  `tower.lock.clearWorkspace({ force: true, confirm: "CLEAR_WORKSPACE_LOCK" })`（在 `tower_script` 内）把记录移开后
   重试。活着的其他会话持有者绝不会被原地接管；心跳安静只是诊断信息，不是接管的许可。
 
 这一拆分让拒绝保持失败关闭：锁记录无法读取时，编排清单继续被拒绝，持有者显示为未知的

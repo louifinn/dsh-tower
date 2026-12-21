@@ -47,7 +47,7 @@ inspect(await tower.job.get({ jobId: accepted.fields.jobId })) // bounded record
 inspect(await tower.repo.teardown({}))
 ```
 
-A synchronous merge result is available with `tower.mission.merge({ missionId: "M1", async: false })`; typical completed output carries `{ ok: true, mergedCommit, baseTip, branchTip, parents }`. If the merge hook is slow, add `timeoutMs: 1800000`; if a merge commit landed but the call failed, re-run the call and it records the existing commit instead of merging again. `tower_wait` is removed: end the turn and let the automatic job/event notice wake you.
+A synchronous merge result is available with `tower.mission.merge({ missionId: "M1", async: false })`; typical completed output carries `{ ok: true, mergedCommit, baseTip, branchTip, parents }`. If the merge hook is slow, add `timeoutMs: 1800000`; if a merge commit landed but the call failed, re-run the call and it records the existing commit instead of merging again. The removed `tower_wait` has no replacement: end the turn and let the automatic job/event notice wake you.
 
 ```text
 /tower off

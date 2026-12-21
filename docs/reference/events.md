@@ -17,10 +17,10 @@ replayed.
 
 | Event | Payload | Emitted after |
 |---|---|---|
-| `tower.mission.planned` | `{ missionId, revision, at }` | tower_plan persisted one or more new missions |
-| `tower.mission.completed` | `{ missionId, revision, at }` | tower_complete recorded a completion report (or tower_mission set status "completed") |
-| `tower.mission.reviewed` | `{ missionId, revision, at }` | tower_review recorded a verdict for the mission branch |
-| `tower.mission.merged` | `{ missionId, revision, at, commit }` | tower_merge recorded the merge commit that landed the mission branch |
+| `tower.mission.planned` | `{ missionId, revision, at }` | tower.mission.plan persisted one or more new missions |
+| `tower.mission.completed` | `{ missionId, revision, at }` | tower.mission.complete recorded a completion report (or tower.mission.update set status "completed") |
+| `tower.mission.reviewed` | `{ missionId, revision, at }` | tower.review.submit recorded a verdict for the mission branch |
+| `tower.mission.merged` | `{ missionId, revision, at, commit }` | tower.mission.merge recorded the merge commit that landed the mission branch |
 | `tower.mission.abandoned` | `{ missionId, revision, at }` | a mission transitioned to "abandoned" |
 
 ```js
@@ -35,30 +35,30 @@ The older `tower/<tool>` events are kept for one minor release as a **deprecated
 tool-shaped observation channel; prefer the domain events above and expect the alias to be removed in
 the next minor. They carry `{ tool, repoRoot, value }` (`repoRoot` is the repository resolved from
 the session cwd, never a tool input argument since 3.0.0, #277), fire after a successful tool call, and never
-fail a tool when a listener throws. For `tower_merge` the alias also fires for a gate failure whose
+fail a tool when a listener throws. For the tower.mission.merge facade call the bridged tool-shaped alias also fires for a gate failure whose
 `value.ok` is false.
 
 | Event | Emitted after |
 |---|---|
-| `tower/init` | `tower_init` created/re-anchored state or adopted the roster (`value.op`) |
-| `tower/plan` | `tower_plan` created missions |
-| `tower/mission` | `tower_mission` changed one mission |
-| `tower/spawn` | `tower_spawn` recorded a worker/reviewer |
-| `tower/complete` | `tower_complete` recorded a completion report |
-| `tower/review` | `tower_review` recorded a verdict |
-| `tower/merge` | `tower_merge` returned (including gate failures; inspect `value.ok`) |
-| `tower/rebase` | `tower_rebase` returned |
-| `tower/teardown` | `tower_teardown` removed worktrees |
-| `tower/finding` | `tower_finding` reported, listed or updated findings |
-| `tower/send` | `tower_send` persisted a message |
-| `tower/inbox` | `tower_inbox` acknowledged messages |
-| `tower/interrupt` | `tower_interrupt` stopped a live agent |
-| `tower/inspect` | `tower_inspect` rendered a read-only view (`value.view`) |
-| `tower/recover` | `tower_recover` inspected or cleared a stale state lock |
-| `tower/test` | `tower_test` ran discovery |
-| `tower/batch` | `tower_batch` created, inspected or closed a batch |
-| `tower/resource` | `tower_resource` acquired/released/inspected leases |
-| `tower/import` | `tower_import` stored a legacy snapshot or mapped legacy ids (`value.op`-shaped result) |
+| `tower/init` | `tower.repo.init` created/re-anchored state or adopted the roster (`value.op`) |
+| `tower/plan` | `tower.mission.plan` created missions |
+| `tower/mission` | `tower.mission.update` changed one mission |
+| `tower/spawn` | `tower.agent.spawn` recorded a worker/reviewer |
+| `tower/complete` | `tower.mission.complete` recorded a completion report |
+| `tower/review` | `tower.review.submit` recorded a verdict |
+| `tower/merge` | `tower.mission.merge` returned (including gate failures; inspect `value.ok`) |
+| `tower/rebase` | `tower.mission.rebase` returned |
+| `tower/teardown` | `tower.repo.teardown` removed worktrees |
+| `tower/finding` | `tower.finding.*` reported, listed or updated findings |
+| `tower/send` | `tower.agent.send` persisted a message |
+| `tower/inbox` | `tower.inbox.list` acknowledged messages |
+| `tower/interrupt` | `tower.agent.interrupt` stopped a live agent |
+| `tower/inspect` | `tower.repo.status` / `tower.agent.roster` / `tower.repo.doctor` rendered a read-only view (`value.view`) |
+| `tower/recover` | `tower.lock.*` inspected or cleared a stale state lock |
+| `tower/test` | `tower.test.run` ran discovery |
+| `tower/batch` | `tower.batch.*` created, inspected or closed a batch |
+| `tower/resource` | `tower.lease.*` acquired/released/inspected leases |
+| `tower/import` | `tower.import.*` stored a legacy snapshot or mapped legacy ids (`value.op`-shaped result) |
 | `tower/mode` | `tower_mode` read, entered, left or took over the session stance (`value.mode`, `value.action`, actor/reason in `value`) |
 | `tower/reload` | `tower_reload` returned a reload schedule/result |
 

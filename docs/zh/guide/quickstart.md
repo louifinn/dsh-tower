@@ -24,7 +24,7 @@ inspect(await tower.mission.plan({
 }))
 ```
 
-`repo.init` 没有仓库选择器。非 Git cwd 只有在 `init.autoGitInit` 开启并经 Host `userQuestions` 对话框获得真人批准后才能初始化（展示规范化 cwd、现有文件数、既有文件保持未跟踪；随后执行 `git init`、一次空提交与 `tower_init`）。拒绝/取消/无回答返回 `approval-declined` 且零副作用；没有通道返回 `approval-unavailable`。获批回答以稳定 id 记录一次 `human.answer`；重试折叠待决授权而不再次询问。`tower.repo.adopt({})` 与 HOST 目录对账；`tower.repo.doctor({})` 是只读健康报告。
+`repo.init` 没有仓库选择器。非 Git cwd 只有在 `init.autoGitInit` 开启并经 Host `userQuestions` 对话框获得真人批准后才能初始化（展示规范化 cwd、现有文件数、既有文件保持未跟踪；随后执行 `git init`、一次空提交并由 facade 的 `repo.init` 完成）。拒绝/取消/无回答返回 `approval-declined` 且零副作用；没有通道返回 `approval-unavailable`。获批回答以稳定 id 记录一次 `human.answer`；重试折叠待决授权而不再次询问。`tower.repo.adopt({})` 与 HOST 目录对账；`tower.repo.doctor({})` 是只读健康报告。
 
 ## 3. 运行 worker
 

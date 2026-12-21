@@ -76,7 +76,7 @@ Everything an agent can do belongs in one release PR against protected `main`:
   ```
 
   `host/compatibility.js#parseCompatibility` reads cells 0–3 only: never insert a column before the
-  tag and never add one before "what was run", or `tower_inspect` with `view: "doctor"` stops seeing the row. The host pin
+  tag and never add one before "what was run", or `tower.repo.doctor({})` inside `tower_script` stops seeing the row. The host pin
   in `scripts/mount-smoke/host.json` must equal cell 0 of the newest row (a unit test enforces it).
   Bump `scripts/support.json` first when the floor moves: `npm run support:check` fails unless the
   package engines, the mount host pin, the live CI matrix and this row all state the same Node/DSH
@@ -84,7 +84,7 @@ Everything an agent can do belongs in one release PR against protected `main`:
 - run the offline gates and commit the result.
 
 Before landing a wave, read what the gate last saw instead of trusting a green
-memory: a complete `tower_inspect({ view: "preflight" })` leaves one
+memory: a complete `tower.mission.preflight({ missionId })` inside `tower_script` leaves one
 `gate.aggregate` activity row — the tip it judged, the base it compared, and how
 many declared checks that tip corroborates, plus whether the gate passed — and
 the doctor carries the same fact as one advisory line:
@@ -361,16 +361,16 @@ step is what records its URL.
 
 The separate `perf` CI job guards shared-runner performance with a **dual gate**, never with a
 precise wall-clock SLO. It runs the tool-latency benchmark from #347 at the committed baseline's
-configuration (`node scripts/bench-tools.mjs --reps 5 --warmup 1 --json <report>`) and then
+configuration (`node scripts/bench-tools.mjs --reps 15 --warmup 2 --json <report>`) and then
 `node scripts/perf-gate.mjs --report <report> --record-latest`. The gate resolves its two thresholds
 from the `perf` config section defaults (`resolveTowerConfig({})`, see
 [config.md](../reference/config.md#performance-thresholds-perf-348)):
 
 - **coarse absolute ceiling** `perf.ciCoarseCeilingMs` (default 30000 ms): a measured p99 above it
   fails as `[absolute-ceiling]`, naming tool/view/fixture/variant, measured p99, ceiling and
-  baseline p99. The committed baseline is 90 rows measured on a shared Windows host from clean
-  `dad096a`, worst p99 252 ms on `injected-slow-disk/tower_inspect[doctor]`; 30,000 ms is about
-  119× that worst row. It is a coarse catastrophic bound, not the 300 ms hot-tool goal;
+  baseline p99. The committed facade baseline is 78 real `tower_script` rows measured on a shared Windows host from clean
+  `c3ef7d5` with harness defaults `--reps 15 --warmup 2`, worst p99 389 ms; 30,000 ms is about
+  77× that worst row. (The #349-era 90-row `dad096a` baseline on removed direct tools, worst p99 252 ms, is history only.) It is a coarse catastrophic bound, not the 300 ms hot-tool goal;
 - **baseline regression** `perf.baselineRegressionTolerancePct` (default 200%): for a positive
   tolerance a row fails as `[baseline-regression]` only on a **sustained** slowdown — measured p99
   **and** measured median p50 must each exceed `allowed = baseline + max(baseline × tolerancePct /
@@ -395,7 +395,7 @@ The canonical `npm run check` and `npm test` chains do not run the benchmark or 
 The committed baseline is [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), in the
 #347 baseline format (`dsh-tower.bench-tools.baseline` v1); the #347 harness is the measurement
 oracle. The committed baseline was measured on a shared Windows host (not a quiet lab) at
-`--reps 5 --warmup 1`, and the gate policy is calibrated to a shared host; the `perf` CI job itself
+`--reps 15 --warmup 2`, and the gate policy is calibrated to a shared host; the `perf` CI job itself
 runs on `ubuntu-latest`, where the same rows measure several times faster in the median, so the
 ceiling and the noise floor — not a cross-host ratio — decide what is a failure. Refresh it only from
 a clean source commit by re-running the harness on a comparable shared Windows host with the same
