@@ -34,16 +34,17 @@ test('perf defaults are materialized by resolveTowerConfig and are a fixed point
   assert.deepEqual(resolveTowerConfig({ perf: {} }).perf, DEFAULT_PERF)
   assert.equal(resolved.perf.syncP99TargetMs, 1000, 'sync SLO target default is 1000 ms')
   assert.equal(resolved.perf.asyncAcceptanceP99TargetMs, 200, 'async acceptance SLO target default is 200 ms')
-  // Current committed baseline: 90 rows from clean dad096a on a shared Windows
-  // host at --reps 5 --warmup 1, worst p99 252 ms (the #348-era 72-row
-  // baseline with an 11,150 ms worst row is historical only). The 30,000 ms
-  // coarse ceiling is about 119x that worst row.
+  // Current committed baseline: real M323 facade recapture at c3ef7d5 on this
+  // Windows host, --reps 15 --warmup 2, 13 tower_script rows x 6 fixtures = 78,
+  // worst p99 389 ms. The 30,000 ms coarse ceiling is about 77x that worst row.
   const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'perf-baseline.json'), 'utf8'))
-  assert.equal(baseline.rows.length, 90)
-  assert.match(baseline.provenance.sourceCommit, /^dad096a/)
+  assert.equal(baseline.rows.length, 78)
+  assert.match(baseline.provenance.sourceCommit, /^c3ef7d5/)
+  assert.equal(baseline.provenance.sourceDirty, false)
+  assert.ok(baseline.rows.every((row) => row.tool === 'tower_script'))
   const worst = Math.max(...baseline.rows.map((row) => row.stats.p99))
-  assert.equal(worst, 252, 'committed baseline worst p99 is the documented 252 ms')
-  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 100, 'default CI coarse ceiling sits about 119x above the committed baseline worst p99 252 ms')
+  assert.equal(worst, 389, 'committed baseline worst p99 is the measured 389 ms')
+  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 50, 'default CI coarse ceiling sits about 77x above the committed baseline worst p99 389 ms')
   assert.ok(resolved.perf.ciCoarseCeilingMs <= 600000)
   assert.ok(resolved.perf.baselineRegressionTolerancePct >= 100, 'default regression tolerance leaves shared-runner noise headroom')
 })

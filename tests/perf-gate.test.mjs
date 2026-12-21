@@ -629,12 +629,12 @@ test('committed baseline is in the #347 baseline format and matches the document
   assert.equal(parsed.version, BASELINE_VERSION)
   assert.match(parsed.provenance.sourceCommit, /^[0-9a-f]{40}$/)
   assert.equal(parsed.provenance.sourceDirty, false)
-  assert.equal(parsed.measurement.repetitions, 5)
-  assert.equal(parsed.measurement.warmup, 1)
+  assert.equal(parsed.measurement.repetitions, 15)
+  assert.equal(parsed.measurement.warmup, 2)
   assert.deepEqual(parsed.measurement.fixtures, ['small', 'medium', 'large', 'many-worktree', 'large-diff', 'injected-slow-disk'])
-  // #349 measured 15 call-SLO rows per fixture (the #347 12 plus tower_mission,
-  // tower_send and tower_inbox): 6 fixtures x 15 = 90 committed baseline rows.
-  assert.equal(parsed.rows.length, 90)
+  // M323 facade baseline: 13 real tower_script rows per fixture x 6 fixtures = 78 committed rows.
+  assert.equal(parsed.rows.length, 78)
+  assert.ok(parsed.rows.every((row) => row.tool === 'tower_script'), 'committed rows measure the live facade, not removed tools')
   const worst = Math.max(...parsed.rows.map((row) => row.stats.p99))
   assert.ok(worst > 0)
   assert.ok(worst <= DEFAULT_PERF.ciCoarseCeilingMs, `baseline worst p99 ${worst}ms stays under the default coarse ceiling`)
@@ -661,12 +661,12 @@ test('CLI: committed baseline round-trip passes; a breach fails with numbers; wa
   fs.writeFileSync(passPath, JSON.stringify(report))
   const pass = runGate(['--report', passPath, '--baseline', baselinePath])
   assert.equal(pass.status, 0, pass.stderr)
-  assert.match(pass.stdout, /^perf gate: PASS — 90 rows checked/m)
+  assert.match(pass.stdout, /^perf gate: PASS — 78 rows checked/m)
   const jsonPass = runGate(['--report', passPath, '--baseline', baselinePath, '--json'])
   assert.equal(jsonPass.status, 0, jsonPass.stderr)
   const parsedPass = JSON.parse(jsonPass.stdout)
   assert.equal(parsedPass.ok, true)
-  assert.equal(parsedPass.rowsChecked, 90)
+  assert.equal(parsedPass.rowsChecked, 78)
 
   // Breach the first row in both classes: measured 60000 ms against the
   // committed baseline p99, ceiling default 30000 and tolerance default 200%.
@@ -822,7 +822,7 @@ test('recording the latest report writes the standard per-state-directory file',
   assert.equal(target, path.join(stateDir, 'perf-latest.json'))
   const written = JSON.parse(fs.readFileSync(target, 'utf8'))
   assert.equal(written.schema, REPORT_SCHEMA)
-  assert.equal(written.rows.length, 90)
+  assert.equal(written.rows.length, 78)
   fs.writeFileSync(reportPath, '{"schema":"other","version":1}')
   assert.throws(() => recordLatestReport(reportPath, { stateDir }), /refusing to record/)
 })
