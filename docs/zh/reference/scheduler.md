@@ -1,0 +1,371 @@
+# 自主 mission-DAG 调度器与计划自动审查
+
+[English](../../reference/scheduler.md) | **简体中文**
+
+状态：2.16.0 为 3.0.0 实现（#263、#267、ADR 0018、ADR 0021，以及 R424 加固轮）。
+所有模型可见操作都是 `tower_script` 的 `resource.verb` 方法；没有专用调度器/计划/审查工具，
+也没有 `tower_wait` 或轮询原语。引擎直接调用内部 Tower 服务，绝不经过 `tower_script`。
+
+## 可用方法（仅 `tower_script`）
+
+| 方法 | 访问/角色 | 说明 |
+|---|---|---|
+| `mission.planDag({ offset?, limit?, includeGraph? })` | 读取；所有角色 | 纯有界读取计划修订、图 `{nodes, edges}`、ready/blocked/running/queue、attempt 计数、needs-human 队列、holds 与计划审查状态。默认页 50，最多 200 个节点，报告 `total`/`truncated`。 |
+| `mission.schedulerStatus({})` | 读取；所有角色 | 不含图分页的紧凑调度器状态。 |
+| `mission.hotEdit({ expectedRevision, operations, note? })` | admin；仅控制塔 | 带 `expectedRevision` CAS 的一次原子计划修订事务。 |
+| `mission.pauseScheduler({ reason? })` | admin；仅控制塔 | 暂停自动推进；不会杀死已运行 worker。 |
+| `mission.resumeScheduler({ note? })` | admin；仅控制塔 | 恢复自动推进；已暂停节点仍需显式 hot-edit resume。 |
+| `mission.requestPlanReview({ expectedRevision? })` | action；仅控制塔 | 启用时为当前修订显式待审/重新请求审查；绝不覆盖人类决定。 |
+| `mission.revisePlan({ expectedRevision?, edits?, opinion? })` | action；仅控制塔，**人类门禁** | 通过 Host `userQuestions` 收集人类 pass / revise / reject 决定，详见下文。 |
+
+现有门禁与手动动作（`agent.spawn`、`mission.merge`、`mission.complete`、`review.submit`、
+`mission.accept`、`repo.teardown`）契约不变，与调度器共享同一 `state.json`、计划修订和门禁；
+调度器启用时它们是显式手动/覆盖路径，不能重复 spawn 或绕过门禁。
+
+`tower.plan.revised` 与 `tower.plan.reviewed` 是进程内领域事件；持久自动事件新增
+`plan.review.verdict` 与 `scheduler.attention`（自动事件 8 来源 / 12 类型，事件共 28 个）。
+计划修订不对自身发自动通知，避免唤醒循环。`tower.plan.reviewed` 由提交 `pass`/`needs-human` 结论的
+审查轮次、以及人类 pass/reject 决定发出（可带 `decision` 与解析后的 `reviewerRoute` 载荷字段）；
+人类 revise 是计划编辑，只发 `tower.plan.revised`，绝不伪造 verdict。
+
+## 配置键（共 74 个配置键 / 22 个 section）
+
+- `scheduler.enabled`（默认 `true`）：内部服务自动推进；`false` 只关自动推进，手动 facade 路径保留。
+- `scheduler.autoMerge`（默认 `false`）：显式选择后，在既有合并门禁已全部通过时调用内部 merge；
+  默认 `false` 仅以 `merge-awaiting-human` 暴露；任何情况下都不绕过 review/acceptance/blocker/测试/基线门禁。
+- `scheduler.fallbackIntervalMs`（默认 `30000`，1000–3600000）：Host 内部有界兜底定时器，不是模型可见等待接口。
+- `plan.autoReview.enabled`（默认 `false`）：关闭时计划和 spawn 行为完全不变（无待审、门禁、审查轮次或审查事件）。
+- `plan.autoReview.reviewerPreset`（默认 `tower-reviewer`）：必须解析为已验证的内置只读 Tower 审查者组合。
+  Host 0.3.0-rc.4 的 `agentPresets.list()` 只暴露 `{id,name?,description?,order?,broken?}`（没有工具、
+  权限或只读元数据），因此任意/自定义 preset 无法证明只读，必须拒绝。活跃的
+  `agentPresets.compositionInventory()` 行必须包含启用的 `dsh-tower/reviewer`（安装只读工具 allow-list）
+  且只含已审查的只读文件工具模块。缺失/损坏/不可读/含额外模块的定义失败关闭为 `needs-human`。
+- `plan.autoReview.reviewerModel`（默认 `""`）：启用自动审查时**必须显式配置**为 `spawn.models` 别名。
+  空、`"inherit"`、未知别名、或与存活控制塔/规划者路由相同的路由都失败关闭为 `needs-human`；
+  绝不回退到 `spawn.defaults.reviewer` 或父路由。先对照存活属主 Agent（`model.current()`，回退 `options`）
+  检查计划路由，激活后再从 `ctx.get('agents')` 读取真实存活审查者 child 的解析路由：必须等于计划路由且
+  不同于属主路由，否则 dispose 激活并以 `reviewer-route-unverified`/`reviewer-route-not-distinct` 失败关闭。
+  真实 `{provider, model, reasoningEffort?}` 记录在审查行的 `reviewerRoute`、`plan.review.reviewerRoute`
+  与 `tower.plan.reviewed` 载荷上，不只是别名。
+- `plan.autoReview.maxRounds`（默认 3，范围 1–10）：一次人类引导审查循环的总轮次上限。
+- `plan.autoReview.timeoutMs`（默认 `120000`）：单轮超时；超时失败关闭。
+- `plan.autoReview.onReviewerError`（仅 `needs-human`）：错误、超时、畸形输出、缺失/含糊审查者配置都失败关闭。
+
+表面基线：74 个配置键（+4）、22 个 section（+2）、3 个工具与 12 个可见组件不变。
+`scripts/component-surface.json`、`scripts/surface-baseline.json`、生成参考与 `scripts/pack-manifest.txt` 同步更新。
+
+## 持久状态（schema v5 上的可选增量）
+
+`state.json` 仍是唯一事实来源，新增可选根键由 `domain/state/schema.js` 与 `domain/plan/state.js` 校验：
+
+- `plan`: `{ revision, graph: { nodes, edges }, editSeq, reviewSeq, reviews[], review, digest, updatedAt }`；
+  节点含 `{id,title,kind,status,deps,priority,deferred,paused,addedBy}`；边为每个依赖 `{from,to}`。
+  上限：200 节点、1000 边、保留 50 条审查记录。
+- `scheduler`: `{ workflow: { status: idle|active|paused|completed, startedAt, pausedAt, pauseReason,
+  campaignRevision }, ready[], blocked[], running[], queue[], attempts[], pending[], holds[],
+  needsHuman[], attentionKeys[], lastDecision, decisions[], tickSeq, updatedAt }`。上限：64 队列项、
+  200 条 attempt 摘要、50 条 needs-human、20 条决策、200 条 hold（每个计划节点保留最新一条）、
+  100 个 attention key、200 条 running 行、264 条 pending 意图。
+
+`planStateError` 校验 `holds`（missionId/kind/reason/时间戳/planRevision/digest）、`decisions`
+（时间戳/修订/tickSeq、actions/ready/blocked/running 列表、summary、queueDepth）、`attentionKeys`
+（非空有界字符串）、`pending`（唯一 actionId、kind、missionId、planRevision、createdAt、role、digest、
+claimedAt、deferredAt）、`running`（missionId、role、phase、关联 state attempt）、`attempts`、`needsHuman`、
+`queue`，以及计划审查 `humanRequest` 与其 `autoOpen`/`lastAnswer` 对话框元数据的形状与边界；
+畸形落盘状态会被拒绝而非静默接受。
+
+旧 state 不含这两个键仍有效，读作计划修订 0 且调度器 idle；没有 plan 记录的旧状态不会被 tick 自动 spawn。
+首次 `mission.plan`（或首次 hot edit）初始化计划修订 1+ 并激活工作流。无需 schema 版本升级或迁移命令。
+
+`plan.digest` 是计划承载字段（title、kind、scope、任务文本、deps、context、references、policy、
+artifacts、deferred）的确定性摘要——不含运行生命周期 status，因此 spawn/working/merge 不会使通过失效。
+通过结果绑定 `{revision, digest}`。hot edit 增加修订号；旧式 `mission.update` 若不增加修订号却改动计划承载
+内容，则通过结果按摘要 stale，并强制一轮新的有界审查。
+
+## 计划修订与 hot edit
+
+`mission.plan` 创建修订 1；每次 `mission.hotEdit` 或人类 revise 是一个事务，修订号恰好 +1，并只做一次
+state 写入。`expectedRevision` 为 compare-and-set：不匹配时以 `plan-revision-conflict` 拒绝并报告
+`{expectedRevision, currentRevision}`，不写任何内容。并发编辑由 state 锁串行化，失败者观察到冲突。
+
+操作（每事务 1–32 个，按序原子应用）：`add`（计划字段 + 可选 `priority` 0–9，hot-edit 新增默认 1）、
+`remove`、`rewire`、`retitle`、`retask`（`tasks?/context?/scope?`）、`pause`（`cause?`）、`resume`、
+`defer`、`annotate`。事务顶层 `note?` 记入活动日志。拒绝使用稳定错误码 `plan-edit-refused`，消息和
+`details` 点名原因与冲突邻居/依赖者/循环；调用方状态与修订号不变。
+
+原子校验：依赖存在仅允许**存活的现存 mission 加已归档终态 id**（同一事务中移除的 mission 立即从存活
+依赖集合删除，因此后续 `add`/`rewire` 不能依赖它）、无自依赖与无环、scope 排序（重叠的开放
+owning-path mission 必须由依赖路径排序，否则点名双方拒绝）、边界，以及可编辑矩阵：
+
+| mission 状态 | 允许的编辑 |
+|---|---|
+| `planned`、`paused`、`blocked` | 完全可编辑：add/remove（无依赖者时）、rewire、retitle、retask、pause、resume、defer、annotate。删除会点名依赖者。 |
+| `active`（进行中） | 图结构不可改。仅允许 annotate、以及只改变节点调度暂停标志的 pause/resume——绝不杀死或遗弃运行中 worker，mission 状态/pauseCause 不变；interrupt 仍是独立的显式控制。 |
+| `completed` | 保留历史：仅允许 annotate 与追加任务（已有任务文本必须是未变前缀）；禁止 rewire、retitle、scope/context 变更、pause、remove。唯一例外：该 mission 存在持久调度 hold（例如审查者失败/死亡或 merge 被拒）时，显式 `resume` 可释放 hold，不改变 completed 状态、历史或验收；没有 hold 的 completed mission 拒绝 resume。 |
+| `merged`、`abandoned` | 终态不可变（连 annotate 也拒绝）。 |
+
+`pause` 对 planned 节点设置 `paused`（默认 `pauseCause: user`）；`resume` 将其恢复为 planned。
+`blocked` 节点只有在 blocker 全部为 `worker-died` 时才允许 resume：清除 blocker 并回到 planned 以记录新尝试；
+其他 blocker 须由各自流程解决。对某个 mission 的显式编辑（resume、annotate、retask、retitle、rewire、
+defer 或 remove）同时释放该 mission 的持久调度 hold；编辑无关 mission 不会释放。旧式 `mission.update`
+修改 mission 会推进 `updatedAt`，早于该编辑的 hold 视为释放；仅时间流逝不会清除审查者 hold。
+
+任何计划编辑都会使旧的计划审查通过结果失效：启用 `plan.autoReview` 时新修订从 round 1（或人类 revise 的
+下一轮）`pending` 开始；未启用时仅有惰性 `off` 标记。
+
+## 准入、推进与公平性
+
+节点 **ready** 条件：状态 `planned`；所有依赖已满足（merged、abandoned，或已完成的无分支 survey）；未
+deferred/paused/blocked；不与在途 owning-path mission 有 scope 冲突；启用自动审查时当前修订已通过；工作流
+active；且该 mission 没有活跃调度 hold。存在待处理的 spawn 意图时不会重复 spawn 同一 mission。
+
+预算：与 spawn 共享 `spawn.maxLiveWorkers`（默认 4，最大 64）；统计已调度存活的 worker/reviewer（running、
+正在 spawn 或 `unverified`）以及存活 roster worker/reviewer。没有独立并发旋钮。
+
+确定性顺序：饥饿保护项优先（ready 且连续 3 个 tick 未被准入，按 `enqueuedAt` 最早优先），其后按
+priority 降序（hot-edit 新增默认 1，计划节点 0，范围 0–9），再按 `enqueuedAt`，再按确定性 Kahn 拓扑秩
+（数字 id 打破平局），最后按 mission id。队列深度上限 64；超出的 ready 节点显式阻塞为 `queue-full`，绝不
+静默丢弃。等待项持久化 `waitedTicks`（封顶在饥饿阈值 + 1），因此达到保护后空闲兜底 tick 不再改写状态。
+
+推进流程：ready 节点以 action id 作为尝试幂等 token，经内部 spawn 管线生成 `spawn-worker`。需要审查且不
+豁免（`review.mode: required`；artifact 仍需人类验收）的已完成 mission 自动获得 `spawn-reviewer`；审查者是
+mission 分支上的 role `reviewer` child。仅 clean 且建议合并的审查进入合并门禁，发现或 hold 结论暴露为
+`review-findings` 且不自动循环。`review.mode` 为 optional/off 或允许豁免时无需审查，直接评估合并门禁。
+artifact mission 等待显式人类 `mission.accept`（`awaiting-acceptance`）。既有合并门禁通过时：
+
+- `scheduler.autoMerge: false`（默认）：阻塞 `merge-awaiting-human`，产生一条 needs-human 与一次
+  `scheduler.attention` 通知，绝不自动合并。
+- `scheduler.autoMerge: true`：`merge` 动作调用内部 merge 用例；门禁拒绝记录持久 `holds` 与 attention，
+  绝不绕过或循环重试。hold 仅由 `mission.hotEdit { op: "resume" }` 或针对该 mission 的编辑显式释放；
+  下一 tick 从头重新评估就绪与门禁。
+
+调度器不自动执行 `repo.teardown`；终态 worktree 仍由显式 teardown 清理。
+
+### 审查者 hold——绝不自动重生
+
+计划审查者无法给出结论时被 **hold**，不重试：
+
+- spawn 失败（`recordSchedulerActionFailure`）：调度尝试 `failed`，持久 hold
+  `kind: "reviewer-spawn-failed"` 与 attention/needs-human 行；mission 保持 `completed`。
+- 对账发现审查者死亡、被中断或报告但无 verdict：调度尝试关闭（`died`/`cancelled`，记录原因），持久 hold
+  `kind: "reviewer-died"`，attention/needs-human 行。
+- 待处理审查意图 60 秒宽限后无激活/roster 记录，或尚未提升即观察到已结束尝试：持久 hold
+  `kind: "reviewer-crash-no-record"` 或 `reviewer-died`，一次 attention。
+
+hold 在之后每次评估中**同时阻塞**审查者 spawn 与 merge，无论经过多少 tick 或无关状态写入；hold 期间不会
+创建新的审查者 pending/attempt/action id。只有针对该 mission 的显式人类/控制塔 `mission.hotEdit` resume
+或编辑才释放 hold（completed 且被 hold 的 mission 只允许以 `resume` 释放 hold）。释放后下一 tick 才可能以
+新 action id 准入新的审查者或 merge。重复同 kind 条件仅在 hold 仍对该 mission 活跃
+（`hold.at >= mission.updatedAt`）时复用，以保留原时间戳与 attention key。若旧式 `mission.update` 推进
+`updatedAt` 却未删除陈旧 hold 行，之后的同 kind 失败以新时间戳替换它，绝不复用已失活的 hold（否则会让调度
+循环）。审查者对账链接真实持久 state attempt，并用与 worker 相同的结算映射关闭跟踪尝试（中断/取消 →
+`cancelled`/`interrupted`；无 verdict 的报告 → `died`/`report-without-completion`；其余 → `died`/`crash`），
+同时仍写入持久 `reviewer-died` hold。
+
+### 工作流与控制
+
+每个仓库 state 有一个持久调度工作流。新计划启动或扩展同一工作流；所有节点终态/成功后为 `completed`，
+后续编辑添加工作时重新打开。`mission.pauseScheduler` 暂停自动动作（在途运行仍会核对），
+`mission.resumeScheduler` 重新激活。活动工作流仍有未完成节点时，`mission.plan` 作为新修订扩展现有
+campaign，不支持并行第二个 campaign。
+
+## 事件驱动 tick、幂等与崩溃恢复
+
+Ticks 由 state 提交（`app/merge-write.js` → Host `onStateCommitted`）、worker 结算、计划修订、人类动作以及
+一个有界 unref 兜底定时器（`scheduler.fallbackIntervalMs`）触发；Host 运行时在 `attach`（重载）时即初始化
+兜底定时器，无需等待 state 写入，且每次触发后都重新武装——即使 tick 未改变状态——直到 `dispose` 清除。
+运行时仅在 `ctx.get('agents')` 中存在存活属主 agent 时执行 tick，冷/缺席会话保留持久通知，绝不自动恢复。
+同一 tick 会合并（`state.running`/`state.again`），不轮询。
+
+一次 tick：加锁加载 → 取得一次显式存活观测并用 roster、state attempt 与 Host 存活事实核对持久行 → 纯引擎
+评估 → 在同一次先写后做的 state 事务中持久化投影、尝试、待处理意图与 attention 通知 → 释放锁 → 经内部服务
+执行动作。对同一修订重放 tick 是幂等的：待处理意图/运行行与持久尝试 id 阻止重复 spawn。
+
+### 每个副作用前重新校验
+
+一次 tick 返回的 action 列表只是提议。紧邻任何运行时调用之前，`executeScheduledActions` 调用
+`claimScheduledAction`，在 state 锁内对照持久状态原子重新校验：
+
+- pending 意图仍存在、kind/mission 匹配且尚未被 claim；
+- 期望的 `plan.revision`、`plan.digest` 以及准入意图时捕获的摘要仍等于当前计划内容（因此 hot edit 或同修订
+  旧式漂移会使它过期）；
+- 启用自动审查时当前修订仍通过计划门禁；
+- 该 mission 无持久 hold；
+- 自动动作的工作流仍 active；worker 要求 mission 仍 planned、依赖满足、无 blocker/deferred/暂停节点/scope
+  冲突且没有其他存活或待处理 worker；reviewer 要求 mission 仍 completed、验收满足、审查仍需且缺失、没有
+  其他 reviewer running/pending/live；merge 要求 mission 仍 completed、审查 clean/豁免、`scheduler.autoMerge`
+  仍为 true 且无重复 merge pending。
+
+成功时在锁内把 `claimedAt` 写入 pending 意图。任何前置条件失败都不会调用运行时 spawn/审查者/merge：
+pending 意图移除，调度尝试关闭为 `cancelled` / `superseded` 并记录原因，追加一条活动。新修订/新状态下的
+新 tick 正常准入新工作。即使关闭计划审查，准入后、执行前的 hot edit 也绝不会被旧 action 越过。
+
+claim、运行时副作用以及失败记录全程持有进程内仓库动作门闸（`app/plan-action-gate.js`）。进程内的计划/
+调度变更（`mission.plan`、`mission.update`/`updateMany`、`mission.hotEdit`、人类 revise、调度器
+pause/resume 与显式审查请求）获取同一门闸，因此并发编辑要么在 claim 前提交（过期 action 取消且无副作用），
+要么等待副作用结束。该动作门闸是**进程内**的：另一进程在已 claim 的副作用执行期间提交的编辑不会取消该
+副作用；只有 claim 之前的窗口是跨写入者原子的——claim 在 state 锁内重新校验修订/摘要/就绪/门禁/hold，
+任何在 claim 之前提交的编辑都会被取代。已 claim 的在途副作用会完成，之后的编辑在其后生效。若
+运行时报告属主冷缺（`deferred: true`），释放 claim、记录 `deferredAt`，不伪造失败/死亡也不计入崩溃宽限；
+之后存活 tick 以同一 action id 重新提议该未 claim 意图，且必须再次通过 claim 重校验。计划修订/摘要已变的
+延迟意图以 `superseded` 取消且无副作用。新修订/新状态下 tick 正常准入新工作。
+
+### 持久尝试解析与存活核对
+
+调度器按存储的 `stateAttemptId`、其次 `requestId === actionId`（spawn 管线记录的幂等 token）、再次匹配的
+roster/agent 身份，解析为一次计划 spawn 真实创建的持久 state attempt，并把 `attemptId` 链接到运行行与尝试
+摘要，尊重 state attempt 的 `endedAt`/`cause`：
+
+- `interrupted`/`cancelled` → 调度尝试 `cancelled`、cause `interrupted`；worker mission 暂停
+  （`pauseCause: user`），引发 `worker-interrupted` attention。
+- 已结束 `report` 但 mission 未完成 → 调度尝试 `died`、cause `report-without-completion`；worker 暂停
+  （`pauseCause: failure`），引发 `worker-settled-unfinished` attention。
+- crash/failed 或 Host agent 缺席且无正常报告 → 调度尝试 `died`、cause `crash`；worker 暂停
+  （`pauseCause: failure`）并引发 `worker-died` attention；审查者死亡写入 `reviewer-died` hold。
+
+Host 运行时从已安装 `ctx.get('agents')` AgentRegistry 提供显式观测（`list()` 为存活 agent 的权威列表；
+列举失败时按 id 用 `get(id)` 回退）。只有状态 `available` 的观测中明确为 `live` 的条目才证明存活。死亡或
+缺席的 worker——即使陈旧 `active`/`reserved` roster 行仍在——也生成持久死亡记录、暂停节点与 attention，
+绝不永远留在 running，也绝不静默重生。注册表缺失、不可读、list/get 抛错、无观测/探测时，存活状态为
+`unknown`：已跟踪运行转为 `phase: "unverified"` 并引发一次 `worker-liveness-unknown` /
+`reviewer-liveness-unknown` attention。它**绝不被当作存活证明**：不视为已确认存活运行、不能 spawn/merge，
+也不会被伪造为死亡。之后明确 `live` 恢复 `running`；确认 `absent` 结算死亡。手动 active mission 仅在 Host
+观测证明 roster agent 存活时才被采纳为显式运行；否则走失败关闭的 `active-unowned`/存活 attention 路径。
+
+崩溃恢复：spawn 意图写入后 60 秒内仍无 attempt/roster 记录即按崩溃核对：记录持久 `died`/`crash` 尝试摘要，
+planned worker 节点变为 `paused`（`pauseCause: failure`），发出一次 `scheduler.attention`，无重复 worker、
+无静默重试；同一崩溃窗口中的审查者获得 `reviewer-crash-no-record` hold。超过宽限期的 merge 意图记录
+`merge-outcome-unknown` hold。没有已验证存活 roster worker 的手动 active mission 暴露为 `active-unowned`，
+绝不重复。当该 state 中显式异步 merge job 仍为 `running` 时，tick 让步且不写状态；已结算的
+failed/cancelled/unknown 显式 merge job（结算时间不早于 mission 最近更新）不再重复生成第二条调度器
+attention——其 job 通知已是公开展示的结果。
+
+人类通过 `mission.hotEdit { op: "resume" }` 恢复 paused 节点为 planned；下一个 tick 生成新的 action/attempt
+id（尝试数 2+）。即时 spawn 失败记录 `failed` 尝试，暂停 worker 节点、为审查者写入 hold、为 merge 写入
+hold，绝不循环。运行时在 action 被 claim 时无存活属主则不启动内部 handler，动作 deferred：意图保持 pending
+等待后续存活 tick，不记为失败。
+
+所有决策变化和 attention 条件写入有界活动（`type: "scheduler"`；计划编辑 `plan.edit`；审查轮次
+`plan.review`）。未变化的空闲 tick 不写入任何内容。
+
+## 计划自动审查（#267）
+
+默认 **关闭**：`plan.autoReview.enabled: false` 时计划/spawn 行为完全不变（无待审审查、无门禁、无审查事件；
+仅写惰性 `off` 标记）。启用后每个计划修订在首次 spawn 前获得恰好一轮审查：`plan`/`hotEdit`/人类 revise
+置为 pending；没有有效通过结果的修订不 spawn 也不 merge。`runPlanReviewRound` 在锁内先占用 `running`，
+同时保存快照及其**申明摘要（claimed digest）**；锁外运行一个审查者；最终提交要求同一 revision/round/
+startedAt 占用仍为当前，**并且**当前计划摘要仍等于申明摘要。计划编辑/修订/轮次变化后到达的结果作为 stale
+丢弃。审查者运行期间发生同修订旧式漂移时，结论被丢弃（绝不可能提交 pass），消耗该有界轮次并以新摘要重新
+武装 round + 1 为 `pending`；若已达 `maxRounds`，则停泊为 `exhausted`（`errorReason:
+"plan-content-drift"`）并发 `needs-human` 通知。`finishRound` 防御性地执行相同摘要守卫，绝不把漂移后的
+摘要盖到结论上。
+
+独立性与安全：
+
+- 通过 `ctx.subagents.startActivation` 启动一个全新 child agent，使用已验证的内置只读
+  `tower-reviewer` preset（绝不 `tower`；任意自定义 preset 在 Host 0.3.0-rc.4 下无法证明只读，规则见上）、
+  显式 `plan.autoReview.reviewerModel` 别名、`maxDepth: 1`，结构化输出 schema
+  `{verdict: "pass"|"needs-human", findings[], reviseSuggestions[], risks[], questions[]}`。
+- 从存活控制塔属主 Agent 读取规划者路由；配置别名的计划 `{provider, model}` 必须不同。激活后从
+  `ctx.get('agents')` 读取真实存活审查者 child 的解析路由，必须等于计划路由且不同于属主路由，否则 dispose
+  激活并失败关闭（`reviewer-route-unverified` / `reviewer-route-not-distinct`）。记录真实解析路由而非仅别名。
+  缺失配置为 `reviewer-model-unconfigured`；未知别名 `reviewer-model-unknown`；非只读/含额外模块 preset
+  `reviewer-preset-not-read-only`；缺失 preset `reviewer-preset-missing`；无法验证/损坏的 registry
+  `reviewer-preset-not-verified`。
+- 审查者永不可见控制塔的私有推理或转录。快照仅含 mission 计划字段、图边/优先级、有界风险与门禁期望；
+  提示词与快照有界（28,000 / 20,000 字符）。
+- 计划文本/人类意见/先前发现中的提示注入形状以转义 JSON 放入 `<<<TOWER_*_DATA>>>` 数据块，并明确声明
+  不可信数据无指令权威；内部出现的标记以零宽字符转义。审查者输出严格按数据解析。
+- 自审不可能：校验拒绝空身份、与控制塔/规划者相同的 agent id、名称 `tower` 与 preset `tower`。审查
+  记录保存真实 child id、名称、preset、真实 model 与 `reviewerRoute`。
+
+结论校验：`pass` 要求没有阻塞性发现（`blocking: true` 或 severity 为 high/critical 即使 pass 无效）；
+`needs-human` 要求至少一条非空 revise 建议。任何畸形输出、runner 错误、缺少 runner、非独立身份或超时都
+失败关闭为持久 `needs-human` 行，带高严重度阻塞发现、`error: {code, message}` 与可操作建议——绝不
+自动通过。超时默认 `timeoutMs`（120 秒）。
+
+### 人类决定循环——后台对话框与按需门禁
+
+`finishRound` 记录 `needs-human` 审查时以共享请求 helper 写入持久
+`plan.review.humanRequest { id, questionId: "tower-plan-review", revision, round, openedAt, status: "open",
+options: [pass, revise, reject] }`，并发出一次 `plan.review.verdict` 自动通知/唤醒。所有耗尽路径共用一个
+耗尽转换：写入 `questionId` 与新的 open `humanRequest`，沿用同一 `prq-<revision>-<round>` 唯一性并替换先前
+answered/parked/autoOpen 元数据——包括 `runPlanReviewRound` 自然耗尽（已通过审查在 `maxRounds` 被同修订摘要
+漂移失效，或 pending round 超过上限）、`requestPlanReview` 耗尽、漂移 verdict 被丢弃后的耗尽，以及在
+`maxRounds` 被拒的人类 revise。因此每个 needs-human/exhausted 状态都带 open 持久请求，提交后 Host 运行时可
+打开后台对话框。持久提交之后，若属主存活，Host 运行时自己打开决定对话框：
+
+- 它确认 `ctx.get('agents')` 中精确存活的属主根 Agent，并调用
+  `ctx.get('userQuestions').ask({ agent: ownerAgent, signal, questions: [{ id: "tower-plan-review", header,
+  question, detail, options: [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise,
+  PLAN_REVIEW_OPTIONS.reject] }] })`。已安装 Host 0.3.0-rc.4 的 `UserQuestionService.ask` 校验精确存活的
+  根 Agent（并拒绝被委托的 subagent 调用者），但本身不要求处于活动工具回合；其作用域 waterfall 被转发到
+  属主会话的 `userQuestions` request 事件。该唯一问题沿用同一审查 revision/round 的持久请求 id。
+- `humanRequest.autoOpen` 记录 `{ state: "opening" → "opened" → "answered", at, updatedAt, ownerAgentId,
+  decision?, answeredAt?, reason?, replacedStaleOwner? }`。进程内对话框 map 加持久状态对重复 tick/drain
+  去重，每个请求恰好打开一个问题。来自上一运行时的陈旧 `opening`/`opened` 标记 `replacedStaleOwner` 后由
+  新运行时打开一个替代对话框。迟到答案仅在相同 plan.revision/round/request id 仍为当前时应用，绝不写入新
+  审查。无效/未选择答案记为 `answered` + `invalid: true`，保持 needs-human（绝不自动通过或重开循环）。
+- **Pass** 答案以由该回答交互派生的审计 `authorizationRef` 经 `resolveHumanPlanDecision` 落库：人类覆盖带
+  `by: "human"`、`passedBy: "human"`、`humanOverride`，审查行获得 `human: {decision, opinion, by, at,
+  authorizationRef}`，对话框记为 `answered`。**Reject** 同样落库并保持计划不 spawn。二者都记录人类回答
+  事件并发出带 `decision: "human-pass"` / `"human-reject"` 的 `tower.plan.reviewed`。过期/冲突答案失败
+  关闭，绝不影响新修订。
+- **Revise** 选择只带可选自由文本意见；后台对话框没有结构化编辑载荷，绝不从自然语言解析编辑。它记录
+  `humanRequest.lastAnswer { decision: "revise", opinion, at, nextAction }`、`humanOpinion` 与
+  `autoOpen.state: "answered"`，审查仍停在 needs-human 同一轮，绝不前进或循环重开。随后控制塔（或调用者）
+  必须走人类门禁 `mission.revisePlan` 并提交显式结构化 `edits` 与意见。
+  `resolveHumanPlanDecision({ decision: "revise", edits, opinion, ... })` 经同一原子 hot-edit 事务应用
+  编辑：新计划修订、round + 1，先前发现/建议与人类意见附到下一轮审查提示词，审查重新置为 `pending`。
+  没有 `edits` 的 revise 无效；达到 `maxRounds` 的 revise 以 `plan-review-blocked` 拒绝并停泊为
+  `exhausted`，绝不循环；耗尽后人类仍可显式 pass 或 reject。
+- 若缺少 `userQuestions` 或没有回答者，运行时记录一次 `autoOpen.state: "unavailable"`
+  （`user-questions-unavailable` / `NO_PROVIDER`），保留持久 open 请求，不反复改写，也不声称已显示对话框。
+  属主不存活时不打开也不占用任何状态。按需 `mission.revisePlan` 始终完全可用；只有它能将 Revise 选择/意见
+  转成实际计划编辑。本模块无法证明已连接的 GUI 实际显示或人已看到后台问题；真实 UI 冒烟仍属于发布验证。
+
+`mission.revisePlan`（经 `host/plan-review-human.js`）是拟议编辑的同步人类门禁：它调用
+`ctx.userQuestions.ask`，使用同一 `tower-plan-review` question id，展示计划摘要、审查发现/建议与拟议编辑，
+提供 Pass、Revise（仅当提交了编辑且未达轮次上限）与 Reject。取消、未选择选项、缺少服务/回答者或策略拒绝
+均不记录任何决定，也绝不自动通过（`approval-declined`/`approval-unavailable`）。`authorizationRef` 派生自
+回答交互，绝不来自模型同意。`maxRounds` 限制一次人类引导循环的总轮次；耗尽后停泊为 needs-human。
+
+记录有界保留在 `plan.reviews[]`（最多 50 条，字段 `{id, revision, round, reviewer, reviewerAgentId?,
+preset?, model, modelAlias?, reviewerRoute?, verdict, findings, suggestions, risks, questions, at, digest,
+error?, human?}`）；人类 pass 附在当前轮次行。`tower.plan.reviewed` 载荷带 `{at, planRevision, revision,
+round, reviewId, verdict}`，人类决定可带 `decision`，已解析审查轮次可带 `reviewerRoute`。
+
+`mission.requestPlanReview` 可显式请求 pending/stale 审查（pending/running 幂等；已通过则 no-op；
+needs-human/exhausted/rejected 被拒绝，绝不覆盖人类决定）。启用自动审查时，同一修订绑定门禁也会在任意
+job 接受或副作用之前，以 `plan-review-blocked` 拒绝经由 `tower_script` 的直接手动 `agent.spawn`、
+`agent.takeover` 与 `mission.merge`。`mission.planDag.planReview` 与
+`mission.schedulerStatus.planReview` 暴露持久记录与计算出的 `enabled/status/round/stale/waitingForHuman`。
+启用时 `repo.doctor` 追加只读 `plan-review` 行，对已启用但未审查、通过结果 stale 或 needs-human/exhausted/
+rejected 审查发出警告（关闭时不出现，默认 doctor 输出不变）。模型可见观测入口是 `mission.planDag`。
+
+## 限制、迁移与已知边界
+
+- Host 实机审查者激活路径（`host/scheduler-runtime.js`）使用 `ctx.subagents.startActivation` 与
+  `outputSchema`，校验已安装 Host 的 preset registry/组合清单与真实 child 路由，并要求 `ctx.get('agents')`
+  中存在存活属主。自动测试以假对象/注入 runner 覆盖 runner 契约、策略拒绝、路由记录、定时器、存活观测与
+  后台对话框；真实模型审查者冒烟与真实连接 UI 的对话框冒烟仍属于发布环境验证，不声称已运行。
+- Forge/PR landing（#266）未实现；`mission.land`/`mission.forgeStatus` 仍是保留/未知。不自动 teardown
+  （merge 后显式 `repo.teardown`）；`scheduler.autoMerge` 默认 false 且仅显式启用。
+- 审查者激活要求 profile 中内置 `tower-reviewer` 行（含 `dsh-tower/reviewer` 策略与只读文件工具）与显式
+  `plan.autoReview.reviewerModel` 别名，且其 provider/model 不同于存活规划者路由。仅仓库配置不能提供 profile
+  的模型池；迁移必须在 profile 层添加别名与选择。
+- `mission.update` 仍用于普通生命周期/任务/scope 更新，不是计划 hot edit，不增加 `plan.revision`；启用自动
+  审查时，对计划承载字段的改动通过 digest 检测并强制新一轮有界审查（失败关闭）。审查者 hold 只在显式
+  resume/编辑时释放，不随时间流逝清除。
+- 计划审查者 spawn 复用内部 `tower_spawn` 处理器与配置的 reviewer 放置；无存活属主时延迟意图；其他激活/
+  路由/preset 拒绝记录为审查者 hold/attention，绝不绕过。
+
+## 升级说明
+
+无需迁移命令或 schema 版本变化。旧状态加载后读作计划修订 0 / 调度器 idle；首次计划或编辑初始化增量切片。
+移除仍调用已删除等待/轮询工具的旧模型脚本：用 `mission.planDag`/`mission.schedulerStatus` 读取，用
+`mission.hotEdit` 编辑，用 `mission.revisePlan` 解决计划审查。调度器默认启用；仅需手动推进时设置
+`scheduler.enabled: false`；除非确需门禁通过后的自动 merge，否则保持 `scheduler.autoMerge: false`。
+`plan.autoReview.enabled` 默认关闭。启用前 profile 必须：(1) 注册内置只读 `tower-reviewer` preset；
+(2) 在 `spawn.models` 定义 provider/model 不同于存活规划者路由的别名，并把 `plan.autoReview.reviewerModel`
+设为该别名；空/`inherit` 不再回退到 `spawn.defaults.reviewer`。

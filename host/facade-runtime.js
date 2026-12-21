@@ -19,6 +19,9 @@ import { recordCheckRun } from '../app/recording.js'
 import { listJobs, getJob } from '../app/auto-events.js'
 import { componentEnabled } from './capability-registry.js'
 import { runRuleSet } from './facade-rule.js'
+import { runPlanReviseHumanGate } from './plan-review-human.js'
+import { readPlanDag, readSchedulerStatus, hotEditPlan, pauseScheduler, resumeScheduler, requestPlanReview } from '../app/plan-control.js'
+import { planAutoReviewEnabled, planReviewGate } from '../domain/plan/review.js'
 import { runtimeState, openTower, watchRepo } from './tool-runtime.js'
 import { requireMissionParticipant, resolveActor } from './authorization.js'
 import { resolveToolRepoRoot, RESOLVED_REPO_ROOT } from './tool-repo.js'
@@ -282,6 +285,27 @@ async function runFacadeExecutor(ctx, call) {
   if (method === 'job.list') return listJobs(tower, actor, input)
   if (method === 'job.get') return getJob(tower, actor, input.jobId)
   if (method === 'rule.set') return runRuleSet(ctx, { exec, tower, actor, input })
+  // M326 (#263/#267): plan DAG / scheduler / plan auto-review. ACL already
+  // enforced tower-only for every mutation and a fresh tower actor binding;
+  // these call the shared internal app services, never tower_script.
+  if (method === 'mission.planDag') return readPlanDag(tower, input)
+  if (method === 'mission.schedulerStatus') return readSchedulerStatus(tower)
+  if (method === 'mission.hotEdit') return hotEditPlan(tower, input)
+  if (method === 'mission.pauseScheduler') return pauseScheduler(tower, input)
+  if (method === 'mission.resumeScheduler') return resumeScheduler(tower, input)
+  if (method === 'mission.requestPlanReview') return requestPlanReview(tower, input)
+  if (method === 'mission.revisePlan') return runPlanReviseHumanGate(ctx, { exec, tower, actor, input })
+  // M326 (#267, ADR 0021): with plan auto-review enabled, direct manual spawn/
+  // takeover/merge paths share the same revision-bound plan-review gate as the
+  // scheduler. A pending/needs-human/exhausted/rejected/stale review under the
+  // current plan revision refuses before any job acceptance or side effect.
+  if ((method === 'agent.spawn' || method === 'agent.takeover' || method === 'mission.merge') && tower && planAutoReviewEnabled(tower.config)) {
+    const planState = await tower.load({ persist: false })
+    const gate = planReviewGate(planState, tower.config)
+    if (!gate.ok) {
+      throw new TowerToolError('plan-review-blocked', `plan revision ${gate.revision} auto-review is ${gate.status}; ${method === 'mission.merge' ? 'merging' : 'spawning'} under this revision is blocked until the review passes (mission.planDag shows the state; human resolution is mission.revisePlan)`, { details: { status: gate.status, revision: gate.revision, reason: gate.reason ?? null } })
+    }
+  }
   if (method === 'verify.record') return recordVerifiedCheck(tower, actor, input)
   if (method === 'mission.diff') {
     // #F104 participant boundary restored on the production facade path: the

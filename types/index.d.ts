@@ -90,6 +90,10 @@ export type ErrorCode =
   | 'state-io-failed'
   | 'cancelled'
   | 'job-active'
+  | 'plan-revision-conflict'
+  | 'plan-edit-refused'
+  | 'plan-review-blocked'
+  | 'scheduler-paused'
   | 'tool-internal'
 // generated:vocabulary:end
 
@@ -1254,11 +1258,156 @@ export interface InitAuthorization {
  * checks status vocabularies/worktree records semantically after the shape
  * pass. `tests/type-contracts.ts` pins the schema/public-type overlap.
  */
+/**
+ * One node of the persisted plan DAG (#263, ADR 0018). Additive on schema v5.
+ */
+export interface PlanGraphNode {
+  id: string
+  title: string
+  kind: MissionKind
+  status: MissionStatus
+  deps: string[]
+  priority: number
+  deferred: boolean
+  paused: boolean
+  addedBy: 'plan' | 'edit'
+}
+
+/** One dependency edge of the persisted plan DAG (`from` must finish before `to`). */
+export interface PlanGraphEdge {
+  from: string
+  to: string
+}
+
+/** Resolved model route of the live reviewer child (ADR 0021, R424 F326-7). */
+export interface PlanReviewerRoute {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
+/** One durable plan auto-review round or human override (#267, ADR 0021). */
+export interface PlanReviewRecord {
+  id: string
+  revision: number
+  round: number
+  reviewer: string
+  reviewerAgentId?: string
+  preset?: string
+  model: string | null
+  modelAlias?: string
+  reviewerRoute?: PlanReviewerRoute
+  verdict: 'pass' | 'needs-human'
+  findings: Array<Record<string, unknown>>
+  suggestions: string[]
+  risks: string[]
+  questions: string[]
+  at: number
+  digest?: string
+  error?: { code: string; message: string }
+  human?: { decision: 'pass' | 'revise' | 'reject'; opinion: string; by: string; at: number; authorizationRef?: string }
+}
+
+/** Additive optional `state.plan` slice (schema v5): revision, graph and review records. */
+export interface PlanStateRecord {
+  revision: number
+  graph: { nodes: PlanGraphNode[]; edges: PlanGraphEdge[] }
+  editSeq?: number
+  reviewSeq?: number
+  reviews?: PlanReviewRecord[]
+  review?: Record<string, unknown> | null
+  digest?: string
+  updatedAt?: number
+}
+
+/** One bounded scheduler attempt summary for a mission (#263). */
+export interface SchedulerAttemptRecord {
+  attemptId: string
+  missionId: string
+  role: 'worker' | 'reviewer'
+  state: 'pending' | 'started' | 'settled' | 'failed' | 'cancelled' | 'died'
+  createdAt?: number
+  startedAt?: number
+  endedAt?: number
+  cause?: string
+  detail?: string
+  planRevision?: number
+  stateAttemptId?: string
+  claimedAt?: number
+}
+
+/** One durable reviewer/merge scheduling hold; cleared only by explicit human/tower resume or edit. */
+export interface SchedulerHoldRecord {
+  missionId: string
+  kind: string
+  reason: string
+  at: number
+  planRevision?: number
+  digest?: string
+}
+
+/** One durable, revalidated scheduler pending intent (action id is the spawn/merge idempotency token). */
+export interface SchedulerPendingRecord {
+  actionId: string
+  kind: 'spawn-worker' | 'spawn-reviewer' | 'merge'
+  missionId: string
+  role?: 'worker' | 'reviewer'
+  planRevision: number
+  createdAt: number
+  digest?: string
+  claimedAt?: number
+  deferredAt?: number
+}
+
+/** One tracked scheduler run; `unverified` means Host liveness is unknown/unreadable and is never live proof. */
+export interface SchedulerRunningRecord {
+  missionId: string
+  role: 'worker' | 'reviewer'
+  actionId?: string | null
+  attemptId?: string | null
+  stateAttemptId?: string | null
+  rosterName?: string | null
+  agentId?: string | null
+  startedAt?: number
+  phase?: 'pending' | 'running' | 'unverified'
+  source?: 'manual' | 'scheduler'
+  planRevision?: number
+}
+
+/** Additive optional `state.scheduler` projection and execution ledger (schema v5). */
+export interface SchedulerStateRecord {
+  workflow: {
+    status: 'idle' | 'active' | 'paused' | 'completed'
+    startedAt?: number | null
+    pausedAt?: number | null
+    pauseReason?: string | null
+    campaignRevision?: number | null
+    completedAt?: number | null
+  }
+  ready?: string[]
+  blocked?: Array<{ missionId: string; reason: string; detail?: string; planRevision?: number }>
+  running?: SchedulerRunningRecord[]
+  queue?: Array<{ missionId: string; priority: number; enqueuedAt: number; waitedTicks: number; starved?: boolean }>
+  attempts?: SchedulerAttemptRecord[]
+  pending?: SchedulerPendingRecord[]
+  holds?: SchedulerHoldRecord[]
+  needsHuman?: Array<{ id: string; key: string; kind: string; missionId?: string; reason: string; at: number; planRevision?: number; resolved?: boolean }>
+  attentionKeys?: string[]
+  lastDecision?: Record<string, unknown> | null
+  decisions?: Array<Record<string, unknown>>
+  tickSeq?: number
+  updatedAt?: number
+}
+
 export interface TowerState {
   schemaVersion: number
   revision: number
   base: string
   missions: Mission[]
+  /** #263/#267: optional additive plan revision/graph/reviews slice on schema v5. */
+  plan?: PlanStateRecord
+  /** #263: optional additive scheduler projection/execution ledger on schema v5. */
+  scheduler?: SchedulerStateRecord
   repoRoot?: string
   commonDir?: string
   createdAt?: number

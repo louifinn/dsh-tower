@@ -62,6 +62,9 @@ app/mission-scope.js
 app/mission.js
 app/missionContext.js
 app/ownership.js
+app/plan-action-gate.js
+app/plan-control.js
+app/plan-review.js
 app/plan.js
 app/provision.js
 app/read.js
@@ -72,6 +75,7 @@ app/review.js
 app/reviewCheckout.js
 app/roster.js
 app/sandbox.js
+app/scheduler.js
 app/sharedCheckout.js
 app/spawn-context.js
 app/spawn-deadline.js
@@ -160,6 +164,7 @@ docs/reference/errors.generated.md
 docs/reference/errors.md
 docs/reference/events.md
 docs/reference/operations.md
+docs/reference/scheduler.md
 docs/reference/shapes.md
 docs/reference/surface-budget.md
 docs/reference/testing.md
@@ -182,6 +187,7 @@ docs/zh/reference/dsh-go.md
 docs/zh/reference/errors.md
 docs/zh/reference/events.md
 docs/zh/reference/operations.md
+docs/zh/reference/scheduler.md
 docs/zh/reference/testing.md
 docs/zh/reference/tools.md
 domain/authorization.js
@@ -247,6 +253,11 @@ domain/missions/review.js
 domain/missions/tasks.js
 domain/missions/widen.js
 domain/perf.js
+domain/plan/edit.js
+domain/plan/reconcile.js
+domain/plan/review.js
+domain/plan/scheduler.js
+domain/plan/state.js
 domain/planning.js
 domain/read/doctor.js
 domain/read/enrichedMissions.js
@@ -297,6 +308,7 @@ host/doctor-links.js
 host/doctor-locks.js
 host/doctor-model-routing.js
 host/doctor-perf.js
+host/doctor-plan-review.js
 host/doctor-worktrees.js
 host/doctor.js
 host/dsh-go-native.js
@@ -318,6 +330,7 @@ host/modeStore.js
 host/model-health.js
 host/model-routing.js
 host/ownership.js
+host/plan-review-human.js
 host/preset-reviewer.js
 host/preset-survey-sandbox.js
 host/preset-survey.js
@@ -329,6 +342,7 @@ host/ralph-stance.js
 host/repo-code-operations.js
 host/repo-expectations.js
 host/repo-init.js
+host/scheduler-runtime.js
 host/session-tools.js
 host/tasks-command.js
 host/tool-cancel-record.js

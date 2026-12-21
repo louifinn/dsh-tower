@@ -30,9 +30,9 @@ export const INTERNAL_FACADE_SERVICES = Object.freeze({
  */
 export const FACADE_EXTENSION_SLOTS = Object.freeze({
   scheduler: Object.freeze({
-    owner: '#263 / ADR 0018 (M326)',
+    owner: '#263 / ADR 0018 (implemented M326)',
     namespace: 'mission',
-    reserved: Object.freeze(['planDag', 'hotEdit', 'schedulerStatus', 'pauseScheduler', 'resumeScheduler']),
+    methods: Object.freeze(['planDag', 'hotEdit', 'schedulerStatus', 'pauseScheduler', 'resumeScheduler']),
     entry: 'tower_script only; no dedicated scheduler tool',
     execution: 'internal domain/job/event services directly; never calls tower_script',
   }),
@@ -44,10 +44,10 @@ export const FACADE_EXTENSION_SLOTS = Object.freeze({
     execution: 'internal landing service directly; explicit landing mode, no auto-merge bypass',
   }),
   planReview: Object.freeze({
-    owner: '#267 / ADR 0021',
+    owner: '#267 / ADR 0021 (implemented M326)',
     namespace: 'mission',
-    reserved: Object.freeze(['requestPlanReview', 'revisePlan']),
-    entry: 'tower_script only',
+    methods: Object.freeze(['requestPlanReview', 'revisePlan']),
+    entry: 'tower_script only; revisePlan is a human question gate',
     execution: 'internal plan-review service; human revise uses #263 hot-edit transaction',
   }),
 })

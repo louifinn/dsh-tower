@@ -109,16 +109,18 @@ for (const method of FACADE_METHOD_NAMES) {
   for (const line of inputRows(method)) lines.push(line)
   lines.push('')
 }
-lines.push('## Shared #263/#358 boundary (staged, not implemented here)', '')
-lines.push('`tower_script` is the sole model-facing entry for future DAG plan and scheduler operations. The scheduler engine calls internal Tower domain/app job and event services directly and never invokes `tower_script`; both paths share state.json revision/CAS, gates, ACL and events. No dedicated scheduler/forge/plan-review tool is added, and this release does not pre-build their behavior.', '')
+lines.push('## Shared #263/#358 boundary (M326: scheduler + plan review implemented; forge #266 remains future)')
+lines.push('`tower_script` is the sole model-facing entry for DAG plan, scheduler and plan-review operations: `mission.planDag`, `mission.hotEdit`, `mission.schedulerStatus`, `mission.pauseScheduler`, `mission.resumeScheduler`, `mission.requestPlanReview` and `mission.revisePlan`. There is no dedicated scheduler/plan/review tool and no wait/poll/sleep/subscribe method. The scheduler engine calls internal Tower domain/job/event services directly through `app/scheduler.js` and never invokes `tower_script`; both paths share `state.json` plan revision/CAS, the ACL matrix and the existing gates. `mission.revisePlan` is a human question gate; `mission.hotEdit` and scheduler controls are tower-only. Plan auto-review is default off; the scheduler is default enabled (ADR 0018/0021).', '')
 lines.push('Internal service seams:', '')
 for (const [key, value] of Object.entries(INTERNAL_FACADE_SERVICES)) lines.push(`- \`${key}\`: ${value}`)
-lines.push('', 'Reserved extension slots (absent from the matrix and bindings; calling them now is `unknown-method`):', '')
+lines.push('', 'Extension slots (implemented members are in the matrix above; unimplemented reserved names are absent from the matrix and bindings):', '')
 for (const [key, slot] of Object.entries(FACADE_EXTENSION_SLOTS)) {
-  lines.push(`- \`${key}\` (${slot.owner}): namespace \`${slot.namespace}\`, reserved ${slot.reserved.map((name) => `\`${name}\``).join(', ')}; entry: ${slot.entry}; execution: ${slot.execution}.${slot.note ? ' ' + slot.note : ''}`)
+  const names = Array.isArray(slot.methods) ? slot.methods : Array.isArray(slot.reserved) ? slot.reserved : []
+  const label = Array.isArray(slot.methods) ? 'implemented methods' : 'reserved'
+  lines.push(`- \`${key}\` (${slot.owner}): namespace \`${slot.namespace}\`, ${label} ${names.map((name) => `\`${name}\``).join(', ')}; entry: ${slot.entry}; execution: ${slot.execution}.${slot.note ? ' ' + slot.note : ''}`)
 }
 lines.push('', 'Implemented model-routing surface (ADR 0027, M324): ' + `input \`${MODEL_ROUTING_SURFACE.input}\` on ${MODEL_ROUTING_SURFACE.methods.map((name) => `\`${name}\``).join(' and ')} only; values are ${MODEL_ROUTING_SURFACE.values}. The profile owns \`spawn.models\`/\`spawn.defaults\`/\`spawn.followMain\`/\`spawn.rule\`/\`spawn.agentCanEditRule\`; current pool aliases, descriptions, reasoning efforts and enabled literal rule text are injected as Host runtime context outside this method schema (never interpolated, stable schema, next request sees changed volatile values). \`rule.set\` is synchronous human-gated.`, '')
-lines.push(`The reserved model alias \`${RESERVED_MODEL_ALIAS}\` is never a real pool alias. Test and acceptance of the scheduler/forge/plan-review boundary are joint with #263: the owning feature adds its descriptors to the one matrix and cross-cutting tests for CAS/editability, single execution authority, no-polling wakeups, role ACL, gates and internal-vs-model separation.`, '')
+lines.push(`The reserved model alias \`${RESERVED_MODEL_ALIAS}\` is never a real pool alias. M326 covers the joint #263/#358 and #267 boundary: one plan-revision/hot-edit contract, one execution authority (internal services, never \`tower_script\`), no-polling wakeups through automatic events, role ACL (read methods for all roles; hot edit, scheduler controls and plan review tower-only; plan pass/revise/reject human-gated), gates unchanged and internal-vs-model separation. Forge/PR landing (#266) remains future work.`, '')
 
 const expected = lines.join('\n')
 if (process.argv.includes('--check')) {

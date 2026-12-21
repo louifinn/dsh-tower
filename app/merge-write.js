@@ -93,6 +93,14 @@ export async function writeStateWithClosures(tower, state, held) {
   // The write landed: queue the new event rows on this Tower instance so the
   // host wrapper drains them after the handler returns and the lock releases.
   queueCommittedAutomaticEvents(tower, state)
+  // #263/#267 (M326): event-driven scheduler tick. The Host runtime only
+  // schedules a detached coalesced tick here (still inside the lock); it never
+  // re-enters the lock synchronously and is never invoked by pure read paths.
+  try {
+    tower.schedulerRuntime?.onStateCommitted?.(tower, state)
+  } catch {
+    // scheduling a tick is advisory; the durable state is already committed
+  }
   const closed = reports.filter((report) => Array.isArray(report.closed) && report.closed.length > 0)
   if (closed.length > 0) {
     await appendFindingClosureActivity(

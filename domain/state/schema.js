@@ -18,6 +18,8 @@ import { Value } from '@sinclair/typebox/value'
 import { SCHEMA_VERSION } from '../mission.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
 import { isValidModelAssignment } from '../routing/provenance.js'
+// #263/#267 (M326): additive plan-revision and scheduler state slices on v5.
+import { planStateError } from '../plan/state.js'
 import {
   INIT_AUTHORIZATION_ANSWER,
   INIT_AUTHORIZATION_CHANNEL,
@@ -411,6 +413,10 @@ export const StateSchema = Type.Object(
     findingSeq: Type.Optional(NonNegativeInteger),
     batchSeq: Type.Optional(NonNegativeInteger),
     deliverySeq: Type.Optional(NonNegativeInteger),
+    // M326 (#263/#267): additive optional plan revision/graph/reviews and
+    // scheduler projection; deep validated by domain/plan/state.js.
+    plan: Type.Optional(Type.Unknown()),
+    scheduler: Type.Optional(Type.Unknown()),
   },
   optional,
 )
@@ -687,6 +693,8 @@ export function stateShapeError(state, where = '') {
       }
     }
   }
+  const planIssue = planStateError(/** @type {Record<string, any>} */ (state), where)
+  if (planIssue) return planIssue
   if (Value.Check(StateSchema, state)) return null
   const record = /** @type {Record<string, any>} */ (state)
   return firstShapeMessage(record, where) ?? `tower state does not match the state schema${where}`

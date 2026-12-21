@@ -103,7 +103,8 @@ function memoryStore(initial, { freezeMessages = false } = {}) {
 
 test('job-active is a catalogued retryable tool error and ErrorCode stays generated', () => {
   assert.equal(isErrorCode('job-active'), true)
-  assert.equal(Object.keys(ERROR_CODES).length, 50)
+  // M326 (#263/#267) adds plan-revision-conflict, plan-edit-refused, plan-review-blocked, scheduler-paused: 59 codes.
+  assert.equal(Object.keys(ERROR_CODES).length, 59)
   assert.equal(ERROR_CODES['job-active'].retryable, true)
   assert.match(ERROR_CODES['job-active'].description, /single-flight|already holds/i)
   assert.match(ERROR_CODES['job-active'].nextAction, /tower\.inbox\.list/)

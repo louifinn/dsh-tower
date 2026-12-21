@@ -257,6 +257,38 @@
       "note": "Caps review rounds; part of the review contract."
     },
     {
+      "name": "scheduler.enabled",
+      "class": "optional-config",
+      "note": "Default-enabled autonomous mission-DAG scheduler switch (ADR 0018). Off stops automatic advancement only; direct tower_script actions and all gates remain.",
+      "exemption": {
+        "date": "2026-12-21",
+        "ref": "docs/adr/0018-autonomous-mission-dag-scheduler.md",
+        "issue": "#263",
+        "reason": "Tuning/opt-out, not capability: the plan/scheduler domain, facade reads and manual paths still exist when automatic advancement is off."
+      }
+    },
+    {
+      "name": "scheduler.autoMerge",
+      "class": "optional-config",
+      "note": "Opt-in automatic merge after every existing gate passes (default false, ADR 0018). Never bypasses review/acceptance/gates.",
+      "exemption": {
+        "date": "2026-12-21",
+        "ref": "docs/adr/0018-autonomous-mission-dag-scheduler.md",
+        "issue": "#263",
+        "reason": "Tuning, not capability: the merge gate and manual mission.merge are unchanged; the key only decides whether the scheduler invokes the same gate automatically."
+      }
+    },
+    {
+      "name": "scheduler.fallbackIntervalMs",
+      "class": "optional-config",
+      "note": "Host-internal bounded fallback tick interval for the event-driven scheduler; never a model-facing wait/poll surface."
+    },
+    {
+      "name": "plan.autoReview",
+      "class": "optional-config",
+      "note": "Adversarial plan auto-review settings {enabled, reviewerPreset, reviewerModel, maxRounds, timeoutMs, onReviewerError}; default disabled with no plan/spawn behaviour change (ADR 0021)."
+    },
+    {
       "name": "merge.timeoutMs",
       "class": "optional-config",
       "note": "Default merge timeout; a per-call value wins."

@@ -152,6 +152,55 @@ export const Config = Schema.object({
   })
     .default({})
     .description('Tower-mode behavior and persistence.'),
+  // #263 (ADR 0018, M326): autonomous mission-DAG scheduler. Default enabled:
+  // a completed plan advances automatically; work stays inside spawn.maxLiveWorkers.
+  scheduler: Schema.object({
+    enabled: Schema.boolean()
+      .default(true)
+      .description('Autonomous mission-DAG scheduler master switch (default true, ADR 0018). When true a completed plan advances ready missions automatically through internal Tower services; when false no automatic tick advances anything and direct tower_script actions remain the normal explicit manual path.'),
+    autoMerge: Schema.boolean()
+      .default(false)
+      .description('Opt-in automatic merge after every hard gate passes (default false): the scheduler never bypasses gates and by default surfaces a gate-clear completed mission as awaiting an explicit merge. When true it calls the same internal merge gate and records refusals, never retries them silently.'),
+    fallbackIntervalMs: Schema.natural()
+      .min(1000)
+      .max(3600000)
+      .default(30000)
+      .description('Bounded internal fallback tick timer in milliseconds for the event-driven scheduler (default 30000); it is Host-internal, never a model-facing wait/poll/sleep surface.'),
+  })
+    .default({})
+    .description('Autonomous mission-DAG scheduler (ADR 0018): default enabled, shares spawn.maxLiveWorkers budget, autoMerge default false.'),
+  // #267 (ADR 0021, M326): adversarial plan auto-review. Default off: with it
+  // off plan and spawn behaviour is unchanged.
+  plan: Schema.object({
+    autoReview: Schema.object({
+      enabled: Schema.boolean()
+        .default(false)
+        .description('Enable adversarial plan auto-review before the first spawn of each plan revision (default false: no plan-review behaviour change when off).'),
+      reviewerPreset: Schema.string()
+        .default('tower-reviewer')
+        .description('Read-only fresh child preset for the independent plan reviewer (default tower-reviewer). Host 0.3.0-rc.4 exposes no tool/read-only metadata for arbitrary presets, so only the built-in tower-reviewer composition with its active dsh-tower/reviewer read-only policy is accepted; others fail closed to needs-human.'),
+      reviewerModel: Schema.string()
+        .default('')
+        .description('REQUIRED when plan.autoReview.enabled is true: explicit spawn.models alias whose resolved provider/model route differs from the live tower/planner route. Empty, "inherit", unknown aliases, or a route resolving to the planner route fail closed to needs-human. Never falls back to spawn.defaults.reviewer or the parent; the actual child route is verified after activation and recorded on the review.'),
+      maxRounds: Schema.natural()
+        .min(1)
+        .max(10)
+        .default(3)
+        .description('Maximum plan-review rounds in one human-guided review loop including the initial round (default 3). On exhaustion the plan parks as needs-human and never silently executes.'),
+      timeoutMs: Schema.natural()
+        .min(1000)
+        .max(600000)
+        .default(120000)
+        .description('Timeout in milliseconds for one plan-reviewer round; a timeout fails closed to needs-human, never an automatic pass.'),
+      onReviewerError: Schema.union(['needs-human'])
+        .default('needs-human')
+        .description('Outcome when the plan reviewer errors, times out or returns a malformed verdict: only "needs-human" (fail closed, never auto-pass).'),
+    })
+      .default({})
+      .description('Adversarial plan auto-review (ADR 0021): default off; enabled requires one reviewer round per plan revision before its first spawn.'),
+  })
+    .default({})
+    .description('Plan-wide policy (currently only plan.autoReview).'),
   review: Schema.object({
     // #M39: deliberately *no* schema default here. Cordis resolves the schema
     // before `apply()` on some paths, and the resolver (`resolveTowerConfig`)
@@ -697,6 +746,8 @@ export function resolveTowerConfig(rawConfig) {
     section: mode.promptSection,
     init: clone(parsed.init ?? {}),
     mode,
+    scheduler: clone(parsed.scheduler ?? {}),
+    plan: clone(parsed.plan ?? {}),
     review,
     ui: clone(ui),
     merge: clone(parsed.merge ?? {}),

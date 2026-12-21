@@ -124,6 +124,41 @@ spawn:
 
 Doctor adds the read-only `model-routing` row: it fails for invalid pool/defaults/fallback/rule shape, removed 2.x keys, or pool routes outside the live Host allowed set; it warns for advisory catalog gaps and passes with a summary of pool aliases, defaults, followMain, rule state, `agentCanEditRule` and allowed-route policy.
 
+## Scheduler and plan auto-review (`scheduler`, `plan.autoReview`, #263/#267, ADR 0018/0021)
+
+The autonomous mission-DAG scheduler is **default enabled** (`scheduler.enabled: true`) and shares
+`spawn.maxLiveWorkers` as its only concurrency budget. `scheduler.autoMerge` defaults **false**: a
+gate-clear completed mission is surfaced as awaiting an explicit merge; setting it true only lets the
+scheduler call the same existing merge gate, never bypass it. `scheduler.fallbackIntervalMs`
+(default `30000`, 1000–3600000 ms) is the Host-internal bounded fallback tick timer; it is not a
+model-facing wait surface. Note that `scheduler.autoMerge` does not force work through review,
+acceptance, blockers, tests or base checks.
+
+`plan.autoReview.enabled` defaults **false**: when off no plan-review gate, round or verdict event is
+created and plan/spawn behaviour is unchanged. When on, `plan.autoReview` carries `reviewerPreset`
+(default `tower-reviewer`), `reviewerModel` (default `""`; **required when enabled**), `maxRounds`
+(default 3, 1–10), `timeoutMs` (default 120000) and `onReviewerError: "needs-human"`. Every reviewer
+error, timeout, malformed output, non-independent identity, unverified preset or ambiguous route
+fails closed to needs-human; the reviewer can only return `pass` or `needs-human` and a pass is bound
+to one plan revision **and claimed digest** (same-revision legacy drift discards the verdict).
+`reviewerPreset` accepts only the built-in read-only `tower-reviewer` composition verified through
+the installed Host registry's roster and composition inventory (Host 0.3.0-rc.4 publishes no
+tool/read-only metadata for arbitrary presets). `reviewerModel` must name a profile
+`spawn.models` alias explicitly; empty/`inherit` no longer falls back to `spawn.defaults.reviewer`,
+and the configured provider/model and the actual child's resolved route must both differ from the
+live tower/planner route. The actual resolved route is recorded on the review/state/event. The
+fallback timer is armed on attach and rearmed after every firing. A needs-human/exhausted commit
+lets the Host runtime open one detached `tower-plan-review` question (pass/revise/reject) against
+the live owner session when `userQuestions` is available; a revise selection records opinion only
+and waits for explicit `mission.revisePlan` edits. See [scheduler.md](scheduler.md) for the full
+contracts and release-environment smoke caveats.
+
+These keys are tuning/settings, not component rows: `scheduler.enabled`, `scheduler.autoMerge`,
+`scheduler.fallbackIntervalMs` and `plan.autoReview` are classified in
+`docs/reference/surface-budget.md` and `scripts/component-surface.json`. Full behaviour, the
+editability matrix, admission policy and human loop are documented in
+[scheduler.md](scheduler.md).
+
 ## All keys and defaults
 
 The key list, each resolved default and the one-line meaning are generated from

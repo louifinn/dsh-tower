@@ -42,7 +42,7 @@ import { attachDshGoCard } from '../domain/dsh-go-cards.js'
  * @property {(exec: any) => Record<string, any> | null} [modeInfo]
  * @property {(entry: any, key: string) => Promise<Record<string, any>>} [status]
  */
-/** @type {{ workspaceHook: WorkspaceHook | null, hmrBridge: ReturnType<typeof import('./hmr.js').createHmrBridge> | null, deps: Record<string, any> | null, definedTools: Set<string>, collectOnly: boolean, facadeHandlers: Map<string, any> }} */
+/** @type {{ workspaceHook: WorkspaceHook | null, hmrBridge: ReturnType<typeof import('./hmr.js').createHmrBridge> | null, deps: Record<string, any> | null, definedTools: Set<string>, collectOnly: boolean, facadeHandlers: Map<string, any>, schedulerRuntime?: any, jobsRuntime?: any }} */
 export const runtimeState = {
   workspaceHook: null,
   hmrBridge: null,
@@ -59,9 +59,8 @@ export const runtimeState = {
   // records the declared capability tools (COMPONENT_TOOLS) because those entry
   // points only run when their row is on. The number is reported by
   // tower_doctor and compared with the committed scripts/surface-baseline.json.
-  definedTools: new Set(), collectOnly: false, facadeHandlers: new Map(),
+  definedTools: new Set(), collectOnly: false, facadeHandlers: new Map(), schedulerRuntime: null, jobsRuntime: null,
 }
-
 /**
  * Record one tool name in the concept-budget surface (#84, #118, #121).
  *
@@ -79,7 +78,6 @@ export function recordToolRegistration(name) {
   }
   runtimeState.definedTools.add(name.trim())
 }
-
 /**
  * The full shipped tool surface (names, sorted). It covers every tool this build
  * can register, including capabilities whose component row is currently off.
@@ -87,7 +85,6 @@ export function recordToolRegistration(name) {
 export function definedToolNames() {
   return [...runtimeState.definedTools].sort()
 }
-
 /** The number of tools this build ships, used by the concept budget (#84). */
 export function definedToolCount() {
   return runtimeState.definedTools.size
@@ -105,7 +102,11 @@ export function towerDeps() {
 }
 /** Compose the app Tower with the injected ports; #240 shares one Tower and parsed state per tool call. Pure: no reconciliation hook. */
 export function openTower(repoRoot) {
-  return openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot)
+  // M326 (#263/#267): attach the Host-owned scheduler runtime (detached ticks + internal services).
+  return openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot).then((tower) => {
+    runtimeState.schedulerRuntime?.attach?.(tower)
+    return tower
+  })
 }
 /** Build a Tower with an explicit config for the read-only doctor path. */
 export function createTower(repo, config) {
@@ -144,7 +145,6 @@ export function normalizeToolArgs(args, aliases = {}) {
 // #277: `repoRoot` is no longer a third case. 3.0.0 removed the explicit
 // parameter from every tool; a call carrying it is refused here with a
 // migration message naming the removal and the cwd-only replacement.
-
 /**
  * The top-level argument names one tool accepts: its declared properties and
  * its alias names (canonical and legacy). No server-side-only key is added.

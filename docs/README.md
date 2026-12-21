@@ -32,6 +32,7 @@ Other useful pages: [When to use Tower](guide/scenarios-and-philosophy.md), [Ins
 - [Generated tool catalogue](reference/tools.generated.md)
 - [Mission shapes (generated)](reference/shapes.md)
 - [Configuration](reference/config.md)
+- [Autonomous mission-DAG scheduler and plan auto-review](reference/scheduler.md)
 - [Generated configuration reference](reference/config.generated.md)
 - [Blockers and failure codes](reference/blockers.md)
 - [Tool error codes](reference/errors.md)

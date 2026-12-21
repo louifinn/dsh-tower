@@ -234,7 +234,7 @@ The 3.0.0 model-facing surface is **one** `tower_script` tool for all five roles
 - **Worktree ownership.** Dirty worktrees, a running worker, or a branch owned by a closed mission block teardown/merge.
 - **Goal isolation.** Entering Tower mode pauses the active goal and records it; leaving does not resume it. Use `/tower off` and resume the goal yourself.
 
-Surface counts (live, checked by `npm run docs:check`): 3 tools, 55 tool error codes, 26 process-local events, 70 config keys, 40 stable blocker/failure codes, 12 visible components. The default tower profile registers 2 of those tools (`tower_script` and `tower_mode`); the optional `tower-hmr` row adds `tower_reload`.
+Surface counts (live, checked by `npm run docs:check`): 3 tools, 59 tool error codes, 28 process-local events, 74 config keys, 40 stable blocker/failure codes, 12 visible components. The default tower profile registers 2 of those tools (`tower_script` and `tower_mode`); the optional `tower-hmr` row adds `tower_reload`.
 
 Five subsystem rows ship off; `tower.repo.doctor()` lists each one as disabled plus how to enable it, and the same table lives in [docs/reference/tools.md](docs/reference/tools.md) under “Default-off subsystems”:
 

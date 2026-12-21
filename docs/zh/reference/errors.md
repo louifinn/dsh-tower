@@ -3,7 +3,7 @@
 [English](../../reference/errors.md) | **简体中文**
 
 工具失败是抛出的错误，不是 `{ok:false}` 结果（门禁结果是例外：见 [blockers.md](blockers.md)）。
-每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 55 个工具错误码。
+每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 59 个工具错误码。
 
 ```
 [tower:mission-not-found] unknown mission "M9"
@@ -68,6 +68,10 @@
 | `state-io-failed` | 宿主文件系统拒绝读写 Tower 文档（state、activity、锁记录、合并记录或模式存储）；磁盘上原有文档保持不变。 | 写 `state.json`、activity 日志、锁记录、合并记录或模式存储时遇到 ENOSPC/EMFILE/ENFILE/EIO |
 | `cancelled` | 调用在完成前被 Host 取消；它在所述 phase 停下，`details` 报告 phase、工具以及已经写入的内容。被取消的合并只在合并子进程被杀时报告 `details.mergeLanded`。 | Host 在阻塞阶段（catalog 读取、spawn 队列、state/git 锁、discovery、verify、wait）中止调用信号，或在 git 子进程（merge 或其 pre-merge hook）运行时中止 |
 | `job-active` | 另一个持久后台任务已占用该仓库或该 mission 的单飞槽位，本次调用被拒绝而不是排队。 | 同一仓库已有不同的 merge 任务运行时调用 `tower.mission.merge({ missionId, async: true })`；有 merge 任务活动时同步调用 `tower.mission.merge`；同一 mission 有冲突的 verify/test/complete 任务 |
+| `plan-revision-conflict` | 计划修订在本次 hot edit 提交前已变化，compare-and-set 的 expectedRevision 不匹配，未写入任何内容。 | 并发编辑或先前的写入推高了 `plan.revision`，`mission.hotEdit` 或人类 revise 仍携带旧 expectedRevision |
+| `plan-edit-refused` | 一次原子计划 hot edit 事务被拒绝，计划修订与任何 mission 均未改变；消息与 details 指出冲突邻居、依赖者、循环或可编辑性规则。 | 对进行中、已完成或终态 mission 非法 add/remove/rewire/retitle/retask/pause/resume/defer；产生循环或 scope 重叠；未知依赖；删除仍有依赖者的节点；超出计划边界 |
+| `plan-review-blocked` | 当前计划修订没有有效的计划自动审查通过结果，在该修订下 spawn 或 merge 被拒绝（失败关闭）。 | 启用 `plan.autoReview` 且该修订处于 pending、running、needs-human、exhausted、rejected 或相对旧通过结果已 stale |
+| `scheduler-paused` | 仓库调度工作流已暂停，自动推进在显式恢复前保持挂起。 | `mission.pauseScheduler` 之后需要 `mission.resumeScheduler`（或工作流因人工决定暂停） |
 | `tool-internal` | 意外失败。 | bug；阅读消息与 activity 日志 |
 
 ## 为什么抛出？

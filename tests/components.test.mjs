@@ -67,6 +67,10 @@ const GATE_FILES = [
   // ADR 0027 is cited as the dated tuning-only exemption for spawn.followMain
   // and the M324 config-key replacement decision (#359).
   'docs/adr/0027-model-pool-and-routing.md',
+  // M326 (#263/#267): dated tuning-only exemptions for scheduler.enabled,
+  // scheduler.autoMerge and the plan.autoReview settings key cite these ADRs.
+  'docs/adr/0018-autonomous-mission-dag-scheduler.md',
+  'docs/adr/0021-plan-auto-review.md',
   'host/tool-registry.js',
   'locale/en.json',
   'locale/zh.json',
@@ -106,8 +110,9 @@ test('the shipped component surface passes every rule and classifies all 70 keys
   // #237 added spawn.preflightTimeoutMs; #224 adds lockHolds.maxBytes and lockHolds.retention as keys 61-62; #271 adds diagnostics.timing as key 63; #348 adds the four perf keys as keys 64-67.
   // M323 adds spawn.rule and spawn.agentCanEditRule as keys 68-69 (ADR 0026/0027 rule.set gate).
   // M325 (#276) adds ui.enabled as key 70 and retires the tower-ui visible row.
-  assert.equal(report.surface.keys.length, 70)
-  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 70)
+  // M326 (#263/#267) adds scheduler.{enabled,autoMerge,fallbackIntervalMs} and plan.autoReview: 74 keys.
+  assert.equal(report.surface.keys.length, 74)
+  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 74)
   assert.ok(report.surface.keys.some((key) => key.name === 'ui.enabled' && key.class === 'optional-config'))
   const uiKey = report.surface.keys.find((key) => key.name === 'ui.enabled')
   assert.match(uiKey.exemption.reason, /Tuning-only presentation preference/)
@@ -177,8 +182,8 @@ test('the review-policy decision is dated and count-consistent (#M42)', () => {
   // baseline: the historical reclassification moved no key and no component,
   // later tuned additions (#348 perf keys, #276 ui.enabled) are counted in both,
   // and the #276 retirement removes the tower-ui row (13 -> 12 visible).
-  assert.equal(surface.keys.length, 70)
-  assert.equal(baseline.surfaces.configKeys.value, 70)
+  assert.equal(surface.keys.length, 74)
+  assert.equal(baseline.surfaces.configKeys.value, 74)
   assert.equal(realMergedPatch().visible.length, 12)
   assert.equal(baseline.surfaces.components.value, 12)
 })

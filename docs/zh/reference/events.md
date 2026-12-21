@@ -3,7 +3,7 @@
 [English](../../reference/events.md) | **简体中文**
 
 Tower 在工具成功调用（变更与只读）后发出进程内 Cordis 事件，其他插件因此可以观察仓库，而不必轮询。
-本版本发出 26 个进程内事件：5 个稳定领域事件和 21 个工具形别名。事件**不会**通过网络发送，也不包含遥测。
+本版本发出 28 个进程内事件：5 个稳定 mission 领域事件、2 个稳定 plan 领域事件和 21 个工具形别名。事件**不会**通过网络发送，也不包含遥测。
 
 ```js
 ctx.on('tower/merge', (payload) => {
@@ -35,6 +35,8 @@ ctx.on('tower/merge', (payload) => {
 | `tower/mode` | `tower_mode` 读取、进入、退出或接管会话模式之后（`value.mode`、`value.action`，操作者/理由在 `value` 中） |
 | `tower/reload` | `tower_reload` 返回重载调度/结果之后 |
 
+两个稳定 plan 领域事件由 #263/#267 新增：`tower.plan.revised`（`mission.plan`、`mission.hotEdit` 或人类 revise 提交计划修订后发出，载荷 `{ at, planRevision, revision, source, operations }`）与 `tower.plan.reviewed`（审查轮次提交 pass/needs-human 结论，或人类 pass/reject 决定提交结论后发出，载荷 `{ at, planRevision, revision, round, reviewId, verdict, decision?, reviewerRoute? }`；人类 pass/reject 带 `decision: "human-pass"` / `"human-reject"`，已解析审查者路由带真实 `reviewerRoute`；人类 revise 属于计划编辑，只发 `tower.plan.revised`，不发 reviewed）。计划修订本身只发进程内领域事件，不发自我通知，避免唤醒循环。
+
 payload 是 JSON：`{tool, repoRoot, value}`；其中 `repoRoot` 是从会话 cwd 解析出的仓库根，自 3.0.0 起绝不是工具输入参数（#277）。监听器抛错不会影响工具结果。
 
 需要可持久审计的调用链时，请使用 `<git-common-dir>/dsh-tower/activity.jsonl` 与 `MISSIONS.md`；
@@ -42,7 +44,7 @@ payload 是 JSON：`{tool, repoRoot, value}`；其中 `repoRoot` 是从会话 cw
 
 ## 自动事件（ADR 0025，#357）
 
-自动事件是**持久**的，不同于上面的进程内 Cordis 事件。目录有限且由系统拥有：六个来源、恰好 10 个具名类型。不存在通用 any-change 流、watch 注册表或 `watches`/`watchSeq` state；普通编辑、备注、任务与 scope 变更、pause、planned→active 都不发出事件，mission 迁移仅在 `completed`、`merged`、`blocked`、`abandoned` 时发出。
+自动事件是**持久**的，不同于上面的进程内 Cordis 事件。目录有限且由系统拥有：八个来源、恰好 12 个具名类型。不存在通用 any-change 流、watch 注册表或 `watches`/`watchSeq` state；普通编辑、备注、任务与 scope 变更、pause、planned→active 都不发出事件，mission 迁移仅在 `completed`、`merged`、`blocked`、`abandoned` 时发出。
 
 | 自动事件 | 来源 | 收件人关系 | 通知发送者 |
 |---|---|---|---|
@@ -56,6 +58,8 @@ payload 是 JSON：`{tool, repoRoot, value}`；其中 `repoRoot` 是从会话 cw
 | `agent.inactive` | agent | roster 行记录的父会话，否则控制塔 | `tower-events` |
 | `agent.died` | agent | roster 行记录的父会话，否则控制塔 | `tower-events` |
 | `human.answer` | human | 随问题捕获的提问者 | `tower-events` |
+| `plan.review.verdict` | planReview | 控制塔（`state.towerAgentId`） | `tower-events` |
+| `scheduler.attention` | scheduler | 控制塔（`state.towerAgentId`） | `tower-events` |
 
 每个事件是可选增量根账本 `state.events` 中的一行（`evt-<n>`、单调 `eventSeq`、保留最新 200 行），并在同一次 state 写入中配对恰好一条持久 inbox 消息（`noticeId`）。事件行记录类型、来源身份去重键 `key`、`at`、推导的 `recipient`/`recipientAgentId`、有界事实摘要（至多 300 字符）与 `wake`（在真正尝试交接前为 `null`）。通知带 `eventId`/`eventType`；两侧必须一致，否则 state 为 `state-corrupt`。相同去重键的重复或迟到发送是 no-op，绝不会追加第二条通知。写入与业务变更（任务结算或对账、尝试结束、审查结论、mission 关键迁移、agent inactive/died、显式人类回答）在同一事务提交；schema 仍为 v5。
 

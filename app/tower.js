@@ -27,6 +27,7 @@ import { normalizeMissionBatch } from '../domain/missions/lifecycle.js'
 import { isAdditiveScope, normalizeAdditiveScope } from '../domain/missions/widen.js'
 import { plan } from './plan.js'
 import { assertBaseCheckout, assertScopeEntries, plannedScopeEdit, readHeadView, requestWidenUpdate, resolveWidenUpdate, scopeDirectories, trackedPathList, updateMission, updateMissionBatch } from './mission.js'
+import { withPlanActionGate } from './plan-action-gate.js'
 import { checkCompletion, complete } from './checkCompletion.js'
 import { missionContext } from './missionContext.js'
 import { writeBoard, boardFile } from './board.js'
@@ -398,16 +399,19 @@ export class Tower {
   }
 
   async plan(input = {}) {
-    await this.assertBaseCheckout('tower_plan')
-    const dryRun = input?.dry_run === true
-    const inspected = await inspectPlanInput(this, input)
-    const planned = await plan(this, inspected.input, { dryRun, scopeProblems: inspected.problems })
-    // A preview creates nothing, so it has no unverified scope to record.
-    if (!dryRun) await recordUnverifiedPlanScope(this, input, planned)
-    return planned
+    return withPlanActionGate(this, async () => {
+      await this.assertBaseCheckout('tower_plan')
+      const dryRun = input?.dry_run === true
+      const inspected = await inspectPlanInput(this, input)
+      const planned = await plan(this, inspected.input, { dryRun, scopeProblems: inspected.problems })
+      // A preview creates nothing, so it has no unverified scope to record.
+      if (!dryRun) await recordUnverifiedPlanScope(this, input, planned)
+      return planned
+    })
   }
 
   async mission(input = {}) {
+    return withPlanActionGate(this, async () => {
     /** @type {Record<string, any>} */
     const rawInput = /** @type {any} */ (input)
     if (rawInput && typeof rawInput === 'object') {
@@ -473,6 +477,7 @@ export class Tower {
       return result
     }
     return updateMission(this, update)
+    })
   }
 
   assertOutside(target) {
