@@ -830,7 +830,7 @@ Read the read-only legacy import audit status. Access: `read`; roles: tower; own
 |---|---|---|---|
 | _(none)_ | | | |
 
-## Shared #263/#358 boundary (M326: scheduler + plan review implemented; forge #266 remains future)
+## Shared #263/#358 boundary (M326: scheduler + plan review implemented; M327: forge/PR landing #266 implemented)
 `tower_script` is the sole model-facing entry for DAG plan, scheduler and plan-review operations: `mission.planDag`, `mission.hotEdit`, `mission.schedulerStatus`, `mission.pauseScheduler`, `mission.resumeScheduler`, `mission.requestPlanReview` and `mission.revisePlan`. There is no dedicated scheduler/plan/review tool and no wait/poll/sleep/subscribe method. The scheduler engine calls internal Tower domain/job/event services directly through `app/scheduler.js` and never invokes `tower_script`; both paths share `state.json` plan revision/CAS, the ACL matrix and the existing gates. `mission.revisePlan` is a human question gate; `mission.hotEdit` and scheduler controls are tower-only. Plan auto-review is default off; the scheduler is default enabled (ADR 0018/0021).
 
 Internal service seams:
@@ -841,7 +841,7 @@ Internal service seams:
 - `authorization`: host/authorization.js + domain/facade/acl.js (actor, role and ownership checks)
 - `gates`: domain/gate.js + app/gate.js (merge/completion gates)
 
-Extension slots (implemented members are in the matrix above; unimplemented reserved names are absent from the matrix and bindings):
+Extension slots (all three are implemented in the matrix above; retired/reserved legacy names such as `mission.land` and `mission.forgeStatus` remain absent from the matrix and bindings):
 
 - `scheduler` (#263 / ADR 0018 (implemented M326)): namespace `mission`, implemented methods `planDag`, `hotEdit`, `schedulerStatus`, `pauseScheduler`, `resumeScheduler`; entry: tower_script only; no dedicated scheduler tool; execution: internal domain/job/event services directly; never calls tower_script.
 - `forge` (#266 / ADR 0020 (implemented M327)): namespace `landing`, implemented methods `status`, `open`, `sync`, `land`; entry: tower_script only; no dedicated forge/landing tool; execution: internal app/forge-* services directly (opened by mission.merge for PR-mode missions); explicit landing mode, shared review/acceptance gate, head-SHA guard, no auto-merge bypass; landing.status is a pure state read and the three actions stay synchronous (not default async).
@@ -849,4 +849,4 @@ Extension slots (implemented members are in the matrix above; unimplemented rese
 
 Implemented model-routing surface (ADR 0027, M324): input `spawnModel` on `agent.spawn` and `agent.takeover` only; values are profile-defined spawn.models alias or the reserved "inherit" selection. The profile owns `spawn.models`/`spawn.defaults`/`spawn.followMain`/`spawn.rule`/`spawn.agentCanEditRule`; current pool aliases, descriptions, reasoning efforts and enabled literal rule text are injected as Host runtime context outside this method schema (never interpolated, stable schema, next request sees changed volatile values). `rule.set` is synchronous human-gated.
 
-The reserved model alias `inherit` is never a real pool alias. M326 covers the joint #263/#358 and #267 boundary: one plan-revision/hot-edit contract, one execution authority (internal services, never `tower_script`), no-polling wakeups through automatic events, role ACL (read methods for all roles; hot edit, scheduler controls and plan review tower-only; plan pass/revise/reject human-gated), gates unchanged and internal-vs-model separation. Forge/PR landing (#266) remains future work.
+The reserved model alias `inherit` is never a real pool alias. M326 covers the joint #263/#358 and #267 boundary: one plan-revision/hot-edit contract, one execution authority (internal services, never `tower_script`), no-polling wakeups through automatic events, role ACL (read methods for all roles; hot edit, scheduler controls and plan review tower-only; plan pass/revise/reject human-gated), gates unchanged and internal-vs-model separation. Forge/PR landing (#266, ADR 0020) is implemented by M327: the `forge` extension slot exposes only `landing.status` (pure read, all roles), `landing.open`, `landing.sync` and `landing.land` (tower-only synchronous actions, not default-async) through the same ACL matrix; there is no dedicated forge tool. PR-mode `mission.merge` runs inside the existing durable merge job and shares the Tower review/acceptance gate, configured merge method and head-SHA guard; external/human merges reconcile to `pr-external` without double merging. Branch landing remains the default and forge-by-default is off.

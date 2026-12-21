@@ -69,7 +69,7 @@
 | `stale-head` | 评审/接受的 SHA 与合并时 provider head（或本地分支 tip）不一致。blocker 会同时列出两个 SHA；请推送并重新评审新的 head 后重试。本地评审漂移仍保留原有 `tip-moved` 语义。 |
 | `protected` | GitHub 分支保护、必需评审/检查或可合并性拒绝了合并。满足所列检查/评审或放宽规则后重试；未发生任何合并。 |
 | `method-not-allowed` | 仓库不允许配置的 `landing.mergeMethod`（merge/squash/rebase）。请选择 provider 支持的方法或在仓库设置中启用；未发生任何合并。 |
-| `pr-closed` | PR 在未合并的情况下被关闭。Tower 记录 closed 状态，绝不把 mission 标记为 merged，也不回退到 branch 模式；请显式重新打开或新建 PR。 |
+| `pr-closed` | PR 在未合并的情况下被关闭。Tower 记录 closed 状态，绝不把 mission 标记为 merged，也不回退到 branch 模式。Tower 没有重新打开它或为已记录关闭 PR 创建替代 PR 的方法：请在 GitHub 上重新打开（例如 `gh pr reopen <number>`）并运行 `landing.sync` 后再重试，或放弃此 mission 并规划新的 mission。 |
 | `forge-intent-pending` | 已记录另一个 forge 操作（或本 mission 尚未对账的意图）。请先运行 `landing.sync` 或待处理操作完成对账，再发起新的 forge 变更。 |
 
 已经落地的合并不是 blocker：`tower.mission.merge` 会记录它（`reconciled`、`alreadyLanded`），或从失败调用中恢复

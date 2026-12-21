@@ -333,7 +333,11 @@ async function mergePrLocked(tower, { missionId, preflight, remote }) {
       if (!target) return { blocker: { code: 'mission-missing', detail: `unknown mission "${missionId}"` } }
       if (target.status === 'merged' && target.pr?.state === 'merged') return { already: alreadyMergedResult(target) }
       if (latest.forgeIntent) return { blocker: { code: 'forge-intent-pending', detail: `forge intent ${latest.forgeIntent.id} (${latest.forgeIntent.op} for ${latest.forgeIntent.missionId}) is pending; reconcile it before merging`, remedy: 'retry landing.sync or the same call to reconcile' } }
-      if (latest.revision !== state.revision) return { retry: true }
+      // The gate and provider observation above were evaluated against `state`.
+      // A newer revision means a review/hold/blocker may have landed since:
+      // never spend the stale gate on a merge intent. Refuse retryably and let
+      // the caller re-enter through the full gate + observation path.
+      if (latest.revision !== state.revision) return { staleGate: { gateRevision: state.revision, currentRevision: latest.revision } }
       const startedAt = Date.now()
       const seq = (Number.isInteger(latest.forgeSeq) ? latest.forgeSeq : 0) + 1
       const intent = buildForgeIntent({
@@ -363,13 +367,21 @@ async function mergePrLocked(tower, { missionId, preflight, remote }) {
     })
     if (outcome.already) return outcome.already
     if (outcome.blocker) return { ok: false, missionId, blockers: [outcome.blocker] }
-    if (outcome.intent) recorded = outcome.intent
-    else if (outcome.retry) {
-      state = await tower.load()
-      mission = findMission(state, missionId)
-      if (!mission) return missingMission(missionId)
-      if (mission.status === 'merged' && mission.pr?.state === 'merged') return alreadyMergedResult(mission)
+    if (outcome.staleGate) {
+      const { gateRevision, currentRevision } = outcome.staleGate
+      return {
+        ok: false,
+        missionId,
+        blockers: [{
+          code: 'stale-base',
+          detail: `tower state changed after the PR merge gate was evaluated (gate revision ${gateRevision}, current revision ${currentRevision}); no merge intent was recorded and the provider was not called — retry so the gate and provider observation are evaluated against the current state`,
+          remedy: 'retry landing.land or mission.merge; the fresh call re-evaluates the full Tower gate against the current state',
+          retryable: true,
+          details: { expectedRevision: gateRevision, actualRevision: currentRevision, retryable: true },
+        }],
+      }
     }
+    if (outcome.intent) recorded = outcome.intent
   }
   if (!recorded) return { ok: false, missionId, blockers: [{ code: 'stale-base', detail: 'tower state changed while recording the forge merge intent; retry', retryable: true }] }
 

@@ -157,7 +157,7 @@ export async function commitClosedObservation(tower, { missionId, observed, sour
         missionId,
         closed: true,
         pr: publicPrView(mission.pr),
-        blockers: [{ code: 'pr-closed', detail: `PR #${mission.pr.number} for mission ${mission.id} is closed without merging; the mission is not merged and Tower did not fall back to branch mode`, remedy: 'reopen the PR or explicitly plan a new PR; closed PRs are never auto-merged or double-merged' }],
+        blockers: [{ code: 'pr-closed', detail: `PR #${mission.pr.number} for mission ${mission.id} is closed without merging; the mission is not merged and Tower did not fall back to branch mode`, remedy: `Tower has no method to reopen PR #${mission.pr.number} or create a replacement PR while it is recorded as closed: reopen it on GitHub (for example \`gh pr reopen ${mission.pr.number}\`) and run landing.sync before retrying, or abandon this mission and plan a new one; closed PRs are never auto-merged, double-merged or reopened by Tower` }],
       }
     }
     applyPrClosed({ mission, observed, now })
@@ -179,7 +179,7 @@ export async function commitClosedObservation(tower, { missionId, observed, sour
       missionId,
       closed: true,
       pr: publicPrView(mission.pr),
-      blockers: [{ code: 'pr-closed', detail: `PR #${mission.pr.number} for mission ${mission.id} was closed without merging; the mission is not marked merged and Tower did not fall back to branch mode`, remedy: 'reopen the PR or explicitly plan a new PR; Tower never auto-merges or double-merges a closed PR' }],
+      blockers: [{ code: 'pr-closed', detail: `PR #${mission.pr.number} for mission ${mission.id} was closed without merging; the mission is not marked merged and Tower did not fall back to branch mode`, remedy: `Tower has no method to reopen PR #${mission.pr.number} or create a replacement PR while it is recorded as closed: reopen it on GitHub (for example \`gh pr reopen ${mission.pr.number}\`) and run landing.sync before retrying, or abandon this mission and plan a new one; Tower never auto-merges, double-merges or reopens a closed PR` }],
     }
   })
 }

@@ -147,7 +147,7 @@ M327 在两个 section 中新增四个键，默认全部保持原有 branch-only
 - `landing.default`：`branch`（默认）或 `pr`。应用于省略 `landing` 的新规划 mission；`pr` 写入 mission，省略的 `branch` 保持旧 mission 形状；之后修改配置绝不切换既有 mission。规划/修改为 `pr` 还要求 Tower review gate 可用（`review.mode` 非 `off`，构建 mission 无 `reviewPolicy:"none"` 豁免），否则预先拒绝。
 - `landing.mergeMethod`：`merge`（默认）、`squash` 或 `rebase`，随接受的 head SHA 传给 provider merge。仓库设置不支持该方法时返回带可用列表的 `method-not-allowed`，不合并任何内容。
 
-凭据每次调用经可选 Host Cordis `credentials` 服务（`ctx.get('credentials').resolve('GITHUB_TOKEN')`）解析；服务缺失时只回退到已配置的 `GITHUB_TOKEN` 环境引用或 `gh` CLI 自己的凭据存储。仓库 `dsh-tower/config.json` 与 profile 一样可设置 `forge.*`/`landing.*`，任何层都拒绝密钥键。完整生命周期、状态字段、事件、blocker 与边界见 [forge.md](forge.md)。
+凭据每次调用按固定内部引用 `GITHUB_TOKEN` 解析：先经 `ctx.get('credentials')` 取得的可选 Host Cordis `credentials` 服务调用 `resolve('GITHUB_TOKEN')`；若 `resolve` 抛出则立即以 `unauthenticated` 失败关闭，绝不回退。若服务缺失/不可读、没有 `resolve`，或未返回非空字符串，则读取 Host 进程的 `process.env.GITHUB_TOKEN`；仍为空时经 `gh auth status`/`gh api` 回退到 `gh` CLI 自己的凭据存储。没有用于 token 或环境变量名的配置键。仓库 `dsh-tower/config.json` 与 profile 一样可设置 `forge.*`/`landing.*`，任何层都拒绝密钥键。完整生命周期、状态字段、事件、blocker 与边界见 [forge.md](forge.md)。
 
 ## 全部键与默认值
 

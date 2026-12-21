@@ -398,6 +398,106 @@ for (const method of ['merge', 'squash', 'rebase']) {
   })
 }
 
+test('a late review hold landing between gate evaluation and merge-intent CAS refuses retryable stale-base without calling provider.merge; a fresh evaluation then merges normally', async (t) => {
+  const ctx = await makeRepo(t)
+  const mission = await readyMission(t, ctx)
+  const opened = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(opened.ok, true, JSON.stringify(opened))
+  const before = readState(ctx.tower)
+  const originalEvaluateGate = ctx.tower.evaluateGate.bind(ctx.tower)
+  let injected = false
+  let lateReview = null
+  let lateRevision = null
+  let originalGateBlockers = null
+  // Deterministic race hook: the gate passes on the old revision, and a late
+  // clean/hold verdict is committed to state before mergePrLocked enters its
+  // write-ahead intent CAS. No timers or sleeps are involved.
+  ctx.tower.evaluateGate = async (input) => {
+    const gate = await originalEvaluateGate(input)
+    if (!injected && input?.action === 'merge' && input?.remote === true) {
+      injected = true
+      originalGateBlockers = [...(gate?.blockers ?? [])]
+      lateReview = await ctx.tower.submitReview({
+        missionId: 'M1',
+        agentId: 'reviewer-late-hold',
+        status: 'clean',
+        merge: 'hold',
+        findings: [],
+        decision: 'late P1 hold landed after the merge gate was evaluated',
+        actor: { name: 'tower', role: 'tower' },
+        breakGlassReason: 'deterministic race regression fixture',
+      })
+      lateRevision = readState(ctx.tower).revision
+    }
+    return gate
+  }
+  assert.equal(injected, false, 'the hook is armed before the first merge call')
+  const first = await landPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(injected, true, 'the merge path evaluated the gate before attempting the intent CAS')
+  assert.deepEqual(originalGateBlockers, [], 'the gate passed on the pre-mutation state')
+  assert.equal(lateReview.missionStatus, 'completed', 'a clean/hold verdict leaves the mission completed but blocks approval')
+  assert.equal(lateRevision, before.revision + 1, 'the late verdict advanced the state revision')
+  assert.equal(first.ok, false, `stale gate must not merge: ${JSON.stringify(first)}`)
+  const staleBase = first.blockers.find((blocker) => blocker.code === 'stale-base')
+  assert.ok(staleBase, `expected stale-base refusal, got ${JSON.stringify(first.blockers)}`)
+  assert.equal(staleBase.retryable, true)
+  assert.match(staleBase.detail, new RegExp(`gate revision ${before.revision}`))
+  assert.match(staleBase.detail, new RegExp(`current revision ${lateRevision}`))
+  assert.deepEqual(staleBase.details, { expectedRevision: before.revision, actualRevision: lateRevision, retryable: true })
+  assert.equal(ctx.fake.callsOf('merge').length, 0, 'provider.merge was never called with the stale gate')
+  const afterRefusal = readState(ctx.tower)
+  assert.equal(afterRefusal.revision, lateRevision, 'the stale-base refusal itself wrote no state')
+  assert.equal(afterRefusal.forgeIntent ?? null, null, 'no merge intent was recorded')
+  assert.equal(afterRefusal.mergeIntent ?? null, null, 'no local merge intent was recorded')
+  let persisted = afterRefusal.missions.find((entry) => entry.id === 'M1')
+  assert.equal(persisted.status, 'completed')
+  assert.equal(persisted.mergedCommit ?? null, null, 'no merge commit was fabricated')
+  assert.equal(persisted.landingOrigin ?? null, null)
+  assert.equal(persisted.pr.state, 'open')
+  assert.equal(persisted.pr.headSha, mission.tip)
+  assert.equal(persisted.pr.stale ?? null, null)
+  assert.equal(eventsOfType(afterRefusal, 'tower.mission.pr-merged').length, 0)
+  assert.equal(eventsOfType(afterRefusal, 'mission.merged').length, 0)
+  assert.equal(afterRefusal.reviews.at(-1).mergeVerdict, 'hold')
+
+  // A fresh call re-reads state and re-evaluates the full gate: the late hold
+  // is now a normal review refusal, not a stale-base race, and still never merges.
+  const held = await landPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(held.ok, false, JSON.stringify(held))
+  assert.ok(held.blockers.some((blocker) => blocker.code === 'review-hold'), `expected fresh review-hold gate, got ${JSON.stringify(held.blockers)}`)
+  assert.ok(!held.blockers.some((blocker) => blocker.code === 'stale-base'))
+  assert.equal(ctx.fake.callsOf('merge').length, 0)
+  assert.equal(readState(ctx.tower).revision, lateRevision)
+  assert.equal(readState(ctx.tower).forgeIntent ?? null, null)
+
+  // Resolve the late hold with a newer clean/merge verdict at the same tip.
+  await ctx.tower.submitReview({
+    missionId: 'M1',
+    agentId: 'reviewer-fresh-merge',
+    status: 'clean',
+    merge: 'merge',
+    findings: [],
+    decision: 'fresh clean/merge review after the late hold',
+    actor: { name: 'tower', role: 'tower' },
+    breakGlassReason: 'deterministic race regression fixture',
+  })
+  const fresh = await landPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(fresh.ok, true, JSON.stringify(fresh))
+  assert.equal(fresh.merged, true)
+  assert.equal(fresh.landingOrigin, 'pr-tower')
+  assert.equal(fresh.mergedCommit, fakeSha(`merged:${mission.tip}:merge`))
+  assert.deepEqual(ctx.fake.callsOf('merge').map((call) => ({ method: call.method, headSha: call.headSha })), [{ method: 'merge', headSha: mission.tip }])
+  const finalState = readState(ctx.tower)
+  persisted = finalState.missions.find((entry) => entry.id === 'M1')
+  assert.equal(persisted.status, 'merged')
+  assert.equal(persisted.mergedCommit, fresh.mergedCommit)
+  assert.equal(persisted.pr.state, 'merged')
+  assert.equal(persisted.landingOrigin, 'pr-tower')
+  assert.equal(finalState.forgeIntent ?? null, null)
+  assert.equal(eventsOfType(finalState, 'tower.mission.pr-merged').length, 1)
+  assert.equal(eventsOfType(finalState, 'mission.merged').length, 1)
+})
+
 test('a moved provider head blocks with stale-head naming both SHAs, emits pr-stale once, and never merges', async (t) => {
   const ctx = await makeRepo(t)
   const mission = await readyMission(t, ctx)

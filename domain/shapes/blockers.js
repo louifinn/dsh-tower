@@ -426,8 +426,8 @@ const DEFINITIONS = [
     code: 'pr-closed',
     kinds: ['merge'],
     summary: {
-      en: 'The PR was closed without merging. Tower records the closed state and never marks the mission merged or falls back to branch mode; reopen or open a new PR explicitly.',
-      zh: 'PR 在未合并的情况下被关闭。Tower 记录 closed 状态，绝不把 mission 标记为 merged，也不回退到 branch 模式；请显式重新打开或新建 PR。',
+      en: 'The PR was closed without merging. Tower records the closed state and never marks the mission merged or falls back to branch mode. Tower has no method to reopen it or to create a replacement PR for the recorded closed PR: reopen it on GitHub (for example `gh pr reopen <number>`) and run `landing.sync` before retrying, or abandon this mission and plan a new one.',
+      zh: 'PR 在未合并的情况下被关闭。Tower 记录 closed 状态，绝不把 mission 标记为 merged，也不回退到 branch 模式。Tower 没有重新打开它或为已记录关闭 PR 创建替代 PR 的方法：请在 GitHub 上重新打开（例如 `gh pr reopen <number>`）并运行 `landing.sync` 后再重试，或放弃此 mission 并规划新的 mission。',
     },
   },
   {

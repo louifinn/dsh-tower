@@ -71,7 +71,7 @@ the `tower.review.submit` facade method and refuses reviewer spawn.
 | `stale-head` | The reviewed/accepted SHA differs from the provider head (or local branch tip) at merge time. Both SHAs are named; push/review the new head and retry. Existing `tip-moved` semantics for local review drift are preserved. |
 | `protected` | GitHub branch protection, required reviews/checks or mergeability rejected the merge. Satisfy the named checks/reviews or relax the rule, then retry; nothing was merged. |
 | `method-not-allowed` | The configured `landing.mergeMethod` (merge/squash/rebase) is not allowed by this repository. Choose a provider-supported method or enable it in repository settings; nothing was merged. |
-| `pr-closed` | The PR was closed without merging. Tower records the closed state and never marks the mission merged or falls back to branch mode; reopen or open a new PR explicitly. |
+| `pr-closed` | The PR was closed without merging. Tower records the closed state and never marks the mission merged or falls back to branch mode. Tower has no method to reopen it or to create a replacement PR for the recorded closed PR: reopen it on GitHub (for example `gh pr reopen <number>`) and run `landing.sync` before retrying, or abandon this mission and plan a new one. |
 | `forge-intent-pending` | Another forge operation (or an unreconciled intent for this mission) is recorded. Run `landing.sync` or the pending operation to reconcile it before starting another forge mutation. |
 
 A merge that already landed is **not** a blocker: `tower.mission.merge` records it (`reconciled`,

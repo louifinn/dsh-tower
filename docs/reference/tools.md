@@ -197,11 +197,17 @@ model-routing selection: accepted only in `spawn.defaults.{worker,reviewer,surve
 `spawnModel` on `agent.spawn`/`agent.takeover`, and never a real pool alias, method, tool or argument
 alias.
 
-## Shared scheduler boundary (staged)
+## Shared scheduler, plan-review and forge boundary (implemented M326/M327)
 
-`tower_script` is the sole model-facing entry for future DAG plan/scheduler, forge and plan-review
-methods. Those methods are **not implemented** in this release and are absent from the ACL matrix
-and bindings (calling e.g. `tower.mission.planDag` is `unknown-method`). Their reserved slots and the
-internal domain/job/event service interface are exported from `domain/facade/boundary.js`; the
-scheduler engine (M326 / #263) calls internal services directly and never loops through
-`tower_script`. Both paths share state revision/CAS, gates, ACL and automatic events.
+`tower_script` is the sole model-facing entry for DAG plan/scheduler and plan-review methods
+(M326) and Tower-owned forge PR landing (M327). All three extension slots are implemented in the
+ACL matrix above: `mission.planDag`/`hotEdit`/`schedulerStatus`/`pauseScheduler`/`resumeScheduler`/
+`requestPlanReview`/`revisePlan` and `landing.status`/`open`/`sync`/`land`. There is no dedicated
+scheduler, plan-review or forge tool; the retired/wait names remain absent, so `tower.mission.land`
+and `tower.mission.forgeStatus` still return `unknown-method`, and `landing.status` is the pure PR
+read while the three landing actions are tower-only and synchronous (not default-async).
+
+The internal domain/job/event service interface and the extension slot declarations are exported
+from `domain/facade/boundary.js`. The scheduler engine (M326 / #263) and the forge merge path
+(M327 / #266) call internal services directly and never loop through `tower_script`; both share
+state revision/CAS, gates, ACL and automatic events. For forge specifics see [forge.md](forge.md).

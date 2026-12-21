@@ -101,7 +101,7 @@ inspect(await tower.repo.teardown({}))                         // 仅清理符�
 
 branch landing 仍是默认；PR landing 在配置前关闭，绝不自动选择。
 
-1. 添加 GitHub remote（`git remote add origin https://github.com/<owner>/<repo>.git` 或 SSH URL），在 profile 或仓库 `dsh-tower/config.json` 配置 `forge.provider:"github"`、`forge.remote:"origin"`、`landing.mergeMethod`（`merge`/`squash`/`rebase`），可选 `landing.default:"pr"`。**绝不要把 token 写进 Tower 配置。** 适配器每次调用通过 Host `credentials` 服务（`ctx.get('credentials')`）解析 `GITHUB_TOKEN`，否则使用已配置环境引用，否则使用 `gh` CLI 自己的已认证会话。
+1. 添加 GitHub remote（`git remote add origin https://github.com/<owner>/<repo>.git` 或 SSH URL），在 profile 或仓库 `dsh-tower/config.json` 配置 `forge.provider:"github"`、`forge.remote:"origin"`、`landing.mergeMethod`（`merge`/`squash`/`rebase`），可选 `landing.default:"pr"`。**绝不要把 token 写进 Tower 配置。** 每次调用适配器先通过可选 Host `credentials` 服务（`ctx.get('credentials')`）尝试 `resolve('GITHUB_TOKEN')`；若该服务的 `resolve` 抛出，则以 `unauthenticated` 立即失败关闭，绝不回退。若未返回非空 token 值（或服务缺席/不可读），读取 Host 进程的 `process.env.GITHUB_TOKEN`；仍为空时使用 `gh` CLI 自己的已认证会话（`gh auth status`/`gh api`）。
 2. 规划时指定 `landing:"pr"`（或依赖仓库 `landing.default:"pr"`）。若 provider、remote、凭据/认证、适配器或 Tower review gate 缺失，规划立即以 `forge-unavailable` 拒绝——不创建 mission，也不替换为 branch 模式。构建 mission 的 PR 模式即使 `review.mode:optional` 也始终要求 Tower review gate；artifact 使用绑定 head 的 acceptance。`landing` 只能在 mission 为 `planned`、`paused`、`blocked` 且尚无 PR/intent 时修改。
 3. 在 `tower_script` 中：
 

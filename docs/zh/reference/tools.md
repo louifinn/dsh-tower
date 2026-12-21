@@ -80,9 +80,15 @@ event/notice 上。其他方法均为同步快路径。`mission.accept`、`rule.
 所有参数改为严格 camelCase；`task_done`、`dry_run`、`include_read`、`auto_git_init`、
 `suggested_fix` 等旧写法被拒绝。`inherit` 是保留的模型路由选择：只作为 `spawn.defaults.{worker,reviewer,survey}` 的值或 `agent.spawn`/`agent.takeover` 的可选 `spawnModel` 被接受，绝不是真实池别名、方法、工具或参数别名。
 
-## 共享调度边界（预留）
+## 共享调度、plan-review 与 forge 边界（M326/M327 已实现）
 
-`tower_script` 是未来 DAG 计划/调度、forge、plan-review 方法唯一的模型入口；本版本**不实现**这些
-方法，它们不在 ACL 矩阵与绑定中（例如 `tower.mission.planDag` 返回 `unknown-method`）。预留槽位
-与内部 domain/job/event 服务边界在 `domain/facade/boundary.js` 导出；调度引擎（M326 / #263）直接
-调用内部服务，绝不通过 `tower_script` 回环，并共享 state revision/CAS、门禁、ACL 与自动事件。
+`tower_script` 是 DAG 计划/调度与 plan-review 方法（M326）以及 Tower 自有 forge PR landing（M327）
+唯一的模型入口。三个扩展槽位均已在上述 ACL 矩阵中实现：`mission.planDag`/`hotEdit`/`schedulerStatus`/
+`pauseScheduler`/`resumeScheduler`/`requestPlanReview`/`revisePlan` 与 `landing.status`/`open`/`sync`/`land`。
+没有专用调度、plan-review 或 forge 工具；已退役/等待名称仍缺席，因此 `tower.mission.land` 与
+`tower.mission.forgeStatus` 依旧返回 `unknown-method`，`landing.status` 是纯 PR 读取，三个 landing 动作仅塔
+可用且同步（不属默认异步）。
+
+内部 domain/job/event 服务接口与扩展槽位声明从 `domain/facade/boundary.js` 导出。调度引擎
+（M326 / #263）与 forge 合并路径（M327 / #266）直接调用内部服务，绝不通过 `tower_script` 回环，并共享
+state revision/CAS、门禁、ACL 与自动事件。forge 细节见 [forge.md](forge.md)。

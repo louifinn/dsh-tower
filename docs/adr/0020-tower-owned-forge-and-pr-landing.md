@@ -199,6 +199,11 @@ Decisions above are unchanged; this note records how they were realized.
   Merge commits a `merge` intent with expected head SHA and method before calling
   `merge({method, headSha})`; transient/unknown `unreachable` outcomes retain the
   intent so refresh/retry reconciles provider state before any resubmission.
+  The intent write is a revision CAS against the exact state on which the gate
+  and provider observation were evaluated: a mismatch records no intent, never
+  calls `provider.merge` with the stale gate, and returns retryable `stale-base`
+  naming the gate and current revisions so the next call re-evaluates the full
+  gate and observation from fresh state.
   Read-only provider probes retry only transient `unreachable` classes; create
   and merge mutations are never blindly retried. `recorded merge` not landing
   commit is written for squash/rebase; `landingOrigin:"pr-tower"` is recorded.

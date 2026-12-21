@@ -16,13 +16,25 @@ implementation lives inside Tower (`domain/forge/**`, `adapters/forge-github.js`
 | `landing.mergeMethod` | `merge` | `merge`, `squash` or `rebase`, sent to the provider with the accepted head SHA. |
 
 **No token or credential is a config key.** `TOKEN`, `credentials` or similar keys
-are unknown keys and fail `config-unknown-key`. The adapter resolves
-`GITHUB_TOKEN` per request through the optional Host Cordis service
-`ctx.get('credentials')` (`resolve(ref)` → `{value}|undefined`); when that service
-is not mounted it falls back only to the configured `GITHUB_TOKEN` environment
-reference or the `gh` CLI's own credential store. Tokens are never stored on the
-adapter, in state, activity, blockers, argv or logs; error text and details pass
-through redaction that strips token shapes, bearer headers and URL userinfo.
+are unknown keys and fail `config-unknown-key`. On every request the adapter resolves the
+fixed internal credential reference `GITHUB_TOKEN` (not a configurable key) in this order:
+
+1. If the optional Host Cordis service is available as `ctx.get('credentials')` and has a
+   `resolve` function, call `resolve('GITHUB_TOKEN')`. A returned non-empty string `value`
+   authenticates that one REST request (`Authorization: Bearer`). If that service's
+   `resolve` throws, the request fails closed as `unauthenticated`; Tower does not fall
+   back to the environment or `gh` in that case.
+2. If no usable token was returned (the service is absent or unreadable at composition,
+   has no `resolve` function, or returns `undefined`/a blank value), read the Host process
+   environment variable `process.env.GITHUB_TOKEN`. Tests may inject `env`; there is no
+   Tower config key for a token or for the environment-variable name.
+3. If the token is still empty, probe `gh auth status`. When that succeeds, requests go
+   through `gh api` authenticated by the `gh` CLI's own credential store; a missing `gh`
+   binary or failed CLI auth yields `unauthenticated`.
+
+The resolved token is used for that request only and is never cached on the adapter.
+Tokens are never stored in state, activity, blockers, argv or logs; error text and details
+pass through redaction that strips token shapes, bearer headers and URL userinfo.
 
 ## Per-mission landing mode
 
@@ -105,13 +117,13 @@ Merging a PR:
 2. Read provider readiness (bounded read retry only for transient `unreachable` reads) and evaluate Tower's gate with PR semantics: completion/tasks/blockers, scope, dependencies, tests gates, review or acceptance bound to the local branch tip; local-target checks (`base-wrong-branch`, `base-dirty`, `stale-base` ancestry) belong to the local merge path only.
 3. Head-SHA guard: the accepted SHA (latest reviewed commit or artifact acceptance tip, else the recorded PR head) must equal the provider head. A moved head returns blocker code/class `stale-head` whose detail and `details {acceptedSha, landedSha}` name both full SHAs, records `mission.pr.stale`, and emits `tower.mission.pr-stale` once per accepted/landed pair. Local branch drift after review still emits the existing `tip-moved` blocker; both may appear together.
 4. Provider readiness maps to `protected`: draft, blocked required reviews/checks, `behind`, conflicts, or `mergeReady !== true`; the blocker carries check counts/reason and remedy, and no merge call is made. A configured method absent from the repository's supported methods is `method-not-allowed` with the available list.
-5. Under a short state lock commit `forgeIntent {op:"merge", expectedHeadSha, method, prNumber}` together with refreshed checks, then call `merge({repo, number, method, headSha})`. `merge` maps GitHub's `merge`/`squash`/`rebase`. The provider's landed commit is recorded as `mission.mergedCommit` and `mission.pr.mergedCommit` — for squash/rebase this differs from the reviewed head — with `landingOrigin:"pr-tower"`, `status:"merged"`, cleared intents and one `tower.mission.pr-merged` event. A second call returns `alreadyMerged` without calling the provider again.
+5. Under a short state lock commit `forgeIntent {op:"merge", expectedHeadSha, method, prNumber}` together with refreshed checks, then call `merge({repo, number, method, headSha})`. `merge` maps GitHub's `merge`/`squash`/`rebase`. The provider's landed commit is recorded as `mission.mergedCommit` and `mission.pr.mergedCommit` — for squash/rebase this differs from the reviewed head — with `landingOrigin:"pr-tower"`, `status:"merged"`, cleared intents and one `tower.mission.pr-merged` event. A second call returns `alreadyMerged` without calling the provider again. The intent write is a compare-and-set against the exact state revision on which the gate and provider observation were evaluated: if state has advanced meanwhile (for example a late review, hold or blocker landed), Tower records no intent, never calls `provider.merge` with the old gate, and returns a retryable `stale-base` blocker naming both revisions (`details {expectedRevision, actualRevision, retryable}`); the next call re-evaluates the full gate and provider observation from fresh state.
 
 Unknown outcomes and failures:
 
 - **`unreachable`** (network, 5xx, rate limit after bounded read retry, malformed merge response): a mutating call keeps the `forgeIntent`; the next `landing.sync` or merge first reads the provider. If merged, Tower records `pr-tower` without resubmitting; if still open, the intent is reconciled/cleared before an explicit retry. Never blind retry of create or merge.
 - **`unauthenticated`**, **`protected`**, **`method-not-allowed`**, **`stale-head`**: definitive refusals clear the intent, never mark the mission merged, and return actionable blockers with remedies. A stale-head response refreshes readiness to name the actual landed SHA and records the stale event.
-- **Closed PR without merge** is reconciled honestly: `pr.state:"closed"`, intents cleared, one `tower.mission.pr-closed` event and blocker `pr-closed`. The mission is **not** marked merged and no branch fallback happens; reopen or plan a new PR explicitly.
+- **Closed PR without merge** is reconciled honestly: `pr.state:"closed"`, intents cleared, one `tower.mission.pr-closed` event and blocker `pr-closed`. The mission is **not** marked merged and no branch fallback happens. Tower exposes no reopen method and `landing.open` refuses to replace or push the recorded closed PR; the supported recovery is to reopen that PR on GitHub (for example `gh pr reopen <number>`) and run `landing.sync` before retrying, or to abandon this mission and plan a new one.
 - **External or human merge**: `landing.sync` (or a merge call) sees `merged` with no Tower merge intent and records the provider commit and `mergedBy` with `landingOrigin:"pr-external"`, clears forge/local merge intents, emits `tower.mission.pr-merged` once and marks the mission merged. Subsequent sync/merge calls return `alreadyMerged`; Tower never double-merges.
 
 ## Events
