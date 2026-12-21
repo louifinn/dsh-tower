@@ -67,6 +67,17 @@ export function createBenchHarness(deps, { timing = false, subagents = null } = 
   const disposers = []
   let disposed = false
   const ctx = {
+    // Standalone in-process Host advertisement required by the 3.0 floor.
+    // tower_script executes through Tower's own isolated VM adapter; this
+    // minimal service only records that the Host satisfies the PTC contract.
+    ptcRuntime: {
+      language: 'javascript',
+      isolation: 'in-process',
+      programFormat: 'function-body',
+      resolve(request) { return { ...request } },
+      async run(spec) { return { output: [], error: { kind: 'protocol', message: 'benchmark uses the Tower VM adapter' } } },
+      async release() {},
+    },
     effect(fn) {
       const dispose = fn()
       if (typeof dispose !== 'function') return () => {}
@@ -111,7 +122,8 @@ export function createBenchHarness(deps, { timing = false, subagents = null } = 
     if (errors.length === 1) throw errors[0]
     if (errors.length > 1) throw new AggregateError(errors, `bench harness: ${errors.length} disposers failed`)
   }
-  return { ctx, tools, registeredTools: [...tools.keys()].sort(), disposers, dispose }
+  const FACADE_TOOLS = new Set(['tower_script', 'tower_mode', 'tower_reload'])
+  return { ctx, tools, registeredTools: [...tools.keys()].filter((name) => FACADE_TOOLS.has(name)).sort(), disposers, dispose }
 }
 
 /**

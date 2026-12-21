@@ -33,8 +33,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 export const USAGE = `usage: node scripts/bench-tools.mjs [options]
 
-Developer-only, opt-in tool-latency benchmark for the real registered Tower tools
-and tower_inspect views. Never part of npm test or the normal check chain.
+Developer-only, opt-in tool-latency benchmark for the real registered Tower facade
+(tower_script calls into generated tower.* methods) and their read concerns. Never part of npm test or the normal check chain.
 
   --json <path>       write the full report JSON
   --md <path>         write the Markdown report (use "-" for stdout)
@@ -219,7 +219,7 @@ async function run() {
     console.error(`bench:tools: ${failures.length} harness failure(s)`)
     return 1
   }
-  log(`bench:tools: coverage ok (${report.coverage.measuredTools.length} measured tools, ${report.coverage.na.length} N/A with reasons, ${report.coverage.inspectViews.measured.length}/${report.coverage.inspectViews.registered.length} inspect views measured)`)
+  log(`bench:tools: coverage ok (${report.coverage.measuredTools.length} measured tools, ${report.coverage.na.length} N/A with reasons, ${report.coverage.inspectViews.measured.length}/${report.coverage.inspectViews.registered.length} read concerns measured)`)
   for (const line of sloSummary.slice(0, 3)) log(`bench:tools: ${line}`)
   return 0
 }

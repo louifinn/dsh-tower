@@ -400,8 +400,8 @@ test('slow-disk shim wraps the StorePort seam, measures its wait on a fake clock
   assert.throws(() => createSlowDiskStore(null), /requires a store port/)
 })
 
-test('coverage: every registered tool and every registered tower_inspect view is accounted for', () => {
-  assert.equal(REGISTERED_TOOLS.length, 22)
+test('coverage: every live facade tool and every tower_script read concern is accounted for', () => {
+  assert.equal(REGISTERED_TOOLS.length, 3)
   const harness = createBenchHarness(benchDeps(), { timing: false })
   let live
   try {
@@ -425,57 +425,49 @@ test('coverage: every registered tool and every registered tower_inspect view is
   const coverage = coverageSummary(input)
   assert.deepEqual(coverage.problems, [])
   assert.deepEqual(coverage.registeredTools, REGISTERED_TOOLS)
-  // #349: the Phase-1 hot write/read tools (tower_mission, tower_send and
-  // tower_inbox) are measured rows now, next to the existing tools.
-  assert.deepEqual(coverage.measuredTools, [
-    'tower_batch',
-    'tower_finding',
-    'tower_import',
-    'tower_inbox',
-    'tower_inspect',
-    'tower_mission',
-    'tower_recover',
-    'tower_resource',
-    'tower_send',
-  ])
+  // M323: all measured rows invoke the real tower_script facade; actions and reads are facade methods.
+  assert.deepEqual(coverage.measuredTools, ['tower_script'])
+  assert.ok(BENCH_CASES.some((benchCase) => benchCase.method === 'mission.update'), 'mutation row measures tower.mission.update')
+  assert.ok(BENCH_CASES.some((benchCase) => benchCase.method === 'agent.send'), 'queued send row measures tower.agent.send')
+  assert.ok(BENCH_CASES.some((benchCase) => benchCase.method === 'inbox.list'), 'inbox read row measures tower.inbox.list')
   assert.deepEqual(coverage.blockingTools, [], 'ADR 0025 removed the only blocking wait tool; no blocking rows remain')
   assert.equal(REGISTERED_TOOLS.includes('tower_wait'), false, 'the removed wait tool is not a registered tool')
-  assert.ok(coverage.measuredTools.includes('tower_inbox'), 'the pure inbox read is measured in the ordinary call SLO')
+  assert.ok(BENCH_CASES.some((benchCase) => benchCase.method === 'inbox.list'), 'the pure inbox read is measured through the facade in the ordinary call SLO')
   assert.deepEqual(coverage.inspectViews.registered, [...INSPECT_VIEWS].sort())
   assert.deepEqual(coverage.inspectViews.measured, [...INSPECT_VIEWS].sort())
   assert.equal(coverage.inspectViews.registered.length, 6)
   assert.deepEqual(coverage.inspectViews.na.map((entry) => entry.view), ['plan'])
-  assert.equal(coverage.na.length, 13)
+  assert.equal(coverage.na.length, 2)
   assert.ok(coverage.na.every((entry) => entry.reason.trim().length > 0))
   assert.ok(BENCH_CASES.every((benchCase) => benchCase.tool !== 'tower_wait'))
   assert.deepEqual(BLOCKING_CASES, [], 'no intentionally blocking tool exists after ADR 0025')
 
-  // Mutation 1: drop tower_finding from the rows — the missing tool is named.
-  const missingTool = coverageProblems({ ...input, rows: rows.filter((row) => row.tool !== 'tower_finding') })
-  assert.ok(missingTool.includes('registered tool tower_finding has no measured row and no N/A entry with a reason'))
+  // Mutation 1: drop the tower_script rows — the missing facade tool is named.
+  const missingTool = coverageProblems({ ...input, rows: rows.filter((row) => row.tool !== 'tower_script') })
+  assert.ok(missingTool.includes('registered tool tower_script has no measured row and no N/A entry with a reason'))
   // Mutation 2: a measured row for an unregistered tool.
   const unknownTool = coverageProblems({ ...input, rows: [...rows, { fixture: 'small', tool: 'tower_ghost', view: null, variant: 'x' }] })
   assert.ok(unknownTool.includes('measured tool tower_ghost is not registered'))
   // Mutation 3: N/A entry without a reason.
-  const reasonless = coverageProblems({ ...input, naTools: [...NA_TOOLS, { tool: 'tower_finding', reason: ' ' }], rows: rows.filter((row) => row.tool !== 'tower_finding') })
+  const reasonless = coverageProblems({ ...input, naTools: [...NA_TOOLS, { tool: 'tower_script', reason: ' ' }], rows: rows.filter((row) => row.tool !== 'tower_script') })
   assert.ok(reasonless.some((problem) => /needs a tool name and a non-empty reason/.test(problem)))
-  // Mutation 4: drop the diff view row — the registered view is named.
+  // Mutation 4: drop the diff concern row — the registered concern is named.
   const missingView = coverageProblems({ ...input, rows: rows.filter((row) => row.view !== 'diff') })
-  assert.ok(missingView.includes('registered tower_inspect view diff is neither measured nor explained as N/A'))
+  assert.ok(missingView.includes('registered tower_script read concern diff is neither measured nor explained as N/A'))
   // Mutation 5: call a registered view N/A instead of measuring it.
   const naRegisteredView = coverageProblems({
     ...input,
     rows: rows.filter((row) => row.view !== 'diff'),
     viewNa: [...NA_INSPECT_VIEWS, { view: 'diff', reason: 'skipped' }],
   })
-  assert.ok(naRegisteredView.includes('registered tower_inspect view diff is listed N/A; it must be measured or the reason must say it is not registered'))
+  assert.ok(naRegisteredView.includes('registered tower_script read concern diff is listed N/A; it must be measured or the reason must say it is not registered'))
   // Mutation 6: one tool mistakenly listed in the call SLO as well as blocking.
   const waitInSlo = coverageProblems({
     ...input,
-    rows: [...rows, { fixture: 'small', tool: 'tower_inspect', view: null, variant: 'completed-mission' }],
-    blockingRows: [{ fixture: 'small', tool: 'tower_inspect', view: null, variant: 'blocking' }],
+    rows: [...rows, { fixture: 'small', tool: 'tower_script', view: null, variant: 'completed-mission' }],
+    blockingRows: [{ fixture: 'small', tool: 'tower_script', view: null, variant: 'blocking' }],
   })
-  assert.ok(waitInSlo.includes('tool tower_inspect is both measured in the call SLO and reported as blocking-separate'))
+  assert.ok(waitInSlo.includes('tool tower_script is both measured in the call SLO and reported as blocking-separate'))
 })
 
 test('harness: ctx.effect disposers are retained and run exactly once by idempotent dispose', () => {
@@ -740,7 +732,7 @@ test('report: JSON structure, Markdown rendering and flags stay consistent', () 
   const diffRow = report.rows.find((row) => row.fixture === 'small' && row.view === 'diff')
   assert.equal(diffRow.flags.truncated, true)
   assert.equal(diffRow.flagCounts.truncated, 1)
-  assert.ok(markdown.includes('| small | tower_inspect | diff | patch | 4 |'), 'diff row exists in Markdown')
+  assert.ok(markdown.includes('| small | tower_script | diff | patch | 4 |'), 'diff concern row exists in Markdown under the real facade tool')
   assert.ok(markdown.includes('yes (1/4)'), 'truncated flag renders with its count')
   assert.equal(classifyResultFlags({ partial: true, status: 'partial' }).budgetExceeded, true)
 
@@ -758,7 +750,7 @@ test('report: JSON structure, Markdown rendering and flags stay consistent', () 
   assert.ok(markdown.includes('| Measured in-shim delay ms (all probes) | 122 |'))
   assert.ok(markdown.includes('| Nominal delay ms (configured × hits) | 100 |'))
   assert.ok(markdown.includes('### Tools not measured (N/A)'))
-  assert.ok(markdown.includes('### tower_inspect views'))
+  assert.ok(markdown.includes('### tower_script read concerns'))
   for (const entry of report.coverage.na) assert.ok(markdown.includes(`| ${entry.tool} | ${entry.reason} |`))
   for (const entry of report.coverage.inspectViews.na) assert.ok(markdown.includes(`| ${entry.view} | ${entry.reason} |`))
   for (const view of INSPECT_VIEWS) assert.ok(afterBlocking.includes(`\`${view}\``))
