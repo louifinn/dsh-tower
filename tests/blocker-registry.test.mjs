@@ -134,7 +134,7 @@ test('warning rows get their own generated paragraph, not the survey-stale one',
   }
   assert.match(broadEn, /plan-only/)
   assert.match(broadEn, /never becomes a merge blocker/)
-  assert.match(broadZh, /只出现在 `tower_plan`/)
+  assert.match(broadZh, /只出现在 `tower\.mission\.plan`/)
   assert.match(broadZh, /永远不会成为合并 blocker/)
   // The survey-stale paragraph itself stays as it was: it is the only warning
   // that a gate can promote, and its payload names the freshness evidence.
