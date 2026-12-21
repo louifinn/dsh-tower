@@ -12,13 +12,16 @@ import fc from 'fast-check'
 
 import { DEFAULT_DENY_TOOLS } from '../../../domain/config/schema.js'
 
-const modelRouteArb = fc.record(
-  {
-    provider: fc.string({ minLength: 1, maxLength: 20 }),
-    model: fc.string({ minLength: 1, maxLength: 40 }),
-    reasoningEffort: fc.constantFrom('low', 'medium', 'high'),
-    maxTokens: fc.integer({ min: 0, max: 200_000 }),
-  },
+// ADR 0027 (#359): the old spawn.workerModel/reviewerModel/surveyModel keys were
+// removed; a valid profile now nests routes under spawn.models and selections
+// under spawn.defaults. Keep the generated pool tiny but reference-correct.
+// Models and defaults are generated independently, so alias selections must be
+// valid even when the pool key is omitted: only the reserved "inherit" choice
+// is referenced by default. The alias-reference negatives live in
+// tests/model-routing.test.mjs.
+const modelPoolArb = fc.constant({})
+const modelDefaultsArb = fc.record(
+  { worker: fc.constant('inherit'), reviewer: fc.constant('inherit'), survey: fc.constant('inherit') },
   { requiredKeys: [] },
 )
 
@@ -82,8 +85,11 @@ const spawnArb = fc.record(
     reviewerPreset: fc.constantFrom('tower-reviewer', 'default', 'minimal'),
     maxDepth: fc.integer({ min: 1, max: 5 }),
     provider: fc.string({ maxLength: 40 }),
-    workerModel: modelRouteArb,
-    reviewerModel: modelRouteArb,
+    models: modelPoolArb,
+    defaults: modelDefaultsArb,
+    followMain: fc.boolean(),
+    rule: fc.record({ enabled: fc.boolean(), text: fc.string({ maxLength: 40 }), requireApproval: fc.boolean() }, { requiredKeys: [] }),
+    agentCanEditRule: fc.boolean(),
     maxLiveWorkers: fc.integer({ min: 1, max: 64 }),
     staleMs: fc.integer({ min: 0, max: 600_000 }),
     maxWaitMs: fc.integer({ min: 1000, max: 600_000 }),

@@ -303,19 +303,25 @@
       "note": "Provider route for spawned agents."
     },
     {
-      "name": "spawn.workerModel",
+      "name": "spawn.models",
       "class": "optional-config",
-      "note": "Optional model route for workers."
+      "note": "Profile-owned named model pool: alias -> { provider, model, description?, reasoningEffort?, maxTokens?, fallback?: [alias...] }. Tuning/routing only; a repository config cannot define models (ADR 0027)."
     },
     {
-      "name": "spawn.reviewerModel",
+      "name": "spawn.defaults",
       "class": "optional-config",
-      "note": "Optional independent model route for reviewers."
+      "note": "Profile-owned default selections { worker, reviewer, survey }, each a spawn.models alias or \"inherit\". A repository config may only select these three values. Omitted inherits the parent/tower model (ADR 0027)."
     },
     {
-      "name": "spawn.surveyModel",
+      "name": "spawn.followMain",
       "class": "optional-config",
-      "note": "Optional model route for survey workers."
+      "note": "Profile-only boolean (default false): when true, expose the reserved \"inherit\" choice in tower_script runtime context. inherit remains accepted in defaults and per-spawn spawnModel. Not a capability row (ADR 0027).",
+      "exemption": {
+        "date": "2026-12-21",
+        "ref": "docs/adr/0027-model-pool-and-routing.md",
+        "issue": "#359",
+        "reason": "Tuning-only boolean inside the always-present spawn routing surface: it only decides whether the reserved inherit choice is listed in runtime context; it grants no capability, cannot disable spawning, and a repository config cannot set it."
+      }
     },
     {
       "name": "survey.sandbox",
@@ -356,12 +362,12 @@
     {
       "name": "spawn.rule",
       "class": "core",
-      "note": "Profile-global operating rule {enabled,text,requireApproval}. Text-only edits go through the human-gated tower_script rule.set when spawn.agentCanEditRule is true; enabled and permissions are not editable there (ADR 0026/0027). Not a component."
+      "note": "Profile-global operating rule {enabled,text,requireApproval}. Enabled text is injected literally into tower_script runtime context (never interpolated); volatile text-only edits go through human-gated tower_script rule.set when spawn.agentCanEditRule is true; enabled and permissions are not editable there. A repository config cannot define rules (ADR 0026/0027). Not a component."
     },
     {
       "name": "spawn.agentCanEditRule",
       "class": "core",
-      "note": "Permission rule (default false): whether the tower role may call rule.set for text-only operating-rule edits. Governance, never a capability switch or self-granted permission."
+      "note": "Permission rule (default false): whether the tower role may call rule.set for text-only operating-rule edits. Profile-only: a repository config cannot set it. Governance, never a capability switch or self-granted permission."
     },
     {
       "name": "send.maxPerMinute",

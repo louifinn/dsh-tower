@@ -195,7 +195,11 @@ test('repo config: invalid JSON, unknown keys and bad values are rejected with s
     await assert.rejects(() => Tower.open(repo), /\[tower:config-unknown-key\].*review\.requireReview/)
 
     writeRepoConfig(repo, { spawn: { workerModel: { model: 'x', typo: 1 } } })
-    await assert.rejects(() => Tower.open(repo), /\[tower:config-unknown-key\].*spawn\.workerModel.*typo/)
+    // ADR 0027: removed 2.x model keys fail with an explicit migration error
+    // naming spawn.models + spawn.defaults; no silent fallback, even in a repo.
+    await assert.rejects(() => Tower.open(repo), (error) =>
+      error.code === 'config-unknown-key' &&
+      /spawn\.workerModel.*removed.*spawn\.models.*spawn\.defaults\.worker/.test(error.message))
 
     writeRepoConfig(repo, { merge: { timeoutMs: 5 } })
     await assert.rejects(() => Tower.open(repo), /\[tower:config-invalid\]/)

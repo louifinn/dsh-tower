@@ -95,6 +95,7 @@ import { recordRosterProgress, STALLED_WINDOW_MS } from './tool-progress.js'
 import { ensureRepository } from './repo-init.js'
 import { rememberChildRepo } from './tool-repo.js'
 import { createTowerScriptDefinition } from './facade-runtime.js'
+import { registerModelRoutingContext } from './model-routing.js'
 import { assertHostPtcRuntime } from './ptc-floor.js'
 import { exposureWhen } from './exposure.js'
 import { timedTool } from './tool-timing.js'
@@ -580,6 +581,9 @@ function registerTowerScript(ctx) {
   const definition = declareToolDeadline(timedTool({ ...raw, output, parameters: plainSchema(raw.parameters) }))
   const exposure = exposureWhen('tower_script')
   ctx.effect(() => ctx.tools.register(definition, exposure ? { when: exposure } : {}))
+  // ADR 0027: live bounded model-pool/rule runtime context, outside the stable
+  // tower_script method schema. Hosts without systemPrompt.context skip it.
+  ctx.effect(() => registerModelRoutingContext(ctx))
 }
 
 /** Collect one optional capability's internal handler without registering a tool. */

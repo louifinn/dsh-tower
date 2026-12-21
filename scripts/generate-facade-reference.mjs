@@ -23,7 +23,7 @@ import {
   FACADE_MAX_TIMEOUT_MS,
   FACADE_MIN_TIMEOUT_MS,
 } from '../domain/facade/limits.js'
-import { FACADE_EXTENSION_SLOTS, INTERNAL_FACADE_SERVICES, RESERVED_MODEL_ALIAS, REMOVED_WAIT_SURFACE } from '../domain/facade/boundary.js'
+import { FACADE_EXTENSION_SLOTS, INTERNAL_FACADE_SERVICES, MODEL_ROUTING_SURFACE, RESERVED_MODEL_ALIAS, REMOVED_WAIT_SURFACE } from '../domain/facade/boundary.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const target = path.join(root, 'docs', 'reference', 'tower-script.generated.md')
@@ -117,7 +117,8 @@ lines.push('', 'Reserved extension slots (absent from the matrix and bindings; c
 for (const [key, slot] of Object.entries(FACADE_EXTENSION_SLOTS)) {
   lines.push(`- \`${key}\` (${slot.owner}): namespace \`${slot.namespace}\`, reserved ${slot.reserved.map((name) => `\`${name}\``).join(', ')}; entry: ${slot.entry}; execution: ${slot.execution}.${slot.note ? ' ' + slot.note : ''}`)
 }
-lines.push('', `The reserved model alias \`${RESERVED_MODEL_ALIAS}\` is never a real pool alias; model-pool routing lands with M324. Test and acceptance of this boundary are joint with #263: the owning feature adds its descriptors to the one matrix and cross-cutting tests for CAS/editability, single execution authority, no-polling wakeups, role ACL, gates and internal-vs-model separation.`, '')
+lines.push('', 'Implemented model-routing surface (ADR 0027, M324): ' + `input \`${MODEL_ROUTING_SURFACE.input}\` on ${MODEL_ROUTING_SURFACE.methods.map((name) => `\`${name}\``).join(' and ')} only; values are ${MODEL_ROUTING_SURFACE.values}. The profile owns \`spawn.models\`/\`spawn.defaults\`/\`spawn.followMain\`/\`spawn.rule\`/\`spawn.agentCanEditRule\`; current pool aliases, descriptions, reasoning efforts and enabled literal rule text are injected as Host runtime context outside this method schema (never interpolated, stable schema, next request sees changed volatile values). \`rule.set\` is synchronous human-gated.`, '')
+lines.push(`The reserved model alias \`${RESERVED_MODEL_ALIAS}\` is never a real pool alias. Test and acceptance of the scheduler/forge/plan-review boundary are joint with #263: the owning feature adds its descriptors to the one matrix and cross-cutting tests for CAS/editability, single execution authority, no-polling wakeups, role ACL, gates and internal-vs-model separation.`, '')
 
 const expected = lines.join('\n')
 if (process.argv.includes('--check')) {

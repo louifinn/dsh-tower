@@ -3,6 +3,7 @@
 import { FINDING_STATUSES } from './mission.js'
 import { completionReportBytes } from './missions/completion.js'
 import { shapeFor } from './shapes/index.js'
+import { modelAssignmentView } from './routing/provenance.js'
 
 /** @typedef {import('../types/index.js').Finding} Finding */
 /** @typedef {import('../types/index.js').FindingSummary} FindingSummary */
@@ -50,6 +51,9 @@ export function missionSummary(mission) {
     deferred: mission.deferred === true,
     reviewPolicy: mission.reviewPolicy ?? 'required-clean',
     reportBytes: completionReportBytes(mission.completionReport),
+    // ADR 0027: latest spawn assignment's actual model provenance; legacy
+    // missions without the additive field read explicitly as unknown.
+    latestAssignment: modelAssignmentView(mission.latestAssignment),
     updatedAt: mission.updatedAt,
   })
 }
@@ -231,6 +235,7 @@ export function spawnSummary(report, activation) {
     created: report.created,
     briefingChars: report.briefingChars,
     takeover: report.takeover,
+    ...(report.modelAssignment !== undefined ? { modelAssignment: report.modelAssignment } : {}),
   }
   // ADR 0025: spawn never blocks, so timedOut/timeoutMs/waitUnsupported are gone.
   // #264 Phase 1: name the environment branch and provenance for context calls;

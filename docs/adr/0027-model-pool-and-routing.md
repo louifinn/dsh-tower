@@ -123,6 +123,31 @@ async rules in ADR 0025.
   documentation config counts, generated references, doctor and migration notes
   must be updated together in the 3.0.0 implementation.
 
+## Implementation evidence (2026-12-21): M324 on installed DSH 0.3.0-rc.4
+
+The installed Host 0.3.0-rc.4 packages were inspected read-only for this implementation. The
+`dsh-tool-subagent` package registers a Cordis `Service` named `subagentModelSelection`
+(`SubagentModelSelectionConfig`, `lib/model-selection-settings.js`) whose settings are volatile
+`enabled`, `allowedModels` and `defaultModel`; `allowedRoutes()` samples the live values, returns
+`undefined` while disabled, and validates/returns a detached non-empty allowed list when enabled,
+while `defaultRoute()`/`defaultModel` is a separate inheritance override. The `dsh-llm` package exposes
+`ctx.llm.listProviders(): LlmProviderInfo[]` (sync, registered routes), `listModels(provider):
+Promise<LlmModelInfo[]>` (advisory adapter catalog; core routing accepts unlisted ids) and
+`resolveModelInfo(provider, model, signal)`. Tower reads only `allowedRoutes()` and the advisory
+catalog; it never calls `defaultRoute()` or reads `defaultModel`. No Host change was required.
+
+Tower implementation: pure `domain/routing/model-pool.js` (profile/repository validation, defaults,
+direct candidate planning, allowed-route membership), `domain/routing/fallback.js` (failure
+classification, attempt bookkeeping, cross-attempt error), `domain/routing/provenance.js` (strict
+optional assignment validation, unknown/recorded inspection views, bounded secret sanitization),
+`domain/routing/context.js` (bounded literal runtime-context renderer), Host adapters
+`host/model-routing.js` and `host/doctor-model-routing.js`, activation loop `app/spawn-routing.js`,
+and provenance/audit wiring in `app/spawn-support.js`, `app/spawn.js`, `app/spawn-context.js`,
+`domain/collab/spawn.js`, `domain/summary.js`, `domain/read/views.js`, `tools/views/roster.js` and
+`host/facade-rule.js`. Tests: `tests/model-routing.test.mjs`,
+`tests/model-routing-facade.test.mjs`, `tests/model-routing-doctor.test.mjs` plus the updated config,
+component, type-surface and facade-contract suites. Decisions above are unchanged.
+
 ## Rejected alternatives
 
 - **Keep only the three per-role routes permanently.** Rejected: it gives no

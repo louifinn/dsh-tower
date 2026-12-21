@@ -39,6 +39,7 @@ import { toolMaskCheck } from './tool-masks.js'
 import { ralphStanceDoctorFact } from './ralph-stance.js'
 import { resolveBaseTip } from '../app/landing.js'
 import { inspectHostPtcRuntime } from './ptc-floor.js'
+import { modelRoutingCheck } from './doctor-model-routing.js'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -335,6 +336,8 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
       'optional: add the Tower config file under <git-common-dir>/dsh-tower/',
     ),
   )
+  // ADR 0027 (#359): read-only model pool/routes/legacy-key diagnostics.
+  checks.push(await modelRoutingCheck({ ctx, config: tower.config, profile }))
   // #M76: report the bounding policy and the live/rotated bytes so an unexpectedly
   // large log has a visible cause; a missing path is a fixture limit, not a failure.
   const activityLog =

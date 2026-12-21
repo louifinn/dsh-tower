@@ -56,7 +56,8 @@ import {
 } from './checkpoints.js'
 import { openTurnInState } from './turns.js'
 import { isNotResumable, registerSpawnReservation } from './spawn.js'
-import { activateAndRecordSpawn, activationSignalFor, buildAgentOptions, buildSpawnBriefing } from './spawn-support.js'
+import { activateAndRecordSpawn, activationSignalFor, buildSpawnBriefing } from './spawn-support.js'
+import { modelAssignmentView } from '../domain/routing/provenance.js'
 import { removeUnrecordedWorktree, resolveCheckoutRoot } from './provision.js'
 
 import {
@@ -79,7 +80,7 @@ import {
  * @param {{
  *   tower: any, ctx: any, config: any, context: any, mission: any, role: string, shape: any,
  *   args: any, request: any, view: any, observed: any, exec: any, signal: any,
- *   subagents: any, provider: any, preset: string, model: any,
+ *   subagents: any, provider: any, preset: string, routingPlan?: any, readModelPolicy?: any,
  *   reach: (phase: string) => void, assertLive: (phase: string) => void,
  *   markStarted?: any, recordSpawnSuccess: any, recordSpawnThrottle: any,
  *   runMissionDiscovery?: any, isSpawnAdmission?: (admission: any) => boolean,
@@ -88,7 +89,7 @@ import {
 export async function spawnWithWorkerContext(options) {
   const {
     tower, config, context, mission, role, shape, args, request, view, observed, exec, signal,
-    subagents, provider, preset, model, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
+    subagents, provider, preset, routingPlan, readModelPolicy, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
     runMissionDiscovery, isSpawnAdmission,
   } = options
   const missionId = mission.id
@@ -478,7 +479,10 @@ export async function spawnWithWorkerContext(options) {
       preset,
       provider,
       maxDepth,
-      ...(Object.keys(buildAgentOptions(model)).length > 0 ? { agentOptions: buildAgentOptions(model) } : {}),
+      // ADR 0027: an in-place resume wakes the same child in the same session;
+      // it never switches models, so it reports the prior recorded assignment
+      // truthfully (unknown for legacy rows) and sends no new agentOptions.
+      modelAssignment: modelAssignmentView(entry.modelAssignment),
       worktree: worktree ? { path: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit } : null,
       nodeModulesLink: worktree?.nodeModulesLink ?? null,
       sandbox: null,
@@ -548,7 +552,6 @@ export async function spawnWithWorkerContext(options) {
       completionReport: typeof mission.completionReport?.report === 'string' ? mission.completionReport.report : null,
     })
     briefing = `${baseBriefing}\n\n${resumeSection}`
-    const agentOptions = buildAgentOptions(model)
     if (runMissionDiscovery && isSpawnAdmission && roleSpawnDiscovery(role, shape) && isSpawnAdmission(config.tests?.admission)) {
       reach('discovery')
       const discovery = await runMissionDiscovery(tower, missionWithNew, { signal, tool: 'tower_spawn' })
@@ -570,7 +573,8 @@ export async function spawnWithWorkerContext(options) {
       mission: missionWithNew,
       role,
       config,
-      agentOptions,
+      routingPlan,
+      readModelPolicy,
       takeover: false,
       worktree: newWorktree,
       sandbox: null,

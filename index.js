@@ -58,6 +58,7 @@ import {
 } from './adapters/workspaceLock.js'
 import { resolveCommonDirSync } from './adapters/git.js'
 import { assertHostPtcRuntime } from './host/ptc-floor.js'
+import { readHostModelSelection } from './host/model-routing.js'
 import { RALPH_ROUND_REFUSAL,
   ensureStanceCommands,
   normalizeWorkspace,
@@ -89,7 +90,9 @@ export function apply(ctx, rawConfig) {
   // ADR 0026 hard Host floor: DSH 0.3.0-rc.2+ with ctx.ptcRuntime. Fail before
   // registering anything; there is no fallback to the removed tower_* tools.
   assertHostPtcRuntime(ctx)
-  const config = configureRuntime(rawConfig)
+  // ADR 0027: load-time allowed-route validation reads the live Host
+  // subagentModelSelection service when the composition exposes it.
+  const config = configureRuntime(rawConfig, { hostPolicy: () => readHostModelSelection(ctx) })
   // #271: one process-local switch for every registration path in this apply —
   // the define() tools, the two guards below and tower_mode's direct register.
   configureTiming(config)

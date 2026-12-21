@@ -121,7 +121,14 @@
           "to": 69,
           "date": "2026-12-21",
           "adr": "docs/adr/0026-tower-script-facade.md",
-          "note": "#358/#278 (M323 facade): two profile-global governance keys are added for the human-gated rule.set method — spawn.rule ({enabled,text,requireApproval}) and spawn.agentCanEditRule (default false). They are core permission/rule keys, not components; the full model pool/routing keys (spawn.models/defaults/followMain) remain M324 work. config keys 67 -> 69; no other surface count changes here."
+          "note": "#358/#278 (M323 facade): two profile-global governance keys are added for the human-gated rule.set method — spawn.rule ({enabled,text,requireApproval}) and spawn.agentCanEditRule (default false). They are core permission/rule keys, not components. config keys 67 -> 69; no other surface count changes here. (The model pool/routing keys were implemented by M324 in the next record.)"
+        },
+        {
+          "from": 69,
+          "to": 69,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0027-model-pool-and-routing.md",
+          "note": "#359 (M324, ADR 0027) replaces the three removed 2.x single-route keys spawn.workerModel/spawn.reviewerModel/spawn.surveyModel with three profile-owned routing keys: spawn.models (named alias pool), spawn.defaults ({worker,reviewer,survey} alias or inherit; a repository config may only select these) and spawn.followMain (expose the reserved inherit choice in runtime context). Net config keys 69 -> 69 and sections/tools counts are unchanged; the tower_script method schema stays {code,timeoutMs?}. The only advertised-surface growth is prompt runtime context outside the method schema: bounded live alias names/descriptions/reasoning efforts plus literal enabled rule text (<=12,000 chars), injected with interpolation disabled and refreshed on the next request."
         }
       ]
     },

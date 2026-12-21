@@ -18,6 +18,7 @@ import { TowerToolError } from '../errors.js'
 import { DEFAULT_MAX_REPORT_BYTES } from '../missions/completion.js'
 import { materializeVolatile, resolveReviewPolicy } from '../integration/review.js'
 import { DEFAULT_DENY_TOOLS } from '../deny-owners.js'
+import { RULE_TEXT_MAX_CHARS, legacySpawnModelNote, validateSpawnRoutingRaw } from '../routing/model-pool.js'
 
 // #161: `mode.denyTools` has no hand-written default here. The default is the
 // union of every tool the foreign-orchestration owners register — see
@@ -69,6 +70,11 @@ const REMOVED_KEYS = {
     date: '2026-11-11',
     note: 'the boolean alias for review.mode was retired; set review.mode to off, optional or required instead (true -> required, false -> optional). The old value is rejected rather than silently changing the review policy.',
   },
+  // #359 / ADR 0027 (M324): the three 2.x single-route keys are gone with no
+  // silent mapping. Each note names the replacement profile keys explicitly.
+  'spawn.workerModel': { date: '2026-12-21', note: legacySpawnModelNote('workerModel') },
+  'spawn.reviewerModel': { date: '2026-12-21', note: legacySpawnModelNote('reviewerModel') },
+  'spawn.surveyModel': { date: '2026-12-21', note: legacySpawnModelNote('surveyModel') },
 }
 
 /**
@@ -86,17 +92,6 @@ function removedKeyNote(group, key) {
   if (entry.date) return ` — ${group}.${key} was removed on ${entry.date}: ${entry.note}`
   return ` — ${entry.note}`
 }
-
-const ModelSchema = () =>
-  Schema.object({
-    provider: Schema.string().description('Provider route override for this role.'),
-    model: Schema.string().description('Model id override for this role.'),
-    reasoningEffort: Schema.string().description('Optional reasoning effort override.'),
-    maxTokens: Schema.natural().description('Optional output token cap.'),
-  })
-
-// Derived from the schema factory above, never restated.
-const MODEL_KEYS = Object.keys(ModelSchema().dict ?? {})
 
 export const Config = Schema.object({
   section: Schema.string().description(
@@ -200,9 +195,23 @@ export const Config = Schema.object({
     reviewerPreset: Schema.string().default('tower-reviewer').description('Agent preset for reviewers.'),
     maxDepth: Schema.natural().min(1).default(1).description('Subagent depth requested when spawning tower agents.'),
     provider: Schema.string().description('Subagent provider id; empty picks spawn, then the first registered provider.'),
-    workerModel: ModelSchema().description('Model route for workers; omitted inherits the parent session.'),
-    reviewerModel: ModelSchema().description('Model route for reviewers; omitted inherits the parent session (recommended).'),
-    surveyModel: ModelSchema().description('Model route for survey workers; omitted inherits the parent session.'),
+    // ADR 0027 (#359, M324): profile-owned model pool and routing. The old
+    // spawn.workerModel/reviewerModel/surveyModel keys are removed above with
+    // explicit migration notes in REMOVED_KEYS; shape validation for these
+    // dynamic maps runs in domain/routing/model-pool.js before Config(raw).
+    models: Schema.dict(Schema.any())
+      .default({})
+      .description('Profile-owned model pool: alias -> { provider, model, description?, reasoningEffort?, maxTokens?, fallback?: [alias...] }. provider/model are required non-empty ids; unknown route keys are rejected; "inherit" is reserved and cannot be an alias. fallback is a direct ordered list of pool aliases, deduplicated and bounded to at most 4 candidates including the primary (never recursive, never "inherit"). A repository config may not define models.'),
+    defaults: Schema.object({
+      worker: Schema.string().description('Default pool alias or "inherit" for build/artifact workers; omitted inherits the parent session.'),
+      reviewer: Schema.string().description('Default pool alias or "inherit" for reviewers; omitted inherits the tower/current model.'),
+      survey: Schema.string().description('Default pool alias or "inherit" for survey workers; omitted inherits the parent session.'),
+    })
+      .default({})
+      .description('Profile-owned per-role default selections: each is a pool alias or "inherit"; omitted inherits the parent/tower model. A repository config may only select these three values.'),
+    followMain: Schema.boolean()
+      .default(false)
+      .description('Profile-owned: when true, expose the reserved "inherit" choice (follow the tower/parent current model) in the tower_script runtime context; inherit is accepted in defaults and per-spawn spawnModel regardless. A repository config may not set it.'),
     maxLiveWorkers: Schema.natural()
       .min(1)
       .max(64)
@@ -232,17 +241,17 @@ export const Config = Schema.object({
         'One deadline for the whole tower.agent.spawn pre-flight — queueing plus every read and write it performs up to the roster reservation — not a separate deadline per await (0 is not allowed; use 600000 for the loosest bound). When it expires the call fails with spawn-unavailable and details {phase, elapsedMs, rollback}: no worker is started, and every write the pre-flight had already made (reservation, worktree, sandbox) is released before the failure is returned, or named in details.rollback as kept when it could not be. The default (180000) is sized for the one catalog read the pre-flight can still make: since #239 a fresh spawn reads no catalog at all, while a takeover reads one parent session catalog, which the Host validates against that parent\'s whole session log — measured at tens of seconds on a 42.85 MB log, and a two-parent pre-flight here did not finish inside 30 s and completed at 180 s.',
       ),
     requireLease: Schema.string().description('Optional lease name tower.agent.spawn must hold before starting a worker.'),
-    // M323 facade rule.set gate (ADR 0026/0027). M324 owns the full model pool
-    // and routing schema; these minimal profile-global operating-rule fields
-    // make the human-gated text edit real now.
+    // M323 facade rule.set gate (ADR 0026/0027), completed by M324: the
+    // profile-global operating rule is injected literally into tower_script
+    // runtime context when enabled; only text is volatile/editable by rule.set.
     rule: Schema.object({
-      enabled: Schema.boolean().default(false).description('Whether the profile-global Tower operating rule is enabled; rule.set can never change this flag.'),
-      text: Schema.string().default('').max(12000).volatile().description('Enabled Tower operating-rule text; editable only by the tower through rule.set when spawn.agentCanEditRule is true.'),
+      enabled: Schema.boolean().default(false).description('Whether the profile-global Tower operating rule is enabled and injected into tower_script runtime context; rule.set can never change this flag.'),
+      text: Schema.string().default('').max(RULE_TEXT_MAX_CHARS).volatile().description('Enabled Tower operating-rule text; read live on the next request, injected literally without interpolation, and editable only by the tower through rule.set when spawn.agentCanEditRule is true.'),
       requireApproval: Schema.boolean().default(true).description('Require human approval through userQuestions for rule.set (default true); a profile may turn this approval off.'),
     })
       .default({})
-      .description('Profile-global operating rule; only text can be edited by rule.set.'),
-    agentCanEditRule: Schema.boolean().default(false).description('Allow the tower role to call rule.set for text-only operating-rule edits (default false).'),
+      .description('Profile-global operating rule {enabled,text,requireApproval}; the enabled text is injected into tower_script runtime context and only text can be edited by rule.set. A repository config may not set it.'),
+    agentCanEditRule: Schema.boolean().default(false).description('Permission rule (default false): allow the tower role to call rule.set for text-only operating-rule edits. A repository config may not set it.'),
   })
     .default({})
     .description('Worker and reviewer presets plus model routing.'),
@@ -504,17 +513,6 @@ export function normalizeLegacy(raw = {}) {
 }
 
 /**
- * @param {any} value
- * @param {string} label
- */
-function assertModelKeys(value, label) {
-  const bad = Object.keys(value).filter((key) => !MODEL_KEYS.includes(key))
-  if (bad.length > 0) {
-    throw new TowerToolError('config-unknown-key', `${label} has unknown key(s) ${bad.join(', ')}`)
-  }
-}
-
-/**
  * @param {any} raw
  * @param {string} label
  */
@@ -539,15 +537,6 @@ export function assertKnownKeys(raw, label) {
         'config-unknown-key',
         `${label} has unknown key(s) ${bad.map((key) => `${group}.${key}`).join(', ')}${notes}`,
       )
-    }
-    if ((group === 'spawn') && value.workerModel && typeof value.workerModel === 'object') {
-      assertModelKeys(value.workerModel, `${label} spawn.workerModel`)
-    }
-    if ((group === 'spawn') && value.reviewerModel && typeof value.reviewerModel === 'object') {
-      assertModelKeys(value.reviewerModel, `${label} spawn.reviewerModel`)
-    }
-    if ((group === 'spawn') && value.surveyModel && typeof value.surveyModel === 'object') {
-      assertModelKeys(value.surveyModel, `${label} spawn.surveyModel`)
     }
   }
 }
@@ -618,6 +607,10 @@ export function resolveTowerConfig(rawConfig) {
   if (raw !== null && typeof raw !== 'object') throw new TowerToolError('config-invalid', 'Tower config must be an object')
   assertKnownKeys(raw, 'Tower config')
   assertPerfValues(raw, 'Tower config')
+  // ADR 0027: strict profile validation of spawn.models/defaults/followMain/rule
+  // (unknown route keys, required provider/model, reserved inherit, fallback
+  // membership/dedupe/max 4, default alias references and rule shape).
+  validateSpawnRoutingRaw(raw.spawn, 'Tower config')
   let parsed
   try {
     parsed = Config(raw)
@@ -658,6 +651,9 @@ export function resolveTowerConfig(rawConfig) {
   // config; the resolved snapshot exposes its current plain string value while
   // host/config.js keeps the raw reference live for in-place settings updates.
   const spawnResolved = clone(parsed.spawn ?? {})
+  if (!isPlainObject(spawnResolved.models)) spawnResolved.models = {}
+  if (!isPlainObject(spawnResolved.defaults)) spawnResolved.defaults = {}
+  if (typeof spawnResolved.followMain !== 'boolean') spawnResolved.followMain = false
   if (spawnResolved.rule && typeof spawnResolved.rule === 'object') {
     spawnResolved.rule = materializeVolatile(parsed.spawn?.rule ?? {})
   }

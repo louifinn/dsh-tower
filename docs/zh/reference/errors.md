@@ -3,7 +3,7 @@
 [English](../../reference/errors.md) | **简体中文**
 
 工具失败是抛出的错误，不是 `{ok:false}` 结果（门禁结果是例外：见 [blockers.md](blockers.md)）。
-每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 50 个工具错误码。
+每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 54 个工具错误码。
 
 ```
 [tower:mission-not-found] unknown mission "M9"
@@ -34,6 +34,10 @@
 | `spawn-unavailable` | subagents 服务不可用。 | 没有 `subagents` 的 Host |
 | `provider-missing` | 没有注册的 subagent provider。 | provider 列表为空 |
 | `provider-cooldown` | 连续可重试的 provider 失败后，spawn 进入短暂冷却。 | 等待 `blockedUntil` 后重试 |
+| `model-alias-unknown` | 模型池别名选择或直接 fallback 引用指向了 Tower profile 的 `spawn.models` 中未定义的别名。 | `spawn.defaults{worker,reviewer,survey}`（profile 或仓库）、`spawn.models.<alias>.fallback`，或 `agent.spawn`/`agent.takeover` 的逐次 `spawnModel` 指定了未定义别名（`inherit` 为保留值，不能作为真实别名） |
+| `model-route-not-allowed` | Host 启用子代理模型选择且允许路由列表非空时，某个模型池路由不在允许集合内。 | `spawn.models` 别名（或选择它的默认/覆盖）的 provider/model 不被当前 Host `subagentModelSelection.allowedRoutes()` 允许；Tower 绝不改用 Host `defaultModel`。配置 load/save、doctor 报告，spawn 权威拒绝 |
+| `model-route-unavailable` | 选定的模型别名在 spawn 时无法解析或启动，且没有任何直接 fallback 候选成功启动。 | `startActivation` 在注册新 child 之前以模型/provider/路由/预启动错误拒绝，或仅有的候选在预启动 Host 允许路由检查中被拒绝 |
+| `model-fallback-exhausted` | 主别名及其有界直接 fallback 列表中的所有候选都在 child 启动前失败；最终错误列出每次尝试与失败 code。 | 同一次 spawn 中有两个或以上 spawn 时模型解析/路由/预启动尝试失败。参数、ACL、域校验失败与启动后失败绝不推进 fallback；已启动的 child 永不被切换 |
 | `preset-missing` | 该 Tower 配置需要的 agent preset 未注册。 | 配置变更或升级后所需的 preset 未注册，或安装后未重启 DSH |
 | `reviewer-prerequisite` | reviewer spawn 的前置条件未满足。 | mission 尚未 `completed` 或还没有 worktree 就 spawn reviewer |
 | `review-disabled` | 本项目的插件配置已将合并前审查关闭，因此没有审查代理、审查结论或审查阻塞项。 | 在合并前审查关闭时启动审查代理，或记录一次审查 |

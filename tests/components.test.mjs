@@ -73,6 +73,9 @@ const GATE_FILES = [
   'docs/adr/0005-component-surface.md',
   // The surface decisions cite this ADR as growth evidence.
   'docs/adr/0006-mission-shapes.md',
+  // ADR 0027 is cited as the dated tuning-only exemption for spawn.followMain
+  // and the M324 config-key replacement decision (#359).
+  'docs/adr/0027-model-pool-and-routing.md',
   'host/tool-registry.js',
   'locale/en.json',
   'locale/zh.json',

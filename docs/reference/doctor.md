@@ -260,6 +260,22 @@ created before #275 are never nagged. The human-authorized `git init` record is 
 `state.authorization` (schema v5), audited through the existing `tower/init` result/event and one
 init activity line ([ADR 0029](../adr/0029-human-authorized-auto-git-init.md)).
 
+The `model-routing` check (#359, ADR 0027) is a read-only diagnostic of the profile model pool and
+routing surface. It reports `fail` with an actionable remedy for an invalid `spawn.models` /
+`spawn.defaults` / `spawn.followMain` / `spawn.rule` / `spawn.agentCanEditRule` shape or dangling alias
+(including a tampered resolved config), for any removed 2.x `spawn.workerModel`, `spawn.reviewerModel`
+or `spawn.surveyModel` key found in the raw profile (the message names the replacement
+`spawn.models` + `spawn.defaults.<slot>`), and for a pool alias whose provider/model lies outside the
+live Host `subagentModelSelection.allowedRoutes()` set when that setting is enabled with a non-empty
+list (naming the alias, route, allowed routes and remedy; the Host `defaultModel` is never read or
+used). A `pass` summarizes the alias count/names, worker/reviewer/survey defaults, `followMain`, enabled
+rule length, `agentCanEditRule`, the Host allowed-route policy and the number of catalog-listed routes.
+The `ctx.llm` catalog probe is best-effort and advisory only: an unavailable catalog, an unlisted
+model or a catalog error is a `warn` that explicitly leaves spawn authoritative, because adapters may
+accept unlisted ids. An unavailable Host selection service is reported as unavailable policy rather
+than a fabricated pass or failure. The row never writes state, config or activity and never reads
+`defaultModel`/`defaultRoute()`.
+
 `gitLock` (and the `git-lock` check) reports the repo-scoped git mutex: `{held, pid, phase, heldMs}`
 while a merge/rebase/init/teardown/provision holds it, and `{held: false}` when free. A merge may hold
 it for the configured merge timeout (15 minutes by default), so a held lock is a `warn` rather than a

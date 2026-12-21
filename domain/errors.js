@@ -178,6 +178,30 @@ export const ERROR_CODES = {
     retryable: true,
     nextAction: 'wait for the cooldown to expire, then retry',
   },
+  'model-alias-unknown': {
+    description: 'A model pool alias selection or direct fallback reference names an alias that is not defined under spawn.models in the Tower profile.',
+    trigger: 'spawn.defaults (profile or repository), spawn.models.<alias>.fallback, or per-spawn spawnModel on agent.spawn/agent.takeover names an undefined alias',
+    retryable: false,
+    nextAction: 'define the alias under spawn.models in the Tower profile, or select a defined alias or "inherit"; a repository config may only select a profile-defined alias',
+  },
+  'model-route-not-allowed': {
+    description: 'A model pool route lies outside the Host subagent model selection allowed routes while that setting is enabled with a non-empty allowed list.',
+    trigger: 'a spawn.models alias (or the default/override that selects it) has a provider/model pair the live Host subagentModelSelection.allowedRoutes() does not allow; Tower never substitutes the Host defaultModel',
+    retryable: false,
+    nextAction: 'add the provider/model route to the Host subagent model selection allowed models, or change the Tower profile spawn.models route/default to an allowed one; per-spawn, pass an allowed alias or "inherit" as spawnModel',
+  },
+  'model-route-unavailable': {
+    description: 'The selected model alias could not be resolved or started by the Host at spawn time and no direct fallback candidate started.',
+    trigger: 'startActivation rejects a new child before it is registered with a model/provider/route/pre-start error, or a pre-start Host allowed-route check denies the only candidate',
+    retryable: true,
+    nextAction: 'retry when the provider is available, or define a bounded direct fallback list under spawn.models.<alias>.fallback naming other configured aliases (at most 4 candidates including the primary)',
+  },
+  'model-fallback-exhausted': {
+    description: 'Every candidate in the primary alias and its bounded direct fallback list failed before a child started; the final error lists every attempt and failure code.',
+    trigger: 'two or more spawn-time model resolution/route/pre-start attempts failed for one spawn; argument, ACL, domain and post-start failures never advance the fallback list, and a started child is never switched',
+    retryable: false,
+    nextAction: 'inspect the recorded attempts on the roster/mission modelAssignment and in activity, retry when a provider is available, or adjust spawn.models.<alias>.fallback to direct aliases that can serve this route (max 4 candidates including the primary)',
+  },
   'preset-missing': {
     // #F79: the registry is the fallback copy for callers that throw this code
     // without their own remedy. It cannot know which preset row is missing, so

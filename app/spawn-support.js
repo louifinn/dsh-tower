@@ -13,6 +13,9 @@ import { buildActivationSpec } from './host-contract.js'
 import { cleanupReviewCheckout, removeReviewCheckout } from './reviewCheckout.js'
 import { refundRollbackFacts, rollbackSpawnWrites } from './provision.js'
 import { isSpawnPreflightPhase } from './spawn-deadline.js'
+import { startActivationWithFallback } from './spawn-routing.js'
+import { assignmentFromRoutingError } from '../domain/routing/fallback.js'
+import { modelAssignmentView } from '../domain/routing/provenance.js'
 
 // The rollback composition lives with the provisioning code it drives; the
 // spawn tooling keeps one import site for the pre-flight helpers it uses.
@@ -232,6 +235,7 @@ async function disposeReviewCheckout(tower, review, { name, missionId }) {
  * @param {{
  *   name: string, missionId: string, context: any, role: string, args: any,
  *   model: any, shape: any, signal: any, towerSummary?: string | null,
+ *   routingPlan?: any,
  *   assertLive: (phase: string) => void, reach: (phase: string) => void,
  *   buildAgentOptions: (model: any) => Record<string, unknown>,
  *   isSpawnAdmission: (admission: any) => boolean,
@@ -254,7 +258,7 @@ export async function provisionRefusalSafe(tower, input) {
       instructions: args.instructions,
       towerSummary: input.towerSummary ?? null,
     })
-    const agentOptions = input.buildAgentOptions(model)
+    const agentOptions = input.routingPlan ? {} : input.buildAgentOptions(model)
     reach('discovery')
     if (roleSpawnDiscovery(role, shape) && input.isSpawnAdmission(tower.config.tests?.admission)) {
       // #245 R233 F4: discovery runs under the pre-flight signal. Without it a
@@ -410,7 +414,8 @@ function describeUnrecordedChild(refusal, attempt, agentId) {
  * @param {{
  *   tower: any, subagents: any, provider: string, preset: string, name: string,
  *   exec: any, briefing: string, cwd: string, branch: string | null, review: any,
- *   mission: any, role: string, config: any, agentOptions: Record<string, unknown>,
+ *   mission: any, role: string, config: any, agentOptions?: Record<string, unknown>,
+ *   routingPlan?: any, readModelPolicy?: (() => any) | null,
  *   takeover: any, worktree: any, sandbox: any, provisioning: any, created: any,
  *   placement?: any, signal?: any,
  *   reach: (phase: string) => void, assertLive: (phase: string) => void,
@@ -425,7 +430,7 @@ function describeUnrecordedChild(refusal, attempt, agentId) {
 export async function activateAndRecordSpawn(input) {
   const {
     tower, subagents, provider, preset, name, exec, briefing, cwd, branch, review,
-    mission, role, config, agentOptions, takeover, worktree, sandbox,
+    mission, role, config, agentOptions = {}, routingPlan = null, readModelPolicy = null, takeover, worktree, sandbox,
     provisioning, created, reach, assertLive, signal, placement,
     markStarted, recordSpawnSuccess, recordSpawnThrottle,
     attemptFields = null, worktreeOverride = null, onAbort = null,
@@ -435,6 +440,7 @@ export async function activateAndRecordSpawn(input) {
   const maxDepth = config.spawn.maxDepth ?? 1
   const expectedCommonDir = await canonicalCommonDir(tower)
   let activation = null
+  let modelAssignment = null
   let agentId = null
   let entry = null
   /** @type {any} */
@@ -469,16 +475,29 @@ export async function activateAndRecordSpawn(input) {
       ...(worktreeOverride ? { worktree: worktreeOverride } : {}),
     })
     assertLive('activate')
-    // Flat on DSH 0.2.2-rc.3, nested on rc.1/rc.2; the adapter selects the shape.
-    activation = await subagents.startActivation(buildActivationSpec(subagents, {
-      provider, label: name,
-      request: {
-        cwd, agentPreset: preset, prompt: [{ type: 'text', text: briefing }],
-        parent: exec.agent, maxDepth,
-        ...(Object.keys(agentOptions).length > 0 ? { agentOptions } : {}),
-      },
-      signal: activationSignalFor(exec, signal),
-    }))
+    if (routingPlan) {
+      // ADR 0027: only this pre-start activation call may advance through the
+      // planned direct fallback candidates. Once it returns, the child is
+      // started and is never switched.
+      const started = await startActivationWithFallback({
+        subagents, provider, label: name, name, exec, signal: activationSignalFor(exec, signal),
+        baseRequest: { cwd, agentPreset: preset, prompt: [{ type: 'text', text: briefing }], parent: exec.agent, maxDepth },
+        plan: routingPlan, readPolicy: readModelPolicy,
+      })
+      activation = started.activation
+      modelAssignment = started.assignment
+    } else {
+      // Flat on DSH 0.2.2-rc.3, nested on rc.1/rc.2; the adapter selects the shape.
+      activation = await subagents.startActivation(buildActivationSpec(subagents, {
+        provider, label: name,
+        request: {
+          cwd, agentPreset: preset, prompt: [{ type: 'text', text: briefing }],
+          parent: exec.agent, maxDepth,
+          ...(Object.keys(agentOptions).length > 0 ? { agentOptions } : {}),
+        },
+        signal: activationSignalFor(exec, signal),
+      }))
+    }
     agentId = String(activation.childId)
     // #245/F134: the deadline may now fire in `record`; from this point the
     // refusal must report the started child, by name and id.
@@ -496,6 +515,7 @@ export async function activateAndRecordSpawn(input) {
       reviewCommit: review?.commit,
       reviewCheckout: review?.path,
       takeover,
+      ...(modelAssignment ? { modelAssignment } : {}),
       ...(worktreeOverride ? { worktree: worktreeOverride, baseCommit: worktreeOverride.baseCommit } : {}),
       ...(attempt ? { attemptId: attempt.attemptId } : {}),
       ...(attemptFields ?? {}),
@@ -503,6 +523,7 @@ export async function activateAndRecordSpawn(input) {
     recordSpawnSuccess(tower.root, maxLiveWorkers)
     completed = true
   } catch (error) {
+    const failedAssignment = assignmentFromRoutingError(error) ?? modelAssignment
     if (classifyError(error).retryable === true) {
       recordSpawnThrottle(tower.root, maxLiveWorkers)
     }
@@ -543,6 +564,7 @@ export async function activateAndRecordSpawn(input) {
           // the attempt stays open: nobody observed the child die, and the next
           // authoritative observation classifies it (report/crash/interrupted).
           leaveAttemptOpen: true,
+          ...(failedAssignment ? { modelAssignment: failedAssignment } : {}),
           detail: `spawn failed after activation ${agentId} and could not be recorded: ${String(
             refusal.message ?? refusal,
           ).slice(0, 240)}`,
@@ -599,6 +621,7 @@ export async function activateAndRecordSpawn(input) {
         state: SPAWN_OUTCOME.failed,
         cause,
         attemptId: attempt?.attemptId,
+        ...(failedAssignment ? { modelAssignment: failedAssignment } : {}),
         detail: `spawn failed${agentId ? ` after activation ${agentId}` : ' before activation'}: ${String(error?.message ?? error).slice(0, 300)}`,
       })
       .catch(() => {})
@@ -642,6 +665,7 @@ export async function activateAndRecordSpawn(input) {
 
   const summarySource = attempt?.summarySource ?? attemptFields?.summarySource ?? null
   const summaryChars = summarySource ? (attempt?.summaryChars ?? attemptFields?.summaryChars ?? null) : null
+  const actualAgentOptions = modelAssignment && !modelAssignment.inherited ? buildAgentOptions(modelAssignment) : agentOptions
   const report = {
     name,
     agentId,
@@ -650,7 +674,8 @@ export async function activateAndRecordSpawn(input) {
     preset,
     provider,
     maxDepth,
-    ...(Object.keys(agentOptions).length > 0 ? { agentOptions } : {}),
+    ...(Object.keys(actualAgentOptions).length > 0 ? { agentOptions: actualAgentOptions } : {}),
+    ...(modelAssignment ? { modelAssignment: modelAssignmentView(modelAssignment) } : {}),
     worktree: worktree ? { path: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit } : null,
     nodeModulesLink: reserved?.nodeModulesLink ?? null,
     sandbox,

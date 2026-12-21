@@ -39,7 +39,7 @@ function mergeObserved(base, extra) {
  */
 export async function dispatchSpawnInQueue(input) {
   const {
-    tower, ctx, config, context, missionId, role, shape, args, request, preset, model, actor, exec,
+    tower, ctx, config, context, missionId, role, shape, args, request, preset, routingPlan, readModelPolicy, actor, exec,
     observed, backoff, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
     observeActivity, inspectLeases, leaseComponent, runMissionDiscovery, isSpawnAdmission,
   } = input
@@ -77,7 +77,7 @@ export async function dispatchSpawnInQueue(input) {
     })
     return spawnWithWorkerContext({
       tower, ctx, config, context, mission: context.mission, role, shape, args, request, view,
-      observed: observation, exec, signal, subagents, provider, preset, model, reach, assertLive, markStarted,
+      observed: observation, exec, signal, subagents, provider, preset, routingPlan, readModelPolicy, reach, assertLive, markStarted,
       recordSpawnSuccess, recordSpawnThrottle, runMissionDiscovery, isSpawnAdmission,
     })
   }
@@ -99,13 +99,13 @@ export async function dispatchSpawnInQueue(input) {
   // worker-context reuse/sendMessage path above.
   const towerSummary = request.mode === 'tower' ? args.instructions : null
   const { placement, agentOptions } = await provisionRefusalSafe(tower, {
-    name, missionId, context, role, args, model, shape, signal, assertLive, reach,
-    buildAgentOptions, isSpawnAdmission, runMissionDiscovery, towerSummary,
+    name, missionId, context, role, args, model: null, shape, signal, assertLive, reach,
+    buildAgentOptions, isSpawnAdmission, runMissionDiscovery, towerSummary, routingPlan,
   })
   return activateAndRecordSpawn({
     tower, subagents, provider, preset, name, exec, briefing: placement.briefing,
     cwd: placement.cwd, branch: placement.branch, review: placement.review,
-    mission: placement.mission, role, config, agentOptions, takeover,
+    mission: placement.mission, role, config, agentOptions, routingPlan, readModelPolicy, takeover,
     worktree: placement.worktree, sandbox: placement.sandbox,
     provisioning: placement.provisioning, created: placement.created,
     placement, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
