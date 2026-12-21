@@ -48,19 +48,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
  * the same definition of "documented surface" the docs gate uses.
  */
 function documentedToolNames() {
-  const modules = fs
-    .readdirSync(path.join(root, 'tools'))
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => fs.readFileSync(path.join(root, 'tools', name), 'utf8'))
-    .join('\n')
-  const source =
-    fs.readFileSync(path.join(root, 'tools', 'index.js'), 'utf8') +
-    modules +
-    fs.readFileSync(path.join(root, 'host', 'tool-registry.js'), 'utf8') +
-    fs.readFileSync(path.join(root, 'index.js'), 'utf8')
-  return [...new Set([...source.matchAll(/name: '(tower_[a-z_]+)'/g)].map((match) => match[1]))]
-    .filter((name) => name !== 'tower-control')
-    .sort()
+  // M323 / ADR 0026: docs:check derives the live surface from the facade
+  // declaration and host registration (generated tools reference is its
+  // rendering). Legacy tools/*.js are internal handlers, not documented tools.
+  const generated = fs.readFileSync(path.join(root, 'docs', 'reference', 'tools.generated.md'), 'utf8')
+  return [...new Set([...generated.matchAll(/^\| `(tower_[a-z_]+)` \|/gm)].map((match) => match[1]))].sort()
 }
 
 /**
