@@ -181,6 +181,11 @@ no-polling wakeups, role ACL, gates, and internal-vs-model separation.
 - **`3.0.0-rc.1` is feature-complete** and contains all ten implementation
   issues: #274, #275, #276, #277, #357, #358, #359, #263, #266 and #267.
   There is no alpha line or alpha dist-tag.
+- **Status (2026-12-22):** the `3.0.0-rc.1` release preparation (version,
+  notes, compatibility evidence, EN/ZH migration guides) is committed on the
+  release branch. Publication to npm `next`, the annotated tag, tag CI and the
+  GitHub Release have not happened at preparation time and are not claimed
+  here; `latest` remains 2.16.0 until stable 3.0.0 ships.
 - **`3.0.0-rc.2` is cut only if rc.1 needs changes** after publication; each
   further change batch is `rc.3`, and so on. Do not cut a ceremonial rc.2
   when the last candidate has no changes.

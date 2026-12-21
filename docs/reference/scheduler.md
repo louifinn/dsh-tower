@@ -2,8 +2,9 @@
 
 [English](scheduler.md) | [简体中文](../zh/reference/scheduler.md)
 
-Status: implemented for 3.0.0 in package 2.16.0 (#263, #267; ADR 0018,
-ADR 0021, plus the R424 hardening round). All model-facing operations are
+Status: shipped in the 3.0.0-rc.1 pre-release (#263, #267; ADR 0018, ADR 0021,
+implemented during 3.0.0 development on the 2.16.0 baseline plus the R424/R425
+hardening rounds). All model-facing operations are
 `tower_script` `resource.verb` methods; there is no dedicated scheduler/plan/
 review tool and no `tower_wait` or polling primitive. The engine calls internal
 Tower services directly and never goes through `tower_script`.
@@ -28,14 +29,14 @@ duplicate a scheduler spawn or bypass a gate.
 
 `tower.plan.revised` and `tower.plan.reviewed` are process-local domain events.
 Persistent automatic events add `plan.review.verdict` and
-`scheduler.attention` (8 sources / 12 typed automatic names, 28 generated
-events in total). Plan revisions send no automatic self-notice, avoiding wake
+`scheduler.attention` (final automatic catalog: 9 sources / 16 typed automatic names;
+28 generated process-local events in total). Plan revisions send no automatic self-notice, avoiding wake
 loops. `tower.plan.reviewed` is emitted by reviewer rounds that commit a
 `pass`/`needs-human` verdict and by human pass/reject decisions (with optional
 `decision` and resolved `reviewerRoute` payload fields); human revise is a plan
 edit and emits `tower.plan.revised`, never a fake verdict.
 
-## Configuration keys (74 keys / 22 sections)
+## Configuration keys (final surface: 78 keys / 24 sections; the scheduler and plan.autoReview settings)
 
 - `scheduler.enabled` (default `true`): automatic advancement through internal
   services. `false` disables automatic ticks only; manual facade paths remain.
@@ -74,10 +75,12 @@ edit and emits `tower.plan.revised`, never a fake verdict.
 - `plan.autoReview.onReviewerError` (only `needs-human`): errors/timeouts/
   malformed output/missing or ambiguous reviewer configuration fail closed.
 
-Surface baseline: 74 config keys (+4), 22 sections (+2), 3 tools and 12 visible
-components unchanged. `scripts/component-surface.json`,
-`scripts/surface-baseline.json`, generated references and
-`scripts/pack-manifest.txt` are updated together.
+Surface baseline: the scheduler and plan.autoReview keys added four tuning keys
+in two sections (74 config keys / 22 sections at that step); the later
+forge/landing keys bring the final 3.0.0-rc.1 surface to **78 config keys / 24
+sections**, with 3 tools and 12 visible components unchanged.
+`scripts/component-surface.json`, `scripts/surface-baseline.json`, generated
+references and `scripts/pack-manifest.txt` are updated together.
 
 ## Durable state (additive on schema v5)
 

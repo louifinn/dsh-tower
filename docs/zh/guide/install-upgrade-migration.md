@@ -25,41 +25,114 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 升级
 
-### 3.0.0 破坏性升级：`tower_script` 取代模型可见的 Tower 工具（#358，ADR 0026）
+### 从 2.16.0 升级到 3.0.0-rc.1（预发布）
 
-- **宿主下限：** DSH `0.3.0-rc.2+` 且组合提供 `ctx.ptcRuntime`。缺失或不支持时启动以 `host-unsupported` 失败，doctor 报 `ptc-runtime: fail` 并给出升级 remedy；绝不回退旧工具。包版本在发布准备 M328 前仍为 `2.16.0`。
-- **唯一模型入口：** 所有旧 `tower_*` 模型工具移除且无别名。五种角色（tower、worker、reviewer、survey、survey-sandbox）都只暴露 `tower_script({code,timeoutMs?})`，另有仅塔可用的直接工具 `tower_mode` 与可选的 `tower_reload`（仍只在 `tower-hmr` 开启时注册）。脚本是带顶层 `await` 的异步函数体，调用全局 `tower.<resource>.<verb>({...camelCase})`；中间 payload 留在 Tower 自有隔离 VM PTC 运行时内，只有 `inspect`/`return` 输出、结果与自动通知进入上下文。预算：每脚本最多 64 次 `tower.*` 调用；默认 60 秒、最大 120 秒；输出最多 12,000 字符 / 500 行；`code` 最多 12,000 字符 / 500 行，超限中断。VM 不提供 Node API、`process`、`require`、`import`、`fetch`、文件系统、sleep、poll 或 subscribe（按 Host PTC 保留 ECMAScript、定时器、`console`、`inspect`、`Image`；不是安全边界）。
-- **严格 camelCase 与单一 ACL 矩阵：** 每个方法只接受一个普通对象，键必须为 camelCase；旧 `op`/`ids` 多路复用、批量 `ids` 简写、snake_case 与历史别名以 `invalid-argument` 拒绝并终止整段脚本。`inherit` 是保留的模型路由选择（ADR 0027）：只作为 `spawn.defaults.{worker,reviewer,survey}` 的值或 `agent.spawn`/`agent.takeover` 的逐次 `spawnModel` 被接受，绝不是真实池别名、方法、工具或历史输入别名。每个角色的 `tower.*` 绑定与生成参考都来自 `domain/facade/acl.js`：禁用方法不存在于该角色的代理/绑定中，调用抛稳定 `not-authorized`；未知或因组件关闭不可用的方法抛 `unknown-method`。`tower` 可调用所有可用方法但仍受所有权/状态检查约束。读取返回结构化对象；动作返回 `{ok,output,fields,detached?}`；业务/操作拒绝返回 `ok:false` 不抛出；参数、schema、ACL、未知方法与读取失败整段抛出且不创建 job。
-- **仅四个方法默认异步：** `verify.run`、`test.run`、`mission.complete`、`mission.merge` 默认走持久 job 层，返回 `{ok:true,detached:true,fields:{jobId}}`；传 `async:false` 得到同步结果。通过 `job.list`/`job.get` 读取详情，结算通过有限自动事件、一条 inbox 通知与一次尽力唤醒送达。接受前错误与业务拒绝不创建 job；接受后失败落在 job 上而不抛回已返回的脚本。其他方法均为同步且拒绝 `async` 输入。
-- **人类门禁：** `mission.accept`、`rule.set`、需要 #275 授权的 `repo.init` 与直接 `tower_mode` takeover 仍是同步显式人类门禁；缺失审批通道或策略拒绝返回 `approval-unavailable`/`approval-declined`，获批回答以稳定 id 记录一次 `human.answer`。profile 配置键 `spawn.rule`（`enabled`、`text`、`requireApproval`）与 `spawn.agentCanEditRule`（默认 false）控制 `rule.set`，只能通过 Host settings API 修改 `text`（`spawn.rule.text` 为 volatile，下一次请求即读到新值）；启用时其原文以关闭插值的方式注入有界的 `tower_script` 运行时上下文。审批缺失/被策略阻止/不可用返回 `approval-unavailable`，回答拒绝/取消返回 `approval-declined`，均不写配置或审计；获批编辑追加结构化 Tower 审计活动。
-- **模型池与路由（#359，ADR 0027）——破坏性配置迁移：** 2.x 的 `spawn.workerModel`、`spawn.reviewerModel`、`spawn.surveyModel` 已移除。仍包含它们的 profile 或仓库配置会在加载/保存/spawn 时以 `config-unknown-key` 失败，迁移提示点名 `spawn.models` + `spawn.defaults.<worker|reviewer|survey>`，绝不静默回退。请在 profile 拥有的 `spawn.models` 定义命名路由（`别名 → { provider, model, description?, reasoningEffort?, maxTokens?, fallback? }`），在 `spawn.defaults.{worker,reviewer,survey}` 选择角色默认值（已定义别名或保留的 `inherit`；省略则继承父/塔模型）。`spawn.followMain` 默认 false，只决定运行时上下文是否列出 `inherit`。仓库配置只能选择 `spawn.defaults.{worker,reviewer,survey}`；`spawn.models`、`followMain`、`rule`、`agentCanEditRule` 归 profile 所有，在仓库文件中以 `config-invalid` 拒绝。`tower.agent.spawn` 与 `tower.agent.takeover` 接受可选严格 `spawnModel`（别名或 `inherit`）；其他方法不接受，`mission.plan` 永不绑定模型。fallback 只是每个别名的直接有序列表，去重、含主别名最多四个候选、绝不递归；只有 spawn 时模型解析/路由/预启动失败会推进，参数/ACL/域/取消/启动后失败绝不推进，已启动 child 永不被切换。每次 spawn 都在 roster 行（`modelAssignment`）、mission `latestAssignment` 与有界 activity 记录请求别名、来源（`default|override|fallback`）、经 Host 父选项合并后的实际生效 child 路由/reasoningEffort/maxTokens、每次尝试与失败 code 以及结果；失败的 inherit 尝试持久化为合法 `inherited:true` 失败分配，原地续跑保留先前分配并在显式不同 `spawnModel` 未应用时追加 `modelWarning`，旧行保持有效并读取为 `{known:false,status:"unknown"}`。Host `subagentModelSelection` 启用且允许列表非空时，每个池路由都必须位于 `allowedRoutes()`（配置加载/保存、doctor 与 spawn 强制）；启用但无效的设置（rc.4 对空/格式错误/重复 `allowedModels` 抛 `INVALID_MODEL_SELECTION_SETTINGS`）在配置加载、仓库打开、spawn 以 `model-selection-invalid` fail closed，并由 doctor 报告 fail，绝不当作不受限。Fallback 分类针对已安装 Host code 正向判定：`UNSUPPORTED_CAPABILITY`、`CONTINUATION_UNAVAILABLE`、`UNAUTHORIZED` 或 `INVALID_REQUEST` 等已类型化的非路由失败端到端保留自身 code，绝不重试其他别名。`ctx.llm` 目录仅作提示，spawn 才是权威；Tower 绝不使用 Host `defaultModel`。新增稳定错误码：`model-alias-unknown`、`model-selection-invalid`、`model-route-not-allowed`、`model-route-unavailable`、`model-fallback-exhausted`（以及既有的 `unknown-method`、`host-unsupported`、`approval-unavailable`、`approval-declined`）。Doctor 新增只读 `model-routing` 行：无效池、已移除 2.x 键、允许路由违规以及无效 Host 选择为 fail，目录提示性缺口为 warn。
-**Web UI 合并与 `ui.enabled`（#276）。** 3.0.0 把 Tower Web UI 合并进 `dsh-tower` 主包的单一根 Client 入口（`client.js` 及其内部 `client.*.js` 分块）；独立的 `ui-bundle/package.json` 身份（`dsh-tower-ui`）、其 `ui-bundle/cordis.patch.yml` 中的 `tower-ui` 行、独立版本（0.3.0）、profile 元数据 locale 文件以及 `tower-ui` 组件行均已退役。不再有第二个需要安装或启用的 bundle：安装或启用 `dsh-tower` 即同时发布 UI；可见组件计数从 13 变为 12（配置面新增仅限 profile 的 `ui.enabled` 键：69 → 70 键，19 → 20 个 section）。
+`3.0.0-rc.1` 是 3.0.0 功能完备的第一个外部预发布候选：包含全部十项实现（#263、#266、#267、#274、#275、#276、#277、#357、#358、#359），并且是**只发布到 npm `next` 的预发布版**，绝不发布到 `latest`。在 3.0.0 稳定版发布之前，`latest` 保持 2.16.0。请勿把本候选当作稳定版 3.0.0；soak 与发布策略见 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)。本指南即 2.16.0 → 3.0.0-rc.1 的迁移路径。
 
-- **新 profile：** 只安装 `dsh-tower`（`dsh plugin --profile <profile> add dsh-tower`），不要再添加独立 UI 包。UI locale 命名空间现在是根 `dsh-tower` 命名空间，根 bundle 的 `dsh.client` 声明携带 UI 模块元数据（`external` 原语以及 conversation/tool/layout 注入）。
-- **仍带旧独立 UI 包的 profile：** 从该 profile 移除旧的 `dsh-tower-ui` 包及其 `tower-ui`/`dsh-tower-ui` loader 行，然后重新加载/重启 DSH。在 profile 目录/checkout 中使用包管理器，例如 `pnpm remove dsh-tower-ui`，或使用 DSH 插件 CLI 移除该 bundle（`dsh plugin --profile <profile> remove dsh-tower-ui`）；如果该行是手动加在 profile 的 `cordis.patch.yml` 中，也要删除该行。Tower 绝不自动修改或移除 profile 包；doctor 的只读 `legacy-ui-bundle` 检查会发出警告、点名这些行并给出处置方式。
-- **一个次版本的兼容窗口：** 在 3.0.x 次版本线内（3.0.0 预发布与 3.0.x 补丁；3.1.0 之前必须移除），若旧 `dsh-tower-ui` 模块仍与根 bundle 同时注册，根入口会检测到旧模块 id 并跳过自身重复的 UI 注册，因此 Tower UI 表面绝不会重复注册。请移除旧包/行，以获得 3.0 根 UI 的行为与控制；3.1.0 之后不再保留该兼容窗口。
-- **`ui.enabled`（默认 true）：** profile 配置中的严格布尔值，`ui: { enabled: false }` 会一次性停用所有 Tower Web UI 表面与 UI 词典（工具卡片、输入框 dock、模式 chip、模式感知的 denied 行、overlay 状态条与原生会话面板 Tower 区段），同时审查策略设置表单、配置校验及所有 Host 工具、任务线、门禁和状态路径继续工作。它是配置键，不是组件行，且仅限 profile：包含 `ui` 的仓库 `config.json` 会以 `config-invalid` 被拒绝；非布尔值同样以 `config-invalid` 失败，不做强制转换或别名。
+**环境要求与宿主下限。**
 
-- **计数/参考：** 注册工具 3 个（默认 2 个：`tower_script`、`tower_mode`；可选直接 `tower_reload`）；64 个方法全部在 `tower_script` 内，由 `docs/reference/tower-script.generated.md` 生成列出。配置键 74 个（#276 时 70 个；#263/#267 新增 `scheduler` section 的 `enabled`/`autoMerge`/`fallbackIntervalMs` 与 `plan.autoReview` 键），工具错误码 59 个。旧的 profile/preset allow-list 与脚本需改为 `tower_script` 与 `tower.<resource>.<verb>` camelCase 调用；需要旧同步结果时传 `async:false`。
+- DSH **`0.3.0-rc.2+` 且提供 Host PTC 服务 `ctx.ptcRuntime`** 是硬性下限。本候选已安装并验证的宿主为 **`0.3.0-rc.4`**（Node.js `>=24.9`；实测 Node v25.8.1 / npm 11.21.3）。请先升级 DSH。服务缺失或不支持时插件启动以 `host-unsupported` 失败，`tower.repo.doctor({})` 报告失败的 `ptc-runtime` 行并给出升级 remedy；绝不回退旧工具。
+- Node.js **24.9+**、Git；运行 profile 升级脚本需要 `PATH` 上有 `pnpm`。
+
+**升级前备份状态。** `state.json` 仍为 schema **v5**，3.0 的改动均为可选增量字段（见下文“状态、schema 与重载”），无需状态编辑命令。仍建议在替换包之前备份主 checkout 的状态。在主 checkout 根目录执行：
+
+```powershell
+# PowerShell
+Copy-Item .git\dsh-tower\state.json .git\dsh-tower\state.json.before-3.0.0-rc.1
+```
+
+```bash
+# bash
+cp "$(git rev-parse --git-common-dir)/dsh-tower/state.json" "$(git rev-parse --git-common-dir)/dsh-tower/state.json.before-3.0.0-rc.1"
+```
+
+不要手动编辑 `state.json` 来迁移配置：配置位于 DSH profile 和仓库的 `<git-common-dir>/dsh-tower/config.json`；被移除的模型键在你修改配置前会一直失败关闭。
+
+**第 1 步 —— 用升级脚本更新 profile。** 脚本默认试运行，并接受预发布版本字符串：
+
+```bash
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.1
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.1 --apply
+```
+
+`<profile-dir>` 是存放 profile `package.json` 的目录；DSH profile 位于 `<DSH_HOME>/profiles/<name>`（`DSH_HOME` 默认 `~/.dsh`）。试运行打印五个步骤与确切改动，不写任何字节。`--apply` 把 `package.json` 复制为 `package.json.bak-3.0.0-rc.1`、把 `pnpm-workspace.yaml` 复制为 `pnpm-workspace.yaml.bak-3.0.0-rc.1`，把 `dsh-tower` 依赖设为 `3.0.0-rc.1`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| 3.0.0-rc.1`，然后在 profile 内运行 `pnpm install --prefer-offline`。折行的普通 YAML 排除项按完整折叠值解析，版本追加到最后一条续行；脚本无法精确编辑的形状在写入前拒绝。安装成功后脚本在约 3 秒的有限窗口内轮询 `node_modules/dsh-tower/package.json` 直到出现期望版本。脚本只需要 Node.js，不会重载运行中的 Host，也不会启动服务。自 2.9.13 起安装包自带该脚本，之后的升级也可以运行 `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`。
+
+如果编辑写入后任一步失败（安装被拒绝、策略阻止，或在有限等待后版本仍缺失/错误），脚本把 profile 逐字节恢复为运行前状态：`package.json`、`pnpm-workspace.yaml`、`pnpm-lock.yaml` 还原为运行前内容（若 lockfile 是 pnpm 本次新建则删除），备份文件保留。当非 Tower 依赖漂移时，安装可能因 lockfile 过期而失败（`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`，`ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`）；脚本以 `--fix-lockfile` 重放一次安装。若 pnpm 随后因 profile 的发布年龄策略（`minimumReleaseAge`）拒绝某版本，报告会点名违规的 `package@version` 并打印要加入 `<profile-dir>/pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 精确行。被拒绝的安装不会留下任何新增排除项：外来依赖的行只打印供手动加入；`dsh-tower` 始终是显式策略决定（脚本不会留下本次运行添加的 `dsh-tower` 排除项）。只有确认 profile 策略允许后，才手动加入打印的行并重跑升级：
+
+```bash
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.1 --apply
+node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 3.0.0-rc.1
+```
+
+脚本报告的第 2 步会自行校验安装的依赖版本；上面的 `node -p` 是在 profile 目录中的独立检查。继续完成下面的迁移步骤后再重启 DSH。
+
+**第 2 步 —— 从旧 profile 移除独立 UI 包（#276）。** `dsh-tower-ui` 不再作为独立 bundle 或独立版本存在。在 profile 目录用其包管理器移除，例如 `pnpm remove dsh-tower-ui`，或使用 DSH 插件 CLI（`dsh plugin --profile <profile> remove dsh-tower-ui`）；若 `tower-ui`/`dsh-tower-ui` 行是手动加进 profile 的 `cordis.patch.yml`，同时删除该行。Tower 绝不自动修改或移除 profile 包。Doctor 的只读 `legacy-ui-bundle` 检查会警告、点名这些行并给出处置方式。在 3.0.x 预发布与补丁的一个次版本兼容窗口内（3.1.0 前必须移除），若旧模块 id 仍注册，根 bundle 会跳过自身重复的 UI 注册，确保表面绝不重复注册；要获得 3.0 根 UI 行为，请移除旧包/行。新 profile 只安装 `dsh-tower`。
+
+**第 3 步 —— 迁移模型配置（#359，ADR 0027）。** 2.x 的键 `spawn.workerModel`、`spawn.reviewerModel`、`spawn.surveyModel` 已移除。仍含其一的 profile 或仓库配置会在加载、保存、spawn 时以 `config-unknown-key` 失败，并给出点名 `spawn.models` 与 `spawn.defaults.<worker|reviewer|survey>` 的显式迁移提示；绝不静默映射。在 DSH profile 定义命名路由与角色默认值，例如：
+
+```yaml
+spawn:
+  models:
+    cheap:
+      provider: deepseek-account
+      model: deepseek-flash
+      description: Routine implementation and surveys.
+      reasoningEffort: low
+      fallback: [strong]
+    strong:
+      provider: deepseek-account
+      model: deepseek-pro
+      description: Hard implementation and review.
+      maxTokens: 8192
+  defaults:
+    worker: cheap        # 池别名或 inherit；省略则继承父会话
+    reviewer: inherit    # 省略则继承控制塔/当前模型
+    survey: cheap
+  followMain: false      # true 时运行时上下文才列出保留值 inherit
+  rule:
+    enabled: false
+    text: ''
+    requireApproval: true
+  agentCanEditRule: false
+```
+
+- 每个 `spawn.models.<alias>` 必须有非空的 `provider` 与 `model`；`description`、`reasoningEffort`、`maxTokens`（正整数）与 `fallback` 可选，未知路由键被拒绝。`inherit` 保留，不能作为别名。
+- `spawn.defaults.{worker,reviewer,survey}` 取已定义池别名或 `inherit`。仓库 `dsh-tower/config.json` **只能**设置这三个选择；`spawn.models`、`spawn.followMain`、`spawn.rule`、`spawn.agentCanEditRule` 归 profile 所有，在仓库文件中以 `config-invalid` 拒绝。仓库选择必须引用 profile 中已定义的别名。
+- fallback 只能是池别名的直接有序列表：与主别名一起去重，含主别名最多四个候选，绝不递归，`inherit` 永远不是候选。只有 spawn 时、任何 child 启动之前的模型解析/路由/预启动失败（例如 provider 不可用、配额、模型未找到）才推进 fallback；参数/ACL/域/取消失败与启动后失败绝不推进，已启动的 child 永不被切换。已类型化的非路由 Host 失败（如 `UNSUPPORTED_CAPABILITY`、`CONTINUATION_UNAVAILABLE`、`UNAUTHORIZED`、`INVALID_REQUEST`、`MODEL_SELECTION_DISABLED`、`INVALID_MODEL_SELECTION_SETTINGS`）端到端保留自身 code，绝不重试其他别名。
+- 逐次选择只有 `tower.agent.spawn` 与 `tower.agent.takeover` 上的可选严格 camelCase `spawnModel`（池别名或 `inherit`）；省略则用角色默认值。其他任何方法都不接受，`mission.plan` 永不绑定模型：例如 `tower.agent.spawn({ missionId: "M1", spawnModel: "strong" })`。
+- 当 Host `subagentModelSelection` 启用且允许列表非空时，每个池别名与默认路由在配置加载/保存、doctor 的 `model-routing` 行与 spawn 时都必须位于 `allowedRoutes()` 内。已启用但无效/不可读的 Host 设置以 `model-selection-invalid` 失败关闭；只有有效 disabled 或服务真正缺失才不受限。`ctx.llm` 目录仅作提示；绝不使用 Host `defaultModel`。
+- 每次 spawn 都在 roster `modelAssignment`、mission `latestAssignment` 与有界 activity 记录请求别名、来源（`default|override|fallback`）、经 Host 父选项合并后的实际生效 child provider/model/reasoningEffort/maxTokens、每次尝试/失败 code 与结果。旧行读取为 `{known:false,status:"unknown"}`；原地续跑时显式传入不同的 `spawnModel` 不会被应用，并在回执中追加 `modelWarning`。
+- 稳定路由错误：`model-alias-unknown`、`model-selection-invalid`、`model-route-not-allowed`、`model-route-unavailable`、`model-fallback-exhausted`。例如多个尝试均失败为 `model-fallback-exhausted`，仅单个主别名失败/被拒为 `model-route-unavailable`/`model-route-not-allowed`。
+- `spawn.rule { enabled, text, requireApproval }` 与 `spawn.agentCanEditRule`（默认 false）控制操作规则。只有控制塔可在 `agentCanEditRule:true` 时调用 `tower.rule.set({ text })`；只能改 `text`，默认经 `userQuestions` 收集人类批准，审批缺失/被阻止/不可用返回 `approval-unavailable` 且不写入，拒绝/取消返回 `approval-declined`；获批编辑经 Host settings API 持久化为 volatile `spawn.rule.text` 并记录结构化规则审计活动。运行时上下文以关闭插值、有界的方式注入当前池别名/描述/推理强度与启用的规则原文。
+
+**第 4 步 —— 把脚本、提示词与 allow-list 迁到 `tower_script`（#358，ADR 0026）。** 所有旧 `tower_*` 工具已移除且无别名。五种角色（tower、worker、reviewer、survey、survey-sandbox）都只暴露 `tower_script({ code, timeoutMs? })`，另有仅塔可用的直接工具 `tower_mode` 与可选 `tower_reload`（仍只在 `tower-hmr` 开启时注册）。把 profile preset、工具 allow/deny 列表与保存的提示词中旧 Tower 工具名改为 `tower_script`。脚本是带顶层 `await` 的异步函数体，调用按资源分组的生成全局 `tower.*`。每个方法只接受一个普通对象，键必须是严格 camelCase；旧 `op`/`ids` 多路复用、批量 `ids` 简写、snake_case 拼写、历史别名与任何 `repoRoot` 整段以 `invalid-argument` 拒绝。`inherit` 只保留给模型路由，绝不是方法或别名。
+
+预算与隔离：每脚本最多 **64** 次 `tower.*` 调用；默认超时 **60000 ms**、最大 **120000 ms**；输出最多 **12,000 字符 / 500 行**；`code` 最多 **12,000 字符 / 500 行**；超限中断。Tower 在自有隔离 `node:vm` PTC provider 中运行：每次新建上下文，禁用字符串/Wasm 代码生成、无动态 import 加载器，只注入按角色过滤的 `tower.*` 绑定以及 ECMAScript、标准定时器、`console`、`inspect` 与 `Image`。脚本中**没有任何 Node.js API**（`process`、`require`、`module`、`Buffer`、`fs`）、没有 `fetch`，也没有 sleep/poll/wait/subscribe 助手，不能在其中导入 Node 模块或执行通用 npm/Node 命令。`tower.verify.run` 是固定的只读白名单运行器，不是任意 shell：`tests` 对列出的 `tests/*.test.mjs` 文件运行 `node --test`，`tsc` 以 `--noEmit` 运行 mission worktree 的 TypeScript 编译器，`shards` 只运行 `tests/*.test.mjs` 分片计划中的一批，`red` 在 tip 与 mission 基线各运行一个列出的测试文件以记录 red proof；`tower.test.run` 运行仓库自身声明的测试发现。需要运行其他命令时使用代理自身工具。该 VM **不是安全边界**；文件与网络策略仍由 Host 负责。
+
+ACL 矩阵生成每个角色可用的 `tower.*` 键。最终表面为 **15 个命名空间中的 64 个方法**（tower 64、worker 27、reviewer 25、survey 24、survey-sandbox 24）；读取广泛开放，管理/全局方法仅塔可用，`job.list`/`job.get` 仅塔或任务 owner，`verify.record` 仅控制塔加所属 worker 或指派 reviewer 并通过所有权校验。调用角色不允许的方法抛出 `not-authorized`（角色禁止的方法不会出现在该角色的 `tower.*` 绑定中）；未知方法名或所属可选组件关闭的方法不出现在任何角色的绑定中，直接调用抛出 `unknown-method`。读取返回结构化对象；动作返回 `{ ok, output, fields, detached? }`；业务/操作拒绝返回 `{ ok: false, output, fields }` 而不抛出；参数/schema/ACL/未知方法/读取失败整段抛出且不创建 job。
+
+只有**四个方法默认异步**：`verify.run`、`test.run`、`mission.complete`、`mission.merge`。它们复用持久 job 层并返回 `{ ok: true, detached: true, fields: { jobId } }`；传 `async: false` 获取同步结果。用 `tower.job.list`/`tower.job.get` 读取 job 记录；结算通过有限自动事件目录以一条 inbox 通知加至多一次尽力唤醒送达。接受前错误/业务拒绝不创建 job；接受后失败落在 job 上。其他方法均为同步且拒绝 `async` 输入。同步人类门禁为 `mission.accept`、`rule.set`、需要 `autoGitInit` 授权的 `repo.init`、以及仅塔的 `mission.revisePlan`（以及在 `tower_script` 之外的直接 `tower_mode` takeover）；缺少审批通道或策略拒绝返回 `approval-unavailable`/`approval-declined`，获批的真实回答只记录一次 `human.answer`。`inbox.list` 是纯读取；`inbox.ack` 显式确认；未确认的直投邮件仍阻止完成。`agent.send` 用 `preempt`（取代 `interrupt`）：仅塔可用，只抢占投递回合，绝不停止 agent 或写 roster `interrupted`；`wake` 保留，`agent.interrupt` 才是生命周期停止。
+
+**2.16 工具到 3.0.0 方法的映射：**
 
 | 2.16 工具 | 3.0.0 替代 |
 |---|---|
-| `tower_init` | `repo.init` / `repo.adopt` |
-| `tower_plan` | `mission.plan` |
-| `tower_mission` | `mission.update`、`mission.updateMany`、`mission.accept`、`mission.requestWiden`、`mission.resolveWiden`、`mission.foldNotes`；外部检查记录改用 `verify.record` |
+| `tower_init` | `repo.init`；adopt 用 `repo.adopt` |
+| `tower_plan` | `mission.plan`（`dryRun`） |
+| `tower_mission` | `mission.update`（单条）、`mission.updateMany`（原子批量）、`mission.accept`、`mission.requestWiden`、`mission.resolveWiden`、`mission.foldNotes`；外部检查记录改用 `verify.record` |
 | `tower_inspect` | `repo.status`、`repo.gate`、`repo.doctor`、`mission.list/get/diff/preflight/findings`、`agent.roster/get/transcript` |
-| `tower_spawn` | `agent.spawn` / `agent.takeover` |
-| `tower_send` | `agent.send`；`interrupt` 改名 `preempt`（仅塔可用，只抢占投递回合，绝不停止 agent 或写 roster `interrupted`）；保留 `wake` |
-| `tower_inbox` | `inbox.list`（纯读取） / `inbox.ack`（显式确认）；移除 `minWaitMs` |
+| `tower_spawn` | `agent.spawn`；takeover 用 `agent.takeover` |
+| `tower_send` | `agent.send`；`interrupt` 改名 `preempt`（仅塔可用的投递抢占，绝不停止 agent 或写 roster `interrupted`）；保留 `wake` |
+| `tower_inbox` | `inbox.list`（纯读取）与 `inbox.ack`（显式确认）；移除 `minWaitMs` |
 | `tower_complete` | `mission.complete`（默认异步） |
 | `tower_interrupt` | `agent.interrupt` |
-| `tower_finding` | `finding.report/list/update`；`suggestedFix` 为 camelCase |
-| `tower_review` | `review.submit`（可选 `request` 与结论原子提交） |
-| `tower_verify` | `verify.run`（默认异步）与 `verify.record`（仅 tower、所属 worker、指派 reviewer） |
+| `tower_finding` | `finding.report`、`finding.list`、`finding.update`；`suggestedFix` 为 camelCase |
+| `tower_review` | `review.submit`（可选 `request` 仍原子提交） |
+| `tower_verify` | `verify.run`（默认异步）与 `verify.record`（仅控制塔 + 所属 worker + 指派 reviewer） |
 | `tower_merge` | `mission.merge`（默认异步） |
 | `tower_rebase` | `mission.rebase` |
 | `tower_teardown` | `repo.teardown` |
-| `tower_recover` | `lock.status/clearStale/clearWorkspace` |
+| `tower_recover` | `lock.status`、`lock.clearStale`、`lock.clearWorkspace` |
 | `tower_test` | `test.run`（默认异步；仅 `tower-tests` 开启时可用） |
 | `tower_batch` | `batch.status/create/close/abandon`（`tower-batch`） |
 | `tower_resource` | `lease.status/acquire/release`（`tower-leases`） |
@@ -67,121 +140,100 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 | `tower_wait` | **已移除**，无替代；自动事件、通知与 job 取代等待/轮询 |
 | `tower_mode`、`tower_reload` | 保留为直接工具（后者仍只在 `tower-hmr` 开启时注册） |
 
-完整指南见 `docs/reference/tools.md` 与生成的 `docs/reference/tower-script.generated.md`。
+例如，把直接工具提示改为：
 
-1. 阅读 [CHANGELOG.md](../../../CHANGELOG.md) 了解行为变化。
-2. 在你要安装的版本的 checkout 中运行 profile 升级；不加 `--apply` 时只做试运行：
+```js
+// tower_script({ code: `...` }) —— 顶层 await；只有 return/inspect 输出进入模型上下文
+inspect(await tower.repo.init({}))                    // 原 tower_init，仅会话 cwd
+const plan = await tower.mission.plan({ missions: [{ title: "Feature A", scope: ["src/a/**"], tasks: ["implement"], kind: "build" }] })
+inspect(await tower.agent.spawn({ missionId: "M1", role: "worker" }))
+inspect(await tower.mission.preflight({ missionId: "M1" }))
+const job = await tower.mission.merge({ missionId: "M1" })   // 默认异步：{ ok:true, detached:true, fields:{ jobId } }
+inspect(await tower.job.get({ jobId: job.fields.jobId }))    // 或者结束回合，等待自动通知唤醒
+```
 
-   ```bash
-   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version>
-   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
-   ```
+完整生成 ACL 矩阵、每角色方法列表、所有权规则与全部输入见 [tower-script.generated.md](../../reference/tower-script.generated.md)；策展指南见 [tools.md](../../reference/tools.md)；简明命令配方见 [quickstart.md](quickstart.md)。
 
-   `<profile-dir>` 是存放该 profile `package.json` 的目录；DSH profile 位于
-   `<DSH_HOME>/profiles/<name>`（`DSH_HOME` 默认 `~/.dsh`）。试运行会打印五个步骤和确切的改动，
-   不写任何字节。`--apply` 会把 `package.json` 复制为 `package.json.bak-<version>`、把
-   `pnpm-workspace.yaml` 复制为 `pnpm-workspace.yaml.bak-<version>`，把 `dsh-tower` 依赖改为
-   `<version>`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| <version>`，然后
-   在 profile 内运行 `pnpm install --prefer-offline`。折行的普通 YAML 排除项会按完整折叠值解析，
-   `<version>` 追加在最后一条续行上；脚本无法精确编辑的形状会在写入前被拒绝。安装成功后，脚本会在
-   约 3 秒的有限窗口内轮询 `node_modules/dsh-tower/package.json` 直到出现期望版本，避免把延迟写入
-   误报为校验失败。脚本只需要 Node.js（`pnpm` 需在 `PATH` 上），不会重载运行中的 Host，也不会启动
-   服务。从 2.9.13 起安装包自带该脚本，之后的升级也可以直接运行
-   `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`。
+**第 5 步 —— 仅以 cwd 作为工作区身份并移除 `repoRoot`（#274、#277，ADR 0028）。** 主会话只有在规范化 cwd 正好是 Tower 仓库根目录（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）时才能使用仓库级 Tower 方法。路径以 realpath 规范化、去掉末尾分隔符、Windows 下大小写不敏感。子目录、作为主会话的 linked worktree、外来仓库、损坏的 `.git`，以及与 cwd 不一致的 Tower 状态/workspace 锁绑定都会以 `repo-invalid` 拒绝并列出当前与所需规范化路径；被拒绝的调用不写任何状态或活动。workspace 锁只能确认 cwd 所在仓库，不能再选择另一个仓库。
 
-   如果编辑写入后任一步失败（安装被拒绝、策略阻止，或在有限等待后版本仍然缺失或错误），脚本会把
-   profile 恢复为运行前的字节：`package.json`、`pnpm-workspace.yaml` 与 `pnpm-lock.yaml` 都还原
-   为运行前内容（若 lockfile 是 pnpm 在本次运行中新建的则删除），备份文件保留在 profile 中。当非
-   Tower 依赖发生漂移时，安装可能因 lockfile 过期而失败
-   （`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`，
-   `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`）；脚本会用 `--fix-lockfile` 重试一次安装。
-   如果 pnpm 随后以 profile 的发布年龄策略（`minimumReleaseAge`）拒绝某个版本，报告会指出违规的
-   `package@version`，并打印要加入 `<profile-dir>/pnpm-workspace.yaml` 的
-   `minimumReleaseAgeExclude` 精确行。被拒绝的安装不会留下任何新增排除项：外来依赖的这一行只作为
-   手动操作打印；`dsh-tower` 自身是否排除始终是显式策略决定（脚本不会留下本次运行添加的
-   `dsh-tower` 排除项）。只有确认 profile 策略允许后，才手动把打印的行加入
-   `minimumReleaseAgeExclude`，然后重新运行升级：
+`repoRoot` 已从所有工具与方法契约中移除：没有工具接受、广告、文档化或读取它，也没有替代选择器。向任意注册工具（包括 `tower_mode`、`tower_reload`、`tower_script` 内方法与 `repo.init`）传 `repoRoot` 都会作为未声明键以 `invalid-argument` 与 3.0.0 迁移消息拒绝——即使值等于 cwd 或为 `undefined`——且发生在授权、任何人类提示或任何状态/活动/看板/锁写入之前。`repoRoot` 只保留为已存储的身份字段 `state.repoRoot`（schema v5）与 `tower/*` 事件 payload 字段。
 
-   ```bash
-   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
-   node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 <version>
-   ```
-3. 重启 DSH，然后用 `tower_mode` 检查：`pluginVersion` 应为 `<version>`，`allowAgentControl`
-   符合预期。
-4. 既有 mission state 保持兼容：本补丁不改变状态 schema。
+迁移方式：
 
-不要用 `plugin_manager` 升级，Host 插件加载期间也不要用它卸载。`remove_bundle dsh-tower` 会返回
-`bundle-in-use`，因为它读取的是运行中的 loader，而 loader 仍为 `tower-host` 行提供该 bundle——
-这一行不在 `list_plugins` 中，也无法寻址：`set_plugin tower-host` 返回 `unknown-plugin`，
-`set_plugin include:tower-host` 返回 `unaddressable`，在 patch 行写 `disabled: true` 也不会改变
-loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑（它贡献的 row 仍有 live loader 条目时，
-`removeBundle` 会抛出 `bundle-in-use`）。bundle 仍安装时，
-`install_bundle dsh-tower@<version>` 会以 `already-installed` 拒绝该版本。要卸载，请先退出 DSH，
-使用[卸载](#卸载)中的 CLI 路径。
+- **交互式会话：** 结束旧会话，将新会话的 cwd 设在主 checkout 根目录（不是子目录或 mission worktree）。从保存的提示词、preset、包装脚本与示例中移除所有 `repoRoot` 参数。切换仓库需要在另一个主 checkout 根目录启动新会话（或先 `/tower off`），不能传参数。
+- **无头与嵌入式调用方：** 从工作目录为仓库根目录的会话/进程运行每个工具并省略 `repoRoot`。嵌入式宿主必须提供调用 agent 的会话 cwd（`agent.cwd`），不能再指定另一个仓库。包、HTTP 与工具 schema 中已不再有此字段。
+- **非 Git cwd：** `tower_mode` 仍可进入 Tower 模式并返回在该处运行 `repo.init` 的 `notice`；仓库级工具保持暴露并返回点名 `repo.init({})` 的 `repo-invalid`。`tower_reload` 保留无仓库逃生通道。
+- **损坏或未出生仓库：** 损坏的 `.git` 一律拒绝且绝不会在其上初始化。已有 Git 根目录但 HEAD 尚无提交（unborn/orphan HEAD）时，需自行创建初始提交；Tower 不提示也不自动提交。
+- **被 spawn 的 worker/reviewer：** 仍可在 mission worktree 中运行，因为其 cwd 必须解析到父仓库的同一 Git common dir，记录为可选 roster 字段 `expectedCommonDir`（schema v5，旧行继续有效）。解析到别处的子代理在工具执行前以 `repo-invalid` 拒绝。
+- **诊断：** 在 `tower_script` 运行 `tower.repo.doctor({})`，只读 `workspace-identity` 行会以 pass/warn/fail 报告会话 cwd、状态 `repoRoot`/`commonDir` 与生效中的 workspace 锁绑定，并给出可执行 remedy。
 
-### 3.0.0 新特性：自主 mission-DAG 调度器与计划自动审查（#263、#267，M326，ADR 0018/0021）
+**第 6 步 —— 通过人类对话框授权 `autoGitInit` 或手动初始化（#275，ADR 0029）。** `repo.init` 只初始化规范的会话 cwd。当 cwd 不是 Git 仓库且 `init.autoGitInit:true`（随包 patch 启用该策略）时，Host 在取得任何 workspace/state/git 锁或运行 `git init` **之前**通过 DSH `userQuestions` 询问人类。对话框给出规范化 cwd、现有文件数量、现有文件保持未跟踪且不会出现在 mission worktree 中的警告，以及确切步骤：在该 cwd 用用户 `init.defaultBranch` 执行普通 `git init`；使用已配置 `user.name`/`user.email`（缺失时回退 `dsh-tower <dsh-tower@localhost>`）创建一次空初始提交；然后运行 `repo.init`。稳定选项为 `Initialize anyway`（`initialize`）与 `Cancel`（`cancel`）。只有单个不带自定义文本的 `initialize` 回答才授权。任何模型参数、字符串、环境变量或配置都不能替代：`init.autoGitInit` 是策略总开关（设为 `false` 即拒绝且不提示），`auto_git_init:false` 总是拒绝且不提示，`auto_git_init:true` 只能确认已启用策略。
 
-两个增量特性共享同一计划修订/hot-edit 执行契约与同一内部执行权威。不改变 state schema 版本，无需迁移命令，不新增模型可见工具。
+拒绝、取消、关闭、超时或未回答返回 `approval-declined` 且零副作用（不创建 `.git`、状态、marker 或目录改动）；同一回合直接失败不再弹窗，后续回合可再次询问。没有 `userQuestions` 服务或通道失败返回 `approval-unavailable` 且不创建任何内容。损坏的 `.git`、子目录、作为主会话的 linked worktree、外来仓库/状态、任何携带 `repoRoot` 的调用与 unborn HEAD 都在提示或初始化之前拒绝。获批后 Tower 在 `<git-common-dir>/dsh-tower/init-authorization.json` 原子写入权限 `0600` 的待决 marker。若随后 `repo.init` 失败，已初始化仓库保留且无 Tower 状态；在新会话重试 `repo.init({})` 即可完成，无需再次询问；结构化授权折叠进可选顶层 `state.authorization`（schema v5；旧状态原样加载；旧构建忽略该增量字段），成功后删除 marker。cwd 不匹配、畸形或损坏的 marker 绝不被信任或消费；重复折叠同记录是幂等的。获批初始化在现有 `tower/init` 结果/事件与一条 init 活动行中记录授权；不新增事件/工具/配置键，doctor 不为旧仓库新增检查。
 
-- **新增 `tower_script` 方法（共 60 个，新增 7 个）：** `mission.planDag`、`mission.schedulerStatus`（所有角色可用的有界读取），`mission.hotEdit`、`mission.pauseScheduler`、`mission.resumeScheduler`、`mission.requestPlanReview`（仅控制塔），以及人类门禁 `mission.revisePlan`（仅控制塔；打开 Host `userQuestions` 对话框选择 pass / 带拟议编辑的 revise / reject）。不存在 `tower_wait`、poll、sleep 或 subscribe 方法；调度器由事件驱动，只有 Host 内部兜底定时器。
-- **调度器默认启用。** `scheduler.enabled: true` 通过内部服务自动推进已完成计划的 ready mission：按 `spawn.maxLiveWorkers` 限制的 ready 节点 spawn、需要时的完成后 reviewer spawn，以及既有合并门禁。blocked、paused、needs-human、review-findings 与门禁状态通过 `mission.planDag`/`mission.schedulerStatus` 与一次持久 `scheduler.attention` 通知暴露。死亡/缺席的 Host agent 即使 roster 行仍呈 active，也按显式存活观测对账为死亡尝试并暂停节点；未知存活状态暴露为 `unverified`，绝不当作存活证明。审查者 spawn 失败、死亡或崩溃写入持久 hold，同时阻止审查者重生与 merge，直到显式 resume/编辑。每个已准入动作在副作用前于 state 锁内按当前计划修订/摘要、就绪、审查门禁与 hold 重新校验。若要保持纯手动推进，在 profile 或仓库配置设置 `scheduler.enabled: false`；直接 facade 动作仍是正常路径。
-- **自动合并仍需显式开启。** 默认 `scheduler.autoMerge: false`：门禁已通过的已完成 mission 报告为 `merge-awaiting-human`。设为 true 时也只在所有既有门禁通过后才调用同一内部 merge 用例；拒绝记录为 hold，绝不绕过或循环重试。teardown 仍为显式 `repo.teardown`。
-- **计划自动审查默认关闭；启用需要 profile 配置。** `plan.autoReview.enabled: false` 时计划与 spawn 行为不变。启用前 profile 必须：(1) 注册内置只读 `tower-reviewer` preset（含 `dsh-tower/reviewer` 策略与只读文件工具）；(2) 在 `spawn.models` 定义独立的审查者路由，然后设置 `plan.autoReview: { enabled: true, reviewerPreset: "tower-reviewer", reviewerModel: "<distinct-pool-alias>", maxRounds?: 3, timeoutMs?: 120000 }`。空/`inherit` 不再回退到 `spawn.defaults.reviewer` 或父路由；任意/可写 preset、损坏或不可读的 registry 元数据、未知别名、以及与存活规划者路由相同的路由都失败关闭为 `needs-human`。真实 child 路由在激活后校验并以 `reviewerRoute` 记录在审查/状态/事件上。审查者错误/超时/畸形输出/同修订摘要漂移均失败关闭（`needs-human` 或丢弃结论并开启新的有界轮次）。needs-human/exhausted 提交后，若属主会话存活且 `userQuestions` 可用，Host 运行时自行打开一个 `tower-plan-review` 问题（pass/revise/reject）；选择 revise 只记录意见，仍须显式 `mission.revisePlan` 提交编辑，经同一原子 hot-edit 事务应用并把意见/先前发现附到下一轮审查，直至通过、人类 pass、reject 或 `maxRounds` 耗尽。任何计划编辑都会使先前的通过结果失效。真实模型与真实连接 UI 的对话框冒烟仍属于发布环境验证。
-- **状态与事件。** 可选增量 `state.plan` 与 `state.scheduler` 仍位于 schema v5；旧状态读作计划修订 0 且调度器 idle，在下一次计划或 hot edit 前绝不被自动 spawn。新增领域事件 `tower.plan.revised`/`tower.plan.reviewed` 与自动事件 `plan.review.verdict`/`scheduler.attention`（共 28 个进程内事件、8 个来源 12 个自动事件类型）。新增稳定错误码：`plan-revision-conflict`、`plan-edit-refused`、`plan-review-blocked`、`scheduler-paused`。新增配置键 `scheduler.enabled`、`scheduler.autoMerge`、`scheduler.fallbackIntervalMs`、`plan.autoReview`（共 74 个配置键、22 个 section）。生成的工具/配置/错误/事件/组件参考、中英文文档与 pack 清单随版本更新。
-- **旧脚本。** 用 `mission.planDag`/`mission.schedulerStatus` 读取，用 `mission.hotEdit` 编辑，替代已移除的等待/轮询调用；脚本绝不等待、sleep 或轮询。完整参考见 `docs/zh/reference/scheduler.md`。
+迁移方式：从主 checkout 根目录启动；新目录要么启用 `init.autoGitInit`，在其中调用 `tower.repo.init({})` 并批准对话框，要么在启动 Tower 前自行初始化：
+
+```bash
+git init
+git add -A
+git commit -m "chore: initialize repository"
+```
+
+手动提交请使用你自己的 Git 身份。任意路径初始化与静默/自动初始化已移除。
+
+**第 7 步 —— 自主调度器、计划审查与 forge 默认值（#263、#267、#266）。** 使用新默认值的仓库无需操作；这些特性在 schema v5 上均为可选增量。要关闭或配置，可在 profile 或仓库配置中设置：
+
+```yaml
+scheduler:
+  enabled: true             # 默认 true；设 false 保持纯手动推进
+  autoMerge: false          # 默认 false；门禁通过的任务停在 merge-awaiting-human
+  fallbackIntervalMs: 30000 # 仅 Host 内部有界兜底定时器
+plan:
+  autoReview:
+    enabled: false          # 默认 false；启用有下述前提
+    reviewerPreset: tower-reviewer
+    reviewerModel: ""       # 启用时必填，必须是 spawn.models 中的别名
+    maxRounds: 3
+    timeoutMs: 120000
+    onReviewerError: needs-human
+forge:
+  provider: none            # 默认 none = 仅 branch landing
+  remote: origin
+landing:
+  default: branch           # 默认 branch；设 pr 使新规划 mission 默认 PR
+  mergeMethod: merge        # merge | squash | rebase
+```
+
+- **调度器（#263，ADR 0018）：** `scheduler.enabled:true`（默认）在事件上（state 提交、worker 结算、计划编辑、人类动作与 Host 内部有界兜底定时器）通过内部 Tower 服务推进已完成计划的 ready mission；受 `spawn.maxLiveWorkers` 预算约束，采用确定性拓扑顺序、priority、饥饿保护与 64 队列上限。它至多派生一个必需 reviewer，artifact 仍等待人类验收，只经既有门禁合并，绝不自动 teardown。保持纯手动推进请设 `scheduler.enabled:false`；直接 `tower_script` 调用仍为显式手动/覆盖路径。自动合并另行显式开启：`scheduler.autoMerge:false`（默认）把门禁通过的已完成 mission 显示为 `merge-awaiting-human`；设为 true 也只在所有门禁已通过时调用同一内部 merge，拒绝记录为 hold，绝不绕过 review/acceptance/blocker/测试/基线检查，也不循环重试。死亡/缺席 worker 对账为暂停节点与持久 attention，绝不静默重生。计划编辑经 `tower.mission.hotEdit({ expectedRevision, operations })` 对 `state.plan.revision` 做 compare-and-set；用 `tower.mission.planDag({})`/`tower.mission.schedulerStatus({})` 读取；用 `tower.mission.pauseScheduler({})`/`tower.mission.resumeScheduler({})` 暂停/恢复自动推进。调度引擎直接调用内部服务，绝不经过 `tower_script`；没有专用工具、`tower_inspect view:"plan"` 或等待/轮询方法。旧状态读取为计划修订 0 / idle，在下一次计划或编辑前绝不自动 spawn。
+- **计划自动审查（#267，ADR 0021）：** 默认 `plan.autoReview.enabled:false`，不改变计划与 spawn 行为。启用前 profile 必须注册内置只读 `tower-reviewer` preset（活跃的 `dsh-tower/reviewer` 策略与只读文件工具），并在 `spawn.models` 定义独立的审查者路由；设置 `reviewerPreset:"tower-reviewer"` 与显式的 `reviewerModel` 池别名——空、`inherit`、未知别名、任意/可写 preset、损坏或不可读的 registry 元数据，以及与存活规划者相同的路由都失败关闭为 `needs-human`。激活后校验真实 child 路由并记录为 `reviewerRoute`。每个计划修订在首次 spawn 前运行所需的有界审查轮；`pass` 必须无阻塞发现并绑定修订与摘要。任何错误、超时、畸形输出、非独立身份或同修订摘要漂移均失败关闭（needs-human，或丢弃结论并开启新的有界轮次）；任何计划编辑使先前的 pass 失效。审查者失败写入持久 hold，阻止重生与 merge 直到显式 resume/编辑。needs-human/exhausted 提交后，Host 运行时在存活属主会话且 `userQuestions` 可用时至多打开一个后台 `tower-plan-review` 问题（Pass / Revise / Reject）；Revise 只记录意见，仍须显式 `tower.mission.revisePlan` 编辑；pass/reject 决定有审计。审查者崩溃或缺失绝不伪造 pass。真实模型审查者冒烟与真实连接 UI 对话框冒烟仍属发布环境检查，离线套件不声称已运行。
+- **Forge 与 PR landing（#266，ADR 0020）：** 默认仅 branch——`forge.provider:"none"`、`landing.default:"branch"`、`landing.mergeMethod:"merge"`、`forge.remote:"origin"`；已有 mission 绝不被后续配置切换，省略 `landing` 读作 `branch`，schema 仍为 v5。**没有 token 或凭据键**：`forge.token`、`landing.tokens` 等未知键以 `config-unknown-key` 拒绝。启用 PR landing：添加 GitHub remote，并在 profile 或仓库配置设置 `forge.provider:"github"`、`forge.remote:"origin"`，可选 `landing.mergeMethod` 与 `landing.default:"pr"`。凭据逐请求解析：先经可选 Host `ctx.get('credentials').resolve('GITHUB_TOKEN')`（`resolve` 抛错即以 `unauthenticated` 失败关闭，不回退），再读 Host 进程 `process.env.GITHUB_TOKEN`，最后用 `gh` CLI 自身已认证会话。规划时指定 `landing:"pr"` 或依赖仓库 `landing.default:"pr"`；纯 forge 的规划拒绝抛出 `forge-unavailable` 且不写入——绝不自动回退 branch。`landing` 仅塔可改，且只能在 mission 为 `planned`/`paused`/`blocked` 且尚无 PR/intent 时改。PR 模式的构建 mission 即使 `review.mode:optional` 也要求绑定 PR head 的干净 Tower review；artifact 保持绑定 head 的人类 acceptance。通过 `tower_script` 调用 `tower.landing.open({ missionId })`（首次只 push 缺失的远端分支；已打开 PR 仅在安全 fast-forward 时刷新 tip，绝不 force-push）、`tower.landing.status({ missionId })`（纯读取，所有角色）、`tower.landing.sync({ missionId })`（刷新 checks/head，对账外部合并/关闭/stale）与 `tower.landing.land({ missionId })`（仅塔可用的同步带门禁合并）；PR 模式的 `tower.mission.merge({ missionId })` 仍是四个默认异步方法之一，并复用既有持久 merge job。合并同时守卫接受的 reviewed/acceptance SHA 与 provider head；移动返回同时命名双方完整 SHA 的 `stale-head`。外部/人工合并对账为 `merged` 且 `landingOrigin:"pr-external"`；未合并即关闭的 PR 记录 `closed` 与 `pr-closed`，绝不报告为 merged。失败分类带 remedy：`unauthenticated`、`unreachable`、`stale-head`、`protected`、`method-not-allowed`，以及 `forge-unavailable`、`pr-closed`、`forge-intent-pending` 与合并竞态 `stale-base`。实验性原始 forge 插件仍为 `warn+allow` 且仅报告、绝不自动禁用；Tower PR 运行期间请保持它未挂载或一次只走一条带门禁的路径。真实 GitHub 分支保护/必需 checks/推送认证组合与 live GitHub smoke（仅当 `TOWER_FORGE_LIVE` 恰为 `1` 且已设置 `GITHUB_TOKEN` 时启用，否则干净跳过；启用后必须提供并通过断言 `TOWER_FORGE_LIVE_REPO=owner/repo`）默认不运行，仍属发布环境验证。
+
+**第 8 步 —— 重启/重载并确认。** 完成 profile 升级与配置编辑后重启 DSH（安装或替换 Host 插件需要重启；升级脚本不会重载运行中的 Host）。Web Client 页面若打开请刷新。`ui.enabled` 与 `spawn.rule.text` 是 volatile 设置：profile 的审查策略设置与 UI 表面可不重挂载即时切换，但重启仍是验证新包的干净方式。然后用 `tower_mode` 检查：`pluginVersion` 应报告 `3.0.0-rc.1`，`allowAgentControl` 符合预期。在 `tower_script` 中运行 `inspect(await tower.repo.doctor({}))`，确认 `ptc-runtime`、`workspace-identity` 以及在适用时的 `model-routing`/`legacy-ui-bundle`/`plan-review`/`forge` 行符合预期；`doctor` 的 `compact:true` 只返回未通过的行。不要用 `plugin_manager` 升级，也不要在 Host 插件加载期间用它卸载：`remove_bundle dsh-tower` 会返回 `bundle-in-use`，因为它读取运行中 loader，而 loader 仍为 `tower-host` 行提供 bundle——该行不在 `list_plugins` 中且不可寻址。请退出 DSH，使用[卸载](#卸载)中的 CLI 路径。
+
+### 状态、schema 与重载
+
+- **状态 schema 仍为 `v5`。** 2.16.0 状态不需要迁移命令或手动编辑。3.0 的改动均为可选增量：根 `state.plan`、`state.scheduler`（旧状态读取为计划修订 0 / idle，在下一次计划/编辑前绝不自动 spawn）、可选根 `state.events`/`eventSeq` 与带事件标记的 `state.messages`、获批 `autoGitInit` 后的可选 `state.authorization`、roster `expectedCommonDir` 与 `modelAssignment`、mission `latestAssignment`/`landing`/`pr`/`landingOrigin`、根 `forgeIntent`/`forgeSeq`。旧状态照常加载；可选字段存在时严格校验。`watches`/`watchSeq` 与被移除的模型键在出现处被拒绝。更旧 schema 版本仍按既有 locked-write loader 自动迁移并保留 `state.json.v<N>.bak` 备份，与 2.x 相同。
+- **备份与回滚安全。** 保留本指南开头的备份。由于 schema 版本未移动，2.16.0 状态仍可被 rc.1 读取；如果候选需要回滚，请恢复备份，而不是删除或手改 3.0 新增字段。
+- **重启与缓存。** 更换安装包后重启 DSH；打开的 Web Client 页面请刷新。profile 配置在启动时读取，除非明确为 volatile（`ui.enabled`、`spawn.rule.text`）。`state.json` 只由 Host 在其锁下写入；升级时不要让第二个 Tower 进程访问同一状态。
 
 ## 迁移说明
 
-- **3.0.0（未发布）—— 破坏性变更：自动事件取代等待面（#357、ADR 0025）**：`tower_wait` 连同其 schema、角色暴露与生成引用一并移除；`tower_inbox` 不再接受 `minWaitMs`，`tower_spawn` 不再接受 `wait`/`waitMs`，传入它们会以 `invalid-argument` 拒绝；不存在 sleep、poll、watch、subscription 或通用 any-change 原语，state 拒绝 `watches`/`watchSeq`。**迁移方式：** 释放回合而不是等待。提交长工作（目前为带 `async:true` 的 `tower_verify`/`tower_test`/`tower_complete`/`tower_merge`；M323 的 `tower_script` facade 中同样四个方法默认 detached），依赖有限的自动事件目录：任务结算（所有终态）、子代理结算、审查结论、mission 关键迁移 `completed`/`merged`/`blocked`/`abandoned`、agent inactive/died 与人类回答。`human.answer` 已接入真实同步提问：artifact acceptance 将显式批准或拒绝记录给提问的控制塔而不自动接受 mission；获批的所有权 takeover 记录给新控制塔 owner；获批的 `autoGitInit` 将回答与 bootstrap state 原子提交；取消或不可用的对话框以及没有已记录提问者的拒绝不发出事件。每个事件在同一 state 提交中写入恰好一条持久 inbox 通知，并在锁释放后做至多一次尽力唤醒：空闲存活属主 `followup`，忙碌存活属主 `steer`（没有 `inject`，不开启第二个并发回合），缺席/冷会话/未知属主或 agents 服务缺失仅保留通知且绝不自动恢复；没有重试循环，唤醒失败不回滚已提交状态。用现在为纯读的 `tower_inbox`/`inbox.list` 读取邮件；读取不确认任何内容。用 `tower_inbox({ack:true})`（当前页）或 `inbox.ack` 服务（`ackInbox({ids})`）显式确认；未确认的直投邮件仍阻止 `tower_complete`，广播保持已读但未被回答的语义。`spawn` 记录激活后立即返回，稍后的完成通过自动事件送达。备注、任务、scope 编辑、pause 与 planned→active 按设计不发出事件。状态 schema 仍为 **v5**，`events`/`eventSeq` 与带事件标记的消息都是可选增量，旧 state 原样加载。有界的 `job.list`/`job.get` 与 `event.list` 服务及 ACL 描述符已为 M323 准备好；现有工具保持当前同步/异步默认值，不新增配置键。`state.events` 账本保留最新 200 行，通知在 `messages` 中保持持久。见 [ADR 0025](../../adr/0025-automatic-events-replace-wait-surfaces.md)、生成的[事件参考](../../reference/events.md)与[工具参考](../../reference/tools.md)。 (#357)
-- **3.0.0（未发布）—— 破坏性变更：仅以 cwd 作为工作区身份（#274）**：Tower 现在只有在调用方主会话的
-  cwd 规范化后正好是 Tower 仓库根目录（拥有 `<git-common-dir>/dsh-tower/state.json` 的主 checkout）时
-  才可使用。子目录、作为主会话使用的 linked worktree、外来仓库、损坏的 `.git`，以及与 cwd 不一致的
-  状态/workspace 锁绑定都会以 `repo-invalid` 拒绝，并列出当前路径与所需根目录的规范化路径；非 Git
-  cwd 会得到点名 `tower_init` 的可执行拒绝。workspace 锁绑定只能确认 cwd 所在仓库，绝不能选择
-  另一个仓库；显式 `repoRoot` 参数由 #277 完全移除（见下下条）。**迁移方式：** 结束旧会话，在主 checkout 根目录（不是 mission
-  worktree 或子目录）启动新会话，并移除所有 `repoRoot` 参数（即使等于 cwd 也不再接受）。若目录还不是 Git 仓库，
-  仍可进入 Tower 模式并收到在该目录运行 `tower_init` 的提示；该确切 cwd 的初始化现在还额外要求
-  通过 `userQuestions` 获得明确的人类批准（#275，见下一条）。损坏的 `.git` 会被
-  拒绝且绝不会在其上初始化；已存在但尚无提交的 Git 根目录必须先自行创建初始提交（不弹提示，也不
-  自动提交）。被 spawn 的 worker/reviewer 仍可在 mission worktree 中运行，因为它们必须解析到 roster
-  行记录的同一 Git common dir（`expectedCommonDir`）；解析到其他位置的子代理会在工具执行前被拒绝。
-  状态 schema 仍为 **v5**（roster 字段为可选增量，旧行继续有效），不新增用户可见配置键或工具。
-  `tower_reload` 保留无仓库逃生通道。Doctor 新增只读的 `workspace-identity` 检查行（pass/warn/fail
-  并附带修复动作），核对会话 cwd、状态 `repoRoot`/`commonDir` 以及生效中的 workspace 锁绑定。见
-  [ADR 0028](../../adr/0028-cwd-only-workspace-identity.md)。
-- **3.0.0（未发布）—— 破坏性变更：移除显式 `repoRoot` 参数（#277，ADR 0028）**：
-  Tower 工具不再接受、广告、文档化或读取 `repoRoot`。`tower_init` 不再要求或接受仓库参数，只初始化
-  会话 cwd；所有仓库级工具都只从该 cwd 加 #274 的相等性校验派生仓库，workspace 锁绑定仍只是相等性
-  确认。向任意工具（`tower_init`、`tower_reload`、`tower_mode` 及所有其他已注册工具）传入 `repoRoot`
-  都会经现有未声明键路径以 `invalid-argument` 与点名该移除及 cwd-only 替代方式的 3.0.0 迁移消息拒绝；
-  即使值等于 cwd 或为 `undefined` 也一样，且拒绝发生在授权、任何人类询问以及任何状态/活动/看板/锁
-  写入之前（不会在传入路径创建任何文件）。不存在替代的仓库选择参数。生成工具参考与 `InitInput` 都不再
-  包含该字段；`repoRoot` 只保留为已存储的 `state.repoRoot` 身份字段（状态 schema 仍为 **v5**）和
-  `tower/*` 事件 payload 字段。**迁移方式（包括 headless 与嵌入式调用方）：** 从工作目录就是仓库根
-  目录的会话/进程运行每个工具并省略 `repoRoot`。嵌入式宿主必须提供调用 agent 的会话 cwd（或
-  `agent.cwd`），不能再指定另一个仓库。切换仓库需要在另一个主 checkout 根目录启动新会话（或先运行
-  `/tower off`），而不是传 `repoRoot`。新目录请在该目录启动会话并运行 `tower_init`；启用
-  `init.autoGitInit` 时 Host 会按 #275（见下一条）询问人类批准。见
-  [ADR 0028](../../adr/0028-cwd-only-workspace-identity.md)。
-- **3.0.0（未发布）—— 破坏性变更：`autoGitInit` 必须获得明确的人类授权（#275，ADR 0029）**：
-  `tower_init` 只能初始化规范的会话 cwd，且只有在 Host 通过 DSH `userQuestions` 服务收集到人类的
-  明确 `Initialize anyway`（`initialize`）回答后才能执行；任何模型参数、环境变量或配置都不能代替该
-  回答。对话框在获取任何 workspace/state/git 锁或执行 `git init` 之前出现，给出规范化 cwd、现有文件
-  数量、现有文件保持未跟踪且不会出现在 mission worktree 中的说明，以及确切步骤（在该 cwd 运行不带
-  额外参数的 `git init` 并遵循 `init.defaultBranch`，使用已配置的 `user.name`/`user.email` 或
-  `dsh-tower <dsh-tower@localhost>` 创建一次空的初始提交，然后执行 `tower_init`）。`init.autoGitInit`
-  仍是策略总开关：未启用时直接拒绝且不弹提示，`auto_git_init:false` 总是拒绝，`auto_git_init:true`
-  只能确认已启用的策略。拒绝、取消或未回答返回 `approval-declined` 且零副作用；同一回合直接失败不再
-  询问，后续回合可重新询问。没有 `userQuestions` 服务的 profile 以 `approval-unavailable` 失败关闭且
-  不创建任何内容。获批的引导会在 `<git-common-dir>/dsh-tower/init-authorization.json` 原子写入权限
-  `0600` 的待决 marker；若随后 `tower_init` 失败，保留已初始化的仓库（没有 Tower 状态），在新会话重试
-  `tower_init` 即可——无需再次询问，成功后将记录折叠进可选 `state.authorization`（schema 仍为 **v5**，
-  旧状态原样加载）并删除 marker。成功初始化在现有 `tower/init` 结果/事件与一条 init 活动记录中记录结构化
-  授权；doctor 不为旧仓库新增检查。**迁移方式：** 如上在主 checkout 根目录启动会话；新目录需启用
-  `init.autoGitInit` 后在目录中运行 `tower_init` 并批准对话框，或先自行 `git init` 并创建初始提交再启动
-  Tower。任意路径初始化与静默/自动初始化已移除。`git init`/提交失败会留下没有 Tower 状态的仓库；marker
-  仅是本地恢复记录，绝不会被来自其他 cwd 的调用信任。见
-  [ADR 0029](../../adr/0029-human-authorized-auto-git-init.md)。
+- **2.16.0 → 3.0.0-rc.1 —— 预发布，含破坏性变更**：请按上文“升级”中的“从 2.16.0 升级到
+  3.0.0-rc.1（预发布）”逐步迁移。要点：DSH `0.3.0-rc.2+` 且提供 `ctx.ptcRuntime` 是硬性下限
+  （已在 `0.3.0-rc.4` 验证），`host-unsupported` 无回退；旧 23 个 `tower_*` 模型工具（含
+  `tower_wait`）全部移除且无别名，64 方法的 `tower_script` facade 是唯一编排入口（`tower_wait`、
+  `minWaitMs`、`spawn wait`/`waitMs` 被拒绝；自动事件与四个默认异步方法取代等待；脚本中无 Node API）；
+  仓库身份只认规范化会话 cwd，`repoRoot` 在所有工具上被拒绝；`autoGitInit` 需通过 `userQuestions`
+  获得明确人类批准；已移除的 `spawn.workerModel`/`reviewerModel`/`surveyModel` 以 `config-unknown-key`
+  失败，须迁移到 profile 的 `spawn.models` + `spawn.defaults`；独立 `dsh-tower-ui` 包退役（旧 profile
+  需移除该包），`ui.enabled` 是默认 true 的严格 profile 布尔键；调度器默认启用（`scheduler.autoMerge`
+  与 `plan.autoReview` 默认 false）；forge PR landing 默认关闭（`forge.provider:"none"`、
+  `landing.default:"branch"`）。状态 schema 仍为 **v5**，新增字段均为可选增量；升级前备份
+  `state.json`，更换包后重启 DSH/重载并刷新打开的页面。最终表面：3 个工具（默认挂载 2 个）、
+  78 个配置键 / 24 个 section、12 个可见组件、28 个进程内事件、9 个来源的 16 个自动事件类型、
+  60 个工具错误码与 48 个 blocker code，包版本 `3.0.0-rc.1`。命令与细节见升级章节；更早版本的
+  迁移历史保持在下文不变。
+
 - **2.15.0 → 2.16.0 —— 次版本，无需迁移**：状态 schema 仍为 **v5**，既有状态字段没有变化，也没有新增
   状态字段，旧状态文档仍然有效并按原样加载，因此不需要任何状态编辑或迁移。配置面未变，仍为 **67
   个键 / 19 个 section**（不新增配置键或 section）；注册工具数仍为 **23**（默认挂载 18 个，不新增
@@ -1276,12 +1328,12 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 ## 3.0 升级说明：Tower 自有 forge 与 PR landing（#266，ADR 0020）
 
 - **默认行为不变。** 既有仓库与 mission 保持 branch landing。`forge.provider` 默认 `none`、`landing.default` 默认 `branch`、`landing.mergeMethod` 默认 `merge`、`forge.remote` 默认 `origin`。未配置 provider 即仅 branch，forge-by-default 关闭。没有 `landing` 的旧 mission 读作 `branch`；状态 schema 仍为 v5，旧状态无需迁移。
-- **新增可选配置键**（配置键 74 → 78，sections 22 → 24）：`forge.provider`、`forge.remote`、`landing.default`、`landing.mergeMethod`。**没有 token 键**，`forge.token`/`landing.tokens` 作为未知键拒绝。启用 PR landing：配置 `forge.provider:"github"`，`forge.remote` 指向无凭据的 GitHub URL，并通过 Host 凭据服务的 `GITHUB_TOKEN` 引用或 `gh auth login` 认证；然后规划 `landing:"pr"` 或设置仓库 `landing.default:"pr"`。缺少 provider、remote、适配器、凭据或 review gate 时以 `forge-unavailable` 预先拒绝规划；Tower 绝不半落地或自动回退。
-- **新增 `tower_script` 方法**（60 → 64）：`landing.status`（所有角色可读），`landing.open`、`landing.sync`、`landing.land`（仅塔可用的同步动作，不默认异步）。不注册新工具；`tower_mode`、`tower_reload` 与三工具构建面不变。`mission.update` 仅可在 mission 为 `planned`、`paused`、`blocked` 且尚无 PR/intent 时接受可选 `landing: "branch" | "pr"`；landing 编辑仅塔可用（worker/survey 在任何前置探测或写入前得到 `not-authorized`）。纯 forge 的 PR 规划拒绝抛出 `forge-unavailable` 并保留聚合 `details.problems`/next action 与 forge class；混合非 forge 计划错误保持聚合 `invalid-argument`，但保留 forge 问题行及其 class。`mission.merge` 仍是四个默认异步方法之一，PR 模式 mission 在既有持久 merge job 内经 forge 落地。
+- **新增可选配置键**（本次在 `forge` 与 `landing` 两个 section 中新增四个键；3.0.0-rc.1 最终共 **78 个配置键 / 24 个 section**）：`forge.provider`、`forge.remote`、`landing.default`、`landing.mergeMethod`。**没有 token 键**，`forge.token`/`landing.tokens` 作为未知键拒绝。启用 PR landing：配置 `forge.provider:"github"`，`forge.remote` 指向无凭据的 GitHub URL，并通过 Host 凭据服务的 `GITHUB_TOKEN` 引用或 `gh auth login` 认证；然后规划 `landing:"pr"` 或设置仓库 `landing.default:"pr"`。缺少 provider、remote、适配器、凭据或 review gate 时以 `forge-unavailable` 预先拒绝规划；Tower 绝不半落地或自动回退。
+- **新增 `tower_script` 方法**（本次新增四个；3.0.0-rc.1 最终 facade 共 **64 个方法**）：`landing.status`（所有角色可读），`landing.open`、`landing.sync`、`landing.land`（仅塔可用的同步动作，不默认异步）。不注册新工具；`tower_mode`、`tower_reload` 与三工具构建面不变。`mission.update` 仅可在 mission 为 `planned`、`paused`、`blocked` 且尚无 PR/intent 时接受可选 `landing: "branch" | "pr"`；landing 编辑仅塔可用（worker/survey 在任何前置探测或写入前得到 `not-authorized`）。纯 forge 的 PR 规划拒绝抛出 `forge-unavailable` 并保留聚合 `details.problems`/next action 与 forge class；混合非 forge 计划错误保持聚合 `invalid-argument`，但保留 forge 问题行及其 class。`mission.merge` 仍是四个默认异步方法之一，PR 模式 mission 在既有持久 merge job 内经 forge 落地。
 - **PR 模式更严格而非更宽松。** 构建 mission 的 PR 模式即使 `review.mode:optional` 也要求绑定 PR head 的 `clean` + `merge` Tower review；artifact 保持绑定 head 的人类 acceptance。provider 合并携带接受的 `headSha`；squash/rebase 由 provider 产生落地 commit，Tower 记录为 `mergedCommit` 与 `landingOrigin:"pr-tower"`。外部或人工合并对账为 `merged` 与 `landingOrigin:"pr-external"`，绝不双重合并。未合并即关闭的 PR 记录 `closed` 与 `pr-closed`，不标记 mission merged。
-- **新增增量可选状态字段：** `mission.landing`、`mission.pr`、`mission.landingOrigin`、根 `forgeIntent`/`forgeSeq`。新增显式自动事件：`tower.mission.pr-opened`、`tower.mission.pr-merged`、`tower.mission.pr-stale`、`tower.mission.pr-closed`（各一条持久通知，经既有路由至多一次尽力唤醒）。新增稳定错误 `forge-unavailable` 与 merge blocker：`forge-unavailable`、`unauthenticated`、`unreachable`、`stale-head`、`protected`、`method-not-allowed`、`pr-closed`、`forge-intent-pending`（计数：错误码 59 → 60，blocker code 40 → 48）。
+- **新增增量可选状态字段：** `mission.landing`、`mission.pr`、`mission.landingOrigin`、根 `forgeIntent`/`forgeSeq`。新增显式自动事件：`tower.mission.pr-opened`、`tower.mission.pr-merged`、`tower.mission.pr-stale`、`tower.mission.pr-closed`（各一条持久通知，经既有路由至多一次尽力唤醒）。新增稳定错误 `forge-unavailable` 与 merge blocker：`forge-unavailable`、`unauthenticated`、`unreachable`、`stale-head`、`protected`、`method-not-allowed`、`pr-closed`、`forge-intent-pending`（最终计数：60 个工具错误码、48 个 blocker code、自动事件 9 个来源 / 16 个具名类型）。
 - **原始实验性 forge 插件：** Tower 现在拥有带门禁的路径，但 foreign 插件仍为 `warn+allow`，doctor 仅报告、绝不自动禁用。Tower PR 运行期间请保持它未挂载（或一次只走一条路径），避免原始 forge 工具成为无保护的第二旁路。
-- **可选 live smoke：** `tests/forge-github-adapter.test.mjs` 除非设置 `TOWER_FORGE_LIVE=1`、`GITHUB_TOKEN`、`TOWER_FORGE_LIVE_REPO`，否则干净跳过真实 GitHub 检查；默认测试使用 fake fetch、fake gh 二进制以及基于本地 bare remote 的 fake provider，不访问网络。包版本在发布准备前仍为 **2.16.0**。详见 [forge.md](../../zh/reference/forge.md)。
+- **可选 live smoke：** `tests/forge-github-adapter.test.mjs` 仅当 `TOWER_FORGE_LIVE` 恰为 `1` 且已设置 `GITHUB_TOKEN` 时才启用真实 GitHub 检查，否则干净跳过；启用后必须提供并通过断言 `TOWER_FORGE_LIVE_REPO=owner/repo`。默认测试使用 fake fetch、fake gh 二进制以及基于本地 bare remote 的 fake provider，不访问网络。候选包版本为 **3.0.0-rc.1**（预发布，仅发布到 `next`，不是稳定版 3.0.0）。详见 [forge.md](../../zh/reference/forge.md)。
 
 ## 卸载
 

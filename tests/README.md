@@ -131,7 +131,7 @@ Coverage is a diagnostic, not a gate; the meaningful signal is that the offline 
 
 The offline suite above is example-based; `tests/property/*.prop.mjs` adds generated inputs on top of it, using [fast-check](https://fast-check.dev/) v4 with `node:test` as the only runner. The generators live in `tests/property/arbitraries/` (mission, status, review, finding, config, state, path/scope, commit sha, merge-gate evidence) and produce **schema-shaped values only** — they never read the filesystem, a git repository, a subprocess or the network. The shared harness is `tests/property/helpers/harness.mjs`.
 
-Twelve files carry **128 property cases** (the PR tier therefore generates 128 × 3 seeds × 100 runs = **38,400 inputs** per run; the long tier 128 × 2000 = 256,000):
+Thirteen files carry **133 property cases** (the PR tier therefore generates 133 × 3 seeds × 100 runs = **39,900 inputs** per run; the long tier 133 × 2000 = 266,000):
 
 - `smoke.prop.mjs` — the first smoke set: state shape/semantics, config resolution, relative scope entries, absolute/`..` scope rejection, commit-sha shape.
 - `transition-graph.prop.mjs` — the transition table, terminal statuses and edge reachability checked against an independently written model, plus terminal absorption (every status/blocker patch rejected byte-identically, note-only updates accepted).
@@ -144,6 +144,8 @@ Twelve files carry **128 property cases** (the PR tier therefore generates 128 �
 - `config-resolution.prop.mjs` — property 10: `resolveTowerConfig` is total over valid configs, is strictly one-pass idempotent (`resolve(resolve(raw))` deep-equals `resolve(raw)` for every generated config, including `{}`), all 16 `gates.requireTests` × `tests` group cells resolve (the old `true` + `enabled:false` contradiction retired with the `tests.enabled` switch, #136), and a config that still writes `tests.enabled` is rejected as `config-unknown-key`.
 - `error-catalogue.prop.mjs` — property 11: every `ERROR_CODES` entry is complete and reachable through `classifyError`, `renderErrorMessage` appends the ` — next:` segment exactly once (never twice), and a static scan proves every literal production constructor code is catalogued.
 - `boundaries.prop.mjs` — W5 boundary properties: the `host/tool-registry.js` facade re-exports each split-module binding from exactly one home, tool registration is a sorted idempotent set independent of order, component enablement follows its reference count in frozen row order, and the pure rotation plan keeps an ordered suffix within the configured segment budget without a filesystem read.
+- `artifact-acceptance.prop.mjs` — #159 artifact acceptance properties: an artifact mission cannot reach `merged` while `acceptance.tip !== head` (the pure merge gate reports `acceptance-stale` or `acceptance-missing` under every review mode), and a build or survey mission can never carry an acceptance record; a non-human acceptance author is rejected by the state validator too.
+- `plan-scheduler.prop.mjs` — M326 (#263, ADR 0018) plan/scheduler properties over the pure domain: DAG invariants, revision CAS and hot-edit editability, idempotent ticks, budget admission and starvation fairness.
 
 Two tiers exist so the suite is affordable on every change and still thorough nightly:
 
@@ -216,6 +218,186 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 3.0.0-rc.1 release evidence (2026-12-22)
+
+3.0.0-rc.1 is the feature-complete **pre-release candidate** of 3.0.0 (release channel `next`, never
+`latest`; not stable 3.0.0), prepared on the `release/3.0.0-rc.1` line. Per ADR 0024 it contains all
+ten 3.0 implementation issues — #274, #275, #276, #277, #357, #358, #359, #263, #266 and #267 — and
+follows the 72-hour soak policy for the final candidate before stable 3.0.0. Publication, tagging,
+CI and the GitHub Release are lead-owned steps after this preparation commit; this block makes no CI
+claim. State schema stays **v5**: all 3.0 state additions are optional additive fields/ledger rows
+(`plan`, `scheduler`, `events`/`eventSeq`, `authorization`, roster `expectedCommonDir` and
+`modelAssignment`, mission `latestAssignment`/`landing`/`pr`/`landingOrigin`, root
+`forgeIntent`/`forgeSeq`) and legacy state loads as plan revision 0 / idle with no migration command.
+
+**Final 3.0.0-rc.1 contract surface.** Registered tools are **3** in the build surface and **2**
+mounted by default: the sole orchestration entry `tower_script` for all five roles, direct
+tower-only `tower_mode`, and optional direct tower-only `tower_reload` registered only while
+`tower-hmr` is on. All legacy `tower_*` tools (including `tower_wait`) are removed with no aliases.
+`tower_script` exposes **64** strict camelCase methods in **15** namespaces (role method counts:
+tower 64, worker 27, reviewer 25, survey 24, survey-sandbox 24), of which exactly four default async
+(`verify.run`, `test.run`, `mission.complete`, `mission.merge`) and four are synchronous human gates
+(`repo.init` when `autoGitInit` needs authorization, `mission.accept`, `mission.revisePlan`,
+`rule.set`). Config is **78 keys in 24 sections** (including the legacy top-level `section` and
+`allowAgentControl` aliases), visible components are **12**, process-local events are **28** (five
+stable mission domain events, two stable plan domain events and 21 deprecated tool-shaped aliases),
+durable automatic events are **16 typed names from 9 sources** (job, subagent, review, mission,
+agent, human, planReview, scheduler, forge), stable tool error codes are **60** and blocker/failure
+codes are **48** (32 gate, 14 merge, 3 rebase). The Host pin is DSH `0.3.0-rc.4` on Node.js `>=24.9`;
+the hard code floor is DSH `0.3.0-rc.2+` with `ctx.ptcRuntime` (missing/unsupported fails startup
+with `host-unsupported` and doctor's `ptc-runtime` row, no old-tool fallback).
+
+**M319–M321 (#274, #275, #277): strict cwd identity, human-authorized autoGitInit, no repoRoot.**
+A main session uses repository-scoped methods only when its canonical cwd is the main checkout root
+owning `<git-common-dir>/dsh-tower/state.json`; subdirectories, linked worktrees used as the main
+session, foreign repositories, broken `.git`, and mismatched state/workspace-lock bindings are
+`repo-invalid` with canonical paths, zero writes. Spawned children remain allowed in mission
+worktrees resolving to the recorded `expectedCommonDir`. `init.autoGitInit` is the policy switch;
+initialization of a non-Git cwd requires a plain human `initialize` answer through `userQuestions`
+before locks or `git init` (one empty initial commit, `dsh-tower <dsh-tower@localhost>` identity
+fallback when unset), records a mode-`0600` pending marker
+`<git-common-dir>/dsh-tower/init-authorization.json`, folds the authorization into optional
+`state.authorization`, and fails closed `approval-declined`/`approval-unavailable` with zero side
+effects; an unborn HEAD or broken `.git` is refused before prompting. `repoRoot` is refused on every
+tool and method as `invalid-argument` with a migration message, even when equal to cwd or
+`undefined`; it remains only as stored `state.repoRoot` and `tower/*` payload. Doctor adds read-only
+`workspace-identity`; feature tests include `tests/workspace-identity.test.mjs`,
+`tests/init-authorization.test.mjs`, `tests/repo-root-removal.test.mjs`.
+
+**M322 (#357): automatic events replace waits.** `tower_wait` and the `minWaitMs`/`wait`/`waitMs`
+wait surfaces are removed and refused; there is no sleep/poll/watch/subscribe primitive and state
+rejects `watches`/`watchSeq`. The finite durable catalog writes one `state.events` row plus exactly
+one inbox notice in the same state commit as its business transition, deduplicated by source key,
+and makes at most one best-effort wake after unlock (`followup` idle, `steer` busy; absent/cold
+notice-only, no retry loop, failed wake never rolls back state). `inbox.list` is pure, `inbox.ack`
+acknowledges explicitly, unread direct mail still blocks completion, and `human.answer` covers real
+approved/declined artifact acceptance, takeover and `autoGitInit` paths. Internal `event.list`
+exists as a bounded service/descriptor but is intentionally not exposed among the 64 `tower_script`
+methods in this candidate; the generated events reference now states that explicitly. Evidence:
+`tests/automatic-events.test.mjs` and related job/inbox suites.
+
+**M323 (#358, #278): `tower_script` facade and hard Host floor.** The isolated `node:vm` PTC
+provider runs top-level-await scripts against role-generated async `tower.*` bindings with budgets
+of 64 `tower.*` calls per script, default 60 s / maximum 120 s, 12,000 characters / 500 lines output
+and code limits, string/Wasm code generation disabled, no dynamic import loader, and no Node APIs,
+`process`, `require`, `fetch` or filesystem. One ACL matrix drives enforcement, generated role
+bindings and `docs/reference/tower-script.generated.md`; invalid old aliases/`op`/`ids`/snake_case
+and `repoRoot` fail whole-script before dispatch, business refusals return `{ok:false,...}`, reads
+return structured objects, and accepted async jobs settle outside the returned script. `spawn.rule`
+(`enabled`/`text`/`requireApproval`) and `spawn.agentCanEditRule` (default false) gate text-only
+human-approved `rule.set`; rule text is injected literally into bounded runtime context. Evidence:
+`tests/facade-contract.test.mjs`, `tests/facade.test.mjs`,
+`tests/r417-facade-jobs.test.mjs`, `tests/r417-facade-regressions.test.mjs`,
+`tests/forge-facade.test.mjs`, `tests/tool-repo.test.mjs` and the generated reference check.
+
+**M324 (#359, ADR 0027): model pool, defaults, per-spawn override and bounded direct fallback.**
+Profile `spawn.models` defines named routes; `spawn.defaults.{worker,reviewer,survey}` select an
+alias or reserved `inherit`; `spawn.followMain` (default false) only governs advertising `inherit`.
+The removed `spawn.workerModel`/`reviewerModel`/`surveyModel` keys fail load/save/spawn with
+`config-unknown-key` and a migration note; a repository config may select only `spawn.defaults`,
+while `spawn.models`/`followMain`/`rule`/`agentCanEditRule` are profile-owned (`config-invalid` in a
+repository file). Only `tower.agent.spawn` and `tower.agent.takeover` accept `spawnModel`; fallback
+is direct, deduplicated, at most four candidates including the primary and never recursive, advances
+only on spawn-time model/route/pre-start failures, never switches a started child, and typed
+non-route Host failures preserve their own code. Live Host `subagentModelSelection.allowedRoutes()`
+is enforced at load/save/doctor/spawn; invalid enabled selection fails closed
+`model-selection-invalid`. Every spawn records sanitized attempts and effective route in roster
+`modelAssignment`, mission `latestAssignment` and activity; stable codes are `model-alias-unknown`,
+`model-route-not-allowed`, `model-route-unavailable`, `model-fallback-exhausted` and
+`model-selection-invalid`; doctor adds read-only `model-routing`. Evidence:
+`tests/model-routing.test.mjs`, `tests/model-routing-doctor.test.mjs`,
+`tests/model-routing-facade.test.mjs`, `tests/facade.test.mjs`.
+
+**M325 (#276): merged Web UI and `ui.enabled`.** The separate `dsh-tower-ui` package identity,
+version, `ui-bundle` bundle row and package-level locale are retired; the root `client.js` is the
+only Client entry and carries the merged `dsh.client` externals/injections with ten internal
+package-local `client.*.js` chunks under root module id `dsh-tower`. Profile-only strict boolean
+`ui.enabled` (default true, new `ui` section) registers no rendered Tower UI surfaces or UI
+dictionary entries when false while settings form, validation and all Host paths keep working;
+non-booleans and repository `ui` fail `config-invalid`. Doctor's read-only `legacy-ui-bundle` warns
+for a still-registered old package/row for one minor window (3.0.x, remove before 3.1.0), with
+duplicate root registration suppressed meanwhile; Tower never edits the profile. Evidence:
+`tests/ui-bundle.test.mjs`, `tests/dsh-go-native.test.mjs` and generated component reference.
+
+**M326 (#263, #267, ADR 0018/0021): autonomous scheduler and plan auto-review.** `scheduler.enabled`
+defaults true; tick advancement is event-driven with a bounded Host-internal fallback timer, scoped
+by `spawn.maxLiveWorkers`, deterministic topology, priority, starvation protection and 64 queue cap,
+never bypassing review/acceptance/blockers/tests/base gates and never auto-tearing down.
+`scheduler.autoMerge` defaults false (opt-in reuses the same gated merge); crash/liveness
+reconciliation, durable reviewer holds, digest/revision CAS, atomic hot edits and claim-time
+revalidation prevent silent respawn and stale side effects; the process-local action gate is
+explicitly only pre-claim atomic. Seven tower-facing methods were added to `tower_script`
+(`mission.planDag`, `mission.schedulerStatus`, `mission.hotEdit`, `mission.pauseScheduler`,
+`mission.resumeScheduler`, `mission.requestPlanReview`, human-gated `mission.revisePlan`); the
+engine calls internal services directly. `plan.autoReview.enabled` defaults false; when enabled it
+requires the built-in read-only `tower-reviewer` preset and an explicit distinct `spawn.models`
+alias, verifies the actual child route, binds pass to revision and digest, fails closed to
+`needs-human` on errors/timeouts/malformed/non-independent/drifted results, and lets the Host
+runtime open one detached `tower-plan-review` question without auto-looping. Evidence:
+`tests/plan-scheduler.test.mjs`, `tests/plan-review.test.mjs`, `tests/plan-facade.test.mjs`,
+`tests/plan-r424-*.test.mjs`, `tests/property/plan-scheduler.prop.mjs`.
+
+**M327 (#266, ADR 0020): Tower-owned forge and first-class PR landing.** Defaults stay branch-only
+(`forge.provider:"none"`, `landing.default:"branch"`, `landing.mergeMethod:"merge"`,
+`forge.remote:"origin"`); legacy missions without `landing` read as branch and state stays v5. Four
+additive config keys in `forge`/`landing` sections have no token/credential key (`forge.token`,
+`landing.tokens` rejected as `config-unknown-key`). The dependency-free GitHub adapter resolves
+`GITHUB_TOKEN` per call through optional Host `ctx.get('credentials').resolve`, then Host process
+environment, then the `gh` CLI's own auth; a throwing `resolve` fails closed `unauthenticated`.
+`mission.plan`/`mission.update` accept optional `landing:"branch"|"pr"` (tower-only edits only in
+planned/paused/blocked and before PR identity/intent); pure-forge planning refusals throw
+`forge-unavailable` with zero writes and no branch fallback; PR-mode build missions always require
+a clean Tower review bound to PR head even under `optional` review, artifacts keep head-bound human
+acceptance. `landing.status` (pure read, all roles), `landing.open`, `landing.sync` and
+`landing.land` (tower-only synchronous actions) are in the 64-method facade; PR-mode
+`mission.merge` stays in the existing durable merge job. Intents reconcile before provider calls,
+`landing.open` pushes only absent branches or safely fast-forwards an open PR tip with non-force
+push and missing/moved refs fail closed as retryable `stale-head`; merge intent is a revision CAS
+(`stale-base` on mismatch) and guards accepted and provider head SHAs; external merges reconcile
+`pr-external`, closed-unmerged PRs record `pr-closed` without fabricating merged; four explicit
+`forge` automatic events notify once. Doctor adds `forge` facts only when active. Evidence:
+`tests/forge-domain.test.mjs`, `tests/forge-github-adapter.test.mjs`, `tests/forge-landing-e2e.test.mjs`,
+`tests/forge-facade.test.mjs`, `tests/forge-public-tools.test.mjs`.
+
+**Release-preparation checks and measured evidence.** The newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals for this candidate; they are
+deliberately not restated here as run-local counts. They were produced by
+`node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` over every
+`tests/*.test.mjs` file (bounded sequential batches; deviations are recorded honestly in that row)
+and `node --test tests/property/*.prop.mjs` (same as `npm run test:property`) over every
+`tests/property/*.prop.mjs` file, both run on the release tree committed as
+`6bf6d04d4bbea12ed4414347d018b18a6f49e7f8`. Later docs-only amends beginning with
+`441dc9278f85dec775945d889425127f214896ae` and the final evidence-wording amend changed only
+Markdown documentation/test-evidence prose; they were verified with docs, surface, generated-events,
+support, structured-evidence and pack checks, and the full offline suite was not rerun on them. The
+timed worker mount smoke was run on the final release-preparation working tree before the later
+docs/evidence wording and test-only regex alignments and before commit; its measured result and the
+lead's independent real mount smoke on the docs-only amended commit
+`441dc9278f85dec775945d889425127f214896ae` are recorded precisely in the newest COMPATIBILITY row.
+Other release-preparation checks: `npm run release:prepublish` (release-check prepublish,
+support:check, `scripts/check-docs.mjs` inside `npm run docs:check` including placeholder and
+shell/doc guards, every generated-reference check
+and pack:check), `npm run surface:check`, `npm run architecture:check`, `npm run deny:check`,
+`npm run workflow:check`, `npm run docs:check:philosophy`, `npm run docs:check:components`,
+`npm run blockers:check`, `npm run shape:audit`, `npm run domain:check`, `npm run types:coverage`,
+`npm run types:strict:check`, `npm run types:check` (including `tsc --noEmit`), the dev-only
+`node scripts/release-evidence.mjs --check --facts <outside-tree file>` against structured facts,
+and the real mount smoke `node scripts/mount-smoke.mjs` on the pinned `@deepseek-ai/dsh@0.3.0-rc.4`
+host. The property config-resolution surface table was reconciled to all 25 top-level resolution
+surfaces (24 sections plus legacy `section`, with `allowAgentControl` folded into `mode`) without
+weakening any property, and release-prep test-only assertions were aligned with SemVer pre-release
+versions: the docs-truth newest-evidence-block finder now accepts the same optional pre-release
+suffix as production `EVIDENCE_BLOCK` (so this rc block is the live guarded block instead of the
+older stable heading), and the release-evidence/support-manifest tag assertions accept an optional
+pre-release suffix consistent with `scripts/release-check.mjs`. No product behavior changed. Known
+environment-only skip is the POSIX-only `TMPDIR` guard in
+`tests/live-harness.test.mjs` on Windows. The optional live GitHub smoke is also skipped cleanly
+whenever `TOWER_FORGE_LIVE` is not exactly `1` or `GITHUB_TOKEN` is missing; when those enable it,
+`TOWER_FORGE_LIVE_REPO=owner/repo` is required. The real mount smoke is a packed-bundle host boot (no
+model call or browser); a live-model reviewer round, a connected-UI `tower-plan-review` dialog
+smoke, and live GitHub branch-protection/checks/push-auth combinations were not exercised on the
+network and remain release-environment verification, not claimed here. No CI result is claimed.
 
 ### 2.16.0 release evidence (2026-12-20)
 
