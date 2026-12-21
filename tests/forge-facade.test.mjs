@@ -112,8 +112,8 @@ async function repoWithPrMission(t, fake) {
   return { root, repo, bare, tower, owner }
 }
 
-async function addReadyMission(tower, repo, bare, missionId) {
-  await tower.plan({ missions: [{ title: `Facade PR ${missionId}`, scope: ['src/**'], tasks: ['write file'], landing: 'pr' }] })
+async function addReadyMission(tower, repo, bare, missionId, { landing = 'pr' } = {}) {
+  await tower.plan({ missions: [{ title: `Facade PR ${missionId}`, scope: ['src/**'], tasks: ['write file'], landing }] })
   const provisioned = await tower.provision({ missionId })
   const wt = provisioned.worktree.path
   fs.mkdirSync(path.join(wt, 'src'), { recursive: true })
@@ -176,6 +176,45 @@ test('real tower_script: landing.status/open/land work through generated binding
   assert.match(landed.output, /merged: true/)
   assert.match(landed.output, /origin: 'pr-tower'/)
   assert.match(landed.output, new RegExp(fakeSha(`merged:${mission.tip}:squash`)))
+})
+
+test('real tower_script: worker mission.update cannot change landing in either direction; not-authorized before any preflight/write', async (t) => {
+  let bareRef = null
+  const fake = createFakeForge({ headShaFor: (_repo, ref) => { try { return git(bareRef, ['rev-parse', `refs/heads/${ref}`]) } catch { return null } } })
+  const harness = install(t, { forge: fake })
+  const { repo, bare, tower } = await repoWithPrMission(t, fake)
+  bareRef = bare
+  await addReadyMission(tower, repo, bare, 'M1', { landing: 'pr' })
+  await addReadyMission(tower, repo, bare, 'M2', { landing: 'branch' })
+  const stateBefore = fs.readFileSync(tower.paths.state, 'utf8')
+  const activityBefore = fs.readFileSync(tower.paths.activity, 'utf8')
+  const callsBefore = fake.calls.length
+  const workerExec = (id) => execFor({ id, session: { header: { cwd: repo, agentPreset: 'tower-worker' } } })
+  // Worker owns M1 (mode pr): switching it to branch would drop PR-mode forced review.
+  await assert.rejects(
+    () => script(harness.tools, `await tower.mission.update({ missionId: 'M1', landing: 'branch' }); return 'called'`, workerExec('agent-worker-M1')),
+    (error) => {
+      assert.equal(error.code, 'not-authorized')
+      assert.match(error.message, /only the tower can change a mission landing mode/)
+      assert.match(error.message, /M1|landing/)
+      return true
+    },
+  )
+  // Worker owns M2 (mode branch): switching it to pr would force review/forge/push later.
+  await assert.rejects(
+    () => script(harness.tools, `await tower.mission.update({ missionId: 'M2', landing: 'pr' }); return 'called'`, workerExec('agent-worker-M2')),
+    (error) => {
+      assert.equal(error.code, 'not-authorized')
+      assert.match(error.message, /only the tower can change a mission landing mode/)
+      assert.match(error.message, /landing|M2/)
+      return true
+    },
+  )
+  assert.equal(fake.calls.length, callsBefore, 'worker landing refusals happen before provider/capability preflight')
+  assert.equal(fs.readFileSync(tower.paths.state, 'utf8'), stateBefore, 'state bytes are unchanged (no revision bump, no landing flip, no event)')
+  assert.equal(fs.readFileSync(tower.paths.activity, 'utf8'), activityBefore, 'activity log is unchanged')
+  const state = JSON.parse(stateBefore)
+  assert.deepEqual(state.missions.map((mission) => [mission.id, mission.landing]), [['M1', 'pr'], ['M2', 'branch']])
 })
 
 test('real tower_script: mission.merge for a PR-mode mission defaults to the existing durable merge job, settles completed via the forge and wakes once', async (t) => {

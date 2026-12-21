@@ -153,9 +153,17 @@ Decisions above are unchanged; this note records how they were realized.
   omitted plan-time choice only for newly planned branch-owning missions; legacy
   omitted missions and omitted branch defaults keep the old mission byte shape.
   `mission.update` edits landing only while `planned`/`paused`/`blocked` and
-  before any PR/intent exists. Missing provider/remote/adapter/credential or an
-  unusable review gate refuses planning or editing with `forge-unavailable` and
-  writes nothing; there is no automatic fallback. PR mode forces Tower's review
+  before any PR/intent exists, and landing edits are tower-only: a worker (or
+  other non-tower actor) is refused `not-authorized` before any provider /
+  credential / review preflight or write, so it cannot flip `pr↔branch` to drop
+  PR-mode forced review or force later push. Missing provider/remote/adapter/
+  credential or an unusable review gate refuses planning or editing with
+  `forge-unavailable` and writes nothing; there is no automatic fallback. A
+  pure-forge `mission.plan` refusal throws `forge-unavailable` retaining the
+  aggregated problems, per-problem forge class/code, `nextAction` and
+  `details.class`; mixed non-forge plan problems stay aggregated
+  `invalid-argument` with the forge row and class still in `details.problems`.
+  PR mode forces Tower's review
   gate for build missions regardless of `review.mode`/`reviewPolicy:"none"`;
   artifacts keep their head-bound acceptance. The provider is never called from
   a read path: `landing.status` is pure persisted-state observation.
@@ -191,11 +199,15 @@ Decisions above are unchanged; this note records how they were realized.
   readiness and reconciles head/checks into `mission.pr` under a short lock
   without emitting `pr-opened`; `acceptedHeadOf` stays the previously reviewed or
   accepted tip, so a new unreviewed B records stale `{acceptedSha, landedSha}`
-  and emits `pr-stale` once until a clean review at B. Remote-ahead/diverged or
-  missing branches, and a non-force push rejected as non-fast-forward after a
-  race (re-read actual remote head), return `stale-head` naming both full SHAs
-  with state, activity and remote refs untouched. A pending merge intent refuses
-  refresh with `forge-intent-pending`.
+  and emits `pr-stale` once until a clean review at B. Remote-ahead/diverged
+  branches and a non-force push rejected as non-fast-forward after a race
+  (re-read actual remote head) return retryable `stale-head` naming both full
+  SHAs with state, activity and remote refs untouched. An open PR whose remote
+  head ref is missing refuses with retryable `stale-head` (`details.remoteSha:
+  null`, local tip named, `retryable:true`), never runs the ancestor probe or
+  pushes/recreates the branch, performs no post-push provider refresh, and
+  leaves state, activity and the absent remote ref untouched. A pending merge
+  intent refuses refresh with `forge-intent-pending`.
   Merge commits a `merge` intent with expected head SHA and method before calling
   `merge({method, headSha})`; transient/unknown `unreachable` outcomes retain the
   intent so refresh/retry reconciles provider state before any resubmission.

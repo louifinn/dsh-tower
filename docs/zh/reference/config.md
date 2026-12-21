@@ -142,9 +142,9 @@ Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revi
 
 M327 在两个 section 中新增四个键，默认全部保持原有 branch-only 行为；在 `scripts/component-surface.json` 中分类为 `optional-config`，不是组件行。**schema 中不存在 token、凭据或密钥键**：`forge.token`、`landing.tokens` 等未知键以 `config-unknown-key` 拒绝。
 
-- `forge.provider`：`none`（默认）或 `github`。`none` 保持仅 branch landing，forge-by-default 关闭；`github` 启用 Tower 内置适配器（解析到 token 时走 REST，否则走使用 CLI 自身认证的 `gh api`）。缺少 provider 时 PR 规划以 `forge-unavailable` 拒绝，绝不自动回退。
+- `forge.provider`：`none`（默认）或 `github`。`none` 保持仅 branch landing，forge-by-default 关闭；`github` 启用 Tower 内置适配器（解析到 token 时走 REST，否则走使用 CLI 自身认证的 `gh api`）。纯 forge 的 PR 规划拒绝（缺少 provider、remote、适配器/凭据能力或 review gate 不可用）抛出 `forge-unavailable`，并在 `details` 中保留聚合问题/next action 与 forge class；若计划同时含非 forge 问题则保持聚合 `invalid-argument`，但保留 forge 问题行。绝不自动回退。
 - `forge.remote`：git remote 名称（默认 `origin`，按安全 remote 名校验）。其 URL 必须是无凭据 GitHub `owner/repo`；本地路径、其他 host、query/hash 与携带 userinfo 的 URL 一律拒绝；原始 URL 绝不出现在错误或状态中。
-- `landing.default`：`branch`（默认）或 `pr`。应用于省略 `landing` 的新规划 mission；`pr` 写入 mission，省略的 `branch` 保持旧 mission 形状；之后修改配置绝不切换既有 mission。规划/修改为 `pr` 还要求 Tower review gate 可用（`review.mode` 非 `off`，构建 mission 无 `reviewPolicy:"none"` 豁免），否则预先拒绝。
+- `landing.default`：`branch`（默认）或 `pr`。应用于省略 `landing` 的新规划 mission；`pr` 写入 mission，省略的 `branch` 保持旧 mission 形状；之后修改配置绝不切换既有 mission。规划/修改为 `pr` 还要求 Tower review gate 可用（`review.mode` 非 `off`，构建 mission 无 `reviewPolicy:"none"` 豁免），否则预先拒绝。通过 `mission.update` 修改 `landing` 仅塔可用：worker 及其他非塔角色在任何前置探测或写入之前得到 `not-authorized`。
 - `landing.mergeMethod`：`merge`（默认）、`squash` 或 `rebase`，随接受的 head SHA 传给 provider merge。仓库设置不支持该方法时返回带可用列表的 `method-not-allowed`，不合并任何内容。
 
 凭据每次调用按固定内部引用 `GITHUB_TOKEN` 解析：先经 `ctx.get('credentials')` 取得的可选 Host Cordis `credentials` 服务调用 `resolve('GITHUB_TOKEN')`；若 `resolve` 抛出则立即以 `unauthenticated` 失败关闭，绝不回退。若服务缺失/不可读、没有 `resolve`，或未返回非空字符串，则读取 Host 进程的 `process.env.GITHUB_TOKEN`；仍为空时经 `gh auth status`/`gh api` 回退到 `gh` CLI 自己的凭据存储。没有用于 token 或环境变量名的配置键。仓库 `dsh-tower/config.json` 与 profile 一样可设置 `forge.*`/`landing.*`，任何层都拒绝密钥键。完整生命周期、状态字段、事件、blocker 与边界见 [forge.md](forge.md)。

@@ -857,6 +857,54 @@ test('landing.open fast-forwards an already-open PR to a new tip without recreat
   assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1)
 })
 
+test('landing.open refuses an already-open PR whose remote head ref is missing with retryable stale-head and leaves state, activity and remote untouched', async (t) => {
+  const ctx = await makeRepo(t)
+  const mission = await readyMission(t, ctx)
+  const opened = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(opened.ok, true, JSON.stringify(opened))
+  const tipA = mission.tip
+  assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${mission.branch}`]), tipA)
+  // Delete the remote branch ref while the PR identity remains recorded open.
+  git(ctx.repo, ['push', ctx.bare, `:refs/heads/${mission.branch}`])
+  assert.equal(git(ctx.repo, ['ls-remote', '--heads', ctx.bare, mission.branch]), '', 'the bare remote head ref is absent before landing.open')
+  const stateBefore = fs.readFileSync(ctx.tower.paths.state, 'utf8')
+  const activityBefore = readActivity(ctx.tower)
+  const revisionBefore = readState(ctx.tower).revision
+  const readinessBefore = ctx.fake.callsOf('readiness').length
+  let ancestorProbes = 0
+  const originalIsAncestor = ctx.tower.isAncestor.bind(ctx.tower)
+  ctx.tower.isAncestor = async (...args) => {
+    ancestorProbes += 1
+    return originalIsAncestor(...args)
+  }
+  const refused = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(refused.ok, false, JSON.stringify(refused))
+  assert.equal(refused.blockers.length, 1, JSON.stringify(refused.blockers))
+  const stale = refused.blockers[0]
+  assert.equal(stale.code, 'stale-head')
+  assert.equal(stale.class, 'stale-head')
+  assert.equal(stale.retryable, true, 'missing remote state is a retryable stale-head refusal')
+  assert.equal(stale.details.retryable, true)
+  assert.equal(stale.details.remoteSha, null, 'missing remote head stays null in details')
+  assert.equal(stale.details.landedSha, null)
+  assert.equal(stale.details.localTip, tipA, 'local mission tip is named without inventing a remote SHA')
+  assert.equal(stale.details.acceptedSha, tipA)
+  assert.ok(stale.detail.includes(tipA), 'blocker names the full local tip SHA')
+  assert.match(stale.detail, /remote branch is missing/i)
+  assert.ok(typeof stale.remedy === 'string' && stale.remedy.length > 0)
+  assert.equal(ancestorProbes, 0, 'the ancestor probe runs only when a non-null remote head exists')
+  assert.equal(ctx.fake.callsOf('readiness').length, readinessBefore + 1, 'only the initial observation classified the open PR; no post-push provider refresh happened')
+  assert.equal(git(ctx.repo, ['ls-remote', '--heads', ctx.bare, mission.branch]), '', 'the missing bare remote ref is still absent and was not recreated by a push')
+  assert.equal(git(ctx.bare, ['for-each-ref', '--format=%(refname)', 'refs/heads']), '', 'no branch ref exists on the bare remote')
+  assert.equal(git(mission.wt, ['rev-parse', mission.branch]), tipA, 'local mission branch is untouched')
+  assert.equal(fs.readFileSync(ctx.tower.paths.state, 'utf8'), stateBefore, 'state is untouched on refusal')
+  assert.equal(readState(ctx.tower).revision, revisionBefore)
+  assert.equal(readActivity(ctx.tower), activityBefore, 'activity is untouched on refusal')
+  assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1, 'no replacement PR was created')
+  assert.equal(ctx.fake.callsOf('updateChangeRequest').length, 0)
+  assert.equal(ctx.fake.callsOf('merge').length, 0)
+})
+
 test('landing.open refuses a diverged remote head with stale-head naming both SHAs and leaves state, activity and remote untouched', async (t) => {
   const ctx = await makeRepo(t)
   const mission = await readyMission(t, ctx)

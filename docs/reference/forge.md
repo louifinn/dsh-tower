@@ -44,6 +44,11 @@ A build or artifact mission may carry `landing: "branch" | "pr"`.
   omitted branch default stays absent on the stored mission (legacy byte shape);
   explicit or resolved `pr` is stored on the mission.
 - A survey reads a commit and cannot select a landing mode.
+- `landing` is a **tower-only edit** on `mission.update` (single form, bulk
+  `missions[]`, and `tower_script` `mission.update`): a worker gets
+  `not-authorized` before any provider/credential/review preflight or write, so
+  it cannot switch `pr → branch` to drop PR-mode forced review or `branch → pr`
+  to force later review/forge/push.
 - `mission.update({ missionId, landing })` edits the mode only while the mission
   is not in progress: `planned`, `paused` or `blocked`, and only before any PR
   identity or forge intent exists. `active`, `completed`, `merged` and `abandoned`
@@ -58,7 +63,15 @@ A build or artifact mission may carry `landing: "branch" | "pr"`.
 
 Up-front refusal uses error code `forge-unavailable` for missing provider, remote,
 adapter, credential (`unauthenticated` class) or review gate and writes no
-mission, intent or PR identity.
+mission, intent or PR identity. For `mission.plan`, a failure set containing
+only `kind:"forge"` problems throws `forge-unavailable` while retaining every
+aggregated problem, the per-problem forge `class`/`code` and `nextAction`; the
+error's `details.class` is that forge class (for example `unauthenticated` or
+`unreachable`, or `forge-unavailable` for a plain prerequisite miss). A plan
+that also has non-forge problems stays the aggregated `invalid-argument` error,
+with the forge problem row and its class still present in `details.problems`.
+`mission.update`/`mission.updateMany` switching to `pr` use `forge-unavailable`
+directly; a worker's landing edit is refused earlier as `not-authorized`.
 
 ## `tower_script` methods only
 
@@ -108,7 +121,8 @@ Opening a PR:
 - For an open PR, Tower keeps the same identity/number/URL and compares the local mission tip with the remote branch head (`ls-remote`). If the remote is already at the local tip, nothing is pushed: an unchanged observation is an idempotent no-op with no state write or new event; a changed provider observation is reconciled into state.
 - Tower confirms the local tip **descends from** the remote head (`git merge-base --is-ancestor`) before pushing. If local is ahead, it performs a normal **non-force** push of the mission branch, then reads the provider observation again and reconciles it into `mission.pr` under a short state lock (same PR number, no new `pr-opened`). Checks/head update and `acceptedHeadOf` semantics are preserved: a previously accepted review/acceptance at A stays the accepted head, so the new tip B is recorded as stale `{acceptedSha: A, landedSha: B}` and one `tower.mission.pr-stale` is emitted for that pair.
 - The refresh does **not** bypass the merge gate: before a clean review at B, `landing.land`/`mission.merge` refuses with `stale-head` (and the existing local `tip-moved` when applicable); after a clean review at B the accepted head becomes B, stale clears and the head-SHA-guarded merge sends `expectedHeadSha: B`.
-- If the remote is ahead or diverged (or its commit is not an ancestor/not present locally), or the remote branch is missing, `landing.open` makes no push and returns an actionable `stale-head` blocker naming both full SHAs (`details {localTip, remoteSha, acceptedSha: localTip, landedSha: remoteSha}`). The same refusal happens if a non-force push is rejected as non-fast-forward because the remote moved between the check and the push; Tower re-reads the remote head and names the actual racing SHA. In every refusal case state, activity and the remote ref are left untouched; reconcile the remote commits locally (for example rebase/merge and re-review), then retry `landing.open`.
+- If the remote is ahead or diverged (or its commit is not an ancestor/not present locally), `landing.open` makes no push and returns an actionable retryable `stale-head` blocker naming both full SHAs (`details {localTip, remoteSha, acceptedSha: localTip, landedSha: remoteSha, retryable: true}`). The same refusal happens if a non-force push is rejected as non-fast-forward because the remote moved between the check and the push; Tower re-reads the remote head and names the actual racing SHA. In every refusal case state, activity and the remote ref are left untouched; reconcile the remote commits locally (for example rebase/merge and re-review), then retry `landing.open`.
+- If the recorded PR is open but its **remote head ref is missing**, `landing.open` refuses with a retryable `stale-head` blocker (`details {localTip, remoteSha: null, acceptedSha: localTip, landedSha: null, retryable: true}`), names the local tip and missing remote branch, and does not run the ancestor probe, push/recreate the branch, refresh provider state after observation or touch state/activity/remote refs. Restore the missing remote branch outside this refresh (or otherwise reconcile it), then retry `landing.open`.
 - `landing.open` refuses with `forge-intent-pending` while a merge intent is pending for that mission, so a head refresh never races unreconciled merge state.
 
 Merging a PR:

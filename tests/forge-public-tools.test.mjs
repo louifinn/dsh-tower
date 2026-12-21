@@ -144,6 +144,93 @@ test('real tower_plan tool accepts landing per mission, applies the repo default
   assert.deepEqual(state.missions.map((mission) => [mission.id, mission.landing]), [['M1', 'pr'], ['M2', 'branch'], ['M3', 'pr']])
 })
 
+test('F327-3 real tower_plan: pure PR preflight refusals throw forge-unavailable retaining aggregated problems/nextAction and forge class', async (t) => {
+  const { tower, repo, tools, exec, fake } = await fixture(t)
+  const planTool = tools.get('tower_plan')
+  const configPath = path.join(repo, '.git', 'dsh-tower', 'config.json')
+  const baseConfig = { forge: { provider: 'github', remote: 'origin' }, landing: { default: 'pr', mergeMethod: 'squash' }, review: { mode: 'optional' }, scheduler: { enabled: false } }
+  const writeConfig = (config) => fs.writeFileSync(configPath, JSON.stringify(config))
+  const stateBefore = fs.readFileSync(tower.paths.state, 'utf8')
+  const refusal = async (missions) => {
+    try {
+      await planTool.execute({ missions }, exec)
+    } catch (error) {
+      return error
+    }
+    assert.fail('expected tower_plan to refuse')
+  }
+
+  // 1. provider none: pure prerequisite refusal uses documented forge-unavailable.
+  writeConfig({ ...baseConfig, forge: { provider: 'none', remote: 'origin' } })
+  const providerNone = await refusal([{ title: 'pr without provider', scope: ['src/a/**'], tasks: ['a'], landing: 'pr' }])
+  assert.equal(providerNone.code, 'forge-unavailable')
+  assert.match(providerNone.message, /missions\[0\] landing "pr" refused: PR landing requires forge\.provider/)
+  assert.match(providerNone.nextAction, /configure forge\.provider:"github"/)
+  assert.equal(providerNone.details.operation, 'plan')
+  assert.equal(providerNone.details.class, 'forge-unavailable')
+  assert.equal(providerNone.details.problems.length, 1)
+  assert.deepEqual(
+    { kind: providerNone.details.problems[0].kind, index: providerNone.details.problems[0].index, code: providerNone.details.problems[0].code, class: providerNone.details.problems[0].class, retryable: providerNone.details.problems[0].retryable },
+    { kind: 'forge', index: 0, code: 'forge-unavailable', class: 'forge-unavailable', retryable: false },
+  )
+
+  // Multiple pure-forge refusals stay aggregated under the same documented code.
+  const providerNoneMany = await refusal([
+    { title: 'pr without provider 1', scope: ['src/a/**'], tasks: ['a'], landing: 'pr' },
+    { title: 'pr without provider 2', scope: ['src/b/**'], tasks: ['b'], landing: 'pr' },
+  ])
+  assert.equal(providerNoneMany.code, 'forge-unavailable')
+  assert.match(providerNoneMany.message, /missions\[0\] landing "pr" refused: .*; 1 more plan problem/)
+  assert.equal(providerNoneMany.nextAction, 'fix every reported problem together, then run tower_plan again')
+  assert.equal(providerNoneMany.details.class, 'forge-unavailable')
+  assert.deepEqual(providerNoneMany.details.problems.map((problem) => [problem.kind, problem.index, problem.class]), [['forge', 0, 'forge-unavailable'], ['forge', 1, 'forge-unavailable']])
+
+  // 2. capabilities error: non-credential failure keeps its forge class + retryable flag.
+  writeConfig(baseConfig)
+  fake.hooks.capabilitiesError = new ForgeError('unreachable', 'capability probe failed: network timeout', { retryable: true })
+  const capabilitiesError = await refusal([{ title: 'pr capabilities unreachable', scope: ['src/a/**'], tasks: ['a'], landing: 'pr' }])
+  assert.equal(capabilitiesError.code, 'forge-unavailable', 'top-level code is the documented planning refusal code')
+  assert.match(capabilitiesError.message, /capability probe failed: network timeout/)
+  assert.match(capabilitiesError.nextAction, /connectivity|retry/i)
+  assert.equal(capabilitiesError.details.operation, 'plan')
+  assert.equal(capabilitiesError.details.class, 'unreachable')
+  assert.equal(capabilitiesError.details.problems[0].class, 'unreachable')
+  assert.equal(capabilitiesError.details.problems[0].code, 'unreachable')
+  assert.equal(capabilitiesError.details.problems[0].retryable, true)
+  assert.match(capabilitiesError.details.problems[0].nextAction, /connectivity|retry/i)
+
+  // 3. credential-class refusal: top-level forge-unavailable, details.class unauthenticated.
+  fake.hooks.capabilitiesError = new ForgeError('unauthenticated', 'no GitHub credential resolved through GITHUB_TOKEN and gh CLI is not authenticated')
+  const credentialRefusal = await refusal([{ title: 'pr without credential', scope: ['src/a/**'], tasks: ['a'], landing: 'pr' }])
+  assert.equal(credentialRefusal.code, 'forge-unavailable')
+  assert.match(credentialRefusal.message, /missions\[0\] landing "pr" refused: .*credential/i)
+  assert.match(credentialRefusal.nextAction, /credential|GITHUB_TOKEN|gh auth login/i)
+  assert.equal(credentialRefusal.details.operation, 'plan')
+  assert.equal(credentialRefusal.details.class, 'unauthenticated')
+  assert.equal(credentialRefusal.details.problems[0].class, 'unauthenticated')
+  assert.equal(credentialRefusal.details.problems[0].code, 'unauthenticated')
+  assert.equal(credentialRefusal.details.problems[0].retryable, false)
+  fake.hooks.capabilitiesError = null
+
+  // 4. Mixed non-forge plan problems keep the aggregate invalid-argument contract,
+  //    while still retaining the forge class on the forge problem row.
+  writeConfig({ ...baseConfig, forge: { provider: 'none', remote: 'origin' } })
+  const mixed = await refusal([
+    { title: 'pr problem plus duplicate key', key: 'dup', scope: ['src/a/**'], tasks: ['a'], landing: 'pr' },
+    { title: 'branch duplicate key', key: 'dup', scope: ['src/b/**'], tasks: ['b'], landing: 'branch' },
+  ])
+  assert.equal(mixed.code, 'invalid-argument')
+  assert.match(mixed.message, /more plan problem/)
+  assert.equal(mixed.nextAction, 'fix every reported problem together, then run tower_plan again')
+  assert.equal(mixed.details.operation, 'plan')
+  assert.ok(mixed.details.problems.some((problem) => problem.kind === 'forge' && problem.class === 'forge-unavailable'))
+  assert.ok(mixed.details.problems.some((problem) => problem.kind !== 'forge'), JSON.stringify(mixed.details.problems.map((problem) => problem.kind)))
+  assert.equal(mixed.details.class, undefined, 'mixed problem sets do not claim a pure forge class')
+
+  assert.equal(fs.readFileSync(tower.paths.state, 'utf8'), stateBefore, 'every refused public plan leaves state byte-identical (no missions, intent or revision change)')
+  assert.deepEqual(readState(tower).missions, [])
+})
+
 test('real tower_mission tool forwards single-form landing, bulk items carry it, and bulk preflight still refuses up front', async (t) => {
   const { tower, tools, exec, fake } = await fixture(t)
   const planTool = tools.get('tower_plan')

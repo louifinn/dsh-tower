@@ -57,7 +57,7 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.plan` | admin | tower | no | no | core | tower only | Create a plan of missions in one state transaction. |
 | `mission.list` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | List missions, newest page first. |
 | `mission.get` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read one mission detail with review projection. |
-| `mission.update` | write | tower, worker, survey, survey-sandbox | no | no | core | tower or the mission owning worker/survey | Update one mission: lifecycle, tasks, scope, notes, checkpoints. |
+| `mission.update` | write | tower, worker, survey, survey-sandbox | no | no | core | tower or the mission owning worker/survey; landing edits are tower-only | Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits are tower-only. |
 | `mission.updateMany` | admin | tower | no | no | core | tower only | Atomically update several missions in one call. |
 | `mission.accept` | admin | tower | no | yes | core | tower only; synchronous human acceptance gate | Record human acceptance of an artifact mission at its committed tip. |
 | `mission.complete` | action | tower, worker, survey, survey-sandbox | yes | no | core | owning worker/survey (tower break-glass subject to state checks) | Report mission completion; default async through the durable job layer. |
@@ -247,7 +247,7 @@ Read one mission detail with review projection. Access: `read`; roles: tower, wo
 
 ### `mission.update`
 
-Update one mission: lifecycle, tasks, scope, notes, checkpoints. Access: `write`; roles: tower, worker, survey, survey-sandbox; ownership: tower or the mission owning worker/survey.
+Update one mission: lifecycle, tasks, scope, notes, checkpoints; landing edits are tower-only. Access: `write`; roles: tower, worker, survey, survey-sandbox; ownership: tower or the mission owning worker/survey; landing edits are tower-only.
 
 | Input | Required | Type | Description |
 |---|---|---|---|
@@ -268,7 +268,7 @@ Update one mission: lifecycle, tasks, scope, notes, checkpoints. Access: `write`
 | `widen` | no | object | Tower: how a scope widen treats conflicting neighbours. |
 | `pauseCause` | no | string (enum: user, failure, resource, dependency) | With status paused: why the mission was paused: user, failure, resource or dependency. |
 | `authorization` | no | string | Audit reference recorded when resuming a user-paused mission. |
-| `landing` | no | string (enum: branch, pr) | Landing mode: branch or pr. PR requires forge provider/remote/credential and Tower review gate; editable only while the mission is not in progress and before any PR/forge intent exists. |
+| `landing` | no | string (enum: branch, pr) | Landing mode: branch or pr. Tower-only edit; workers get not-authorized. PR requires forge provider/remote/credential and Tower review gate; editable only while the mission is not in progress and before any PR/forge intent exists. |
 | `checkpoint` | no | object | Tower: record a bounded checkpoint at the mission branch tip. |
 | `full` | no | boolean | Return full mission objects instead of the compact summary. |
 

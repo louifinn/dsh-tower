@@ -11,7 +11,7 @@ import { normalizeScope, scopesOverlap } from '../scope.js'
 import { shapeFor } from '../shapes/index.js'
 import { acceptanceRecord } from '../shapes/artifact.js'
 import { landingEditRefusal } from '../forge/state.js'
-import { isReviewerRole, isWorkerRole } from '../vocabulary.js'
+import { isReviewerRole, isTowerRole, isWorkerRole } from '../vocabulary.js'
 import { isAdditiveScope, normalizeAdditiveScope, pendingWidenRequestId } from './widen.js'
 import { TASK_STATUSES, applyTaskEdits, inProgressTask, missionExecution, normalizeTaskAdd } from './tasks.js'
 
@@ -56,8 +56,25 @@ export function normalizePauseCause(value) {
 }
 
 /**
+ * F327-2 (#266): landing mode is a gate-selection decision (PR mode forces the
+ * Tower review gate; branch mode opts out of forge/push), so only the tower may
+ * edit it. Shared by the domain actor guard and the app-level early refusal so
+ * workers cannot reach provider/credential/review preflight or any write.
+ * @param {{ role?: string } | undefined} actor
+ * @param {any} input
+ * @returns {void}
+ */
+export function assertMissionLandingActor(actor, input) {
+  const role = actor?.role
+  if (input?.landing !== undefined && role !== undefined && !isTowerRole(role)) {
+    fail('only the tower can change a mission landing mode; workers, reviewers and survey roles cannot switch branch/PR landing', 'not-authorized')
+  }
+}
+
+/**
  * Reject actor/input combinations a worker may not perform. The tower owns
- * status, scope, blockers, and pause metadata; a worker only reports work.
+ * status, scope, blockers, pause metadata and landing mode; a worker only
+ * reports work.
  * @param {Mission} mission
  * @param {{ name?: string, role?: string }} actor
  * @param {any} input
@@ -65,6 +82,9 @@ export function normalizePauseCause(value) {
  */
 export function assertMissionActor(mission, actor, input) {
   const workerRequest = isWorkerRole(actor.role)
+  // F327-2 (#266): landing mode controls whether PR mode forces the Tower
+  // review gate and whether a push/PR may happen later; only the tower edits it.
+  assertMissionLandingActor(actor, input)
   if (isReviewerRole(actor.role)) {
     fail('only the tower or a worker may update a mission; reviewers submit tower_review', 'not-authorized')
   }

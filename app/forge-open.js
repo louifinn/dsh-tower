@@ -111,9 +111,10 @@ function refreshStaleBlocker({ prNumber, branch, localTip, remoteSha }) {
   return {
     code: 'stale-head',
     class: 'stale-head',
-    detail: `PR #${prNumber} head refresh refused: local mission tip is ${localTip} but ${remoteText}; local tip does not fast-forward remote branch ${branch} (remote ahead, diverged or missing) — Tower never force-pushes; reconcile the remote commits (for example rebase or merge them into the mission branch and re-review), then retry landing.open; remedy: ${remedy}`,
+    detail: `PR #${prNumber} head refresh refused: local mission tip is ${localTip} but ${remoteText}; local tip does not fast-forward remote branch ${branch} (remote ahead, diverged or missing) — Tower never force-pushes; ${remoteSha === null ? `restore the missing remote branch (or push it through an explicit recovery outside this refresh)` : 'reconcile the remote commits (for example rebase or merge them into the mission branch and re-review)'}, then retry landing.open; remedy: ${remedy}`,
     remedy,
-    details: { class: 'stale-head', prNumber, branch, localTip, remoteSha: remoteSha ?? null, acceptedSha: localTip, landedSha: remoteSha ?? null },
+    retryable: true,
+    details: { class: 'stale-head', prNumber, branch, localTip, remoteSha: remoteSha ?? null, acceptedSha: localTip, landedSha: remoteSha ?? null, retryable: true },
   }
 }
 
@@ -232,17 +233,21 @@ async function refreshExistingOpenPr(tower, { missionId, mission, preflight, rem
     return forgeFailureResult(missionId, toForgeError(error))
   }
   const remoteSha = remoteHead.sha
+  // F327-1: an absent remote ref is missing provider state, never permission
+  // to recreate/force the branch. Refuse before probing ancestry or pushing;
+  // state, activity and the absent ref stay untouched.
+  if (remoteSha === null) {
+    return { ok: false, missionId, blockers: [refreshStaleBlocker({ prNumber: pr.number, branch: headRef, localTip, remoteSha: null })] }
+  }
   if (remoteSha === localTip) {
     return commitRefreshedOpenPr(tower, { missionId, observed, previousHeadSha: pr.headSha, pushed: false })
   }
-  let canFastForward = remoteSha === null
-  if (remoteSha !== null) {
-    try {
-      canFastForward = await tower.isAncestor(tower.root, remoteSha, localTip)
-    } catch {
-      // A remote commit absent from the local object store cannot be proven an ancestor: treat as not fast-forwardable.
-      canFastForward = false
-    }
+  let canFastForward = false
+  try {
+    canFastForward = await tower.isAncestor(tower.root, remoteSha, localTip)
+  } catch {
+    // A remote commit absent from the local object store cannot be proven an ancestor: treat as not fast-forwardable.
+    canFastForward = false
   }
   if (!canFastForward) {
     return { ok: false, missionId, blockers: [refreshStaleBlocker({ prNumber: pr.number, branch: headRef, localTip, remoteSha })] }
