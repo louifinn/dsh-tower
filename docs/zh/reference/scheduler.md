@@ -349,8 +349,11 @@ rejected 审查发出警告（关闭时不出现，默认 doctor 输出不变）
   `outputSchema`，校验已安装 Host 的 preset registry/组合清单与真实 child 路由，并要求 `ctx.get('agents')`
   中存在存活属主。自动测试以假对象/注入 runner 覆盖 runner 契约、策略拒绝、路由记录、定时器、存活观测与
   后台对话框；真实模型审查者冒烟与真实连接 UI 的对话框冒烟仍属于发布环境验证，不声称已运行。
-- Forge/PR landing（#266）未实现；`mission.land`/`mission.forgeStatus` 仍是保留/未知。不自动 teardown
-  （merge 后显式 `repo.teardown`）；`scheduler.autoMerge` 默认 false 且仅显式启用。
+- Forge/PR landing（#266，ADR 0020）由 M327 实现：`landing.status` 是纯读取，`landing.open`/`landing.sync`/
+  `landing.land` 是仅塔可用的同步 `tower_script` 方法；旧 `mission.land`/`mission.forgeStatus` 仍为保留/未知。
+  PR 模式 `mission.merge` 与调度器内部 merge 调用经过同一带门禁的 forge 用例和 stale-gate CAS 拒绝，
+  绝不通过 `tower_script` 回环，也绝不绕过 Tower 门禁。不自动 teardown（merge 后显式 `repo.teardown`）；
+  `scheduler.autoMerge` 默认 false 且仅显式启用。
 - 审查者激活要求 profile 中内置 `tower-reviewer` 行（含 `dsh-tower/reviewer` 策略与只读文件工具）与显式
   `plan.autoReview.reviewerModel` 别名，且其 provider/model 不同于存活规划者路由。仅仓库配置不能提供 profile
   的模型池；迁移必须在 profile 层添加别名与选择。

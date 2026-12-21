@@ -51,9 +51,11 @@ event/notice 上。其他方法均为同步快路径。`mission.accept`、`rule.
 处理器之前以 `not-authorized` 失败，未知名称以 `unknown-method` 失败。所有角色可用的操作读取、
 仅塔可用的状态读取、worker/reviewer/survey 的各自方法以及 `verify.record`（tower、所属 worker、
 指派的 reviewer，并校验 mission 所有权/指派）以生成参考为准。`agent.send preempt:true` 仅塔可用。
-`tower` 可调用所有可用方法，但仍受逐调用所有权/状态检查约束。关闭 `tower-batch`、`tower-leases`、
+`tower` 可调用所有可用方法，但仍受逐调用所有权/状态检查约束。`mission.update` 内的 **landing 编辑仅塔可用**：worker（或其他非塔角色）尝试修改 landing 时在任何前置探测或写入之前即以 `not-authorized` 拒绝；survey/survey-sandbox 同样不能编辑 landing。关闭 `tower-batch`、`tower-leases`、
 `tower-import`、`tower-tests` 会从所有角色绑定移除对应方法；关闭 `tower-hmr` 移除直接
 `tower_reload`。
+
+**Forge / PR landing（#266，ADR 0020）。** `landing.status({ missionId })` 是纯持久状态读取（PR 身份、head、checks、stale 记录、landing origin、merged commit、待决 intent），所有角色可读。`landing.open({ missionId, title?, body? })`、`landing.sync({ missionId })`、`landing.land({ missionId })` 是仅塔可用的同步动作，不接受 `async`，不属默认异步；它们是唯一模型可见的 forge 面，没有专用 forge/landing 工具。`landing.open` 对 PR 身份幂等（绝不重建 PR 或重发 `pr-opened`），并会安全刷新已打开的 PR：仅当本地 tip 是远端 head 的后代时非强制 fast-forward push，随后把 provider 观察对账入状态；已合并/已关闭的 PR 绝不 push；远端领先/分叉或非 fast-forward 被拒时返回可重试的 `stale-head`，同时命名两个 SHA，状态与远端保持不变；open PR 的远端 head ref 缺失时返回可重试 `stale-head`，`details.remoteSha: null`、保留本地 tip，不运行祖先探测、不 push、不做 push 后刷新，状态/活动/远端均不变。`mission.plan` 的 mission 项、`tower_plan`/`tower_mission` 公开 TypeBox schema（单条与批量 `missions[]`）接受可选 `landing:"branch"|"pr"`；`mission.update`/`mission.updateMany` 仅在 mission 为 `planned`、`paused`、`blocked` 且尚无 PR/intent 时接受，并在单条、批量与 `tower_script` 路径都执行同样的前置 provider/凭据/review 拒绝。landing 编辑仅塔可用：worker/survey/reviewer 在任何前置探测或写入之前得到 `not-authorized`。纯 forge 的 PR 规划拒绝抛出文档化的 `forge-unavailable`（保留聚合 `details.problems`、每条问题的 forge class/code 与 `nextAction`，以及 `details.class`）；若计划同时含非 forge 问题则保持聚合 `invalid-argument`，但 forge 问题行及其 class 仍保留。规划省略 `landing` 时应用仓库 `landing.default`。PR 模式 `mission.merge` 运行在既有持久 merge job 中（默认异步），共享 Tower review/acceptance 门禁、配置的 `landing.mergeMethod` 与 head-SHA 守卫；外部/人工合并对账为 `merged` 并记录 `landingOrigin:"pr-external"`，绝不双重合并。blocker、事件、状态字段与边界见 [forge.md](forge.md)。
 
 ## 旧工具到新方法的映射
 
@@ -78,9 +80,15 @@ event/notice 上。其他方法均为同步快路径。`mission.accept`、`rule.
 所有参数改为严格 camelCase；`task_done`、`dry_run`、`include_read`、`auto_git_init`、
 `suggested_fix` 等旧写法被拒绝。`inherit` 是保留的模型路由选择：只作为 `spawn.defaults.{worker,reviewer,survey}` 的值或 `agent.spawn`/`agent.takeover` 的可选 `spawnModel` 被接受，绝不是真实池别名、方法、工具或参数别名。
 
-## 共享调度边界（预留）
+## 共享调度、plan-review 与 forge 边界（M326/M327 已实现）
 
-`tower_script` 是未来 DAG 计划/调度、forge、plan-review 方法唯一的模型入口；本版本**不实现**这些
-方法，它们不在 ACL 矩阵与绑定中（例如 `tower.mission.planDag` 返回 `unknown-method`）。预留槽位
-与内部 domain/job/event 服务边界在 `domain/facade/boundary.js` 导出；调度引擎（M326 / #263）直接
-调用内部服务，绝不通过 `tower_script` 回环，并共享 state revision/CAS、门禁、ACL 与自动事件。
+`tower_script` 是 DAG 计划/调度与 plan-review 方法（M326）以及 Tower 自有 forge PR landing（M327）
+唯一的模型入口。三个扩展槽位均已在上述 ACL 矩阵中实现：`mission.planDag`/`hotEdit`/`schedulerStatus`/
+`pauseScheduler`/`resumeScheduler`/`requestPlanReview`/`revisePlan` 与 `landing.status`/`open`/`sync`/`land`。
+没有专用调度、plan-review 或 forge 工具；已退役/等待名称仍缺席，因此 `tower.mission.land` 与
+`tower.mission.forgeStatus` 依旧返回 `unknown-method`，`landing.status` 是纯 PR 读取，三个 landing 动作仅塔
+可用且同步（不属默认异步）。
+
+内部 domain/job/event 服务接口与扩展槽位声明从 `domain/facade/boundary.js` 导出。调度引擎
+（M326 / #263）与 forge 合并路径（M327 / #266）直接调用内部服务，绝不通过 `tower_script` 回环，并共享
+state revision/CAS、门禁、ACL 与自动事件。forge 细节见 [forge.md](forge.md)。

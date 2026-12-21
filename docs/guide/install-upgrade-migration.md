@@ -5,7 +5,7 @@
 - DSH **`0.3.0-rc.2`+ with `ctx.ptcRuntime`** (hard 3.0.0 Host floor; the installed verified build is `0.3.0-rc.4`); see
   [COMPATIBILITY.md](../../COMPATIBILITY.md) for the builds actually verified per release. A missing/unsupported service fails startup with `host-unsupported` and doctor's `ptc-runtime` row, with no legacy fallback.
 - Node.js 24.9+
-- Git (local worktrees; no network access is required)
+- Git (local worktrees; branch landing needs no network access; the optional PR landing feature you configure pushes to your git remote and calls GitHub through REST or the `gh` CLI)
 
 ## Install
 
@@ -162,7 +162,7 @@ the profile-only `ui.enabled` key: 69 → 70 keys, 19 → 20 sections).
   Invalid non-boolean values also fail with `config-invalid`; there is no coercion or alias.
 
 **Configuration/reference updates.** Tool count is now 3 build tools / 2 default (`tower_script`,
-`tower_mode`; optional direct `tower_reload`), all 60 methods live inside `tower_script` and are listed in
+`tower_mode`; optional direct `tower_reload`), all 64 methods live inside `tower_script` and are listed in
 `docs/reference/tower-script.generated.md`. Config keys are 74 (70 before #263/#267 added the
 `scheduler` section with `enabled`, `autoMerge`, `fallbackIntervalMs` and the `plan.autoReview`
 settings key; earlier the three routing keys replaced the three removed route keys, with the two rule
@@ -1832,6 +1832,16 @@ authority. There is no schema-version bump, no migration command and no new mode
   state migration is needed.
 - **1.0 → 1.1**: package name changed from `@local/dsh-tower` to `dsh-tower`. Remove the old bundle
   (`remove_bundle` with `@local/dsh-tower`) and install `dsh-tower`.
+
+## 3.0 upgrade note: Tower-owned forge and PR landing (#266, ADR 0020)
+
+- **Default unchanged.** Existing repositories and missions keep branch landing. `forge.provider` defaults to `none`, `landing.default` to `branch`, `landing.mergeMethod` to `merge`, `forge.remote` to `origin`. No provider configured means branch-only; forge-by-default is off. Legacy missions without `landing` read as `branch`; state schema stays v5 and old states load without migration.
+- **New optional config keys** (`config keys 74 → 78`, `sections 22 → 24`): `forge.provider`, `forge.remote`, `landing.default`, `landing.mergeMethod`. There is **no token key** and `forge.token`/`landing.tokens` are rejected as unknown keys. To enable PR landing, configure `forge.provider:"github"`, point `forge.remote` at a credential-free GitHub URL, and authenticate through the Host credential service's `GITHUB_TOKEN` reference or `gh auth login`; then plan with `landing:"pr"` or set repository `landing.default:"pr"`. Missing provider, remote, adapter, credential or review gate refuses PR planning with `forge-unavailable`; Tower never half-lands or falls back automatically.
+- **New `tower_script` methods** (`60 → 64`): `landing.status` (read, all roles), `landing.open`, `landing.sync`, `landing.land` (tower-only synchronous actions; not default-async). No new tool is registered; `tower_mode`, `tower_reload` and the three-tool build surface are unchanged. `mission.update` accepts optional `landing: "branch" | "pr"` only while a mission is `planned`, `paused` or `blocked` and before any PR/intent exists; landing edits are tower-only (workers/surveys get `not-authorized` before any preflight or write). Pure-forge PR planning refusal throws `forge-unavailable` with aggregated `details.problems`/next action and forge class; mixed non-forge plan errors stay aggregated `invalid-argument` with the forge row preserved. `mission.merge` stays one of the four default-async methods and now routes PR-mode missions through the forge inside the existing durable merge job.
+- **PR mode is stricter, not looser.** Build missions in PR mode require a clean Tower review with `merge` recommendation bound to the PR head even when `review.mode` is `optional`; artifacts keep their head-bound human acceptance. The provider merge is sent with the accepted `headSha`; squash/rebase land a provider commit that Tower records as `mergedCommit` with `landingOrigin:"pr-tower"`. External or human merges reconcile to `merged` with `landingOrigin:"pr-external"` and are never double-merged. Closed-unmerged PRs record `closed` + `pr-closed` without marking the mission merged.
+- **New state fields (additive optional):** `mission.landing`, `mission.pr`, `mission.landingOrigin`, root `forgeIntent`/`forgeSeq`. New explicit automatic events: `tower.mission.pr-opened`, `tower.mission.pr-merged`, `tower.mission.pr-stale`, `tower.mission.pr-closed` (one durable notice each, one best-effort wake through existing routing). New stable error `forge-unavailable` and merge blocker codes `forge-unavailable`, `unauthenticated`, `unreachable`, `stale-head`, `protected`, `method-not-allowed`, `pr-closed`, `forge-intent-pending` (counts: errors 59 → 60, blocker codes 40 → 48).
+- **Raw experimental forge plugin:** Tower now owns a gated path, but the foreign plugin remains `warn+allow` and is reported by doctor without being auto-disabled. Keep it unmounted during Tower PR runs (or land through one path at a time) so raw forge tools cannot become an unguarded second bypass.
+- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check unless `TOWER_FORGE_LIVE=1`, `GITHUB_TOKEN` and `TOWER_FORGE_LIVE_REPO` are set; default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. Package version remains **2.16.0** until release prep. See [forge.md](../reference/forge.md).
 
 ## Uninstall
 

@@ -173,14 +173,16 @@ function agentsContext(agents) {
 // Closed catalog and routing.
 // ---------------------------------------------------------------------------
 
-test('ADR 0025 + M326: the automatic event catalog is closed to eight sources and twelve typed names', () => {
-  assert.deepEqual(Object.keys(AUTOMATIC_EVENT_SOURCES).sort(), ['agent', 'human', 'job', 'mission', 'planReview', 'review', 'scheduler', 'subagent'])
+test('ADR 0025 + M326/M327: the automatic event catalog is closed to nine sources and sixteen typed names', () => {
+  assert.deepEqual(Object.keys(AUTOMATIC_EVENT_SOURCES).sort(), ['agent', 'forge', 'human', 'job', 'mission', 'planReview', 'review', 'scheduler', 'subagent'])
   assert.deepEqual(AUTOMATIC_EVENT_TYPES, [
     'job.settled', 'subagent.settled', 'review.verdict',
     'mission.completed', 'mission.merged', 'mission.blocked', 'mission.abandoned',
     'agent.inactive', 'agent.died', 'human.answer',
     'plan.review.verdict', 'scheduler.attention',
+    'tower.mission.pr-opened', 'tower.mission.pr-merged', 'tower.mission.pr-stale', 'tower.mission.pr-closed',
   ])
+  assert.deepEqual([...AUTOMATIC_EVENT_SOURCES.forge].sort(), ['tower.mission.pr-closed', 'tower.mission.pr-merged', 'tower.mission.pr-opened', 'tower.mission.pr-stale'])
   for (const type of AUTOMATIC_EVENT_TYPES) {
     assert.equal(isAutomaticEventType(type), true)
     assert.equal(assertAutomaticEventType(type), type)

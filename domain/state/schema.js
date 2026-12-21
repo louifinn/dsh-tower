@@ -20,6 +20,8 @@ import { isShapeKind, shapeFor } from '../shapes/index.js'
 import { isValidModelAssignment } from '../routing/provenance.js'
 // #263/#267 (M326): additive plan-revision and scheduler state slices on v5.
 import { planStateError } from '../plan/state.js'
+// #266 (M327, ADR 0020): additive PR identity and write-ahead forge intent on v5.
+import { forgeStateError } from '../forge/state.js'
 import {
   INIT_AUTHORIZATION_ANSWER,
   INIT_AUTHORIZATION_CHANNEL,
@@ -408,6 +410,10 @@ export const StateSchema = Type.Object(
     deliveries: Type.Optional(Type.Array(Type.Unknown())),
     mergeIntent: Type.Optional(Type.Union([Type.Object({}, optional), Type.Null()])),
     rebaseIntent: Type.Optional(Type.Union([Type.Object({}, optional), Type.Null()])),
+    // #266 (M327, ADR 0020): additive optional write-ahead PR intent and its
+    // sequence; deep validated by domain/forge/state.js (forgeStateError).
+    forgeIntent: Type.Optional(Type.Union([Type.Object({}, optional), Type.Null()])),
+    forgeSeq: Type.Optional(NonNegativeInteger),
     messageSeq: Type.Optional(NonNegativeInteger),
     reviewSeq: Type.Optional(NonNegativeInteger),
     findingSeq: Type.Optional(NonNegativeInteger),
@@ -578,6 +584,8 @@ function firstShapeMessage(state, where) {
   if (state.rebaseIntent !== undefined && state.rebaseIntent !== null && !isPlainObject(state.rebaseIntent)) {
     return `tower state rebaseIntent is not an object${where}`
   }
+  const forgeShapeIssue = forgeStateError(state, where)
+  if (forgeShapeIssue) return forgeShapeIssue
   if (state.roster !== undefined) {
     if (!Array.isArray(state.roster)) return `tower state roster is not an array${where}`
     for (const entry of state.roster) {
@@ -695,6 +703,8 @@ export function stateShapeError(state, where = '') {
   }
   const planIssue = planStateError(/** @type {Record<string, any>} */ (state), where)
   if (planIssue) return planIssue
+  const forgeIssue = forgeStateError(/** @type {Record<string, any>} */ (state), where)
+  if (forgeIssue) return forgeIssue
   if (Value.Check(StateSchema, state)) return null
   const record = /** @type {Record<string, any>} */ (state)
   return firstShapeMessage(record, where) ?? `tower state does not match the state schema${where}`

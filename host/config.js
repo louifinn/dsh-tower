@@ -16,6 +16,7 @@ import {
   Config,
   DEFAULT_DENY_TOOLS,
   assertKnownKeys,
+  assertForgeValues,
   assertPerfValues,
   assertSafeKeys,
   assertUiValues,
@@ -123,6 +124,7 @@ export async function readRepoConfig(commonDir) {
     // an explicit null as absent and let the schema default win.
     assertPerfValues(parsed, `repo config at ${file}`)
     assertUiValues(parsed, `repo config at ${file}`)
+    assertForgeValues(parsed, `repo config at ${file}`)
     // Validate value types without letting the schema's defaults win over the
     // profile layer: merge into an empty raw object and discard the result.
     Config(parsed)

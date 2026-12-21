@@ -109,7 +109,8 @@ are in [tower-script.generated.md](tower-script.generated.md). Do not duplicate 
 | Namespace | Methods |
 |---|---|
 | `repo` | `init`, `adopt`, `status`, `gate`, `doctor`, `teardown` |
-| `mission` | `plan`, `list`, `get`, `update`, `updateMany`, `accept`, `complete`, `diff`, `preflight`, `findings`, `requestWiden`, `resolveWiden`, `foldNotes`, `merge`, `rebase` |
+| `mission` | `plan`, `list`, `get`, `update`, `updateMany`, `accept`, `complete`, `diff`, `preflight`, `findings`, `requestWiden`, `resolveWiden`, `foldNotes`, `merge`, `rebase`, `planDag`, `schedulerStatus`, `hotEdit`, `pauseScheduler`, `resumeScheduler`, `requestPlanReview`, `revisePlan` |
+| `landing` | `status` (read, all roles); `open`, `sync`, `land` (tower-only synchronous PR landing actions, #266 / ADR 0020; no dedicated forge tool) |
 | `agent` | `spawn`, `takeover`, `roster`, `get`, `transcript`, `send`, `interrupt` |
 | `inbox` | `list`, `ack` |
 | `review` | `submit` |
@@ -136,14 +137,17 @@ and `in` omit forbidden methods, while calling one raises stable `not-authorized
 Unknown names raise `unknown-method`. Operational reads are open to all five roles as listed in the
 generated reference; `job.list`/`job.get` are tower or the job owner. `tower` may call every
 available method subject to ownership/state checks. Workers get own-mission
-`mission.update/requestWiden/complete`, `verify.run`, finding writes, `agent.send` and `inbox.ack`.
+`mission.update/requestWiden/complete`, `verify.run`, finding writes, `agent.send` and `inbox.ack`;
+**landing edits inside `mission.update` are tower-only**, and a worker (or any non-tower role) attempting one is refused `not-authorized` before any preflight or write.
 Reviewers get `verify.run`, `review.submit`, finding writes, `agent.send` and `inbox.ack`. Survey and
 survey-sandbox have identical initial permissions: own-mission
-`mission.update/requestWiden/complete`, finding writes and `inbox.ack`. Admin/global methods
+`mission.update/requestWiden/complete`, finding writes and `inbox.ack`; landing edits are likewise tower-only for them. Admin/global methods
 (`repo.init/adopt/teardown`, `mission.plan/updateMany/accept/foldNotes/resolveWiden/merge/rebase`,
 `agent.spawn/takeover/interrupt`, `test.run`, `lock.*`, batch/lease writes, `import.snapshot/map`,
 `rule.set`) are tower-only; `lock.status`, `batch.status`, `lease.status` and `import.status` are
 also tower-only reads. `preempt` is tower-only.
+
+**Forge / PR landing (#266, ADR 0020).** `landing.status({ missionId })` is a pure persisted-state read (PR identity, head, checks, stale record, landing origin, merged commit, pending intent) open to every role. `landing.open({ missionId, title?, body? })`, `landing.sync({ missionId })` and `landing.land({ missionId })` are tower-only synchronous actions: they never accept `async` and are not default-async. They are the only model-facing forge surface; there is no dedicated forge/landing tool. `landing.open` is idempotent for the PR identity (never recreates the PR or re-emits `pr-opened`) and also safely refreshes an already-open PR: a non-force fast-forward push only when the local tip descends from the remote head, then provider observation reconciled into state; merged/closed PRs are never pushed; remote-ahead/diverged or rejected non-fast-forward pushes return retryable `stale-head` naming both SHAs with state/remote untouched, while an open PR whose remote head ref is missing returns retryable `stale-head` with `details.remoteSha: null`, the local tip, no ancestor probe/push/post-push refresh and unchanged state/activity/remote. `mission.plan` mission items, the `tower_plan`/`tower_mission` public TypeBox schemas (single form and bulk `missions[]`) accept optional `landing:"branch"|"pr"`; `mission.update`/`mission.updateMany` accept it only while the mission is `planned`, `paused` or `blocked` and before any PR/intent exists, with the same up-front provider/credential/review refusal in single, bulk and `tower_script` paths. Landing edits are tower-only: workers/surveys/reviewers get `not-authorized` before any preflight or write. Pure-forge PR planning refusal throws the documented `forge-unavailable` (with aggregated `details.problems`, per-problem forge class/code and `nextAction`, plus `details.class`); a plan mixing non-forge problems stays aggregated `invalid-argument` with the forge row still present. Planning without `landing` applies the repository `landing.default`. `mission.merge` for a PR-mode mission runs inside the existing durable merge job (default async) and shares the Tower review/acceptance gate, configured `landing.mergeMethod` and head-SHA guard; external/human merges reconcile to `merged` with `landingOrigin:"pr-external"` and are never double-merged. See [forge.md](forge.md) for blockers, events, state fields and boundaries.
 
 Component rows own method groups: disabling `tower-batch`, `tower-leases`, `tower-import` or
 `tower-tests` removes the corresponding methods from every role's bindings (calling one is
@@ -194,11 +198,17 @@ model-routing selection: accepted only in `spawn.defaults.{worker,reviewer,surve
 `spawnModel` on `agent.spawn`/`agent.takeover`, and never a real pool alias, method, tool or argument
 alias.
 
-## Shared scheduler boundary (staged)
+## Shared scheduler, plan-review and forge boundary (implemented M326/M327)
 
-`tower_script` is the sole model-facing entry for future DAG plan/scheduler, forge and plan-review
-methods. Those methods are **not implemented** in this release and are absent from the ACL matrix
-and bindings (calling e.g. `tower.mission.planDag` is `unknown-method`). Their reserved slots and the
-internal domain/job/event service interface are exported from `domain/facade/boundary.js`; the
-scheduler engine (M326 / #263) calls internal services directly and never loops through
-`tower_script`. Both paths share state revision/CAS, gates, ACL and automatic events.
+`tower_script` is the sole model-facing entry for DAG plan/scheduler and plan-review methods
+(M326) and Tower-owned forge PR landing (M327). All three extension slots are implemented in the
+ACL matrix above: `mission.planDag`/`hotEdit`/`schedulerStatus`/`pauseScheduler`/`resumeScheduler`/
+`requestPlanReview`/`revisePlan` and `landing.status`/`open`/`sync`/`land`. There is no dedicated
+scheduler, plan-review or forge tool; the retired/wait names remain absent, so `tower.mission.land`
+and `tower.mission.forgeStatus` still return `unknown-method`, and `landing.status` is the pure PR
+read while the three landing actions are tower-only and synchronous (not default-async).
+
+The internal domain/job/event service interface and the extension slot declarations are exported
+from `domain/facade/boundary.js`. The scheduler engine (M326 / #263) and the forge merge path
+(M327 / #266) call internal services directly and never loop through `tower_script`; both share
+state revision/CAS, gates, ACL and automatic events. For forge specifics see [forge.md](forge.md).

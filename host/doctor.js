@@ -37,6 +37,7 @@ import {
 import { observationTickCheck, observationTickStatus } from './tool-observers.js'
 import { toolMaskCheck } from './tool-masks.js'
 import { ralphStanceDoctorFact } from './ralph-stance.js'
+import { forgeDoctorFacts } from '../domain/forge/doctor.js'
 import { resolveBaseTip } from '../app/landing.js'
 import { inspectHostPtcRuntime } from './ptc-floor.js'
 import { modelRoutingCheck } from './doctor-model-routing.js'
@@ -358,6 +359,8 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
   // ADR 0021 (#267): plan auto-review row only when enabled; default-off doctor output is unchanged.
   const planReviewRow = planReviewCheck(state, tower.config)
   if (planReviewRow) checks.push(planReviewRow)
+  const forgeDoctor = forgeDoctorFacts(state, tower.config)
+  if (forgeDoctor.check) checks.push(forgeDoctor.check)
   // #M76: report the bounding policy and the live/rotated bytes so an unexpectedly
   // large log has a visible cause; a missing path is a fixture limit, not a failure.
   const activityLog =
@@ -748,6 +751,7 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
     surface: surfaceReport,
     activityLog,
     review: reviewPolicy,
+    forge: forgeDoctor.report,
     components,
     // #188/#189: each non-Tower capability, its stance and the cost of denying it.
     foreignCapabilities: foreign.report,

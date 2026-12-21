@@ -19,7 +19,7 @@
 // The properties below pin those promises:
 //
 //   * totality: every generated valid config resolves without throwing, and the
-//     resolved object always carries all 19 documented surfaces with `section`
+//     resolved object always carries all 25 documented surfaces with `section`
 //     and `mode.promptSection` as strings and `gates`/`tests` as objects;
 //   * fixed point: `resolve(resolve(raw))` deep-equals `resolve(raw)` for every
 //     generated valid config. One pass materializes every resolved field,
@@ -72,6 +72,14 @@ const SURFACES = [
   // #348 added the `perf` section; #349 found this property still pinned the
   // pre-#348 count and adds the missing documented surface here.
   'perf',
+  // #276 (3.0.0 UI merge, M325) added the `ui` section.
+  'ui',
+  // #263/#267 (M326, ADR 0018/0021) added the `plan` and `scheduler` sections.
+  'plan',
+  'scheduler',
+  // #266 (M327, ADR 0020) added the `forge` and `landing` sections: 25 total.
+  'forge',
+  'landing',
 ]
 
 /**
@@ -110,7 +118,7 @@ runProperty({
   arbitrary: configArb,
   predicate: (raw) => {
     const resolved = resolve(raw)
-    assert.deepEqual(Object.keys(resolved).sort(), [...SURFACES].sort(), 'resolution must expose exactly the 19 surfaces')
+    assert.deepEqual(Object.keys(resolved).sort(), [...SURFACES].sort(), 'resolution must expose exactly the 25 surfaces')
     assert.equal(typeof resolved.section, 'string', 'section is always a string')
     assert.equal(typeof resolved.mode, 'object', 'mode is always an object')
     assert.ok(resolved.mode !== null && !Array.isArray(resolved.mode))

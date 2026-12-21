@@ -14,7 +14,12 @@
   Its flat binding namespaces cannot express nested `tower.*` generated per role, so the documented
   provider seam requires the Host service for the hard floor and uses Tower's own VM runtime for
   nested bindings. Scheduler/forge/plan-review behavior is staged only (`domain/facade/boundary.js`).
-  Decisions above are unchanged.
+  M327 (#266, ADR 0020, 2026-12-21) implemented the forge slot: `landing.status`
+  (read, all roles), `landing.open`, `landing.sync`, `landing.land` (tower-only
+  synchronous actions; not default-async) and optional `mission.update.landing`.
+  There is no dedicated forge tool, the four default-async methods are unchanged,
+  and `mission.merge` routes PR-mode missions through the existing durable merge
+  job. The one ACL matrix now has 64 methods. Decisions above are unchanged.
 
 ## Context
 

@@ -96,3 +96,22 @@ Optional rows are the only capability switches: `tower-batch` owns `batch.status
 Mode entry and `mission.plan` validate presets up front: the worker preset is mandatory; the reviewer preset is required only when `review.mode:required`; `tower-tests` off with `gates.requireTests:true` is refused with an actionable code. `tower.repo.doctor({ compact:true })` lists every disabled row and the exact enable step.
 
 Tool results and errors use stable `[tower:<code>]` prefixes; script bindings reject with an Error carrying `.code` (for example `not-authorized`, `unknown-method`, `invalid-argument`). Messages are written in the user's profile language where localized; codes and JSON field names stay stable English.
+
+## Optional: land through a pull request (ADR 0020)
+
+Branch landing stays the default. PR landing is off until configured; it is never chosen automatically.
+
+1. Add a GitHub remote (`git remote add origin https://github.com/<owner>/<repo>.git` or an SSH URL) and configure `forge.provider:"github"`, `forge.remote:"origin"` plus `landing.mergeMethod` (`merge`/`squash`/`rebase`) and optionally `landing.default:"pr"` in the profile or the repository `dsh-tower/config.json`. **Never put a token in Tower config.** On every call the adapter first tries `resolve('GITHUB_TOKEN')` through the optional Host `credentials` service (`ctx.get('credentials')`); if that service's `resolve` throws, the call fails closed as `unauthenticated` with no fallback. If no non-empty token value is returned (or the service is absent/unreadable), it reads `process.env.GITHUB_TOKEN` from the Host process; if still empty, it uses the `gh` CLI's own authenticated session (`gh auth status`/`gh api`).
+2. Plan with `landing:"pr"` (or rely on repo `landing.default:"pr"`). A pure-forge planning refusal throws `forge-unavailable` when the provider, remote, credential/auth, adapter or Tower review gate is missing — no mission is created and branch mode is not substituted. If the plan also has non-forge problems the aggregate error stays `invalid-argument`, with the forge problem row and its class preserved in `details.problems`. Change `landing` only through the tower (workers/surveys get `not-authorized` before preflight), only while a mission is `planned`, `paused` or `blocked` and before any PR/intent exists. PR mode always requires the Tower review gate for build missions even when `review.mode:optional`; artifacts use their head-bound acceptance.
+3. In `tower_script`:
+
+```js
+const open = await tower.landing.open({ missionId: "M1" })     // pushes branch, finds/creates exactly one PR
+inspect(open.fields.pr)                                        // {provider,repo,number,url,headSha,baseRef}
+inspect(await tower.landing.status({ missionId: "M1" }))       // pure read: head/checks/stale/origin/intent
+const land = await tower.landing.land({ missionId: "M1" })     // shared gate + head-SHA-guarded provider merge (sync)
+// or: const handle = await tower.mission.merge({ missionId: "M1" })  // PR mode reuses the durable merge job (default async)
+inspect(await tower.landing.sync({ missionId: "M1" }))         // refresh checks/head; reconcile external merge/closed/stale
+```
+
+`landing.open`, `landing.sync` and `landing.land` are tower-only synchronous actions; `landing.status` is readable by every role. Blockers use five explicit classes with remedies: `unauthenticated`, `unreachable`, `stale-head` (names accepted and landed SHAs), `protected` (branch protection/required checks) and `method-not-allowed`; `pr-closed` records a PR closed without merge without fabricating a merged mission. A PR merged externally or by a human is reconciled to `merged` with `landingOrigin:"pr-external"` and the provider commit, never double-merged. Squash/rebase do not reshape local history: Tower records the provider landed commit as `mergedCommit`. Details, state fields, events (`tower.mission.pr-opened`/`pr-merged`/`pr-stale`/`pr-closed`), doctor facts and boundaries are in [forge.md](../reference/forge.md).

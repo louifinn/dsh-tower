@@ -49,7 +49,7 @@ Team 任务板、Workflow、Ralph 与普通 subagent 工具，避免两套编排
 
 ### 1.8 本地优先，无隐藏服务
 
-Tower 是 Host 插件，只使用本地 Git、本地文件和 DSH subagent 服务；不 push、不调用云服务、不发送遥测。持久状态位于仓库 Git 元数据，重启后仍在，人类用普通 Git 工具即可查看。
+Tower 是 Host 插件，只使用本地 Git、本地文件和 DSH subagent 服务；默认不 push、不调用云服务、不发送遥测。唯一显式选择加入的例外是 PR landing（#266，ADR 0020）：只有配置 `forge.provider:"github"` 且 mission 使用 `landing:"pr"` 时，Tower 自有 forge 适配器才向配置的 git remote 推送 mission 分支，并经受 Host seam 或 `gh` CLI 解析的逐次凭据调用 GitHub（REST 或 `gh api`），绝不存储 token。branch landing 仍是默认。持久状态位于仓库 Git 元数据，重启后仍在，人类用普通 Git 工具即可查看。
 
 ## 2. Tower 适合的场景
 

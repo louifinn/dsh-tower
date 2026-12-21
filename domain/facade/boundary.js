@@ -2,12 +2,12 @@
 //
 // M323 owns the facade contract: one model-facing entry, one ACL matrix, one
 // dispatcher that validates revision/CAS/authorization before any handler.
-// Scheduler, forge and plan-review behavior is NOT implemented here. Their
-// future methods reserve slots only; the feature missions add descriptors to
-// FACADE_ACL (and handlers under internal services) when they land. The
-// scheduler engine calls internal domain/app job/event services directly and
-// never enters through tower_script, so there is no recursive model-script
-// orchestration and one execution authority.
+// Feature missions add descriptors to FACADE_ACL and handlers under internal
+// services when they land: M326 implemented the scheduler and plan review; M327
+// (#266, ADR 0020) implements the Tower-owned forge landing methods below.
+// Internal services (scheduler, landing/forge) call domain/app job/event
+// services directly and never enter through tower_script, so there is no
+// recursive model-script orchestration and one execution authority.
 // @ts-check
 
 /**
@@ -37,11 +37,11 @@ export const FACADE_EXTENSION_SLOTS = Object.freeze({
     execution: 'internal domain/job/event services directly; never calls tower_script',
   }),
   forge: Object.freeze({
-    owner: '#266 / ADR 0020',
-    namespace: 'mission',
-    reserved: Object.freeze(['land', 'forgeStatus']),
-    entry: 'tower_script only',
-    execution: 'internal landing service directly; explicit landing mode, no auto-merge bypass',
+    owner: '#266 / ADR 0020 (implemented M327)',
+    namespace: 'landing',
+    methods: Object.freeze(['status', 'open', 'sync', 'land']),
+    entry: 'tower_script only; no dedicated forge/landing tool',
+    execution: 'internal app/forge-* services directly (opened by mission.merge for PR-mode missions); explicit landing mode, shared review/acceptance gate, head-SHA guard, no auto-merge bypass; landing.status is a pure state read and the three actions stay synchronous (not default async)',
   }),
   planReview: Object.freeze({
     owner: '#267 / ADR 0021 (implemented M326)',

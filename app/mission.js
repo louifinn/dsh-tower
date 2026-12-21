@@ -1,6 +1,6 @@
 // Mission lifecycle update use case.
 import { TowerToolError } from '../domain/errors.js'
-import { applyMissionUpdate, normalizeActor } from '../domain/missions/lifecycle.js'
+import { applyMissionUpdate, assertMissionLandingActor, normalizeActor } from '../domain/missions/lifecycle.js'
 import { foldReviewNotes } from '../domain/missions/review.js'
 import {
   appendCheckpointToState,
@@ -30,6 +30,8 @@ import {
   widenResolutionMessage,
 } from '../domain/missions/widen.js'
 import { plannedScopeEdit, scopeDirectories, trackedPathList } from './mission-scope.js'
+import { landingEditRefusal } from '../domain/forge/state.js'
+import { prPreflight, refusePrUpfront } from './forge-support.js'
 export { plannedDirectorySet, plannedScopeEdit, scopeDirectories, trackedPathList } from './mission-scope.js'
 
 /**
@@ -399,6 +401,29 @@ export async function resolveWidenUpdate(tower, input) {
   })
 }
 
+/**
+ * #266 (ADR 0020): up-front landing editability + provider/credential/review
+ * preflight shared by the single form and bulk items. It writes nothing; the
+ * pure lifecycle transaction re-checks editability under the lock. Invalid
+ * values and a missing target are left to the lifecycle handler's own errors.
+ * F327-2: a worker's landing edit is refused here, before any provider,
+ * credential or review preflight and before any state/activity read or write.
+ * @param {any} tower @param {string} missionId @param {unknown} landing @param {{ role?: string } | undefined} actor
+ */
+async function preflightLandingEdit(tower, missionId, landing, actor) {
+  if (landing === undefined) return
+  assertMissionLandingActor(actor, { landing })
+  if (typeof landing !== 'string' || !['branch', 'pr'].includes(landing)) fail('landing must be "branch" or "pr"')
+  if (landing !== 'pr') return
+  const preview = await tower.load({ persist: false })
+  const target = (preview.missions ?? []).find((entry) => entry?.id === missionId)
+  if (!target) return
+  const refusal = landingEditRefusal(target, 'pr', preview)
+  if (refusal) throw new TowerToolError(refusal.code, refusal.message)
+  const readiness = await prPreflight(tower, { ...target, landing: 'pr' })
+  if (!readiness.ok) refusePrUpfront(readiness.blocker)
+}
+
 export async function updateMission(tower, input = {}) {
   /** @type {Record<string, any>} */
   const rawInput = /** @type {any} */ (input)
@@ -423,6 +448,7 @@ export async function updateMission(tower, input = {}) {
   // #292: normalise once, before the fold and the lifecycle patch read it, so
   // both see the same object shape. An omitted actor keeps today's default.
   const actor = normalizeActor(input.actor)
+  await preflightLandingEdit(tower, missionId, input.landing, actor)
   // #264 Phase 1: task_done auto-capture reads the mission branch tip before the
   // state lock; a missing tip degrades to a recorded skip, never a failed task_done.
   const autoCheckpoint = input.task_done !== undefined ? await prepareAutoCheckpoint(tower, missionId) : null
@@ -606,6 +632,12 @@ export async function updateMissionBatch(tower, batch) {
   // #292: the bulk form carries one actor for every item; normalise it before
   // either strategy spreads it into the per-item input.
   const normalized = { ...batch, actor: normalizeActor(batch.actor) }
+  // #266: bulk items that switch landing to pr get the same up-front
+  // editability/provider/credential/review refusal as the single form before
+  // any lock, state write or partial sequential update.
+  for (const item of normalized.items) {
+    if (item?.fields?.landing !== undefined) await preflightLandingEdit(tower, item.id, item.fields.landing, normalized.actor)
+  }
   // #264 Phase 1: one lock-free tip read per mission that marks a task done in
   // this batch; the atomic writer uses it for the coherent checkpoint snapshot.
   /** @type {Map<string, any>} */

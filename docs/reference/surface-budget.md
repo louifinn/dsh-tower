@@ -529,6 +529,10 @@ record. Recorded as growth decisions in
 | `scheduler.autoMerge` | tuning | Opt-in automatic merge after the existing gate passes (boolean, default false; ADR 0018). False surfaces a gate-clear mission as awaiting explicit merge; true calls the same internal gate and holds refusals, never bypassing review/acceptance/blockers. |
 | `scheduler.fallbackIntervalMs` | tuning | Host-internal bounded fallback tick interval (natural 1000..3600000, default 30000); never a model-facing wait/poll/sleep surface. |
 | `plan.autoReview` | tuning | Adversarial plan auto-review settings `{enabled, reviewerPreset, reviewerModel, maxRounds, timeoutMs, onReviewerError:"needs-human"}` (ADR 0021, #267). Default off: no plan/spawn behaviour change when off; when on it is a fail-closed review gate before the first spawn of each plan revision. Not a component row. |
+| `forge.provider` | core | Tower-owned forge provider selection (`none` default = branch-only and forge off by default; `github` enables the built-in REST + gh CLI fallback adapter, ADR 0020/#266). Not a component row; holds no credential or token. |
+| `forge.remote` | tuning | Git remote name pushed by PR landing (default `origin`); its configured URL must resolve to a credential-free GitHub `owner/repo`. |
+| `landing.default` | core | Repository default landing mode for newly planned missions that omit `landing` (`branch` default; `pr` requires provider/remote/credential and the Tower review gate and refuses up front otherwise, never auto-falling back, ADR 0020/#266). Existing missions keep their stored mode. |
+| `landing.mergeMethod` | tuning | PR landing provider merge method (`merge` default, `squash`, `rebase`); the forge records the provider landed commit with a head-SHA guard. Not a new capability row or tool. |
 
 ## Tools
 

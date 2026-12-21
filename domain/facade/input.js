@@ -70,7 +70,7 @@ function validateField(method, key, spec, value) {
 const MISSION_UPDATE_ITEM_KEYS = Object.freeze([
   'status', 'note', 'blocker', 'clearBlockers', 'taskDone', 'taskDrop',
   'taskDropReason', 'taskAdd', 'taskStart', 'taskStop', 'scope',
-  'allowMissingScope', 'deferred', 'pauseCause', 'authorization',
+  'allowMissingScope', 'deferred', 'pauseCause', 'authorization', 'landing',
 ])
 
 /**
@@ -327,6 +327,11 @@ export function toLegacyArgs(method, input) {
     case 'mission.resumeScheduler':
     case 'mission.requestPlanReview':
     case 'mission.revisePlan':
+    // M327 (#266 / ADR 0020): landing resource methods forward camelCase input.
+    case 'landing.status':
+    case 'landing.open':
+    case 'landing.sync':
+    case 'landing.land':
       return rename(input)
     case 'import.status':
       return { op: 'map', action: 'status' }

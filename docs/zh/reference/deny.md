@@ -37,7 +37,7 @@ Tower 模式会关闭它并不拥有的编排面。外部编排工具会从 work
 | `tool-subagent-control` | `interrupt_agent`, `list_agents`, `send_message` | deny | `tower.agent.roster` inside `tower_script`、`tower.agent.send`/`tower.inbox.list`/`tower.inbox.ack`、`tower.agent.interrupt` | full | 寻址子代理是 tower 的动作；worker 升级问题并停下 |
 | `tool-ralph` | `ralph` | deny | none —— Ralph 循环是第二个编排器；worker 必须停下并报告这一需求 | none | mission 以 blocker 或放弃任务结束，而不是自主循环 |
 | `tool-workflow` | `workflow` | deny | none —— workflow 在 Tower 协议之外扇出子代理；`tower.mission.plan` 是静态计划，不是 runner | none | 静态计划可以被记录，但没有 workflow 引擎执行它 |
-| `forge` | — | warn+allow | none —— Tower 在其 mission 分支上落地变更，并在 review 后合并；它没有 change-request 模式 | none | forge 失去 change-request 与 merge-on-request 路径，Tower 也没有它的拒绝记录 |
+| `forge` | — | warn+allow | Tower 自有 forge PR landing：配置 `forge.provider` 与 `landing:"pr"`，通过 `tower.landing.status/open/sync/land` 与 `mission.merge` 落地（共享 review/acceptance 闸门、head-SHA 保护的合并、外部合并对账）；实验性 forge 原始工具不是 Tower 的路径，仍不受保护 | partial | 实验性插件原始 forge 工具仍在 Tower 记录之外走自己的 change-request 路径；Tower 在 doctor 中报告已挂载插件且绝不静默禁用——Tower PR 运行期间请保持它未挂载，或一次只走一条路径 |
 | `liveshare` | — | warn+allow | none —— `tower_mode` takeover 转移所有权，而不是共享实时会话 | none | 共享会话失去查看与受限写入，Tower 也没有这次共享的记录 |
 | `plugin-manager` | — | warn+allow | none —— 在 Tower 运行之外安装或启用插件；`tower.repo.doctor`（在 `tower_script` 内）会报告这一缺口 | none | profile 无法从会话内安装或启用插件，Tower 也没有这次变更的记录 |
 | `auto-review` | — | warn+allow | `tower.review.submit` 加上 `review.mode` 闸门：reviewer 会阅读分支，但工具调用的自动批准并未被替代 | partial | 被委派的子代理无法使用自动批准；被拒绝的调用失败关闭，只有 review 闸门评判结果 |

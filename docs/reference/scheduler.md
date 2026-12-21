@@ -553,10 +553,14 @@ model-facing observability surface is `mission.planDag`.
   observation and the detached dialog with fakes/injected runners. A live-model
   reviewer smoke and a real connected-UI dialog smoke remain release-environment
   checks, not claimed as run here.
-- Forge/PR landing (#266) is not implemented. `mission.land`/`mission.forgeStatus`
-  remain reserved/unknown. Automatic teardown is not performed (explicit
-  `repo.teardown` after merges); `scheduler.autoMerge` defaults false and is
-  opt-in only.
+- Forge/PR landing (#266, ADR 0020) is implemented by M327: `landing.status` is a
+  pure read and `landing.open`/`landing.sync`/`landing.land` are tower-only
+  synchronous `tower_script` methods; the legacy `mission.land`/`mission.forgeStatus`
+  names remain reserved/unknown. PR-mode `mission.merge` and the scheduler's
+  internal merge call route through the same gated forge use case and stale-gate
+  CAS refusal, never through `tower_script` and never bypassing Tower gates.
+  Automatic teardown is not performed (explicit `repo.teardown` after merges);
+  `scheduler.autoMerge` defaults false and is opt-in only.
 - Reviewer activation requires the built-in `tower-reviewer` profile row (with
   its `dsh-tower/reviewer` policy and read-only file tools) and an explicit
   `plan.autoReview.reviewerModel` alias whose provider/model differs from the

@@ -21,6 +21,9 @@ import { componentEnabled } from './capability-registry.js'
 import { runRuleSet } from './facade-rule.js'
 import { runPlanReviseHumanGate } from './plan-review-human.js'
 import { readPlanDag, readSchedulerStatus, hotEditPlan, pauseScheduler, resumeScheduler, requestPlanReview } from '../app/plan-control.js'
+import { openPullRequest } from '../app/forge-open.js'
+import { prStatus, refreshPullRequest } from '../app/forge-sync.js'
+import { landPullRequest } from '../app/forge-merge.js'
 import { planAutoReviewEnabled, planReviewGate } from '../domain/plan/review.js'
 import { runtimeState, openTower, watchRepo } from './tool-runtime.js'
 import { requireMissionParticipant, resolveActor } from './authorization.js'
@@ -295,11 +298,20 @@ async function runFacadeExecutor(ctx, call) {
   if (method === 'mission.resumeScheduler') return resumeScheduler(tower, input)
   if (method === 'mission.requestPlanReview') return requestPlanReview(tower, input)
   if (method === 'mission.revisePlan') return runPlanReviseHumanGate(ctx, { exec, tower, actor, input })
+  // M327 (#266, ADR 0020): Tower-owned forge PR landing is reachable only
+  // through these tower_script resource methods (or mission.merge in PR mode).
+  // landing.status is a pure state read; the three actions are synchronous
+  // compile-time idempotent commands, not default-async jobs.
+  if (method === 'landing.status') return prStatus(tower, input)
+  if (method === 'landing.open') return openPullRequest(tower, input)
+  if (method === 'landing.sync') return refreshPullRequest(tower, input)
+  if (method === 'landing.land') return landPullRequest(tower, input)
   // M326 (#267, ADR 0021): with plan auto-review enabled, direct manual spawn/
   // takeover/merge paths share the same revision-bound plan-review gate as the
   // scheduler. A pending/needs-human/exhausted/rejected/stale review under the
   // current plan revision refuses before any job acceptance or side effect.
-  if ((method === 'agent.spawn' || method === 'agent.takeover' || method === 'mission.merge') && tower && planAutoReviewEnabled(tower.config)) {
+  // M327: landing.land is a second merge entry and shares the same plan-review gate.
+  if ((method === 'agent.spawn' || method === 'agent.takeover' || method === 'mission.merge' || method === 'landing.land') && tower && planAutoReviewEnabled(tower.config)) {
     const planState = await tower.load({ persist: false })
     const gate = planReviewGate(planState, tower.config)
     if (!gate.ok) {

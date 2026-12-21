@@ -80,8 +80,8 @@ events are process-local and are not replayed.
 ## Automatic events (ADR 0025, #357)
 
 Automatic events are **durable** and different from the process-local Cordis
-events above. The catalog is finite and system-owned: exactly 12
-typed names from 8 sources. There is no generic any-change stream, no watch
+events above. The catalog is finite and system-owned: exactly 16
+typed names from 9 sources. There is no generic any-change stream, no watch
 registry and no `watches`/`watchSeq` state. Ordinary edits, notes, task and
 scope changes, pause and planned→active transitions emit nothing; mission
 transitions emit only for `completed`, `merged`, `blocked`, `abandoned`.
@@ -112,6 +112,10 @@ Recipients are derived from persisted relationships, never supplied by a caller:
 | `human.answer` | human | the questioner captured when the question was asked | `tower-events` |
 | `plan.review.verdict` | planReview | tower (state.towerAgentId) | `tower-events` |
 | `scheduler.attention` | scheduler | tower (state.towerAgentId) | `tower-events` |
+| `tower.mission.pr-opened` | forge | tower (state.towerAgentId) | `tower-events` |
+| `tower.mission.pr-merged` | forge | tower (state.towerAgentId) | `tower-events` |
+| `tower.mission.pr-stale` | forge | tower (state.towerAgentId) | `tower-events` |
+| `tower.mission.pr-closed` | forge | tower (state.towerAgentId) | `tower-events` |
 
 | Source | Allowed event types |
 |---|---|
@@ -123,6 +127,7 @@ Recipients are derived from persisted relationships, never supplied by a caller:
 | human | `human.answer` |
 | planReview | `plan.review.verdict` |
 | scheduler | `scheduler.attention` |
+| forge | `tower.mission.pr-opened`, `tower.mission.pr-merged`, `tower.mission.pr-stale`, `tower.mission.pr-closed` |
 
 After the state write commits and the lock is released, Tower makes **one best-effort wake attempt**
 per event through the optional live `ctx.get('agents')?.get(ownerId)` seam:

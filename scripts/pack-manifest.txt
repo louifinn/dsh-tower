@@ -13,6 +13,7 @@ adapters/call-context.js
 adapters/caseSensitivity.js
 adapters/commitLock.js
 adapters/default.js
+adapters/forge-github.js
 adapters/git-init.js
 adapters/git.js
 adapters/leases.js
@@ -46,6 +47,10 @@ app/checkpoints.js
 app/dependency-links.js
 app/enrichedMissions.js
 app/findings.js
+app/forge-merge.js
+app/forge-open.js
+app/forge-support.js
+app/forge-sync.js
 app/freshness.js
 app/gate.js
 app/git-locks.js
@@ -163,6 +168,7 @@ docs/reference/dsh-go.md
 docs/reference/errors.generated.md
 docs/reference/errors.md
 docs/reference/events.md
+docs/reference/forge.md
 docs/reference/operations.md
 docs/reference/scheduler.md
 docs/reference/shapes.md
@@ -186,6 +192,7 @@ docs/zh/reference/doctor.md
 docs/zh/reference/dsh-go.md
 docs/zh/reference/errors.md
 docs/zh/reference/events.md
+docs/zh/reference/forge.md
 docs/zh/reference/operations.md
 docs/zh/reference/scheduler.md
 docs/zh/reference/testing.md
@@ -203,6 +210,7 @@ domain/component-rules.js
 domain/component-surface.js
 domain/components.js
 domain/config/command-owners.js
+domain/config/forge.js
 domain/config/schema.js
 domain/contracts/outputs.js
 domain/contracts/tool-inputs/collaboration.js
@@ -230,6 +238,10 @@ domain/facade/boundary.js
 domain/facade/input.js
 domain/facade/limits.js
 domain/facade/results.js
+domain/forge/doctor.js
+domain/forge/events.js
+domain/forge/model.js
+domain/forge/state.js
 domain/gate.js
 domain/generated/deny-surface.js
 domain/integration/gate.js

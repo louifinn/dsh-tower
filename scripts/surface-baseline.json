@@ -10,7 +10,7 @@
   "surfaces": {
     "configKeys": {
       "seed": 64,
-      "value": 74,
+      "value": 78,
       "decisions": [
         {
           "from": 64,
@@ -143,12 +143,19 @@
           "date": "2026-12-21",
           "adr": "docs/adr/0018-autonomous-mission-dag-scheduler.md",
           "note": "#263/#267 (M326, ADR 0018 x ADR 0021): two new tuning sections carry four counted config keys. scheduler adds enabled (boolean default true: autonomous mission-DAG advancement through internal services; off leaves explicit manual facade actions), autoMerge (boolean default false: opt-in merge only through the existing gate, never a bypass) and fallbackIntervalMs (Host-internal bounded fallback tick timer), three keys. plan.autoReview is one counted nested settings key {enabled=false, reviewerPreset=tower-reviewer, reviewerModel=\"\", maxRounds=3, timeoutMs=120000, onReviewerError=needs-human}: default off, fail-closed adversarial plan review before the first spawn of each revision. Config keys 70 -> 74, sections 20 -> 22. No new model-facing tool: the 7 new resource.verb methods (mission.planDag, mission.hotEdit, mission.schedulerStatus, mission.pauseScheduler, mission.resumeScheduler, mission.requestPlanReview, mission.revisePlan) live inside tower_script and its generated per-role bindings; the three tool definitions and their byte baselines are unchanged. Additive optional state slices plan/scheduler stay on state schema v5; additive automatic events plan.review.verdict/scheduler.attention and domain events tower.plan.revised/tower.plan.reviewed join the finite catalogs; four new stable error codes plan-revision-conflict, plan-edit-refused, plan-review-blocked, scheduler-paused are catalogued."
+        },
+        {
+          "from": 74,
+          "to": 78,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0020-tower-owned-forge-and-pr-landing.md",
+          "note": "#266 (M327, ADR 0020): Tower-owned forge + first-class PR landing adds exactly four counted config keys in two sections: forge.provider (none|github, default none = branch-only/forge-off-by-default) and forge.remote (default origin) in the new forge section; landing.default (branch|pr, default branch; repo default fills omitted mission landing at plan time) and landing.mergeMethod (merge|squash|rebase, default merge) in the new landing section. Config holds no token or credential key: adapters resolve tokens per call through the Host credential seam or gh CLI auth. Config keys 74 -> 78, sections 22 -> 24; tools stay 3 (landing.status/open/sync/land are tower_script resource methods only), profiles/bytes unchanged, components unchanged. Additive optional mission landings/pr/landingOrigin and root forgeIntent/forgeSeq stay on state schema v5; explicit automatic events tower.mission.pr-opened/pr-merged/pr-stale/pr-closed join the finite catalog; one stable error code forge-unavailable and eight merge blocker classes are catalogued."
         }
       ]
     },
     "sections": {
       "seed": 15,
-      "value": 22,
+      "value": 24,
       "decisions": [
         {
           "from": 15,
@@ -212,6 +219,13 @@
           "date": "2026-12-21",
           "adr": "docs/adr/0018-autonomous-mission-dag-scheduler.md",
           "note": "#263/#267 (M326): the scheduler section holds three tuning keys (enabled default true, autoMerge default false, fallbackIntervalMs) and the plan section holds plan.autoReview (default disabled: reviewerPreset, reviewerModel, maxRounds, timeoutMs, onReviewerError=needs-human). Both hold only policy/tuning for internal services and add no tool, component row or gate bypass: sections 20 -> 22, config keys 70 -> 74."
+        },
+        {
+          "from": 22,
+          "to": 24,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0020-tower-owned-forge-and-pr-landing.md",
+          "note": "#266 (M327, ADR 0020): Tower-owned forge + first-class PR landing adds exactly four counted config keys in two sections: forge.provider (none|github, default none = branch-only/forge-off-by-default) and forge.remote (default origin) in the new forge section; landing.default (branch|pr, default branch; repo default fills omitted mission landing at plan time) and landing.mergeMethod (merge|squash|rebase, default merge) in the new landing section. Config holds no token or credential key: adapters resolve tokens per call through the Host credential seam or gh CLI auth. Config keys 74 -> 78, sections 22 -> 24; tools stay 3 (landing.status/open/sync/land are tower_script resource methods only), profiles/bytes unchanged, components unchanged. Additive optional mission landings/pr/landingOrigin and root forgeIntent/forgeSeq stay on state schema v5; explicit automatic events tower.mission.pr-opened/pr-merged/pr-stale/pr-closed join the finite catalog; one stable error code forge-unavailable and eight merge blocker classes are catalogued."
         }
       ]
     },

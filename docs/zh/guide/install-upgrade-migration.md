@@ -40,7 +40,7 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 - **一个次版本的兼容窗口：** 在 3.0.x 次版本线内（3.0.0 预发布与 3.0.x 补丁；3.1.0 之前必须移除），若旧 `dsh-tower-ui` 模块仍与根 bundle 同时注册，根入口会检测到旧模块 id 并跳过自身重复的 UI 注册，因此 Tower UI 表面绝不会重复注册。请移除旧包/行，以获得 3.0 根 UI 的行为与控制；3.1.0 之后不再保留该兼容窗口。
 - **`ui.enabled`（默认 true）：** profile 配置中的严格布尔值，`ui: { enabled: false }` 会一次性停用所有 Tower Web UI 表面与 UI 词典（工具卡片、输入框 dock、模式 chip、模式感知的 denied 行、overlay 状态条与原生会话面板 Tower 区段），同时审查策略设置表单、配置校验及所有 Host 工具、任务线、门禁和状态路径继续工作。它是配置键，不是组件行，且仅限 profile：包含 `ui` 的仓库 `config.json` 会以 `config-invalid` 被拒绝；非布尔值同样以 `config-invalid` 失败，不做强制转换或别名。
 
-- **计数/参考：** 注册工具 3 个（默认 2 个：`tower_script`、`tower_mode`；可选直接 `tower_reload`）；60 个方法全部在 `tower_script` 内，由 `docs/reference/tower-script.generated.md` 生成列出。配置键 74 个（#276 时 70 个；#263/#267 新增 `scheduler` section 的 `enabled`/`autoMerge`/`fallbackIntervalMs` 与 `plan.autoReview` 键），工具错误码 59 个。旧的 profile/preset allow-list 与脚本需改为 `tower_script` 与 `tower.<resource>.<verb>` camelCase 调用；需要旧同步结果时传 `async:false`。
+- **计数/参考：** 注册工具 3 个（默认 2 个：`tower_script`、`tower_mode`；可选直接 `tower_reload`）；64 个方法全部在 `tower_script` 内，由 `docs/reference/tower-script.generated.md` 生成列出。配置键 74 个（#276 时 70 个；#263/#267 新增 `scheduler` section 的 `enabled`/`autoMerge`/`fallbackIntervalMs` 与 `plan.autoReview` 键），工具错误码 59 个。旧的 profile/preset allow-list 与脚本需改为 `tower_script` 与 `tower.<resource>.<verb>` camelCase 调用；需要旧同步结果时传 `async:false`。
 
 | 2.16 工具 | 3.0.0 替代 |
 |---|---|
@@ -1272,6 +1272,16 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 - **1.1 → 1.2**：合并失败新增 `merge-hook-failed`、`cleanup` 与对账行为；不需要迁移状态。
 - **1.0 → 1.1**：包名从 `@local/dsh-tower` 改为 `dsh-tower`。先移除旧 bundle
   （`remove_bundle` 目标 `@local/dsh-tower`），再安装 `dsh-tower`。
+
+## 3.0 升级说明：Tower 自有 forge 与 PR landing（#266，ADR 0020）
+
+- **默认行为不变。** 既有仓库与 mission 保持 branch landing。`forge.provider` 默认 `none`、`landing.default` 默认 `branch`、`landing.mergeMethod` 默认 `merge`、`forge.remote` 默认 `origin`。未配置 provider 即仅 branch，forge-by-default 关闭。没有 `landing` 的旧 mission 读作 `branch`；状态 schema 仍为 v5，旧状态无需迁移。
+- **新增可选配置键**（配置键 74 → 78，sections 22 → 24）：`forge.provider`、`forge.remote`、`landing.default`、`landing.mergeMethod`。**没有 token 键**，`forge.token`/`landing.tokens` 作为未知键拒绝。启用 PR landing：配置 `forge.provider:"github"`，`forge.remote` 指向无凭据的 GitHub URL，并通过 Host 凭据服务的 `GITHUB_TOKEN` 引用或 `gh auth login` 认证；然后规划 `landing:"pr"` 或设置仓库 `landing.default:"pr"`。缺少 provider、remote、适配器、凭据或 review gate 时以 `forge-unavailable` 预先拒绝规划；Tower 绝不半落地或自动回退。
+- **新增 `tower_script` 方法**（60 → 64）：`landing.status`（所有角色可读），`landing.open`、`landing.sync`、`landing.land`（仅塔可用的同步动作，不默认异步）。不注册新工具；`tower_mode`、`tower_reload` 与三工具构建面不变。`mission.update` 仅可在 mission 为 `planned`、`paused`、`blocked` 且尚无 PR/intent 时接受可选 `landing: "branch" | "pr"`；landing 编辑仅塔可用（worker/survey 在任何前置探测或写入前得到 `not-authorized`）。纯 forge 的 PR 规划拒绝抛出 `forge-unavailable` 并保留聚合 `details.problems`/next action 与 forge class；混合非 forge 计划错误保持聚合 `invalid-argument`，但保留 forge 问题行及其 class。`mission.merge` 仍是四个默认异步方法之一，PR 模式 mission 在既有持久 merge job 内经 forge 落地。
+- **PR 模式更严格而非更宽松。** 构建 mission 的 PR 模式即使 `review.mode:optional` 也要求绑定 PR head 的 `clean` + `merge` Tower review；artifact 保持绑定 head 的人类 acceptance。provider 合并携带接受的 `headSha`；squash/rebase 由 provider 产生落地 commit，Tower 记录为 `mergedCommit` 与 `landingOrigin:"pr-tower"`。外部或人工合并对账为 `merged` 与 `landingOrigin:"pr-external"`，绝不双重合并。未合并即关闭的 PR 记录 `closed` 与 `pr-closed`，不标记 mission merged。
+- **新增增量可选状态字段：** `mission.landing`、`mission.pr`、`mission.landingOrigin`、根 `forgeIntent`/`forgeSeq`。新增显式自动事件：`tower.mission.pr-opened`、`tower.mission.pr-merged`、`tower.mission.pr-stale`、`tower.mission.pr-closed`（各一条持久通知，经既有路由至多一次尽力唤醒）。新增稳定错误 `forge-unavailable` 与 merge blocker：`forge-unavailable`、`unauthenticated`、`unreachable`、`stale-head`、`protected`、`method-not-allowed`、`pr-closed`、`forge-intent-pending`（计数：错误码 59 → 60，blocker code 40 → 48）。
+- **原始实验性 forge 插件：** Tower 现在拥有带门禁的路径，但 foreign 插件仍为 `warn+allow`，doctor 仅报告、绝不自动禁用。Tower PR 运行期间请保持它未挂载（或一次只走一条路径），避免原始 forge 工具成为无保护的第二旁路。
+- **可选 live smoke：** `tests/forge-github-adapter.test.mjs` 除非设置 `TOWER_FORGE_LIVE=1`、`GITHUB_TOKEN`、`TOWER_FORGE_LIVE_REPO`，否则干净跳过真实 GitHub 检查；默认测试使用 fake fetch、fake gh 二进制以及基于本地 bare remote 的 fake provider，不访问网络。包版本在发布准备前仍为 **2.16.0**。详见 [forge.md](../../zh/reference/forge.md)。
 
 ## 卸载
 

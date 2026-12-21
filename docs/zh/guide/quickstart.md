@@ -96,3 +96,22 @@ inspect(await tower.repo.teardown({}))                         // 仅清理符�
 进入模式与 `mission.plan` 会预先校验 preset：worker preset 强制；reviewer preset 仅在 `review.mode:required` 时强制；`tower-tests` 关闭且 `gates.requireTests:true` 时同样以可操作错误拒绝。`tower.repo.doctor({ compact:true })` 逐条列出已关闭组件行与开启步骤。
 
 工具结果与错误使用稳定 `[tower:<code>]` 前缀；脚本绑定 reject 的 Error 带 `.code`（如 `not-authorized`、`unknown-method`、`invalid-argument`）。消息按用户 profile 语言本地化；code 与 JSON 字段名保持稳定英文。
+
+## 可选：通过 pull request 落地（ADR 0020）
+
+branch landing 仍是默认；PR landing 在配置前关闭，绝不自动选择。
+
+1. 添加 GitHub remote（`git remote add origin https://github.com/<owner>/<repo>.git` 或 SSH URL），在 profile 或仓库 `dsh-tower/config.json` 配置 `forge.provider:"github"`、`forge.remote:"origin"`、`landing.mergeMethod`（`merge`/`squash`/`rebase`），可选 `landing.default:"pr"`。**绝不要把 token 写进 Tower 配置。** 每次调用适配器先通过可选 Host `credentials` 服务（`ctx.get('credentials')`）尝试 `resolve('GITHUB_TOKEN')`；若该服务的 `resolve` 抛出，则以 `unauthenticated` 立即失败关闭，绝不回退。若未返回非空 token 值（或服务缺席/不可读），读取 Host 进程的 `process.env.GITHUB_TOKEN`；仍为空时使用 `gh` CLI 自己的已认证会话（`gh auth status`/`gh api`）。
+2. 规划时指定 `landing:"pr"`（或依赖仓库 `landing.default:"pr"`）。纯 forge 的规划拒绝在 provider、remote、凭据/认证、适配器或 Tower review gate 缺失时抛出 `forge-unavailable`——不创建 mission，也不替换为 branch 模式；若计划还包含非 forge 问题，聚合错误保持 `invalid-argument`，但 forge 问题行及其 class 仍保留在 `details.problems` 中。`landing` 仅塔可修改（worker/survey 在任何前置探测前得到 `not-authorized`），且只能在 mission 为 `planned`、`paused`、`blocked` 且尚无 PR/intent 时修改。构建 mission 的 PR 模式即使 `review.mode:optional` 也始终要求 Tower review gate；artifact 使用绑定 head 的 acceptance。
+3. 在 `tower_script` 中：
+
+```js
+const open = await tower.landing.open({ missionId: "M1" })     // push 分支，幂等查找/创建唯一 PR
+inspect(open.fields.pr)                                        // {provider,repo,number,url,headSha,baseRef}
+inspect(await tower.landing.status({ missionId: "M1" }))       // 纯读取：head/checks/stale/origin/intent
+const land = await tower.landing.land({ missionId: "M1" })     // 共享门禁 + head-SHA 保护的 provider 合并（同步）
+// 或：const handle = await tower.mission.merge({ missionId: "M1" })  // PR 模式复用持久 merge job（默认异步）
+inspect(await tower.landing.sync({ missionId: "M1" }))         // 刷新 checks/head；对账外部合并/关闭/stale
+```
+
+`landing.open`、`landing.sync`、`landing.land` 是仅塔可用的同步动作；`landing.status` 所有角色可读。blocker 使用五个显式分类并带 remedy：`unauthenticated`、`unreachable`、`stale-head`（同时列出 accepted 与 landed SHA）、`protected`（分支保护/必需检查）、`method-not-allowed`；`pr-closed` 如实记录未合并即关闭，绝不伪造 merged。外部或人工合并的 PR 对账为 `merged`，记录 `landingOrigin:"pr-external"` 与 provider commit，绝不双重合并。squash/rebase 不在本地重排：Tower 把 provider 返回的 landed commit 记录为 `mergedCommit`。状态字段、事件（`tower.mission.pr-opened`/`pr-merged`/`pr-stale`/`pr-closed`）、doctor 与边界详见 [forge.md](../reference/forge.md)。

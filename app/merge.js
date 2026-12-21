@@ -57,6 +57,8 @@ import { appendActivityAfterGit, baseFallbackWarning, writeMergeRecord, writeSta
 import { findLandedMerge, observeRecordFacts, observeUnrecordedLanding, applyLandedRecordWrite } from './merge-record.js'
 import { overwrittenPaths, staleBaseBlocker } from '../domain/integration/gate.js'
 import { changedPaths, dirtyPaths } from './gate.js'
+import { missionLandingMode } from '../domain/forge/model.js'
+import { mergePullRequest } from './forge-merge.js'
 
 // A revision CAS that loses a race is retried this many times before the merge
 // reports the same retryable stale-base the previous revision policy produced.
@@ -266,6 +268,10 @@ async function prepareFromState(tower, input, deps) {
   if (!mission) return { result: missionMissingResult(input.missionId) }
   // A branchless shape has no merge to prepare; refuse before any git work.
   assertActionSupported(mission, 'merge')
+  // #266 (ADR 0020): PR-mode missions take the forge landing path (same
+  // durable merge job, same gate, provider head-SHA guard). Branch mode below
+  // is unchanged byte-for-byte; there is no automatic fallback between modes.
+  if (missionLandingMode(mission) === 'pr') return { prMission: true }
 
   // Reconcile a stale merge intent: Git runs here, outside every state lock.
   if (state.mergeIntent && state.mergeIntent.missionId === mission.id) {
@@ -728,6 +734,7 @@ async function commitMerge(tower, plan, recorded, outcome, signal) {
 
 export async function merge(tower, input, deps) {
   const plan = await prepareMerge(tower, input, deps)
+  if (plan.prMission) return mergePullRequest(tower, input)
   if (plan.result) return plan.result
   // #246 R234 P2-2: the waiter behind this mutex must outlast the holder's
   // whole section — its merge window plus the two state-lock waits it can take

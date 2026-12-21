@@ -3,7 +3,7 @@
 [English](../../reference/errors.md) | **简体中文**
 
 工具失败是抛出的错误，不是 `{ok:false}` 结果（门禁结果是例外：见 [blockers.md](blockers.md)）。
-每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 59 个工具错误码。
+每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 60 个工具错误码。
 
 ```
 [tower:mission-not-found] unknown mission "M9"
@@ -72,6 +72,7 @@
 | `plan-edit-refused` | 一次原子计划 hot edit 事务被拒绝，计划修订与任何 mission 均未改变；消息与 details 指出冲突邻居、依赖者、循环或可编辑性规则。 | 对进行中、已完成或终态 mission 非法 add/remove/rewire/retitle/retask/pause/resume/defer；产生循环或 scope 重叠；未知依赖；删除仍有依赖者的节点；超出计划边界 |
 | `plan-review-blocked` | 当前计划修订没有有效的计划自动审查通过结果，在该修订下 spawn 或 merge 被拒绝（失败关闭）。 | 启用 `plan.autoReview` 且该修订处于 pending、running、needs-human、exhausted、rejected 或相对旧通过结果已 stale |
 | `scheduler-paused` | 仓库调度工作流已暂停，自动推进在显式恢复前保持挂起。 | `mission.pauseScheduler` 之后需要 `mission.resumeScheduler`（或工作流因人工决定暂停） |
+| `forge-unavailable` | 请求了 PR landing，但 forge provider、remote、凭据、review gate 或已记录的 PR 身份缺失或不一致。 | 在 `forge.provider` 为 `none`、remote 不是 GitHub 仓库、无凭据/gh auth、`review.mode` 为 off，或在 mission 已进行后修改 landing 时，规划或修改 `landing: "pr"`。 |
 | `tool-internal` | 意外失败。 | bug；阅读消息与 activity 日志 |
 
 ## 为什么抛出？
