@@ -12,6 +12,11 @@ import { apply as applyReal } from '../../index.js'
 
 export * from '../../host/tool-registry.js'
 
+/** Real production registerTowerTools() without legacy bridge definitions. */
+export function registerTowerToolsFacadeOnly(ctx, options) {
+  return real.registerTowerTools(ctx, options)
+}
+
 /** Real production apply() without the legacy bridge, for surface/doctor truth tests. */
 export function applyFacadeOnly(ctx, config) {
   return applyReal(ctx, config)
