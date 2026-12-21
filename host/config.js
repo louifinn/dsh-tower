@@ -18,6 +18,7 @@ import {
   assertKnownKeys,
   assertPerfValues,
   assertSafeKeys,
+  assertUiValues,
   clone,
   deepMerge,
   isPlainObject,
@@ -121,6 +122,7 @@ export async function readRepoConfig(commonDir) {
     // #348: perf thresholds are strict integers; schemastery alone would treat
     // an explicit null as absent and let the schema default win.
     assertPerfValues(parsed, `repo config at ${file}`)
+    assertUiValues(parsed, `repo config at ${file}`)
     // Validate value types without letting the schema's defaults win over the
     // profile layer: merge into an empty raw object and discard the result.
     Config(parsed)
@@ -130,6 +132,15 @@ export async function readRepoConfig(commonDir) {
     resolveReviewPolicy(parsed.review)
   } catch (error) {
     throw new TowerToolError('config-invalid', `repo config at ${file} is invalid: ${String(error?.message ?? error)}`)
+  }
+  // #276: `ui.enabled` is a profile-wide Web Client switch; one browser page
+  // serves every repository, so a repository layer cannot own it. Refuse the
+  // key explicitly instead of accepting and silently ignoring it.
+  if (parsed.ui !== undefined) {
+    throw new TowerToolError(
+      'config-invalid',
+      `repo config at ${file} cannot set ui: the Web UI switch is profile-only; move ui.enabled to the profile config and remove the repository ui section`,
+    )
   }
   return { config: normalizeLegacy(parsed), path: file, present: true }
 }

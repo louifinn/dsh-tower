@@ -6,9 +6,9 @@ component is off. The reader should not need to know a config key, a tool id or
 an internal module name.
 
 This file is enforced. `npm run docs:check:components` fails when a label field
-in `locale/`, the generated `locale/<specifier>/` row labels or
-`ui-bundle/locale/` uses a different Chinese term, leaves the English word
-untranslated, or drifts from the table below. The gate that enforces it is
+in `locale/` or the generated `locale/<specifier>/` row labels uses a different
+Chinese term, leaves the English word untranslated, or drifts from the table
+below. The gate that enforces it is
 described in [ADR 0005](docs/adr/0005-component-surface.md) (wave-4 addendum,
 #137).
 
@@ -42,9 +42,10 @@ Reviewer, Tower UI, MISSIONS.md. On first use in a sentence, gloss an unfamiliar
 one parenthetically — for example "Tower Worker (the agent that executes one
 mission)".
 
-The Web client has its own string catalogue (`ui-bundle/client.locales.js`).
-When its wording disagrees with this table, this table wins and the client copy
-is migrated separately under the same glossary.
+The Web client has its own UI string catalogue (`client.locales.js`, internal
+to the root bundle since 3.0.0 #276). When its wording disagrees with this
+table, this table wins and the client copy is migrated separately under the
+same glossary.
 
 ## Copy rules
 

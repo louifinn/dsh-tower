@@ -25,6 +25,7 @@ import {
   INDEX_TOOL_IDS,
   PRESET_IDS,
   checkBundleRow,
+  checkClientEntry,
   checkPresetLabels,
   checkPresetRows,
   checkRowStates,
@@ -190,6 +191,11 @@ function verifySurface(surface, root) {
     failures.push(...checkRowStates(tree.states))
   }
 
+  // #276: the packed root package mounts one `dsh-tower` Client entry with the
+  // merged UI metadata and all internal chunks beside it; no legacy row.
+  const client = area(surface, 'client', 'client', failures)
+  if (client) failures.push(...checkClientEntry(client))
+
   return failures
 }
 
@@ -202,7 +208,10 @@ function summarize(surface, root) {
   const labels = surface?.labels?.value && typeof surface.labels.value === 'object' ? Object.keys(surface.labels.value).length : '?'
   const commands = Array.isArray(surface?.commands?.value) ? surface.commands.value.filter((name) => name === 'tower').length : '?'
   const rows = Array.isArray(surface?.tree?.value?.top) ? surface.tree.value.top.filter((row) => row.id === BUNDLE_ID).length : '?'
-  return `${tools} of ${expected} tower tools (tower_script facade + direct tower_mode; optional tower-hmr/reload and optional capability rows off: ${DEFAULT_OFF_ROW_IDS.join(', ')}), ${skills} skills, ${presets} presets (${labels} distinct labels), /tower ${commands === 1 ? 'present' : 'missing'}, ${rows} top-level bundle row`
+  const clientEntries = Array.isArray(surface?.client?.value?.entries)
+    ? surface.client.value.entries.filter((entry) => entry.id === 'dsh-tower').length
+    : '?'
+  return `${tools} of ${expected} tower tools (tower_script facade + direct tower_mode; optional tower-hmr/reload and optional capability rows off: ${DEFAULT_OFF_ROW_IDS.join(', ')}), ${skills} skills, ${presets} presets (${labels} distinct labels), /tower ${commands === 1 ? 'present' : 'missing'}, ${rows} top-level bundle row, ${clientEntries} dsh-tower client entry`
 }
 
 function reportFailure(state, pin, options, error) {

@@ -24,9 +24,17 @@ test('packaging: reviewed pack manifest covers required runtime files', () => {
     'client.js',
     'locale/en.json',
     'locale/zh.json',
-    'ui-bundle/index.js',
-    'ui-bundle/package.json',
-    'ui-bundle/cordis.patch.yml',
+    'client.cards.js',
+    'client.denied.js',
+    'client.dock.js',
+    'client.helpers.js',
+    'client.locales.js',
+    'client.mode.js',
+    'client.overlay.js',
+    'client.section.js',
+    'client.styles.js',
+    'client.toolview.js',
+    'ui-bundle/README.md',
     'COMPATIBILITY.md',
     'types/index.d.ts',
     // #137 F23: GLOSSARY.md is a gate input for the copy check, so it ships
@@ -37,7 +45,9 @@ test('packaging: reviewed pack manifest covers required runtime files', () => {
   }
   const pkg = JSON.parse(read('package.json'))
   assert.ok(pkg.files.includes('client.js'))
-  assert.ok(pkg.files.includes('ui-bundle/'))
+  assert.ok(pkg.files.includes('client.*.js'))
+  assert.ok(!pkg.files.includes('ui-bundle/'), 'stale ui-bundle config files must not be published')
+  assert.ok(pkg.files.includes('ui-bundle/README.md'))
   assert.ok(pkg.files.includes('COMPATIBILITY.md'))
   assert.ok(pkg.files.includes('GLOSSARY.md'))
   // #121: the nested capability and preset row locale files ship with the
@@ -58,18 +68,17 @@ test('packaging: reviewed pack manifest covers required runtime files', () => {
   }
 })
 
-test('packaging: removing a required ui-bundle file fails pack:check (fixture)', () => {
+test('packaging: removing a required internal client chunk fails pack:check (fixture)', () => {
   const manifest = read('scripts/pack-manifest.txt').split('\n').filter(Boolean)
   assert.deepEqual(requiredMissing(manifest), [], 'the reviewed snapshot must contain every required file')
-  assert.ok(REQUIRED_FILES.includes('ui-bundle/package.json'))
-  assert.ok(REQUIRED_FILES.includes('ui-bundle/cordis.patch.yml'))
-  for (const file of ['ui-bundle/package.json', 'ui-bundle/cordis.patch.yml']) {
+  for (const file of ['client.cards.js', 'client.locales.js', 'ui-bundle/README.md']) {
+    assert.ok(REQUIRED_FILES.includes(file))
     const without = manifest.filter((entry) => entry !== file)
     assert.deepEqual(requiredMissing(without), [file], `removing ${file} must fail pack:check`)
   }
 })
 
-test('packaging: the real pack gate fails when ui-bundle/cordis.patch.yml is removed (fixture)', () => {
+test('packaging: the real pack gate fails when an internal client chunk is removed (fixture)', () => {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'tower-pack-'))
   try {
     const write = (file, text) => {
@@ -82,7 +91,7 @@ test('packaging: the real pack gate fails when ui-bundle/cordis.patch.yml is rem
         {
           name: 'tower-pack-fixture',
           version: '0.0.0',
-          files: ['cordis.patch.yml', 'index.js', 'client.js', 'survey.js', 'host/', 'locale/', 'ui-bundle/', 'COMPATIBILITY.md'],
+          files: ['cordis.patch.yml', 'index.js', 'client.js', 'client.*.js', 'survey.js', 'host/', 'locale/', 'ui-bundle/README.md', 'COMPATIBILITY.md'],
         },
         null,
         2,
@@ -105,12 +114,12 @@ test('packaging: the real pack gate fails when ui-bundle/cordis.patch.yml is rem
 
     // Remove one required client file, refresh the snapshot, and the gate fails
     // for the required-file reason (not for a manifest diff).
-    fs.unlinkSync(path.join(fixture, 'ui-bundle', 'cordis.patch.yml'))
+    fs.unlinkSync(path.join(fixture, 'client.cards.js'))
     result = run('--write')
     assert.equal(result.status, 0, result.stderr)
     result = run()
-    assert.notEqual(result.status, 0, 'a missing ui-bundle/cordis.patch.yml must fail pack:check')
-    assert.match(result.stderr, /required runtime files missing: ui-bundle\/cordis\.patch\.yml/)
+    assert.notEqual(result.status, 0, 'a missing client.cards.js must fail pack:check')
+    assert.match(result.stderr, /required runtime files missing: client\.cards\.js/)
   } finally {
     removeTemp(fixture)
   }

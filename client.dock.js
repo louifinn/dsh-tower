@@ -1,9 +1,9 @@
-// dsh-tower-ui 0.3.0 — the composer dock surface (#11 + latest summary).
+// dsh-tower — internal Web Client chunk: the composer dock surface (#11 + latest summary).
 //
 // The chip is history-derived; the dock only reads the `useChat` legacy slice
 // and never polls or fetches Host state. Package-local chunk (#71).
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.dock.js',
   factory() {
     function createDock(env) {

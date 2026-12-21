@@ -1,9 +1,9 @@
-// dsh-tower-ui 0.3.0 — the per-tool card models (toolview surface).
+// dsh-tower — internal Web Client chunk: the per-tool card models (toolview surface).
 //
 // One model per Tower tool plus the shared fallbacks for foreign/older result
 // shapes. Package-local chunk loaded by client.js (#71).
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.cards.js',
   factory() {
     function createCards(env) {

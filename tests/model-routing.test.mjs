@@ -38,9 +38,70 @@ import { stateShapeError } from '../domain/state/schema.js'
 import { SCHEMA_VERSION } from '../domain/mission.js'
 import { missionSummary, spawnSummary } from '../domain/summary.js'
 import { agentRowSummary } from '../domain/read/views.js'
+import { readHostModelSelection } from '../host/model-routing.js'
 
 const ENFORCED = (routes) => ({ mode: 'enforced', routes })
 const DISABLED = { mode: 'disabled', routes: [] }
+const enabledPolicy = (provider, model) => ({ allowedRoutes: () => [{ provider, model }] })
+
+test('Host policy reader: ctx.get() is authoritative with no own-property fallback; absent stays unavailable, throw stays fail-closed, plain embedder ctx still works', () => {
+  let directReads = 0
+  const fresh = enabledPolicy('p', 'fresh')
+  const stale = enabledPolicy('p', 'stale')
+  const registryCtx = { get: (name) => name === 'subagentModelSelection' ? fresh : undefined }
+  Object.defineProperty(registryCtx, 'subagentModelSelection', { get() { directReads += 1; return stale } })
+  assert.deepEqual(readHostModelSelection(registryCtx), { mode: 'enforced', routes: [{ provider: 'p', model: 'fresh' }] })
+  assert.equal(directReads, 0)
+
+  // A registry that cannot find the service means genuinely absent, even when
+  // an embedder left an old own property shadowing the registry name.
+  registryCtx.get = () => undefined
+  assert.deepEqual(readHostModelSelection(registryCtx), { mode: 'unavailable', routes: [], reason: 'Host subagent model selection service is not mounted' })
+  assert.equal(directReads, 0)
+
+  // A throwing lookup is not proof of absence and must never read the shadow.
+  registryCtx.get = () => { throw new Error('registry failed') }
+  const failed = readHostModelSelection(registryCtx)
+  assert.equal(failed.mode, 'invalid')
+  assert.equal(failed.code, 'INVALID_MODEL_SELECTION_SETTINGS')
+  assert.match(failed.reason, /service lookup threw/)
+  assert.match(failed.error, /registry failed/)
+  assert.equal(directReads, 0)
+
+  // Embedders with no registry keep exposing the live service directly.
+  assert.deepEqual(readHostModelSelection({ subagentModelSelection: stale }), { mode: 'enforced', routes: [{ provider: 'p', model: 'stale' }] })
+})
+
+function cordisStyleProxy(getService) {
+  return new Proxy({}, {
+    get(_target, property) {
+      if (property === 'get') return (name) => getService(name)
+      throw new Error(`cannot get property "${String(property)}" without inject`)
+    },
+  })
+}
+
+test('Host policy reader: Cordis-style strict ctx.get proxy never touches optional direct properties; absent is unavailable and does not block routing, present valid is enforced, lookup errors fail closed', () => {
+  const absent = cordisStyleProxy((name) => {
+    assert.equal(name, 'subagentModelSelection')
+    return undefined
+  })
+  assert.throws(() => absent.subagentModelSelection, /cannot get property "subagentModelSelection" without inject/)
+  const unavailable = readHostModelSelection(absent)
+  assert.deepEqual(unavailable, { mode: 'unavailable', routes: [], reason: 'Host subagent model selection service is not mounted' })
+  assert.doesNotThrow(() => assertSpawnConfigAllowed(resolveTowerConfig(poolConfig()).spawn, unavailable))
+  assert.equal(isAllowedModelRoute({ provider: 'p-cloud', model: 'large-2' }, unavailable), true)
+
+  const present = cordisStyleProxy((name) => name === 'subagentModelSelection' ? enabledPolicy('p', 'live') : undefined)
+  assert.deepEqual(readHostModelSelection(present), { mode: 'enforced', routes: [{ provider: 'p', model: 'live' }] })
+
+  const lookupFailed = readHostModelSelection(cordisStyleProxy(() => { throw new Error('registry failed') }))
+  assert.equal(lookupFailed.mode, 'invalid')
+  assert.equal(lookupFailed.code, 'INVALID_MODEL_SELECTION_SETTINGS')
+  assert.match(lookupFailed.reason, /service lookup threw/)
+  assert.match(lookupFailed.error, /registry failed/)
+  assert.doesNotMatch(lookupFailed.error, /without inject/)
+})
 
 function poolConfig(extra = {}) {
   return {

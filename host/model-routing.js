@@ -56,18 +56,13 @@ function invalidSelection(reason, code, error) {
  */
 export function readHostModelSelection(ctx) {
   let service
+  // A registry ctx.get() is authoritative: never fall back to a stale own
+  // property when the registry has no live service or lookup throws. Only
+  // plain-object embedder contexts without .get expose the service directly.
   try {
     service = typeof ctx?.get === 'function' ? ctx.get('subagentModelSelection') : ctx?.subagentModelSelection
   } catch (error) {
     return invalidSelection('Host subagent model selection service lookup threw', validationCode(error, 'INVALID_MODEL_SELECTION_SETTINGS'), error)
-  }
-  if (!service) {
-    // Cordis also exposes services as own properties on some embedder shapes.
-    try {
-      service = ctx?.subagentModelSelection
-    } catch (error) {
-      return invalidSelection('Host subagent model selection service lookup threw', validationCode(error, 'INVALID_MODEL_SELECTION_SETTINGS'), error)
-    }
   }
   if (!service || (typeof service !== 'object' && typeof service !== 'function')) {
     return { mode: 'unavailable', routes: [], reason: 'Host subagent model selection service is not mounted' }

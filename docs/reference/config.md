@@ -61,6 +61,25 @@ model-controlled toggle. A malformed file, a non-object value, unknown top-level
 violates the declared schema (for example `merge.timeoutMs` below 1000) fail with the stable
 `config-invalid` / `config-unknown-key` tool error codes.
 
+## Web UI switch (`ui.enabled`, #276)
+
+3.0.0 merges the Tower Web UI into the main `dsh-tower` package as one root Client entry
+(`client.js` and its internal `client.*.js` chunks); the separate `tower-ui` component row and the
+private `dsh-tower-ui` package identity/version are retired. `ui.enabled` is a strict boolean
+(default `true`) and the single profile-level switch for every rendered Tower UI surface: tool
+cards, composer dock, mode-aware denied-tool rows, mode chip, overlay status strip, the read-only
+native session-panel Tower section and the UI dictionary under the root `dsh-tower` locale
+namespace. When it is `false` none of those surfaces or UI dictionary entries register, while the
+review-policy settings form, config validation and every Host tool, mission, gate and state path
+keep working. `null`, strings, numbers and other non-boolean values fail with `config-invalid`
+instead of coercing or falling back to the default. The key is profile-only: a repository config
+containing `ui` is rejected with `config-invalid` (one browser page serves every repository), and
+the profile value is synced to the Client so a live change disables or re-enables the surfaces
+without remounting the Host plugin. A legacy profile that still lists the old separate UI bundle
+is warned by doctor's `legacy-ui-bundle` row for one minor compatibility window (3.0.x; remove
+before 3.1.0); while that legacy module is registered the root entry skips its duplicate UI
+registration so surfaces can never double-register.
+
 ## Model pool, defaults and the operating rule (ADR 0027, #359)
 
 Model routing is profile-owned tuning. The profile defines a named pool and the defaults that select it:

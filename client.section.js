@@ -1,11 +1,11 @@
-// dsh-tower-ui 0.3.0 — native session-panel Tower section (#269, ADR 0022).
+// dsh-tower — internal Web Client chunk: native session-panel Tower section (#269, ADR 0022).
 // The native SessionPanel owns title/fold/aria/body; this chunk fills the body
 // and keyed header actions (progress). It reads only the bounded M306 `towerUi`
 // projection over Connection RPC (`towerUi/snapshot`, `towerUi/taskDetail`),
 // polls while mounted, loads mission/task detail lazily and keeps expansion in
 // memory only. No Tower writes, browser persistence or DOM writes.
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.section.js',
   factory() {
     const POLL_MS = 1500

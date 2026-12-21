@@ -1,10 +1,10 @@
-// dsh-tower-ui 0.3.0 — the history-derived Tower-mode model and observable.
+// dsh-tower — internal Web Client chunk: the history-derived Tower-mode model and observable.
 //
 // The dock folds the durable history into one stance model; the store publishes
 // it so the denied-tool toolviews can be added/disposed. No Host state is read
 // or fetched. Package-local chunk (#71).
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.mode.js',
   factory() {
     function towerCommandAction(args) {
@@ -142,7 +142,7 @@ window.__ModuleLoader__.load({
     const STORED_MODE_KEYS = ['on', 'denied', 'repo', 'lock', 'lastBy', 'lastReason', 'at']
     const STORED_MODE_MAX = 4096, STORED_MODE_TTL = 7 * 24 * 60 * 60 * 1000
     function modeStorageKey(sessionId) {
-      return 'dsh-tower-ui:mode:' + String(sessionId)
+      return 'dsh-tower:mode:' + String(sessionId)
     }
     function isPlain(value) {
       return value !== null && typeof value === 'object' && !Array.isArray(value)

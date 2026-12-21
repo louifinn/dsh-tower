@@ -1,22 +1,24 @@
-# Tower UI (optional Client bundle)
+# Tower UI (Web Client surfaces in the `dsh-tower` bundle)
 
-An **optional** Web Client bundle for the Host `dsh-tower` plugin. It never mutates Tower state: the tool cards, dock, denied rows and overlay are derived from the conversation the user is already looking at, and since **0.3.0 (#269, ADR 0022)** the Tower section inside the native session panel reads only the Host's bounded read-only `towerUi` projection over the installed Connection RPC. There is no `host.call`, no iframe, and no import of Harness Client packages. The only DOM write is the guarded, tagged `<style>` injection the native static-bundle convention uses at chunk materialization (notification motion #196, tool-card controls #254/#255, dock-pill interaction states #256); the section adds no stylesheet and no DOM writes. It never reads or mutates app markup. Clipboard writes go through the native `primitives.writeClipboard` (or the async Clipboard API), never a DOM selection hack. The browser module-table words it resolves are `react` and the Web shell's `@deepseek-ai/dsh-client-ui-primitives` namespace — a static-table name declared in `dsh.client.external`, not an installed package.
+Since **3.0.0 (#276, M325)** the Tower Web UI ships inside the main `dsh-tower` package as one root Client entry: `client.js` (review-policy settings section plus the UI registration/lifecycle) and its internal `client.*.js` chunks, which sit beside it at the package root because DSH resolves package-local chunks from `dirname(exports["./client"])`. The separate `dsh-tower-ui` package/bundle identity, its own version, its `ui-bundle/cordis.patch.yml` `tower-ui` row, `ui-bundle/index.js`, its icon and its package-locale meta are retired. `ui-bundle/` remains only the documentation directory (`ui-bundle/README.md`); there is no subpackage identity, export or loader row. The profile-only strict boolean `ui.enabled` (default `true`) is the single switch for every rendered Tower UI surface and its dictionary: `false` registers none of them while the review-policy settings form, config validation and every Host capability keep working. A legacy `dsh-tower-ui` module still registered beside 3.0 is detected so the root entry skips its own duplicate UI registration for the 3.0.x compatibility window; doctor's `legacy-ui-bundle` warning names the removal remedy.
 
-Version: **0.3.0** (private, not published). The Host plugin version is unchanged.
+The UI never mutates Tower state: the tool cards, dock, denied rows and overlay are derived from the conversation the user is already looking at, and since **#269 (ADR 0022)** the Tower section inside the native session panel reads only the Host's bounded read-only `towerUi` projection over the installed Connection RPC. There is no `host.call`, no iframe, and no import of Harness Client packages. The only DOM write is the guarded, tagged `<style>` injection the native static-bundle convention uses at chunk materialization (notification motion #196, tool-card controls #254/#255, dock-pill interaction states #256); the section adds no stylesheet and no DOM writes. It never reads or mutates app markup. Clipboard writes go through the native `primitives.writeClipboard` (or the async Clipboard API), never a DOM selection hack. The browser module-table words it resolves are `react` and the Web shell's `@deepseek-ai/dsh-client-ui-primitives` namespace — a static-table name declared in the root manifest's `dsh.client.external`, not an installed package.
 
-This revision delivers **#269** (the read-only Tower section inside the native 0.3.0 session-panel card: native header-owned fold and keyed `done/total` / in-progress actions, lazy mission/task `DisclosureRow` hierarchy, bounded polling and paging, honest loading/empty/error/stale/retry states, localized EN/ZH copy, no writes or browser persistence) on top of **#11** (persistent, history-derived Tower-mode indicator in the composer dock), **#12** (mode-aware denied-tool rows), **#195** (native affordances on Tower tool cards), **#196** (native top-center toast overlay), **#197** (native `StatsPills` dock chip), **#256** (native Tooltip/dialog/PlanChip/Toast interaction shapes) and **#326** (structured review findings rows).
+There is no independent UI version: the UI is part of `dsh-tower` 3.0.0 (the workspace package version stays `2.16.0` until the release-prep version bump), and the former `dsh-tower-ui` 0.3.0 package/row identity is gone.
+
+The feature set includes **#269** (the read-only Tower section inside the native 0.3.0 session-panel card: native header-owned fold and keyed `done/total` / in-progress actions, lazy mission/task `DisclosureRow` hierarchy, bounded polling and paging, honest loading/empty/error/stale/retry states, localized EN/ZH copy, no writes or browser persistence), **#11** (persistent, history-derived Tower-mode indicator in the composer dock), **#12** (mode-aware denied-tool rows), **#195** (native affordances on Tower tool cards), **#196** (native top-center toast overlay), **#197** (native `StatsPills` dock chip), **#256** (native Tooltip/dialog/PlanChip/Toast interaction shapes), **#326** (structured review findings rows) and **#276** (single root client entry, internal chunks, `ui.enabled`, legacy-row compatibility warning).
 
 ## What it registers
 
 | Surface | Slot | Registration | Data source |
 |---|---|---|---|
-| Tower tool cards | `tool.call.toolview` (keyed, session) | 9 entries, one per `TOOL_NAMES` key in `ui-bundle/client.helpers.js`: `tower_inspect` (status/roster/diff/preflight/findings/doctor views), `tower_spawn`, `tower_mission`, `tower_complete`, `tower_review`, `tower_merge`, `tower_teardown`, `tower_interrupt`, `tower_batch` | The Chat tool-call tree's owner props: `toolName`, `phase` (`preparing` / `start` / `result`), `block` (streaming start block or settled `tool/result` block), `callId`, plus the native affine props the card wires one-for-one: `useDisclosure()` (`{ expanded, toggle }`), `openFile(path, { line }?)`, `inspect()`, `loadImage(attachment)`. The card renders the primitives `DisclosureRow`, so collapsed it is the host tool row; the other three props drive the file-link, inspect and image affordances documented below. |
+| Tower tool cards | `tool.call.toolview` (keyed, session) | 9 entries, one per `TOOL_NAMES` key in `client.helpers.js`: `tower_inspect` (status/roster/diff/preflight/findings/doctor views), `tower_spawn`, `tower_mission`, `tower_complete`, `tower_review`, `tower_merge`, `tower_teardown`, `tower_interrupt`, `tower_batch` | The Chat tool-call tree's owner props: `toolName`, `phase` (`preparing` / `start` / `result`), `block` (streaming start block or settled `tool/result` block), `callId`, plus the native affine props the card wires one-for-one: `useDisclosure()` (`{ expanded, toggle }`), `openFile(path, { line }?)`, `inspect()`, `loadImage(attachment)`. The card renders the primitives `DisclosureRow`, so collapsed it is the host tool row; the other three props drive the file-link, inspect and image affordances documented below. |
 | Composer dock | `conversation.composer.dock` (list, session) | `id: "tower-hint"`, `order: 6` | `useChat` standard selector hook (the durable Chat legacy slice). In Tower mode: a `Tower · on` `PlanChip`-style button. Otherwise, a Tower tool result: a `DialogPill`-style button opening the result details dialog. Otherwise: a `/tower` hint button. Every state keeps the native `StatsPills` pill geometry (#197) and adds native interaction shapes (#256): primitives `Tooltip` (top, portal, 200 ms, click/tap pin for the hint and chip), dialog button with a native `primitives.Modal` details panel plus Copy summary, and an honest copy-command action for the hint/chip. |
 | Denied-tool rows | `tool.call.toolview` (keyed, session) | dynamic entries for the Tower-mode deny list, `priority: -10`, plus `update_goal`; each renders the primitives `DisclosureRow` with a friendly localized tool name and the M117 io-card explanation on expand | The same history-derived Tower mode. Registered only while the displayed session is in Tower mode and disposed when it leaves, so the native toolviews (priority 0) return. |
 | Overlay status strip | `shell.overlay` (list, root) | `id: "tower-status-strip"`, `order: 20` | The overlay slot is root-scoped, so it receives no chat hooks. The chat-driven toolview components publish a start/result notice into a module-local observable that this entry injects as `useTowerNotice`; a single timer auto-dismisses it after 4.5 s and is disposed by `ctx.effect`. A notice is the native Toast action shape (#256): localized Copy and Dismiss buttons; Copy republishes a localized confirmation/failure and Dismiss clears the observable immediately. |
-| Tower section (#269) | `conversation.session.panel.section` (list, session) | `id: "tower"`, `order: 150`, `locale: "tower-ui"`, `label: () => t('section.title')` | Read-only `towerUi/snapshot` and `towerUi/taskDetail` over `ctx.get('connection').rpc.call('/api', ...)`; one bounded probe per mounted section, then single-flight 1,500 ms polling with an AbortController lifecycle while Tower mode is on. Returns `null` when the Host answers `active:false` (`mode-off` or `session-unavailable`); mission/task details load lazily on expansion; expansion state is in memory by mission id / task index only. |
-| Tower section actions (#269) | `conversation.session.panel.section.actions` (keyed, session) | `key: "tower"`, `locale: "tower-ui"` | Shares the section's per-session controller: renders trailing `done/total` workspace progress, the localized in-progress count when nonzero, and a short out-of-date tag on a stale retained view. It adds no heading, toggle or button; the native header owns the single fold. |
-| Locale | Client locale service | namespace `tower-ui` (`en`, `zh`) | Bound `t` seats come from each registration's `locale` option. |
+| Tower section (#269) | `conversation.session.panel.section` (list, session) | `id: "tower"`, `order: 150`, `locale: "dsh-tower"`, `label: () => t('section.title')` | Read-only `towerUi/snapshot` and `towerUi/taskDetail` over `ctx.get('connection').rpc.call('/api', ...)`; one bounded probe per mounted section, then single-flight 1,500 ms polling with an AbortController lifecycle while Tower mode is on. Returns `null` when the Host answers `active:false` (`mode-off` or `session-unavailable`); mission/task details load lazily on expansion; expansion state is in memory by mission id / task index only. |
+| Tower section actions (#269) | `conversation.session.panel.section.actions` (keyed, session) | `key: "tower"`, `locale: "dsh-tower"` | Shares the section's per-session controller: renders trailing `done/total` workspace progress, the localized in-progress count when nonzero, and a short out-of-date tag on a stale retained view. It adds no heading, toggle or button; the native header owns the single fold. |
+| Locale | Client locale service | namespace `dsh-tower` (`en`, `zh`), sharing the root review-policy settings strings | Bound `t` seats come from each registration's `locale` option; when `ui.enabled` is false only the settings strings are registered. |
 
 The cards reuse the native row chrome instead of building their own: a collapsed Tower card is the host tool row (primitives icon, localized tool label, one-line headline, hover chevron), and the curated detail — mission status/counts, task checklist progress, blockers, roster live/stale counts, review verdict and its structured findings rows (id, severity/status, location, requirement, optional short note), merge/preflight state, and check/test evidence (exit codes included) — is rendered only while the row is expanded. All of it is rendered as React elements with inline styles; **theme references are restricted to `--dsw-alias-*` tokens plus the native non-alias tokens the host surfaces themselves use** (`--dsw-radius-lg`, `--dsw-radius-sm`, `--dsw-shadow-lv3`, `--dsw-font-markdown-code-block-small`), so light/dark and token renames degrade gracefully. The dynamic denied-tool rows follow the same contract: collapsed they are the native row (primitives icon, friendly localized name, the native 2 px separator dot and one warn-toned line), and the localized reason / next step exist only in the expanded io-card — the raw Host denial sentence is never rendered.
 
@@ -24,20 +26,24 @@ The `tower_review` card renders structured findings (#326): every usable object 
 
 The overlay strip uses `role="status"` / `aria-live="polite"` and follows the native toast contract: fixed top-center (`top: 40px`), the toast radius/background/label tokens, the native 14 px/22 px type, `--dsw-shadow-lv3`, the native `min(640px, calc(100vw - 48px))` width, and the native 160 ms entry plus hold-then-fade motion. Its wrapper and banner surface stay `pointer-events: none` (click-through), while the localized Copy/Dismiss action buttons alone take the pointer and are keyboard focusable (#196/#256). It never sits over the composer and declares no `z-index` of its own — the shell overlay layer owns the stacking order.
 
-## Source layout (#71)
+## Source layout (#71, merged root entry #276)
 
-The bundle is split along the surfaces above. `client.js` is the entry: it owns
-the diagnostics seam and the registrations, and loads the package-local chunks
-through the DSH client module system's `require.async("./client.<surface>.js")`
-(bundles execute as classic scripts, so the entry cannot require a sibling
-synchronously). Every chunk registers through the same `window.__ModuleLoader__`
-surface as `{ id: 'dsh-tower-ui', chunk: 'client.<surface>.js', factory }` and
-receives the shared helpers/styles/locales through the `env` the entry composes;
-no chunk reaches the Host or another chunk.
+The UI is split along the surfaces above. Root `client.js` is the one Client
+entry for both the core review-policy settings section and the UI: it owns the
+diagnostics seam, the registrations and the `ui.enabled`/legacy-module
+lifecycle, and loads the internal chunks through the DSH client module system's
+`require.async("./client.<surface>.js")` (bundles execute as classic scripts,
+so the entry cannot require a sibling synchronously). Every chunk registers
+through the same `window.__ModuleLoader__` surface as
+`{ id: 'dsh-tower', chunk: 'client.<surface>.js', factory }` and receives the
+shared helpers/styles/locales through the `env` the entry composes; no chunk
+reaches the Host or another chunk. `client.locales.js` holds only the UI
+dictionaries; `client.js` merges them with the review-policy settings
+dictionary under the root `dsh-tower` locale namespace when the UI is enabled.
 
-| File | Surface |
+| File (root package) | Surface |
 |---|---|
-| `client.js` | entry: diagnostics, module-table resolution (`react` + primitives), `apply`, the registrations including the native session-panel section and its keyed actions (#269) |
+| `client.js` | single entry: diagnostics, module-table resolution (`react` + primitives), Core settings section, `ui.enabled` toggle / legacy duplicate suppression, the UI registrations including the native session-panel section and its keyed actions (#269) |
 | `client.toolview.js` | toolview card: lifecycle + the native `DisclosureRow` card |
 | `client.cards.js` | the per-tool card models behind the card |
 | `client.dock.js` | composer dock: interactive hint, `PlanChip`-style mode/unknown buttons, `DialogPill`-style latest summary + native Modal details dialog |
@@ -47,8 +53,8 @@ no chunk reaches the Host or another chunk.
 | `client.locales.js` | `en`/`zh` dictionaries and the `t`-seat helpers |
 | `client.styles.js` | the `--dsw-alias-*` inline style table (including token-only section layout entries #269) plus three injected module stylesheets (toast motion, tool-card controls, dock-pill resting surfaces and interaction states #256); #269 adds no stylesheet |
 | `client.helpers.js` | tool vocabulary + defensive payload helpers + native-clipboard helper (#256) + bounded read-only `towerUi` projection readers (#269) |
-| `client.section.js` | **new in 0.3.0 (#269)**: the native session-panel Tower section — per-session read-only controller (probe, single-flight polling, abort, paging, lazy mission/task detail, in-memory expansion), the native-`DisclosureRow` mission/task body and the keyed header progress actions |
-| `index.js` | Host half (empty `apply`) |
+| `client.section.js` | **added by #269**: the native session-panel Tower section — per-session read-only controller (probe, single-flight polling, abort, paging, lazy mission/task detail, in-memory expansion), the native-`DisclosureRow` mission/task body and the keyed header progress actions |
+| `ui-bundle/README.md` | this maintainer architecture record only; no package identity or client registration lives under `ui-bundle/` |
 
 ## Native tool-row contract
 
@@ -89,7 +95,7 @@ localized tone word, or the neutral `card.detail` label — and an `ioText`
 value), marks error values with `data-error`, and `client.toolview.js` puts an
 `ioDivider` between adjacent sections. The surface tokens are:
 
-| Element | Native rule (inline `client.styles.js` table, or the injected `dsh-tower-ui/tool-card.css`) |
+| Element | Native rule (inline `client.styles.js` table, or the injected `dsh-tower/tool-card.css`) |
 | --- | --- |
 | `bodyWrap` | `display:flex; flex-direction:column` |
 | `bodyScroll` | `max-height:260px; overflow-y:auto` (the host `bodyScroll` cap: the open body scrolls, it never truncates) |
@@ -155,7 +161,7 @@ The file-target button and the inspect pill carry interaction states —
 which an inline `style` object cannot express. That is the one layer split in
 this bundle: the expanded row/body geometry stays in the inline `ST` table (the
 native rule is itself inline), while the two controls' rule sets live in a
-second injected module stylesheet, `dsh-tower-ui/tool-card.css`, created by the
+second injected module stylesheet, `dsh-tower/tool-card.css`, created by the
 same `client.styles.js` factory helper as the #196 motion stylesheet. The
 selectors are scoped to data attributes the rendered tree already owns —
 `[data-tower-toolview] [data-tower-inspect]` and
@@ -171,7 +177,7 @@ native `.fileLink`/`.path` affordances: dotted `currentColor` underline at
 `text-decoration-thickness:1px` and the corrected `text-underline-offset:3px`
 (the previous inline value had drifted to 2 px), a hover colour step, and the
 native `:focus-visible` ring at `outline-offset:3px`. Both are injected as
-`<style data-plugin="dsh-tower-ui" data-plugin-css="dsh-tower-ui/tool-card.css">`;
+`<style data-plugin="dsh-tower" data-plugin-css="dsh-tower/tool-card.css">`;
 the helper returns early without a `document` (SSR/tests), is idempotent by
 `data-plugin-css`, and both tags are owned by the bundle for unload cleanup.
 Only the stylesheet defines the control declarations, so the tests read the
@@ -221,7 +227,7 @@ translate are dropped and only the opacity fade remains — the native
 `Toast.module.css` rule. Motion is decorative: the action buttons stay at full
 opacity and remain keyboard reachable. The stylesheet is injected from the
 `client.styles.js` factory as a
-`<style data-plugin="dsh-tower-ui" data-plugin-css="dsh-tower-ui/status-strip.css">`
+`<style data-plugin="dsh-tower" data-plugin-css="dsh-tower/status-strip.css">`
 through the same `injectStyle` helper that adds the #254/#255 control sheet and
 the #256 dock-pill interaction sheet. The helper returns early when
 `typeof document === 'undefined'` and is idempotent by `data-plugin-css`. This
@@ -255,7 +261,7 @@ notice text stay on the strip; the two actions are separate real `<button
 type="button">` elements with their own localized accessible labels. Their
 resting `background:none; color:var(--dsw-alias-toast-action)`, hover opacity
 and focus-only `:focus-visible` ring live in the injected
-`dsh-tower-ui/dock-pill.css` sheet (the inline `stripAction` keeps those resting
+`dsh-tower/dock-pill.css` sheet (the inline `stripAction` keeps those resting
 values only as the no-document fallback).
 ## Composer dock pill (#197/#256)
 
@@ -265,7 +271,7 @@ previous bordered 999 px chip. #256 keeps that resting appearance unchanged and
 turns all three into real controls with the interaction shapes their native
 counterparts use. The inline `ST` table owns the resting geometry and the inner
 label hierarchy. When a `document` exists, the injected
-`dsh-tower-ui/dock-pill.css` also owns the buttons' resting `background` and
+`dsh-tower/dock-pill.css` also owns the buttons' resting `background` and
 `color` as well as every hover/expanded/focus fill: non-important inline
 `background`/`color` would out-rank those normal author rules (the R349 cascade
 bug). Without a `document` the sheet is inert and the inline table carries the
@@ -274,10 +280,10 @@ same resting surface as a fallback:
 | Rule | Value |
 | --- | --- |
 | box | `box-sizing:border-box; display:inline-flex; align-items:center; gap:6px; padding:1px 8px; max-width:100%; min-width:0` |
-| surface (sheet-owned; inline fallback without a document) | `border:none; border-radius:var(--dsw-radius-sm); background:transparent; color:var(--dsw-alias-label-tertiary)` — declared by `dsh-tower-ui/dock-pill.css` for `[data-tower-ui="dock-hint"]`, `[data-tower-ui="dock"]` and `[data-tower-ui="dock-mode"]` when injected, and inlined with the same values only when no `document` exists |
+| surface (sheet-owned; inline fallback without a document) | `border:none; border-radius:var(--dsw-radius-sm); background:transparent; color:var(--dsw-alias-label-tertiary)` — declared by `dsh-tower/dock-pill.css` for `[data-tower-ui="dock-hint"]`, `[data-tower-ui="dock"]` and `[data-tower-ui="dock-mode"]` when injected, and inlined with the same values only when no `document` exists |
 | type | `font:inherit; font-variant-numeric:tabular-nums; font-size:calc(var(--dsh-content-font-size-secondary, 13px) - 1px); line-height:calc(20px + var(--dsh-content-font-delta-secondary, 0px)); white-space:nowrap` |
 | rest glyph | the hint keeps `⌘`; the on-state mode chip keeps the 6 px success-tone dot (`data-tower-glyph="rest"`, never an icon at rest) with the PlanChip-sized inline-flex glyph slot whose action glyph (`data-tower-glyph="active"`, `×`) is hidden at rest and swapped in on hover or `:focus-visible`; the summary keeps its tool/secondary + text/tertiary hierarchy. The unknown-state chip keeps its 6 px idle-tone dot with no `data-tower-glyph` slot and no `×` swap. |
-| interaction (#256) | injected `dsh-tower-ui/dock-pill.css`, not inline, owns the resting `background:transparent;color:var(--dsw-alias-label-tertiary)` of all three pills and `cursor:pointer` on them, plus the states: the hint and summary take the native `button.pill:hover` fill `--dsw-alias-interactive-bg-hover` + `--dsw-alias-label-secondary` (the expanded summary at `[aria-expanded="true"]` keeps that fill); the mode chip takes the PlanChip hover tint `color-mix(in srgb,var(--dsw-alias-state-business-tertiary),var(--dsw-alias-state-business-primary) 6%)` + `--dsw-alias-label-secondary`, and the unknown-state chip shares that tint because it carries the same `data-tower-ui="dock-mode"`; all three pills take the native focus ring `outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:2px` only while `:focus-visible`. The PlanChip-style hover/focus rest-dot → `×` glyph swap applies to the on-state chip only; the unknown state keeps its idle dot with no glyph swap. Native Toast actions get their resting `background:none;color:var(--dsw-alias-toast-action)` from the same sheet, hover opacity and a focus-only ring; the dialog action (native `primitives.Button`) gets only the focus-only ring/radius. Every selector list is wrapped in `:is(...)` before `:focus-visible`, so each member is gated and no control is outlined at rest. |
+| interaction (#256) | injected `dsh-tower/dock-pill.css`, not inline, owns the resting `background:transparent;color:var(--dsw-alias-label-tertiary)` of all three pills and `cursor:pointer` on them, plus the states: the hint and summary take the native `button.pill:hover` fill `--dsw-alias-interactive-bg-hover` + `--dsw-alias-label-secondary` (the expanded summary at `[aria-expanded="true"]` keeps that fill); the mode chip takes the PlanChip hover tint `color-mix(in srgb,var(--dsw-alias-state-business-tertiary),var(--dsw-alias-state-business-primary) 6%)` + `--dsw-alias-label-secondary`, and the unknown-state chip shares that tint because it carries the same `data-tower-ui="dock-mode"`; all three pills take the native focus ring `outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:2px` only while `:focus-visible`. The PlanChip-style hover/focus rest-dot → `×` glyph swap applies to the on-state chip only; the unknown state keeps its idle dot with no glyph swap. Native Toast actions get their resting `background:none;color:var(--dsw-alias-toast-action)` from the same sheet, hover opacity and a focus-only ring; the dialog action (native `primitives.Button`) gets only the focus-only ring/radius. Every selector list is wrapped in `:is(...)` before `:focus-visible`, so each member is gated and no control is outlined at rest. |
 
 A narrow composer width cannot wrap the row: the pill caps at `max-width:100%`
 with `min-width:0`, the dot and tool label are `flex:none`, and the single
@@ -326,7 +332,7 @@ Toast action geometry and pointer ownership (`stripAction`), the stat-dialog
 detail grid inside the Modal (`dialogDetails`/`dialogTerm`/`dialogValue`), and
 the in-dialog copy status lines (`dialogNote`/`dialogNoteError`). When a
 `document` exists, the third injected module stylesheet
-`dsh-tower-ui/dock-pill.css` owns the resting `background`/`color` of the pill
+`dsh-tower/dock-pill.css` owns the resting `background`/`color` of the pill
 buttons and toast actions AND the stateful rules inline styles cannot express:
 hover/expanded pill fills, `@media (hover: hover)` guards, `:focus-visible`
 rings, the on-state mode glyph swap, and toast/dialog action hover and focus
@@ -343,37 +349,39 @@ handlers, Tooltip props, Modal props, in-dialog copy status) and
 `client.helpers.js` carries the clipboard helper.
 
 **Budget.** The client tier is gated by `scripts/architecture.mjs` like any other
-source root: `client-no-node`, `client-size` (800-line ceiling per file) and
-`client-ambient`, each with a seeded fixture in `tests/architecture.test.mjs`.
-Every client source file stays at most 400 lines (including `client.locales.js`)
-and the split-size ratchet measures client **logic** — the sum of
-`ui-bundle/*.js` excluding the translation catalogue `client.locales.js` —
-against the pre-split 1,980-line `client.js` (#71): the 1,782-line floor and the
-400-line per-file target are unchanged. ADR 0011's dated amendments record each
+source root: `client-no-node`, `client-size` (800-line ceiling for root
+`client.js`; the internal chunks stay far below it) and `client-ambient`, each
+with a seeded fixture in `tests/architecture.test.mjs`. Every internal chunk
+stays at most 400 lines (including `client.locales.js`, ten chunks total) and
+the split-size ratchet measures client **logic** — root `client.js` plus the
+nine internal logic chunks (`client.*.js` excluding the translation catalogue
+`client.locales.js`) — against the pre-split 1,980-line entry (#71): the
+1,782-line floor is unchanged. ADR 0011's dated amendments record each
 deliberate ceiling move: 2026-11-19 #195 (2,178 → 2,420), 2026-11-28 #254/#255
 (stylesheet extraction), 2026-12-14 #326 (structured findings),
-2026-12-15 #256 (native interaction shapes, R349 rework) and **2026-12-18 #269
-(owner-approved 2,600 → 3,300 logic ceiling and one new chunk
-`client.section.js`, ten chunks total)**. Today's logic total is **3,073** of
-the 3,300 ceiling (227 lines of headroom): `client.cards.js` 400,
+2026-12-15 #256 (native interaction shapes, R349 rework), 2026-12-18 #269
+(owner-approved 2,600 → 3,300 and `client.section.js`) and **2026-12-21 #276
+(the merged root entry moves the logic ceiling 3,300 → 3,600)**. Today's logic
+total is **3,471** of the 3,600 ceiling (129 lines of headroom): `client.js`
+792 (root entry: settings section + UI lifecycle), `client.cards.js` 400,
 `client.denied.js` 204, `client.dock.js` 390, `client.helpers.js` 387,
-`client.js` 391, `client.mode.js` 281, `client.overlay.js` 87,
-`client.section.js` 377, `client.styles.js` 323, `client.toolview.js` 230,
-`index.js` 3. The ten-chunk list is the real shipped set, every chunk loaded
-once by `client.js`; the pack manifest gains only `ui-bundle/client.section.js`.
-The catalogue is data, not logic: `tests/ui-bundle.test.mjs` guards it with
-en/zh key-set parity, a 133-key floor and 260-key ceiling, non-empty string
-values of at most 240 characters, and a no-executable-construct check on the
-catalogue region. It holds **211 key pairs** today (31 added by #269: 27
-section strings and 4 generated task-status labels; 258 lines; longest value
-still 162 characters). The budget test pins `CEILING = 3300` and adds red
-mutation proofs for a chunk over 400 lines, a logic total over 3,300, a deleted
-chunk and an unloaded chunk. See
+`client.mode.js` 281, `client.overlay.js` 87, `client.section.js` 377,
+`client.styles.js` 323, `client.toolview.js` 230. The ten-chunk list is the
+real internal set, every chunk loaded once by root `client.js`; the old
+`client.js` 391-line entry and `ui-bundle/index.js` 3-line Host stub
+are retired. The catalogue is data, not logic: `tests/ui-bundle.test.mjs`
+guards it with en/zh key-set parity, a 133-key floor and 260-key ceiling,
+non-empty string values of at most 240 characters, and a
+no-executable-construct check on the catalogue region. It holds **211 key
+pairs** today (258 lines; longest value 162 characters). The budget test pins
+`CEILING = 3600`, root `client.js <= 800`, and adds red mutation proofs for a
+chunk over 400 lines, a root entry over 800, a logic total over 3,600, a
+deleted chunk and an unloaded chunk. See
 [ADR 0011](../docs/adr/0011-client-budget-covers-logic-not-locale-data.md).
 
 ## Native session-panel Tower section (#269, ADR 0022)
 
-`ui-bundle/client.section.js` is the read-only Tower section inside the native
+`client.section.js` is the read-only Tower section inside the native
 DSH 0.3.0 session-panel card. It registers only
 `conversation.session.panel.section` (`id: "tower"`, `order: 150` — after
 Environment 0 and change requests 100, before the native activity budgets
@@ -475,7 +483,7 @@ unavailable state with retry and never a fake-live history snapshot.
   `client.styles.js` (existing `--dsw-alias-*` tokens plus the allowed native
   radius/focus tokens), no new stylesheet, no animation, so reduced-motion
   behaviour is unchanged. Visible text, `aria-label`s and buttons all come
-  from the `tower-ui` dictionary (EN/ZH parity; no raw tool ids or commands).
+  from the root `dsh-tower` UI dictionary (EN/ZH parity; no raw tool ids or commands).
 ## Persistent Tower-mode indicator (#11)
 
 Tower mode is a Host-side session stance and there is no Client RPC for it. The dock derives it from the durable session history that the Chat projection exposes in `useChat(snapshot.legacy)`:
@@ -611,9 +619,9 @@ Live/browser verification is **opt-in** (`tests/live/ui-slots.cjs`) because it n
 ## Tests
 
 ```powershell
-# offline, no browser
-node --check ui-bundle/client.js
-Get-ChildItem ui-bundle -Filter 'client*.js' | ForEach-Object { node --check $_.FullName }
+# offline, no browser (root entry + internal chunks beside it)
+node --check client.js
+Get-ChildItem -Filter 'client*.js' | ForEach-Object { node --check $_.FullName }
 node --test tests/ui-bundle.test.mjs
 
 # opt-in live check (isolated profile only)
@@ -622,31 +630,47 @@ node tests/live/ui-slots.cjs
 
 `tests/live/ui-slots.cjs` prints `SKIP` and exits 0 when `DSH_TEST_URL` (or Playwright) is missing; it never installs anything and never opens the desktop profile. Set `DSH_TEST_EXPECT_HINT=1` when the bundle is installed so a missing client module or missing dock entry fails instead of skipping the assertion, and `DSH_TEST_EXPECT_MODE=1` to require the history-derived `Tower · on` chip after the script's `/tower` bind step (otherwise that check is a warning, since the bind step is best-effort).
 
-## Why it is a separate bundle
+## Why it is part of the main bundle now (#276)
 
-It is not installed by default and does not affect installing or running the Host `dsh-tower` plugin. The Host plugin is fully functional without it; the UI half only decorates the conversation that is already on screen.
+Since 3.0.0 the Web UI is not a separate optional bundle: it ships in the one
+`dsh-tower` package/client entry and is controlled by the profile-only
+`ui.enabled` config key (default `true`). Disabling it (`ui.enabled: false`)
+registers no rendered Tower UI surface or UI dictionary entry while the Host
+plugin, the review-policy settings form and every capability keep working. The
+old `dsh-tower-ui` package/row and its own 0.3.0 version are retired; a legacy
+profile still listing that separate row is warned by doctor's
+`legacy-ui-bundle` row for the one-minor 3.0.x window (remove before 3.1.0),
+and the root entry detects the still-registered legacy module id and skips its
+own duplicate UI registration so the two can never double-register.
 
-## Install (isolated profile only)
+## Live verification (isolated profile only)
 
 ```text
 # throwaway profile, not the desktop profile
 dsh --profile towertest --from-default-profile web --dump-config
-dsh plugin --profile towertest add <absolute path to this ui-bundle>
+dsh plugin --profile towertest add <absolute path to this repository>
 dsh --profile towertest --port 59001 --no-open
 # open the tokenized URL printed at boot, then verify:
 $env:DSH_TEST_URL='http://127.0.0.1:59001/?token=<token>'
 $env:DSH_TEST_EXPECT_HINT='1'; node tests/live/ui-slots.cjs
 ```
 
-From a session in that profile, `plugin_manager({ action: "install_bundle", target: "<absolute path to this ui-bundle>" })` performs the same add + enable. Do not install it into the live desktop profile without the user's explicit request.
+From a session in that profile, `plugin_manager({ action: "install_bundle", target: "<absolute path to this repository>" })` performs the same add + enable. Do not install it into the live desktop profile without the user's explicit request.
 
-## Remove
+## Removing the legacy separate package
+
+If an older isolated profile still installs the retired separate UI package,
+remove that package/row explicitly and reload/restart DSH (Tower never mutates
+profile packages automatically):
 
 ```text
-dsh plugin --profile towertest remove dsh-tower-ui
+pnpm remove dsh-tower-ui
+# or: dsh plugin --profile towertest remove dsh-tower-ui
 ```
 
-Without HMR a bundle that has been running since process start may need a DSH restart for removal; with HMR a reconcile can unload it. A page refresh (or hard refresh) is enough to update the Client half after a linked-directory change.
+If the old `tower-ui`/`dsh-tower-ui` row was hand-added to the profile patch,
+delete that row too. A page refresh (or hard refresh) is enough to update the
+Client half after a linked-directory change.
 
 ## Known limitations
 
@@ -654,7 +678,7 @@ Without HMR a bundle that has been running since process start may need a DSH re
 - **#269 mode authority is the Host probe, not history.** Because the section is registered slot-globally for every session panel, its first bounded `towerUi/snapshot` call decides visibility per `sessionId`; a `mode-off`/`session-unavailable` answer returns `null` and stops polling. There is a short localized loading state until that first answer arrives, and a mode toggled while the same panel stays open is only picked up when the section remounts (reopen the panel or refresh the page), since a hidden controller deliberately performs no background polling.
 - **#269 uses the native header as its only global fold.** Installed 0.3.0-rc.4 evidence: native sections default to expanded, the native body stays mounted under `hidden` while collapsed, and slot components cannot observe the native collapse state. Tower does not add a second fold or title card; collapsed rows are hidden (and unfocusable) by the native rule rather than unmounted from the DOM. For the same reason the native header/primitive controls expose `aria-expanded` and keyboard activation but no `aria-controls`/ids; #269 keeps the native controls instead of forking them.
 - **#269 implements no history-derived fallback and no push stream.** On the supported 0.3.0-rc.4 Host the M306 read-only Remote is available, so a missing connection, unavailable projection or RPC/parse error is shown as a localized unavailable/error state with retry; an older history snapshot is never presented as live. Stale applies only to retained data from an earlier successful Host projection refresh, explicitly marked out of date. Updates come from bounded 1.5 s unary polling, not a Gateway push stream; the mode/denied dock behavior above is unaffected.
-- **#269 line budget is a dated owner exception.** The 3,300 logic ceiling and ten-chunk list apply from the 2026-12-18 #269 amendment in ADR 0011; the 400-line per-file cap (locales included), 1,782 floor and locale data guards still bind. Offline tests use fake primitives/timers/React. A release-lead live check loaded the packed merge candidate `8bcbf3e` into installed Desktop DSH `0.3.0-rc.4` and observed the section header/rows and an expanded M307 row in the real Web shell (see COMPATIBILITY); collapse/keyboard, task-detail expansion, paging and pixel-level visual parity remain unverified live.
+- **Line budget is a dated amendment.** The 3,600 logic ceiling (3,471 measured) applies from ADR 0011's 2026-12-21 #276 amendment for the merged root entry; the 400-line internal-chunk cap (locales included, ten chunks), 1,782 floor, root `client.js <= 800` architecture cap and locale data guards still bind. Offline tests use fake primitives/timers/React. A release-lead live check loaded a packed prior candidate into installed Desktop DSH `0.3.0-rc.4` and observed the section header/rows and an expanded M307 row in the real Web shell (see COMPATIBILITY); collapse/keyboard, task-detail expansion, paging and pixel-level visual parity remain unverified live.
 - **Mode-driven registration is slot-global.** The dock follows the displayed session. While that session is in Tower mode, the denied-tool shadow entries also apply to other sessions' rows for those tools (they render the native fallback row); leaving the mode disposes them globally and restores the native views.
 - **A custom `mode.denyTools` list needs a `tower_mode` result in the visible history.** The dock learns `deniedWhileActive` only from a `tower_mode` output; if the mode was inferred from `/tower on` alone (or the `tower_mode` result is outside the loaded window), the bundle shadows the default list instead, and a custom denied tool falls back to the native error row until a `tower_mode` output appears.
 - **The on-chip copies the exit command instead of exiting (#256).** The on-state chip is now a real `PlanChip`-style button with hover/focus states and a rest-dot → `×` glyph swap (the unknown-state chip keeps its idle dot), but Tower has no Host→Client RPC for the stance and `inputActions.submit()` would submit and overwrite the composer draft. Its click therefore copies `/tower off` (unknown state: `/tower`) and shows a toast; it never silently toggles anything. Actual one-click exit needs a separately reviewed Host→Client path or draft-safe composer action; the Host `tower_mode` tool (a write with `active`) remains the model's supported path.
@@ -664,4 +688,4 @@ Without HMR a bundle that has been running since process start may need a DSH re
 - A tool result whose payload is not JSON (older/foreign shape) renders as a plain one-line summary rather than a card; errors render as a localized error row, with the error line in a one-section io-card on expand.
 - **Image previews depend on the host `loadImage`.** A result that declares image content renders through the loader (with localized loading/failed text while it settles); a shell that does not pass `loadImage` gets the localized unavailable row instead of an image, and the bundle never inlines the attachment bytes.
 - Client bundle updates are not auto-rebuilt: edit → reconcile/link → **refresh the page**. Profile patch or manifest changes may need a restart.
-- `window.__TOWER_UI_DIAG__` is a read-only diagnostic seam for tests. It contains no session content — only plugin version, applied flag, slot/toolview names, current mode summary, dynamic deny keys, and guarded registration errors.
+- `window.__TOWER_UI_DIAG__` is a read-only diagnostic seam for tests. It contains no session content — only plugin id/namespace (`dsh-tower`), applied flag, `ui.enabled`/legacy-UI state, slot/toolview names, current mode summary, dynamic deny keys, and guarded registration errors. There is no independent UI version field.

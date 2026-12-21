@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.3.0 — locale dictionaries and the translation helpers.
+// dsh-tower — internal Web Client chunk: locale dictionaries and the translation helpers.
 //
 // Package-local chunk: client.js loads it before the first slot registration.
 // The Client locale service owns activation and language; each registration's
@@ -10,7 +10,7 @@
 // languages, no config keys and no internal tool ids. The copy gate reads both
 // dictionaries; CLIENT_COMMAND_KEYS names the instructions that may quote /tower.
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.locales.js',
   factory() {
     const TOOL_LABEL_KEYS = {

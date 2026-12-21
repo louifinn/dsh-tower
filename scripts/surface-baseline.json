@@ -10,7 +10,7 @@
   "surfaces": {
     "configKeys": {
       "seed": 64,
-      "value": 69,
+      "value": 70,
       "decisions": [
         {
           "from": 64,
@@ -129,12 +129,19 @@
           "date": "2026-12-21",
           "adr": "docs/adr/0027-model-pool-and-routing.md",
           "note": "#359 (M324, ADR 0027) replaces the three removed 2.x single-route keys spawn.workerModel/spawn.reviewerModel/spawn.surveyModel with three profile-owned routing keys: spawn.models (named alias pool), spawn.defaults ({worker,reviewer,survey} alias or inherit; a repository config may only select these) and spawn.followMain (expose the reserved inherit choice in runtime context). Net config keys 69 -> 69 and sections/tools counts are unchanged; the tower_script method schema stays {code,timeoutMs?}. The only advertised-surface growth is prompt runtime context outside the method schema: bounded live alias names/descriptions/reasoning efforts plus literal enabled rule text (<=12,000 chars), injected with interpolation disabled and refreshed on the next request."
+        },
+        {
+          "from": 69,
+          "to": 70,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0005-component-surface.md",
+          "note": "#276 (M325, 3.0 UI merge): ui.enabled (boolean, default true) is one profile-only presentation key that disables every Tower Web Client surface while the review-policy settings form, config validation and host capabilities keep working. It is a config key, not a component row, and adds one section (ui) with one key: config keys 69 -> 70, sections 19 -> 20."
         }
       ]
     },
     "sections": {
       "seed": 15,
-      "value": 19,
+      "value": 20,
       "decisions": [
         {
           "from": 15,
@@ -184,6 +191,13 @@
           "date": "2026-12-17",
           "adr": "docs/adr/0017-latency-slos-and-perf-gate.md",
           "note": "#348 adds the perf section for its four latency threshold tuning keys (sync p99 target, async acceptance p99 target, CI coarse ceiling, baseline regression tolerance). Like the activity, lockHolds and diagnostics sections it holds only tuning: the keys are read by the benchmark report consumer, the advisory doctor row and the standalone perf gate, add no tool, row, state field or activity record, and leave every other count unchanged."
+        },
+        {
+          "from": 19,
+          "to": 20,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0005-component-surface.md",
+          "note": "#276 (M325, 3.0 UI merge): the ui section is the profile-only home of the one ui.enabled presentation switch. It holds no capability row, tool, state field or gate; sections 19 -> 20 and config keys 69 -> 70."
         }
       ]
     },
@@ -248,7 +262,7 @@
     },
     "components": {
       "seed": 4,
-      "value": 13,
+      "value": 12,
       "decisions": [
         {
           "from": 4,
@@ -298,6 +312,13 @@
           "date": "2026-11-12",
           "adr": "docs/adr/0006-mission-shapes.md",
           "note": "#159: tower-artifact is a visible optional row for the third mission shape: off means artifact missions cannot be planned (tower_plan refuses kind:\"artifact\" with an actionable code) and no artifact mission exists to accept or merge; build and survey missions are unaffected. The row owns no tool and no preset — an artifact worker uses the mandatory worker preset — so it gates the shape, strictly better than all-off."
+        },
+        {
+          "from": 13,
+          "to": 12,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0005-component-surface.md",
+          "note": "#276 (M325, 3.0 UI merge): the separate tower-ui row and dsh-tower-ui package/bundle identity are retired. The Web UI now ships in the root dsh-tower client entry and is toggled by the ui.enabled config key, not a component row. Visible components 13 -> 12; doctor warns one minor version (3.0.x) for a legacy separate UI row and duplicate root UI registration is suppressed."
         }
       ]
     }

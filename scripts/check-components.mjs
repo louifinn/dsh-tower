@@ -15,8 +15,8 @@
 //   4. #137/#F22: user-facing copy that leaks a config key, an internal tool id,
 //      a slash command or a module specifier, leaves a term untranslated in
 //      Chinese, drifts from the recorded glossary, or diverges between zh and en
-//      in the root locale, the generated row locales, the ui-bundle locale, the
-//      Web client string catalogue and the preset runtime failure copy;
+//      in the root locale, the generated row locales, the Web client string
+//      catalogue and the preset runtime failure copy;
 //   5. #M42: the review policy presented as a row. `review.mode` is one
 //      tri-state configuration control (off/optional/required) on the plugin
 //      page, not a component row and not three mutually exclusive rows; no row
@@ -43,13 +43,10 @@ import {
   COMPONENT_SURFACE_FILE,
   LOCALE_FIELDS,
   LOCALE_FILES,
-  META_LABEL_PATCHES,
-  META_LOCALE_FILES,
   checkForbidden,
   checkGroupLabelCoverage,
   checkKeyClassifications,
   checkLocaleCoverage,
-  checkMetaLabelCoverage,
   checkRowOverrides,
   mergeCordisPatches,
   parseComponentSurface,
@@ -60,7 +57,7 @@ import {
 import { validateSurfaceBaselineKey } from '../domain/surface.js'
 import { readBaseline } from './lib/surface.mjs'
 import { parseArgs, runMain } from './lib/cli.mjs'
-import { OFF_EFFECT_LABEL, ROW_LOCALES, rowLocalePaths } from './generate-capability-locale.mjs'
+import { ROW_LOCALES, rowLocalePaths } from './generate-capability-locale.mjs'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REGISTRY_FILE = 'host/tool-registry.js'
@@ -406,7 +403,7 @@ export function checkLocaleCopy(pairs) {
  * `dock.mode.tooltip` — dots are config-key syntax on paper — out of the copy
  * side of the check.
  */
-export const CLIENT_CATALOG_FILE = 'ui-bundle/client.locales.js'
+export const CLIENT_CATALOG_FILE = 'client.locales.js'
 /** #F22: the module that owns the preset failure copy. */
 export const PRESET_ERROR_FILE = 'host/presets.js'
 /** #F69: the module that owns the spawn-precondition failure copy. */
@@ -1620,66 +1617,6 @@ export function checkCopyGateSelfTest() {
 }
 
 /**
- * #137: the ui-bundle row labels its own package with a hand-written `meta`
- * block, but its single source is still `components['tower-ui']` in the root
- * locale. Pin the meta text to exactly what the row-locale generator would
- * render, so the hand-written copy cannot drift from the source of truth.
- *
- * @param {string[]} metaRowIds visible rows that ship their own meta label
- * @param {Record<string, any>} locales root locale file -> payload
- * @param {Record<string, any>} metaLocales package meta locale file -> payload
- * @param {Record<string, string>} markers off-effect label per language
- */
-export function checkMetaRowCopy(metaRowIds, locales, metaLocales, markers) {
-  const findings = []
-  const normalize = (value) => String(value ?? '').replace(/\s+/g, ' ').trim()
-  const rootLocaleFor = (lang) => LOCALE_FILES.find((file) => file.endsWith(`/${lang}.json`))
-  for (const file of META_LOCALE_FILES) {
-    const lang = path.basename(file, '.json') === 'zh' ? 'zh' : 'en'
-    const meta = metaLocales?.[file]?.meta
-    if (!meta || typeof meta.title !== 'string' || typeof meta.description !== 'string') continue
-    const rootFile = rootLocaleFor(lang)
-    const space = lang === 'zh' ? '' : ' '
-    for (const id of metaRowIds ?? []) {
-      const entry = locales?.[rootFile]?.components?.[id]
-      if (!entry) {
-        findings.push(
-          finding(
-            'meta-row-source',
-            'error',
-            `${file} labels ${id}, but ${rootFile} has no components.${id} entry to source it from`,
-          ),
-        )
-        continue
-      }
-      if (
-        typeof entry.title !== 'string' ||
-        typeof entry.summary !== 'string' ||
-        typeof entry.disables !== 'string'
-      ) {
-        continue // already reported by the locale coverage rule
-      }
-      if (normalize(meta.title) !== normalize(entry.title)) {
-        findings.push(
-          finding('meta-row-copy', 'error', `${file} meta.title must equal components.${id}.title in ${rootFile}`),
-        )
-      }
-      const expected = normalize(`${entry.summary}${space}${markers[lang]}${space}${entry.disables}`)
-      if (normalize(meta.description) !== expected) {
-        findings.push(
-          finding(
-            'meta-row-copy',
-            'error',
-            `${file} meta.description must be components.${id} summary + off-effect label + disables, exactly as the row-locale generator renders it`,
-          ),
-        )
-      }
-    }
-  }
-  return findings
-}
-
-/**
  * #137: the glossary is a gate input, so the document that records it must
  * exist and still name every canonical term pair. Copy and policy cannot drift
  * apart silently.
@@ -1831,8 +1768,8 @@ export async function componentCheckData(root) {
   const config = configSurface()
   const keyTypes = liveKeyTypes()
   const registry = await operationalRegistry(root)
-  // #134: the policy gate reads every shipped patch, not only the root one. A row
-  // added to `ui-bundle/cordis.patch.yml` without a classification must fail here.
+  // #134/#276: the policy gate reads every shipped patch. The separate
+  // ui-bundle patch is retired; any restored unclassified shipped patch fails here.
   const patches = {}
   for (const file of COMPONENT_PATCH_FILES) {
     const patchFile = path.join(root, file)
@@ -1846,14 +1783,8 @@ export async function componentCheckData(root) {
     const localeFile = path.join(root, file)
     locales[file] = fs.existsSync(localeFile) ? JSON.parse(fs.readFileSync(localeFile, 'utf8')) : null
   }
-  // A package that ships its own patch labels its rows with its own meta block.
-  const metaLocales = {}
-  for (const file of META_LOCALE_FILES) {
-    const localeFile = path.join(root, file)
-    metaLocales[file] = fs.existsSync(localeFile) ? JSON.parse(fs.readFileSync(localeFile, 'utf8')) : null
-  }
-  // #137: the generated row labels are user-facing copy too, so the copy gate
-  // reads them alongside the hand-written root and ui-bundle locales.
+  // #137/#276: the generated row labels are user-facing copy too, so the copy
+  // gate reads them alongside the hand-written root locale.
   const rowLocales = {}
   for (const file of rowLocalePaths()) {
     const localeFile = path.join(root, file)
@@ -1869,7 +1800,6 @@ export async function componentCheckData(root) {
     patches,
     patch,
     locales,
-    metaLocales,
     rowLocales,
   }
 }
@@ -1927,9 +1857,9 @@ export function checkShippedPatchCoverage(discovered) {
 /**
  * #134: every visible row needs a label source. Rows in the root patch use the
  * generated `<specifier>/locale/*.json` files (capability rows) or the package
- * root `meta` (the group); rows that ship in their own package use that package's
- * `meta.title` / `meta.description`. A visible row with neither source shows only
- * its module specifier on the Plugins page, so it is a gate failure.
+ * root `meta` (the group), generated row locales carry the rest, and there is
+ * no separate package meta source since #276. A visible row with neither source
+ * shows only its module specifier on the Plugins page, so it is a gate failure.
  *
  * @param {{ rows: Array<{ id: string, scope: string, kind: string, patch: string }> }} patch merged patch
  * @param {Array<{ component: string }>} rowLocales the generator declaration
@@ -1940,7 +1870,6 @@ export function checkRowLabelSources(patch, rowLocales) {
   for (const row of patch?.rows ?? []) {
     if (row.scope !== 'visible' || row.kind === 'group') continue
     if (generated.has(row.id)) continue
-    if (META_LABEL_PATCHES.includes(row.patch)) continue
     findings.push(
       finding(
         'row-locale-missing',
@@ -2095,9 +2024,7 @@ export async function checkComponents(root) {
   findings.push(...checkKeyClassifications(surface, live))
   // #138.4: a row may only override the config keys its component owns.
   findings.push(...checkRowOverrides(surface, live))
-  // #134: the root locale `components` block labels the rows that ship in the root
-  // patch. A row that ships in its own package (`tower-ui`) is labelled by that
-  // package's `meta` block and is checked below instead.
+  // #134/#276: the root locale `components` block labels every shipped row.
   const rootVisible = live.patches?.[ROOT_PATCH]?.visible ?? []
   findings.push(...checkLocaleCoverage(surface, live.locales, { ids: rootVisible }))
   // #121: a row that ships a generated `<specifier>/locale/*.json` label needs
@@ -2109,25 +2036,14 @@ export async function checkComponents(root) {
   findings.push(...checkRowLabelSources(live.patch, ROW_LOCALES))
   // #132: the group row's plugin-page description must state its off consequence.
   findings.push(...checkGroupLabelCoverage(surface, live.locales))
-  // #134: rows shipping in their own package are labelled by that package's meta.
-  const metaRowIds = (live.patch?.rows ?? [])
-    .filter((row) => META_LABEL_PATCHES.includes(row.patch) && row.scope === 'visible')
-    .map((row) => row.id)
-  findings.push(...checkMetaLabelCoverage(metaRowIds, live.metaLocales, OFF_EFFECT_LABEL))
-  // #137: the package meta label is hand-written but sourced from the root
-  // locale; pin it to the same composition the generator renders.
-  findings.push(...checkMetaRowCopy(metaRowIds, live.locales, live.metaLocales, OFF_EFFECT_LABEL))
-  // #137: every user-facing label is copy, not a config dump. Check both
-  // languages of the root locale, the ui-bundle meta and every generated row
-  // locale: plain language, zh/en parity, recorded glossary terms only.
+  // #137/#276: every user-facing label is copy, not a config dump. Check both
+  // languages of the root locale and every generated row locale (the retired
+  // separate UI package has no meta locale): plain language, zh/en parity,
+  // recorded glossary terms only.
   const labelPairs = [
     {
       en: { file: LOCALE_FILES[0], payload: live.locales[LOCALE_FILES[0]] },
       zh: { file: LOCALE_FILES[1], payload: live.locales[LOCALE_FILES[1]] },
-    },
-    {
-      en: { file: META_LOCALE_FILES[0], payload: live.metaLocales[META_LOCALE_FILES[0]] },
-      zh: { file: META_LOCALE_FILES[1], payload: live.metaLocales[META_LOCALE_FILES[1]] },
     },
     ...ROW_LOCALES.map((row) => ({
       en: { file: `locale/${row.specifier}/en.json`, payload: live.rowLocales?.[`locale/${row.specifier}/en.json`] },

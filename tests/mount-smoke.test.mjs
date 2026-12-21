@@ -11,6 +11,10 @@ import { fileURLToPath } from 'node:url'
 import {
   BUNDLE_CHILD_IDS,
   BUNDLE_ID,
+  CLIENT_CHUNKS,
+  CLIENT_ENTRY_ID,
+  CLIENT_EXTERNALS,
+  CLIENT_INJECTS,
   DEFAULT_OFF_ROW_IDS,
   INDEX_TOOL_IDS,
   OPTIONAL_ROW_IDS,
@@ -18,6 +22,7 @@ import {
   PRESET_ROWS,
   PRESET_SPECIFIERS,
   checkBundleRow,
+  checkClientEntry,
   checkPresetLabels,
   checkPresetRows,
   checkRowStates,
@@ -262,7 +267,50 @@ test('CI runs the seeded fixtures against one shared host install', () => {
   assert.doesNotMatch(workflow, /^ {4}name: mount-fixtures$/m)
 })
 
-test('the mount smoke host pin matches the newest compatibility row', () => {
+test('mount smoke client oracle requires one dsh-tower entry with merged UI metadata and all internal chunks (#276)', () => {
+  const clean = {
+    source: 'clientModules',
+    entries: [{ id: CLIENT_ENTRY_ID, external: CLIENT_EXTERNALS, inject: CLIENT_INJECTS, immediately: true }],
+    clientPath: '/profile/node_modules/dsh-tower/client.js',
+    chunks: CLIENT_CHUNKS.slice().sort(),
+  }
+  assert.deepEqual(checkClientEntry(clean), [])
+  assert.deepEqual(checkClientEntry({ ...clean, source: 'profile-package' }), [])
+
+  const duplicate = {
+    ...clean,
+    entries: [...clean.entries, { id: CLIENT_ENTRY_ID, external: CLIENT_EXTERNALS, inject: CLIENT_INJECTS }],
+  }
+  assert.ok(checkClientEntry(duplicate).some((line) => /found 2 dsh-tower Client entries/.test(line)))
+
+  const legacy = {
+    ...clean,
+    entries: [...clean.entries, { id: 'dsh-tower-ui', external: CLIENT_EXTERNALS, inject: CLIENT_INJECTS }],
+  }
+  assert.ok(checkClientEntry(legacy).some((line) => /legacy separate UI client entry present \(dsh-tower-ui\)/.test(line)))
+
+  const missing = { ...clean, entries: [] }
+  assert.ok(checkClientEntry(missing).some((line) => /no dsh-tower Client entry/.test(line)))
+
+  const missingMetadata = {
+    ...clean,
+    entries: [{ id: CLIENT_ENTRY_ID, external: [], inject: [CLIENT_INJECTS[0]] }],
+  }
+  const metadataFailures = checkClientEntry(missingMetadata)
+  assert.ok(metadataFailures.some((line) => line.includes(`missing external ${CLIENT_EXTERNALS[0]}`)))
+  assert.ok(metadataFailures.some((line) => line.includes(`missing inject ${CLIENT_INJECTS[1]}`)))
+  assert.ok(metadataFailures.some((line) => line.includes(`missing inject ${CLIENT_INJECTS[2]}`)))
+
+  const missingChunk = { ...clean, chunks: clean.chunks.filter((name) => name !== 'client.section.js') }
+  assert.deepEqual(checkClientEntry(missingChunk), ['client: dsh-tower internal chunk missing: client.section.js'])
+  const extraChunk = { ...clean, chunks: [...clean.chunks, 'client.legacy.js'] }
+  assert.deepEqual(checkClientEntry(extraChunk), ['client: unexpected internal chunk client.legacy.js'])
+  const wrongPath = { ...clean, clientPath: '/profile/node_modules/dsh-tower/ui-bundle/client.js' }
+  assert.ok(checkClientEntry(wrongPath).some((line) => /package-root client\.js/.test(line)))
+  assert.ok(checkClientEntry({ error: 'clientModules service is not mounted' }).some((line) => /not mounted/.test(line)))
+})
+
+test('mount smoke host pin matches the newest compatibility row', () => {
   const pin = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'mount-smoke', 'host.json'), 'utf8'))
   assert.match(pin.dsh, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
   const row = fs

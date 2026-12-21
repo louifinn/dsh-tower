@@ -397,3 +397,67 @@ file); deleting comments or skipping the bounded paging/expansion state to stay
 under 2,600 (hides the price of a native affordance the owner explicitly
 approved); merging the UI into the main bundle via 3.0 #276 (shelved and not
 enabled by #269).
+
+## Amendment 2026-12-21 (#276, M325): merged root client entry and 3,600 ceiling
+
+**Context.** 3.0.0 merges the separate `dsh-tower-ui` package into the root
+`dsh-tower` bundle (#276). The root `client.js` is now the one Client entry and
+keeps both the review-policy settings section and the UI registration; the
+internal surface chunks (`client.locales.js`, `client.styles.js`,
+`client.helpers.js`, `client.cards.js`, `client.toolview.js`,
+`client.denied.js`, `client.mode.js`, `client.dock.js`, `client.overlay.js`,
+`client.section.js`) must sit beside that entry because DSH resolves
+package-local chunks from `dirname(exports["./client"])`, so they moved from
+`ui-bundle/` to the package root and the old `ui-bundle/client.js`,
+`ui-bundle/index.js` files were retired. Merging the root entry's settings code
+and UI registration into the same file raises the measured logic total from
+3,073 (the #269 figure, with the old 391-line `ui-bundle/client.js` entry and
+3-line `index.js`) to **3,471**; the old 3,300 ceiling has only 227 lines of
+headroom and the pre-amendment tree exceeds it.
+
+**Decision.** The logic ratchet now sums root `client.js` plus the nine
+internal logic chunks (`client.*.js` excluding the `client.locales.js` data
+chunk), and the ceiling moves 3,300 → **3,600** (3,471 measured, 129 lines or
+~3.7% headroom). The per-file rule is unchanged for internal chunks: every
+`ui-bundle`/root chunk file (`client.*.js`, including `client.locales.js`) stays
+at most 400 lines; root `client.js` is bounded by the 800-line client-tier
+architecture ceiling. The 1,782 floor, the locale data exclusion, the
+400-line chunk cap and the catalogue guards (identical en/zh keys, 133-key
+floor, 260-key ceiling, 240-character value cap, no executable construct
+before the helper tail) are unchanged. `tests/ui-bundle.test.mjs` pins
+`CEILING = 3600`, `client.js <= 800`, the ten internal chunk names and red
+mutation proofs for an over-cap chunk, an over-cap root entry, an over-total
+spread, a missing chunk and an unloaded chunk.
+
+Measured logic total **3,471**:
+
+| file | lines | role |
+|---|---:|---|
+| `client.js` (root entry) | 792 | review-policy settings + UI lifecycle/registration (`ui.enabled`, legacy detection) |
+| `client.cards.js` | 400 | card models |
+| `client.denied.js` | 204 | denied rows |
+| `client.dock.js` | 390 | dock |
+| `client.helpers.js` | 387 | helpers + projection readers |
+| `client.mode.js` | 281 | mode store |
+| `client.overlay.js` | 87 | overlay strip |
+| `client.section.js` | 377 | native session-panel section |
+| `client.styles.js` | 323 | inline styles + three injected sheets |
+| `client.toolview.js` | 230 | toolview |
+
+`client.locales.js` remains excluded data at **258** lines / **211** key pairs
+(the catalogue is unchanged by this merge). The old 3,300 ceiling is retained
+as a red mutation proof in the budget test; the 3,600 ceiling is a dated,
+deliberate amendment for the one-entry merge, not silent drift. The root
+client's `ui.enabled` toggle and shared settings dictionary are covered by
+`tests/ui-bundle.test.mjs` and `tests/plugin-config-client.test.mjs`; the new
+`client.*.js` exclusion is recorded in `scripts/types-coverage.mjs`, and the
+client-tier architecture rules now scan root `client.js` + `client.*.js`
+(keeping the historical `ui-bundle/**` fixture path covered).
+
+**Rejected alternatives.** Keeping the old `ui-bundle/client.js` as a second
+registered entry or delegating the UI to it (two client entries and a separate
+package identity, contrary to #276); leaving chunks under `ui-bundle/` (DSH
+serves package-local chunks from the entry's directory, so they would not
+load); excluding the root entry from the ratchet (would hide the merged
+logic); raising the 400-line chunk cap or dropping the locale data guards
+(relaxes #71 for every file).

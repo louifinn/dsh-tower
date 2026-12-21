@@ -17,9 +17,12 @@
 //   - `client.js` is the core Web Client half (#M40): a browser artifact checked
 //     by tests/plugin-config-client.test.mjs and the client rules, not by the
 //     Node tsc program;
-//   - `ui-bundle/**` is the optional Web client: a browser artifact with DOM
-//     types and no Node runtime, checked by tests/ui-bundle.test.mjs and the
-//     architecture client rules instead of the Node tsc program;
+//   - `client.*.js` are the internal UI chunks loaded by the root entry (#276):
+//     browser artifacts with DOM types and no Node runtime, checked by
+//     tests/ui-bundle.test.mjs and the architecture client rules instead of the
+//     Node tsc program;
+//   - `ui-bundle/**` remains the historical optional Web client tier for
+//     fixtures; no runtime file ships there after #276;
 //   - `scripts/**` is build/dev tooling (ESM `.mjs`, not plugin runtime).
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -36,6 +39,10 @@ export const NOT_CHECKED_TIERS = [
   {
     pattern: 'client.js',
     reason: 'core Web client: browser artifact, checked by tests/plugin-config-client.test.mjs',
+  },
+  {
+    pattern: 'client.*.js',
+    reason: 'internal Web client UI chunks: browser artifacts, checked by tests/ui-bundle.test.mjs and the client architecture rules',
   },
   {
     pattern: 'ui-bundle/**',

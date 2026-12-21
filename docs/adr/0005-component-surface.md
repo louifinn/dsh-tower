@@ -339,3 +339,65 @@ plugin page. Wave 5 states the actual contract:
 - **Counts do not move.** 54 config keys, 11 visible components; only the class of
   one deprecated key changes. The source of truth carries the decision date
   (`2026-11-01`) and this addendum is its written decision.
+
+## Addendum (wave 6): 3.0 UI merge, `ui.enabled`, and the legacy window (#276)
+
+- Date: 2026-12-21
+- Decisions: #276, M325 (3.0.0)
+- Status: implemented
+
+The separate `tower-ui` row is retired. 3.0.0 `dsh-tower` ships the Web UI from
+the main package as one root Client entry (`client.js`) with its internal
+`client.*.js` chunks; `ui-bundle/package.json` (`dsh-tower-ui`, 0.3.0),
+`ui-bundle/cordis.patch.yml` (the `tower-ui` row), `ui-bundle/index.js`, the
+package icon and its `meta` locale files are gone. The root manifest's
+`dsh.client` declaration carries the merged `external`/`inject` metadata. No
+profile needs a second bundle, package or version to get the UI, and the UI
+locale namespace is the root `dsh-tower` namespace. The internal chunks remain
+plain browser artifacts in the client tier (ADR 0011 keeps their logic budget
+and per-file cap).
+
+- **A config key, not a component row: `ui.enabled`.** The single switch for
+  every rendered Tower UI surface and its UI dictionary is the strict boolean
+  `ui.enabled` (default `true`) in the profile's `ui` section. `false` disables
+  tool cards, composer dock, denied-tool rows, mode chip, overlay status strip,
+  the native session-panel Tower section and the UI dictionary entries while
+  the review-policy settings form, config validation and every Host tool,
+  mission, gate and state path keep working. `null`, strings, numbers and other
+  non-booleans fail `config-invalid` instead of coercing or falling back. The
+  key is profile-only: a repository config containing `ui` is rejected with
+  `config-invalid`, because one browser page serves every repository. It is
+  classified `optional-config` with a dated `2026-12-21` tuning-only exemption
+  in `scripts/component-surface.json` (`issue: "#276"`, citing this ADR): it is
+  a presentation preference that removes no capability, tool, state or gate.
+  The Host projects the volatile `ui` section to the Client so a live change
+  toggles the surfaces without remounting the plugin; the settings form keeps
+  its own root-namespace dictionary whether the UI is on or off.
+- **Counts move with the decision.** Visible components **13 → 12** because
+  the `tower-ui` row is removed; config keys **69 → 70** and sections
+  **19 → 20** because `ui.enabled` is one new key in one new `ui` section. The
+  three dated steps are recorded in `scripts/surface-baseline.json` and this
+  addendum; the generated component reference and config reference follow.
+  Every remaining visible row is still labelled from the root locale; no
+  separate package meta label remains.
+- **One-minor legacy compatibility warning.** A profile that still lists a
+  separate `dsh-tower-ui`/`tower-ui` loader row is detected read-only by
+  doctor's `legacy-ui-bundle` check, which emits a `warn` naming the row(s) and
+  the exact removal remedy (remove the legacy package from the profile, for
+  example `pnpm remove dsh-tower-ui`, or `dsh plugin --profile <name> remove
+  dsh-tower-ui`, then reload the profile; Tower never mutates the profile
+  automatically). The window covers the **3.0.x** minor line and removal is
+  required before 3.1.0. While the legacy module remains registered beside
+  3.0, the root entry detects its `dsh-tower-ui` module id and skips its own
+  duplicate UI registration, so the two bundles can never double-register the
+  surfaces. The gate keeps fail-closed teeth: a restored
+  `ui-bundle/cordis.patch.yml` in the shipped tree is an unclassified patch and
+  fails `docs:check:components`; `ui-bundle/` is no longer a package, row or
+  label source.
+- **Rejected alternatives.** Keeping the `tower-ui` row (a second plugin and
+  version), keeping a hidden `optional-component` row for the UI (the issue
+  explicitly removes the visible row and the config key is not a capability),
+  or allowing a repository to override `ui.enabled` (a browser singleton
+  cannot represent per-repository UI state). Silent duplicate registration was
+  rejected: the compatibility path is an explicit warning, a deterministic
+  single registration set, and documented removal.

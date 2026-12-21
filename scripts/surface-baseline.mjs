@@ -169,8 +169,8 @@ export function liveSurface(root = PACKAGE_ROOT, surface = liveToolSurface()) {
     name: definition.name,
     length: String(definition.description ?? '').length,
   }))
-  // #134: the counted component surface is every shipped patch, not only the
-  // root one; `ui-bundle/cordis.patch.yml` ships the tower-ui row.
+  // #134/#276: the counted component surface is every shipped patch; since
+  // 3.0.0 that is the root cordis.patch.yml only (the ui-bundle row retired).
   const patches = {}
   for (const file of COMPONENT_PATCH_FILES) {
     const patchFile = path.join(root, file)

@@ -65,6 +65,7 @@
   },
   "files": [
     "client.js",
+    "client.*.js",
     "index.js",
     "worker.js",
     "reviewer.js",
@@ -109,7 +110,7 @@
     "GLOSSARY.md",
     "docs/",
     "!docs/operations/ci.md",
-    "ui-bundle/",
+    "ui-bundle/README.md",
     "ports/*.js"
   ],
   "dsh": {
@@ -118,7 +119,15 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true
+      "immediately": true,
+      "external": [
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ],
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
     }
   },
   "dshGo": {

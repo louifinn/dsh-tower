@@ -1,9 +1,9 @@
-// dsh-tower-ui 0.3.0 — the inline body styles plus the injected control CSS.
+// dsh-tower — internal Web Client chunk: the inline body styles plus the injected control CSS.
 //
 // Theme references are restricted to `--dsw-alias-*` tokens plus the native
 // surface/focus tokens the host itself uses. Chunk (#71).
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.styles.js',
   factory() {
     const TONE = {
@@ -244,13 +244,13 @@ window.__ModuleLoader__.load({
       if (typeof document === 'undefined') return
       if (document.querySelector('style[data-plugin-css=' + JSON.stringify(id) + ']') !== null) return
       const tag = document.createElement('style')
-      tag.dataset.plugin = 'dsh-tower-ui'
+      tag.dataset.plugin = 'dsh-tower'
       tag.dataset.pluginCss = id
       tag.textContent = css
       document.head.appendChild(tag)
     }
     const STRIP_CLASS = 'dsh-tower-status-strip'
-    const STRIP_CSS_ID = 'dsh-tower-ui/status-strip.css'
+    const STRIP_CSS_ID = 'dsh-tower/status-strip.css'
     // Native toast motion: a 160ms rise, then the hold-then-fade exit. Under
     // `prefers-reduced-motion: reduce` the entry and its translate are dropped
     // (the native rule keeps only the opacity fade).
@@ -269,7 +269,7 @@ window.__ModuleLoader__.load({
     // the native `ToolRow.module.css` `.inspectButton` rules; the file target
     // copies the native `.fileLink`/`.path` affordances, correcting the two
     // drifted metrics (thickness 1px, offset 3px).
-    const TOOL_CARD_CSS_ID = 'dsh-tower-ui/tool-card.css'
+    const TOOL_CARD_CSS_ID = 'dsh-tower/tool-card.css'
     const TOOL_CARD_INSPECT = '[data-tower-toolview] [data-tower-inspect]'
     const TOOL_CARD_HOVER = '[data-tower-toolview]:hover [data-tower-inspect]'
     const TOOL_CARD_FILE = '[data-tower-toolview] [data-tower-file]'
@@ -291,7 +291,7 @@ window.__ModuleLoader__.load({
     // toast action text and the dialog's copy button use the native toast-action/
     // focus tokens. Each selector list is wrapped in :is(...) so a trailing
     // :focus-visible gates EACH member instead of only the last one.
-    const PILL_CSS_ID = 'dsh-tower-ui/dock-pill.css'
+    const PILL_CSS_ID = 'dsh-tower/dock-pill.css'
     const PILL_SELECTOR = ':is([data-tower-ui="dock-hint"],[data-tower-ui="dock"],[data-tower-ui="dock-mode"])'
     const PILL_HOVER = '[data-tower-ui="dock-hint"]:hover,[data-tower-ui="dock"]:hover'
     const PILL_OPEN = '[data-tower-ui="dock"][aria-expanded="true"]'

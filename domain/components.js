@@ -32,8 +32,6 @@ export {
   COMPONENT_SURFACE_FILE,
   LOCALE_FIELDS,
   LOCALE_FILES,
-  META_LABEL_PATCHES,
-  META_LOCALE_FILES,
   mergeCordisPatches,
   parseComponentSurface,
   parseCordisPatch,
@@ -48,5 +46,4 @@ export {
 export {
   checkGroupLabelCoverage,
   checkLocaleCoverage,
-  checkMetaLabelCoverage,
 } from './component-locale.js'
