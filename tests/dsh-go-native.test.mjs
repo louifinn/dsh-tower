@@ -271,10 +271,19 @@ test('manifest: package.json.dshGo is a v1 minApp 2.1.0 read-only manifest withi
   }
 })
 
-test('manifest: existing DSH Web declaration and published file list are untouched', () => {
+test('manifest: DSH Web declaration keeps immediate loading and declares the shell externals/injects the merged UI uses', () => {
   assert.deepEqual(pkg.dsh, {
     bundle: { patch: './cordis.patch.yml' },
-    client: { platform: 'web', immediately: true },
+    client: {
+      platform: 'web',
+      immediately: true,
+      external: ['@deepseek-ai/dsh-client-ui-primitives'],
+      inject: [
+        '@deepseek-ai/dsh-client-ui-conversation',
+        '@deepseek-ai/dsh-client-ui-tool',
+        '@deepseek-ai/dsh-client-ui-layout',
+      ],
+    },
   })
   assert.equal(pkg.type, 'module')
   assert.equal(pkg.exports['.'], './index.js')
