@@ -224,3 +224,22 @@ the R424 hardening round.
   `tower_script` + `userQuestions`), `tests/plan-r424-review.test.mjs`,
   `tests/plan-r424-runtime.test.mjs`, `tests/plan-r424-scheduler.test.mjs`,
   and `tests/property/plan-scheduler.prop.mjs`.
+
+### R425 amendment: every exhaustion path carries the open request
+
+The shared pure transition `exhaustedPlanReviewState` (backed by
+`planReviewHumanRequest`) in `domain/plan/review.js` now writes
+`questionId: "tower-plan-review"` plus a fresh durable open
+`humanRequest { id: "prq-<revision>-<round>", questionId, revision, round,
+openedAt, status: "open", options: [pass, revise, reject] }`, replacing any
+previous answered/parked/auto-open metadata. All exhaustion paths use it:
+natural `runPlanReviewRound` exhaustion (a passed review invalidated by
+same-revision digest drift at `maxRounds`, or a pending round above the limit),
+`requestPlanReview` exhaustion, discarded-drifted-verdict exhaustion, and a
+human revise refused at `maxRounds`. `finishRound` uses the shared request
+helper for needs-human. Consequently natural exhausted states now open the
+Host runtime's single detached decision dialog and can be resolved by an
+explicit audited human decision; no exhaustion state is left without an open
+request. Tests: `tests/plan-r424-runtime.test.mjs` (natural passed-drift and
+`requestPlanReview` exhaustion each open one dialog) and
+`tests/plan-review.test.mjs` (refused revise parks with an open request).

@@ -10,6 +10,7 @@ import { runPlanReviewRound } from '../app/plan-review.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
 import { validateState } from '../domain/state.js'
 import { ensurePlanState, ensureSchedulerState, syncPlanState } from '../domain/plan/state.js'
+import { addSchedulerHold, activeSchedulerHold } from '../domain/plan/reconcile.js'
 
 async function adversarialHarness(overrides = {}) {
   const harness = await createPlanTower({
@@ -612,4 +613,202 @@ test('F326-8 real state attempt settlement: crash cause is recorded as worker de
   assert.equal(state.missions[0].status, 'paused')
   assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'worker-died'), true)
   assert.equal(h.rt.spawned.length, 1)
+})
+
+test('R425 F326-1 addSchedulerHold reuses only an active hold and replaces a stale same-kind hold', () => {
+  const scheduler = {
+    holds: [{ missionId: 'M1', kind: 'reviewer-died', reason: 'old inactive condition', at: 1000, planRevision: 1 }],
+  }
+  const replaced = addSchedulerHold(scheduler, { missionId: 'M1', kind: 'reviewer-died', reason: 'second failure', at: 2000, planRevision: 2, missionUpdatedAt: 1500 })
+  assert.equal(replaced.at, 2000)
+  assert.equal(replaced.reason, 'second failure')
+  assert.equal(scheduler.holds.length, 1)
+  assert.equal(scheduler.holds[0].at, 2000)
+  // The stale replacement is now genuinely active for updatedAt=1500: a repeated
+  // active same-kind condition preserves its original timestamp/attention key.
+  const repeated = addSchedulerHold(scheduler, { missionId: 'M1', kind: 'reviewer-died', reason: 'third notification while active', at: 3000, planRevision: 2, missionUpdatedAt: 1500 })
+  assert.equal(repeated, replaced)
+  assert.equal(repeated.at, 2000)
+  assert.equal(repeated.reason, 'second failure')
+  assert.equal(scheduler.holds.length, 1)
+  assert.equal(activeSchedulerHold(scheduler, { id: 'M1', updatedAt: 1500 })?.at, 2000)
+  // Equality is still active; one tick later than the hold is stale and replaced.
+  assert.equal(addSchedulerHold(scheduler, { missionId: 'M1', kind: 'reviewer-died', reason: 'same tick', at: 4000, planRevision: 2, missionUpdatedAt: 2000 }).at, 2000)
+  const next = addSchedulerHold(scheduler, { missionId: 'M1', kind: 'reviewer-died', reason: 'after legacy update', at: 4000, planRevision: 2, missionUpdatedAt: 2001 })
+  assert.equal(next.at, 4000)
+  assert.equal(next.reason, 'after legacy update')
+  assert.equal(scheduler.holds.length, 1)
+})
+
+test('R425 F326-1 legacy mission update releases a reviewer hold; a second same-kind failure creates a fresh active hold and stops re-admission', async () => {
+  const harness = await adversarialHarness()
+  const { tower, rt } = harness
+  await tower.plan({ missions: [{ title: 'Legacy release', scope: ['src/a.js'], tasks: ['a'] }] })
+  const originalSpawn = rt.spawnScheduledAgent.bind(rt)
+  let t = await tickScheduler(tower, { now: Date.now() })
+  assert.deepEqual(t.actions.map((a) => a.kind), ['spawn-worker'])
+  await tickScheduler(tower, { now: Date.now() + 1 })
+  await settleFakeWorker(tower, 'worker-M1-1', { cause: 'report', state: 'inactive', missionStatus: 'completed' })
+  let failCalls = 0
+  rt.spawnScheduledAgent = async () => { failCalls += 1; return { ok: false, error: { code: 'provider-capacity', message: 'no reviewer capacity' } } }
+  // First reviewer spawn failure at a synthetic time just ahead of real time.
+  const failureAt = Date.now() + 20
+  t = await tickScheduler(tower, { now: failureAt })
+  assert.deepEqual(t.actions.map((a) => `${a.missionId}:${a.kind}:${a.role}`), ['M1:spawn-reviewer:reviewer'])
+  let state = await tower.load()
+  const firstAction = t.actions[0].actionId
+  const firstHold = state.scheduler.holds.find((hold) => hold.missionId === 'M1')
+  assert.equal(firstHold.at, failureAt)
+  assert.equal(firstHold.kind, 'reviewer-spawn-failed')
+  assert.equal(activeSchedulerHold(state.scheduler, state.missions[0]), firstHold)
+  // Wait past the synthetic hold timestamp, then edit through the legacy
+  // tower.mission/updateMission path (advances updatedAt; does not delete holds).
+  await new Promise((resolve) => setTimeout(resolve, 45))
+  await tower.mission({ id: 'M1', note: 'legacy mission update releases the reviewer hold' })
+  state = await tower.load()
+  assert.equal(state.missions[0].updatedAt > firstHold.at, true, 'legacy update advanced mission.updatedAt')
+  assert.equal(state.scheduler.holds.some((hold) => hold.at === firstHold.at && hold.kind === firstHold.kind), true, 'legacy update leaves the stale hold row in place')
+  assert.equal(activeSchedulerHold(state.scheduler, state.missions[0]), null, 'the stale hold is inactive for scheduling')
+  // A second same-kind failure must replace the stale row with a fresh active hold.
+  const secondAt = Date.now() + 1000
+  t = await tickScheduler(tower, { now: secondAt })
+  assert.deepEqual(t.actions.map((a) => `${a.missionId}:${a.kind}:${a.role}`), ['M1:spawn-reviewer:reviewer'])
+  assert.notEqual(t.actions[0].actionId, firstAction)
+  assert.equal(failCalls, 2)
+  state = await tower.load()
+  const holds = state.scheduler.holds.filter((hold) => hold.missionId === 'M1')
+  assert.equal(holds.length, 1)
+  assert.equal(holds[0].at, secondAt, 'second failure recorded a fresh hold timestamp, not the stale first hold')
+  assert.equal(holds[0].at > firstHold.at, true)
+  assert.equal(holds[0].kind, 'reviewer-spawn-failed')
+  assert.equal(activeSchedulerHold(state.scheduler, state.missions[0]), holds[0])
+  assert.equal(state.scheduler.attempts.filter((a) => a.role === 'reviewer' && a.missionId === 'M1').length, 2)
+  // The fresh active hold blocks re-admission on later ticks: no loop, no third failure.
+  // The first tick reflects the hold in the projection; later idle ticks are unchanged.
+  t = await tickScheduler(tower, { now: secondAt + 100 })
+  assert.equal(t.actions.length, 0)
+  state = await tower.load()
+  const heldRevision = state.revision
+  for (let i = 1; i <= 2; i += 1) {
+    t = await tickScheduler(tower, { now: secondAt + 100 * (i + 1) })
+    assert.equal(t.actions.length, 0)
+  }
+  state = await tower.load()
+  assert.equal(failCalls, 2)
+  assert.equal(state.scheduler.attempts.filter((a) => a.role === 'reviewer' && a.missionId === 'M1').length, 2)
+  assert.equal(state.scheduler.running.filter((run) => run.role === 'reviewer').length, 0)
+  assert.equal(state.revision, heldRevision, 'after the projection reflects the hold, idle ticks make no state writes')
+  assert.equal(rt.spawned.filter((a) => a.role === 'reviewer').length, 0, 'only the original worker succeeded; reviewer runtime failures were not spawn records')
+  rt.spawnScheduledAgent = originalSpawn
+})
+
+for (const cause of ['interrupted', 'cancelled']) {
+  test(`R425 F326-8 running reviewer state attempt ${cause} closes cancelled/interrupted but keeps reviewer-died hold`, async () => {
+    const h = await awaitingReview()
+    const { tower } = h
+    let t = await h.tick()
+    const actionId = t.actions[0].actionId
+    t = await h.tick()
+    let state = await tower.load()
+    const run = state.scheduler.running.find((entry) => entry.role === 'reviewer' && entry.missionId === 'M1')
+    assert.equal(run?.phase, 'running')
+    const attempt = state.attempts.find((entry) => entry.requestId === actionId)
+    assert.ok(attempt, 'the reviewer spawn has a real durable state attempt')
+    await tower.withStateLock(async (_paths, held) => {
+      const draft = await tower.load()
+      const stateAttempt = draft.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+      stateAttempt.cause = cause
+      stateAttempt.state = 'ended'
+      stateAttempt.endedAt = h.now() + 20
+      draft.roster.find((row) => row.name === run.rosterName).state = cause === 'interrupted' ? 'interrupted' : 'inactive'
+      draft.revision += 1
+      draft.updatedAt = h.now() + 20
+      validateState(draft, tower.paths.state)
+      await tower.writeState(draft, held)
+    })
+    tower.__planFakeLiveAgents.delete(run.agentId)
+    t = await h.tick()
+    state = await tower.load()
+    const tracked = state.scheduler.attempts.find((entry) => entry.attemptId === actionId)
+    assert.equal(tracked.state, 'cancelled')
+    assert.equal(tracked.cause, 'interrupted')
+    assert.equal(tracked.stateAttemptId, attempt.attemptId)
+    const hold = state.scheduler.holds.find((entry) => entry.missionId === 'M1')
+    assert.equal(hold?.kind, 'reviewer-died', 'reviewer death hold is durable for deliberate interruption too')
+    assert.equal(activeSchedulerHold(state.scheduler, state.missions[0]), hold)
+    assert.equal(state.missions[0].status, 'completed')
+    assert.equal(state.scheduler.running.filter((entry) => entry.role === 'reviewer').length, 0)
+    assert.equal(state.scheduler.needsHuman.some((row) => row.kind === 'reviewer-died' && row.missionId === 'M1'), true)
+    const heldRevision = state.revision
+    t = await h.tick()
+    assert.equal(t.actions.length, 0)
+    assert.equal((await tower.load()).revision, heldRevision)
+  })
+}
+
+test('R425 F326-8 running reviewer report state attempt without verdict maps report-without-completion and stays held', async () => {
+  const h = await awaitingReview()
+  const { tower } = h
+  let t = await h.tick()
+  const actionId = t.actions[0].actionId
+  t = await h.tick()
+  let state = await tower.load()
+  const run = state.scheduler.running.find((entry) => entry.role === 'reviewer' && entry.missionId === 'M1')
+  const attempt = state.attempts.find((entry) => entry.requestId === actionId)
+  assert.ok(run && attempt)
+  await tower.withStateLock(async (_paths, held) => {
+    const draft = await tower.load()
+    const stateAttempt = draft.attempts.find((entry) => entry.attemptId === attempt.attemptId)
+    stateAttempt.cause = 'report'
+    stateAttempt.state = 'ended'
+    stateAttempt.endedAt = h.now() + 20
+    draft.roster.find((row) => row.name === run.rosterName).state = 'inactive'
+    draft.revision += 1
+    draft.updatedAt = h.now() + 20
+    validateState(draft, tower.paths.state)
+    await tower.writeState(draft, held)
+  })
+  tower.__planFakeLiveAgents.delete(run.agentId)
+  t = await h.tick()
+  state = await tower.load()
+  const tracked = state.scheduler.attempts.find((entry) => entry.attemptId === actionId)
+  assert.equal(tracked.state, 'died')
+  assert.equal(tracked.cause, 'report-without-completion')
+  assert.equal(tracked.stateAttemptId, attempt.attemptId)
+  const hold = state.scheduler.holds.find((entry) => entry.missionId === 'M1')
+  assert.equal(hold?.kind, 'reviewer-died')
+  assert.equal(activeSchedulerHold(state.scheduler, state.missions[0]), hold)
+  assert.equal(state.scheduler.running.filter((entry) => entry.role === 'reviewer').length, 0)
+  assert.equal(state.scheduler.needsHuman.some((row) => row.kind === 'reviewer-died' && row.missionId === 'M1'), true)
+  const heldRevision = state.revision
+  t = await h.tick()
+  assert.equal(t.actions.length, 0)
+  assert.equal((await tower.load()).revision, heldRevision)
+})
+
+test('N425.5 manual worker adoption clears lingering active-unowned and manual-liveness attention rows', async () => {
+  const harness = await adversarialHarness({ review: { mode: 'off' } })
+  const { tower } = harness
+  await tower.plan({ missions: [{ title: 'Manual adoption', scope: ['src/a.js'], tasks: ['a'] }] })
+  await tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    state.missions[0].status = 'active'
+    state.missions[0].updatedAt = Date.now() - 1000
+    state.roster = [{ name: 'manual-worker', role: 'worker', missionId: 'M1', state: 'active', agentId: 'agent-manual', parentSessionId: 'agent-tower' }]
+    state.revision += 1
+    state.updatedAt = Date.now()
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+  })
+  let now = Date.now() - 500
+  await tickScheduler(tower, { now, liveness: { status: 'unavailable', reason: 'agents-registry-unavailable', agents: {} } })
+  let state = await tower.load()
+  assert.equal(state.scheduler.needsHuman.some((row) => row.kind === 'active-unowned'), true)
+  assert.equal(state.scheduler.needsHuman.some((row) => row.kind === 'agent-liveness-unknown'), true)
+  tower.__planFakeLiveAgents = new Set(['agent-manual'])
+  await tickScheduler(tower, { now: now + 100 })
+  state = await tower.load()
+  assert.equal(state.scheduler.running.some((run) => run.missionId === 'M1' && run.source === 'manual' && run.phase === 'running'), true)
+  assert.equal(state.scheduler.needsHuman.some((row) => row.kind === 'active-unowned'), false, 'adopted manual run resolves active-unowned')
+  assert.equal(state.scheduler.needsHuman.some((row) => row.kind === 'agent-liveness-unknown'), false, 'live adoption resolves manual liveness attention')
 })

@@ -20,6 +20,8 @@ import {
   planAutoReviewEnabled,
   planReviewLimits,
   planReviewVerdictDraft,
+  planReviewHumanRequest,
+  exhaustedPlanReviewState,
   buildPlanReviewSnapshot,
   buildPlanReviewPrompt,
   parsePlanReviewVerdict,
@@ -80,7 +82,16 @@ export async function runPlanReviewRound(tower, options = {}) {
       if (round > limits.maxRounds) {
         // Content drifted (e.g. legacy mission.update) after the final round:
         // fail closed as exhausted.
-        plan.review = { ...review, revision: plan.revision, status: 'exhausted', round: limits.maxRounds, decidedAt: now, digest: plan.digest, errorReason: 'rounds-exhausted', ...(review.status === 'passed' ? { staleFromDigest: review.digest ?? null } : {}) }
+        plan.review = exhaustedPlanReviewState(review, {
+          now,
+          revision: plan.revision,
+          round: limits.maxRounds,
+          digest: plan.digest,
+          errorReason: 'rounds-exhausted',
+          ...(review.status === 'passed' ? { staleFromDigest: review.digest ?? null } : {}),
+          reviewerPreset: limits.reviewerPreset,
+          reviewerModel: limits.reviewerModel,
+        })
         state.revision = (state.revision ?? 0) + 1
         state.updatedAt = now
         validateState(state, tower.paths.state)
@@ -224,27 +235,15 @@ async function discardDriftedVerdict(tower, { state, held, now, claim, limits, c
   const maxRounds = Number.isInteger(limits?.maxRounds) ? limits.maxRounds : 3
   const exhausted = round >= maxRounds
   if (exhausted) {
-    plan.review = {
-      ...review,
+    plan.review = exhaustedPlanReviewState(review, {
+      now,
       revision: plan.revision,
-      status: 'exhausted',
       round,
-      decidedAt: now,
       digest: currentDigest,
       errorReason: 'plan-content-drift',
       reviewerPreset: limits.reviewerPreset,
       reviewerModel: limits.reviewerModel,
-      questionId: PLAN_REVIEW_QUESTION_ID,
-      humanRequest: {
-        id: `prq-${plan.revision}-${round}`,
-        questionId: PLAN_REVIEW_QUESTION_ID,
-        revision: plan.revision,
-        round,
-        openedAt: now,
-        status: 'open',
-        options: [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise, PLAN_REVIEW_OPTIONS.reject],
-      },
-    }
+    })
   } else {
     plan.review = {
       ...review,
@@ -420,15 +419,7 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
       reviewId,
       ...(resolvedRoute ? { reviewerRoute: resolvedRoute } : {}),
       questionId: PLAN_REVIEW_QUESTION_ID,
-      humanRequest: {
-        id: `prq-${revision}-${round}`,
-        questionId: PLAN_REVIEW_QUESTION_ID,
-        revision,
-        round,
-        openedAt: now,
-        status: 'open',
-        options: [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise, PLAN_REVIEW_OPTIONS.reject],
-      },
+      humanRequest: planReviewHumanRequest({ revision, round, now }),
       ...(outcome.ok ? {} : { error: { code: outcome.error.code, message: outcome.error.message } }),
     }
   }
@@ -619,14 +610,17 @@ async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
       throw new TowerToolError('invalid-argument', 'revisePlan decision "revise" requires a non-empty edits array of hotEdge operations applied through the hot-edit transaction; pass or reject without edits')
     }
     if (round >= limits.maxRounds) {
-      // Round exhaustion parks the plan as needs-human; never loops or passes.
-      plan.review = {
-        ...review,
-        status: 'exhausted',
-        decidedAt: now,
+      // Round exhaustion parks the plan as needs-human with a fresh durable
+      // open human request (shared exhaustion transition); never loops/passes.
+      plan.review = exhaustedPlanReviewState(review, {
+        now,
+        revision: plan.revision,
+        round,
+        digest: plan.digest,
         errorReason: 'rounds-exhausted',
-        ...(isPlainObject(review.humanRequest) ? { humanRequest: { ...review.humanRequest, status: 'parked', parkedAt: now, reason: 'rounds-exhausted' } } : {}),
-      }
+        reviewerPreset: limits.reviewerPreset,
+        reviewerModel: limits.reviewerModel,
+      })
       state.revision = (state.revision ?? 0) + 1
       state.updatedAt = now
       validateState(state, tower.paths.state)

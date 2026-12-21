@@ -773,7 +773,7 @@ function rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow
   if (kind === 'reviewer-liveness-unknown') {
     return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isReviewerRole(run.role) && run.phase === 'unverified')
   }
-  if (kind === 'agent-liveness-unknown') return Boolean(mission && mission.status === 'active' && latestRosterRow(draft, mission.id, 'worker'))
+  if (kind === 'agent-liveness-unknown') return Boolean(mission && mission.status === 'active' && !(scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isWorkerRole(run.role)) && latestRosterRow(draft, mission.id, 'worker'))
   if (kind === 'reviewer-died' || kind === 'reviewer-crash-no-record' || kind === 'reviewer-spawn-failed') {
     return Boolean(mission && mission.status === 'completed' && !latestReview(reviewsForBranch(draft.reviews ?? [], mission.worktree?.branch ?? null) ?? []))
   }
@@ -784,7 +784,7 @@ function rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow
   if (['worker-died', 'worker-interrupted', 'worker-settled-unfinished', 'worker-crash-no-record', 'spawn-failed', 'merge-failed'].includes(kind) || kind === 'active-unowned') {
     // Stays until the mission is resumed/spawned/edited to a different state.
     if (!mission) return false
-    if (kind === 'active-unowned') return mission.status === 'active'
+    if (kind === 'active-unowned') return mission.status === 'active' && !(scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isWorkerRole(run.role))
     return ['paused', 'blocked'].includes(mission.status)
   }
   if (kind === 'mission-blocked') return blocked.some((entry) => entry.missionId === row.missionId && entry.reason === 'blockers')

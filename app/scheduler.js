@@ -400,12 +400,12 @@ export async function recordSchedulerActionFailure(tower, input) {
       summary = `scheduled worker for ${mission?.id ?? pending.missionId} could not start (${code}: ${message}); the node is paused and needs human resume — no silent retry`
     } else if (pending.kind === 'spawn-reviewer') {
       kind = 'reviewer-spawn-failed'
-      const hold = addSchedulerHold(scheduler, { missionId: pending.missionId, kind, reason: `${code}: ${message}`, at: now, planRevision: draft.plan.revision, digest: draft.plan.digest })
+      const hold = addSchedulerHold(scheduler, { missionId: pending.missionId, kind, reason: `${code}: ${message}`, at: now, planRevision: draft.plan.revision, digest: draft.plan.digest, missionUpdatedAt: mission?.updatedAt })
       summary = `scheduled reviewer for ${pending.missionId} could not start (${code}: ${message}); reviewer respawn and merge are held until an explicit human/tower resume or edit`
       void hold
     } else if (pending.kind === 'merge') {
       kind = 'merge-failed'
-      addSchedulerHold(scheduler, { missionId: pending.missionId, kind, reason: `${code}: ${message}`, at: now, planRevision: draft.plan.revision, digest: draft.plan.digest })
+      addSchedulerHold(scheduler, { missionId: pending.missionId, kind, reason: `${code}: ${message}`, at: now, planRevision: draft.plan.revision, digest: draft.plan.digest, missionUpdatedAt: mission?.updatedAt })
       summary = `scheduled merge for ${pending.missionId} was refused (${code}: ${message}); the gate was not bypassed and the mission is held for human action`
     }
     const key = `${kind}:${pending.missionId}:${actionId}`

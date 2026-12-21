@@ -155,7 +155,12 @@ artifact mission 等待显式人类 `mission.accept`（`awaiting-acceptance`）�
 hold 在之后每次评估中**同时阻塞**审查者 spawn 与 merge，无论经过多少 tick 或无关状态写入；hold 期间不会
 创建新的审查者 pending/attempt/action id。只有针对该 mission 的显式人类/控制塔 `mission.hotEdit` resume
 或编辑才释放 hold（completed 且被 hold 的 mission 只允许以 `resume` 释放 hold）。释放后下一 tick 才可能以
-新 action id 准入新的审查者或 merge。
+新 action id 准入新的审查者或 merge。重复同 kind 条件仅在 hold 仍对该 mission 活跃
+（`hold.at >= mission.updatedAt`）时复用，以保留原时间戳与 attention key。若旧式 `mission.update` 推进
+`updatedAt` 却未删除陈旧 hold 行，之后的同 kind 失败以新时间戳替换它，绝不复用已失活的 hold（否则会让调度
+循环）。审查者对账链接真实持久 state attempt，并用与 worker 相同的结算映射关闭跟踪尝试（中断/取消 →
+`cancelled`/`interrupted`；无 verdict 的报告 → `died`/`report-without-completion`；其余 → `died`/`crash`），
+同时仍写入持久 `reviewer-died` hold。
 
 ### 工作流与控制
 
@@ -198,7 +203,9 @@ pending 意图移除，调度尝试关闭为 `cancelled` / `superseded` 并记�
 claim、运行时副作用以及失败记录全程持有进程内仓库动作门闸（`app/plan-action-gate.js`）。进程内的计划/
 调度变更（`mission.plan`、`mission.update`/`updateMany`、`mission.hotEdit`、人类 revise、调度器
 pause/resume 与显式审查请求）获取同一门闸，因此并发编辑要么在 claim 前提交（过期 action 取消且无副作用），
-要么等待副作用结束。跨进程仍以 state 锁为准；claim 标记与摘要/修订校验使跨进程过期 action 失败关闭。若
+要么等待副作用结束。该动作门闸是**进程内**的：另一进程在已 claim 的副作用执行期间提交的编辑不会取消该
+副作用；只有 claim 之前的窗口是跨写入者原子的——claim 在 state 锁内重新校验修订/摘要/就绪/门禁/hold，
+任何在 claim 之前提交的编辑都会被取代。已 claim 的在途副作用会完成，之后的编辑在其后生效。若
 运行时报告属主冷缺（`deferred: true`），释放 claim、记录 `deferredAt`，不伪造失败/死亡也不计入崩溃宽限；
 之后存活 tick 以同一 action id 重新提议该未 claim 意图，且必须再次通过 claim 重校验。计划修订/摘要已变的
 延迟意图以 `superseded` 取消且无副作用。新修订/新状态下 tick 正常准入新工作。
@@ -279,10 +286,14 @@ startedAt 占用仍为当前，**并且**当前计划摘要仍等于申明摘要
 
 ### 人类决定循环——后台对话框与按需门禁
 
-`finishRound` 记录 `needs-human`（或 exhausted）审查时写入持久
+`finishRound` 记录 `needs-human` 审查时以共享请求 helper 写入持久
 `plan.review.humanRequest { id, questionId: "tower-plan-review", revision, round, openedAt, status: "open",
-options: [pass, revise, reject] }`，并发出一次 `plan.review.verdict` 自动通知/唤醒。持久提交之后，若属主
-存活，Host 运行时自己打开决定对话框：
+options: [pass, revise, reject] }`，并发出一次 `plan.review.verdict` 自动通知/唤醒。所有耗尽路径共用一个
+耗尽转换：写入 `questionId` 与新的 open `humanRequest`，沿用同一 `prq-<revision>-<round>` 唯一性并替换先前
+answered/parked/autoOpen 元数据——包括 `runPlanReviewRound` 自然耗尽（已通过审查在 `maxRounds` 被同修订摘要
+漂移失效，或 pending round 超过上限）、`requestPlanReview` 耗尽、漂移 verdict 被丢弃后的耗尽，以及在
+`maxRounds` 被拒的人类 revise。因此每个 needs-human/exhausted 状态都带 open 持久请求，提交后 Host 运行时可
+打开后台对话框。持久提交之后，若属主存活，Host 运行时自己打开决定对话框：
 
 - 它确认 `ctx.get('agents')` 中精确存活的属主根 Agent，并调用
   `ctx.get('userQuestions').ask({ agent: ownerAgent, signal, questions: [{ id: "tower-plan-review", header,

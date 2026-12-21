@@ -240,7 +240,17 @@ pending intent, attempt or action id is created while held. The hold is
 released only by an explicit human/tower `mission.hotEdit` resume or edit of
 that mission (for a completed held mission, `resume` is allowed solely to
 release the hold). After release, the next tick may admit a fresh reviewer or
-merge with a new action id.
+merge with a new action id. A hold is reused for a repeated same-kind condition
+only while it is still active for the mission (`hold.at >= mission.updatedAt`),
+preserving its original timestamp and attention key. If a legacy
+`mission.update` advances `updatedAt` without deleting the stale hold row, a
+later same-kind failure replaces it with a fresh timestamp instead of reusing
+an already-inactive hold (which would let scheduling loop). Reviewer
+reconciliation links the real durable state attempt and closes the tracked
+attempt with the same settlement mapping as workers (interrupted/cancelled →
+`cancelled`/`interrupted`; report without verdict → `died`/
+`report-without-completion`; otherwise `died`/`crash`) while still writing the
+durable `reviewer-died` hold.
 
 ### Workflow and control
 
@@ -305,10 +315,14 @@ In-process plan/scheduler mutations (`mission.plan`, `mission.update`/`updateMan
 `mission.hotEdit`, human revise, scheduler pause/resume and explicit review
 requests) acquire the same gate, so a concurrent edit either commits before the
 claim (stale action cancelled with no side effect) or waits until the side
-effect finishes. The state lock remains authoritative across processes; its
-claim marker + digest/revision checks make a cross-process stale action fail
-closed. If the runtime reports the owner is cold (`deferred: true`), the claim
-is released, `deferredAt` is recorded, no failure/death is fabricated and no
+effect finishes. The action gate is **process-local**: an edit committed by another
+process while a claimed side effect is already in flight does not cancel that
+side effect. Only the pre-claim window is atomic across writers — the claim's
+under-lock digest/revision/readiness/gate/hold revalidation supersedes any edit
+that committed before the claim. An already-claimed in-flight effect finishes
+and later edits apply after it. If the runtime reports the owner is cold
+(`deferred: true`), the claim is released, `deferredAt` is recorded, no
+failure/death is fabricated and no
 crash grace is charged; later live ticks re-propose the same unclaimed intent
 under its action id and it must pass claim revalidation again. A deferred
 intent whose plan revision/digest changed is cancelled `superseded` without
@@ -431,10 +445,19 @@ timeout defaults to `plan.autoReview.timeoutMs` (120 s).
 
 ### Human decision loop — detached dialog and on-demand gate
 
-`finishRound` records a `needs-human` (or exhausted) review with a durable
+`finishRound` records a `needs-human` review with a durable
 `plan.review.humanRequest { id, questionId: "tower-plan-review", revision,
-round, openedAt, status: "open", options: [pass, revise, reject] }` and emits
-one `plan.review.verdict` automatic notice/wake. After the durable commit, the
+round, openedAt, status: "open", options: [pass, revise, reject] }` built by
+the shared request helper, and emits one `plan.review.verdict` automatic
+notice/wake. Every exhaustion path uses one shared exhaustion transition
+writing `questionId` and a fresh open `humanRequest` with the same
+`prq-<revision>-<round>` uniqueness (replacing any prior answered/parked/
+auto-open metadata): natural `runPlanReviewRound` exhaustion (passed review
+invalidated by same-revision digest drift at `maxRounds`, or pending round
+above the limit), `requestPlanReview` exhaustion, discarded-drifted-verdict
+exhaustion and a human revise refused at `maxRounds`. Thus every
+needs-human/exhausted state carries an open durable request; after its commit
+the Host runtime can open the detached dialog. After the durable commit, the
 Host runtime itself opens the decision dialog when the owner is live:
 
 - It checks the exact live owner root Agent in `ctx.get('agents')` and calls

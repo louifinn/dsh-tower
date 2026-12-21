@@ -22,6 +22,7 @@ import {
   planAutoReviewEnabled,
   planReviewLimits,
   planReviewProjection,
+  exhaustedPlanReviewState,
 } from '../domain/plan/review.js'
 
 /** @param {any} tower @param {Record<string, any>} state */
@@ -336,7 +337,15 @@ async function requestPlanReviewBody(tower, input = {}) {
     const round = (Number.isInteger(previous.round) ? previous.round : 0) + 1
     const staleByDigest = projection.status === 'stale' && previous.status === 'passed'
     if (round > limits.maxRounds) {
-      plan.review = { revision: plan.revision, status: 'exhausted', round: previous.round ?? limits.maxRounds, decidedAt: now, digest: plan.digest, reviewerPreset: limits.reviewerPreset, reviewerModel: limits.reviewerModel, errorReason: 'rounds-exhausted' }
+      plan.review = exhaustedPlanReviewState(previous, {
+        now,
+        revision: plan.revision,
+        round: Number.isInteger(previous.round) ? previous.round : limits.maxRounds,
+        digest: plan.digest,
+        errorReason: 'rounds-exhausted',
+        reviewerPreset: limits.reviewerPreset,
+        reviewerModel: limits.reviewerModel,
+      })
       draft.revision = (draft.revision ?? 0) + 1
       draft.updatedAt = now
       validateState(draft, tower.paths.state)

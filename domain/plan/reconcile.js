@@ -98,12 +98,17 @@ export function livenessEntry(observation, agentId) {
  * recent condition); a repeated active condition keeps its original timestamp
  * so attention keys stay stable. Bounded by SCHEDULER_HOLDS_LIMIT = PLAN_MAX_NODES.
  * @param {Record<string, any>} scheduler
- * @param {{ missionId: string, kind: string, reason: string, at: number, planRevision: number, digest?: string }} input
+ * @param {{ missionId: string, kind: string, reason: string, at: number, planRevision: number, digest?: string, missionUpdatedAt?: number, updatedAt?: number }} input
  */
 export function addSchedulerHold(scheduler, input) {
   if (!Array.isArray(scheduler.holds)) scheduler.holds = []
+  const missionUpdatedAt = Number(input.missionUpdatedAt ?? input.updatedAt ?? 0)
   const existing = scheduler.holds.find((hold) => hold && hold.missionId === input.missionId && hold.kind === input.kind)
-  if (existing) return existing
+  // Reuse an active hold to keep its timestamp/attention key stable. A stale
+  // hold (the mission was edited/updated after it was written, e.g. legacy
+  // mission.update advances updatedAt without deleting holds) must be replaced:
+  // returning it would make the new failure immediately inactive and loop.
+  if (existing && Number(existing.at ?? 0) >= missionUpdatedAt) return existing
   const hold = {
     missionId: input.missionId,
     kind: input.kind,
@@ -275,7 +280,7 @@ export function reconcileSchedulerDraft(draft, options) {
   }
   /** @param {any} mission @param {string} kind @param {string} reason */
   const reviewerHold = (mission, kind, reason) => {
-    return addSchedulerHold(scheduler, { missionId: mission.id, kind, reason, at: now, planRevision })
+    return addSchedulerHold(scheduler, { missionId: mission.id, kind, reason, at: now, planRevision, missionUpdatedAt: mission.updatedAt })
   }
 
   // ----- pending actions ---------------------------------------------------
@@ -456,7 +461,7 @@ export function reconcileSchedulerDraft(draft, options) {
         continue // drop satisfied merge intent
       }
       if (age >= SCHEDULER_PENDING_GRACE_MS) {
-        const hold = addSchedulerHold(scheduler, { missionId: pending.missionId, kind: 'merge-outcome-unknown', reason: `merge intent ${pending.actionId} recorded no outcome after the grace window`, at: now, planRevision })
+        const hold = addSchedulerHold(scheduler, { missionId: pending.missionId, kind: 'merge-outcome-unknown', reason: `merge intent ${pending.actionId} recorded no outcome after the grace window`, at: now, planRevision, missionUpdatedAt: mission?.updatedAt })
         raiseAttention(scheduler, {
           key: `hold:${pending.missionId}:${hold.kind}:${hold.at}`,
           kind: 'merge-outcome-unknown',
@@ -640,7 +645,8 @@ export function reconcileSchedulerDraft(draft, options) {
         continue
       }
       const label = endingKind(stateAttempt, rowForRun)
-      closeAttempt(tracked, 'died', 'crash', `reviewer ${run.rosterName ?? ''} on ${mission.id} ended without recording a verdict (${label}${stateAttempt?.attemptId ? `, attempt ${stateAttempt.attemptId}` : ''}${stateAttempt?.cause ? `, cause ${stateAttempt.cause}` : ''})`)
+      const deliberate = label === 'interrupted'
+      closeAttempt(tracked, deliberate ? 'cancelled' : 'died', deliberate ? 'interrupted' : label === 'unfinished' ? 'report-without-completion' : 'crash', `reviewer ${run.rosterName ?? ''} on ${mission.id} ended without recording a verdict (${label}${stateAttempt?.attemptId ? `, attempt ${stateAttempt.attemptId}` : ''}${stateAttempt?.cause ? `, cause ${stateAttempt.cause}` : ''})`)
       const hold = reviewerHold(mission, 'reviewer-died', `scheduled reviewer for ${mission.id} ended without a verdict (${label}${stateAttempt?.cause ? `: ${stateAttempt.cause}` : ''}); held against reviewer respawn and merge until an explicit human/tower resume or edit`)
       raiseAttention(scheduler, {
         key: `hold:${mission.id}:${hold.kind}:${hold.at}`,

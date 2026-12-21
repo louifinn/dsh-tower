@@ -8,6 +8,7 @@ import { createPlanTower } from './helpers/plan-harness.mjs'
 import { createSchedulerRuntime } from '../host/scheduler-runtime.js'
 import { tickScheduler } from '../app/scheduler.js'
 import { runPlanReviewRound, resolveHumanPlanDecision } from '../app/plan-review.js'
+import { requestPlanReview } from '../app/plan-control.js'
 import { validateState } from '../domain/state.js'
 import { PLAN_REVIEW_OPTIONS, PLAN_REVIEW_QUESTION_ID } from '../domain/plan/review.js'
 
@@ -608,4 +609,109 @@ test('F326-9 missing userQuestions records durable unavailable without opening o
   state = await second.tower.load()
   assert.equal(state.plan.review.humanRequest.autoOpen, undefined)
   runtime2.dispose()
+})
+
+async function passedThenLegacyDriftTower() {
+  const { tower } = await createPlanTower({
+    plan: { autoReview: { enabled: true, maxRounds: 1, timeoutMs: 5000, reviewerPreset: 'tower-reviewer', reviewerModel: 'review-route' } },
+    scheduler: { enabled: true, autoMerge: false },
+    review: { mode: 'off' },
+    spawn: { models: { 'review-route': { provider: 'reviewer-provider', model: 'reviewer-model' } } },
+  })
+  await tower.plan({ missions: [{ title: 'Natural exhaustion', scope: ['src/a.js'], tasks: ['a'] }] })
+  let runnerCalls = 0
+  const passed = await runPlanReviewRound(tower, {
+    now: Date.now(),
+    runner: async () => {
+      runnerCalls += 1
+      return {
+        reviewer: { agentId: 'natural-reviewer-1', name: 'natural-reviewer', preset: 'tower-reviewer', model: 'reviewer-model', modelAlias: 'review-route', route: { provider: 'reviewer-provider', model: 'reviewer-model' } },
+        verdict: PASS,
+      }
+    },
+  })
+  assert.equal(passed.status, 'passed')
+  assert.equal(passed.round, 1)
+  // Legacy mission.update-style plan-bearing drift after the passed final round.
+  await tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    state.missions[0].context = 'legacy drift after the passed final round'
+    state.missions[0].updatedAt += 1
+    state.revision += 1
+    state.updatedAt = Date.now()
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+  })
+  return { tower, runnerCalls: () => runnerCalls }
+}
+
+test('R425 F326-9 passed review invalidated by digest drift at maxRounds writes exhausted with open humanRequest and Host runtime opens the detached dialog', async () => {
+  const { tower, runnerCalls } = await passedThenLegacyDriftTower()
+  // Natural exhaustion path in runPlanReviewRound: passed review + same-revision drift at maxRounds=1.
+  const outcome = await runPlanReviewRound(tower, { now: Date.now() + 10, runner: async () => { throw new Error('no reviewer round should run for exhausted review') } })
+  assert.equal(outcome.ran, false)
+  assert.equal(outcome.status, 'exhausted')
+  assert.equal(outcome.round, 1)
+  assert.equal(runnerCalls(), 1)
+  let state = await tower.load()
+  assert.equal(state.plan.review.status, 'exhausted')
+  assert.equal(state.plan.review.errorReason, 'rounds-exhausted')
+  assert.equal(state.plan.review.round, 1)
+  assert.equal(state.plan.review.questionId, PLAN_REVIEW_QUESTION_ID)
+  assert.equal(state.plan.review.humanRequest.status, 'open')
+  assert.equal(state.plan.review.humanRequest.id, 'prq-1-1')
+  assert.equal(state.plan.review.humanRequest.questionId, PLAN_REVIEW_QUESTION_ID)
+  assert.equal(state.plan.review.humanRequest.revision, 1)
+  assert.equal(state.plan.review.humanRequest.round, 1)
+  assert.deepEqual(state.plan.review.humanRequest.options, [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise, PLAN_REVIEW_OPTIONS.reject])
+  assert.equal(state.plan.review.humanRequest.autoOpen, undefined)
+  const owner = makeAgent('agent-tower', OWNER_ROUTE)
+  const uq = fakeUserQuestions()
+  const runtime = createSchedulerRuntime(makeCtx({ agents: new Map([['agent-tower', owner]]), userQuestions: uq.service }), { getHandlers: () => new Map() })
+  runtime.attach(tower)
+  await runtime.run(tower)
+  assert.equal(uq.asks.length, 1, 'Host runtime opens the detached dialog for naturally exhausted review')
+  assert.equal(uq.asks[0].questions[0].id, PLAN_REVIEW_QUESTION_ID)
+  assert.deepEqual(uq.asks[0].questions[0].options.map((option) => option.label), [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise, PLAN_REVIEW_OPTIONS.reject])
+  assert.match(uq.asks[0].questions[0].detail, /exhausted/i)
+  state = await tower.load()
+  assert.equal(state.plan.review.status, 'exhausted')
+  assert.equal(state.plan.review.humanRequest.autoOpen.state, 'opened')
+  assert.equal(state.plan.review.humanRequest.status, 'open')
+  uq.pending[0].resolve({ answers: [{ id: PLAN_REVIEW_QUESTION_ID, selected: [PLAN_REVIEW_OPTIONS.pass], custom: 'human accepts the drifted plan' }] })
+  assert.equal(await waitFor(async () => (await tower.load()).plan.review.status === 'passed'), true)
+  state = await tower.load()
+  assert.equal(state.plan.review.passedBy, 'human')
+  assert.equal(state.plan.review.humanRequest.status, 'answered')
+  assert.equal(state.plan.review.humanRequest.autoOpen.state, 'answered')
+  runtime.dispose()
+})
+
+test('R425 F326-9 requestPlanReview exhaustion writes exhausted with open humanRequest and Host runtime opens the detached dialog', async () => {
+  const { tower } = await passedThenLegacyDriftTower()
+  await assert.rejects(() => requestPlanReview(tower, { expectedRevision: 1 }), (error) => error.code === 'plan-review-blocked' && error.details?.status === 'exhausted' && error.details?.round === 1)
+  let state = await tower.load()
+  assert.equal(state.plan.review.status, 'exhausted')
+  assert.equal(state.plan.review.errorReason, 'rounds-exhausted')
+  assert.equal(state.plan.review.round, 1)
+  assert.equal(state.plan.review.questionId, PLAN_REVIEW_QUESTION_ID)
+  assert.equal(state.plan.review.humanRequest.status, 'open')
+  assert.equal(state.plan.review.humanRequest.id, 'prq-1-1')
+  assert.equal(state.plan.review.humanRequest.questionId, PLAN_REVIEW_QUESTION_ID)
+  assert.equal(state.plan.review.humanRequest.revision, 1)
+  assert.equal(state.plan.review.humanRequest.round, 1)
+  assert.deepEqual(state.plan.review.humanRequest.options, [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise, PLAN_REVIEW_OPTIONS.reject])
+  assert.equal(state.plan.review.humanRequest.autoOpen, undefined)
+  const owner = makeAgent('agent-tower', OWNER_ROUTE)
+  const uq = fakeUserQuestions()
+  const runtime = createSchedulerRuntime(makeCtx({ agents: new Map([['agent-tower', owner]]), userQuestions: uq.service }), { getHandlers: () => new Map() })
+  runtime.attach(tower)
+  await runtime.run(tower)
+  assert.equal(uq.asks.length, 1, 'Host runtime opens the detached dialog for requestPlanReview exhaustion')
+  assert.equal(uq.asks[0].questions[0].id, PLAN_REVIEW_QUESTION_ID)
+  assert.deepEqual(uq.asks[0].questions[0].options.map((option) => option.label), [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise, PLAN_REVIEW_OPTIONS.reject])
+  state = await tower.load()
+  assert.equal(state.plan.review.status, 'exhausted')
+  assert.equal(state.plan.review.humanRequest.autoOpen.state, 'opened')
+  runtime.dispose()
 })

@@ -439,6 +439,9 @@ test('round exhaustion parks the plan as needs-human and never silently executes
   assert.equal(state.missions[0].title, 'Second try')
   assert.equal(state.plan.review.status, 'exhausted')
   assert.equal(state.plan.review.round, 2)
+  assert.equal(state.plan.review.questionId, PLAN_REVIEW_QUESTION_ID)
+  assert.equal(state.plan.review.humanRequest.status, 'open')
+  assert.equal(state.plan.review.humanRequest.round, 2)
   assert.equal(state.plan.reviews.length, 2)
   // No reviewer round runs again; nothing spawns.
   const later = await runPlanReviewRound(tower, { now: 3100, runner })

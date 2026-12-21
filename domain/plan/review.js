@@ -54,6 +54,64 @@ export const PLAN_REVIEW_OPTIONS = Object.freeze({
   reject: 'Reject the plan',
 })
 
+/**
+ * Build one fresh durable open human decision request for a review round.
+ * The id is unique to `{revision, round}` and matches finishRound/discard
+ * requests. Every needs-human/exhausted state carries this request so the
+ * Host runtime's detached dialog can open it.
+ * @param {{ revision?: number, round?: number, now?: number }} [input]
+ * @returns {Record<string, any>}
+ */
+export function planReviewHumanRequest(input = {}) {
+  const rawRevision = input?.revision
+  const rawRound = input?.round
+  const revision = typeof rawRevision === 'number' && Number.isInteger(rawRevision) && rawRevision >= 0 ? rawRevision : 0
+  const round = typeof rawRound === 'number' && Number.isInteger(rawRound) && rawRound >= 1 ? rawRound : 1
+  const rawNow = input?.now
+  const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : 0
+  return {
+    id: `prq-${revision}-${round}`,
+    questionId: PLAN_REVIEW_QUESTION_ID,
+    revision,
+    round,
+    openedAt: now,
+    status: 'open',
+    options: [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise, PLAN_REVIEW_OPTIONS.reject],
+  }
+}
+
+/**
+ * The single exhaustion transition for plan review. Always writes
+ * `questionId: "tower-plan-review"` plus a fresh durable open humanRequest
+ * (replacing any prior answered/parked/auto-open metadata) so natural
+ * exhaustion paths are resolvable and the Host runtime can open the dialog.
+ * @param {any} review previous review state
+ * @param {{ now: number, revision: number, round: number, digest: string, errorReason?: string, staleFromDigest?: string | null, reviewerPreset?: string, reviewerModel?: string, extra?: Record<string, any> }} input
+ * @returns {Record<string, any>}
+ */
+export function exhaustedPlanReviewState(review, input) {
+  const now = Number.isFinite(input?.now) ? Number(input.now) : 0
+  const revision = Number.isInteger(input?.revision) && input.revision >= 0 ? input.revision : 0
+  const round = Number.isInteger(input?.round) && input.round >= 1 ? input.round : 1
+  /** @type {Record<string, any>} */
+  const next = {
+    ...(isPlainObject(review) ? review : {}),
+    ...(isPlainObject(input?.extra) ? input.extra : {}),
+    revision,
+    status: 'exhausted',
+    round,
+    decidedAt: now,
+    digest: typeof input?.digest === 'string' ? input.digest : '',
+    errorReason: typeof input?.errorReason === 'string' && input.errorReason.length > 0 ? input.errorReason : 'rounds-exhausted',
+    questionId: PLAN_REVIEW_QUESTION_ID,
+    humanRequest: planReviewHumanRequest({ revision, round, now }),
+  }
+  if (input && Object.hasOwn(input, 'staleFromDigest')) next.staleFromDigest = input.staleFromDigest ?? null
+  if (typeof input?.reviewerPreset === 'string') next.reviewerPreset = input.reviewerPreset
+  if (typeof input?.reviewerModel === 'string') next.reviewerModel = input.reviewerModel
+  return next
+}
+
 /** JSON schema handed to a structured-output reviewer. */
 export const PLAN_REVIEW_VERDICT_SCHEMA = Object.freeze({
   type: 'object',

@@ -257,7 +257,12 @@ Decisions above are unchanged; this note records how they were realized.
   repository action gate (`app/plan-action-gate.js`) spans claim + runtime side
   effect + outcome recording and is acquired by in-process plan/scheduler
   mutations, so an edit commits either before the claim or after the side
-  effect; the state lock remains authoritative across processes. Cold-owner
+  effect; the gate is process-local, so a write committed by another process
+  while a claimed side effect is already in flight does not cancel it. Only
+  the pre-claim window is atomic across writers: the claim's under-lock
+  revalidation supersedes every edit committed before the claim, while an
+  already-claimed in-flight effect finishes and later edits apply after it.
+  Cold-owner
   deferral releases the claim and records `deferredAt` without failure/death,
   and the same unclaimed intent is re-proposed and revalidated on a later live
   tick. (`R424` evidence: `tests/plan-r424-scheduler.test.mjs`,
@@ -286,3 +291,18 @@ Decisions above are unchanged; this note records how they were realized.
   automation with explicit teardown; `scheduler.autoMerge` defaults false as the
   safe opt-in gate-reuse policy noted in item 6. Forge/PR landing (#266) is not
   implemented. No automatic retry of reviewer failures exists after R424.
+
+### R425 hardening evidence
+
+`addSchedulerHold` reuses an existing same-kind hold only while it is active
+(`hold.at >= mission.updatedAt`) and otherwise replaces it with a fresh
+timestamp; all callers (`reviewerHold`, merge-intent hold and
+`recordSchedulerActionFailure`) pass the mission's current `updatedAt`. A stale
+row left by a legacy `mission.update` therefore cannot make a second same-kind
+failure immediately inactive and loop. Running reviewer reconciliation now
+derives the tracked attempt state/cause with the worker/pending mapping
+(interrupted/cancelled → `cancelled`/`interrupted`; report without verdict →
+`died`/`report-without-completion`; else `died`/`crash`) while keeping the
+durable `reviewer-died` hold. The process-local action gate caveat and manual
+adoption attention cleanup are documented in `docs/reference/scheduler.md` and
+covered by `tests/plan-r424-scheduler.test.mjs`.
