@@ -6,15 +6,21 @@
 // lets the offline suite pin the oracle without installing a host.
 //
 // The oracle is deliberately source-derived where the source is unambiguous:
-// one tool id per tool module, one skill id per bundled skill file. The bundle
-// rows and presets come from `cordis.patch.yml` and are stated here as the
-// contract the component policy protects: one mandatory host group plus
-// individually switchable optional top-level rows (#121). Tools owned by a row
-// that ships off (#163 Phase 5: tower-batch, tower-import, tower-leases,
-// tower-tests and tower-hmr) are trimmed from the expected surface using the same ownership table the runtime reports, so the
-// shipped default profile (16 tools) and the all-rows-on build surface (21)
-// cannot be confused again. The five `tower_inspect` view modules live under
-// tools/views/ and are internal code, not top-level tool modules (#163 Phase 3).
+// one direct Host tool id per top-level registration site and one skill id per
+// bundled skill file. After ADR 0026 the legacy `tools/*.js` modules are
+// internal facade handlers behind `tower_script`, not Host-registered tools;
+// only the optional HMR row's `tools/reload.js` still registers a direct Host
+// tool. The bundle rows and presets come from `cordis.patch.yml` and are
+// stated here as the contract the component policy protects: one mandatory
+// host group plus individually switchable optional top-level rows (#121).
+// Tools owned by a row that ships off (#163 Phase 5: tower-batch,
+// tower-import, tower-leases, tower-tests and tower-hmr) are trimmed from the
+// expected surface using the same ownership table the runtime reports, so the
+// shipped default profile (2 tools: tower_script + tower_mode) and the
+// all-rows-on build surface (3, adding tower_reload) cannot be confused again.
+// The `tower_inspect` view modules live under tools/views/ and, like
+// tools/inspect.js itself, are internal code, not top-level tool modules
+// (#163 Phase 3).
 
 import { COMPONENT_TOOLS } from '../../host/capability-registry.js'
 
@@ -168,9 +174,14 @@ const FIBER_PENDING = 1
 const OWNED_ROW_IDS = new Set([BUNDLE_ID, ...BUNDLE_CHILD_IDS, ...OPTIONAL_ROW_IDS])
 
 /**
- * Map one tools/ file name to the tool id its module must register.
- * `import.js` registers `tower_import`; `index.js` registers only `tower_mode`.
- * The `tower_inspect` view implementations live under tools/views/ and are not
+ * Map one tools/ file name to the direct Host tool id its module registers.
+ * After ADR 0026 the legacy handler modules (for example inspect.js/import.js)
+ * are internal facade handlers behind tower_script, and tools/index.js is only
+ * public re-export wiring; neither registers a Host tool. Only the optional
+ * HMR reload.js still registers a direct Host tool, tower_reload. The root
+ * entry index.js registers tower_mode directly and the Host facade registers
+ * tower_script; those are claimed by {@link INDEX_TOOL_IDS}. The
+ * `tower_inspect` view implementations live under tools/views/ and are not
  * part of the top-level module list this oracle reads (#163 Phase 3).
  * @param {string} fileName - a file name under tools/.
  * @returns {string | null} the expected tool id, or null for non-tool files.
@@ -187,7 +198,8 @@ export function toolIdForModule(fileName) {
  * @param {{ enabledRows?: string[] }} [options] - rows enabled in the profile
  *   under test. Defaults to the shipped profile: every optional row except the
  *   ones in {@link DEFAULT_OFF_ROW_IDS}. Pass every row id to pin the full
- *   build surface (21 tools with the shipped sources).
+ *   build surface (3 tools with the shipped sources: tower_mode, tower_script
+ *   and the optional tower_reload).
  * @returns {string[]} sorted tool ids the loaded profile must register.
  */
 export function expectedToolIds(moduleFiles, options = {}) {

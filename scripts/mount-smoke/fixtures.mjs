@@ -54,16 +54,24 @@ function replaceOnce(text, search, replacement, label) {
   return next
 }
 
-const fixtures = [
+// Exported so the offline contract suite (tests/mount-smoke.test.mjs) can pin
+// every seeded mutation to a tool id the Host actually registers, without
+// booting a profile. After ADR 0026 tools/*.js (except optional reload.js) are
+// internal facade handlers behind tower_script and invisible to the smoke; the
+// renamed-tool-id seed must keep breaking a live Host registration instead.
+export const fixtures = [
   {
     name: 'renamed-tool-id',
-    what: 'one tool module registers an id the bundle does not claim',
+    what: 'the Host entry registers tower_mode under an id the bundle does not claim',
+    source: 'index.js',
+    toolId: 'tower_mode',
+    renamedTo: 'tower_mode_renamed',
     seed(root) {
-      const file = path.join(root, 'tools', 'inspect.js')
+      const file = path.join(root, 'index.js')
       const text = fs.readFileSync(file, 'utf8')
-      fs.writeFileSync(file, replaceOnce(text, "name: 'tower_inspect'", "name: 'tower_inspect_renamed'", 'tools/inspect.js tower_inspect'))
+      fs.writeFileSync(file, replaceOnce(text, "name: 'tower_mode'", "name: 'tower_mode_renamed'", 'index.js tower_mode'))
     },
-    expect: ['tool: missing tower_inspect', 'tool: unexpected tower_inspect_renamed'],
+    expect: ['tool: missing tower_mode', 'tool: unexpected tower_mode_renamed'],
   },
   {
     name: 'dropped-skills-section',

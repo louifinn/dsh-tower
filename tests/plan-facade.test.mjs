@@ -12,10 +12,13 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { registerTowerTools, __testResetToolSurface } from '../host/tool-registry.js'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { openTower } from '../host/tool-runtime.js'
+import { createSchedulerRuntime } from '../host/scheduler-runtime.js'
 import { configureRuntime } from '../host/config.js'
 import { PLAN_REVIEW_OPTIONS, PLAN_REVIEW_QUESTION_ID } from '../domain/plan/review.js'
+import { readPlanDag } from '../app/plan-control.js'
 import { runPlanReviewRound } from '../app/plan-review.js'
 import { tickScheduler } from '../app/scheduler.js'
+import { createPlanTower } from './helpers/plan-harness.mjs'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -87,6 +90,54 @@ function runnerFor(item, n = 1) {
   return async (params) => {
     const reviewer = { agentId: `plan-child-${n}-${params.expectedRevision}-${params.round}`, name: `plan-reviewer-${n}`, preset: 'tower-reviewer', model: 'review-model' }
     return { reviewer, verdict: typeof item === 'function' ? item(params) : item }
+  }
+}
+
+/**
+ * M329: the automatic needs-human verdict and the scheduler projection are two
+ * separate durable commits. A coalesced drain can find no plan in its first
+ * tick, then see the plan committed while that same drain is still running:
+ * its reviewer fails closed to needs-human, and only the follow-up tick writes
+ * the projected blocked/needs-human rows and increments `scheduler.tickSeq`.
+ * Polling for the review status alone can therefore return that intermediate
+ * commit on a slower CI leg; wait for both observable facts, including the
+ * projection that names the verdict.
+ * @param {any} state durable Tower snapshot
+ */
+function automaticNeedsHumanProjected(state) {
+  const review = state?.plan?.review
+  const scheduler = state?.scheduler
+  return review?.status === 'needs-human'
+    && Number.isInteger(scheduler?.tickSeq) && scheduler.tickSeq > 0
+    && Array.isArray(scheduler.needsHuman) && scheduler.needsHuman.some((row) => row?.kind === 'plan-review-needs-human')
+    && Array.isArray(scheduler.blocked) && scheduler.blocked.some((row) => row?.missionId === 'M1' && row?.reason === 'plan-auto-review-needs-human')
+    && scheduler.lastDecision?.planRevision === state.plan.revision
+    && scheduler.lastDecision?.tickSeq === scheduler.tickSeq
+}
+
+/** Poll until the automatic needs-human verdict AND its scheduler projection are both durable. */
+async function waitForAutomaticNeedsHumanProjection(tower, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs
+  let state = await tower.load({ persist: false })
+  while (!automaticNeedsHumanProjected(state) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    state = await tower.load({ persist: false })
+  }
+  return state
+}
+
+/** Reject instead of letting a broken deterministic interleaving hang the suite. */
+async function withDeadline(promise, ms, label) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} did not happen within ${ms}ms`)), ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -212,14 +263,21 @@ test('host runtime wiring: a committed plan schedules a detached tick; enabled p
     const plan = await script(tools, `return await tower.mission.plan({ missions: [{ title: 'Auto reviewed', scope: ['src/a.js'], tasks: ['a'] }] })`, exec)
     assert.equal(plan.ok, true, plan.output)
     const tower = await openTower(repo)
-    // Wait for the Host-owned runtime timer: tick sees pending review, the
-    // reviewer activation finds no subagents service and fails closed.
-    let state = await tower.load({ persist: false })
-    for (let i = 0; i < 200 && state.plan.review.status !== 'needs-human'; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
-      state = await tower.load({ persist: false })
-    }
+    // Wait for the Host-owned runtime timers: the tick sees the pending review,
+    // the reviewer activation finds no subagents service and fails closed, and
+    // the follow-up detached tick persists the matching scheduler projection.
+    // The verdict and its projection are separate commits, so wait for both
+    // observable facts instead of stopping at the verdict write (M329).
+    const state = await waitForAutomaticNeedsHumanProjection(tower)
     assert.equal(state.plan.review.status, 'needs-human', `expected automatic fail-closed review, got ${state.plan.review.status}`)
+    assert.equal(
+      automaticNeedsHumanProjected(state),
+      true,
+      `expected the needs-human verdict to be projected into scheduler state, got tickSeq ${state.scheduler?.tickSeq}`,
+    )
+    assert.equal(state.scheduler.tickSeq > 0, true, 'the detached tick persisted its projection')
+    assert.equal(state.scheduler.needsHuman.some((n) => n.kind === 'plan-review-needs-human'), true)
+    assert.equal(state.scheduler.blocked.find((b) => b.missionId === 'M1')?.reason, 'plan-auto-review-needs-human')
     assert.equal(state.plan.review.error.code, 'reviewer-unavailable')
     assert.equal(state.plan.reviews.length, 1)
     assert.equal(state.plan.reviews[0].verdict, 'needs-human')
@@ -233,12 +291,111 @@ test('host runtime wiring: a committed plan schedules a detached tick; enabled p
     assert.equal(dag.planReview.status, 'needs-human')
     assert.equal(dag.planReview.waitingForHuman, true)
     assert.equal(dag.scheduler.tickSeq > 0, true, 'the detached tick persisted its projection')
+    assert.equal(dag.scheduler.lastDecision?.planRevision, 1, 'the projection belongs to plan revision 1')
+    assert.equal(dag.needsHuman.some((n) => n.kind === 'plan-review-needs-human'), true)
+    assert.equal(dag.blocked.find((b) => b.missionId === 'M1')?.reason, 'plan-auto-review-needs-human')
   } finally {
     for (const dispose of disposers.reverse()) { try { dispose() } catch { /* best effort */ } }
     configureRuntime({})
     __testResetToolSurface()
     __testResetComponentRegistry()
     removeTemp(root)
+  }
+})
+
+test('M329 regression: a drain can commit the automatic needs-human verdict before its projection tick; waiting for both observable facts converges', { timeout: 15000 }, async () => {
+  // Deterministic reproduction of the CI interleaving behind the test above:
+  // a drain armed before mission.plan exists runs its first tick as no-plan,
+  // the plan commits inside that same drain, and its runPlanReviewRound fails
+  // closed to needs-human before any tick has projected the verdict. Fake Host
+  // timers and a paused state-lock boundary pin that ordering exactly.
+  const { tower } = await createPlanTower({
+    plan: { autoReview: { enabled: true, timeoutMs: 1000 } },
+    scheduler: { enabled: true, autoMerge: false, fallbackIntervalMs: 30000 },
+  })
+  const timers = {
+    setTimeout(fn, ms) { return { ms, fn, unref() {} } },
+    clearTimeout() {},
+  }
+  const owner = { id: 'agent-tower', status: 'idle', followup() {}, steer() {} }
+  const ctx = {
+    get(name) {
+      return name === 'agents' ? { get: (id) => (id === 'agent-tower' ? owner : undefined) } : undefined
+    },
+  }
+  const runtime = createSchedulerRuntime(ctx, { getHandlers: () => new Map(), timers })
+  runtime.attach(tower)
+
+  let injectedPlan = false
+  let pausedAtVerdict = false
+  let releaseProjectionTick
+  const projectionTickAllowed = new Promise((resolve) => { releaseProjectionTick = resolve })
+  let signalVerdictCommitted
+  const verdictCommitted = new Promise((resolve) => { signalVerdictCommitted = resolve })
+  const originalWithStateLock = tower.withStateLock.bind(tower)
+  tower.withStateLock = async (fn, options) => {
+    const result = await originalWithStateLock(fn, options)
+    if (!injectedPlan) {
+      injectedPlan = true
+      // The drain's first tick has just returned no-plan without a write.
+      // Commit the plan while that same drain is still running.
+      await tower.plan({ missions: [{ title: 'Auto reviewed', scope: ['src/a.js'], tasks: ['a'] }] })
+    } else if (!pausedAtVerdict) {
+      const current = await tower.load({ persist: false })
+      if (current.plan?.review?.status === 'needs-human' && (current.scheduler?.tickSeq ?? 0) === 0) {
+        pausedAtVerdict = true
+        signalVerdictCommitted()
+        await projectionTickAllowed
+      }
+    }
+    return result
+  }
+
+  const drain = runtime.run(tower)
+  try {
+    await withDeadline(verdictCommitted, 5000, 'automatic needs-human verdict commit')
+    const intermediate = await tower.load({ persist: false })
+    assert.equal(intermediate.plan.review.status, 'needs-human', 'the automatic review failed closed in the same drain')
+    assert.equal(intermediate.plan.review.error.code, 'reviewer-unavailable')
+    assert.equal(intermediate.scheduler?.tickSeq ?? 0, 0, 'the scheduler projection tick has not run yet')
+    assert.equal(automaticNeedsHumanProjected(intermediate), false, 'waiting for the review status alone stops at an unprojected state')
+    assert.equal(intermediate.plan.reviews.length, 1)
+    assert.equal(intermediate.plan.reviews[0].verdict, 'needs-human')
+
+    // The combined wait used by the facade test above must not settle on the
+    // intermediate verdict-only commit; releasing the projection tick lets it
+    // observe the scheduler-projected state and the drain settle.
+    const waited = waitForAutomaticNeedsHumanProjection(tower, 5000)
+    releaseProjectionTick()
+    const converged = await withDeadline(waited, 5000, 'automatic needs-human projection wait')
+    assert.equal(automaticNeedsHumanProjected(converged), true)
+    await withDeadline(drain, 5000, 'detached scheduler drain settlement')
+
+    const settled = await tower.load({ persist: false })
+    assert.equal(automaticNeedsHumanProjected(settled), true, 'the follow-up detached tick projects the needs-human verdict')
+    assert.equal(settled.plan.review.status, 'needs-human')
+    assert.equal(settled.plan.reviews.length, 1)
+    assert.equal(settled.scheduler.tickSeq > 0, true, 'the detached tick persisted its projection')
+    assert.equal(settled.scheduler.needsHuman.some((row) => row.kind === 'plan-review-needs-human'), true)
+    assert.equal(settled.scheduler.blocked.find((row) => row.missionId === 'M1')?.reason, 'plan-auto-review-needs-human')
+    assert.equal(settled.scheduler.lastDecision.planRevision, settled.plan.revision)
+    assert.equal(settled.scheduler.lastDecision.tickSeq, settled.scheduler.tickSeq)
+    assert.equal(settled.roster?.length ?? 0, 0, 'nothing spawned while the plan review is needs-human')
+    assert.equal(settled.events.filter((e) => e.type === 'plan.review.verdict').length, 1)
+    assert.equal(settled.messages.filter((m) => m.eventType === 'plan.review.verdict').length, 1)
+    // readPlanDag is the same bounded projection tower_script exposes to the
+    // facade test above; the needs-human verdict must also be visible through it.
+    const dag = await readPlanDag(tower, { limit: 5 })
+    assert.equal(dag.planReview.status, 'needs-human')
+    assert.equal(dag.planReview.waitingForHuman, true)
+    assert.equal(dag.scheduler.tickSeq > 0, true, 'the detached tick persisted its projection')
+    assert.equal(dag.scheduler.lastDecision?.planRevision, settled.plan.revision)
+    assert.equal(dag.needsHuman.some((row) => row.kind === 'plan-review-needs-human'), true)
+    assert.equal(dag.blocked.find((row) => row.missionId === 'M1')?.reason, 'plan-auto-review-needs-human')
+  } finally {
+    releaseProjectionTick()
+    try { await withDeadline(drain, 5000, 'detached scheduler drain cleanup') } catch { /* best effort */ }
+    runtime.dispose()
   }
 })
 

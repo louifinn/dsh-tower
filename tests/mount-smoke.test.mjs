@@ -6,8 +6,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fixtures } from '../scripts/mount-smoke/fixtures.mjs'
 import {
   BUNDLE_CHILD_IDS,
   BUNDLE_ID,
@@ -61,6 +63,51 @@ test('expected tool ids are the 3.0 facade surface: tower_script + tower_mode de
   }
   const allRowsOn = expectedToolIds(modules, { enabledRows: [...BUNDLE_CHILD_IDS, ...OPTIONAL_ROW_IDS] })
   assert.deepEqual(allRowsOn, ['tower_mode', 'tower_reload', 'tower_script'], 'enabling tower-hmr yields the full 3-tool build surface')
+})
+
+test('renamed-tool-id fixture seeds a live Host-registered tool and removes the id the smoke claims', () => {
+  const fixture = fixtures.find((entry) => entry.name === 'renamed-tool-id')
+  assert.ok(fixture, 'the renamed-tool-id fixture is declared')
+  assert.equal(fixture.source, 'index.js', 'the seed must target the Host entry that registers tower_mode directly')
+  // The fixture is only meaningful while the id it renames belongs to the
+  // registered Host surface the smoke derives. After ADR 0026 the legacy
+  // tools/*.js handlers are internal behind tower_script and invisible to the
+  // smoke, so a seed mutating one of those could never flip the run red.
+  assert.ok(
+    INDEX_TOOL_IDS.includes(fixture.toolId),
+    `fixture.toolId ${fixture.toolId} is not a registered Host tool id (expected one of ${INDEX_TOOL_IDS.join(', ')})`,
+  )
+  const modules = fs.readdirSync(path.join(root, 'tools')).filter((name) => name.endsWith('.js'))
+  const expected = expectedToolIds(modules)
+  assert.ok(expected.includes(fixture.toolId), `the shipped profile expects ${fixture.toolId}`)
+
+  const liveSource = fs.readFileSync(path.join(root, fixture.source), 'utf8')
+  const registration = `name: '${fixture.toolId}'`
+  const renamed = `name: '${fixture.renamedTo}'`
+  assert.ok(
+    liveSource.includes(registration),
+    `${fixture.source} must still contain the live registration literal ${registration}; update the fixture with the renamed Host tool`,
+  )
+
+  // Apply the real fixture seed to a throwaway copy of the live registered
+  // source: the seed must replace the Host-visible registration, not a stale
+  // literal in an internal handler module.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-mount-fixture-guard-'))
+  try {
+    fs.copyFileSync(path.join(root, fixture.source), path.join(tmp, fixture.source))
+    fixture.seed(tmp)
+    const seeded = fs.readFileSync(path.join(tmp, fixture.source), 'utf8')
+    assert.equal(seeded, liveSource.replace(registration, renamed), 'the seed changes exactly the registered Host tool id')
+    assert.equal(seeded.includes(registration), false, 'the seeded source no longer registers the claimed id')
+    assert.ok(seeded.includes(renamed), 'the seeded source registers the renamed id')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+
+  // The red markers are exactly what compareIds emits for the registered
+  // surface when the Host loads the renamed id instead of the claimed one.
+  const loadedAfterSeed = expected.map((id) => (id === fixture.toolId ? fixture.renamedTo : id))
+  assert.deepEqual(compareIds('tool', expected, loadedAfterSeed), fixture.expect)
 })
 
 test('expected skill ids are the bundled skill files', () => {
