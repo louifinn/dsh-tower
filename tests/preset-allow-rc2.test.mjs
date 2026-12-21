@@ -32,6 +32,10 @@ const TOWER_NAMES = [
   'tower_send',
   'tower_spawn',
   'tower_verify',
+  // M323 / ADR 0026 live facade surface: the sole orchestration tool + direct tower tools.
+  'tower_script',
+  'tower_mode',
+  'tower_reload',
 ]
 
 /** Native names each shipped preset mounts inside its own scope on rc.2. */
@@ -242,10 +246,10 @@ test('F189/rc.2: natives registered AFTER the preset policy still stay visible',
   host.registerNatives()
   assert.deepEqual(
     host.visible(),
-    sorted(['read', 'glob', 'grep', 'tower_mission', 'tower_inspect', 'tower_finding', 'tower_inbox', 'tower_complete']),
+    sorted(['read', 'glob', 'grep', 'tower_script']),
     'late native registrations in the preset scope remain visible; non-allowed Tower tools stay denied',
   )
-  for (const hidden of ['tower_merge', 'tower_spawn', 'tower_send', 'tower_review', 'tower_verify', 'tower_plan']) {
+  for (const hidden of ['tower_merge', 'tower_spawn', 'tower_send', 'tower_review', 'tower_verify', 'tower_plan', 'tower_mode', 'tower_reload']) {
     assert.equal(host.visible().includes(hidden), false, hidden + ' is absent')
   }
   assert.equal(host.visible().includes('skill'), false)
@@ -330,7 +334,10 @@ test('F189/rc.2/R321 F256-1: a PTC-only root still gets a non-empty deny mask fr
   for (const hidden of ['tower_spawn', 'tower_merge', 'tower_review']) {
     assert.ok(result.deny.includes(hidden), hidden + ' is denied under the PTC root')
   }
-  assert.equal(result.deny.includes('tower_verify'), false, '#252: the worker owns tower_verify under the PTC root too')
+  // 3.0: worker/reviewer ownership of verification is a facade-method ACL rule inside tower_script;
+  // the old direct tower_verify tool is not part of the declared preset allow-list and is denied.
+  assert.equal(result.deny.includes('tower_verify'), true, 'the removed direct tower_verify name is denied under the PTC root')
+  assert.equal(result.deny.includes('tower_script'), false, 'every role keeps the sole tower_script facade tool under the PTC root')
   assert.equal(result.deny.includes('run_code'), false, 'run_code is never denied')
   assert.equal(host.calls.length, 1)
   assert.deepEqual(host.calls[0].deny.includes('run_code'), false)
@@ -411,10 +418,10 @@ test('F189: planPresetMask inverts on rc.2 and records only unknown retired name
     new Set([...TOWER_NAMES, 'read', 'glob', 'grep']),
   )
   assert.equal(plan.mode, 'deny')
-  for (const hidden of ['tower_merge', 'tower_plan', 'tower_review', 'tower_spawn', 'tower_verify', 'tower_send']) {
+  for (const hidden of ['tower_merge', 'tower_plan', 'tower_review', 'tower_spawn', 'tower_verify', 'tower_send', 'tower_mode', 'tower_reload']) {
     assert.ok(plan.deny.includes(hidden), hidden + ' is in offered minus intendedAllow')
   }
-  for (const kept of ['read', 'glob', 'grep', 'tower_mission', 'tower_inspect', 'tower_finding', 'tower_inbox', 'tower_complete']) {
+  for (const kept of ['read', 'glob', 'grep', 'tower_script']) {
     assert.equal(plan.deny.includes(kept), false, kept + ' is never denied')
     assert.ok(plan.allow.includes(kept), kept + ' stays in the declared kept set')
   }

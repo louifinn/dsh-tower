@@ -9,6 +9,7 @@ import * as reviewer from '../reviewer.js'
 import * as survey from '../survey.js'
 import * as skills from '../skills.js'
 import { Config, resolveTowerConfig } from '../host/config.js'
+import { FACADE_ACL } from '../domain/facade/acl.js'
 
 function mockCtx() {
   const state = { allow: null, section: null, providers: [] }
@@ -39,61 +40,56 @@ function mockCtx() {
   return { ctx, state }
 }
 
-test('worker preset: writable mission surface without review', () => {
+test('worker preset: writable native surface plus the sole tower_script facade', () => {
   const { ctx, state } = mockCtx()
   worker.apply(ctx)
-  for (const tool of ['read', 'write', 'edit', 'pwsh', 'tower_mission', 'tower_complete', 'tower_inspect', 'skill']) {
+  for (const tool of ['read', 'write', 'edit', 'pwsh', 'tower_script', 'skill']) {
     assert.ok(state.allow.includes(tool), `worker should allow ${tool}`)
   }
-  assert.equal(state.allow.includes('tower_review'), false, 'workers must not review their own work')
+  assert.deepEqual(state.allow.filter((name) => name.startsWith('tower_')), ['tower_script'], 'only the facade represents Tower capabilities in the model-facing preset allow-list')
+  assert.equal(state.allow.includes('tower_review'), false, 'the removed direct review tool is never allowed; review.submit is denied by the facade ACL to workers')
   assert.match(state.section.text, /Tower worker/)
+  assert.match(state.section.text, /tower\.mission\.update|tower\.mission\.complete/)
 })
 
-test('reviewer preset: read-only surface with diff and review', () => {
+test('reviewer preset: read-only natives plus tower_script; review is an ACL-filtered facade method', () => {
   const { ctx, state } = mockCtx()
   reviewer.apply(ctx)
-  for (const denied of ['write', 'edit', 'pwsh', 'tower_mission', 'tower_complete']) {
+  for (const denied of ['write', 'edit', 'pwsh', 'tower_mission', 'tower_complete', 'tower_review', 'tower_verify']) {
     assert.equal(state.allow.includes(denied), false, `reviewer must not allow ${denied}`)
   }
-  // #202/#252: the reviewer's only execution surface is the fixed read-only
-  // whitelist behind tower_verify; the owning worker shares that same runner.
-  for (const allowed of ['read', 'glob', 'grep', 'tower_inspect', 'tower_verify', 'tower_review', 'skill']) {
+  for (const allowed of ['read', 'glob', 'grep', 'tower_script', 'skill']) {
     assert.ok(state.allow.includes(allowed), `reviewer should allow ${allowed}`)
   }
+  assert.deepEqual(state.allow.filter((name) => name.startsWith('tower_')), ['tower_script'])
   assert.match(state.section.text, /read-only/i)
-  assert.match(state.section.text, /tower_verify/)
+  assert.match(state.section.text, /tower\.(?:review\.submit|verify\.record)/)
   assert.doesNotMatch(state.section.text, /Commit your work/)
 })
 
-test('worker preset: the owning worker records receipts with the shared verification tool (#202, #252)', () => {
+test('worker preset: receipt recording is a facade method under the same tower_script binding (#202, #252)', () => {
   const { ctx, state } = mockCtx()
   worker.apply(ctx)
-  assert.equal(state.allow.includes('tower_verify'), true, 'the mission worker runs the same bounded read-only whitelist as its reviewer')
-  assert.equal(state.allow.includes('tower_review'), false, 'workers still cannot review their own work')
+  assert.equal(state.allow.includes('tower_script'), true, 'the mission worker uses tower_script for bounded verification receipt calls')
+  assert.equal(state.allow.includes('tower_verify'), false, 'old direct tower_verify is not exposed separately')
+  assert.equal(state.allow.includes('tower_review'), false, 'workers still cannot review their own work; review.submit is tower/reviewer ACL only')
+  assert.match(state.section.text, /single tower_script tool/i)
+  assert.match(state.section.text, /tower\.mission\.complete/)
+  assert.ok(FACADE_ACL['verify.record'].roles.includes('worker'), 'facade ACL admits the owning worker to verify.record')
+  assert.equal(FACADE_ACL['verify.record'].roles.includes('survey'), false, 'surveys have no worktree to verify')
 })
 
-test('survey preset: read-only surface that can still acknowledge the inbox (#148)', () => {
+test('survey preset: read-only natives plus tower_script; inbox acknowledgement is an ACL-filtered method (#148)', () => {
   const { ctx, state } = mockCtx()
   survey.apply(ctx)
-  for (const denied of ['write', 'edit', 'pwsh', 'tower_spawn', 'tower_merge', 'tower_rebase', 'tower_review', 'tower_verify']) {
+  for (const denied of ['write', 'edit', 'pwsh', 'tower_spawn', 'tower_merge', 'tower_rebase', 'tower_review', 'tower_verify', 'tower_mission', 'tower_complete']) {
     assert.equal(state.allow.includes(denied), false, `survey must not allow ${denied}`)
   }
-  for (const allowed of [
-    'read',
-    'glob',
-    'grep',
-    'skill',
-    'tower_mission',
-    'tower_inspect',
-    'tower_finding',
-      'tower_inbox',
-    'tower_complete',
-  ]) {
+  for (const allowed of ['read', 'glob', 'grep', 'skill', 'tower_script']) {
     assert.ok(state.allow.includes(allowed), `survey should allow ${allowed}`)
   }
-  // tower_inbox acknowledges Tower state, not a repository file, so exposing it
-  // preserves the structural read-only guarantee while unblocking completion.
-  assert.match(state.section.text, /tower_inbox/)
+  assert.deepEqual(state.allow.filter((name) => name.startsWith('tower_')), ['tower_script'])
+  assert.match(state.section.text, /tower\.inbox\.(?:list|ack)/)
   assert.doesNotMatch(state.section.text, /Commit your work/)
 })
 
