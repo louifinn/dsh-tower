@@ -5,15 +5,20 @@
 英文文档是权威来源；本页是中文翻译入口。英文文档位于 [docs/](../README.md)，仓库主页见
 [README.md](../../README.md)。
 
-## 2.1 能力概览
+## 能力概览
 
-- **只读健康检查**：[Doctor](reference/doctor.md)（`tower_inspect` 的 `view: "doctor"` 视图）检查 git、state、配置、preset、
+> 当前版本的能力入口是 3.0 的 `tower_script` facade；以下能力都通过 `tower_script` 内严格 camelCase 的生成 `tower.<resource>.<verb>({ ... })` 方法调用，只有 `tower_mode` 与可选的 `tower_reload` 是直接工具。
+
+- **只读健康检查**：[Doctor](reference/doctor.md)（在 `tower_script` 内调用 `tower.repo.doctor({})`）检查 git、state、配置、preset、
   workspace 锁、roster、worktree 归属、测试策略与租约，不写任何状态。
 - **测试发现与完成证据**：[测试、发现与证据](reference/testing.md)。仓库可在
-  `package.json.tower.testDiscovery` 声明发现命令；回执可自动附加到 `tower_complete`，
+  `package.json.tower.testDiscovery` 声明发现命令；回执可由 `tower.mission.complete` 的自动发现记录或由
+  `tower.test.run({ missionId })` 按需运行并写入完成证据（受测试门禁约束），
   `gates.requireTests` 可要求针对当前 mission 分支 tip 的通过回执（与审查门禁独立）。
 - **证据批次、咨询式租约、旧版导入**：[批次、租约与旧版导入](reference/operations.md)
-  （`tower_batch`、`tower_resource`、`tower_import`、`tower_reload`）。
+  （在 `tower_script` 内分别调用 `tower.batch.*`、`tower.lease.*`、`tower.import.*` facade 方法，例如
+  `tower.batch.create({...})`、`tower.lease.acquire({...})`、`tower.import.snapshot({ sourcePath })`；可选的直接
+  `tower_reload` 仍只随 `tower-hmr` 行注册）。
 - **workspace 锁与计划模式**：`mode.workspaceLock` 限制每个仓库同时只有一个 Tower 会话，
   `mode.workspaceLockScope:"mutations"` 对只读工具跳过锁；`mode.planModePolicy` 控制进入 Tower
   时如何处理活跃的 plan mode。

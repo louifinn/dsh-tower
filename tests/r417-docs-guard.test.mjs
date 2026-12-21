@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CURRENT_DOCS = [
+  'docs/zh/README.md',
   'README.md', 'README.en.md',
   'docs/faq.md', 'docs/zh/faq.md',
   'docs/agents/workflow.md',
@@ -68,9 +69,30 @@ test('R418 docs guard negative check: an injected old-tool instruction outside t
     assert.equal(problems.length, 1, `${relative} tamper is detected outside historical markers`)
     assert.match(problems[0], new RegExp(`^${relative.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\d+:.*tower_inspect`))
   }
+  // R419: the hand-maintained Chinese docs landing page is current-facing and now guarded too.
+  const zhLanding = fs.readFileSync(path.join(root, 'docs/zh/README.md'), 'utf8')
+  assert.deepEqual(docProblems('docs/zh/README.md', zhLanding), [], 'ZH docs landing live facade wording is clean')
+  for (const expected of ['tower.repo.doctor({})', 'tower.mission.complete', 'tower.test.run({ missionId })', 'tower.batch.*', 'tower.lease.*', 'tower.import.*', 'tower_reload']) assert.ok(zhLanding.includes(expected), `ZH docs landing teaches ${expected}`)
+  const zhLandingTamper = `${zhLanding}\n\n- **状态检查**：直接调用 \`tower_inspect({ view: "status" })\` 查看当前状态。\n`
+  const zhLandingProblems = docProblems('docs/zh/README.md', zhLandingTamper)
+  assert.equal(zhLandingProblems.length, 1, 'a live removed-tool instruction appended to docs/zh/README.md is rejected')
+  assert.match(zhLandingProblems[0], /^docs\/zh\/README\.md:\d+:.*tower_inspect/)
+  // Legitimate historical/3.0 comparison prose is accepted: explicit removal/history wording on the same line is allowed.
+  assert.deepEqual(docProblems('synthetic-history.md', '旧的 `tower_complete` 已在 3.0.0 移除；请改用 `tower.mission.complete`。'), [])
+  assert.deepEqual(docProblems('synthetic-history-en.md', 'The removed `tower_review` tool is history only; use `tower.review.submit` inside `tower_script`.'), [])
+  assert.equal(docProblems('synthetic-live.md', '调用 `tower_review` 提交审查。').length, 1, 'the same name without historical framing is rejected')
+  // R419 anchor polish: historical #349 links resolve to the renamed headings.
+  const enTesting = fs.readFileSync(path.join(root, 'docs/reference/testing.md'), 'utf8')
+  const zhTesting = fs.readFileSync(path.join(root, 'docs/zh/reference/testing.md'), 'utf8')
+  assert.ok(enTesting.includes('(#sync-fast-path-measurements-349-historical-direct-tool-measurements)'), 'EN testing doc links the renamed historical #349 anchor')
+  assert.ok(zhTesting.includes('(#同步快路径实测349历史直接工具测量)'), 'ZH testing doc links the renamed historical #349 anchor')
+  assert.doesNotMatch(enTesting, /\(#sync-fast-path-measurements-349\)/, 'EN stale anchor is gone')
+  assert.doesNotMatch(zhTesting, /\(#同步快路径实测349\)/, 'ZH stale anchor is gone')
+  assert.match(enTesting, /^### Sync fast path measurements #349 \(historical direct-tool measurements\)$/m)
+  assert.match(zhTesting, /^### 同步快路径实测（#349，历史直接工具测量）$/m)
   // The EN testing doc now teaches real facade operations in the previously stale current sections.
-  const en = fs.readFileSync(path.join(root, 'docs/reference/testing.md'), 'utf8')
-  const zh = fs.readFileSync(path.join(root, 'docs/zh/reference/testing.md'), 'utf8')
+  const en = enTesting
+  const zh = zhTesting
   for (const expected of ['tower.mission.complete', 'tower.test.run({ missionId })', 'tower.review.submit', 'tower.repo.doctor({})', 'tower.mission.preflight({ missionId })', 'tower.mission.findings({ missionId })']) assert.ok(en.includes(expected), `EN testing doc teaches ${expected}`)
   for (const expected of ['tower.mission.complete', 'tower.test.run({ missionId })', 'tower.repo.doctor({})', 'tower.mission.preflight({ missionId })', 'tower.mission.get({ missionId })']) assert.ok(zh.includes(expected), `ZH testing doc teaches ${expected}`)
   assert.match(en, /13 real `tower_script` rows per fixture/)

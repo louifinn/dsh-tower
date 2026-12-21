@@ -232,7 +232,7 @@ gate baseline is measured on a shared Windows host, not in a quiet lab, so the g
 environment it actually runs in; the #347 harness is the measurement oracle that produces the report.
 Precise SLO tracking on a noise-controlled or scheduled precision bench remains later work and is not
 the committed baseline. #349's Phase-1 synchronous fast path is
-implemented and measured on this matrix — see [Sync fast path measurements (#349)](#sync-fast-path-measurements-349)
+implemented and measured on this matrix — see [Sync fast path measurements (#349)](#sync-fast-path-measurements-349-historical-direct-tool-measurements)
 and [performance report #349](../operations/perf-349.md). Its deterministic unit tests
 (`tests/bench-tools.test.mjs`) do run in the offline suite; they contain no wall-clock assertions.
 
