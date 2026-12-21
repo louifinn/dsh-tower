@@ -80,7 +80,7 @@ export function registerRecoverTool(ctx, deps) {
       // #F71: the commit mutex is an optional store capability (an in-memory
       // store has no second writer); both reads use the declared optional
       // methods so the port-call guard sees the capability.
-      const commit = typeof tower.deps?.store?.readStateCommitLock === 'function' ? await tower.deps.store.readStateCommitLock(tower.paths, { now }) : null
+      const commit = typeof tower.deps?.store?.readStateCommitLock === 'function' ? await tower.deps?.store?.readStateCommitLock(tower.paths, { now }) : null
       const commitTiming = commit ?? timing
       const commitUnreadable = Boolean(commit?.error)
       const commitLock = commit?.record ? { ...publicLock(commit, commitTiming), token: commit.record.token ?? null, kind: commit.record.kind ?? null } : publicLock(commit, commitTiming)
