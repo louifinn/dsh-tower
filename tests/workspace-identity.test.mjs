@@ -430,14 +430,14 @@ test('#274 tower_mode: non-Git entry is allowed with tower_init notice; exposed 
         }
       },
     })
-    assert.equal(await gate('tower_plan', { agent: agent.agent }), true)
+    assert.equal(await gate('tower_script', { agent: agent.agent }), true)
     const dispose = installExposureGate({
       modeOn: (key) => key === 'owner-a',
       presetOf: () => null,
       stateExists: async () => true,
     })
     try {
-      assert.equal(await gate('tower_inspect', { agent: agent.agent }), true)
+      assert.equal(await gate('tower_script', { agent: agent.agent }), true)
     } finally {
       dispose()
     }

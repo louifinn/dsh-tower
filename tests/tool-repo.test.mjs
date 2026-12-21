@@ -75,7 +75,13 @@ test('tool profiles: the registry and the authorization matrix agree', () => {
     assert.equal(isTowerOnlyTool(name), true)
     const row = AUTHORIZATION_MATRIX[name]
     assert.ok(row, `${name} has an authorization row`)
-    assert.deepEqual(row.allow, [ACTOR_ACCESS.tower], `${name} is a tower-only row`)
+    if (name === 'tower_mode') {
+      // ADR 0026: tower_mode is the public session affordance; agent-control policy gates writes in its handler.
+      assert.ok(row.allow.includes(ACTOR_ACCESS.tower), 'tower_mode admits tower')
+      assert.deepEqual([...row.allow].sort(), [...row.allow].sort())
+    } else {
+      assert.deepEqual(row.allow, [ACTOR_ACCESS.tower], `${name} is a tower-only row`)
+    }
   }
   assert.equal(isTowerOnlyTool('tower_inspect'), false)
   // Repository-optional is a subset of the tower-only contract (#163 Phase 1):

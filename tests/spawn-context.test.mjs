@@ -385,7 +385,7 @@ test('context:"tower" briefing carries only the bounded summary once under the w
     assert.ok(prompt.includes(activation.request.cwd), 'briefing names the new worktree')
     assert.ok(prompt.includes('Scope (only files you may touch): README.md, work.txt'))
     assert.match(prompt, /Rules:/)
-    assert.match(prompt, /tower_complete\(/)
+    assert.match(prompt, /tower\.mission\.complete\(/)
     await waitForRowSettled(tower, 'worker-m1')
     // Fresh default without instructions keeps the historical briefing: no tower section and no extra block.
     const fresh = await spawn(harness, { repoRoot: repo, missionId: 'M2' })

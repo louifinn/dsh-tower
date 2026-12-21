@@ -6,6 +6,7 @@ import './helpers/ptc-stub.mjs'
 import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { FACADE_ACL } from '../domain/facade/acl.js'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -586,11 +587,12 @@ test('an assigned reviewer still verifies, and its receipt lands on its own miss
 test('#252: the capability table admits the owning worker and the assigned reviewer', async () => {
   const fixture = await makeVerificationFixture()
   try {
-    assert.ok(PRESET_ALLOWS['tower-reviewer'].includes('tower_verify'))
-    assert.ok(PRESET_ALLOWS['tower-worker'].includes('tower_verify'), 'the owning worker shares the bounded runner')
-    assert.equal(roleAllowsTool({ session: { header: { agentPreset: 'tower-reviewer' } } }, 'tower_verify'), true)
-    assert.equal(roleAllowsTool({ session: { header: { agentPreset: 'tower-worker' } } }, 'tower_verify'), true)
-    assert.equal(roleAllowsTool({ session: { header: { agentPreset: 'tower-survey' } } }, 'tower_verify'), false)
+    // M323: every role preset mounts the sole tower_script tool; capability ownership lives in the facade ACL.
+    assert.ok(PRESET_ALLOWS['tower-reviewer'].includes('tower_script'))
+    assert.ok(PRESET_ALLOWS['tower-worker'].includes('tower_script'), 'the owning worker shares the bounded facade runner')
+    assert.ok(FACADE_ACL['verify.run'].roles.includes('worker'), 'owning worker owns verify.run')
+    assert.ok(FACADE_ACL['verify.run'].roles.includes('reviewer'), 'assigned reviewer owns verify.run')
+    assert.equal(FACADE_ACL['verify.run'].roles.includes('survey'), false, 'a survey has no worktree to verify')
 
     await assert.rejects(
       () =>
