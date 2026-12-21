@@ -45,6 +45,16 @@ export function actionOutcome(method, raw) {
   if (raw === undefined || raw === null) fields = {}
   else if (typeof raw === 'object' && !Array.isArray(raw)) fields = raw
   else fields = { value: raw }
+  if (method === 'mission.accept' && raw && typeof raw === 'object' && raw.accepted === false) {
+    // Synchronous human gate: internal mission.accept returns the unchanged
+    // mission with accepted:false for a declined/cancelled dialog. The facade
+    // contract is an approval-declined operational refusal, never ok:true.
+    const cancelled = raw.cancelled === true
+    const message = cancelled
+      ? 'mission.accept was not approved: the human cancelled or did not answer the acceptance dialog; acceptance was not recorded'
+      : 'mission.accept was not approved: the human declined acceptance; acceptance was not recorded'
+    return { ok: false, output: message, fields: { ...raw, code: 'approval-declined', message } }
+  }
   if (raw && typeof raw === 'object' && raw.ok === false) {
     const reason = typeof raw.error === 'string'
       ? raw.error

@@ -63,6 +63,41 @@ function validateField(method, key, spec, value) {
 }
 
 /**
+ * Fields allowed inside one mission.updateMany item. Derived from the single
+ * mission.update ACL schema so type/enum constraints cannot drift, minus
+ * single-mission-only controls the internal bulk normalizer refuses.
+ */
+const MISSION_UPDATE_ITEM_KEYS = Object.freeze([
+  'status', 'note', 'blocker', 'clearBlockers', 'taskDone', 'taskDrop',
+  'taskDropReason', 'taskAdd', 'taskStart', 'taskStop', 'scope',
+  'allowMissingScope', 'deferred', 'pauseCause', 'authorization',
+])
+
+/**
+ * Validate nested updateMany items before any translation: strict camelCase,
+ * no `id` alias, no snake_case, no unknown/single-only keys, required
+ * non-empty missionId and the same field types as mission.update.
+ * @param {string} method
+ * @param {number} index
+ * @param {any} item
+ */
+function validateUpdateManyItem(method, index, item) {
+  const where = `${method} missions[${index}]`
+  if (!isPlainObject(item)) throw invalid(`${where} must be a plain object`)
+  const fields = FACADE_ACL['mission.update'].fields
+  for (const key of Object.keys(item)) {
+    if (key === 'id') throw invalid(`${where} does not accept the legacy "id" alias: use missionId (strict camelCase; historical aliases were removed in 3.0.0)`)
+    if (key === 'missionId') continue
+    if (!MISSION_UPDATE_ITEM_KEYS.includes(key)) {
+      const legacy = /_/.test(key) ? ': use strict camelCase, snake_case inputs and historical aliases were removed in 3.0.0' : ': unknown item field or single-mission-only control'
+      throw invalid(`${where} does not declare input key "${key}"${legacy}. Declared keys: missionId, ${MISSION_UPDATE_ITEM_KEYS.join(', ')}`)
+    }
+    if (item[key] !== undefined) validateField(`${method} missions[${index}]`, key, fields[key], item[key])
+  }
+  if (typeof item.missionId !== 'string' || item.missionId.trim().length === 0) throw invalid(`${where} requires missionId`)
+}
+
+/**
  * Validate one method call input. `undefined` selects the empty object.
  * @param {string} method
  * @param {unknown} raw
@@ -89,6 +124,9 @@ export function validateFacadeInput(method, raw) {
   }
   for (const [key, spec] of Object.entries(fields)) {
     if (spec.required === true && input[key] === undefined) throw invalid(`${method} requires ${key}`)
+  }
+  if (method === 'mission.updateMany' && Array.isArray(input.missions)) {
+    for (const [index, item] of input.missions.entries()) validateUpdateManyItem(method, index, item)
   }
   return { ...input }
 }
@@ -125,11 +163,10 @@ function rename(input, map = {}, extra = {}) {
 /** @param {Record<string, any>} item */
 function missionFields(item) {
   const out = {}
-  for (const [key, value] of Object.entries(item)) {
+  for (const key of MISSION_UPDATE_ITEM_KEYS) {
+    const value = item[key]
     if (value === undefined) continue
-    const mapped = MISSION_FIELD_MAP[key] ?? key
-    if (mapped === 'id') continue
-    out[mapped] = value
+    out[MISSION_FIELD_MAP[key] ?? key] = value
   }
   return out
 }
@@ -173,7 +210,7 @@ export function toLegacyArgs(method, input) {
       return {
         ...(input.full !== undefined ? { full: input.full } : {}),
         ...(input.atomic !== undefined ? { atomic: input.atomic } : {}),
-        missions: input.missions.map((item) => ({ ...missionFields(item), id: item.missionId ?? item.id })),
+        missions: input.missions.map((item) => ({ ...missionFields(item), id: item.missionId })),
       }
     case 'mission.accept':
       return rename(input, { missionId: 'id', acceptNote: 'accept_note' }, { accept: true })

@@ -232,7 +232,7 @@ Read one mission detail with review projection. Access: `read`; roles: tower, wo
 |---|---|---|---|
 | `missionId` | yes | string | Mission id, e.g. M1. |
 | `reviews` | no | string (enum: none, verdicts, full) | Review projection: none, verdicts (default) or full. |
-| `detailFields` | no | array (items: string) | Keep exactly these top-level keys of detail. |
+| `detailFields` | no | array (items: string) | Keep exactly these top-level keys of detail; must be a non-empty list of field names. |
 
 ### `mission.update`
 
@@ -266,7 +266,7 @@ Atomically update several missions in one call. Access: `admin`; roles: tower; o
 
 | Input | Required | Type | Description |
 |---|---|---|---|
-| `missions` | yes | array | Missions to update atomically; each item carries missionId and per-mission fields. |
+| `missions` | yes | array | Missions to update atomically; each item carries missionId and strictly camelCase per-mission update fields. |
 | `atomic` | no | boolean | true (default) applies all-or-nothing; false applies in order and reports each. |
 | `full` | no | boolean | Return full mission objects instead of compact summaries. |
 
@@ -624,7 +624,7 @@ Edit the enabled operating-rule text through the Host settings API after human a
 
 | Input | Required | Type | Description |
 |---|---|---|---|
-| `text` | no | string (maxLength 12000) | New enabled operating-rule text. Only text can be changed; enabled, permissions and other config are immutable here. |
+| `text` | yes | string (maxLength 12000) | New enabled operating-rule text. Only text can be changed; enabled, permissions and other config are immutable here. |
 
 ### `batch.status`
 

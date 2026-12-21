@@ -143,6 +143,11 @@ export async function runVmProgram(input) {
   let nextTimerId = 1
   /** @type {Map<number, any>} */
   const timerHandles = new Map()
+  // In-flight tower.* dispatches. When the VM budget aborts a script, the
+  // provider waits for these handlers to settle before returning the timeout:
+  // an interrupted script must never be reported while a late mutation can
+  // still commit after that report.
+  const pendingCalls = new Set()
   let resolveAbort
   /** @type {Promise<{ kind: string, message: string }>} */
   const abortPromise = new Promise((resolve) => { resolveAbort = resolve })
@@ -200,8 +205,10 @@ export async function runVmProgram(input) {
       return JSON.stringify({ ok: false, error: fatalRefusal })
     }
     if (!Array.isArray(args)) args = [args]
+    const pending = Promise.resolve().then(() => input.dispatch(method, args, controller.signal, callCount))
+    pendingCalls.add(pending)
     try {
-      const value = await input.dispatch(method, args, controller.signal, callCount)
+      const value = await pending
       if (aborted || settled) return JSON.stringify({ ok: false, error: { code: failureReason?.kind ?? 'protocol', message: failureReason?.message ?? 'script already ended' } })
       try {
         return JSON.stringify({ ok: true, value: value === undefined ? null : value })
@@ -212,11 +219,16 @@ export async function runVmProgram(input) {
         return JSON.stringify({ ok: false, error: { code: 'tool-internal', message } })
       }
     } catch (error) {
+      // Cancellation of an in-flight handler is expected after a timeout/abort;
+      // it must not be reclassified as a fatal script refusal.
+      if (aborted || settled) return JSON.stringify({ ok: false, error: { code: failureReason?.kind ?? 'protocol', message: failureReason?.message ?? 'script already ended' } })
       const code = typeof error?.code === 'string' ? error.code : 'tool-internal'
       const message = String(error?.message ?? error)
       fatalRefusal = { code, message }
       abort('refusal', message)
       return JSON.stringify({ ok: false, error: { code, message } })
+    } finally {
+      pendingCalls.delete(pending)
     }
   }
 
@@ -285,9 +297,14 @@ export async function runVmProgram(input) {
   let timeoutHandle
   /** @type {Promise<any>} */
   let runPromise
+  // One wall-clock budget starts at script execution. The synchronous
+  // runInContext timeout and the asynchronous timer both spend from this same
+  // start time; a near-limit sync phase must not grant a second full timeoutMs.
+  const startedAt = Date.now()
   try {
     const prelude = buildPrelude({ allowedMethods, knownMethods, namespaces })
-    new vm.Script(prelude, { filename: 'tower-script-prelude.js' }).runInContext(context, { timeout: 1000 })
+    const preludeBudget = Math.max(1, Math.min(1000, timeoutMs - (Date.now() - startedAt)))
+    new vm.Script(prelude, { filename: 'tower-script-prelude.js' }).runInContext(context, { timeout: preludeBudget })
     const wrapped = `(async () => {\n${input.code}\n})()`
     const script = new vm.Script(wrapped, {
       filename: 'tower-script.js',
@@ -298,18 +315,20 @@ export async function runVmProgram(input) {
         throw failure
       },
     })
-    runPromise = Promise.resolve(script.runInContext(context, { timeout: timeoutMs, breakOnSigint: false, displayErrors: true }))
+    const syncBudget = Math.max(1, timeoutMs - (Date.now() - startedAt))
+    runPromise = Promise.resolve(script.runInContext(context, { timeout: syncBudget, breakOnSigint: false, displayErrors: true }))
   } catch (error) {
     const isSyncTimeout = error?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT'
     return failure(isSyncTimeout ? 'timeout' : 'exception', String(error?.message ?? error))
   }
 
+  const remainingBudget = Math.max(0, timeoutMs - (Date.now() - startedAt))
   const timeoutPromise = new Promise((resolve) => {
     timeoutHandle = setTimeout(() => {
       const message = `tower_script exceeded its ${timeoutMs} ms execution budget; execution was interrupted`
       abort('timeout', message)
       resolve({ kind: 'timeout', message })
-    }, timeoutMs)
+    }, remainingBudget)
   })
   const externalSignal = input.signal
   const onExternalAbort = () => abort('abort', 'tower_script was cancelled by the calling turn')
@@ -348,6 +367,10 @@ export async function runVmProgram(input) {
     }
     timerHandles.clear()
   }
+  // The VM has stopped (timeout/abort/protocol). Its abort signal is already
+  // delivered to every in-flight handler; wait for them to settle before the
+  // provider reports interruption so no handler can commit after that report.
+  if (pendingCalls.size > 0) await Promise.allSettled([...pendingCalls])
 
   const logs = outputText.length > 0 ? [{ type: 'text', text: outputText }] : []
   const fatal = /** @type {any} */ (fatalRefusal)

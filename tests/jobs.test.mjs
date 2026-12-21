@@ -106,7 +106,7 @@ test('job-active is a catalogued retryable tool error and ErrorCode stays genera
   assert.equal(Object.keys(ERROR_CODES).length, 50)
   assert.equal(ERROR_CODES['job-active'].retryable, true)
   assert.match(ERROR_CODES['job-active'].description, /single-flight|already holds/i)
-  assert.match(ERROR_CODES['job-active'].nextAction, /tower_inbox/)
+  assert.match(ERROR_CODES['job-active'].nextAction, /tower\.inbox\.list/)
 })
 
 test('input digest is canonical sha256 of substantive input only', () => {

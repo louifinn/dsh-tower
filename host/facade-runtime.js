@@ -20,11 +20,12 @@ import { listJobs, getJob } from '../app/auto-events.js'
 import { componentEnabled } from './capability-registry.js'
 import { runRuleSet } from './facade-rule.js'
 import { runtimeState, openTower, watchRepo } from './tool-runtime.js'
-import { resolveActor } from './authorization.js'
+import { requireMissionParticipant, resolveActor } from './authorization.js'
 import { resolveToolRepoRoot, RESOLVED_REPO_ROOT } from './tool-repo.js'
+import { inboxNoteFor } from './tool-inbox.js'
 import { agentCwd } from './mode-state.js'
 import { createCallFrame, withToolFrame, withHandlerFrame } from './tool-observers.js'
-import { classifyAndRecordCancellation } from './tool-cancel-record.js'
+import { classifyAndRecordCancellation, guardEntryCancellation } from './tool-cancel-record.js'
 import { flushPendingAutomaticWakes } from './auto-event-wake.js'
 import { isCancelled } from './tool-deadline.js'
 
@@ -52,6 +53,38 @@ const PROTOCOL_REFUSAL_CODES = new Set([
 
 function runtimeIdentityPorts() {
   return typeof runtimeState.deps?.vcs?.resolveRepo === 'function' ? { resolveRepo: runtimeState.deps.vcs.resolveRepo } : undefined
+}
+
+/** Resolve the cwd repository for an entry-cancellation cancellation row. */
+function resolveEntryRepoRoot(tool, args, exec) {
+  return resolveToolRepoRoot(tool, args, exec, runtimeIdentityPorts())
+}
+
+/**
+ * A handler must see cancellation from either its Host turn or tower_script's
+ * VM controller (wall-clock timeout, call/output limits or fatal refusal).
+ * AbortSignal.any keeps both edges live without changing the turn identity
+ * carried separately in `exec.turnSignal` for stable human-answer ids.
+ * @param {any} turnSignal
+ * @param {any} vmSignal
+ * @returns {any}
+ */
+function handlerCancellationSignal(turnSignal, vmSignal) {
+  const signals = []
+  if (turnSignal !== null && turnSignal !== undefined) signals.push(turnSignal)
+  if (vmSignal !== null && vmSignal !== undefined && vmSignal !== turnSignal) signals.push(vmSignal)
+  if (signals.length === 0) return undefined
+  if (signals.length === 1) return signals[0]
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(signals)
+  const controller = new AbortController()
+  const forward = (source) => {
+    if (!controller.signal.aborted) controller.abort(source?.reason)
+  }
+  for (const source of signals) {
+    if (source.aborted === true) { forward(source); break }
+    if (typeof source.addEventListener === 'function') source.addEventListener('abort', () => forward(source), { once: true })
+  }
+  return controller.signal
 }
 
 /** @param {any} exec */
@@ -144,9 +177,21 @@ async function executeFacadeCall(ctx, { row, method, input, exec, signal }) {
     legacy.async = input.async === false ? false : true
   }
   const callFrame = createCallFrame(method)
+  const callExec = {
+    ...exec,
+    signal: handlerCancellationSignal(exec?.signal, signal),
+    // Stable turn identity for human-answer deduping: the VM controller signal
+    // is cancellation plumbing and must not make a retried interaction look new.
+    turnSignal: exec?.signal ?? null,
+    arguments: legacy,
+  }
   let validatedRepoRoot = null
   try {
     return await withToolFrame(callFrame, async () => {
+      // #245 entry guard for facade methods: a turn already gone (or a VM
+      // controller already aborted) is refused before repository work or any
+      // handler side effect, and records one phase:'entry' cancellation row.
+      await guardEntryCancellation({ tool: method, args: legacy, exec: callExec, resolveRoot: resolveEntryRepoRoot, open: openTower })
       const repoRoot = await resolveToolRepoRoot(oldName, legacy, exec, runtimeIdentityPorts())
       validatedRepoRoot = typeof repoRoot === 'string' ? repoRoot : null
       if (validatedRepoRoot !== null) /** @type {any} */ (legacy)[RESOLVED_REPO_ROOT] = validatedRepoRoot
@@ -167,20 +212,21 @@ async function executeFacadeCall(ctx, { row, method, input, exec, signal }) {
       if (method === 'agent.send' && input.preempt === true && !isTowerRole(actor?.role)) {
         throw new TowerToolError('not-authorized', 'agent.send preempt:true is tower-only; it preempts the recipient in-flight turn so the message takes effect and never stops the agent')
       }
-      // Pre-accept error: job-backed methods still create no row when a
-      // parameter/schema/ACL check failed above.
-      // Keep the Host turn signal as the handler signal so human-answer identity
-      // (turn scope) and cancellation attribution stay stable across facade
-      // retries in the same turn; the VM controller signal is the fallback for
-      // embedders/direct callers without a turn signal.
-      const callExec = { ...exec, signal: exec?.signal ?? signal, arguments: legacy }
       if (runtimeState.workspaceHook && validatedRepoRoot !== null) {
         await runtimeState.workspaceHook.ensure(validatedRepoRoot, callExec, oldName)
       }
       return await withHandlerFrame(callFrame, callExec, async () => {
         const jobs = /** @type {any} */ (runtimeState).jobsRuntime
-        const readsOnly = row.access === 'read'
-        if (!readsOnly && typeof jobs?.reconcileAuthorizedMutation === 'function' && !isCancelled(callExec.signal) && tower) {
+        const rawDefinition = runtimeState.facadeHandlers.get(oldName)
+        // Effective read-only semantics match define(): the ACL read class OR
+        // the internal definition's per-call predicate (mission.plan dryRun,
+        // repo.teardown dryRun, mission.rebase externalTip, lock status, ...).
+        const declaredReadOnly = typeof rawDefinition?.readOnly === 'function'
+          ? rawDefinition.readOnly(legacy) === true
+          : rawDefinition?.readOnly === true
+        const readsOnly = row.access === 'read' || declaredReadOnly
+        const skipReconcile = rawDefinition?.skipReconcile === true
+        if (!readsOnly && !skipReconcile && typeof jobs?.reconcileAuthorizedMutation === 'function' && !isCancelled(callExec.signal) && tower) {
           await jobs.reconcileAuthorizedMutation(tower, { tool: method })
         }
         let raw
@@ -194,14 +240,18 @@ async function executeFacadeCall(ctx, { row, method, input, exec, signal }) {
             throw error
           }
         } finally {
-          try {
-            await flushPendingAutomaticWakes(ctx, tower, { disposed: jobs?.disposed === true })
-          } catch {
-            // best effort: a wake failure never changes the call result
+          // A read-only/dry-run call and a skipReconcile self-repair never flush
+          // automatic wakes or settle jobs. Ordinary mutating handlers flush
+          // after their commit and lock release.
+          if (!readsOnly && !skipReconcile) {
+            try {
+              await flushPendingAutomaticWakes(ctx, tower, { disposed: jobs?.disposed === true })
+            } catch {
+              // best effort: a wake failure never changes the call result
+            }
           }
         }
         if (readsOnly) return raw
-        const rawDefinition = runtimeState.facadeHandlers.get(oldName)
         const refreshBoard = typeof rawDefinition?.board === 'function' ? rawDefinition.board(legacy, raw) === true : rawDefinition?.board === true
         if (refreshBoard && validatedRepoRoot !== null) {
           try {
@@ -233,6 +283,11 @@ async function runFacadeExecutor(ctx, call) {
   if (method === 'job.get') return getJob(tower, actor, input.jobId)
   if (method === 'rule.set') return runRuleSet(ctx, { exec, tower, actor, input })
   if (method === 'verify.record') return recordVerifiedCheck(tower, actor, input)
+  if (method === 'mission.diff') {
+    // #F104 participant boundary restored on the production facade path: the
+    // generic handler call below bypasses authorize()'s inspectViewAccess.
+    requireMissionParticipant(actor, legacy.missionId, 'inspect a mission branch')
+  }
   if (method === 'agent.transcript') return readActivityTranscript(tower, actor, repoRoot, input, exec)
   const definition = runtimeState.facadeHandlers.get(oldName)
   if (!definition || typeof definition.execute !== 'function') {
@@ -360,8 +415,12 @@ export function createTowerScriptDefinition(ctx) {
     },
     async execute(input, exec) {
       const parsed = validateTowerScriptInput(input)
+      // #245 entry guard before role resolution or starting the VM: a turn
+      // already gone must not execute code or reach a handler.
+      await guardEntryCancellation({ tool: 'tower_script', args: parsed, exec, resolveRoot: resolveEntryRepoRoot, open: openTower })
       const role = await resolveScriptRole(ctx, exec)
       const allowedMethods = methodsForRole(role, componentEnabled)
+      let inboxTouched = false
       const spec = provider.resolve({
         program: parsed.code,
         timeoutMs: parsed.timeoutMs,
@@ -373,7 +432,10 @@ export function createTowerScriptDefinition(ctx) {
           allowedMethods,
           knownMethods: FACADE_METHOD_NAMES,
           namespaces: FACADE_NAMESPACES,
-          dispatch: (method, args, signal) => dispatchFacadeCall(ctx, { exec, method, args, signal }),
+          dispatch: (method, args, signal) => {
+            if (method === 'inbox.list' || method === 'inbox.ack') inboxTouched = true
+            return dispatchFacadeCall(ctx, { exec, method, args, signal })
+          },
         },
       })
       const result = await provider.run(spec)
@@ -390,7 +452,28 @@ export function createTowerScriptDefinition(ctx) {
           error: { kind: result.error.kind, message: result.error.message },
         }
       }
-      return { ok: true, output: logs }
+      const success = { ok: true, output: logs }
+      // ADR 0015 child inbox note: tower_script is the only child-facing tool
+      // and is registered directly, so attach the same bounded read-only note
+      // define()'s wrapper provides. Tower callers pay no read; scripts that
+      // already touched inbox.* advertise their own mail view and are skipped.
+      if (!inboxTouched && role !== 'tower') {
+        try {
+          const cwd = agentCwd(exec?.agent)
+          if (typeof cwd === 'string' && cwd.length > 0) {
+            const tower = await openTower(cwd)
+            const actor = await resolveActor(tower, exec)
+            if (actor && !isTowerRole(actor.role) && typeof actor.name === 'string' && actor.name.length > 0) {
+              const state = await tower.load({ persist: false })
+              const note = inboxNoteFor(state, actor.name)
+              if (note !== null) Object.defineProperty(success, 'inbox', { value: note, enumerable: true, configurable: true, writable: true })
+            }
+          }
+        } catch {
+          // Optional metadata: failure to read mail never changes a successful script result.
+        }
+      }
+      return success
     },
   }
 }

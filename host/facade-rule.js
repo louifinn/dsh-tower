@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { TowerToolError } from '../domain/errors.js'
 import { runtimeConfig } from './config.js'
 import { recordQuestionAnswer } from './human-answer-events.js'
+import { assertNotCancelled, isCancelled } from './tool-deadline.js'
 
 export const RULE_QUESTION_ID = 'tower-rule-set'
 export const RULE_APPROVE = 'Update rule'
@@ -120,6 +121,9 @@ export async function runRuleSet(ctx, { exec, tower, actor, input }) {
       'rule.set needs the Host settings service (ctx.settings.describe/mutate) to persist spawn.rule.text; no config was changed',
     )
   }
+  // No-approval edits are still cancellable: refuse an already-aborted turn
+  // before any Host settings read.
+  if (isCancelled(exec?.signal)) assertNotCancelled(exec.signal, { tool: 'rule.set', phase: 'settings' })
   let descriptors
   try {
     descriptors = await settings.describe()
@@ -130,6 +134,9 @@ export async function runRuleSet(ctx, { exec, tower, actor, input }) {
   if (!descriptor) {
     throw new TowerToolError('tool-internal', 'rule.set could not find the tower-host settings entry in this profile; no config was changed')
   }
+  // The await above may have raced a turn/VM abort; never start the settings
+  // mutation after cancellation was observed.
+  if (isCancelled(exec?.signal)) assertNotCancelled(exec.signal, { tool: 'rule.set', phase: 'settings' })
   try {
     await settings.mutate('tower-host', [{ op: 'set', path: ['spawn', 'rule', 'text'], value: text }], descriptor.revision)
   } catch (error) {

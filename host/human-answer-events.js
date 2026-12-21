@@ -15,7 +15,10 @@ let nextSignalScope = 0
 function turnScope(exec) {
   const explicit = exec?.turnId ?? exec?.turn?.id ?? exec?.turn
   if (typeof explicit === 'string' || typeof explicit === 'number') return `turn:${String(explicit)}`
-  const signal = exec?.signal
+  // Facade handlers see a composite cancellation signal (Host turn OR VM
+  // controller/timeout). `turnSignal` carries the stable Host turn identity so
+  // retries in one turn dedupe even though cancellation has two sources.
+  const signal = Object.hasOwn(exec ?? {}, 'turnSignal') ? exec.turnSignal : exec?.signal
   if (signal !== null && (typeof signal === 'object' || typeof signal === 'function')) {
     let id = signalScopes.get(signal)
     if (id === undefined) {

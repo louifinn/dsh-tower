@@ -181,7 +181,7 @@ export const FACADE_INPUTS = Object.freeze({
   'mission.get': {
     missionId: str('Mission id, e.g. M1.', { required: true }),
     reviews: opt(str('Review projection: none, verdicts (default) or full.', { enum: ['none', 'verdicts', 'full'] })),
-    detailFields: opt(arr('Keep exactly these top-level keys of detail.', { items: 'string' })),
+    detailFields: opt(arr('Keep exactly these top-level keys of detail; must be a non-empty list of field names.', { items: 'string', minItems: 1 })),
   },
   'mission.update': {
     missionId: str('Mission id, e.g. M1.', { required: true }),
@@ -192,7 +192,7 @@ export const FACADE_INPUTS = Object.freeze({
     taskDone: opt(str('Mark the first open task containing this text as done.')),
     taskDrop: opt(str('Mark the first open task containing this text as dropped.')),
     taskDropReason: opt(str('Required with taskDrop: why the task is dropped.')),
-    taskAdd: opt(arr('Append 1-20 open task strings.', { items: 'string' })),
+    taskAdd: opt(arr('Append 1-20 open task strings.', { items: 'string', minItems: 1, maxItems: 20 })),
     taskStart: opt(str('Start the first task containing this text.')),
     taskStop: opt(str('Return the in-progress task to open.')),
     scope: opt({ type: 'any', description: 'Full relative-glob array or additive { add, remove } patch.' }),
@@ -205,7 +205,7 @@ export const FACADE_INPUTS = Object.freeze({
     full: opt(bool('Return full mission objects instead of the compact summary.')),
   },
   'mission.updateMany': {
-    missions: arr('Missions to update atomically; each item carries missionId and per-mission fields.', { required: true }),
+    missions: arr('Missions to update atomically; each item carries missionId and strictly camelCase per-mission update fields.', { required: true, minItems: 1 }),
     atomic: opt(bool('true (default) applies all-or-nothing; false applies in order and reports each.')),
     full: opt(bool('Return full mission objects instead of compact summaries.')),
   },
@@ -401,7 +401,7 @@ export const FACADE_INPUTS = Object.freeze({
     force: opt(bool('Move a well-formed workspace record whose PID cannot be proven dead.')),
   },
   'rule.set': {
-    text: str('New enabled operating-rule text. Only text can be changed; enabled, permissions and other config are immutable here.', { maxLength: 12000 }),
+    text: str('New enabled operating-rule text. Only text can be changed; enabled, permissions and other config are immutable here.', { required: true, maxLength: 12000 }),
   },
   'batch.status': {
     batchId: opt(str('Batch id to summarize.')),

@@ -10,6 +10,7 @@ import {
   ROLE,
 } from '../domain/vocabulary.js'
 import { resolvedRepoRoot } from '../host/tool-repo.js'
+import { assertNotCancelled, isCancelled } from '../host/tool-deadline.js'
 
 /**
  * The lock fields a caller can act on, without the raw record or token. An
@@ -95,6 +96,7 @@ export function registerRecoverTool(ctx, deps) {
       }
       if (args.action === RECOVERY_ACTION.clearWorkspaceLock) {
         if (args.confirm !== RECOVERY_CONFIRM_WORKSPACE_LOCK) throw new TowerToolError('invalid-argument', 'clear-workspace-lock requires confirm:"CLEAR_WORKSPACE_LOCK"')
+        if (isCancelled(exec?.signal)) assertNotCancelled(exec.signal, { tool: 'lock.clearWorkspace', phase: 'recovery' })
         if (!workspace) throw new TowerToolError('invalid-argument', 'the workspace lock is not configured in this embedder; no workspace-lock record to recover')
         const cleared = await workspace.capability.clear(workspace.commonDir, { force: args.force === true, now })
         return { ok: true, action: RECOVERY_ACTION.clearWorkspaceLock, stateLock: null, commitLock: null, ...cleared }
@@ -102,6 +104,7 @@ export function registerRecoverTool(ctx, deps) {
       if (args.confirm !== RECOVERY_CONFIRM) {
         throw new TowerToolError('invalid-argument', 'clear-stale-lock requires confirm:"CLEAR_STALE_LOCK"')
       }
+      if (isCancelled(exec?.signal)) assertNotCancelled(exec.signal, { tool: 'lock.clearStale', phase: 'recovery' })
       if (!lock.record && !stateUnreadable && !commit?.record && !commitUnreadable) {
         return {
           ok: true, action: RECOVERY_ACTION.clearStaleLock, stateLock: null, commitLock: null,
@@ -136,6 +139,9 @@ export function registerRecoverTool(ctx, deps) {
           },
         )
       }
+      // Recovery reads above are async; never begin moving a lock after a
+      // turn/VM abort was observed. Re-check immediately before each writer.
+      if (isCancelled(exec?.signal)) assertNotCancelled(exec.signal, { tool: 'lock.clearStale', phase: 'recovery' })
       // Recover the commit mutex first: if it refuses, the writer fence has not moved and both records stay visible for the next recovery.
       let commitBackup = null
       if (commit?.record || commitUnreadable) {
@@ -158,6 +164,7 @@ export function registerRecoverTool(ctx, deps) {
       // semantics and unlinks its source on a terminal failure.
       let backup = null
       if (lock.record || stateUnreadable) {
+        if (isCancelled(exec?.signal)) assertNotCancelled(exec.signal, { tool: 'lock.clearStale', phase: 'recovery' })
         backup = backupName(tower.paths.lock)
         try {
           await tower.deps.store.rename(tower.paths.lock, backup)
