@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Static unit tests for the pure protocol helpers. No DSH runtime required.
 // Run with: node --test "tests/*.test.mjs"
 import test from 'node:test'

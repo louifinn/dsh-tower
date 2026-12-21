@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Optional capability rows and preset-declaring rows must explain themselves
 // on the Plugins page (#121).
 //
@@ -71,12 +72,11 @@ const ROW_DISPLAY_SOURCE = {
   'preset-tower-reviewer': 'preset-reviewer subpath locale',
   'tower-survey': 'preset-survey subpath locale',
   'tower-artifact': 'artifact subpath locale',
-  'tower-ui': 'ui-bundle package locale meta',
 }
 
-// #134: the tower-ui row ships in ui-bundle/ and is labelled by that package's
-// own meta block; it is the one visible row that is not a dsh-tower subpath.
-const META_LABELED_ROWS = new Set(['tower-ui', 'tower-survey'])
+// #134/#276: tower-survey is a group whose plugin-page label comes from the
+// root meta; the separate tower-ui row and its ui-bundle meta are gone.
+const ROOT_LABELED_ROWS = new Set(['tower-survey'])
 
 const componentIdBySpecifier = new Map(
   CAPABILITY_LOCALES.map(({ specifier, component }) => [specifier, component]),
@@ -234,7 +234,7 @@ test('coverage: every visible component row has a display-metadata source', () =
   assert.deepEqual(Object.keys(ROW_DISPLAY_SOURCE).sort(), visible)
 
   const capabilityRows = visible.filter(
-    (id) => id.startsWith('tower-') && !META_LABELED_ROWS.has(id) && !presetComponents.has(id),
+    (id) => id.startsWith('tower-') && !ROOT_LABELED_ROWS.has(id) && !presetComponents.has(id),
   )
   assert.deepEqual(capabilityRows, [...componentIdBySpecifier.values()].sort())
   for (const { specifier } of CAPABILITY_LOCALES) {
@@ -280,20 +280,15 @@ test('the root package locale meta states the Tower group off consequence (#132)
   assert.match(locales.zh.meta.description, /^规划并跟踪任务线/)
 })
 
-test('the tower-ui row is labelled by the ui-bundle package meta, off consequence included (#134)', () => {
-  const uiEn = readJson('ui-bundle/locale/en.json')
-  const uiZh = readJson('ui-bundle/locale/zh.json')
-  const markers = { en: 'When off:', zh: '关闭后：' }
-  for (const [lang, file] of [
-    ['en', uiEn],
-    ['zh', uiZh],
-  ]) {
-    assert.equal(typeof file.meta.title, 'string')
-    assert.ok(file.meta.title.trim().length > 0, `${lang} ui-bundle meta.title`)
-    assert.ok(file.meta.description.includes(markers[lang]), `${lang} ui-bundle meta.description labels the off effect`)
+test('the legacy separate tower-ui row and package identity are gone (#276)', () => {
+  assert.equal(surface.components.some((component) => component.id === 'tower-ui'), false)
+  assert.equal(Object.hasOwn(locales.en.components, 'tower-ui'), false)
+  assert.equal(Object.hasOwn(locales.zh.components, 'tower-ui'), false)
+  for (const file of ['ui-bundle/package.json', 'ui-bundle/cordis.patch.yml', 'ui-bundle/index.js', 'ui-bundle/icon.svg', 'ui-bundle/locale/en.json', 'ui-bundle/locale/zh.json']) {
+    assert.equal(fs.existsSync(path.join(root, file)), false, `${file} must be retired`)
   }
-  assert.equal(uiEn.meta.title, locales.en.components['tower-ui'].title)
-  assert.equal(uiZh.meta.title, locales.zh.components['tower-ui'].title)
+  assert.deepEqual(fs.readdirSync(path.join(root, 'ui-bundle')).sort(), ['README.md'], 'ui-bundle/ is documentation only')
+  assert.equal(/\bdsh-tower-ui\b/.test(read('package.json')), false)
 })
 
 test('the generated row locale files are in sync with the generator', () => {

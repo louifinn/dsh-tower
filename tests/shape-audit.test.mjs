@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Shape audit (#149): the ongoing fitness function that keeps generic layers
 // from branching on a kind/role or re-introducing the global status vocabulary.
 // Run with: node --test tests/shape-audit.test.mjs

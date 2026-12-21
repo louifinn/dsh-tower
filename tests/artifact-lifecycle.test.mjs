@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Artifact shape (#159): a mission that writes deliverables a code review
 // cannot judge. It owns a branch/worktree like a build, declares its
 // deliverables at plan time, completes only with them committed at the branch
@@ -415,14 +416,23 @@ test('an artifact mission has no reviewer: spawn prerequisites and review submis
 test('the human acceptance channel asks, records only on approval, and never auto-accepts', async () => {
   const { root, tower } = await setup('dsh-tower-artifact-channel-')
   try {
+    // Real tower_mission acceptance is authorized as the recorded tower owner.
+    await tower.init({ towerAgentId: 'tower-agent' })
     const { missionId, worktree } = await completedArtifactMission(tower)
     const mission = (await tower.load()).missions.find((entry) => entry.id === missionId)
     const tip = git(tower.root, ['rev-parse', `refs/heads/${worktree.branch}`])
 
     const asked = []
+    const rootAgent = {
+      id: 'tower-agent', status: 'idle', calls: [],
+      followup(message) { this.calls.push({ delivery: 'followup', message }) },
+      steer() { throw new Error('an idle root must not be steered') },
+    }
+    const agents = { get: (id) => (id === rootAgent.id ? rootAgent : undefined) }
     /** @param {string[] | null} selected @param {boolean} cancelled */
     const ctxWith = (selected, cancelled = false) => ({
       get: (id) =>
+        id === 'agents' ? agents :
         id === 'userQuestions'
           ? {
               ask: async (question) => {
@@ -447,10 +457,32 @@ test('the human acceptance channel asks, records only on approval, and never aut
     })
     assert.equal(approved.approved, true)
     assert.equal(approved.tip, tip)
+    // ADR 0025/R414: the real question path recorded the approval as one durable
+    // human.answer notice to the asking tower and made one best-effort idle wake,
+    // without accepting anything itself.
+    let state = await tower.load()
+    const humanEvents = () => state.events.filter((event) => event.type === 'human.answer')
+    const humanNotices = () => state.messages.filter((message) => message.eventType === 'human.answer')
+    const humanWakes = () => rootAgent.calls.filter((call) => call.message.source.summary.includes('event human.answer'))
+    assert.equal(humanEvents().length, 1, 'approval recorded one human.answer event')
+    assert.equal(humanEvents()[0].recipient, 'tower')
+    assert.equal(humanEvents()[0].recipientAgentId, 'tower-agent')
+    assert.equal(humanEvents()[0].answer, 'Accept the committed tip')
+    assert.equal(humanEvents()[0].wake.delivery, 'followup')
+    assert.equal(humanNotices().length, 1)
+    assert.equal(humanNotices()[0].eventId, humanEvents()[0].id)
+    assert.equal(humanNotices()[0].to, 'tower')
+    assert.equal(humanNotices()[0].from, 'tower-events')
+    assert.equal(humanWakes().length, 1)
+    assert.equal(humanWakes()[0].delivery, 'followup')
+    assert.equal(humanWakes()[0].message.source.kind, 'tower-events')
+    assert.equal(state.missions.find((entry) => entry.id === missionId).acceptance, undefined, 'the human answer alone never accepts')
     await tower.mission({ id: missionId, accept: { tip: approved.tip, note: 'ship it' } })
-    assert.equal((await tower.load()).missions.find((entry) => entry.id === missionId).acceptance.tip, tip)
+    state = await tower.load()
+    assert.equal(state.missions.find((entry) => entry.id === missionId).acceptance.tip, tip)
 
-    // Declining or cancelling records nothing.
+    // An explicit decline is a human answer too: one event/notice/wake, still
+    // no acceptance. Cancellation and missing service are not answers: no event.
     for (const [label, ctx, expected] of [
       ['declined', ctxWith(['Keep unaccepted']), { approved: false, cancelled: false }],
       ['cancelled', ctxWith(null, true), { approved: false, cancelled: true }],
@@ -459,15 +491,26 @@ test('the human acceptance channel asks, records only on approval, and never aut
       assert.equal(decision.approved, expected.approved, label)
       assert.equal(decision.cancelled ?? false, expected.cancelled, label)
     }
+    state = await tower.load()
+    assert.equal(humanEvents().length, 2, 'decline adds one answer; cancelled adds none')
+    assert.equal(humanEvents()[1].answer, 'Keep unaccepted')
+    assert.equal(humanEvents()[1].wake.delivery, 'followup')
+    assert.equal(humanNotices().length, 2, 'one durable notice per actual answer')
+    assert.equal(humanWakes().length, 2, 'one wake per actual answer; no retry for cancelled')
+    assert.equal(state.missions.find((entry) => entry.id === missionId).acceptance.tip, tip, 'the recorded acceptance stays the approved tip')
     assert.equal(asked.length, 3, 'each path asked the human exactly once')
     assert.match(asked[0], new RegExp(`Accept mission ${missionId}`))
 
     // Without the userQuestions service the acceptance is refused — a
-    // non-interactive session never auto-accepts.
+    // non-interactive session never auto-accepts and records no human answer.
     await assert.rejects(
       () => requestHumanAcceptance({ get: () => undefined }, exec, { tower, missionId }),
       (error) => error.code === 'approval-unavailable' && /never auto-recorded/.test(error.message),
     )
+    state = await tower.load()
+    assert.equal(humanEvents().length, 2, 'unavailable dialog records no answer')
+    assert.equal(humanNotices().length, 2)
+    assert.equal(humanWakes().length, 2)
     void mission
   } finally {
     removeTemp(root)

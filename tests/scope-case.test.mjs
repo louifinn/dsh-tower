@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Scope matching on case-insensitive filesystems (#90).
 //
 // Scope text is stored exactly as the operator wrote it. Whether comparison
@@ -9,6 +10,7 @@
 //
 // Run with: node --test tests/scope-case.test.mjs
 // TAP view: node --test --test-reporter=tap tests/scope-case.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -21,7 +23,7 @@ import { Tower } from '../host/tower.js'
 import { fileInScope, scopesOverlap } from '../domain/scope.js'
 import { outOfScopeBlocker } from '../domain/integration/gate.js'
 import { detectCaseSensitivity } from '../adapters/caseSensitivity.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -69,6 +71,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

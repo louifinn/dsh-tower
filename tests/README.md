@@ -48,11 +48,12 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `report-cap.test.mjs` — `tower_complete.report` is capped in UTF-8 bytes (`gates.maxReportBytes`, 32 KiB default): a 40 KB report is rejected with the worktree `nextAction` and no state write, 30 KB of CJK is accepted, `reportBytes` is persisted, the paged summary omits the body, doctor names the largest report, and pre-cap completions load unchanged.
 - `briefing.test.mjs` — worker/reviewer briefing history injection (previous review rounds, findings, completion report and checks) and truncation bounds, including a real `missionContext` fixture; the #264 Phase 2 `towerSummary` worker section renders once as a bounded Tower-authored summary (not an old transcript) and never repeats as Extra tower instructions, while plain fresh instructions keep their Extra block.
 - `tool-names.test.mjs` — #75 folded: every `tower_*` name referenced in `app/briefing.js` and `skills/*.md` exists in the real registered tool surface, and a seeded rename fixture fails with file and line.
-- `init.test.mjs` — `tower_init` policies: `autoGitInit` in a plain directory, `snapshotDirty` mission baselines, `reanchor` preconditions, and dirty-tree reporting.
-- `tools.test.mjs` / `tool-schemas.test.mjs` / `spawn.mock.test.mjs` — tool surface, aliases, stable error prefixes, full output-schema walk, and mock-spawn role/preset/briefing behavior.
+- `init.test.mjs` — `tower_init` policies: `autoGitInit` in a plain directory after explicit human approval, `snapshotDirty` mission baselines, `reanchor` preconditions, and dirty-tree reporting.
+- `init-authorization.test.mjs` / `init-authorization-unit.test.mjs` / `init-authorization-red.test.mjs` — #275 human-authorized `autoGitInit` over real temporary Git repositories and fake `userQuestions`: dialog copy/order before lock or `git init`, approval runs plain `git init` + one empty initial commit (custom identity/`init.defaultBranch` vs per-field and fixed `dsh-tower <dsh-tower@localhost>` fallback) + `tower_init` and records `state.authorization` + existing `tower/init` event + one init activity line, policy master-switch and narrowing rows, declines/cancels/timeouts/no-answer/unavailable zero-side-effect `approval-declined`/`approval-unavailable` with same-turn fail-fast and later-turn re-ask, failed `tower_init` keeps repo + atomic `0600` marker and a new-session retry folds it without prompting then removes it, untrusted/foreign/malformed markers ignored, broken `.git`/subdirectory/linked worktree/foreign state/unborn and orphan HEAD refuse before prompt/init, canonical junction cwd recording (an explicit `repoRoot` is refused before any prompt since #277), doctor's unchanged check list, state schema v5 optional `authorization` validation, pure policy/dialog helpers and atomic marker overwrite/failure semantics. The red proof fails at the pre-#275 base (which silently ran `git init` with no approval).
+- `tools.test.mjs` / `tool-schemas.test.mjs` / `spawn.mock.test.mjs` — tool surface, aliases, stable error prefixes, full output-schema walk, and mock-spawn role/preset/briefing behavior. `repo-root-removal.test.mjs` pins the 3.0.0 removal (#277): no registered or contract schema advertises `repoRoot`, no runtime source in the tool layer reads a caller field or the removed helpers, every registered tool (including `tower_mode`) refuses `repoRoot` with the migration message and zero repository/board/lock/activity/state mutation or creation at a supplied path, and cwd-only `tower_init` plus the #275 human-approved path still work; `repo-root-removal-red.test.mjs` is the red proof (at the mission base the same `repoRoot` call is accepted).
 - `spawn-context.test.mjs` — #264 Phase 1 and Phase 2 (ADR 0019) over real temporary git repos and fake subagent catalog/activation/sendMessage services: invalid context/environment/token/role/shape refusals write nothing; `context:"tower"` requires a non-blank Unicode summary of at most 8,000 characters in `instructions` and rejects missing/blank/oversized summaries plus reviewer/survey shapes, `op:"takeover"` and explicit `environment` before any state write or host call (exact 8,000-character boundary and Unicode count included); a valid tower start sends the summary once in a dedicated bounded "Tower-authored context summary" briefing section labelled not an old transcript and never as Extra tower instructions, transfers a decision present only in the summary while an omitted decision stays absent, runs `startActivation` under the worker preset with zero `sendMessage`, keeps fresh/no-instructions briefings unchanged, records `context:"tower"`/`environment:"fresh"`/`summarySource:"tower"`/`summaryChars` on the spawn result, roster, attempt, token index and activity without persisting the summary text, and refuses a duplicate `attemptId` with no second activation; a tower-started worker can later be resumed in place with `worker:<name>`, which drops summary fields from the live row while the tower attempt and token keep them; tower-only explicit checkpoints, automatic `task_done` (single and atomic bulk) capture, honest skips without a branch tip, 24-entry/32,768-byte/40-task bounds, pruning, id and tip semantics, and bounded `tower_inspect` visibility; `attemptId` single-start guarantees for fresh starts and concurrent warm resumes, deterministic duplicate/cross-mission refusal, and no token consumption before the first write; the reuse predicate over dirty-allowed, missing, wrong-branch, detached, junction, unregistered and stale-HEAD real checkouts; in-place resume sends exactly one `sendMessage`, never `startActivation`, keeps one row/agentId and records a new attempt/turn/generation with prior outcome preserved; explicit `reuse`/`recreate`/`auto` policies; recreation in a new `-r2` branch/worktree at the newest valid checkpoint with the old row retired (`previousOutcome`), foreign checkout untouched and a bounded checkpoint briefing with no transcript copy; classified delivery failures (`agent-not-resumable`, quota) leaving the row failed and the attempt closed with resumable/remedy, then one-call recovery. R387 hardening regressions: F304-1 fills the 500-record attempt ledger, proves the consumed token survives in durable `state.attemptTokens` after the owning attempt row is pruned, and refuses the old token with no second activation/write; F304-2 runs worker attempt → reviewer attempt → worker `tower_send(wake:true)` + commits + explicit/task_done checkpoints and proves worker-attempt provenance/`lastTip` while reviewer `lastTip` stays untouched, then explicit recreate selects the newest captured tip; F304-3 deterministically prepares older c2 and newer c3 captures from the same recorded tip, commits newer first then older, and proves `lastTip` stays c3 and selection prefers c3; N387.3 races two `beginAttempt` calls with one token under the state lock; N387.1 proves a retired superseded row is refused by worker context without waking or writing.
 - `timing.test.mjs` — #271 opt-in per-call timing envelope (`diagnostics.timing`): the `{ requestedAt, completedAt, durationMs }` invariants on a `define()` result and the directly registered `tower_mode`, the byte-identical disabled path, a timed guard refusal, the shared output-contract reference, and no persistence (unchanged `state.json` bytes and activity line count). #232 pins the two documented `attachToValue` refusals (non-object result; a result that already owns `timing`), and the backwards-clock case asserts the clamped endpoint instead of a `durationMs` that only looks non-negative.
-- `cancellation.test.mjs` — #245/#246 cancellation and declared deadlines: a spawn queue wait, a catalog read (`tower_interrupt`), a state-lock wait and a git-mutex wait each stop with the catalogued `cancelled` code, name the tool and phase, and write nothing; a cancelled queue waiter releases its slot. #246 walks the real registered surface and fails if any of the 23 tools omits `timeoutMs`, declares `Infinity`, or declares a value at or below its wrapped budget, and a stand-in Host policy proves an overrun surfaces `TOOL_TIMEOUT`. `spawn-timeout.test.mjs` adds the post-activation refusal (#F134): the message says the worker WAS started, names the roster entry and `agentId`, and the row exists. #265 adds the red-first pair: an activation that dies before returning leaves a classified attempt and exactly one `agent-died` message after a restart, and the same record survives when the delayed outcome write is swallowed.
+- `cancellation.test.mjs` — #245/#246 cancellation and declared deadlines: a spawn queue wait, a catalog read (`tower_interrupt`), a state-lock wait and a git-mutex wait each stop with the catalogued `cancelled` code, name the tool and phase, and write nothing; a cancelled queue waiter releases its slot. #246 walks the real registered surface and fails if any registered tool omits `timeoutMs`, declares `Infinity`, or declares a value at or below its wrapped budget, and a stand-in Host policy proves an overrun surfaces `TOOL_TIMEOUT`. `spawn-timeout.test.mjs` adds the post-activation refusal (#F134): the message says the worker WAS started, names the roster entry and `agentId`, and the row exists. #265 adds the red-first pair: an activation that dies before returning leaves a classified attempt and exactly one `agent-died` message after a restart, and the same record survives when the delayed outcome write is swallowed.
 - `cancel-record.test.mjs` — #285 cancelled-call records and counts: the runtime wrapper records an already-aborted entry, `tower_mode` entry cancellation, each spawn pre-flight/queue/merge-git/lock-wait/generic-handler race as exactly one activity-only `cancelled` row (no state lock, no mission/receipt/roster/blocker write), while a non-cancellation error and a successful call write none. Mission attribution is tool-aware: explicit `missionId`/`mission_id` everywhere, generic `id` only for tools whose `id` is a mission id, and a cancelled `tower_finding` update (its `id` is a finding id) never gets a `missionId` nor keys status by `F12`. The last-hour count includes only `cancelled` rows inside the window with a mission id; the zero-cancellation status path performs no extra read, the nonzero path reads one bounded activity tail, and `tower_inspect` status exposes `cancellationsLastHour` on every mission row and on `detail.mission`.
 - `hmr.test.mjs` / `reload.test.mjs` — the HMR bridge (availability, scheduling, error codes, CLI block editing) and the `/tower reload` + `tower_reload` wiring.
 - `regressions.test.mjs` — fixes found in the 2.0 review round: spawn limit must reject before any activation, repo-config `send.interruptDefault`/`init.snapshotDirty`, and classifier coverage for actionable refusals.
@@ -62,19 +63,19 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `red-proof.test.mjs` — #342 red-proof receipts: the pure red condition (only a named failing base test point plus a passing tip is `red`; `not-red`, load/import crash, zero tests, timeout and a moved tip never record), fixed claim phrases read only from a check's `name`/`command`/`evidence`, admissibility binding mission, base, tip and the bounded receipt shape (tampering is never verified), and the advisory `red-proof-unverified` / `red-proof-inadmissible` warnings versus a verified receipt. Real registered-tool cases run `tower_verify({kind:"red"})` at the tip and in a temporary detached base checkout, record `red-N` on `mission.redProofs` plus a `kind:"red"` `testRuns` receipt while leaving the mission worktree untouched, show that a test also passing at base is `not-red` and a base load crash is `inconclusive` (neither stores a receipt), bound the proof by its timeout, make a moved tip stale, and refuse a foreign or unknown citation. A pre-aborted invalid `redProofId` is refused before completion-time discovery runs or any state is written.
 - `leases.test.mjs` / `legacy.test.mjs` / `worktree-ownership.test.mjs` — advisory leases, DSH legacy import + audit mapping, and realpath/worktree ownership checks.
 - `worktree-links.test.mjs` — #284 recorded worktree dependency links over real repositories, junctions, spawn, doctor and teardown: an opted-in `spawn.nodeModules:"link"` creates the junction and its dependencies resolve, and one teardown removes both the link and worktree while the target sentinel survives; a hand-made `node_modules` junction is refused by an opted-in spawn and kept by teardown, never followed; a dangling hand-made junction is refused as occupied rather than overwritten; a recorded link that vanished is recreated on retry while a recorded path now holding a link to another target is refused and kept; and a recorded link whose target vanished makes doctor warn naming the mission and stale path. #345 adds target-identity verification over real links: a recorded junction retargeted to a hand-made link or left dangling warns in doctor and is kept by teardown and residual settlement (an intact recorded junction is still unlinked), doctor reports `retargeted`/`unverifiable` and fails closed without a usable resolver, rollback keeps a retargeted recorded junction (`tests/provision.test.mjs`), and teardown/residual settlement fail closed when top-level inspection is unavailable or loses `readdir`/`lstat` instead of assuming there is no link. The default stays `"none"`.
-- `widen-requests.test.mjs` — #251 pending widen requests and atomic resolution: a worker request records one pending `wreq-…` entry without changing scope, generation, status or activity transitions and notifies the tower; `resolveWiden` approves across conflicting planned/active neighbours in one revision with no surviving deferrals, refuses by mode, declines without touching scope, names the request id on refusals, is idempotent for a repeated decision and rejects a conflicting one; direct additive `scope` preserves unlisted paths and validates removes and shapes; `dryRun` previews without a write; an `allowMissingScope` approval records one `scope.unverified` row only for actually added paths while unflagged approval re-validates tracked paths; a reviewer `request` lands with its verdict in the same revision; `tower_inbox({minWaitMs})` wakes on the widen outcome in one worker turn and reports a bounded timeout without writes; the request ledger stays bounded without dropping pending records and corrupt records fail `state-corrupt`.
+- `widen-requests.test.mjs` — #251 pending widen requests and atomic resolution: a worker request records one pending `wreq-…` entry without changing scope, generation, status or activity transitions and notifies the tower; `resolveWiden` approves across conflicting planned/active neighbours in one revision with no surviving deferrals, refuses by mode, declines without touching scope, names the request id on refusals, is idempotent for a repeated decision and rejects a conflicting one; direct additive `scope` preserves unlisted paths and validates removes and shapes; `dryRun` previews without a write; an `allowMissingScope` approval records one `scope.unverified` row only for actually added paths while unflagged approval re-validates tracked paths; a reviewer `request` lands with its verdict in the same revision; ADR 0025 removed `minWaitMs`, so a widen outcome is durable inbox mail: a pure `tower_inbox` read shows it unacknowledged, explicit `ack:true` records the acknowledgement, and a lingering wait option is refused; the request ledger stays bounded without dropping pending records and corrupt records fail `state-corrupt`.
 - `integration-2.1.test.mjs` — end-to-end 2.1: references/review exemption, discovery admission/auto checks, failing admission without a child, batch close, leases/requireLease, legacy import/map, doctor, stale watchdog gate, board location, delivery ack, `gates.requireTests`.
 - `plan-mode.test.mjs` — Tower entry clears/refuses plan mode and the pre-step keeps them mutually exclusive.
 - `ralph-stance.test.mjs` — #162 Tower/Ralph mutual exclusion: tool denial stays #161's owner-derived `mode.denyTools` default, the command-owner table shadows `/ralph` with an actionable refusal while Tower mode is active (and the pre-step listener re-mounts it after a restart), entry with a live stub loop stops and records the release (`mode.ralphPolicy:"refuse"` rejects), Ralph round agents are refused while their repository is under Tower mode (so a renamed entry point cannot restart a loop), `tower_inspect({ view: "doctor" })` reports the loop as an environment fact, and `tower_mode` exposes the policy and live counts.
-- `ui-bundle.test.mjs` — plain-JS UI chunk format/syntax, the 400-line split budget, toolview/dock/overlay registrations, locale parity and glossary terms, localized enum labels, `/tower` command-semantics no-ops, dock storage validation/failure containment, accessibility labels/roles/live regions, theme tokens and defensive rendering; #269 adds the ten-chunk/3,300-line budget and locale guards, the native session-panel section and keyed actions driven through the real `apply()` registrations with a stateful fake React, fake timers, fake primitives and a recording Connection (mode-off probe, loading/empty/error/stale/retry states, single-flight 1,500 ms polling and unmount abort, native `DisclosureRow` expansion, lazy bounded mission/task detail, `nextCursor` paging and `cursorReset`, memory-only expansion across revisions, EN/ZH copy parity and read-only/storage-trap checks), plus mutated-chunk negative proofs for each newly gated clause and budget.
+- `ui-bundle.test.mjs` — root `dsh-tower` single Client entry plus its ten internal `client.*.js` chunks (#276): plain-JS chunk format/syntax and shared root module id, `ui.enabled` default true, `ui.enabled:false` registering only the review-policy settings form and its root dictionary (no cards/dock/overlay/denied rows/session section), live synced `ui.enabled` dispose/restore without re-fetching chunks, legacy `dsh-tower-ui` duplicate suppression, the 800-line root entry cap / 400-line chunk cap / 3,600 logic ceiling (3,471 measured) with red mutation proofs, locale parity and glossary terms, localized enum labels, `/tower` command-semantics no-ops, dock storage validation/failure containment, accessibility labels/roles/live regions, theme tokens and defensive rendering; #269 adds the native session-panel section and keyed actions driven through the real `apply()` registrations with a stateful fake React, fake timers, fake primitives and a recording Connection (mode-off probe, loading/empty/error/stale/retry states, single-flight 1,500 ms polling and unmount abort, native `DisclosureRow` expansion, lazy bounded mission/task detail, `nextCursor` paging and `cursorReset`, memory-only expansion across revisions, EN/ZH copy parity and read-only/storage-trap checks), plus mutated-chunk negative proofs for each gated clause and budget.
 - `tower-ui-projection.test.mjs` — #269 pure read-only `towerUi` projection: bounded snapshot fields, workspace-wide totals, stable ordering, opaque session/repository-bound cursors and `cursorReset`, absent/malformed/corrupt inputs, mode-off and unavailable answers, bounded scope/blocker/task lists with 500-code-point string clipping, taskDetail mission/task shapes and no fabricated fields, and fresh JSON-safe frozen-cache outputs without writes.
 - `tower-ui-service.test.mjs` — #269 Host `towerUi` Cordis service and typert Gateway remote over fake Host/Gateway seams: session gate and no-state-read unavailable answers, missing state as empty revision 0 without creating files, stat-grounded bounded LRU cache and invalidation on torn/corrupt reads, cancellation and dispose lifecycle, graceful degradation without `ctx.provide` or on conflicting provision, invalid-argument envelopes, frozen `resources` reader map refusing non-owner Peers with `resource-invalid` before any policy decision, and `typertRemote` binding/prototype descriptor discovery.
 - `dsh-go-native.test.mjs` — #360 / ADR 0023 DSH Go read-only manifest and pure builders: `package.json.dshGo` v1/minApp 2.1.0 bilingual bounds, unique ids, static `open` effect, no static view file, untouched `dsh` declaration and pack snapshot; zh/en overview data and static v1 view budgets/bindings/components for on/off/unavailable/null/malformed snapshots, code-point clipping without mutating input, strip text length 1..24 for all states and counts, locale fallback and no internal error/path leakage.
 - `dsh-go-native-feed.test.mjs` — #360 / ADR 0023 bounded read-only DSH Go feeds through an injected scheduler and fake `towerUi` source: immediate first read, unreffed fixed two-second refresh, session-scoped `snapshot({sessionId, limit: 20}, signal)` with change-only emit and no overlapping reads, lazy service resolution, missing/throwing service and rejected/malformed-snapshot fallback to unavailable, cancel aborting in-flight work and discarding late results, missing-session no-read, and contained emit failures.
 - `dsh-go-native-bridge.test.mjs` — #360 / ADR 0023 optional `ctx.inject(['dshGo'])` bridge over a fake bridge and injected scheduler: exact `['dshGo']` dependency and absence of top-level injection, no registration without the bridge while plugin apply stays unchanged, panel/strip registrars with no `on()` and only the declared read-only views, independent subscription cancel and registration dispose, reload idempotence, contained registration/inject failures and the read-only `towerUi` access boundary.
-- `dsh-go-cards.test.mjs` — #360 / ADR 0023 pure Host-safe native tool cards via `output.presentationMeta`: deterministic valid v1 fixtures for all twelve selected tools (`tower_mode`, `tower_init`, `tower_inspect` views, `tower_plan`, `tower_spawn`, `tower_mission` single/bulk/record_check, `tower_review`, `tower_verify`, `tower_test`, `tower_complete`, `tower_merge`, `tower_wait` plus async accepted job handles), no prose/path/stdout/secret leakage, oversize truncation, malformed/throwing/circular/BigInt/Proxy containment, the shared <8 KiB/40-node/6-level v1 validator, attachment preserving `schema`/`render` and prior metadata with isolated fresh views, contained builder failures, and real `apply()` + capability registration covering exactly the 12 selected of 23 tools once (including the direct `tower_mode` decoration).
-- `locale-copy.test.mjs` — the copy gate over the root locale, generated row locales, ui-bundle meta and the `ui-bundle/client.locales.js` client dictionary (en/zh parity, emptiness, glossary, untranslated English); banned config/tool/command/module syntax is applied to page copy and intentionally not to client tooltips that quote `/tower` and `tower_mode`.
-- `plugin-config-client.test.mjs` — the review-policy settings control: registration, three native radio options, save/refuse/restart states, and its labelled-group/described-option/live-status accessibility contract.
+- `dsh-go-cards.test.mjs` — #360 / ADR 0023 pure Host-safe native tool cards via `output.presentationMeta`: deterministic valid v1 fixtures (historical 2.x tool names are card-rendering inputs only after ADR 0026 removed them from the live surface), no prose/path/stdout/secret leakage, oversize truncation, malformed/throwing/circular/BigInt/Proxy containment, the shared <8 KiB/40-node/6-level v1 validator, attachment preserving `schema`/`render` and prior metadata with isolated fresh views, contained builder failures, and real `apply()` + capability registration covering exactly the 11 selected historical card tool shapes once (including the direct `tower_mode` decoration); the removed `tower_wait` is not selectable.
+- `locale-copy.test.mjs` — the copy gate over the root locale, generated row locales and the root `client.locales.js` client dictionary (en/zh parity, emptiness, glossary, untranslated English), with the retired `ui-bundle/locale/` meta files and `tower-ui` component entry absent; banned config/tool/command/module syntax is applied to page copy and intentionally not to client tooltips that quote `/tower` and `tower_mode`.
+- `plugin-config-client.test.mjs` — the review-policy settings control in the merged root `client.js`: registration, three native radio options, save/refuse/restart states, its labelled-group/described-option/live-status accessibility contract, and the settings-only root entry path when no module system is present. `config-schema.test.mjs` / `config.repo.test.mjs` pin strict boolean `ui.enabled` default true and profile-only repository rejection; `doctor-ownership.test.mjs` pins the `legacy-ui-bundle` warning/remedy; `mount-smoke.test.mjs` pins the one `dsh-tower` Client entry + ten chunks oracle.
 - `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`. #302 adds the `--isolate` classifier: two real fixtures in a temp tree — one that only reddens while its load marker exists, one that is genuinely broken — prove the loaded-only fixture is `load-only` (first alone pass, or a passing confirmation run), the broken one is `real` after two failures and **never** `load-only`, the exit code ignores `load-only` but honours `real` (and an unparsed batch fails closed), and the JSON summary separates `green`, `green-after-isolate` and `red`. #312 adds the stress lane's classifier: a failure that passes alone is `load-sensitive`, one that still fails is `real`, and only the latter fails the lane; the concurrent pool is pinned to its requested width and order.
 - `scripts/stress.mjs` — #312 the scheduled stress lane (`npm run test:stress`): runs the known load-sensitive files (`LOAD_SENSITIVE_FILES`, the #302 and #312 ledgers) concurrently at a configurable width (default 4), re-runs every failure alone, and reports `load-sensitive` versus `real`. It is schedule-only evidence (the `stress` job in `.github/workflows/test.yml`), never a required context and never part of `npm run check`; `test-shards.test.mjs` pins the classification, the exit code and the CLI defaults.
 - `bench-tools.test.mjs` — #347 deterministic tests for the developer-only tool-latency benchmark harness: nearest-rank p50/p95/p99 from known samples (including zero-ms envelopes and even counts), result flag classification (`truncated` / `degraded` / `budget-exceeded`), row flag aggregation, exact fixture shape arithmetic, coverage completeness against the live shipped tool surface and registered `tower_inspect` views, JSON/Markdown consistency, committed baseline round-trip and rejection of volatile timestamps, the slow-disk injection self-check passing for effective evidence and failing for delay 0 / zero hits / counter-only / too-short / envelope-mismatch no-ops, a fake-clock shim test (no real sleeping), CLI flag parsing, developer-only packaging, and one real tiny fixture build pinning its deterministic seed commit. No wall-clock assertion is made anywhere in this file.
@@ -130,7 +131,7 @@ Coverage is a diagnostic, not a gate; the meaningful signal is that the offline 
 
 The offline suite above is example-based; `tests/property/*.prop.mjs` adds generated inputs on top of it, using [fast-check](https://fast-check.dev/) v4 with `node:test` as the only runner. The generators live in `tests/property/arbitraries/` (mission, status, review, finding, config, state, path/scope, commit sha, merge-gate evidence) and produce **schema-shaped values only** — they never read the filesystem, a git repository, a subprocess or the network. The shared harness is `tests/property/helpers/harness.mjs`.
 
-Twelve files carry **128 property cases** (the PR tier therefore generates 128 × 3 seeds × 100 runs = **38,400 inputs** per run; the long tier 128 × 2000 = 256,000):
+Thirteen files carry **133 property cases** (the PR tier therefore generates 133 × 3 seeds × 100 runs = **39,900 inputs** per run; the long tier 133 × 2000 = 266,000):
 
 - `smoke.prop.mjs` — the first smoke set: state shape/semantics, config resolution, relative scope entries, absolute/`..` scope rejection, commit-sha shape.
 - `transition-graph.prop.mjs` — the transition table, terminal statuses and edge reachability checked against an independently written model, plus terminal absorption (every status/blocker patch rejected byte-identically, note-only updates accepted).
@@ -143,6 +144,8 @@ Twelve files carry **128 property cases** (the PR tier therefore generates 128 �
 - `config-resolution.prop.mjs` — property 10: `resolveTowerConfig` is total over valid configs, is strictly one-pass idempotent (`resolve(resolve(raw))` deep-equals `resolve(raw)` for every generated config, including `{}`), all 16 `gates.requireTests` × `tests` group cells resolve (the old `true` + `enabled:false` contradiction retired with the `tests.enabled` switch, #136), and a config that still writes `tests.enabled` is rejected as `config-unknown-key`.
 - `error-catalogue.prop.mjs` — property 11: every `ERROR_CODES` entry is complete and reachable through `classifyError`, `renderErrorMessage` appends the ` — next:` segment exactly once (never twice), and a static scan proves every literal production constructor code is catalogued.
 - `boundaries.prop.mjs` — W5 boundary properties: the `host/tool-registry.js` facade re-exports each split-module binding from exactly one home, tool registration is a sorted idempotent set independent of order, component enablement follows its reference count in frozen row order, and the pure rotation plan keeps an ordered suffix within the configured segment budget without a filesystem read.
+- `artifact-acceptance.prop.mjs` — #159 artifact acceptance properties: an artifact mission cannot reach `merged` while `acceptance.tip !== head` (the pure merge gate reports `acceptance-stale` or `acceptance-missing` under every review mode), and a build or survey mission can never carry an acceptance record; a non-human acceptance author is rejected by the state validator too.
+- `plan-scheduler.prop.mjs` — M326 (#263, ADR 0018) plan/scheduler properties over the pure domain: DAG invariants, revision CAS and hot-edit editability, idempotent ticks, budget admission and starvation fairness.
 
 Two tiers exist so the suite is affordable on every change and still thorough nightly:
 
@@ -181,7 +184,7 @@ node scripts/bench-tools.mjs --fixtures injected-slow-disk --reps 3 --warmup 1 -
 
 On Windows PowerShell the `npm run bench:tools -- --json ...` shape is not portable: after `--`, PowerShell drops the separator; npm then consumes `--json` (and every other `--flag`) as its own config, so the script receives bare positional values or nothing and prints usage. Call `node scripts/bench-tools.mjs --json ...` directly instead; it works in PowerShell, cmd and bash. Keep the npm form only in an explicitly bash/CI-only note carrying this PowerShell caveat and the direct-node alternative. With no output flag the Markdown report prints to stdout, and `-` as a path sends that one document to stdout while progress lines go to stderr. Useful flags: `--fixtures <ids>` (comma-separated subset of `small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`), `--reps <n>` (default 15 measured calls per row), `--warmup <n>` (default 2 discarded calls), `--slow-disk-ms <n>` (default 10), `--json <path>`, `--md <path>`, `--baseline <path>`, `--help`. The command exits 0 on success and 1 for a failed self-check, incomplete coverage, a throwing call or a cleanup failure (2 for usage errors).
 
-How to read it: the harness registers the real Tower tools through `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()` and `configureTiming({ diagnostics: { timing: true } })`, then executes each measured registered handler as the tower caller. Every sample is the returned #271 timing envelope's measured `durationMs` (the envelope has `requestedAt`/`completedAt`/`durationMs` at this commit); nothing is estimated or post-processed. Each call-SLO row carries fixture, tool, `tower_inspect` view, variant, measured call count, `stats` (nearest-rank `p50`/`p95`/`p99` plus `min`/`max`), raw `samplesMs`, and `flags`/`flagCounts` for `truncated`, `degraded` and `budgetExceeded`. Every registered `tower_inspect` view (`status` dashboard and mission detail, `roster`, `diff`, `preflight`, `findings`, `doctor`) has measured rows; the unregistered `plan` view and every unmeasured tool carry an N/A reason. `tower_wait` is intentionally blocking and lives only in the separate `blocking` section, excluded from the call SLO. The six deterministic fixtures (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) are temporary local Git repositories built from exact declared sizes recorded in the report; `large-diff` exceeds the 64 KiB patch cap and reports `truncated:true`. `injected-slow-disk` wraps the real StorePort adapter seam with an explicit async delay and self-checks that the measured in-shim wait is real and contained in the returned timing envelope; a no-op injection fails the run. `--baseline` emits the stable `dsh-tower.bench-tools.baseline` format #348 can consume later; volatile timestamps and machine environment stay in the full report's `meta` only. The complete fixture construction, flag definitions, quantile rule and baseline schema are documented in [docs/reference/testing.md](../docs/reference/testing.md#tool-latency-benchmark-harness-347).
+How to read it: the harness registers the real Tower tools through `registerTowerTools(ctx, { deps })` with `deps` from `createDefaultDeps()` and `configureTiming({ diagnostics: { timing: true } })`, then executes each measured registered handler as the tower caller. Every sample is the returned #271 timing envelope's measured `durationMs` (the envelope has `requestedAt`/`completedAt`/`durationMs` at this commit); nothing is estimated or post-processed. Each call-SLO row carries fixture, tool, `tower_inspect` view, variant, measured call count, `stats` (nearest-rank `p50`/`p95`/`p99` plus `min`/`max`), raw `samplesMs`, and `flags`/`flagCounts` for `truncated`, `degraded` and `budgetExceeded`. Every registered `tower_inspect` view (`status` dashboard and mission detail, `roster`, `diff`, `preflight`, `findings`, `doctor`) has measured rows; the unregistered `plan` view and every unmeasured tool carry an N/A reason. ADR 0025 removed the former blocking wait tool; there is no blocking section or wait row in the SLO. The six deterministic fixtures (`small`, `medium`, `large`, `many-worktree`, `large-diff`, `injected-slow-disk`) are temporary local Git repositories built from exact declared sizes recorded in the report; `large-diff` exceeds the 64 KiB patch cap and reports `truncated:true`. `injected-slow-disk` wraps the real StorePort adapter seam with an explicit async delay and self-checks that the measured in-shim wait is real and contained in the returned timing envelope; a no-op injection fails the run. `--baseline` emits the stable `dsh-tower.bench-tools.baseline` format #348 can consume later; volatile timestamps and machine environment stay in the full report's `meta` only. The complete fixture construction, flag definitions, quantile rule and baseline schema are documented in [docs/reference/testing.md](../docs/reference/testing.md#tool-latency-benchmark-harness-347).
 
 ### CI: the canonical gate, the four required contexts and the workflow contract (#M72/W5-D)
 
@@ -215,6 +218,186 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 3.0.0-rc.1 release evidence (2026-12-22)
+
+3.0.0-rc.1 is the feature-complete **pre-release candidate** of 3.0.0 (release channel `next`, never
+`latest`; not stable 3.0.0), prepared on the `release/3.0.0-rc.1` line. Per ADR 0024 it contains all
+ten 3.0 implementation issues — #274, #275, #276, #277, #357, #358, #359, #263, #266 and #267 — and
+follows the 72-hour soak policy for the final candidate before stable 3.0.0. Publication, tagging,
+CI and the GitHub Release are lead-owned steps after this preparation commit; this block makes no CI
+claim. State schema stays **v5**: all 3.0 state additions are optional additive fields/ledger rows
+(`plan`, `scheduler`, `events`/`eventSeq`, `authorization`, roster `expectedCommonDir` and
+`modelAssignment`, mission `latestAssignment`/`landing`/`pr`/`landingOrigin`, root
+`forgeIntent`/`forgeSeq`) and legacy state loads as plan revision 0 / idle with no migration command.
+
+**Final 3.0.0-rc.1 contract surface.** Registered tools are **3** in the build surface and **2**
+mounted by default: the sole orchestration entry `tower_script` for all five roles, direct
+tower-only `tower_mode`, and optional direct tower-only `tower_reload` registered only while
+`tower-hmr` is on. All legacy `tower_*` tools (including `tower_wait`) are removed with no aliases.
+`tower_script` exposes **64** strict camelCase methods in **15** namespaces (role method counts:
+tower 64, worker 27, reviewer 25, survey 24, survey-sandbox 24), of which exactly four default async
+(`verify.run`, `test.run`, `mission.complete`, `mission.merge`) and four are synchronous human gates
+(`repo.init` when `autoGitInit` needs authorization, `mission.accept`, `mission.revisePlan`,
+`rule.set`). Config is **78 keys in 24 sections** (including the legacy top-level `section` and
+`allowAgentControl` aliases), visible components are **12**, process-local events are **28** (five
+stable mission domain events, two stable plan domain events and 21 deprecated tool-shaped aliases),
+durable automatic events are **16 typed names from 9 sources** (job, subagent, review, mission,
+agent, human, planReview, scheduler, forge), stable tool error codes are **60** and blocker/failure
+codes are **48** (32 gate, 14 merge, 3 rebase). The Host pin is DSH `0.3.0-rc.4` on Node.js `>=24.9`;
+the hard code floor is DSH `0.3.0-rc.2+` with `ctx.ptcRuntime` (missing/unsupported fails startup
+with `host-unsupported` and doctor's `ptc-runtime` row, no old-tool fallback).
+
+**M319–M321 (#274, #275, #277): strict cwd identity, human-authorized autoGitInit, no repoRoot.**
+A main session uses repository-scoped methods only when its canonical cwd is the main checkout root
+owning `<git-common-dir>/dsh-tower/state.json`; subdirectories, linked worktrees used as the main
+session, foreign repositories, broken `.git`, and mismatched state/workspace-lock bindings are
+`repo-invalid` with canonical paths, zero writes. Spawned children remain allowed in mission
+worktrees resolving to the recorded `expectedCommonDir`. `init.autoGitInit` is the policy switch;
+initialization of a non-Git cwd requires a plain human `initialize` answer through `userQuestions`
+before locks or `git init` (one empty initial commit, `dsh-tower <dsh-tower@localhost>` identity
+fallback when unset), records a mode-`0600` pending marker
+`<git-common-dir>/dsh-tower/init-authorization.json`, folds the authorization into optional
+`state.authorization`, and fails closed `approval-declined`/`approval-unavailable` with zero side
+effects; an unborn HEAD or broken `.git` is refused before prompting. `repoRoot` is refused on every
+tool and method as `invalid-argument` with a migration message, even when equal to cwd or
+`undefined`; it remains only as stored `state.repoRoot` and `tower/*` payload. Doctor adds read-only
+`workspace-identity`; feature tests include `tests/workspace-identity.test.mjs`,
+`tests/init-authorization.test.mjs`, `tests/repo-root-removal.test.mjs`.
+
+**M322 (#357): automatic events replace waits.** `tower_wait` and the `minWaitMs`/`wait`/`waitMs`
+wait surfaces are removed and refused; there is no sleep/poll/watch/subscribe primitive and state
+rejects `watches`/`watchSeq`. The finite durable catalog writes one `state.events` row plus exactly
+one inbox notice in the same state commit as its business transition, deduplicated by source key,
+and makes at most one best-effort wake after unlock (`followup` idle, `steer` busy; absent/cold
+notice-only, no retry loop, failed wake never rolls back state). `inbox.list` is pure, `inbox.ack`
+acknowledges explicitly, unread direct mail still blocks completion, and `human.answer` covers real
+approved/declined artifact acceptance, takeover and `autoGitInit` paths. Internal `event.list`
+exists as a bounded service/descriptor but is intentionally not exposed among the 64 `tower_script`
+methods in this candidate; the generated events reference now states that explicitly. Evidence:
+`tests/automatic-events.test.mjs` and related job/inbox suites.
+
+**M323 (#358, #278): `tower_script` facade and hard Host floor.** The isolated `node:vm` PTC
+provider runs top-level-await scripts against role-generated async `tower.*` bindings with budgets
+of 64 `tower.*` calls per script, default 60 s / maximum 120 s, 12,000 characters / 500 lines output
+and code limits, string/Wasm code generation disabled, no dynamic import loader, and no Node APIs,
+`process`, `require`, `fetch` or filesystem. One ACL matrix drives enforcement, generated role
+bindings and `docs/reference/tower-script.generated.md`; invalid old aliases/`op`/`ids`/snake_case
+and `repoRoot` fail whole-script before dispatch, business refusals return `{ok:false,...}`, reads
+return structured objects, and accepted async jobs settle outside the returned script. `spawn.rule`
+(`enabled`/`text`/`requireApproval`) and `spawn.agentCanEditRule` (default false) gate text-only
+human-approved `rule.set`; rule text is injected literally into bounded runtime context. Evidence:
+`tests/facade-contract.test.mjs`, `tests/facade.test.mjs`,
+`tests/r417-facade-jobs.test.mjs`, `tests/r417-facade-regressions.test.mjs`,
+`tests/forge-facade.test.mjs`, `tests/tool-repo.test.mjs` and the generated reference check.
+
+**M324 (#359, ADR 0027): model pool, defaults, per-spawn override and bounded direct fallback.**
+Profile `spawn.models` defines named routes; `spawn.defaults.{worker,reviewer,survey}` select an
+alias or reserved `inherit`; `spawn.followMain` (default false) only governs advertising `inherit`.
+The removed `spawn.workerModel`/`reviewerModel`/`surveyModel` keys fail load/save/spawn with
+`config-unknown-key` and a migration note; a repository config may select only `spawn.defaults`,
+while `spawn.models`/`followMain`/`rule`/`agentCanEditRule` are profile-owned (`config-invalid` in a
+repository file). Only `tower.agent.spawn` and `tower.agent.takeover` accept `spawnModel`; fallback
+is direct, deduplicated, at most four candidates including the primary and never recursive, advances
+only on spawn-time model/route/pre-start failures, never switches a started child, and typed
+non-route Host failures preserve their own code. Live Host `subagentModelSelection.allowedRoutes()`
+is enforced at load/save/doctor/spawn; invalid enabled selection fails closed
+`model-selection-invalid`. Every spawn records sanitized attempts and effective route in roster
+`modelAssignment`, mission `latestAssignment` and activity; stable codes are `model-alias-unknown`,
+`model-route-not-allowed`, `model-route-unavailable`, `model-fallback-exhausted` and
+`model-selection-invalid`; doctor adds read-only `model-routing`. Evidence:
+`tests/model-routing.test.mjs`, `tests/model-routing-doctor.test.mjs`,
+`tests/model-routing-facade.test.mjs`, `tests/facade.test.mjs`.
+
+**M325 (#276): merged Web UI and `ui.enabled`.** The separate `dsh-tower-ui` package identity,
+version, `ui-bundle` bundle row and package-level locale are retired; the root `client.js` is the
+only Client entry and carries the merged `dsh.client` externals/injections with ten internal
+package-local `client.*.js` chunks under root module id `dsh-tower`. Profile-only strict boolean
+`ui.enabled` (default true, new `ui` section) registers no rendered Tower UI surfaces or UI
+dictionary entries when false while settings form, validation and all Host paths keep working;
+non-booleans and repository `ui` fail `config-invalid`. Doctor's read-only `legacy-ui-bundle` warns
+for a still-registered old package/row for one minor window (3.0.x, remove before 3.1.0), with
+duplicate root registration suppressed meanwhile; Tower never edits the profile. Evidence:
+`tests/ui-bundle.test.mjs`, `tests/dsh-go-native.test.mjs` and generated component reference.
+
+**M326 (#263, #267, ADR 0018/0021): autonomous scheduler and plan auto-review.** `scheduler.enabled`
+defaults true; tick advancement is event-driven with a bounded Host-internal fallback timer, scoped
+by `spawn.maxLiveWorkers`, deterministic topology, priority, starvation protection and 64 queue cap,
+never bypassing review/acceptance/blockers/tests/base gates and never auto-tearing down.
+`scheduler.autoMerge` defaults false (opt-in reuses the same gated merge); crash/liveness
+reconciliation, durable reviewer holds, digest/revision CAS, atomic hot edits and claim-time
+revalidation prevent silent respawn and stale side effects; the process-local action gate is
+explicitly only pre-claim atomic. Seven tower-facing methods were added to `tower_script`
+(`mission.planDag`, `mission.schedulerStatus`, `mission.hotEdit`, `mission.pauseScheduler`,
+`mission.resumeScheduler`, `mission.requestPlanReview`, human-gated `mission.revisePlan`); the
+engine calls internal services directly. `plan.autoReview.enabled` defaults false; when enabled it
+requires the built-in read-only `tower-reviewer` preset and an explicit distinct `spawn.models`
+alias, verifies the actual child route, binds pass to revision and digest, fails closed to
+`needs-human` on errors/timeouts/malformed/non-independent/drifted results, and lets the Host
+runtime open one detached `tower-plan-review` question without auto-looping. Evidence:
+`tests/plan-scheduler.test.mjs`, `tests/plan-review.test.mjs`, `tests/plan-facade.test.mjs`,
+`tests/plan-r424-*.test.mjs`, `tests/property/plan-scheduler.prop.mjs`.
+
+**M327 (#266, ADR 0020): Tower-owned forge and first-class PR landing.** Defaults stay branch-only
+(`forge.provider:"none"`, `landing.default:"branch"`, `landing.mergeMethod:"merge"`,
+`forge.remote:"origin"`); legacy missions without `landing` read as branch and state stays v5. Four
+additive config keys in `forge`/`landing` sections have no token/credential key (`forge.token`,
+`landing.tokens` rejected as `config-unknown-key`). The dependency-free GitHub adapter resolves
+`GITHUB_TOKEN` per call through optional Host `ctx.get('credentials').resolve`, then Host process
+environment, then the `gh` CLI's own auth; a throwing `resolve` fails closed `unauthenticated`.
+`mission.plan`/`mission.update` accept optional `landing:"branch"|"pr"` (tower-only edits only in
+planned/paused/blocked and before PR identity/intent); pure-forge planning refusals throw
+`forge-unavailable` with zero writes and no branch fallback; PR-mode build missions always require
+a clean Tower review bound to PR head even under `optional` review, artifacts keep head-bound human
+acceptance. `landing.status` (pure read, all roles), `landing.open`, `landing.sync` and
+`landing.land` (tower-only synchronous actions) are in the 64-method facade; PR-mode
+`mission.merge` stays in the existing durable merge job. Intents reconcile before provider calls,
+`landing.open` pushes only absent branches or safely fast-forwards an open PR tip with non-force
+push and missing/moved refs fail closed as retryable `stale-head`; merge intent is a revision CAS
+(`stale-base` on mismatch) and guards accepted and provider head SHAs; external merges reconcile
+`pr-external`, closed-unmerged PRs record `pr-closed` without fabricating merged; four explicit
+`forge` automatic events notify once. Doctor adds `forge` facts only when active. Evidence:
+`tests/forge-domain.test.mjs`, `tests/forge-github-adapter.test.mjs`, `tests/forge-landing-e2e.test.mjs`,
+`tests/forge-facade.test.mjs`, `tests/forge-public-tools.test.mjs`.
+
+**Release-preparation checks and measured evidence.** The newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals for this candidate; they are
+deliberately not restated here as run-local counts. They were produced by
+`node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` over every
+`tests/*.test.mjs` file (bounded sequential batches; deviations are recorded honestly in that row)
+and `node --test tests/property/*.prop.mjs` (same as `npm run test:property`) over every
+`tests/property/*.prop.mjs` file, both run on the release tree committed as
+`6bf6d04d4bbea12ed4414347d018b18a6f49e7f8`. Later docs-only amends beginning with
+`441dc9278f85dec775945d889425127f214896ae` and the final evidence-wording amend changed only
+Markdown documentation/test-evidence prose; they were verified with docs, surface, generated-events,
+support, structured-evidence and pack checks, and the full offline suite was not rerun on them. The
+timed worker mount smoke was run on the final release-preparation working tree before the later
+docs/evidence wording and test-only regex alignments and before commit; its measured result and the
+lead's independent real mount smoke on the docs-only amended commit
+`441dc9278f85dec775945d889425127f214896ae` are recorded precisely in the newest COMPATIBILITY row.
+Other release-preparation checks: `npm run release:prepublish` (release-check prepublish,
+support:check, `scripts/check-docs.mjs` inside `npm run docs:check` including placeholder and
+shell/doc guards, every generated-reference check
+and pack:check), `npm run surface:check`, `npm run architecture:check`, `npm run deny:check`,
+`npm run workflow:check`, `npm run docs:check:philosophy`, `npm run docs:check:components`,
+`npm run blockers:check`, `npm run shape:audit`, `npm run domain:check`, `npm run types:coverage`,
+`npm run types:strict:check`, `npm run types:check` (including `tsc --noEmit`), the dev-only
+`node scripts/release-evidence.mjs --check --facts <outside-tree file>` against structured facts,
+and the real mount smoke `node scripts/mount-smoke.mjs` on the pinned `@deepseek-ai/dsh@0.3.0-rc.4`
+host. The property config-resolution surface table was reconciled to all 25 top-level resolution
+surfaces (24 sections plus legacy `section`, with `allowAgentControl` folded into `mode`) without
+weakening any property, and release-prep test-only assertions were aligned with SemVer pre-release
+versions: the docs-truth newest-evidence-block finder now accepts the same optional pre-release
+suffix as production `EVIDENCE_BLOCK` (so this rc block is the live guarded block instead of the
+older stable heading), and the release-evidence/support-manifest tag assertions accept an optional
+pre-release suffix consistent with `scripts/release-check.mjs`. No product behavior changed. Known
+environment-only skip is the POSIX-only `TMPDIR` guard in
+`tests/live-harness.test.mjs` on Windows. The optional live GitHub smoke is also skipped cleanly
+whenever `TOWER_FORGE_LIVE` is not exactly `1` or `GITHUB_TOKEN` is missing; when those enable it,
+`TOWER_FORGE_LIVE_REPO=owner/repo` is required. The real mount smoke is a packed-bundle host boot (no
+model call or browser); a live-model reviewer round, a connected-UI `tower-plan-review` dialog
+smoke, and live GitHub branch-protection/checks/push-auth combinations were not exercised on the
+network and remain release-environment verification, not claimed here. No CI result is claimed.
 
 ### 2.16.0 release evidence (2026-12-20)
 
@@ -384,9 +567,9 @@ state field, event or component is introduced. The feature-specific files are
 read-only boundary), plus the updated `tests/types-surface.test.mjs`; the published protocol and
 docs are the compatibility oracle.
 
-**M310 (#360, ADR 0023): native `dsh-go/view` tool cards.** Twelve selected tools —
+**M310 (#360, ADR 0023): native `dsh-go/view` tool cards.** Eleven selected tools —
 `tower_mode`, `tower_init`, `tower_inspect`, `tower_plan`, `tower_spawn`, `tower_mission`,
-`tower_review`, `tower_verify`, `tower_test`, `tower_complete`, `tower_merge` and `tower_wait` —
+`tower_review`, `tower_verify`, `tower_test`, `tower_complete` and `tower_merge` (ADR 0025 removed the former wait tool and its card) —
 attach optional read-only card metadata `{"dsh-go/view": <view>}` through
 `output.presentationMeta(args, value)`; the direct `tower_mode` definition is decorated as well.
 Cards are pure, deterministic, bounded summaries of the already-returned result (at most 8 KiB /
@@ -402,9 +585,9 @@ throwing or oversized shapes produce no view so the App falls back to its generi
 builder failure never reaches the tool call. Card metadata is independent of `ctx.dshGo` and has
 no manifest slot; DSH Web ignores it and keeps its existing renderer, tool output schemas and
 renderers are preserved, and every other Tower tool keeps the native generic row.
-`tests/dsh-go-cards.test.mjs` covers deterministic fixtures for all twelve selected tools, leak
+`tests/dsh-go-cards.test.mjs` covers deterministic fixtures for all eleven selected tools, leak
 and bound cases, tampered/oversized/throwing inputs and real `apply()` plus capability
-registration proving exactly twelve of the 23 tools are decorated once.
+registration proving the historical eleven decorated tools were each decorated once (2.x card contract; 3.0 live tools are tower_script, tower_mode and optional tower_reload).
 
 **Documentation and verification boundary.** ADR 0023 is accepted and the bilingual pages
 `docs/reference/dsh-go.md` / `docs/zh/reference/dsh-go.md` document the manifest contributions,
@@ -457,7 +640,7 @@ cwd/branch, authoritative stopped observation, no earlier open attempt, HEAD a f
 descended from the prior attempt's recorded tip; dirty/untracked work allowed and preserved) and
 sends exactly one guarded `sendMessage` through the existing message-driven host path: same row and
 `agentId`, new attempt/turn/generation, prior outcome preserved as `previousOutcome`, returning on
-delivery (`resumed:true`, `waitUnsupported:true` for `wait:true`). Undelivered sends leave the row
+delivery (`resumed:true`) without waiting for the child; later settlement arrives as an automatic event (ADR 0025). Undelivered sends leave the row
 `failed`, never active, with the new attempt closed and classified `resumable`/remedy. An invalid,
 missing, stale, foreign or unverifiable environment never wakes the old child: `auto` and
 `recreate` retire the old row and start a fresh worker on a new branch/worktree (`-r2`, `-r3`, …)
@@ -549,17 +732,20 @@ in the real Web shell observed the native session panel's Tower section and expa
 its localized detail and 12 completed tasks; collapse/keyboard, task-detail expansion, paging and
 pixel-level visual acceptance were not exercised live.
 
+<!-- tower-surface-history 2026-12-21: #275 human-authorized autoGitInit reworded tower_init and InitInput, moving host:idle, host:active and the all-on build bytes; this 2.16.0 release evidence keeps its then-current figures -->
 The contract surface moved as follows: registered tools stay at 23 (18 mounted by default),
 config stays at 67 keys in 19 sections, visible components stay at 13, process-local events stay
 at 26, blocker codes stay at 40 and error codes stay at 47; no tool, config key, component,
 section, event or error code is added. `tower_spawn` gains optional `context`, `environment` and
 `attemptId`, and `tower_mission` gains the tower-only single-mission `checkpoint:{note?}` form;
 their descriptions, inputs and `types/index.d.ts` are regenerated. The re-pinned surface baseline
-and synchronized READMEs record the default host-admitted surface at 41,129 B / 15 tools, the
-all-on build surface at 55,118 B / 23 tools, `preset:worker` at 28,444 B / 7,
+and synchronized READMEs record the default host-admitted surface at 41,296 B / 15 tools, the
+all-on build surface at 55,285 B / 23 tools, `preset:worker` at 28,444 B / 7,
 `preset:survey` and `preset:survey-sandbox` at 24,807 B / 5 each and `preset:reviewer` at
 14,461 B / 6 (#368 keeps every count unchanged and grows only the advertised tower_inspect
-compact description and tower_finding compact/full list flags plus its description). The UI bundle version is 0.3.0, ten chunks, 3,073 measured logic lines against
+compact description and tower_finding compact/full list flags plus its description; the #274 R409
+N409.3 cwd-truth tower_init wording update records host:idle at 3,009 B and moves the all-on
+build figure to 55,285 B without changing any count). The UI bundle version is 0.3.0, ten chunks, 3,073 measured logic lines against
 the 3,300 ceiling. The `types/index.d.ts` `TowerUiService` comment is corrected to describe the
 frozen empty-list `resources` reader mechanism (N391.1, doc-only). The EN and ZH upgrade notes
 state the patch release, unchanged schema v5 with additive optional fields, no migration, the
@@ -615,20 +801,24 @@ durable `tower-jobs` inbox notice from the synthetic sender to the captured subm
 its id stored as `noticeId`; the terminal transaction itself never wakes and leaves `notifiedAt`
 null. Late or duplicate settlement cannot overwrite the row or append a second notice, and a
 notice-store failure leaves the terminal row with `noticeId:null`. The notice is the durable
-signal, visible to `tower_inbox`, and an unread notice still blocks `tower_complete`. Only after
-that commit and the Tower state-lock release does the settling runner make one best-effort wake
-for an actual terminal `completed` or `failed` outcome; `cancelled`, `unknown`, crash/reload
-reconciliation, duplicate or late settlement, teardown, notice-store failure and a disposed
-runtime never wake. The wake resolves the captured `agentId` through the installed Host's
-optional `ctx.get('agents')?.get(ownerId)` registry: a live idle owner receives `followup` (a new
-turn), any other live owner receives `inject` (next step of the current turn, no new turn), with
-the `tower-jobs` notice message shape and no broadcast, cold-session resume or root proxy. A wake
-throw is contained as a memory diagnostic and never fails the job; there is no retry or new
-config key. `notifiedAt` is only the attempt timestamp written by a short best-effort second
-transaction after `followup`/`inject` was invoked, not proof that a turn started or a model
-replied. Crash reconciliation runs at the first authorized, non-cancelled mutating tool call of a
-new process or HMR boot: untrusted `running` rows become `unknown` once with one durable notice
-each and no wake, while pure reads, denied calls and already-cancelled calls never reconcile.
+signal, visible to `tower_inbox`, and an unread notice still blocks `tower_complete`. Under the ADR 0025 contract, the terminal transaction also appends one `job.settled` automatic
+event. Only after that commit and the Tower state-lock release does the running instance make at
+most one best-effort wake attempt, for every actual terminal outcome: `completed`, `failed`,
+`cancelled` and the reconciled `unknown`. A duplicate or late settlement makes no new attempt; a
+disposed runtime, a teardown or an absent/cold owner makes none (notice-only, no marker). The
+wake resolves the captured `agentId` through the optional `ctx.get('agents')?.get(ownerId)`
+registry: a live idle owner receives `followup` (a new turn); any other live status is busy and
+receives `steer` (the notice enters its current turn, never a second concurrent turn). There is
+no `inject` path, broadcast, cold-session resume or root proxy. A throw reading status or invoking
+`followup`/`steer` is contained and recorded once as skipped `wake-threw`; it never fails the job
+or rolls back state, and there is no retry or new config key. `notifiedAt` is only the attempt
+timestamp written by a short best-effort second transaction after `followup`/`steer` was actually
+invoked (attempted, including a throw), not proof that a turn started or a model replied. Crash
+reconciliation runs at the first authorized, non-cancelled mutating tool call of a new process or
+HMR boot: untrusted `running` rows become `unknown` once with one durable event/notice each, then
+that live runtime makes the standard one best-effort attempt to the owner still present in the
+agents registry; absent/cold owners stay notice-only. Pure reads, denied calls and
+already-cancelled calls never reconcile.
 `tower_recover`'s lock-record self-repair actions also skip that pre-handler reconciliation so
 `clear-stale-lock` can observe and rename the dead lock itself rather than an implicit acquisition
 reclaiming it first. Durability is record-only: no job execution resumes after a crash, DSH quit, reload, closed
@@ -637,7 +827,8 @@ waits for the next turn. The recorded live go/no-go on the installed Desktop Hos
 observed an idle Tower root submit `tower_merge({missionId:"M299", async:true})`, receive accepted
 `job-1`, end its turn, and later auto-start a new turn carrying the `tower-jobs` notice after the
 job settled `completed`, merged M299 and recorded `notifiedAt`, with no human input. That proves
-only the observed idle-root completed-merge followup path; busy-owner `inject`, failed-job wake,
+only the observed idle-root completed-merge followup path; busy-owner `steer` (legacy `inject` in
+that 2.13 build), failed-job wake,
 live cancellation, live `unknown`/reconciliation, HMR/disposal and notice-only restart/cold paths
 were not exercised live and rest on fake-Host unit tests, real async-tool integration tests or
 reason-verified static coverage.
@@ -749,9 +940,7 @@ repeating a decision is idempotent and a conflicting later decision is refused n
 approval and decline enqueue one result message to the requester in the same transaction (#251). Direct
 tower `scope` edits accept the additive `{add, remove}` shape alongside the full array,
 `tower_inspect({view:"status"})` reports top-level `pendingWidenRequests:{count, oldestAgeMs}` and status
-detail carries the bounded `widenRequests` history, and `tower_inbox({minWaitMs})` waits bounded
-(0–60000 ms, default 0) without the state lock by read-only polling, returning `waitedMs`/`timedOut` and
-writing nothing on timeout (#251). State schema stays v5 with optional `widenRequests`/`widenRequestSeq`
+detail carries the bounded `widenRequests` history. ADR 0025 removed the bounded inbox wait (`minWaitMs`): reads are pure, explicit `ack:true` acknowledges the returned page, and the widen outcome is durable inbox mail. State schema stays v5 with optional `widenRequests`/`widenRequestSeq`
 on build and artifact missions; there are no new tools, config keys, error codes or blocker codes.
 Doctor's `worktree-links` check now verifies a recorded `node_modules` link's canonical target against its
 record — `retargeted` names the mission, path, recorded target and actual target, while `unverifiable`
@@ -869,11 +1058,7 @@ source, while legacy source-less receipts and `tower_test` receipts stay admissi
 Electron host the verifier runs the Node-based checks on a real plain Node when one is installed and
 only falls back to `process.execPath` with `ELECTRON_RUN_AS_NODE=1` otherwise; receipts carry parsed
 per-test points and a bounded failing-test summary instead of trailing assertion punctuation (#325).
-`tower_wait({until:"verdict"})` is mission-only and returns `reached` only for the watched newest
-reviewer activation's own round (same reviewer name, at or after activation, not a tower break-glass
-round, and matching the row's recorded `reviewCommit` when it has one — legacy rows without one fall
-back to identity plus activation time), `died` when that reviewer ends without its own verdict, or
-`timeout` with the reviewer (and attempt) evidence while it is still live (#300). Preflight scopes
+ADR 0025 removed the former verdict wait: a recorded round is delivered as one automatic `review.verdict` event and durable notice to the tower (with the reviewer/commit/round facts in that event). Preflight scopes
 activity to the mission's live roster parents and, when observation times out or is incomplete, still
 returns `status:"partial"` with the real deterministic gate verdict, ordered plan and checks,
 `liveness:"unproven"` and the `liveness-unproven` warning inside a bounded grace (#339).
@@ -903,8 +1088,8 @@ mission-scoped observation; `tests/surface.test.mjs`, `tests/docs-truth.test.mjs
 the stored surface source, derived prose, transient cleanup retries and the seeded `ENOTEMPTY`
 cases; `tests/authorization.test.mjs`, `tests/presets.test.mjs`, `tests/preset-allow-rc2.test.mjs`,
 `tests/tool-masks-preset.test.mjs`, `tests/evidence.test.mjs` and `tests/tool-schemas.test.mjs` for
-the worker `tower_verify` grant, receipt admissibility and tool schemas; `tests/wait.test.mjs` for
-verdict attribution, death and timeout; and `tests/status.test.mjs` for the bounded review
+the worker `tower_verify` grant, receipt admissibility and tool schemas; `tests/automatic-events.test.mjs` for
+verdict attribution, death and timeout notices through the automatic event catalog; and `tests/status.test.mjs` for the bounded review
 projection, `detailFields` and the single-mission archive envelope. The known skip is still the
 POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. As before, measured totals for this release
 are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
@@ -915,7 +1100,7 @@ Integration defects found when the wave branches met were fixed before release. 
 
 2.11.2 is the release that moves the supported host pin to DSH `0.3.0-rc.2` (#329, ADR 0016 Q5) and ships the fixes verified on that build. The `tower_review` card renders structured findings one row per finding with localized severity/status labels while the legacy prose branch is unchanged (#326, F183). The preset mask keeps the host's own native tools visible on `0.3.0-rc.2`, forms the offered-and-known union from the `getAll()` views, `names().known` and `names().restrictable`, computes `deny` as that union minus the preset's own declared names and `run_code`, and follows late `tools/change` registrations with an additive `restrict({ deny })` that is accounted for and rolled back on throw (#336, F189). An ordinary `report` ending on a healthy terminal row records the attempt and turn without posting an `agent-died` inbox message, while abnormal endings and structured attempt notifications stay pending until acknowledged; only legacy text-only report notices settle from the roster (#333). `upgrade:profile` edits a folded `minimumReleaseAgeExclude` entry as a whole, refuses shapes it cannot edit exactly before writing, rolls the profile back on failure, and bounds its post-install version verification (#335, #328). The tag-push Release check authenticates `gh` with a read-only workflow token and validates the tag run (#323), and the zero-row inactive wait cases assert observable poll counts instead of wall clock (#324). The EN and ZH migration notes state the patch release, the supported host floor and the behaviour changes; the pins agree across `scripts/support.json`, the mount host pin, the live CI matrix and the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
 
-The checks this block records are the ones the tree can prove, named by pattern rather than by the run's own figures: every `tests/*.test.mjs` file for the offline suite (through `scripts/test-shards.mjs`; the newest COMPATIBILITY row records its batches, outcome and anything re-run by file) and every `tests/property/*.prop.mjs` file for the property tier, plus `npm run release:prepublish` (which includes `scripts/check-docs.mjs` and `npm run docs:check`), the generated-reference checks, `npm run support:check`, `npm run surface:check`, `npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`, `npm run docs:check:philosophy`, `npm run types:coverage`, `tsc --noEmit` and the real mount smoke on `@deepseek-ai/dsh@0.3.0-rc.2`. The feature-specific files include `tests/ui-bundle.test.mjs` for the review-card structured findings and localized labels, `tests/preset-allow-rc2.test.mjs`, `tests/tool-masks-preset.test.mjs`, `tests/tool-masks.test.mjs` and `tests/exposure.test.mjs` for the preset-mask and preset-allow behaviour, `tests/death-record.test.mjs`, `tests/inbox.test.mjs`, `tests/roster-watchdog.test.mjs` and `tests/spawn-outcome.test.mjs` for the ordinary-ending wording and settlement rules, `tests/upgrade-profile.test.mjs` for the folded-exclude edit, rollback, manual policy advice and bounded verify, `tests/release-gate.test.mjs` and `tests/workflow-contract.test.mjs` for the release-gate and tag-push workflow contract, `tests/wait.test.mjs` for the zero-row count-based cases, and `tests/support-manifest.test.mjs`, `tests/docs-truth.test.mjs` and `tests/workflow-contract.test.mjs` for the host pin, documentation truth and workflow contract. The known skip is still the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. As before, measured totals for this release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
+The checks this block records are the ones the tree can prove, named by pattern rather than by the run's own figures: every `tests/*.test.mjs` file for the offline suite (through `scripts/test-shards.mjs`; the newest COMPATIBILITY row records its batches, outcome and anything re-run by file) and every `tests/property/*.prop.mjs` file for the property tier, plus `npm run release:prepublish` (which includes `scripts/check-docs.mjs` and `npm run docs:check`), the generated-reference checks, `npm run support:check`, `npm run surface:check`, `npm run architecture:check`, `npm run deny:check`, `npm run workflow:check`, `npm run docs:check:philosophy`, `npm run types:coverage`, `tsc --noEmit` and the real mount smoke on `@deepseek-ai/dsh@0.3.0-rc.2`. The feature-specific files include `tests/ui-bundle.test.mjs` for the review-card structured findings and localized labels, `tests/preset-allow-rc2.test.mjs`, `tests/tool-masks-preset.test.mjs`, `tests/tool-masks.test.mjs` and `tests/exposure.test.mjs` for the preset-mask and preset-allow behaviour, `tests/death-record.test.mjs`, `tests/inbox.test.mjs`, `tests/roster-watchdog.test.mjs` and `tests/spawn-outcome.test.mjs` for the ordinary-ending wording and settlement rules, `tests/upgrade-profile.test.mjs` for the folded-exclude edit, rollback, manual policy advice and bounded verify, `tests/release-gate.test.mjs` and `tests/workflow-contract.test.mjs` for the release-gate and tag-push workflow contract, `tests/automatic-events.test.mjs` for the replacement automatic-event and zero-row no-wait cases, and `tests/support-manifest.test.mjs`, `tests/docs-truth.test.mjs` and `tests/workflow-contract.test.mjs` for the host pin, documentation truth and workflow contract. The known skip is still the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. As before, measured totals for this release are in the newest row of [COMPATIBILITY.md](../COMPATIBILITY.md).
 
 ### 2.11.1 release evidence (2026-12-14)
 
@@ -1013,9 +1198,7 @@ from one that only fails under load. `tower_interrupt` shares one absolute deadl
 budget minus a lock cushion — across the roster read, the catalog read, the delivered stop and the state
 write; a stop it cannot settle answers `pending:true` with a receipt whose `requested` says whether
 the stop was delivered, and a catalog-gone row is retired as `retired:true` instead of being left `active` (#319).
-`tower_wait` retries a failed `state.json` read with a bounded backoff inside its own deadline, so an
-expired deadline answers `unknown` (a first read that reports `not-initialized` or `ENOENT` is
-terminal at once with `attempts:1`), and that answer names the attempts and the last reason (#315). A
+The former blocking wait and its retrying read loop were removed by ADR 0025 (#315's historical behavior is covered by removal tests asserting no wait surface exists). A
 spawn cancelled while it waits for the queue stops at its next liveness gate before writing, and a
 cancel that lands after a lock is acquired releases the lock without running the critical section
 (#305). The release lane gains `npm run test:shards -- --isolate`, which re-runs a failed batch's files
@@ -1039,7 +1222,7 @@ re-run by file) and every `tests/property/*.prop.mjs` file for the property tier
 release:prepublish` (which includes `scripts/check-docs.mjs` and `npm run docs:check`), the
 generated-reference checks, `npm run support:check`, `npm run surface:check`, `npm run
 architecture:check`, the type checks and the real mount smoke. The feature-specific files are
-`tests/interrupt.test.mjs`, `tests/wait.test.mjs`, `tests/spawn-timeout.test.mjs`,
+`tests/interrupt.test.mjs`, `tests/automatic-events.test.mjs`, `tests/spawn-timeout.test.mjs`,
 `tests/cancellation.test.mjs`, `tests/test-shards.test.mjs`, `tests/upgrade-profile.test.mjs`,
 `tests/release-gate.test.mjs`, `tests/roster-watchdog.test.mjs` and `tests/protocol.e2e.test.mjs`. The
 known skip is still the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs`. The focused files,
@@ -1256,9 +1439,11 @@ run's own record and live in the CI job log.
 
 The single skip is still the POSIX-only `TMPDIR` guard in
 [`tests/live-harness.test.mjs`](live-harness.test.mjs). The 2.9.8 cases run inside the
-batches: the three wait states and their boundaries, including an unreadable activity catalog
-never claiming a wake and a mission reaching `inactive` only after its live row settles, in
-[`wait.test.mjs`](wait.test.mjs); the closed `tower_verify` whitelist (path rule, closed kind
+batches: the automatic-event contract (closed catalog, relationship routing, one durable notice,
+one best-effort idle/busy/absent/cold wake attempt, pure inbox reads and explicit acknowledgement),
+including an unreadable activity catalog never claiming a wake and a mission reaching `inactive`
+only after its live row settles, in [`automatic-events.test.mjs`](automatic-events.test.mjs) and
+[`automatic-events-apply.test.mjs`](automatic-events-apply.test.mjs); the closed `tower_verify` whitelist (path rule, closed kind
 union, argument arrays only, one `shards` batch), the reviewer-only enforcement, and the
 mission binding that refuses a reviewer assigned to another mission before touching its
 worktree, in [`verify.test.mjs`](verify.test.mjs); the real-OS proof that a timed-out run's
@@ -1595,12 +1780,12 @@ node tests/live/run.cjs --script model
 
 `model.cjs` asks the model to: `tower_mode` with `active: true` and a reason → read `tower_mode` → call `create_goal` (must be denied by the guard) → `tower_mode` with `active: false` and a reason.
 
-### Hot reload and UI bundle (dev runtime)
+### Hot reload and the root Tower UI (dev runtime)
 
 `npm run dev:hmr` enables the DSH HMR service for this repository in the selected profile (idempotent; supports `--dry-run` and `--remove`; needs one restart). See `docs/guide/hot-reload.md` for the profile patch details.
 
 - `node tests/live/run.cjs --script hmr` — opt-in live acceptance for `/tower reload` and the `tower_reload` tool. It drives only `DSH_TEST_URL`; a missing `DSH_TEST_URL` prints SKIP and exits 0, and a missing Playwright install prints the two setup commands and exits 2. Set `DSH_TEST_HMR_ROOT` to a scratch copy under `%TEMP%` when you want the script to touch a watched file.
-- `node tests/live/run.cjs --script ui-slots` — read-only check for the optional `ui-bundle/`: it binds a session with a bare `/tower`, then verifies the state-aware dock chip, tool cards and `window.__TOWER_UI_DIAG__` registrations. `DSH_TEST_EXPECT_HINT=1` makes a missing dock entry a failure; `DSH_TEST_EXPECT_MODE=1` also requires the `Tower · on` chip.
+- `node tests/live/run.cjs --script ui-slots` — read-only check for the root `dsh-tower` Client entry and internal UI chunks (no separate UI package since 3.0.0 #276): it binds a session with a bare `/tower`, then verifies the state-aware dock chip, tool cards and `window.__TOWER_UI_DIAG__` registrations. `DSH_TEST_EXPECT_HINT=1` makes a missing dock entry a failure; `DSH_TEST_EXPECT_MODE=1` also requires the `Tower · on` chip. A legacy profile still listing `dsh-tower-ui` gets doctor's `legacy-ui-bundle` warning; remove it with `pnpm remove dsh-tower-ui` or the DSH plugin CLI instead.
 
 Neither live script touches the desktop profile or the live `$DSH_HOME` session state.
 

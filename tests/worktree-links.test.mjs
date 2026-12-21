@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Verification for #284: recorded worktree dependency links (#218/F100).
 //
 // The shipped design is opt-in: spawn.nodeModules defaults to "none" and
@@ -7,6 +8,7 @@
 // real teardown/doctor), plus the retry path that reuses a recorded link.
 //
 // Run with: node --test tests/worktree-links.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -15,7 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
 import { worktreeLinkIssue, worktreeLinksCheck } from '../host/doctor-links.js'
@@ -100,6 +102,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, activations, failNextActivation: () => { failNextActivation = true } }
 }
 
@@ -141,6 +144,18 @@ function unlinkJunction(linkPath) {
   fs.unlinkSync(linkPath)
 }
 
+/** ADR 0025: spawn returns before the detached activation outcome settles; poll until the fake child's roster row is terminal. */
+async function settleSpawnOutcome(repo) {
+  const deadline = Date.now() + 10000
+  for (;;) {
+    const tower = await Tower.open(repo)
+    const rows = (await tower.load()).roster ?? []
+    if (rows.length === 0 || rows.every((row) => row.state !== 'active' && row.state !== 'reserved')) return
+    if (Date.now() > deadline) throw new Error('spawn background outcome never settled')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
 function editState(tower, mutate) {
   const state = JSON.parse(fs.readFileSync(tower.paths.state, 'utf8'))
   mutate(state)
@@ -178,7 +193,8 @@ test('#284 AC1/AC3: an opted-in spawn link resolves dependencies, and one teardo
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Linked worktree', scope: ['README.md'] }] })
-    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot })
+    await settleSpawnOutcome(repo)
 
     assert.equal(activations.length, 1, 'the linked worktree is handed to the worker')
     linkPath = path.join(report.worktree.path, 'node_modules')
@@ -234,7 +250,7 @@ test('#284 AC2: a hand-made node_modules junction is refused by an opted-in spaw
     makeJunction(foreign, linkPath)
 
     await assert.rejects(
-      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true }),
+      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot }),
       (error) => {
         assert.equal(error.code, 'invalid-argument')
         assert.match(error.message, /already exists and is not the link this repository recorded/)
@@ -293,7 +309,7 @@ test('#284 AC2: a dangling hand-made junction is refused as an occupied path, no
     assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'lstat still sees the dangling junction')
 
     await assert.rejects(
-      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true }),
+      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot }),
       (error) => {
         assert.equal(error.code, 'invalid-argument')
         assert.match(error.message, /already exists and is not the link this repository recorded/)
@@ -321,7 +337,8 @@ test('#284 AC4: doctor warns naming the mission and stale path when a recorded l
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Dangling recorded link', scope: ['README.md'] }] })
-    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot })
+    await settleSpawnOutcome(repo)
     linkPath = path.join(report.worktree.path, 'node_modules')
 
     const healthy = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
@@ -372,7 +389,8 @@ test('#284 retry: a recorded link that vanished is recreated instead of reported
     unlinkJunction(linkPath)
     assert.equal(fs.existsSync(linkPath), false, 'the recorded link was removed outside Tower')
 
-    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot })
+    await settleSpawnOutcome(repo)
     assert.equal(report.nodeModulesLink.target, target)
     assert.equal(report.nodeModulesLink.path, linkPath)
     assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, 'the retry recreates the vanished link')
@@ -412,7 +430,7 @@ test('#284 retry: a recorded path now holding a hand-made link to another target
     makeJunction(foreign, linkPath)
 
     await assert.rejects(
-      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true }),
+      () => call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot }),
       (error) => {
         assert.equal(error.code, 'invalid-argument')
         assert.match(error.message, /already exists and is not the link this repository recorded/)
@@ -444,7 +462,8 @@ test('#345: a recorded link retargeted to a hand-made junction warns in doctor a
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Retargeted recorded link', scope: ['README.md'] }] })
-    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot })
+    await settleSpawnOutcome(repo)
     linkPath = path.join(report.worktree.path, 'node_modules')
     const tower = await Tower.open(repo)
     const recorded = (await tower.load()).missions.find((entry) => entry.id === 'M1').worktree.nodeModulesLink
@@ -500,7 +519,8 @@ test('#345: a dangling recorded link is kept by teardown because its identity ca
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Dangling recorded link teardown', scope: ['README.md'] }] })
-    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot })
+    await settleSpawnOutcome(repo)
     linkPath = path.join(report.worktree.path, 'node_modules')
     const tower = await Tower.open(repo)
     fs.rmSync(target, { recursive: true, force: true })
@@ -531,7 +551,8 @@ test('#345: a recorded link path replaced by a real directory still reports repl
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Replaced recorded link', scope: ['README.md'] }] })
-    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot })
+    await settleSpawnOutcome(repo)
     linkPath = path.join(report.worktree.path, 'node_modules')
     const tower = await Tower.open(repo)
     unlinkJunction(linkPath)
@@ -697,7 +718,8 @@ test('#345/F287-1: real teardown starts no git worktree removal when top-level i
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'Uninspectable recorded link', scope: ['README.md'] }] })
-    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot, wait: true })
+    const report = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: 'M1', role: 'worker', worktreeRoot })
+    await settleSpawnOutcome(repo)
     linkPath = path.join(report.worktree.path, 'node_modules')
     const tower = await Tower.open(repo)
     markMerged(tower, 'M1')

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // State schema and semantic validation (#56 P4).
 //
 // The declarative schema in domain/state/schema.js must accept every shape the

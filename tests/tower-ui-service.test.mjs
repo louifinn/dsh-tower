@@ -1,9 +1,11 @@
+import './helpers/ptc-stub.mjs'
 // #269 / ADR 0022: Host `towerUi` read-only service, Gateway SRC contract and
 // lifecycle. Uses a real temporary git repository and the real Tower state
 // loader for the read-only invariants, plus a Cordis-like fake ctx and a fake
 // Gateway that mirrors the installed 0.3.0-rc.4 SRC discovery/invocation rules
 // (the live Gateway is not loaded here). Run with:
 //   node --test tests/tower-ui-service.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -32,7 +34,7 @@ import {
   installTowerUiService,
 } from '../host/tower-ui-service.js'
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -1272,6 +1274,7 @@ test('Host apply installs towerUi inside its effect, keeps tools intact and degr
 
   const normal = makeApplyCtx(true)
   apply(normal.ctx, {})
+  withRepoRootCwd(normal.tools)
   const service = normal.provided.get('towerUi')
   assert.ok(service instanceof TowerUiService)
   assert.equal(service.typertRemote.namespace, 'towerUi')

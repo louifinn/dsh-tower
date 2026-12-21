@@ -15,13 +15,9 @@ export const COMPONENT_SCOPES = ['visible', 'internal']
 export const COMPONENT_KINDS = ['group', 'row']
 export const LOCALE_FILES = ['locale/en.json', 'locale/zh.json']
 export const LOCALE_FIELDS = ['title', 'summary', 'disables']
-// #134: every shipped Cordis patch has component rows, not only the root one.
-// `ui-bundle/cordis.patch.yml` ships the `tower-ui` row. Labels for its rows live
-// in that package's own locale files (a DSH row renders `meta.title` /
-// `meta.description`, not the root `components` block).
-export const COMPONENT_PATCH_FILES = ['cordis.patch.yml', 'ui-bundle/cordis.patch.yml']
-export const META_LABEL_PATCHES = ['ui-bundle/cordis.patch.yml']
-export const META_LOCALE_FILES = ['ui-bundle/locale/en.json', 'ui-bundle/locale/zh.json']
+// #276 (3.0.0): the separate `ui-bundle/cordis.patch.yml` tower-ui row and its
+// package meta labels were removed; the one shipped patch is the root bundle.
+export const COMPONENT_PATCH_FILES = ['cordis.patch.yml']
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -393,8 +389,7 @@ ${forbiddenRows}
 The allowlist of boolean routes in \`host/tool-registry.js\`. Every shipped
 \`tools.expose*\` route must match this table. A route to a tool that is not listed
 here is refused, so no boolean key can quietly remove a review, merge or host
-tool. Since #122 the shipped table is empty: \`tower_inspect\` (including its
-\`doctor\` view) and \`tower_recover\` are registered for every configuration and
+tool. Since #122 the shipped table is empty: the read-only \`tower.repo.doctor\` method and recovery \`tower.lock.*\` methods remain available through the always-registered \`tower_script\` for every configuration and
 no other capability may become a boolean switch.
 
 | Tool | Switch key |

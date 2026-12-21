@@ -4,17 +4,20 @@ import { TowerToolError } from '../domain/errors.js'
 import { INIT_OP, isTowerRole, isUnknownRole } from '../domain/vocabulary.js'
 import { InitInput } from '../domain/contracts/tool-inputs/index.js'
 import { runAdoptView } from './views/adopt.js'
+import { agentCwd, clearIdentityNoticeAfterInit } from '../host/mode-state.js'
+import { finalizeInitAuthorization, prepareAuthorizedInit } from '../host/git-init-authorization.js'
+import { flushPendingAutomaticWakes } from '../host/auto-event-wake.js'
 
 /**
  * @param {any} ctx
  * @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, requireTowerActor: any, workspaceHook: any, ensureRepository: any, resolveRepo: any, runtimeConfig: any }} deps
  */
 export function registerInitTool(ctx, deps) {
-  const { define, actorFor, requireTowerActor, workspaceHook, ensureRepository, resolveRepo, runtimeConfig } = deps
+  const { define, actorFor, requireTowerActor, workspaceHook, runtimeConfig } = deps
   define(ctx, {
     name: 'tower_init',
     description:
-      'Initialize Tower state under <git-common-dir>/dsh-tower for the repository at absolute repoRoot (op: init, default), or reconcile the roster with the durable subagent catalog after a restart (op: adopt). Only the tower may init or adopt. Details: docs/reference/tools.md.',
+      'Initialize Tower state under <git-common-dir>/dsh-tower for the session cwd (op: init, default), or reconcile the roster with the durable subagent catalog (op: adopt). Tower-only; initializes only the session cwd; git init needs human approval. Details: docs/reference/tools.md.',
     parameters: InitInput,
     aliases: {
       auto_git_init: ['autoGitInit'],
@@ -32,15 +35,13 @@ export function registerInitTool(ctx, deps) {
         return runAdoptView(ctx, args, exec, { openTower: deps.openTower, actorFor, requireTowerActor })
       }
       const profileInit = runtimeConfig().init ?? {}
-      let repo = null
-      try {
-        repo = await resolveRepo(args.repoRoot)
-      } catch (error) {
-        const autoGitInit =
-          args.auto_git_init === true || (args.auto_git_init === undefined && profileInit.autoGitInit === true)
-        repo = await ensureRepository(args.repoRoot, autoGitInit)
-      }
-      const tower = await deps.openTower(repo.root)
+      // #274/#275/#277: tower_init has no repository selector. It initializes
+      // only the session cwd: the authorization helper canonicalizes that cwd,
+      // refuses a broken .git, unborn HEAD, subdirectory, linked worktree or
+      // foreign state first, then asks the human through userQuestions before
+      // any lock or state write.
+      const prepared = await prepareAuthorizedInit(ctx, exec, { args, profileInit, cwd: agentCwd(exec?.agent) })
+      const tower = await deps.openTower(prepared.repoRoot)
       const initConfig = tower.config.init ?? {}
       const snapshotDirty =
         args.snapshot_dirty === true || (args.snapshot_dirty === undefined && initConfig.snapshotDirty === true)
@@ -66,7 +67,30 @@ export function registerInitTool(ctx, deps) {
         }
       }
       const base = args.base ?? workspaceHook?.basePreference?.(exec) ?? undefined
-      return tower.init({ base, snapshotDirty, reanchor: args.reanchor, towerAgentId: agentId })
+      const result = await tower.init({
+        base,
+        snapshotDirty,
+        reanchor: args.reanchor,
+        towerAgentId: agentId,
+        ...(prepared.authorization ? { authorization: prepared.authorization } : {}),
+        ...(prepared.humanAnswer ? { humanAnswer: prepared.humanAnswer } : {}),
+      })
+      // Only a successful tower_init folds the pending marker into state and
+      // removes it; a failure keeps the repository and marker for the retry.
+      await finalizeInitAuthorization(prepared)
+      await clearIdentityNoticeAfterInit(exec.agent, prepared.repoRoot)
+      // ADR 0025: the bootstrap commit queued its human.answer event while this
+      // direct Host entry holds no define() wrapper. Drain the one best-effort
+      // wake now that the lock is released; absent/cold agents stays notice-only.
+      if (prepared.humanAnswer) {
+        await flushPendingAutomaticWakes(ctx, tower)
+        // The marker write is a second short transaction when a live owner was
+        // actually woken; report the state revision after that attempt.
+        if (result && typeof result === 'object' && typeof result.revision === 'number') {
+          result.revision = (await tower.load()).revision
+        }
+      }
+      return result
     },
   })
 }

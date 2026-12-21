@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Unit tests for the pure /tasks panel projection (#160): sorting, silence
 // labels, the "(no tool yet)" fallback, hidden terminal states, the row cap,
 // and the shared staleness rule itself.

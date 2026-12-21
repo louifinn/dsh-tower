@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Type-surface integrity (#115).
 //
 // The checked program is derived from the shipped program:
@@ -126,9 +127,23 @@ test('types coverage: every root entry point and host module is in the shipped r
   // host/tower-ui-service.js (the read-only towerUi projection service and its
   // Gateway SRC binding). #360 added host/dsh-go-native.js (the optional
   // read-only dshGo bridge registration and bounded feeds). #365 added host/
-  // model-health.js (the bounded inference-health probe). The live host/
-  // directory carries 56 modules at this base.
-  assert.equal(hostModules.length, 56)
+  // model-health.js (the bounded inference-health probe). #274 added
+  // host/doctor-identity.js, host/mode-identity.js, host/repo-init.js and
+  // host/repo-expectations.js (cwd-only workspace identity helpers). #275 added
+  // host/git-init-authorization.js (the Host userQuestions approval dialog,
+  // same-turn fail-fast memory and pending-marker adoption for autoGitInit).
+  // ADR 0025 (#357) added host/auto-event-wake.js (the automatic-event wake
+  // handoff and bounded flush). R414 added host/human-answer-events.js (stable
+  // human-answer identities and the real question-path event drain), so the
+  // live host/ directory carries 63 modules. M323 adds host/ptc-floor.js,
+  // host/facade-runtime.js and host/facade-rule.js, so the 3.0.0 directory
+  // carried 66. M324 adds host/model-routing.js (Host model-selection/catalog
+  // adapters and live tower_script runtime context) and
+  // host/doctor-model-routing.js (read-only pool/routes/legacy-key doctor row),
+  // so the directory carries 68. M326 adds host/scheduler-runtime.js,
+  // host/plan-review-human.js and host/doctor-plan-review.js, so the directory
+  // carries 71.
+  assert.equal(hostModules.length, 71)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 
@@ -333,7 +348,7 @@ test('strict ratchet: both configs typecheck and the real gate passes', () => {
   assert.equal(strict.status, 0, strict.stdout || strict.stderr)
   const result = runStrict([])
   assert.equal(result.status, 0, result.stderr || result.stdout)
-  assert.match(result.stdout, /13 files pinned, noImplicitAny over domain\/contracts\/\*\*/)
+  assert.match(result.stdout, /12 files pinned, noImplicitAny over domain\/contracts\/\*\*/)
 })
 
 test('strict ratchet: the pinned list matches the explicit include list', () => {

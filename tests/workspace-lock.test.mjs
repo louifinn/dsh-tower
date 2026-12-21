@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Workspace lock: the unit-level advisory lock (acquire/touch/release/stale/
 // corrupt) and the mode-level integration where only one Tower session may own
 // a repository while mode.workspaceLock is on.
@@ -28,7 +29,7 @@ import {
 // isolate it before the dynamic import so a test never writes the real store.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-lock-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const DEAD_PID = 999999
 
 function git(cwd, args) {
@@ -404,19 +405,19 @@ test('mode.workspaceLock: a torn record is visible and recoverable through tower
   const harness = makeModeCtx()
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
-    const agentA = { id: 'session-A' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     const runCommand = (rawInput) => command.handler({ agent: agentA, rawInput, attachments: [] })
     const call = (name, args) => harness.tools.get(name).execute(args, { agent: agentA, signal: undefined })
     const commonDir = path.join(repo, '.git')
-    await call('tower_init', { repoRoot: repo })
+    await call('tower_init', {})
     assert.match((await runCommand('')).text, /Tower mode ON/)
 
     const lockFile = tornLock(commonDir)
     const tornMtime = new Date(fs.statSync(lockFile).mtimeMs).toISOString()
 
     // F87: the documented recovery tool must run while the gate is closed.
-    const status = await call('tower_recover', { action: 'status', repoRoot: repo })
+    const status = await call('tower_recover', { action: 'status' })
     assert.equal(status.workspaceLock.path, lockFile)
     assert.equal(status.workspaceLock.bytes, 217)
     assert.equal(status.workspaceLock.mtime, tornMtime)
@@ -426,7 +427,7 @@ test('mode.workspaceLock: a torn record is visible and recoverable through tower
 
     // Every other tool still refuses, and the refusal names the file facts.
     await assert.rejects(
-      () => call('tower_inspect', { view: 'status', repoRoot: repo }),
+      () => call('tower_inspect', { view: 'status' }),
       (error) => {
         assert.equal(error.code, 'workspace-busy')
         assert.ok(error.message.includes(lockFile), error.message)
@@ -438,11 +439,11 @@ test('mode.workspaceLock: a torn record is visible and recoverable through tower
 
     // The workspace action needs its own confirmation string.
     await assert.rejects(
-      () => call('tower_recover', { action: 'clear-workspace-lock', repoRoot: repo, confirm: 'CLEAR_STALE_LOCK' }),
+      () => call('tower_recover', { action: 'clear-workspace-lock', confirm: 'CLEAR_STALE_LOCK' }),
       /confirm:"CLEAR_WORKSPACE_LOCK"/,
     )
     await assert.rejects(
-      () => call('tower_recover', { action: 'clear-workspace-lock', repoRoot: repo, confirm: 'CLEAR_WORKSPACE_LOCK' }),
+      () => call('tower_recover', { action: 'clear-workspace-lock', confirm: 'CLEAR_WORKSPACE_LOCK' }),
       (error) => {
         assert.equal(error.code, 'workspace-busy')
         assert.equal(error.details.reason, 'torn-fresh')
@@ -452,7 +453,6 @@ test('mode.workspaceLock: a torn record is visible and recoverable through tower
 
     const cleared = await call('tower_recover', {
       action: 'clear-workspace-lock',
-      repoRoot: repo,
       confirm: 'CLEAR_WORKSPACE_LOCK',
       force: true,
     })
@@ -463,7 +463,7 @@ test('mode.workspaceLock: a torn record is visible and recoverable through tower
     assert.equal(fs.readFileSync(cleared.backup, 'utf8'), ' '.repeat(217))
 
     // The gate is open again: the next tool call acquires a valid record.
-    await call('tower_inspect', { view: 'status', repoRoot: repo })
+    await call('tower_inspect', { view: 'status' })
     assert.equal(readLock(commonDir).sessionId, 'session-A')
     await runCommand('off')
   } finally {
@@ -479,12 +479,12 @@ test('mode.workspaceLock: an unreadable record closes the gate and only a forced
   const harness = makeModeCtx()
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
-    const agentA = { id: 'session-A' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     const runCommand = (rawInput) => command.handler({ agent: agentA, rawInput, attachments: [] })
     const call = (name, args) => harness.tools.get(name).execute(args, { agent: agentA, signal: undefined })
     const commonDir = path.join(repo, '.git')
-    await call('tower_init', { repoRoot: repo })
+    await call('tower_init', {})
     assert.match((await runCommand('')).text, /Tower mode ON/)
 
     // A directory at the lock path cannot be read as a record: the same
@@ -498,7 +498,7 @@ test('mode.workspaceLock: an unreadable record closes the gate and only a forced
 
     // Every ordinary tool still refuses, and the refusal names the file facts.
     await assert.rejects(
-      () => call('tower_inspect', { view: 'status', repoRoot: repo }),
+      () => call('tower_inspect', { view: 'status' }),
       (error) => {
         assert.equal(error.code, 'workspace-busy')
         assert.ok(error.message.includes(lockFile), error.message)
@@ -512,7 +512,7 @@ test('mode.workspaceLock: an unreadable record closes the gate and only a forced
 
     // F87: the documented recovery tool runs while the gate is closed and the
     // unreadable record is reported, not hidden.
-    const status = await call('tower_recover', { action: 'status', repoRoot: repo })
+    const status = await call('tower_recover', { action: 'status' })
     assert.equal(status.workspaceLock.path, lockFile)
     assert.equal(status.workspaceLock.unreadable, true)
     assert.equal(status.workspaceLock.held, true)
@@ -521,7 +521,7 @@ test('mode.workspaceLock: an unreadable record closes the gate and only a forced
 
     // Without force the unreadable record is refused and nothing moves.
     await assert.rejects(
-      () => call('tower_recover', { action: 'clear-workspace-lock', repoRoot: repo, confirm: 'CLEAR_WORKSPACE_LOCK' }),
+      () => call('tower_recover', { action: 'clear-workspace-lock', confirm: 'CLEAR_WORKSPACE_LOCK' }),
       (error) => {
         assert.equal(error.code, 'workspace-busy')
         assert.equal(error.details.reason, 'unreadable')
@@ -532,7 +532,6 @@ test('mode.workspaceLock: an unreadable record closes the gate and only a forced
 
     const cleared = await call('tower_recover', {
       action: 'clear-workspace-lock',
-      repoRoot: repo,
       confirm: 'CLEAR_WORKSPACE_LOCK',
       force: true,
     })
@@ -545,7 +544,7 @@ test('mode.workspaceLock: an unreadable record closes the gate and only a forced
     assert.equal(fs.existsSync(lockFile), false)
 
     // The gate is open again: the next ordinary tool call acquires a valid record.
-    await call('tower_inspect', { view: 'status', repoRoot: repo })
+    await call('tower_inspect', { view: 'status' })
     assert.equal(readLock(commonDir).sessionId, 'session-A')
     await runCommand('off')
   } finally {
@@ -561,12 +560,12 @@ test('mode.workspaceLock: a live foreign record still closes the gate and only f
   const harness = makeModeCtx()
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
-    const agentA = { id: 'session-A' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     const runCommand = (rawInput) => command.handler({ agent: agentA, rawInput, attachments: [] })
     const call = (name, args) => harness.tools.get(name).execute(args, { agent: agentA, signal: undefined })
     const commonDir = path.join(repo, '.git')
-    await call('tower_init', { repoRoot: repo })
+    await call('tower_init', {})
     assert.match((await runCommand('')).text, /Tower mode ON/)
 
     const lockFile = workspaceLockPath(commonDir)
@@ -583,7 +582,7 @@ test('mode.workspaceLock: a live foreign record still closes the gate and only f
       }),
     )
     await assert.rejects(
-      () => call('tower_inspect', { view: 'status', repoRoot: repo }),
+      () => call('tower_inspect', { view: 'status' }),
       (error) => {
         assert.equal(error.code, 'workspace-busy')
         assert.match(error.message, /locked by session foreign-sess/)
@@ -592,12 +591,12 @@ test('mode.workspaceLock: a live foreign record still closes the gate and only f
         return true
       },
     )
-    const status = await call('tower_recover', { action: 'status', repoRoot: repo })
+    const status = await call('tower_recover', { action: 'status' })
     assert.equal(status.workspaceLock.self, false)
     assert.equal(status.workspaceLock.pid, process.pid)
     assert.equal(status.workspaceLock.sessionId, 'foreign-session')
     await assert.rejects(
-      () => call('tower_recover', { action: 'clear-workspace-lock', repoRoot: repo, confirm: 'CLEAR_WORKSPACE_LOCK' }),
+      () => call('tower_recover', { action: 'clear-workspace-lock', confirm: 'CLEAR_WORKSPACE_LOCK' }),
       (error) => {
         assert.equal(error.code, 'workspace-busy')
         assert.equal(error.details.reason, 'holder-alive')
@@ -606,13 +605,12 @@ test('mode.workspaceLock: a live foreign record still closes the gate and only f
     )
     const cleared = await call('tower_recover', {
       action: 'clear-workspace-lock',
-      repoRoot: repo,
       confirm: 'CLEAR_WORKSPACE_LOCK',
       force: true,
     })
     assert.equal(cleared.cleared, true)
     assert.match(fs.readFileSync(cleared.backup, 'utf8'), /foreign-session/)
-    await call('tower_inspect', { view: 'status', repoRoot: repo })
+    await call('tower_inspect', { view: 'status' })
     assert.equal(readLock(commonDir).sessionId, 'session-A')
     await runCommand('off')
   } finally {
@@ -628,17 +626,17 @@ test('mode.workspaceLock: an aged torn record is reclaimed without a recovery ca
   const harness = makeModeCtx()
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
-    const agentA = { id: 'session-A' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     const runCommand = (rawInput) => command.handler({ agent: agentA, rawInput, attachments: [] })
     const call = (name, args) => harness.tools.get(name).execute(args, { agent: agentA, signal: undefined })
     const commonDir = path.join(repo, '.git')
-    await call('tower_init', { repoRoot: repo })
+    await call('tower_init', {})
     assert.match((await runCommand('')).text, /Tower mode ON/)
 
     const lockFile = tornLock(commonDir)
     ageLockFile(commonDir, WORKSPACE_LOCK_TORN_GRACE_MS + 5000)
-    await call('tower_inspect', { view: 'status', repoRoot: repo })
+    await call('tower_inspect', { view: 'status' })
     assert.equal(readLock(commonDir).sessionId, 'session-A')
     const backups = fs.readdirSync(path.dirname(lockFile)).filter((name) => name.includes('.recovered-'))
     assert.equal(backups.length, 1)
@@ -658,8 +656,8 @@ test('mode.workspaceLock: the second Tower session is refused until the first le
   try {
     apply(harness.ctx, { mode: { workspaceLock: true, storePath } })
     assert.ok(harness.tools.has('tower_inspect'), 'the tool surface is registered')
-    const agentA = { id: 'session-A' }
-    const agentB = { id: 'session-B' }
+    const agentA = { id: 'session-A', session: { header: { cwd: repo } } }
+    const agentB = { id: 'session-B', session: { header: { cwd: repo } } }
     const command = harness.commands.get('tower')
     assert.ok(command, 'the /tower command is registered')
     const runCommand = (agent, rawInput) => command.handler({ agent, rawInput, attachments: [] })
@@ -669,11 +667,11 @@ test('mode.workspaceLock: the second Tower session is refused until the first le
 
     // A enters the mode; tower_init deliberately does not take the workspace lock.
     assert.match((await runCommand(agentA, '')).text, /Tower mode ON/)
-    await call('tower_init', { repoRoot: repo }, agentA)
+    await call('tower_init', {}, agentA)
     assert.equal(fs.existsSync(lockFile), false, 'tower_init must not acquire the workspace lock')
 
     // The first repository-scoped tool call lazily acquires it.
-    const statusA = await call('tower_inspect', { view: 'status', repoRoot: repo }, agentA)
+    const statusA = await call('tower_inspect', { view: 'status' }, agentA)
     assert.equal(statusA.revision, 0)
     assert.ok(fs.existsSync(lockFile), 'tower_status must acquire the lazy workspace lock')
     const lockA = JSON.parse(fs.readFileSync(lockFile, 'utf8'))
@@ -688,7 +686,7 @@ test('mode.workspaceLock: the second Tower session is refused until the first le
     assert.equal(modeB.workspaceLock.enabled, true)
     assert.equal(modeB.workspaceLock.held, false)
     await assert.rejects(
-      () => call('tower_inspect', { view: 'status', repoRoot: repo }, agentB),
+      () => call('tower_inspect', { view: 'status' }, agentB),
       (error) => {
         assert.equal(error.code, 'workspace-busy', error.message)
         assert.match(error.message, /locked by session session-A/)
@@ -699,7 +697,7 @@ test('mode.workspaceLock: the second Tower session is refused until the first le
     // A leaves the mode, which releases the lock; B can now take it.
     assert.match((await runCommand(agentA, 'off')).text, /Tower mode OFF/)
     assert.equal(fs.existsSync(lockFile), false, '/tower off must release the workspace lock')
-    await call('tower_inspect', { view: 'status', repoRoot: repo }, agentB)
+    await call('tower_inspect', { view: 'status' }, agentB)
     const lockB = JSON.parse(fs.readFileSync(lockFile, 'utf8'))
     assert.equal(lockB.sessionId, 'session-B')
     assert.notEqual(lockB.token, lockA.token, 'the new owner gets a fresh token')

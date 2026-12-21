@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #253: the inbox acknowledges, counts, and names dead letters.
 //
 // An acknowledgement is durable state (`ackAt` per reader), written under the
@@ -8,8 +9,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { inbox } from '../app/messages.js'
-import { inboxView } from '../domain/collab/messages.js'
+import { inbox, ackInbox } from '../app/messages.js'
+import { inboxView, ackInboxMessages } from '../domain/collab/messages.js'
 import { SCHEMA_VERSION } from '../domain/mission.js'
 
 /** A stored message row with the fields the inbox reads. */
@@ -75,7 +76,7 @@ function stored(tower, id) {
   return tower.state.messages.find((entry) => entry.id === id)
 }
 
-test('#253: one read acknowledges the whole page in one lock and one write', async () => {
+test('ADR 0025/#253: reading is pure; explicit ack settles the whole unread page in one lock and one write', async () => {
   const tower = makeTower([
     message('msg-1', { from: 'worker-m1' }),
     message('msg-2', { from: 'worker-m2' }),
@@ -83,53 +84,69 @@ test('#253: one read acknowledges the whole page in one lock and one write', asy
     message('msg-4', { to: 'all', from: 'tower' }),
   ])
   const payload = await inbox(tower, { reader: 'tower' })
-
   assert.deepEqual(payload.messages.map((entry) => entry.id), ['msg-2', 'msg-1'])
-  assert.equal(tower.locks, 1, 'the whole returned set settles under one lock')
+  assert.equal(tower.locks, 0, 'a pure inbox read takes no state lock')
+  assert.equal(tower.writes, 0, 'a pure inbox read writes nothing')
+  assert.equal(tower.state.revision, 7, 'a pure read leaves the revision untouched')
+  assert.deepEqual(payload.messages.map((entry) => entry.ackAt), [null, null])
+  assert.deepEqual(payload.messages.map((entry) => entry.acknowledged), [false, false])
+  assert.deepEqual(payload.messages.map((entry) => entry.ackable), [true, true])
+  assert.equal(payload.unreadRemaining, 2)
+  assert.deepEqual(payload.counts, { pending: 3, deadLetter: 0, total: 4, ackable: 2, acknowledged: 0 })
+  assert.equal(stored(tower, 'msg-1').readBy.includes('tower'), false, 'reading does not acknowledge')
+
+  const receipt = await ackInbox(tower, { reader: 'tower' })
+  assert.deepEqual(receipt.acked, ['msg-2', 'msg-1'], 'newest unread page acknowledged')
+  assert.equal(tower.locks, 1, 'the explicit ack settles the whole page under one lock')
   assert.equal(tower.writes, 1, 'one state write, not one per message')
-  assert.equal(tower.state.revision, 8, 'one revision for the page')
-  const acked = new Set(payload.messages.map((entry) => entry.ackAt))
-  assert.equal(acked.size, 1, 'one timestamp for the page')
-  assert.equal(typeof payload.messages[0].ackAt, 'number')
-  assert.equal(stored(tower, 'msg-1').ackAt.tower, payload.messages[0].ackAt)
-  assert.equal(stored(tower, 'msg-2').ackAt.tower, payload.messages[0].ackAt)
-  assert.equal(payload.unreadRemaining, 0)
-  // Only the direct message to a reader that has not acknowledged it is
-  // pending; the broadcast is not, and tower mail is direct mail.
-  assert.deepEqual(payload.counts, { pending: 1, deadLetter: 0, total: 4 })
-  assert.equal(payload.messages[0].deadLetter, false)
+  assert.equal(tower.state.revision, 8, 'one revision for the acknowledged page')
+  assert.equal(typeof receipt.ackAt, 'number')
+  assert.equal(stored(tower, 'msg-1').ackAt.tower, receipt.ackAt)
+  assert.equal(stored(tower, 'msg-2').ackAt.tower, receipt.ackAt)
+  assert.equal(receipt.unreadRemaining, 0)
+  assert.deepEqual(receipt.counts, { pending: 1, deadLetter: 0, total: 4, ackable: 2, acknowledged: 2 })
+  const again = await inbox(tower, { reader: 'tower', includeRead: true })
+  assert.deepEqual(again.messages.map((entry) => [entry.id, entry.acknowledged, entry.ackAt]), [['msg-2', true, receipt.ackAt], ['msg-1', true, receipt.ackAt]])
+  assert.equal(tower.writes, 1, 'a later pure read does not rewrite the acknowledgement')
 })
 
-test('#253: a second read changes nothing and reports the same acknowledgement', async () => {
+test('#253/ADR 0025: a second pure read changes nothing; explicit ack is idempotent and keeps the first timestamp', async () => {
   const tower = makeTower([message('msg-1'), message('msg-2')])
   const first = await inbox(tower, { reader: 'tower' })
   const second = await inbox(tower, { reader: 'tower', includeRead: true })
-
-  assert.equal(tower.locks, 2, 'each read takes the lock')
-  assert.equal(tower.writes, 1, 'a read with nothing new to acknowledge does not write')
-  assert.equal(tower.state.revision, 8)
-  assert.equal(second.unreadRemaining, 0)
-  assert.deepEqual(
-    second.messages.map((entry) => [entry.id, entry.ackAt]),
-    first.messages.map((entry) => [entry.id, entry.ackAt]),
-  )
-  // Reading again must not move the acknowledgement: it records when the
-  // message was first read, not when the tool was last called.
-  assert.equal(stored(tower, 'msg-1').ackAt.tower, first.messages[0].ackAt)
+  assert.equal(tower.locks, 0, 'pure reads never lock')
+  assert.equal(tower.writes, 0, 'pure reads never write')
+  assert.equal(tower.state.revision, 7)
+  assert.equal(second.unreadRemaining, 2)
+  assert.deepEqual(second.messages.map((entry) => [entry.id, entry.ackAt, entry.acknowledged]), [['msg-2', null, false], ['msg-1', null, false]])
+  const ack = await ackInbox(tower, { reader: 'tower' })
+  assert.equal(tower.writes, 1)
+  const third = await inbox(tower, { reader: 'tower', includeRead: true })
+  assert.deepEqual(third.messages.map((entry) => [entry.id, entry.ackAt]), [['msg-2', ack.ackAt], ['msg-1', ack.ackAt]])
+  const repeat = await ackInbox(tower, { reader: 'tower', ids: ['msg-2', 'msg-1'] })
+  assert.deepEqual(repeat.acked, [])
+  assert.deepEqual(repeat.alreadyAcknowledged, ['msg-2', 'msg-1'])
+  assert.equal(repeat.changed, false)
+  assert.equal(tower.writes, 1, 're-acknowledging never rewrites')
+  assert.equal(stored(tower, 'msg-1').ackAt.tower, ack.ackAt, 'first acknowledgement time is durable')
 })
 
-test('#253: a message read before ackAt existed is backfilled once from readAt', async () => {
-  const tower = makeTower([
-    message('msg-1', { readBy: ['tower'], readAt: { tower: 42 } }),
-  ])
+test('#253/ADR 0025: a legacy read row is shown as acknowledged without a write and backfilled once by explicit ack', async () => {
+  const tower = makeTower([message('msg-1', { readBy: ['tower'], readAt: { tower: 42 } })])
   const first = await inbox(tower, { reader: 'tower', includeRead: true })
-  assert.equal(first.messages[0].ackAt, 42, 'the historical read time is the acknowledgement')
-  assert.equal(stored(tower, 'msg-1').ackAt.tower, 42)
-  assert.equal(tower.writes, 1, 'the backfill is persisted, not recomputed for display only')
-
+  assert.equal(first.messages[0].ackAt, 42, 'the historical read time is the displayed acknowledgement')
+  assert.equal(first.messages[0].acknowledged, true)
+  assert.equal(stored(tower, 'msg-1').ackAt, undefined, 'a pure read never backfills')
+  assert.equal(tower.writes, 0)
+  const ack = await ackInbox(tower, { reader: 'tower', ids: ['msg-1'] })
+  assert.deepEqual(ack.alreadyAcknowledged, ['msg-1'])
+  assert.equal(stored(tower, 'msg-1').ackAt.tower, 42, 'the historical read time becomes the durable ack')
+  assert.equal(tower.writes, 1, 'explicit ack persists the backfill')
+  const repeat = await ackInbox(tower, { reader: 'tower', ids: ['msg-1'] })
+  assert.equal(repeat.changed, false)
+  assert.equal(tower.writes, 1, 'a backfilled message is settled and never rewritten')
   const second = await inbox(tower, { reader: 'tower', includeRead: true })
   assert.equal(second.messages[0].ackAt, 42)
-  assert.equal(tower.writes, 1, 'a backfilled message is settled and never rewritten')
 })
 
 test('#253: a dead letter is a message whose target row can never read it', () => {
@@ -161,7 +178,7 @@ test('#253: a dead letter is a message whose target row can never read it', () =
   // inactive/stale still occupy the roster and may come back, a retired row
   // with a live replacement on its mission is replaced, not dead, and a
   // broadcast or a direct message to tower can never be dead.
-  assert.deepEqual(payload.counts, { pending: 5, deadLetter: 4, total: 10 })
+  assert.deepEqual(payload.counts, { pending: 5, deadLetter: 4, total: 10, ackable: 0, acknowledged: 0 })
   // Nothing the reader cannot see is claimed, and every message that counts as
   // a dead letter says so to whoever can still see it.
   assert.equal(payload.messages.length, 0)
@@ -186,7 +203,7 @@ test('#253: a dead letter is never pending', () => {
   assert.equal(payload.counts.total, 2)
 })
 
-test('#253: one read decrements pending by exactly the messages whose target it was', () => {
+test('#253/ADR 0025: explicit acknowledgement decrements pending by exactly the messages its target owns; broadcasts stay marked', () => {
   const roster = [row('worker-m2', 'reserved', 'M2')]
   const messages = [
     message('msg-1', { to: 'worker-m2', from: 'tower' }),
@@ -196,31 +213,40 @@ test('#253: one read decrements pending by exactly the messages whose target it 
   ]
   const before = inboxView(messages, { reader: 'worker-m2', limit: 1 }, 1000, { roster }).payload
   assert.equal(before.counts.pending, 3)
-  assert.equal(before.unreadRemaining, 2, 'the page is bounded but pending is not')
+  assert.equal(before.counts.ackable, 2)
+  assert.equal(before.counts.acknowledged, 0)
+  assert.equal(before.unreadRemaining, 3, 'the page is bounded but unread is not')
   assert.equal(before.messages[0].id, 'msg-4', 'the newest message is the broadcast')
-  assert.equal(before.messages[0].ackAt, null, 'a broadcast is read, not answered')
+  assert.equal(before.messages[0].broadcast, true)
+  assert.equal(before.messages[0].ackable, false, 'a broadcast is read, not answered as a direct message')
+  assert.equal(before.messages[0].ackAt, null)
 
+  const receipt = ackInboxMessages(messages, { reader: 'worker-m2', ids: ['msg-2', 'msg-1'] }, 2000, { roster })
+  assert.deepEqual(receipt.acked, ['msg-2', 'msg-1'])
+  assert.equal(receipt.changed, true)
   const after = inboxView(messages, { reader: 'worker-m2', limit: 20 }, 2000, { roster }).payload
   assert.equal(after.counts.pending, 1, 'two messages addressed to worker-m2 were acknowledged')
   assert.equal(after.counts.pending, before.counts.pending - 2)
-  assert.equal(after.unreadRemaining, 0)
-  assert.deepEqual(after.messages.map((entry) => entry.id), ['msg-2', 'msg-1'])
-  assert.deepEqual(after.messages.map((entry) => entry.ackAt), [2000, 2000])
+  assert.deepEqual(after.counts, { pending: 1, deadLetter: 0, total: 4, ackable: 2, acknowledged: 2 })
+  assert.equal(after.unreadRemaining, 1, 'only the broadcast is still unread')
+  assert.deepEqual(after.messages.map((entry) => entry.id), ['msg-4'])
 
   const again = inboxView(messages, { reader: 'worker-m2', limit: 20, includeRead: true }, 3000, { roster }).payload
   assert.equal(again.counts.pending, 1)
   assert.deepEqual(again.messages.map((entry) => entry.id), ['msg-4', 'msg-2', 'msg-1'])
-  assert.deepEqual(again.messages.map((entry) => entry.ackAt), [null, 2000, 2000], 'the first read time is the acknowledgement')
+  assert.deepEqual(again.messages.map((entry) => entry.ackAt), [null, 2000, 2000], 'the acknowledgement time is durable')
+  assert.deepEqual(again.messages.map((entry) => entry.acknowledged), [false, true, true])
+
+  const broadcastAck = ackInboxMessages(messages, { reader: 'worker-m2', ids: ['msg-4'] }, 4000, { roster })
+  assert.deepEqual(broadcastAck.acked, ['msg-4'])
+  assert.deepEqual(broadcastAck.broadcast, ['msg-4'])
+  assert.equal(messages.find((entry) => entry.id === 'msg-4').ackAt, undefined, 'a broadcast stays read, never an answered direct message')
+  assert.equal(messages.find((entry) => entry.id === 'msg-4').readBy.includes('worker-m2'), true)
+  const done = inboxView(messages, { reader: 'worker-m2', limit: 20, includeRead: true }, 4000, { roster }).payload
+  assert.equal(done.unreadRemaining, 0)
+  assert.equal(done.counts.pending, 1, 'the unanswered message for tower still asks')
 })
 
-// ---------------------------------------------------------------------------
-// #333/R323: an ordinary child ending is not a death and is not a pending
-// decision. Since #333 an ordinary report posts no stored message at all, so
-// only legacy text-only report notifications (no kind, no cause, exact old
-// shape) may be settled from a healthy roster row. Every structured attempt
-// notification stays pending until acknowledged, and ordinary mail that merely
-// mentions the report wording stays pending.
-// ---------------------------------------------------------------------------
 function reportMessage(id, from, missionId, overrides = {}) {
   return message(id, {
     from,
@@ -296,7 +322,7 @@ test('#333: legacy text-only report notifications settle from healthy terminal r
   const { payload } = inboxView(messages, { reader: 'observer', limit: 100 }, 1000, { roster })
   assert.deepEqual(
     payload.counts,
-    { pending: 7, deadLetter: 0, total: 12 },
+    { pending: 7, deadLetter: 0, total: 12, ackable: 0, acknowledged: 0 },
     'only the five legacy reports on healthy/inactive or replacement-retired rows settle; the other seven still ask',
   )
   assert.equal(payload.messages.length, 0)
@@ -311,7 +337,8 @@ test('#333: legacy text-only report notifications settle from healthy terminal r
     assert.equal(byId.get(id).deadLetter, false)
   }
   assert.equal(byId.get('msg-1').subject, 'legacy-old died: report', 'stored wording is not rewritten')
-  assert.equal(stored.find((entry) => entry.id === 'msg-1').ackAt.tower, 2000, 'a listed old report is acknowledged when read')
+  assert.equal(stored.find((entry) => entry.id === 'msg-1').ackAt, undefined, 'a pure read acknowledges nothing, not even a legacy report row')
+  assert.equal(stored.find((entry) => entry.id === 'msg-1').readBy.includes('tower'), false)
 })
 
 test('#333: every structured attempt notification stays pending, including report on inactive or replacement-retired rows', () => {
@@ -343,7 +370,7 @@ test('#333: every structured attempt notification stays pending, including repor
   const { payload } = inboxView(messages, { reader: 'observer', limit: 100 }, 1000, { roster })
   assert.deepEqual(
     payload.counts,
-    { pending: 9, deadLetter: 0, total: 9 },
+    { pending: 9, deadLetter: 0, total: 9, ackable: 0, acknowledged: 0 },
     'no structured attempt notification is ever settled by the ordinary-report rule',
   )
 })
@@ -391,12 +418,12 @@ test('#333: decision mail mentioning ended: report in prose stays pending', () =
   const { payload } = inboxView(messages, { reader: 'observer', limit: 100 }, 1000, { roster })
   assert.deepEqual(
     payload.counts,
-    { pending: 6, deadLetter: 0, total: 6 },
+    { pending: 6, deadLetter: 0, total: 6, ackable: 0, acknowledged: 0 },
     'ordinary decision mail is never settled by a report phrase mention',
   )
 })
 
-test('#333: tower_inbox keeps only a settled legacy report out of pending while structured reports still ask', async () => {
+test('#333/ADR 0025: tower_inbox pure read keeps only a settled legacy report out of pending; explicit ack settles returned mail', async () => {
   const tower = makeTower(
     [
       legacyReportMessage('msg-1', 'worker-old', 'M1'),
@@ -408,10 +435,24 @@ test('#333: tower_inbox keeps only a settled legacy report out of pending while 
   )
   const payload = await inbox(tower, { reader: 'tower', limit: 1 })
   assert.deepEqual(payload.messages.map((entry) => entry.id), ['msg-4'])
+  assert.equal(tower.locks, 0)
+  assert.equal(tower.writes, 0)
+  assert.equal(tower.state.revision, 7)
+  assert.equal(payload.messages[0].acknowledged, false)
   assert.equal(stored(tower, 'msg-1').ackAt, undefined, 'the settled legacy row was not read or rewritten')
   assert.deepEqual(
     payload.counts,
-    { pending: 2, deadLetter: 0, total: 4 },
-    'msg-2 (structured report, failed row) and msg-3 (structured report, inactive row) still ask; msg-4 was acknowledged and only legacy msg-1 is settled',
+    { pending: 3, deadLetter: 0, total: 4, ackable: 3, acknowledged: 0 },
+    'msg-2 (structured report, failed row), msg-3 (structured report, inactive row) and the unread decision msg-4 still ask; only legacy msg-1 is settled',
   )
+  const receipt = await ackInbox(tower, { reader: 'tower', ids: ['msg-4'] })
+  assert.deepEqual(receipt.acked, ['msg-4'])
+  assert.equal(tower.locks, 1)
+  assert.equal(tower.writes, 1, 'only explicit ack writes')
+  assert.equal(tower.state.revision, 8)
+  assert.equal(typeof stored(tower, 'msg-4').ackAt.tower, 'number')
+  assert.deepEqual(receipt.counts, { pending: 2, deadLetter: 0, total: 4, ackable: 3, acknowledged: 1 })
+  const after = await inbox(tower, { reader: 'tower' })
+  assert.deepEqual(after.messages.map((entry) => entry.id), ['msg-3', 'msg-2', 'msg-1'])
+  assert.equal(tower.writes, 1, 'the follow-up pure read does not write')
 })

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F33 regression: a failed mode-store save must never be reported as a
 // successful `/tower off` and must never release the workspace lock. The mode
 // change is rolled back in memory so the session keeps the mode the disk still
@@ -16,7 +17,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 // store.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-mode-persist-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { workspaceLockPath } = await import('../adapters/workspaceLock.js')
 
 test.after(() => removeTemp(home))
@@ -81,15 +82,15 @@ async function setup(id) {
   const harness = makeModeCtx()
   const storeDir = path.join(root, 'mode-store')
   apply(harness.ctx, { mode: { workspaceLock: true, storePath: storeDir } })
-  const agent = { id }
+  const agent = { id, session: { header: { cwd: repo } } }
   const command = harness.commands.get('tower')
   assert.ok(command, 'the /tower command must be registered')
   const call = (name, args) => harness.tools.get(name).execute(args, { agent, signal: undefined })
   const run = (rawInput) => command.handler({ agent, rawInput, attachments: [] })
 
   assert.match((await run('')).text, /Tower mode ON/)
-  await call('tower_init', { repoRoot: repo })
-  await call('tower_inspect', { view: 'status', repoRoot: repo })
+  await call('tower_init', {})
+  await call('tower_inspect', { view: 'status' })
 
   const lockFile = workspaceLockPath(path.join(repo, '.git'))
   const storeFile = path.join(storeDir, 'modes.json')

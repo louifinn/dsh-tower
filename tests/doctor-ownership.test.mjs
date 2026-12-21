@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // tower_doctor and tower_status must describe the same ownership facts.
 //
 // Doctor's tower-owner and workspace-lock checks used to read the mode store,
@@ -8,6 +9,7 @@
 // state-lock diagnostic names the explicit recovery command instead.
 //
 // Run with: node --test tests/doctor-ownership.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -16,7 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
 import { teardownWorktreeRoot } from '../app/teardown.js'
@@ -111,6 +113,7 @@ function makeCtx(options = {}) {
     },
   }
   registerTowerTools(ctx, options.deps ? { deps: options.deps } : undefined)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 
@@ -2615,5 +2618,75 @@ test('#303: doctor attributes the p95 state-lock hold recorded from two real wit
     assert.equal(samples.length, stateSamples.length)
   } finally {
     removeTemp(root)
+  }
+})
+
+// #276: the one-minor legacy separate UI bundle window.
+test('doctor: legacy-ui-bundle warns with the explicit removal remedy for a legacy separate UI row (#276)', async () => {
+  for (const legacy of [
+    { id: 'tower-ui', name: 'dsh-tower-ui' },
+    { id: 'tower-ui', name: 'dsh-tower-ui', disabled: true },
+  ]) {
+    const { root, repo } = seedRepo()
+    const { tools } = makeCtx({
+      services: {
+        loader: shippedLoaderFixture([legacy]),
+        permissionPresets: { names: [], current: () => null },
+      },
+      toolRuntime: { definitions: () => [] },
+    })
+    try {
+      await call(tools, 'tower_init', { repoRoot: repo }, OWNER)
+      const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+      const row = doctor.checks.find((entry) => entry.id === 'legacy-ui-bundle')
+      assert.ok(row, 'doctor includes the legacy-ui-bundle row')
+      assert.equal(row.status, 'warn')
+      assert.match(row.detail, /tower-ui/)
+      assert.match(row.detail, /dsh-tower-ui/)
+      assert.match(row.detail, /3\.0\.x/)
+      assert.match(row.detail, /3\.1\.0/)
+      assert.match(row.detail, /one-minor compatibility window/)
+      assert.match(row.action, /pnpm remove dsh-tower-ui/)
+      assert.match(row.action, /dsh plugin --profile <name> remove dsh-tower-ui/)
+      assert.match(row.action, /reload the profile/)
+      assert.match(row.action, /keep only dsh-tower/)
+    } finally {
+      removeTemp(root)
+    }
+  }
+})
+
+test('doctor: legacy-ui-bundle passes for a clean profile and warns when the inventory is unreadable (#276)', async () => {
+  const { root, repo } = seedRepo()
+  const { tools } = makeCtx({
+    services: {
+      loader: shippedLoaderFixture(),
+      permissionPresets: { names: [], current: () => null },
+    },
+    toolRuntime: { definitions: () => [] },
+  })
+  try {
+    await call(tools, 'tower_init', { repoRoot: repo }, OWNER)
+    const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
+    const row = doctor.checks.find((entry) => entry.id === 'legacy-ui-bundle')
+    assert.equal(row.status, 'pass')
+    assert.match(row.detail, /no legacy separate Tower UI bundle row/)
+  } finally {
+    removeTemp(root)
+  }
+
+  const second = seedRepo()
+  const { tools: noLoader } = makeCtx({
+    services: { permissionPresets: { names: [], current: () => null } },
+    toolRuntime: { definitions: () => [] },
+  })
+  try {
+    await call(noLoader, 'tower_init', { repoRoot: second.repo }, OWNER)
+    const doctor = await call(noLoader, 'tower_inspect', { view: 'doctor', repoRoot: second.repo })
+    const row = doctor.checks.find((entry) => entry.id === 'legacy-ui-bundle')
+    assert.equal(row.status, 'warn')
+    assert.match(row.detail, /loader inventory unavailable/)
+  } finally {
+    removeTemp(second.root)
   }
 })

@@ -1,6 +1,8 @@
+import './helpers/ptc-stub.mjs'
 // Integration coverage for the 2.1 additions: test discovery/admission,
 // batches, leases, legacy import/map, doctor, references/review policy,
 // stale-worker gating, board location and delivery acknowledgements.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -9,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
 import { Config, resolveTowerConfig } from '../host/config.js'
@@ -97,6 +99,7 @@ test('2.1 plan: references and review exemption fields round-trip and validate',
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', {
@@ -125,6 +128,7 @@ test('2.1 discovery: tower_test records one receipt, completion keeps it out of 
   writeRepoConfig(repo, { tests: { admission: 'complete' } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -191,6 +195,7 @@ test('2.1 discovery: a failing command blocks completion with tests-failed', asy
   writeRepoConfig(repo, { tests: { admission: 'complete' } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -219,6 +224,7 @@ test('2.1 leases: acquire/status/release, conflict, and spawn.requireLease', asy
   writeRepoConfig(repo, { spawn: { requireLease: 'heavy-ci' } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -247,6 +253,7 @@ test('2.1 legacy: import a DSH-shaped snapshot and audit-map it to a mission', a
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const legacyFile = path.join(root, 'legacy-state.json')
@@ -297,6 +304,7 @@ test('2.1 doctor: reports repository, state and worktree checks without writing'
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await initPlan(tools, repo)
     const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
@@ -316,6 +324,7 @@ test('2.1 governance: watchdog marks a quiet worker stale and the gate blocks me
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx({ pending: true })
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -338,6 +347,7 @@ test('2.1 board/docs: boardLocation repo writes MISSIONS.md at the repository ro
   // #133: writing the board is the tower-board row, not a config key.
   registerComponent('tower-board')
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await initPlan(tools, repo)
     assert.equal(fs.existsSync(path.join(repo, 'MISSIONS.md')), true)
@@ -353,6 +363,7 @@ test('2.1 review exemption: gate blocks by default and honors the opt-in with a 
   writeRepoConfig(repo, { review: { mode: 'required' } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', {
@@ -392,6 +403,7 @@ test('2.1 test admission: a failing spawn-time discovery starts no child', async
   writeRepoConfig(repo, { tests: { admission: 'spawn' } })
   const { ctx, tools, activations } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     await assert.rejects(
@@ -409,6 +421,7 @@ test('2.1 gates.requireTests: a completed mission without a test run is blocked'
   writeRepoConfig(repo, { gates: { requireTests: true } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -450,6 +463,7 @@ test('2.1 doctor: an uninitialized repository reports state failure instead of t
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const doctor = await call(tools, 'tower_inspect', { view: 'doctor', repoRoot: repo })
     assert.equal(doctor.ok, false)
@@ -463,6 +477,7 @@ test('2.1 batch: close returns structured blockers when evidence is missing', as
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -497,6 +512,7 @@ test('2.1 merge intent: a crash intent that created no commit is cleared by towe
   writeRepoConfig(repo, { gates: { allowReviewExemption: true } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', {
@@ -551,6 +567,7 @@ test('2.0.1 preflight: an unknown mission returns a lossless blocker shape', asy
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const result = await call(tools, 'tower_inspect', { view: 'preflight', repoRoot: repo, missionId: 'M99' })
@@ -570,6 +587,7 @@ test('2.0.1 plan: an unknown dependency is an actionable invalid-argument', asyn
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     await assert.rejects(
@@ -592,6 +610,7 @@ test('2.0.1 spawn: a worker cannot be spawned on a merged or abandoned mission',
   const { root, repo } = makeRepo()
   const { ctx, tools, activations } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -613,6 +632,7 @@ test('2.0.1 batch: close accepts a merged member and abandon retires a stale bat
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -669,6 +689,7 @@ test('2.0.1 doctor: an intentionally removed worktree is not a failure', async (
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const tower = await Tower.open(repo)
@@ -694,6 +715,7 @@ test('2.8.0 review policy: review.mode:optional allows a merge without a reviewe
   writeRepoConfig(repo, { review: { mode: 'optional' } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -722,6 +744,7 @@ test('2.8.0 config: a repository that still sets review.requireReview is rejecte
   writeRepoConfig(repo, { review: { requireReview: false } })
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await assert.rejects(
       () => call(tools, 'tower_inspect', { view: 'status', repoRoot: repo }),
@@ -738,10 +761,11 @@ test('2.8.0 config: a repository that still sets review.requireReview is rejecte
   }
 })
 
-test('2.1 delivery: inbox records an acknowledgement timestamp', async () => {
+test('2.1 delivery: pure inbox read records nothing; explicit ack:true records the acknowledgement timestamp', async () => {
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const spawned = await call(tools, 'tower_spawn', { repoRoot: repo, missionId: planned.missions[0].id, role: 'worker' })
@@ -749,14 +773,26 @@ test('2.1 delivery: inbox records an acknowledgement timestamp', async () => {
     // `tower_inbox` derives the reader from the actor, so it never declared an
     // `agent` argument; the extra key was silently dropped until #230 started
     // refusing undeclared keys (F113).
-    const inbox = await call(
+    const pure = await call(
       tools,
       'tower_inbox',
       { repoRoot: repo },
       { agent: { id: spawned.agentId } },
     )
+    assert.equal(pure.messages.length, 1)
+    assert.equal(pure.messages[0].acknowledged, false, 'ADR 0025: reading is pure and records no acknowledgement')
+    assert.equal(pure.messages[0].ackAt, null)
+    // Explicit ack is the acknowledgement path and stamps the durable ackAt.
+    const inbox = await call(
+      tools,
+      'tower_inbox',
+      { repoRoot: repo, ack: true },
+      { agent: { id: spawned.agentId } },
+    )
     assert.equal(inbox.messages.length, 1)
     assert.ok(inbox.messages[0].ackAt)
+    assert.equal(inbox.messages[0].acknowledged, true)
+    assert.equal(Object.hasOwn(inbox, 'inbox'), false)
   } finally {
     removeTemp(root)
   }
@@ -799,6 +835,7 @@ test('#206 complete: a check may cite a recorded test run id', async () => {
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -827,6 +864,7 @@ test('#206 complete: an unknown runId is rejected before any state write', async
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -859,6 +897,7 @@ test('#206 complete: legacy hand-filled checks still complete unchanged', async 
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo)
     const missionId = planned.missions[0].id
@@ -881,6 +920,7 @@ test('#206 preflight: an unverified command claim is a warning, not a blocker', 
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo, [{ title: 'M one', scope: ['src/**', 'package.json'] }])
     const missionId = planned.missions[0].id
@@ -916,6 +956,7 @@ test('#310 tower_test: a tip receipt records mission and commit and clears the w
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo, [{ title: 'M one', scope: ['src/**', 'package.json'] }])
     const missionId = planned.missions[0].id
@@ -963,6 +1004,7 @@ test('#310 record_check: an outside run at the tip clears the warning and surviv
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo, [{ title: 'M one', scope: ['src/**', 'package.json'] }])
     const missionId = planned.missions[0].id
@@ -1022,6 +1064,7 @@ test('#310 record_check: an undeclared name and a non-sha commit are refused', a
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo, [{ title: 'M one', scope: ['src/**', 'package.json'] }])
     const missionId = planned.missions[0].id
@@ -1075,6 +1118,7 @@ test('#310 preflight: a moved tip brings the warning back with the old sha', asy
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     const planned = await initPlan(tools, repo, [{ title: 'M one', scope: ['src/**', 'package.json'] }])
     const missionId = planned.missions[0].id

@@ -1,7 +1,9 @@
+import './helpers/ptc-stub.mjs'
 // Actor-role enforcement: the roster decides whether the calling agent is the
 // tower, a worker, or a reviewer. The real tools run against a real temporary
 // repository with fake `subagents` / `agentPresets` services.
 // Run with: node --test tests/roles.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -10,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 
 function git(cwd, args) {
@@ -81,6 +83,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents }
 }
 

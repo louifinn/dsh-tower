@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Dependency result handoff (#148 D6): a build briefing carries the recorded
 // survey evidence (paths/symbols/plan/notes) alongside the dependency status, so
 // the dependent worker sees what was found rather than only that it finished.

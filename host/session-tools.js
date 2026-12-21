@@ -27,6 +27,11 @@ import {
 } from './mode-state.js'
 import { ralphLoopSnapshot, ralphPolicy } from './ralph-stance.js'
 import { recordRalphRelease } from './ralph-release.js'
+import { assertModeEntryIdentity } from './mode-identity.js'
+import { recordQuestionAnswer } from './human-answer-events.js'
+
+const OWNERSHIP_QUESTION_ID = 'tower-ownership'
+const TRANSFER_OPTION = 'Transfer ownership'
 
 /** Body of `tower_mode`; the caller has already authorized the call. */
 export async function runTowerMode(ctx, exec, { config, allowAgentControl, workspace, pluginVersion }) {
@@ -67,6 +72,7 @@ export async function runTowerMode(ctx, exec, { config, allowAgentControl, works
       }
     })(),
     baseBranch: entry?.baseBranch ?? null,
+    ...(entry?.on === true && typeof entry.identityNotice === 'string' ? { notice: entry.identityNotice } : {}),
     workspaceLock: entry
       ? await workspace.status(entry, key)
       : { enabled: config.mode.workspaceLock === true, held: false },
@@ -83,6 +89,9 @@ export async function runTowerControl(ctx, args, exec, { config }) {
   const reason = args.reason.trim()
   const action = args.active === true ? 'enter' : args.active === false ? 'exit' : 'takeover'
   if (action === 'takeover') {
+    const identity = await assertModeEntryIdentity(exec.agent, {
+      boundCommonDir: modeState.get(key)?.lock?.commonDir ?? null,
+    })
     const authorization = typeof args.authorization === 'string' ? args.authorization.trim() : ''
     if (!authorization) {
       throw new TowerToolError(
@@ -106,6 +115,7 @@ export async function runTowerControl(ctx, args, exec, { config }) {
         previousOwner: null,
         unreadMessages: facts.snapshot.unreadMessages,
         reason,
+        ...(typeof identity.notice === 'string' ? { notice: identity.notice } : {}),
         mode: 'on',
       }
     }
@@ -125,12 +135,12 @@ export async function runTowerControl(ctx, args, exec, { config }) {
         signal: exec.signal,
         questions: [
           {
-            id: 'tower-ownership',
+            id: OWNERSHIP_QUESTION_ID,
             header: 'Tower ownership',
             question: 'Transfer Tower ownership to this session?',
             detail: takeoverQuestionDetail(facts.snapshot, reason),
             options: [
-              { label: 'Transfer ownership', description: 'Make this session the Tower owner; history and unread messages are kept.' },
+              { label: TRANSFER_OPTION, description: 'Make this session the Tower owner; history and unread messages are kept.' },
               { label: 'Keep current owner', description: 'Leave ownership unchanged.' },
             ],
           },
@@ -145,13 +155,24 @@ export async function runTowerControl(ctx, args, exec, { config }) {
       throw error
     }
     const list = Array.isArray(answer?.answers) ? answer.answers : Array.isArray(answer) ? answer : []
-    const choice = list.find((item) => item?.id === 'tower-ownership')
+    const choice = list.find((item) => item?.id === OWNERSHIP_QUESTION_ID)
     const selected = Array.isArray(choice?.selected) ? choice.selected : []
-    const approved = selected.length === 1 && selected[0] === 'Transfer ownership' && !choice?.custom
+    const approved = selected.length === 1 && selected[0] === TRANSFER_OPTION && !choice?.custom
     if (!approved) {
       return { ok: true, action: 'takeover', approved: false, transferred: false, reason, mode: 'on', selected }
     }
     const result = await performTakeover(tower, { caller: key, reason, authorization })
+    // ADR 0025 human.answer: after the transfer records this asking session as
+    // towerAgentId, record the approval addressed to it. A declined transfer
+    // leaves the asking non-owner session unrecorded in Tower state, so there
+    // is no valid questioner recipient to address; declines and cancellations
+    // therefore create no durable human.answer. This never changes the result.
+    await recordQuestionAnswer(ctx, tower, exec, {
+      questionId: OWNERSHIP_QUESTION_ID,
+      answer: TRANSFER_OPTION,
+      binding: `${key}\u0000${String(result.previousOwner ?? '')}`,
+      at: Date.now(),
+    })
     return {
       ...result,
       ok: true,
@@ -160,6 +181,7 @@ export async function runTowerControl(ctx, args, exec, { config }) {
       changedBy: 'agent',
       reason,
       authorization,
+      ...(typeof identity.notice === 'string' ? { notice: identity.notice } : {}),
       mode: modeOn(key) ? 'on' : 'off',
     }
   }
@@ -187,6 +209,7 @@ export async function runTowerControl(ctx, args, exec, { config }) {
     changed: outcome.changed ?? (action === 'enter' ? !outcome.wasOn : outcome.wasOn),
     changedBy: 'agent',
     reason,
+    ...(typeof outcome.notice === 'string' ? { notice: outcome.notice } : {}),
     pausedGoal: outcome.pausedGoal ?? null,
     releasedTeam: outcome.releasedTeam ?? null,
     goalNote: outcome.goalNote ?? null,

@@ -1,6 +1,7 @@
 // tower_import views: snapshot (read-only legacy import) and map (audit-only).
 import { TowerToolError } from '../../domain/errors.js'
 import { LEGACY_MAP_ACTION } from '../../domain/vocabulary.js'
+import { resolvedRepoRoot } from '../../host/tool-repo.js'
 
 /**
  * Post-authorization body of `tower_import({ op: 'snapshot'|'map' })`.
@@ -12,7 +13,7 @@ import { LEGACY_MAP_ACTION } from '../../domain/vocabulary.js'
  * @param {'snapshot'|'map'} op
  */
 export async function runImportView(ctx, args, exec, deps, op) {
-  const tower = await deps.openTower(args.repoRoot)
+  const tower = await deps.openTower(resolvedRepoRoot(args))
   const actor = await deps.actorFor(tower, exec)
 
   if (op === 'snapshot') {

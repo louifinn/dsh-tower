@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #240: Tower read paths stop paying twice for the same facts. This file counts
 // the work one tool call asks for (repository resolutions, state-document loads,
 // git process invocations) and asserts the counts, never a wall clock. The #271
@@ -15,6 +16,7 @@
 // returning, so a future regression makes the counter (and this file) fail
 // instead of quietly costing time.
 // Run with: node --test tests/perf-latency.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -26,7 +28,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { createDefaultDeps } from '../adapters/default.js'
 import { callContext, withCallContext } from '../adapters/call-context.js'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { configureTiming, __testResetTiming } from '../host/tool-timing.js'
 import { validateJsonSchema } from './schema-validator.mjs'
@@ -129,6 +131,7 @@ function makeCtx(deps) {
     },
   }
   registerTowerTools(ctx, { deps })
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

@@ -30,7 +30,9 @@ export function loadShippedToolSurface() {
       if (typeof dispose === 'function') disposers.push(dispose)
       return () => {}
     },
-    get() {
+    get(name) {
+      // ADR 0026 hard Host floor: the measurement Host composes ctx.ptcRuntime.
+      if (name === 'ptcRuntime') return { language: 'typescript', programFormat: 'function-body', resolve() {}, run() {} }
       return undefined
     },
     provide() {},

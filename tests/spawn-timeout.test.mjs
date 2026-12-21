@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #237: a spawn is bounded, cancellable and visible while it runs.
 //
 // The defect: `tower_spawn` could hang forever *before* writing any state. A
@@ -17,6 +18,7 @@
 //   4. a cancelled caller aborts the pre-flight instead of waiting it out.
 //
 // Assertions match substrings only: messages are `[tower:<code>] ` prefixed.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -27,7 +29,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-spawn-timeout-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { enqueueSpawn, spawnQueueView } = await import('../host/tool-runtime.js')
 
 after(() => removeTemp(home))
@@ -152,6 +154,7 @@ function makeHarness(options = {}) {
     },
   }
   apply(ctx, {})
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents: services.subagents }
 }
 
@@ -1196,8 +1199,8 @@ test('#237: the pre-flight phase list is frozen, small and used verbatim', async
 // so every later vocabulary consumer could read a child as neither live nor
 // dead. The fix keeps the row exactly as the spawn wrote it and reports the
 // timeout in the result and the activity log.
-test('#241: a spawn wait that expires reports timedOut and leaves the roster row active', async () => {
-  const { root, repo } = seedRepo('dsh-tower-spawn-wait-timeout-')
+test('ADR 0025: spawn has no wait option; a pending activation result returns immediately with the recorded roster row live', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-nowait-')
   try {
     await initPlan(repo)
     writeRepoConfig(repo, { spawn: { maxWaitMs: 1000, preflightTimeoutMs: 30000 } })
@@ -1205,49 +1208,52 @@ test('#241: a spawn wait that expires reports timedOut and leaves the roster row
     slow.startActivation = async () => ({ childId: 'child-slow', result: new Promise(() => {}) })
     const harness = makeHarness({ subagents: slow })
 
-    const startedAt = Date.now()
-    const report = await within(
-      () => spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker', wait: true }),
-      20000,
-    )
-    const elapsedMs = Date.now() - startedAt
-    assert.equal(report.timedOut, true, 'the report says the wait expired')
-    assert.equal(report.timeoutMs, 1000, 'the report names the bound that expired')
-    assert.equal(report.agentId, 'child-slow')
-    assert.ok(elapsedMs >= 900 && elapsedMs < 20000, `the wait returned in ${elapsedMs}ms`)
-
+    // The removed wait option is refused as invalid-argument before any row is minted.
+    const refused = await spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker', wait: true }).catch((caught) => caught)
+    assert.equal(refused?.code, 'invalid-argument')
+    assert.match(refused.message, /wait was removed in 3.0.0/)
     const { Tower } = await import('../host/tower.js')
     const { ROSTER_STATES } = await import('../domain/vocabulary.js')
-    const tower = await Tower.open(repo)
+    let tower = await Tower.open(repo)
+    assert.equal((await tower.load()).roster ?? undefined, undefined, 'refused wait:true wrote no roster row')
+
+    // Without wait the call returns after recording the activation even though
+    // the activation result promise never settles; there is no timedOut report.
+    const startedAt = Date.now()
+    const report = await within(
+      () => spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' }),
+      20000,
+    )
+    assert.equal(report.timedOut, undefined, 'no wait/timedOut facts exist on the spawn report')
+    assert.equal(report.timeoutMs, undefined)
+    assert.equal(report.waitUnsupported, undefined)
+    assert.equal(report.stopReason, undefined)
+    assert.equal(report.agentId, 'child-slow')
+    assert.ok(Date.now() - startedAt < 15000, 'spawn did not block on the pending result')
+
+    tower = await Tower.open(repo)
     const row = (await tower.load()).roster.find((entry) => entry.agentId === 'child-slow')
     assert.ok(row, 'the spawned row is recorded')
-    assert.equal(row.state, 'active', 'an expired wait never changes the child row')
+    assert.equal(row.state, 'active', 'a pending activation result leaves the live row as recorded')
     assert.equal(row.outcome, undefined)
-    assert.equal(row.timedOut, undefined, 'the timeout is reported, not stored as a roster field')
+    assert.equal(row.timedOut, undefined, 'no timeout is invented or stored on the roster')
     assert.ok(ROSTER_STATES.includes(row.state), 'the row state is a member of the roster vocabulary')
 
-    // Every later reader sees a legal state: the roster view, the per-agent
-    // activity tail, and a later watchdog sweep.
     const view = await callTool(harness.tools, 'tower_inspect', { repoRoot: repo, view: 'roster' })
     const visible = view.roster.find((entry) => entry.agentId === 'child-slow')
     assert.equal(visible.state, 'active')
     assert.ok(ROSTER_STATES.includes(visible.state))
     const detail = await callTool(harness.tools, 'tower_inspect', { repoRoot: repo, view: 'roster', agent: report.name })
-    assert.ok(
-      detail.activity.some((line) => /spawn wait timed out after 1000ms/.test(line.text ?? '')),
-      'the timeout is visible to the caller and tower_inspect',
-    )
+    assert.equal(detail.activity.some((line) => /spawn wait timed out/.test(line.text ?? '')), false, 'no wait timeout activity is written')
 
-    // The child is untouched and still owned: a second spawn on the mission is
-    // refused exactly like any other live worker.
     const error = await spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' }).catch((caught) => caught)
     assert.equal(error?.code, 'invalid-transition', error?.message)
 
-    // An authoritative sweep may later mark the silent row stale; the sweep must
-    // write a vocabulary state, never the old `unknown`.
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    // An authoritative sweep may mark the silent row stale; it stays a vocabulary state.
     const swept = await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
-    assert.ok(swept.marked.includes(report.name), 'the unchanged live row can still be swept')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const sweptAgain = await tower.sweepRoster({ staleMs: 1, authoritative: true, activity: {} })
+    assert.ok(sweptAgain.marked.includes(report.name) || swept.marked.includes(report.name), 'the unchanged live row can still be swept')
     const staleRow = (await tower.load()).roster.find((entry) => entry.agentId === 'child-slow')
     assert.equal(staleRow.state, 'stale')
     assert.ok(ROSTER_STATES.includes(staleRow.state))

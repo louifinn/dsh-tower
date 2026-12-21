@@ -138,13 +138,25 @@ export function shouldSnapshot({ snapshotDirty, dirty }) {
 }
 
 /**
+ * Activity suffix for an init authorized by a human (#275). Structured facts
+ * only; the full authorization metadata also rides the tower/init event result.
+ * @param {import('../authorization.js').InitAuthorizationRecord} authorization
+ * @returns {string}
+ */
+export function initAuthorizationActivityText(authorization) {
+  return `authorized git init via ${authorization.channel} by ${authorization.actorId} at ${authorization.cwd} (answer ${authorization.answer}, head ${authorization.headCommit.slice(0, 12)})`
+}
+
+/**
  * @param {object} input
  * @param {TowerState} input.state
  * @param {string} input.statePath
  * @param {boolean} input.dirty
+ * @param {import('../authorization.js').InitAuthorizationRecord | null} [input.authorization]
  * @returns {object}
  */
-export function existingInitResult({ state, statePath, dirty }) {
+export function existingInitResult({ state, statePath, dirty, authorization = null }) {
+  const recorded = authorization ?? state.authorization ?? null
   return {
     created: false,
     repoRoot: state.repoRoot,
@@ -157,6 +169,7 @@ export function existingInitResult({ state, statePath, dirty }) {
     dirty,
     snapshotCommit: state.snapshotCommit ?? null,
     caseInsensitive: state.caseInsensitive ?? null,
+    ...(recorded ? { authorization: recorded } : {}),
   }
 }
 
@@ -172,6 +185,7 @@ export function existingInitResult({ state, statePath, dirty }) {
  * @param {boolean | null} [input.caseInsensitive]
  * @param {string | null} [input.baseCommit]
  * @param {string | null} [input.baseTag]
+ * @param {import('../authorization.js').InitAuthorizationRecord | null} [input.authorization] human-authorization record (#275)
  * @param {number} input.now
  * @returns {TowerState}
  */
@@ -186,6 +200,7 @@ export function initialState({
   caseInsensitive = null,
   baseCommit = null,
   baseTag = null,
+  authorization = null,
   now,
 }) {
   return {
@@ -198,6 +213,7 @@ export function initialState({
     updatedAt: now,
     dirtyBase: dirty,
     caseInsensitive,
+    ...(authorization ? { authorization } : {}),
     ...(towerAgentId ? { towerAgentId: String(towerAgentId) } : {}),
     ...(snapshotCommit ? { snapshotCommit, snapshotRef } : {}),
     ...(baseCommit ? { baseCommit } : {}),
@@ -218,6 +234,7 @@ export function initialState({
  * @param {boolean | null} [input.caseInsensitive]
  * @param {string | null} [input.baseCommit]
  * @param {string | null} [input.baseTag]
+ * @param {import('../authorization.js').InitAuthorizationRecord | null} [input.authorization]
  * @returns {object}
  */
 export function createdInitResult({
@@ -231,6 +248,7 @@ export function createdInitResult({
   caseInsensitive = null,
   baseCommit = null,
   baseTag = null,
+  authorization = null,
 }) {
   return {
     created: true,
@@ -247,6 +265,7 @@ export function createdInitResult({
     caseInsensitive,
     baseCommit,
     baseTag,
+    ...(authorization ? { authorization } : {}),
   }
 }
 
@@ -256,9 +275,11 @@ export function createdInitResult({
  * @param {string} input.statePath
  * @param {boolean} input.dirty
  * @param {boolean} input.reanchored
+ * @param {import('../authorization.js').InitAuthorizationRecord | null} [input.authorization]
  * @returns {object}
  */
-export function existingInitWriteResult({ state, statePath, dirty, reanchored }) {
+export function existingInitWriteResult({ state, statePath, dirty, reanchored, authorization = null }) {
+  const recorded = authorization ?? state.authorization ?? null
   return {
     created: false,
     repoRoot: state.repoRoot,
@@ -273,6 +294,7 @@ export function existingInitWriteResult({ state, statePath, dirty, reanchored })
     caseInsensitive: state.caseInsensitive ?? null,
     baseCommit: typeof state.baseCommit === 'string' ? state.baseCommit : null,
     baseTag: typeof state.baseTag === 'string' ? state.baseTag : null,
+    ...(recorded ? { authorization: recorded } : {}),
   }
 }
 
@@ -282,11 +304,13 @@ export function existingInitWriteResult({ state, statePath, dirty, reanchored })
  * @param {string | null} [input.snapshotCommit]
  * @param {boolean} input.dirty
  * @param {boolean | null} [input.caseInsensitive]
+ * @param {import('../authorization.js').InitAuthorizationRecord | null} [input.authorization]
  * @returns {string}
  */
-export function initActivityText({ base, snapshotCommit = null, dirty, caseInsensitive = null }) {
+export function initActivityText({ base, snapshotCommit = null, dirty, caseInsensitive = null, authorization = null }) {
   const mode = caseInsensitive === null ? '' : ` (${caseInsensitive ? 'case-insensitive' : 'case-sensitive'} filesystem)`
-  return `base ${base}${snapshotCommit ? ` snapshot ${snapshotCommit.slice(0, 12)}` : ''}${dirty ? ' (dirty base)' : ''}${mode}`
+  const authorized = authorization ? `; ${initAuthorizationActivityText(authorization)}` : ''
+  return `base ${base}${snapshotCommit ? ` snapshot ${snapshotCommit.slice(0, 12)}` : ''}${dirty ? ' (dirty base)' : ''}${mode}${authorized}`
 }
 
 /**

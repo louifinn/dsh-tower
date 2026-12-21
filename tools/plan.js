@@ -12,6 +12,7 @@
 // tower_plan: create missions.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { PlanInput } from '../domain/contracts/tool-inputs/index.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * @param {any} ctx
@@ -32,7 +33,7 @@ export function registerPlanTool(ctx, deps) {
     readOnly: (args) => args.dry_run === true,
     output: output(SCHEMAS.plan),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       requireTowerActor(actor, 'plan missions')
       await assertPresetsAvailable(ctx, tower.config)

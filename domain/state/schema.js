@@ -17,6 +17,17 @@ import { Type } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import { SCHEMA_VERSION } from '../mission.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
+import { isValidModelAssignment } from '../routing/provenance.js'
+// #263/#267 (M326): additive plan-revision and scheduler state slices on v5.
+import { planStateError } from '../plan/state.js'
+// #266 (M327, ADR 0020): additive PR identity and write-ahead forge intent on v5.
+import { forgeStateError } from '../forge/state.js'
+import {
+  INIT_AUTHORIZATION_ANSWER,
+  INIT_AUTHORIZATION_CHANNEL,
+  INIT_AUTHORIZATION_FIELDS,
+  INIT_AUTHORIZATION_METHOD,
+} from '../authorization.js'
 
 const optional = { additionalProperties: true }
 
@@ -65,6 +76,8 @@ const BuildMissionSchema = Type.Object(
     // #264 Phase 1: bounded Tower-owned checkpoints (optional, state v5).
     checkpoints: Type.Optional(Type.Array(Type.Unknown())),
     checkpointSeq: Type.Optional(NonNegativeInteger),
+    // ADR 0027 (#359): additive optional latest model assignment (state v5).
+    latestAssignment: Type.Optional(Type.Unknown()),
     // A build mission reads a base and writes a branch; it never carries the
     // survey fingerprint, a detached survey sandbox, the artifact deliverables
     // or a human acceptance record.
@@ -88,6 +101,7 @@ const SurveyMissionSchema = Type.Object(
     reviewPolicy: Type.Optional(Type.String()),
     readCommit: Type.String(),
     readDirty: Type.Optional(Type.Array(Type.String())),
+    latestAssignment: Type.Optional(Type.Unknown()),
     // #148 W2: an optional path to the disposable detached sandbox. Absent for
     // a shared-checkout survey and for every build.
     sandbox: Type.Optional(Type.String()),
@@ -130,6 +144,7 @@ const ArtifactMissionSchema = Type.Object(
     // #264 Phase 1: bounded Tower-owned checkpoints (optional, state v5).
     checkpoints: Type.Optional(Type.Array(Type.Unknown())),
     checkpointSeq: Type.Optional(NonNegativeInteger),
+    latestAssignment: Type.Optional(Type.Unknown()),
     // #159 D3: the human acceptance record that replaces the review. Absent
     // until a human accepts the whole committed tip.
     acceptance: Type.Optional(Type.Object({}, optional)),
@@ -148,6 +163,11 @@ const RosterEntrySchema = Type.Object(
   {
     name: Type.String(),
     agentId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // #274: optional parent common-dir identity for spawned children (state v5,
+    // additive; legacy rows without it stay valid).
+    expectedCommonDir: Type.Optional(Type.String()),
+    // ADR 0027 (#359): additive optional actual-model provenance.
+    modelAssignment: Type.Optional(Type.Unknown()),
   },
   optional,
 )
@@ -174,11 +194,14 @@ const MessageSchema = Type.Object(
     id: Type.String(),
     to: Type.String(),
     readBy: Type.Array(Type.Unknown()),
-    // #253: the durable acknowledgement — one timestamp per reader, written by
-    // the read that returned the message, so it no longer exists only as a
-    // display-time derivation from `readAt`. Optional: a legacy document has
-    // none and the next read backfills it.
+    // #253: the durable acknowledgement — one timestamp per reader. Optional:
+    // legacy documents written when reading implied acknowledgement carry only
+    // readAt, which remains the historical acknowledgement time.
     ackAt: Type.Optional(Type.Object({}, { additionalProperties: Type.Number() })),
+    // ADR 0025 (#357): an automatic-event notice carries its event identity.
+    // Optional/additive: ordinary mail and legacy rows keep neither field.
+    eventId: Type.Optional(Type.String()),
+    eventType: Type.Optional(Type.String()),
   },
   optional,
 )
@@ -283,8 +306,59 @@ const JobSchema = Type.Object(
     error: Type.Union([JobErrorSchema, Type.Null()]),
     noticeId: Type.Union([Type.String(), Type.Null()]),
     notifiedAt: Type.Union([Type.Number(), Type.Null()]),
+    // ADR 0026 job.get reports attempts. Single-flight jobs have one attempt;
+    // the list is optional so legacy rows without it stay valid (job.get
+    // derives the implied attempt for them).
+    attempts: Type.Optional(Type.Array(Type.Object({}, { additionalProperties: true }))),
   },
   { additionalProperties: false },
+)
+
+// #275: optional top-level human-authorization record for the one-shot
+// `git init` + tower_init approval at the canonical session cwd. Structured
+// metadata only (no dialog prose). Additive on schema v5: legacy documents omit
+// it and stay valid, older builds ignore the extra property.
+export const AuthorizationSchema = Type.Object(
+  {
+    at: Type.Number(),
+    method: Type.Literal(INIT_AUTHORIZATION_METHOD),
+    channel: Type.Literal(INIT_AUTHORIZATION_CHANNEL),
+    cwd: Type.String({ minLength: 1 }),
+    gitInit: Type.Literal(true),
+    answer: Type.Literal(INIT_AUTHORIZATION_ANSWER),
+    sessionId: Type.String({ minLength: 1 }),
+    actorId: Type.String({ minLength: 1 }),
+    headCommit: Type.String({ pattern: '^[0-9a-f]{40}$' }),
+  },
+  { additionalProperties: false },
+)
+
+// ADR 0025 (#357): one automatic event row in the optional additive root
+// ledger. The closed catalog, routing, dedupe and notice-pairing semantics live
+// in domain/automatic-events.js (automaticEventLedgerError); this is only the
+// structural envelope. Additive on schema v5: legacy documents omit both keys.
+const EventWakeSchema = Type.Object(
+  {
+    attempted: Type.Boolean(),
+    delivery: Type.String(),
+    at: Type.Number(),
+    reason: Type.Optional(Type.String()),
+  },
+  { additionalProperties: true },
+)
+const AutomaticEventSchema = Type.Object(
+  {
+    id: Type.String(),
+    seq: Type.Integer({ minimum: 1 }),
+    type: Type.String(),
+    key: Type.String(),
+    at: Type.Number(),
+    recipient: Type.String(),
+    recipientAgentId: Type.Union([Type.String(), Type.Null()]),
+    noticeId: Type.String(),
+    wake: Type.Union([EventWakeSchema, Type.Null()]),
+  },
+  { additionalProperties: true },
 )
 
 /** Structural contract for one persisted Tower state document. */
@@ -310,6 +384,8 @@ export const StateSchema = Type.Object(
     // readable by older builds (the object schema is forward compatible).
     baseCommit: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     baseTag: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // #275: recorded only on a successful human-authorized tower_init.
+    authorization: Type.Optional(AuthorizationSchema),
     missions: Type.Array(MissionSchema),
     roster: Type.Optional(Type.Array(RosterEntrySchema)),
     reviews: Type.Optional(Type.Array(ReviewSchema)),
@@ -325,33 +401,44 @@ export const StateSchema = Type.Object(
     // legacy documents, which stay valid without a migration.
     jobs: Type.Optional(Type.Array(JobSchema)),
     jobSeq: Type.Optional(NonNegativeInteger),
+    // ADR 0025 (#357): optional durable automatic-event ledger and sequence.
+    events: Type.Optional(Type.Array(AutomaticEventSchema)),
+    eventSeq: Type.Optional(NonNegativeInteger),
     batches: Type.Optional(Type.Array(Type.Unknown())),
     legacySnapshots: Type.Optional(Type.Array(Type.Unknown())),
     legacyMaps: Type.Optional(Type.Array(Type.Unknown())),
     deliveries: Type.Optional(Type.Array(Type.Unknown())),
     mergeIntent: Type.Optional(Type.Union([Type.Object({}, optional), Type.Null()])),
     rebaseIntent: Type.Optional(Type.Union([Type.Object({}, optional), Type.Null()])),
+    // #266 (M327, ADR 0020): additive optional write-ahead PR intent and its
+    // sequence; deep validated by domain/forge/state.js (forgeStateError).
+    forgeIntent: Type.Optional(Type.Union([Type.Object({}, optional), Type.Null()])),
+    forgeSeq: Type.Optional(NonNegativeInteger),
     messageSeq: Type.Optional(NonNegativeInteger),
     reviewSeq: Type.Optional(NonNegativeInteger),
     findingSeq: Type.Optional(NonNegativeInteger),
     batchSeq: Type.Optional(NonNegativeInteger),
     deliverySeq: Type.Optional(NonNegativeInteger),
+    // M326 (#263/#267): additive optional plan revision/graph/reviews and
+    // scheduler projection; deep validated by domain/plan/state.js.
+    plan: Type.Optional(Type.Unknown()),
+    scheduler: Type.Optional(Type.Unknown()),
   },
   optional,
 )
 
 /**
  * @param {unknown} value
- * @returns {boolean}
+ * @returns {value is Record<string, any>}
  */
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /** @type {readonly string[]} */
-const ARRAY_KEYS = ['batches', 'legacySnapshots', 'legacyMaps', 'deliveries', 'jobs']
+const ARRAY_KEYS = ['batches', 'legacySnapshots', 'legacyMaps', 'deliveries', 'jobs', 'events']
 /** @type {readonly string[]} */
-const SEQUENCE_KEYS = ['messageSeq', 'reviewSeq', 'findingSeq', 'batchSeq', 'deliverySeq', 'jobSeq']
+const SEQUENCE_KEYS = ['messageSeq', 'reviewSeq', 'findingSeq', 'batchSeq', 'deliverySeq', 'jobSeq', 'eventSeq']
 
 /**
  * Reproduce the historical `[tower:state-corrupt]` diagnostics for the
@@ -417,6 +504,9 @@ function firstShapeMessage(state, where) {
     if (mission.worktree !== undefined && mission.worktree !== null && !isPlainObject(mission.worktree)) {
       return `mission ${id} has an invalid worktree record${where}`
     }
+    if (mission.latestAssignment !== undefined && !isValidModelAssignment(mission.latestAssignment)) {
+      return `mission ${id} has an invalid latestAssignment model provenance record${where}`
+    }
   }
   for (const key of ['base', 'repoRoot', 'commonDir']) {
     if (state[key] !== undefined && typeof state[key] !== 'string') return `tower state ${key} is not a string${where}`
@@ -428,6 +518,36 @@ function firstShapeMessage(state, where) {
   }
   if (state.dirtyBase !== undefined && typeof state.dirtyBase !== 'boolean') {
     return `tower state dirtyBase is not a boolean${where}`
+  }
+  if (state.authorization !== undefined) {
+    if (!isPlainObject(state.authorization)) return `tower state authorization is not an object${where}`
+    for (const key of Object.keys(state.authorization)) {
+      if (!INIT_AUTHORIZATION_FIELDS.includes(key)) return `tower state authorization has unknown field ${key}${where}`
+    }
+    if (typeof state.authorization.at !== 'number' || !Number.isFinite(state.authorization.at)) {
+      return `tower state authorization.at is not a finite timestamp${where}`
+    }
+    if (state.authorization.method !== INIT_AUTHORIZATION_METHOD) {
+      return `tower state authorization.method must be "${INIT_AUTHORIZATION_METHOD}"${where}`
+    }
+    if (state.authorization.channel !== INIT_AUTHORIZATION_CHANNEL) {
+      return `tower state authorization.channel must be "${INIT_AUTHORIZATION_CHANNEL}"${where}`
+    }
+    if (typeof state.authorization.cwd !== 'string' || state.authorization.cwd.length === 0) {
+      return `tower state authorization.cwd is not a non-empty string${where}`
+    }
+    if (state.authorization.gitInit !== true) return `tower state authorization.gitInit must be true${where}`
+    if (state.authorization.answer !== INIT_AUTHORIZATION_ANSWER) {
+      return `tower state authorization.answer must be "${INIT_AUTHORIZATION_ANSWER}"${where}`
+    }
+    for (const key of ['sessionId', 'actorId']) {
+      if (typeof state.authorization[key] !== 'string' || state.authorization[key].length === 0) {
+        return `tower state authorization.${key} is not a non-empty string${where}`
+      }
+    }
+    if (typeof state.authorization.headCommit !== 'string' || !/^[0-9a-f]{40}$/.test(state.authorization.headCommit)) {
+      return `tower state authorization.headCommit is not a 40-hex commit${where}`
+    }
   }
   if (state.caseInsensitive !== undefined && state.caseInsensitive !== null && typeof state.caseInsensitive !== 'boolean') {
     return `tower state caseInsensitive is not a boolean${where}`
@@ -464,12 +584,17 @@ function firstShapeMessage(state, where) {
   if (state.rebaseIntent !== undefined && state.rebaseIntent !== null && !isPlainObject(state.rebaseIntent)) {
     return `tower state rebaseIntent is not an object${where}`
   }
+  const forgeShapeIssue = forgeStateError(state, where)
+  if (forgeShapeIssue) return forgeShapeIssue
   if (state.roster !== undefined) {
     if (!Array.isArray(state.roster)) return `tower state roster is not an array${where}`
     for (const entry of state.roster) {
       if (!isPlainObject(entry) || typeof entry.name !== 'string') return `invalid roster entry${where}`
       if (entry.agentId !== undefined && entry.agentId !== null && typeof entry.agentId !== 'string') {
         return `invalid roster entry${where}`
+      }
+      if (entry.modelAssignment !== undefined && !isValidModelAssignment(entry.modelAssignment)) {
+        return `invalid roster entry modelAssignment model provenance${where}`
       }
     }
   }
@@ -559,6 +684,27 @@ function firstShapeMessage(state, where) {
  */
 export function stateShapeError(state, where = '') {
   if (!isPlainObject(state)) return `tower state is not an object${where}`
+  // ADR 0027 additive provenance fields are optional but validated whenever
+  // present. Object schemas allow additional properties for forward
+  // compatibility, so this check runs before the permissive Value.Check.
+  if (Array.isArray(state.missions)) {
+    for (const mission of state.missions) {
+      if (isPlainObject(mission) && mission.latestAssignment !== undefined && !isValidModelAssignment(mission.latestAssignment)) {
+        return `mission ${String(mission.id ?? 'unknown')} has an invalid latestAssignment model provenance record${where}`
+      }
+    }
+  }
+  if (Array.isArray(state.roster)) {
+    for (const entry of state.roster) {
+      if (isPlainObject(entry) && entry.modelAssignment !== undefined && !isValidModelAssignment(entry.modelAssignment)) {
+        return `invalid roster entry modelAssignment model provenance${where}`
+      }
+    }
+  }
+  const planIssue = planStateError(/** @type {Record<string, any>} */ (state), where)
+  if (planIssue) return planIssue
+  const forgeIssue = forgeStateError(/** @type {Record<string, any>} */ (state), where)
+  if (forgeIssue) return forgeIssue
   if (Value.Check(StateSchema, state)) return null
   const record = /** @type {Record<string, any>} */ (state)
   return firstShapeMessage(record, where) ?? `tower state does not match the state schema${where}`

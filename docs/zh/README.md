@@ -5,21 +5,27 @@
 英文文档是权威来源；本页是中文翻译入口。英文文档位于 [docs/](../README.md)，仓库主页见
 [README.md](../../README.md)。
 
-## 2.1 能力概览
+## 能力概览
 
-- **只读健康检查**：[Doctor](reference/doctor.md)（`tower_inspect` 的 `view: "doctor"` 视图）检查 git、state、配置、preset、
+> 当前版本的能力入口是 3.0 的 `tower_script` facade；以下能力都通过 `tower_script` 内严格 camelCase 的生成 `tower.<resource>.<verb>({ ... })` 方法调用，只有 `tower_mode` 与可选的 `tower_reload` 是直接工具。
+
+- **自主 DAG 调度与计划审查（默认启用调度器 / 默认关闭计划自动审查）**：[调度器与计划自动审查](reference/scheduler.md)（`tower_script` 内的 `tower.mission.planDag`、`tower.mission.hotEdit`、`tower.mission.schedulerStatus`、`tower.mission.pauseScheduler`/`resumeScheduler`、`tower.mission.requestPlanReview` 与人类门禁 `tower.mission.revisePlan`；无专用工具、无等待/轮询表面）。
+- **只读健康检查**：[Doctor](reference/doctor.md)（在 `tower_script` 内调用 `tower.repo.doctor({})`）检查 git、state、配置、preset、
   workspace 锁、roster、worktree 归属、测试策略与租约，不写任何状态。
 - **测试发现与完成证据**：[测试、发现与证据](reference/testing.md)。仓库可在
-  `package.json.tower.testDiscovery` 声明发现命令；回执可自动附加到 `tower_complete`，
+  `package.json.tower.testDiscovery` 声明发现命令；回执可由 `tower.mission.complete` 的自动发现记录或由
+  `tower.test.run({ missionId })` 按需运行并写入完成证据（受测试门禁约束），
   `gates.requireTests` 可要求针对当前 mission 分支 tip 的通过回执（与审查门禁独立）。
 - **证据批次、咨询式租约、旧版导入**：[批次、租约与旧版导入](reference/operations.md)
-  （`tower_batch`、`tower_resource`、`tower_import`、`tower_reload`）。
+  （在 `tower_script` 内分别调用 `tower.batch.*`、`tower.lease.*`、`tower.import.*` facade 方法，例如
+  `tower.batch.create({...})`、`tower.lease.acquire({...})`、`tower.import.snapshot({ sourcePath })`；可选的直接
+  `tower_reload` 仍只随 `tower-hmr` 行注册）。
 - **workspace 锁与计划模式**：`mode.workspaceLock` 限制每个仓库同时只有一个 Tower 会话，
   `mode.workspaceLockScope:"mutations"` 对只读工具跳过锁；`mode.planModePolicy` 控制进入 Tower
   时如何处理活跃的 plan mode。
 - **可观察性**：成功的工具调用发出进程内 [Tower 事件](reference/events.md)；稳定
   [工具错误码](reference/errors.md) 与 [blocker code](reference/blockers.md) 可被程序匹配。
-- **工具面**：本构建最多 23 个工具（含可选的 `tower_reload` 与 `tower_import`）；详见
+- **工具面**：3.0.0 最多 3 个工具（唯一模型入口 `tower_script`，直接工具 `tower_mode` 与可选的 `tower_reload`），旧工具全部移除；详见
   [工具参考](reference/tools.md)。
 
 ## 选择阅读路径
@@ -41,6 +47,7 @@
 - [热重载（开发）](guide/hot-reload.md)
 - [工具参考](reference/tools.md)
 - [配置参考](reference/config.md)
+- [自主 mission-DAG 调度器与计划自动审查](reference/scheduler.md)
 - [blocker 与失败码](reference/blockers.md)
 - [工具错误码](reference/errors.md)
 - [Tower 事件](reference/events.md)

@@ -3,9 +3,9 @@
 // For each selected fixture the runner builds the deterministic temporary
 // repository, registers the real Tower tools with diagnostics.timing enabled and
 // drives the registered handlers for every measured row. Each sample is the
-// measured durationMs returned in that call's #271 timing envelope. tower_wait
-// is sampled in its own blocking list on an already-completed mission so it
-// stays bounded and is excluded from the call SLO rows.
+// measured durationMs returned in that call's #271 timing envelope. ADR 0025
+// removed the 2.x polling wait tool, so the separate blocking list is empty and
+// every registered tool measured here belongs to the ordinary call SLO.
 import { createStorePort } from '../../adapters/store-fs.js'
 import { INSPECT_VIEWS } from '../../domain/vocabulary.js'
 import {
@@ -26,6 +26,7 @@ import {
   createSubagentsCatalog,
   readEnvelope,
   resetBenchTiming,
+  towerExecFor,
 } from './harness.mjs'
 import {
   ENVELOPE_SAMPLE_FIELD,
@@ -42,184 +43,56 @@ export const DEFAULT_WARMUP = 2
 export const SELF_CHECK_PROBES = 3
 
 /**
- * Measured call-SLO rows. Every entry drives the real registered handler with
- * the fixture's repository; tower_inspect has one row per mode mentioned by
- * #347 (each registered view plus the missionId status detail).
+ * Measured call-SLO rows for the 3.0 facade. Every row invokes the real
+ * registered tower_script tool and awaits one generated tower.* method through
+ * the bounded VM runtime. `view` keeps the historical dashboard concern
+ * buckets (status/roster/diff/preflight/findings/doctor) so reports can compare
+ * which read concern was exercised; it is no longer a direct tower_inspect tool.
  */
+function facadeCase(method, view, variant, args) {
+  return Object.freeze({
+    tool: 'tower_script',
+    method,
+    view,
+    variant,
+    args: (fixture) => ({ code: 'return await tower.' + method + '(' + JSON.stringify(args(fixture)) + ')' }),
+  })
+}
+
 export const BENCH_CASES = Object.freeze([
-  {
-    tool: 'tower_inspect',
-    view: 'status',
-    variant: 'dashboard',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'status' }),
-  },
-  {
-    tool: 'tower_inspect',
-    view: 'status',
-    variant: 'mission-detail',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'status', missionId: fixture.missionIds.statusDetail }),
-  },
-  {
-    tool: 'tower_inspect',
-    view: 'roster',
-    variant: 'default',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'roster' }),
-  },
-  {
-    tool: 'tower_inspect',
-    view: 'diff',
-    variant: 'patch',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'diff', missionId: fixture.missionIds.diff }),
-  },
-  {
-    tool: 'tower_inspect',
-    view: 'preflight',
-    variant: 'default',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'preflight', missionId: fixture.missionIds.preflight }),
-  },
-  {
-    tool: 'tower_inspect',
-    view: 'findings',
-    variant: 'mission',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'findings', missionId: fixture.missionIds.findings }),
-  },
-  {
-    tool: 'tower_inspect',
-    view: 'doctor',
-    variant: 'default',
-    args: (fixture) => ({ repoRoot: fixture.repo, view: 'doctor' }),
-  },
-  {
-    tool: 'tower_finding',
-    view: null,
-    variant: 'list',
-    args: (fixture) => ({ repoRoot: fixture.repo, op: 'list' }),
-  },
-  {
-    tool: 'tower_recover',
-    view: null,
-    variant: 'status',
-    args: (fixture) => ({ repoRoot: fixture.repo, action: 'status' }),
-  },
-  {
-    tool: 'tower_resource',
-    view: null,
-    variant: 'status',
-    args: (fixture) => ({ repoRoot: fixture.repo, action: 'status' }),
-  },
-  {
-    tool: 'tower_batch',
-    view: null,
-    variant: 'status',
-    args: (fixture) => ({ repoRoot: fixture.repo, action: 'status' }),
-  },
-  {
-    tool: 'tower_import',
-    view: null,
-    variant: 'map-status',
-    args: (fixture) => ({ repoRoot: fixture.repo, op: 'map', action: 'status' }),
-  },
-  // #349: the remaining hot synchronous tools named by the Phase-1 target.
-  // Each drives the real mutation path on its deterministic fixture:
-  // tower_mission records one mission note, tower_send queues one durable
-  // message to the inactive fixture worker, and tower_inbox reads the tower's
-  // own inbox (empty before this row; ack writes stay in the real handler).
-  {
-    tool: 'tower_mission',
-    view: null,
-    variant: 'note',
-    args: (fixture) => ({ repoRoot: fixture.repo, missionId: 'M1', note: 'bench latency sample' }),
-  },
-  {
-    tool: 'tower_send',
-    view: null,
-    variant: 'queued-worker',
-    args: (fixture) => ({
-      repoRoot: fixture.repo,
-      to: 'bench-worker-1',
-      subject: 'bench latency probe',
-      body: 'measure tower_send',
-    }),
-  },
-  {
-    tool: 'tower_inbox',
-    view: null,
-    variant: 'tower-read',
-    args: (fixture) => ({ repoRoot: fixture.repo, limit: 20 }),
-  },
+  facadeCase('repo.status', 'status', 'dashboard', () => ({})),
+  facadeCase('mission.get', 'status', 'mission-detail', (fixture) => ({ missionId: fixture.missionIds.statusDetail })),
+  facadeCase('agent.roster', 'roster', 'default', () => ({})),
+  facadeCase('mission.diff', 'diff', 'patch', (fixture) => ({ missionId: fixture.missionIds.diff })),
+  facadeCase('mission.preflight', 'preflight', 'default', (fixture) => ({ missionId: fixture.missionIds.preflight })),
+  facadeCase('mission.findings', 'findings', 'mission', (fixture) => ({ missionId: fixture.missionIds.findings })),
+  facadeCase('repo.doctor', 'doctor', 'default', () => ({})),
+  facadeCase('finding.list', null, 'list', () => ({})),
+  facadeCase('lock.status', null, 'status', () => ({})),
+  facadeCase('job.list', null, 'tower-jobs', () => ({})),
+  facadeCase('mission.update', null, 'note', () => ({ missionId: 'M1', note: 'bench latency sample' })),
+  facadeCase('agent.send', null, 'queued-worker', () => ({ to: 'bench-worker-1', subject: 'bench latency probe', body: 'measure tower.agent.send' })),
+  facadeCase('inbox.list', null, 'tower-read', () => ({ limit: 20 })),
 ])
 
-/** Intentionally blocking tool sampled separately from the call SLO. */
-export const BLOCKING_CASES = Object.freeze([
-  {
-    tool: 'tower_wait',
-    view: null,
-    variant: 'completed-mission',
-    args: (fixture) => ({
-      repoRoot: fixture.repo,
-      missionId: fixture.missionIds.completed,
-      until: 'completed',
-      timeoutMs: 1000,
-    }),
-  },
-])
+/**
+ * Intentionally blocking tools sampled separately from the call SLO. Empty in
+ * 3.0.0: ADR 0025 removed the only blocking wait face and no tool sleeps/polls.
+ */
+export const BLOCKING_CASES = Object.freeze([])
 
 export const BLOCKING_REASON =
-  'intentionally blocking tool: tower_wait polls until its condition is met or timeoutMs expires; sampled separately on an already-completed mission and excluded from the call SLO rows'
+  'no intentionally blocking tool exists in 3.0.0: ADR 0025 removed the polling wait tool; the separate blocking list is empty and excluded from the call SLO rows'
 
 /** Registered tools deliberately not measured, each with an explicit reason. */
 export const NA_TOOLS = Object.freeze([
   {
-    tool: 'tower_complete',
-    reason: 'worker-only completion mutation: writes completion state, turns and report, and can run discovery gates',
-  },
-  {
-    tool: 'tower_init',
-    reason: 'bootstrap mutation that creates and claims Tower state; used to seed every fixture but excluded from measured rows',
-  },
-  {
-    tool: 'tower_interrupt',
-    reason: 'mutates roster/attempt records and interrupts a live subagent through the Host subagents service',
-  },
-  {
-    tool: 'tower_merge',
-    reason: 'tower-only git merge mutation with gate evaluation; changes repository state and Tower state',
-  },
-  {
     tool: 'tower_mode',
-    reason: 'registered directly by the Host entry (index.js) as the session mode tool, not through registerTowerTools; session mode plumbing outside the handler matrix',
-  },
-  {
-    tool: 'tower_plan',
-    reason: 'state mutation that plans missions, validates scopes and writes the board',
-  },
-  {
-    tool: 'tower_rebase',
-    reason: 'git rebase mutation of a mission branch inside its worktree',
+    reason: 'public Host-entry session mode affordance registered directly by index.js; its read/write is session ownership plumbing, outside the tower_script handler matrix',
   },
   {
     tool: 'tower_reload',
-    reason: 'dev-only HMR plugin reload through the Host hmr bridge; unavailable without HMR and not a Tower data path',
-  },
-  {
-    tool: 'tower_review',
-    reason: 'reviewer-only verdict mutation that records review rounds and structured findings',
-  },
-  {
-    tool: 'tower_spawn',
-    reason: 'starts a real subagent through the Host subagents service; external process, worktree and state mutation',
-  },
-  {
-    tool: 'tower_teardown',
-    reason: 'removes mission worktrees and archives terminal mission records; destructive git/state mutation',
-  },
-  {
-    tool: 'tower_test',
-    reason: 'executes repository-controlled test discovery commands and records test-run receipts',
-  },
-  {
-    tool: 'tower_verify',
-    reason: 'executes verification subprocesses (node --test, tsc, one shard batch) and records receipts',
+    reason: 'optional dev-only HMR plugin reload through the Host hmr bridge; unavailable without HMR and not a Tower data path',
   },
 ])
 
@@ -267,17 +140,15 @@ function normalizeOptions(options = {}) {
 async function measureCase(harness, benchCase, fixture, repetitions, warmup) {
   const label = `${fixture.id}/${benchCase.tool}${benchCase.view ? `[${benchCase.view}]` : ''}/${benchCase.variant}`
   const args = benchCase.args(fixture)
+  const exec = towerExecFor(fixture.repo)
   for (let index = 0; index < warmup; index += 1) {
-    const warm = await callRegisteredTool(harness.tools, benchCase.tool, args)
+    const warm = await callRegisteredTool(harness.tools, benchCase.tool, args, exec)
     readEnvelope(warm, `${label} warm-up ${index + 1}`)
   }
   const samplesMs = []
   const flags = []
   for (let index = 0; index < repetitions; index += 1) {
-    const result = await callRegisteredTool(harness.tools, benchCase.tool, args)
-    if (benchCase.tool === 'tower_wait' && result?.status !== 'reached') {
-      throw new Error(`${label}: expected tower_wait to return reached on the completed fixture mission (got ${JSON.stringify(result?.status)})`)
-    }
+    const result = await callRegisteredTool(harness.tools, benchCase.tool, args, exec)
     const envelope = readEnvelope(result, `${label} measured call ${index + 1}`)
     samplesMs.push(envelope.durationMs)
     flags.push(classifyResultFlags(result))
@@ -349,6 +220,7 @@ export async function runBenchmark(options = {}) {
               harness.tools,
               SLOW_DISK_REFERENCE_CASE.tool,
               SLOW_DISK_REFERENCE_CASE.args(fixture),
+              towerExecFor(fixture.repo),
             )
             const envelope = readEnvelope(result, `${fixture.id} slow-disk self-check probe ${index + 1}`)
             injectedSamples.push({
@@ -404,9 +276,9 @@ export async function runBenchmark(options = {}) {
   }
 
   if (!registeredTools) throw new Error('benchmark registered no Tower tools')
-  // tower_mode is registered directly by the Host entry (index.js), outside
-  // registerTowerTools; it is part of the shipped build surface and is listed
-  // explicitly as N/A so coverage is complete for all 23 tools.
+  // The live build surface is tower_script + tower_mode (+ optional direct
+  // tower_reload). harness.registeredTools reports only that production
+  // facade surface even though fixture construction uses bridged internal commands.
   const allRegisteredTools = [...new Set([...registeredTools, 'tower_mode'])].sort()
   const coverage = coverageSummary({
     registeredTools: allRegisteredTools,

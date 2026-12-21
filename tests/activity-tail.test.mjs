@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #349 bounded activity-tail reader: deterministic byte/read counts prove a
 // read path never parses the whole log. No timing assertions.
 import test from 'node:test'

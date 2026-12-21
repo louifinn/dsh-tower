@@ -1,8 +1,10 @@
 // tower_merge / tower_rebase / tower_teardown / tower_diff input contracts.
 // Pure TypeBox only; no I/O.
 //
-// #163: no schema advertises `repoRoot`; alias fields stay accepted through the
-// tool definitions' `aliases` maps but are no longer advertised.
+// #163/#277: no schema advertises or accepts `repoRoot`; since 3.0.0 the
+// runtime resolves the calling session's cwd and refuses an undeclared
+// `repoRoot` key. Alias fields stay accepted through the tool definitions'
+// `aliases` maps but are no longer advertised.
 import { Type } from './shared.js'
 
 export const MergeInput = Type.Object({

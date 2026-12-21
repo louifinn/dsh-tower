@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Plugin-level tests for the `/tower` command, the mode guard, the dynamic
 // prompt section, goal pausing and `tower_mode`.
 //
@@ -5,6 +6,7 @@
 // Cordis context, so they exercise the exact code the Host loads without
 // touching the live profile or any running session. Run with:
 //   node --test "tests/*.test.mjs"
+import { wrapToolWithRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -19,8 +21,9 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-plugin-'))
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { apply } = await import('../index.js')
+const { apply, applyFacadeOnly } = await import('./helpers/legacy-registry.mjs')
 const { AUTHORIZATION_MATRIX } = await import('../host/authorization.js')
+const { Tower } = await import('../host/tower.js')
 const { configureRuntime } = await import('../host/config.js')
 const { loadModes } = await import('../host/modeStore.js')
 const { __testResetComponentRegistry, presetAvailable } = await import('../host/capability-registry.js')
@@ -50,8 +53,12 @@ const CAPABILITY_MODULES = [
  * then the optional component rows. `skip` turns one row off without touching
  * the others, which is the per-component fallback contract (#121).
  */
-function compose(ctx, { skip = [] } = {}) {
+function compose(ctx, { skip = [], facadeOnly = false } = {}) {
   __testResetComponentRegistry()
+  if (facadeOnly) {
+    applyFacadeOnly(ctx, {})
+    return
+  }
   apply(ctx, {})
   for (const [id, module] of CAPABILITY_MODULES) {
     if (!skip.includes(id)) module.apply(ctx)
@@ -96,7 +103,8 @@ function makeCtx(options = {}) {
     },
     tools: {
       register(definition) {
-        tools.set(definition.name, definition)
+        const wrapped = wrapToolWithRepoRootCwd(definition)
+        tools.set(wrapped.name, wrapped)
         return () => {}
       },
       guard(fn) {
@@ -124,7 +132,7 @@ function makeCtx(options = {}) {
   return { ctx, tools, guards, sections, commands, effects }
 }
 
-function makeAgent(id, cwd = null) {
+function makeAgent(id, cwd = home) {
   const steered = []
   return {
     id,
@@ -892,19 +900,20 @@ test('#121: turning one capability row off leaves a working Tower and is reporte
 
 test('#121: tower_doctor reports the full build surface, not the mounted subset', async () => {
   // The shipped default profile: the host plus the four capability rows that
-  // ship on; tower-hmr is off, so 22 tools are actually registered. #202 added
-  // tower_verify as the 23rd build-surface tool.
+  // ship on; tower-hmr is off, so 21 tools are actually registered after ADR
+  // 0025 removed tower_wait. The all-on build surface is 22 tools.
   const { ctx, tools } = makeCtx()
   compose(ctx, { skip: ['tower-hmr'] })
-  assert.equal(tools.size, 22, 'the shipped profile mounts 22 tools')
+  assert.equal(tools.size, 18, 'the bridged shipped profile mounts 16 historical handlers plus tower_script and tower_mode')
   assert.equal(tools.has('tower_reload'), false, 'tower-hmr is off')
 
-  const report = await tools.get('tower_inspect').execute({ view: 'doctor', repoRoot: makeRepo().repo }, { agent: makeAgent('agent-doctor-surface') })
-  // The concept budget is the build surface (23), so it still agrees with
-  // scripts/surface-baseline.json and docs; the mounted subset is not a
-  // different "23 vs 22" surface and must not be mistaken for one.
-  assert.equal(report.surface.tools, 23, 'the doctor reports every tool this build can register')
-  assert.match(report.surface.line, /tools: 23$/)
+  // The doctor's full-build concept budget is 3 (tower_script, tower_mode, optional tower_reload),
+  // independent of which optional rows are mounted in this profile.
+  const repo = makeRepo().repo
+  // Bridge surface: 16 historical handlers + tower_script + tower_mode + tower_reload registered by compose.
+  const report = await tools.get('tower_inspect').execute({ view: 'doctor' }, { agent: makeAgent('agent-doctor-surface', makeRepo().repo) })
+  assert.equal(report.surface.tools, 19, 'the doctor reports the full registered surface, not just mounted optional rows')
+  assert.match(report.surface.line, /tools: 19$/)
 })
 
 test('#121: tower_status also names a disabled component', async () => {
@@ -995,6 +1004,23 @@ test('#154: model takeover asks the human and transfers an inactive owner', asyn
     const status = await tools.get('tower_inspect').execute({ view: 'status', repoRoot: repo }, { agent: next })
     assert.equal(status.ownership.owner, 'owner-b')
     assert.equal(status.ownership.sameOwner, true)
+    // ADR 0025/R414: the approved ownership question is a real human.answer for
+    // the new tower (its asking session). No agents service exists in this mock
+    // context, so the wake is honestly notice-only (wake:null, no marker).
+    const stored = await (await Tower.open(repo)).load()
+    const answers = stored.events.filter((event) => event.type === 'human.answer')
+    assert.equal(answers.length, 1)
+    assert.equal(answers[0].recipient, 'tower')
+    assert.equal(answers[0].recipientAgentId, 'owner-b')
+    assert.equal(answers[0].answer, 'Transfer ownership')
+    assert.equal(answers[0].questionId, 'tower-ownership')
+    assert.equal(answers[0].wake, null)
+    const notice = stored.messages.find((message) => message.id === answers[0].noticeId)
+    assert.equal(notice.to, 'tower')
+    assert.equal(notice.eventId, answers[0].id)
+    assert.equal(notice.eventType, 'human.answer')
+    assert.match(notice.body, /Transfer ownership/)
+    assert.equal(stored.towerAgentId, 'owner-b')
   } finally {
     removeTemp(root)
   }
@@ -1055,6 +1081,12 @@ test('#154: takeover declines, cancellation and a live owner are non-destructive
       (error) => error.code === 'owner-live',
     )
     assert.equal(asked.length, 0, 'the human is not asked when the preconditions already fail')
+    // ADR 0025/R414: a declined or cancelled dialog and a refused live-owner
+    // attempt produce no human.answer event/notice/wake and transfer nothing.
+    const stored = await (await Tower.open(repo)).load()
+    assert.equal((stored.events ?? []).filter((event) => event.type === 'human.answer').length, 0)
+    assert.equal((stored.messages ?? []).filter((message) => message.eventType === 'human.answer').length, 0)
+    assert.equal(stored.towerAgentId, 'owner-refuse-a')
   } finally {
     removeTemp(root)
   }

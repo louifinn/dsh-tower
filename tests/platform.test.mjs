@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Platform behaviour is a claim, not an ambient fact (#86).
 //
 // The production branches on `process.platform` are exercised here by injecting

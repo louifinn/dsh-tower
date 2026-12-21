@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #282: a verdict's findings are structured objects with Tower-assigned ids.
 // Before this guard, `findings` was one markdown string (and #314 had already
 // refused arrays that were stringified into comma-joined run-ons), so a finding
@@ -11,6 +12,7 @@
 // the registered `tower_review` / `tower_inspect` tools for the tool-facing
 // path a reviewer and the tower actually use.
 // Run with: node --test tests/review-findings-shape.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -20,7 +22,7 @@ import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { validateState } from '../domain/state.js'
 import { validateJsonSchema } from './schema-validator.mjs'
@@ -165,6 +167,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

@@ -13,6 +13,13 @@
       "reason": "The filesystem adapter is the single node:fs boundary; the store port needs atomic writes, lock files, and raw store reads.",
       "owner": "louifinn",
       "ref": "#50"
+    },
+    {
+      "rule": "child-process-surface",
+      "path": "adapters/forge-github.js",
+      "reason": "The GitHub adapter's gh CLI fallback is a second explicit process boundary (#266 / ADR 0020): it runs only `gh auth status` and `gh api` with fixed argv/endpoint arguments and stdin bodies, never a token in argv, never for any other adapter.",
+      "owner": "tower",
+      "ref": "#266"
     }
   ],
   "shapeWaivers": []

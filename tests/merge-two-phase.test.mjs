@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #51 two-phase merge: prepare/reconcile outside the state lock, git under the
 // repo-scoped git mutex, and a short state-lock commit that revalidates the
 // recorded intent.

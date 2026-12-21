@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Mission state machine: the documented transition table and the completion and
 // merge entry points.
 //

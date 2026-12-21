@@ -5,10 +5,12 @@ import { FINDING_STATUSES, MERGE_VERDICTS, REVIEW_STATUS_RE } from '../mission.j
 import { BATCH_STATUSES } from '../batch.js'
 import { TowerToolError } from '../errors.js'
 import { TASK_STATUSES } from '../missions/lifecycle.js'
+import { initAuthorizationProblem } from '../authorization.js'
 import { ROSTER_INACTIVE_STATES } from '../roster.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
 import { isAcceptanceRecord } from '../shapes/artifact.js'
 import { jobLedgerError } from '../jobs.js'
+import { automaticEventLedgerError } from '../automatic-events.js'
 import {
   ATTEMPT_STATES,
   WIDEN_REQUEST_LIMIT,
@@ -434,6 +436,12 @@ export function assertStateSemantics(state, where) {
       fail(`tower state baseTag is not a non-empty string${where}`)
     }
   }
+  // #275: optional structured human-authorization record; present values must
+  // keep the exact metadata shape the audit relies on.
+  if (record.authorization !== undefined) {
+    const authorizationProblem = initAuthorizationProblem(record.authorization)
+    if (authorizationProblem !== null) fail(`tower state ${authorizationProblem}${where}`)
+  }
   const missionIds = new Set()
   for (const mission of record.missions) {
     if (missionIds.has(mission.id)) fail(`duplicate mission id ${mission.id}${where}`)
@@ -665,6 +673,10 @@ export function assertStateSemantics(state, where) {
   // and stay valid; present rows must satisfy the ADR 0013 job contract.
   const jobProblem = jobLedgerError(record, where)
   if (jobProblem !== null) fail(jobProblem)
+  // ADR 0025: the closed automatic-event catalog, dedupe keys, notice pairing
+  // and the absence of any removed watches/watchSeq registry.
+  const eventProblem = automaticEventLedgerError(record, where)
+  if (eventProblem !== null) fail(eventProblem)
   if (record.findings !== undefined) {
     const ids = new Set()
     for (const finding of record.findings) {

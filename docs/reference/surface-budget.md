@@ -49,11 +49,13 @@ always 29. The 27 → 29 step is an explicit
 change still needs an ADR or a provably matching deletion.
 
 The tool count is the **build** surface, not one profile's mounted subset (#121):
-the recorder includes every tool this build can register, so a component row that
-ships off (`tower-hmr`, whose `tower_reload` keeps the count at 23) does not
-shrink the budget. `tower_inspect`'s `doctor` view reports the same 23 and names
-the mounted subset through its `components` check; the mount smoke asserts the
-shipped profile's 18 loaded tools and pins 23 for the all-rows-on surface.
+the recorder includes every live model-facing tool this build can register: the
+shipped default profile mounts `tower_script` and direct `tower_mode` (2), and
+the optional `tower-hmr` row adds direct `tower_reload`, so the all-on build
+surface is 3. The `doctor` check reports that full build count and names the
+mounted subset through `components`; the mount smoke asserts the shipped
+profile's 2 loaded tools and pins 3 for the all-rows-on surface. Legacy
+`tools/*.js` modules are internal facade handlers and are not registered tools.
 
 ## Per-profile surfaces (#163)
 
@@ -207,32 +209,34 @@ step, so a hidden tool resolves exactly like a missing one. The ladder is:
 
 <!-- tower-surface-sync:start surface-budget-ladder -->
 - `off` — Tower mode off: `tower_mode` only, **846 B / 1 tool**.
-- `idle` — mode on, no state for the repository: adds `tower_init`,
-  **2,842 B / 2 tools**.
-- `active` — mode on, state exists: the default host-admitted set, **41,129 B /
-  15 tools** (the 18 default registered tools minus the #163 role-owned
-  `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role
-  session never sees).
+- `idle` — mode on, no state for the repository: adds `tower_script`,
+  **1,564 B / 2 tools**.
+- `active` — mode on, state exists: the default host-admitted set, **1,564 B /
+  2 tools** (the shipped default host-admitted `tower_mode` + `tower_script`;
+  the optional direct `tower_reload` belongs to the shipped-off `tower-hmr` row).
 <!-- tower-surface-sync:end surface-budget-ladder -->
 
 <!-- tower-surface-sync:start surface-budget-build -->
 The host ladder therefore measures the surface a session actually admits, not
 the all-on build surface: with every optional capability row on the build is
-**55,118 B / 23 tools**, and that figure is a build-surface statement, never a
+**1,874 B / 3 tools**, and that figure is a build-surface statement, never a
 session baseline.
 <!-- tower-surface-sync:end surface-budget-build -->
 
-Entering Tower mode and creating state are the only two transitions, so a
-mode-off session stops paying for 14 of the 15 host-admitted schemas and a
-mode-on session pays a prefix that stays stable for its lifetime (the
-arithmetic is in [ADR 0009](../adr/0009-role-phase-exposure.md)).
+Entering Tower mode and creating state are the only two transitions: a
+mode-off session sees only `tower_mode`; entering mode adds the sole
+orchestration schema `tower_script`, while state creation keeps that same
+host-admitted prefix stable for its lifetime (the arithmetic is in
+[ADR 0009](../adr/0009-role-phase-exposure.md)). The optional direct
+`tower_reload` is active only in the all-on build/profile where `tower-hmr`
+is enabled, never in the shipped default profile.
 
 <!-- tower-surface-sync:start surface-budget-presets -->
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
-is the contract, and a role is admitted by both conditions when it also owns a
-role-gated tool. Measured over the tower tools each preset advertises:
-`preset:worker` **28,444 B / 7 tools**, `preset:reviewer` **14,461 B / 6**,
-`preset:survey` and `preset:survey-sandbox` **24,807 B / 5** each (the
+is the contract; per-method role ownership is enforced inside the facade ACL.
+Measured over the tower tools each preset advertises:
+`preset:worker` **718 B / 1 tool**, `preset:reviewer` **718 B / 1 tool**,
+`preset:survey` and `preset:survey-sandbox` **718 B / 1 tool** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
 `host/tool-profiles.js` re-exports for the role predicates and the preset
@@ -293,7 +297,7 @@ No tool count moves.
 block, measured as the UTF-8 bytes of the advertised `name`, `description` and
 `parameters` fields in fixed key order, over the surface each profile actually
 sees: the host ladder over the default host-admitted session surface (the
-18 default registered tools minus the #163/#202 role tools), the presets over
+2 default registered tools minus the #163/#202 role tools), the presets over
 their allow-lists intersected with the mounted surface, all from the same
 shipped-surface load `surface:check` already uses, and printed as the
 `surface: profile bytes:` line. The all-on build surface and the default-mounted
@@ -305,7 +309,7 @@ needs one that names an existing ADR under `docs/adr/` (`profile-bytes-growth`).
 `tests/exposure.test.mjs` also enforces that every registered tool has a phase
 row ("no implicit all"), that every legal mission transition's driving tool is
 exposed to the profile that owns it, and that the host ladder stays on the
-default host-admitted surface (15 tools / 41,129 B) rather than the 23-tool build
+default host-admitted surface (2 tools / 1,564 B) rather than the 3-tool build
 surface (review R103).
 <!-- tower-surface-sync:end surface-budget-exposure-gate -->
 
@@ -431,9 +435,10 @@ default 200: advisory async acceptance target, reported as not applicable by the
 harness), `perf.ciCoarseCeilingMs`
 (natural, 1..600000, default 30000: coarse absolute ceiling of the dual CI gate. The
 M291 baseline sizing row with worst p99 11,150 ms is **historical**, from the #348 decision time,
-not the current committed baseline: the current `scripts/perf-baseline.json` has 90 rows measured
-on a shared Windows host from clean `dad096a` with worst p99 252 ms, so 30,000 ms is about 119×
-that worst row. The ceiling is a coarse catastrophic bound, not the 300 ms Phase-1 goal or the
+not the current committed baseline: the current `scripts/perf-baseline.json` is the M323 recapture
+of 78 real `tower_script` rows measured on a shared Windows host from clean `c3ef7d5` at
+`--reps 15 --warmup 2`, with worst p99 389 ms, so 30,000 ms is about 77× that worst row. The earlier
+#349 90-row `dad096a` direct-tool baseline with worst p99 252 ms is history only. The ceiling is a coarse catastrophic bound, not the 300 ms Phase-1 goal or the
 1000 ms sync target; `perf:gate` does not enforce 300 ms) and `perf.baselineRegressionTolerancePct`
 (natural, 0..1000, default 200: relative regression tolerance against the committed baseline; for
 a positive tolerance it also requires exceeding the fixed 50 ms absolute noise floor for sub-noise
@@ -478,18 +483,20 @@ record. Recorded as growth decisions in
 | `git.timeoutMs` | tuning | Default Git command timeout outside merge. |
 | `worktrees.root` | tuning | Default worktree placement. |
 | `spawn.workerPreset` | core | Chooses the tool surface a worker receives. |
-| `spawn.surveyModel` | tuning | Optional model route for survey agents. |
+| `spawn.models` | tuning | Profile-owned named model pool alias → `{provider, model, description?, reasoningEffort?, maxTokens?, fallback?}`; direct fallback is deduplicated, bounded to four candidates including the primary and never recursive. Governance stays elsewhere: a repository config cannot define models, and every alias must fit the live Host allowed routes (ADR 0027). |
+| `spawn.defaults` | tuning | Profile-owned default selections `{worker, reviewer, survey}`, each a defined `spawn.models` alias or `inherit`; omitted inherits the parent/tower model. It is the only routing selection a repository config may set (ADR 0027). |
+| `spawn.followMain` | tuning | Profile-only boolean (default false): when true, expose the reserved `inherit` choice in `tower_script` runtime context. `inherit` remains accepted in defaults and per-spawn `spawnModel` regardless (ADR 0027). |
 | `survey.sandbox` | tuning | Placement only: shared read-only checkout (default) or a disposable detached sandbox. The tower-survey row is still the switch. |
 | `spawn.reviewerPreset` | core | Chooses the read-only reviewer surface. |
 | `spawn.maxDepth` | tuning | Subagent depth requested at spawn. |
 | `spawn.provider` | tuning | Provider route for spawned agents. |
-| `spawn.workerModel` | tuning | Optional model route for workers. |
-| `spawn.reviewerModel` | tuning | Optional independent model route for reviewers. |
 | `spawn.maxLiveWorkers` | core | Resource-safety cap on live workers. |
 | `spawn.staleMs` | tuning | Roster staleness window before merge is blocked. |
-| `spawn.maxWaitMs` | tuning | Upper bound for a blocking spawn wait. |
+| `spawn.maxWaitMs` | tuning | Retained for configuration compatibility only; accepted and validated but ignored since blocking spawn waits were removed in 3.0.0 (ADR 0025). |
 | `spawn.preflightTimeoutMs` | tuning | One deadline for the whole `tower_spawn` pre-flight (queueing plus every read before the roster reservation); expiry refuses with `phase` and `elapsedMs`. |
 | `spawn.requireLease` | niche | Advisory-lease gate added for one multi-agent workflow. Removal note: fold into `tower_resource` policy in the next minor unless a second workflow uses it. |
+| `spawn.rule` | core | Profile-global operating rule `{enabled,text,requireApproval}`. Enabled text is injected literally into `tower_script` runtime context without interpolation; only the tower can edit `text` through the human-gated `rule.set` when `spawn.agentCanEditRule` is true. A repository config cannot define rules. Governance, not a component (ADR 0026/0027). |
+| `spawn.agentCanEditRule` | core | Permission rule (default false): whether the tower role may call `rule.set` for text-only operating-rule edits. Profile-only; a repository config cannot set it. Never a capability switch or self-granted permission. |
 | `spawn.nodeModules` | tuning | Dependency visibility for a spawned worktree: `none` (default) leaves it without `node_modules`; `link` creates `<worktree>/node_modules` as a junction to the baseline checkout's installed dependencies and records it so teardown only ever unlinks that link. Placement tuning, not a capability row; a missing target refuses the spawn. |
 | `send.maxPerMinute` | tuning | Process-local advisory message rate limit; zero disables it. |
 | `send.interruptDefault` | tuning | Default for the interrupt-before-deliver flag. |
@@ -515,8 +522,17 @@ record. Recorded as growth decisions in
 | `diagnostics.timing` | tuning | Opt-in per-call timing envelope: when on, tool results, refusals and guard denials carry `{ requestedAt, completedAt, durationMs }`. Off adds no field and nothing is persisted (#271). |
 | `perf.syncP99TargetMs` | tuning | Advisory SLO target (default 1000, range 1..600000) for each synchronous call-SLO row's p99; compared by the benchmark report consumer and the doctor `perf-latency` row, never asserted as a hard shared-runner CI target (#348). |
 | `perf.asyncAcceptanceP99TargetMs` | tuning | Advisory async acceptance SLO target (default 200, range 1..600000); validated and reported as not applicable because the #347 harness records only synchronous call rows and measures no async tool (async tools exist since 2.13.0). Async admission stays ADR 0013's gate, separate from this key (#348). |
-| `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; about 119× the 252 ms worst row of the current 90-row committed baseline (clean `dad096a`, shared Windows host), the historical M291 11,150 ms sizing row is not current; a breach fails unless an explicit dated waiver covers the exact row and class. Not the 300 ms target; the gate does not enforce that target (#348, #349 rework). |
+| `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; about 77× the 389 ms worst row of the current M323 78-row `tower_script` committed baseline (clean `c3ef7d5`, `--reps 15 --warmup 2`, shared Windows host); the earlier #349 90-row `dad096a` 252 ms baseline and M291 11,150 ms sizing row are historical, not current; a breach fails unless an explicit dated waiver covers the exact row and class. Not the 300 ms target; the gate does not enforce that target (#348, #349 rework). |
 | `perf.baselineRegressionTolerancePct` | tuning | Allowed relative regression above the committed baseline (default 200, range 0..1000) before the dual CI perf gate fails; with a positive tolerance a row regresses only when measured p99 and median p50 each exceed allowed = baseline + max(baseline × pct / 100, 50 ms), so a lone p99 spike is an ignored `[tail-spike]` note (0 is strict p99 any-increase with no floor and no median bound), noise headroom for shared runners, separate from the SLO targets (#348, #349 rework F197, F199). |
+| `ui.enabled` | tuning | Profile-only Web Client presentation switch (boolean, default true; #276, 3.0.0). False renders no Tower UI surface or UI dictionary entry while the review-policy settings form, config validation and every host capability keep working. It replaces the retired `tower-ui` component row as configuration, not as a capability row. |
+| `scheduler.enabled` | tuning | Autonomous mission-DAG scheduler master switch (boolean, default true; ADR 0018, #263). Off disables only automatic advancement through internal services; direct manual `tower_script` paths, gates and the plan state remain. Not a capability row. |
+| `scheduler.autoMerge` | tuning | Opt-in automatic merge after the existing gate passes (boolean, default false; ADR 0018). False surfaces a gate-clear mission as awaiting explicit merge; true calls the same internal gate and holds refusals, never bypassing review/acceptance/blockers. |
+| `scheduler.fallbackIntervalMs` | tuning | Host-internal bounded fallback tick interval (natural 1000..3600000, default 30000); never a model-facing wait/poll/sleep surface. |
+| `plan.autoReview` | tuning | Adversarial plan auto-review settings `{enabled, reviewerPreset, reviewerModel, maxRounds, timeoutMs, onReviewerError:"needs-human"}` (ADR 0021, #267). Default off: no plan/spawn behaviour change when off; when on it is a fail-closed review gate before the first spawn of each plan revision. Not a component row. |
+| `forge.provider` | core | Tower-owned forge provider selection (`none` default = branch-only and forge off by default; `github` enables the built-in REST + gh CLI fallback adapter, ADR 0020/#266). Not a component row; holds no credential or token. |
+| `forge.remote` | tuning | Git remote name pushed by PR landing (default `origin`); its configured URL must resolve to a credential-free GitHub `owner/repo`. |
+| `landing.default` | core | Repository default landing mode for newly planned missions that omit `landing` (`branch` default; `pr` requires provider/remote/credential and the Tower review gate and refuses up front otherwise, never auto-falling back, ADR 0020/#266). Existing missions keep their stored mode. |
+| `landing.mergeMethod` | tuning | PR landing provider merge method (`merge` default, `squash`, `rebase`); the forge records the provider landed commit with a head-SHA guard. Not a new capability row or tool. |
 
 ## Tools
 
@@ -528,29 +544,41 @@ them mandatory for every configuration.
 
 | Tool | Class | Note |
 |---|---|---|
-| `tower_batch` | optional | Evidence-batch workflow; component `tower-batch`. |
-| `tower_complete` | core | The only completion path for a worker. |
-| `tower_inspect` | core | The six read-only views (status, roster, diff, preflight, findings, doctor) behind one tool (#163). |
-| `tower_finding` | core | Finding lifecycle: report, list/read and update (#163 Phase 4). |
-| `tower_import` | optional | Legacy migration and audit mapping; component `tower-import` (#163 Phase 4). |
-| `tower_inbox` | core | Message delivery and acknowledgement. |
-| `tower_init` | core | Creates the repository state or adopts the roster (`op`) (#163 Phase 4). |
-| `tower_interrupt` | core | Stops a runaway worker. |
-| `tower_merge` | core | The only merge path. |
-| `tower_mission` | core | Mission progress and blockers. |
-| `tower_mode` | core | Reads the session stance; writes enter/leave/takeover with `active`; `mode.allowAgentControl:false` refuses writes (ADR 0003). |
-| `tower_plan` | core | Mission planning. |
-| `tower_rebase` | core | Keeps a mission branch current. |
-| `tower_recover` | core | Stale-lock recovery; registered for every configuration (#122). |
-| `tower_reload` | optional | Dev-only reload; component `tower-hmr` (shipped off). |
-| `tower_resource` | optional | Advisory leases; component `tower-leases`. |
-| `tower_review` | core | Independent review verdicts. |
-| `tower_send` | core | Durable messages to agents. |
-| `tower_spawn` | core | Starts workers and reviewers; the takeover case is `op:"takeover"` and the wait bound is `spawn.maxWaitMs` (#163 Phase 5). |
-| `tower_teardown` | core | Worktree cleanup and archiving. |
-| `tower_test` | optional | Explicit discovery; component `tower-tests`. |
-| `tower_verify` | core | Role-owned read execution for the mission's owning worker and its assigned reviewer: the fixed whitelist (node --test on tests/*.test.mjs, tsc --noEmit, one shard batch, and the #342 red-proof kind that runs one tests/*.test.mjs file at the tip and in a clean temporary checkout of the mission base commit) in the mission worktree, with each result recorded in `testRuns` with its source (`by`, `role`, `tip`) (#202, #252); a verified red proof is stored on `mission.redProofs` as an admissible `red-N` receipt. Role-owned, so never on the tower ladder. |
-| `tower_wait` | core | One bounded blocking wait over a mission or roster agent: reached/timeout/unknown, plus verdict for a mission target with distinct reached/died/timeout outcomes, 1000–600000 ms (default 30000), tower-only (#201, #300). |
+| `tower_mode` | core | Reads the session stance; writes enter/leave/takeover with `active`; `mode.allowAgentControl:false` refuses writes (ADR 0003). Direct tower-only tool. |
+| `tower_reload` | optional | Dev-only direct tower-only reload tool; component `tower-hmr` (shipped off). |
+| `tower_script` | core | Sole model-facing orchestration entry for all five roles (ADR 0026): one strict `{code,timeoutMs?}` input; role-filtered `tower.*` methods are generated from the facade ACL matrix and documented in `tower-script.generated.md`. |
+
+## Merged Web UI (#276, M325, 3.0.0)
+
+The separate private `ui-bundle` package identity (`dsh-tower-ui`), its own version, its `cordis.patch.yml` row (`tower-ui`) and its package locale metadata are retired. The Web UI now ships inside the root `dsh-tower` bundle as one client entry; the internal chunks are not exported or counted as a component row. The component surface records `components` **13 → 12** (a dated contraction decision in `scripts/surface-baseline.json`) and the config surface adds one profile-only tuning key `ui.enabled` (boolean, default true) in its own `ui` section. This M325 step moved config keys **69 → 70** and sections **19 → 20**; the later scheduler/plan-review and forge/landing waves bring the final 3.0.0-rc.1 surface to **78 config keys / 24 sections**, **3 tools** (2 mounted by default), **64 `tower_script` methods** and **12 visible components**. The key `ui.enabled` is a presentation switch classified `optional-config` with a dated tuning-only exemption in `scripts/component-surface.json`; it removes no host tool, state, gate or capability, and the settings form stays available when it is false. A legacy profile that still lists the old separate UI bundle is warned by doctor for one minor compatibility window (3.0.x; remove before 3.1.0), and the root client ignores its own duplicate UI surfaces while the legacy module is registered so they can never double-register.
+
+## Model pool routing and runtime context (#359, M324)
+
+ADR 0027 replaces the removed `spawn.workerModel`, `spawn.reviewerModel` and
+`spawn.surveyModel` keys with the profile-owned `spawn.models`, `spawn.defaults`
+and `spawn.followMain` triple above. That is a neutral **three-for-three route
+replacement**: the M324 step moved config keys **69 → 69** and left sections at
+**19**. The earlier M323 facade step had already moved keys **67 → 69** by
+adding the two rule/permission keys `spawn.rule` and `spawn.agentCanEditRule`;
+the routing change did not replace those rule keys. After M324, the separate
+M325 `ui.enabled` key moved keys **69 → 70** and sections **19 → 20**, the
+scheduler/plan-review waves moved keys **70 → 74** and sections **20 → 22**,
+and the forge/landing wave moved keys **74 → 78** and sections **22 → 24**,
+bringing the final 3.0.0-rc.1 surface to **78 config keys / 24 sections**. The
+advertised `tower_script` input schema is byte-identical (`{code, timeoutMs?}`,
+931 schema bytes in the tower profile): per-spawn selection is a single optional
+`spawnModel` field on `agent.spawn` and `agent.takeover` only, and no other
+method or planned mission item accepts it.
+
+The routing surface's only new prompt cost is live Host runtime context,
+outside the method schema. On each request Tower contributes bounded current
+alias names, descriptions and reasoning-effort values (at most 3,500 characters
+for the pool section, including the reserved `inherit` entry only when
+`spawn.followMain` is true) plus the enabled operating-rule text verbatim (at
+most 12,000 characters); the rendered block is capped at 16,384 characters,
+carries `interpolate: false`, stays stable in schema as config changes and
+picks up volatile rule edits on the next request. Unknown or unavailable
+routing and catalog facts never expand this budget.
 
 ## Non-goals
 
@@ -611,8 +639,8 @@ scan. `docs:check` additionally checks the README tool-count headings;
 <!-- tower-surface-sync:start surface-budget-scanned-spelling -->
 The scanned spelling is exact, because a prose gate is only honest about the forms
 it actually reads. A byte count is read as the number, an optional thousands
-separator, then `B`, `input bytes` or `bytes` (`55,118 B`, `36,147 input bytes`,
-`12,385 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
+separator, then `B`, `input bytes` or `bytes` (`1,874 B`, `931 input bytes`,
+`386 bytes`). A tool total is read as `N tools`, `N mounted tools`, `N 个工具`
 or `N-tool`, and as the verb-first `mounts N` / `mounted N` / `mounting N`,
 `registers N` / `registered N` / `registering N` and `advertises N` /
 `advertised N` / `advertising N`; those verbs are read as a
@@ -637,7 +665,7 @@ recorded in the baseline; a fenced sample of tool output needs
 One count is recorded alongside the build surface: **how many tools the default
 profile mounts**. `scripts/surface-baseline.json` stores it as `build.mountedTools`
 and `npm run surface:check` compares it with the live measurement, so the one live
-figure (`mounts 18`) is checked like any other. Where the count
-matters, the derivation is also written out (`mounted all of the 23 except those
-5 optional rows`), which is why the prose repeats it instead of hiding it.
+figure (`mounts 2`) is checked like any other. Where the count
+matters, the derivation is also written out (`mounted all of the 3 except those
+1 optional rows`), which is why the prose repeats it instead of hiding it.
 <!-- tower-surface-sync:end surface-budget-mounted-count -->

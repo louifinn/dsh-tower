@@ -178,3 +178,134 @@ supersedes the model-facing surfaces sketched in items 5, 6 and 10 above:
 - **Let the scheduler bypass gates or auto-merge by default.** Rejected: human
   gates stay explicit and dependencies/review/acceptance remain hard
   preconditions; any later auto-merge must reuse the existing gate.
+
+## Implementation evidence (2026-12-21): M326 (#263, #267 × #358)
+
+Decisions above are unchanged; this note records how they were realized.
+
+- **Shared contract and one authority.** `domain/plan/state.js` owns the additive
+  optional v5 root slices `state.plan` (`revision`, `graph {nodes,edges}`,
+  `reviews[]`, `review`, `digest`, bounded 200 nodes / 1000 edges / 50 reviews) and
+  `state.scheduler` (`workflow`, `ready`, `blocked`, `running`, `queue`,
+  `attempts`, `pending`, `holds`, `needsHuman`, `attentionKeys`, `lastDecision`,
+  `decisions`; bounded 64 queue / 200 attempt summaries / 50 needs-human / 20
+  decisions / 200 holds (one most-recent per node) / 100 attention keys / 200
+  running rows / 264 pending intents; shapes and bounds are validated on load
+  and write). Legacy states omit both and
+  read as revision 0 / idle; a tick never evaluates a legacy state with no plan
+  record. `domain/plan/edit.js` is the single atomic hot-edit transaction with
+  `expectedRevision` CAS and the editability matrix (in-progress immutable
+  graph-wise; completed append-only notes/tasks — plus explicit `resume` only
+  when a durable scheduler hold exists, releasing that hold without changing
+  completed status/history; merged/abandoned terminal). A removed mission's id
+  leaves the live dependency allowance in the same transaction, so later
+  operations cannot depend on it; archived terminal ids remain allowed.
+  Operations are `add`, `remove`, `rewire`, `retitle`, `retask`, `pause`,
+  `resume`, `defer`, plus `annotate` and integer `priority` (hot additions default
+  1) for the matrix's annotation/permission and backpressure requirements.
+  Pausing an in-progress mission only sets its scheduling-pause flag and never
+  kills the worker. `app/plan-control.js` owns the lock/commit/activity and emits
+  `tower.plan.revised`; `app/scheduler.js`, `domain/plan/scheduler.js` and
+  `domain/plan/reconcile.js` are the engine. It calls internal services through
+  `host/scheduler-runtime.js` and never invokes `tower_script`.
+- **Model-facing surface.** Exactly `mission.planDag`, `mission.hotEdit`,
+  `mission.schedulerStatus`, `mission.pauseScheduler`, `mission.resumeScheduler`,
+  `mission.requestPlanReview` and human-gated `mission.revisePlan` were added to
+  the one `domain/facade/acl.js` matrix; reads are available to all roles, all
+  mutations and controls are tower-only. There is no dedicated scheduler tool, no
+  `tower_inspect view:"plan"` and no `tower_wait` condition; `mission.planDag` is
+  the bounded read (paged graph, bounded lists). `facade/boundary.js` records the
+  implemented slot names; forge #266 stays reserved.
+- **Ticks, admission and gates.** Ticks are triggered by `writeStateWithClosures`
+  (`app/merge-write.js` → Host `onStateCommitted`, coalesced detached timer),
+  worker settlement, plan edits, human actions and the unref'd Host fallback timer
+  (`scheduler.fallbackIntervalMs`); automatic ticks run only while the tower owner
+  is live in `ctx.get('agents')` and cold sessions are notice-only. Admission uses
+  `spawn.maxLiveWorkers`, deterministic topological rank, priority, waiting age,
+  starvation protection after 3 ticks and a 64-entry queue cap that surfaces
+  `queue-full`. Review/acceptance/merge gates remain mandatory; `review.mode`
+  required spawns at most one reviewer per completed mission, findings never
+  auto-loop, artifacts await `mission.accept`. `scheduler.autoMerge` defaults
+  **false** (gate-clear missions surface `merge-awaiting-human`); enabling it calls
+  the same internal merge use case only when the existing gate passes and records
+  refusals as holds. Teardown is not automatic. No gate bypass exists. The same
+  revision-bound plan-review gate runs in the facade dispatcher before direct
+  `agent.spawn`/`agent.takeover`/`mission.merge` acceptance whenever plan
+  auto-review is enabled, so scripts cannot bypass it; lifecycle status changes
+  after a pass do not invalidate the pass (the digest covers plan-bearing
+  content, not operational status).
+- **Crash recovery, liveness and durable holds (R424).** The Host runtime passes
+  one explicit liveness observation from `ctx.get('agents')` (`list()`
+  authoritative, `get(id)` fallback; missing/unreadable/unknown fails closed) to
+  reconciliation. A pending intent with no record after 60 s or an actual
+  durable state attempt settlement (`endedAt`/`cause`, resolved by stored
+  `stateAttemptId`, `requestId === actionId`, or matched roster/agent identity)
+  produces a death/interrupted/unfinished classification: a durable scheduler
+  attempt record, paused worker node (`failure`; deliberate interruption
+  `user`), and one attention. A stale `active`/`reserved` roster row is not
+  liveness proof: confirmed `absent` settles death; `unknown` shows the run as
+  `unverified` (attention once), never as live and never fabricated into death;
+  verified `live` restores running. Reviewer spawn failure, death or crash/no
+  record writes a durable hold blocking both reviewer respawn and merge until
+  an explicit resume/edit of that mission, so later ticks never re-admit it
+  with a fresh action id. The fallback timer arms on attach, rearms after every
+  firing (including unchanged ticks), stays unref'd and clears on dispose.
+  Before any spawn/merge side effect, every admitted action is re-claimed and
+  revalidated under the state lock against current plan revision and digest,
+  pending status, graph readiness, plan-review gate and new holds; a stale
+  action is cancelled `superseded` with no runtime call. The process-local
+  repository action gate (`app/plan-action-gate.js`) spans claim + runtime side
+  effect + outcome recording and is acquired by in-process plan/scheduler
+  mutations, so an edit commits either before the claim or after the side
+  effect; the gate is process-local, so a write committed by another process
+  while a claimed side effect is already in flight does not cancel it. Only
+  the pre-claim window is atomic across writers: the claim's under-lock
+  revalidation supersedes every edit committed before the claim, while an
+  already-claimed in-flight effect finishes and later edits apply after it.
+  Cold-owner
+  deferral releases the claim and records `deferredAt` without failure/death,
+  and the same unclaimed intent is re-proposed and revalidated on a later live
+  tick. (`R424` evidence: `tests/plan-r424-scheduler.test.mjs`,
+  `tests/plan-r424-runtime.test.mjs`).
+  Human `hotEdit resume` creates a new attempt/action id after release. All
+  decision changes append bounded activity.
+- **Events.** `tower.plan.revised` and `tower.plan.reviewed` are process-local
+  domain events (28 total); automatic notices add only `plan.review.verdict` and
+  `scheduler.attention` (12 typed names, 8 sources). Plan revisions emit no
+  self-notice, avoiding wake loops. Config adds `scheduler.{enabled=true,
+  autoMerge=false,fallbackIntervalMs=30000}` and `plan.autoReview` (4 surface
+  keys, 2 sections); four stable error codes were added. Surface baseline,
+  component classification, generated references, EN/ZH docs and pack manifest
+  were updated. Evidence: `tests/plan-scheduler.test.mjs`,
+  `tests/plan-review.test.mjs`, `tests/plan-facade.test.mjs`,
+  `tests/property/plan-scheduler.prop.mjs`.
+- **Boundaries and accepted scope caveat.** Live reviewer activation is wired through
+  `ctx.subagents.startActivation` with an output schema in
+  `host/scheduler-runtime.js`; automated tests exercise the reviewer contract
+  through injected runners and fake Host registries (a live-model smoke remains
+  release verification). The scheduler extends the active campaign when
+  `mission.plan` is called while unfinished nodes remain rather than starting a
+  parallel campaign. Explicit accepted boundary: automatic teardown is not
+  implemented (`repo.teardown` stays an explicit operator step), so decision
+  item 6's end-to-end phrase "merge → teardown" is satisfied only through merge
+  automation with explicit teardown; `scheduler.autoMerge` defaults false as the
+  safe opt-in gate-reuse policy noted in item 6. Forge/PR landing (#266) was not
+  part of M326; M327 implemented it (ADR 0020 implementation notes), and the
+  scheduler's internal `tower.merge` call routes PR-mode missions through the
+  same gated forge use case, never through `tower_script` and never bypassing
+  blockers. No automatic retry of reviewer failures exists after R424.
+
+### R425 hardening evidence
+
+`addSchedulerHold` reuses an existing same-kind hold only while it is active
+(`hold.at >= mission.updatedAt`) and otherwise replaces it with a fresh
+timestamp; all callers (`reviewerHold`, merge-intent hold and
+`recordSchedulerActionFailure`) pass the mission's current `updatedAt`. A stale
+row left by a legacy `mission.update` therefore cannot make a second same-kind
+failure immediately inactive and loop. Running reviewer reconciliation now
+derives the tracked attempt state/cause with the worker/pending mapping
+(interrupted/cancelled → `cancelled`/`interrupted`; report without verdict →
+`died`/`report-without-completion`; else `died`/`crash`) while keeping the
+durable `reviewer-died` hold. The process-local action gate caveat and manual
+adoption attention cleanup are documented in `docs/reference/scheduler.md` and
+covered by `tests/plan-r424-scheduler.test.mjs`.

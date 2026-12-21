@@ -22,7 +22,7 @@
 
 每次 Tower 工具打开仓库时都会读取仓库配置层，因此仓库可以在不修改 profile 的情况下调整 review、
 merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON 形状（相同的分组与兼容别名），
-并按分组合并：仓库设置的键优先，仓库未设置的 profile 键保留。`tower_inspect` 的 `view: "status"` 视图 会报告
+并按分组合并：仓库设置的键优先，仓库未设置的 profile 键保留。在 `tower_script` 内调用 `tower.repo.status({})` 会报告
 `config.path` 与 `config.repoConfigPresent`。
 
 ```json
@@ -38,7 +38,7 @@ merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON �
 `review.requireReview` 已在 2.8.0 中彻底移除：仍在 profile 或仓库配置中设置它的配置会以
 `config-unknown-key` 被拒绝，错误会点名 `review.mode` 并给出映射（`true` → `required`，`false` →
 `optional`）作为升级办法。现在不再有第二个需要保持一致的 review 键。仓库层会独立解析：它可以放宽审查，
-但若 profile 已是 `review.mode:off`，`tower_review` 根本没有注册，仓库层不能自行提高 mode。
+但若 profile 已是 `review.mode:off`，`tower.review.submit` 根本没有注册，仓库层不能自行提高 mode。
 
 插件页控件显示的正是运行时解析出的策略：以 `review.mode` 为准，未设置 mode 时显示「可选」（默认值）。
 保存任何选择都只会在同一份 profile patch 中写入 `review.mode`，已不存在需要归一化的废弃别名。
@@ -46,13 +46,108 @@ merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON �
 同样的三个选项也出现在插件页的 `dsh-tower` 配置区：**关闭**、**可选**（默认）和 **必需**，每个选项都有一行效果说明。
 该控件通过宿主设置表单写入 profile 配置，因此无需手动编辑文件，页面就会接受并显示所选值。
 
-但已挂载的工具面无法实时重建：启动时审查为关闭的 profile 没有注册 `tower_review`。通过页面切换到「可选」
+但已挂载的工具面无法实时重建：启动时审查为关闭的 profile 没有注册 `tower.review.submit`。通过页面切换到「可选」
 或「必需」会立即改变合并门禁，但审查工具本身需要重启（或重新加载配置）后才会出现；出现这种情况后控件会给出提示。
 
 `mode.*` 分组是会话级的，不是仓库级的：为兼容 schema，它可以在仓库文件中出现，但只有 profile
 配置能控制 Tower 模式提示与模型切换开关。文件格式错误、值不是对象、未知顶层键，或违反声明 schema
 的值（例如 `merge.timeoutMs` 小于 1000）会以稳定的 `config-invalid` / `config-unknown-key`
 工具错误码失败。
+
+## Web UI 开关（`ui.enabled`，#276）
+
+3.0.0 把 Tower Web UI 合并进 `dsh-tower` 主包的单一根 Client 入口（`client.js` 及其内部
+`client.*.js` 分块）；独立的 `tower-ui` 组件行与私有 `dsh-tower-ui` 包身份/版本均已退役。
+`ui.enabled` 是严格布尔值（默认 `true`），也是全部已渲染 Tower UI 表面的唯一 profile 级开关：
+工具卡片、输入框 dock、模式感知的 denied 行、模式 chip、overlay 状态条、只读原生会话面板
+Tower 区段，以及根 `dsh-tower` locale 命名空间下的 UI 词典。设为 `false` 时不注册任何这些表面
+或 UI 词典条目，但插件页审查策略表单、配置校验及所有 Host 工具、任务线、门禁和状态路径继续
+工作。`null`、字符串、数字等非布尔值会以 `config-invalid` 被拒绝，绝不强制转换或回退到默认值。
+该键仅限 profile：包含 `ui` 的仓库配置会以 `config-invalid` 被拒绝（一个浏览器页面服务所有仓库）；
+profile 值会同步到 Client，因此在线修改无需重新挂载 Host 插件即可停用或重新启用这些表面。
+若旧 profile 仍列出独立 UI bundle，doctor 的 `legacy-ui-bundle` 检查会给出一个次版本兼容窗口
+（3.0.x；3.1.0 之前移除）的警告；当旧模块仍注册时根入口会跳过自身重复的 UI 注册，表面绝不会
+重复注册。
+
+## 模型池、默认选择与操作规则（ADR 0027，#359）
+
+模型路由属于 profile 拥有的调优配置。profile 定义命名模型池以及选择它的默认值：
+
+```yaml
+spawn:
+  models:
+    cheap:
+      provider: deepseek-account
+      model: deepseek-flash
+      description: 日常实现与调查。
+      reasoningEffort: low
+      fallback: [strong]
+    strong:
+      provider: deepseek-account
+      model: deepseek-pro
+      description: 困难实现与审查。
+      maxTokens: 8192
+  defaults:
+    worker: cheap        # 池别名或 inherit；省略则继承父会话
+    reviewer: inherit    # 省略则继承塔/当前模型
+    survey: cheap
+  followMain: false      # true 时在运行时上下文中列出保留的 inherit 选项
+  rule:
+    enabled: false
+    text: ''
+    requireApproval: true
+  agentCanEditRule: false
+```
+
+- 每个 `spawn.models.<别名>` 必须提供非空 `provider` 与 `model`；`description`、`reasoningEffort`、`maxTokens`（正整数）与 `fallback` 可选，其他路由键一律拒绝。`inherit` 为保留值，不能作为真实别名。
+- `spawn.defaults.{worker,reviewer,survey}` 各自是已定义的池别名或 `inherit`。仓库配置只能选择这三个值；`spawn.models`、`spawn.followMain`、`spawn.rule` 与 `spawn.agentCanEditRule` 归 profile 所有，仓库文件设置它们会以 `config-invalid` 被拒绝。仓库选择必须引用 profile 定义的别名，并仍受实时 Host 允许路由集合约束。
+- `fallback` 只是池别名的直接有序列表：与主别名一起去重，含主别名最多四个候选，绝不展开后续候选自己的 fallback 列表，`inherit` 也不能作为 fallback 候选。每个候选都必须存在于池中并满足 Host 允许路由。
+- 逐次 spawn 选择仅是 `tower.agent.spawn` 与 `tower.agent.takeover` 上的可选严格 `spawnModel`：池别名或 `inherit`；省略则使用角色默认值。`mission.plan` 与其他任何方法都不接受、也不绑定模型。提供 `spawnModel` 时请求来源为 `override`，否则来自默认选择（`default`）；若较后的直接 fallback 候选启动，记录的来源为 `fallback`。
+- 已移除的 2.x 键 `spawn.workerModel`、`spawn.reviewerModel`、`spawn.surveyModel` 绝不读取或静默映射。profile 或仓库配置中出现任一个都会在加载/保存/spawn 时以 `config-unknown-key` 失败，并给出点名 `spawn.models` 与 `spawn.defaults.<worker|reviewer|survey>` 的带日期迁移提示；请在 `spawn.models` 定义命名路由并在 `spawn.defaults` 选择。仓库仍不能定义模型池。
+
+**Host 校验与 fallback。** 当 Host `subagentModelSelection.enabled` 为 true 且允许列表非空时，`allowedRoutes()` 必须包含每个池别名的 provider/model；违规会在配置加载/保存时以 `model-route-not-allowed` 失败，doctor 的 `model-routing` 行报告，spawn 时拒绝（仓库默认值新选中被禁路由时错误点名仓库路径）。`ctx.llm` 目录成员关系是尽力而为的提示：模型未列出或目录不可用时 doctor 仅 warn，Host 适配器仍可能接受，实际 spawn 才是权威。Tower 绝不读取或使用 Host `defaultModel`/`defaultRoute()`。未知别名报 `model-alias-unknown`；单个主路由失败或被拒报 `model-route-unavailable` 或 `model-route-not-allowed`；两个或以上直接尝试失败报 `model-fallback-exhausted`。fallback 只在 child 启动前的模型解析/路由/预启动错误（例如激活时 provider 不可用或配额）时推进；参数、ACL、域校验、取消与启动后失败绝不推进，已启动 child 永不被切换。分类针对已安装 Host 错误码正向判定：路由/模型/provider/配额/可用性 code 可推进，而 `UNSUPPORTED_CAPABILITY`、`CONTINUATION_UNAVAILABLE`、`UNAUTHORIZED`、`INVALID_REQUEST`、`MODEL_SELECTION_DISABLED` 或 `INVALID_MODEL_SELECTION_SETTINGS` 等已类型化的非路由失败绝不重试其他别名，端到端保留自身 code（原始 Host 错误保留为 cause），绝不被改写为 `model-route-unavailable`、`model-fallback-exhausted` 或 `tool-internal`。已存在 Host 选择服务但实时 `allowedRoutes()` 抛错（rc.4 对启用的空/格式错误/重复 `allowedModels` 抛 `INVALID_MODEL_SELECTION_SETTINGS`）或返回格式错误/空/重复列表时，在配置加载、仓库打开、真实 spawn（任何候选激活之前）以稳定错误码 `model-selection-invalid` fail closed，doctor 报告 `fail`；只有有效的 disabled 设置或真正缺失的服务才不受限。
+
+**来源记录。** 每次 spawn 都记录请求别名、来源、实际 provider/model/reasoningEffort/maxTokens、每次尝试及失败 code（错误文本有界并脱敏）与结果 `started|failed`。同一对象作为可选 roster `modelAssignment` 与 mission `latestAssignment` 持久化，并在有界 activity 中摘要。检查视图（`agent.roster`/`agent.get`/`mission.get`）把新行投影为 `{known:true,status:"recorded",...}`，没有这些可选字段的旧行投影为 `{known:false,status:"unknown"}`；字段可选且存在时严格校验，因此 state 仍为 schema v5。已启动的分配记录 Host 父选项合并后的实际生效 child 选项，而不只是别名显式命名的字段：父 `agent.options.maxTokens` 在路由改变时仍会继承，除非别名设置了自己的 `maxTokens`；父 `reasoningEffort` 仅在解析后的 provider/model 等于父路由（取自 `model.current()`）且别名未命名 effort 时保留；别名显式的 `reasoningEffort`/`maxTokens` 会覆盖两者。`inherit` spawn 记录 `inherited:true`，若实时 Agent 暴露父路由/reasoningEffort/maxTokens 则如实记录（否则 provider/model 为 null 且记录已知 maxTokens），并且不发送显式 `agentOptions`。失败的 `inherit` 候选仍持久化合法的 `inherited:true` 失败分配，route 为 null 并带尝试/失败 code。原地 `context:"worker:<name>"` 续跑不发送新路由并保留先前真实分配；若调用方显式传入不同的 `spawnModel`，回执保留先前分配并追加 `modelWarning`，说明已启动的 child 未被切换且需使用新的 spawn。
+
+**运行时上下文与 `rule.set`。** 每次请求时 Host 会在稳定的 `tower_script` 方法 schema 之外收到有界的 `tower:model-routing` 运行时上下文贡献：当前池别名、描述与 reasoning effort（池段落最多 3,500 字符；仅当 `spawn.followMain:true` 时标题才提及且池中列出保留的 `inherit` 条目，为 false 时渲染出的上下文完全不出现 `inherit` 字样），加上启用的 `spawn.rule.text` 原文（最多 12,000 字符）；总计最多 16,384 字符，`interpolate:false`。提供者在每次请求重新读取生效配置，因此易变的 `spawn.rule.text` 编辑在下一次请求即生效，无需重挂载或更改方法 schema。`rule.set` 同步、仅塔可用，并要求 `spawn.agentCanEditRule:true`；严格输入只有 `text`（绝不接受 `enabled`、权限或其他配置）。`spawn.rule.requireApproval` 为 true（默认）时，塔通过 Host `userQuestions` 收集批准；缺少通道、策略阻止批准或 answerer 不可用返回 `approval-unavailable`，拒绝或附带自定义文本的回答返回 `approval-declined`，任何拒绝都零配置/审计写入。批准后只通过 Host settings API（`ctx.settings.mutate('tower-host', [{op:'set', path:['spawn','rule','text'], value}], expectedRevision)`）持久化，Tower 追加一条结构化 `type:"rule"` 审计活动，含 actor、source、新旧 SHA-256 哈希与长度、时间与审批状态。Tower 绝不直接写入 profile YAML。
+
+Doctor 新增只读 `model-routing` 行：配置的池/默认/fallback/规则形状无效、存在已移除 2.x 键，或池路由超出实时 Host 允许集合时为 fail；目录提示性缺口为 warn；通过时摘要池别名数、默认值、followMain、规则状态、`agentCanEditRule` 与允许路由策略。
+
+## 调度器与计划自动审查（`scheduler`、`plan.autoReview`，#263/#267，ADR 0018/0021）
+
+自主 mission-DAG 调度器**默认启用**（`scheduler.enabled: true`），并与 spawn 共享 `spawn.maxLiveWorkers`
+作为唯一并发预算。`scheduler.autoMerge` 默认 **false**：门禁已通过的已完成 mission 会显式暴露为等待人工
+合并；设为 true 也只让调度器调用同一个既有合并门禁，绝不绕过。`scheduler.fallbackIntervalMs`（默认
+`30000`，1000–3600000 ms）是 Host 内部有界兜底 tick 定时器，不是模型可见的等待接口。`scheduler.autoMerge`
+不会强制绕过 review、acceptance、blocker、测试或基线检查。
+
+`plan.autoReview.enabled` 默认 **false**：关闭时不创建任何计划审查门禁、轮次或结论事件，计划与 spawn
+行为完全不变。开启后 `plan.autoReview` 包含 `reviewerPreset`（默认 `tower-reviewer`）、`reviewerModel`
+（默认 `""`，**启用时必须显式配置**）、`maxRounds`（默认 3，1–10）、`timeoutMs`（默认 120000）与
+`onReviewerError: "needs-human"`。任何审查者错误、超时、畸形输出、非独立身份、无法验证的 preset 或含糊
+路由都失败关闭为 needs-human；审查者只能返回 `pass` 或 `needs-human`，通过结果绑定到计划修订号**与申明
+摘要**（同修订旧式漂移会丢弃结论）。`reviewerPreset` 只接受经已安装 Host registry 名册与组合清单验证的内置
+只读 `tower-reviewer` 组合（Host 0.3.0-rc.4 不为任意 preset 发布工具/只读元数据）。`reviewerModel` 必须显式
+命名 profile `spawn.models` 别名；空/`inherit` 不再回退到 `spawn.defaults.reviewer`，配置的 provider/model
+与真实 child 解析路由都必须不同于存活控制塔/规划者路由。真实解析路由记录在审查/状态/事件上。兜底定时器在
+attach 时武装，每次触发后重新武装。needs-human/exhausted 提交后，若属主会话存活且 `userQuestions` 可用，
+Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revise/reject）；选择 revise 只记录意见，
+仍须显式 `mission.revisePlan` 提交编辑。完整契约与发布环境冒烟边界见 [scheduler.md](scheduler.md)。
+
+这些键是设置/调优，不是组件行：`scheduler.enabled`、`scheduler.autoMerge`、`scheduler.fallbackIntervalMs`
+与 `plan.autoReview` 已在 `docs/reference/surface-budget.md` 与 `scripts/component-surface.json` 分类。
+完整行为、可编辑矩阵、准入策略与人类循环见 [scheduler.md](scheduler.md)。
+
+## Forge 与 PR landing（`forge`、`landing`，#266，ADR 0020）
+
+M327 在两个 section 中新增四个键，默认全部保持原有 branch-only 行为；在 `scripts/component-surface.json` 中分类为 `optional-config`，不是组件行。**schema 中不存在 token、凭据或密钥键**：`forge.token`、`landing.tokens` 等未知键以 `config-unknown-key` 拒绝。
+
+- `forge.provider`：`none`（默认）或 `github`。`none` 保持仅 branch landing，forge-by-default 关闭；`github` 启用 Tower 内置适配器（解析到 token 时走 REST，否则走使用 CLI 自身认证的 `gh api`）。纯 forge 的 PR 规划拒绝（缺少 provider、remote、适配器/凭据能力或 review gate 不可用）抛出 `forge-unavailable`，并在 `details` 中保留聚合问题/next action 与 forge class；若计划同时含非 forge 问题则保持聚合 `invalid-argument`，但保留 forge 问题行。绝不自动回退。
+- `forge.remote`：git remote 名称（默认 `origin`，按安全 remote 名校验）。其 URL 必须是无凭据 GitHub `owner/repo`；本地路径、其他 host、query/hash 与携带 userinfo 的 URL 一律拒绝；原始 URL 绝不出现在错误或状态中。
+- `landing.default`：`branch`（默认）或 `pr`。应用于省略 `landing` 的新规划 mission；`pr` 写入 mission，省略的 `branch` 保持旧 mission 形状；之后修改配置绝不切换既有 mission。规划/修改为 `pr` 还要求 Tower review gate 可用（`review.mode` 非 `off`，构建 mission 无 `reviewPolicy:"none"` 豁免），否则预先拒绝。通过 `mission.update` 修改 `landing` 仅塔可用：worker 及其他非塔角色在任何前置探测或写入之前得到 `not-authorized`。
+- `landing.mergeMethod`：`merge`（默认）、`squash` 或 `rebase`，随接受的 head SHA 传给 provider merge。仓库设置不支持该方法时返回带可用列表的 `method-not-allowed`，不合并任何内容。
+
+凭据每次调用按固定内部引用 `GITHUB_TOKEN` 解析：先经 `ctx.get('credentials')` 取得的可选 Host Cordis `credentials` 服务调用 `resolve('GITHUB_TOKEN')`；若 `resolve` 抛出则立即以 `unauthenticated` 失败关闭，绝不回退。若服务缺失/不可读、没有 `resolve`，或未返回非空字符串，则读取 Host 进程的 `process.env.GITHUB_TOKEN`；仍为空时经 `gh auth status`/`gh api` 回退到 `gh` CLI 自己的凭据存储。没有用于 token 或环境变量名的配置键。仓库 `dsh-tower/config.json` 与 profile 一样可设置 `forge.*`/`landing.*`，任何层都拒绝密钥键。完整生命周期、状态字段、事件、blocker 与边界见 [forge.md](forge.md)。
 
 ## 全部键与默认值
 
@@ -62,11 +157,12 @@ merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON �
 或本页再次出现逐键默认值表，`npm run docs:check:generated:config` 会失败。
 
 随包的 `cordis.patch.yml` 覆盖了两个代码默认值：`init.autoGitInit` 与 `mode.workspaceLock` 在随包
-patch 中为 `true`。它还把 `send.interruptDefault` 固定为 `false`，因此普通的 `tower_send` 不会中断正在运行的
+patch 中为 `true`。即使已启用，`init.autoGitInit` 也只允许 Host 在非 Git 会话 cwd 通过 `userQuestions`
+征得人类明确的 `initialize` 回答后，才在那里执行 `git init` 与一次空初始提交（#275）。它还把 `send.interruptDefault` 固定为 `false`，因此普通的 `tower.agent.send` 不会中断正在运行的
 agent；需要中断时请显式传 `interrupt:true`。生成页中的其他值都是解析器在合并仓库配置前返回的值。
 
 `spawn.nodeModules` 控制工作树中的依赖可见性（#218）。默认值为 `none`：工作树没有
-`node_modules`，因此依赖安装或依赖检查命令无法在其中运行。设为 `link` 时，`tower_spawn` 会在 roster
+`node_modules`，因此依赖安装或依赖检查命令无法在其中运行。设为 `link` 时，`tower.agent.spawn` 会在 roster
 预约提交之前，把 `<worktree>/node_modules` 创建为指向基线检出已安装 `node_modules` 的 junction，
 并把 `{target, path, createdAt}` 记录到 `mission.worktree.nodeModulesLink` 与 roster 行上。目标必须
 已经存在：目标缺失会以 `invalid-argument` 拒绝 spawn 并给出补救建议；若该路径已被占用但未登记，
@@ -74,11 +170,11 @@ agent；需要中断时请显式传 `interrupt:true`。生成页中的其他值�
 链接（绝不删除其目标或任何目录）；解析出的目标不同或无法验证的链接会被视为未登记并保留。
 如果无法检查顶层条目（`readdir` 或 `lstat` 缺失或抛出错误，或某个条目的 `lstat` 抛出
 `ENOENT`/`ENOTDIR` 以外的错误），teardown 会按 fail-closed 处理，保留检出并写出无法检查的条目或路径。
-`tower_inspect({view:"doctor"})` 的 `worktree-links` 检查会报告悬挂、缺失、被替换、目标被改写
+`tower.repo.doctor({})` 的 `worktree-links` 检查会报告悬挂、缺失、被替换、目标被改写
 （retargeted）、无法验证或未登记的链接。由于链接直接指向
 基线安装，工作树无需二次安装即可看到相同版本的依赖；需要自行安装依赖的 worker 应保持 `none`。
 
-`spawn.preflightTimeoutMs` 用同一个截止时间约束整个 `tower_spawn` 预检（#237）：仓库的队列等待，
+`spawn.preflightTimeoutMs` 用同一个截止时间约束整个 `tower.agent.spawn` 预检（#237）：仓库的队列等待，
 加上 roster 预约提交之前 spawn 执行的每一次读取与写入——子代理目录、roster、所有权检查、preset 列表、
 准备工作树与测试准入。它不是每个 await 各自的超时，所以一百次快速读取和一个慢读取共享同一份预算；
 默认值为 180000，下限（`1000`）与上限（`600000`）会拒绝无法真正保护调用的取值。该默认值以预检仍可能
@@ -95,7 +191,7 @@ worktree、分离的 sandbox——`details.rollback` 会逐项报告 released、
 `kept` 以及路径与原因。调用前就属于该 mission 的 worktree 不会被删除；已经启动的子代理也不会被报告为
 未启动。自 #245 起，调用方中止调用信号时同一预检也会停止：失败是目录中的 `cancelled` code（而不是
 `spawn-unavailable`），消息会说明 worker 是否已经启动，已启动时带有 `details.agent:{name, agentId}`。
-`tower_spawn` 声明的外层 `ToolDefinition.timeoutMs` 是该键所有可接受取值加上 60000 毫秒激活余量的上界——
+`tower.agent.spawn` 声明的外层 `ToolDefinition.timeoutMs` 是该键所有可接受取值加上 60000 毫秒激活余量的上界——
 660000 毫秒，因为声明在注册时固定，而实际配置可以是任意合法值（#246）——因此对每个合法键值，Host 超时策略
 与内部预算都一致；其他每个工具同样由其文档化的最大值推导上界（见
 [tools.md](tools.md#取消与已声明的预算245246)）。reviewer 是看起来反常但正确的情况：它只为简报借用被评审
@@ -104,7 +200,7 @@ mission 已完成的 branch worktree，
 checkout 会按路径单独清理。调用方取消自己的 signal 时会得到同一个错误（消息为 `cancelled`），而不必等到
 截止时间。同一个键也
 限制一个 spawn 在等待同仓库其他 spawn 时的排队时长；该失败报告 `phase: "queue"` 与
-`{waitedMs, depth}`，而 `tower_inspect({view:"status"})` 以 `spawn.depth` 与
+`{waitedMs, depth}`，而 `tower.repo.status({})` 以 `spawn.depth` 与
 `spawn.oldestWaitMs` 暴露实时队列。
 
 释放本身是有界的：拒绝最多等待两秒，让进行中的阶段观察到中止，并报告那一刻的释放状态。若 unwind 仍在
@@ -117,7 +213,7 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 `<git-common-dir>/dsh-tower/lock-holds.jsonl` 这份锁持有遥测日志（#224）：默认 4 MiB 上限、保留 5 个分段，
 设为 `0` 则关闭轮转、保留单个无界文件。两份日志共用 `<file>.<index>` 分段命名，因此一个读取器即可覆盖两者。
 轮转发生在下一次锁释放时，位于「锁已释放之后」的那次遥测追加中：轮转失败绝不会阻塞或使释放失败，而是向
-`activity.jsonl` 报告一次，并由后续每次释放重试。`tower_inspect({view:"doctor"})` 只采样有界的一个窗口（合计最多
+`activity.jsonl` 报告一次，并由后续每次释放重试。`tower.repo.doctor({})` 只采样有界的一个窗口（合计最多
 64 KiB：先取当前文件尾部，再按从新到旧读取轮转分段），不再读取整个文件，并在详情中同时给出采样窗口与总大小；
 当当前文件超过上限的两倍时会给出警告——这正是轮转失效的表现。
 
@@ -148,10 +244,13 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
   doctor 行会校验该键并如实报告为 `not applicable (no async tool measured)`；没有代码拿实测行与它比较，
   它也不是异步准入开关，异步执行由 [ADR 0013](../../adr/0013-durable-jobs-and-wakeups.md) 管。
 - `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁执行的**粗粒度绝对上限**。已提交基线为
-  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，共 90 行，在共享 Windows 主机上以 `--reps 5 --warmup 1`
-  从干净提交 `dad096a` 测得；其最差调用 SLO 行为 `injected-slow-disk/tower_inspect[doctor]`，p99 为 252 ms。默认
-  30,000 ms 约为该最差行的 **119 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms
-  的 Phase-1 热点目标；门禁不强制执行 300 ms。（#348 时期 72 行 `8d5eed3` 基线及其 11,150 ms 最差行仅属历史。）
+  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，已针对 3.0 facade 以真实框架默认参数
+  `--reps 15 --warmup 2` 在共享 Windows 主机上从干净提交 `c3ef7d5` 重新采集：共 **78 条调用 SLO 行**，每个
+  fixture 13 条真实 `tower_script` 行，覆盖六个 fixture；最差实测行为 `injected-slow-disk` 行，p99 **389 ms**。
+  默认 30,000 ms 约为该最差行的 **77 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是
+  300 ms 的 Phase-1 热点目标；门禁不强制执行 300 ms。#349 时期 90 行 `dad096a` 基线（最差
+  `injected-slow-disk/tower_script operational read[doctor]` 252 ms，测的是已移除的直接工具）与 #348 时期 72 行 `8d5eed3` 基线
+  （11,150 ms）仅属历史，保留在[#349 性能报告](../../operations/perf-349.md)。
 - `perf.baselineRegressionTolerancePct`（自然数，`0..1000`，默认 `200`）：相对已提交基线的**相对回归容差**。容差为正
   时，只有**持续性**变慢才算基线回归：实测 p99 **与**实测中位数 p50 都必须超过按对应基线统计量算出的余量，
 
@@ -175,7 +274,7 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
    不适用。CI 门禁绝不在共享 runner 上把实测行与这些目标比较；同步路径的准入由 ADR 0013 的独立阈值决定。
 2. **CI 双轨门禁** 描述共享 runner 何时让构建失败：粗粒度绝对上限（`perf.ciCoarseCeilingMs`）加上相对已提交
    基线的比较（`perf.baselineRegressionTolerancePct`，正容差时附带上述 50 ms 噪声底与中位数约束）。已提交基线是在共享 Windows
-   主机上以框架的有限 `--reps 5 --warmup 1` 配置测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
+   主机上从干净提交 `c3ef7d5` 以框架默认 `--reps 15 --warmup 2` 测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
    跟踪属于基准报告以及噪声受控或定时的精度基准，绝不属于单次嘈杂共享 runner 的 p99。`perf:gate` 只检查粗粒度
    上限与基线回归规则，**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标。
 3. **异步准入** 仍由 ADR 0013 的门禁管理，本任务不改动：同步 p95 > 120 秒，或超过 5% 的调用接近其声明截止时间，
@@ -186,7 +285,7 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
 
 `node scripts/perf-gate.mjs --report <report.json>` 将完整框架报告与已提交基线 `scripts/perf-baseline.json`
 （schema `dsh-tower.bench-tools.baseline` v1，由
-`node scripts/bench-tools.mjs --reps 5 --warmup 1 --baseline scripts/perf-baseline.json` 生成）比较。
+`node scripts/bench-tools.mjs --reps 15 --warmup 2 --baseline scripts/perf-baseline.json` 生成）比较。
 它从 schema 默认值与仓库层 `<git-common-dir>/dsh-tower/config.json`（存在时）叠加解析 `perf` 小节
 （`resolveTowerConfig`），与 Tower 解析其他仓库级调优的方式一致；没有仓库配置文件时采用 schema 默认值，无效的仓库层
 （包括显式写为 `null` 的阈值）是显式错误，绝不静默回退默认值。通过时退出码为 `0`，失败或输入无效时为 `1`，并打印简洁的 `perf gate:`
@@ -226,9 +325,15 @@ doctor 的 `perf-latency` 行读取标准的最新报告路径 `<git-common-dir>
     merge:
       timeoutMs: 1800000
     spawn:
-      reviewerModel:
-        provider: deepseek-account
-        model: deepseek-flash
+      models:
+        strong:
+          provider: deepseek-account
+          model: deepseek-pro
+          description: 困难实现与审查。
+          reasoningEffort: high
+      defaults:
+        worker: strong
+        reviewer: inherit
 ```
 
 可选能力（`tower-skills`、`tower-batch`、`tower-import`、`tower-leases`、

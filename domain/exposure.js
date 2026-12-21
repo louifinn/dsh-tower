@@ -67,45 +67,14 @@ export const TOWER_PRESET_IDS = Object.freeze([
  *            are exposed from the start of the rung rather than switched in
  *            at "integrating"; the arithmetic is in the ADR.
  */
+// M323 / ADR 0026: the model-facing surface is one tower_script tool (for the
+// host tower session, from idle onward) plus the direct tower_mode entry and
+// optional tower_reload. Role presets additionally allow tower_script for
+// spawned agents; the per-role tower.* methods are generated from the facade
+// ACL matrix and never appear as Host tool names.
 export const EXPOSURE_TABLE = Object.freeze({
-  // entry affordance: read, enter/leave and take over in one tool (#163 Phase 4)
   tower_mode: { off: true, idle: true, active: true },
-  // idle: state bootstrap (also the adopt entry, `op:"adopt"`, #163 Phase 4)
-  tower_init: { off: false, idle: true, active: true },
-  // active: planning and mission lifecycle
-  tower_plan: { off: false, idle: false, active: true },
-  tower_mission: { off: false, idle: false, active: true },
-  tower_spawn: { off: false, idle: false, active: true },
-  // active: read-only views and health (status/roster/diff/preflight/doctor
-  // are views of one `tower_inspect`, #163 Phase 3)
-  tower_inspect: { off: false, idle: false, active: true },
-  // active: one bounded wait (#201) is a read of state and the roster; it is
-  // tower-only and never part of a role preset.
-  tower_wait: { off: false, idle: false, active: true },
-  tower_inbox: { off: false, idle: false, active: true },
-  // active: collaboration
-  tower_send: { off: false, idle: false, active: true },
-  tower_finding: { off: false, idle: false, active: true },
-  tower_complete: { off: false, idle: false, active: true },
-  tower_review: { off: false, idle: false, active: true },
-  // active: role-owned whitelisted execution with recorded evidence (#202,
-  // #252). The owning worker and the assigned reviewer presets mount it; the
-  // host ladder never advertises it (it is a ROLE_TOOLS entry), and an
-  // ordinary tower session reading a mission uses tower_inspect instead.
-  tower_verify: { off: false, idle: false, active: true },
-  // active: integration and recovery (stable across the rung: `recover` is
-  // the escape hatch, never worth a cache bounce — #164 §5)
-  tower_merge: { off: false, idle: false, active: true },
-  tower_rebase: { off: false, idle: false, active: true },
-  tower_interrupt: { off: false, idle: false, active: true },
-  tower_recover: { off: false, idle: false, active: true },
-  tower_teardown: { off: false, idle: false, active: true },
-  // active: optional capability rows (L2 composes: a disabled row never
-  // registers, so this row only matters while the row is on)
-  tower_batch: { off: false, idle: false, active: true },
-  tower_import: { off: false, idle: false, active: true },
-  tower_resource: { off: false, idle: false, active: true },
-  tower_test: { off: false, idle: false, active: true },
+  tower_script: { off: false, idle: true, active: true },
   tower_reload: { off: false, idle: false, active: true },
 })
 
@@ -160,61 +129,61 @@ export function phaseOfFacts({ mode, stateExists }) {
  */
 export const TRANSITION_TOOLS = Object.freeze({
   build: Object.freeze({
-    'planned>active': Object.freeze(['tower_spawn']),
-    'planned>blocked': Object.freeze(['tower_mission']),
-    'planned>paused': Object.freeze(['tower_mission']),
-    'planned>abandoned': Object.freeze(['tower_mission']),
-    'active>completed': Object.freeze(['tower_complete']),
-    'active>blocked': Object.freeze(['tower_mission']),
-    'active>paused': Object.freeze(['tower_mission']),
-    'active>abandoned': Object.freeze(['tower_mission']),
-    'blocked>active': Object.freeze(['tower_mission']),
-    'blocked>abandoned': Object.freeze(['tower_mission']),
-    'paused>planned': Object.freeze(['tower_mission']),
-    'paused>active': Object.freeze(['tower_mission']),
-    'paused>blocked': Object.freeze(['tower_mission']),
-    'paused>abandoned': Object.freeze(['tower_mission']),
-    'completed>active': Object.freeze(['tower_mission', 'tower_review']),
-    'completed>blocked': Object.freeze(['tower_mission']),
-    'completed>abandoned': Object.freeze(['tower_mission']),
+    'planned>active': Object.freeze(['tower_script']),
+    'planned>blocked': Object.freeze(['tower_script']),
+    'planned>paused': Object.freeze(['tower_script']),
+    'planned>abandoned': Object.freeze(['tower_script']),
+    'active>completed': Object.freeze(['tower_script']),
+    'active>blocked': Object.freeze(['tower_script']),
+    'active>paused': Object.freeze(['tower_script']),
+    'active>abandoned': Object.freeze(['tower_script']),
+    'blocked>active': Object.freeze(['tower_script']),
+    'blocked>abandoned': Object.freeze(['tower_script']),
+    'paused>planned': Object.freeze(['tower_script']),
+    'paused>active': Object.freeze(['tower_script']),
+    'paused>blocked': Object.freeze(['tower_script']),
+    'paused>abandoned': Object.freeze(['tower_script']),
+    'completed>active': Object.freeze(['tower_script']),
+    'completed>blocked': Object.freeze(['tower_script']),
+    'completed>abandoned': Object.freeze(['tower_script']),
   }),
   survey: Object.freeze({
-    'planned>active': Object.freeze(['tower_spawn']),
-    'planned>blocked': Object.freeze(['tower_mission']),
-    'planned>paused': Object.freeze(['tower_mission']),
-    'planned>abandoned': Object.freeze(['tower_mission']),
-    'active>completed': Object.freeze(['tower_complete']),
-    'active>blocked': Object.freeze(['tower_mission']),
-    'active>paused': Object.freeze(['tower_mission']),
-    'active>abandoned': Object.freeze(['tower_mission']),
-    'blocked>active': Object.freeze(['tower_mission']),
-    'blocked>abandoned': Object.freeze(['tower_mission']),
-    'paused>planned': Object.freeze(['tower_mission']),
-    'paused>active': Object.freeze(['tower_mission']),
-    'paused>blocked': Object.freeze(['tower_mission']),
-    'paused>abandoned': Object.freeze(['tower_mission']),
+    'planned>active': Object.freeze(['tower_script']),
+    'planned>blocked': Object.freeze(['tower_script']),
+    'planned>paused': Object.freeze(['tower_script']),
+    'planned>abandoned': Object.freeze(['tower_script']),
+    'active>completed': Object.freeze(['tower_script']),
+    'active>blocked': Object.freeze(['tower_script']),
+    'active>paused': Object.freeze(['tower_script']),
+    'active>abandoned': Object.freeze(['tower_script']),
+    'blocked>active': Object.freeze(['tower_script']),
+    'blocked>abandoned': Object.freeze(['tower_script']),
+    'paused>planned': Object.freeze(['tower_script']),
+    'paused>active': Object.freeze(['tower_script']),
+    'paused>blocked': Object.freeze(['tower_script']),
+    'paused>abandoned': Object.freeze(['tower_script']),
   }),
   // #159: an artifact mission has the build's lifecycle but no review round —
   // the human acceptance replaces it — so `completed>active` is driven by
   // tower_mission alone.
   artifact: Object.freeze({
-    'planned>active': Object.freeze(['tower_spawn']),
-    'planned>blocked': Object.freeze(['tower_mission']),
-    'planned>paused': Object.freeze(['tower_mission']),
-    'planned>abandoned': Object.freeze(['tower_mission']),
-    'active>completed': Object.freeze(['tower_complete']),
-    'active>blocked': Object.freeze(['tower_mission']),
-    'active>paused': Object.freeze(['tower_mission']),
-    'active>abandoned': Object.freeze(['tower_mission']),
-    'blocked>active': Object.freeze(['tower_mission']),
-    'blocked>abandoned': Object.freeze(['tower_mission']),
-    'paused>planned': Object.freeze(['tower_mission']),
-    'paused>active': Object.freeze(['tower_mission']),
-    'paused>blocked': Object.freeze(['tower_mission']),
-    'paused>abandoned': Object.freeze(['tower_mission']),
-    'completed>active': Object.freeze(['tower_mission']),
-    'completed>blocked': Object.freeze(['tower_mission']),
-    'completed>abandoned': Object.freeze(['tower_mission']),
+    'planned>active': Object.freeze(['tower_script']),
+    'planned>blocked': Object.freeze(['tower_script']),
+    'planned>paused': Object.freeze(['tower_script']),
+    'planned>abandoned': Object.freeze(['tower_script']),
+    'active>completed': Object.freeze(['tower_script']),
+    'active>blocked': Object.freeze(['tower_script']),
+    'active>paused': Object.freeze(['tower_script']),
+    'active>abandoned': Object.freeze(['tower_script']),
+    'blocked>active': Object.freeze(['tower_script']),
+    'blocked>abandoned': Object.freeze(['tower_script']),
+    'paused>planned': Object.freeze(['tower_script']),
+    'paused>active': Object.freeze(['tower_script']),
+    'paused>blocked': Object.freeze(['tower_script']),
+    'paused>abandoned': Object.freeze(['tower_script']),
+    'completed>active': Object.freeze(['tower_script']),
+    'completed>blocked': Object.freeze(['tower_script']),
+    'completed>abandoned': Object.freeze(['tower_script']),
   }),
 })
 
@@ -233,41 +202,21 @@ export const PRESET_ALLOWS = Object.freeze({
     'glob',
     'grep',
     'pwsh',
-    'tower_mission',
-    'tower_inspect',
-    // #252: the owning worker records verification receipts with the same
-    // bounded, read-only runner the reviewer uses, so its tower_complete
-    // checks cite runIds preflight can corroborate at the mission tip.
-    'tower_verify',
-    'tower_send',
-    'tower_inbox',
-    'tower_complete',
-    'tower_finding',
+    'tower_script',
     'skill',
   ]),
   'tower-reviewer': Object.freeze([
     'read',
     'glob',
     'grep',
-    'tower_inspect',
-    // #202: the reviewer runs the fixed read-only whitelist and records the
-    // evidence; without it a review can only restate the worker's prose.
-    'tower_verify',
-    'tower_send',
-    'tower_inbox',
-    'tower_finding',
-    'tower_review',
+    'tower_script',
     'skill',
   ]),
   'tower-survey': Object.freeze([
     'read',
     'glob',
     'grep',
-    'tower_mission',
-    'tower_inspect',
-    'tower_finding',
-    'tower_inbox',
-    'tower_complete',
+    'tower_script',
     'skill',
   ]),
   'tower-survey-sandbox': Object.freeze([
@@ -277,11 +226,7 @@ export const PRESET_ALLOWS = Object.freeze({
     'glob',
     'grep',
     'pwsh',
-    'tower_mission',
-    'tower_inspect',
-    'tower_finding',
-    'tower_inbox',
-    'tower_complete',
+    'tower_script',
     'skill',
   ]),
 })

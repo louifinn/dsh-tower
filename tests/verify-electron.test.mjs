@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #320: a test-class run whose output carries no runner summary is unknown, not
 // a pass — and on an Electron host the child must be told to run as Node, or
 // `process.execPath` starts a second app instance that prints nothing and exits

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #161 D3: entering Tower mode reconciles the session's Agent Team stance.
 // An active team is left — roster snapshotted onto the mode entry and written
 // to the repository activity log, running teammates suspended (interrupt keeps

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #M64: the Schemastery tree is the single source for the config surface.
 // These tests are load-bearing: they mutate the tree, compare the generated
 // page with the resolver, and break a copy of the docs to prove the gate fails.
@@ -187,6 +188,35 @@ test('removed keys still carry their upgrade note', () => {
       assert.match(error.message, /review\.mode/)
       return true
     },
+  )
+})
+
+test('#276 ui.enabled defaults true and is a strict boolean profile switch', () => {
+  assert.deepEqual(resolveTowerConfig({}).ui, { enabled: true })
+  assert.deepEqual(resolveTowerConfig({ ui: {} }).ui, { enabled: true })
+  assert.deepEqual(resolveTowerConfig({ ui: { enabled: true } }).ui, { enabled: true })
+  assert.deepEqual(resolveTowerConfig({ ui: { enabled: false } }).ui, { enabled: false })
+  assert.deepEqual(resolveTowerConfig(resolveTowerConfig({ ui: { enabled: false } })).ui, { enabled: false })
+  const surface = configSurface()
+  assert.ok(surface.sections.includes('ui'))
+  assert.ok(surface.keys.includes('ui.enabled'))
+  for (const bad of [null, 'false', 'true', 0, 1, {}, [], '']) {
+    assert.throws(
+      () => resolveTowerConfig({ ui: { enabled: bad } }),
+      (error) => error.code === 'config-invalid' && /ui\.enabled must be a boolean/.test(error.message),
+      `ui.enabled:${JSON.stringify(bad)} must be rejected without coercion`,
+    )
+  }
+  for (const bad of [null, false, 'x', []]) {
+    assert.throws(
+      () => resolveTowerConfig({ ui: bad }),
+      (error) => error.code === 'config-invalid' && /ui must be an object/.test(error.message),
+      `ui:${JSON.stringify(bad)} must be an object`,
+    )
+  }
+  assert.throws(
+    () => resolveTowerConfig({ ui: { enabled: true, extra: 1 } }),
+    (error) => error.code === 'config-unknown-key' && /ui\.extra/.test(error.message),
   )
 })
 

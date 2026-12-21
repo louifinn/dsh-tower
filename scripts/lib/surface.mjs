@@ -161,7 +161,7 @@ function renderReadmeZhRolePhase(raw) {
   const survey = f.profileBytes["preset:survey"]
   const sandbox = f.profileBytes["preset:survey-sandbox"]
   const surveyClause = survey.tools === sandbox.tools ? `survey/survey-sandbox 各 ${survey.tools} 个` : `survey ${survey.tools} 个，survey-sandbox ${sandbox.tools} 个`
-  return `**角色 × 阶段暴露（#164）。** 会话看到的工具是角色契约与宿主阶段的步时投影。Tower 模式关闭的塔会话只暴露 \`tower_mode\`（${n(f.profileBytes["host:mode-off"].bytes)} B）；模式开启但仓库尚无状态文件时加上 \`tower_init\`（${n(f.profileBytes["host:idle"].bytes)} B）；状态存在后暴露默认宿主准入的 ${f.profileBytes["host:active"].tools} 个工具（${n(f.profileBytes["host:active"].bytes)} B；随包挂载 ${f.build.mountedTools} 个，减去 #163/#202 角色谓词保留给 worker/survey 与 reviewer 的 \`tower_complete\`/\`tower_review\`/\`tower_verify\`）。${f.build.tools} 个工具 / ${n(f.build.bytes)} B 是全部可选行开启时的构建表面，不是任何会话的基线。由 \`tower_spawn\` 派生的角色 preset 不受阶段梯子影响，继续使用各自的显式 allow-list（worker ${f.worker.tools} 个塔工具，reviewer ${f.reviewer.tools} 个，${surveyClause}）。允许集合每个模型步解析一次并冻结，所以被隐藏的工具与不存在的工具完全一样（\`UNKNOWN_TOOL\`）；门禁只做减法且失败时放开。逐 profile 的字节基线与门禁规则见[表面预算](docs/reference/surface-budget.md)，设计记录见 [ADR 0009](docs/adr/0009-role-phase-exposure.md)。`
+  return `**角色 × 阶段暴露（#164）。** 会话看到的工具是角色契约与宿主阶段的步时投影。Tower 模式关闭的塔会话只暴露 \`tower_mode\`（${n(f.profileBytes["host:mode-off"].bytes)} B）；模式开启但仓库尚无状态文件时加上 \`tower_script\`（${n(f.profileBytes["host:idle"].bytes)} B）；状态存在后暴露默认宿主准入的 ${f.profileBytes["host:active"].tools} 个工具（${n(f.profileBytes["host:active"].bytes)} B；即 \`tower_mode\` + \`tower_script\`，3.0 不再按角色专属旧工具做减法）。${f.build.tools} 个工具 / ${n(f.build.bytes)} B 是全部可选行开启时的构建表面（默认关闭的 \`tower-hmr\` 行开启时多出直接工具 \`tower_reload\`），不是任何会话的基线。派生的角色 preset 不受阶段梯子影响，继续使用各自的显式 allow-list（worker ${f.worker.tools} 个塔工具，reviewer ${f.reviewer.tools} 个，${surveyClause}）。允许集合每个模型步解析一次并冻结，所以被隐藏的工具与不存在的工具完全一样（\`UNKNOWN_TOOL\`）；门禁只做减法且失败时放开。逐 profile 的字节基线与门禁规则见[表面预算](docs/reference/surface-budget.md)，设计记录见 [ADR 0009](docs/adr/0009-role-phase-exposure.md)。`
 }
 
 function renderReadmeEnRolePhase(raw) {
@@ -170,7 +170,7 @@ function renderReadmeEnRolePhase(raw) {
   const survey = f.profileBytes["preset:survey"]
   const sandbox = f.profileBytes["preset:survey-sandbox"]
   const surveyClause = survey.tools === sandbox.tools ? `survey/survey-sandbox ${survey.tools} each` : `survey ${survey.tools}, survey-sandbox ${sandbox.tools}`
-  return `**Role × phase exposure (#164).** What a session sees is a step-time projection of the role contract and the host phase. A tower session with mode off advertises only \`tower_mode\` (${n(f.profileBytes["host:mode-off"].bytes)} B); mode on with no state file adds \`tower_init\` (${n(f.profileBytes["host:idle"].bytes)} B); once state exists it advertises the default host-admitted set — ${f.profileBytes["host:active"].tools} tools, ${n(f.profileBytes["host:active"].bytes)} B (the ${f.build.mountedTools} mounted tools minus \`tower_complete\`/\`tower_review\`/\`tower_verify\`, which #163/#202 role predicates keep on worker/survey and reviewer sessions). The ${f.build.tools}-tool / ${n(f.build.bytes)} B figure is the all-on build surface, not a session baseline. Spawned role presets are exempt from the ladder and keep their explicit allow-lists (worker ${f.worker.tools} tower tools, reviewer ${f.reviewer.tools}, ${surveyClause}). The admitted set is resolved once per model step, so a hidden tool resolves exactly like a missing one (\`UNKNOWN_TOOL\`); the gate fails open and only subtracts. Per-profile byte baselines and the gate rules are in [surface budget](docs/reference/surface-budget.md), and the design record is [ADR 0009](docs/adr/0009-role-phase-exposure.md).`
+  return `**Role × phase exposure (#164).** What a session sees is a step-time projection of the role contract and the host phase. A tower session with mode off advertises only \`tower_mode\` (${n(f.profileBytes["host:mode-off"].bytes)} B); mode on with no state file adds \`tower_script\` (${n(f.profileBytes["host:idle"].bytes)} B); once state exists it advertises the default host-admitted set — ${f.profileBytes["host:active"].tools} tools, ${n(f.profileBytes["host:active"].bytes)} B (\`tower_mode\` + \`tower_script\`; the 3.0 facade has no per-role direct-tool subtraction). The ${f.build.tools}-tool / ${n(f.build.bytes)} B figure is the all-on build surface, which adds the optional direct \`tower_reload\` from the shipped-off \`tower-hmr\` row; it is not a session baseline. Spawned role presets are exempt from the ladder and keep their explicit allow-lists (worker ${f.worker.tools} tower ${f.worker.tools === 1 ? 'tool' : 'tools'}, reviewer ${f.reviewer.tools}, ${surveyClause}). The admitted set is resolved once per model step, so a hidden tool resolves exactly like a missing one (\`UNKNOWN_TOOL\`); the gate fails open and only subtracts. Per-profile byte baselines and the gate rules are in [surface budget](docs/reference/surface-budget.md), and the design record is [ADR 0009](docs/adr/0009-role-phase-exposure.md).`
 }
 
 function renderBudgetLadder(raw) {
@@ -182,12 +182,11 @@ function renderBudgetLadder(raw) {
   const plural = (count) => (count === 1 ? "tool" : "tools")
   return [
     `- \`off\` — Tower mode off: \`tower_mode\` only, **${n(off.bytes)} B / ${off.tools} ${plural(off.tools)}**.`,
-    `- \`idle\` — mode on, no state for the repository: adds \`tower_init\`,`,
+    `- \`idle\` — mode on, no state for the repository: adds \`tower_script\`,`,
     `  **${n(idle.bytes)} B / ${idle.tools} ${plural(idle.tools)}**.`,
     `- \`active\` — mode on, state exists: the default host-admitted set, **${n(active.bytes)} B /`,
-    `  ${active.tools} ${plural(active.tools)}** (the ${f.build.mountedTools} default registered tools minus the #163 role-owned`,
-    "  `tower_complete`/`tower_review` and the #202 `tower_verify`, which a non-role",
-    "  session never sees).",
+    `  ${active.tools} ${plural(active.tools)}** (the shipped default host-admitted \`tower_mode\` + \`tower_script\`;`,
+    "  the optional direct `tower_reload` belongs to the shipped-off `tower-hmr` row).",
   ].join("\n")
 }
 
@@ -209,14 +208,15 @@ function renderBudgetPresets(raw) {
   const reviewer = f.profileBytes["preset:reviewer"]
   const survey = f.profileBytes["preset:survey"]
   const sandbox = f.profileBytes["preset:survey-sandbox"]
+  const unit = (entry) => `${entry.tools} ${entry.tools === 1 ? 'tool' : 'tools'}`
   const surveyLine = survey.bytes === sandbox.bytes && survey.tools === sandbox.tools
-    ? `\`preset:survey\` and \`preset:survey-sandbox\` **${n(survey.bytes)} B / ${survey.tools}** each (the`
-    : `\`preset:survey\` **${n(survey.bytes)} B / ${survey.tools}**, \`preset:survey-sandbox\` **${n(sandbox.bytes)} B / ${sandbox.tools}** (the`
+    ? `\`preset:survey\` and \`preset:survey-sandbox\` **${n(survey.bytes)} B / ${unit(survey)}** each (the`
+    : `\`preset:survey\` **${n(survey.bytes)} B / ${unit(survey)}**, \`preset:survey-sandbox\` **${n(sandbox.bytes)} B / ${unit(sandbox)}** (the`
   return [
     "Spawned role presets are not gated by the ladder: their `restrict` allow-list",
-    "is the contract, and a role is admitted by both conditions when it also owns a",
-    "role-gated tool. Measured over the tower tools each preset advertises:",
-    `\`preset:worker\` **${n(worker.bytes)} B / ${worker.tools} tools**, \`preset:reviewer\` **${n(reviewer.bytes)} B / ${reviewer.tools}**,`,
+    "is the contract; per-method role ownership is enforced inside the facade ACL.",
+    "Measured over the tower tools each preset advertises:",
+    `\`preset:worker\` **${n(worker.bytes)} B / ${unit(worker)}**, \`preset:reviewer\` **${n(reviewer.bytes)} B / ${unit(reviewer)}**,`,
     surveyLine,
     "non-Tower names in their allow-lists are not part of this budget). The source",
     "of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which",

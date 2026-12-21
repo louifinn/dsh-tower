@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Release gate (#97, #76, #M74): a tag is a claim, so the version must have
 // moved, the tag must be an annotated object in HEAD's history, the tree must be
 // clean, the CHANGELOG must carry a section for the released version, and the
@@ -1380,7 +1381,7 @@ const PREPUBLISH_STEPS = [
   // release that restates a stale surface number must fail here, not only in CI.
   'npm run docs:check',
   'npm run docs:check:generated',
-  'npm run docs:check:generated:tools',
+  'npm run docs:check:generated:tools', 'npm run docs:check:generated:facade',
   'npm run docs:check:generated:config',
   'npm run docs:check:generated:events',
   'npm run docs:check:generated:blockers',

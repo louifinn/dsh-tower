@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Worktree ownership: a stored path must still be the same real Git worktree,
 // on the recorded branch, in the recorded repository. Uses a real temporary
 // Git repo + linked worktree; the symlink/junction case skips only when the OS

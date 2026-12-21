@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Review modes A (#M39): the tri-state review policy.
 //
 // WHAT THIS FILE PINS
@@ -22,6 +23,7 @@
 // the `tower_status` / `tower_doctor` reports. The policy must never be a
 // component row; `preset-tower-reviewer` stays a capability the mode may leave
 // unused.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -48,7 +50,7 @@ import { submitReview } from '../app/review.js'
 import { assertSpawnableMission, ERROR_COPY } from '../app/spawn-prechecks.js'
 import { errorNextAction } from '../domain/errors.js'
 import { assertPresetsAvailable } from '../host/presets.js'
-import { definedToolNames, registerTowerTools, __testResetToolSurface } from '../host/tool-registry.js'
+import { definedToolNames, registerTowerTools, registerTowerToolsFacadeOnly, __testResetToolSurface } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { foreignCapabilityCheck } from '../host/doctor-acceptance.js'
 import { appendDelegatedPolicyOverrides, captureDelegatedPolicyOverrides } from '@deepseek-ai/dsh-subagent'
@@ -578,25 +580,22 @@ function surfaceCtx() {
   return { ctx, tools }
 }
 
-test('review tool surface: off unregisters tower_review but the build surface still counts it', () => {
-  configureRuntime({ review: { mode: 'off' } })
-  __testResetToolSurface()
-  const off = surfaceCtx()
-  registerTowerTools(off.ctx)
-  assert.equal(off.tools.has('tower_review'), false, 'review.mode:off must not register tower_review')
-  assert.ok(definedToolNames().includes('tower_review'), 'the build surface still counts tower_review')
-
-  configureRuntime({ review: { mode: 'optional' } })
-  __testResetToolSurface()
-  const optional = surfaceCtx()
-  registerTowerTools(optional.ctx)
-  assert.equal(optional.tools.has('tower_review'), true, 'review.mode:optional keeps tower_review')
-
-  configureRuntime({ review: { mode: 'required' } })
-  __testResetToolSurface()
-  const required = surfaceCtx()
-  registerTowerTools(required.ctx)
-  assert.equal(required.tools.has('tower_review'), true, 'review.mode:required keeps tower_review')
+test('review tool surface: every review mode keeps tower_script; the removed direct tower_review tool is never registered', () => {
+  // M323 / ADR 0026: review.submit is a facade method inside the one tower_script
+  // tool. The review policy still controls whether a mission needs review and
+  // who may submit (facade ACL owns reviewer authority); it no longer mounts a
+  // separate model-facing tower_review Host tool in any mode.
+  for (const mode of ['off', 'optional', 'required']) {
+    configureRuntime({ review: { mode } })
+    __testResetToolSurface()
+    const mounted = surfaceCtx()
+    registerTowerToolsFacadeOnly(mounted.ctx)
+    withRepoRootCwd(mounted.tools)
+    assert.equal(mounted.tools.has('tower_script'), true, `review.mode:${mode} keeps the sole facade tool`)
+    assert.equal(mounted.tools.has('tower_review'), false, `review.mode:${mode} never registers the removed direct tower_review tool`)
+    assert.equal(definedToolNames().includes('tower_review'), false, `review.mode:${mode}: build surface no longer counts tower_review as a Host tool`)
+    assert.ok(definedToolNames().includes('tower_script'), `review.mode:${mode}: build surface counts tower_script`)
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -668,6 +667,7 @@ test('review modes end to end: status, doctor, reviewer spawn, preflight and mer
   const { ctx, tools } = makeCtx()
   configureRuntime({})
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'M one', scope: ['src/**'] }] })
@@ -782,6 +782,7 @@ test('review modes end to end: status, doctor, reviewer spawn, preflight and mer
     __testResetToolSurface()
     const profileOff = makeCtx()
     registerTowerTools(profileOff.ctx)
+    withRepoRootCwd(profileOff.tools)
     assert.equal(profileOff.tools.has('tower_review'), false, 'a profile-level off never registers tower_review')
     const profileOffStatus = await call(profileOff.tools, 'tower_inspect', { view: 'status', repoRoot: repo })
     assert.equal(profileOffStatus.review.mode, 'off')
@@ -802,6 +803,7 @@ test('review notes: the doctor warns, never fails, and folding clears the warnin
   const { ctx, tools } = makeCtx()
   configureRuntime({})
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   try {
     await call(tools, 'tower_init', { repoRoot: repo })
     const planned = await call(tools, 'tower_plan', { repoRoot: repo, missions: [{ title: 'M notes', scope: ['src/**'] }] })

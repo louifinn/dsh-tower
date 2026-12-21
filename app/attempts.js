@@ -24,6 +24,7 @@ import {
 } from '../domain/vocabulary.js'
 import { clearStale, setRosterState } from '../domain/collab/roster.js'
 import { createMessage } from '../domain/collab/messages.js'
+import { appendAutomaticEventInState, attemptEndedEvent } from '../domain/automatic-events.js'
 import { markBlocked } from '../domain/missions/lifecycle.js'
 import { blocker } from '../domain/shapes/blockers.js'
 import { validateState } from '../domain/state.js'
@@ -358,14 +359,39 @@ export function endAttemptInState(state, attempt, input, now = Date.now()) {
     null
   if (row) transitionRosterForDeath(row, cause, input, now)
 
-  // #333: an ordinary ending is a `report` that leaves the roster row healthy
-  // and terminal (`inactive`). It still closes the attempt and the turn above,
-  // but it is not a death the tower has to triage, so it posts no inbox message.
-  // Every abnormal ending — any other cause, or a report that left a
-  // non-inactive row (or no row at all) — still posts exactly one message.
-  const message = isOrdinaryAttemptEnding(cause, row?.state)
-    ? null
-    : appendDeathMessage(state, attempt, input, now)
+  // ADR 0025 (#357): every terminal attempt ending is one automatic event with
+  // one durable notice. An ordinary `report` ending on a healthy inactive row
+  // is the subagent settlement (`subagent.settled`, routed to the parent); a
+  // deliberate stop is `agent.inactive`; any other ending is `agent.died`.
+  // Abnormal endings keep the established death-notification fields (#333).
+  let message = null
+  try {
+    const draft = attemptEndedEvent(state, attempt, row, {
+      cause,
+      nextAction: text(input.nextAction, OUTCOME_MAX) ?? undefined,
+      detail: text(input.detail ?? input.message) ?? null,
+    })
+    if (draft) {
+      const emitted = appendAutomaticEventInState(state, draft, now)
+      message = emitted.notice
+      if (draft.type !== 'subagent.settled' && message) {
+        Object.assign(message, {
+          kind: ATTEMPT_KIND,
+          attemptId: attempt.attemptId,
+          missionId: attempt.missionId,
+          cause,
+          code: attempt.code,
+          signal: attempt.signal,
+          resume: attempt.resumable === true,
+          nextAction: text(input.nextAction, OUTCOME_MAX) ?? attempt.remedy ?? nextActionFor(cause, attempt, attempt.resumable === true),
+        })
+      }
+    }
+  } catch {
+    // The attempt ledger transition stays authoritative. Fall back to the
+    // legacy abnormal notice only when the outbox could not append at all.
+    message = isOrdinaryAttemptEnding(cause, row?.state) ? null : appendDeathMessage(state, attempt, input, now)
+  }
   // #295: the attempt ending and the turn ending are one mutation, so the
   // roster row, the attempt and the turn cannot disagree about the ending.
   // `closeTurnInState` is idempotent: a completion that already closed the turn

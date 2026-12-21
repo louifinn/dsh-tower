@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F105: `tower_test` used to kill the discovery shell *first* and only then ask
 // win32's `taskkill /T` for the tree. By then the pid is gone, taskkill exits 128
 // without enumerating anything, and every descendant the discovery command
@@ -12,6 +13,7 @@
 // assertion window after `tower_test` returns covers 7 s, so a survivor has ample
 // time to leave the sentinel behind. The start marker is the vacuity guard: it
 // proves the descendant really ran inside the tree that got killed.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -20,7 +22,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 
 const TIMEOUT_MS = 3000
 const SENTINEL_SLEEP_MS = 6000
@@ -91,6 +93,7 @@ test('tower_test: a timed-out discovery run kills the whole process tree (F105)'
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = (name, args, exec = towerExec) => {
     const tool = tools.get(name)

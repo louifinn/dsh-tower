@@ -129,7 +129,7 @@ export function coverageProblems({ registeredTools, rows, blockingRows, naTools,
   }
   if (rows.length === 0) problems.push('no measured rows were recorded')
   const registeredViewSet = new Set(registeredViews)
-  const measuredViews = new Set(rows.filter((row) => row.tool === 'tower_inspect' && row.view).map((row) => row.view))
+  const measuredViews = new Set(rows.filter((row) => row.tool === 'tower_script' && row.view).map((row) => row.view))
   const naViews = new Set()
   for (const entry of viewNa) {
     if (!entry || typeof entry.view !== 'string' || typeof entry.reason !== 'string' || entry.reason.trim().length === 0) {
@@ -141,15 +141,15 @@ export function coverageProblems({ registeredTools, rows, blockingRows, naTools,
     naViews.add(entry.view)
   }
   for (const view of measuredViews) {
-    if (!registeredViewSet.has(view)) problems.push(`measured tower_inspect view ${view} is not registered`)
+    if (!registeredViewSet.has(view)) problems.push(`measured tower_script read concern ${view} is not registered`)
   }
   for (const view of registeredViewSet) {
     if (!measuredViews.has(view) && !naViews.has(view)) {
-      problems.push(`registered tower_inspect view ${view} is neither measured nor explained as N/A`)
+      problems.push(`registered tower_script read concern ${view} is neither measured nor explained as N/A`)
     }
   }
   for (const view of naViews) {
-    if (registeredViewSet.has(view)) problems.push(`registered tower_inspect view ${view} is listed N/A; it must be measured or the reason must say it is not registered`)
+    if (registeredViewSet.has(view)) problems.push(`registered tower_script read concern ${view} is listed N/A; it must be measured or the reason must say it is not registered`)
   }
   return problems
 }
@@ -161,7 +161,7 @@ export function coverageSummary({ registeredTools, rows, blockingRows, naTools, 
   const problems = coverageProblems({ registeredTools, rows, blockingRows, naTools, registeredViews, viewNa })
   const measuredTools = [...new Set(rows.map((row) => row.tool))].sort()
   const blockingTools = [...new Set(blockingRows.map((row) => row.tool))].sort()
-  const measuredViews = [...new Set(rows.filter((row) => row.tool === 'tower_inspect' && row.view).map((row) => row.view))].sort()
+  const measuredViews = [...new Set(rows.filter((row) => row.tool === 'tower_script' && row.view).map((row) => row.view))].sort()
   return {
     registeredTools: [...new Set(registeredTools)].sort(),
     measuredTools,
@@ -243,7 +243,7 @@ export function renderMarkdown(report) {
   const lines = []
   lines.push('# Tower tool-latency benchmark (#347)')
   lines.push('')
-  lines.push('Developer-only measurement report. Latencies are measured `durationMs` samples from the real registered Tower handlers with `diagnostics.timing` enabled; nothing is estimated or post-processed. `tower_wait` is intentionally blocking and is reported separately, outside the call SLO rows.')
+  lines.push('Developer-only measurement report. Latencies are measured `durationMs` samples from the real registered Tower handlers with `diagnostics.timing` enabled; nothing is estimated or post-processed. No separate blocking wait tool exists in 3.0: blocking waits were removed (ADR 0025), so there are no blocking cases outside the call SLO rows.')
   lines.push('')
   lines.push('## Metadata (not baseline data)')
   lines.push('')
@@ -335,11 +335,13 @@ export function renderMarkdown(report) {
   lines.push('')
   lines.push(report.rows.length > 0 ? callTable(report.rows) : '_No measured rows._')
   lines.push('')
-  lines.push('## Blocking tool: tower_wait (excluded from the call SLO)')
+  lines.push('## Blocking tools (excluded from the call SLO)')
   lines.push('')
-  lines.push('`tower_wait` intentionally blocks while it polls. It is sampled separately on an already-completed mission so this harness stays bounded, and it is never aggregated into the call SLO rows above.')
+  lines.push(report.blocking.length > 0
+    ? 'Tools that intentionally block are sampled separately and never aggregated into the call SLO rows above.'
+    : 'None. ADR 0025 removed the 2.x polling wait tool; no registered tool is intentionally blocking, so this section is empty.')
   lines.push('')
-  lines.push(report.blocking.length > 0 ? callTable(report.blocking) : '_Not sampled in this run._')
+  lines.push(report.blocking.length > 0 ? callTable(report.blocking) : '_No blocking tools._')
   lines.push('')
   lines.push('## Slow-disk injection self-check')
   lines.push('')
@@ -385,7 +387,7 @@ export function renderMarkdown(report) {
       : '_None._',
   )
   lines.push('')
-  lines.push('### tower_inspect views')
+  lines.push('### tower_script read concerns')
   lines.push('')
   const views = coverage.inspectViews ?? {}
   lines.push(`- Registered views (${(views.registered ?? []).length}): ${(views.registered ?? []).map((view) => `\`${view}\``).join(', ') || '—'}`)

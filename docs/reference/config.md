@@ -22,7 +22,7 @@ Lowest precedence first:
 The repository layer is read every time a Tower tool opens a repository, so a repository can tune
 review, merge, worktree and spawn policy without editing the profile. It uses the same JSON shape as
 the profile config (the same groups and the legacy aliases) and is merged group by group: repo keys
-win, profile keys survive when the repo does not set them. `tower_inspect` with `view: "status"` reports
+win, profile keys survive when the repo does not set them. `tower.repo.status({})` inside `tower_script` reports
 `config.path` and `config.repoConfigPresent`.
 
 ```json
@@ -39,7 +39,7 @@ win, profile keys survive when the repo does not set them. `tower_inspect` with 
 it is rejected with `config-unknown-key`, and the error names `review.mode` plus the mapping (`true` →
 `required`, `false` → `optional`) as the upgrade remedy. There is no second review key to keep
 consistent any more. A repository layer is resolved on its own: it may relax review, but a profile
-with `review.mode:off` never registered `tower_review`, so a repository cannot raise its own mode.
+with `review.mode:off` never registered `tower.review.submit`, so a repository cannot raise its own mode.
 
 The Plugins-page control shows the policy exactly as the runtime resolves it: `review.mode` decides,
 and an unset mode displays Optional (the default). Saving a choice writes only `review.mode` in the
@@ -51,7 +51,7 @@ its effect. That control writes the profile config through the Host settings for
 value is reflected on the page without a manual file edit.
 
 One live change cannot rebuild the mounted tool surface: a profile that started with review off did
-not register `tower_review`. Switching to Optional or Required through the page immediately changes
+not register `tower.review.submit`. Switching to Optional or Required through the page immediately changes
 the merge gate, but the review tool itself appears only after a restart (or a profile reload); the
 control states that after such a save.
 
@@ -60,6 +60,115 @@ for schema compatibility but only the profile config controls the Tower-mode pro
 model-controlled toggle. A malformed file, a non-object value, unknown top-level keys, or a value that
 violates the declared schema (for example `merge.timeoutMs` below 1000) fail with the stable
 `config-invalid` / `config-unknown-key` tool error codes.
+
+## Web UI switch (`ui.enabled`, #276)
+
+3.0.0 merges the Tower Web UI into the main `dsh-tower` package as one root Client entry
+(`client.js` and its internal `client.*.js` chunks); the separate `tower-ui` component row and the
+private `dsh-tower-ui` package identity/version are retired. `ui.enabled` is a strict boolean
+(default `true`) and the single profile-level switch for every rendered Tower UI surface: tool
+cards, composer dock, mode-aware denied-tool rows, mode chip, overlay status strip, the read-only
+native session-panel Tower section and the UI dictionary under the root `dsh-tower` locale
+namespace. When it is `false` none of those surfaces or UI dictionary entries register, while the
+review-policy settings form, config validation and every Host tool, mission, gate and state path
+keep working. `null`, strings, numbers and other non-boolean values fail with `config-invalid`
+instead of coercing or falling back to the default. The key is profile-only: a repository config
+containing `ui` is rejected with `config-invalid` (one browser page serves every repository), and
+the profile value is synced to the Client so a live change disables or re-enables the surfaces
+without remounting the Host plugin. A legacy profile that still lists the old separate UI bundle
+is warned by doctor's `legacy-ui-bundle` row for one minor compatibility window (3.0.x; remove
+before 3.1.0); while that legacy module is registered the root entry skips its duplicate UI
+registration so surfaces can never double-register.
+
+## Model pool, defaults and the operating rule (ADR 0027, #359)
+
+Model routing is profile-owned tuning. The profile defines a named pool and the defaults that select it:
+
+```yaml
+spawn:
+  models:
+    cheap:
+      provider: deepseek-account
+      model: deepseek-flash
+      description: Routine implementation and surveys.
+      reasoningEffort: low
+      fallback: [strong]
+    strong:
+      provider: deepseek-account
+      model: deepseek-pro
+      description: Hard implementation and review.
+      maxTokens: 8192
+  defaults:
+    worker: cheap        # pool alias or inherit; omitted inherits the parent session
+    reviewer: inherit    # omitted inherits the tower/current model
+    survey: cheap
+  followMain: false      # true adds the reserved inherit choice to runtime context
+  rule:
+    enabled: false
+    text: ''
+    requireApproval: true
+  agentCanEditRule: false
+```
+
+- Each `spawn.models.<alias>` requires non-empty `provider` and `model`; `description`, `reasoningEffort`, `maxTokens` (positive integer) and `fallback` are optional and any other route key is rejected. `inherit` is reserved and cannot be an alias.
+- `spawn.defaults.{worker,reviewer,survey}` each name a defined pool alias or `inherit`. A repository config may only select those three values; `spawn.models`, `spawn.followMain`, `spawn.rule` and `spawn.agentCanEditRule` are profile-owned and rejected with `config-invalid` in a repository file. A repository selection must reference a profile-defined alias, and the live Host allowed-route set still applies.
+- `fallback` is a direct ordered list of pool aliases only: candidates are deduplicated with the primary, at most four candidates including the primary are allowed, later candidates' own fallback lists are never expanded, and `inherit` is never a fallback candidate. Every candidate must exist in the pool and satisfy the Host allowed routes.
+- Per-spawn selection is the optional strict `spawnModel` on `tower.agent.spawn` and `tower.agent.takeover` only: a pool alias or `inherit`; omit it for the role default. `mission.plan` and every other method never accept or bind a model. The resolved alias is `override` when `spawnModel` was supplied, otherwise the default selection (`default`); if a later direct fallback candidate starts, the recorded source is `fallback`.
+- The removed 2.x keys `spawn.workerModel`, `spawn.reviewerModel` and `spawn.surveyModel` are never read or silently mapped. A profile or repository config containing one fails load/save/spawn with `config-unknown-key` and a dated migration note naming `spawn.models` and `spawn.defaults.<worker|reviewer|survey>`; define named routes under `spawn.models` and select them under `spawn.defaults` instead. A repository still cannot define the pool.
+
+**Host validation and fallback.** When Host `subagentModelSelection.enabled` is true with a non-empty allowed list, `allowedRoutes()` must contain every pool alias's provider/model; violations fail config load/save with `model-route-not-allowed`, doctor's `model-routing` row reports them, and spawn rejects them (a repository default selecting a newly disallowed alias reports the repository path). Catalog membership from `ctx.llm` is best-effort and advisory: doctor warns for unlisted models or an unavailable catalog, the Host adapter may still accept them, and the actual spawn is authoritative. Tower never reads or uses the Host `defaultModel`/`defaultRoute()`. Unknown aliases report `model-alias-unknown`; a single failed/denied primary reports `model-route-unavailable` or `model-route-not-allowed`; two or more failed direct attempts report `model-fallback-exhausted`. Fallback advances only when an attempt fails before a child is started (model resolution/route/pre-start errors such as an unavailable provider or quota at activation); argument, ACL, domain, cancellation and post-start failures never advance it, and a started child is never switched. Classification is positive against installed Host error codes: route/model/provider/quota/availability codes are eligible, while typed non-route failures such as `UNSUPPORTED_CAPABILITY`, `CONTINUATION_UNAVAILABLE`, `UNAUTHORIZED`, `INVALID_REQUEST`, `MODEL_SELECTION_DISABLED` or `INVALID_MODEL_SELECTION_SETTINGS` never retry another alias, retain their own code end to end (with the original Host error as cause) and are never rewritten to `model-route-unavailable`, `model-fallback-exhausted` or `tool-internal`. A present Host selection service whose live `allowedRoutes()` throws — rc.4 throws `INVALID_MODEL_SELECTION_SETTINGS` for enabled empty/malformed/duplicate `allowedModels` — or returns a malformed/empty/duplicate list fails closed with `model-selection-invalid` at config load, repository open, real spawn before any candidate activation, and doctor as a `fail`; only a valid disabled setting or a genuinely absent service is unrestricted.
+
+**Provenance.** Every spawn records the requested alias, source, actual provider/model/reasoningEffort/maxTokens, every attempt and failure code (with bounded, secret-sanitized error text) and outcome `started|failed`. The same object is stored as the optional roster `modelAssignment` and mission `latestAssignment` and summarized in bounded activity. Inspection (`agent.roster`/`agent.get`/`mission.get`) projects new rows as `{known:true,status:"recorded",...}` and legacy rows without the additive fields as `{known:false,status:"unknown"}`; state remains schema v5 because the fields are optional and strictly validated when present. Started assignments record the effective child options after the Host's parent merge, not only fields named by the alias: parent `maxTokens` from `agent.options` is inherited even when the route changes unless the alias sets `maxTokens`; parent `reasoningEffort` is kept only when the resolved provider/model equals the parent's route (from `model.current()`) and the alias names no effort; explicit alias `reasoningEffort`/`maxTokens` override both. An `inherit` spawn records `inherited:true`, the parent route/reasoningEffort/maxTokens when the live Agent exposes them (otherwise null provider/model and known maxTokens), and sends no explicit `agentOptions`. A failed `inherit` candidate still persists a valid `inherited:true` failed assignment with null route and its attempt/failure code. In-place `context:"worker:<name>"` resume sends no new route and keeps the prior truthful assignment; if the caller explicitly passes a differing `spawnModel`, the receipt keeps the prior assignment and adds a `modelWarning` explaining that the already-started child was not switched and a fresh spawn is needed.
+
+**Runtime context and `rule.set`.** On each request the Host receives a bounded `tower:model-routing` runtime-context contribution outside the stable `tower_script` schema: current pool alias names, descriptions and reasoning efforts (pool section at most 3,500 characters; both the heading's mention of the reserved choice and the `- inherit` entry appear only when `spawn.followMain:true`, so with false the rendered context never mentions `inherit`), plus enabled `spawn.rule.text` verbatim (at most 12,000 characters); total at most 16,384 characters, `interpolate:false`. The provider re-reads the live resolved config, so a volatile `spawn.rule.text` edit takes effect on the next request without remounting or changing the method schema. `rule.set` is synchronous, tower-only and requires `spawn.agentCanEditRule:true`; its strict input contains only `text` (never `enabled`, permissions or other config). With `spawn.rule.requireApproval` true (the default) the tower collects approval through Host `userQuestions`; a missing channel, policy-blocked approval or unavailable answerer returns `approval-unavailable`, a declining/custom answer returns `approval-declined`, and no refusal writes config or audit. Approval is persisted only through the Host settings API (`ctx.settings.mutate('tower-host', [{op:'set', path:['spawn','rule','text'], value}], expectedRevision)`), and Tower appends a structured `type:"rule"` audit activity row with actor, source, old/new SHA-256 hashes and lengths, time and approval state. Direct profile YAML edits are never performed by Tower.
+
+Doctor adds the read-only `model-routing` row: it fails for invalid pool/defaults/fallback/rule shape, removed 2.x keys, or pool routes outside the live Host allowed set; it warns for advisory catalog gaps and passes with a summary of pool aliases, defaults, followMain, rule state, `agentCanEditRule` and allowed-route policy.
+
+## Scheduler and plan auto-review (`scheduler`, `plan.autoReview`, #263/#267, ADR 0018/0021)
+
+The autonomous mission-DAG scheduler is **default enabled** (`scheduler.enabled: true`) and shares
+`spawn.maxLiveWorkers` as its only concurrency budget. `scheduler.autoMerge` defaults **false**: a
+gate-clear completed mission is surfaced as awaiting an explicit merge; setting it true only lets the
+scheduler call the same existing merge gate, never bypass it. `scheduler.fallbackIntervalMs`
+(default `30000`, 1000–3600000 ms) is the Host-internal bounded fallback tick timer; it is not a
+model-facing wait surface. Note that `scheduler.autoMerge` does not force work through review,
+acceptance, blockers, tests or base checks.
+
+`plan.autoReview.enabled` defaults **false**: when off no plan-review gate, round or verdict event is
+created and plan/spawn behaviour is unchanged. When on, `plan.autoReview` carries `reviewerPreset`
+(default `tower-reviewer`), `reviewerModel` (default `""`; **required when enabled**), `maxRounds`
+(default 3, 1–10), `timeoutMs` (default 120000) and `onReviewerError: "needs-human"`. Every reviewer
+error, timeout, malformed output, non-independent identity, unverified preset or ambiguous route
+fails closed to needs-human; the reviewer can only return `pass` or `needs-human` and a pass is bound
+to one plan revision **and claimed digest** (same-revision legacy drift discards the verdict).
+`reviewerPreset` accepts only the built-in read-only `tower-reviewer` composition verified through
+the installed Host registry's roster and composition inventory (Host 0.3.0-rc.4 publishes no
+tool/read-only metadata for arbitrary presets). `reviewerModel` must name a profile
+`spawn.models` alias explicitly; empty/`inherit` no longer falls back to `spawn.defaults.reviewer`,
+and the configured provider/model and the actual child's resolved route must both differ from the
+live tower/planner route. The actual resolved route is recorded on the review/state/event. The
+fallback timer is armed on attach and rearmed after every firing. A needs-human/exhausted commit
+lets the Host runtime open one detached `tower-plan-review` question (pass/revise/reject) against
+the live owner session when `userQuestions` is available; a revise selection records opinion only
+and waits for explicit `mission.revisePlan` edits. See [scheduler.md](scheduler.md) for the full
+contracts and release-environment smoke caveats.
+
+These keys are tuning/settings, not component rows: `scheduler.enabled`, `scheduler.autoMerge`,
+`scheduler.fallbackIntervalMs` and `plan.autoReview` are classified in
+`docs/reference/surface-budget.md` and `scripts/component-surface.json`. Full behaviour, the
+editability matrix, admission policy and human loop are documented in
+[scheduler.md](scheduler.md).
+
+## Forge and PR landing (`forge`, `landing`, #266, ADR 0020)
+
+Four keys in two sections were added by M327; both default to the pre-existing branch-only behaviour. They are classified `optional-config` in `scripts/component-surface.json` and are not component rows. **No token, credential or secret key exists in the schema**: unknown keys such as `forge.token` or `landing.tokens` are refused with `config-unknown-key`.
+
+- `forge.provider`: `none` (default) or `github`. `none` keeps branch-only landing and forge-by-default off; `github` enables Tower's built-in adapter (REST with a resolved token, else `gh api` with the CLI's own auth). A pure-forge PR planning refusal (missing provider, remote, adapter/credential capability or unusable review gate) throws `forge-unavailable` and retains the aggregated problems/nextAction plus the forge class in `details`; a plan that also has non-forge problems stays aggregated `invalid-argument` with the forge row preserved. There is no automatic fallback.
+- `forge.remote`: git remote name (default `origin`, validated as a safe remote name). Its configured URL must identify a credential-free GitHub `owner/repo` (`https`/`ssh`/SCP or `ssh://git@github.com/...`). Local paths, other hosts, query/hash fragments and URLs with userinfo are refused. The raw URL is never echoed in errors or state.
+- `landing.default`: `branch` (default) or `pr`. Applied to newly planned missions that omit `landing`; `pr` is stored on the mission, while omitted `branch` leaves the legacy mission shape unchanged. Existing missions are never switched by a later config change. Planning/updating to `pr` also requires the Tower review gate to be usable (`review.mode` not `off`, and no `reviewPolicy:"none"` exemption for build missions) and is refused up front otherwise. Changing `landing` through `mission.update` is tower-only: workers and other non-tower roles get `not-authorized` before any preflight or write.
+- `landing.mergeMethod`: `merge` (default), `squash` or `rebase`. Passed to the provider merge together with the accepted head SHA. If the repository's merge settings do not support the method, `landing.land`/`mission.merge` reports `method-not-allowed` with the supported list and merges nothing.
+
+Credentials resolve per call with the fixed internal `GITHUB_TOKEN` reference: first through `resolve('GITHUB_TOKEN')` on the optional Host Cordis `credentials` service obtained with `ctx.get('credentials')`; a throwing `resolve` fails closed as `unauthenticated` with no fallback. If the service is absent/unreadable, has no `resolve`, or returns no non-empty string, the adapter uses the Host process `process.env.GITHUB_TOKEN`; if still empty it falls back to the `gh` CLI's own credential store through `gh auth status`/`gh api`. There is no config key for tokens or environment-variable names. A repository `dsh-tower/config.json` may set `forge.*`/`landing.*` like profile config; secret keys are rejected in every layer. See [forge.md](forge.md) for the full lifecycle, state fields, events, blockers and boundaries.
 
 ## All keys and defaults
 
@@ -71,14 +180,16 @@ generated page drifts, when a key or default is missing from it, or when this pa
 default table again.
 
 The shipped `cordis.patch.yml` overrides two code defaults: `init.autoGitInit` and
-`mode.workspaceLock` are `true` in the bundled patch. It also pins `send.interruptDefault` to
-`false`, so a plain `tower_send` never stops a running agent; pass `interrupt:true` explicitly to
+`mode.workspaceLock` are `true` in the bundled patch. Even when enabled, `init.autoGitInit` only
+lets the Host ask the human through `userQuestions` and then run `git init` plus one empty initial
+commit at a non-Git session cwd after an explicit `initialize` answer (#275). It also pins `send.interruptDefault` to
+`false`, so a plain `tower.agent.send` never stops a running agent; pass `interrupt:true` explicitly to
 interrupt. Every other value in the generated page is what the resolver returns before repository
 config.
 
 `spawn.nodeModules` controls dependency visibility in a provisioned worktree (#218). It defaults to
 `none`: the worktree has no `node_modules`, so dependency-installing or dependency-checking commands
-cannot run there. `link` makes `tower_spawn` create `<worktree>/node_modules` as a junction to the
+cannot run there. `link` makes `tower.agent.spawn` create `<worktree>/node_modules` as a junction to the
 baseline checkout's installed `node_modules` before the roster reservation commits, and records
 `{target, path, createdAt}` on `mission.worktree.nodeModulesLink` and the roster row. The target must
 already exist: a missing target refuses the spawn with `invalid-argument` and a remedy, and an
@@ -87,13 +198,13 @@ while its canonical resolved target still matches the recorded `target` (never i
 directory); a link whose resolved target differs or cannot be verified is treated as unrecorded and
 kept. If top-level inspection is unavailable or unreadable (missing or throwing `readdir`/`lstat`, or
 an entry `lstat` failure other than `ENOENT`/`ENOTDIR`), teardown fails closed and keeps the checkout
-with the uninspectable entry or path named. `tower_inspect({view:"doctor"})` reports a dangling,
+with the uninspectable entry or path named. `tower.repo.doctor({})` reports a dangling,
 missing, replaced, retargeted, unverifiable
 or unrecorded link under the `worktree-links` check. Because the link resolves to
 the baseline install, the worktree sees the same dependency versions without a second install; a
 worker that must install its own dependencies should keep `none`.
 
-`spawn.preflightTimeoutMs` bounds the whole `tower_spawn` pre-flight with one deadline (#237): the
+`spawn.preflightTimeoutMs` bounds the whole `tower.agent.spawn` pre-flight with one deadline (#237): the
 queue for the repository plus every read and write the spawn performs up to the roster reservation
 committing — the descendant catalog, the roster, the ownership check, the preset list, provisioning
 and test admission. It is not a per-await timeout, so a hundred fast reads share the same budget as
@@ -118,7 +229,7 @@ is never removed; a child that was already started is never reported as unstarte
 same pre-flight also stops when the caller aborts the call signal: the failure is the catalogued
 `cancelled` code (not `spawn-unavailable`) and the message says whether a worker was started, with
 `details.agent:{name, agentId}` when one was. The declared outer `ToolDefinition.timeoutMs` for
-`tower_spawn` is the ceiling over this key plus 60000 ms of activation slack — 660000 ms, because
+`tower.agent.spawn` is the ceiling over this key plus 60000 ms of activation slack — 660000 ms, because
 the declaration is fixed at registration while the effective config can be any accepted value
 (#246) — so a Host timeout policy and the internal budget agree for every legal key; the other
 budgets derive their bound the same way from their documented maxima (see
@@ -129,7 +240,7 @@ its briefing and creates only the detached review checkout, so `details.rollback
 cancels its own signal gets the same error with a `cancelled` message instead of waiting for the
 deadline. The same key bounds how long a spawn may wait behind another spawn for the same
 repository; that failure reports `phase: "queue"` with `{waitedMs, depth}`, and
-`tower_inspect({view:"status"})` exposes the live queue as `spawn.depth` and `spawn.oldestWaitMs`.
+`tower.repo.status({})` exposes the live queue as `spawn.depth` and `spawn.oldestWaitMs`.
 
 The release itself is bounded: the refusal waits up to two seconds for an in-flight phase to observe
 the abort, and reports the release as it stands at that moment. When the unwind is still running,
@@ -145,7 +256,7 @@ because nothing had been written yet.
 unbounded file. Both logs share the `<file>.<index>` segment naming, so one reader covers them.
 Rotation happens at the next lock release, inside the telemetry append that already runs after the lock
 is released: a rotation failure never blocks or fails the release, it is reported once to
-`activity.jsonl`, and every later release retries it. `tower_inspect({view:"doctor"})` samples one bounded
+`activity.jsonl`, and every later release retries it. `tower.repo.doctor({})` samples one bounded
 window (at most 64 KiB in total: the live file's tail first, then the newest rotated segments) instead of
 reading the whole log, names that sample window beside the total size, and warns once the live file is
 past twice the cap — that is what a failing rotation looks like.
@@ -190,12 +301,15 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
   execution is governed by [ADR 0013](../adr/0013-durable-jobs-and-wakeups.md).
 - `perf.ciCoarseCeilingMs` (natural, `1..600000`, default `30000`): the **coarse absolute ceiling**
   the dual CI gate enforces. The committed baseline is
-  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), 90 rows measured at `--reps 5
-  --warmup 1` from clean `dad096a` on a shared Windows host; its worst call-SLO row is
-  `injected-slow-disk/tower_inspect[doctor]` at p99 252 ms. The default 30,000 ms is about **119×**
-  that worst row. It is a coarse catastrophic-regression bound only, intentionally not the 1000 ms
-  SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.
-  (The #348-era 72-row `8d5eed3` baseline with an 11,150 ms worst row is history only.)
+  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), recaptured for the 3.0 facade with the
+  real harness defaults `--reps 15 --warmup 2` from clean `c3ef7d5` on a shared Windows host: **78
+  call-SLO rows** — 13 real `tower_script` rows per fixture across six fixtures. Its worst measured row
+  is an `injected-slow-disk` row at p99 **389 ms**. The default 30,000 ms is about **77×** that worst
+  row. It is a coarse catastrophic-regression bound only, intentionally not the 1000 ms SLO target and
+  not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms. The #349-era 90-row
+  `dad096a` baseline (worst `injected-slow-disk/tower_script operational read[doctor]` 252 ms, measured removed direct
+  tools) and the #348-era 72-row `8d5eed3` baseline (11,150 ms) are history only, retained in the
+  [#349 performance report](../operations/perf-349.md).
 - `perf.baselineRegressionTolerancePct` (natural, `0..1000`, default `200`): the **relative
   regression tolerance** against the committed baseline. For a positive tolerance a row is a
   baseline regression only on a **sustained** slowdown: its measured p99 **and** its measured
@@ -232,8 +346,8 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
 2. **The CI dual gate** describes when a shared runner fails the build: the coarse absolute
    ceiling (`perf.ciCoarseCeilingMs`) plus the relative comparison (with the 50 ms noise floor
    above) against the committed baseline (`perf.baselineRegressionTolerancePct`). The committed
-   baseline was measured on a shared Windows host at the harness's bounded `--reps 5 --warmup 1`
-   configuration, not in a quiet lab; the #347 harness is the measurement oracle. Precise SLO
+   baseline was measured on a shared Windows host with the harness defaults `--reps 15 --warmup 2`
+   on clean `c3ef7d5`, not in a quiet lab; the #347 harness is the measurement oracle. Precise SLO
    tracking belongs to the benchmark report and a noise-controlled or scheduled precision bench,
    never to a single noisy shared-runner p99. `perf:gate` checks only the coarse ceiling and the
    baseline regression rule and does **not** enforce the 300 ms Phase-1 target or the 1000 ms sync
@@ -248,7 +362,7 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
 
 `node scripts/perf-gate.mjs --report <report.json>` compares a full harness report with the committed
 baseline `scripts/perf-baseline.json` (schema `dsh-tower.bench-tools.baseline` v1, generated by
-`node scripts/bench-tools.mjs --reps 5 --warmup 1 --baseline scripts/perf-baseline.json`). It resolves
+`node scripts/bench-tools.mjs --reps 15 --warmup 2 --baseline scripts/perf-baseline.json`). It resolves
 this `perf` section from the schema defaults overlaid by the repository layer at
 `<git-common-dir>/dsh-tower/config.json` when that file exists (`resolveTowerConfig`), the same way
 Tower resolves repository tuning; with no repository file the schema defaults apply, and an
@@ -301,9 +415,15 @@ an honest advisory `warn` that says so, never a pass. See
     merge:
       timeoutMs: 1800000
     spawn:
-      reviewerModel:
-        provider: deepseek-account
-        model: deepseek-flash
+      models:
+        strong:
+          provider: deepseek-account
+          model: deepseek-pro
+          description: Hard implementation and review.
+          reasoningEffort: high
+      defaults:
+        worker: strong
+        reviewer: inherit
 ```
 
 The optional capabilities (`tower-skills`, `tower-batch`, `tower-import`,

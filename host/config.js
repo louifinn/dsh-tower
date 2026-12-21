@@ -16,8 +16,10 @@ import {
   Config,
   DEFAULT_DENY_TOOLS,
   assertKnownKeys,
+  assertForgeValues,
   assertPerfValues,
   assertSafeKeys,
+  assertUiValues,
   clone,
   deepMerge,
   isPlainObject,
@@ -26,6 +28,7 @@ import {
 } from '../domain/config/schema.js'
 import { TowerToolError } from '../domain/errors.js'
 import { materializeVolatile, resolveReviewPolicy, reviewUnavailable } from '../domain/integration/review.js'
+import { assertSpawnConfigAllowed, resolveRepoRoutingSelection, validateRepoRoutingLayer } from '../domain/routing/model-pool.js'
 
 export { Config, DEFAULT_DENY_TOOLS, resolveTowerConfig }
 
@@ -40,9 +43,27 @@ const REPO_CONFIG_MAX_BYTES = 1024 * 1024
 // readers that need plain data (profileConfig) materialize it.
 let profileRaw = {}
 
-export function configureRuntime(config) {
+// Live Host allowed-route policy reader supplied by the composition root for
+// load-time validation (ADR 0027). Null in pure embedder/test resolution.
+let hostPolicyReader = null
+
+/**
+ * Configure the process-local profile snapshot. When the Host composition
+ * supplies `options.hostPolicy`, the resolved profile's model pool is checked
+ * against the current Host subagent allowed-route set at load; a violation
+ * fails with `model-route-not-allowed` naming alias, route and remedy.
+ * @param {any} config
+ * @param {{ hostPolicy?: () => any }} [options]
+ */
+export function configureRuntime(config, options = {}) {
   profileRaw = config ?? {}
-  return resolveTowerConfig(profileRaw)
+  hostPolicyReader = typeof options?.hostPolicy === 'function' ? options.hostPolicy : null
+  const resolved = resolveTowerConfig(profileRaw)
+  if (hostPolicyReader) {
+    const policy = hostPolicyReader()
+    assertSpawnConfigAllowed(resolved.spawn, policy, { label: 'Tower config' })
+  }
+  return resolved
 }
 
 export function runtimeConfig() {
@@ -95,10 +116,15 @@ export async function readRepoConfig(commonDir) {
   }
   assertSafeKeys(parsed, `repo config at ${file}`)
   assertKnownKeys(parsed, `repo config at ${file}`)
+  // ADR 0027 layering: a repository may only select spawn.defaults.{worker,
+  // reviewer,survey}; it cannot define models, rules, followMain or permissions.
+  validateRepoRoutingLayer(parsed.spawn, `repo config at ${file}`)
   try {
     // #348: perf thresholds are strict integers; schemastery alone would treat
     // an explicit null as absent and let the schema default win.
     assertPerfValues(parsed, `repo config at ${file}`)
+    assertUiValues(parsed, `repo config at ${file}`)
+    assertForgeValues(parsed, `repo config at ${file}`)
     // Validate value types without letting the schema's defaults win over the
     // profile layer: merge into an empty raw object and discard the result.
     Config(parsed)
@@ -108,6 +134,15 @@ export async function readRepoConfig(commonDir) {
     resolveReviewPolicy(parsed.review)
   } catch (error) {
     throw new TowerToolError('config-invalid', `repo config at ${file} is invalid: ${String(error?.message ?? error)}`)
+  }
+  // #276: `ui.enabled` is a profile-wide Web Client switch; one browser page
+  // serves every repository, so a repository layer cannot own it. Refuse the
+  // key explicitly instead of accepting and silently ignoring it.
+  if (parsed.ui !== undefined) {
+    throw new TowerToolError(
+      'config-invalid',
+      `repo config at ${file} cannot set ui: the Web UI switch is profile-only; move ui.enabled to the profile config and remove the repository ui section`,
+    )
   }
   return { config: normalizeLegacy(parsed), path: file, present: true }
 }
@@ -119,7 +154,18 @@ export async function readRepoConfig(commonDir) {
  */
 export async function resolveRepoConfig(repo) {
   const base = runtimeConfig()
+  const livePolicy = hostPolicyReader ? hostPolicyReader() : { mode: 'unavailable', routes: [] }
   const layer = await readRepoConfig(repo.commonDir)
+  // ADR 0027: repository spawn.defaults selections must name profile-defined
+  // pool aliases (or inherit) and satisfy the live Host allowed-route set.
+  const repoDefaults = resolveRepoRoutingSelection(layer.config, base.spawn, {
+    label: `repo config at ${layer.path}`,
+    policy: livePolicy,
+  })
+  // An effective profile loaded earlier is re-checked against the live Host
+  // allowed-route setting whenever a repository config resolves; the more
+  // specific repository-selection refusal above is reported first.
+  if (hostPolicyReader) assertSpawnConfigAllowed(base.spawn, livePolicy, { label: 'Tower config' })
   // The mode guard is a session/profile concern. A repository checkout may
   // only tighten it, never weaken denyTools, workspaceLock, allowAgentControl,
   // plan policy, or resume authorization.
@@ -172,6 +218,17 @@ export async function resolveRepoConfig(repo) {
       ...(merged.review ?? {}),
       mode: repoPolicy.mode,
     }
+  }
+  // Only the validated selection reaches the effective routing layer; the
+  // profile's models/followMain/rule/permissions are never replaced here.
+  merged.spawn = {
+    ...(base.spawn ?? {}),
+    ...(merged.spawn ?? {}),
+    defaults: { ...(base.spawn?.defaults ?? {}), ...repoDefaults },
+    models: base.spawn?.models ?? {},
+    rule: base.spawn?.rule ?? {},
+    followMain: base.spawn?.followMain === true,
+    agentCanEditRule: base.spawn?.agentCanEditRule === true,
   }
   merged.section = merged.mode?.promptSection ?? merged.section ?? ''
   return {

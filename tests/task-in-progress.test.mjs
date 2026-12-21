@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #268: persist which task is in progress.
 //
 // A worker that starts task 3 and then dies used to leave no trace: every task
@@ -10,6 +11,7 @@
 // schema stays v5 and `tower_inspect` derives `execution` from the task list.
 //
 // Run with: node --test tests/task-in-progress.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -26,7 +28,7 @@ import {
   missionExecution,
 } from '../domain/missions/lifecycle.js'
 import { SCHEMA_VERSION } from '../domain/mission.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 
 function git(cwd, args) {
@@ -347,6 +349,7 @@ test('tower_inspect derives execution and shows the in-progress task', async () 
 
     const { ctx, tools } = makeToolCtx()
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
     const inspect = tools.get('tower_inspect')
     assert.ok(inspect, 'tower_inspect is registered')
     const exec = { agent: { id: 'tower-agent' } }

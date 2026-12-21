@@ -2,15 +2,15 @@
   "schema": 1,
   "date": "2026-11-12",
   "build": {
-    "date": "2026-12-20",
-    "tools": 23,
-    "bytes": 55118,
-    "mountedTools": 18
+    "date": "2026-12-21",
+    "tools": 3,
+    "bytes": 1874,
+    "mountedTools": 2
   },
   "surfaces": {
     "configKeys": {
       "seed": 64,
-      "value": 67,
+      "value": 78,
       "decisions": [
         {
           "from": 64,
@@ -114,13 +114,48 @@
           "to": 67,
           "date": "2026-12-17",
           "adr": "docs/adr/0017-latency-slos-and-perf-gate.md",
-          "note": "#348 adds the perf section's four typed, bounded tuning keys: perf.syncP99TargetMs (natural 1..600000, default 1000, the advisory sync call p99 target), perf.asyncAcceptanceP99TargetMs (natural 1..600000, default 200, the future async acceptance target reported as not applicable), perf.ciCoarseCeilingMs (natural 1..600000, default 30000, the coarse absolute ceiling of the dual CI gate, originally sized from the #348-era M291 baseline whose worst p99 is 11,150 ms, historical only; it is about 119x the current 90-row clean dad096a committed baseline's 252 ms worst row measured at --reps 5 --warmup 1 on a shared Windows host) and perf.baselineRegressionTolerancePct (natural 0..1000, default 200, the noise-safe relative regression tolerance). They are tuning knobs for the benchmark report, the advisory doctor perf-latency row and the CI perf gate, not a capability row or a new tool."
+          "note": "#348 adds the perf section's four typed, bounded tuning keys: perf.syncP99TargetMs (natural 1..600000, default 1000, the advisory sync call p99 target), perf.asyncAcceptanceP99TargetMs (natural 1..600000, default 200, the future async acceptance target reported as not applicable), perf.ciCoarseCeilingMs (natural 1..600000, default 30000, the coarse absolute ceiling of the dual CI gate, originally sized from the #348-era M291 baseline whose worst p99 is 11,150 ms, historical only; it is about 77x the current M323 78-row tower_script committed baseline's 389 ms worst row from clean c3ef7d5 measured at --reps 15 --warmup 2 on a shared Windows host; the earlier #349 90-row dad096a 252 ms baseline at --reps 5 --warmup 1 is historical only) and perf.baselineRegressionTolerancePct (natural 0..1000, default 200, the noise-safe relative regression tolerance). They are tuning knobs for the benchmark report, the advisory doctor perf-latency row and the CI perf gate, not a capability row or a new tool."
+        },
+        {
+          "from": 67,
+          "to": 69,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0026-tower-script-facade.md",
+          "note": "#358/#278 (M323 facade): two profile-global governance keys are added for the human-gated rule.set method — spawn.rule ({enabled,text,requireApproval}) and spawn.agentCanEditRule (default false). They are core permission/rule keys, not components. config keys 67 -> 69; no other surface count changes here. (The model pool/routing keys were implemented by M324 in the next record.)"
+        },
+        {
+          "from": 69,
+          "to": 69,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0027-model-pool-and-routing.md",
+          "note": "#359 (M324, ADR 0027) replaces the three removed 2.x single-route keys spawn.workerModel/spawn.reviewerModel/spawn.surveyModel with three profile-owned routing keys: spawn.models (named alias pool), spawn.defaults ({worker,reviewer,survey} alias or inherit; a repository config may only select these) and spawn.followMain (expose the reserved inherit choice in runtime context). Net config keys 69 -> 69 and sections/tools counts are unchanged; the tower_script method schema stays {code,timeoutMs?}. The only advertised-surface growth is prompt runtime context outside the method schema: bounded live alias names/descriptions/reasoning efforts plus literal enabled rule text (<=12,000 chars), injected with interpolation disabled and refreshed on the next request."
+        },
+        {
+          "from": 69,
+          "to": 70,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0005-component-surface.md",
+          "note": "#276 (M325, 3.0 UI merge): ui.enabled (boolean, default true) is one profile-only presentation key that disables every Tower Web Client surface while the review-policy settings form, config validation and host capabilities keep working. It is a config key, not a component row, and adds one section (ui) with one key: config keys 69 -> 70, sections 19 -> 20."
+        },
+        {
+          "from": 70,
+          "to": 74,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0018-autonomous-mission-dag-scheduler.md",
+          "note": "#263/#267 (M326, ADR 0018 x ADR 0021): two new tuning sections carry four counted config keys. scheduler adds enabled (boolean default true: autonomous mission-DAG advancement through internal services; off leaves explicit manual facade actions), autoMerge (boolean default false: opt-in merge only through the existing gate, never a bypass) and fallbackIntervalMs (Host-internal bounded fallback tick timer), three keys. plan.autoReview is one counted nested settings key {enabled=false, reviewerPreset=tower-reviewer, reviewerModel=\"\", maxRounds=3, timeoutMs=120000, onReviewerError=needs-human}: default off, fail-closed adversarial plan review before the first spawn of each revision. Config keys 70 -> 74, sections 20 -> 22. No new model-facing tool: the 7 new resource.verb methods (mission.planDag, mission.hotEdit, mission.schedulerStatus, mission.pauseScheduler, mission.resumeScheduler, mission.requestPlanReview, mission.revisePlan) live inside tower_script and its generated per-role bindings; the three tool definitions and their byte baselines are unchanged. Additive optional state slices plan/scheduler stay on state schema v5; additive automatic events plan.review.verdict/scheduler.attention and domain events tower.plan.revised/tower.plan.reviewed join the finite catalogs; four new stable error codes plan-revision-conflict, plan-edit-refused, plan-review-blocked, scheduler-paused are catalogued."
+        },
+        {
+          "from": 74,
+          "to": 78,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0020-tower-owned-forge-and-pr-landing.md",
+          "note": "#266 (M327, ADR 0020): Tower-owned forge + first-class PR landing adds exactly four counted config keys in two sections: forge.provider (none|github, default none = branch-only/forge-off-by-default) and forge.remote (default origin) in the new forge section; landing.default (branch|pr, default branch; repo default fills omitted mission landing at plan time) and landing.mergeMethod (merge|squash|rebase, default merge) in the new landing section. Config holds no token or credential key: adapters resolve tokens per call through the Host credential seam or gh CLI auth. Config keys 74 -> 78, sections 22 -> 24; tools stay 3 (landing.status/open/sync/land are tower_script resource methods only), profiles/bytes unchanged, components unchanged. Additive optional mission landings/pr/landingOrigin and root forgeIntent/forgeSeq stay on state schema v5; explicit automatic events tower.mission.pr-opened/pr-merged/pr-stale/pr-closed join the finite catalog; one stable error code forge-unavailable and eight merge blocker classes are catalogued."
         }
       ]
     },
     "sections": {
       "seed": 15,
-      "value": 19,
+      "value": 24,
       "decisions": [
         {
           "from": 15,
@@ -170,12 +205,33 @@
           "date": "2026-12-17",
           "adr": "docs/adr/0017-latency-slos-and-perf-gate.md",
           "note": "#348 adds the perf section for its four latency threshold tuning keys (sync p99 target, async acceptance p99 target, CI coarse ceiling, baseline regression tolerance). Like the activity, lockHolds and diagnostics sections it holds only tuning: the keys are read by the benchmark report consumer, the advisory doctor row and the standalone perf gate, add no tool, row, state field or activity record, and leave every other count unchanged."
+        },
+        {
+          "from": 19,
+          "to": 20,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0005-component-surface.md",
+          "note": "#276 (M325, 3.0 UI merge): the ui section is the profile-only home of the one ui.enabled presentation switch. It holds no capability row, tool, state field or gate; sections 19 -> 20 and config keys 69 -> 70."
+        },
+        {
+          "from": 20,
+          "to": 22,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0018-autonomous-mission-dag-scheduler.md",
+          "note": "#263/#267 (M326): the scheduler section holds three tuning keys (enabled default true, autoMerge default false, fallbackIntervalMs) and the plan section holds plan.autoReview (default disabled: reviewerPreset, reviewerModel, maxRounds, timeoutMs, onReviewerError=needs-human). Both hold only policy/tuning for internal services and add no tool, component row or gate bypass: sections 20 -> 22, config keys 70 -> 74."
+        },
+        {
+          "from": 22,
+          "to": 24,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0020-tower-owned-forge-and-pr-landing.md",
+          "note": "#266 (M327, ADR 0020): Tower-owned forge + first-class PR landing adds exactly four counted config keys in two sections: forge.provider (none|github, default none = branch-only/forge-off-by-default) and forge.remote (default origin) in the new forge section; landing.default (branch|pr, default branch; repo default fills omitted mission landing at plan time) and landing.mergeMethod (merge|squash|rebase, default merge) in the new landing section. Config holds no token or credential key: adapters resolve tokens per call through the Host credential seam or gh CLI auth. Config keys 74 -> 78, sections 22 -> 24; tools stay 3 (landing.status/open/sync/land are tower_script resource methods only), profiles/bytes unchanged, components unchanged. Additive optional mission landings/pr/landingOrigin and root forgeIntent/forgeSeq stay on state schema v5; explicit automatic events tower.mission.pr-opened/pr-merged/pr-stale/pr-closed join the finite catalog; one stable error code forge-unavailable and eight merge blocker classes are catalogued."
         }
       ]
     },
     "tools": {
       "seed": 27,
-      "value": 23,
+      "value": 3,
       "decisions": [
         {
           "from": 27,
@@ -212,12 +268,29 @@
           "date": "2026-11-22",
           "adr": "docs/adr/0009-role-phase-exposure.md",
           "note": "#202: tower_verify adds the reviewer's verifiable read surface (a fixed whitelist: node --test on tests/*.test.mjs files, tsc --noEmit, one shard batch) and records each run in mission.testRuns. It is a 23rd tool rather than a tower_test mode because the evidence contract differs: tower_test is the worker's own package-discovery confirmation, while tower_verify is an independent reviewer run whose runId a review check cites. The tool is role-owned, so the tower profile stays at 15."
+        },
+        {
+          "date": "2026-12-21",
+          "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+          "from": 23,
+          "to": 22,
+          "deletions": [
+            "tower_wait"
+          ],
+          "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
+        },
+        {
+          "from": 22,
+          "to": 3,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0026-tower-script-facade.md",
+          "note": "#358 (ADR 0026, budget decision under ADR 0004): 3.0.0 replaces the 22-tool model-facing list with one tower_script tool plus direct tower-only tower_mode and optional tower_reload; 53 resource.verb methods and their role-filtered tower.* bindings live inside the single script schema, documented by the generated ACL reference. tools 22 -> 3 (build), profiles.tower 14 tools / 34,659 B -> 2 tools / 931 B, worker 7 / 25,967 B -> 1 / 386 B, reviewer 6 / 12,294 B -> 1 / 386 B; host:mode-off 1 / 846 B, host:idle and host:active 2 / 1,564 B, every preset 1 / 718 B, all-on build 53,262 B / 22 tools / 17 mounted -> 1,874 B / 3 tools / 2 mounted. Config keys, sections, components and error-code count (50, after unknown-method and host-unsupported) are recorded elsewhere; state schema stays v5."
         }
       ]
     },
     "components": {
       "seed": 4,
-      "value": 13,
+      "value": 12,
       "decisions": [
         {
           "from": 4,
@@ -267,6 +340,13 @@
           "date": "2026-11-12",
           "adr": "docs/adr/0006-mission-shapes.md",
           "note": "#159: tower-artifact is a visible optional row for the third mission shape: off means artifact missions cannot be planned (tower_plan refuses kind:\"artifact\" with an actionable code) and no artifact mission exists to accept or merge; build and survey missions are unaffected. The row owns no tool and no preset — an artifact worker uses the mandatory worker preset — so it gates the shape, strictly better than all-off."
+        },
+        {
+          "from": 13,
+          "to": 12,
+          "date": "2026-12-21",
+          "adr": "docs/adr/0005-component-surface.md",
+          "note": "#276 (M325, 3.0 UI merge): the separate tower-ui row and dsh-tower-ui package/bundle identity are retired. The Web UI now ships in the root dsh-tower client entry and is toggled by the ui.enabled config key, not a component row. Visible components 13 -> 12; doctor warns one minor version (3.0.x) for a legacy separate UI row and duplicate root UI registration is suppressed."
         }
       ]
     }
@@ -275,7 +355,7 @@
     "tower": {
       "tools": {
         "seed": 23,
-        "value": 15,
+        "value": 2,
         "decisions": [
           {
             "from": 23,
@@ -300,12 +380,29 @@
             "to": 15,
             "date": "2026-11-21",
             "note": "#201: tower_wait joins the tower profile as the 15th mounted tool. It is tower-only by authorization and exposure, so the worker, reviewer and survey presets do not mount it and their tool counts stay 6/5/5."
+          },
+          {
+            "date": "2026-12-21",
+            "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+            "from": 15,
+            "to": 14,
+            "deletions": [
+              "tower_wait"
+            ],
+            "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
+          },
+          {
+            "from": 14,
+            "to": 2,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0026-tower-script-facade.md",
+            "note": "#358 (ADR 0026, budget decision under ADR 0004): 3.0.0 replaces the 22-tool model-facing list with one tower_script tool plus direct tower-only tower_mode and optional tower_reload; 53 resource.verb methods and their role-filtered tower.* bindings live inside the single script schema, documented by the generated ACL reference. tools 22 -> 3 (build), profiles.tower 14 tools / 34,659 B -> 2 tools / 931 B, worker 7 / 25,967 B -> 1 / 386 B, reviewer 6 / 12,294 B -> 1 / 386 B; host:mode-off 1 / 846 B, host:idle and host:active 2 / 1,564 B, every preset 1 / 718 B, all-on build 53,262 B / 22 tools / 17 mounted -> 1,874 B / 3 tools / 2 mounted. Config keys, sections, components and error-code count (50, after unknown-method and host-unsupported) are recorded elsewhere; state schema stays v5."
           }
         ]
       },
       "inputBytes": {
         "seed": 17008,
-        "value": 36147,
+        "value": 931,
         "decisions": [
           {
             "from": 17008,
@@ -541,6 +638,41 @@
             "date": "2026-12-20",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#368 (budget decision under ADR 0004): tower_inspect's InspectInput.compact description now states the bounded doctor summary shape {ok,total,counts,checks} (counts per status plus non-passing rows only, compact wins over checks), and tower_finding's FindingInput advertises the optional list flags compact and full (compact keeps identity/locator/status rows and drops metadata/prose; full is the explicit default and conflicts with compact). The two advertised schemas grow by 493 bytes together wherever they are mounted, so profiles.tower.inputBytes becomes 36,147 (was 35,654). tower_finding's advertised description is also reworded to name compact:true inside the 300-character budget (277 -> 297 chars, +20 bytes, measured by profileBytes/build rather than inputBytes). The tool count stays 15 and no other tower-profile schema moves."
+          },
+          {
+            "from": 36147,
+            "to": 36317,
+            "date": "2026-12-20",
+            "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
+            "note": "#274 R409 N409.3 (budget decision under ADR 0004, cwd-only workspace identity): tower_init's model-facing wording now states the session-cwd truth only: InitInput.repoRoot and InitInput.auto_git_init descriptions are rewritten to say the explicit path may only confirm the session cwd and autoGitInit initializes only that cwd (the field remains until #277 removes it). Those schema descriptions grow InitInput by 170 advertised bytes, so profiles.tower.inputBytes becomes 36,317 (was 36,147). The tower_init description is reworded to match and shortened to 268 characters (was 271; inside the 300-character budget), so host:idle becomes 2 tools / 3,009 B (was 2,842; +167 = 170 schema - 3 description), host:active becomes 15 tools / 41,296 B (was 41,129; +167), and the all-on build surface becomes 55,285 B (was 55,118; +167), build.date 2026-12-20. Worker, reviewer and survey presets do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; the state schema stays v5."
+          },
+          {
+            "from": 36317,
+            "to": 36432,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0029-human-authorized-auto-git-init.md",
+            "note": "#275 (budget decision under ADR 0004, human-authorized autoGitInit): tower_init's InitInput.repoRoot, InitInput.auto_git_init and tower_init description are reworded to state the human-authorized cwd-only truth: git init runs only at the canonical session cwd after an explicit human userQuestions approval, auto_git_init:false always refuses and true can only confirm init.autoGitInit:true. The InitInput schema descriptions grow by 115 advertised bytes, so profiles.tower.inputBytes becomes 36,432 (was 36,317). The tower_init description is reworded to 287 characters (was 268; inside the 300-character budget), so host:idle becomes 2 tools / 3,143 B (was 3,009; +134 = 115 schema + 19 description), host:active becomes 15 tools / 41,430 B (was 41,296; +134), and the all-on build surface becomes 55,419 B (was 55,285; +134), build.date 2026-12-21. Worker, reviewer and survey presets do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; the state schema stays v5 with the additive optional authorization record, and the one new error code approval-declined does not grow any advertised schema."
+          },
+          {
+            "from": 36432,
+            "to": 36184,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
+            "note": "#277 (budget decision under ADR 0004, cwd-only workspace identity): 3.0.0 removes the explicit repoRoot parameter from the tool contract. InitInput loses its required repoRoot string property and description (-248 advertised bytes wherever tower_init is mounted), so profiles.tower.inputBytes becomes 36,184 (was 36,432). The tower_init description drops the repoRoot confirmation sentence and states that it initializes only the session cwd, shrinking the description by 9 bytes (278 characters, inside the 300-character budget). tower_init is mounted only by host:idle, host:active and the all-on build surface: host:idle becomes 2 tools / 2,886 B (was 3,143; -257 = -248 schema - 9 description), host:active becomes 15 tools / 41,173 B (was 41,430; -257), and the all-on build surface becomes 55,162 B (was 55,419; -257), build.date 2026-12-21. host:mode-off (846 B), worker (7 tools / 28,444 B), reviewer (6 tools / 14,461 B), survey and survey-sandbox (5 tools / 24,807 B each) do not mount tower_init and are unchanged. No tool, config-key, section, component, event or error-code count moves; the state schema stays v5 (state.repoRoot remains the stored repository identity), and no other tool schema advertises repoRoot."
+          },
+          {
+            "date": "2026-12-21",
+            "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+            "from": 36184,
+            "to": 34659,
+            "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
+          },
+          {
+            "from": 34659,
+            "to": 931,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0026-tower-script-facade.md",
+            "note": "#358 (ADR 0026, budget decision under ADR 0004): 3.0.0 replaces the 22-tool model-facing list with one tower_script tool plus direct tower-only tower_mode and optional tower_reload; 53 resource.verb methods and their role-filtered tower.* bindings live inside the single script schema, documented by the generated ACL reference. tools 22 -> 3 (build), profiles.tower 14 tools / 34,659 B -> 2 tools / 931 B, worker 7 / 25,967 B -> 1 / 386 B, reviewer 6 / 12,294 B -> 1 / 386 B; host:mode-off 1 / 846 B, host:idle and host:active 2 / 1,564 B, every preset 1 / 718 B, all-on build 53,262 B / 22 tools / 17 mounted -> 1,874 B / 3 tools / 2 mounted. Config keys, sections, components and error-code count (50, after unknown-method and host-unsupported) are recorded elsewhere; state schema stays v5."
           }
         ]
       }
@@ -548,7 +680,7 @@
     "worker": {
       "tools": {
         "seed": 8,
-        "value": 7,
+        "value": 1,
         "decisions": [
           {
             "from": 8,
@@ -574,12 +706,19 @@
             "date": "2026-12-15",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#252: the owning worker mounts tower_verify in its preset allow-list, the same bounded read-only whitelist its reviewer already uses, so it can record verification receipts for its own completion checks. profiles.worker.tools becomes 7 (was 6); tower, reviewer and survey tool counts do not move, and the tool remains role-owned so the host ladder still excludes it."
+          },
+          {
+            "from": 7,
+            "to": 1,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0026-tower-script-facade.md",
+            "note": "#358 (ADR 0026, budget decision under ADR 0004): 3.0.0 replaces the 22-tool model-facing list with one tower_script tool plus direct tower-only tower_mode and optional tower_reload; 53 resource.verb methods and their role-filtered tower.* bindings live inside the single script schema, documented by the generated ACL reference. tools 22 -> 3 (build), profiles.tower 14 tools / 34,659 B -> 2 tools / 931 B, worker 7 / 25,967 B -> 1 / 386 B, reviewer 6 / 12,294 B -> 1 / 386 B; host:mode-off 1 / 846 B, host:idle and host:active 2 / 1,564 B, every preset 1 / 718 B, all-on build 53,262 B / 22 tools / 17 mounted -> 1,874 B / 3 tools / 2 mounted. Config keys, sections, components and error-code count (50, after unknown-method and host-unsupported) are recorded elsewhere; state schema stays v5."
           }
         ]
       },
       "inputBytes": {
         "seed": 8159,
-        "value": 26058,
+        "value": 386,
         "decisions": [
           {
             "from": 8159,
@@ -770,6 +909,20 @@
             "date": "2026-12-20",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#368 (budget decision under ADR 0004): the worker preset mounts both tower_inspect and tower_finding, so the same InspectInput compact summary description and FindingInput compact/full list flags recorded on the tower profile grow its advertised input schema by 493 bytes: profiles.worker.inputBytes becomes 26,058 (was 25,565). tower_finding's reworded description (+20 bytes, 297 chars) is measured by profileBytes/build rather than inputBytes. The tool count stays 7."
+          },
+          {
+            "date": "2026-12-21",
+            "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+            "from": 26058,
+            "to": 25967,
+            "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
+          },
+          {
+            "from": 25967,
+            "to": 386,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0026-tower-script-facade.md",
+            "note": "#358 (ADR 0026, budget decision under ADR 0004): 3.0.0 replaces the 22-tool model-facing list with one tower_script tool plus direct tower-only tower_mode and optional tower_reload; 53 resource.verb methods and their role-filtered tower.* bindings live inside the single script schema, documented by the generated ACL reference. tools 22 -> 3 (build), profiles.tower 14 tools / 34,659 B -> 2 tools / 931 B, worker 7 / 25,967 B -> 1 / 386 B, reviewer 6 / 12,294 B -> 1 / 386 B; host:mode-off 1 / 846 B, host:idle and host:active 2 / 1,564 B, every preset 1 / 718 B, all-on build 53,262 B / 22 tools / 17 mounted -> 1,874 B / 3 tools / 2 mounted. Config keys, sections, components and error-code count (50, after unknown-method and host-unsupported) are recorded elsewhere; state schema stays v5."
           }
         ]
       }
@@ -777,7 +930,7 @@
     "reviewer": {
       "tools": {
         "seed": 7,
-        "value": 6,
+        "value": 1,
         "decisions": [
           {
             "from": 7,
@@ -802,12 +955,19 @@
             "to": 6,
             "date": "2026-11-22",
             "note": "#202: the reviewer allow-list gains tower_verify, the read-only verification whitelist it cites as review evidence. The worker profile keeps tower_test and gains nothing, and the tower profile is unchanged because tower_verify is role-owned."
+          },
+          {
+            "from": 6,
+            "to": 1,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0026-tower-script-facade.md",
+            "note": "#358 (ADR 0026, budget decision under ADR 0004): 3.0.0 replaces the 22-tool model-facing list with one tower_script tool plus direct tower-only tower_mode and optional tower_reload; 53 resource.verb methods and their role-filtered tower.* bindings live inside the single script schema, documented by the generated ACL reference. tools 22 -> 3 (build), profiles.tower 14 tools / 34,659 B -> 2 tools / 931 B, worker 7 / 25,967 B -> 1 / 386 B, reviewer 6 / 12,294 B -> 1 / 386 B; host:mode-off 1 / 846 B, host:idle and host:active 2 / 1,564 B, every preset 1 / 718 B, all-on build 53,262 B / 22 tools / 17 mounted -> 1,874 B / 3 tools / 2 mounted. Config keys, sections, components and error-code count (50, after unknown-method and host-unsupported) are recorded elsewhere; state schema stays v5."
           }
         ]
       },
       "inputBytes": {
         "seed": 5871,
-        "value": 12385,
+        "value": 386,
         "decisions": [
           {
             "from": 5871,
@@ -932,13 +1092,27 @@
             "date": "2026-12-20",
             "adr": "docs/adr/0004-surface-budget.md",
             "note": "#368 (budget decision under ADR 0004): the reviewer preset mounts both tower_inspect and tower_finding, so the InspectInput compact summary description and FindingInput compact/full list flags add the same 493 advertised input-schema bytes recorded on the tower and worker profiles: profiles.reviewer.inputBytes becomes 12,385 (was 11,892). tower_finding's reworded description (+20 bytes, 297 chars) is measured by profileBytes/build rather than inputBytes. The tool count stays 6; a reviewer still can only list/read, with the same full default and id read."
+          },
+          {
+            "date": "2026-12-21",
+            "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+            "from": 12385,
+            "to": 12294,
+            "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
+          },
+          {
+            "from": 12294,
+            "to": 386,
+            "date": "2026-12-21",
+            "adr": "docs/adr/0026-tower-script-facade.md",
+            "note": "#358 (ADR 0026, budget decision under ADR 0004): 3.0.0 replaces the 22-tool model-facing list with one tower_script tool plus direct tower-only tower_mode and optional tower_reload; 53 resource.verb methods and their role-filtered tower.* bindings live inside the single script schema, documented by the generated ACL reference. tools 22 -> 3 (build), profiles.tower 14 tools / 34,659 B -> 2 tools / 931 B, worker 7 / 25,967 B -> 1 / 386 B, reviewer 6 / 12,294 B -> 1 / 386 B; host:mode-off 1 / 846 B, host:idle and host:active 2 / 1,564 B, every preset 1 / 718 B, all-on build 53,262 B / 22 tools / 17 mounted -> 1,874 B / 3 tools / 2 mounted. Config keys, sections, components and error-code count (50, after unknown-method and host-unsupported) are recorded elsewhere; state schema stays v5."
           }
         ]
       }
     }
   },
   "profileBytes": {
-    "date": "2026-12-20",
+    "date": "2026-12-21",
     "profiles": {
       "host:mode-off": {
         "tools": 1,
@@ -946,27 +1120,27 @@
       },
       "host:idle": {
         "tools": 2,
-        "bytes": 2842
+        "bytes": 1564
       },
       "host:active": {
-        "tools": 15,
-        "bytes": 41129
+        "tools": 2,
+        "bytes": 1564
       },
       "preset:worker": {
-        "tools": 7,
-        "bytes": 28444
+        "tools": 1,
+        "bytes": 718
       },
       "preset:reviewer": {
-        "tools": 6,
-        "bytes": 14461
+        "tools": 1,
+        "bytes": 718
       },
       "preset:survey": {
-        "tools": 5,
-        "bytes": 24807
+        "tools": 1,
+        "bytes": 718
       },
       "preset:survey-sandbox": {
-        "tools": 5,
-        "bytes": 24807
+        "tools": 1,
+        "bytes": 718
       }
     },
     "decisions": [
@@ -1202,6 +1376,41 @@
         "from": 54605,
         "to": 55118,
         "note": "#368 (budget decision under ADR 0004): tower_inspect's InspectInput.compact description now documents the bounded doctor summary shape {ok,total,counts,checks} (counts per status plus non-passing rows only; compact wins over checks), and tower_finding's FindingInput advertises the optional compact and full list flags; tower_finding's advertised description also names compact:true within the 300-character budget (277 -> 297 chars, +20 bytes). Both tools are mounted on host:active and every role preset, so the advertised schema bytes grow by 493 and the description by 20 on each profile that mounts them: host:active becomes 15 tools / 41,129 B (was 40,616), preset:worker 7 / 28,444 B (was 27,931), preset:reviewer 6 / 14,461 B (was 13,948), preset:survey and preset:survey-sandbox 5 / 24,807 B each (was 24,294). host:mode-off 1 / 846 B and host:idle 2 / 2,842 B do not mount either tool and are unchanged. The all-on build surface becomes 55,118 B (was 54,605; +513), build.date 2026-12-20. No tool, config-key, section or component count moves; no new config key, state field or event is added, and the state schema stays v5. The surface growth buys read-side projections only: doctor compact omits passing rows and the finding list can stop returning bookkeeping metadata, while every default shape stays unchanged."
+      },
+      {
+        "date": "2026-12-20",
+        "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
+        "from": 55118,
+        "to": 55285,
+        "note": "#274 R409 N409.3 (budget decision under ADR 0004, cwd-only workspace identity): tower_init's model-facing wording now states the session-cwd truth only: InitInput.repoRoot and InitInput.auto_git_init descriptions are rewritten to say the explicit path may only confirm the session cwd and autoGitInit initializes only that cwd (the field remains until #277 removes it). Those schema descriptions grow InitInput by 170 advertised bytes, so profiles.tower.inputBytes becomes 36,317 (was 36,147). The tower_init description is reworded to match and shortened to 268 characters (was 271; inside the 300-character budget), so host:idle becomes 2 tools / 3,009 B (was 2,842; +167 = 170 schema - 3 description), host:active becomes 15 tools / 41,296 B (was 41,129; +167), and the all-on build surface becomes 55,285 B (was 55,118; +167), build.date 2026-12-20. Worker, reviewer and survey presets do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; the state schema stays v5."
+      },
+      {
+        "date": "2026-12-21",
+        "adr": "docs/adr/0029-human-authorized-auto-git-init.md",
+        "from": 55285,
+        "to": 55419,
+        "note": "#275 (budget decision under ADR 0004, human-authorized autoGitInit): tower_init's InitInput and description are reworded for the host-collected human authorization dialog (git init only at the canonical session cwd, autoGitInit policy master switch, approval-declined/approval-unavailable). InitInput grows by 115 schema bytes and the tower_init description grows by 19 bytes (287 chars, inside the 300-character budget), both mounted on host:idle, host:active and the all-on build. host:idle becomes 2 tools / 3,143 B (was 3,009), host:active becomes 15 tools / 41,430 B (was 41,296), and the all-on build becomes 55,419 B (was 55,285; +134). host:mode-off, worker, reviewer, survey and survey-sandbox do not mount tower_init and are unchanged. No tool, config-key, section or component count moves; no new config key, tool or event is added; the state schema stays v5 with additive optional authorization; the one new catalog error code is approval-declined."
+      },
+      {
+        "date": "2026-12-21",
+        "adr": "docs/adr/0028-cwd-only-workspace-identity.md",
+        "from": 55419,
+        "to": 55162,
+        "note": "#277 (budget decision under ADR 0004, cwd-only workspace identity): 3.0.0 removes the explicit repoRoot parameter from the tool contract, so tower_init's InitInput loses its required repoRoot string property and description (-248 advertised schema bytes) and the tower_init description drops the repoRoot confirmation sentence (-9 bytes, 278 characters, inside the 300-character budget). tower_init is mounted only by host:idle, host:active and the all-on build surface: host:idle becomes 2 tools / 2,886 B (was 3,143; -257), host:active becomes 15 tools / 41,173 B (was 41,430; -257), and the all-on build surface becomes 55,162 B (was 55,419; -257), build.date 2026-12-21. profiles.tower.inputBytes becomes 36,184 B (was 36,432). host:mode-off (1 tool / 846 B), preset:worker (7 tools / 28,444 B), preset:reviewer (6 tools / 14,461 B), preset:survey and preset:survey-sandbox (5 tools / 24,807 B each) do not mount tower_init and are unchanged. No tool, config-key, section, component, event or error-code count moves; the state schema stays v5 and state.repoRoot remains the stored identity, while no tool input schema advertises repoRoot."
+      },
+      {
+        "date": "2026-12-21",
+        "adr": "docs/adr/0025-automatic-events-replace-wait-surfaces.md",
+        "from": 55162,
+        "to": 53262,
+        "note": "#357 (budget decision under ADR 0004/ADR 0025): 3.0.0 removes tower_wait and its WaitInput schema plus the tower_inbox minWaitMs option, and rewrites tower_inbox/spawn descriptions. The advertised surface shrinks by deletion: tools 23 -> 22, profiles.tower 15 tools / 36,184 B -> 14 tools / 34,659 B, profiles.worker 26,058 -> 25,967 B, profiles.reviewer 12,385 -> 12,294 B, host:active 15 / 41,173 B -> 14 / 39,273 B, build 55,162 B / 23 tools / 18 mounted -> 53,262 B / 22 tools / 17 mounted. preset:worker shrinks 28,444 -> 28,347 B, preset:reviewer 14,461 -> 14,364 B, preset:survey and preset:survey-sandbox 24,807 -> 24,710 B each (all 7/6/5/5 tool counts unchanged). No config key, section, component or error-code count moves; state schema stays v5 with optional additive events/eventSeq."
+      },
+      {
+        "date": "2026-12-21",
+        "adr": "docs/adr/0026-tower-script-facade.md",
+        "from": 53262,
+        "to": 1874,
+        "note": "#358 (ADR 0026, budget decision under ADR 0004): 3.0.0 replaces the 22-tool model-facing list with one tower_script tool plus direct tower-only tower_mode and optional tower_reload; 53 resource.verb methods and their role-filtered tower.* bindings live inside the single script schema, documented by the generated ACL reference. tools 22 -> 3 (build), profiles.tower 14 tools / 34,659 B -> 2 tools / 931 B, worker 7 / 25,967 B -> 1 / 386 B, reviewer 6 / 12,294 B -> 1 / 386 B; host:mode-off 1 / 846 B, host:idle and host:active 2 / 1,564 B, every preset 1 / 718 B, all-on build 53,262 B / 22 tools / 17 mounted -> 1,874 B / 3 tools / 2 mounted. Config keys, sections, components and error-code count (50, after unknown-method and host-unsupported) are recorded elsewhere; state schema stays v5."
       }
     ]
   }

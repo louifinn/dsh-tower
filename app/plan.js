@@ -22,8 +22,10 @@ import { sweepArchive } from './archive.js'
 import { surveyStaleWarnings } from './freshness.js'
 import { readFacts } from './sharedCheckout.js'
 import { resolveBaseTip } from './landing.js'
+import { registerCreatedPlan, emitPlanRevised } from './plan-control.js'
+import { prPreflight } from './forge-support.js'
 
-/** @typedef {{ kind: string, index?: number, message: string, nextAction?: string, entry?: string, closestPrefix?: string, candidates?: string[] }} PlanProblem */
+/** @typedef {{ kind: string, index?: number, message: string, nextAction?: string, entry?: string, closestPrefix?: string, candidates?: string[], code?: string, class?: string, retryable?: boolean, details?: Record<string, any> }} PlanProblem */
 
 /**
  * A problem carries the plain message, not the rendered `[tower:code] — next:`
@@ -137,21 +139,33 @@ function scopePlanNextAction(first) {
  */
 function failPlanProblems(problems) {
   if (problems.every((problem) => problem.kind === 'scope')) failScopePlan(problems)
+  // F327-3 (#266, ADR 0020): PR-mode prerequisite refusals are documented as
+  // `forge-unavailable`. Only a pure-forge failure set takes that code; a plan
+  // that also has non-forge problems stays aggregated as `invalid-argument`.
+  const pureForge = problems.length > 0 && problems.every((problem) => problem.kind === 'forge')
+  const code = pureForge ? 'forge-unavailable' : 'invalid-argument'
+  const forgeClasses = pureForge ? [...new Set(problems.map((problem) => problem.class).filter(Boolean))] : []
+  const forgeDetails = pureForge
+    ? {
+        class: forgeClasses.length === 1 ? forgeClasses[0] : 'forge-unavailable',
+        ...(forgeClasses.length > 1 ? { classes: forgeClasses } : {}),
+      }
+    : {}
   if (problems.length === 1) {
     const [problem] = problems
-    throw new TowerToolError('invalid-argument', problem.message, {
+    throw new TowerToolError(code, problem.message, {
       ...(problem.nextAction ? { nextAction: problem.nextAction } : {}),
-      details: { operation: 'plan', problems },
+      details: { operation: 'plan', problems, ...forgeDetails },
     })
   }
   const first = problems[0]
   const more = problems.length - 1
   throw new TowerToolError(
-    'invalid-argument',
+    code,
     `${first.message}; ${more} more plan problem${more === 1 ? '' : 's'}`,
     {
       nextAction: 'fix every reported problem together, then run tower_plan again',
-      details: { operation: 'plan', problems },
+      details: { operation: 'plan', problems, ...forgeDetails },
     },
   )
 }
@@ -387,9 +401,29 @@ export async function plan(tower, input = {}, options = {}) {
     for (let index = 0; index < input.missions.length; index += 1) {
       if (broken.has(index)) continue
       try {
-        prepared.set(index, normalizeMissionInput(input.missions[index], index, read))
+        prepared.set(index, normalizeMissionInput(input.missions[index], index, read, { defaultLanding: tower.config?.landing?.default }))
       } catch (error) {
         problems.push({ kind: 'mission', index, message: errorMessage(error), ...(error instanceof TowerToolError && error.nextAction ? { nextAction: error.nextAction } : {}) })
+      }
+    }
+    // #266 (ADR 0020): PR mode is refused up front when provider, remote,
+    // credential/gh auth, adapter or the Tower review gate is unavailable. No
+    // mission, intent or half-landing state is written on refusal.
+    for (const [index, mission] of prepared) {
+      if (mission.landing !== 'pr') continue
+      const readiness = await prPreflight(tower, mission)
+      if (!readiness.ok) {
+        const blocker = readiness.blocker
+        problems.push({
+          kind: 'forge',
+          index,
+          message: `missions[${index}] landing "pr" refused: ${blocker.detail}`,
+          code: blocker.code ?? 'forge-unavailable',
+          class: blocker.class ?? blocker.code ?? 'forge-unavailable',
+          retryable: blocker.retryable === true,
+          ...(blocker.remedy ? { nextAction: blocker.remedy } : {}),
+          ...(blocker.details && typeof blocker.details === 'object' ? { details: blocker.details } : {}),
+        })
       }
     }
 
@@ -498,6 +532,11 @@ export async function plan(tower, input = {}, options = {}) {
     }
     warnings.push(...broadScopeWarnings(created, state.missions))
     const swept = await sweepArchive(tower, state, { now })
+    // #263/#267 (M326): a created plan is one plan revision. Register the
+    // additive plan/scheduler slices, arm plan auto-review when enabled
+    // (default off: inert marker only) and append the durable plan.revised
+    // automatic event + notice in this same state transaction.
+    const planRevision = registerCreatedPlan(state, { now, config: tower.config })
     state.revision += 1
     state.updatedAt = now
 
@@ -506,11 +545,13 @@ export async function plan(tower, input = {}, options = {}) {
     await tower.appendActivity({
       at: now,
       type: 'plan',
-      text: `created ${created.map((mission) => mission.id).join(', ')}`,
+      planRevision,
+      text: `created ${created.map((mission) => mission.id).join(', ')} (plan revision ${planRevision})`,
     })
     // Persist first, then describe: the event carries the revision the caller
     // can read back from state.json (#75).
     tower.emitEvents(applied.events, { revision: state.revision, at: now })
+    await emitPlanRevised(tower, state, { planRevision, now, operations: ['plan'], summary: `plan revision ${planRevision} created`, source: 'plan' })
     return {
       revision: state.revision,
       missions: created.map((mission) => fullMission(mission)),

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #269 / ADR 0022: pure read-only towerUi projection contract.
 // These tests exercise domain/tower-ui-projection.js only (no fs, no Host):
 // shapes, totals, ordering, paging, cursor reset, bounds, taskDetail and

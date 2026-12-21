@@ -1,5 +1,8 @@
 # When to use Tower, and how it differs from other workflows
 
+> **3.0.0:** every Tower operation described here runs through the single model-facing `tower_script({ code, timeoutMs? })` tool as an async `tower.<resource>.<verb>({...camelCase})` method; the former standalone `tower_*` tools are removed. See the [tools reference](../reference/tools.md) for inputs, ACL, default-async methods and budgets.
+
+
 [简体中文](../zh/guide/scenarios-and-philosophy.md)
 
 Tower is not a replacement for every multi-agent pattern. It is a **delivery protocol for changes to a
@@ -39,7 +42,7 @@ requirements are still being discovered.
 
 ### 1.4 Integration is a separate, privileged step
 
-Workers never merge. The tower runs preflight; only then does `tower_merge` perform a `--no-ff` merge.
+Workers never merge. The tower runs preflight; only then does `tower.mission.merge` perform a `--no-ff` merge.
 The gate re-checks scope, base freshness, tasks, worktree ownership, worker state, tests, and evidence.
 When review is enabled, a reviewer also inspects a specific branch tip and the gate checks the review
 binding. Separation of duties is the point when review is on: the agent that wrote the code is not the
@@ -56,15 +59,15 @@ control on the plugin page, not three mutually exclusive rows.
 ### 1.5 Evidence over assertion
 
 "Done" is a claim; a commit, a diff, a passing test receipt, and an independent review are evidence.
-Tower records all of them. `tower_inspect` with `view: "doctor"` checks the environment, `tower_test` records discovery,
-`tower_complete` records checks, `tower_review` binds a verdict to a commit, and `tower_batch` can
+Tower records all of them. `tower.repo.doctor({})` (inside `tower_script`) checks the environment, `tower.test.run` records discovery,
+`tower.mission.complete` records checks, `tower.review.submit` binds a verdict to a commit, and `tower.batch.close`/`tower.batch.status` can
 close a finite set of missions only when their required evidence exists.
 
 ### 1.6 Fail closed, recover explicitly
 
 Tower prefers a visible blocker over a silent repair. A stale worker is marked, not assumed dead; a
 dirty base blocks a merge; with the review gate on, a moved review tip blocks a merge; a crash during
-merge leaves a persistent intent that the next `tower_merge` reconciles. The cost is occasional manual
+merge leaves a persistent intent that the next `tower.mission.merge` reconciles. The cost is occasional manual
 cleanup; the benefit is that state never lies about what was integrated.
 
 ### 1.7 Mode control is explicit and attributable
@@ -80,8 +83,12 @@ orchestration protocols do not fight over one session.
 
 ### 1.8 Local-first, no hidden service
 
-Tower is a Host plugin. It uses local Git, local files, and the DSH subagent service. It does not push,
-does not call a cloud service, and does not send telemetry. The durable state lives in the repository's
+Tower is a Host plugin. It uses local Git, local files, and the DSH subagent service. By default it
+does not push, does not call a cloud service, and does not send telemetry. The one opt-in exception is
+PR landing (#266, ADR 0020): when you configure `forge.provider:"github"` and a mission uses
+`landing:"pr"`, Tower's own forge adapter pushes the mission branch to your configured git remote and
+calls GitHub (REST or the `gh` CLI) through per-call host-seam/CLI credentials, never storing tokens.
+Branch landing remains the default. The durable state lives in the repository's
 Git metadata, so it survives restarts and is visible to a human with ordinary Git tools.
 
 ## 2. Situations where Tower is a good fit
@@ -112,7 +119,7 @@ gated once, not improvised per slice.
 
 Example: rename a package, update imports, regenerate snapshots, then update documentation. Some work
 can proceed in parallel, but later missions depend on earlier merges. Tower records `deps`, refuses to
-merge a mission whose dependency is not merged, and lets the tower check `tower_inspect` with `view: "status"`/preflight
+merge a mission whose dependency is not merged, and lets the tower check `tower.mission.list({})` / `tower.mission.preflight({ missionId })`
 instead of remembering the graph in chat.
 
 **Why Tower:** the dependency graph and branch freshness are enforced, not advisory.
@@ -121,7 +128,7 @@ instead of remembering the graph in chat.
 
 Example: "find every caller of this API and write a migration plan" followed by "apply the migration".
 A `survey` mission reserves no write scope and is rejected if it changes files; its findings can feed
-the build missions. Tower can also keep findings (`tower_finding`) outside a mission's scope without
+the build missions. Tower can also keep findings (`tower.finding.*`) outside a mission's scope without
 silently widening it.
 
 **Why Tower:** investigation and mutation have different contracts; the survey cannot accidentally
@@ -140,8 +147,8 @@ bound to the tip.
 ### 2.5 Long-running work that spans context compaction or restarts
 
 Example: a multi-day refactor interrupted by restarts, new sessions, or a context reset. The mission
-state, roster, inbox, reviews, and worktrees are durable; `tower_init({op:"adopt"})` reconciles a lost roster;
-`tower_inspect` with `view: "doctor"` reports what is broken; `tower_merge` reconciles an already-landed merge.
+state, roster, inbox, reviews, and worktrees are durable; `tower.repo.adopt({})` reconciles a lost roster;
+`tower.repo.doctor({})` (inside `tower_script`) reports what is broken; `tower.mission.merge` reconciles an already-landed merge.
 
 **Why Tower:** the protocol is reconstructable from local state and Git, not from a conversation
 window.
@@ -150,7 +157,7 @@ window.
 
 Example: four independent services in one monorepo, each with its own owner, all needing a final
 release review. Tower gives each mission a branch/worktree and reserves write scopes; the tower can
-then audit a finite batch (`tower_batch`) before declaring the release ready.
+then audit a finite batch (`tower.batch.close`/`tower.batch.status`) before declaring the release ready.
 
 **Why Tower:** parallelism is real, but integration remains a single, gated step.
 
@@ -255,7 +262,7 @@ not three mutually exclusive rows. `optional` means a completed mission can merg
 for low-risk repositories, scratch work, or human-supervised sessions. `required` enforces the
 independent review gate; the gate then re-checks `no-review`, `not-clean`, `review-hold`,
 `review-not-approved`, `tip-moved`, and `review-mission-mismatch`. `off` is a supported mode that
-does not register `tower_review`; `optional` records verdicts but never blocks a merge. For one
+does not register `tower.review.submit`; `optional` records verdicts but never blocks a merge. For one
 mission only, with the policy `required`, set `reviewPolicy:"none"` + a reason and
 `gates.allowReviewExemption:true`. The deprecated one-release boolean alias maps `true` → `required`
 and `false` → `optional`; see
@@ -268,7 +275,7 @@ and `false` → `optional`; see
 - **OAuth login**: four missions (`token model`, `callback route`, `accept/decline API`, `UI`); the API depends on tokens and email.
 - **Node 18 → 22 upgrade**: survey breaking API usages, then codemod, test updates, CI config, release notes as separate missions.
 - **Deprecated crypto migration**: a read-only survey mission maps call sites; build missions replace them package by package.
-- **Release hardening**: three missions for the change, migration guide, and release notes; close a `tower_batch` with required tests before tagging.
+- **Release hardening**: three missions for the change, migration guide, and release notes; close a `tower.batch.close`/`tower.batch.status` with required tests before tagging.
 - **Monorepo service split**: one mission per package with disjoint scopes; a final review mission checks integration.
 
 **Agent Teams** — output is a decision, design, or cross-cutting collaboration, not a single mergeable branch:
@@ -318,8 +325,8 @@ A team wants "organization invitations": token model, email delivery, accept/dec
 3. Each worker commits on its branch, completes with checks.
 4. With `review.mode:required`, spawn reviewers and require a clean+merge verdict; otherwise review
    is optional or off.
-5. `tower_inspect` with `view: "preflight"` and `tower_merge` each mission; resolve scope/base/review blockers.
-6. `tower_teardown`; `MISSIONS.md` is the human-readable record.
+5. `tower.mission.preflight({ missionId })` and `tower.mission.merge` each mission; resolve scope/base/review blockers.
+6. `tower.repo.teardown`; `MISSIONS.md` is the human-readable record.
 
 **Why not Team/Workflow?** The work is a known set of repository changes that must land in a specific
 order under a merge gate (and optional independent review). Team tasks would not isolate writes;
@@ -352,7 +359,7 @@ Tower missions from those findings.
 
 A library release with external consumers. Plan missions for the change, migration guide, and
 release notes; set `review.mode:required` if the release requires independent review, require tests,
-and use `tower_batch` to close the release evidence only when all required checks are present; merge
+and use `tower.batch.close`/`tower.batch.status` to close the release evidence only when all required checks are present; merge
 and tag outside Tower as your release process requires.
 
 ## 6. Choosing in practice: a short decision path

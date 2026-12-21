@@ -1,7 +1,9 @@
+import './helpers/ptc-stub.mjs'
 // Role-contract tests (#163 Phase 5): the tower profile does not mount the
 // tools owned by the worker/survey and reviewer roles, and a forged direct call
 // fails with an actionable hint instead of an unknown-tool error. Also pins the
 // tower_spawn replacement paths for the fields that moved into config/op.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -10,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { ROLE_TOOLS, roleAllowsTool, roleDenialHint, roleForAgent, roleForPreset } from '../host/tool-profiles.js'
 
 function makeCtx() {
@@ -41,6 +43,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, registrations }
 }
 
@@ -152,7 +155,7 @@ test('role contract: tower_spawn rejects fields that moved to config/op', async 
       () => tools.get('tower_spawn').execute({ repoRoot: repo, missionId: 'M1', role: 'worker', waitMs: 1000 }, execFor('tower-agent')),
       (error) => {
         assert.equal(error.code, 'invalid-argument')
-        assert.match(error.message, /spawn\.maxWaitMs/)
+        assert.match(error.message, /waitMs was removed with the blocking spawn wait \(ADR 0025\)/)
         return true
       },
     )

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F73: a live worker must never be judged dead.
 //
 // The watchdog used to treat an empty descendant list as an authoritative
@@ -24,6 +25,7 @@
 //    and the commit makes the completion re-prepare, not fail with `stale-base`.
 //
 // Run with: node --test tests/roster-watchdog.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -34,7 +36,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
 import { observeActivity } from '../host/tool-observers.js'
 import { watchdogTick } from '../host/tool-capabilities.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry } from '../host/capability-registry.js'
 import { reviveStaleSelfReporter } from '../app/roster.js'
 import { deriveLiveness } from '../domain/integration/liveness.js'
@@ -824,6 +826,7 @@ function makeTools() {
     inject(_deps, callback) { callback(ctx) },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return tools
 }
 

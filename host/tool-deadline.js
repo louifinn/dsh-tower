@@ -25,7 +25,6 @@ import { TowerToolError } from '../domain/errors.js'
 import { GIT_LOCK_MARGIN_MS, DEFAULT_MERGE_TIMEOUT_MS } from '../domain/lockBudget.js'
 import { DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS } from '../domain/config/schema.js'
 import { VERIFY_MAX_CHECKS, VERIFY_MAX_TIMEOUT_MS } from '../domain/contracts/tool-inputs/verify.js'
-import { WAIT_MAX_TIMEOUT_MS } from '../domain/contracts/tool-inputs/wait.js'
 
 /**
  * Headroom over the wrapped internal budget. A tool that legitimately spends
@@ -237,7 +236,10 @@ export function observationBounds(options = {}, context = {}) {
  * @typedef {{ budget: (config: any) => number, slackMs?: number, source: string }} DeadlineRule
  * @type {Record<string, DeadlineRule>}
  */
-export const TOOL_DEADLINE_RULES = Object.freeze({
+const LEGACY_TOOL_DEADLINE_RULES = Object.freeze({
+  // M323: the VM program's own elapsed budget is at most 120000 ms; the slack
+  // lets the Host call wait for provider cleanup and result rendering.
+  tower_script: { budget: () => 120000, source: 'tower_script VM execution budget (maximum timeoutMs 120000ms)' },
   tower_batch: { budget: () => STATE_LOCK_BUDGET_MS, source: 'state lock (lockTimeoutMs ceiling 60000ms)' },
   tower_complete: {
     budget: (config) => testsBudget(config) + 2 * STATE_LOCK_BUDGET_MS,
@@ -283,7 +285,13 @@ export const TOOL_DEADLINE_RULES = Object.freeze({
   },
   tower_test: { budget: (config) => testsBudget(config) + STATE_LOCK_BUDGET_MS, source: 'a full discovery run (tests.timeoutMs 1800000ms) plus the receipt state lock' },
   tower_verify: { budget: verifyBudget, source: `${VERIFY_MAX_CHECKS} checks x (${VERIFY_MAX_TIMEOUT_MS}ms cap + the state-lock receipt)` },
-  tower_wait: { budget: () => WAIT_MAX_TIMEOUT_MS, source: 'WAIT_MAX_TIMEOUT_MS (600000ms) plus the poll tail' },
+})
+
+/** M323 / ADR 0026: the live 3.0 model-facing tools and their declared outer deadlines. */
+export const TOOL_DEADLINE_RULES = Object.freeze({
+  tower_script: LEGACY_TOOL_DEADLINE_RULES.tower_script,
+  tower_mode: LEGACY_TOOL_DEADLINE_RULES.tower_mode,
+  tower_reload: LEGACY_TOOL_DEADLINE_RULES.tower_reload,
 })
 
 /** @param {unknown} value @param {number} fallback */
@@ -304,7 +312,7 @@ function positive(value, fallback) {
  * @returns {{ name: string, budgetMs: number, timeoutMs: number, source: string } | null}
  */
 export function deadlineFor(name, config = DEADLINE_CEILING_CONFIG) {
-  const rule = TOOL_DEADLINE_RULES[name]
+  const rule = TOOL_DEADLINE_RULES[name] ?? LEGACY_TOOL_DEADLINE_RULES[name]
   if (!rule) return null
   const budgetMs = Math.max(1, Math.ceil(rule.budget(config)))
   const slackMs = Math.max(0, Math.ceil(rule.slackMs ?? TOOL_DEADLINE_SLACK_MS))

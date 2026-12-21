@@ -406,5 +406,5 @@ export const CAPABILITY_STANCES = Object.freeze(Object.values(CAPABILITY_STANCE)
 export function baseMismatchMessage({ base, head, detached = false, action = 'this operation' }) {
   const current = detached ? `HEAD is detached at ${head}` : `the checked-out branch is "${head}"`
   const reanchorBase = detached ? '<branch>' : head
-  return `${action} refuses because ${current} but state.base is "${base}"; check out "${base}" (git checkout "${base}") or run tower_init({base:"${reanchorBase}", reanchor:true}) to move the base (allowed only when no mission is in flight)`
+  return `${action} refuses because ${current} but state.base is "${base}"; check out "${base}" (git checkout "${base}") or run tower.repo.init({ base: "${reanchorBase}", reanchor: true }) inside tower_script to move the base (allowed only when no mission is in flight)`
 }

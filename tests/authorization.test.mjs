@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Default-deny authorization kernel (Debt W1-C).
 //
 // One actor x tool matrix decides access, and the caller is resolved from the
@@ -6,6 +7,7 @@
 // tower_mode), the five access classes, and the tools that used to
 // promote an unknown caller to the tower: tower_inbox and tower_diff.
 // Run with: node --test tests/authorization.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -21,7 +23,7 @@ import {
   definedToolNames,
   recordToolRegistration,
   registerTowerTools,
-} from '../host/tool-registry.js'
+} from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import { ACTOR_ACCESS, AUTHORIZATION_MATRIX, allowsAnonymous, anonymousActor, authorize, isRepositoryOptional, resolveActor } from '../host/authorization.js'
 import { isRepositoryOptionalTool } from '../host/tool-profiles.js'
@@ -98,6 +100,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents }
 }
 
@@ -187,7 +190,6 @@ const EXPECTED_MATRIX = Object.freeze({
   tower_teardown: Object.freeze({ allow: [ACTOR_ACCESS.tower] }),
   tower_recover: Object.freeze({ allow: [ACTOR_ACCESS.tower] }),
   // #201: waiting reads state but is a tower-control action with a budget.
-  tower_wait: Object.freeze({ allow: [ACTOR_ACCESS.tower] }),
   tower_batch: Object.freeze({ allow: [ACTOR_ACCESS.tower] }),
   tower_resource: Object.freeze({ allow: [ACTOR_ACCESS.tower] }),
   tower_import: Object.freeze({ allow: [ACTOR_ACCESS.tower] }),
@@ -302,13 +304,15 @@ async function setupMembers(prefix) {
 
 test('authorization: the expected map pins every shipped tool and the matrix matches it exactly', async () => {
   const { tools } = makeCtx()
-  // F31: registerTowerTools() defines 22 tools; the Host entry records the
-  // session tool it registers directly. The matrix must cover the recorded
-  // build surface (#202: 23) even though the define() aggregate is 22.
+  // F31/ADR 0025: registerTowerTools() defines 21 tools (tower_wait removed); the Host entry records the
+  // session tool it registers directly. The matrix covers the recorded build
+  // surface (22 after ADR 0025) while the define() aggregate registers 21.
+  // M323: the bridge exposes the 21 historical handlers plus tower_script for legacy coverage.
+  // tower_script authorization is enforced by domain/facade/acl.js (the single 3.0 ACL matrix), not this legacy table.
   recordToolRegistration('tower_mode')
-  const shipped = definedToolNames()
-  assert.equal(tools.size, 22, 'the define() aggregate registers 22 tools')
-  assert.equal(shipped.length, 23, 'the shipped build surface is 23 tools')
+  const shipped = definedToolNames().filter((name) => name !== 'tower_script')
+  assert.equal(tools.size, 22, 'the legacy bridge registers 21 bridged handlers plus tower_script')
+  assert.equal(shipped.length, 22, 'the legacy build surface is 22 tools (21 handlers + tower_mode)')
   const expected = Object.keys(EXPECTED_MATRIX).sort()
   assert.deepEqual(expected, shipped, 'the expected map names exactly the shipped surface')
   assert.deepEqual(Object.keys(AUTHORIZATION_MATRIX).sort(), expected, 'every shipped tool has exactly one policy row')
@@ -622,7 +626,7 @@ test('authorization: unknown is denied everywhere except public rows, the two se
     }
     // Every other row denies an unknown caller, even on an owned repository.
     const guardedRows = Object.keys(EXPECTED_MATRIX).filter((tool) => !EXPECTED_MATRIX[tool].allow.includes(ACTOR_ACCESS.unknown))
-    assert.equal(guardedRows.length, 21, 'all but the two public rows deny the unknown caller')
+    assert.equal(guardedRows.length, 20, 'all 20 non-public rows of the 22-tool surface deny the unknown caller')
     for (const tool of guardedRows) {
       await assert.rejects(
         () => authorize(tool, unknown, { args: { missionId: 'M1' } }),
@@ -705,7 +709,7 @@ test('authorization: restricted rows deny every access class outside the expecte
   const towerOnly = Object.keys(EXPECTED_MATRIX).filter(
     (tool) => EXPECTED_MATRIX[tool].allow.length === 1 && EXPECTED_MATRIX[tool].allow[0] === ACTOR_ACCESS.tower,
   )
-  assert.equal(towerOnly.length, 13, 'thirteen rows are tower-only')
+  assert.equal(towerOnly.length, 12, 'twelve rows are tower-only after tower_wait removal')
   for (const tool of towerOnly) {
     for (const access of ACCESS_CLASSES) {
       if (access === ACTOR_ACCESS.tower) continue
@@ -767,7 +771,7 @@ test('tower_inbox: an unknown caller cannot read, acknowledge or clear mail, and
 
     // A missing agent id and an id outside the roster are both denied before any write.
     await assert.rejects(
-      () => tools.get('tower_inbox').execute({ repoRoot: repo }, {}),
+      () => tools.get('tower_inbox').execute({ repoRoot: repo }, { agent: { session: { header: { cwd: repo } } } }),
       (error) => assertCode(error, 'not-authorized', /requires a registered roster agent or the tower/),
     )
     await assert.rejects(
@@ -778,11 +782,21 @@ test('tower_inbox: an unknown caller cannot read, acknowledge or clear mail, and
     assert.equal(untouched.revision, seeded.revision, 'a denied inbox read does not write state')
     assert.ok(untouched.messages.every((message) => (message.readBy ?? []).length === 0), 'a denied read acknowledges nothing')
 
-    // The M1 worker sees only mail addressed to it (plus broadcasts) and clears it.
+    // The M1 worker sees only mail addressed to it (plus broadcasts). Reading is
+    // pure; only explicit ack:true records the acknowledgement.
     const m1 = await call(tools, 'tower_inbox', { repoRoot: repo }, 'agent-worker-1')
     assert.equal(m1.reader, 'worker-m1')
     assert.deepEqual(m1.messages.map((message) => message.subject).sort(), ['broadcast', 'direct m1'])
-    assert.equal(m1.unreadRemaining, 0)
+    assert.equal(m1.unreadRemaining, 2, 'a pure read leaves both rows unacknowledged')
+    assert.equal(m1.messages.find((message) => message.subject === 'direct m1').acknowledged, false)
+    const afterPureM1 = await tower.load()
+    assert.deepEqual(afterPureM1.messages.find((message) => message.subject === 'direct m1').readBy, [], 'pure read acknowledges nothing')
+    assert.equal(afterPureM1.revision, seeded.revision, 'pure read does not write state')
+    const ackedM1 = await call(tools, 'tower_inbox', { repoRoot: repo, ack: true }, 'agent-worker-1')
+    assert.equal(ackedM1.unreadRemaining, 0)
+    assert.equal(ackedM1.messages.find((message) => message.subject === 'direct m1').acknowledged, true)
+    assert.equal(typeof ackedM1.messages.find((message) => message.subject === 'direct m1').ackAt, 'number')
+    assert.equal(ackedM1.messages.find((message) => message.subject === 'broadcast').ackAt, null, 'a broadcast is read, never a direct answer')
     const afterM1 = await tower.load()
     assert.deepEqual(afterM1.messages.find((message) => message.subject === 'direct m1').readBy, ['worker-m1'])
     assert.deepEqual(afterM1.messages.find((message) => message.subject === 'direct m2').readBy, [], 'another worker mail is not acknowledged')
@@ -923,7 +937,7 @@ test('authorization: tower_init bootstraps only while no owner exists, then the 
     const second = seedRepo('dsh-tower-auth-bootstrap-empty-')
     try {
       await assert.rejects(
-        () => tools.get('tower_init').execute({ repoRoot: second.repo }, {}),
+        () => tools.get('tower_init').execute({ repoRoot: second.repo }, { agent: { session: { header: { cwd: second.repo } } } }),
         (error) => assertCode(error, 'not-authorized', /caller agent id/),
       )
     } finally {

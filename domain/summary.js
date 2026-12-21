@@ -3,6 +3,8 @@
 import { FINDING_STATUSES } from './mission.js'
 import { completionReportBytes } from './missions/completion.js'
 import { shapeFor } from './shapes/index.js'
+import { modelAssignmentView } from './routing/provenance.js'
+import { publicPrView } from './forge/model.js'
 
 /** @typedef {import('../types/index.js').Finding} Finding */
 /** @typedef {import('../types/index.js').FindingSummary} FindingSummary */
@@ -50,6 +52,14 @@ export function missionSummary(mission) {
     deferred: mission.deferred === true,
     reviewPolicy: mission.reviewPolicy ?? 'required-clean',
     reportBytes: completionReportBytes(mission.completionReport),
+    // ADR 0027: latest spawn assignment's actual model provenance; legacy
+    // missions without the additive field read explicitly as unknown.
+    latestAssignment: modelAssignmentView(mission.latestAssignment),
+    // #266 (ADR 0020): landing mode, PR identity/head/checks and landing origin
+    // travel with status/detail/board summaries; legacy branch missions omit them.
+    ...(mission.landing !== undefined ? { landing: mission.landing } : {}),
+    ...(mission.landingOrigin ? { landingOrigin: mission.landingOrigin } : {}),
+    ...(mission.pr ? { pr: publicPrView(mission.pr) } : {}),
     updatedAt: mission.updatedAt,
   })
 }
@@ -118,7 +128,7 @@ function countFindings(findings) {
 }
 
 /** The stable order of the change tokens `tower_mission` reports by default. */
-const CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request', 'checkpoint']
+const CHANGE_ORDER = ['status', 'landing', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request', 'checkpoint']
 
 /**
  * #290: name what one `tower_mission` call touched, without returning the
@@ -132,6 +142,7 @@ export function changedTokens(fields) {
   /** @type {Set<string>} */
   const touched = new Set()
   if (has('status')) touched.add('status')
+  if (has('landing')) touched.add('landing')
   if (has('note')) touched.add('note')
   if (has('task_done') || has('task_drop') || has('task_drop_reason') || has('task_add')) touched.add('tasks')
   if (has('scope') || has('widen') || has('allowMissingScope')) touched.add('scope')
@@ -231,10 +242,10 @@ export function spawnSummary(report, activation) {
     created: report.created,
     briefingChars: report.briefingChars,
     takeover: report.takeover,
+    ...(report.modelAssignment !== undefined ? { modelAssignment: report.modelAssignment } : {}),
+    ...(typeof report.modelWarning === 'string' && report.modelWarning.length > 0 ? { modelWarning: report.modelWarning } : {}),
   }
-  for (const key of ['output', 'stopReason', 'timedOut', 'timeoutMs', 'diagnostic', 'waitUnsupported']) {
-    if (report[key] !== undefined) summary[key] = report[key]
-  }
+  // ADR 0025: spawn never blocks, so timedOut/timeoutMs/waitUnsupported are gone.
   // #264 Phase 1: name the environment branch and provenance for context calls;
   // plain fresh spawns keep the historical summary fields unchanged.
   const contextSpawn = (report.environment && report.environment !== 'fresh') || (report.context && report.context !== 'fresh')

@@ -22,8 +22,6 @@ import {
   JOB_STATUSES,
   MODE_ACTIONS,
   MODE_VALUES,
-  WAIT_CONDITIONS,
-  WAIT_STATUSES,
   addKeyValue,
   addMetric,
   arg,
@@ -57,6 +55,7 @@ export {
   DSH_GO_TOOL_CARD_MAX_TEXT,
   DSH_GO_TOOL_CARD_MAX_TITLE,
   DSH_GO_TOOL_CARD_META_KEY,
+  DSH_GO_TOOL_CARD_FACADE_TOOLS,
   DSH_GO_TOOL_CARD_TOOLS,
   isDshGoToolCardTool,
   isValidDshGoToolView,
@@ -644,24 +643,8 @@ function mergeCard(args, value) {
   return card(makeTitle('tower_merge', [missionId]), metrics)
 }
 
-/** 12. tower_wait: status, elapsed time, requested condition and attempts. */
-function waitCard(args, value) {
-  if (!isRecord(value)) return null
-  const status = token(own(value, 'status'), 16)
-  if (status === undefined || !WAIT_STATUSES.has(status)) return null
-  const target = own(value, 'target')
-  const missionId = isRecord(target) ? token(own(target, 'missionId'), 32) : undefined
-  const agent = isRecord(target) ? token(own(target, 'agent'), 32) : undefined
-  const detail = own(value, 'detail')
-  const candidate = token(arg(args, 'until'), 16) ?? (isRecord(detail) ? token(own(detail, 'until'), 16) : undefined)
-  const condition = candidate !== undefined && WAIT_CONDITIONS.has(candidate) ? candidate : undefined
-  const metrics = []
-  addMetric(metrics, 'status', status)
-  addMetric(metrics, 'elapsedMs', intOf(own(value, 'waitedMs')))
-  addMetric(metrics, 'condition', condition)
-  addMetric(metrics, 'attempts', intOf(own(value, 'attempts')))
-  return card(makeTitle('tower_wait', [missionId ?? agent]), metrics)
-}
+// ADR 0025 (#357): the tower_wait card was removed with the wait tool. The
+// eleven remaining cards cover the sync tools and async accepted handles.
 
 /**
  * Build one bounded native `dsh-go/view` tool card. Returns a fresh plain v1
@@ -674,11 +657,30 @@ function waitCard(args, value) {
  * @param {unknown} [value]
  * @returns {Record<string, any> | null}
  */
+/** 3.0.0 tower_script: bounded ok/error/preview summary; never the code or raw payloads. */
+function scriptCard(_args, value) {
+  if (!isRecord(value)) return null
+  const output = own(value, 'output')
+  if (typeof output !== 'string') return null
+  const ok = boolOf(own(value, 'ok'))
+  const metrics = []
+  addMetric(metrics, 'ok', ok)
+  addMetric(metrics, 'chars', output.length)
+  const detached = boolOf(own(value, 'detached'))
+  if (detached !== undefined) addMetric(metrics, 'detached', detached)
+  const error = own(value, 'error')
+  if (isRecord(error)) addMetric(metrics, 'error', token(own(error, 'kind'), 24))
+  const items = []
+  addKeyValue(items, 'output', token(output, 180))
+  return card(makeTitle('tower_script', [ok === false ? 'failed' : 'ok']), metrics, keyValueNode(metrics, items))
+}
+
 export function buildDshGoToolView(toolName, args, value) {
   try {
     if (typeof toolName !== 'string' || !isDshGoToolCardTool(toolName)) return null
     let view = null
-    if (toolName === 'tower_mode') view = modeCard(args, value)
+    if (toolName === 'tower_script') view = scriptCard(args, value)
+    else if (toolName === 'tower_mode') view = modeCard(args, value)
     else if (toolName === 'tower_init') view = initCard(args, value)
     else if (toolName === 'tower_inspect') view = inspectCard(args, value)
     else if (toolName === 'tower_plan') view = planCard(args, value)
@@ -689,7 +691,6 @@ export function buildDshGoToolView(toolName, args, value) {
     else if (toolName === 'tower_test') view = testCard(args, value)
     else if (toolName === 'tower_complete') view = completeCard(args, value)
     else if (toolName === 'tower_merge') view = mergeCard(args, value)
-    else if (toolName === 'tower_wait') view = waitCard(args, value)
     if (view === null) return null
     return isValidDshGoToolView(view) ? view : null
   } catch {

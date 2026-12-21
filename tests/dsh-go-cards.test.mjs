@@ -3,6 +3,7 @@
 // tools, budget/hostile-input/fallback proofs, validator tests and the real
 // registration wiring (define() + the direct tower_mode registration).
 // Run with: node --test tests/dsh-go-cards.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -21,7 +22,7 @@ import { registerAllCapabilities } from '../host/tool-registry.js'
 
 const SELECTED = [
   'tower_mode', 'tower_init', 'tower_inspect', 'tower_plan', 'tower_spawn', 'tower_mission',
-  'tower_review', 'tower_verify', 'tower_test', 'tower_complete', 'tower_merge', 'tower_wait',
+  'tower_review', 'tower_verify', 'tower_test', 'tower_complete', 'tower_merge',
 ]
 const UNSELECTED = [
   'tower_batch', 'tower_finding', 'tower_import', 'tower_inbox', 'tower_interrupt', 'tower_rebase',
@@ -266,21 +267,14 @@ const FIXTURES = {
       parents: ['1'.repeat(40), '2'.repeat(40)], warnings: ['SECRET_WARNING'],
     },
   },
-  tower_wait: {
-    args: { until: 'settled' },
-    value: {
-      status: 'reached', waitedMs: 1234, target: { missionId: 'M12' },
-      detail: { until: 'settled', mission: { id: 'M12', title: 'SECRET_TITLE', notes: ['SECRET_NOTE'] }, agent: { name: 'SECRET_AGENT' } },
-    },
-  },
 }
 
 const FORBIDDEN = ['SECRET_HOT', 'SECRET_RALPH', 'SECRET_DISCLOSURE', 'token-123', 'C:\\', '/Users/', 'SECRET_SYSTEM', 'SECRET_RAW_OUTPUT', 'SECRET_INSTRUCTIONS', 'SECRET_STDOUT', 'SECRET_STDERR', 'SECRET_RAW', 'SECRET_REPORT', 'SECRET_WARNING', 'SECRET_NOTE', 'SECRET_TASK', 'SECRET_REQUIREMENT', 'SECRET_REQUEST', 'SECRET_TITLE', 'SECRET_OWNER', 'SECRET_MODE', 'SECRET_ACTIVITY', 'SECRET_SNAPSHOT', 'SECRET_BASE', 'SECRET_ROSTER', 'SECRET_CHECK', 'SECRET_WARNING_MESSAGE', 'SECRET_MISSING_PATH', 'SECRET_COMMIT_MESSAGE', 'SECRET_PATCH', 'SECRET_PARENT']
 
-test('selected tool set is exactly the twelve documented Tower tools', () => {
+test('selected tool set is exactly the eleven documented Tower tools; removed tower_wait is not selectable', () => {
   assert.deepEqual(DSH_GO_TOOL_CARD_TOOLS, SELECTED)
   assert.equal(Object.isFrozen(DSH_GO_TOOL_CARD_TOOLS), true)
-  assert.equal(new Set(DSH_GO_TOOL_CARD_TOOLS).size, 12)
+  assert.equal(new Set(DSH_GO_TOOL_CARD_TOOLS).size, 11)
   for (const name of SELECTED) assert.equal(isDshGoToolCardTool(name), true, name)
   for (const name of ['tower_interrupt', 'tower_teardown', 'tower_findings', 'tower_batch', 'tower_reload', ...UNSELECTED]) {
     assert.equal(isDshGoToolCardTool(name), false, name)
@@ -472,7 +466,7 @@ test('tower_review, tower_verify and tower_test: verdicts and receipts only', ()
   })
 })
 
-test('tower_complete, tower_merge and tower_wait: receipts, abbreviated commits and plain waits', () => {
+test('tower_complete and tower_merge: receipts, abbreviated commits; tower_wait has no card', () => {
   const complete = expectCard('tower_complete', FIXTURES.tower_complete, {
     title: 'tower_complete · M12', metrics: { status: 'completed', checks: 1, commits: 2, unread: 0 }, kv: { warnings: 1 },
   })
@@ -492,23 +486,9 @@ test('tower_complete, tower_merge and tower_wait: receipts, abbreviated commits 
     title: 'tower_merge · M12', metrics: { ok: false, blockers: 1, blocker: 'merge-conflict', warnings: 1 }, noKv: true,
   })
   assert.doesNotMatch(JSON.stringify(blocked), /SECRET_|x{20}/)
-  const reached = expectCard('tower_wait', FIXTURES.tower_wait, {
-    title: 'tower_wait · M12', metrics: { status: 'reached', elapsedMs: 1234, condition: 'settled' }, noKv: true,
-  })
-  assert.doesNotMatch(JSON.stringify(reached), /SECRET_|detail|mission|agent/)
-  expectCard('tower_wait', { args: { until: 'inactive' }, value: { status: 'timeout', waitedMs: 30000, target: { agent: 'worker:ada' }, last: { revision: 7, secret: 'SECRET_LAST' } } }, {
-    title: 'tower_wait · worker:ada', metrics: { status: 'timeout', elapsedMs: 30000, condition: 'inactive' }, noKv: true,
-  })
-  const unknown = expectCard('tower_wait', { args: {}, value: { status: 'unknown', waitedMs: 10, target: { missionId: 'M12' }, reason: 'Tower state is not initialized for C:\\secret\\repo', attempts: 1, lastReason: 'ENOENT C:\\secret' } }, {
-    title: 'tower_wait · M12', metrics: { status: 'unknown', elapsedMs: 10, attempts: 1 }, noKv: true,
-  })
-  assert.doesNotMatch(JSON.stringify(unknown), /SECRET|C:\\\\|ENOENT|initialized/)
-  expectCard('tower_wait', { args: { until: 'verdict' }, value: { status: 'died', waitedMs: 200, target: { missionId: 'M12' }, detail: { until: 'verdict', reviewer: { name: 'SECRET_REVIEWER', lastActivity: 'SECRET' } } } }, {
-    title: 'tower_wait · M12', metrics: { status: 'died', elapsedMs: 200, condition: 'verdict' }, noKv: true,
-  })
-  expectCard('tower_wait', { args: undefined, value: { status: 'timeout', waitedMs: 50, target: { missionId: 'M12' }, detail: { until: 'any-change' } } }, {
-    title: 'tower_wait · M12', metrics: { status: 'timeout', elapsedMs: 50, condition: 'any-change' }, noKv: true,
-  })
+  // ADR 0025 removed tower_wait: no wait card exists for any input.
+  assert.equal(buildDshGoToolView('tower_wait', { until: 'settled' }, { status: 'reached', waitedMs: 1, target: { missionId: 'M12' } }), null)
+  assert.equal(buildDshGoToolView('tower_wait', {}, { accepted: true, job: { id: 'job-1', kind: 'merge', status: 'running', missionId: 'M12' } }), null)
 })
 
 test('async accepted job handles carry accepted/status/job only', () => {
@@ -713,7 +693,7 @@ function makePluginCtx() {
   const calls = []
   const ctx = {
     effect(fn) { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} },
-    get() { return undefined },
+    get(name) { return name === 'ptcRuntime' ? { language: 'typescript', programFormat: 'function-body', resolve() {}, run() {} } : undefined },
     provide(name, value) { ctx[name] = value; return () => { delete ctx[name] } },
     inject(_deps, callback) { callback(ctx) },
     tools: {
@@ -729,38 +709,46 @@ function makePluginCtx() {
   return { ctx, tools, calls }
 }
 
-test('real registrations cover all 23 tools once; exactly the 12 selected are decorated', () => {
+test('real registrations cover the 3.0 facade tools once; tower_script and tower_mode carry native cards', () => {
   const { ctx, tools, calls } = makePluginCtx()
   apply(ctx, {})
+  withRepoRootCwd(tools)
   registerAllCapabilities(ctx)
-  assert.equal(calls.length, 23)
-  assert.equal(new Set(calls).size, 23, 'no tool registered twice')
-  for (const name of [...SELECTED, ...UNSELECTED]) assert.equal(calls.filter((entry) => entry === name).length, 1, `${name}: one registration`)
+  assert.deepEqual([...calls].sort(), ['tower_mode', 'tower_reload', 'tower_script'])
+  assert.deepEqual([...tools.keys()].sort(), ['tower_mode', 'tower_reload', 'tower_script'])
   for (const name of [...tools.keys()].sort()) {
     const tool = tools.get(name)
-    assert.ok(tool.output && typeof tool.output.render === 'function', `${name}: output.render kept`)
-    assert.ok(tool.output.schema && typeof tool.output.schema === 'object', `${name}: output.schema kept`)
-    if (SELECTED.includes(name)) {
-      assert.equal(typeof tool.output.presentationMeta, 'function', `${name}: presentationMeta attached`)
-    } else {
-      assert.equal(Object.hasOwn(tool.output, 'presentationMeta'), false, `${name}: unselected tool stays untouched`)
-    }
+    assert.ok(tool.output && typeof tool.output.render === 'function', name + ': output.render kept')
+    assert.ok(tool.output.schema && typeof tool.output.schema === 'object', name + ': output.schema kept')
+    if (name === 'tower_script' || name === 'tower_mode') assert.equal(typeof tool.output.presentationMeta, 'function', name + ': presentationMeta attached')
+    else assert.equal(Object.hasOwn(tool.output, 'presentationMeta'), false, name + ': optional module tool stays untouched')
   }
+  // The scripts card is bounded, never echoes code/raw payloads, and works for ok/error/detached shapes.
+  const scriptTool = tools.get('tower_script')
+  for (const [value, title] of [
+    [{ ok: true, output: '3 missions listed\n' }, 'tower_script · ok'],
+    [{ ok: false, output: 'timeout: budget exceeded', error: { kind: 'timeout', message: 'SECRET_DETAIL' } }, 'tower_script · failed'],
+    [{ ok: true, output: '{ jobId: job-1 }', detached: true }, 'tower_script · ok'],
+  ]) {
+    const meta = scriptTool.output.presentationMeta({ code: 'SECRET_CODE()' }, value)
+    assert.ok(meta && meta[DSH_GO_TOOL_CARD_META_KEY], 'script card emitted')
+    assertValidCard(meta[DSH_GO_TOOL_CARD_META_KEY], 'tower_script registered')
+    assert.equal(meta[DSH_GO_TOOL_CARD_META_KEY].title, title)
+    assert.doesNotMatch(JSON.stringify(meta), /SECRET_CODE|SECRET_DETAIL/)
+  }
+  const hostile = new Proxy({}, { get: () => { throw new Error('boom') }, getOwnPropertyDescriptor: () => { throw new Error('boom') } })
+  assert.doesNotThrow(() => {
+    const result = scriptTool.output.presentationMeta({}, hostile)
+    assert.equal(result === undefined || result[DSH_GO_TOOL_CARD_META_KEY] === undefined, true)
+  })
+  // Historical 2.x builders remain pure fixture projections after the tools were removed from the live surface.
   for (const name of SELECTED) {
     const fixture = FIXTURES[name]
     const frozen = deepFreeze(structuredClone(fixture))
-    const meta = tools.get(name).output.presentationMeta(frozen.args, frozen.value)
-    assert.ok(meta && typeof meta === 'object', `${name}: meta object`)
-    assert.deepEqual(Object.keys(meta), [DSH_GO_TOOL_CARD_META_KEY])
-    assertValidCard(meta[DSH_GO_TOOL_CARD_META_KEY], `${name} registered`)
-    assert.deepEqual(meta[DSH_GO_TOOL_CARD_META_KEY], buildDshGoToolView(name, fixture.args, fixture.value))
-    const hostile = new Proxy({}, { get: () => { throw new Error('boom') }, getOwnPropertyDescriptor: () => { throw new Error('boom') } })
-    assert.doesNotThrow(() => {
-      const result = tools.get(name).output.presentationMeta({}, hostile)
-      assert.equal(result === undefined || result[DSH_GO_TOOL_CARD_META_KEY] === undefined, true)
-    })
+    const view = buildDshGoToolView(name, frozen.args, frozen.value)
+    assertValidCard(view, name + ' historical builder')
+    assert.equal(isDshGoToolCardTool(name), true, name)
   }
-  // Direct tower_mode registration is decorated exactly once: one value.mode read.
   const modeTool = tools.get('tower_mode')
   let reads = 0
   const value = { get mode() { reads += 1; return 'on' }, pluginVersion: '2.15.0', allowAgentControl: false, deniedWhileActive: [] }
@@ -774,6 +762,7 @@ test('real registrations cover all 23 tools once; exactly the 12 selected are de
 test('registered tower_mode still executes normally and metadata leaves the result untouched', async () => {
   const { ctx, tools, calls } = makePluginCtx()
   apply(ctx, {})
+  withRepoRootCwd(tools)
   assert.equal(calls.filter((name) => name === 'tower_mode').length, 1)
   const tool = tools.get('tower_mode')
   const agent = { id: 'agent-cards', steer() {} }

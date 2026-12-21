@@ -20,6 +20,8 @@ import { gitVersion, inspectDoctorWorktrees } from './doctor-worktrees.js'
 import { budgetDegradeFields, budgetDegradeRow, createInspectBudget } from './inspect-budget.js'
 import { profileConfig } from './config.js'
 import { readOwnership } from './ownership.js'
+import { workspaceIdentityCheck } from './doctor-identity.js'
+import { agentKey, modeState } from './mode-state.js'
 import { componentReport, componentSummary } from './capability-registry.js'
 import { COMPONENT_ENABLE_HINTS, LEGACY_TOOL_REPLACEMENTS, isSubsystemRow } from './tool-profiles.js'
 import {
@@ -35,7 +37,11 @@ import {
 import { observationTickCheck, observationTickStatus } from './tool-observers.js'
 import { toolMaskCheck } from './tool-masks.js'
 import { ralphStanceDoctorFact } from './ralph-stance.js'
+import { forgeDoctorFacts } from '../domain/forge/doctor.js'
 import { resolveBaseTip } from '../app/landing.js'
+import { inspectHostPtcRuntime } from './ptc-floor.js'
+import { modelRoutingCheck } from './doctor-model-routing.js'
+import { planReviewCheck } from './doctor-plan-review.js'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -181,6 +187,10 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
   const hostAssessment = assessHostVersion(hostReport.version, readCompatibility(compatibilityFile))
   const hostDiagnosis = diagnoseHostVersion(hostReport, hostAssessment)
   checks.push(check('host-version', hostDiagnosis.status, hostDiagnosis.detail, hostDiagnosis.action))
+  // ADR 0026 hard floor: doctor reports a missing/unsupported ctx.ptcRuntime
+  // as a failure with the same remedy startup uses; never a legacy fallback.
+  const ptcRuntime = inspectHostPtcRuntime(ctx)
+  checks.push(check('ptc-runtime', ptcRuntime.status, ptcRuntime.detail, ptcRuntime.action))
 
   const rows = Array.isArray(loaderRows)
     ? loaderRows
@@ -197,6 +207,22 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
   } else {
     checks.push(loaderConflictCheck(rows))
   }
+  // #276: one-minor compatibility warning for a legacy separate UI bundle row.
+  const legacyUi = Array.isArray(rows)
+    ? rows.filter((row) => row && (row.id === 'tower-ui' || row.name === 'dsh-tower-ui' || (typeof row.name === 'string' && row.name.startsWith('dsh-tower-ui/'))))
+    : null
+  checks.push(
+    legacyUi === null
+      ? check('legacy-ui-bundle', 'warn', 'loader inventory unavailable; cannot detect a legacy separate Tower UI bundle row')
+      : legacyUi.length === 0
+        ? check('legacy-ui-bundle', 'pass', 'no legacy separate Tower UI bundle row')
+        : check(
+            'legacy-ui-bundle',
+            'warn',
+            `legacy separate Tower UI bundle row(s) still listed (${legacyUi.map((row) => `${row.id ?? '?'} (${row.name ?? '?'})`).join(', ')}); 3.0.0 merges the Web UI into dsh-tower, and this one-minor compatibility window (3.0.x; remove before 3.1.0) suppresses duplicate root UI registration`,
+            'remove the legacy dsh-tower' + '-ui row and package from the profile (pnpm remove dsh-tower' + '-ui in that profile, or dsh plugin --profile <name> remove dsh-tower' + '-ui), then reload the profile; keep only dsh-tower and use its configuration toggle only if the Web UI itself should be hidden',
+          ),
+  )
   // F188: the mask record the tool registration seam left behind, read-only.
   checks.push(toolMaskCheck(ctx))
   checks.push(check('repository', 'pass', `${tower.root} (common ${tower.commonDir})`))
@@ -267,6 +293,11 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
   } catch (error) {
     checks.push(check('state', 'fail', String(error?.message ?? error), 'initialize the repository or restore the state file'))
   }
+  const sessionKey = agentKey(agent)
+  const lockCommonDir = (sessionKey ? modeState.get(sessionKey)?.lock?.commonDir : null)
+    ?? (sessionKey ? ownershipFacts?.modes?.[sessionKey]?.lock?.commonDir : null)
+    ?? null
+  checks.push(await workspaceIdentityCheck({ tower, state, agent, lockCommonDir }))
   const schemaReport = stateSchemaReport(schemaInfo)
   checks.push(schemaReport.check)
   // #249: a deleted base branch is not a dead repository while the recorded anchor still resolves; warn with the runnable recreate route, never fail.
@@ -323,6 +354,13 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
       'optional: add the Tower config file under <git-common-dir>/dsh-tower/',
     ),
   )
+  // ADR 0027 (#359): read-only model pool/routes/legacy-key diagnostics.
+  checks.push(await modelRoutingCheck({ ctx, config: tower.config, profile }))
+  // ADR 0021 (#267): plan auto-review row only when enabled; default-off doctor output is unchanged.
+  const planReviewRow = planReviewCheck(state, tower.config)
+  if (planReviewRow) checks.push(planReviewRow)
+  const forgeDoctor = forgeDoctorFacts(state, tower.config)
+  if (forgeDoctor.check) checks.push(forgeDoctor.check)
   // #M76: report the bounding policy and the live/rotated bytes so an unexpectedly
   // large log has a visible cause; a missing path is a fixture limit, not a failure.
   const activityLog =
@@ -713,6 +751,7 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
     surface: surfaceReport,
     activityLog,
     review: reviewPolicy,
+    forge: forgeDoctor.report,
     components,
     // #188/#189: each non-Tower capability, its stance and the cost of denying it.
     foreignCapabilities: foreign.report,

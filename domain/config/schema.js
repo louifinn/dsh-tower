@@ -18,6 +18,10 @@ import { TowerToolError } from '../errors.js'
 import { DEFAULT_MAX_REPORT_BYTES } from '../missions/completion.js'
 import { materializeVolatile, resolveReviewPolicy } from '../integration/review.js'
 import { DEFAULT_DENY_TOOLS } from '../deny-owners.js'
+import { RULE_TEXT_MAX_CHARS, legacySpawnModelNote, validateSpawnRoutingRaw } from '../routing/model-pool.js'
+import { assertForgeValues } from './forge.js'
+
+export { assertForgeValues }
 
 // #161: `mode.denyTools` has no hand-written default here. The default is the
 // union of every tool the foreign-orchestration owners register — see
@@ -69,6 +73,11 @@ const REMOVED_KEYS = {
     date: '2026-11-11',
     note: 'the boolean alias for review.mode was retired; set review.mode to off, optional or required instead (true -> required, false -> optional). The old value is rejected rather than silently changing the review policy.',
   },
+  // #359 / ADR 0027 (M324): the three 2.x single-route keys are gone with no
+  // silent mapping. Each note names the replacement profile keys explicitly.
+  'spawn.workerModel': { date: '2026-12-21', note: legacySpawnModelNote('workerModel') },
+  'spawn.reviewerModel': { date: '2026-12-21', note: legacySpawnModelNote('reviewerModel') },
+  'spawn.surveyModel': { date: '2026-12-21', note: legacySpawnModelNote('surveyModel') },
 }
 
 /**
@@ -87,17 +96,6 @@ function removedKeyNote(group, key) {
   return ` — ${entry.note}`
 }
 
-const ModelSchema = () =>
-  Schema.object({
-    provider: Schema.string().description('Provider route override for this role.'),
-    model: Schema.string().description('Model id override for this role.'),
-    reasoningEffort: Schema.string().description('Optional reasoning effort override.'),
-    maxTokens: Schema.natural().description('Optional output token cap.'),
-  })
-
-// Derived from the schema factory above, never restated.
-const MODEL_KEYS = Object.keys(ModelSchema().dict ?? {})
-
 export const Config = Schema.object({
   section: Schema.string().description(
     'Legacy alias for mode.promptSection: replaces the whole Tower-mode system prompt text.',
@@ -108,10 +106,10 @@ export const Config = Schema.object({
   init: Schema.object({
     autoGitInit: Schema.boolean()
       .default(false)
-      .description('tower_init may run git init and create an empty initial commit when the directory is not a repository.'),
+      .description('Policy master switch for tower.repo.init at a non-Git session cwd: when true, the host asks the human through userQuestions before any git init plus one empty initial commit. A call-level auto_git_init:false only narrows it; true never overrides false.'),
     snapshotDirty: Schema.boolean()
       .default(false)
-      .description('tower_init may snapshot uncommitted tracked changes into a dangling commit used as the mission baseline.'),
+      .description('tower.repo.init may snapshot uncommitted tracked changes into a dangling commit used as the mission baseline.'),
     autoExclude: Schema.boolean()
       .default(true)
       .description('Add in-repo Tower artifacts (MISSIONS.md, in-repo worktree roots) to .git/info/exclude so they do not look like user dirt.'),
@@ -157,6 +155,78 @@ export const Config = Schema.object({
   })
     .default({})
     .description('Tower-mode behavior and persistence.'),
+  // #263 (ADR 0018, M326): autonomous mission-DAG scheduler. Default enabled:
+  // a completed plan advances automatically; work stays inside spawn.maxLiveWorkers.
+  scheduler: Schema.object({
+    enabled: Schema.boolean()
+      .default(true)
+      .description('Autonomous mission-DAG scheduler master switch (default true, ADR 0018). When true a completed plan advances ready missions automatically through internal Tower services; when false no automatic tick advances anything and direct tower_script actions remain the normal explicit manual path.'),
+    autoMerge: Schema.boolean()
+      .default(false)
+      .description('Opt-in automatic merge after every hard gate passes (default false): the scheduler never bypasses gates and by default surfaces a gate-clear completed mission as awaiting an explicit merge. When true it calls the same internal merge gate and records refusals, never retries them silently.'),
+    fallbackIntervalMs: Schema.natural()
+      .min(1000)
+      .max(3600000)
+      .default(30000)
+      .description('Bounded internal fallback tick timer in milliseconds for the event-driven scheduler (default 30000); it is Host-internal, never a model-facing wait/poll/sleep surface.'),
+  })
+    .default({})
+    .description('Autonomous mission-DAG scheduler (ADR 0018): default enabled, shares spawn.maxLiveWorkers budget, autoMerge default false.'),
+  // #267 (ADR 0021, M326): adversarial plan auto-review. Default off: with it
+  // off plan and spawn behaviour is unchanged.
+  plan: Schema.object({
+    autoReview: Schema.object({
+      enabled: Schema.boolean()
+        .default(false)
+        .description('Enable adversarial plan auto-review before the first spawn of each plan revision (default false: no plan-review behaviour change when off).'),
+      reviewerPreset: Schema.string()
+        .default('tower-reviewer')
+        .description('Read-only fresh child preset for the independent plan reviewer (default tower-reviewer). Host 0.3.0-rc.4 exposes no tool/read-only metadata for arbitrary presets, so only the built-in tower-reviewer composition with its active dsh-tower/reviewer read-only policy is accepted; others fail closed to needs-human.'),
+      reviewerModel: Schema.string()
+        .default('')
+        .description('REQUIRED when plan.autoReview.enabled is true: explicit spawn.models alias whose resolved provider/model route differs from the live tower/planner route. Empty, "inherit", unknown aliases, or a route resolving to the planner route fail closed to needs-human. Never falls back to spawn.defaults.reviewer or the parent; the actual child route is verified after activation and recorded on the review.'),
+      maxRounds: Schema.natural()
+        .min(1)
+        .max(10)
+        .default(3)
+        .description('Maximum plan-review rounds in one human-guided review loop including the initial round (default 3). On exhaustion the plan parks as needs-human and never silently executes.'),
+      timeoutMs: Schema.natural()
+        .min(1000)
+        .max(600000)
+        .default(120000)
+        .description('Timeout in milliseconds for one plan-reviewer round; a timeout fails closed to needs-human, never an automatic pass.'),
+      onReviewerError: Schema.union(['needs-human'])
+        .default('needs-human')
+        .description('Outcome when the plan reviewer errors, times out or returns a malformed verdict: only "needs-human" (fail closed, never auto-pass).'),
+    })
+      .default({})
+      .description('Adversarial plan auto-review (ADR 0021): default off; enabled requires one reviewer round per plan revision before its first spawn.'),
+  })
+    .default({})
+    .description('Plan-wide policy (currently only plan.autoReview).'),
+  // #266 (M327, ADR 0020): Tower-owned forge + first-class PR landing. Off by
+  // default (provider none, landing branch). Deliberately holds NO token or
+  // credential field: credentials resolve per call through the Host seam.
+  forge: Schema.object({
+    provider: Schema.union(['none', 'github'])
+      .default('none')
+      .description('Tower-owned forge provider (default none = branch-only; github enables the built-in REST + gh CLI fallback adapter). No provider configured keeps branch-only behaviour and forge-by-default off.'),
+    remote: Schema.string()
+      .default('origin')
+      .description('Git remote pushed by PR landing (default origin). Its configured URL must identify a credential-free GitHub repository.'),
+  })
+    .default({})
+    .description('Tower-owned forge provider selection: provider and remote only. Credentials are never config values; the adapter reads them per call through the DSH credential seam or the gh CLI own auth.'),
+  landing: Schema.object({
+    default: Schema.union(['branch', 'pr'])
+      .default('branch')
+      .description('Repository default landing mode applied to newly planned missions that omit landing (default branch). PR mode requires forge.provider, forge.remote, a credential and Tower review gate; missing prerequisites refuse PR planning up front and never fall back to branch.'),
+    mergeMethod: Schema.union(['merge', 'squash', 'rebase'])
+      .default('merge')
+      .description('Provider merge method used when PR landing merges through the forge with a head-SHA guard (default merge; squash/rebase record the provider landed commit and reconcile mergedCommit).'),
+  })
+    .default({})
+    .description('Landing policy: default mode for newly planned missions and the PR merge method. branch stays the default everywhere; existing missions keep their stored landing mode.'),
   review: Schema.object({
     // #M39: deliberately *no* schema default here. Cordis resolves the schema
     // before `apply()` on some paths, and the resolver (`resolveTowerConfig`)
@@ -173,14 +243,27 @@ export const Config = Schema.object({
     mode: Schema.union(['off', 'optional', 'required'])
       .volatile()
       .description(
-      'Review policy. off = review is intentionally unavailable (recording a review is refused, reviewer spawn is refused, and the merge gate ignores review; a profile-level off also does not register tower_review); optional = review is available but never blocks a merge (default); required = a clean review bound to the branch tip is a merge blocker.',
+      'Review policy. off = review is intentionally unavailable (recording a review is refused, reviewer spawn is refused, and the merge gate ignores review; a profile-level off also omits the tower.review.submit binding); optional = review is available but never blocks a merge (default); required = a clean review bound to the branch tip is a merge blocker.',
     ),
     maxRoundsPerReviewer: Schema.natural().min(1).default(5).description('Review-round cap per reviewer per mission branch.'),
   })
     .default({})
     .description('Review policy: off, optional (default) or required.'),
+  // #276 (3.0.0): the separate tower-ui row and dsh-tower-ui package are gone.
+  // The top-level section is volatile so the Host projects its effective value
+  // to the Web Client activation (and the Browser can update live without
+  // remounting); it stays profile-only because one browser page serves every
+  // repository and a repository config cannot own the global client surface.
+  ui: Schema.object({
+    enabled: Schema.boolean()
+      .default(true)
+      .description('Render the Tower Web Client surfaces: tool cards, composer dock, denied-tool rows, mode chip, overlay status strip, session-panel Tower section and its UI dictionary. Default true. False disables every rendered Tower UI surface while the review-policy settings form, config validation, host tools, missions, gates and state keep working. Profile-only: a repository config cannot set it.'),
+  })
+    .default({})
+    .volatile()
+    .description('Tower Web Client presentation switch (profile-only).'),
   merge: Schema.object({
-    timeoutMs: Schema.natural().min(1000).default(900000).description('Default tower_merge timeout, including pre-merge hooks.'),
+    timeoutMs: Schema.natural().min(1000).default(900000).description('Default tower.mission.merge timeout, including pre-merge hooks.'),
     maxBufferBytes: Schema.natural().min(65536).default(67108864).description('Captured merge output buffer.'),
   })
     .default({})
@@ -200,9 +283,23 @@ export const Config = Schema.object({
     reviewerPreset: Schema.string().default('tower-reviewer').description('Agent preset for reviewers.'),
     maxDepth: Schema.natural().min(1).default(1).description('Subagent depth requested when spawning tower agents.'),
     provider: Schema.string().description('Subagent provider id; empty picks spawn, then the first registered provider.'),
-    workerModel: ModelSchema().description('Model route for workers; omitted inherits the parent session.'),
-    reviewerModel: ModelSchema().description('Model route for reviewers; omitted inherits the parent session (recommended).'),
-    surveyModel: ModelSchema().description('Model route for survey workers; omitted inherits the parent session.'),
+    // ADR 0027 (#359, M324): profile-owned model pool and routing. The old
+    // spawn.workerModel/reviewerModel/surveyModel keys are removed above with
+    // explicit migration notes in REMOVED_KEYS; shape validation for these
+    // dynamic maps runs in domain/routing/model-pool.js before Config(raw).
+    models: Schema.dict(Schema.any())
+      .default({})
+      .description('Profile-owned model pool: alias -> { provider, model, description?, reasoningEffort?, maxTokens?, fallback?: [alias...] }. provider/model are required non-empty ids; unknown route keys are rejected; "inherit" is reserved and cannot be an alias. fallback is a direct ordered list of pool aliases, deduplicated and bounded to at most 4 candidates including the primary (never recursive, never "inherit"). A repository config may not define models.'),
+    defaults: Schema.object({
+      worker: Schema.string().description('Default pool alias or "inherit" for build/artifact workers; omitted inherits the parent session.'),
+      reviewer: Schema.string().description('Default pool alias or "inherit" for reviewers; omitted inherits the tower/current model.'),
+      survey: Schema.string().description('Default pool alias or "inherit" for survey workers; omitted inherits the parent session.'),
+    })
+      .default({})
+      .description('Profile-owned per-role default selections: each is a pool alias or "inherit"; omitted inherits the parent/tower model. A repository config may only select these three values.'),
+    followMain: Schema.boolean()
+      .default(false)
+      .description('Profile-owned: when true, expose the reserved "inherit" choice (follow the tower/parent current model) in the tower_script runtime context; inherit is accepted in defaults and per-spawn spawnModel regardless. A repository config may not set it.'),
     maxLiveWorkers: Schema.natural()
       .min(1)
       .max(64)
@@ -217,21 +314,32 @@ export const Config = Schema.object({
     nodeModules: Schema.union(['none', 'link'])
       .default('none')
       .description(
-        'Dependency visibility for a spawned worker. none = the worktree has no node_modules; link = tower_spawn creates <worktree>/node_modules as a junction to the baseline checkout\'s installed node_modules and records it on the worktree, so commands in the worktree see the dependencies without a second install. The target must already exist; teardown removes only the recorded link (never the target or a directory), and doctor reports dangling or unrecorded links.',
+        'Dependency visibility for a spawned worker. none = the worktree has no node_modules; link = tower.agent.spawn creates <worktree>/node_modules as a junction to the baseline checkout\'s installed node_modules and records it on the worktree, so commands in the worktree see the dependencies without a second install. The target must already exist; teardown removes only the recorded link (never the target or a directory), and doctor reports dangling or unrecorded links.',
       ),
     maxWaitMs: Schema.natural()
       .min(1000)
       .max(600000)
       .default(90000)
-      .description('Upper bound for a blocking tower_spawn wait (default 90s, Kimi-compatible).'),
+      .description('Retained for configuration compatibility only. Blocking agent spawn waits and the old polling wait tool were removed in 3.0.0 (ADR 0025): the value is still accepted and validated, but ignored.'),
     preflightTimeoutMs: Schema.natural()
       .min(1000)
       .max(600000)
       .default(DEFAULT_SPAWN_PREFLIGHT_TIMEOUT_MS)
       .description(
-        'One deadline for the whole tower_spawn pre-flight — queueing plus every read and write it performs up to the roster reservation — not a separate deadline per await (0 is not allowed; use 600000 for the loosest bound). When it expires the call fails with spawn-unavailable and details {phase, elapsedMs, rollback}: no worker is started, and every write the pre-flight had already made (reservation, worktree, sandbox) is released before the failure is returned, or named in details.rollback as kept when it could not be. The default (180000) is sized for the one catalog read the pre-flight can still make: since #239 a fresh spawn reads no catalog at all, while a takeover reads one parent session catalog, which the Host validates against that parent\'s whole session log — measured at tens of seconds on a 42.85 MB log, and a two-parent pre-flight here did not finish inside 30 s and completed at 180 s.',
+        'One deadline for the whole tower.agent.spawn pre-flight — queueing plus every read and write it performs up to the roster reservation — not a separate deadline per await (0 is not allowed; use 600000 for the loosest bound). When it expires the call fails with spawn-unavailable and details {phase, elapsedMs, rollback}: no worker is started, and every write the pre-flight had already made (reservation, worktree, sandbox) is released before the failure is returned, or named in details.rollback as kept when it could not be. The default (180000) is sized for the one catalog read the pre-flight can still make: since #239 a fresh spawn reads no catalog at all, while a takeover reads one parent session catalog, which the Host validates against that parent\'s whole session log — measured at tens of seconds on a 42.85 MB log, and a two-parent pre-flight here did not finish inside 30 s and completed at 180 s.',
       ),
-    requireLease: Schema.string().description('Optional lease name tower_spawn must hold before starting a worker.'),
+    requireLease: Schema.string().description('Optional lease name tower.agent.spawn must hold before starting a worker.'),
+    // M323 facade rule.set gate (ADR 0026/0027), completed by M324: the
+    // profile-global operating rule is injected literally into tower_script
+    // runtime context when enabled; only text is volatile/editable by rule.set.
+    rule: Schema.object({
+      enabled: Schema.boolean().default(false).description('Whether the profile-global Tower operating rule is enabled and injected into tower_script runtime context; rule.set can never change this flag.'),
+      text: Schema.string().default('').max(RULE_TEXT_MAX_CHARS).volatile().description('Enabled Tower operating-rule text; read live on the next request, injected literally without interpolation, and editable only by the tower through rule.set when spawn.agentCanEditRule is true.'),
+      requireApproval: Schema.boolean().default(true).description('Require human approval through userQuestions for rule.set (default true); a profile may turn this approval off.'),
+    })
+      .default({})
+      .description('Profile-global operating rule {enabled,text,requireApproval}; the enabled text is injected into tower_script runtime context and only text can be edited by rule.set. A repository config may not set it.'),
+    agentCanEditRule: Schema.boolean().default(false).description('Permission rule (default false): allow the tower role to call rule.set for text-only operating-rule edits. A repository config may not set it.'),
   })
     .default({})
     .description('Worker and reviewer presets plus model routing.'),
@@ -239,10 +347,10 @@ export const Config = Schema.object({
     maxPerMinute: Schema.natural()
       .min(0)
       .default(120)
-      .description('Process-local advisory tower_send rate limit per minute (0 disables): an in-memory counter per process and repository, not a cross-process quota.'),
+      .description('Process-local advisory tower.agent.send rate limit per minute (0 disables): an in-memory counter per process and repository, not a cross-process quota.'),
     interruptDefault: Schema.boolean()
       .default(false)
-      .description('Default value of tower_send.interrupt when the caller omits it.'),
+      .description('Default value of the tower.agent.send interrupt/preempt behavior when the caller omits it.'),
   })
     .default({})
     .description('Message delivery policy.'),
@@ -258,10 +366,10 @@ export const Config = Schema.object({
   tests: Schema.object({
     // #136: no `enabled` switch. The `tower-tests` component row *is* the
     // switch; a second boolean could only disagree with it, and a row-off
-    // profile has no tower_test tool and no receipt to gate on.
+    // profile has no tower.test.run tool and no receipt to gate on.
     admission: Schema.union(['spawn', 'complete', 'off'])
       .default('off')
-      .description('Run discovery before spawning a worker, when completing, or only on explicit tower_test (default off: repository code runs only on an explicit tower_test).'),
+      .description('Run discovery before spawning a worker, when completing, or only on explicit tower.test.run (default off: repository code runs only on an explicit tower.test.run).'),
     timeoutMs: Schema.natural().min(1000).max(1800000).default(60000).description('Budget for one test discovery run, shared by every configured command: each command gets the smaller of this value and the time remaining, and later commands are recorded as not started once it is spent.'),
     maxBytes: Schema.natural().min(1024).max(16 * 1024 * 1024).default(16 * 1024 * 1024).description('Maximum captured stdout bytes per command.'),
     allowPackageDiscovery: Schema.boolean()
@@ -273,7 +381,7 @@ export const Config = Schema.object({
   gates: Schema.object({
     requireChecks: Schema.boolean()
       .default(false)
-      .description('Require at least one recorded check (tower_complete.checks) or test-discovery receipt before a mission can merge.'),
+      .description('Require at least one recorded check (tower.mission.complete.checks) or test-discovery receipt before a mission can merge.'),
     requireTests: Schema.boolean()
       .default(false)
       .description('Require a passing test-discovery receipt for the reviewed worktree tip before merge.'),
@@ -287,7 +395,7 @@ export const Config = Schema.object({
       .min(1024)
       .max(16 * 1024 * 1024)
       .default(DEFAULT_MAX_REPORT_BYTES)
-      .description('Hard cap, in UTF-8 bytes, for tower_complete.report; a larger report is rejected with an actionable nextAction, never truncated.'),
+      .description('Hard cap, in UTF-8 bytes, for tower.mission.complete.report; a larger report is rejected with an actionable nextAction, never truncated.'),
   })
     .default({})
     .description('Merge-gate strictness.'),
@@ -388,7 +496,7 @@ export const Config = Schema.object({
       .max(600000)
       .default(30000)
       .description(
-        'Absolute p99 ceiling, in milliseconds, enforced by the CI perf gate (npm run perf:gate): a measured p99 above it fails unless an explicit dated waiver covers that exact row and breach class (default 30000, about 119x the 252 ms worst p99 of the committed 90-row baseline measured at --reps 5 --warmup 1 from clean dad096a on a shared Windows host). This is a coarse catastrophic-regression bound, not the sync SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.',
+        'Absolute p99 ceiling, in milliseconds, enforced by the CI perf gate (npm run perf:gate): a measured p99 above it fails unless an explicit dated waiver covers that exact row and breach class (default 30000, about 77x the 389 ms worst p99 of the committed M323 78-row tower_script baseline from clean c3ef7d5 at --reps 15 --warmup 2 on a shared Windows host; the #349 90-row dad096a 252 ms baseline is historical only). This is a coarse catastrophic-regression bound, not the sync SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms.',
       ),
     baselineRegressionTolerancePct: Schema.natural()
       .min(0)
@@ -493,17 +601,6 @@ export function normalizeLegacy(raw = {}) {
 }
 
 /**
- * @param {any} value
- * @param {string} label
- */
-function assertModelKeys(value, label) {
-  const bad = Object.keys(value).filter((key) => !MODEL_KEYS.includes(key))
-  if (bad.length > 0) {
-    throw new TowerToolError('config-unknown-key', `${label} has unknown key(s) ${bad.join(', ')}`)
-  }
-}
-
-/**
  * @param {any} raw
  * @param {string} label
  */
@@ -528,15 +625,6 @@ export function assertKnownKeys(raw, label) {
         'config-unknown-key',
         `${label} has unknown key(s) ${bad.map((key) => `${group}.${key}`).join(', ')}${notes}`,
       )
-    }
-    if ((group === 'spawn') && value.workerModel && typeof value.workerModel === 'object') {
-      assertModelKeys(value.workerModel, `${label} spawn.workerModel`)
-    }
-    if ((group === 'spawn') && value.reviewerModel && typeof value.reviewerModel === 'object') {
-      assertModelKeys(value.reviewerModel, `${label} spawn.reviewerModel`)
-    }
-    if ((group === 'spawn') && value.surveyModel && typeof value.surveyModel === 'object') {
-      assertModelKeys(value.surveyModel, `${label} spawn.surveyModel`)
     }
   }
 }
@@ -598,6 +686,26 @@ export function assertPerfValues(raw, label = 'Tower config') {
   }
 }
 
+/**
+ * #276: `ui.enabled` is a strict boolean. Schemastery treats `null` as absent
+ * and would silently substitute the default, so the raw section is checked
+ * before parsing (like #348's perf bounds); non-objects and wrong types fail
+ * with `config-invalid` instead of coercing.
+ * @param {any} raw
+ * @param {string} [label]
+ */
+export function assertUiValues(raw, label = 'Tower config') {
+  if (!isPlainObject(raw) || raw.ui === undefined) return
+  const ui = raw.ui
+  if (!isPlainObject(ui)) {
+    throw new TowerToolError('config-invalid', `${label} ui must be an object (got ${JSON.stringify(ui)})`)
+  }
+  if (ui.enabled !== undefined && typeof ui.enabled !== 'boolean') {
+    const got = typeof ui.enabled === 'number' || typeof ui.enabled === 'boolean' ? String(ui.enabled) : JSON.stringify(ui.enabled)
+    throw new TowerToolError('config-invalid', `${label} ui.enabled must be a boolean (got ${got})`)
+  }
+}
+
 /** @param {any} [rawConfig] */
 export function resolveTowerConfig(rawConfig) {
   // #M40: the profile config Cordis hands `apply()` carries `review.mode` as a
@@ -607,6 +715,12 @@ export function resolveTowerConfig(rawConfig) {
   if (raw !== null && typeof raw !== 'object') throw new TowerToolError('config-invalid', 'Tower config must be an object')
   assertKnownKeys(raw, 'Tower config')
   assertPerfValues(raw, 'Tower config')
+  assertUiValues(raw, 'Tower config')
+  assertForgeValues(raw, 'Tower config')
+  // ADR 0027: strict profile validation of spawn.models/defaults/followMain/rule
+  // (unknown route keys, required provider/model, reserved inherit, fallback
+  // membership/dedupe/max 4, default alias references and rule shape).
+  validateSpawnRoutingRaw(raw.spawn, 'Tower config')
   let parsed
   try {
     parsed = Config(raw)
@@ -643,15 +757,32 @@ export function resolveTowerConfig(rawConfig) {
   const reviewPolicy = resolveReviewPolicy(raw.review)
   const review = clone(parsed.review ?? {})
   review.mode = reviewPolicy.mode
+  // M323: spawn.rule.text is a volatile live reference in the raw Cordis
+  // config; the resolved snapshot exposes its current plain string value while
+  // host/config.js keeps the raw reference live for in-place settings updates.
+  const spawnResolved = clone(parsed.spawn ?? {})
+  if (!isPlainObject(spawnResolved.models)) spawnResolved.models = {}
+  if (!isPlainObject(spawnResolved.defaults)) spawnResolved.defaults = {}
+  if (typeof spawnResolved.followMain !== 'boolean') spawnResolved.followMain = false
+  if (spawnResolved.rule && typeof spawnResolved.rule === 'object') {
+    spawnResolved.rule = materializeVolatile(parsed.spawn?.rule ?? {})
+  }
+  const ui = materializeVolatile(parsed.ui ?? {})
+  if (ui.enabled === undefined) ui.enabled = true
   return {
     section: mode.promptSection,
     init: clone(parsed.init ?? {}),
     mode,
+    scheduler: clone(parsed.scheduler ?? {}),
+    plan: clone(parsed.plan ?? {}),
+    forge: clone(parsed.forge ?? {}),
+    landing: clone(parsed.landing ?? {}),
     review,
+    ui: clone(ui),
     merge: clone(parsed.merge ?? {}),
     git: clone(parsed.git ?? {}),
     worktrees: clone(parsed.worktrees ?? {}),
-    spawn: clone(parsed.spawn ?? {}),
+    spawn: spawnResolved,
     send: clone(parsed.send ?? {}),
     survey: clone(parsed.survey ?? {}),
     tests: clone(parsed.tests ?? {}),

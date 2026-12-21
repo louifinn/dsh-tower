@@ -6,12 +6,45 @@
 // measured operation is stubbed: authorization, repository resolution, the
 // workspace hook, the handler and the timing wrapper are the production code.
 import { createDefaultDeps } from '../../adapters/default.js'
-import { registerTowerTools } from '../../host/tool-registry.js'
+import { registerTowerTools as registerFacadeTools } from '../../host/tool-registry.js'
+import { define as defineBenchTool, runtimeState as benchRuntimeState } from '../../host/tool-runtime.js'
 import { __testResetComponentRegistry, registerComponent } from '../../host/capability-registry.js'
 import { configureTiming, __testResetTiming } from '../../host/tool-timing.js'
 
 /** The tower-role caller every benchmark call uses (same shape as tests/timing). */
 export const TOWER_EXEC = Object.freeze({ agent: Object.freeze({ id: 'tower-bench' }) })
+
+/**
+ * The tower-role caller placed at one fixture repository. Since 3.0.0 there is
+ * no `repoRoot` tool argument (#277): the session cwd is the only repository
+ * identity, so the benchmark passes the fixture repo as the session cwd.
+ * @param {string} repo
+ */
+export function towerExecFor(repo) {
+  return { agent: { id: 'tower-bench', session: { header: { cwd: repo } } } }
+}
+
+/**
+ * M323 benchmark compatibility: the fixture builders and existing CASES still
+ * construct state through the historical Tower commands. The production plugin
+ * registers only the facade; this script-local harness additionally defines the
+ * collected internal command definitions so the historical perf rows remain
+ * measurable. New 3.0 measurements must use tower_script (see CASES notes).
+ */
+function registerTowerTools(ctx, options) {
+  const result = registerFacadeTools(ctx, options)
+  const previous = benchRuntimeState.collectOnly
+  benchRuntimeState.collectOnly = false
+  try {
+    for (const definition of [...benchRuntimeState.facadeHandlers.values()]) {
+      if (!definition || definition.name === 'tower_script') continue
+      try { defineBenchTool(ctx, definition) } catch { /* optional Host service absent in bench */ }
+    }
+  } finally {
+    benchRuntimeState.collectOnly = previous
+  }
+  return result
+}
 
 /**
  * Register the real Tower surface against a minimal recording Cordis context.
@@ -34,6 +67,17 @@ export function createBenchHarness(deps, { timing = false, subagents = null } = 
   const disposers = []
   let disposed = false
   const ctx = {
+    // Standalone in-process Host advertisement required by the 3.0 floor.
+    // tower_script executes through Tower's own isolated VM adapter; this
+    // minimal service only records that the Host satisfies the PTC contract.
+    ptcRuntime: {
+      language: 'javascript',
+      isolation: 'in-process',
+      programFormat: 'function-body',
+      resolve(request) { return { ...request } },
+      async run(spec) { return { output: [], error: { kind: 'protocol', message: 'benchmark uses the Tower VM adapter' } } },
+      async release() {},
+    },
     effect(fn) {
       const dispose = fn()
       if (typeof dispose !== 'function') return () => {}
@@ -78,7 +122,8 @@ export function createBenchHarness(deps, { timing = false, subagents = null } = 
     if (errors.length === 1) throw errors[0]
     if (errors.length > 1) throw new AggregateError(errors, `bench harness: ${errors.length} disposers failed`)
   }
-  return { ctx, tools, registeredTools: [...tools.keys()].sort(), disposers, dispose }
+  const FACADE_TOOLS = new Set(['tower_script', 'tower_mode', 'tower_reload'])
+  return { ctx, tools, registeredTools: [...tools.keys()].filter((name) => FACADE_TOOLS.has(name)).sort(), disposers, dispose }
 }
 
 /**
@@ -116,7 +161,8 @@ export function resetBenchTiming() {
 }
 
 /**
- * Execute one registered tool definition and return its raw result.
+ * Execute one registered tool definition and return its raw result. The
+ * caller's session cwd names the repository; no `repoRoot` argument exists.
  * @param {Map<string, any>} tools
  * @param {string} name
  * @param {Record<string, any>} args

@@ -37,8 +37,8 @@ const DEFINITIONS = [
     code: 'mission-missing',
     kinds: ['gate'],
     summary: {
-      en: 'Unknown mission id. Check `tower_inspect` with view: status.',
-      zh: '未知 mission id。用 `tower_inspect` 的 view: status 查看。',
+      en: 'Unknown mission id. Check `tower.repo.doctor` with view: status.',
+      zh: '未知 mission id。用 `tower.repo.doctor` 的 view: status 查看。',
     },
   },
   {
@@ -53,16 +53,16 @@ const DEFINITIONS = [
     code: 'tasks-open',
     kinds: ['gate'],
     summary: {
-      en: 'Open tasks remain; the worker must finish or `task_drop` with a reason.',
-      zh: '仍有未完成任务；worker 必须先完成，或带理由 `task_drop`。',
+      en: 'Open tasks remain; the worker must finish or `taskDrop` with a reason.',
+      zh: '仍有未完成任务；worker 必须先完成，或带理由 `taskDrop`。',
     },
   },
   {
     code: 'tasks-in-progress',
     kinds: ['gate'],
     summary: {
-      en: 'A task is `in_progress`; finish it with `task_done`, or `task_stop` it back to `open`, before completing.',
-      zh: '有任务处于 `in_progress`；完成前先用 `task_done` 完成它，或用 `task_stop` 退回 `open`。',
+      en: 'A task is `in_progress`; finish it with `taskDone`, or `taskStop` it back to `open`, before completing.',
+      zh: '有任务处于 `in_progress`；完成前先用 `taskDone` 完成它，或用 `taskStop` 退回 `open`。',
     },
   },
   {
@@ -77,8 +77,8 @@ const DEFINITIONS = [
     code: 'no-check-evidence',
     kinds: ['gate'],
     summary: {
-      en: '`gates.requireChecks` is enabled and the completion report has no `checks`. Return the completed mission to `active`, re-run `tower_complete` with checks, then review again.',
-      zh: '启用了 `gates.requireChecks` 且完成报告没有 `checks`。把 completed mission 退回 `active`，带 checks 重新调用 `tower_complete`，然后重新审查。',
+      en: '`gates.requireChecks` is enabled and the completion report has no `checks`. Return the completed mission to `active`, re-run `tower.mission.complete` with checks, then review again.',
+      zh: '启用了 `gates.requireChecks` 且完成报告没有 `checks`。把 completed mission 退回 `active`，带 checks 重新调用 `tower.mission.complete`，然后重新审查。',
     },
   },
   {
@@ -93,8 +93,8 @@ const DEFINITIONS = [
     code: 'stale-base',
     kinds: ['gate'],
     summary: {
-      en: 'The branch does not contain the base tip: run `tower_rebase`. When the base already contains the branch tip (`details.landed:true`) the work landed and only the record is missing — call `tower_merge({ missionId, record: { reason, commits } })` instead; `tower_rebase` would answer `alreadyMerged`.',
-      zh: '分支不包含基线 tip：执行 `tower_rebase`。若基线已包含分支 tip（`details.landed:true`），工作已落地、只缺记录——改调 `tower_merge({ missionId, record: { reason, commits } })`；`tower_rebase` 只会回答 `alreadyMerged`。',
+      en: 'The branch does not contain the base tip: run `tower.mission.rebase`. When the base already contains the branch tip (`details.landed:true`) the work landed and only the record is missing — call `tower.mission.merge({ missionId, record: { reason, commits } })` instead; `tower.mission.rebase` would answer `alreadyMerged`.',
+      zh: '分支不包含基线 tip：执行 `tower.mission.rebase`。若基线已包含分支 tip（`details.landed:true`），工作已落地、只缺记录——改调 `tower.mission.merge({ missionId, record: { reason, commits } })`；`tower.mission.rebase` 只会回答 `alreadyMerged`。',
     },
   },
   {
@@ -141,12 +141,12 @@ const DEFINITIONS = [
     kinds: ['gate'],
     warningByDefault: true,
     summary: {
-      en: 'A plan-time ordering advisory, not a gate verdict: a mission claims the whole repository (`**`) while another owning mission is planned or active, so a later planned edit or widening would overlap it. Default: a non-blocking `warnings[]` entry from `tower_plan`; unlike `survey-stale` it never becomes a merge blocker and its object carries `{code, missionId, missionIds, message}`. Plan the release-preparation mission last, or defer or pause it before another mission widens.',
-      zh: '规划阶段的排序提示，不是门禁判定：某个 mission 声明整个仓库（`**`），而另一个拥有路径的 mission 仍处于 planned 或 active，之后的规划编辑或扩大就会与它重叠。默认只是 `tower_plan` 返回的非阻塞 `warnings[]` 条目；与 `survey-stale` 不同，它永远不会成为合并 blocker，其对象带有 `{code, missionId, missionIds, message}`。把 release 准备 mission 放到最后规划，或在其他 mission 扩大前将它 defer 或暂停。',
+      en: 'A plan-time ordering advisory, not a gate verdict: a mission claims the whole repository (`**`) while another owning mission is planned or active, so a later planned edit or widening would overlap it. Default: a non-blocking `warnings[]` entry from `tower.mission.plan`; unlike `survey-stale` it never becomes a merge blocker and its object carries `{code, missionId, missionIds, message}`. Plan the release-preparation mission last, or defer or pause it before another mission widens.',
+      zh: '规划阶段的排序提示，不是门禁判定：某个 mission 声明整个仓库（`**`），而另一个拥有路径的 mission 仍处于 planned 或 active，之后的规划编辑或扩大就会与它重叠。默认只是 `tower.mission.plan` 返回的非阻塞 `warnings[]` 条目；与 `survey-stale` 不同，它永远不会成为合并 blocker，其对象带有 `{code, missionId, missionIds, message}`。把 release 准备 mission 放到最后规划，或在其他 mission 扩大前将它 defer 或暂停。',
     },
     warningNote: {
-      en: '`broad-scope` is plan-only: `tower_plan` reports it as a non-blocking `warnings[]` entry, and it\nnever becomes a merge blocker. Its warning object carries `{code, missionId, missionIds, message}` so\na caller can act without parsing prose.',
-      zh: '`broad-scope` 只出现在 `tower_plan`：它是一个非阻塞的 `warnings[]` 条目，永远不会成为合并 blocker。\n其警告对象带有 `{code, missionId, missionIds, message}`，调用方无需解析散文即可处理。',
+      en: '`broad-scope` is plan-only: `tower.mission.plan` reports it as a non-blocking `warnings[]` entry, and it\nnever becomes a merge blocker. Its warning object carries `{code, missionId, missionIds, message}` so\na caller can act without parsing prose.',
+      zh: '`broad-scope` 只出现在 `tower.mission.plan`：它是一个非阻塞的 `warnings[]` 条目，永远不会成为合并 blocker。\n其警告对象带有 `{code, missionId, missionIds, message}`，调用方无需解析散文即可处理。',
     },
   },
   {
@@ -216,8 +216,8 @@ const DEFINITIONS = [
     code: 'acceptance-missing',
     kinds: ['gate'],
     summary: {
-      en: 'An artifact mission merges only after a human accepted the whole committed tip. Record the acceptance (tower_mission accept); no agent may self-accept and no run auto-accepts.',
-      zh: 'artifact mission 只有在人类接受整个已提交 tip 后才能合并。记录接受（tower_mission accept）；任何 agent 不能自批，也不会自动接受。',
+      en: 'An artifact mission merges only after a human accepted the whole committed tip. Record the acceptance (tower.mission.accept({ missionId })); no agent may self-accept and no run auto-accepts.',
+      zh: 'artifact mission 只有在人类接受整个已提交 tip 后才能合并。记录接受（tower.mission.accept({ missionId })）；任何 agent 不能自批，也不会自动接受。',
     },
   },
   {
@@ -240,8 +240,8 @@ const DEFINITIONS = [
     code: 'worker-status-unknown',
     kinds: ['gate'],
     summary: {
-      en: 'The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers, or retire the row with `tower_init({op:"adopt", retireUnreadable:true, confirm:"RETIRE_UNREADABLE_CATALOG"})` (or `retireUnreadable:"<name>"` for one row) instead of hand-editing state.json.',
-      zh: '父目录不可用，无法证明 live roster agent 已停止；等目录恢复后重试，或用 `tower_init({op:"adopt", retireUnreadable:true, confirm:"RETIRE_UNREADABLE_CATALOG"})`（单行可用 `retireUnreadable:"<name>"`）retire 该行，不要手工修改 state.json。',
+      en: 'The parent catalog is unavailable, so a live roster agent cannot be proven stopped; retry after the catalog recovers, or retire the row with `tower.repo.adopt({ retireUnreadable: true, confirm: "RETIRE_UNREADABLE_CATALOG" })` (or `retireUnreadable:"<name>"` for one row) instead of hand-editing state.json.',
+      zh: '父目录不可用，无法证明 live roster agent 已停止；等目录恢复后重试，或用 `tower.repo.adopt({ retireUnreadable: true, confirm: "RETIRE_UNREADABLE_CATALOG" })`（单行可用 `retireUnreadable:"<name>"`）retire 该行，不要手工修改 state.json。',
     },
   },
   {
@@ -272,16 +272,16 @@ const DEFINITIONS = [
     code: 'worker-died',
     kinds: ['gate'],
     summary: {
-      en: 'The mission\'s only worker reached a terminal death while the mission was `active`; the blocker detail names the cause, the attempt id and the remedies: spawn a replacement (recording it clears this blocker) or clear it manually with `tower_mission({clear_blockers:true})`.',
-      zh: 'mission 的唯一 worker 以终态死亡，而 mission 仍为 `active`；blocker 详情给出死因、attempt id 和补救：生成替代 worker（记录替代者会清除此 blocker），或用 `tower_mission({clear_blockers:true})` 手动清除。',
+      en: 'The mission\'s only worker reached a terminal death while the mission was `active`; the blocker detail names the cause, the attempt id and the remedies: spawn a replacement (recording it clears this blocker) or clear it manually with `tower.mission.update({ missionId, clearBlockers: true })`.',
+      zh: 'mission 的唯一 worker 以终态死亡，而 mission 仍为 `active`；blocker 详情给出死因、attempt id 和补救：生成替代 worker（记录替代者会清除此 blocker），或用 `tower.mission.update({ missionId, clearBlockers: true })` 手动清除。',
     },
   },
   {
     code: 'tests-missing',
     kinds: ['gate'],
     summary: {
-      en: '`gates.requireTests` is enabled and there is no passing discovery receipt for the current branch tip; run `tower_test` or `tower_complete`.',
-      zh: '启用了 `gates.requireTests` 且没有针对当前分支 tip 的通过测试回执；运行 `tower_test` 或 `tower_complete`。',
+      en: '`gates.requireTests` is enabled and there is no passing discovery receipt for the current branch tip; run `tower.test.run` or `tower.mission.complete`.',
+      zh: '启用了 `gates.requireTests` 且没有针对当前分支 tip 的通过测试回执；运行 `tower.test.run` 或 `tower.mission.complete`。',
     },
   },
   {
@@ -305,15 +305,15 @@ const DEFINITIONS = [
     code: 'merge-intent-pending',
     kinds: ['gate'],
     summary: {
-      en: 'A merge intent was recorded before a crash/failure; run `tower_merge` to reconcile before another gate.',
-      zh: '崩溃/失败前记录了合并意图；先运行 `tower_merge` 对账，再进行其他门禁。',
+      en: 'A merge intent was recorded before a crash/failure; run `tower.mission.merge` to reconcile before another gate.',
+      zh: '崩溃/失败前记录了合并意图；先运行 `tower.mission.merge` 对账，再进行其他门禁。',
     },
   },
   {
     code: 'merge-conflict',
     kinds: ['merge'],
     summary: {
-      en: 'Real index conflict; the mission is `blocked`. Resolve the conflict, then `tower_mission({clear_blockers:true})` resumes the mission to `active`; retry.',
+      en: 'Real index conflict; the mission is `blocked`. Resolve the conflict, then `tower.mission.update({ missionId, clearBlockers: true })` resumes the mission to `active`; retry.',
       zh: '真实的 index 冲突；mission 变为 `blocked`。解决后把 mission 恢复为 `active`/`completed`，再重试。',
     },
   },
@@ -345,16 +345,16 @@ const DEFINITIONS = [
     code: 'review-stale',
     kinds: ['merge'],
     summary: {
-      en: 'The reviewed commit is contained in the base but the branch tip is not: the branch was partially landed or moved. Re-review or repair the branch manually; `tower_merge` does not force.',
-      zh: '已审查的提交包含在基线中，但分支 tip 不在：分支被部分合入或移动过。重新审查或手工修复分支；`tower_merge` 不会强制合并。',
+      en: 'The reviewed commit is contained in the base but the branch tip is not: the branch was partially landed or moved. Re-review or repair the branch manually; `tower.mission.merge` does not force.',
+      zh: '已审查的提交包含在基线中，但分支 tip 不在：分支被部分合入或移动过。重新审查或手工修复分支；`tower.mission.merge` 不会强制合并。',
     },
   },
   {
     code: 'landed-unrecorded',
     kinds: ['merge'],
     summary: {
-      en: 'The work is already in the base, but the record cannot be reconciled from the review alone: the latest review is not clean because the tower fixed its finding afterwards, or the work landed as a cherry-pick so the tip is not an ancestor. Record it with `tower_merge({ missionId, record: { reason, commits } })` stating who resolved what; that call writes `merged` only for commits that already landed.',
-      zh: '工作已在基线中，但仅凭审查无法完成记录对账：最新审查不是 clean（因为控制塔在此后自行修复了它的发现），或工作以 cherry-pick 方式落地使分支 tip 不再是祖先。用 `tower_merge({ missionId, record: { reason, commits } })` 说明谁解决了什么即可记录；该调用只对已落地的提交写 `merged`。',
+      en: 'The work is already in the base, but the record cannot be reconciled from the review alone: the latest review is not clean because the tower fixed its finding afterwards, or the work landed as a cherry-pick so the tip is not an ancestor. Record it with `tower.mission.merge({ missionId, record: { reason, commits } })` stating who resolved what; that call writes `merged` only for commits that already landed.',
+      zh: '工作已在基线中，但仅凭审查无法完成记录对账：最新审查不是 clean（因为控制塔在此后自行修复了它的发现），或工作以 cherry-pick 方式落地使分支 tip 不再是祖先。用 `tower.mission.merge({ missionId, record: { reason, commits } })` 说明谁解决了什么即可记录；该调用只对已落地的提交写 `merged`。',
     },
   },
   {
@@ -369,8 +369,73 @@ const DEFINITIONS = [
     code: 'rebase-conflict',
     kinds: ['rebase'],
     summary: {
-      en: 'A real conflict; the mission is `blocked`. Resolve manually, then `clear_blockers` resumes it to `active`; retry.',
+      en: 'A real conflict; the mission is `blocked`. Resolve manually, then `tower.mission.update({ missionId, clearBlockers: true })` resumes it to `active`; retry.',
       zh: '真实冲突；mission 变为 `blocked`。手工解决后把 mission 恢复为 `active`，再重试。',
+    },
+  },
+  // #266 (M327, ADR 0020): Tower-owned forge / PR landing classifications.
+  {
+    code: 'forge-unavailable',
+    kinds: ['merge'],
+    summary: {
+      en: 'PR landing was requested but its prerequisites are missing or inconsistent (forge provider/remote/config, credential seam, PR identity, or the Tower review gate). Configure them or explicitly choose `landing: "branch"`; Tower never falls back automatically.',
+      zh: '请求了 PR landing，但前置条件缺失或不一致（forge provider/remote/config、凭据接缝、PR 身份或 Tower review gate）。请补齐配置或明确选择 `landing: "branch"`；Tower 不会自动回退。',
+    },
+  },
+  {
+    code: 'unauthenticated',
+    kinds: ['merge'],
+    summary: {
+      en: 'The forge credential is missing, rejected or lacks permission. Configure a token through the DSH credential seam or `gh auth login`, then retry; tokens are never stored or logged.',
+      zh: 'forge 凭据缺失、被拒绝或权限不足。请通过 DSH credential seam 配置 token 或执行 `gh auth login` 后重试；token 不会被保存或记录。',
+    },
+  },
+  {
+    code: 'unreachable',
+    kinds: ['merge'],
+    summary: {
+      en: 'The forge provider or network is unreachable, rate-limited, or a previous mutating call had an unknown outcome. Re-run `landing.sync` or the same call: recorded intents reconcile with the provider before any resubmission.',
+      zh: 'forge provider 或网络不可达、被限流，或上一次变更调用结果未知。重新运行 `landing.sync` 或同一调用：已记录的意图会先与 provider 对账，再决定是否重试。',
+    },
+  },
+  {
+    code: 'stale-head',
+    kinds: ['merge'],
+    summary: {
+      en: 'The reviewed/accepted SHA differs from the provider head (or local branch tip) at merge time. Both SHAs are named; push/review the new head and retry. Existing `tip-moved` semantics for local review drift are preserved.',
+      zh: '评审/接受的 SHA 与合并时 provider head（或本地分支 tip）不一致。blocker 会同时列出两个 SHA；请推送并重新评审新的 head 后重试。本地评审漂移仍保留原有 `tip-moved` 语义。',
+    },
+  },
+  {
+    code: 'protected',
+    kinds: ['merge'],
+    summary: {
+      en: 'GitHub branch protection, required reviews/checks or mergeability rejected the merge. Satisfy the named checks/reviews or relax the rule, then retry; nothing was merged.',
+      zh: 'GitHub 分支保护、必需评审/检查或可合并性拒绝了合并。满足所列检查/评审或放宽规则后重试；未发生任何合并。',
+    },
+  },
+  {
+    code: 'method-not-allowed',
+    kinds: ['merge'],
+    summary: {
+      en: 'The configured `landing.mergeMethod` (merge/squash/rebase) is not allowed by this repository. Choose a provider-supported method or enable it in repository settings; nothing was merged.',
+      zh: '仓库不允许配置的 `landing.mergeMethod`（merge/squash/rebase）。请选择 provider 支持的方法或在仓库设置中启用；未发生任何合并。',
+    },
+  },
+  {
+    code: 'pr-closed',
+    kinds: ['merge'],
+    summary: {
+      en: 'The PR was closed without merging. Tower records the closed state and never marks the mission merged or falls back to branch mode. Tower has no method to reopen it or to create a replacement PR for the recorded closed PR: reopen it on GitHub (for example `gh pr reopen <number>`) and run `landing.sync` before retrying, or abandon this mission and plan a new one.',
+      zh: 'PR 在未合并的情况下被关闭。Tower 记录 closed 状态，绝不把 mission 标记为 merged，也不回退到 branch 模式。Tower 没有重新打开它或为已记录关闭 PR 创建替代 PR 的方法：请在 GitHub 上重新打开（例如 `gh pr reopen <number>`）并运行 `landing.sync` 后再重试，或放弃此 mission 并规划新的 mission。',
+    },
+  },
+  {
+    code: 'forge-intent-pending',
+    kinds: ['merge'],
+    summary: {
+      en: 'Another forge operation (or an unreconciled intent for this mission) is recorded. Run `landing.sync` or the pending operation to reconcile it before starting another forge mutation.',
+      zh: '已记录另一个 forge 操作（或本 mission 尚未对账的意图）。请先运行 `landing.sync` 或待处理操作完成对账，再发起新的 forge 变更。',
     },
   },
 ]

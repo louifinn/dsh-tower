@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // M298 R381 rework (#260, F298-1/F298-2): commit-boundary cancellation.
 //
 // F298-1: an abort before the completion mutation/lock cancels with no
@@ -8,6 +9,7 @@
 // follows what actually landed (final verify/discovery write -> real pass/fail
 // outcome; non-final write -> cancelled without claiming a pass). Discovery
 // (tower_test/complete) and sync verify/test coverage included.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -15,7 +17,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { runtimeState, towerDeps } from '../host/tool-runtime.js'
 import { Tower } from '../host/tower.js'
 import { validateState } from '../domain/state.js'
@@ -92,6 +94,7 @@ function makeCtx() {
 function installTools(options = {}) {
   const harness = makeCtx()
   registerTowerTools(harness.ctx, options)
+  withRepoRootCwd(harness.tools)
   return { ...harness, runtime: runtimeState.jobsRuntime }
 }
 

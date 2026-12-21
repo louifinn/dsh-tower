@@ -6,7 +6,7 @@ Tower 提供的是**协作层面的保证**，不是沙箱。需要理解哪些�
 
 ## 由插件强制执行的约束
 
-- **审查绑定（策略为 required 时）。** `tower_review` 会记录它检查的分支 tip；策略为
+- **审查绑定（策略为 required 时）。** `tower.review.submit` 会记录它检查的分支 tip；策略为
   `review.mode:required` 时，tip 变化会被门禁拒绝（`tip-moved`），除非一次干净且无冲突的 rebase
   给予了豁免。reviewer 在 spawn 之后修改分支会被拒绝（`reviewer must not modify the mission branch`）。
 - **审查默认可选，可由三态策略强制。** `review.mode` 取 `off`、`optional`（默认）或 `required`。
@@ -15,10 +15,9 @@ Tower 提供的是**协作层面的保证**，不是沙箱。需要理解哪些�
   有人类监督的会话。该策略是插件页上的一个控件，不是组件行。
 - **角色强制。** 调用方会根据 roster 解析。worker 的 mission 更新仅限于 task/blocker/note；
   `completed`、`abandoned`、扩大 scope 与清除 blocker 仅限控制塔，完成（连同未读消息/提交门禁）必须
-  走 `tower_complete`。仅限控制塔的工具会以 `[tower:not-authorized]` 拒绝 roster 中的 worker。
+  走 `tower.mission.complete`。仅限控制塔的工具会以 `[tower:not-authorized]` 拒绝 roster 中的 worker。
   每个 mission 只能有一个活跃 worker；接管已停止的 worker 必须显式声明。
-- **只读 reviewer preset。** `tower-reviewer` preset 从工具面移除 `write`、`edit`、`pwsh`、
-  `tower_mission` 与 `tower_complete`；reviewer 只能读、看 diff、发消息、记录 finding 和提交审查。
+- **只读 reviewer preset。** `tower-reviewer` preset 的 allow-list 只有 `read`、`glob`、`grep`、`skill` 与 `tower_script`；生成的脚本绑定省略 `write`/`edit`/`pwsh` 以及 `mission.update`、`mission.complete`、`mission.merge`、`agent.spawn`、`rule.set` 等控制塔专用或 mission 变更方法；reviewer 只能读、看 diff、发消息、记录 finding、记录验证证据和提交审查。
 - **Scope 门禁。** mission 只能修改其声明 scope glob 匹配的文件；越界改动会阻止合并。
 - **模式控制显式且可配置。** `/tower` 始终可用。`mode.allowAgentControl:true`（默认）时，模型也可以
   带必填理由用 `tower_mode({active:true/false})` 进出；每次变更记录操作者与理由。设为 `false` 则仅人类可控制模式。
@@ -48,7 +47,7 @@ Tower 提供的是**协作层面的保证**，不是沙箱。需要理解哪些�
 `mode.allowAgentControl:true` 意味着仓库文件、issue 文本或抓取页面中的提示注入可以让模型“进入
 Tower 模式并修复它”。Tower **不认证**这句话背后的人类意图。它提供的是：
 
-- 进入会记录操作者、动作、理由与时间；`tower_inspect` 的 `status` 视图直接展示最近的模式切换，
+- 进入会记录操作者、动作、理由与时间；在 `tower_script` 内调用 `tower.repo.status({})` 可直接查看最近的模式切换，
   不必手工 grep 活动日志；
 - 模型不能绕过 preflight 门禁、review policy、scope、测试与 clean-base 检查；自己写 plan 也不会
   自动获得合并权；
@@ -73,7 +72,7 @@ Tower 模式并修复它”。Tower **不认证**这句话背后的人类意图�
   reviewer 真的推理正确。高价值分支建议使用独立模型/角色。
 - **仓库钩子。** `git merge` 会运行目标仓库的钩子（`pre-merge-commit` 等）。Tower 无法让这些钩子
   变安全；在不受信任的仓库上运行 Tower 前请先审查钩子。
-- **测试发现是仓库代码。** `tests.admission` 默认 `off`，只有显式 `tower_test` 才会执行仓库
+- **测试发现是仓库代码。** `tests.admission` 默认 `off`，只有显式 `tower.test.run` 才会执行仓库
   `package.json` 的 `tower.testDiscovery` 命令；该命令以 DSH 的 OS 权限运行，不是沙箱。不可信仓库应
   设 `tests.allowPackageDiscovery:false`。
 - **HMR 重载。** 开启 `tower-hmr` 组件行时，`/tower reload`/`tower_reload` 会让 DSH 从磁盘重新导入

@@ -65,7 +65,7 @@ const { ctx, shutdown } = await runProfile({
   args: [],
 })
 
-const surface = { host: { version: hostVersion }, profile: {}, tools: null, skills: null, presets: null, labels: null, commands: null, tree: null }
+const surface = { host: { version: hostVersion }, profile: {}, tools: null, skills: null, presets: null, labels: null, commands: null, tree: null, client: null }
 try {
   const profileContext = ctx.get('profileContext')
   surface.profile = {
@@ -153,6 +153,66 @@ try {
         return { top, states }
       })
     : { error: 'the loader service is not mounted' }
+
+  // #276: observe the composed Web Client graph (one root dsh-tower entry with
+  // merged dsh.client metadata and its internal chunks beside client.js). A
+  // profile without the client-modules service falls back to the installed
+  // package manifest, so a base smoke image still proves the packed manifest.
+  const profileDir = surface.profile.dir ?? path.join(home, 'profiles', options.profile)
+  const moduleClient = (name) => {
+    try {
+      return ctx.get(name)
+    } catch {
+      return undefined
+    }
+  }
+  const clientModules = moduleClient('clientModules')
+  if (clientModules && typeof clientModules.graph === 'function') {
+    surface.client = await read(() => {
+      const graph = clientModules.graph()
+      const entries = Array.isArray(graph?.entries) ? graph.entries : []
+      const towerEntries = entries
+        .filter((entry) => entry && (entry.id === 'dsh-tower' || entry.id === 'dsh-tower-ui' || entry.id === 'tower-ui'))
+        .map((entry) => ({
+          id: entry.id,
+          external: Array.isArray(entry.external) ? [...entry.external] : [],
+          inject: Array.isArray(entry.inject) ? [...entry.inject] : [],
+          immediately: entry.immediately === true,
+          rev: entry.rev ?? null,
+        }))
+      const clientPath = typeof clientModules.clientPath === 'function' ? clientModules.clientPath('dsh-tower') ?? null : null
+      const chunks = clientPath
+        ? fs
+            .readdirSync(path.dirname(clientPath))
+            .filter((name) => /^client\..+\.js$/.test(name))
+            .sort()
+        : []
+      return { source: 'clientModules', entries: towerEntries, clientPath, chunks }
+    })
+  } else {
+    surface.client = await read(() => {
+      const packageDir = path.join(profileDir, 'node_modules', 'dsh-tower')
+      const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'))
+      const clientRel = typeof pkg.exports?.['./client'] === 'string' ? pkg.exports['./client'] : './client.js'
+      const clientPath = path.resolve(packageDir, clientRel)
+      const chunks = fs
+        .readdirSync(path.dirname(clientPath))
+        .filter((name) => /^client\..+\.js$/.test(name))
+        .sort()
+      return {
+        source: 'profile-package',
+        entries: [{
+          id: pkg.name,
+          external: Array.isArray(pkg.dsh?.client?.external) ? pkg.dsh.client.external : [],
+          inject: Array.isArray(pkg.dsh?.client?.inject) ? pkg.dsh.client.inject : [],
+          immediately: pkg.dsh?.client?.immediately === true,
+          rev: typeof pkg.version === 'string' ? pkg.version : null,
+        }],
+        clientPath,
+        chunks,
+      }
+    })
+  }
 } finally {
   await shutdown.shutdown(0)
 }

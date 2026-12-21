@@ -1,9 +1,10 @@
 // tower_spawn / tower_roster / tower_interrupt / tower_send / tower_inbox /
 // tower_adopt input contracts. Pure TypeBox only; no I/O.
 //
-// #163: no schema advertises `repoRoot` (the runtime resolves the calling
-// session's repository) and alias fields are no longer advertised; the server
-// still accepts them through the tool definitions' `aliases` maps.
+// #163/#277: no schema advertises or accepts `repoRoot` (the runtime resolves
+// the calling session's repository from its cwd; an explicit `repoRoot` key is
+// refused as undeclared since 3.0.0) and alias fields are no longer advertised;
+// the server still accepts them through the tool definitions' `aliases` maps.
 import { ROLES, SPAWN_ENVIRONMENTS, SPAWN_OPS } from '../../vocabulary.js'
 import { Type, enumOf } from './shared.js'
 
@@ -14,7 +15,6 @@ export const SpawnInput = Type.Object({
   name: Type.Optional(Type.String({ description: 'Unique roster name; defaults to <role>-<missionId>.' })),
   instructions: Type.Optional(Type.String({ description: 'Extra tower instructions appended to the briefing. With context:"tower" this is required and is the only source of the bounded Tower-authored summary: non-blank, at most 8,000 characters (Unicode code points). It is then rendered once in a dedicated Tower-authored context section (labelled not an old transcript) and is not repeated as Extra tower instructions; no session transcript is read or forked.' })),
   worktreeRoot: Type.Optional(Type.String({ description: 'Optional absolute parent directory for the worktree.' })),
-  wait: Type.Optional(Type.Boolean({ description: 'Wait for the child result instead of returning immediately (testing/debug).' })),
   includeDirtyBase: Type.Optional(Type.Boolean({ description: 'Use the recorded snapshotCommit baseline when true (default true).' })),
   // #264 (ADR 0019): explicit context mode and environment policy. The default
   // is fresh and preserves the historical spawn; "worker:<name>" is Phase 1
@@ -32,6 +32,10 @@ export const SpawnInput = Type.Object({
     maxLength: 120,
     pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$',
     description: 'Optional caller-supplied idempotency token for tower_spawn: non-empty, at most 120 characters from A-Z a-z 0-9 . _ : - and starting alphanumeric. One token can start/activate at most one worker across all missions and roster names: the first durable attempt write consumes it. A retry or reuse with the same token is refused deterministically (invalid-transition with details.existing/attemptId and a remedy to retry without the token or use a new one) before any activation; refused pre-flight calls before that write consume nothing. Stored on the attempt as requestId (distinct from Tower\'s generated attemptId).',
+  })),
+  spawnModel: Type.Optional(Type.String({
+    minLength: 1,
+    description: 'Per-spawn model selection for tower_script agent.spawn and agent.takeover: a profile-defined spawn.models alias, or "inherit" to follow the tower/parent current model. Omit to use the role default. Never accepted by mission.plan or any other method.',
   })),
 }, { additionalProperties: false })
 
@@ -64,13 +68,7 @@ export const SendInput = Type.Object({
 export const InboxInput = Type.Object({
   limit: Type.Optional(Type.Number({ description: 'Max messages to return (default 20), newest first.' })),
   include_read: Type.Optional(Type.Boolean({ description: 'Include previously acknowledged messages for history lookup.' })),
-  minWaitMs: Type.Optional(
-    Type.Integer({
-      minimum: 0,
-      maximum: 60000,
-      description: 'Bounded wait (0-60000ms, default 0): when you have no unread mail, poll without holding the state lock until mail arrives for you or this elapses; returns waitedMs and timedOut. Wakes on a widen request outcome.',
-    }),
-  ),
+  ack: Type.Optional(Type.Boolean({ description: 'Explicitly acknowledge the returned unread page in one state write; default false makes this a pure read. Unacknowledged mail still blocks tower_complete.' })),
 }, { additionalProperties: false })
 
 export const AdoptInput = Type.Object({

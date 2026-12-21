@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Tests for the Tower → DSH HMR bridge and the `enable-dev-hmr` CLI.
 //
 // The bridge only needs `ctx.get('hmr')`, so every case runs against a fake

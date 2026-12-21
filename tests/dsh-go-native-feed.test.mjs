@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // ADR 0023 / #360: deterministic bounded read-only DSH Go feeds (panel and
 // strip) through an injected scheduler and a fake read-only `towerUi` source.
 // No wall-clock sleeps, no live DSH Go runtime and no writes.

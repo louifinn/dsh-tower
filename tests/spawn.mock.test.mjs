@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Mock-runtime tests for `tower_spawn`: the real tools layer against a real
 // temporary git repository, with fake `subagents` / `agentPresets` services
 // standing in for the Host catalogs. No DSH runtime and no model calls.
@@ -7,6 +8,7 @@
 // stable code catalog may grow without breaking these tests.
 //
 // Run with: node --test tests/spawn.mock.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -20,7 +22,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-spawn-home-'))
 process.env.DSH_HOME = home
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { Tower } = await import('../host/tower.js')
 const { buildActivationSpec, resolveSpawnProvider, usesNestedActivation } = await import('../app/host-contract.js')
 const { validateState } = await import('../domain/state.js')
@@ -176,6 +178,7 @@ function makeHarness(options = {}) {
   // Keep the roster watchdog interval out of these fixture repos: a background
   // observation write would otherwise race the explicit sweeps and revision checks.
   apply(ctx, { mode: { heartbeatMs: 3_600_000 } })
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents, agentPresets, effects, sections, guards, commands }
 }
 
@@ -482,29 +485,40 @@ test('missing subagents service rejects with "unavailable"', async () => {
   }
 })
 
-test('wait:true returns the child output text and stopReason', async () => {
-  const { root, repo } = seedRepo('dsh-tower-spawn-wait-')
+test('ADR 0025: spawn has no wait option; the detached activation outcome settles as one automatic subagent.settled event and notice', async () => {
+  const { root, repo } = seedRepo('dsh-tower-spawn-nowait-event-')
   const harness = makeHarness()
   try {
-    const { tower } = await initAndPlan(repo, [{ title: 'Wait case', scope: ['src/**'] }])
+    const { tower } = await initAndPlan(repo, [{ title: 'No wait case', scope: ['src/**'] }])
+    const before = await tower.load()
+    const refused = await spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker', wait: true }).catch((caught) => caught)
+    assert.equal(refused?.code, 'invalid-argument', 'wait:true is refused before any activation')
+    assert.match(refused.message, /wait was removed in 3.0.0/)
+    assert.equal((await tower.load()).revision, before.revision, 'refused wait writes nothing')
 
-    const report = await spawn(harness, {
-      repoRoot: repo,
-      missionId: 'M1',
-      role: 'worker',
-      wait: true,
-    })
+    const report = await spawn(harness, { repoRoot: repo, missionId: 'M1', role: 'worker' })
+    assert.equal(report.agentId, 'child-1')
+    assert.equal(Object.hasOwn(report, 'stopReason'), false, 'spawn returns the activation summary, not a result')
+    assert.equal(Object.hasOwn(report, 'output'), false)
+    assert.equal(Object.hasOwn(report, 'timedOut'), false)
+    assert.equal(Object.hasOwn(report, 'waitUnsupported'), false)
 
-    assert.equal(report.stopReason, 'completed')
-    assert.equal(report.output, 'done')
-    assert.equal(report.diagnostic, null)
-    assert.equal(report.timedOut, undefined)
-
-    // The wait path writes the terminal spawn outcome before it returns.
-    const view = await tower.rosterView()
-    const entry = view.roster.find((candidate) => candidate.agentId === 'child-1')
-    assert.ok(entry, 'the roster entry must exist')
+    // The background activation result closes the attempt and roster row.
+    const entry = await waitForRowSettled(tower, 'worker-m1')
     assert.equal(entry.state, 'inactive')
+    const state = await tower.load()
+    const attempt = state.attempts.find((candidate) => candidate.rosterName === 'worker-m1')
+    assert.equal(attempt.state, 'ended')
+    assert.equal(attempt.cause, 'report')
+    const event = state.events.find((candidate) => candidate.type === 'subagent.settled')
+    assert.ok(event, 'subagent settlement is one automatic event')
+    assert.equal(event.recipient, 'tower', 'parent recorded on the roster row is the recipient')
+    const notices = state.messages.filter((message) => message.from === 'tower-events')
+    assert.equal(notices.length, 1, 'one durable notice for the event')
+    assert.equal(notices[0].id, event.noticeId)
+    assert.equal(notices[0].to, 'tower')
+    assert.match(notices[0].subject, /^worker-m1 settled: report$/)
+    assert.equal(state.messages.some((message) => message.kind === 'agent-died'), false, 'an ordinary report is not a death notification')
   } finally {
     removeTemp(root)
   }
@@ -993,8 +1007,8 @@ test('spawn refuses a checkout that is not state.base before provisioning', asyn
         assert.match(error.message, new RegExp(`state\\.base is "${base}"`))
         assert.match(error.message, /spawn-side/)
         assert.match(error.message, new RegExp(`check out "${base}"`))
-        assert.match(error.message, /tower_init/)
-        assert.match(error.message, /reanchor:true/)
+        assert.match(error.message, /tower\.repo\.init\(\{ base: "spawn-side", reanchor: true \}\) inside tower_script/)
+        assert.match(error.message, /reanchor: true/)
         return true
       },
     )

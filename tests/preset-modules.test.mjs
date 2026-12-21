@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // The two preset-declaring rows own their module and label (#121).
 //
 // DSH labels a row from `readPluginMeta(row.moduleName)` and both preset rows

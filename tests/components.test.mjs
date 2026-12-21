@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Component-surface policy (#120). Principle 11 has three enforceable halves:
 // locale coverage for every visible component, a denylist that keeps the host /
 // health / recovery / review / merge contract out of reach of any switch, and a
@@ -15,7 +16,6 @@ import {
   checkGroupLabelCoverage,
   checkKeyClassifications,
   checkLocaleCoverage,
-  checkMetaLabelCoverage,
   checkRowOverrides,
   mergeCordisPatches,
   parseComponentSurface,
@@ -23,7 +23,7 @@ import {
   renderComponentSurface,
   validateComponentSurface,
 } from '../domain/components.js'
-import { OFF_EFFECT_LABEL, PRESET_LOCALES, ROW_LOCALES, rowLocalePaths } from '../scripts/generate-capability-locale.mjs'
+import { PRESET_LOCALES, ROW_LOCALES, rowLocalePaths } from '../scripts/generate-capability-locale.mjs'
 import { configSurface } from '../domain/config/schema.js'
 import { LEGACY_TOOL_REPLACEMENTS } from '../host/tool-profiles.js'
 import { parseBaseline, validateSurfaceBaselineKey } from '../domain/surface.js'
@@ -47,38 +47,37 @@ const realLocales = () => ({
   'locale/en.json': JSON.parse(read('locale/en.json')),
   'locale/zh.json': JSON.parse(read('locale/zh.json')),
 })
-const realMetaLocales = () => ({
-  'ui-bundle/locale/en.json': JSON.parse(read('ui-bundle/locale/en.json')),
-  'ui-bundle/locale/zh.json': JSON.parse(read('ui-bundle/locale/zh.json')),
-})
-// #134: the policy gate reads every shipped patch, so the live shape is the
-// merged one, not the root patch alone.
+// #276: the separate ui-bundle patch and meta locale files are retired; the
+// root package is the one shipped Cordis patch.
 const realMergedPatch = () =>
   mergeCordisPatches({
     'cordis.patch.yml': parseCordisPatch(read('cordis.patch.yml')),
-    'ui-bundle/cordis.patch.yml': parseCordisPatch(read('ui-bundle/cordis.patch.yml')),
   })
 
 // The files `checkComponents` reads from a root, so the integration proofs below
 // can tamper with a throwaway copy instead of the worktree.
 const GATE_FILES = [
   'cordis.patch.yml',
-  'ui-bundle/cordis.patch.yml',
-  'ui-bundle/locale/en.json',
-  'ui-bundle/locale/zh.json',
   'scripts/component-surface.json',
   'scripts/surface-baseline.json',
   'docs/reference/component-surface.md',
   'docs/adr/0005-component-surface.md',
   // The surface decisions cite this ADR as growth evidence.
   'docs/adr/0006-mission-shapes.md',
+  // ADR 0027 is cited as the dated tuning-only exemption for spawn.followMain
+  // and the M324 config-key replacement decision (#359).
+  'docs/adr/0027-model-pool-and-routing.md',
+  // M326 (#263/#267): dated tuning-only exemptions for scheduler.enabled,
+  // scheduler.autoMerge and the plan.autoReview settings key cite these ADRs.
+  'docs/adr/0018-autonomous-mission-dag-scheduler.md',
+  'docs/adr/0021-plan-auto-review.md',
   'host/tool-registry.js',
   'locale/en.json',
   'locale/zh.json',
   // #137: the copy gate reads the generated row labels and the glossary.
   ...rowLocalePaths(),
   // #F22: the Web client string catalogue and the preset runtime failures.
-  'ui-bundle/client.locales.js',
+  'client.locales.js',
   'host/presets.js',
   // #F69: the spawn-precondition failures and the environment-health remedies.
   'app/spawn-prechecks.js',
@@ -104,13 +103,21 @@ function gateRoot(transforms = {}) {
   return dir
 }
 
-test('the shipped component surface passes every rule and classifies all 67 keys', async () => {
+test('the shipped component surface passes every rule and classifies all 70 keys', async () => {
   const report = await checkComponents(root)
   assert.deepEqual(report.findings.filter((entry) => entry.level === 'error'), [])
   assert.equal(report.surface.keys.length, configSurface().count)
   // #237 added spawn.preflightTimeoutMs; #224 adds lockHolds.maxBytes and lockHolds.retention as keys 61-62; #271 adds diagnostics.timing as key 63; #348 adds the four perf keys as keys 64-67.
-  assert.equal(report.surface.keys.length, 67)
-  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 67)
+  // M323 adds spawn.rule and spawn.agentCanEditRule as keys 68-69 (ADR 0026/0027 rule.set gate).
+  // M325 (#276) adds ui.enabled as key 70 and retires the tower-ui visible row.
+  // M326 (#263/#267) adds scheduler.{enabled,autoMerge,fallbackIntervalMs} and plan.autoReview: 74 keys.
+  // M327 (#266, ADR 0020) adds forge.{provider,remote} and landing.{default,mergeMethod}: 78 keys.
+  assert.equal(report.surface.keys.length, 78)
+  assert.equal(new Set(report.surface.keys.map((key) => key.name)).size, 78)
+  assert.ok(report.surface.keys.some((key) => key.name === 'ui.enabled' && key.class === 'optional-config'))
+  const uiKey = report.surface.keys.find((key) => key.name === 'ui.enabled')
+  assert.match(uiKey.exemption.reason, /Tuning-only presentation preference/)
+  assert.equal(uiKey.exemption.issue, '#276')
   assert.deepEqual(report.live.patch.visible, [
     'tower',
     'tower-skills',
@@ -124,8 +131,8 @@ test('the shipped component surface passes every rule and classifies all 67 keys
     'preset-tower-reviewer',
     'tower-survey',
     'tower-artifact',
-    'tower-ui',
   ])
+  assert.equal(report.live.patch.visible.includes('tower-ui'), false)
   for (const className of ['core', 'optional-config', 'forbidden-to-disable']) {
     assert.ok(
       report.surface.keys.some((key) => key.class === className),
@@ -174,11 +181,12 @@ test('the review-policy decision is dated and count-consistent (#M42)', () => {
 
   // The dated decision is count-consistent with the source of truth and the
   // baseline: the historical reclassification moved no key and no component,
-  // and later tuned additions (#348 perf keys) are counted in both.
-  assert.equal(surface.keys.length, 67)
-  assert.equal(baseline.surfaces.configKeys.value, 67)
-  assert.equal(realMergedPatch().visible.length, 13)
-  assert.equal(baseline.surfaces.components.value, 13)
+  // later tuned additions (#348 perf keys, #276 ui.enabled) are counted in both,
+  // and the #276 retirement removes the tower-ui row (13 -> 12 visible).
+  assert.equal(surface.keys.length, 78)
+  assert.equal(baseline.surfaces.configKeys.value, 78)
+  assert.equal(realMergedPatch().visible.length, 12)
+  assert.equal(baseline.surfaces.components.value, 12)
 })
 
 test('the review policy is one tri-state control, not a component row (#M42)', () => {
@@ -240,13 +248,14 @@ test('the review policy is one tri-state control, not a component row (#M42)', (
 test('the component count is baselined next to the other surfaces', () => {
   const baseline = readBaseline(root)
   assert.equal(baseline.surfaces.components.value, realMergedPatch().visible.length)
-  assert.equal(baseline.surfaces.components.value, 13)
+  assert.equal(baseline.surfaces.components.value, 12)
   // The seed keeps the 2.0.4 history: the 4 -> 1 contraction, the #121 growth
-  // back to individually switchable optional rows, and the wave-2 rows (#133
-  // tower-board, #135 tower-archive, #134 tower-ui) are recorded decisions.
+  // back to individually switchable optional rows, the wave-2 rows (#133
+  // tower-board, #135 tower-archive, #134 tower-ui) and the #276 retirement of
+  // the separate tower-ui row are recorded decisions.
   assert.equal(baseline.surfaces.components.seed, 4)
   const decisions = baseline.surfaces.components.decisions
-  assert.equal(decisions.length, 7)
+  assert.equal(decisions.length, 8)
   assert.deepEqual(
     decisions.map((decision) => [decision.from, decision.to]),
     [
@@ -257,17 +266,25 @@ test('the component count is baselined next to the other surfaces', () => {
       [10, 11],
       [11, 12],
       [12, 13],
+      [13, 12],
     ],
   )
   for (const [index, decision] of decisions.entries()) {
     assert.match(decision.date, /^\d{4}-\d{2}-\d{2}$/)
     // The historical decisions cite the component-surface ADR; the shape wave
-    // decisions (tower-survey #148/#149, then tower-artifact #159) cite theirs.
+    // decisions (tower-survey #148/#149, then tower-artifact #159) cite theirs;
+    // the #276 contraction returns to ADR 0005.
     assert.equal(
       decision.adr,
-      index >= decisions.length - 2 ? 'docs/adr/0006-mission-shapes.md' : 'docs/adr/0005-component-surface.md',
+      index === 5 || index === 6 ? 'docs/adr/0006-mission-shapes.md' : 'docs/adr/0005-component-surface.md',
     )
   }
+  // The 13 -> 12 contraction is dated on the 3.0 UI merge date and carries
+  // its own explicit decision.
+  assert.deepEqual(
+    { from: decisions[7].from, to: decisions[7].to, date: decisions[7].date, adr: decisions[7].adr },
+    { from: 13, to: 12, date: '2026-12-21', adr: 'docs/adr/0005-component-surface.md' },
+  )
 })
 
 test('a component or config-key contraction without a decision fails, unlike sections and tools', () => {
@@ -389,9 +406,10 @@ test('parseCordisPatch separates visible rows, internal sections and plugin ids'
   assert.deepEqual(patch.rows.find((row) => row.id === 'preset-tower-worker').configOverrides, [])
   assert.deepEqual(patch.rows.find((row) => row.id === 'preset-tower-reviewer').configOverrides, [])
 
-  // #134: the ui-bundle patch is a shipped patch too, and its row is visible.
-  const ui = parseCordisPatch(read('ui-bundle/cordis.patch.yml'))
-  assert.deepEqual(ui.visible, ['tower-ui'])
+  // #276: the separate ui-bundle patch no longer exists; the root patch is the
+  // only shipped patch and its visible rows exclude the retired tower-ui row.
+  assert.equal(patch.visible.includes('tower-ui'), false)
+  assert.equal(fs.existsSync(path.join(root, 'ui-bundle', 'cordis.patch.yml')), false)
 })
 
 test('a boolean or behaviour knob cannot hide a capability on the optional-config class (#138)', () => {
@@ -488,7 +506,7 @@ test('a row may only override the config its component owns (#138)', () => {
 
 test('every shipped cordis.patch.yml is discovered and accounted for (#138)', () => {
   const discovered = discoverShippedPatches(root)
-  assert.deepEqual(discovered, ['cordis.patch.yml', 'ui-bundle/cordis.patch.yml'])
+  assert.deepEqual(discovered, ['cordis.patch.yml'])
   assert.deepEqual(checkShippedPatchCoverage(discovered), [])
 
   const extra = [...discovered, 'packages/tower-extra/cordis.patch.yml']
@@ -498,10 +516,17 @@ test('every shipped cordis.patch.yml is discovered and accounted for (#138)', ()
     ),
   )
 
-  const missing = discovered.filter((file) => file !== 'ui-bundle/cordis.patch.yml')
+  const missing = discovered.filter((file) => file !== 'cordis.patch.yml')
   assert.ok(
     checkShippedPatchCoverage(missing).some(
-      (entry) => entry.code === 'patch-missing' && /ui-bundle/.test(entry.message),
+      (entry) => entry.code === 'patch-missing' && /cordis\.patch\.yml/.test(entry.message),
+    ),
+  )
+  // #276: a legacy ui-bundle/cordis.patch.yml restored on disk is an
+  // unclassified shipped patch and fails closed until removed.
+  assert.ok(
+    checkShippedPatchCoverage([...discovered, 'ui-bundle/cordis.patch.yml']).some(
+      (entry) => entry.code === 'patch-unclassified' && /ui-bundle/.test(entry.message),
     ),
   )
 })
@@ -520,7 +545,7 @@ const retiredToolNamesIn = (text) =>
 
 test('F59: no shipped cordis.patch.yml names a retired tool, not even in a comment', () => {
   const shipped = discoverShippedPatches(root)
-  assert.deepEqual(shipped, ['cordis.patch.yml', 'ui-bundle/cordis.patch.yml'])
+  assert.deepEqual(shipped, ['cordis.patch.yml'])
   for (const file of shipped) {
     const names = retiredToolNamesIn(read(file))
     assert.deepEqual(
@@ -851,7 +876,7 @@ test('integration: a shipped patch outside the policy or a listed patch that is 
 
   const missing = gateRoot()
   try {
-    fs.rmSync(path.join(missing, 'ui-bundle', 'cordis.patch.yml'))
+    fs.rmSync(path.join(missing, 'cordis.patch.yml'))
     const report = await checkComponents(missing)
     assert.equal(report.ok, false)
     assert.ok(report.findings.some((entry) => entry.code === 'patch-missing'))
@@ -944,18 +969,12 @@ test('the root language meta states the tower group off consequence (#132)', () 
   assert.ok(checkGroupLabelCoverage(surface, stripped).some((entry) => entry.code === 'group-locale'))
 })
 
-test('a row that ships in its own package needs its own meta label (#134)', () => {
-  const ids = ['tower-ui']
-  const meta = realMetaLocales()
-  assert.deepEqual(checkMetaLabelCoverage(ids, meta, OFF_EFFECT_LABEL), [])
-  const stripped = {
-    ...meta,
-    'ui-bundle/locale/zh.json': { meta: { title: 'Tower 界面', description: '显示界面。' } },
+test('a retired separate-package row needs no meta label and every remaining visible row has a source (#134/#276)', () => {
+  const surface = realSurface()
+  assert.equal(surface.components.some((component) => component.id === 'tower-ui'), false)
+  for (const file of ['ui-bundle/package.json', 'ui-bundle/cordis.patch.yml', 'ui-bundle/locale/en.json', 'ui-bundle/locale/zh.json']) {
+    assert.equal(fs.existsSync(path.join(root, file)), false, `${file} is retired`)
   }
-  assert.ok(checkMetaLabelCoverage(ids, stripped, OFF_EFFECT_LABEL).some((entry) => entry.code === 'meta-locale'))
-})
-
-test('every visible row has a label source (#134)', () => {
   assert.deepEqual(checkRowLabelSources(realMergedPatch(), ROW_LOCALES), [])
   const withoutBoard = ROW_LOCALES.filter((row) => row.component !== 'tower-board')
   assert.ok(
@@ -965,18 +984,18 @@ test('every visible row has a label source (#134)', () => {
   )
 })
 
-test('integration: a row added to ui-bundle/cordis.patch.yml without a classification fails the gate (#134)', async () => {
-  const dir = gateRoot({
-    'ui-bundle/cordis.patch.yml': (text) =>
-      `${text}    - id: tower-spectrum\n      name: 'dsh-tower-spectrum'\n`,
-  })
+test('integration: a restored legacy ui-bundle/cordis.patch.yml is unclassified and fails the gate (#276)', async () => {
+  const dir = gateRoot()
   try {
+    fs.mkdirSync(path.join(dir, 'ui-bundle'), { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'ui-bundle', 'cordis.patch.yml'),
+      '- insert:\n    - id: tower-ui\n      name: \'dsh-tower-ui\'\n',
+    )
     const report = await checkComponents(dir)
     assert.equal(report.ok, false)
     assert.ok(
-      report.findings.some(
-        (entry) => entry.code === 'component-unclassified' && /tower-spectrum/.test(entry.message),
-      ),
+      report.findings.some((entry) => entry.code === 'patch-unclassified' && /ui-bundle\/cordis\.patch\.yml/.test(entry.message)),
       JSON.stringify(report.findings, null, 2),
     )
   } finally {
@@ -1092,18 +1111,18 @@ test('integration: a glossary term mismatch between zh and en fails the copy gat
   }
 })
 
-test('integration: a hand-written ui-bundle meta label that drifts from the root source fails (#137)', async () => {
+test('integration: a hand-written root component label that drifts from the copy gate fails (#137/#276)', async () => {
   const dir = gateRoot({
-    'ui-bundle/locale/en.json': (text) =>
+    'locale/en.json': (text) =>
       tamperLocale(text, (data) => {
-        data.meta.description += ' Extra copy.'
+        data.components['tower-board'].summary += ' With gates.requireTests:true the board is required.'
       }),
   })
   try {
     const report = await checkComponents(dir)
     assert.equal(report.ok, false)
     assert.ok(
-      report.findings.some((entry) => entry.code === 'meta-row-copy'),
+      report.findings.some((entry) => entry.code === 'locale-copy-config-key'),
       JSON.stringify(report.findings, null, 2),
     )
   } finally {
@@ -1145,7 +1164,7 @@ test('integration: a config key or tool id in the client catalogue fails the gat
     ["'tool.batch': ['Batch', '批次']", "'tool.batch': ['Batch', 'tower_batch 批次']", 'client-copy-tool-id'],
   ]) {
     const dir = gateRoot({
-      'ui-bundle/client.locales.js': (text) => {
+      'client.locales.js': (text) => {
         assert.ok(text.includes(from), from)
         return text.replace(from, to)
       },
@@ -1165,7 +1184,7 @@ test('integration: a config key or tool id in the client catalogue fails the gat
 
 test('integration: glossary drift in the client catalogue fails the gate (#F22)', async () => {
   const dir = gateRoot({
-    'ui-bundle/client.locales.js': (text) => {
+    'client.locales.js': (text) => {
       const from = "'tool.review': ['Review', '审查']"
       assert.ok(text.includes(from), from)
       return text.replace(from, "'tool.review': ['Review', '复核']")
@@ -1210,7 +1229,7 @@ test('integration: a tool id or config key in a preset failure message fails the
 
 test('integration: a missing client catalogue or preset module fails the copy gate (#F22)', async () => {
   for (const [relative, code] of [
-    ['ui-bundle/client.locales.js', 'client-catalog-unreadable'],
+    ['client.locales.js', 'client-catalog-unreadable'],
     ['host/presets.js', 'preset-copy-unreadable'],
   ]) {
     const dir = gateRoot()

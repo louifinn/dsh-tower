@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #58: in-repo Tower artifacts are excluded through .git/info/exclude, never .gitignore.
 import test from 'node:test'
 import assert from 'node:assert/strict'

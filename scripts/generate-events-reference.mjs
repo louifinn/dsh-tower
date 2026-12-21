@@ -8,7 +8,17 @@ import {
   EVENT_COUNT,
   LEGACY_TOOL_EVENT_TABLE,
   MISSION_EVENT_TABLE,
+  PLAN_EVENT_TABLE,
 } from '../domain/events.js'
+import {
+  AUTOMATIC_EVENT_CATALOG,
+  AUTOMATIC_EVENT_SOURCES,
+  AUTOMATIC_EVENT_TYPES,
+  AUTOMATIC_MISSION_STATUSES,
+  AUTO_EVENT_FROM,
+  EVENT_HISTORY_LIMIT,
+  EVENT_TEXT_MAX,
+} from '../domain/automatic-events.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const target = path.join(root, 'docs', 'reference', 'events.md')
@@ -17,7 +27,17 @@ const payloadCell = (entry) => `\`{ ${entry.payload.join(', ')} }\``
 const missionRows = MISSION_EVENT_TABLE.map(
   (entry) => `| \`${entry.name}\` | ${payloadCell(entry)} | ${entry.description} |`,
 ).join('\n')
+const planRows = PLAN_EVENT_TABLE.map(
+  (entry) => `| \`${entry.name}\` | ${payloadCell(entry)} | ${entry.description} |`,
+).join('\n')
 const legacyRows = LEGACY_TOOL_EVENT_TABLE.map((entry) => `| \`${entry.name}\` | ${entry.description} |`).join('\n')
+const automaticRows = AUTOMATIC_EVENT_TYPES.map((type) => {
+  const entry = AUTOMATIC_EVENT_CATALOG[type]
+  return `| \`${type}\` | ${entry.source} | ${entry.relationship} | \`${entry.sender}\` |`
+}).join('\n')
+const automaticSourceRows = Object.entries(AUTOMATIC_EVENT_SOURCES)
+  .map(([source, types]) => `| ${source} | ${types.map((type) => `\`${type}\``).join(', ')} |`)
+  .join('\n')
 
 const expected = `# Tower events
 
@@ -25,7 +45,7 @@ const expected = `# Tower events
 
 Tower emits process-local Cordis events after successful tool calls (mutations and read-only tools), so
 other plugins can observe a repository without polling. This release defines ${EVENT_COUNT} process-local events:
-${MISSION_EVENT_TABLE.length} stable domain events and ${LEGACY_TOOL_EVENT_TABLE.length} deprecated tool-shaped
+${MISSION_EVENT_TABLE.length} stable mission domain events, ${PLAN_EVENT_TABLE.length} stable plan domain events and ${LEGACY_TOOL_EVENT_TABLE.length} deprecated tool-shaped
 aliases. Events are **not** sent over the network and carry no telemetry.
 
 ## Domain events (stable)
@@ -39,10 +59,14 @@ replayed.
 | Event | Payload | Emitted after |
 |---|---|---|
 ${missionRows}
+${planRows}
 
 \`\`\`js
 ctx.on('tower.mission.merged', ({ missionId, revision, at, commit }) => {
   // the merge is already durable; commit is the merge commit that landed
+})
+ctx.on('tower.plan.revised', ({ planRevision, revision, source, operations, at }) => {
+  // the plan revision is persisted in state.plan; schedule.next ticks wake on the state write
 })
 \`\`\`
 
@@ -50,8 +74,9 @@ ctx.on('tower.mission.merged', ({ missionId, revision, at, commit }) => {
 
 The older \`tower/<tool>\` events are kept for one minor release as a **deprecated** alias for the
 tool-shaped observation channel; prefer the domain events above and expect the alias to be removed in
-the next minor. They carry \`{ tool, repoRoot, value }\`, fire after a successful tool call, and never
-fail a tool when a listener throws. For \`tower_merge\` the alias also fires for a gate failure whose
+the next minor. They carry \`{ tool, repoRoot, value }\` (\`repoRoot\` is the repository resolved from
+the session cwd, never a tool input argument since 3.0.0, #277), fire after a successful tool call, and never
+fail a tool when a listener throws. For the tower.mission.merge facade call the bridged tool-shaped alias also fires for a gate failure whose
 \`value.ok\` is false.
 
 | Event | Emitted after |
@@ -61,12 +86,65 @@ ${legacyRows}
 \`\`\`js
 ctx.on('tower/merge', (payload) => {
   // deprecated: prefer tower.mission.merged
-  // payload.tool, payload.repoRoot, payload.value (the tool's JSON result)
+  // payload.tool, payload.repoRoot (resolved from the session cwd), payload.value (the tool's JSON result)
 })
 \`\`\`
 
 For a durable audit trail use \`<git-common-dir>/dsh-tower/activity.jsonl\` and \`MISSIONS.md\` instead;
 events are process-local and are not replayed.
+
+## Automatic events (ADR 0025, #357)
+
+Automatic events are **durable** and different from the process-local Cordis
+events above. The catalog is finite and system-owned: exactly ${AUTOMATIC_EVENT_TYPES.length}
+typed names from ${Object.keys(AUTOMATIC_EVENT_SOURCES).length} sources. There is no generic any-change stream, no watch
+registry and no \`watches\`/\`watchSeq\` state. Ordinary edits, notes, task and
+scope changes, pause and planned→active transitions emit nothing; mission
+transitions emit only for ${AUTOMATIC_MISSION_STATUSES.map((status) => `\`${status}\``).join(', ')}.
+
+Each event is one row in the optional additive root ledger \`state.events\`
+(\`evt-<n>\`, monotonic \`eventSeq\`, newest ${EVENT_HISTORY_LIMIT} retained) paired with exactly one
+durable inbox message in \`state.messages\` (its \`noticeId\`). The event row also records the typed
+\`type\`, source-identity dedupe \`key\`, \`at\`, derived \`recipient\`/\`recipientAgentId\`, a bounded
+factual \`summary\` (at most ${EVENT_TEXT_MAX} characters) and \`wake\` (\`null\` until an actual live
+handoff is attempted). The notice carries \`eventId\` and \`eventType\`; both sides must agree or the
+state is \`state-corrupt\`. Emission happens in the same state write as the business transition it
+describes (job settlement/reconciliation, attempt ending, review verdict, mission key transition,
+roster inactive/died transition, or an explicit human answer).
+
+Recipients are derived from persisted relationships, never supplied by a caller:
+
+| Automatic event | Source | Recipient relationship | Notice sender |
+|---|---|---|---|
+${automaticRows}
+
+| Source | Allowed event types |
+|---|---|
+${automaticSourceRows}
+
+After the state write commits and the lock is released, Tower makes **one best-effort wake attempt**
+per event through the optional live \`ctx.get('agents')?.get(ownerId)\` seam:
+an idle owner receives \`followup\` (a next turn); any other live owner receives \`steer\` (no second
+concurrent turn); an absent or cold session, unknown owner or missing service is notice-only and is
+never resumed automatically. There are no timers, retries or wake loops. The attempt outcome is
+recorded truthfully on \`event.wake\` (\`{ attempted, delivery: 'followup'|'steer'|'skipped', at, reason? }\`)
+in a short best-effort transaction; a failed wake never rolls back the committed event or notice.
+Job settlement notices keep the \`tower-jobs\` sender; other automatic notices use \`${AUTO_EVENT_FROM}\`.
+Job settlements in every terminal state (\`completed\`, \`failed\`, \`cancelled\`, \`unknown\`) each emit one
+\`job.settled\` event with one notice and at most one best-effort wake attempt: idle live owners get
+\`followup\`, busy live owners get \`steer\`, and absent or cold owners are notice-only.
+
+The automatic-event layer also provides an internal bounded cursor read service
+\`event.list({ after?, limit?, type?, missionId? })\` (default 20, maximum 100 rows; tower sees all
+retained rows, other roles only rows addressed to them), with service-layer descriptors in
+\`domain/facade-contract.js\`. It is **not** one of the
+64 model-facing \`tower_script\` methods in 3.0.0-rc.1 (the facade ACL in \`domain/facade/acl.js\` is
+authoritative): automatic events reach the model as durable inbox notices carrying \`eventId\` and
+\`eventType\`, read with \`inbox.list({ ... })\` (pure read) and acknowledged with \`inbox.ack({ ... })\`.
+Job reads are \`job.list({ status?, kind?, missionId?, limit?, offset? })\` (default 20, maximum 100;
+returns summaries plus \`total\` and \`nextOffset\`) and \`job.get({ jobId })\` (the complete bounded record
+including \`result\`, \`error\` and \`attempts\`), restricted to the tower or the job owner. All four
+\`tower_script\` methods are exposed for every role subject to those ownership rules.
 `
 
 if (process.argv.includes('--check')) {

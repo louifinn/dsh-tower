@@ -47,6 +47,17 @@ Only these system events are emitted automatically:
 5. agent inactive/died;
 6. human answers.
 
+M327 (#266, ADR 0020) amends this finite catalog with one explicit source,
+`forge`, and four typed PR lifecycle facts: `tower.mission.pr-opened`,
+`tower.mission.pr-merged`, `tower.mission.pr-stale` and
+`tower.mission.pr-closed`. They are addressed to the tower by relationship, use
+PR identity (or the accepted/landed SHA pair for stale) as their dedupe key,
+commit one durable notice in the same state write and use the same single
+best-effort wake path. Reads, refreshes that change nothing, provider failures
+and ordinary landing-mode edits emit none; there is no general PR/any-change
+stream. Scheduler/plan-review sources (`plan.review.verdict`,
+`scheduler.attention`) were added by M326 under ADR 0018/0021.
+
 Recipients are derived from relationships rather than subscriptions:
 
 - a job settles for its submitting owner;

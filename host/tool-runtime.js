@@ -18,17 +18,17 @@ import {
   resolveActor,
 } from './authorization.js'
 import { isTowerRole } from '../domain/vocabulary.js'
-import { resolveToolRepoRoot } from './tool-repo.js'
-import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint } from './tool-profiles.js'
+import { RESOLVED_REPO_ROOT, resolveToolRepoRoot } from './tool-repo.js'
+import { isRepositoryOptionalTool, roleAllowsTool, roleDenialHint, roleForAgent } from './tool-profiles.js'
 import { timedTool } from './tool-timing.js'
 import { inboxNoteTool, readInboxState, recordInboxCall } from './tool-inbox.js'
+import { flushPendingAutomaticWakes } from './auto-event-wake.js'
 import { cancelledError, declareToolDeadline, isCancelled, isListenable } from './tool-deadline.js'
 import { classifyAndRecordCancellation, guardEntryCancellation } from './tool-cancel-record.js'
-import { git, resolveRepo, hasAnyCommit } from '../adapters/git.js'
 import { createCallFrame, openTowerInCall, withHandlerFrame, withToolFrame } from './tool-observers.js'
 import { createDefaultDeps } from '../adapters/default.js'
-import path from 'node:path'
-import { fs, fsp } from '../adapters/store-fs.js'
+import { fs } from '../adapters/store-fs.js'
+export { ensureRepository } from './repo-init.js'
 import { attachDshGoCard } from '../domain/dsh-go-cards.js'
 // Mutable composition state is grouped in one const object: the registration
 // aggregator is the composition root, not an ambient module-level binding.
@@ -42,7 +42,7 @@ import { attachDshGoCard } from '../domain/dsh-go-cards.js'
  * @property {(exec: any) => Record<string, any> | null} [modeInfo]
  * @property {(entry: any, key: string) => Promise<Record<string, any>>} [status]
  */
-/** @type {{ workspaceHook: WorkspaceHook | null, hmrBridge: ReturnType<typeof import('./hmr.js').createHmrBridge> | null, deps: Record<string, any> | null, definedTools: Set<string> }} */
+/** @type {{ workspaceHook: WorkspaceHook | null, hmrBridge: ReturnType<typeof import('./hmr.js').createHmrBridge> | null, deps: Record<string, any> | null, definedTools: Set<string>, collectOnly: boolean, facadeHandlers: Map<string, any>, schedulerRuntime?: any, jobsRuntime?: any }} */
 export const runtimeState = {
   workspaceHook: null,
   hmrBridge: null,
@@ -59,9 +59,8 @@ export const runtimeState = {
   // records the declared capability tools (COMPONENT_TOOLS) because those entry
   // points only run when their row is on. The number is reported by
   // tower_doctor and compared with the committed scripts/surface-baseline.json.
-  definedTools: new Set(),
+  definedTools: new Set(), collectOnly: false, facadeHandlers: new Map(), schedulerRuntime: null, jobsRuntime: null,
 }
-
 /**
  * Record one tool name in the concept-budget surface (#84, #118, #121).
  *
@@ -79,7 +78,6 @@ export function recordToolRegistration(name) {
   }
   runtimeState.definedTools.add(name.trim())
 }
-
 /**
  * The full shipped tool surface (names, sorted). It covers every tool this build
  * can register, including capabilities whose component row is currently off.
@@ -87,7 +85,6 @@ export function recordToolRegistration(name) {
 export function definedToolNames() {
   return [...runtimeState.definedTools].sort()
 }
-
 /** The number of tools this build ships, used by the concept budget (#84). */
 export function definedToolCount() {
   return runtimeState.definedTools.size
@@ -105,7 +102,11 @@ export function towerDeps() {
 }
 /** Compose the app Tower with the injected ports; #240 shares one Tower and parsed state per tool call. Pure: no reconciliation hook. */
 export function openTower(repoRoot) {
-  return openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot)
+  // M326 (#263/#267): attach the Host-owned scheduler runtime (detached ticks + internal services).
+  return openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot).then((tower) => {
+    runtimeState.schedulerRuntime?.attach?.(tower)
+    return tower
+  })
 }
 /** Build a Tower with an explicit config for the read-only doctor path. */
 export function createTower(repo, config) {
@@ -136,24 +137,24 @@ export function normalizeToolArgs(args, aliases = {}) {
 // contract, and declared values are not re-validated here (refusing an
 // undeclared key must not change any declared-key call).
 //
-// A key is legitimate in exactly three cases:
+// A key is legitimate in exactly two cases:
 // - the schema declares it (`parameters.properties`);
 // - it is an alias name from the definition's `aliases` map, which
-//   normalizeToolArgs has already mirrored onto the canonical key;
-// - it is `repoRoot`, which host/tool-repo.js keeps accepting from headless
-//   callers on purpose (#163 Phase 1).
-const RESOLVED_REPO_ROOT = 'repoRoot'
-
+//   normalizeToolArgs has already mirrored onto the canonical key.
+//
+// #277: `repoRoot` is no longer a third case. 3.0.0 removed the explicit
+// parameter from every tool; a call carrying it is refused here with a
+// migration message naming the removal and the cwd-only replacement.
 /**
- * The top-level argument names one tool accepts: its declared properties, its
- * alias names (canonical and legacy), and `repoRoot`.
+ * The top-level argument names one tool accepts: its declared properties and
+ * its alias names (canonical and legacy). No server-side-only key is added.
  *
  * @param {any} parameters the tool's own JSON-Schema input contract
  * @param {Record<string, readonly string[]>} [aliases]
  * @returns {Set<string>}
  */
 export function declaredToolArgKeys(parameters, aliases = {}) {
-  const keys = new Set([RESOLVED_REPO_ROOT])
+  const keys = new Set()
   const properties = parameters && typeof parameters === 'object' ? parameters.properties : null
   if (properties && typeof properties === 'object' && !Array.isArray(properties)) {
     for (const key of Object.keys(properties)) keys.add(key)
@@ -197,8 +198,14 @@ function shippedPluginVersion() {
   return cachedPluginVersion
 }
 
+/** The 3.0.0 migration sentence appended when a refused key is `repoRoot`. */
+const REPO_ROOT_MIGRATION =
+  ' dsh-tower 3.0.0 removed the explicit repoRoot parameter (#277): the session cwd is the only repository identity, so start the session at the repository root (headless and embedded callers included) and omit repoRoot.'
+
 /** Refuse one call whose top-level arguments name keys the tool does not
- * declare, so it can never reach the handler and return `ok: true` (#230). */
+ * declare, so it can never reach the handler and return `ok: true` (#230).
+ * A `repoRoot` key is refused here like any other undeclared key and carries
+ * the 3.0.0 migration message naming its removal (#277). */
 function refuseUndeclaredToolArgs(name, parameters, args, aliases) {
   const undeclared = undeclaredToolArgKeys(parameters, args, aliases)
   if (undeclared.length === 0) return
@@ -208,10 +215,16 @@ function refuseUndeclaredToolArgs(name, parameters, args, aliases) {
   const pronoun = undeclared.length === 1 ? 'it' : 'them'
   const declared = Object.keys(parameters?.properties ?? {}).sort().join(', ') || '(none)'
   const aliasNames = [...new Set(Object.values(aliases ?? {}).flatMap((names) => (Array.isArray(names) ? names : [])))].sort().join(', ') || '(none)'
+  const repoRootRefused = undeclared.includes('repoRoot')
+  const migration = repoRootRefused ? REPO_ROOT_MIGRATION : ''
   throw new TowerToolError(
     'invalid-argument',
-    `${name} does not declare the top-level input ${noun} ${keys} (dsh-tower ${version}); the call is refused instead of dropping ${pronoun}. Declared keys: ${declared}. Alias keys: ${aliasNames}. repoRoot is also accepted.`,
-    { nextAction: `pass only the keys ${name} declares in dsh-tower ${version}; a key a newer build declares needs that build` },
+    `${name} does not declare the top-level input ${noun} ${keys} (dsh-tower ${version}); the call is refused instead of dropping ${pronoun}.${migration} Declared keys: ${declared}. Alias keys: ${aliasNames}.`,
+    {
+      nextAction: repoRootRefused
+        ? `omit repoRoot and run ${name} from a session whose cwd is the Tower repository root; declared keys: ${declared}`
+        : `pass only the keys ${name} declares in dsh-tower ${version}; a key a newer build declares needs that build`,
+    },
   )
 }
 
@@ -224,20 +237,23 @@ export const actorFor = resolveActor
  * a repository takes the absent path (the tool identity, not whether the caller
  * happened to pass one, is the contract); public rows continue anonymously; the
  * config-diagnostic doctor row degrades an unresolvable config instead of
- * failing, and `degraded` says so. */
-export async function authorizeCall(name, args, exec) {
+ * failing, and `degraded` says so.
+ *
+ * `repoRoot` is the root already resolved from the session cwd by
+ * `resolveToolRepoRoot`; it is never read from the caller's arguments (#277). */
+export async function authorizeCall(name, args, exec, repoRoot) {
   if (name === 'tower_init') {
-    const tower = await openTower(args.repoRoot).catch(() => null)
+    const tower = await openTower(repoRoot).catch(() => null)
     const actor = tower ? await resolveActor(tower, exec) : anonymousActor(exec)
     await authorize(name, actor, { args, tower })
     return { actor, degraded: false, tower }
   }
-  if (isRepositoryOptionalTool(name) && typeof args.repoRoot !== 'string') {
+  if (isRepositoryOptionalTool(name) && typeof repoRoot !== 'string') {
     const actor = anonymousActor(exec)
     await authorize(name, actor, { args, tower: null, repositoryAbsent: true })
     return { actor, degraded: false, tower: null }
   }
-  const tower = await openForAuthorization(name, args.repoRoot, openTower)
+  const tower = await openForAuthorization(name, repoRoot, openTower)
   let actor
   try {
     actor = tower ? await resolveActor(tower, exec) : anonymousActor(exec)
@@ -278,6 +294,15 @@ function sessionToolParameters(name) {
   })
 }
 
+function runtimeIdentityPorts() {
+  return typeof runtimeState.deps?.vcs?.resolveRepo === 'function' ? { resolveRepo: runtimeState.deps.vcs.resolveRepo } : undefined
+}
+
+/** Entry-cancellation target resolution shares the runtime's cwd-only gate. */
+function resolveEntryRepoRoot(tool, args, exec) {
+  return resolveToolRepoRoot(tool, args, exec, runtimeIdentityPorts())
+}
+
 /**
  * Authorize a directly registered session tool through the matrix. Repository
  * resolution is best-effort (a broken repo falls back to the anonymous actor and
@@ -301,7 +326,7 @@ export async function authorizeSessionCall(name, exec, repoRoot) {
     tower = null; actor = anonymousActor(exec)
   }
   await authorize(name, actor, { args: {}, tower })
-  if (isCancelled(exec?.signal)) await guardEntryCancellation({ tool: name, args: {}, exec, repoRoot, open: openTower })
+  if (isCancelled(exec?.signal)) await guardEntryCancellation({ tool: name, args: {}, exec, resolveRoot: resolveEntryRepoRoot, open: openTower })
   return actor
 }
 
@@ -572,7 +597,7 @@ export function plainSchema(value) {
  */
 function roleToolRegistration(name, roles) {
   if (!Array.isArray(roles) || roles.length === 0) return undefined
-  return { when: (context) => roleAllowsTool(context?.agent, name) }
+  return { when: (context) => roles.includes(roleForAgent(context?.agent) ?? '') }
 }
 
 /**
@@ -602,9 +627,10 @@ function admissionFor(name, roles) {
 }
 /**
  * Register one tool. The TypeBox schema is the single source of truth for the
- * runtime JSON Schema and the handler's argument type. The runtime injects the
- * resolved `repoRoot` after normalization (#163), so the handler type carries it
- * even though no schema advertises it.
+ * runtime JSON Schema and the handler's argument type. The runtime hands the
+ * resolved repository root to the handler under a private Symbol key
+ * (`RESOLVED_REPO_ROOT`), never as a caller-supplied `repoRoot` argument: since
+ * 3.0.0 that field is not part of any tool input (#277).
  *
  * @template {import('@sinclair/typebox').TSchema} S
  * @param {any} ctx
@@ -612,7 +638,7 @@ function admissionFor(name, roles) {
  *   name: string,
  *   description: string,
  *   parameters: S,
- *   execute: (args: import('@sinclair/typebox').Static<S> & { repoRoot?: string }, exec: any, actor?: any) => Promise<unknown>,
+ *   execute: (args: import('@sinclair/typebox').Static<S>, exec: any, actor?: any) => Promise<unknown>,
  *   aliases?: any,
  *   requiresMissionId?: any,
  *   validateArgs?: (args: any) => void,
@@ -625,7 +651,7 @@ function admissionFor(name, roles) {
  */
 export function define(ctx, definition) {
   const { aliases, requiresMissionId, validateArgs, board, readOnly, roles, allowTowerExecution, execute, ...rest } = definition
-  const skipReconcile = /** @type {any} */ (definition).skipReconcile
+  const skipReconcile = /** @type {any} */ (definition).skipReconcile; if (runtimeState.collectOnly === true) { runtimeState.facadeHandlers.set(definition.name, definition); return undefined } // M323 facade: internal command definition, never registered.
   // Record the definition for the concept budget. The capability that owns the
   // tool decides whether it is registered at all (#121): the component row is
   // the switch, so `define()` no longer consults a `tools.expose*` boolean.
@@ -645,9 +671,15 @@ export function define(ctx, definition) {
       ...declared,
       parameters: plainSchema(rest.parameters),
       async execute(args, exec) {
+        // #277: the removed repoRoot key is refused before the entry-phase
+        // cancellation recorder, so even an already-aborted call carrying it
+        // gets the migration refusal and writes no cancelled row.
+        if (args && typeof args === 'object' && !Array.isArray(args) && Object.keys(args).includes('repoRoot')) {
+          refuseUndeclaredToolArgs(rest.name, rest.parameters, args, aliases)
+        }
         // #245 R234 P2-3: a call that begins after its turn was aborted must
         // not do work; the cleanup paths inside a live call are not affected.
-        await guardEntryCancellation({ tool: rest.name, args, exec, open: openTower })
+        await guardEntryCancellation({ tool: rest.name, args, exec, resolveRoot: resolveEntryRepoRoot, open: openTower })
         const normalized = normalizeToolArgs(args, aliases)
         if (requiresMissionId) {
           const id = normalized.missionId
@@ -671,27 +703,30 @@ export function define(ctx, definition) {
         // one repository resolution instead of resolving the same facts twice.
         const callFrame = createCallFrame(rest.name)
         const readsOnly = typeof readOnly === 'function' ? readOnly(normalized) === true : readOnly === true
+        let validatedRepoRoot = null
         try {
           let value
           try {
             value = await withToolFrame(callFrame, async () => {
-              // #163: resolve the repository here, once, before authorization, so the
-              // kernel, the workspace lock, the handler and the board all share one
-              // value and no tool schema has to advertise `repoRoot` again.
-              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec)
-              if (typeof repoRoot === 'string') normalized.repoRoot = repoRoot
-              else delete normalized.repoRoot
+              // #274/#277: resolve the repository here, once, from the session cwd only,
+              // before authorization, so the kernel, the workspace lock, the handler and
+              // the board all share one value. The resolved root is handed to the handler
+              // under a private Symbol key; no tool input advertises or accepts `repoRoot`.
+              const repoRoot = await resolveToolRepoRoot(rest.name, normalized, exec, runtimeIdentityPorts())
+              validatedRepoRoot = typeof repoRoot === 'string' ? repoRoot : null
+              if (typeof repoRoot === 'string') normalized[RESOLVED_REPO_ROOT] = repoRoot
+              else delete normalized[RESOLVED_REPO_ROOT]
               // Default-deny authorization runs before any side effect: a denied
               // call must not take the workspace lock, write state, or spawn.
-              const { actor, degraded, tower } = await authorizeCall(rest.name, normalized, exec)
+              const { actor, degraded, tower } = await authorizeCall(rest.name, normalized, exec, repoRoot)
               // #163 Phase 5: a role-owned tool reached from the wrong profile gets
               // the replacement path, not a bare unknown-tool or access denial.
               if (Array.isArray(roles) && !roles.includes(actor?.role) && !(allowTowerExecution === true && isTowerRole(actor?.role))) {
                 throw new TowerToolError('not-authorized', roleDenialHint(rest.name, actor?.role))
               }
               recordInboxCall(exec, { actor, tower }) // #280: the wrapper outside this frame reads it
-              if (!degraded && runtimeState.workspaceHook && typeof normalized.repoRoot === 'string' && rest.name !== 'tower_init') { // F48: only a degraded config-diagnostic open skips the lock
-                await runtimeState.workspaceHook.ensure(normalized.repoRoot, exec, rest.name)
+              if (!degraded && runtimeState.workspaceHook && typeof repoRoot === 'string' && rest.name !== 'tower_init') { // F48: only a degraded config-diagnostic open skips the lock
+                await runtimeState.workspaceHook.ensure(repoRoot, exec, rest.name)
               }
               // #245 R234 P2-3: one choke point for the whole call. Every lock the
               // handler waits on (the state lock, the git mutex) reads this ambient
@@ -704,17 +739,24 @@ export function define(ctx, definition) {
                 if (!readsOnly && skipReconcile !== true && !degraded && tower && !isCancelled(exec?.signal) && typeof jobs?.reconcileAuthorizedMutation === 'function') {
                   await jobs.reconcileAuthorizedMutation(tower, { tool: rest.name })
                 }
-                return execute(normalized, exec, actor)
+                let handlerValue
+                try {
+                  handlerValue = await execute(normalized, exec, actor)
+                } finally {
+                  // ADR 0025: one best-effort wake per committed event, after the handler's commit and lock release; failures never alter the result.
+                  try { await flushPendingAutomaticWakes(ctx, tower, { disposed: /** @type {any} */ (runtimeState).jobsRuntime?.disposed === true }) } catch { /* best effort */ }
+                }
+                return handlerValue
               })
             })
-          } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: normalized.repoRoot, open: openTower }) }
-          if (typeof normalized.repoRoot === 'string') watchRepo(normalized.repoRoot)
+          } catch (error) { throw await classifyAndRecordCancellation(error, { tool: rest.name, args: normalized, exec, repoRoot: validatedRepoRoot, open: openTower }) }
+          if (typeof validatedRepoRoot === 'string') watchRepo(validatedRepoRoot)
           const event = rest.name.startsWith('tower_') ? rest.name.slice('tower_'.length) : null
           if (event) {
             try {
               ctx.emit?.(`tower/${event}`, {
                 tool: rest.name,
-                repoRoot: typeof normalized.repoRoot === 'string' ? normalized.repoRoot : null,
+                repoRoot: validatedRepoRoot,
                 value: value ?? null,
               })
             } catch {
@@ -723,9 +765,9 @@ export function define(ctx, definition) {
           }
           // #349: mixed tools (finding list, batch status) pass a board predicate; reads never rewrite it.
           const refreshBoard = typeof board === 'function' ? board(normalized, value) === true : board === true
-          if (refreshBoard && typeof normalized.repoRoot === 'string') {
+          if (refreshBoard && typeof validatedRepoRoot === 'string') {
             try {
-              const opened = await withToolFrame(callFrame, () => openTower(normalized.repoRoot))
+              const opened = await withToolFrame(callFrame, () => openTower(validatedRepoRoot))
               await opened.writeBoard()
             } catch {
               // board output is best effort
@@ -746,48 +788,6 @@ export function textOf(blocks) {
   return blocks
     .map((block) => (block && block.type === 'text' ? block.text : `[${block && block.type}]`))
     .join('\n')
-}
-
-/** autoGitInit support: Tower.open needs a repository, so prepare it first.
- * Only absolute, existing directories are eligible; a typo must not git-init the
- * DSH process cwd or create a repository at an unintended path. */
-export async function ensureRepository(repoRootInput, autoGitInit) {
-  try {
-    return await resolveRepo(repoRootInput)
-  } catch (error) {
-    if (autoGitInit !== true) throw error
-    if (typeof repoRootInput !== 'string' || !path.isAbsolute(repoRootInput)) {
-      throw new TowerToolError('repo-invalid', `autoGitInit requires an absolute directory path: ${repoRootInput}`)
-    }
-    const resolved = path.resolve(repoRootInput)
-    let stat = null
-    try {
-      stat = await fsp.stat(resolved)
-    } catch {
-      stat = null
-    }
-    if (!stat || !stat.isDirectory()) {
-      throw new TowerToolError('repo-invalid', `autoGitInit requires an existing directory: ${resolved}`)
-    }
-    if (resolved === path.parse(resolved).root) {
-      throw new TowerToolError('repo-invalid', 'autoGitInit refuses to initialize a filesystem root')
-    }
-    await git(resolved, ['init'])
-    const repo = await resolveRepo(resolved)
-    if (!(await hasAnyCommit(repo.root))) {
-      await git(repo.root, [
-        '-c',
-        'user.name=dsh-tower',
-        '-c',
-        'user.email=dsh-tower@localhost',
-        'commit',
-        '--allow-empty',
-        '-m',
-        'tower: initial empty commit',
-      ])
-    }
-    return repo
-  }
 }
 
 export const __testSpawnBackoff = {

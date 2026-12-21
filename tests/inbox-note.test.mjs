@@ -1,9 +1,11 @@
+import './helpers/ptc-stub.mjs'
 // #280: the child inbox note (docs/adr/0015-child-inbox-note.md).
 //
 // Proves the note appears on a child's next successful result, disappears after
 // a real `tower_inbox` read, never reaches a tower caller, never rides on a
 // refusal or a non-object result, stays inside its byte budget with three unread
 // messages, and marks a broadcast. Run with: node --test tests/inbox-note.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -17,7 +19,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-inbox-note-'))
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { registerTowerTools } = await import('../host/tool-registry.js')
+const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 const { openTower } = await import('../host/tool-runtime.js')
 const { inboxNoteFor, inboxNoteTool, recordInboxCall } = await import('../host/tool-inbox.js')
 const { SCHEMAS, inboxNoteSchema } = await import('../domain/contracts/outputs.js')
@@ -89,6 +91,7 @@ async function workspace() {
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeToolCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   await callTool(tools, 'tower_init', { repoRoot: repo }, towerExec)
   await callTool(
     tools,
@@ -144,17 +147,26 @@ test('a child result carries the note on its next call, not on the first', async
   }
 })
 
-test('a real read clears the note, and tower_inbox never carries it', async () => {
+test('ADR 0025: a pure tower_inbox read leaves the note unread; explicit ack:true clears it and tower_inbox never carries the note', async () => {
   const { root, repo, tools, queue } = await workspace()
   try {
     await queue()
 
-    const read = await callTool(tools, 'tower_inbox', { repoRoot: repo }, childExec)
-    assert.equal(Object.hasOwn(read, 'inbox'), false, 'tower_inbox is skipped')
-    assert.equal(read.messages.length, 1, 'the read returned the pending message')
+    const pure = await callTool(tools, 'tower_inbox', { repoRoot: repo }, childExec)
+    assert.equal(Object.hasOwn(pure, 'inbox'), false, 'tower_inbox is skipped')
+    assert.equal(pure.messages.length, 1, 'the pure read returned the pending message')
+    assert.equal(pure.messages[0].acknowledged, false, 'reading is pure: nothing was acknowledged')
+    assert.equal(pure.unreadRemaining, 1, 'the message is still unread after a pure read')
+    const stillUnread = await callTool(tools, 'tower_inspect', { repoRoot: repo, view: 'status' }, childExec)
+    assert.equal(stillUnread.inbox.unread, 1, 'a pure read did not consume the mail')
 
+    const acked = await callTool(tools, 'tower_inbox', { repoRoot: repo, ack: true }, childExec)
+    assert.equal(Object.hasOwn(acked, 'inbox'), false, 'tower_inbox ack never carries the note')
+    assert.equal(acked.messages.length, 1, 'the explicit acknowledgement returns the unread page')
+    assert.equal(acked.messages[0].acknowledged, true)
+    assert.equal(acked.unreadRemaining, 0)
     const after = await callTool(tools, 'tower_inspect', { repoRoot: repo, view: 'status' }, childExec)
-    assert.equal(Object.hasOwn(after, 'inbox'), false, 'a real read consumed the mail')
+    assert.equal(Object.hasOwn(after, 'inbox'), false, 'explicit ack:true consumed the mail')
   } finally {
     removeTemp(root)
   }

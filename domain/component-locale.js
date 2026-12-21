@@ -12,8 +12,7 @@ import { LOCALE_FIELDS, LOCALE_FILES } from './component-surface.js'
  * typo cannot pass as coverage.
  *
  * `options.ids` restricts the required set to the components whose labels live in
- * these locale files. #134: the `tower-ui` row ships in `ui-bundle/` and is
- * labelled by that package's own `meta` block, not by the root `components` block.
+ * these locale files. Since 3.0.0 every shipped visible row is root-labelled.
  *
  * @param {any} surface
  * @param {Record<string, any>} locales file path -> parsed locale JSON
@@ -78,38 +77,6 @@ export function checkGroupLabelCoverage(surface, locales) {
           'group-locale',
           `${file} meta.description does not state the off consequence of group component "${component.id}"`,
         )
-      }
-    }
-  }
-  return findings
-}
-
-/**
- * #134: a row that ships in its own package is labelled by that package's
- * `meta.title` / `meta.description`, and DSH shows the "when off" consequence in
- * the description. Require both meta strings and the off marker for every
- * visible row of a meta-labelled patch, in every language file it ships.
- *
- * @param {string[]} ids row ids whose labels live in `locales`
- * @param {Record<string, any>} locales file path -> parsed locale JSON
- * @param {Record<string, string>} markers language -> off-effect marker
- */
-export function checkMetaLabelCoverage(ids, locales, markers) {
-  const findings = []
-  const record = (code, message) => findings.push({ code, level: 'error', message })
-  for (const id of ids) {
-    for (const [file, payload] of Object.entries(locales ?? {})) {
-      const lang = /([a-z]{2})\.json$/.exec(file)?.[1] ?? ''
-      const marker = markers?.[lang] ?? ''
-      const title = typeof payload?.meta?.title === 'string' ? payload.meta.title.trim() : ''
-      const description = typeof payload?.meta?.description === 'string' ? payload.meta.description.trim() : ''
-      if (!title) record('meta-locale', `row "${id}" misses meta.title in ${file}`)
-      if (!description) {
-        record('meta-locale', `row "${id}" misses meta.description in ${file}`)
-        continue
-      }
-      if (marker && !description.includes(marker)) {
-        record('meta-locale', `row "${id}" meta.description does not state the off consequence in ${file}`)
       }
     }
   }

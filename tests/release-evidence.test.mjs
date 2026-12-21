@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #366: release-evidence and COMPATIBILITY-row gate.
 //
 // Two mechanisms are pinned here:
@@ -190,7 +191,8 @@ test('#366: the checkout itself has no provisional markers in live release conte
   assert.deepEqual(releasePlaceholderProblems(repoRoot), [])
   const rows = parseCompatibility(fs.readFileSync(path.join(repoRoot, 'COMPATIBILITY.md'), 'utf8'))
   assert.ok(rows.length > 0, 'historical COMPATIBILITY rows must keep parsing')
-  assert.match(rows[0].commit, /^v\d+\.\d+\.\d+$/)
+  // Release candidates name their annotated tag with a SemVer pre-release suffix (v3.0.0-rc.1).
+  assert.match(rows[0].commit, /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
 })
 
 test('#366: the shipped newest COMPATIBILITY row prose parses into consistent claims', () => {

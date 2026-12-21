@@ -1,4 +1,6 @@
+import './helpers/ptc-stub.mjs'
 // Security regression coverage for the 2026-10-21 audit and related issues.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -7,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import { testProcessEnv } from '../adapters/tests.js'
 import { gitEnv } from '../adapters/git.js'
@@ -97,6 +99,7 @@ function makeCtx(services = {}) {
     emit: () => {},
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools, services: resolved }
 }
 

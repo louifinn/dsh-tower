@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #167: the lease writer lock and the state lock are separate files that share
 // one kernel. Holding one must never block or free the other, and a dead lease
 // writer is reclaimed while a live one is reported.

@@ -134,6 +134,9 @@ export function reservedRosterEntry(input, now) {
     missionId: input.missionId,
     cwd: input.cwd ?? null,
     branch: input.branch ?? null,
+    ...(typeof input.expectedCommonDir === 'string' && input.expectedCommonDir.length > 0
+      ? { expectedCommonDir: input.expectedCommonDir }
+      : {}),
     ...(evidence.reviewCommit ? { reviewCommit: evidence.reviewCommit } : {}),
     ...(evidence.reviewCheckout ? { reviewCheckout: evidence.reviewCheckout } : {}),
     // Opaque per-dispatch identity: `recordSpawnOutcome` uses it to verify that
@@ -201,6 +204,9 @@ export function recordSpawnEntry({ roster, missions = [], mission, input, spawnT
     missionId: input.missionId,
     cwd: input.cwd ?? null,
     branch: input.branch ?? null,
+    ...(typeof input.expectedCommonDir === 'string' && input.expectedCommonDir.length > 0
+      ? { expectedCommonDir: input.expectedCommonDir }
+      : {}),
     ...(evidence.reviewCommit ? { reviewCommit: evidence.reviewCommit } : {}),
     ...(evidence.reviewCheckout ? { reviewCheckout: evidence.reviewCheckout } : {}),
     ...reservationToken(input),
@@ -215,6 +221,10 @@ export function recordSpawnEntry({ roster, missions = [], mission, input, spawnT
     ...(typeof input.checkpointId === 'string' && input.checkpointId.length > 0 ? { checkpointId: input.checkpointId } : {}),
     ...(typeof input.resumeOf === 'string' && input.resumeOf.length > 0 ? { resumeOf: input.resumeOf } : {}),
     ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { lastAttemptId: input.attemptId } : {}),
+    // ADR 0027 (#359): additive optional actual-model provenance; old rows
+    // without this field remain valid and read as unknown. Validated at the
+    // state boundary by domain/state/schema.js.
+    ...(input.modelAssignment && typeof input.modelAssignment === 'object' ? { modelAssignment: input.modelAssignment } : {}),
     spawnTip,
     state: ROSTER_STATE.active,
     spawnedAt: now,

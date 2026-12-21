@@ -5,6 +5,7 @@ import { TowerToolError } from '../domain/errors.js'
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { MissionInput } from '../domain/contracts/tool-inputs/index.js'
 import { changedTokens, fullMission, missionBatchSummary, missionUpdateSummary } from '../domain/summary.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * #268: `task_start`/`task_stop` touch the task list, but the shared change
@@ -13,7 +14,7 @@ import { changedTokens, fullMission, missionBatchSummary, missionUpdateSummary }
  * @param {any} args
  * @returns {string[]}
  */
-const MISSION_CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request', 'checkpoint']
+const MISSION_CHANGE_ORDER = ['status', 'landing', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request', 'checkpoint']
 function missionChanged(args) {
   const tokens = changedTokens(args)
   if (args.task_start === undefined && args.task_stop === undefined) return tokens
@@ -22,7 +23,6 @@ function missionChanged(args) {
   if (index === -1) return [...tokens, 'tasks']
   return [...tokens.slice(0, index), 'tasks', ...tokens.slice(index)]
 }
-
 /**
  * @param {any} ctx
  * @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, requireKnownActor: any, requestHumanAcceptance?: any }} deps
@@ -38,7 +38,7 @@ export function registerMissionTool(ctx, deps) {
     board: true,
     output: output(SCHEMAS.mission),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       requireKnownActor(actor, 'tower_mission')
       // #290: the default reply is the compact summary; `full:true` opts into
@@ -52,7 +52,7 @@ export function registerMissionTool(ctx, deps) {
         if (args.request !== undefined && args.resolveWiden !== undefined) {
           throw new TowerToolError('invalid-argument', 'tower_mission accepts request or resolveWiden, not both')
         }
-        const allowed = new Set(['repoRoot', 'id', 'missionId', 'actor', 'request', 'resolveWiden', 'full'])
+        const allowed = new Set(['id', 'missionId', 'actor', 'request', 'resolveWiden', 'full'])
         const companions = Object.keys(args).filter((key) => !allowed.has(key) && args[key] !== undefined)
         if (companions.length > 0) {
           throw new TowerToolError(
@@ -100,8 +100,9 @@ export function registerMissionTool(ctx, deps) {
           note: args.accept_note,
         })
         if (!decision.approved) {
-          // A declined or cancelled question records nothing; return the
-          // unchanged mission so the caller sees the acceptance is still open.
+          // A declined answer records no acceptance (the human-answer event is
+          // recorded separately); a cancelled question records nothing. Return
+          // the unchanged mission so the caller sees acceptance is still open.
           const state = await tower.load()
           const mission = state.missions.find((entry) => entry.id === missionId)
           if (!mission) throw new TowerToolError('mission-not-found', `unknown mission "${missionId}"`)
@@ -167,6 +168,7 @@ export function registerMissionTool(ctx, deps) {
         widen: args.widen,
         pause_cause: args.pause_cause,
         authorization: args.authorization,
+        landing: args.landing,
         fold_notes: args.fold_notes,
         checkpoint: args.checkpoint,
         missions: args.missions,

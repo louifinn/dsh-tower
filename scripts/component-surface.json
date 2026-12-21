@@ -41,25 +41,25 @@
       "id": "tower-batch",
       "scope": "visible",
       "kind": "row",
-      "fallback": "tower_batch is not registered; missions, gates and merges are unaffected because no state depends on a batch."
+      "fallback": "the tower.batch.* methods are not available; missions, gates and merges are unaffected because no state depends on a batch."
     },
     {
       "id": "tower-import",
       "scope": "visible",
       "kind": "row",
-      "fallback": "tower_import is not registered; new repository state is unaffected."
+      "fallback": "the tower.import.* methods are not available; new repository state is unaffected."
     },
     {
       "id": "tower-leases",
       "scope": "visible",
       "kind": "row",
-      "fallback": "tower_resource is not registered; advisory leases are coordination only, but spawn.requireLease still needs the tool to acquire one, so a config that sets spawn.requireLease is rejected at runtime preconditions instead of failing every spawn at lease-busy."
+      "fallback": "the tower.lease.* methods are not available; advisory leases are coordination only, but spawn.requireLease still needs the tool to acquire one, so a config that sets spawn.requireLease is rejected at runtime preconditions instead of failing every spawn at lease-busy."
     },
     {
       "id": "tower-tests",
       "scope": "visible",
       "kind": "row",
-      "fallback": "tower_test is not registered and no test receipt can be recorded. With gates.requireTests:true planning/mode entry is rejected with an explanation, and the merge gate still reports tests-missing."
+      "fallback": "tower.test.run is not available and no test receipt can be recorded. With gates.requireTests:true planning/mode entry is rejected with an explanation, and the merge gate still reports tests-missing."
     },
     {
       "id": "tower-board",
@@ -83,7 +83,7 @@
       "id": "preset-tower-worker",
       "scope": "internal",
       "kind": "row",
-      "fallback": "Declared by dsh-tower/preset-worker: tower_spawn fails without the worker preset. A mandatory dependency, never a switch."
+      "fallback": "Declared by dsh-tower/preset-worker: tower.agent.spawn fails without the worker preset. A mandatory dependency, never a switch."
     },
     {
       "id": "preset-tower-reviewer",
@@ -113,13 +113,7 @@
       "id": "tower-artifact",
       "scope": "visible",
       "kind": "row",
-      "fallback": "Artifact missions cannot be planned: tower_plan refuses kind:\"artifact\" with an actionable code, and no artifact mission exists to accept or merge. Build and survey missions and every other capability are unaffected; the human-acceptance gate applies only to artifact missions."
-    },
-    {
-      "id": "tower-ui",
-      "scope": "visible",
-      "kind": "row",
-      "fallback": "The Tower web UI plugin does not load in this profile: no Tower tool cards, composer-dock summary or status strip. Host tools, missions, state and the MISSIONS.md board are unaffected."
+      "fallback": "Artifact missions cannot be planned: tower.mission.plan refuses kind:\"artifact\" with an actionable code, and no artifact mission exists to accept or merge. Build and survey missions and every other capability are unaffected; the human-acceptance gate applies only to artifact missions."
     }
   ],
   "gateableTools": {},
@@ -142,12 +136,12 @@
     {
       "name": "init.autoGitInit",
       "class": "optional-config",
-      "note": "Bootstrap convenience; off only means tower_init will not run git init.",
+      "note": "Bootstrap convenience; off only means tower.repo.init will not run git init.",
       "exemption": {
         "date": "2026-11-03",
         "ref": "docs/adr/0005-component-surface.md",
         "issue": "#138",
-        "reason": "Tuning, not capability: tower_init stays the component and the switch only decides whether it runs git init."
+        "reason": "Tuning, not capability: tower.repo.init stays the component and the switch only decides whether it runs git init."
       }
     },
     {
@@ -255,12 +249,64 @@
     {
       "name": "review.mode",
       "class": "core",
-      "note": "The review policy: off, optional (default) or required, selected by one tri-state control on the plugin-page configuration form. It is configuration, not a component row and not three mutually exclusive rows. off intentionally removes tower_review, refuses reviewer spawn and makes the merge gate ignore review; optional never blocks a merge; required makes a clean tip-bound review a merge blocker. The reviewer preset row stays a capability the mode may leave unused. The deprecated review.requireReview boolean was removed in 2.8.0, so this is the only review policy key."
+      "note": "The review policy: off, optional (default) or required, selected by one tri-state control on the plugin-page configuration form. It is configuration, not a component row and not three mutually exclusive rows. off intentionally omits the tower.review.submit facade binding, refuses reviewer spawn and makes the merge gate ignore review; optional never blocks a merge; required makes a clean tip-bound review a merge blocker. The reviewer preset row stays a capability the mode may leave unused. The deprecated review.requireReview boolean was removed in 2.8.0, so this is the only review policy key."
     },
     {
       "name": "review.maxRoundsPerReviewer",
       "class": "forbidden-to-disable",
       "note": "Caps review rounds; part of the review contract."
+    },
+    {
+      "name": "scheduler.enabled",
+      "class": "optional-config",
+      "note": "Default-enabled autonomous mission-DAG scheduler switch (ADR 0018). Off stops automatic advancement only; direct tower_script actions and all gates remain.",
+      "exemption": {
+        "date": "2026-12-21",
+        "ref": "docs/adr/0018-autonomous-mission-dag-scheduler.md",
+        "issue": "#263",
+        "reason": "Tuning/opt-out, not capability: the plan/scheduler domain, facade reads and manual paths still exist when automatic advancement is off."
+      }
+    },
+    {
+      "name": "scheduler.autoMerge",
+      "class": "optional-config",
+      "note": "Opt-in automatic merge after every existing gate passes (default false, ADR 0018). Never bypasses review/acceptance/gates.",
+      "exemption": {
+        "date": "2026-12-21",
+        "ref": "docs/adr/0018-autonomous-mission-dag-scheduler.md",
+        "issue": "#263",
+        "reason": "Tuning, not capability: the merge gate and manual mission.merge are unchanged; the key only decides whether the scheduler invokes the same gate automatically."
+      }
+    },
+    {
+      "name": "scheduler.fallbackIntervalMs",
+      "class": "optional-config",
+      "note": "Host-internal bounded fallback tick interval for the event-driven scheduler; never a model-facing wait/poll surface."
+    },
+    {
+      "name": "plan.autoReview",
+      "class": "optional-config",
+      "note": "Adversarial plan auto-review settings {enabled, reviewerPreset, reviewerModel, maxRounds, timeoutMs, onReviewerError}; default disabled with no plan/spawn behaviour change (ADR 0021)."
+    },
+    {
+      "name": "forge.provider",
+      "class": "optional-config",
+      "note": "Tower-owned forge provider selection (none|github, default none = branch-only and forge off by default; ADR 0020/#266). Not a component row and never holds a token or credential; PR landing still requires forge.remote, a credential resolved through the Host seam/gh CLI and the Tower review gate."
+    },
+    {
+      "name": "forge.remote",
+      "class": "optional-config",
+      "note": "Git remote name pushed by PR landing (default origin); its URL must identify a credential-free GitHub owner/repo. Tuning only, not a capability row."
+    },
+    {
+      "name": "landing.default",
+      "class": "optional-config",
+      "note": "Repository default landing mode for newly planned missions that omit landing (branch default; pr refuses up front when provider/remote/credential/review gate are missing and never auto-falls back; ADR 0020/#266). Not a component row."
+    },
+    {
+      "name": "landing.mergeMethod",
+      "class": "optional-config",
+      "note": "PR landing provider merge method (merge default, squash or rebase) applied with a head-SHA guard; the provider landed commit is recorded as mergedCommit. Tuning only."
     },
     {
       "name": "merge.timeoutMs",
@@ -303,19 +349,25 @@
       "note": "Provider route for spawned agents."
     },
     {
-      "name": "spawn.workerModel",
+      "name": "spawn.models",
       "class": "optional-config",
-      "note": "Optional model route for workers."
+      "note": "Profile-owned named model pool: alias -> { provider, model, description?, reasoningEffort?, maxTokens?, fallback?: [alias...] }. Tuning/routing only; a repository config cannot define models (ADR 0027)."
     },
     {
-      "name": "spawn.reviewerModel",
+      "name": "spawn.defaults",
       "class": "optional-config",
-      "note": "Optional independent model route for reviewers."
+      "note": "Profile-owned default selections { worker, reviewer, survey }, each a spawn.models alias or \"inherit\". A repository config may only select these three values. Omitted inherits the parent/tower model (ADR 0027)."
     },
     {
-      "name": "spawn.surveyModel",
+      "name": "spawn.followMain",
       "class": "optional-config",
-      "note": "Optional model route for survey workers."
+      "note": "Profile-only boolean (default false): when true, expose the reserved \"inherit\" choice in tower_script runtime context. inherit remains accepted in defaults and per-spawn spawnModel. Not a capability row (ADR 0027).",
+      "exemption": {
+        "date": "2026-12-21",
+        "ref": "docs/adr/0027-model-pool-and-routing.md",
+        "issue": "#359",
+        "reason": "Tuning-only boolean inside the always-present spawn routing surface: it only decides whether the reserved inherit choice is listed in runtime context; it grants no capability, cannot disable spawning, and a repository config cannot set it."
+      }
     },
     {
       "name": "survey.sandbox",
@@ -335,7 +387,7 @@
     {
       "name": "spawn.maxWaitMs",
       "class": "optional-config",
-      "note": "Upper bound for a blocking spawn wait."
+      "note": "Retained for configuration compatibility only; accepted and validated but ignored since blocking spawn waits were removed in 3.0.0 (ADR 0025)."
     },
     {
       "name": "spawn.preflightTimeoutMs",
@@ -352,6 +404,16 @@
         "issue": "#138",
         "reason": "Tuning the safety level inside the optional tower-leases row; with leases off the Host refuses requireLease instead of removing the spawn capability."
       }
+    },
+    {
+      "name": "spawn.rule",
+      "class": "core",
+      "note": "Profile-global operating rule {enabled,text,requireApproval}. Enabled text is injected literally into tower_script runtime context (never interpolated); volatile text-only edits go through human-gated tower_script rule.set when spawn.agentCanEditRule is true; enabled and permissions are not editable there. A repository config cannot define rules (ADR 0026/0027). Not a component."
+    },
+    {
+      "name": "spawn.agentCanEditRule",
+      "class": "core",
+      "note": "Permission rule (default false): whether the tower role may call rule.set for text-only operating-rule edits. Profile-only: a repository config cannot set it. Governance, never a capability switch or self-granted permission."
     },
     {
       "name": "send.maxPerMinute",
@@ -499,12 +561,23 @@
     {
       "name": "perf.ciCoarseCeilingMs",
       "class": "optional-config",
-      "note": "Tuning knob (natural, 1..600000, default 30000): coarse absolute p99 ceiling the dual CI perf gate enforces for catastrophic regressions; about 119x the 252 ms worst row of the current 90-row committed baseline (clean dad096a, shared Windows host). Not the 300 ms Phase-1 hot-tool target and the gate does not enforce that target. A breach fails unless an explicit dated waiver covers that exact row and breach class."
+      "note": "Tuning knob (natural, 1..600000, default 30000): coarse absolute p99 ceiling the dual CI perf gate enforces for catastrophic regressions; about 77x the 389 ms worst row of the current M323 78-row tower_script baseline (clean c3ef7d5, --reps 15 --warmup 2, shared Windows host); the #349 90-row dad096a 252 ms baseline is history only. Not the 300 ms Phase-1 hot-tool target and the gate does not enforce that target. A breach fails unless an explicit dated waiver covers that exact row and breach class."
     },
     {
       "name": "perf.baselineRegressionTolerancePct",
       "class": "optional-config",
       "note": "Tuning knob (natural, 0..1000, default 200): allowed relative regression above the committed baseline before the CI perf gate fails. For a positive tolerance a row regresses only on a sustained slowdown: measured p99 and median p50 must each exceed allowed = baseline + max(baseline x pct / 100, 50 ms), so the fixed 50 ms absolute noise floor still guards sub-noise baselines; a row whose p99 alone spikes is reported as an ignored [tail-spike] note. Tolerance 0 is strict any-increase on p99 with no floor and no median bound. Noise headroom for shared runners, separate from the SLO targets."
+    },
+    {
+      "name": "ui.enabled",
+      "class": "optional-config",
+      "note": "Tuning-only presentation switch for the Web Client surfaces merged into dsh-tower by #276 (3.0.0): true (default) renders tool cards, composer dock, denied-tool rows, mode chip, overlay strip, session-panel Tower section and the UI dictionary; false renders none of them while the review-policy settings form, config validation and every host capability keep working. It is a config key, not a component row, and profile-only because one browser page serves every repository.",
+      "exemption": {
+        "date": "2026-12-21",
+        "ref": "docs/adr/0005-component-surface.md",
+        "issue": "#276",
+        "reason": "Tuning-only presentation preference: it only tunes whether the browser renders Tower surfaces; it removes no host capability, tool, capability row, state or merge gate, and the settings form stays available when off."
+      }
     }
   ],
   "forbidden": [
@@ -519,19 +592,19 @@
     },
     {
       "id": "health",
-      "capability": "the `tower_inspect` doctor view (read-only health contract)",
-      "reason": "Diagnosis must always exist so a failure message can point at it. #122 removed exposeDoctor and the exposeOperational master switch; the doctor view is registered for every configuration.",
+      "capability": "the `tower.repo.doctor` facade method (read-only health contract inside tower_script)",
+      "reason": "Diagnosis must always exist so a failure message can point at it. #122 removed exposeDoctor and the exposeOperational master switch; the tower.repo.doctor method remains available for every configuration through the always-registered tower_script facade.",
       "tools": [
-        "tower_inspect"
+        "tower_script"
       ],
       "rowIds": []
     },
     {
       "id": "recovery",
-      "capability": "tower_recover (stale state-lock escape)",
-      "reason": "The escape hatch must exist whenever the lock it repairs can be left behind. #122 removed exposeRecovery and the exposeOperational master switch; the tool is registered for every configuration.",
+      "capability": "tower.lock.clearStale / tower.lock.clearWorkspace (stale-lock escape inside tower_script)",
+      "reason": "The escape hatch must exist whenever the lock it repairs can be left behind. #122 removed exposeRecovery and the exposeOperational master switch; the lock repair methods remain available for every configuration through the always-registered tower_script facade.",
       "tools": [
-        "tower_recover"
+        "tower_script"
       ],
       "rowIds": [
         "tower-recover"
@@ -540,7 +613,7 @@
     {
       "id": "review",
       "capability": "the review gate in required mode",
-      "reason": "The policy is one tri-state configuration control on the plugin-page form, not a component row: review.mode is off, optional (default) or required, and off is a documented mode that removes tower_review and makes the merge gate ignore review. What no group, row or boolean key may switch off is the gate once the mode is required: a completed mission still needs a clean review bound to the branch tip, and the exemption path stays explicit. No second review switch exists: review.requireReview was removed in 2.8.0 and is rejected as an unknown key. The reviewer preset row remains a capability the policy may leave unused, never a way to weaken required mode.",
+      "reason": "The policy is one tri-state configuration control on the plugin-page form, not a component row: review.mode is off, optional (default) or required, and off is a documented mode that removes the tower.review.submit method binding and makes the merge gate ignore review. What no group, row or boolean key may switch off is the gate once the mode is required: a completed mission still needs a clean review bound to the branch tip, and the exemption path stays explicit. No second review switch exists: review.requireReview was removed in 2.8.0 and is rejected as an unknown key. The reviewer preset row remains a capability the policy may leave unused, never a way to weaken required mode.",
       "tools": [],
       "rowIds": [],
       "gatedBy": [
@@ -554,8 +627,7 @@
       "capability": "the merge gates",
       "reason": "gates.* decides delivery; a component may not bypass it.",
       "tools": [
-        "tower_complete",
-        "tower_merge"
+        "tower_script"
       ],
       "rowIds": [
         "tower-gates",

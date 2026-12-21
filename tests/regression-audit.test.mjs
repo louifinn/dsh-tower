@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Regression closure audit (#85): a closed `regression` issue must carry a
 // `Regression test:` path that exists. The fixtures are local JSON exports, so
 // the rule is proven offline without a live GitHub dependency.

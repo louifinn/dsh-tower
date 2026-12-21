@@ -45,20 +45,24 @@ offline suite is plain `node --test`; jobs that boot the pinned host run Node 24
 
 `tests.*` in the Tower config controls admission, timeout, output cap and whether package discovery
 is allowed. `tests.admission` is `spawn` (before a worker starts; fail-closed, no child), `complete`
-(at `tower_complete`; default), or `off` (explicit `tower_test` only).
+(before `tower.mission.complete`; runs discovery and admits the completion only when it passes), or
+`off` (the default: repository code runs only on an explicit `tower.test.run`).
 
 ## Receipts and gates
 
 Each run stores a receipt under `<git-common-dir>/dsh-tower/test-runs/<mission>-<stamp>/` with
 stdout/stderr files, SHA-256 hashes, exit codes, counts, required names, the worktree tip, and an
-overall `ok`. `state.missions[].testRuns` keeps the most recent 50 receipts. The tool returns
-`ok:false` with diagnostics on failure; `tower_complete` throws `[tower:tests-failed]` when automatic
-discovery fails.
+overall `ok`. `state.missions[].testRuns` keeps the most recent 50 receipts. The facade returns
+`{ ok: false, output, fields }` with diagnostics on a refused/failing run; an automatic discovery
+failure during `tower.mission.complete` produces `[tower:tests-failed]` (synchronously as a refusal,
+or settlement on the durable completion job when it was admitted asynchronously).
 
-- `tower_test({missionId})` runs discovery on demand and records a receipt.
-- The receipt in `testRuns` is the only evidence shape. `tower_complete` does not copy a `tests`
-  check into the completion report; completion checks, batch close and `gates.requireChecks` read the
-  same receipt.
+- `tower.test.run({ missionId })` inside `tower_script` runs discovery on demand and records a
+  receipt. Like the other job-backed methods it defaults to a durable detached job
+  (`{ ok: true, detached: true, fields: { jobId } }`); pass `async: false` for the synchronous result.
+- The receipt in `testRuns` is the only evidence shape. `tower.mission.complete` does not copy a
+  `tests` check into the completion report; completion checks, batch close and `gates.requireChecks`
+  read the same receipt.
 - `gates.requireChecks` requires any recorded check or receipt; `gates.requireTests` requires a passing receipt
   for the current mission branch tip (`tests-missing`). Review is independent of this gate: with
   `review.mode:optional` (the default) or `off`, the tests gate still checks the branch tip.
@@ -69,18 +73,20 @@ A completion check is a claim, not a receipt. The legacy shape `{name, command?,
 evidence?}` is still accepted, so a hand-written check keeps working; `checks` is what
 `gates.requireChecks` reads and what review and preflight display.
 
-`tower_test` records each run as a receipt with a durable `id` (`run-1`, `run-2`, ...) that is unique
-within the mission and lives as long as the receipt does (the most recent 50 are kept).
-`tower_complete` accepts `checks: [{name, runId}]` where `runId` names a receipt in that mission's
-`testRuns`: an unknown id, or one that belongs to a different mission, is rejected with
-`invalid-argument` before any state is written. The stored check is exactly `{name, runId}`; adding
-`command`, `exitCode` or `evidence` alongside is allowed and stored too.
+`tower.test.run({ missionId })` records each run as a receipt with a durable `id` (`run-1`,
+`run-2`, ...) that is unique within the mission and lives as long as the receipt does (the most
+recent 50 are kept). `tower.mission.complete({ missionId, report, checks: [{name, runId}] })` accepts
+a `runId` that names a receipt in that mission's `testRuns`: an unknown id, or one belonging to a
+different mission, is rejected with `invalid-argument` before any state is written. The stored check
+is exactly `{name, runId}`; adding `command`, `exitCode` or `evidence` alongside is allowed and
+stored too.
 
-Preflight reports a check whose `command` or `exitCode` is not corroborated by any command recorded
-in the mission's receipts as an advisory warning with code `checks-unverified`. It never enters
-`blockers[]`, never flips `ok`, and names the remedy in its message: record the run with `tower_test`,
-cite it with `checks: [{name, runId}]`, or drop the claim. `gates.requireChecks` is unchanged and
-still defaults to off; `tower_inspect` with `view:"status"` and a `missionId` shows the mission's
+`tower.mission.preflight({ missionId })` inside `tower_script` reports a check whose `command` or
+`exitCode` is not corroborated by any command recorded in the mission's receipts as an advisory
+warning with code `checks-unverified`. It never enters `blockers[]`, never flips `ok`, and names the
+remedy in its message: record the run with `tower.test.run({ missionId })`, cite it with
+`checks: [{name, runId}]` on `tower.mission.complete`, or drop the claim. `gates.requireChecks` is
+unchanged and still defaults to off; `tower.mission.get({ missionId })` shows the mission's
 `testRuns`, each with its `id`.
 
 ## Isolating a red under load (#302)
@@ -226,7 +232,7 @@ gate baseline is measured on a shared Windows host, not in a quiet lab, so the g
 environment it actually runs in; the #347 harness is the measurement oracle that produces the report.
 Precise SLO tracking on a noise-controlled or scheduled precision bench remains later work and is not
 the committed baseline. #349's Phase-1 synchronous fast path is
-implemented and measured on this matrix — see [Sync fast path measurements (#349)](#sync-fast-path-measurements-349)
+implemented and measured on this matrix — see [Sync fast path measurements (#349)](#sync-fast-path-measurements-349-historical-direct-tool-measurements)
 and [performance report #349](../operations/perf-349.md). Its deterministic unit tests
 (`tests/bench-tools.test.mjs`) do run in the offline suite; they contain no wall-clock assertions.
 
@@ -282,51 +288,45 @@ envelope exposes exactly `{ requestedAt, completedAt, durationMs }` (it has no `
 harness failure; the harness never substitutes another clock or edits a sample.
 
 The only Host-boundary stand-in is a deterministic in-process `subagents.listDescendants` catalog returned by
-`ctx.get('subagents')` (the roster view and the doctor's "service mounted" probe require that service, and the
-standalone harness has no live DSH process). It reports the fixture's inactive roster rows; the Tower handler,
-authorization, observation code, roster projection, repository resolution and board refresh all remain real.
-The registered surface is the full in-process build surface; `tower_mode` is registered directly by the Host
-entry rather than `registerTowerTools`, so it is listed as an explicit N/A row with that reason.
+`ctx.get('subagents')` (doctor's "service mounted" probe requires that service, and the standalone harness has no
+live DSH process). It reports the fixture's inactive roster rows; the facade dispatcher, ACL, repository resolution,
+handlers, state locks and reads/writes remain real. The production surface is the three live tools: `tower_script`,
+direct `tower_mode`, and optional direct `tower_reload`. The harness reports only that facade surface as registered
+tools; each measured row invokes the real registered `tower_script` definition and awaits one generated `tower.*`
+method through the bounded VM runtime.
 
-Measured call-SLO rows:
+Measured call-SLO rows (all tool cells are the real `tower_script` registration):
 
-| Tool | View / operation | Notes |
+| Facade method | Report concern / variant | Real operation |
 |---|---|---|
-| `tower_inspect` | `status` dashboard | full state load and dashboard projection |
-| `tower_inspect` | `status` with `missionId` | mission detail, including the review projection |
-| `tower_inspect` | `roster` | all inactive fixture roster rows through the deterministic Host catalog |
-| `tower_inspect` | `diff` | patch for the fixture's diff mission (`M1`); default 64 KiB patch cap |
-| `tower_inspect` | `preflight` | merge-gate read for `M1` (a complete gate verdict with blockers) |
-| `tower_inspect` | `findings` | structured review findings of the fixture's findings mission |
-| `tower_inspect` | `doctor` | health checks |
-| `tower_finding` | `op:"list"` | read-only list projection |
-| `tower_recover` | `action:"status"` | read-only lock status |
-| `tower_resource` | `action:"status"` | read-only lease status |
-| `tower_batch` | `action:"status"` | read-only batch summary |
-| `tower_import` | `op:"map", action:"status"` | read-only legacy mapping list |
-| `tower_mission` | single-mission `note` | #349: real state mutation on fixture `M1` (state lock, validation, atomic state write) |
-| `tower_send` | `to:"bench-worker-1"` | #349: real message persistence to the inactive fixture worker (queued, no wake) |
-| `tower_inbox` | tower read (`limit:20`) | #349: real inbox read/acknowledgement path for the tower caller |
+| `tower.repo.status({})` | `status` / dashboard | full state load and dashboard projection |
+| `tower.mission.get({ missionId })` | `status` / mission-detail | mission detail, including the review projection |
+| `tower.agent.roster({})` | `roster` / default | all inactive fixture roster rows through the deterministic Host catalog |
+| `tower.mission.diff({ missionId })` | `diff` / patch | patch for the fixture's diff mission; default 64 KiB patch cap |
+| `tower.mission.preflight({ missionId })` | `preflight` / default | merge-gate read (a complete gate verdict with blockers) |
+| `tower.mission.findings({ missionId })` | `findings` / mission | structured review findings of the fixture's findings mission |
+| `tower.repo.doctor({})` | `doctor` / default | bounded health contract |
+| `tower.finding.list({})` | none / `list` | read-only reported-finding list projection |
+| `tower.lock.status({})` | none / `status` | read-only state/commit/workspace lock status |
+| `tower.job.list({})` | none / `tower-jobs` | read-only durable-job ledger |
+| `tower.mission.update({ missionId, note })` | none / `note` | real state mutation on fixture `M1` (state lock, validation, atomic state write) |
+| `tower.agent.send({ to, subject, body })` | none / `queued-worker` | real message persistence to inactive fixture worker (queued, no wake) |
+| `tower.inbox.list({ limit: 20 })` | none / `tower-read` | real read of the tower caller's inbox through the pure facade path |
 
-Every registered `tower_inspect` view at this commit (`status`, `roster`, `diff`, `preflight`, `findings`,
-`doctor`) has its own measured rows. `plan` is not a registered `tower_inspect` view at this commit
-(`INSPECT_VIEWS` in `domain/vocabulary.js` has no such entry), so the report includes an explicit N/A view row
-with that reason. The mission-detail mode of `status` is measured as its own row.
+That is **13 real `tower_script` rows per fixture**, 78 across the six fixtures. The six report concern labels
+(`status`, `roster`, `diff`, `preflight`, `findings`, `doctor`) are retained historical view-bucket names for
+compare-by-concern reporting; they are no longer direct Host tools. `plan` remains an explicit N/A concern with the
+reason that the historical inspect vocabulary never registered it. No live tool is intentionally blocking since
+3.0.0; the report keeps a separate always-empty `blocking` section for schema/history compatibility.
 
-`tower_wait` is reported **separately** in the `blocking` section and is excluded from the call-SLO rows and
-aggregates: it is intentionally blocking, polling until its condition or timeout. The harness samples it on
-an already-completed fixture mission (`until:"completed"`), so it returns immediately and the harness stays
-bounded; the handler itself is still the real registered `tower_wait` with timing enabled.
-
-Every other registered tower tool has an explicit N/A entry with a reason in the report's coverage block:
-mutating tools outside the measured hot set (`tower_init`, `tower_plan`, `tower_review`, `tower_merge`,
-`tower_rebase`, `tower_teardown`, `tower_complete`), external-process or Host-interaction tools
-(`tower_spawn`, `tower_interrupt`, `tower_test`, `tower_verify`, `tower_reload`), and the Host-entry session
-tool `tower_mode`. #349 moved `tower_mission` (single-mission `note`), `tower_send` (message queued to the
-inactive fixture worker) and `tower_inbox` (tower read) from N/A into measured rows; each drives the real
-handler and its real state-lock/state-write path on the fixture. The runner computes coverage against the
-registered tool names and `INSPECT_VIEWS`; a missing row, missing reason, duplicate accounting or
-unregistered measured name is a harness failure (exit 1).
+The registered surface is exactly three tools. Only `tower_script` is measured (13 rows per fixture). The two other
+registered tools have explicit N/A entries with reasons: `tower_mode` is the public Host-entry session-mode
+affordance outside the script handler matrix, and optional `tower_reload` asks Host HMR to reload the plugin and is
+not a Tower data path. The runner computes coverage against the live facade registration and read-concern labels; a
+missing row, missing reason, duplicate accounting or unregistered measured name is a harness failure (exit 1).
+Fixture construction uses bench-local compatibility helpers over collected internal command definitions only to
+shape deterministic temporary repositories; those helpers are not shipped or model-facing tools. Every measured row
+uses the real production `tower_script` registration.
 
 ### The six deterministic fixtures
 
@@ -337,8 +337,9 @@ nonexistent file inside the temporary root, `GIT_TERMINAL_PROMPT=0`). Fixed loca
 `user.name "Tower Bench"`, `user.email bench@tower.local`, `core.autocrlf false`, `core.safecrlf false`,
 `core.fsmonitor false`, `commit.gpgsign false`, `tag.gpgsign false`, `gc.auto 0`, `maintenance.auto false`
 and `protocol.file.allow always`. A fixed README.md is the one seed commit. The state document is created by
-the real `tower_init` and `tower_plan` tools (missions `Bench mission M<n>`, distinct scope `src/m<n>/**` with
-`allowMissingScope`, `tasksPerMission` tasks each) and then stamped into its target shape.
+the bench-local fixture builder through its compatibility context over internal command definitions (missions
+`Bench mission M<n>`, distinct scope `src/m<n>/**` with `allowMissingScope`, `tasksPerMission` tasks each) and then
+stamped into its target shape. Those fixture-only helpers are never part of the shipped facade registration.
 
 | Fixture | Missions | Tasks/mission (total) | Active linked worktrees | Merged | Completed | Planned | Roster entries | Review rounds | Stored review findings | Injected activity lines | Diff files × bytes/file (added bytes) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -387,8 +388,8 @@ it actually spent inside the awaited delay (`delayedMs`), measured with `Date.no
 A zero delay is a deliberate no-op that still counts hits. Timing samples are always the envelopes returned
 by the real handlers; the shim never creates or edits a sample.
 
-Before timing the injected rows, the harness makes three probes of the real `tower_inspect` `status`
-dashboard handler with timing enabled. For each probe it records the returned envelope `durationMs`, the
+Before timing the injected rows, the harness makes three probes of the real `tower_script` definition
+invoking `tower.repo.status({})` with timing enabled. For each probe it records the returned envelope `durationMs`, the
 wrapped-call count and the measured in-shim delay. The self-check passes only when:
 
 1. the configured delay is a positive number of milliseconds;
@@ -418,7 +419,7 @@ The full report JSON has schema `dsh-tower.bench-tools.report`, version `1`:
   discarded), `stats` (`p50`, `p95`, `p99`, `min`, `max` in milliseconds), `samplesMs` (the raw measured
   `durationMs` samples in call order), `flags` (`truncated`, `degraded`, `budgetExceeded`: true when **any**
   measured call in the row returned that condition) and `flagCounts` (how many of the `calls` did).
-- `blocking[]` — the same row shape for `tower_wait`, kept separate from `rows` and excluded from the call SLO.
+- `blocking[]` — historically the same row shape for intentionally blocking tools; always empty in 3.0.0 and onward because none is registered.
 - `slowDisk` — the self-check result (or `null` when `injected-slow-disk` was not selected): `ok`, `reason`,
   `delayMs`, `hits`, `minHitsPerProbe`, `measuredDelayMs`, `nominalDelayMs`, `requiredMeasuredDelayMs`,
   `injectedSamples` (`{ durationMs, hits, delayedMs }` per probe).
@@ -440,7 +441,10 @@ fixtures deliberately differ in state, worktree, diff and roster sizes, and `inj
 show the explicit delay's effect rather than real disk speed. Markdown is rendered from the same report
 object, so every number, flag count, self-check value and N/A reason in it matches the JSON.
 
-### Sync fast path measurements #349
+<!-- r417-historical:begin: #349 direct-tool measurements, superseded by the 78-row facade baseline above -->
+### Sync fast path measurements #349 (historical direct-tool measurements)
+
+> **Historical only.** The before/after numbers in this subsection were measured on the removed 2.x direct tools. They are retained as optimization history and are not live tool names or the current baseline; see the 78-row M323 facade recapture above.
 
 The measured before/after table is in [performance report #349](../operations/perf-349.md). Before numbers
 were the full six-fixture matrix at harness defaults (`--reps 15 --warmup 2`, base `d91b72a`); after numbers
@@ -454,6 +458,8 @@ after matrix is the budgeted `injected-slow-disk/tower_inspect[doctor]` at p99 2
 budget tests live in `tests/sync-cache.test.mjs`, `tests/sync-read-path.test.mjs`,
 `tests/activity-tail.test.mjs` and `tests/inspect-budget.test.mjs`.
 
+<!-- r417-historical:end -->
+
 ### Committed baseline format
 
 `--baseline <path>` (or the pure `toBaseline(report)` / `serializeBaseline(report)`) emits the stable
@@ -465,20 +471,21 @@ measurement data only: volatile `generatedAt` timestamps and `environment` (`nod
 the full report's metadata and never enter the baseline; `parseBaseline(text)` validates schema, version and
 row shape and rejects volatile timestamp injection. The committed baseline is
 [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), generated with the harness as the
-measurement oracle on a **shared Windows host** (not a quiet lab): #349 regenerated it at the CI
-`--reps 5 --warmup 1` configuration on clean commit
-`dad096ac2daf45be9d236d3b411ab4e7163e72b0`, producing 90 call-SLO rows across the six fixtures. The row
-count grew from 72 because the three hot tools named by #349 (`tower_mission` note, `tower_send` queued
-worker and `tower_inbox` tower read) are now measured rows instead of N/A; all measured numbers improved.
-The committed baseline's worst row is `injected-slow-disk/tower_inspect[doctor]` at measured p99 252 ms.
-The previous committed baseline (72 rows at the same `--reps 5 --warmup 1` configuration from clean
-`8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`) had its worst row at `many-worktree/tower_inspect[doctor]`
-11,150 ms; that is history only, recorded in the #349 performance report. Policy thresholds live in the
-`perf` config section and the gate, never in the baseline document. Regenerate the baseline only
-deliberately, with the documented flags on a shared Windows host comparable to the one the baseline was
-measured on (never silently re-measured on a quiet lab, which would make the shared-runner gate policy
-and the baseline disagree), in the same change that updates the documented measurement configuration.
-Later correctness/cache commits after `dad096a` on the #349 branch are not in the committed baseline.
+measurement oracle on a **shared Windows host** (not a quiet lab). M323 regenerated it for the
+3.0 facade with the harness defaults `--reps 15 --warmup 2` on clean commit
+`c3ef7d5361d04b6f973e707da57301df5e8c49ca` (`sourceDirty:false`): 13 real `tower_script` call-SLO rows
+per fixture across the six fixtures, **78 rows total**. Every measured row invokes the registered
+`tower_script` tool and awaits a generated `tower.*` method; removed 2.x tool names are not live rows.
+The six read concerns keep their historical labels (status, roster, diff, preflight, findings, doctor).
+`tower_mode` and optional `tower_reload` are the two explicit N/A tools. The worst measured row in this
+recapture is an injected-slow-disk row at p99 **389 ms**; the slow-disk self-check passed with
+hits 33, nominal 330 ms and measured in-shim delay **511 ms**; all sample values and flags are in
+[`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), and `npm run perf:gate` round-trips it.
+Earlier #349 numbers (90 rows from `dad096a` at `--reps 5 --warmup 1`, worst 252 ms) and the 72-row
+`8d5eed3` baseline are history recorded in the #349 performance report; they measured removed 2.x tools
+and are not the live baseline. Regenerate the baseline only deliberately, with documented flags on a
+shared Windows host comparable to the baseline host, in the same change that updates the documented
+measurement configuration.
 
 ## Dual performance gate (#348)
 
@@ -499,8 +506,8 @@ synchronous-only and this section describes its sync measurements.
   sync p99; the advisory doctor row compares the latest recorded report against the sync target.
   Shared runners never assert these targets as hard targets.
 - **The CI dual gate** describes when a shared runner fails: the coarse absolute ceiling
-  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **119×** the 252 ms worst
-  row of the committed 90-row baseline measured on a shared Windows host from clean `dad096a`) plus
+  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **77×** the 389 ms worst
+  row of the committed 78-row facade baseline measured on a shared Windows host from clean `c3ef7d5`) plus
   the baseline regression rule driven by `perf.baselineRegressionTolerancePct` (natural `0..1000`,
   default `200` %). For a positive tolerance a row regresses only on a **sustained** slowdown: its
   measured p99 **and** its measured median p50 must each exceed the allowance computed from the
@@ -528,7 +535,7 @@ synchronous-only and this section describes its sync measurements.
 
 ```powershell
 # 1. Measure the bounded sample configuration that matches the committed baseline.
-node scripts/bench-tools.mjs --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
+node scripts/bench-tools.mjs --reps 15 --warmup 2 --json perf-report.json --md perf-report.md
 
 # 2. Compare the report with the committed baseline and the coarse ceiling plus
 #    baseline-regression rule (relative tolerance with the 50 ms noise floor).
@@ -587,7 +594,7 @@ back to defaults. The gate never runs the benchmark itself.
   positive measured p99 is an unbounded regression. Both the committed baseline and the gate are
   measured/run on shared Windows hosts; the #347 harness remains the measurement oracle.
 - **Independent classes:** both classes are evaluated for every row, so one row can carry both
-  breaches. Only `rows` (the call-SLO rows) are compared; `blocking` (`tower_wait`) stays outside the
+  breaches. Only `rows` (the call-SLO rows) are compared; `blocking` is empty and stays outside the
   call SLO by contract.
 - **Explicit errors, never silent passes:** the report must be schema
   `dsh-tower.bench-tools.report` v1 with a non-empty `rows` array and numeric `stats.p99` per row;
@@ -618,7 +625,7 @@ Waivers are committed records, empty by default in
       "issue": "#272",
       "ref": "docs/adr/0017-latency-slos-and-perf-gate.md",
       "scope": {
-        "tool": "tower_inspect",
+        "tool": "tower_script",
         "view": "doctor",
         "fixture": "many-worktree",
         "variant": "default",
@@ -648,7 +655,7 @@ Waivers are committed records, empty by default in
 
 ### Doctor row and latest report
 
-`host/doctor-perf.js` adds the advisory `perf-latency` row to `tower_inspect({ view: "doctor" })`.
+`host/doctor-perf.js` adds the advisory `perf-latency` row to `tower.repo.doctor({})` inside `tower_script`.
 It reads only `<git-common-dir>/dsh-tower/perf-latest.json` (the `perf-latest.json` in `tower.paths.dir`,
 beside `state.json`), at most 512 KiB, read-only and without the state lock. Missing, empty, non-file,
 oversized or malformed reports are honest `warn`s saying `no benchmark result recorded yet`; a valid
@@ -669,7 +676,7 @@ a pass there).
 `perf`, `ubuntu-latest`, Node 24.9, `timeout-minutes: 45`, `cache: npm`). It is not one of the four
 required canonical contexts and runs outside `npm run check` and `npm test`. On every push, pull
 request and scheduled/manual run it installs dependencies with `npm ci`, runs the bounded benchmark
-(`node scripts/bench-tools.mjs --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`) and then
+(`node scripts/bench-tools.mjs --reps 15 --warmup 2 --json "$RUNNER_TEMP/perf-report.json" ...`) and then
 the gate (`node scripts/perf-gate.mjs --report "$RUNNER_TEMP/perf-report.json" --record-latest`). Waiver ids reach the
 gate only through the explicitly referenced repository variable `PERF_WAIVER_IDS` (comma-separated,
 empty by default), which the step translates into `--waiver <id>` arguments; nothing auto-waives.
@@ -697,15 +704,14 @@ None asserts a wall-clock latency.
 
 ## Review findings in fixtures
 
-`tower_review` takes structured findings (#282): `findings: []` for a clean verdict, or one
+`tower.review.submit({ missionId, status, merge, findings, decision, checks? })` inside `tower_script` takes structured findings (#282): `findings: []` for a clean verdict, or one
 `{ severity, requirement, file?, line? }` object per p1/p2 finding. Tower assigns each finding an
 `F<mission>-<n>` id, and a later round must carry every id still open to close it, so an offline
-fixture that submits a follow-up verdict copies the id from `tower_inspect` with
-`view: "findings"` instead of restating the finding.
+fixture that submits a follow-up verdict copies the id from `tower.mission.findings({ missionId })` instead of restating the finding.
 
-A stored row from before #282 is read as legacy prose (`findingsLegacy` is the projection name used by `tower_inspect`); it is never backfilled with ids
+A stored row from before #282 is read as legacy prose (`findingsLegacy` is the projection name used by the `mission.findings` facade method); it is never backfilled with ids
 and never closes or blocks anything. Only a fixture that writes state directly, rather than going
-through `tower_review`, may keep that prose string, and the fixture marks the row as a legacy
+through `tower.review.submit`, may keep that prose string, and the fixture marks the row as a legacy
 record in a comment. The structured contract and the prose refusal are pinned by
 `tests/review-findings-shape.test.mjs`.
 

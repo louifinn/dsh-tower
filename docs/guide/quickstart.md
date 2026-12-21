@@ -1,186 +1,117 @@
 # Quick start
 
-Prerequisites: DSH `0.3.0-rc.4`+, Node.js 24.9+, Git. Install `dsh-tower` and restart DSH (see
-[install](install-upgrade-migration.md)).
+Prerequisites: DSH **`0.3.0-rc.2+` with `ctx.ptcRuntime`** (verified build `0.3.0-rc.4`), Node.js 24.9+, Git. Install `dsh-tower` and restart DSH (see [install](install-upgrade-migration.md)). Missing `ctx.ptcRuntime` fails startup with `host-unsupported` and a failing `ptc-runtime` doctor row; there is no old-tool fallback.
+
+Start DSH at the repository root (the main checkout that owns `<git-common-dir>/dsh-tower/state.json`). The session cwd is the only repository identity: a subdirectory, a linked worktree used as the main session, a foreign repository, a broken `.git`, or any `repoRoot` input is refused with `invalid-argument`/`repo-invalid`. Spawned workers/reviewers may run inside mission worktrees sharing the parent's common dir.
+
+The entire model-facing orchestration surface is **`tower_script({ code, timeoutMs? })`** plus direct tower-only `tower_mode` and optional `tower_reload`. Inside the script, `tower` is a global object of generated async methods grouped by resource; every method takes exactly one strict camelCase object. Only printed/returned output reaches the model — intermediate payloads stay inside the isolated VM. There is no Node API, `fetch`, sleep, poll, wait or subscribe helper.
 
 ## 1. Enter Tower mode
 
-```
+```text
 /tower
 ```
 
-The session reports `Tower mode ON`. You are now the control tower; goal/todo/team delegation tools are
-reserved for normal mode.
+`/tower on` enters or stays; `/tower off` leaves; `/tower on|off <instruction>` also forwards the instruction. `/tower reload` asks DSH HMR to reload the plugin. `/tower tasks` and `/tasks` show the read-only roster panel. Direct `tower_mode` reads with no `active`, enters with `active:true`, leaves with `active:false`, and requests ownership transfer with `active:"takeover", reason, authorization` after human approval.
 
 ## 2. Initialize and plan
 
-```
-tower_init repoRoot=D:\work\repo
-tower_plan missions=[{"title":"Feature A","scope":["src/a/**"],"tasks":["implement the feature","commit the change"],"kind":"build"}]
+```js
+// tower_script({ code: `...` }) — top-level await, optional return or inspect(...)
+inspect(await tower.repo.init({})) // initializes only the session cwd, records the base branch
+inspect(await tower.mission.plan({
+  missions: [{ title: "Feature A", scope: ["src/a/**"], tasks: ["implement the feature", "commit the change"], kind: "build" }],
+}))
 ```
 
-`tower_init` is the only tool that takes `repoRoot`; every later call resolves the repository from
-the session (workspace binding, then working directory). `tower_plan` returns mission ids (`M1`).
-Each mission gets a branch and a worktree when spawned.
+`repo.init` has no repository selector. A non-Git cwd can be initialized only when `init.autoGitInit` is enabled and only after a human approves the Host `userQuestions` dialog (canonical cwd, existing file count, existing files stay untracked, then `git init`, one empty commit, and the facade `repo.init` completes). Decline/cancel/no answer returns `approval-declined` with zero side effects; a missing channel returns `approval-unavailable`. An approved answer is recorded once as a `human.answer` event; a retry folds the pending authorization without asking again. `tower.repo.adopt({})` reconciles the roster with the HOST catalog. `mission.plan` returns mission ids (`M1`); `tower.repo.doctor({})` is the read-only health report.
 
 ## 3. Run the worker
 
-```
-tower_spawn missionId=M1 role=worker
+```js
+inspect(await tower.agent.spawn({ missionId: "M1", role: "worker" }))
 ```
 
-The call returns immediately with the child agent id. The worker works inside the mission worktree,
-commits, marks tasks done, and calls `tower_complete`; its final report is delivered back to this
-session. Use `tower_inspect` with `view: "roster"` to observe activity; do not poll in a loop.
+The call returns after recording the activation; it does not wait. The worker has the same single `tower_script` tool, but only its role-allowed `tower.*` bindings exist (own-mission `mission.update`/`requestWiden`/`complete`, `verify.run`, `verify.record`, finding writes, `agent.send`, `inbox.list`/`ack`, operational reads). It works in its mission worktree, commits, updates tasks with `tower.mission.update({ missionId, taskDone, note? })`, reads mail with `tower.inbox.list({})`, acknowledges explicitly with `tower.inbox.ack({})`, and finishes with `tower.mission.complete({ missionId, report, checks })`. Completion defaults to a durable async job; `async:false` returns synchronously. Observe with `tower.agent.roster({})` or `tower.agent.get({ agent: "<name>" })`; never poll in a loop — settlement and state changes arrive through automatic notices.
 
 ## 4. Optional: review
 
-The review policy is one tri-state control — `off`, `optional` (the default) or `required` — on the
-Plugins page in the `dsh-tower` configuration section, or `review.mode` in the profile/repository
-config. It is one control, not a component row and not three rows. Set it to `required` for the strict
-workflow, then:
+Review policy is one tri-state control `review.mode`: `off`, `optional` (default), `required`. With `required`, a reviewer must submit a clean verdict bound to the branch tip before merge.
 
-```
-tower_spawn missionId=M1 role=reviewer
+```js
+inspect(await tower.agent.spawn({ missionId: "M1", role: "reviewer" }))
 ```
 
-Reviewers use the read-only `tower-reviewer` preset. They inspect `tower_inspect` with `view: "diff"` and submit
-`tower_review`; with `review.mode:required`, a `clean` + `merge` verdict is required to merge.
-`optional` records reviews but never blocks a merge, and `off` is a supported mode that does not
-register `tower_review`.
+A reviewer's bindings include `tower.mission.diff({ missionId })`, `tower.verify.run({ missionId, checks })`, `tower.review.submit({...})`, `tower.finding.*`, `tower.agent.send({...})`, `tower.inbox.*` and operational reads. Submit one verdict:
 
-The old boolean review toggle is a one-release alias (`true` → `required`, `false` → `optional`;
-unset → `optional`). Prefer `review.mode`. A profile that started with
-`off` only registers `tower_review` after a restart/reload, although the merge gate changes
-immediately. See [install, upgrade and migration](install-upgrade-migration.md) for the full
-migration.
-
-## 5. Gate, merge, clean up
-
-```
-tower_inspect   view=preflight missionId=M1
-tower_merge     missionId=M1
-tower_teardown
+```js
+inspect(await tower.review.submit({
+  missionId: "M1",
+  status: "clean",              // or "p1-Nitems" / "p2-Nitems"
+  merge: "merge",               // or "fix-then-merge" / "hold"
+  findings: [],                 // structured [{ severity, file?, line?, requirement, note? }] when not clean
+  checks: ["tests pass", "diff reviewed"],
+  decision: "Why the verdict follows from the diff.",
+}))
 ```
 
-With `review.mode:required`, `tower_inspect` with `view: "preflight"` before review reports `no-review`, and after a clean
-review it should be `ok:true`. With the default (`optional`), no review blocker is required.
-`tower_merge` refuses while blockers remain. `tower_teardown` removes merged/abandoned worktrees and
-branches.
+`review.submit` accepts optional `request:{ scope, reason, allowMissingScope? }` atomically with the verdict. Non-blocking observations go in `notes` (≤10, each ≤400 chars); the tower later folds them with `tower.mission.foldNotes({ missionId })`. Out-of-scope issues go to the reported-findings ledger: `tower.finding.report({ type, title, summary, details, suggestedFix })`.
 
+## 5. Gate, merge and clean up
+
+```js
+inspect(await tower.mission.preflight({ missionId: "M1" })) // read-only gate digest + ordered blocker plan
+const job = await tower.mission.merge({ missionId: "M1" })    // { ok:true, detached:true, fields:{jobId} }
+const record = await tower.job.get({ jobId: job.fields.jobId }) // or end the turn and let automatic notices wake you
+inspect(await tower.repo.teardown({}))                         // eligible merged/abandoned worktrees only
 ```
-/tower off
-```
+
+Only `verify.run`, `test.run`, `mission.complete` and `mission.merge` default async; pass `async:false` for the synchronous result. Other methods are synchronous and reject `async`. `job.list({ status?, kind?, missionId?, limit?, offset? })` pages bounded summaries; `job.get({ jobId })` returns the bounded record. Business/gate refusals return `{ ok:false, output, fields }`; parameter/schema/ACL/unknown-method errors throw whole-script. `tower.lock.status({})` and `tower.repo.doctor({})` are the tower-only diagnostics; `tower.lock.clearStale({ confirm: "CLEAR_STALE_LOCK" })` / `tower.lock.clearWorkspace({ confirm: "CLEAR_WORKSPACE_LOCK" })` are explicit recovery actions.
 
 ## If something fails
 
-Read the blocker code and use [the blocker reference](../reference/blockers.md). The most common cases:
-`stale-base` (run `tower_rebase`; a branch the base already contains is landed —
-`details.landed:true` — and is recorded with `tower_merge({record})` instead), `no-review` (only with `review.mode:required`; spawn a reviewer),
-`merge-hook-failed` (retry, or raise `timeoutMs`), `tip-moved` (only when the policy is `required`;
-the branch changed after review, review again).
-
-Thrown tool failures carry a `[tower:<code>]` prefix; see [error codes](../reference/errors.md)
-(e.g. `preset-missing` means restart DSH after installing the bundle, `not-initialized` means run
-`tower_init` first).
+- **Merge blocked:** read the blocker codes from `tower.mission.preflight({ missionId })`; `stale-base` means run `tower.mission.rebase({ missionId })` first.
+- **Async job failed or refused:** `tower.job.get({ jobId })` shows the settled error; a business refusal on submission returns `ok:false` and creates no job. Post-accept failures never return into the script that already got `detached:true`.
+- **Output or timeout interrupted:** the script stops at 64 `tower.*` calls, 60 s default / 120 s max timeout, 12,000 output chars / 500 lines, or oversized `code`; keep scripts small and print only the distilled result.
+- **Calling a tower-only method from a worker/reviewer/survey:** whole-script `not-authorized`; forbidden methods are absent from that role's bindings. Unknown or component-disabled method names are `unknown-method`.
+- **Agent stuck:** `tower.agent.interrupt({ agentId?, to?, reason? })` is the tower-only lifecycle stop. `tower.agent.send({ to, subject, body, preempt:true })` is tower-only delivery preemption; it never stops the agent or writes roster `interrupted`. `wake:true` resumes a stopped recipient when needed.
+- **Missing Host PTC runtime:** upgrade DSH to `0.3.0-rc.2+` with `ctx.ptcRuntime`, restart, then check `tower.repo.doctor({ compact:true })` for the `ptc-runtime` row. Do not delete Tower state as a diagnostic shortcut.
 
 ## Optional: per-repository config
 
-A repository can tune review, merge, worktree and spawn policy without touching the DSH profile. Put a
-JSON file at `<git-common-dir>/dsh-tower/config.json` (usually `.git/dsh-tower/config.json`):
+Put JSON overrides for `review`/`merge`/`worktrees`/`spawn` in `<git-common-dir>/dsh-tower/config.json`; precedence is defaults < profile < repository < per-call arguments. `mode.*` is profile/session scoped. Every key is documented in [config.generated.md](../reference/config.generated.md) and [config.md](../reference/config.md).
 
-```json
-{
-  "review": { "mode": "required", "maxRoundsPerReviewer": 3 },
-  "merge": { "timeoutMs": 1800000 },
-  "worktrees": { "root": "D:/tower-worktrees" }
-}
-```
+**Model pool and per-spawn choice (ADR 0027).** The profile owns `spawn.models`: alias → `{ provider, model, description?, reasoningEffort?, maxTokens?, fallback?: [alias...] }`, plus `spawn.defaults.{worker,reviewer,survey}` (a defined alias or the reserved `inherit`), `spawn.followMain` (default false) and `spawn.rule`/`spawn.agentCanEditRule`. Omitted worker/survey defaults inherit the parent session; the reviewer default inherits the tower/current model. A repository config may only select `spawn.defaults.{worker,reviewer,survey}`; it cannot define models, rules, followMain or permissions. Pass the optional camelCase `spawnModel` (alias or `inherit`) to `tower.agent.spawn({ missionId, spawnModel })` or `tower.agent.takeover({ ... })` only; no other method or planned mission takes it. Fallback is a direct ordered list per alias, deduplicated and at most four candidates including the primary, never recursive, and advances only when a model/route/pre-start failure occurs before the child starts; a started child is never switched. The final error names every attempt (`model-fallback-exhausted` for multiple attempts). Roster/mission `modelAssignment`/`latestAssignment` and activity record the requested alias, source, the effective child route/reasoningEffort/maxTokens after Host parent merging, attempts and outcome; failed inherit attempts persist as valid inherited failed assignments, and legacy rows read as unknown. When Host subagent model selection is enabled with a non-empty allowed list every pool route must be inside `allowedRoutes()`; an enabled-but-invalid setting (rc.4 throws `INVALID_MODEL_SELECTION_SETTINGS` for empty/malformed/duplicate `allowedModels`) fails closed with `model-selection-invalid` at load/open/spawn and doctor. The `ctx.llm` catalog is advisory and the Host `defaultModel` is never used. Typed Host capability/validation/admission failures such as `UNSUPPORTED_CAPABILITY` keep their own code, never advance fallback and are never rewritten as model-route failures. In-place resume never switches models; an explicitly differing `spawnModel` returns a `modelWarning` receipt and keeps the prior assignment. Doctor's `model-routing` row reports invalid pools, removed 2.x keys (`spawn.workerModel`/`spawn.reviewerModel`/`spawn.surveyModel`, which fail load/save/spawn with an explicit `spawn.models` + `spawn.defaults` migration error), allowed-route violations and invalid Host selection as fail.
 
-The repository layer overrides the profile config; per-call tool arguments override both. See the
-[config reference](../reference/config.md) for the full table and precedence.
+**Operating rule.** `spawn.rule { enabled, text, requireApproval }` with `spawn.agentCanEditRule` (default false) is profile-owned: when enabled its text is injected literally into `tower_script` runtime context (bounded, interpolation disabled, next request sees volatile changes). Only the tower may call `tower.rule.set({ text })` when `agentCanEditRule:true`; only `text` is editable, approval is required by default through `userQuestions`, unavailable/blocked approval refuses without writes, persistence goes through Host settings, and Tower records audit activity.
 
 ## Optional: findings
 
-Out-of-scope observations go to `tower_finding`. Later, list or close them without editing code:
-
-```
-tower_finding({op: "list"})
-tower_finding({op: "update", id: "F1", status: "fixed", note: "fixed in M2"})
-```
-
-Statuses are `open → triaged → fixed` / `wontfix`, and `fixed`/`wontfix` can reopen to `open`. Only the
-tower or a worker may change a finding; reviewers can list and read.
-
-A complete copy-paste example: [examples/first-mission.md](../examples/first-mission.md).
+`tower.finding.report({ type, title, summary, details, suggestedFix, missionId?, severity?, location? })` files a reported finding; `tower.finding.list({ id?, status?, type?, severity?, missionId?, resolvedBy?, open?, limit?, compact?, full? })` lists/reads; `tower.finding.update({ id, status?, note?, fixCommit?, resolvedBy? })` moves it through `open → triaged → fixed`/`wontfix`. Review findings recorded on a mission's review rounds are read with `tower.mission.findings({ missionId })`.
 
 ## Component rows, runtime preconditions and message language
 
-The optional component rows are the only switches in this bundle (#121, #136). Three runtime rules
-follow from that, plus the language policy for everything a tool prints.
+Optional rows are the only capability switches: `tower-batch` owns `batch.status/create/close/abandon`; `tower-leases` owns `lease.status/acquire/release`; `tower-import` owns `import.snapshot/map/status`; `tower-tests` owns `test.run`; `tower-hmr` owns the direct `tower_reload` tool. Turn a row off and those methods disappear from every role's generated bindings (calls become `unknown-method`); `tower_script` and the rest keep working. The mandatory Host plugin, `tower_mode`, health (`repo.doctor`), lock recovery and merge gates are never switches.
 
-### A row is the only switch
+Mode entry and `mission.plan` validate presets up front: the worker preset is mandatory; the reviewer preset is required only when `review.mode:required`; `tower-tests` off with `gates.requireTests:true` is refused with an actionable code. `tower.repo.doctor({ compact:true })` lists every disabled row and the exact enable step.
 
-`tests.enabled` was removed (#136). Discovery is on exactly while the `tower-tests` row is mounted:
-with the row off there is no `tower_test` tool and no test receipt to gate on, so a second boolean
-could only disagree with the mounted profile. A repository config that still writes
-`tests.enabled` is rejected as `config-unknown-key`; delete the key and enable or disable the row
-instead.
+Tool results and errors use stable `[tower:<code>]` prefixes; script bindings reject with an Error carrying `.code` (for example `not-authorized`, `unknown-method`, `invalid-argument`). Messages are written in the user's profile language where localized; codes and JSON field names stay stable English.
 
-The same reasoning covers the other rows:
+## Optional: land through a pull request (ADR 0020)
 
-- `tower-leases` owns `tower_resource`. `spawn.requireLease` is satisfied through that tool, so a
-  config that requires a lease while the row is off is refused by the runtime preconditions with
-  `config-invalid`, naming the row and both remedies ("re-enable the tower-leases component or clear
-  spawn.requireLease") instead of failing every spawn at `lease-busy` with advice to use a tool that
-  is not registered (#131).
-- `tower-tests` must stay mounted while `gates.requireTests` is true. Planning and mode entry refuse
-  the combination; the merge gate's `tests-missing` blocker also names the disabled row as the cause
-  (#140).
-- `tower-hmr` ships off; `/tower reload` reports it by row name.
+Branch landing stays the default. PR landing is off until configured; it is never chosen automatically.
 
-No runtime path may claim a repository is "not configured" when a component row is the reason.
-Runtime refusals report the cause as `disabled by component <id>` and come with the fix (`enable the
-<id> row in the plugin page and restart DSH`).
+1. Add a GitHub remote (`git remote add origin https://github.com/<owner>/<repo>.git` or an SSH URL) and configure `forge.provider:"github"`, `forge.remote:"origin"` plus `landing.mergeMethod` (`merge`/`squash`/`rebase`) and optionally `landing.default:"pr"` in the profile or the repository `dsh-tower/config.json`. **Never put a token in Tower config.** On every call the adapter first tries `resolve('GITHUB_TOKEN')` through the optional Host `credentials` service (`ctx.get('credentials')`); if that service's `resolve` throws, the call fails closed as `unauthenticated` with no fallback. If no non-empty token value is returned (or the service is absent/unreadable), it reads `process.env.GITHUB_TOKEN` from the Host process; if still empty, it uses the `gh` CLI's own authenticated session (`gh auth status`/`gh api`).
+2. Plan with `landing:"pr"` (or rely on repo `landing.default:"pr"`). A pure-forge planning refusal throws `forge-unavailable` when the provider, remote, credential/auth, adapter or Tower review gate is missing — no mission is created and branch mode is not substituted. If the plan also has non-forge problems the aggregate error stays `invalid-argument`, with the forge problem row and its class preserved in `details.problems`. Change `landing` only through the tower (workers/surveys get `not-authorized` before preflight), only while a mission is `planned`, `paused` or `blocked` and before any PR/intent exists. PR mode always requires the Tower review gate for build missions even when `review.mode:optional`; artifacts use their head-bound acceptance.
+3. In `tower_script`:
 
-### Preconditions run on mode entry, not on every `/tower` input (#142)
+```js
+const open = await tower.landing.open({ missionId: "M1" })     // pushes branch, finds/creates exactly one PR
+inspect(open.fields.pr)                                        // {provider,repo,number,url,headSha,baseRef}
+inspect(await tower.landing.status({ missionId: "M1" }))       // pure read: head/checks/stale/origin/intent
+const land = await tower.landing.land({ missionId: "M1" })     // shared gate + head-SHA-guarded provider merge (sync)
+// or: const handle = await tower.mission.merge({ missionId: "M1" })  // PR mode reuses the durable merge job (default async)
+inspect(await tower.landing.sync({ missionId: "M1" }))         // refresh checks/head; reconcile external merge/closed/stale
+```
 
-`/tower` re-validates the runtime preconditions (presets, component/config contradictions) only when
-it **enters** Tower mode:
-
-| Input | Preconditions |
-|---|---|
-| `/tower`, `/tower on`, `/tower <text>` while the mode is off | validated |
-| `/tower off`, `/tower off <text>` | not validated |
-| `/tower <text>` while the mode is already on | not validated |
-| `/tower ack`, `/tower base <branch>`, `/tower reload`, `/tower tasks` | not validated |
-
-The reason: a row disabled after the session started (or a profile reloaded with a stricter config)
-must not make `/tower off` — the command a human needs to leave the mode — or an ordinary forwarded
-instruction fail. Capability guards still run where the work happens: `tower_spawn`, planning and
-merge/preflight evaluate their own preconditions, so the checks cannot be bypassed by entering the
-mode first.
-
-### Language of tool output
-
-Machine-facing output is **English only**, regardless of the request locale:
-
-- tool errors (`[tower:<code>] ...`), `nextAction`, blocker `detail` strings, `tower_inspect` with `view: "status"` /
-  `tower_inspect` with `view: "doctor"` detail lines, and completion reports;
-- anything that a script, a log search or another agent is expected to pattern-match.
-
-Localized, human-facing copy lives in `locale/*.json` (component descriptions, UI labels) and is the
-only translated surface. Two rules keep the split honest:
-
-1. New detail/error strings are written in English even when the surrounding UI is Chinese; they are
-   not added to `locale/*.json`.
-2. A localized label never shadows a machine-readable cause. The row id, the error code and the
-   English remedy phrase stay verbatim inside the message, so a grep for
-   `disabled by component tower-tests` works in every locale.
-
-`tower_inspect` with `view: "status"` and `tower_inspect` with `view: "doctor"` follow this policy but are not textually identical: `tower_inspect` with `view: "status"`
-returns the cause only — `components.disabled` is `[{id, reason}]` with `reason` set to
-`disabled by component <id>` — while `tower_inspect` with `view: "doctor"` repeats that reason and adds the English remedy
-(`enable the reported row in the plugin page and restart DSH` for the `components` check; a
-capability-specific check names the row directly, e.g. `enable the tower-tests row and restart DSH`).
-Neither interpolates a translated label.
+`landing.open`, `landing.sync` and `landing.land` are tower-only synchronous actions; `landing.status` is readable by every role. Blockers use five explicit classes with remedies: `unauthenticated`, `unreachable`, `stale-head` (names accepted and landed SHAs), `protected` (branch protection/required checks) and `method-not-allowed`; `pr-closed` records a PR closed without merge without fabricating a merged mission. A PR merged externally or by a human is reconciled to `merged` with `landingOrigin:"pr-external"` and the provider commit, never double-merged. Squash/rebase do not reshape local history: Tower records the provider landed commit as `mergedCommit`. Details, state fields, events (`tower.mission.pr-opened`/`pr-merged`/`pr-stale`/`pr-closed`), doctor facts and boundaries are in [forge.md](../reference/forge.md).

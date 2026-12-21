@@ -11,6 +11,7 @@ import { runDoctorView } from './views/doctor.js'
 import { runPreflightView } from './views/preflight.js'
 import { runRosterView } from './views/roster.js'
 import { runStatusView } from './views/status.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 // #163: the description budget is 300 characters. The long form lives in
 // docs/reference/tools.md; this string only has to make the choice possible.
@@ -37,7 +38,7 @@ const MISSION_VIEWS = /** @type {Set<string>} */ (
  * @returns {Promise<any>}
  */
 async function runFindingsView(args, deps) {
-  const tower = await deps.openTower(args.repoRoot)
+  const tower = await deps.openTower(resolvedRepoRoot(args))
   const state = await tower.load()
   const mission = state.missions.find((entry) => entry.id === args.missionId)
   if (!mission) throw new TowerToolError('invalid-argument', `unknown mission "${args.missionId}"`)

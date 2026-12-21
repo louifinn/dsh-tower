@@ -10,7 +10,8 @@ import { pauseCauseError } from '../mission.js'
 import { normalizeScope, scopesOverlap } from '../scope.js'
 import { shapeFor } from '../shapes/index.js'
 import { acceptanceRecord } from '../shapes/artifact.js'
-import { isReviewerRole, isWorkerRole } from '../vocabulary.js'
+import { landingEditRefusal } from '../forge/state.js'
+import { isReviewerRole, isTowerRole, isWorkerRole } from '../vocabulary.js'
 import { isAdditiveScope, normalizeAdditiveScope, pendingWidenRequestId } from './widen.js'
 import { TASK_STATUSES, applyTaskEdits, inProgressTask, missionExecution, normalizeTaskAdd } from './tasks.js'
 
@@ -55,8 +56,25 @@ export function normalizePauseCause(value) {
 }
 
 /**
+ * F327-2 (#266): landing mode is a gate-selection decision (PR mode forces the
+ * Tower review gate; branch mode opts out of forge/push), so only the tower may
+ * edit it. Shared by the domain actor guard and the app-level early refusal so
+ * workers cannot reach provider/credential/review preflight or any write.
+ * @param {{ role?: string } | undefined} actor
+ * @param {any} input
+ * @returns {void}
+ */
+export function assertMissionLandingActor(actor, input) {
+  const role = actor?.role
+  if (input?.landing !== undefined && role !== undefined && !isTowerRole(role)) {
+    fail('only the tower can change a mission landing mode; workers, reviewers and survey roles cannot switch branch/PR landing', 'not-authorized')
+  }
+}
+
+/**
  * Reject actor/input combinations a worker may not perform. The tower owns
- * status, scope, blockers, and pause metadata; a worker only reports work.
+ * status, scope, blockers, pause metadata and landing mode; a worker only
+ * reports work.
  * @param {Mission} mission
  * @param {{ name?: string, role?: string }} actor
  * @param {any} input
@@ -64,6 +82,9 @@ export function normalizePauseCause(value) {
  */
 export function assertMissionActor(mission, actor, input) {
   const workerRequest = isWorkerRole(actor.role)
+  // F327-2 (#266): landing mode controls whether PR mode forces the Tower
+  // review gate and whether a push/PR may happen later; only the tower edits it.
+  assertMissionLandingActor(actor, input)
   if (isReviewerRole(actor.role)) {
     fail('only the tower or a worker may update a mission; reviewers submit tower_review', 'not-authorized')
   }
@@ -221,6 +242,7 @@ const MISSION_UPDATE_FIELDS = [
   'widen',
   'pause_cause',
   'authorization',
+  'landing',
   'accept',
   'accept_note',
 ]
@@ -408,6 +430,18 @@ export function applyMissionUpdate({ mission, state, input, config }) {
   // edits a fence; capture the status before any transition can move it.
   const statusBefore = mission.status
   const taskAdd = input.task_add === undefined ? [] : normalizeTaskAdd(input.task_add, mission, statusBefore, input.status)
+
+  // #266 (ADR 0020): landing mode is a plan-time choice, editable only while
+  // the mission is not in progress and before any PR identity/forge intent is
+  // recorded. The app layer additionally probes provider/credential readiness
+  // for a switch to "pr" before entering this pure transaction.
+  if (input.landing !== undefined) {
+    if (typeof input.landing !== 'string') fail('landing must be "branch" or "pr"')
+    const refusal = landingEditRefusal(mission, input.landing, state)
+    if (refusal) fail(refusal.message, refusal.code)
+    mission.landing = input.landing
+    changes.push(`landing=${input.landing}`)
+  }
 
   const shape = shapeFor(mission.kind)
   // #205: a planned or active mission that owns paths (build or artifact) can

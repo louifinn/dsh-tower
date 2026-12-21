@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // F188: a preset's allow-list is the #163 L0 contract, and on 0.3.0 the preset's
 // own `restrict({ allow })` throws as soon as one name is not a restrictable
 // inherited tool (`skill` is gone) — the preset policy swallows the throw, so a
@@ -26,33 +27,18 @@ import { apply as applySurveySandbox } from '../survey-sandbox.js'
 
 /** The busy surface the host registers: every tower tool in the exposure table. */
 const NAMES = [
-  'tower_batch',
-  'tower_complete',
-  'tower_finding',
-  'tower_import',
-  'tower_inbox',
-  'tower_init',
-  'tower_inspect',
-  'tower_interrupt',
-  'tower_merge',
-  'tower_mission',
+  // M323 live facade tools
+  'tower_script',
   'tower_mode',
-  'tower_plan',
-  'tower_rebase',
-  'tower_recover',
   'tower_reload',
-  'tower_resource',
-  'tower_review',
-  'tower_send',
-  'tower_spawn',
-  'tower_teardown',
-  'tower_test',
-  'tower_verify',
-  'tower_wait',
+  // historical names remain in the busy probe surface to prove they are denied when not declared
+  'tower_batch', 'tower_complete', 'tower_finding', 'tower_import', 'tower_inbox', 'tower_init', 'tower_inspect',
+  'tower_interrupt', 'tower_merge', 'tower_mission', 'tower_plan', 'tower_rebase', 'tower_recover', 'tower_resource',
+  'tower_review', 'tower_send', 'tower_spawn', 'tower_teardown', 'tower_test', 'tower_verify', 'tower_wait',
 ]
 
 /** The survey preset's tower allow-list (`domain/exposure.js`). */
-const SURVEY_ALLOW = ['tower_mission', 'tower_inspect', 'tower_finding', 'tower_inbox', 'tower_complete']
+const SURVEY_ALLOW = ['tower_script']
 
 /** Let the mask queue settle. */
 function tick() {
@@ -141,14 +127,15 @@ test('F188: a tower-survey child is denied every tower name its allow-list does 
   masks.dispose()
 })
 
-test('F188/#252: a tower-worker child keeps tower_send and tower_verify and loses review and merge', async () => {
+test('F188/#252: a tower-worker child keeps the sole facade tool and loses removed direct review/merge/orchestration names', async () => {
   const agent = fakeAgent('worker-1', { preset: 'tower-worker' })
   const { masks } = harness({ agents: [agent] })
   await masks.ready
   const deny = agent.calls[0].filter.deny
-  for (const kept of ['tower_send', 'tower_verify']) {
-    assert.ok(!deny.includes(kept), `${kept} is in the worker allow-list and role contract`)
+  for (const kept of ['tower_script']) {
+    assert.ok(!deny.includes(kept), `${kept} is in the worker allow-list and facade role contract; methods are filtered inside it`)
   }
+  for (const hidden of ['tower_send', 'tower_verify', 'tower_complete']) assert.ok(deny.includes(hidden), `${hidden} direct tool is removed and absent from the live allow-list`)
   for (const name of ['tower_review', 'tower_merge', 'tower_spawn', 'tower_teardown']) {
     assert.ok(deny.includes(name), `${name} is denied to a worker child`)
   }
@@ -191,7 +178,7 @@ test('F188: the preset id comes from the child header, then from the registry pr
   const host = { get: (name) => (name === 'agentPresets' ? { composedPreset: (ctx) => ctx?.presetId ?? null } : undefined) }
   assert.equal(presetForAgent(unstamped, host), 'tower-worker')
   assert.equal(presetForAgent({}, { get: () => { throw new Error('no service') } }), null)
-  assert.equal(presetToolAllow('tower-survey').includes('tower_mission'), true)
+  assert.equal(presetToolAllow('tower-survey').includes('tower_script'), true)
   assert.equal(presetToolAllow('custom-worker'), null)
   assert.equal(presetToolAllow(undefined), null)
 })
@@ -286,8 +273,8 @@ test('F188: narrowPresetAllow drops the name the host cannot restrict and keeps 
   // The 0.3.0 surface: `skill` is gone, so the survey list narrows to the eight
   // names that still exist. Nothing else changes.
   const { allow, dropped } = narrowPresetAllow('tower-survey', new Set(['read', 'glob', 'grep', 'tower_mission']))
-  assert.deepEqual(dropped, ['tower_inspect', 'tower_finding', 'tower_inbox', 'tower_complete', 'skill'])
-  assert.deepEqual(allow, ['read', 'glob', 'grep', 'tower_mission'])
+  assert.deepEqual(dropped, ['tower_script', 'skill'])
+  assert.deepEqual(allow, ['read', 'glob', 'grep'])
 
   // An array works too, and an unknown preset names nothing at all.
   assert.deepEqual(narrowPresetAllow('tower-worker', ['read', 'pwsh']).allow, ['read', 'pwsh'])
@@ -370,7 +357,8 @@ test('F188: a preset whose allow-list names an unregistered tool still ends with
   assert.equal(visible.includes('tower_spawn'), false)
   assert.equal(visible.includes('tower_merge'), false)
   assert.equal(visible.includes('tower_review'), false)
-  assert.equal(visible.includes('tower_complete'), true)
+  assert.equal(visible.includes('tower_script'), true, 'the sole facade tool stays visible to the survey preset')
+  assert.equal(visible.includes('tower_complete'), false, 'removed direct completion tool is not visible')
   assert.equal(toolMaskCheck(ctx).status, 'pass')
   masks.dispose()
 })

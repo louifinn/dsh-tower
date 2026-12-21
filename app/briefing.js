@@ -46,7 +46,7 @@ const NO_ASK_RULE =
  * @returns {string}
  */
 function boundedReadRule(missionId) {
-  return `- Read narrowly, never the whole table: tower_inspect({view:"status",missionId:"${missionId}"}) for this mission, limit/offset paging when a listing is unavoidable (the reply's total and nextOffset say what is left), tower_inspect({view:"roster",agent:"<name>",tail:N}) for one agent's recent activity, tower_inspect({view:"findings",missionId:"${missionId}"}) for finding ids and the rounds that opened and closed them, and tower_inbox for your messages. An unbounded status, roster or doctor dump costs hundreds of KB of context and can end your turn before you report.`
+  return `- Read narrowly through tower_script, never the whole table: await tower.mission.get({missionId:"${missionId}"}) for this mission, limit/offset paging in tower.mission.list({limit,offset}) when a listing is unavoidable (the reply's total and nextOffset say what is left), tower.agent.get({agent:"<name>",tail:N}) for one agent's recent activity, tower.mission.findings({missionId:"${missionId}"}) for finding ids and the rounds that opened and closed them, and tower.inbox.list({}) for your messages. An unbounded status, roster or doctor dump costs hundreds of KB of context and can end your turn before you report.`
 }
 
 /**
@@ -264,13 +264,13 @@ export function workerBriefing({
   lines.push(boundedReadRule(mission.id))
   lines.push(NO_ASK_RULE)
   lines.push(
-    `- Update progress: tower_mission({repoRoot:"${repoRoot}",id:"${mission.id}",task_done:"..."}) or blocker:"...".`,
+    `- Update progress: tower.mission.update({missionId:"${mission.id}",taskDone:"..."}) or blocker:"...".`
   )
   const resultHint = shape.acceptsResult
     ? ' Optionally record evidence as result:{paths?:string[],symbols?:string[],plan?:string[],notes?:string}.'
     : ''
   lines.push(
-    `- When the work is finished and every task is closed, call tower_complete({repoRoot:"${repoRoot}",missionId:"${mission.id}",report:"<full handoff>",checks:[{name,command,exitCode,evidence}]}).${resultHint} Unread inbox messages block completion, so read them with tower_inbox first.`,
+    `- When the work is finished and every task is closed, call tower.mission.complete({missionId:"${mission.id}",report:"<full handoff>",checks:[{name,command,exitCode,evidence}]}) inside tower_script.${resultHint} It defaults to a durable async job ({ok:true,detached:true,fields:{jobId}}); pass async:false for the synchronous result, and read job status with tower.job.get({jobId}). Unread inbox messages block completion, so read them with tower.inbox.list({}) and acknowledge explicitly with tower.inbox.ack({}) first.`,
   )
   lines.push(
     shape.fields.worktree
@@ -372,18 +372,18 @@ export function reviewerBriefing({
   lines.push(NO_ASK_RULE)
   if (review) {
     lines.push(`- Pass workdir="${review.path}" on every command: the checkout is a detached read of commit ${String(review.commit).slice(0, 12)}, not the mutable mission worktree.`)
-    lines.push('- tower_inspect with view: diff shows the recorded commit your verdict will stamp; do not review anything newer.')
+    lines.push('- tower.mission.diff({missionId}) shows the recorded commit your verdict will stamp; do not review anything newer.')
   }
   lines.push('- Inspect the diff from the reviewed base to the branch tip and map every task to the diff.')
   lines.push('- Check scope, correctness, tests, and security. Report severity and concrete evidence.')
   lines.push(
-    `- Submit the formal verdict with tower_review({repoRoot:"${repoRoot}",missionId:"${mission.id}",status:"clean",merge:"merge",findings:[],checks:["..."],decision:"..."}). Use status "p1-Nitems"/"p2-Nitems" and merge "fix-then-merge"/"hold" for problems; a non-clean verdict returns the mission to active.`,
+    `- Submit the formal verdict through tower_script with tower.review.submit({missionId:"${mission.id}",status:"clean",merge:"merge",findings:[],checks:["..."],decision:"..."}). Use status "p1-Nitems"/"p2-Nitems" and merge "fix-then-merge"/"hold" for problems; a non-clean verdict returns the mission to active.`,
   )
   lines.push(
     '- Findings are structured (#282): omit `id` for a new finding (Tower assigns F<mission>-<n>); copy every id still open from the rounds above and close it with `status:"fixed"` (or `"wontfix"` plus a note) or the verdict is refused by name. A clean verdict requires every finding closed; a p1 finding blocks the merge by id until a later review closes it.',
   )
   lines.push(
-    `- File out-of-scope issues with tower_finding({repoRoot:"${repoRoot}",type:"bug",title:"...",summary:"...",details:"...",suggested_fix:"..."}) instead of fixing them.`,
+    `- File out-of-scope issues with tower.finding.report({type:"bug",title:"...",summary:"...",details:"...",suggestedFix:"..."}) inside tower_script instead of fixing them.`,
   )
   lines.push('- Your final message is the review report; the tool call above is the formal verdict.')
   if (instructions) {

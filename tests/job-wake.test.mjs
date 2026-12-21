@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #262 settlement wake of the live job owner — pure builder/helper, app marker
 // and in-memory Host/runtime ordering, degradation, outcome filtering and
 // disposal/HMR coverage (ADR 0013). Real async-tool integration lives in
@@ -30,7 +31,7 @@ function baseState(overrides = {}) {
     createdAt: 1,
     updatedAt: 1,
     base: 'main',
-    towerAgentId: 'agent-tower',
+    towerAgentId: 'owner-1',
     missions: [],
     messages: [],
     messageSeq: 0,
@@ -136,7 +137,7 @@ function createAgents(initial = []) {
   }
 }
 
-function makeAgent({ id = 'owner-1', status = 'idle', onFollowup, onInject } = {}) {
+function makeAgent({ id = 'owner-1', status = 'idle', onFollowup, onSteer } = {}) {
   const calls = []
   const agent = {
     id,
@@ -146,9 +147,9 @@ function makeAgent({ id = 'owner-1', status = 'idle', onFollowup, onInject } = {
       calls.push({ delivery: 'followup', message })
       onFollowup?.(message, calls)
     },
-    inject(message) {
-      calls.push({ delivery: 'inject', message })
-      onInject?.(message, calls)
+    steer(message) {
+      calls.push({ delivery: 'steer', message })
+      onSteer?.(message, calls)
     },
   }
   return agent
@@ -247,8 +248,6 @@ test('buildJobWakeMessage: plain deep-frozen UserMessage, unique UUID, notice fa
   assert.equal(boundJobWakeSummary('short', 120), 'short')
 
   for (const bad of [
-    { ...VALID_FACTS, status: 'cancelled' },
-    { ...VALID_FACTS, status: 'unknown' },
     { ...VALID_FACTS, status: 'running' },
     { ...VALID_FACTS, noticeId: '' },
     { ...VALID_FACTS, jobId: '   ' },
@@ -257,31 +256,35 @@ test('buildJobWakeMessage: plain deep-frozen UserMessage, unique UUID, notice fa
   ]) {
     assert.throws(() => buildJobWakeMessage(bad), TypeError)
   }
+  for (const status of ['cancelled', 'unknown']) {
+    const terminal = buildJobWakeMessage({ ...VALID_FACTS, status })
+    assert.match(terminal.content[0].text, new RegExp("settled " + status + " for mission M42; inbox notice msg-9\\.$"))
+  }
 })
 
-test('wakeJobOwner: live idle owner gets followup, busy owner gets inject, synchronous section and lazy lookup', () => {
+test('wakeJobOwner: live idle owner gets followup, busy owner gets steer (never followup), synchronous section and lazy lookup', () => {
   const message = buildJobWakeMessage(VALID_FACTS)
   const calls = []
   const idle = {
     status: 'idle',
     followup(input) { calls.push({ kind: 'followup', input }) },
-    inject() { calls.push({ kind: 'inject' }) },
+    steer() { calls.push({ kind: 'steer' }) },
   }
   const ctx = { get(name) { assert.equal(name, 'agents'); return { get(id) { assert.equal(id, 'owner-1'); return idle } } } }
   assert.deepEqual(wakeJobOwner(ctx, { ownerId: 'owner-1', message }), { attempted: true, delivery: 'followup' })
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].kind, 'followup')
+  assert.equal(calls[0].kind, 'followup', 'idle owner gets followup, never steer')
   assert.strictEqual(calls[0].input, message, 'the exact frozen message is handed to the Host')
 
   const busyCalls = []
   const busy = {
     status: 'running',
     followup() { busyCalls.push({ kind: 'followup' }) },
-    inject(input) { busyCalls.push({ kind: 'inject', input }) },
+    steer(input) { busyCalls.push({ kind: 'steer', input }) },
   }
-  assert.deepEqual(wakeJobOwner({ get: () => ({ get: () => busy }) }, { ownerId: 'owner-1', message }), { attempted: true, delivery: 'inject' })
+  assert.deepEqual(wakeJobOwner({ get: () => ({ get: () => busy }) }, { ownerId: 'owner-1', message }), { attempted: true, delivery: 'steer' })
   assert.equal(busyCalls.length, 1)
-  assert.equal(busyCalls[0].kind, 'inject')
+  assert.equal(busyCalls[0].kind, 'steer', 'busy owner receives steer only, never a second turn')
   assert.strictEqual(busyCalls[0].input, message)
   assert.equal(busy.followup.length >= 0, true)
 
@@ -314,7 +317,7 @@ test('wakeJobOwner: missing context/service/registry/owner and bad requests skip
   assert.deepEqual(wakeJobOwner({ get: () => ({ get() { throw new Error('registry lookup failed') } }) }, { ownerId: 'owner-1', message }), { attempted: false, delivery: 'skipped', reason: 'owner-lookup-threw' })
 
   const invoked = []
-  const neverCalled = { get: () => ({ get: () => ({ status: 'idle', followup() { invoked.push('followup') }, inject() { invoked.push('inject') } }) }) }
+  const neverCalled = { get: () => ({ get: () => ({ status: 'idle', followup() { invoked.push('followup') }, steer() { invoked.push('steer') } }) }) }
   for (const input of [
     { ownerId: '', message },
     { ownerId: '   ', message },
@@ -328,34 +331,34 @@ test('wakeJobOwner: missing context/service/registry/owner and bad requests skip
     assert.equal(result.attempted, false)
     assert.equal(result.delivery, 'skipped')
   }
-  assert.deepEqual(invoked, [], 'invalid requests never call followup/inject')
+  assert.deepEqual(invoked, [], 'invalid requests never call followup/steer')
 })
 
-test('wakeJobOwner: throws from followup/inject are contained as attempted skipped wake-threw with no unhandled rejection', () => {
+test('wakeJobOwner: throws from followup/steer are contained as attempted skipped wake-threw with no unhandled rejection', () => {
   const message = buildJobWakeMessage(VALID_FACTS)
   for (const status of ['idle', 'running', 'maintenance', undefined]) {
     let followed = 0
-    let injected = 0
+    let steered = 0
     const owner = {
       status,
       followup() { followed += 1; throw new Error('followup failed') },
-      inject() { injected += 1; throw new Error('inject failed') },
+      steer() { steered += 1; throw new Error('steer failed') },
     }
     const result = wakeJobOwner({ get: () => ({ get: () => owner }) }, { ownerId: 'owner-1', message })
     assert.deepEqual(result, { attempted: true, delivery: 'skipped', reason: 'wake-threw' })
     if (status === 'idle') {
       assert.equal(followed, 1)
-      assert.equal(injected, 0)
+      assert.equal(steered, 0)
     } else {
       assert.equal(followed, 0)
-      assert.equal(injected, 1)
+      assert.equal(steered, 1)
     }
   }
-  const throwingStatus = { get status() { throw new Error('status failed') }, followup() { throw new Error('unreachable') }, inject() { throw new Error('unreachable') } }
+  const throwingStatus = { get status() { throw new Error('status failed') }, followup() { throw new Error('unreachable') }, steer() { throw new Error('unreachable') } }
   assert.deepEqual(wakeJobOwner({ get: () => ({ get: () => throwingStatus }) }, { ownerId: 'owner-1', message }), { attempted: true, delivery: 'skipped', reason: 'wake-threw' })
 })
 
-test('markJobNotified: only a completed/failed row in the same boot gets one attempt timestamp; no notice/result/status rewrite', async () => {
+test('markJobNotified: any terminal row in the same boot gets one attempt timestamp; no notice/result/status rewrite', async () => {
   const host = createMemoryHost(baseState({ jobs: [row()], jobSeq: 1 }))
   const before = structuredClone(host.shared.state)
   const first = await markJobNotified(host.open(), { jobId: 'job-1', boot: HOST.boot, notifiedAt: 250 })
@@ -389,11 +392,11 @@ test('markJobNotified: only a completed/failed row in the same boot gets one att
   ]
   for (const [label, seeded] of terminalCases) {
     const other = createMemoryHost(baseState({ jobs: [seeded], jobSeq: 1 }))
-    const snapshot = structuredClone(other.shared.state)
     const result = await markJobNotified(other.open(), { jobId: 'job-1', boot: HOST.boot, notifiedAt: 250 })
-    assert.deepEqual(result, { recorded: false, reason: 'not-wakeable' }, label)
-    assert.deepEqual(other.shared.state, snapshot, `${label} row is never touched by a wake-attempt marker`)
-    assert.equal(other.shared.writes, 0)
+    assert.deepEqual(result, { recorded: true }, `${label} is a wakeable terminal settlement under ADR 0025`)
+    assert.equal(other.shared.state.jobs[0].notifiedAt, 250, `${label} records its one attempt timestamp`)
+    assert.equal(other.shared.state.jobs[0].status, label)
+    assert.equal(other.shared.writes, 1)
   }
   await assert.rejects(() => markJobNotified(host.open(), { jobId: 'job-1', boot: HOST.boot, notifiedAt: Number.NaN }), (error) => error?.code === 'invalid-argument')
   await assert.rejects(() => markJobNotified(host.open(), { jobId: '', notifiedAt: 1 }), (error) => error?.code === 'invalid-argument')
@@ -494,16 +497,16 @@ test('runtime completed settlement: durable notice then lock-free idle followup,
   assert.equal(host.shared.state.messages.length, 1)
 })
 
-test('runtime failed settlement: actual failed outcome wakes a busy live owner with inject only, outside the lock and after the notice', async () => {
+test('runtime failed settlement: actual failed outcome wakes a busy live owner with steer only, outside the lock and after the notice', async () => {
   const host = createMemoryHost(baseState())
   const agents = createAgents()
   let observation = null
   const owner = makeAgent({
     id: 'owner-1',
     status: 'running',
-    onInject(message) {
-      assert.equal(host.shared.lockDepth, 0, 'inject runs outside the Tower state lock')
-      host.shared.events.push('wake:inject')
+    onSteer(message) {
+      assert.equal(host.shared.lockDepth, 0, 'steer runs outside the Tower state lock')
+      host.shared.events.push('wake:steer')
       observation = { lockDepth: host.shared.lockDepth, state: structuredClone(host.shared.state), message }
     },
   })
@@ -514,8 +517,8 @@ test('runtime failed settlement: actual failed outcome wakes a busy live owner w
   await drain(runtime)
 
   assert.equal(owner.calls.length, 1)
-  assert.equal(owner.calls[0].delivery, 'inject')
-  assert.equal(owner.calls.some((call) => call.delivery === 'followup'), false)
+  assert.equal(owner.calls[0].delivery, 'steer')
+  assert.equal(owner.calls.some((call) => call.delivery === 'followup'), false, 'a busy owner never gets followup')
   const message = owner.calls[0].message
   assert.equal(message.source.kind, 'tower-jobs')
   assert.equal(message.source.form, 'notice')
@@ -540,8 +543,8 @@ test('runtime failed settlement: actual failed outcome wakes a busy live owner w
   assert.equal(host.shared.state.messages.length, 1)
   assert.match(host.shared.state.messages[0].body, /merge-conflict/)
   assert.deepEqual(runtime.errors, [])
-  const order = host.shared.events.filter((event) => ['write:terminal-notice', 'wake:inject', 'write:notifiedAt'].includes(event))
-  assert.deepEqual(order, ['write:terminal-notice', 'wake:inject', 'write:notifiedAt'])
+  const order = host.shared.events.filter((event) => ['write:terminal-notice', 'wake:steer', 'write:notifiedAt'].includes(event))
+  assert.deepEqual(order, ['write:terminal-notice', 'wake:steer', 'write:notifiedAt'])
 })
 
 test('runtime wake degradation: missing service/context or owner and notice-unavailable skip with no attempt marker and unchanged durable notice', async () => {
@@ -610,7 +613,7 @@ test('runtime wake failure containment: thrown followup and failed notifiedAt wr
       attempts += 1
       throw Object.assign(new Error('followup exploded'), { code: 'host-failed' })
     },
-    inject() { throw new Error('inject must not be chosen while idle') },
+    steer() { throw new Error('steer must not be chosen while idle') },
   }
   agents.add(throwing)
   const { runtime } = createHarness(host, agentsContext(agents))
@@ -672,8 +675,8 @@ test('runtime wake failure containment: thrown followup and failed notifiedAt wr
   assert.equal(runtime2.errors.some((entry) => entry.phase === 'settle'), false)
 })
 
-test('outcome filtering: cancelled settlement and reconciled unknown write their durable notice with no wake and notifiedAt null', async () => {
-  const cancelledHost = createMemoryHost(baseState())
+test('outcome delivery: cancelled settlement and reconciled unknown each write one durable notice and make one best-effort followup attempt for a live idle owner', async () => {
+  const cancelledHost = createMemoryHost(baseState({ roster: [{ name: 'worker-1', agentId: 'owner-1', role: 'worker', state: 'active', missionId: 'M1' }] }))
   const cancelledAgents = createAgents()
   const idle = makeAgent({ id: 'owner-1', status: 'idle' })
   cancelledAgents.add(idle)
@@ -687,13 +690,17 @@ test('outcome filtering: cancelled settlement and reconciled unknown write their
   assert.equal(cancelled.result, null)
   assert.equal(cancelled.error.code, 'cancelled')
   assert.equal(cancelled.noticeId, 'msg-1')
-  assert.equal(cancelled.notifiedAt, null)
+  assert.equal(typeof cancelled.notifiedAt, 'number', 'a cancelled settlement is a catalogued event with one recorded wake attempt')
   assert.equal(cancelledHost.shared.state.messages.length, 1)
   assert.equal(cancelledHost.shared.state.messages[0].from, 'tower-jobs')
   assert.match(cancelledHost.shared.state.messages[0].subject, /job-1 cancelled: verify M1/)
-  assert.equal(idle.calls.length, 0, 'cancelled jobs never wake, even for a live idle owner')
+  assert.equal(idle.calls.length, 1, 'cancelled jobs make exactly one best-effort wake for a live owner')
+  assert.equal(idle.calls[0].delivery, 'followup')
+  const cancelledEvent = cancelledHost.shared.state.events.find((event) => event.type === 'job.settled')
+  assert.equal(cancelledEvent.status, 'cancelled')
+  assert.equal(cancelledEvent.wake.attempted, true)
+  assert.equal(cancelledEvent.wake.delivery, 'followup')
   assert.deepEqual(cancelledRuntime.errors, [])
-  assert.equal(cancelledHost.shared.events.includes('wake:followup'), false)
 
   const staleRow = createJobRow({ seq: 1, kind: 'merge', missionId: 'M1', agentId: 'owner-1', agentName: 'tower', inputDigest: DIGEST('a'), host: { pid: HOST.pid, boot: 'previous-plugin-boot' }, now: 100 })
   const reconcileHost = createMemoryHost(baseState({ jobs: [staleRow], jobSeq: 1 }))
@@ -709,17 +716,25 @@ test('outcome filtering: cancelled settlement and reconciled unknown write their
   assert.equal(unknown.result, null)
   assert.equal(unknown.error, null)
   assert.equal(unknown.noticeId, 'msg-1')
-  assert.equal(unknown.notifiedAt, null)
+  assert.equal(typeof unknown.notifiedAt, 'number')
   assert.equal(reconcileHost.shared.state.messages.length, 1)
   assert.equal(reconcileHost.shared.state.messages[0].from, 'tower-jobs')
   assert.match(reconcileHost.shared.state.messages[0].body, /no longer this live plugin instance/)
-  assert.equal(reconcileOwner.calls.length, 0, 'boot-mismatch reconciled unknown never wakes')
-  assert.equal(reconcileHost.shared.locks, 1, 'only the reconciliation transaction; no wake-marker write')
+  assert.equal(reconcileOwner.calls.length, 1, 'boot-mismatch reconciled unknown makes one best-effort attempt to the captured live owner')
+  assert.equal(reconcileOwner.calls[0].delivery, 'followup')
+  assert.equal(reconcileHost.shared.state.events[0].wake.delivery, 'followup')
+  assert.equal(reconcileHost.shared.locks, 2, 'reconciliation transaction plus one short wake-marker write')
   assert.deepEqual(reconcileRuntime.errors, [])
   assert.equal(reconcileRuntime.lastSettlement, null)
+
+  // A second reconciliation of the already-terminal row changes and wakes nothing.
+  const revisionBefore = reconcileHost.shared.state.revision
+  await reconcileRuntime.reconcile(reconcileHost.open())
+  assert.equal(reconcileOwner.calls.length, 1)
+  assert.equal(reconcileHost.shared.state.revision, revisionBefore)
 })
 
-test('HMR/disposal: a disposed old runner cannot settle or wake, and the new instance reconciles the running row to unknown with notice only', async () => {
+test('HMR/disposal: a disposed old runner cannot settle or wake, and the new instance reconciles the running row to unknown with its notice and one wake to the live owner', async () => {
   const host = createMemoryHost(baseState())
   const agents = createAgents()
   const owner = makeAgent({ id: 'owner-1', status: 'idle' })
@@ -753,10 +768,12 @@ test('HMR/disposal: a disposed old runner cannot settle or wake, and the new ins
   assert.equal(unknown.error, null)
   assert.equal(unknown.result, null)
   assert.equal(unknown.noticeId, 'msg-1')
-  assert.equal(unknown.notifiedAt, null)
+  assert.equal(typeof unknown.notifiedAt, 'number', 'the live owner gets one best-effort wake for the reconciled settlement')
   assert.equal(host.shared.state.messages.length, 1)
   assert.equal(host.shared.state.messages[0].from, 'tower-jobs')
-  assert.equal(owner.calls.length, 0, 'new-instance reconciliation never wakes, including the old owner or a new one')
+  assert.equal(owner.calls.length, 1, 'only the fresh instance wakes the live owner once; the disposed old runner never did')
+  assert.equal(owner.calls[0].delivery, 'followup')
+  assert.equal(host.shared.state.events[0].wake.attempted, true)
   assert.deepEqual(old.errors, [])
   assert.deepEqual(fresh.errors, [])
 })

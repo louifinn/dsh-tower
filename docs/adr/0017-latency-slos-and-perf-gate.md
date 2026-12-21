@@ -129,11 +129,11 @@ baseline provenance, the F197 noise floor and the shared-host policy.
     and reported as not applicable now; #348 adds no async tool and no code
     compares a measured row against it.
   - `perf.ciCoarseCeilingMs` — default **30000**, range `1..600000`: the
-    coarse absolute p99 ceiling enforced by the CI gate. The committed
-    baseline has 90 rows measured on a shared Windows host from clean
-    `dad096a` at `--reps 5 --warmup 1`; its worst row is
-    `injected-slow-disk/tower_inspect[doctor]` at 252 ms, so 30,000 ms is
-    about **119×** that worst row. It catches catastrophic regressions only;
+    coarse absolute p99 ceiling enforced by the CI gate. The committed facade baseline (M323 addendum below) has 78 real
+    `tower_script` rows measured on a shared Windows host from clean `c3ef7d5`
+    at `--reps 15 --warmup 2`; its worst row is an injected-slow-disk row at
+    389 ms, so 30,000 ms is about **77×** that worst row. (The original #348/#349
+    90-row `dad096a` direct-tool baseline at 252 ms is historical only.) It catches catastrophic regressions only;
     it is neither the sync SLO target nor the 300 ms Phase-1 goal, and the
     gate does not enforce 300 ms.
   - `perf.baselineRegressionTolerancePct` — default **200**, range `0..1000`:
@@ -173,10 +173,11 @@ baseline provenance, the F197 noise floor and the shared-host policy.
 - **#348 dual CI gate and waivers — implemented.** `npm run perf:gate`
   compares a produced report with the committed
   [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json) (the
-  current committed baseline: **90 rows** from six fixtures at `--reps 5
-  --warmup 1`, measured on a shared Windows host from the clean `dad096a`
-  tree, worst p99 252 ms; the #348-era 72-row `8d5eed3` baseline with an
-  11,150 ms worst row is history only) using thresholds resolved from the
+  current committed baseline: M323 addendum — **78 rows** from six fixtures at
+  harness defaults `--reps 15 --warmup 2`, measured on a shared Windows host
+  from the clean `c3ef7d5` tree, worst p99 389 ms; the earlier 90-row
+  `dad096a` direct-tool baseline (252 ms) and #348-era 72-row `8d5eed3`
+  baseline (11,150 ms) are history only) using thresholds resolved from the
   `perf` config: schema defaults overlaid by the repository layer
   `<git-common-dir>/dsh-tower/config.json` when present, with an invalid layer
   an explicit error rather than a silent fallback. A
@@ -206,7 +207,7 @@ baseline provenance, the F197 noise floor and the shared-host policy.
 - **CI split (implemented).** `.github/workflows/test.yml` has a separate,
   bounded `perf` job (not one of the four required canonical contexts and
   absent from `npm run check` and `npm test`). It runs the benchmark at the
-  baseline's `--reps 5 --warmup 1` configuration and then the dual gate,
+  baseline's `--reps 15 --warmup 2` configuration and then the dual gate,
   recording the report (checked for the expected schema and version; a breaching
   run is recorded too) for the doctor; waiver ids can only come
   from the explicitly referenced `PERF_WAIVER_IDS` repository variable.
@@ -218,7 +219,7 @@ baseline provenance, the F197 noise floor and the shared-host policy.
   runs additionally record a precision report at the harness defaults as
   advisory evidence that no gate reads. The workflow contract and package
   wiring are pinned by tests, and `npm run check` gains no benchmark runtime.
-- **#349 sync fast path and bounded inspect views — implemented (2026-12-17).**
+- **#349 sync fast path and bounded inspect views — implemented (2026-12-17; the direct-tool measurements below are historical and superseded by the M323 facade recapture).**
   The measured before/after on the six-fixture matrix is in
   [performance report #349](../operations/perf-349.md): before p99 was hundreds of ms to 20 s
   (the #348 baseline p99 on `many-worktree` doctor was 11,150 ms); after the validated
@@ -229,26 +230,24 @@ baseline provenance, the F197 noise floor and the shared-host policy.
   `tower_inbox` read) is **p99 ≤ 300 ms on all six fixtures**, including the deliberately
   delayed `injected-slow-disk` fixture (worst hot-target p99 227 ms). The worst row across
   the whole after matrix is `injected-slow-disk/tower_inspect[doctor]` at p99 263 ms (that
-  figure and the committed baseline's 252 ms were measured on the clean `dad096a` tree; the
-  later correctness/cache commits and the rework verification are not in the committed
-  baseline); diff
+  figure and the then-baseline's 252 ms were measured on the clean `dad096a` tree for removed
+  direct tools; they are retained as optimization history, not the live baseline); diff
   and doctor are explicitly bounded by a 10000 ms read budget and return
   `degraded`/`budgetExceeded`/`truncated` markers on a stalled, timed-out or oversized probe
   while normal output shapes are unchanged. Read views write no state, board, activity or
   lock file (preflight keeps its one documented `gate.aggregate` activity append) and the
   activity tail is read newest-first in 8 KiB windows, never as a whole-log parse. No tool
-  became asynchronous. The committed baseline was regenerated at the CI `--reps 5 --warmup 1`
-  configuration and grew from 72 to 90 rows because the three hot write/read tools are now
-  measured rows.
+  became asynchronous. At #349 the baseline was regenerated at `--reps 5 --warmup 1` and grew from
+  72 to 90 direct-tool rows; M323 later replaced it with the 78-row facade baseline above.
 ### Amendment — 2026-12-17 (#349 rework: R371/R372 and lead finding F197)
 
 - **Status:** implementation status amended; the decision above is unchanged.
 - **Baseline provenance and host policy (F293-1).** The current committed
-  `scripts/perf-baseline.json` is 90 rows across six fixtures at `--reps 5
-  --warmup 1`, measured on a shared Windows host (not a quiet lab) from clean
-  `dad096a`; its worst row is `injected-slow-disk/tower_inspect[doctor]` at
-  p99 252 ms. `perf.ciCoarseCeilingMs` default 30,000 ms is about 119× that
-  worst row and is a coarse catastrophic bound only: `perf:gate` checks the
+  `scripts/perf-baseline.json` is the M323 addendum below: 78 real `tower_script`
+  rows across six fixtures at harness defaults `--reps 15 --warmup 2`, measured
+  on a shared Windows host (not a quiet lab) from clean `c3ef7d5`; its worst row
+  is an injected-slow-disk row at p99 389 ms. `perf.ciCoarseCeilingMs` default
+  30,000 ms is about 77× that worst row and is a coarse catastrophic bound only: `perf:gate` checks the
   ceiling plus baseline regression and does **not** enforce the 300 ms Phase-1
   hot-tool goal or `perf.syncP99TargetMs`. The #348-era 72-row `8d5eed3`
   baseline with an 11,150 ms worst row is historical only. The #347 harness is
@@ -318,7 +317,7 @@ baseline provenance, the F197 noise floor and the shared-host policy.
   multiplies the job's runtime and still needs a policy for the maximum sample under a
   cross-host baseline; comparing medians alone would miss a sustained tail growth that is exactly
   what this gate exists to catch.
-- **Residual.** The committed baseline stays the shared-Windows `dad096a` measurement of 90 rows;
+- **Residual at #349 (historical).** The baseline at that time was the shared-Windows `dad096a` measurement of 90 direct-tool rows; M323 supersedes it with the facade recapture below;
   the CI job on `ubuntu-latest` is a cross-host check whose verdicts come from the coarse ceiling
   and the noise floor, not from a host ratio. F198 (the `scripts/surface-baseline.json` sizing prose
   still quoting the historical 11,150 ms M291 row) remained open at the #349 close and was
@@ -328,8 +327,8 @@ baseline provenance, the F197 noise floor and the shared-host policy.
   key is therefore validated and reported as `not applicable (no async tool measured)`, and no gate
   compares a measured row against it; async admission remains governed by ADR 0013. Statements in
   the 2026-12-16 decision above that "no async tool exists at this commit" describe that decision
-  time only. The current `scripts/surface-baseline.json` note names the 90-row `dad096a` baseline
-  (worst p99 252 ms); the historical M291 11,150 ms row was sizing input, not current evidence.
+  time only. The current `scripts/perf-baseline.json` is the M323 78-row `tower_script` recapture (worst
+  p99 389 ms); the earlier M291 11,150 ms row and #349 90-row `dad096a` direct-tool baseline are history, not current evidence.
 
 See [config.md](../reference/config.md#performance-thresholds-perf-348) for
 the keys, [testing.md](../reference/testing.md#dual-performance-gate-348) for
@@ -376,3 +375,8 @@ release/waiver procedure.
 - **One mega-mission implementing the whole #272 program.** The owner chose to
   keep #272 as the umbrella and open executable child issues so each slice can
   be planned, reviewed and measured independently.
+
+
+## Addendum (M323 facade recapture)
+
+M323 / ADR 0026 replaced every measured direct `tower_*` tool with the single `tower_script` facade. The historical 90-row `dad096a` baseline measured removed tools and is retained only in the #349 report as history. `scripts/perf-baseline.json` was recaptured by the migrated real harness at clean commit `c3ef7d5` with defaults `--reps 15 --warmup 2`: 13 `tower_script` rows per fixture x 6 fixtures = 78 rows, `sourceDirty:false`, worst measured p99 389 ms. Threshold policy is unchanged: default coarse ceiling 30000 ms (about 77x the recaptured worst row), tolerance 200%, 50 ms noise floor. The gate reads the live baseline rows generically; no removed-tool waivers or fabricated pass values were added.

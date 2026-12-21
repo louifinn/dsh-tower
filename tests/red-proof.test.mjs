@@ -1,9 +1,11 @@
+import './helpers/ptc-stub.mjs'
 // #342: red-proof receipts. A regression test that actually fails at the
 // mission base commit and passes at the tip is recorded as bounded,
 // attributable evidence on tower_verify {kind:"red"}; a test that also passes
 // at base is not-red and stores nothing; admissibility binds mission, base and
 // tip; tower_complete and preflight distinguish a bare claim from a verified
 // receipt.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -12,7 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import {
   RED_CLAIM_PATTERN,
@@ -87,6 +89,7 @@ async function makeRedFixture({ withOther = false } = {}) {
 
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = (name, args, exec = towerExec) => {
     const tool = tools.get(name)

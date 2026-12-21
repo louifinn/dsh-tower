@@ -56,16 +56,24 @@ export type ErrorCode =
   | 'spawn-unavailable'
   | 'provider-missing'
   | 'provider-cooldown'
+  | 'model-alias-unknown'
+  | 'model-route-not-allowed'
+  | 'model-route-unavailable'
+  | 'model-fallback-exhausted'
+  | 'model-selection-invalid'
   | 'preset-missing'
   | 'reviewer-prerequisite'
   | 'review-disabled'
   | 'not-authorized'
+  | 'unknown-method'
+  | 'host-unsupported'
   | 'workspace-busy'
   | 'mode-store-corrupt'
   | 'mode-persist-failed'
   | 'owner-live'
   | 'owner-busy'
   | 'approval-unavailable'
+  | 'approval-declined'
   | 'acceptance-human-only'
   | 'worker-limit'
   | 'rate-limited'
@@ -82,6 +90,11 @@ export type ErrorCode =
   | 'state-io-failed'
   | 'cancelled'
   | 'job-active'
+  | 'plan-revision-conflict'
+  | 'plan-edit-refused'
+  | 'plan-review-blocked'
+  | 'scheduler-paused'
+  | 'forge-unavailable'
   | 'tool-internal'
 // generated:vocabulary:end
 
@@ -441,6 +454,79 @@ export interface PendingWidenRequestsSummary {
   oldestAgeMs: number
 }
 
+// ---------------------------------------------------------------------------
+// #266 / ADR 0020 (M327): Tower-owned forge and first-class PR landing.
+// Additive optional mission/state fields on schema v5; branch/legacy rows omit
+// them. Provider identity strings in state are validated against FORGE_PROVIDERS.
+// ---------------------------------------------------------------------------
+
+/** Per-mission landing mode; legacy missions without the field are `branch`. */
+export type LandingMode = 'branch' | 'pr'
+/** Persisted origin of a PR landing. Branch merges keep their existing shape. */
+export type LandingOrigin = 'pr-tower' | 'pr-external'
+/** Configured forge provider (`none` = branch-only, forge off by default). */
+export type ForgeProvider = 'none' | 'github'
+/** Merge methods mapped through the forge port with a head-SHA guard. */
+export type ForgeMergeMethod = 'merge' | 'squash' | 'rebase'
+/** Closed failure/blocker class vocabulary for PR operations. */
+export type ForgeFailureClass = 'unauthenticated' | 'unreachable' | 'stale-head' | 'protected' | 'method-not-allowed'
+/** Last observed provider check summary (counts only, never credentials). */
+export interface ForgeChecks {
+  total: number
+  passing: number
+  failing: number
+  pending: number
+  state: 'none' | 'passing' | 'failing' | 'pending' | 'unknown'
+}
+/** Recorded accepted-vs-provider head mismatch; both SHAs are full 40-hex commits. */
+export interface ForgeStaleHead {
+  acceptedSha: string
+  landedSha: string
+  at: number
+}
+/** Validated PR identity plus last observed provider facts, persisted as `mission.pr`. */
+export interface PullRequestRecord {
+  provider: string
+  repo: string
+  number: number
+  url: string
+  headSha: string
+  baseRef: string
+  headRef?: string
+  state?: 'open' | 'merged' | 'closed'
+  draft?: boolean
+  mergeable?: boolean | null
+  mergeableState?: string | null
+  mergeReady?: boolean
+  protectedReason?: string | null
+  checks?: ForgeChecks
+  mergeMethods?: ForgeMergeMethod[]
+  mergedCommit?: string | null
+  mergedAt?: number | null
+  mergedBy?: string | null
+  stale?: ForgeStaleHead | null
+  observedAt?: number
+  createdAt?: number
+  updatedAt?: number
+  closedAt?: number
+}
+/** Single write-ahead forge intent (`state.forgeIntent`), reconciled before resubmission. */
+export interface ForgeIntentRecord {
+  id: string
+  op: 'open' | 'merge'
+  missionId: string
+  provider: string
+  repo: string
+  remote: string
+  headRef: string
+  baseRef: string
+  localTip: string
+  expectedHeadSha?: string
+  method?: ForgeMergeMethod
+  prNumber?: number
+  startedAt: number
+}
+
 export interface MissionBase {
   id: string
   title: string
@@ -466,6 +552,8 @@ export interface MissionBase {
   rebase?: RebaseRecord | null
   scopeGeneration?: number
   ownerGeneration?: number
+  /** ADR 0027 (#359): provenance of the latest spawn assignment on this mission; absent on legacy rows. */
+  latestAssignment?: ModelAssignment
   pauseCause?: string | null
   /** #251: bounded pending/resolved widen-request history on this mission. */
   widenRequests?: WidenRequestRecord[]
@@ -486,6 +574,12 @@ export interface MissionBase {
    * does not accept one, so the type stays permissive for the shared draft.
    */
   result?: SurveyResult | null
+  /** #266: optional landing mode (branch|pr); omitted legacy rows read as branch. */
+  landing?: LandingMode
+  /** #266: persisted PR landing origin once merged through a PR (`pr-tower` or `pr-external`). */
+  landingOrigin?: LandingOrigin | null
+  /** #266: validated PR identity and last observed checks/head facts for PR-mode missions. */
+  pr?: PullRequestRecord | null
 }
 
 /**
@@ -699,23 +793,7 @@ export interface ReviewVerdictInput {
   notes?: string[]
 }
 
-/**
- * #300: the conditions one bounded `tower_wait` can reach. `verdict` is a
- * mission-target mode only: it waits for a review round belonging to the
- * newest reviewer activation, or for that reviewer to end without one.
- */
-export type WaitUntil = 'settled' | 'completed' | 'inactive' | 'any-change' | 'verdict'
-
-/** #300: the bounded mission identity a wait receipt carries. */
-export interface WaitMissionSummary {
-  id: string | null
-  status: string | null
-  kind: string | null
-  owner: string | null
-  title: string | null
-}
-
-/** #300: the bounded verdict a reached `until:"verdict"` wait returns. */
+/** Bounded verdict header for a recorded review round (reviewSummary). */
 export interface ReviewVerdictWaitSummary {
   id: string | null
   seq: number | null
@@ -738,8 +816,7 @@ export type ReviewProjection = 'none' | 'verdicts' | 'full'
 
 /**
  * #250: the bounded per-round verdict header a `verdicts` mission detail
- * returns. It is the same shape as a reached verdict wait: no notes, findings
- * or decision prose.
+ * returns: no notes, findings or decision prose.
  */
 export type ReviewVerdictHeader = ReviewVerdictWaitSummary
 
@@ -754,85 +831,6 @@ export interface InspectMissionDetailProjection {
   detailFields?: string[]
   reviews?: ReviewProjection
 }
-/** #300: the bounded reviewer row a verdict-wait receipt names. */
-export interface WaitReviewerSummary {
-  name: string | null
-  agentId: string | null
-  role: Role | null
-  missionId: string | null
-  state: string | null
-  spawnedAt?: number
-  reservedAt?: number
-  wokeAt?: number
-  outcomeAt?: number
-  lastEventAt?: number
-  lastWriteAt?: number
-  edits?: number
-  commits?: number
-  /** The recorded roster outcome, bounded to 300 characters. */
-  outcome?: string
-  /** The persisted recorder flag, when the row carries one. */
-  stalled?: boolean
-  [key: string]: unknown
-}
-
-/** #300: the bounded attempt-ledger record a verdict-wait receipt names. */
-export interface WaitAttemptSummary {
-  attemptId: string | null
-  state: string | null
-  cause: DeathCause | null
-  code: string | null
-  signal: string | null
-  startedAt: number | null
-  endedAt: number | null
-  lastEvent: string | null
-  message: string | null
-  resumable: boolean | null
-}
-
-/** #300: the last recorded activity of a reviewer that ended without a verdict. */
-export interface WaitVerdictLastActivity {
-  at: number | null
-  event: string
-  source: string
-}
-
-/** #300: the reached detail of `tower_wait({ missionId, until:"verdict" })`. */
-export interface WaitVerdictReachedDetail {
-  until: 'verdict'
-  mission: WaitMissionSummary
-  verdict: ReviewVerdictWaitSummary
-}
-
-/** #300: the detail of the distinct `died` conclusion. */
-export interface WaitVerdictDiedDetail {
-  until: 'verdict'
-  mission: WaitMissionSummary
-  reviewer: WaitReviewerSummary
-  cause: string
-  reason: string
-  lastActivity: WaitVerdictLastActivity
-  attempt?: WaitAttemptSummary
-}
-
-/**
- * #300: one pure poll of the verdict wait. `waiting` is not a tool result:
- * the caller keeps polling until the budget expires and answers `timeout`.
- * R340: `verdict` is only a round by the watched reviewer's own name, stamped
- * on the row's recorded `reviewCommit` when it has one and recorded at/after
- * the activation start; tower break-glass rounds never count.
- */
-export interface WaitVerdictAssessment {
-  state: 'waiting' | 'verdict' | 'died'
-  reviewer: RosterEntry | null
-  activationAt: number | null
-  review: Review | null
-  attempt: AttemptRecord | null
-  cause: string | null
-  reason: string | null
-  lastActivity: WaitVerdictLastActivity | null
-}
-
 export interface Finding {
   id: string
   type: FindingType
@@ -1009,6 +1007,47 @@ export interface TurnRecord {
  */
 export type ModelHealth = 'working' | 'retrying' | 'idle' | 'unknown'
 
+/** ADR 0027 (#359): how the final attempted/started pool alias was chosen. */
+export type ModelAssignmentSource = 'default' | 'override' | 'fallback'
+
+/** One bounded direct candidate attempt (at most four per spawn, including the primary). */
+export interface ModelAssignmentAttempt {
+  alias: string
+  /** Actual provider for an explicit route; best-effort parent provider for inherit, else null. */
+  provider: string | null
+  /** Actual model for an explicit route; best-effort parent model for inherit, else null. */
+  model: string | null
+  outcome: 'started' | 'failed'
+  /** Stable failure code, required on a failed attempt (Host code or Tower routing code). */
+  code?: string
+  /** Bounded, secret-sanitized failure text; never credentials or request bodies. */
+  error?: string
+  at?: number
+}
+
+/**
+ * Actual model provenance recorded with a spawn (ADR 0027). Persisted
+ * additively as the optional roster `modelAssignment` and mission
+ * `latestAssignment`; legacy rows without it stay valid and their inspection
+ * projection is `{ known: false, status: 'unknown' }`.
+ */
+export interface ModelAssignment {
+  requestedAlias: string
+  source: ModelAssignmentSource
+  alias: string
+  provider: string | null
+  model: string | null
+  reasoningEffort?: string
+  maxTokens?: number
+  inherited: boolean
+  attempts: ModelAssignmentAttempt[]
+  outcome: 'started' | 'failed'
+  at: number
+}
+
+/** Inspection view of persisted model provenance; unknown for old/missing rows. */
+export type ModelAssignmentView = { known: false; status: 'unknown' } | ({ known: true; status: 'recorded' } & ModelAssignment)
+
 export interface RosterEntry {
   name: string
   role: Role
@@ -1017,6 +1056,14 @@ export interface RosterEntry {
   agentId?: string | null
   missionId?: string | null
   parentSessionId?: string | null
+  /**
+   * #274: canonical Git common dir the parent repository expected this spawned
+   * worker/reviewer to resolve to. Additive optional state-v5 row field; legacy
+   * rows without it remain valid and are checked against state.commonDir.
+   */
+  expectedCommonDir?: string
+  /** ADR 0027 (#359): actual model provenance for this spawn; absent on legacy rows (read as unknown). */
+  modelAssignment?: ModelAssignment | ModelAssignmentView
   spawnTip?: string | null
   /** The commit a reviewer's verdict is stamped with (#149 W3). */
   reviewCommit?: string | null
@@ -1177,14 +1224,83 @@ export interface JobRecord {
   error: JobErrorSummary | null
   noticeId: string | null
   notifiedAt: number | null
+  /** Attempt rows (one for the single-flight jobs); absent on legacy rows, derived by job.get. */
+  attempts?: JobAttemptRecord[]
+}
+
+/** One bounded attempt row inside a durable job record. */
+export interface JobAttemptRecord {
+  attempt: number
+  status: JobStatus
+  startedAt: number
+  settledAt: number | null
+  host: JobHostIdentity
+}
+
+/** Bounded summary returned by the job.list service (never result.data/error.details). */
+export interface JobSummary {
+  id: string
+  kind: JobKind
+  status: JobStatus
+  missionId: string
+  agentId: string
+  agentName: string
+  requestedAt: number
+  startedAt: number
+  settledAt: number | null
+  noticeId: string | null
+  notifiedAt: number | null
+  outcome: string
+}
+
+/** Closed automatic event catalog (ADR 0025, #357). */
+export type AutomaticEventType =
+  | 'job.settled'
+  | 'subagent.settled'
+  | 'review.verdict'
+  | 'mission.completed'
+  | 'mission.merged'
+  | 'mission.blocked'
+  | 'mission.abandoned'
+  | 'agent.inactive'
+  | 'agent.died'
+  | 'human.answer'
+  | 'plan.review.verdict'
+  | 'scheduler.attention'
+  | 'tower.mission.pr-opened'
+  | 'tower.mission.pr-merged'
+  | 'tower.mission.pr-stale'
+  | 'tower.mission.pr-closed'
+
+/** Recorded outcome of one best-effort wake attempt for an automatic event. */
+export interface AutomaticEventWake {
+  attempted: boolean
+  delivery: 'followup' | 'steer' | 'skipped'
+  at: number
+  reason?: string
+}
+
+/** One durable automatic event row paired with its inbox notice (optional state v5 ledger). */
+export interface AutomaticEventRecord {
+  id: string
+  seq: number
+  type: AutomaticEventType
+  key: string
+  at: number
+  recipient: string
+  recipientAgentId: string | null
+  noticeId: string
+  wake: AutomaticEventWake | null
+  [key: string]: unknown
 }
 
 /**
  * The accepted-job branch of tower_merge/tower_verify/tower_test/tower_complete
  * with `async:true` (#259/#260); deliberately has no `ok` flag. The outcome is
- * delivered later as one tower-jobs inbox notice; on completed/failed the
- * settling runtime also makes one best-effort wake of the captured live owner
- * (#262). Verify/test/complete jobs are cancelled with the submitting turn,
+ * delivered later as one tower-jobs inbox notice; every terminal settlement
+ * status (completed/failed/cancelled/unknown) also makes one best-effort wake
+ * of the captured live owner (ADR 0025, extending #262). Verify/test/complete
+ * jobs are cancelled with the submitting turn,
  * while a merge job survives it.
  */
 export interface JobAccepted {
@@ -1201,17 +1317,183 @@ export interface JobAccepted {
 }
 
 /**
+ * #275: structured metadata of the one-shot human authorization that allowed
+ * `tower_init` to run `git init` plus one empty initial commit at the canonical
+ * session cwd. Collected only by the Host through the userQuestions service and
+ * recorded only on a successful tower_init (additive optional on state v5).
+ */
+export interface InitAuthorization {
+  /** Epoch milliseconds when the human approval was received. */
+  at: number
+  method: 'userQuestions'
+  channel: 'userQuestions'
+  /** Canonical absolute session cwd that was initialized. */
+  cwd: string
+  gitInit: true
+  answer: 'initialize'
+  sessionId: string
+  actorId: string
+  /** The empty initial commit created by the authorized bootstrap. */
+  headCommit: string
+}
+
+/**
  * Public state contract. This stays hand-written rather than derived from
  * `Static<typeof StateSchema>` because the validator schema is deliberately
  * tolerant of legacy rows (`additionalProperties`, optional collections) and
  * checks status vocabularies/worktree records semantically after the shape
  * pass. `tests/type-contracts.ts` pins the schema/public-type overlap.
  */
+/**
+ * One node of the persisted plan DAG (#263, ADR 0018). Additive on schema v5.
+ */
+export interface PlanGraphNode {
+  id: string
+  title: string
+  kind: MissionKind
+  status: MissionStatus
+  deps: string[]
+  priority: number
+  deferred: boolean
+  paused: boolean
+  addedBy: 'plan' | 'edit'
+}
+
+/** One dependency edge of the persisted plan DAG (`from` must finish before `to`). */
+export interface PlanGraphEdge {
+  from: string
+  to: string
+}
+
+/** Resolved model route of the live reviewer child (ADR 0021, R424 F326-7). */
+export interface PlanReviewerRoute {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
+/** One durable plan auto-review round or human override (#267, ADR 0021). */
+export interface PlanReviewRecord {
+  id: string
+  revision: number
+  round: number
+  reviewer: string
+  reviewerAgentId?: string
+  preset?: string
+  model: string | null
+  modelAlias?: string
+  reviewerRoute?: PlanReviewerRoute
+  verdict: 'pass' | 'needs-human'
+  findings: Array<Record<string, unknown>>
+  suggestions: string[]
+  risks: string[]
+  questions: string[]
+  at: number
+  digest?: string
+  error?: { code: string; message: string }
+  human?: { decision: 'pass' | 'revise' | 'reject'; opinion: string; by: string; at: number; authorizationRef?: string }
+}
+
+/** Additive optional `state.plan` slice (schema v5): revision, graph and review records. */
+export interface PlanStateRecord {
+  revision: number
+  graph: { nodes: PlanGraphNode[]; edges: PlanGraphEdge[] }
+  editSeq?: number
+  reviewSeq?: number
+  reviews?: PlanReviewRecord[]
+  review?: Record<string, unknown> | null
+  digest?: string
+  updatedAt?: number
+}
+
+/** One bounded scheduler attempt summary for a mission (#263). */
+export interface SchedulerAttemptRecord {
+  attemptId: string
+  missionId: string
+  role: 'worker' | 'reviewer'
+  state: 'pending' | 'started' | 'settled' | 'failed' | 'cancelled' | 'died'
+  createdAt?: number
+  startedAt?: number
+  endedAt?: number
+  cause?: string
+  detail?: string
+  planRevision?: number
+  stateAttemptId?: string
+  claimedAt?: number
+}
+
+/** One durable reviewer/merge scheduling hold; cleared only by explicit human/tower resume or edit. */
+export interface SchedulerHoldRecord {
+  missionId: string
+  kind: string
+  reason: string
+  at: number
+  planRevision?: number
+  digest?: string
+}
+
+/** One durable, revalidated scheduler pending intent (action id is the spawn/merge idempotency token). */
+export interface SchedulerPendingRecord {
+  actionId: string
+  kind: 'spawn-worker' | 'spawn-reviewer' | 'merge'
+  missionId: string
+  role?: 'worker' | 'reviewer'
+  planRevision: number
+  createdAt: number
+  digest?: string
+  claimedAt?: number
+  deferredAt?: number
+}
+
+/** One tracked scheduler run; `unverified` means Host liveness is unknown/unreadable and is never live proof. */
+export interface SchedulerRunningRecord {
+  missionId: string
+  role: 'worker' | 'reviewer'
+  actionId?: string | null
+  attemptId?: string | null
+  stateAttemptId?: string | null
+  rosterName?: string | null
+  agentId?: string | null
+  startedAt?: number
+  phase?: 'pending' | 'running' | 'unverified'
+  source?: 'manual' | 'scheduler'
+  planRevision?: number
+}
+
+/** Additive optional `state.scheduler` projection and execution ledger (schema v5). */
+export interface SchedulerStateRecord {
+  workflow: {
+    status: 'idle' | 'active' | 'paused' | 'completed'
+    startedAt?: number | null
+    pausedAt?: number | null
+    pauseReason?: string | null
+    campaignRevision?: number | null
+    completedAt?: number | null
+  }
+  ready?: string[]
+  blocked?: Array<{ missionId: string; reason: string; detail?: string; planRevision?: number }>
+  running?: SchedulerRunningRecord[]
+  queue?: Array<{ missionId: string; priority: number; enqueuedAt: number; waitedTicks: number; starved?: boolean }>
+  attempts?: SchedulerAttemptRecord[]
+  pending?: SchedulerPendingRecord[]
+  holds?: SchedulerHoldRecord[]
+  needsHuman?: Array<{ id: string; key: string; kind: string; missionId?: string; reason: string; at: number; planRevision?: number; resolved?: boolean }>
+  attentionKeys?: string[]
+  lastDecision?: Record<string, unknown> | null
+  decisions?: Array<Record<string, unknown>>
+  tickSeq?: number
+  updatedAt?: number
+}
+
 export interface TowerState {
   schemaVersion: number
   revision: number
   base: string
   missions: Mission[]
+  /** #263/#267: optional additive plan revision/graph/reviews slice on schema v5. */
+  plan?: PlanStateRecord
+  /** #263: optional additive scheduler projection/execution ledger on schema v5. */
+  scheduler?: SchedulerStateRecord
   repoRoot?: string
   commonDir?: string
   createdAt?: number
@@ -1226,6 +1508,8 @@ export interface TowerState {
   baseCommit?: string | null
   /** #249: annotated tag name carrying the same base commit, when one exists. */
   baseTag?: string | null
+  /** #275: human-authorized git-init record; absent on legacy and ordinary init. */
+  authorization?: InitAuthorization
   roster?: RosterEntry[]
   reviews?: Review[]
   findings?: Finding[]
@@ -1240,12 +1524,20 @@ export interface TowerState {
   jobs?: JobRecord[]
   /** #259: monotonic job sequence that mints `job-<n>` ids; never decreases. */
   jobSeq?: number
+  /** ADR 0025: optional durable automatic-event ledger (additive on schema v5). */
+  events?: AutomaticEventRecord[]
+  /** ADR 0025: monotonic event sequence that mints `evt-<n>` ids. */
+  eventSeq?: number
   batches?: Array<Record<string, unknown>>
   legacySnapshots?: Array<Record<string, unknown>>
   legacyMaps?: Array<Record<string, unknown>>
   deliveries?: Array<Record<string, unknown>>
   mergeIntent?: Record<string, unknown> | null
   rebaseIntent?: Record<string, unknown> | null
+  /** #266: single write-ahead forge intent for push/open/merge reconciliation; additive v5. */
+  forgeIntent?: ForgeIntentRecord | null
+  /** #266: monotonic forge intent sequence that mints `forge-<n>` ids. */
+  forgeSeq?: number
   messageSeq?: number
   reviewSeq?: number
   findingSeq?: number
@@ -1293,6 +1585,12 @@ export interface MissionSummary {
   reviewPolicy: ReviewPolicy
   mergedCommit: string | null
   mergedAt: number | null
+  /** #266: explicit landing mode when stored on the mission (branch|pr); omitted on legacy rows. */
+  landing?: LandingMode
+  /** #266: persisted PR landing origin (`pr-tower` | `pr-external`) once merged through a PR. */
+  landingOrigin?: LandingOrigin
+  /** #266: PR identity, head SHA, observed checks and stale facts (public projection). */
+  pr?: PullRequestRecord | null
   /** Survey projection: the commit the survey read (null for a build). */
   readCommit?: string | null
   /** Survey projection: the tracked-status fingerprint captured at plan time. */
@@ -1305,6 +1603,12 @@ export interface MissionSummary {
   acceptance?: MissionAcceptance | null
   /** Size of the completion report without loading its body; null when absent. */
   reportBytes: number | null
+  /**
+   * ADR 0027 (#359): inspection projection of the mission's latest spawn model
+   * assignment: required actual/attempted route, requested alias, source,
+   * attempts and outcome; `{known:false,status:'unknown'}` for legacy rows.
+   */
+  latestAssignment: ModelAssignmentView
   /**
    * #268: `tower_inspect` status view derives this from the mission's task list;
    * absent on replies that do not carry it (e.g. tower_plan/tower_complete).
@@ -1596,6 +1900,55 @@ export interface InboxNote {
   latest: Array<{ from: string; subject: string; at: number; broadcast: boolean }>
 }
 
+/**
+ * #358 / ADR 0026: the five roles that expose the same single `tower_script`
+ * tool. Each role receives only its ACL-allowed generated `tower.*` bindings.
+ */
+export type TowerFacadeRole = 'tower' | 'worker' | 'reviewer' | 'survey' | 'survey-sandbox'
+
+/** One `tower_script({ code, timeoutMs? })` input; strict, no repo selector. */
+export interface TowerScriptInput {
+  /** Async JavaScript body with top-level await, optional return or inspect(...). Max 12000 chars / 500 lines. */
+  code: string
+  /** Execution budget in ms, integer 1..120000 (default 60000). */
+  timeoutMs?: number
+}
+
+/** Runtime failure kinds; parameter/schema/ACL errors instead reject the tool call. */
+export type TowerScriptRuntimeErrorKind = 'exception' | 'timeout' | 'abort' | 'call-limit' | 'output-limit' | 'worker-exit' | 'invalid-output' | 'protocol'
+
+export interface TowerScriptRuntimeError {
+  kind: TowerScriptRuntimeErrorKind
+  message: string
+  code?: string
+}
+
+/** Outer result returned by the sole model-facing `tower_script` tool. */
+export interface TowerScriptResult {
+  ok: boolean
+  /** Captured console/inspect/return output, or captured output plus the runtime error. */
+  output: string
+  error?: TowerScriptRuntimeError
+}
+
+/** Read: structured object returned unchanged. Action: `{ ok, output, fields, detached? }`. */
+export interface TowerFacadeAction {
+  ok: boolean
+  output: string
+  fields: Record<string, unknown>
+  detached?: boolean
+}
+
+/** Accepted default-async handle for verify.run, test.run, mission.complete and mission.merge. */
+export interface TowerFacadeDetached {
+  ok: true
+  detached: true
+  fields: { jobId: string }
+}
+
+/** Every strict camelCase `resource.verb` method generated from the one ACL matrix. */
+export type TowerScriptMethod = typeof import('../domain/facade/acl.js').FACADE_METHOD_NAMES[number]
+
 export interface ToolDefinition {
   name: string
   description: string
@@ -1631,10 +1984,11 @@ export type DefineTool = <S extends TSchema>(
     name: string
     description: string
     parameters: S
-    // #163: the runtime resolves the repository once (session binding -> working
-    // directory -> explicit field) and injects `repoRoot` before the handler, so
-    // no input schema advertises it but every handler can still read it.
-    execute(args: Static<S> & { repoRoot?: string }, exec: any): Promise<unknown>
+    // #163/#274/#277: the runtime resolves the repository once from the session
+    // cwd and hands the root to the handler under a private Symbol key, so no
+    // input schema advertises `repoRoot` and no handler argument carries it.
+    // The 3.0.0 tool contract has no explicit `repoRoot` parameter.
+    execute(args: Static<S>, exec: any): Promise<unknown>
     aliases?: any
     requiresMissionId?: any
     // #163 Phase 5: role-owned tools register a role predicate and denial hint.
@@ -1642,12 +1996,12 @@ export type DefineTool = <S extends TSchema>(
     allowTowerExecution?: boolean
     // #163 Phase 3: a dispatcher (tower_inspect) can validate operation-specific
     // arguments before authorization, so bad input is invalid-argument.
-    validateArgs?: (args: Static<S> & { repoRoot?: string }) => void
+    validateArgs?: (args: Static<S>) => void
     board?: any
     // #259/F297-1: explicit read-only classification for durable-job
     // reconciliation. True or a predicate over normalized args marks a pure
     // read that must never reconcile/write; omitted defaults to mutating.
-    readOnly?: boolean | ((args: Static<S> & { repoRoot?: string }) => boolean)
+    readOnly?: boolean | ((args: Static<S>) => boolean)
     output?: any
   },
 ) => void

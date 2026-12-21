@@ -1,7 +1,8 @@
+import './helpers/ptc-stub.mjs'
 // #137/#F22: component labels are user-facing copy, not a config dump. These
 // are the unit proofs for the copy gate that `docs:check:components` runs over
-// the root locale, the generated row locales, the ui-bundle meta label, the Web
-// client string catalogue and the preset runtime failures:
+// the root locale, the generated row locales, the Web client string catalogue
+// and the preset runtime failures:
 //
 //   - a config key, tool id, slash command or module specifier in copy fails;
 //   - an English noun left untranslated in Chinese fails;
@@ -33,14 +34,13 @@ import {
   checkDoctorActionCopy,
   checkGlossaryFile,
   checkLocaleCopy,
-  checkMetaRowCopy,
   checkPresetErrorCopy,
   loadClientCatalog,
   normalizeCopy,
   parseErrorCopy,
   presetCopyFindings,
 } from '../scripts/check-components.mjs'
-import { OFF_EFFECT_LABEL, ROW_LOCALES, rowLocalePaths } from '../scripts/generate-capability-locale.mjs'
+import { ROW_LOCALES, rowLocalePaths } from '../scripts/generate-capability-locale.mjs'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -67,7 +67,6 @@ function loadClientLocales() {
 // check).
 function clientRoot(transform) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-client-copy-'))
-  fs.mkdirSync(path.join(dir, 'ui-bundle'), { recursive: true })
   fs.writeFileSync(path.join(dir, CLIENT_CATALOG_FILE), transform(read(CLIENT_CATALOG_FILE)))
   return dir
 }
@@ -76,21 +75,13 @@ const presetTitles = () => capabilityRowTitles(readJson('locale/en.json'))
 const cleanPair = () =>
   pair(meta('Tower', 'Missions and worktrees.'), meta('Tower', '任务线与工作树。'))
 
-test('the shipped root, ui-bundle and generated row copy passes the copy gate (#137)', () => {
+test('the shipped root and generated row copy passes the copy gate (#137)', () => {
   const locales = {
     'locale/en.json': readJson('locale/en.json'),
     'locale/zh.json': readJson('locale/zh.json'),
-    'ui-bundle/locale/en.json': readJson('ui-bundle/locale/en.json'),
-    'ui-bundle/locale/zh.json': readJson('ui-bundle/locale/zh.json'),
   }
   const pairs = [
     pair(locales['locale/en.json'], locales['locale/zh.json']),
-    pair(
-      locales['ui-bundle/locale/en.json'],
-      locales['ui-bundle/locale/zh.json'],
-      'ui-bundle/locale/en.json',
-      'ui-bundle/locale/zh.json',
-    ),
     ...ROW_LOCALES.map((row) =>
       pair(
         readJson(`locale/${row.specifier}/en.json`),
@@ -372,23 +363,16 @@ test('a missing side of a copy pair is reported, not silently skipped (#137)', (
   assert.ok(findings.some((entry) => entry.code === 'locale-copy-missing'), JSON.stringify(findings))
 })
 
-test('the ui-bundle meta label is pinned to the root source of truth (#137)', () => {
-  const en = readJson('locale/en.json')
-  const zh = readJson('locale/zh.json')
-  const uiEn = readJson('ui-bundle/locale/en.json')
-  const uiZh = readJson('ui-bundle/locale/zh.json')
-  const locales = { 'locale/en.json': en, 'locale/zh.json': zh }
-  const metaLocales = { 'ui-bundle/locale/en.json': uiEn, 'ui-bundle/locale/zh.json': uiZh }
-  assert.deepEqual(checkMetaRowCopy(['tower-ui'], locales, metaLocales, OFF_EFFECT_LABEL), [])
-
-  const drifted = {
-    ...metaLocales,
-    'ui-bundle/locale/en.json': {
-      meta: { ...uiEn.meta, description: `${uiEn.meta.description} Extra copy.` },
-    },
+test('the retired ui-bundle meta label and component entry are gone (#276)', () => {
+  for (const file of ['ui-bundle/locale/en.json', 'ui-bundle/locale/zh.json']) {
+    assert.equal(fs.existsSync(path.join(root, file)), false, `${file} must not ship after the 3.0 merge`)
   }
-  const findings = checkMetaRowCopy(['tower-ui'], locales, drifted, OFF_EFFECT_LABEL)
-  assert.ok(findings.some((entry) => entry.code === 'meta-row-copy'), JSON.stringify(findings))
+  for (const file of ['locale/en.json', 'locale/zh.json']) {
+    assert.equal(Object.hasOwn(readJson(file).components, 'tower-ui'), false, `${file} has no tower-ui row label`)
+  }
+  const surface = readJson('scripts/component-surface.json')
+  assert.equal(surface.components.some((component) => component.id === 'tower-ui'), false)
+  assert.equal(surface.components.filter((component) => component.scope === 'visible').length, 12)
 })
 
 test('role nouns match an initial capital but not the product names (#137 review P3)', () => {

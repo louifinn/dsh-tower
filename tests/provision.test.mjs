@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Transactional provisioning (#M65 W2-D): a failed branch/worktree/sandbox step
 // rolls back ONLY the artifacts this call created and leaves the repository
 // clean, so a retry starts from the same state as a first attempt.

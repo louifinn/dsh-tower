@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #92/#167: liveness is proven only when the OS reports the PID as gone
 // (ESRCH). A live PID whose heartbeat looks stale is diagnostic: a paused
 // process must not be mistaken for a crash, because stealing its lock lets two
@@ -6,6 +7,7 @@
 //
 // Every case runs in a temp repo and injects the heartbeat interval / stale
 // window, so no fixture sleeps for the shipped 3 s grace period.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -26,7 +28,7 @@ import {
   touchLock,
 } from '../adapters/lock.js'
 import { pathsFor, withLock } from '../adapters/store.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 
 const DEAD_PID = 999999
@@ -353,6 +355,7 @@ function makeCtx() {
     systemPrompt: { section() {} },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { tools }
 }
 

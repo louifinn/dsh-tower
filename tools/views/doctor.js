@@ -12,6 +12,7 @@ import { doctorProjection } from '../../domain/read/views.js'
 import { summarizeOpenReviewNotes } from '../../domain/missions/review.js'
 import { findingAdvisory, FINDING_STALE_DAYS } from '../../domain/missions/findings.js'
 import { catalogObservationCheck, observationTickStatus } from '../../host/tool-observers.js'
+import { resolvedRepoRoot } from '../../host/tool-repo.js'
 
 /** #265: the same 24h window `domain/integration/liveness.js` uses. */
 const DEAD_ATTEMPT_WINDOW_MS = 24 * 60 * 60 * 1000
@@ -351,11 +352,11 @@ export async function runDoctorView(ctx, args, exec, deps) {
       let tower
       let configError = null
       try {
-        tower = await deps.openTower(args.repoRoot)
+        tower = await deps.openTower(resolvedRepoRoot(args))
       } catch (error) {
         if (!isConfigResolutionError(error)) throw error
         configError = String(error?.message ?? error)
-        const repo = await resolveRepo(args.repoRoot)
+        const repo = await resolveRepo(resolvedRepoRoot(args))
         tower = createTower(repo, diagnosticConfig(runtimeConfig, resolveTowerConfig))
       }
       const report = await runDoctor(/** @type {any} */ ({

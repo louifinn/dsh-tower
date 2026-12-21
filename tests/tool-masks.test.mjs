@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Per-agent exposure masks (ADR 0016, #329).
 //
 // The mask is the strict complement of everything the #163 role contract and

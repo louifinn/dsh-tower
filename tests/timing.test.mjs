@@ -1,8 +1,10 @@
+import './helpers/ptc-stub.mjs'
 // #271: the opt-in per-call timing envelope. Proves the disabled default is
 // byte-identical, that an enabled call adds exactly one `timing` key, that a
 // refused call is timed without changing its code or message, that the guard
 // and the directly registered tower_mode share the wrapper, and that nothing is
 // persisted. Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -16,8 +18,8 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-timing-'))
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const { apply } = await import('../index.js')
-const { registerTowerTools } = await import('../host/tool-registry.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
+const { registerTowerTools } = await import('./helpers/legacy-registry.mjs')
 const { configureTiming, timingEnvelope, withTiming, __testResetTiming } = await import('../host/tool-timing.js')
 const { SCHEMAS, timingEnvelopeSchema } = await import('../domain/contracts/outputs.js')
 const { DEFAULT_DENY_TOOLS } = await import('../domain/deny-owners.js')
@@ -122,7 +124,7 @@ function makePluginCtx() {
   return { ctx, tools, guards, commands }
 }
 
-function makeAgent(id, cwd = null) {
+function makeAgent(id, cwd = os.tmpdir()) {
   return { id, ...(cwd ? { session: { header: { cwd } } } : {}), steer() {} }
 }
 
@@ -154,6 +156,7 @@ test('enabled: a define() result carries exactly one envelope and no field chang
   try {
     const { ctx, tools } = makeToolCtx()
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
     configureTiming({ diagnostics: { timing: true } })
     const initTool = tools.get('tower_init')
     const initial = await initTool.execute({ repoRoot: repo }, towerExec)
@@ -190,6 +193,7 @@ test('disabled is the default: a real call has no timing key at all', async () =
   try {
     const { ctx, tools } = makeToolCtx()
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
     const tool = tools.get('tower_init')
     const value = await tool.execute({ repoRoot: repo }, towerExec)
     assert.equal(Object.hasOwn(value, 'timing'), false, 'diagnostics.timing defaults to off')
@@ -203,6 +207,7 @@ test('disabled is the default: a real call has no timing key at all', async () =
 test('a refused define() call is timed and keeps its code and message', async () => {
   const { ctx, tools } = makeToolCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const tool = tools.get('tower_mission')
 
   configureTiming({ diagnostics: { timing: false } })
@@ -220,6 +225,7 @@ test('a refused define() call is timed and keeps its code and message', async ()
 test('tower_mode is timed through its direct registration', async () => {
   const { ctx, tools } = makePluginCtx()
   apply(ctx, { diagnostics: { timing: true } })
+  withRepoRootCwd(tools)
   const tool = tools.get('tower_mode')
   assert.equal(tool.output.schema.properties.timing, timingEnvelopeSchema, 'the inline schema declares the same envelope')
   const agent = makeAgent('agent-timing')
@@ -294,6 +300,7 @@ test('a timed call persists nothing: state bytes and activity lines stay equal',
   try {
     const { ctx, tools } = makeToolCtx()
     registerTowerTools(ctx)
+    withRepoRootCwd(tools)
     configureTiming({ diagnostics: { timing: true } })
     await tools.get('tower_init').execute({ repoRoot: repo }, towerExec)
 

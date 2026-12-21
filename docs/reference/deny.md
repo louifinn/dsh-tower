@@ -20,7 +20,7 @@ Stances are the `CAPABILITY_STANCE` values from `domain/vocabulary.js`:
 
 - `deny` — Tower removes the capability from the presets; the tools are not
   registered for the session.
-- `warn+allow` — the capability may be mounted, but `tower_inspect` (doctor
+- `warn+allow` — the capability may be mounted, but `tower.repo.doctor` (inside `tower_script`
   view) warns and the
   limitation is recorded instead of being silently accepted.
 - `compatibility` — a deprecated spelling that still loads.
@@ -34,18 +34,18 @@ behaviour Tower offers.
 <!-- tower-deny-table:begin -->
 | Capability | Denied tools | Stance | Replacement | Coverage | Cost |
 | --- | --- | --- | --- | --- | --- |
-| `tool-agent-team` | `interrupt_agent`, `list_agents`, `send_message`, `spawn_teammate`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update`, `wait_agent` | deny | `tower_spawn` plus the roster (`tower_inspect`), `tower_send`/`tower_inbox`, `tower_interrupt`, and mission dependencies | full | workers cannot grow a private team; every child is a mission the tower spawned and records |
-| `tool-goal` | `create_goal`, `get_goal`, `update_goal` | deny | `tower_mission` tasks, status, paused/blocked and notes | full | goals outside a mission are not trackable; a worker reports progress through its mission |
-| `tool-todo` | `todo_write` | deny | `tower_mission` tasks | full | the session todo list is gone; task state lives on the mission and is visible to the tower |
-| `tool-subagent` | `subagent` | deny | `tower_spawn` plus `tower_send`/`tower_inbox` and the mission result | full | a worker cannot delegate on its own; only the tower opens children |
-| `tool-subagent-fork` | `subagent_fork` | deny | `tower_spawn` with a fresh context | partial | there is no fork of the current conversation; the child starts from a briefing, not from the parent's context |
-| `tool-subagent-control` | `interrupt_agent`, `list_agents`, `send_message` | deny | `tower_inspect` roster, `tower_send`/`tower_inbox`, `tower_interrupt` | full | addressing a child is a tower action; a worker escalates and stops |
+| `tool-agent-team` | `interrupt_agent`, `list_agents`, `send_message`, `spawn_teammate`, `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update`, `wait_agent` | deny | `tower.agent.spawn` plus the roster (`tower.agent.roster`), `tower.agent.send`/`tower.inbox.list`/`tower.inbox.ack`, `tower.agent.interrupt`, and mission dependencies | full | workers cannot grow a private team; every child is a mission the tower spawned and records |
+| `tool-goal` | `create_goal`, `get_goal`, `update_goal` | deny | `tower.mission.update` tasks, status, paused/blocked and notes | full | goals outside a mission are not trackable; a worker reports progress through its mission |
+| `tool-todo` | `todo_write` | deny | `tower.mission.update` tasks | full | the session todo list is gone; task state lives on the mission and is visible to the tower |
+| `tool-subagent` | `subagent` | deny | `tower.agent.spawn` plus `tower.agent.send`/`tower.inbox.list`/`tower.inbox.ack` and the mission result | full | a worker cannot delegate on its own; only the tower opens children |
+| `tool-subagent-fork` | `subagent_fork` | deny | `tower.agent.spawn` with a fresh context | partial | there is no fork of the current conversation; the child starts from a briefing, not from the parent's context |
+| `tool-subagent-control` | `interrupt_agent`, `list_agents`, `send_message` | deny | `tower.agent.roster` inside `tower_script`, `tower.agent.send`/`tower.inbox.list`/`tower.inbox.ack`, `tower.agent.interrupt` | full | addressing a child is a tower action; a worker escalates and stops |
 | `tool-ralph` | `ralph` | deny | none — a Ralph loop is a second orchestrator; the worker must stop and report the need | none | the mission ends with a blocker or a dropped task instead of an autonomous loop |
-| `tool-workflow` | `workflow` | deny | none — workflows fan out subagents outside the Tower protocol; `tower_plan` is a static plan, not a runner | none | a static plan can be recorded, but no workflow engine executes it |
-| `forge` | — | warn+allow | none — Tower lands changes on its mission branch and merges after review; it has no change-request mode | none | forge loses its change-request and merge-on-request path, and Tower has no record of what it refused |
+| `tool-workflow` | `workflow` | deny | none — workflows fan out subagents outside the Tower protocol; `tower.mission.plan` is a static plan, not a runner | none | a static plan can be recorded, but no workflow engine executes it |
+| `forge` | — | warn+allow | Tower-owned forge PR landing: `forge.provider` + `landing:"pr"` through `tower.landing.status/open/sync/land` and `mission.merge` (shared review/acceptance gate, head-SHA-guarded merge, reconciled external landings); raw experimental forge tools are not Tower's path and remain unguarded | partial | the experimental plugin raw forge tools keep their own change-request path outside Tower's record; Tower reports the mounted plugin in doctor and never silently disables it — keep it unmounted during Tower PR runs or land through one path at a time |
 | `liveshare` | — | warn+allow | none — `tower_mode` takeover transfers ownership instead of sharing a live session | none | a shared session loses viewing and bounded writing, and Tower has no record of the share |
-| `plugin-manager` | — | warn+allow | none — install or enable plugins outside a Tower run; `tower_inspect` (doctor) reports the gap | none | the profile cannot install or enable a plugin from a session, and Tower has no record of the change |
-| `auto-review` | — | warn+allow | `tower_review` plus the `review.mode` gate: a reviewer reads the branch, but approval of tool calls is not replaced | partial | auto approval is unavailable in a delegated child; a denied call fails closed, and only the review gate judges the result |
+| `plugin-manager` | — | warn+allow | none — install or enable plugins outside a Tower run; `tower.repo.doctor` (inside `tower_script`) reports the gap | none | the profile cannot install or enable a plugin from a session, and Tower has no record of the change |
+| `auto-review` | — | warn+allow | `tower.review.submit` plus the `review.mode` gate: a reviewer reads the branch, but approval of tool calls is not replaced | partial | auto approval is unavailable in a delegated child; a denied call fails closed, and only the review gate judges the result |
 <!-- tower-deny-table:end -->
 
 ## Scope: Tower mode versus a foreign workspace lock (#238)
@@ -66,8 +66,8 @@ full list. The list is applied per session with two scopes:
   and that gap is F147. The remedies are executable as stated: run `/tower off`
   in the holding session, or — only when the record's PID is provably dead, or
   a torn record has aged past its grace window — move the record aside with
-  `tower_recover` (`action:"clear-workspace-lock"`,
-  `confirm:"CLEAR_WORKSPACE_LOCK"`), then retry. A live foreign holder is never
+  `tower.lock.clearWorkspace({ force: true, confirm: "CLEAR_WORKSPACE_LOCK" })`
+  inside `tower_script`, then retry. A live foreign holder is never
   taken over in place; a quiet heartbeat is diagnostic, not a takeover licence.
 
 The split keeps the refusal fail-closed: when the lock record cannot be read, the

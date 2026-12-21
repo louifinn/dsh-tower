@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -405,6 +406,29 @@ test('client-size caps a client file at 800 lines and client-ambient is statemen
         ['first', 'second', 'third'],
       )
       assert.ok(result.violations.every((violation) => violation.level === 'error'))
+    },
+  )
+})
+
+test('#276 the client tier also covers merged root client.js and internal client.*.js chunks', async () => {
+  await withFixture(
+    {
+      'client.js': "import fs from 'node:fs'\nexport const value = fs\n",
+      'client.cards.js': 'let leaked = 1\n',
+    },
+    (fixture) => {
+      const result = evaluator(fixture, { waivers: [] })
+      assert.ok(
+        result.violations.some((violation) => violation.rule === 'client-no-node' && violation.file === 'client.js'),
+        'root client.js is scanned as the browser entry',
+      )
+      assert.ok(
+        result.violations.some(
+          (violation) => violation.rule === 'client-ambient' && violation.file === 'client.cards.js' && violation.match === 'leaked',
+        ),
+        'root client.*.js chunks are scanned as the same client tier',
+      )
+      assert.equal(result.violations.some((violation) => violation.rule === 'aggregate-size'), false)
     },
   )
 })

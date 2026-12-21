@@ -6,11 +6,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fixtures } from '../scripts/mount-smoke/fixtures.mjs'
 import {
   BUNDLE_CHILD_IDS,
   BUNDLE_ID,
+  CLIENT_CHUNKS,
+  CLIENT_ENTRY_ID,
+  CLIENT_EXTERNALS,
+  CLIENT_INJECTS,
   DEFAULT_OFF_ROW_IDS,
   INDEX_TOOL_IDS,
   OPTIONAL_ROW_IDS,
@@ -18,6 +24,7 @@ import {
   PRESET_ROWS,
   PRESET_SPECIFIERS,
   checkBundleRow,
+  checkClientEntry,
   checkPresetLabels,
   checkPresetRows,
   checkRowStates,
@@ -32,33 +39,75 @@ import {
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-test('a tool module file name is its tool id', () => {
-  assert.equal(toolIdForModule('inspect.js'), 'tower_inspect')
-  assert.equal(toolIdForModule('views/doctor.js'), null, 'view implementations under tools/views/ are not tool modules (#163)')
-  assert.equal(toolIdForModule('import.js'), 'tower_import')
+test('tool module names are internal facade handlers; only the optional reload module is a direct tool', () => {
+  assert.equal(toolIdForModule('inspect.js'), null, 'tower_inspect is now an internal read handler behind tower_script')
+  assert.equal(toolIdForModule('views/doctor.js'), null, 'view implementations under tools/views/ are not tool modules')
+  assert.equal(toolIdForModule('import.js'), null, 'import.* methods live inside tower_script')
+  assert.equal(toolIdForModule('reload.js'), 'tower_reload', 'the optional HMR row still owns the direct tower_reload tool')
   assert.equal(toolIdForModule('index.js'), null, 'the wiring module registers nothing itself')
-  assert.equal(toolIdForModule('README.md'), null)
 })
 
-test('expected tool ids are the tool modules plus the host entry tools, minus default-off rows', () => {
+test('expected tool ids are the 3.0 facade surface: tower_script + tower_mode default, optional tower_reload', () => {
   const modules = fs.readdirSync(path.join(root, 'tools')).filter((name) => name.endsWith('.js'))
   const off = defaultOffToolIds()
   const ids = expectedToolIds(modules)
-  // The shipped profile: one id per tool module (index.js registers none) plus
-  // the Host entry session tool, minus the tools of rows that ship off (#121).
-  assert.equal(ids.length, modules.filter((name) => toolIdForModule(name) !== null).length + INDEX_TOOL_IDS.length - off.size)
-  assert.equal(ids.length, 18, 'the shipped profile mounts 18 tools (the five subsystem rows ship off)')
+  // ADR 0026: every declared role exposes tower_script; the host tower adds direct tower_mode and optional tower_reload.
+  assert.equal(ids.length, 2, 'the shipped profile mounts tower_mode and tower_script (tower-hmr ships off)')
+  assert.deepEqual(ids, ['tower_mode', 'tower_script'])
   assert.deepEqual(ids, [...ids].sort(), 'ids stay sorted for stable diagnostics')
-  assert.ok(ids.includes('tower_inspect'))
   for (const id of INDEX_TOOL_IDS) assert.ok(ids.includes(id))
-  for (const id of off) assert.ok(!ids.includes(id), `${id} belongs to a default-off row and must not be expected`)
+  assert.deepEqual([...off], ['tower_reload'])
   assert.ok(!ids.includes('tower_reload'), 'tower_reload is owned by the shipped-off tower-hmr row')
-
-  // The build surface with every optional row on is 23, so both numbers are
-  // pinned: the smoke must not silently accept the wrong one (#163 Phase 5, #202).
+  for (const old of ['tower_init', 'tower_inspect', 'tower_plan', 'tower_mission', 'tower_spawn', 'tower_complete', 'tower_review', 'tower_merge', 'tower_test', 'tower_batch', 'tower_wait']) {
+    assert.ok(!ids.includes(old), `${old} must not be an expected direct tool`)
+  }
   const allRowsOn = expectedToolIds(modules, { enabledRows: [...BUNDLE_CHILD_IDS, ...OPTIONAL_ROW_IDS] })
-  assert.equal(allRowsOn.length, 23, 'enabling tower-hmr yields the full 23-tool build surface')
-  assert.ok(allRowsOn.includes('tower_reload'))
+  assert.deepEqual(allRowsOn, ['tower_mode', 'tower_reload', 'tower_script'], 'enabling tower-hmr yields the full 3-tool build surface')
+})
+
+test('renamed-tool-id fixture seeds a live Host-registered tool and removes the id the smoke claims', () => {
+  const fixture = fixtures.find((entry) => entry.name === 'renamed-tool-id')
+  assert.ok(fixture, 'the renamed-tool-id fixture is declared')
+  assert.equal(fixture.source, 'index.js', 'the seed must target the Host entry that registers tower_mode directly')
+  // The fixture is only meaningful while the id it renames belongs to the
+  // registered Host surface the smoke derives. After ADR 0026 the legacy
+  // tools/*.js handlers are internal behind tower_script and invisible to the
+  // smoke, so a seed mutating one of those could never flip the run red.
+  assert.ok(
+    INDEX_TOOL_IDS.includes(fixture.toolId),
+    `fixture.toolId ${fixture.toolId} is not a registered Host tool id (expected one of ${INDEX_TOOL_IDS.join(', ')})`,
+  )
+  const modules = fs.readdirSync(path.join(root, 'tools')).filter((name) => name.endsWith('.js'))
+  const expected = expectedToolIds(modules)
+  assert.ok(expected.includes(fixture.toolId), `the shipped profile expects ${fixture.toolId}`)
+
+  const liveSource = fs.readFileSync(path.join(root, fixture.source), 'utf8')
+  const registration = `name: '${fixture.toolId}'`
+  const renamed = `name: '${fixture.renamedTo}'`
+  assert.ok(
+    liveSource.includes(registration),
+    `${fixture.source} must still contain the live registration literal ${registration}; update the fixture with the renamed Host tool`,
+  )
+
+  // Apply the real fixture seed to a throwaway copy of the live registered
+  // source: the seed must replace the Host-visible registration, not a stale
+  // literal in an internal handler module.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-mount-fixture-guard-'))
+  try {
+    fs.copyFileSync(path.join(root, fixture.source), path.join(tmp, fixture.source))
+    fixture.seed(tmp)
+    const seeded = fs.readFileSync(path.join(tmp, fixture.source), 'utf8')
+    assert.equal(seeded, liveSource.replace(registration, renamed), 'the seed changes exactly the registered Host tool id')
+    assert.equal(seeded.includes(registration), false, 'the seeded source no longer registers the claimed id')
+    assert.ok(seeded.includes(renamed), 'the seeded source registers the renamed id')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+
+  // The red markers are exactly what compareIds emits for the registered
+  // surface when the Host loads the renamed id instead of the claimed one.
+  const loadedAfterSeed = expected.map((id) => (id === fixture.toolId ? fixture.renamedTo : id))
+  assert.deepEqual(compareIds('tool', expected, loadedAfterSeed), fixture.expect)
 })
 
 test('expected skill ids are the bundled skill files', () => {
@@ -265,7 +314,50 @@ test('CI runs the seeded fixtures against one shared host install', () => {
   assert.doesNotMatch(workflow, /^ {4}name: mount-fixtures$/m)
 })
 
-test('the mount smoke host pin matches the newest compatibility row', () => {
+test('mount smoke client oracle requires one dsh-tower entry with merged UI metadata and all internal chunks (#276)', () => {
+  const clean = {
+    source: 'clientModules',
+    entries: [{ id: CLIENT_ENTRY_ID, external: CLIENT_EXTERNALS, inject: CLIENT_INJECTS, immediately: true }],
+    clientPath: '/profile/node_modules/dsh-tower/client.js',
+    chunks: CLIENT_CHUNKS.slice().sort(),
+  }
+  assert.deepEqual(checkClientEntry(clean), [])
+  assert.deepEqual(checkClientEntry({ ...clean, source: 'profile-package' }), [])
+
+  const duplicate = {
+    ...clean,
+    entries: [...clean.entries, { id: CLIENT_ENTRY_ID, external: CLIENT_EXTERNALS, inject: CLIENT_INJECTS }],
+  }
+  assert.ok(checkClientEntry(duplicate).some((line) => /found 2 dsh-tower Client entries/.test(line)))
+
+  const legacy = {
+    ...clean,
+    entries: [...clean.entries, { id: 'dsh-tower-ui', external: CLIENT_EXTERNALS, inject: CLIENT_INJECTS }],
+  }
+  assert.ok(checkClientEntry(legacy).some((line) => /legacy separate UI client entry present \(dsh-tower-ui\)/.test(line)))
+
+  const missing = { ...clean, entries: [] }
+  assert.ok(checkClientEntry(missing).some((line) => /no dsh-tower Client entry/.test(line)))
+
+  const missingMetadata = {
+    ...clean,
+    entries: [{ id: CLIENT_ENTRY_ID, external: [], inject: [CLIENT_INJECTS[0]] }],
+  }
+  const metadataFailures = checkClientEntry(missingMetadata)
+  assert.ok(metadataFailures.some((line) => line.includes(`missing external ${CLIENT_EXTERNALS[0]}`)))
+  assert.ok(metadataFailures.some((line) => line.includes(`missing inject ${CLIENT_INJECTS[1]}`)))
+  assert.ok(metadataFailures.some((line) => line.includes(`missing inject ${CLIENT_INJECTS[2]}`)))
+
+  const missingChunk = { ...clean, chunks: clean.chunks.filter((name) => name !== 'client.section.js') }
+  assert.deepEqual(checkClientEntry(missingChunk), ['client: dsh-tower internal chunk missing: client.section.js'])
+  const extraChunk = { ...clean, chunks: [...clean.chunks, 'client.legacy.js'] }
+  assert.deepEqual(checkClientEntry(extraChunk), ['client: unexpected internal chunk client.legacy.js'])
+  const wrongPath = { ...clean, clientPath: '/profile/node_modules/dsh-tower/ui-bundle/client.js' }
+  assert.ok(checkClientEntry(wrongPath).some((line) => /package-root client\.js/.test(line)))
+  assert.ok(checkClientEntry({ error: 'clientModules service is not mounted' }).some((line) => /not mounted/.test(line)))
+})
+
+test('mount smoke host pin matches the newest compatibility row', () => {
   const pin = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'mount-smoke', 'host.json'), 'utf8'))
   assert.match(pin.dsh, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
   const row = fs

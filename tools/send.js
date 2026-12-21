@@ -6,6 +6,7 @@ import { ROLE, ROSTER_INACTIVE_STATES, isBroadcast, isTowerRecipient, isTowerRol
 import { ACTIVITY, activityUnknownReason, classifyActivity, isNotResumable, notResumableFailure, recordTurnInterrupt, reconcileWokenTurnOrFail } from '../app/spawn.js'
 import { observeDelivery } from '../host/tool-observers.js'
 import { abortRace, cancelledError, isCancelled } from '../host/tool-deadline.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 /** #296: a module constant, not a config key: shorter abandons slow starts, longer defeats the bound. */
 export const SEND_DELIVERY_DEADLINE_MS = 20000
 const TOOL = 'tower_send', PHASE = 'deliver'
@@ -15,7 +16,6 @@ const cancelledDelivery = (reason, waitedMs, startedAt) => cancelledError({
   message: `tower_send was cancelled in phase deliver after ${waitedMs}ms; the message stays persisted in the inbox and no delivery receipt was recorded`,
   details: { deadlineMs: SEND_DELIVERY_DEADLINE_MS, waitedMs, phase: PHASE },
 })
-
 // #296 R256 N256.1: an interrupt recorded before delivery is a fact the receipt must carry.
 const timeoutReceipt = (target, waitedMs, interrupted) => ({
   target, pushed: false, interrupted, woke: false, delivered: false, timedOut: true,
@@ -67,8 +67,8 @@ export function registerSendTool(ctx, deps) {
     aliases: { consentRef: ['consent_ref'] },
     output: output(SCHEMAS.send),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
-      checkSendRate(tower.config, args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
+      checkSendRate(tower.config, resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       const view = await tower.rosterView()
       const from = isTowerRole(actor.role) ? ROLE.tower : actor.name

@@ -9,9 +9,10 @@
 # Policy: principle 11 in PRINCIPLES.md + docs/adr/0005-component-surface.md.
 # The per-key answer is docs/reference/component-surface.md, generated from
 # scripts/component-surface.json. `npm run docs:check:components` reads every
-# shipped patch (this file and ui-bundle/cordis.patch.yml, which ships the
-# tower-ui row) and refuses a row with no classification, a missing locale label,
-# or a moved component count without a written decision. `tower_inspect`
+# shipped patch (this file only; the separate ui-bundle/cordis.patch.yml
+# tower-ui row was retired in 3.0.0 #276) and refuses a row with no
+# classification, a missing locale label, or a moved component count without a
+# written decision. `tower_inspect`
 # (`view: doctor`) and `tower_recover` are part of the host and are never
 # switches (#122); a capability row owns exactly one optional capability, and
 # `tower_inspect` (`view: status` / `view: doctor`) names any row that is off.

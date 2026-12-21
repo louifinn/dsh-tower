@@ -399,8 +399,10 @@ export function mergeGateBlockers({
   // #M39: only `review.mode:required` produces review blockers. `optional`
   // records reviews without gating, and `off` disables review entirely (no
   // tower_review, no reviewer spawn), so both skip this whole block.
-  const requireReview = reviewRequired(config)
-  const exempt = isReviewExempt(mission, config)
+  // #266 PR mode always enforces Tower's review gate for build missions (review.mode optional/off and reviewPolicy none cannot bypass); artifacts keep the acceptance gate bound to the head SHA.
+  const prGate = mission?.landing === 'pr'
+  const requireReview = reviewRequired(config) || (prGate && !shape.fields.acceptance)
+  const exempt = prGate ? false : isReviewExempt(mission, config)
   // #159 D4: the review contract does not apply to a shape whose gate is a
   // human acceptance. The exemption is structural — the shape owns the
   // acceptance dimension — so `review.mode:required` cannot force an artifact

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Survey shape (#148): a survey reads one commit in the shared checkout, makes
 // no commits, is never merged, is terminal-success at `completed`, and its
 // read-only guarantee is a completion invariant rather than a merge gate.
@@ -298,10 +299,20 @@ test('survey completion is blocked by unread mail until tower_inbox acknowledges
         new RegExp(`cannot complete with 1 unread inbox message\\(s\\) for ${workerName}`).test(error.message) &&
         /call tower_inbox until unread is 0/.test(error.message),
     )
-    // The survey allow-list includes tower_inbox, so a survey can acknowledge and finish.
+    // ADR 0025: the survey allow-list includes tower_inbox, but a pure read
+    // acknowledges nothing and still blocks completion; explicit ack unblocks it.
     const page = await tower.inbox({ reader: workerName })
     assert.equal(page.messages.length, 1)
-    assert.equal(page.unreadRemaining, 0)
+    assert.equal(page.unreadRemaining, 1, 'pure read leaves the broadcast unread')
+    assert.equal(page.messages[0].acknowledged, false)
+    await assert.rejects(
+      () => tower.complete({ missionId: mission.id, agentId, report: 'read-only' }),
+      (error) => error.code === 'invalid-argument' && /cannot complete with 1 unread inbox message/.test(error.message),
+    )
+    const acked = await tower.inbox({ reader: workerName, ack: true })
+    assert.equal(acked.messages.length, 1)
+    assert.equal(acked.messages[0].acknowledged, true)
+    assert.equal(acked.unreadRemaining, 0)
     const done = await tower.complete({ missionId: mission.id, agentId, report: 'read-only' })
     assert.equal(done.mission.status, 'completed')
     assert.equal(done.commits, 0)

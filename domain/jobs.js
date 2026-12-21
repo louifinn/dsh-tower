@@ -25,7 +25,7 @@ export const JOB_HISTORY_LIMIT = 100
 /** Maximum UTF-8 JSON size of a persisted result or error summary. */
 export const JOB_PAYLOAD_MAX_BYTES = 8 * 1024
 /** Input keys excluded from the substantive acceptance digest. */
-export const JOB_DIGEST_EXCLUDED_KEYS = Object.freeze(['async', 'repoRoot', 'full', 'signal'])
+export const JOB_DIGEST_EXCLUDED_KEYS = Object.freeze(['async', 'full', 'signal'])
 /** Kinds that run repository code; at most one may be active per mission. */
 export const REPO_CODE_JOB_KINDS = Object.freeze(['verify', 'test', 'complete'])
 /** Marker appended to a bounded summary/error when its content was truncated. */
@@ -86,8 +86,10 @@ export function canonicalJobJson(value) {
 /**
  * Deterministic sha256 hex over the canonical substantive tool input. Keys
  * named by JOB_DIGEST_EXCLUDED_KEYS never contribute: `async` is the transport
- * flag, `repoRoot` is resolved by the host, `full` only projects the reply, and
- * `signal` is call-scoped cancellation rather than work input.
+ * flag, `full` only projects the reply, and `signal` is call-scoped
+ * cancellation rather than work input. The repository identity is never an
+ * input argument: since 3.0.0 the runtime resolves it from the session cwd only
+ * and refuses an explicit `repoRoot` before the handler runs (#277).
  * @param {Record<string, any>} input
  * @returns {string}
  */
@@ -562,6 +564,7 @@ export function createJobRow({ seq, kind, missionId, agentId, agentName, inputDi
     error: null,
     noticeId: null,
     notifiedAt: null,
+    attempts: [{ attempt: 1, status: RUNNING_JOB_STATUS, startedAt: now, settledAt: null, host: { pid: host.pid, boot: host.boot } }],
   }
 }
 
@@ -572,7 +575,7 @@ export function createJobRow({ seq, kind, missionId, agentId, agentName, inputDi
  * @param {{ deduplicated?: boolean }} [options]
  */
 export function jobAcceptedResponse(job, options = {}) {
-  const nextAction = `${job.id} (${job.kind} ${job.missionId}) is running; keep working — its outcome arrives as one durable inbox notice from ${JOB_NOTICE_FROM} (read it with tower_inbox). On completed or failed, Tower also makes one best-effort attempt to wake the submitting live owner session (idle: a new turn; busy: next step); there is no retry and no wake for cancelled or unknown jobs.`
+  const nextAction = `${job.id} (${job.kind} ${job.missionId}) is running; keep working — its outcome arrives as one durable inbox notice from ${JOB_NOTICE_FROM} (read it with tower_inbox). Every terminal settlement (completed, failed, cancelled or unknown) also makes one best-effort attempt to wake the captured submitting owner through the live agents registry: idle gets followup (a new turn); any other live status gets steer (in the current turn, never a second concurrent turn); absent or cold is notice-only. There is no inject path and no retry.`
   return {
     accepted: true,
     job: { id: job.id, kind: job.kind, status: job.status, missionId: job.missionId, requestedAt: job.requestedAt },
@@ -690,6 +693,15 @@ export function jobLedgerError(state, where = '') {
     if (job.startedAt < job.requestedAt) return `job ${id} started before it was requested${where}`
     if (!isPlainObject(job.host) || !Number.isInteger(job.host.pid) || job.host.pid <= 0 || typeof job.host.boot !== 'string' || job.host.boot.length === 0) {
       return `job ${id} has an invalid host identity${where}`
+    }
+    if (job.attempts !== undefined) {
+      if (!Array.isArray(job.attempts) || job.attempts.length === 0) return `job ${id} has invalid attempts${where}`
+      for (const attempt of job.attempts) {
+        if (!isPlainObject(attempt) || !Number.isInteger(attempt.attempt) || attempt.attempt < 1) return `job ${id} has an invalid attempt row${where}`
+        if (typeof attempt.startedAt !== 'number' || !Number.isFinite(attempt.startedAt)) return `job ${id} attempt has invalid startedAt${where}`
+        if (typeof attempt.status !== 'string' || !JOB_STATUSES.includes(attempt.status)) return `job ${id} attempt has invalid status${where}`
+        if (attempt.settledAt !== null && (typeof attempt.settledAt !== 'number' || !Number.isFinite(attempt.settledAt))) return `job ${id} attempt has invalid settledAt${where}`
+      }
     }
     const running = job.status === RUNNING_JOB_STATUS
     if (running) {

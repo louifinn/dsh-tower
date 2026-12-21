@@ -3,6 +3,7 @@ import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { ResourceInput } from '../domain/contracts/tool-inputs/index.js'
 import { LEASE_ACTION } from '../domain/vocabulary.js'
+import { resolvedRepoRoot } from '../host/tool-repo.js'
 
 /**
  * @param {any} ctx
@@ -19,7 +20,7 @@ export function registerResourceTool(ctx, deps) {
     readOnly: (args) => args.action === LEASE_ACTION.status,
     output: output(SCHEMAS.resource),
     async execute(args, exec) {
-      const tower = await deps.openTower(args.repoRoot)
+      const tower = await deps.openTower(resolvedRepoRoot(args))
       const actor = await actorFor(tower, exec)
       const redact = (leases) => leases.map(({ token, ...lease }) => lease)
       if (args.action === LEASE_ACTION.status) {

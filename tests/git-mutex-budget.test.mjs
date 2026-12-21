@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #93: the git mutex waiter owns a budget derived from the merge timeout, the
 // timeout names the holder, and the holder is visible in tower_status/doctor.
 //
@@ -18,6 +19,7 @@
 // The fast fixtures use the injected clock/deps seam: a merge that would hold
 // the mutex for 90 s is simulated by advancing virtual time and refreshing the
 // holder's heartbeat, so the whole file adds seconds, not minutes, to CI.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -34,7 +36,7 @@ import {
 } from '../adapters/store.js'
 import { touchLock } from '../adapters/persistence.js'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -135,6 +137,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { tools }
 }
 

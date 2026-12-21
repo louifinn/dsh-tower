@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #282: the 56 review rounds already in a live store carry prose findings from
 // before the structured shape. They must stay readable and must never be
 // backfilled with Tower-assigned ids: a legacy row is projected as
@@ -6,6 +7,7 @@
 // it did before (a p1 verdict keeps the not-clean path).
 //
 // Run with: node --test tests/review-findings-legacy.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -15,7 +17,7 @@ import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { validateState } from '../domain/state.js'
 import { validateJsonSchema } from './schema-validator.mjs'
@@ -126,6 +128,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

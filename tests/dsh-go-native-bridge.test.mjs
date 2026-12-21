@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // ADR 0023 / #360: optional DSH Go bridge registration, lifecycle and plugin
 // integration — deterministic through an injected scheduler and a fake bridge
 // service. No wall-clock sleeps, no live DSH Go runtime and no writes.
@@ -14,7 +15,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-dsh-go-bridge-home
 process.env.DSH_HOME = home
 test.after(() => removeTemp(home))
 
-const plugin = await import('../index.js')
+const plugin = await import('./helpers/legacy-registry.mjs')
 const { apply } = plugin
 const {
   DSH_GO_INJECT_DEPENDENCY,

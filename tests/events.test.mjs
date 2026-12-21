@@ -1,6 +1,8 @@
+import './helpers/ptc-stub.mjs'
 // #75: domain events describe what changed (not which tool ran), are emitted
 // only after the state write, and keep the tool-shaped `tower/<tool>` alias for
 // one minor release. Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -11,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 import { createDefaultDeps } from '../adapters/default.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import {
   MISSION_EVENT_TABLE,
@@ -266,12 +268,18 @@ test('a full mission lifecycle emits planned, completed, reviewed, merged and ab
 
     for (const event of record.events) {
       const keys = Object.keys(event.payload).sort()
-      assert.deepEqual(
-        keys,
-        event.name === 'tower.mission.merged' ? ['at', 'commit', 'missionId', 'revision'] : ['at', 'missionId', 'revision'],
-        event.name,
-      )
+      const expected = event.name === 'tower.mission.merged'
+        ? ['at', 'commit', 'missionId', 'revision']
+        : event.name === 'tower.plan.revised'
+          ? ['at', 'operations', 'planRevision', 'revision', 'source']
+          : event.name === 'tower.plan.reviewed'
+            ? ['at', 'planRevision', 'reviewId', 'revision', 'round', 'verdict']
+            : ['at', 'missionId', 'revision']
+      assert.deepEqual(keys, expected, event.name)
     }
+    // M326: the two tower.plan calls each emit one plan-revised domain event
+    // after their state write; mission events keep their historical shapes.
+    assert.equal(record.named('tower.plan.revised').length, 2)
     assert.equal(record.named('tower.mission.planned').length, 2)
     assert.equal(record.named('tower.mission.completed').length, 1)
     assert.equal(record.named('tower.mission.reviewed').length, 1)
@@ -293,6 +301,7 @@ test('the tool layer emits the domain event and keeps tower/<tool> as a deprecat
   const { root, repo } = makeRepo('dsh-tower-event-tools-')
   const { ctx, tools, events, dispose } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const exec = { agent: { id: 'agent-event-tools' } }
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, exec)

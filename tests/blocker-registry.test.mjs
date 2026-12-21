@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Load-bearing tests for the single blocker registry (#M62 W2-A).
 //
 // These fail when a code exists in the implementation without a registry entry,
@@ -57,7 +58,10 @@ test('blocker registry: section counts and derived lists match the reference', (
     // #159 adds the two acceptance blockers to the gate section; #248 adds
     // `landed-unrecorded` to the merge section; #287 adds `worker-died` to gate;
     // #268 adds `tasks-in-progress` to gate; #282 adds `findings-open` to gate.
-    { gate: 32, merge: 6, rebase: 3 },
+    // #266 (M327, ADR 0020) adds eight merge/blocker classifications:
+    // forge-unavailable, unauthenticated, unreachable, stale-head, protected,
+    // method-not-allowed, pr-closed and forge-intent-pending.
+    { gate: 32, merge: 14, rebase: 3 },
   )
   // `worker-busy` is shared, so the three sections sum to one more than unique.
   assert.equal(blockersOfKind('gate').length + blockersOfKind('merge').length + blockersOfKind('rebase').length, BLOCKER_COUNT + 1)
@@ -133,7 +137,7 @@ test('warning rows get their own generated paragraph, not the survey-stale one',
   }
   assert.match(broadEn, /plan-only/)
   assert.match(broadEn, /never becomes a merge blocker/)
-  assert.match(broadZh, /只出现在 `tower_plan`/)
+  assert.match(broadZh, /只出现在 `tower\.mission\.plan`/)
   assert.match(broadZh, /永远不会成为合并 blocker/)
   // The survey-stale paragraph itself stays as it was: it is the only warning
   // that a gate can promote, and its payload names the freshness evidence.

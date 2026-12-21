@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #160: the read-only `/tasks` roster command (and its `/tower tasks` alias).
 //
 // The panel answers the cheapest human question — which roster agents are
@@ -15,6 +16,7 @@
 //   log nor the mode store, and never touches Tower mode.
 //
 // Run with: node --test tests/tasks-command.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -28,7 +30,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-tasks-home-'))
 process.env.DSH_HOME = home
 
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { Tower } = await import('../host/tower.js')
 
 after(() => removeTemp(home))
@@ -129,6 +131,7 @@ function makeHarness(options = {}) {
     commands: commandsService,
   }
   apply(ctx, {})
+  withRepoRootCwd(tools)
   return { ctx, tools, subagents, agentPresets, sections, commands }
 }
 

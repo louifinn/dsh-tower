@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Contract tests for the no-disk/no-git doubles under tests/support (#50).
 //
 // The doubles exist so a future Tower lifecycle can inject a store and a vcs
@@ -19,7 +20,7 @@ import path from 'node:path'
 import * as realStore from '../adapters/store.js'
 import * as realGit from '../adapters/git.js'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { PORTS } from '../ports/index.js'
 import { STORE_OPTIONAL_METHODS } from '../ports/store.js'
 import { VCS_OPTIONAL_METHODS, VCS_PORT } from '../ports/vcs.js'
@@ -28,6 +29,8 @@ import { TowerToolError } from '../domain/errors.js'
 import { DIRECTORY_SCAN_UNSUPPORTED, inventoryEmptyLeftovers } from '../app/reviewCheckout.js'
 import { createMemoryStore, MEMORY_SCHEME } from './support/memory-store.js'
 import { createScriptedVcs } from './support/scripted-vcs.js'
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
+import { removeTemp } from './helpers/cleanup.mjs'
 
 const COMMON_DIR = '/virtual/repo/.git'
 const STORE_SURFACE = ['pathsFor', 'readJson', 'writeJsonAtomic', 'appendJsonl', 'withLock']
@@ -647,17 +650,23 @@ test('the composition root supplies the ports the registry injects', async () =>
     },
   }
   const { ctx, tools, dispose } = makeRegistrationCtx()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-memory-ports-'))
   try {
+    fs.mkdirSync(path.join(root, '.git'))
+    fs.mkdirSync(path.join(root, '.git', 'objects'))
+    fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n')
     registerTowerTools(ctx, { deps: sentinel })
+    withRepoRootCwd(tools)
     const status = tools.get('tower_inspect')
     assert.ok(status, 'tower_inspect is registered')
     await assert.rejects(
-      () => status.execute({ view: 'status', repoRoot: '/virtual/repo' }, { agent: { id: 'contract-test' } }),
+      () => status.execute({ view: 'status' }, { agent: { id: 'contract-test', session: { header: { cwd: root } } } }),
       /sentinel-composition-root/,
-      'the registry must open the Tower with the host-supplied port set',
+      'the registry must resolve the repository through the host-supplied port set',
     )
   } finally {
     dispose()
+    removeTemp(root)
   }
 })
 

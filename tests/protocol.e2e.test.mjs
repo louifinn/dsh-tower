@@ -1,6 +1,8 @@
+import './helpers/ptc-stub.mjs'
 // Protocol end-to-end test through the Tower domain class: real git repository,
 // real worktree, no DSH runtime and no model calls.
 // Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -9,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { Tower } from '../host/tower.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { validateJsonSchema } from './schema-validator.mjs'
 
 function git(cwd, args) {
@@ -87,6 +89,7 @@ function makeCtx(services = {}) {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 
@@ -143,14 +146,22 @@ test('tower protocol: init → plan → complete → review → merge → teardo
       branch: provisioned.worktree.branch,
     })
 
-    // Unread inbox messages block completion; reading them unblocks it.
+    // Unread inbox messages block completion. ADR 0025 makes reading pure: the
+    // read alone acknowledges nothing; explicit ack:true unblocks completion.
     await tower.recordMessage({ from: 'tower', to: 'all', subject: 'gate', body: 'read me before completing' })
     await assert.rejects(
       () => tower.complete({ missionId: mission.id, agentId: fakeAgent, report: 'premature' }),
       /unread inbox/,
     )
     const page = await tower.inbox({ reader: 'worker-e2e' })
-    assert.equal(page.unreadRemaining, 0)
+    assert.equal(page.unreadRemaining, 1, 'a pure read leaves the notice unread')
+    await assert.rejects(
+      () => tower.complete({ missionId: mission.id, agentId: fakeAgent, report: 'still premature' }),
+      /unread inbox/,
+    )
+    const acked = await tower.inbox({ reader: 'worker-e2e', ack: true })
+    assert.equal(acked.unreadRemaining, 0)
+    assert.equal(acked.messages[0].acknowledged, true)
     const completed = await tower.complete({ missionId: mission.id, agentId: fakeAgent, report: 'done' })
     assert.equal(completed.mission.status, 'completed')
     assert.equal(completed.commits, 1)
@@ -767,8 +778,8 @@ test('tower_plan refuses a checkout that is not state.base and writes no state',
         assert.match(error.message, new RegExp(`state\\.base is "${base}"`))
         assert.match(error.message, /side-branch/)
         assert.match(error.message, new RegExp(`check out "${base}"`))
-        assert.match(error.message, /tower_init/)
-        assert.match(error.message, /reanchor:true/)
+        assert.match(error.message, /tower\.repo\.init\(\{ base: "side-branch", reanchor: true \}\) inside tower_script/)
+        assert.match(error.message, /reanchor: true/)
         return true
       },
     )

@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #285: every cancelled Tower call is recorded once as activity, and the
 // status projection counts last-hour cancellations per mission.
 //
@@ -7,6 +8,7 @@
 // tool, the phase that consumed the budget and the elapsed time, with the
 // mission when the arguments name one. The row is activity only: it takes no
 // state lock and never touches mission status, receipts, roster or blockers.
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -17,10 +19,11 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-cancel-record-home-'))
 process.env.DSH_HOME = home
-const { apply } = await import('../index.js')
+const { apply } = await import('./helpers/legacy-registry.mjs')
 const { Tower: AppTower } = await import('../app/tower.js')
 const { Tower: HostTower } = await import('../host/tower.js')
 const { enqueueSpawn, spawnQueueView, runtimeState } = await import('../host/tool-runtime.js')
+const { modeState } = await import('../host/mode-state.js')
 const { __testResetComponentRegistry } = await import('../host/capability-registry.js')
 const { SPAWN_PREFLIGHT_PHASES } = await import('../app/spawn-deadline.js')
 const {
@@ -101,7 +104,7 @@ function normalSubagents(overrides = {}) {
   }
 }
 
-/** @param {{ subagents?: any, agentPresets?: any }} [options] */
+/** @param {{ subagents?: any, agentPresets?: any, wrapCwd?: boolean }} [options] */
 function makeHarness(options = {}) {
   const services = {
     subagents: options.subagents ?? normalSubagents(),
@@ -142,6 +145,7 @@ function makeHarness(options = {}) {
     },
   }
   apply(ctx, {})
+  if (options.wrapCwd !== false) withRepoRootCwd(tools)
   return { ctx, tools }
 }
 
@@ -502,6 +506,107 @@ test('#285: tower_mode entry cancellation is recorded once as activity too', asy
   }
 })
 
+/** Snapshot Tower files without opening the repository or creating anything. @param {string} repo */
+function towerFiles(repo) {
+  const dir = path.join(repo, '.git', 'dsh-tower')
+  const read = (name) => {
+    const target = path.join(dir, name)
+    return fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null
+  }
+  return { dir: fs.existsSync(dir), state: read('state.json'), activity: read('activity.jsonl') }
+}
+
+test('#274/#277 entry-cancelled calls record only into the repository canonically validated from cwd; repoRoot is refused before recording', async () => {
+  const a = seedRepo('dsh-tower-cancel-identity-a-')
+  const b = seedRepo('dsh-tower-cancel-identity-b-')
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-cancel-identity-plain-'))
+  try {
+    await initPlan(a.repo)
+    await initPlan(b.repo)
+    const { tools } = makeHarness({ wrapCwd: false })
+    const subdir = path.join(a.repo, 'src')
+    fs.mkdirSync(subdir)
+    const beforeA = towerFiles(a.repo)
+    const beforeB = towerFiles(b.repo)
+    assert.equal(beforeA.dir, true, 'repository a is initialized before the entry-cancelled calls')
+    assert.equal(beforeB.dir, true, 'repository b is initialized before the entry-cancelled calls')
+    const aborted = () => {
+      const controller = new AbortController()
+      controller.abort(new Error('caller was already gone'))
+      return controller.signal
+    }
+    /**
+     * Run one already-aborted raw call and prove the cancelled row lands only
+     * in the repository the cwd validates to (or nowhere).
+     * @param {string} name @param {any} args @param {any} exec @param {'a' | 'b' | null} recordedIn
+     */
+    const expectEntryCancelled = async (name, args, exec, recordedIn) => {
+      const prevA = towerFiles(a.repo)
+      const prevB = towerFiles(b.repo)
+      const error = await callTool(tools, name, args, { ...exec, signal: aborted() }).catch((caught) => caught)
+      assert.equal(error.code, 'cancelled', `${name} from ${exec.agent.cwd} still reports entry cancellation: ${error.message}`)
+      assert.equal(error.details?.phase, 'entry')
+      const afterA = towerFiles(a.repo)
+      const afterB = towerFiles(b.repo)
+      if (recordedIn === 'a') {
+        assert.equal(afterA.state, prevA.state, `${name}: state is never rewritten by cancellation`)
+        assert.notEqual(afterA.activity, prevA.activity, `${name}: the row lands in the validated cwd repository`)
+        assert.deepEqual(afterB, prevB, `${name}: the other repository is untouched`)
+      } else if (recordedIn === 'b') {
+        assert.equal(afterB.state, prevB.state, `${name}: state is never rewritten by cancellation`)
+        assert.notEqual(afterB.activity, prevB.activity, `${name}: the row lands in the validated cwd repository`)
+        assert.deepEqual(afterA, prevA, `${name}: the other repository is untouched`)
+      } else {
+        assert.deepEqual(afterA, prevA, `${name}: invalid cwd leaves repository a untouched`)
+        assert.deepEqual(afterB, prevB, `${name}: invalid cwd leaves repository b untouched`)
+      }
+    }
+    // #277: repoRoot is refused before the entry-cancellation recorder, even on
+    // an already-aborted call: invalid-argument with the migration message and
+    // zero activity/state writes in either repository.
+    const expectRepoRootRefused = async (name, args, exec) => {
+      const prevA = towerFiles(a.repo)
+      const prevB = towerFiles(b.repo)
+      const error = await callTool(tools, name, args, { ...exec, signal: aborted() }).catch((caught) => caught)
+      assert.equal(error.code, 'invalid-argument', `${name} from ${exec.agent.cwd} refuses repoRoot with the migration error`)
+      assert.match(error.message, /dsh-tower 3\.0\.0 removed the explicit repoRoot parameter \(#277\)/)
+      assert.deepEqual(towerFiles(a.repo), prevA, `${name}: the repoRoot refusal leaves repository a untouched`)
+      assert.deepEqual(towerFiles(b.repo), prevB, `${name}: the repoRoot refusal leaves repository b untouched`)
+    }
+    const mission = [{ title: 'must not be recorded', scope: ['x/**'] }]
+
+    await expectRepoRootRefused('tower_plan', { repoRoot: b.repo, missions: mission }, { agent: { id: 'tower-agent', cwd: a.repo } })
+    await expectRepoRootRefused('tower_plan', { repoRoot: a.repo, missions: mission }, { agent: { id: 'tower-agent', cwd: b.repo } })
+    await expectRepoRootRefused('tower_plan', { repoRoot: a.repo, missions: mission }, { agent: { id: 'tower-agent', cwd: subdir } })
+    await expectRepoRootRefused('tower_plan', { repoRoot: a.repo, missions: mission }, { agent: { id: 'tower-agent', cwd: plain } })
+
+    // Entry-cancelled calls without repoRoot record only into the repository
+    // the cwd canonically validates to; invalid cwds and lock mismatches record nothing.
+    await expectEntryCancelled('tower_plan', { missions: mission }, { agent: { id: 'tower-agent', cwd: a.repo } }, 'a')
+    await expectEntryCancelled('tower_plan', { missions: mission }, { agent: { id: 'tower-agent', cwd: b.repo } }, 'b')
+    // Subdirectory and non-Git cwd cannot record via a raw cwd.
+    await expectEntryCancelled('tower_plan', { missions: mission }, { agent: { id: 'tower-agent', cwd: subdir } }, null)
+    await expectEntryCancelled('tower_plan', { missions: mission }, { agent: { id: 'tower-agent', cwd: plain } }, null)
+    // tower_mode from a subdirectory cannot record via its raw cwd.
+    await expectEntryCancelled('tower_mode', { active: true, reason: 'already cancelled' }, { agent: { id: 'tower-agent', cwd: subdir } }, null)
+    // A bound lock to B cannot redirect tower_plan or tower_mode activity from cwd A to B or A.
+    modeState.set('locked-a', { on: true, lock: { token: 't', commonDir: path.join(b.repo, '.git') } })
+    await expectEntryCancelled('tower_mode', { active: true, reason: 'already cancelled' }, { agent: { id: 'locked-a', cwd: a.repo } }, null)
+    await expectEntryCancelled('tower_plan', { missions: mission }, { agent: { id: 'locked-a', cwd: a.repo } }, null)
+    // The reverse lock mismatch (lock A, cwd B) also records nothing in B.
+    modeState.set('locked-b', { on: true, lock: { token: 't', commonDir: path.join(a.repo, '.git') } })
+    await expectEntryCancelled('tower_mode', { active: true, reason: 'already cancelled' }, { agent: { id: 'locked-b', cwd: b.repo } }, null)
+    await expectEntryCancelled('tower_plan', { missions: mission }, { agent: { id: 'locked-b', cwd: b.repo } }, null)
+    // A non-Git tower_mode has no repository target at all.
+    await expectEntryCancelled('tower_mode', { active: true, reason: 'already cancelled' }, { agent: { id: 'tower-agent', cwd: plain } }, null)
+  } finally {
+    modeState.clear()
+    removeTemp(a.root)
+    removeTemp(b.root)
+    removeTemp(plain)
+  }
+})
+
 test('#285: a non-cancellation error and a successful call write no cancelled row', async () => {
   const { root, repo } = seedRepo('dsh-tower-cancel-negative-')
   try {
@@ -674,7 +779,7 @@ test('#285 F283-1: mission attribution is tool-aware and a finding id is never a
   // Tools whose input maps id -> mission (or whose canonical mission field is id) keep attribution.
   assert.deepEqual(
     [...ID_IS_MISSION_ID_TOOLS].sort(),
-    ['tower_complete', 'tower_inspect', 'tower_merge', 'tower_mission', 'tower_rebase', 'tower_review', 'tower_spawn', 'tower_test', 'tower_verify', 'tower_wait'],
+    ['tower_complete', 'tower_inspect', 'tower_merge', 'tower_mission', 'tower_rebase', 'tower_review', 'tower_spawn', 'tower_test', 'tower_verify'],
   )
   for (const tool of ID_IS_MISSION_ID_TOOLS) {
     assert.equal(cancellationRow({ tool, args: { id: 'M3' }, error, now: 1000 }).missionId, 'M3', `${tool}: id is the mission id`)

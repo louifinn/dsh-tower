@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #298: the profile upgrade has to be runnable without the running plugin
 // manager. These cases drive `scripts/upgrade-profile.mjs` against a temporary
 // profile and a fake pnpm shim (passed through `--pnpm`; no real pnpm runs):

@@ -1,7 +1,9 @@
+import './helpers/ptc-stub.mjs'
 // tower_interrupt and interrupt-before-send delivery: interrupt the exact child
 // session, record the roster state, stay idempotent, and never let a non-tower
 // actor stop agents.
 // Run with: node --test tests/interrupt.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -12,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { removeTemp } from './helpers/cleanup.mjs'
 
 import { parseCordisPatch } from '../domain/component-surface.js'
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import { configureRuntime } from '../host/config.js'
 import { SEND_DELIVERY_DEADLINE_MS } from '../tools/send.js'
@@ -142,6 +144,7 @@ function makeCtx(options = {}) {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   harnessCleanups.push(() => {
     for (const cleanup of cleanups.splice(0)) cleanup()
   })
@@ -621,8 +624,10 @@ test('tower_send interrupt:true leaves the interrupted worker able to report com
 
     // The redirected worker is still the owner: read the delivered message,
     // commit, and report completion on the same mission.
-    const inbox = await call(tools, 'tower_inbox', { repoRoot: repo }, childId)
-    assert.equal(inbox.unreadRemaining, 0)
+    const pureInbox = await call(tools, 'tower_inbox', { repoRoot: repo }, childId)
+    assert.equal(pureInbox.unreadRemaining, 1, 'ADR 0025: the pure read leaves the delivered message unread')
+    const inbox = await call(tools, 'tower_inbox', { repoRoot: repo, ack: true }, childId)
+    assert.equal(inbox.unreadRemaining, 0, 'explicit ack settles the delivered message')
     const worktree = spawned.worktree.path
     fs.mkdirSync(path.join(worktree, 'src'), { recursive: true })
     fs.writeFileSync(path.join(worktree, 'src', 'after-interrupt.txt'), 'done\n')

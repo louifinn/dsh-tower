@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #259 durable job ledger and runtime primitives (ADR 0013) — pure domain and
 // app-layer transactions against an in-memory state lock.
 //
@@ -10,6 +11,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import {
+  JOB_DIGEST_EXCLUDED_KEYS,
   JOB_HISTORY_LIMIT,
   JOB_PAYLOAD_MAX_BYTES,
   JOB_TRUNCATION_MARKER,
@@ -101,17 +103,22 @@ function memoryStore(initial, { freezeMessages = false } = {}) {
 
 test('job-active is a catalogued retryable tool error and ErrorCode stays generated', () => {
   assert.equal(isErrorCode('job-active'), true)
-  assert.equal(Object.keys(ERROR_CODES).length, 47)
+  // M326 (#263/#267) adds plan-revision-conflict, plan-edit-refused, plan-review-blocked, scheduler-paused: 59 codes.
+  // M327 (#266, ADR 0020) adds forge-unavailable: 60 codes.
+  assert.equal(Object.keys(ERROR_CODES).length, 60)
   assert.equal(ERROR_CODES['job-active'].retryable, true)
   assert.match(ERROR_CODES['job-active'].description, /single-flight|already holds/i)
-  assert.match(ERROR_CODES['job-active'].nextAction, /tower_inbox/)
+  assert.match(ERROR_CODES['job-active'].nextAction, /tower\.inbox\.list/)
 })
 
 test('input digest is canonical sha256 of substantive input only', () => {
   const substantive = { missionId: 'M1', timeoutMs: 5000, record: { reason: 'landed by hand', commits: ['abc1234'] } }
-  const digest = jobInputDigest({ ...substantive, async: true, repoRoot: 'D:/repo', full: true, signal: {} })
+  const digest = jobInputDigest({ ...substantive, async: true, full: true, signal: {} })
   assert.match(digest, /^[0-9a-f]{64}$/)
-  assert.equal(digest, jobInputDigest({ ...substantive, async: false, repoRoot: 'other/place' }))
+  assert.equal(digest, jobInputDigest({ ...substantive, async: false }))
+  // #277: repoRoot is not a tool input any more and is not a digest exclusion:
+  // the runtime refuses it before the handler, so only transport flags are excluded.
+  assert.equal(JOB_DIGEST_EXCLUDED_KEYS.includes('repoRoot'), false)
   assert.equal(digest, jobInputDigest({ signal: new AbortController().signal, record: { commits: ['abc1234'], reason: 'landed by hand' }, timeoutMs: 5000, missionId: 'M1' }))
   assert.equal(digest, createHash('sha256').update(canonicalJobJson(substantive), 'utf8').digest('hex'))
   assert.notEqual(digest, jobInputDigest({ ...substantive, timeoutMs: 5001 }), 'timeoutMs is substantive')
@@ -398,7 +405,7 @@ test('crash reconciliation rewrites only untrusted running rows to unknown with 
   assert.equal(byId['job-1'].settledAt, 500)
   assert.equal(byId['job-1'].result, null)
   assert.equal(byId['job-1'].error, null)
-  assert.equal(byId['job-1'].notifiedAt, null, 'reconciled-unknown never wakes')
+  assert.equal(byId['job-1'].notifiedAt, null, 'reconcileJobs is only the state write; notifiedAt stays null until a live runtime attempt records it')
   assert.equal(byId['job-1'].noticeId, 'msg-1')
   assert.equal(byId['job-2'].status, 'unknown')
   assert.equal(byId['job-2'].noticeId, 'msg-2')

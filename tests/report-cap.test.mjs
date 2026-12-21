@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Completion-report size cap (#89).
 //
 // `report` is the only model-supplied string written into state.json without a
@@ -6,6 +7,7 @@
 // `reportBytes` is persisted so the dashboard can page without the body.
 //
 // Run with: node --test tests/report-cap.test.mjs
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -15,7 +17,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { registerTowerTools } from '../host/tool-registry.js'
+import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { Tower } from '../host/tower.js'
 import {
   DEFAULT_MAX_REPORT_BYTES,
@@ -81,6 +83,7 @@ function makeCtx() {
     },
   }
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   return { ctx, tools }
 }
 

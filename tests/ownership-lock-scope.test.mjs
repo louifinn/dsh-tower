@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // W1-D: takeover facts are read only inside the state lock.
 //
 // The pre-lock snapshot used to authorize a transfer; these tests pin the

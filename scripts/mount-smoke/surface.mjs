@@ -6,26 +6,108 @@
 // lets the offline suite pin the oracle without installing a host.
 //
 // The oracle is deliberately source-derived where the source is unambiguous:
-// one tool id per tool module, one skill id per bundled skill file. The bundle
-// rows and presets come from `cordis.patch.yml` and are stated here as the
-// contract the component policy protects: one mandatory host group plus
-// individually switchable optional top-level rows (#121). Tools owned by a row
-// that ships off (#163 Phase 5: tower-batch, tower-import, tower-leases,
-// tower-tests and tower-hmr) are trimmed from the expected surface using the same ownership table the runtime reports, so the
-// shipped default profile (16 tools) and the all-rows-on build surface (21)
-// cannot be confused again. The five `tower_inspect` view modules live under
-// tools/views/ and are internal code, not top-level tool modules (#163 Phase 3).
+// one direct Host tool id per top-level registration site and one skill id per
+// bundled skill file. After ADR 0026 the legacy `tools/*.js` modules are
+// internal facade handlers behind `tower_script`, not Host-registered tools;
+// only the optional HMR row's `tools/reload.js` still registers a direct Host
+// tool. The bundle rows and presets come from `cordis.patch.yml` and are
+// stated here as the contract the component policy protects: one mandatory
+// host group plus individually switchable optional top-level rows (#121).
+// Tools owned by a row that ships off (#163 Phase 5: tower-batch,
+// tower-import, tower-leases, tower-tests and tower-hmr) are trimmed from the
+// expected surface using the same ownership table the runtime reports, so the
+// shipped default profile (2 tools: tower_script + tower_mode) and the
+// all-rows-on build surface (3, adding tower_reload) cannot be confused again.
+// The `tower_inspect` view modules live under tools/views/ and, like
+// tools/inspect.js itself, are internal code, not top-level tool modules
+// (#163 Phase 3).
 
 import { COMPONENT_TOOLS } from '../../host/capability-registry.js'
 
-/** Tools registered by index.js rather than by a handler module under tools/. */
-export const INDEX_TOOL_IDS = ['tower_mode']
+/** Model-facing tools registered by the Host entry/facade rather than by an old handler module. M323: tower_script is the sole orchestration tool. */
+export const INDEX_TOOL_IDS = ['tower_mode', 'tower_script']
 
 /** The mandatory host group row: off equals uninstalling. */
 export const BUNDLE_ID = 'tower'
 
 /** Rows that must stay nested inside {@link BUNDLE_ID}. */
 export const BUNDLE_CHILD_IDS = ['preset-tower-worker', 'tower-host']
+
+/** #276: the one root Web Client entry and its internal package-local chunks. */
+export const CLIENT_ENTRY_ID = 'dsh-tower'
+export const CLIENT_CHUNKS = [
+  'client.cards.js',
+  'client.denied.js',
+  'client.dock.js',
+  'client.helpers.js',
+  'client.locales.js',
+  'client.mode.js',
+  'client.overlay.js',
+  'client.section.js',
+  'client.styles.js',
+  'client.toolview.js',
+]
+export const CLIENT_EXTERNALS = ['@deepseek-ai/dsh-client-ui-primitives']
+export const CLIENT_INJECTS = [
+  '@deepseek-ai/dsh-client-ui-conversation',
+  '@deepseek-ai/dsh-client-ui-tool',
+  '@deepseek-ai/dsh-client-ui-layout',
+]
+
+/**
+ * Assert the installed bundle exposes exactly one root `dsh-tower` Client entry
+ * with its merged UI metadata and all ten internal chunks beside it; a legacy
+ * separate UI package must be absent from the composed Client graph (#276).
+ * @param {{ source?: string, entries?: Array<{ id?: string, external?: string[], inject?: string[] }>, clientPath?: string | null, chunks?: string[], error?: string } | null | undefined} client
+ * @returns {string[]} one failure line per violated claim
+ */
+export function checkClientEntry(client) {
+  const failures = []
+  if (!client || client.error) {
+    return [`client: ${client?.error ?? 'the boot smoke reported no Client entry surface'}`]
+  }
+  const entries = Array.isArray(client.entries) ? client.entries.filter(Boolean) : []
+  const legacy = entries.filter((entry) => entry.id === CLIENT_ENTRY_ID + '-ui' || entry.id === 'tower-ui')
+  if (legacy.length > 0) {
+    failures.push(`client: legacy separate UI client entry present (${legacy.map((entry) => entry.id).join(', ')})`)
+  }
+  const tower = entries.filter((entry) => entry.id === CLIENT_ENTRY_ID)
+  if (tower.length !== 1) {
+    failures.push(
+      tower.length === 0
+        ? `client: no ${CLIENT_ENTRY_ID} Client entry in the mounted graph`
+        : `client: found ${tower.length} ${CLIENT_ENTRY_ID} Client entries, expected exactly 1`,
+    )
+    return failures
+  }
+  const entry = tower[0]
+  for (const external of CLIENT_EXTERNALS) {
+    if (!Array.isArray(entry.external) || !entry.external.includes(external)) {
+      failures.push(`client: ${CLIENT_ENTRY_ID} is missing external ${external}`)
+    }
+  }
+  for (const inject of CLIENT_INJECTS) {
+    if (!Array.isArray(entry.inject) || !entry.inject.includes(inject)) {
+      failures.push(`client: ${CLIENT_ENTRY_ID} is missing inject ${inject}`)
+    }
+  }
+  if (typeof client.clientPath === 'string') {
+    const normalized = client.clientPath.replace(/\\/g, '/')
+    if (!normalized.endsWith(`/${CLIENT_ENTRY_ID}/client.js`) && normalized !== `${CLIENT_ENTRY_ID}/client.js`) {
+      failures.push(`client: ${CLIENT_ENTRY_ID} clientPath ${JSON.stringify(normalized)} must name the package-root client.js`)
+    }
+  } else {
+    failures.push(`client: ${CLIENT_ENTRY_ID} clientPath is unavailable`)
+  }
+  const chunks = Array.isArray(client.chunks) ? client.chunks : []
+  for (const chunk of CLIENT_CHUNKS) {
+    if (!chunks.includes(chunk)) failures.push(`client: ${CLIENT_ENTRY_ID} internal chunk missing: ${chunk}`)
+  }
+  for (const chunk of chunks) {
+    if (!CLIENT_CHUNKS.includes(chunk)) failures.push(`client: unexpected internal chunk ${chunk}`)
+  }
+  return failures
+}
 
 /** The optional capability rows that sit at the top level beside the host. */
 export const OPTIONAL_ROW_IDS = [
@@ -55,10 +137,12 @@ export const DEFAULT_OFF_ROW_IDS = ['tower-batch', 'tower-hmr', 'tower-import', 
 export function defaultOffToolIds() {
   const ids = new Set()
   for (const rowId of DEFAULT_OFF_ROW_IDS) {
-    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) ids.add(toolId)
+    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) if (typeof toolId === 'string' && toolId.startsWith('tower_')) ids.add(toolId)
   }
   return ids
 }
+
+/** toolIdForModule maps only the remaining direct module tool; legacy tools/*.js are internal facade handlers. */
 
 /**
  * The two preset rows the bundle declares. Each row mounts a Tower-owned
@@ -90,9 +174,14 @@ const FIBER_PENDING = 1
 const OWNED_ROW_IDS = new Set([BUNDLE_ID, ...BUNDLE_CHILD_IDS, ...OPTIONAL_ROW_IDS])
 
 /**
- * Map one tools/ file name to the tool id its module must register.
- * `import.js` registers `tower_import`; `index.js` registers only `tower_mode`.
- * The `tower_inspect` view implementations live under tools/views/ and are not
+ * Map one tools/ file name to the direct Host tool id its module registers.
+ * After ADR 0026 the legacy handler modules (for example inspect.js/import.js)
+ * are internal facade handlers behind tower_script, and tools/index.js is only
+ * public re-export wiring; neither registers a Host tool. Only the optional
+ * HMR reload.js still registers a direct Host tool, tower_reload. The root
+ * entry index.js registers tower_mode directly and the Host facade registers
+ * tower_script; those are claimed by {@link INDEX_TOOL_IDS}. The
+ * `tower_inspect` view implementations live under tools/views/ and are not
  * part of the top-level module list this oracle reads (#163 Phase 3).
  * @param {string} fileName - a file name under tools/.
  * @returns {string | null} the expected tool id, or null for non-tool files.
@@ -100,8 +189,8 @@ const OWNED_ROW_IDS = new Set([BUNDLE_ID, ...BUNDLE_CHILD_IDS, ...OPTIONAL_ROW_I
 export function toolIdForModule(fileName) {
   if (typeof fileName !== 'string' || !fileName.endsWith('.js')) return null
   const base = fileName.slice(0, -'.js'.length)
-  if (base.length === 0 || base === 'index' || base.includes('/') || base.includes('\\')) return null
-  return `tower_${base.replaceAll('-', '_')}`
+  if (base === 'reload') return 'tower_reload'
+  return null
 }
 
 /**
@@ -109,7 +198,8 @@ export function toolIdForModule(fileName) {
  * @param {{ enabledRows?: string[] }} [options] - rows enabled in the profile
  *   under test. Defaults to the shipped profile: every optional row except the
  *   ones in {@link DEFAULT_OFF_ROW_IDS}. Pass every row id to pin the full
- *   build surface (21 tools with the shipped sources).
+ *   build surface (3 tools with the shipped sources: tower_mode, tower_script
+ *   and the optional tower_reload).
  * @returns {string[]} sorted tool ids the loaded profile must register.
  */
 export function expectedToolIds(moduleFiles, options = {}) {
@@ -117,12 +207,15 @@ export function expectedToolIds(moduleFiles, options = {}) {
   const skipped = new Set()
   for (const rowId of DEFAULT_OFF_ROW_IDS) {
     if (enabledRows !== null && enabledRows.has(rowId)) continue
-    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) skipped.add(toolId)
+    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) if (typeof toolId === 'string' && toolId.startsWith('tower_')) skipped.add(toolId)
   }
+  // M323 / ADR 0026: the 3.0 model-facing surface is tower_script + direct
+  // tower_mode + optional direct tower_reload. Legacy tools/*.js modules are
+  // internal handlers behind the facade, never registered Host tools.
   const ids = new Set(INDEX_TOOL_IDS)
-  for (const file of moduleFiles) {
-    const id = toolIdForModule(file)
-    if (id !== null) ids.add(id)
+  for (const rowId of OPTIONAL_ROW_IDS) {
+    if (skipped.has(rowId) || (enabledRows !== null && !enabledRows.has(rowId))) continue
+    for (const toolId of COMPONENT_TOOLS[rowId] ?? []) if (typeof toolId === 'string' && toolId.startsWith('tower_') && !skipped.has(toolId)) ids.add(toolId)
   }
   for (const id of skipped) ids.delete(id)
   return [...ids].sort()

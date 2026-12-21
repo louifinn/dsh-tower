@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // #161 D4: the synchronous helpers the deny guard uses to scope Tower mode to
 // the workspace — the common-dir walk (plain repository and worktree pointer)
 // and the synchronous workspace-lock read.

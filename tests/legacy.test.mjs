@@ -1,3 +1,4 @@
+import './helpers/ptc-stub.mjs'
 // Legacy snapshots: DSH state validation, immutable hash-addressed import,
 // inside-state/relative/invalid rejection, the removed Tower Codex refusal, and
 // audit-only legacy mapping. Offline, temp dirs only.

@@ -2,10 +2,10 @@
 
 ## Requirements
 
-- DSH `0.3.0-rc.4`+ (DSH 0.2.2-rc.1/0.2.2-rc.2 only use the legacy nested spawn contract); see
-  [COMPATIBILITY.md](../../COMPATIBILITY.md) for the builds actually verified per release
+- DSH **`0.3.0-rc.2`+ with `ctx.ptcRuntime`** (hard 3.0.0 Host floor; the installed verified build is `0.3.0-rc.4`); see
+  [COMPATIBILITY.md](../../COMPATIBILITY.md) for the builds actually verified per release. A missing/unsupported service fails startup with `host-unsupported` and doctor's `ptc-runtime` row, with no legacy fallback.
 - Node.js 24.9+
-- Git (local worktrees; no network access is required)
+- Git (local worktrees; branch landing needs no network access; the optional PR landing feature you configure pushes to your git remote and calls GitHub through REST or the `gh` CLI)
 
 ## Install
 
@@ -23,62 +23,497 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Upgrade
 
-1. Read [CHANGELOG.md](../../CHANGELOG.md) for behavior changes.
-2. From a checkout of the release you are installing, run the profile upgrade. It is a dry run unless
-   you pass `--apply`:
+### Upgrading from 2.16.0 to 3.0.0-rc.1 (pre-release)
 
-   ```bash
-   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version>
-   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
-   ```
+`3.0.0-rc.1` is the feature-complete first external pre-release of 3.0.0: it contains all ten
+implementation issues (#263, #266, #267, #274, #275, #276, #277, #357, #358, #359) and is a
+**pre-release published to npm `next`**, never to `latest`. `latest` stays on 2.16.0 until the stable
+3.0.0 release. Do not treat this candidate as stable 3.0.0; see
+[ADR 0024](../adr/0024-release-channels-and-issue-delivery.md) for the soak and release policy.
+This guide is the 2.16.0 → 3.0.0-rc.1 migration path.
 
-   `<profile-dir>` is the directory holding the profile's `package.json`; a DSH profile lives at
-   `<DSH_HOME>/profiles/<name>` (`DSH_HOME` defaults to `~/.dsh`). The dry run prints the five steps
-   and the exact edits without writing a byte. `--apply` copies `package.json` to
-   `package.json.bak-<version>` and `pnpm-workspace.yaml` to `pnpm-workspace.yaml.bak-<version>`, sets
-   the `dsh-tower` dependency to `<version>`, appends `|| <version>` to the `dsh-tower@…` entry under
-   `minimumReleaseAgeExclude`, and runs `pnpm install --prefer-offline` in the profile. A wrapped plain
-   YAML exclude item is folded across its continuation lines and the version is appended to its last
-   line; shapes the script cannot edit exactly are refused before writing. After the install the script
-   polls `node_modules/dsh-tower/package.json` for up to about 3 seconds for the expected version before
-   reporting a verification failure. The script needs Node.js only (`pnpm` must be on `PATH`); it never
-   reloads the running Host or starts a server. Releases from 2.9.13 on ship the script inside the
-   package, so later upgrades can run `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`
-   as well.
+**Requirements and host floor.**
 
-   If anything fails after the edits were written (a refused install, a policy block, or a version that
-   is still missing or wrong after the bounded wait), the profile is restored byte-for-byte:
-   `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml` return to their pre-run bytes (or the
-   lockfile is removed if pnpm created it), and the backups stay in the profile. When a foreign
-   dependency has drifted, the install can fail on a stale lockfile
-   (`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`,
-   `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`); the script replays the install once with
-   `--fix-lockfile`. If pnpm then refuses a version under the profile's release-age policy
-   (`minimumReleaseAge`), the report names the offending `package@version` and prints the exact
-   line for `minimumReleaseAgeExclude` in `<profile-dir>/pnpm-workspace.yaml`. Nothing is left added on
-   a refused install: a foreign dependency's line is printed for manual addition, and `dsh-tower` stays
-   an explicit policy decision (the script never leaves a `dsh-tower` exclude it added by the run).
-   Add the printed line(s) by hand only if the profile policy allows them, then re-run the upgrade:
+- DSH **`0.3.0-rc.2` or newer with the Host PTC service `ctx.ptcRuntime`** is a hard floor. The
+  installed and verified build for this candidate is **`0.3.0-rc.4`** (Node.js `>=24.9`; verified
+  with Node v25.8.1 / npm 11.21.3). Upgrade DSH first. A missing or unsupported service fails plugin
+  startup with `host-unsupported`, and `tower.repo.doctor({})` reports a failing `ptc-runtime` row
+  with an upgrade remedy. There is no fallback to the old tools.
+- Node.js **24.9+**, Git, and `pnpm` on `PATH` for the profile upgrade script.
 
-   ```bash
-   node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply
-   node -p "require('./node_modules/dsh-tower/package.json').version"   # must print <version>
-   ```
-3. Restart DSH, then check `tower_mode`: `pluginVersion` reports `<version>` and `allowAgentControl` is
-   what you expect.
-4. Existing mission state stays compatible: this patch does not change the state schema.
+**State backup before upgrading.** `state.json` stays on schema **v5**, and the 3.0 additions are
+optional additive fields (see “State, schema and reload” below); no state-edit command is needed.
+Still take one backup of the main checkout's state before replacing the package. From the main
+checkout root:
 
-Do not upgrade through `plugin_manager`, and do not use it to uninstall while the Host plugin is
-loaded. `remove_bundle dsh-tower` answers `bundle-in-use` because it reads the live loader, which still
-serves the bundle for the `tower-host` row — a row that is not in `list_plugins` and is not addressable:
-`set_plugin tower-host` returns `unknown-plugin`, `set_plugin include:tower-host` returns
-`unaddressable`, and a patch row with `disabled: true` does not clear the loader's answer. The installed
-DSH 0.3.0-rc.2 plugin manager still contains that refusal (`removeBundle` throws `bundle-in-use` while a
-contributed row still has a live loader entry). With the bundle still installed,
-`install_bundle dsh-tower@<version>` then refuses that version as `already-installed`. To uninstall,
-quit DSH and use the CLI route in [Uninstall](#uninstall).
+```powershell
+# PowerShell
+Copy-Item .git\dsh-tower\state.json .git\dsh-tower\state.json.before-3.0.0-rc.1
+```
+
+```bash
+# bash
+cp "$(git rev-parse --git-common-dir)/dsh-tower/state.json" "$(git rev-parse --git-common-dir)/dsh-tower/state.json.before-3.0.0-rc.1"
+```
+
+Do not edit `state.json` by hand to migrate configuration: config lives in the DSH profile and the
+repository's `<git-common-dir>/dsh-tower/config.json`, and the removed model keys fail closed until
+you change them.
+
+**Step 1 — update the profile with the upgrade script.** The script is dry-run by default and
+accepts the pre-release version string:
+
+```bash
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.1
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.1 --apply
+```
+
+`<profile-dir>` is the directory holding the profile's `package.json`; a DSH profile lives at
+`<DSH_HOME>/profiles/<name>` (`DSH_HOME` defaults to `~/.dsh`). The dry run prints the five steps and
+the exact edits without writing a byte. `--apply` copies `package.json` to
+`package.json.bak-3.0.0-rc.1` and `pnpm-workspace.yaml` to `pnpm-workspace.yaml.bak-3.0.0-rc.1`,
+sets the `dsh-tower` dependency to `3.0.0-rc.1`, appends `|| 3.0.0-rc.1` to the `dsh-tower@…` entry
+under `minimumReleaseAgeExclude`, and runs `pnpm install --prefer-offline` in the profile. A wrapped
+plain YAML exclude item is folded across its continuation lines and the version is appended to its
+last line; shapes the script cannot edit exactly are refused before writing. After the install the
+script polls `node_modules/dsh-tower/package.json` for up to about 3 seconds for the expected
+version. The script needs Node.js only; it never reloads the running Host or starts a server.
+Releases from 2.9.13 on ship the script inside the package, so later upgrades can also run
+`<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`.
+
+If anything fails after the edits were written (a refused install, a policy block, or a version that
+is still missing or wrong after the bounded wait), the profile is restored byte-for-byte:
+`package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml` return to their pre-run bytes (or the
+lockfile is removed if pnpm created it), and the backups stay in the profile. When a foreign
+dependency has drifted, the install can fail on a stale lockfile
+(`Broken lockfile: no entry for '<package>@<version>' in pnpm-lock.yaml`,
+`ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`); the script replays the install once with
+`--fix-lockfile`. If pnpm then refuses a version under the profile's release-age policy
+(`minimumReleaseAge`), the report names the offending `package@version` and prints the exact line
+for `minimumReleaseAgeExclude` in `<profile-dir>/pnpm-workspace.yaml`. Nothing is left added on a
+refused install: a foreign dependency's line is printed for manual addition, and `dsh-tower` stays
+an explicit policy decision (the script never leaves a `dsh-tower` exclude it added by the run).
+Add the printed line(s) by hand only if the profile policy allows them, then re-run the upgrade:
+
+```bash
+node scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.1 --apply
+node -p "require('./node_modules/dsh-tower/package.json').version"   # must print 3.0.0-rc.1
+```
+
+Step 2 of the script's own report verifies the installed dependency version; the `node -p` command
+above is the independent check from the profile directory. Continue with the remaining steps before
+restarting DSH.
+
+**Step 2 — remove the old separate UI package from legacy profiles (#276).** `dsh-tower-ui` no
+longer exists as a separate bundle or version. From the profile directory use its package manager,
+for example `pnpm remove dsh-tower-ui`, or let the DSH plugin CLI remove that bundle
+(`dsh plugin --profile <profile> remove dsh-tower-ui`); if the `tower-ui`/`dsh-tower-ui` row was
+hand-added to the profile's `cordis.patch.yml`, delete that row as well. Tower never mutates or
+removes profile packages automatically. Doctor's read-only `legacy-ui-bundle` check warns and names
+the row(s) with the remedy. For one minor compatibility window (3.0.x pre-releases and patches;
+removal is required before 3.1.0) a still-registered legacy module id suppresses the root bundle's
+duplicate UI registration so surfaces cannot double-register; remove the old package/row to get the
+root UI behavior. New profiles install only `dsh-tower`.
+
+**Step 3 — migrate model configuration (#359, ADR 0027).** The 2.x keys `spawn.workerModel`,
+`spawn.reviewerModel` and `spawn.surveyModel` are removed. A profile or repository config that still
+contains one fails load, save and spawn with `config-unknown-key` and an explicit migration note
+naming `spawn.models` and `spawn.defaults.<worker|reviewer|survey>`; there is no silent mapping.
+In the DSH profile define named routes and role defaults, for example:
+
+```yaml
+spawn:
+  models:
+    cheap:
+      provider: deepseek-account
+      model: deepseek-flash
+      description: Routine implementation and surveys.
+      reasoningEffort: low
+      fallback: [strong]
+    strong:
+      provider: deepseek-account
+      model: deepseek-pro
+      description: Hard implementation and review.
+      maxTokens: 8192
+  defaults:
+    worker: cheap        # pool alias or inherit; omitted inherits the parent session
+    reviewer: inherit    # omitted inherits the tower/current model
+    survey: cheap
+  followMain: false      # true adds the reserved inherit choice to runtime context
+  rule:
+    enabled: false
+    text: ''
+    requireApproval: true
+  agentCanEditRule: false
+```
+
+- Each `spawn.models.<alias>` requires non-empty `provider` and `model`; `description`,
+  `reasoningEffort`, `maxTokens` (positive integer) and `fallback` are optional, and unknown route
+  keys are rejected. `inherit` is reserved and cannot be an alias.
+- `spawn.defaults.{worker,reviewer,survey}` name a defined pool alias or `inherit`. A repository
+  `dsh-tower/config.json` may set **only** these three selections; `spawn.models`, `spawn.followMain`,
+  `spawn.rule` and `spawn.agentCanEditRule` are profile-owned and rejected in a repository file with
+  `config-invalid`. A repository selection must reference a profile-defined alias.
+- Fallback is a direct ordered list of pool aliases only: deduplicated with the primary, at most four
+  candidates including the primary, never recursive, and `inherit` is never a candidate. It advances
+  only on spawn-time model resolution/route/pre-start failures (for example unavailable provider,
+  quota or model not found) before any child starts; argument/ACL/domain/cancellation and post-start
+  failures never advance it, and an already-started child is never switched. Typed non-route Host
+  failures such as `UNSUPPORTED_CAPABILITY`, `CONTINUATION_UNAVAILABLE`, `UNAUTHORIZED`,
+  `INVALID_REQUEST`, `MODEL_SELECTION_DISABLED` or `INVALID_MODEL_SELECTION_SETTINGS` keep their own
+  code end to end and never retry another alias.
+- Per-spawn selection is the optional strict camelCase `spawnModel` on `tower.agent.spawn` and
+  `tower.agent.takeover` only (a pool alias or `inherit`); omit it to use the role default. No other
+  method, and never `mission.plan`, accepts or binds a model: `tower.agent.spawn({ missionId: "M1", spawnModel: "strong" })`.
+- When Host `subagentModelSelection` is enabled with a non-empty allowed list, every pool alias and
+  default route must lie in `allowedRoutes()` at config load/save, in doctor's `model-routing` row
+  and at spawn. An enabled but invalid/unreadable Host setting fails closed with
+  `model-selection-invalid`; only a valid disabled or absent service is unrestricted. The `ctx.llm`
+  catalog is advisory only; the Host `defaultModel` is never used.
+- Every spawn records requested alias, source (`default|override|fallback`), the effective child
+  provider/model/reasoningEffort/maxTokens after Host parent-option merging, every attempt/failure
+  code and outcome on roster `modelAssignment`, mission `latestAssignment` and bounded activity. Old
+  rows read as `{known:false,status:"unknown"}`; an explicit differing `spawnModel` on in-place resume
+  is not applied and adds a `modelWarning` receipt.
+- Stable routing errors: `model-alias-unknown`, `model-selection-invalid`,
+  `model-route-not-allowed`, `model-route-unavailable`, `model-fallback-exhausted`. For example a
+  final failure with several attempts is `model-fallback-exhausted`, while one failed/denied primary
+  is `model-route-unavailable`/`model-route-not-allowed`.
+- `spawn.rule { enabled, text, requireApproval }` and `spawn.agentCanEditRule` (default `false`)
+  control the operating rule. Only the tower may call `tower.rule.set({ text })` when
+  `agentCanEditRule:true`; only `text` is editable, approval through `userQuestions` is required by
+  default, unavailable/blocked approval refuses with `approval-unavailable` without writes, and an
+  approved edit persists through the Host settings API as volatile `spawn.rule.text` and records
+  structured rule audit activity. Runtime context includes current pool aliases/descriptions/efforts
+  and enabled rule text verbatim, bounded and with interpolation disabled.
+
+**Step 4 — migrate scripts, prompts and allow-lists to `tower_script` (#358, ADR 0026).** All former
+`tower_*` tools are removed with no aliases. Every role (tower, worker, reviewer, survey,
+survey-sandbox) exposes only `tower_script({ code, timeoutMs? })`, plus the direct tower-only
+`tower_mode` and optional `tower_reload` (registered only while `tower-hmr` is on). Update profile
+presets, tool allow/deny lists and saved prompts that name old Tower tools to `tower_script`. Scripts
+run as an async JavaScript body with top-level `await` against a generated global `tower.*` grouped
+by resource. Every call takes exactly one plain object with strict camelCase keys; old
+`op`/`ids` multiplexers, bulk `ids` shorthand, snake_case spellings, historical aliases and any
+`repoRoot` are refused whole-script (`invalid-argument`). `inherit` is reserved for model routing
+only, never a method or alias.
+
+Budgets and isolation: at most **64** `tower.*` calls per script; default timeout **60000 ms**,
+maximum **120000 ms**; output at most **12,000 characters / 500 lines**; `code` at most
+**12,000 characters / 500 lines**; over-limit execution is interrupted. Tower runs in its own
+isolated `node:vm` PTC provider: fresh context, string/Wasm code generation disabled, no dynamic
+import loader, only role-filtered `tower.*` bindings plus ECMAScript, standard timers, `console`,
+`inspect` and `Image`. There is **no Node.js API** (`process`, `require`, `module`, `Buffer`, `fs`),
+no `fetch`, no sleep/poll/wait/subscribe helper, and no general npm/Node execution inside the script.
+`tower.verify.run` is a fixed read-only whitelist runner, not an arbitrary shell: `tests` runs
+`node --test` on listed `tests/*.test.mjs` files, `tsc` runs the worktree TypeScript compiler with
+`--noEmit`, `shards` runs one batch of the `tests/*.test.mjs` shard plan, and `red` runs one listed
+test file at the tip and at the mission base to record a red proof. `tower.test.run` runs the
+repository's own declared test discovery. Use the agent's own tools for other shell/commands; do
+not try to import Node modules in `tower_script`. The VM is not a security boundary; file and
+network policy remains the Host's.
+
+The ACL matrix generates each role's available `tower.*` keys. The final surface has **64 methods in
+15 namespaces** (tower 64, worker 27, reviewer 25, survey 24, survey-sandbox 24); reads are available
+broadly, management/global methods are tower-only, `job.list`/`job.get` are tower or job owner, and
+`verify.record` is tower plus the owning worker or assigned reviewer with ownership checks. Calling a
+method your role is not allowed to use throws `not-authorized`; role-forbidden methods are absent
+from that role's generated `tower.*` bindings. Unknown method names and methods whose optional
+component row is disabled are absent from every role's bindings and throw `unknown-method`. Reads
+return structured objects;
+actions return `{ ok, output, fields, detached? }`; operational/business refusals return
+`{ ok: false, output, fields }` without throwing; parameter/schema/ACL/unknown-method/read failures
+throw whole-script and create no job.
+
+Only **four methods default async**: `verify.run`, `test.run`, `mission.complete` and
+`mission.merge`. They reuse the durable job layer and return `{ ok: true, detached: true, fields: { jobId } }`;
+pass `async: false` to get the synchronous result. Read job progress with `tower.job.list`/`tower.job.get`;
+settlement arrives through the finite automatic event catalog as one inbox notice plus at most one
+best-effort wake. Pre-accept errors/business refusals create no job; post-accept failures settle on
+the job. All other methods are synchronous and reject an `async` input. Synchronous human gates are
+`mission.accept`, `rule.set`, `repo.init` when `autoGitInit` authorization is needed, and tower-only
+`mission.revisePlan` (plus direct `tower_mode` takeover); missing approval channel or refused policy
+returns `approval-unavailable`/`approval-declined`, and approved answers are recorded once as
+`human.answer`. `inbox.list` is a pure read; `inbox.ack` acknowledges explicitly; unacknowledged
+direct mail still blocks completion. `agent.send` uses `preempt` (replacing `interrupt`): tower-only
+delivery preemption that never stops the agent or writes roster `interrupted`; `wake` stays and
+`agent.interrupt` is the lifecycle stop.
+
+**Mapping from the 2.16 tool list:**
+
+| 2.16 tool | 3.0.0 replacement |
+|---|---|
+| `tower_init` | `repo.init`; `repo.adopt` for adopt |
+| `tower_plan` | `mission.plan` (`dryRun`) |
+| `tower_mission` | `mission.update` (single), `mission.updateMany` (atomic multi), `mission.accept`, `mission.requestWiden`, `mission.resolveWiden`, `mission.foldNotes`; outside check recording moves to `verify.record` |
+| `tower_inspect` | `repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.diff`, `mission.preflight`, `mission.findings`, `agent.roster`, `agent.get`, `agent.transcript` |
+| `tower_spawn` | `agent.spawn`; `agent.takeover` for takeover |
+| `tower_send` | `agent.send`; `interrupt` is renamed `preempt` (tower-only delivery preemption: never stops the agent or writes roster `interrupted`); `wake` stays |
+| `tower_inbox` | `inbox.list` (pure read) and `inbox.ack` (explicit acknowledgement); `minWaitMs` removed |
+| `tower_complete` | `mission.complete` (default async) |
+| `tower_interrupt` | `agent.interrupt` |
+| `tower_finding` | `finding.report`, `finding.list`, `finding.update`; `suggestedFix` is camelCase |
+| `tower_review` | `review.submit` (optional `request` stays atomic) |
+| `tower_verify` | `verify.run` (default async) and `verify.record` (tower + owning worker + assigned reviewer only) |
+| `tower_merge` | `mission.merge` (default async) |
+| `tower_rebase` | `mission.rebase` |
+| `tower_teardown` | `repo.teardown` |
+| `tower_recover` | `lock.status`, `lock.clearStale`, `lock.clearWorkspace` |
+| `tower_test` | `test.run` (default async; only while `tower-tests` is on) |
+| `tower_batch` | `batch.status`, `batch.create`, `batch.close`, `batch.abandon` (`tower-batch`) |
+| `tower_resource` | `lease.status`, `lease.acquire`, `lease.release` (`tower-leases`) |
+| `tower_import` | `import.snapshot`, `import.map`, `import.status` (`tower-import`) |
+| `tower_wait` | **removed**, no replacement; automatic events, notices and jobs replace waits/polling |
+| `tower_mode`, `tower_reload` | unchanged direct tower-only tools (`tower_reload` only while `tower-hmr` is on) |
+
+For example, replace a direct-tool prompt with:
+
+```js
+// tower_script({ code: `...` }) — top-level await; only return/inspect output reaches the model
+inspect(await tower.repo.init({}))                    // former tower_init, cwd only
+const plan = await tower.mission.plan({ missions: [{ title: "Feature A", scope: ["src/a/**"], tasks: ["implement"], kind: "build" }] })
+inspect(await tower.agent.spawn({ missionId: "M1", role: "worker" }))
+inspect(await tower.mission.preflight({ missionId: "M1" }))
+const job = await tower.mission.merge({ missionId: "M1" })   // default async: { ok:true, detached:true, fields:{ jobId } }
+inspect(await tower.job.get({ jobId: job.fields.jobId }))    // or end the turn and wait for automatic notices
+```
+
+The complete generated ACL matrix, per-role method lists, ownership rules and every input are in
+[tower-script.generated.md](../reference/tower-script.generated.md); the curated guide is
+[tools.md](../reference/tools.md); the concise command recipes are in
+[quickstart.md](quickstart.md).
+
+**Step 5 — enforce cwd-only workspace identity and remove `repoRoot` (#274, #277, ADR 0028).** A main
+session may use repository-scoped Tower methods only when its canonical cwd is exactly the Tower
+repository root — the main checkout that owns `<git-common-dir>/dsh-tower/state.json`. Paths are
+canonicalized with realpath, trailing separators stripped, and case-insensitive on Windows. A
+subdirectory, a linked worktree used as the main session, a foreign repository, a broken `.git`, or
+a Tower state/workspace-lock binding that disagrees with the cwd is refused with `repo-invalid`
+naming current and required canonical paths; refused calls write no state or activity. A workspace
+lock only confirms the cwd repository and can no longer select another repository.
+
+`repoRoot` is removed from every tool and method contract: no tool accepts, advertises, documents or
+reads it, and there is no replacement selector. Passing `repoRoot` to any registered tool —
+including `tower_mode`, `tower_reload`, `tower_script` methods and `repo.init` — is refused as an
+undeclared key with `invalid-argument` and a 3.0.0 migration message, even when the value equals cwd
+or is `undefined`, before authorization, any human prompt or any state/activity/board/lock write.
+`repoRoot` survives only as the stored identity field `state.repoRoot` (schema v5) and as a
+`tower/*` event payload field.
+
+How to move:
+
+- **Interactive sessions:** stop the old session and start a new one with its cwd at the main
+  checkout root, not a subdirectory or mission worktree. Remove every `repoRoot` argument from saved
+  prompts, presets, wrappers and examples. Switching repositories requires a new session at the
+  other main checkout root (or `/tower off` first), not a parameter.
+- **Headless and embedded callers:** run each tool from a session/process whose working directory is
+  the repository root and omit `repoRoot`. Embedded hosts must supply the calling agent's session
+  cwd (`agent.cwd`); they can no longer name a different repository. The package/HTTP/tool schema
+  no longer has a field for it.
+- **Non-Git cwd:** `tower_mode` may still enter Tower mode and returns a `notice` to run `repo.init`
+  there; repository-scoped tools remain exposed and return `repo-invalid` naming `repo.init({})`.
+  `tower_reload` keeps its no-repository escape hatch.
+- **Broken or unborn repositories:** a broken `.git` is always refused and never initialized over.
+  An existing Git root whose HEAD has no commits (unborn/orphan HEAD) requires you to create the
+  initial commit yourself; Tower does not prompt or commit automatically.
+- **Spawned workers/reviewers:** they may still run inside mission worktrees because their cwd must
+  resolve to the parent repository's same Git common dir, recorded as optional roster field
+  `expectedCommonDir` (schema v5, legacy rows remain valid). A child resolving elsewhere is refused
+  with `repo-invalid` before tool execution.
+- **Diagnose:** `tower.repo.doctor({})` (in `tower_script`) includes the read-only
+  `workspace-identity` row reporting pass/warn/fail for session cwd, state `repoRoot`/`commonDir` and
+  an active workspace-lock binding, with an actionable remedy.
+
+**Step 6 — authorize `autoGitInit` through the human dialog or initialize manually (#275, ADR 0029).**
+`repo.init` initializes only the canonical session cwd. When the cwd is not a Git repository and
+`init.autoGitInit:true` (the bundled patch enables this policy), the Host asks the human through DSH
+`userQuestions` **before** taking any workspace/state/git lock or running `git init`. The dialog
+names the canonical cwd, the existing file count, warns that existing files stay untracked and never
+appear in mission worktrees, and lists the exact steps: plain `git init` at that cwd using the
+user's `init.defaultBranch`; one empty initial commit using configured `user.name`/`user.email`, or
+`dsh-tower <dsh-tower@localhost>` when absent; then `repo.init`. The stable choices are
+`Initialize anyway` (`initialize`) and `Cancel` (`cancel`). Only a single plain `initialize` answer
+with no custom text authorizes it. No model argument, string, environment variable or configuration
+can substitute: `init.autoGitInit` is the policy master switch (set it `false` to refuse without a
+prompt), `auto_git_init:false` always refuses without a prompt, and `auto_git_init:true` only
+confirms an already-enabled policy.
+
+A decline, cancel, close, timeout or no answer returns `approval-declined` with zero side effects
+(no `.git`, state, marker or directory change); the same turn fails fast without re-prompting and a
+later turn may ask again. A missing `userQuestions` service or failed channel returns
+`approval-unavailable` and creates nothing. Damage checks (broken `.git`, subdirectory, linked
+worktree as main session, foreign repository/state, any `repoRoot` call, unborn HEAD) reject before
+prompting or initializing. After approval, Tower writes a mode-`0600` pending marker at
+`<git-common-dir>/dsh-tower/init-authorization.json`. If `repo.init` then fails, the initialized
+repository is kept with no Tower state; retry `repo.init({})` in a new session — it completes without
+asking again, folds the structured authorization into optional top-level `state.authorization`
+(schema v5; old states load unchanged; old builds ignore the additive field), then deletes the
+marker. A marker whose cwd does not match, or that is malformed/corrupt, is never trusted or
+consumed; folding the same record is idempotent. The approved init records authorization in the
+existing `tower/init` result/event and one init activity row; no new event/tool/config key is added
+and doctor adds no check for legacy repositories.
+
+How to move: start at the main checkout root; for a new directory either enable `init.autoGitInit`
+and call `tower.repo.init({})` there and approve the dialog, or initialize yourself before starting
+Tower:
+
+```bash
+git init
+git add -A
+git commit -m "chore: initialize repository"
+```
+
+Use your own Git identity for the manual commit. Arbitrary-path initialization and silent/automatic
+initialization are gone.
+
+**Step 7 — autonomous scheduler, plan review and forge defaults (#263, #267, #266).** No action is
+required for repositories that want the new defaults; these features are additive on schema v5. To
+opt out or configure them, use the profile or repository config as appropriate:
+
+```yaml
+scheduler:
+  enabled: true             # default true; set false to keep advancement manual
+  autoMerge: false          # default false; gate-clear missions wait at merge-awaiting-human
+  fallbackIntervalMs: 30000 # Host-internal bounded fallback timer only
+plan:
+  autoReview:
+    enabled: false          # default false; enabling has prerequisites below
+    reviewerPreset: tower-reviewer
+    reviewerModel: ""       # required alias from spawn.models when enabled
+    maxRounds: 3
+    timeoutMs: 120000
+    onReviewerError: needs-human
+forge:
+  provider: none            # default none = branch landing only
+  remote: origin
+landing:
+  default: branch           # default branch; set pr to default newly planned missions to PR
+  mergeMethod: merge        # merge | squash | rebase
+```
+
+- **Scheduler (#263, ADR 0018):** `scheduler.enabled:true` (default) advances ready missions of a
+  completed plan through internal Tower services on events (state commits, worker settlement, plan
+  edits, human actions and the bounded internal fallback timer), bounded by `spawn.maxLiveWorkers`
+  with deterministic topological order, priority, starvation protection and the 64-entry queue cap.
+  It spawns at most one required reviewer, keeps artifact acceptance human, merges only through the
+  existing gate, and never tears down automatically. To keep purely manual advancement set
+  `scheduler.enabled:false`; direct `tower_script` calls remain explicit manual/override paths.
+  Automatic merge is separately opt-in: `scheduler.autoMerge:false` (default) surfaces a gate-clear
+  completed mission as `merge-awaiting-human`; setting true only calls the same internal merge when
+  every gate already passes and records refusals as holds, never bypassing review, acceptance,
+  blockers, tests or base checks and never looping. A dead/absent worker is reconciled to a paused
+  node with durable attention — never silently respawned. Plan edits run through
+  `tower.mission.hotEdit({ expectedRevision, operations })` with compare-and-set on `state.plan.revision`;
+  inspect with `tower.mission.planDag({})`/`tower.mission.schedulerStatus({})`; pause/resume
+  automatic advancement with `tower.mission.pauseScheduler({})`/`tower.mission.resumeScheduler({})`.
+  The engine calls internal services directly and never goes through `tower_script`; there is no
+  dedicated tool, no `tower_inspect view:"plan"` and no wait/poll method. Legacy state reads as plan
+  revision 0 / idle and is never auto-spawned until the next plan or edit.
+- **Plan auto-review (#267, ADR 0021):** default `plan.autoReview.enabled:false` leaves plan and
+  spawn behavior unchanged. To enable it, the profile must register the built-in read-only
+  `tower-reviewer` preset (active `dsh-tower/reviewer` policy and read-only file tools) and define a
+  distinct reviewer route under `spawn.models`; set `reviewerPreset:"tower-reviewer"` and an explicit
+  `reviewerModel` that is a defined pool alias — empty, `inherit`, unknown aliases, arbitrary or
+  writable presets, broken/unreadable registry metadata, and a route equal to the live planner route
+  all fail closed to `needs-human`. The actual child route is verified after activation and
+  recorded as `reviewerRoute`. A required reviewer round runs before the first spawn of each plan
+  revision; `pass` needs no blocking findings and is bound to the revision and digest. Any error,
+  timeout, malformed output, non-independent identity or same-revision digest drift fails closed
+  (needs-human or discarded verdict with a fresh bounded round), and any plan edit invalidates a
+  previous pass. Reviewer failures create durable holds that block respawn and merge until an
+  explicit resume/edit. After a needs-human/exhausted commit the Host runtime opens at most one
+  detached `tower-plan-review` question (Pass / Revise / Reject) against the live owner session when
+  `userQuestions` is available; Revise records opinion only and still requires explicit
+  `tower.mission.revisePlan` edits, while pass/reject decisions are audited. A reviewer crash or
+  absence never fabricates a pass. Live-model reviewer smoke and a real connected-UI dialog smoke
+  remain release-environment checks and are not claimed as run by the offline suite.
+- **Forge and PR landing (#266, ADR 0020):** defaults are branch-only — `forge.provider:"none"`,
+  `landing.default:"branch"`, `landing.mergeMethod:"merge"`, `forge.remote:"origin"`; existing
+  missions are never switched by a later config change, omitted `landing` reads as `branch`, and
+  schema stays v5. There are **no token or credential keys**: unknown keys such as `forge.token` or
+  `landing.tokens` fail as `config-unknown-key`. To enable PR landing, add a GitHub remote and set
+  `forge.provider:"github"`, `forge.remote:"origin"`, optional `landing.mergeMethod` and
+  `landing.default:"pr"` in the profile or repository config. Credentials are resolved per request:
+  optional Host `ctx.get('credentials').resolve('GITHUB_TOKEN')` first (a throwing `resolve` fails
+  closed as `unauthenticated`, no fallback), then Host process `process.env.GITHUB_TOKEN`, then the
+  `gh` CLI's own authenticated session. Plan with `landing:"pr"` or rely on repository
+  `landing.default:"pr"`; a pure-forge planning refusal throws `forge-unavailable` and writes
+  nothing — no automatic fallback to branch. Change `landing` only as the tower, only while the
+  mission is `planned`, `paused` or `blocked` and before any PR/intent exists. PR-mode build missions
+  require a clean Tower review bound to the PR head even when `review.mode:optional`; artifacts keep
+  their head-bound human acceptance. Drive it through `tower_script`: `tower.landing.open({ missionId })`
+  (pushes only the missing remote branch or fast-forwards an already-open PR tip safely; never
+  force-pushes), `tower.landing.status({ missionId })` (pure read, all roles), `tower.landing.sync({ missionId })`
+  (refresh checks/head and reconcile external merge/closed/stale) and `tower.landing.land({ missionId })`
+  (tower-only synchronous gated merge); PR-mode `tower.mission.merge({ missionId })` stays one of the
+  four default-async methods and reuses the existing durable merge job. Merge guards both the
+  accepted reviewed/acceptance SHA and provider head; moved heads return `stale-head` naming both
+  full SHAs. External/human merges reconcile to `merged` with `landingOrigin:"pr-external"`; a PR
+  closed unmerged records `closed` plus `pr-closed` and is never reported as merged. Failure classes
+  carry remedies: `unauthenticated`, `unreachable`, `stale-head`, `protected`,
+  `method-not-allowed`, plus `forge-unavailable`, `pr-closed`, `forge-intent-pending` and the merge
+  race `stale-base`. The experimental raw forge plugin stays `warn+allow` and is reported without
+  being auto-disabled; keep it unmounted during Tower PR runs or use one gated path at a time. Real
+  GitHub branch-protection/checks/push-auth combinations and the live GitHub smoke (enabled only
+  when `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set, otherwise skipped cleanly; once
+  enabled, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted) are not exercised by
+  default and remain release-environment verification.
+
+**Step 8 — restart/reload and confirm.** After the profile upgrade and any config edits, restart DSH
+(install or replace of the Host plugin requires a restart; the upgrade script never reloads it). If
+the Web Client page is open, refresh it. `ui.enabled` and `spawn.rule.text` are volatile settings:
+the profile's review-policy settings and the UI surfaces can toggle without remounting, but restart is
+still the clean way to verify the new package. Then check `tower_mode`: `pluginVersion` should report
+`3.0.0-rc.1` and `allowAgentControl` should be what you expect. Inside `tower_script`, run
+`inspect(await tower.repo.doctor({}))` and confirm `ptc-runtime`, `workspace-identity`, and when
+applicable `model-routing`/`legacy-ui-bundle`/`plan-review`/`forge` are as intended; `doctor`
+`compact:true` returns only non-passing rows. Do not upgrade through `plugin_manager` and do not use
+it to uninstall while the Host plugin is loaded: `remove_bundle dsh-tower` answers `bundle-in-use`
+because it reads the live loader, which still serves the `tower-host` row — a row that is not in
+`list_plugins` and is not addressable. Quit DSH and use the CLI route in [Uninstall](#uninstall) to
+uninstall.
+
+### State, schema and reload
+
+- **State schema stays `v5`.** No migration command or hand edit is required for a 2.16.0 state.
+  The 3.0 additions are optional and additive: root `state.plan` and `state.scheduler` (legacy
+  state reads as plan revision 0 / idle and is never auto-spawned until the next plan/edit), root
+  optional `state.events`/`eventSeq` and event-decorated `state.messages`, optional
+  `state.authorization` after an approved `autoGitInit`, roster `expectedCommonDir` and
+  `modelAssignment`, mission `latestAssignment`, `landing`, `pr`, `landingOrigin`, and root
+  `forgeIntent`/`forgeSeq`. Older states load as before; optional fields are validated when present.
+  `watches`/`watchSeq` and removed model keys are rejected where they appear. Older schema versions
+  still migrate through the normal locked-write loader with its `state.json.v<N>.bak` backup; that
+  is unchanged from 2.x.
+- **Backup and rollback safety.** Keep the backup from the start of this guide. Because the schema
+  version does not move, a 2.16.0 state is still readable by rc.1; if a candidate is rolled back,
+  restore the backup rather than deleting or hand-editing fields added by 3.0.
+- **Restart and caches.** Restart DSH after changing the installed package; refresh an open Web
+  Client page. Profile config changes are read at startup unless documented volatile (`ui.enabled`,
+  `spawn.rule.text`). `state.json` is written only by the Host under its locks; do not run a second
+  Tower process against the same state while upgrading.
 
 ## Migration notes
+
+- **2.16.0 → 3.0.0-rc.1 — pre-release with breaking changes**: follow the
+  [2.16.0 → 3.0.0-rc.1 upgrade guide](#upgrading-from-2160-to-300-rc1-pre-release) in the Upgrade
+  section above. In summary: DSH `0.3.0-rc.2+` with `ctx.ptcRuntime` is a hard floor (verified on
+  `0.3.0-rc.4`) and `host-unsupported` has no fallback; the 23 old `tower_*` model tools (including
+  `tower_wait`) are gone with no aliases and the 64-method `tower_script` facade is the sole
+  orchestration entry (`tower_wait`, `minWaitMs`, `spawn wait`/`waitMs` are refused; automatic events
+  and four default-async methods replace waits; no Node APIs in scripts); repository identity is the
+  canonical session cwd only and `repoRoot` is refused on every tool; `autoGitInit` requires an
+  explicit human `userQuestions` approval; removed `spawn.workerModel`/`reviewerModel`/`surveyModel`
+  fail with `config-unknown-key` and must move to profile `spawn.models` + `spawn.defaults`; the
+  separate `dsh-tower-ui` package is retired (remove it from legacy profiles) and `ui.enabled` is a
+  strict profile boolean defaulting true; the scheduler is enabled by default (`scheduler.autoMerge`
+  and `plan.autoReview` default false); forge PR landing is off by default (`forge.provider:"none"`,
+  `landing.default:"branch"`). State stays schema **v5** with optional additive fields; back up
+  `state.json`, restart DSH/reinstall, and refresh an open page. Final surface is 3 tools (2 mounted
+  by default), 78 config keys in 24 sections, 12 visible components, 28 process-local events, 16
+  automatic event types from 9 sources, 60 tool error codes and 48 blocker codes in package
+  `3.0.0-rc.1`. Details and commands are in the upgrade section; history for earlier upgrades is
+  kept below unchanged.
 
 - **2.15.0 → 2.16.0 — minor release, no migration required**: the state schema stays **v5**, no
   existing state field changes and no state field is added, so a legacy state document remains
@@ -463,30 +898,38 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
     reload.** A `running` row is trusted only while `host.pid` is alive and `host.boot` equals the
     current plugin instance's boot id. At the first authorized, non-cancelled mutating tool call of
     a new process or in-process HMR reload, untrusted `running` rows are rewritten once to
-    `unknown` under the state lock, each with one durable `tower-jobs` notice, `notifiedAt:null` and
-    no wake. Pure reads (including `tower_inspect`; only a complete `preflight` still appends its
+    `unknown` under the state lock, each with one `job.settled` automatic event and durable
+    `tower-jobs` notice; the terminal write leaves `notifiedAt:null`. After the lock is released,
+    the running instance makes the standard at-most-one best-effort wake attempt for the captured
+    owner still live in the registry (ADR 0025). Pure reads (including `tower_inspect`; only a complete `preflight` still appends its
     documented `gate.aggregate` activity row), denied calls and already-cancelled calls never
     reconcile. `tower_recover`'s lock-record repairs (`clear-stale-lock`, `clear-workspace-lock`)
     skip that pre-handler reconciliation so the tool itself can observe and move the lock it is
     recovering. Until an authorized mutation runs, reads truthfully show the raw persisted
     `running` rows. A failed reconciliation is retried on a later authorized mutation. Crash
     reconciliation is record-only durability: a new call re-runs the work and mints a new job.
-  - **Settlement wake is best effort; the owner decision on turn interrupt (#262).** Only after
-    the terminal row and its durable notice have committed **and** the Tower state lock is released
-    does the settling runner make one best-effort wake for an actual terminal `completed` or
-    `failed` outcome. It never wakes for `cancelled`, `unknown`, crash/reload reconciliation,
-    duplicate or late settlement, teardown, a notice-store failure or a runtime disposed while
-    settlement was in flight. Settlement re-resolves the captured `agentId` through the installed
-    Host's optional `ctx.get('agents')?.get(ownerId)` registry; Tower adds no injected dependency
-    and does not use `subagents.sendMessage`, broadcast, a cold-session resume or a root proxy for
-    an absent child. A live `idle` owner receives `followup`, which starts a new turn; any other
-    live owner receives `inject`, a next-step message in the current turn with no new turn. The
-    `user/message` carries `source:{kind:"tower-jobs", form:"notice", summary}` and its text names
-    only the job id, kind, status, mission id and notice id. `notifiedAt` is only an attempt
-    timestamp written by one short best-effort second transaction after `followup`/`inject` was
-    actually invoked; it does not prove a turn started, the message was admitted or a model
-    replied. A skipped lookup, cancellation, reconciliation, teardown or notice-unavailable
-    settlement leaves it `null`. There is no retry, retry queue or new config key. By owner
+  - **Settlement wake is best effort; the owner decision on turn interrupt (#262, updated by
+    ADR 0025 #357).** Only after the terminal row, its `job.settled` automatic event and durable
+    notice have committed **and** the Tower state lock is released does the running instance make
+    at most one best-effort wake attempt, for every actual terminal outcome: `completed`, `failed`,
+    `cancelled` and the reconciled `unknown`. A duplicate or late settlement makes no new attempt;
+    teardown, a disposed runtime, an absent/cold owner or an unavailable agents service makes
+    none and leaves the notice as the durable signal. Settlement re-resolves the captured
+    `agentId` through the installed Host's optional `ctx.get('agents')?.get(ownerId)` registry;
+    Tower adds no injected dependency and does not use `subagents.sendMessage`, broadcast, a
+    cold-session resume or a root proxy for an absent child. A live `idle` owner receives
+    `followup`, which starts a new turn; any other live status is busy and receives `steer`, which
+    delivers the notice into the current turn without opening a second concurrent turn. There is
+    no `inject` path. The `user/message` carries
+    `source:{kind:"tower-jobs", form:"notice", summary}` and its text names only the job id, kind,
+    status, mission id and notice id. `notifiedAt` is only an attempt timestamp written by one
+    short best-effort second transaction after `followup`/`steer` was actually invoked
+    (`attempted:true`, including a contained throw recorded as skipped); it does not prove a turn
+    started, the message was admitted or a model replied. A skipped lookup, teardown, a disposed
+    runtime or notice-unavailable settlement leaves it `null`; marker-write failure leaves the
+    durable event/notice authoritative. A throw reading status or invoking `followup`/`steer` is
+    contained and recorded once (`wake-threw`). There is no retry, retry queue or new config key.
+    By owner
     decision a `merge` job is **not** tied to its submitting turn's signal and survives a turn
     interrupt; `verify`, `test` and `complete` jobs are linked to the submitting turn's signal and
     are cancelled with it. Cancellation happens only at explicit boundaries: no new command, test
@@ -1551,6 +1994,16 @@ quit DSH and use the CLI route in [Uninstall](#uninstall).
   state migration is needed.
 - **1.0 → 1.1**: package name changed from `@local/dsh-tower` to `dsh-tower`. Remove the old bundle
   (`remove_bundle` with `@local/dsh-tower`) and install `dsh-tower`.
+
+## 3.0 upgrade note: Tower-owned forge and PR landing (#266, ADR 0020)
+
+- **Default unchanged.** Existing repositories and missions keep branch landing. `forge.provider` defaults to `none`, `landing.default` to `branch`, `landing.mergeMethod` to `merge`, `forge.remote` to `origin`. No provider configured means branch-only; forge-by-default is off. Legacy missions without `landing` read as `branch`; state schema stays v5 and old states load without migration.
+- **New optional config keys** (this wave added four keys in two sections: `forge` and `landing`; the final 3.0.0-rc.1 surface is **78 config keys in 24 sections**): `forge.provider`, `forge.remote`, `landing.default`, `landing.mergeMethod`. There is **no token key** and `forge.token`/`landing.tokens` are rejected as unknown keys. To enable PR landing, configure `forge.provider:"github"`, point `forge.remote` at a credential-free GitHub URL, and authenticate through the Host credential service's `GITHUB_TOKEN` reference or `gh auth login`; then plan with `landing:"pr"` or set repository `landing.default:"pr"`. Missing provider, remote, adapter, credential or review gate refuses PR planning with `forge-unavailable`; Tower never half-lands or falls back automatically.
+- **New `tower_script` methods** (this wave added four; the final 3.0.0-rc.1 facade has **64 methods**): `landing.status` (read, all roles), `landing.open`, `landing.sync`, `landing.land` (tower-only synchronous actions; not default-async). No new tool is registered; `tower_mode`, `tower_reload` and the three-tool build surface are unchanged. `mission.update` accepts optional `landing: "branch" | "pr"` only while a mission is `planned`, `paused` or `blocked` and before any PR/intent exists; landing edits are tower-only (workers/surveys get `not-authorized` before any preflight or write). Pure-forge PR planning refusal throws `forge-unavailable` with aggregated `details.problems`/next action and forge class; mixed non-forge plan errors stay aggregated `invalid-argument` with the forge row preserved. `mission.merge` stays one of the four default-async methods and now routes PR-mode missions through the forge inside the existing durable merge job.
+- **PR mode is stricter, not looser.** Build missions in PR mode require a clean Tower review with `merge` recommendation bound to the PR head even when `review.mode` is `optional`; artifacts keep their head-bound human acceptance. The provider merge is sent with the accepted `headSha`; squash/rebase land a provider commit that Tower records as `mergedCommit` with `landingOrigin:"pr-tower"`. External or human merges reconcile to `merged` with `landingOrigin:"pr-external"` and are never double-merged. Closed-unmerged PRs record `closed` + `pr-closed` without marking the mission merged.
+- **New state fields (additive optional):** `mission.landing`, `mission.pr`, `mission.landingOrigin`, root `forgeIntent`/`forgeSeq`. New explicit automatic events: `tower.mission.pr-opened`, `tower.mission.pr-merged`, `tower.mission.pr-stale`, `tower.mission.pr-closed` (one durable notice each, one best-effort wake through existing routing). New stable error `forge-unavailable` and merge blocker codes `forge-unavailable`, `unauthenticated`, `unreachable`, `stale-head`, `protected`, `method-not-allowed`, `pr-closed`, `forge-intent-pending` (final counts: 60 tool error codes, 48 blocker codes; 9 automatic event sources and 16 typed event names).
+- **Raw experimental forge plugin:** Tower now owns a gated path, but the foreign plugin remains `warn+allow` and is reported by doctor without being auto-disabled. Keep it unmounted during Tower PR runs (or land through one path at a time) so raw forge tools cannot become an unguarded second bypass.
+- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.1** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
 
 ## Uninstall
 

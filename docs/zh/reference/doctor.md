@@ -2,7 +2,7 @@
 
 [English](../../reference/doctor.md) | **简体中文**
 
-`tower_inspect({ view: "doctor" })` 是只读的。它从不获取 state 锁、写状态或改动 Git。它返回：
+在 `tower_script` 内调用 `tower.repo.doctor({})` 是只读的。它从不获取 state 锁、写状态或改动 Git。它返回：
 
 <!-- tower-surface-sample: sample activity-log counters from a doctor run, not surface measurements -->
 ```json
@@ -11,6 +11,7 @@
   "checks": [
     { "id": "git", "status": "pass", "detail": "git version 2.55.0" },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" },
+    { "id": "workspace-identity", "status": "pass", "detail": "session cwd D:/repo matches state repoRoot D:/repo and commonDir D:/repo/.git" },
     { "id": "activity-log", "status": "pass", "detail": "activity.jsonl 1024 B live + 2 rotated segment(s) 8192 B (cap 4194304 B, retention 5)" },
     { "id": "ralph-stance", "status": "pass", "detail": "no live Ralph loop in this repository" },
     { "id": "foreign-capabilities", "status": "pass", "detail": "no non-Tower capability is available; 4 known types checked" }
@@ -81,17 +82,17 @@
 PID 存活并不等于写者存活：停止心跳的持有者会报告 `stale: true`，但“存活但静默”的持有者
 **绝不会被自动回收**。只有 PID 被证实已死亡的锁才会由下一次 mutation 原子回收。要回收
 “存活但静默”的锁，需要操作者确认进程已消失，并运行
-`tower_recover clear-stale-lock force:true` 且提供 `confirm:"CLEAR_STALE_LOCK"`；该操作会把锁记录
+在 `tower_script` 内调用 `tower.lock.clearStale({ force: true, confirm: "CLEAR_STALE_LOCK" })`；该操作会把锁记录
 移到备份，而不是删除它。这样无需手工读取 `state.lock` 就能诊断 PID 被复用的情况。
 
 `base`（以及 `base` 检查，#249）单独报告记录下来的 base 锚点与 base 分支。`state.base` 仍能解析成本地分支时
 为 `pass`，并给出该提交。分支已删除、但记录的 `state.baseCommit`（或 tag/origin 引用）仍能解析时为 `warn`，
 详情会指出缺失的 `refs/heads/<base>`、幸存下来的锚点提交，以及可直接执行的补救命令：
-`git branch <base> <commit>`，然后 `tower_init({ base: "<base>", reanchor: true })`。对于仍能基于锚点完成
+`git branch <base> <commit>`，然后 在 `tower_script` 内调用 `tower.repo.init({ base: "<base>", reanchor: true })`。对于仍能基于锚点完成
 merge 的仓库，它绝不会判为 `fail`：发布分支被删除并不等于仓库已死。两者都无法解析时不添加 `base` 行，
 因为 merge/provision 闸门已经会用同样的重建步骤阻止操作——doctor 不重复报告同一个失败。
 
-`ownership`（以及 `tower-owner`/`workspace-lock` 检查）与 `tower_inspect` 的 `view: "status"` 视图 返回同一个只读所有权快照；
+`ownership`（以及 `tower-owner`/`workspace-lock` 检查）与 在 `tower_script` 内调用 `tower.repo.status({})` 返回同一个只读所有权快照；
 state 或所有权事实无法读取时为 `null`。字段包括 `owner`、`caller`、`sameOwner`、`ownerMode`、
 `modeStoreStatus`、`modeStoreFile`、`modeStoreError`、`ownerLock`、`foreignLock`、`liveRoster`、
 `unreadMessages`、`orphanLock`、`blockers` 与 `takeoverAvailable`。`modeStoreStatus` 为
@@ -106,9 +107,22 @@ takeover 会 fail closed，而不会把不可读的模式存储误判为属主�
 本地工具；见 [deny.md](deny.md#适用范围tower-模式与外部-workspace-锁238) 与
 [tools.md](tools.md#workspace-锁)。
 
+`workspace-identity` 检查（#274）是只读的，核对调用会话的规范化 cwd、已加载状态的 `repoRoot`、
+其 `commonDir`，以及生效中的 workspace 锁绑定（若存在）是否指向同一个 Tower 仓库。一致时为
+`pass` 并列出规范化路径；直接只读嵌入调用方没有会话 cwd，或 Tower 状态尚未加载时为 `warn`，绝不
+伪造通过；当 cwd 缺失、是子目录、linked worktree、非 Git 或损坏的仓库，或者 `state.repoRoot`、
+`state.commonDir`、锁的 `commonDir` 不一致时为 `fail`，并列出当前与所需路径以及可执行的补救动作。
+这里的 `repoRoot` 指已存储的状态字段；自 3.0.0 起显式 `repoRoot` 工具输入参数已移除（#277），因此 doctor
+绝不读取调用方的仓库参数。补救动作会指出所需的会话 cwd（锁绑定过期时还会给出 `/tower off`）。doctor 绝不改写状态、锁或 Git，
+并且有意不检查缺失的授权记录：在 #275 之前创建的旧仓库绝不会被提示。经人类授权的 `git init` 记录是
+可选顶层 `state.authorization`（schema v5），通过现有的 `tower/init` 结果/事件与一条 init 活动行审计
+（[ADR 0029](../../adr/0029-human-authorized-auto-git-init.md)）。
+
+`model-routing` 检查（#359，ADR 0027）只读诊断 profile 模型池与路由面。以下情况报告 `fail` 并给出可执行补救：无效的 `spawn.models`/`spawn.defaults`/`spawn.followMain`/`spawn.rule`/`spawn.agentCanEditRule` 形状或悬空别名（包括被篡改的已解析配置）；原始 profile 中仍存在已移除的 2.x `spawn.workerModel`、`spawn.reviewerModel` 或 `spawn.surveyModel` 键（错误点名替代的 `spawn.models` + `spawn.defaults.<slot>`）；Host `subagentModelSelection` 启用且允许列表非空时，某池别名的 provider/model 不在实时 `allowedRoutes()` 集合内（点名别名、路由、允许路由与补救；绝不读取或使用 Host `defaultModel`）。`pass` 摘要别名数量/名称、worker/reviewer/survey 默认值、`followMain`、启用规则长度、`agentCanEditRule`、Host 允许路由策略与目录列出的路由数。`ctx.llm` 目录探测是尽力而为的提示：目录不可用、模型未列出或目录出错只给 `warn`，并明确保持 spawn 为权威，因为适配器可能接受未列出的 id。真正缺失的 Host 选择服务不可用时如实报告策略不可用，绝不伪造通过或失败；但已存在的服务若实时 `allowedRoutes()` 抛错（rc.4 对启用的空/格式错误/重复 `allowedModels` 抛 `INVALID_MODEL_SELECTION_SETTINGS`）或暴露格式错误/空/重复的路由列表，则 doctor 以稳定错误码 `model-selection-invalid` 报告 **fail**，点名无效的 Host 子代理模型选择配置，并给出修复 `allowedModels` 或关闭启用模型选择的补救；绝不把它当作不受限。该行不写状态、配置或活动，也绝不读取 `defaultModel`/`defaultRoute()`。
+
 `gitLock`（以及 `git-lock` 检查）报告仓库级 git 互斥锁：被 merge/rebase/init/teardown/provision 持有时为
 `{held, pid, phase, heldMs}`，空闲时为 `{held: false}`。merge 可以合法持有到配置的 merge 超时（默认 15 分钟），
-因此“被持有”是 `warn` 而不是失败；持有者的阶段与时长让卡住的控制塔可被诊断。`tower_inspect` 的 `view: "status"` 视图 返回同一个
+因此“被持有”是 `warn` 而不是失败；持有者的阶段与时长让卡住的控制塔可被诊断。在 `tower_script` 内调用 `tower.repo.status({})` 返回同一个
 `gitLock` 对象。
 
 `lock-holds` 检查读取 `dsh-tower/lock-holds.jsonl` 最新的有界采样窗口（在采样的 64 KiB 尾部内最多
@@ -120,7 +134,7 @@ tool 帧，两者都没有时如实记为 `unknown`）；state 锁的 `phase` �
 `waitedMs` 字段，但不计入 state 锁的百分位。
 
 当 p95 可以归因时，该行会点名持有 p95 最坏情况的操作，例如
-`; p95 22463ms held by tower_teardown (mutate) across 12 samples`。归因规则是确定性的：p95 尾部
+`; p95 22463ms held by tower.repo.teardown (mutate) across 12 samples`。归因规则是确定性的：p95 尾部
 是采样中所有延迟大于或等于 p95 的 state 锁持有记录；延迟恰好等于 p95 的每条记录必须带有同一个
 操作标签，并且该操作必须拥有 p95 尾部中至少一半的记录。句中的计数是该操作在采样窗口内全部
 state 锁持有记录数；括号中的 phase 取自 p95 那条记录。若没有操作同时满足这两个条件，该行改写
@@ -144,15 +158,15 @@ state 锁持有记录数；括号中的 phase 取自 p95 那条记录。若没�
 
 检查覆盖：git 可用性、仓库身份、state schema/加载、仓库配置是否存在、worker/reviewer preset 名称、
 subagents 与 HMR 服务、workspace 锁持有者/是否过期、实时 roster、worktree 是否存在/归属/是否脏、
-test-discovery 策略、完成报告大小、归档健康度、旧版快照、batch 与租约。被 `tower_teardown` 正常清理的 mission worktree 会被
+test-discovery 策略、完成报告大小、归档健康度、旧版快照、batch 与租约。被 `tower.repo.teardown` 正常清理的 mission worktree 会被
 跳过（检查中会注明已移除数量），不会被误报为 missing。仍持有 worktree 且没有实时 roster 行的终态 mission 会得到
-`N terminal mission worktree(s) awaiting teardown; run tower_teardown` 提示；doctor 不会自动移除 worktree，
+`N terminal mission worktree(s) awaiting teardown; run tower.repo.teardown` 提示；doctor 不会自动移除 worktree，
 也没有自动 teardown 策略或配置键。`warn` 是提示；`fail` 表示仓库在 spawn/merge 前需要
 
-`caseInsensitive` 是 `tower_init` 在检出目录所在文件系统上一次性探测的结果；`null` 表示“尚未探测”，
+`caseInsensitive` 是 `tower.repo.init` 在检出目录所在文件系统上一次性探测的结果；`null` 表示“尚未探测”，
 此时 `case-mode` 检查为 `warn`。`comparisonMode` 是 scope 匹配实际使用的比较方式：
 `case-insensitive` 会折叠双方大小写，`case-sensitive` 则保持逐字节精确。doctor 从不执行探测（探测会
-创建临时文件，只读调用不能写入）；在没有可用写权限的检出上运行 `tower_init` 会记录该模式，在此之前
+创建临时文件，只读调用不能写入）；在没有可用写权限的检出上在 `tower_script` 内运行 `tower.repo.init({})` 会记录该模式，在此之前
 使用安全的 `case-sensitive` 默认值。
 
 `environmentContract.ralphLoop`（以及 `ralph-stance` 检查）把活跃的 Ralph 循环报告为环境事实：
@@ -164,13 +178,13 @@ test-discovery 策略、完成报告大小、归档健康度、旧版快照、ba
 
 检查覆盖：git 可用性、仓库身份、state schema/加载、已探测的大小写模式、仓库配置是否存在、
 worker/reviewer preset 名称、subagents 与 HMR 服务、state 锁年龄/心跳、workspace 锁持有者/是否过期、实时 roster（统计存活行数；带四向判定——`live`、`quiet`、`gone`、`unknown`——的 `liveness` 对象由 `roster` 视图与单 agent `status` 视图逐行携带，因此“在工作但无法观测”的子代理在那里不会被误判为死亡）、
-worktree 是否存在/归属/是否脏、test-discovery 策略、旧版快照、batch、租约，以及可编排代理或落地变更的非 Tower 能力姿态。被 `tower_teardown`
+worktree 是否存在/归属/是否脏、test-discovery 策略、旧版快照、batch、租约，以及可编排代理或落地变更的非 Tower 能力姿态。被 `tower.repo.teardown`
 正常清理的 mission worktree 会被跳过（检查中会注明已移除数量），不会被误报为 missing。仍持有 worktree 且没有实时
-roster 行的终态 mission 会得到 `N terminal mission worktree(s) awaiting teardown; run tower_teardown` 提示；
+roster 行的终态 mission 会得到 `N terminal mission worktree(s) awaiting teardown; run tower.repo.teardown` 提示；
 doctor 不会自动移除 worktree，也没有自动 teardown 策略或配置键。`warn` 是提示；`fail` 表示仓库在 spawn/merge 前需要
 处理。state 加载失败会作为失败的检查报告而不是抛出，因此 doctor 在损坏的仓库上仍然有用。
 
-没有报告就结束的子代理记录在尝试账本（`state.attempts`）里，doctor 以两个检查读取它（#265、#287/R248）。`dead-attempts` 覆盖意外死亡（`crash`、`timeout`、`quota`、`provider`）：最近 24 小时内的结束，如果其 mission 上仍没有替代 roster 行，且 mission 没有移动（仍为 `active`，`updatedAt` 不晚于结束时间），会得到 `warn`——detail 点名 roster 名称、mission、死因、attempt id 与时间，action 给出补救：用 `tower_spawn` 生成替代 worker，或用 `tower_mission` 关闭 mission。`stopped-attempts` 对普通结束（`report`、`cancelled`、`interrupted`）应用相同的窗口、替代与移动过滤，但说的是该尝试“ended without completing the mission”，而不称其为死亡：一个报告过但没有完成 mission 的子代理仍需要替代者或关闭 mission，但它并没有消失。mission 已移动、同一 mission 上出现更新的 roster 行、或结束早于窗口时为 `pass`。仍是 `state:"started"` 的尝试意味着结束尚未被分类：死因暂时不可观测（`unknown`），或进程在尝试写入与激活记录之间死亡。doctor 在这里刻意不猜测：它不关闭任何尝试、不写死亡消息，也不把 started 记录当成故障。下一次权威 watchdog 观测（`spawn.staleMs` 背后的目录巡检）会解析它；在那之前，诚实的解读是“尚未记录”，绝不是“没有死亡”。见 [tools.md](tools.md#尝试账本每一次死亡都有死因)。
+没有报告就结束的子代理记录在尝试账本（`state.attempts`）里，doctor 以两个检查读取它（#265、#287/R248）。`dead-attempts` 覆盖意外死亡（`crash`、`timeout`、`quota`、`provider`）：最近 24 小时内的结束，如果其 mission 上仍没有替代 roster 行，且 mission 没有移动（仍为 `active`，`updatedAt` 不晚于结束时间），会得到 `warn`——detail 点名 roster 名称、mission、死因、attempt id 与时间，action 给出补救：在 `tower_script` 内用 `tower.agent.spawn` 生成替代 worker，或用 `tower.mission.update` 关闭 mission。`stopped-attempts` 对普通结束（`report`、`cancelled`、`interrupted`）应用相同的窗口、替代与移动过滤，但说的是该尝试“ended without completing the mission”，而不称其为死亡：一个报告过但没有完成 mission 的子代理仍需要替代者或关闭 mission，但它并没有消失。mission 已移动、同一 mission 上出现更新的 roster 行、或结束早于窗口时为 `pass`。仍是 `state:"started"` 的尝试意味着结束尚未被分类：死因暂时不可观测（`unknown`），或进程在尝试写入与激活记录之间死亡。doctor 在这里刻意不猜测：它不关闭任何尝试、不写死亡消息，也不把 started 记录当成故障。下一次权威 watchdog 观测（`spawn.staleMs` 背后的目录巡检）会解析它；在那之前，诚实的解读是“尚未记录”，绝不是“没有死亡”。见 [tools.md](tools.md#尝试账本每一次死亡都有死因)。
 
 `observation` 行读取上一轮 roster-watchdog 扫描的计数器（#286）：时长、读取的父目录数、其中超时的数量、
 监听的仓库数，以及最后一次跳过原因——仅在该轮并非健康时渲染（`ok` 不是跳过，因此健康的一轮不显示跳过行）。发生超时的一轮是 `warn`，绝不是健康的 `pass`：detail 说明超时的一轮
@@ -191,8 +205,8 @@ finding，且满足以下任一条件：被已合并 mission 的 `resolves` 列�
 声明修复却仍未关闭——历史不一致数据；或者过旧——超过 14 天没有更新，从 `updatedAt` 起算并回退到 `at`。
 detail 最多点名五条 finding，给出 severity、status、原因（`claimed by merged M…` 或 `stale Nd`）以及阈值；
 没有任何条目符合时为 `pass`，且绝不会是 `fail`，因此健康状态与合并结果不依赖它。它的 action 给出回填途径：
-`tower_finding({ op: "update", id, status: "fixed", fixCommit, resolvedBy })`。由尚未合并的 mission 声明的
-finding 不会被该 mission 认领为 claimed；其声明保持 pending，直到 `tower_merge`。见
+在 `tower_script` 内调用 `tower.finding.update({ id, status: "fixed", fixCommit, resolvedBy })`。由尚未合并的 mission 声明的
+finding 不会被该 mission 认领为 claimed；其声明保持 pending，直到 `tower.mission.merge`（在 `tower_script` 内）。见
 [tools.md](tools.md#合并时闭合-finding343)。
 
 没有任何 state 记录持有的 git 登记由独立的 `worktrees-orphans` 检查报告（#185）：发现时 `warn`
@@ -204,7 +218,7 @@ prune）分开，自身从不移除任何东西；只有显式的 `orphans` 选�
 
 同一检查还会统计残留目录（#214、#227）：review checkout 的内容被移除后，可能在工作树根目录下留下一个
 普通目录；git 已不再登记它，因此任何 worktree 行都看不到它。这类空壳会以 `warn` 报告，detail 写出
-数量、最多五个目录名，并建议使用带 `orphans: true` 的 `tower_teardown`；该清扫只删除严格位于 root
+数量、最多五个目录名，并建议使用带 `orphans: true` 的 `tower.repo.teardown`；该清扫只删除严格位于 root
 内、为空或只包含依赖链接（即 `spawn.nodeModules:"link"` 创建的 `node_modules` junction，其目标必须
 解析到仓库内或 root 内）的目录。其他任何项都会保留该目录，并在原因中点名该项；doctor 自身仍然不做任何
 删除。review checkout 清理会在检出消失后立即删除自己的空壳，因此这条告警针对的是被中断或绕过 Tower 的
@@ -212,7 +226,7 @@ prune）分开，自身从不移除任何东西；只有显式的 `orphans` 选�
 
 路径只在仍然有效时才是硬性排除（#234）。teardown 运行过的 mission 会保留 `worktree` 记录并带有
 `worktreeRemovedAt` 标记；该被标记的路径会被释放，因此在其上重新创建的空壳会被报告并清扫，而不会被
-一条已不再描述检出的记录掩盖。没有该标记的已登记路径仍然受保护。`tower_teardown` 会以
+一条已不再描述检出的记录掩盖。没有该标记的已登记路径仍然受保护。`tower.repo.teardown` 会以
 `orphanWorktrees.leftoversReleased` 报告被标记释放的路径数量，因此干净的 `leftovers: []` 不会被误认为
 一次从未真正查看过的扫描。
 
@@ -258,6 +272,16 @@ Tower 自己的挂载；锚点之外再出现第二条启用的 `name: dsh-tower
 `cordis.patch.yml` 移除或禁用该重复行、重启 DSH 并重新运行环境健康检查。被禁用的行属于已安装但
 未挂载，因此永远不算冲突。loader 清单无法读取时该
 检查为 `warn`（`loader inventory unavailable`），绝不是 `pass`。
+
+`legacy-ui-bundle` 检查覆盖 3.0.0 UI 合并的一个次版本兼容窗口（#276）。自 3.0.0 起，Tower Web UI
+随 `dsh-tower` 主包的单一 Client 入口（`client.js` 及其内部 `client.*.js` 分块）发布，并由仅限
+profile 的 `ui.enabled` 配置键（默认 `true`）整体控制；独立的 `tower-ui` 行 / `dsh-tower-ui` 包身份及其
+独立版本已不存在。当 loader 清单仍列出 id 为 `tower-ui` 或包名为 `dsh-tower-ui` 的行（无论启用或禁用），
+doctor 发出 `warn`，点名这些遗留行并给出迁移处置：从该 profile 移除旧包/行（例如在该 profile 中运行
+`pnpm remove dsh-tower-ui`，或运行 `dsh plugin --profile <name> remove dsh-tower-ui`），随后重新加载
+profile，只保留 `dsh-tower`。当旧模块仍与 3.0 同时注册时，根入口会检测到它并跳过自身重复的 UI 注册，
+因此界面表面绝不会重复注册；该兼容窗口仅限 3.0.x 次版本线，3.1.0 之前必须完成移除。doctor 绝不自动移除
+或修改任何内容；没有旧行且 loader 清单可读时该行为 `pass`，清单不可读时报告 `warn` 而不是臆断为通过。
 
 ### 非 Tower 能力（#188、#189）
 
@@ -306,7 +330,7 @@ auto-review 包中的变更，不是 Tower 的变更，因此在这里声称兼�
 同样的数据也以 `reports: { count, largest: { missionId, bytes } | null, capBytes }` 返回。上限生效前写入的
 报告只会产生 `warn`，doctor 绝不会重写它们。
 
-环境契约仅供参考；它不是身份或授权证明。`tower_init` 仍要求控制塔角色，`tower_spawn` 仍会检查
+环境契约仅供参考；它不是身份或授权证明。`tower.repo.init` 仍要求控制塔角色，`tower.agent.spawn` 仍会检查
 实时子代理目录。
 
 `subsystems` 逐个列出五个默认关闭的组件行（`tower-batch`、`tower-import`、`tower-leases`、

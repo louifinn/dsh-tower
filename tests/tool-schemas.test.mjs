@@ -1,8 +1,10 @@
+import './helpers/ptc-stub.mjs'
 // Full-protocol output-schema test: DSH validates every successful tool value
 // against its declared `output.schema`, so this walks the real tool surface
 // through a complete mission and checks every returned value. A nullable field
 // declared with a concrete type fails here before it can fail in the runtime.
 // Run with: node --test "tests/*.test.mjs"
+import { withRepoRootCwd } from './helpers/tool-cwd.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -11,7 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 
-import { authorizeSessionCall, registerTowerTools } from '../host/tool-registry.js'
+import { authorizeSessionCall, applyFacadeOnly, registerTowerTools } from './helpers/legacy-registry.mjs'
 import { SESSION_TOOL_ARG_KEYS, declaredToolArgKeys, define, undeclaredToolArgKeys } from '../host/tool-runtime.js'
 import { ToolInputs } from '../domain/contracts/tool-inputs/index.js'
 import { SCHEMAS } from '../domain/contracts/outputs.js'
@@ -100,6 +102,7 @@ test('every tool output satisfies its declared schema across a full mission', as
   const { root, repo } = makeRepo()
   const { ctx, tools, activations } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = async (name, args, exec = towerExec) => {
     const tool = tools.get(name)
@@ -124,14 +127,6 @@ test('every tool output satisfies its declared schema across a full mission', as
     const missionId = planned.missions[0].id
     await call('tower_inspect', { repoRoot: repo, view: 'status' })
 
-    // #201: a bounded wait returns one conclusion. The planned mission cannot
-    // reach `completed` inside the timeout, and an absent mission is unknown —
-    // never a timeout.
-    const waited = await call('tower_wait', { repoRoot: repo, missionId, timeoutMs: 1000 })
-    assert.equal(waited.status, 'timeout')
-    assert.equal(waited.target.missionId, missionId)
-    const missing = await call('tower_wait', { repoRoot: repo, missionId: 'M999', timeoutMs: 1000 })
-    assert.equal(missing.status, 'unknown')
 
     const spawned = await call('tower_spawn', { repoRoot: repo, missionId, role: 'worker' })
     assert.equal(spawned.preset, 'custom-worker', 'repo config spawn.workerPreset wins over the profile')
@@ -232,21 +227,6 @@ test('every tool output satisfies its declared schema across a full mission', as
     assert.equal(reviewer.preset, 'tower-reviewer')
     assert.equal(activations.length, 2)
     const reviewerExec = { agent: { id: reviewer.agentId } }
-    // #300: the mission is already completed, but a verdict wait is resolved by
-    // the reviewer's round, not by the mission status. This stub activation has
-    // already ended without submitting, so the wait concludes the distinct
-    // `died` outcome with the reviewer named — never "reached" and never a bare
-    // timeout.
-    const noVerdict = await call('tower_wait', { repoRoot: repo, missionId, until: 'verdict', timeoutMs: 1000 })
-    assert.equal(noVerdict.status, 'died')
-    assert.equal(noVerdict.detail.until, 'verdict')
-    assert.equal(noVerdict.detail.mission.status, 'completed')
-    assert.equal(noVerdict.detail.reviewer.name, reviewer.name)
-    assert.equal(noVerdict.detail.reviewer.role, 'reviewer')
-    assert.match(noVerdict.detail.reason, new RegExp(`reviewer ${reviewer.name} ended without submitting a review verdict`))
-    assert.equal(typeof noVerdict.detail.cause, 'string')
-    assert.equal(typeof noVerdict.detail.lastActivity.event, 'string')
-    assert.equal(noVerdict.last, undefined)
     // #202: the reviewer produces run evidence through the same read-only
     // whitelist the shipped tool advertises; this walk validates the output
     // shape (the worktree has no node_modules here, so tsc is unavailable and
@@ -268,18 +248,6 @@ test('every tool output satisfies its declared schema across a full mission', as
       },
       reviewerExec,
     )
-    // #300: the round the reviewer just submitted is newer than its activation,
-    // so the same completed mission now answers the verdict wait at once.
-    const answered = await call('tower_wait', { repoRoot: repo, missionId, until: 'verdict', timeoutMs: 1000 })
-    assert.equal(answered.status, 'reached')
-    assert.equal(answered.detail.until, 'verdict')
-    assert.equal(answered.detail.mission.status, 'completed')
-    assert.equal(answered.detail.verdict.status, 'clean')
-    assert.equal(answered.detail.verdict.mergeVerdict, 'merge')
-    assert.equal(answered.detail.verdict.round, 1)
-    assert.equal(answered.detail.verdict.reviewer, reviewer.name)
-    assert.equal(typeof answered.detail.verdict.reviewedCommit, 'string')
-    assert.equal(answered.detail.verdict.findings, undefined, 'the wait verdict is bounded')
     await call('tower_inspect', { repoRoot: repo, view: 'status', missionId })
     const merged = await call('tower_merge', { repoRoot: repo, missionId })
     assert.equal(merged.ok, true)
@@ -369,6 +337,7 @@ test('a survey spawn reports worktree: null and satisfies the real spawn schema 
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, towerExec)
@@ -400,6 +369,7 @@ test('tower_teardown admits the opt-in orphan sweep through its registered contr
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const teardown = tools.get('tower_teardown')
   assert.ok(teardown, 'tower_teardown is registered')
@@ -476,6 +446,7 @@ test('tower_complete.runId is part of the input contract, not a module-load patc
   assert.deepEqual(checkItem.required, ['name'], 'runId and redProofId stay optional')
   const first = makeCtx()
   registerTowerTools(first.ctx)
+  withRepoRootCwd(first.tools)
   const registered = first.tools.get('tower_complete')
   assert.deepEqual(
     JSON.parse(JSON.stringify(registered.parameters)),
@@ -485,6 +456,7 @@ test('tower_complete.runId is part of the input contract, not a module-load patc
   const snapshot = JSON.stringify(registered.parameters)
   const second = makeCtx()
   registerTowerTools(second.ctx)
+  withRepoRootCwd(second.tools)
   assert.equal(JSON.stringify(second.tools.get('tower_complete').parameters), snapshot)
   assert.deepEqual(Object.keys(registered.parameters.properties.checks.items.properties).sort(), [
     'command',
@@ -502,6 +474,7 @@ test('tower_complete.runId is part of the input contract, not a module-load patc
 test('tower_mission bulk form is a closed schema, not an unknown-field escape hatch', () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const parameters = tools.get('tower_mission').parameters
   assert.equal(parameters.additionalProperties, false)
   assert.equal(parameters.properties.missions.type, 'array')
@@ -535,6 +508,7 @@ test('tower_mission bulk form is a closed schema, not an unknown-field escape ha
 test('tower_review advertises the non-blocking notes channel (#221)', () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const review = tools.get('tower_review').parameters
   const notes = review.properties.notes
   assert.equal(notes.type, 'array')
@@ -558,6 +532,7 @@ test('tower_review advertises the non-blocking notes channel (#221)', () => {
 test('tower_review advertises a structured findings array and refuses prose (#282)', () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const review = tools.get('tower_review').parameters
   const findings = review.properties.findings
   assert.equal(findings.type, 'array')
@@ -602,6 +577,7 @@ test('tower_review advertises a structured findings array and refuses prose (#28
 test('#230: the 2.9.7 incident shape — task_add sent to tower_plan — is refused, not dropped', async () => {
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   await assert.rejects(
     () =>
@@ -621,9 +597,10 @@ test('#230: the 2.9.7 incident shape — task_add sent to tower_plan — is refu
 
 // #230: the accepted set is derived from the tool's own TypeBox schema, so a
 // build that declares a key accepts it and a build that does not refuses it.
-// The three non-schema cases are the alias names the definition accepts and the
-// explicit `repoRoot` field the runtime keeps accepting (#163 Phase 1).
-test('#230: declared keys, alias names and repoRoot pass; anything else does not', () => {
+// The one non-schema case is the alias names the definition accepts. #277:
+// `repoRoot` is no longer a special accepted key; it is refused like any other
+// undeclared input.
+test('#230/#277: declared keys and alias names pass; anything else, including repoRoot, does not', () => {
   const parameters = {
     type: 'object',
     properties: { id: { type: 'string' }, task_add: { type: 'array' } },
@@ -632,7 +609,8 @@ test('#230: declared keys, alias names and repoRoot pass; anything else does not
   const aliases = { id: ['missionId'], task_add: ['taskAdd'] }
   assert.deepEqual(undeclaredToolArgKeys(parameters, { id: 'M1', task_add: ['x'] }), [], 'declared keys pass')
   assert.deepEqual(undeclaredToolArgKeys(parameters, { missionId: 'M1', taskAdd: ['x'] }, aliases), [], 'alias names pass')
-  assert.deepEqual(undeclaredToolArgKeys(parameters, { repoRoot: '/tmp/repo' }), [], 'repoRoot is accepted')
+  assert.deepEqual(undeclaredToolArgKeys(parameters, { repoRoot: '/tmp/repo' }), ['repoRoot'], 'repoRoot is refused as undeclared (#277)')
+  assert.deepEqual(undeclaredToolArgKeys(parameters, { repoRoot: undefined }), ['repoRoot'], 'even an undefined repoRoot key is refused')
   assert.deepEqual(undeclaredToolArgKeys(parameters, { taskAdds: ['x'] }, aliases), ['taskAdds'], 'a near-miss key is refused')
   // The schema decides: a newer build's schema that declares the key accepts it,
   // and an open schema keeps accepting extra keys by contract.
@@ -648,7 +626,7 @@ test('#230: declared keys, alias names and repoRoot pass; anything else does not
   assert.deepEqual(undeclaredToolArgKeys(parameters, undefined), [], 'absent arguments are not a refusal')
   assert.deepEqual(undeclaredToolArgKeys(parameters, '{"id":"M1"}'), [], 'an unparsed body is not a refusal')
   assert.deepEqual(undeclaredToolArgKeys(parameters, ['id']), [], 'an array is not an argument object')
-  assert.deepEqual([...declaredToolArgKeys(parameters, aliases)].sort(), ['id', 'missionId', 'repoRoot', 'taskAdd', 'task_add'])
+  assert.deepEqual([...declaredToolArgKeys(parameters, aliases)].sort(), ['id', 'missionId', 'taskAdd', 'task_add'])
 })
 
 // #230: the refusal runs in front of the handler, so a tool whose own forwarding
@@ -701,9 +679,12 @@ test('#230: an undeclared key never reaches the handler; a declared one does', a
 // object that lets the key through to a forwarding table, fails here.
 // The second arm is the control: declared-only arguments pass the seam and stop
 // at repository resolution, which is what a call naming no repository gets.
-test('#230: every registered tool refuses an undeclared key and accepts its declared ones', async () => {
+// The third arm is #277: `repoRoot` is refused by every tool with the 3.0.0
+// migration message naming its removal, never reaching the handler.
+test('#230/#277: every registered tool refuses an undeclared key or repoRoot and accepts its declared ones', async () => {
   const { ctx, tools } = makeCtx()
-  registerTowerTools(ctx)
+  ctx.commands = { register() { return () => {} } }
+  applyFacadeOnly(ctx, {})
   const towerExec = { agent: { id: 'tower-agent' } }
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-argkeys-'))
   const absentRepo = path.join(base, 'no-such-repo')
@@ -722,27 +703,54 @@ test('#230: every registered tool refuses an undeclared key and accepts its decl
     return args
   }
   try {
-    assert.ok(tools.size >= 22, `the whole registered surface is walked (${tools.size} tools)`)
-    for (const [name, tool] of tools) {
+    // The facade validator enforces strict unknown-key rejection before script execution.
+    // tower_mode's closed schema is pinned by the dedicated session-tool seam test below.
+    const productionNames = ['tower_script']
+    for (const name of ['tower_script', 'tower_mode']) assert.ok(tools.has(name), `the real default 3.0 surface registers ${name}`)
+    assert.equal(tools.get('tower_mode').parameters.additionalProperties, false, 'tower_mode declares a closed input object')
+    for (const name of productionNames) {
+      const tool = tools.get(name)
       const parameters = tool.parameters
       assert.equal(parameters?.additionalProperties, false, `${name} still declares a closed input object`)
       // Arm 1: the undeclared key is refused and never reaches the handler.
       await assert.rejects(
-        () => tool.execute({ ...declaredArgs(parameters), undeclaredProbe: 1, repoRoot: absentRepo }, towerExec),
+        () => tool.execute({ ...declaredArgs(parameters), undeclaredProbe: 1 }, towerExec),
         (error) => {
           assert.equal(error.code, 'invalid-argument', `${name} refuses the undeclared key`)
-          assert.match(error.message, /does not declare the top-level input key "undeclaredProbe"/)
+          assert.match(error.message, /does not declare (?:the top-level input key "undeclaredProbe"|input key "undeclaredProbe")/)
           assert.ok(error.message.includes(name), `${name} is named in its own refusal: ${error.message}`)
-          assert.ok(error.message.includes(PLUGIN_VERSION), `${name} names the plugin version: ${error.message}`)
+          if (name !== 'tower_script') assert.ok(error.message.includes(PLUGIN_VERSION), `${name} names the plugin version: ${error.message}`)
+          assert.equal(/repoRoot/.test(error.message), false, `${name}: a generic refusal does not advertise repoRoot`)
           return true
         },
       )
       // Arm 2: declared arguments are not refused; the call stops where a call
-      // without a repository always stops.
+      // without a repository always stops. tower_reload is the one
+      // repository-optional tool, so it reaches its handler and reports the
+      // absent HMR service instead of a repository error.
+      const expectedControl = name === 'tower_reload' ? 'reload-unavailable' : 'repo-invalid'
+      if (name === 'tower_script') {
+        const result = await tool.execute({ code: 'return 1' }, towerExec)
+        assert.ok(result && typeof result === 'object', 'tower_script accepts its declared code argument')
+      } else {
+        await assert.rejects(
+          () => tool.execute({ ...declaredArgs(parameters) }, towerExec),
+          (error) => {
+            assert.equal(error.code, expectedControl, `${name} accepts its declared arguments: ${error.message}`)
+            return true
+          },
+        )
+      }
+      // Arm 3 (#277): repoRoot is undeclared on every tool, even when it equals a
+      // real directory, and the refusal names the 3.0.0 removal and cwd migration.
       await assert.rejects(
         () => tool.execute({ ...declaredArgs(parameters), repoRoot: absentRepo }, towerExec),
         (error) => {
-          assert.equal(error.code, 'repo-invalid', `${name} accepts its declared arguments: ${error.message}`)
+          assert.equal(error.code, 'invalid-argument', `${name} refuses repoRoot`)
+          assert.match(error.message, /does not (?:declare the top-level input key "repoRoot"|accept repoRoot)/)
+          if (name !== 'tower_script') assert.match(error.message, /dsh-tower 3\.0\.0 removed the explicit repoRoot parameter \(#277\)/)
+          assert.match(error.message, /session cwd is the only repository identity/)
+          assert.ok(error.message.includes(name), `${name} is named in its repoRoot refusal: ${error.message}`)
           return true
         },
       )
@@ -786,6 +794,17 @@ test('#230: the session-tool seam restates the live tower_mode registration', as
       assert.match(error.message, /"unexpected"/)
       assert.match(error.message, /tower_mode/)
       assert.ok(error.message.includes(PLUGIN_VERSION), `the refusal names plugin ${PLUGIN_VERSION}: ${error.message}`)
+      return true
+    },
+  )
+  // #277: the directly registered session tool refuses repoRoot with the same
+  // undeclared-key migration message as every define() tool.
+  await assert.rejects(
+    () => authorizeSessionCall('tower_mode', { agent: { id: 'agent-mystery' }, arguments: { repoRoot: absentRepo } }, absentRepo),
+    (error) => {
+      assert.equal(error.code, 'invalid-argument')
+      assert.match(error.message, /tower_mode does not declare the top-level input key "repoRoot"/)
+      assert.match(error.message, /dsh-tower 3\.0\.0 removed the explicit repoRoot parameter \(#277\)/)
       return true
     },
   )
@@ -835,6 +854,7 @@ test('#236: a tower_test payload is lossless JSON and a passing receipt keeps er
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const writeDiscovery = (worktree, command, message) => {
     fs.writeFileSync(path.join(worktree, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', tower: { testDiscovery: { version: 1, commands: [{ id: 'smoke', command, format: 'node-tap' }] } } }))
@@ -884,6 +904,7 @@ test('#279: tower_test reports a zero-executed run as inconclusive, never ok', a
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   try {
     await tools.get('tower_init').execute({ repoRoot: repo }, towerExec)
@@ -938,66 +959,18 @@ test('#279: tower_test reports a zero-executed run as inconclusive, never ok', a
 // #300: the advertised wait contract names the new mode and the distinct died
 // conclusion, and the output schema validates a died receipt without turning a
 // timeout or reached value into one.
-test('#300/R340: tower_wait advertises until:"verdict", its attribution rule and the died conclusion in its output contract', () => {
-  const wait = ToolInputs.tower_wait
-  assert.deepEqual(wait.properties.until.enum, ['settled', 'completed', 'inactive', 'any-change', 'verdict'])
-  const until = wait.properties.until.description
-  assert.match(until, /verdict \(missionId target only, rejected for agent\)/)
-  assert.match(until, /newest reviewer activation's own name recorded at or after its activation/)
-  assert.match(until, /recorded reviewCommit when set \(legacy rows without one fall back to name and time\)/)
-  assert.match(until, /other reviewers, stale tips and tower break-glass rounds never satisfy it/)
-  assert.match(until, /died when that reviewer ends without such a round/)
-  assert.match(until, /timeout while it is still live/)
-  assert.deepEqual(SCHEMAS.wait.properties.status.enum, ['reached', 'timeout', 'unknown', 'died'])
-  assert.equal(SCHEMAS.wait.properties.status.enum.includes('reached'), true)
-  const target = { missionId: 'M1' }
-  const mission = { id: 'M1', status: 'completed', kind: 'build', owner: 'worker-m1', title: 'wait' }
-  const reached = {
-    status: 'reached',
-    waitedMs: 4,
-    target,
-    detail: {
-      until: 'verdict',
-      mission,
-      verdict: {
-        id: 'R1', seq: 1, round: 1, status: 'clean', mergeVerdict: 'merge', reviewer: 'reviewer-m1',
-        reviewerRole: 'reviewer', reviewedCommit: 'a'.repeat(40), at: 123,
-      },
-    },
-  }
-  const died = {
-    status: 'died',
-    waitedMs: 12,
-    target,
-    detail: {
-      until: 'verdict',
-      mission,
-      reviewer: { name: 'reviewer-m1', agentId: 'agent-review', role: 'reviewer', missionId: 'M1', state: 'failed', spawnedAt: 100, outcome: 'crashed', outcomeAt: 200 },
-      cause: 'crash',
-      reason: 'reviewer reviewer-m1 ended without submitting a review verdict: attempt attempt-1 ended with cause crash',
-      lastActivity: { at: 250, event: 'child activated', source: 'attempt' },
-      attempt: {
-        attemptId: 'attempt-1', state: 'ended', cause: 'crash', code: null, signal: null,
-        startedAt: 90, endedAt: 250, lastEvent: 'child activated', message: null, resumable: false,
-      },
-    },
-  }
-  const timeout = {
-    status: 'timeout',
-    waitedMs: 1000,
-    target,
-    last: {
-      revision: 7,
-      mission,
-      roster: [{ name: 'reviewer-m1', agentId: 'agent-review', role: 'reviewer', missionId: 'M1', state: 'active' }],
-      reviewer: { name: 'reviewer-m1', agentId: 'agent-review', role: 'reviewer', missionId: 'M1', state: 'active', spawnedAt: 100 },
-      attempt: { attemptId: 'attempt-1', state: 'started', cause: null, code: null, signal: null, startedAt: 90, endedAt: null, lastEvent: 'child activated', message: null, resumable: null },
-    },
-  }
-  for (const value of [reached, died, timeout]) {
-    assert.deepEqual(validateJsonSchema(SCHEMAS.wait, value), [], `${value.status} must satisfy SCHEMAS.wait`)
-  }
-  assert.ok(validateJsonSchema(SCHEMAS.wait, { ...died, status: 'verdict' }).length > 0, 'an undeclared status is refused')
+// ADR 0025 (#357): the bounded wait contract is removed at every layer; the
+// inbox/read and spawn surfaces are pure/explicit and advertise no wait.
+test('ADR 0025: tower_wait, the wait schema, spawn.wait and minWaitMs are absent; explicit ack is advertised', () => {
+  assert.equal(Object.hasOwn(ToolInputs, 'tower_wait'), false, 'tower_wait has no input contract')
+  assert.equal(Object.hasOwn(SCHEMAS, 'wait'), false, 'the bounded wait output contract is removed')
+  assert.equal(Object.hasOwn(ToolInputs.tower_spawn.properties, 'wait'), false, 'agent.spawn.wait is removed')
+  assert.equal(Object.hasOwn(ToolInputs.tower_inbox.properties, 'minWaitMs'), false, 'tower_inbox.minWaitMs is removed')
+  assert.equal(ToolInputs.tower_inbox.properties.ack.type, 'boolean', 'tower_inbox advertises the explicit ack path')
+  assert.match(ToolInputs.tower_inbox.properties.ack.description, /Explicitly acknowledge/)
+  assert.match(ToolInputs.tower_inbox.properties.ack.description, /default false makes this a pure read/)
+  const spawnKeys = Object.keys(ToolInputs.tower_spawn.properties)
+  assert.equal(spawnKeys.some((key) => /wait/i.test(key)), false, 'no spawn wait knob remains')
 })
 
 // #250: tower_inspect advertises the review projection and detailFields, the
@@ -1020,6 +993,7 @@ test('#250 tower_inspect advertises reviews/detailFields and rejects an unknown 
   const { root, repo } = makeRepo()
   const { ctx, tools } = makeCtx()
   registerTowerTools(ctx)
+  withRepoRootCwd(tools)
   const towerExec = { agent: { id: 'tower-agent' } }
   const call = async (name, args, exec = towerExec) => {
     const tool = tools.get(name)
@@ -1088,6 +1062,7 @@ test('#250 tower_inspect advertises reviews/detailFields and rejects an unknown 
 test('#343 tower_finding/tower_complete closure inputs and merge outputs are declared optional contract fields', () => {
   const first = makeCtx()
   registerTowerTools(first.ctx)
+  withRepoRootCwd(first.tools)
   const finding = first.tools.get('tower_finding').parameters
   assert.equal(finding.additionalProperties, false)
   assert.equal(finding.properties.fixCommit.type, 'string')
