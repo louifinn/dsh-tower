@@ -90,6 +90,7 @@ test('survey preset: read-only natives plus tower_script; inbox acknowledgement 
   }
   assert.deepEqual(state.allow.filter((name) => name.startsWith('tower_')), ['tower_script'])
   assert.match(state.section.text, /tower\.inbox\.(?:list|ack)/)
+  assert.doesNotMatch(state.section.text, /verify/i, 'N417.1: surveys have no worktree and their ACL denies verify.*; the protocol never steers them to it')
   assert.doesNotMatch(state.section.text, /Commit your work/)
 })
 
