@@ -11,8 +11,18 @@
 //      explicit automatic `tower.mission.pr-opened` event emitted in that same
 //      state write. A retry finds either the recorded identity or the remote PR
 //      and never creates a second one.
+//
+// For an already-open PR the same `landing.open` call safely refreshes the
+// branch head: it keeps the PR identity/number, observes the provider, refuses
+// terminal PRs, fast-forwards the remote only when the local mission tip
+// descends from the remote head (never force), then reconciles the provider
+// observation into state. Review/acceptance binding is untouched: a new
+// unreviewed tip stays stale/tip-moved until a fresh clean review covers it.
+// Remote-ahead/diverged or rejected non-fast-forward pushes refuse with
+// `stale-head` naming local and remote SHAs and leave state and remote untouched.
 // @ts-check
 import {
+  FORGE_FAILURE_REMEDIES,
   ForgeError,
   isFullSha,
   isValidBranchRef,
@@ -23,20 +33,22 @@ import {
   publicPrView,
   toForgeError,
 } from '../domain/forge/model.js'
-import { buildPrRecord } from '../domain/forge/state.js'
-import { prOpenedEvent } from '../domain/forge/events.js'
+import { acceptedHeadOf, applyPrOpen, buildPrRecord } from '../domain/forge/state.js'
+import { prOpenedEvent, prStaleEvent } from '../domain/forge/events.js'
 import { validateState } from '../domain/state.js'
 import {
   appendForgeActivity,
   appendForgeAutomaticEvent,
   forgeFailureResult,
   forgeReadRetry,
+  identityConfigProblem,
   malformed,
   prPreflight,
   prerequisiteBlocker,
   recordForgeIntent,
   resolveRemoteRepository,
 } from './forge-support.js'
+import { commitClosedObservation, commitObservedMerged, readProviderObservation } from './forge-sync.js'
 
 const OPEN_LOCK_TIMEOUT_MS = 120000
 
@@ -64,22 +76,6 @@ function alreadyOpenedResult(mission) {
   }
 }
 
-/**
- * Validate a persisted PR identity against the current landing configuration.
- * Never silently retargets a different repository/base/branch.
- * @param {any} state @param {any} mission @param {any} cfg @param {{repo: string}} remote
- */
-export function identityConfigProblem(state, mission, cfg, remote) {
-  const pr = mission.pr
-  if (!pr) return null
-  if (pr.provider !== cfg.provider) return `recorded PR #${pr.number} belongs to provider ${pr.provider}, but forge.provider is ${cfg.provider}`
-  if (pr.repo !== remote.repo) return `recorded PR #${pr.number} belongs to ${pr.repo}, but remote ${cfg.remote} resolves to ${remote.repo}`
-  if (pr.baseRef !== state.base) return `recorded PR #${pr.number} targets base ${pr.baseRef}, but the recorded base is ${state.base}`
-  const branch = mission.worktree?.branch
-  if (pr.headRef && pr.headRef !== branch) return `recorded PR #${pr.number} tracks head ${pr.headRef}, but mission ${mission.id} uses branch ${branch}`
-  return null
-}
-
 /** @param {any} tower @param {{headRef: string, localBranch: string, remote: string, worktreePath: string}} input */
 async function pushBranch(tower, { headRef, localBranch, remote, worktreePath }) {
   try {
@@ -101,6 +97,184 @@ async function readRemoteHead(tower, remote, headRef) {
   if (!line) return { sha: null }
   const sha = line.split(/\s+/)[0]
   return { sha: isFullSha(sha) ? sha : null }
+}
+
+/**
+ * Actionable refusal for an already-open PR whose branch cannot be
+ * fast-forwarded. Names the local mission tip and the remote head (both full
+ * SHAs); no state, activity or remote ref is changed.
+ * @param {{ prNumber: number, branch: string, localTip: string, remoteSha: string | null }} input
+ */
+function refreshStaleBlocker({ prNumber, branch, localTip, remoteSha }) {
+  const remedy = FORGE_FAILURE_REMEDIES['stale-head']
+  const remoteText = remoteSha ? `remote head ${remoteSha}` : 'the remote branch is missing'
+  return {
+    code: 'stale-head',
+    class: 'stale-head',
+    detail: `PR #${prNumber} head refresh refused: local mission tip is ${localTip} but ${remoteText}; local tip does not fast-forward remote branch ${branch} (remote ahead, diverged or missing) — Tower never force-pushes; reconcile the remote commits (for example rebase or merge them into the mission branch and re-review), then retry landing.open; remedy: ${remedy}`,
+    remedy,
+    details: { class: 'stale-head', prNumber, branch, localTip, remoteSha: remoteSha ?? null, acceptedSha: localTip, landedSha: remoteSha ?? null },
+  }
+}
+
+/**
+ * Reconcile a refreshed provider observation for an already-open PR into
+ * state under a short lock. The PR identity/number is preserved; accepted-head
+ * semantics are preserved through `acceptedHeadOf` so a new unreviewed tip
+ * records stale until a fresh clean review accepts it. Emits only
+ * `tower.mission.pr-stale` when the accepted/landed pair changes; never emits
+ * pr-opened or creates an identity.
+ * @param {any} tower
+ * @param {{ missionId: string, observed: Record<string, any>, previousHeadSha: string, pushed: boolean }} input
+ */
+async function commitRefreshedOpenPr(tower, { missionId, observed, previousHeadSha, pushed }) {
+  const now = Date.now()
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const mission = findMission(state, missionId)
+    if (!mission) return missingMission(missionId)
+    if (!mission.pr || mission.pr.provider !== observed.provider || mission.pr.repo !== observed.repo || mission.pr.number !== observed.number) {
+      return { ok: false, missionId, blockers: [prerequisiteBlocker('recorded PR identity no longer matches the provider observation', 'inspect landing.status and restore the recorded identity; Tower never retargets a recorded PR')] }
+    }
+    // Compare persisted provider facts, not observation timestamps: a repeat
+    // open at the same head/checks/stale pair must be a true no-op.
+    const comparable = (pr) => {
+      const view = publicPrView(pr)
+      if (view && view.stale) view.stale = { acceptedSha: view.stale.acceptedSha, landedSha: view.stale.landedSha }
+      return JSON.stringify(view)
+    }
+    const before = comparable(mission.pr)
+    const accepted = acceptedHeadOf(state, mission) ?? mission.pr.stale?.acceptedSha ?? mission.pr.headSha
+    const applied = applyPrOpen({ mission, observed, now, acceptedSha: accepted })
+    let emitted = null
+    if (applied.staleChanged && applied.stale) {
+      emitted = appendForgeAutomaticEvent(state, prStaleEvent(state, mission.pr, {
+        missionId,
+        acceptedSha: applied.stale.acceptedSha,
+        landedSha: applied.stale.landedSha,
+      }), now)
+    }
+    const after = comparable(mission.pr)
+    if (before === after) {
+      return {
+        ...alreadyOpenedResult(mission),
+        ...(pushed ? { pushed: true, refreshed: false, warning: 'the fast-forward push completed but the provider observation has not advanced yet; retry landing.open or landing.sync to reconcile' } : {}),
+      }
+    }
+    state.revision += 1
+    state.updatedAt = now
+    validateState(state, tower.paths.state)
+    await tower.writeState(state, held)
+    await appendForgeActivity(tower, {
+      at: now,
+      type: 'forge',
+      missionId,
+      text: `PR #${mission.pr.number} refreshed via landing.open${pushed ? ' after fast-forward push' : ''}: head ${previousHeadSha.slice(0, 12)} -> ${mission.pr.headSha.slice(0, 12)}${applied.stale ? `; stale accepted ${applied.stale.acceptedSha.slice(0, 12)} landed ${applied.stale.landedSha.slice(0, 12)}` : ''}${emitted ? `; event ${emitted.id}` : ''}`,
+    })
+    return {
+      ok: true,
+      missionId,
+      opened: false,
+      alreadyOpened: true,
+      refreshed: true,
+      pushed: pushed === true,
+      previousHeadSha,
+      headSha: mission.pr.headSha,
+      pr: publicPrView(mission.pr),
+      stale: mission.pr.stale ?? null,
+      landingOrigin: mission.landingOrigin ?? null,
+      ...(emitted ? { staleEventId: emitted.id } : {}),
+      message: `PR #${mission.pr.number} for ${missionId} ${pushed ? 'fast-forwarded remote and ' : ''}refreshed to ${mission.pr.headSha.slice(0, 12)} (identity #${mission.pr.number} unchanged${applied.stale ? `; stale accepted ${applied.stale.acceptedSha.slice(0, 12)} landed ${applied.stale.landedSha.slice(0, 12)}` : ''})`,
+    }
+  })
+}
+
+/**
+ * Safely refresh an already-open PR from the local mission branch.
+ * - terminal PR (merged/closed): never push; reconcile provider truth;
+ * - remote == local tip: no push; reconcile changed observation or no-op;
+ * - local descends from remote: non-force push, then reconcile provider observation;
+ * - remote ahead/diverged/missing or rejected non-fast-forward: stale-head naming
+ *   both full SHAs with state and remote untouched.
+ * @param {any} tower
+ * @param {{ missionId: string, mission: any, preflight: any, remote: any }} input
+ */
+async function refreshExistingOpenPr(tower, { missionId, mission, preflight, remote }) {
+  const { cfg, provider } = preflight
+  const pr = mission.pr
+  if (mission.status === 'merged' && pr.state === 'merged') return alreadyOpenedResult(mission)
+  let observed
+  try {
+    observed = await readProviderObservation(provider, pr)
+  } catch (error) {
+    return forgeFailureResult(missionId, error)
+  }
+  if (observed.state === 'merged') {
+    const merged = await commitObservedMerged(tower, { missionId, observed })
+    return { ...merged, alreadyOpened: true }
+  }
+  if (observed.state === 'closed') return commitClosedObservation(tower, { missionId, observed, source: 'landing.open' })
+  const headRef = pr.headRef ?? mission.worktree?.branch
+  if (typeof headRef !== 'string' || !isValidBranchRef(headRef) || typeof mission.worktree?.branch !== 'string' || typeof mission.worktree?.path !== 'string') {
+    return { ok: false, missionId, blockers: [prerequisiteBlocker(`mission ${missionId} has no valid worktree branch to refresh for PR #${pr.number}`, 'restore the mission worktree/branch before refreshing its PR')] }
+  }
+  let localTip
+  try {
+    localTip = await tower.branchTip(mission)
+  } catch (error) {
+    return forgeFailureResult(missionId, toForgeError(error))
+  }
+  if (!isFullSha(localTip)) return { ok: false, missionId, blockers: [prerequisiteBlocker('the local mission branch tip is not a 40-hex commit', 'inspect the mission worktree branch and retry landing.open')] }
+  let remoteHead
+  try {
+    remoteHead = await readRemoteHead(tower, cfg.remote, headRef)
+  } catch (error) {
+    return forgeFailureResult(missionId, toForgeError(error))
+  }
+  const remoteSha = remoteHead.sha
+  if (remoteSha === localTip) {
+    return commitRefreshedOpenPr(tower, { missionId, observed, previousHeadSha: pr.headSha, pushed: false })
+  }
+  let canFastForward = remoteSha === null
+  if (remoteSha !== null) {
+    try {
+      canFastForward = await tower.isAncestor(tower.root, remoteSha, localTip)
+    } catch {
+      // A remote commit absent from the local object store cannot be proven an ancestor: treat as not fast-forwardable.
+      canFastForward = false
+    }
+  }
+  if (!canFastForward) {
+    return { ok: false, missionId, blockers: [refreshStaleBlocker({ prNumber: pr.number, branch: headRef, localTip, remoteSha })] }
+  }
+  try {
+    // Non-force push: the refspec has no leading '+'. A rejected stale race fails here with no state written.
+    await pushBranch(tower, { headRef, localBranch: mission.worktree.branch, remote: cfg.remote, worktreePath: mission.worktree.path })
+  } catch (error) {
+    const failure = toForgeError(error)
+    if (failure.failureClass === 'stale-head') {
+      let actual = remoteSha
+      try {
+        actual = (await readRemoteHead(tower, cfg.remote, headRef)).sha ?? remoteSha
+      } catch {
+        // keep the pre-push remote SHA when the re-read is unavailable
+      }
+      return { ok: false, missionId, blockers: [refreshStaleBlocker({ prNumber: pr.number, branch: headRef, localTip, remoteSha: actual })] }
+    }
+    return forgeFailureResult(missionId, failure)
+  }
+  let refreshed
+  try {
+    refreshed = await readProviderObservation(provider, pr)
+  } catch (error) {
+    return forgeFailureResult(missionId, error, { details: { pushedHeadSha: localTip, reconcile: 'the fast-forward push succeeded; retry landing.open or landing.sync to refresh the provider observation' } })
+  }
+  if (refreshed.state === 'merged') {
+    const merged = await commitObservedMerged(tower, { missionId, observed: refreshed })
+    return { ...merged, alreadyOpened: true, pushed: true }
+  }
+  if (refreshed.state === 'closed') return commitClosedObservation(tower, { missionId, observed: refreshed, source: 'landing.open' })
+  return commitRefreshedOpenPr(tower, { missionId, observed: refreshed, previousHeadSha: pr.headSha, pushed: true })
 }
 
 /**
@@ -331,6 +505,9 @@ export async function openPullRequest(tower, input) {
       if (mission.pr) {
         const problem = identityConfigProblem(state, mission, preflight.cfg, remote)
         if (problem) return { ok: false, missionId, blockers: [prerequisiteBlocker(`recorded PR identity is inconsistent: ${problem}`, 'restore the original forge.provider/remote/base or open a new mission; Tower never retargets a recorded PR')] }
+        if (state.forgeIntent?.missionId === mission.id && state.forgeIntent.op === 'merge') {
+          return { ok: false, missionId, blockers: [{ code: 'forge-intent-pending', detail: `merge intent ${state.forgeIntent.id} is pending for mission ${mission.id}; reconcile it before pushing new commits to its PR`, remedy: 'retry landing.sync or mission.merge/landing.land to reconcile the recorded merge intent first; no push was made' }] }
+        }
         if (state.forgeIntent?.missionId === mission.id && state.forgeIntent.op === 'open') {
           const now = Date.now()
           await tower.withStateLock(async (_paths, held) => {
@@ -343,7 +520,7 @@ export async function openPullRequest(tower, input) {
             }
           })
         }
-        return alreadyOpenedResult(mission)
+        return refreshExistingOpenPr(tower, { missionId, mission, preflight, remote })
       }
       return ensurePrOpenLocked(tower, { missionId, preflight, remote, title: input?.title, body: input?.body })
     },

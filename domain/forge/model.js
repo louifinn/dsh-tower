@@ -359,6 +359,7 @@ export function sanitizeForgeDetails(value, secrets = [], depth = 0) {
   if (value === null || typeof value === 'number' || typeof value === 'boolean') return value
   if (Array.isArray(value)) return value.map((entry) => sanitizeForgeDetails(entry, secrets, depth + 1)).filter((entry) => entry !== undefined)
   if (typeof value === 'object') {
+    /** @type {Record<string, any>} */
     const out = {}
     for (const [key, entry] of Object.entries(/** @type {Record<string, any>} */ (value))) {
       if (/token|secret|password|passwd|credential|authorization|cookie/i.test(key)) continue
@@ -379,7 +380,7 @@ export function sanitizeForgeDetails(value, secrets = [], depth = 0) {
  */
 export function forgeBlocker(error, extra = {}) {
   const failure = toForgeError(error, extra.secrets ?? [])
-  const remedy = redactForgeSecrets(failure.remedy || FORGE_FAILURE_REMEDIES[failure.failureClass], extra.secrets ?? [])
+  const remedy = redactForgeSecrets(failure.remedy || FORGE_FAILURE_REMEDIES[/** @type {keyof typeof FORGE_FAILURE_REMEDIES} */ (failure.failureClass)], extra.secrets ?? [])
   const detail = `${redactForgeSecrets(failure.message, extra.secrets ?? [])}; remedy: ${remedy}`
   const mergedDetails = sanitizeForgeDetails({ ...(failure.details ?? {}), ...(extra.details ?? {}) }, extra.secrets ?? [])
   const hasDetails = mergedDetails && typeof mergedDetails === 'object' && Object.keys(mergedDetails).length > 0
@@ -421,8 +422,9 @@ export function normalizeForgeObservation(observed, expected = {}) {
   const checks = normalizeChecks(observed.checks)
   const mergeable = typeof observed.mergeable === 'boolean' ? observed.mergeable : null
   const mergeableState = typeof observed.mergeableState === 'string' && observed.mergeableState.length <= 64 ? observed.mergeableState : null
-  const mergeMethods = Array.isArray(observed.mergeMethods)
-    ? observed.mergeMethods.filter((method) => FORGE_MERGE_METHODS.includes(method))
+  const observedMethods = /** @type {any} */ (observed).mergeMethods
+  const mergeMethods = Array.isArray(observedMethods)
+    ? observedMethods.filter((method) => FORGE_MERGE_METHODS.includes(method))
     : undefined
   return {
     provider,
@@ -465,6 +467,7 @@ function normalizeTime(value) {
 export function normalizeChecks(raw) {
   const empty = { total: 0, passing: 0, failing: 0, pending: 0, state: 'none' }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return empty
+  /** @param {string} key */
   const pick = (key) => (Number.isInteger(/** @type {any} */ (raw)[key]) && /** @type {any} */ (raw)[key] >= 0 ? /** @type {any} */ (raw)[key] : 0)
   const total = pick('total')
   const passing = pick('passing')

@@ -222,6 +222,7 @@ const MISSION_UPDATE_FIELDS = [
   'widen',
   'pause_cause',
   'authorization',
+  'landing',
   'accept',
   'accept_note',
 ]

@@ -24,11 +24,12 @@ import {
   appendForgeActivity,
   appendForgeAutomaticEvent,
   forgeFailureResult,
+  identityConfigProblem,
   malformed,
   prPreflight,
   resolveRemoteRepository,
 } from './forge-support.js'
-import { ensurePrOpenLocked, identityConfigProblem } from './forge-open.js'
+import { ensurePrOpenLocked } from './forge-open.js'
 import { commitClosedObservation, commitObservedMerged, readProviderObservation } from './forge-sync.js'
 
 const MERGE_LOCK_TIMEOUT_MS = 120000

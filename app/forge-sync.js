@@ -24,11 +24,11 @@ import {
   appendForgeAutomaticEvent,
   forgeFailureResult,
   forgeReadRetry,
+  identityConfigProblem,
   malformed,
   prPreflight,
   resolveRemoteRepository,
 } from './forge-support.js'
-import { identityConfigProblem } from './forge-open.js'
 
 /** @param {any} state @param {string} missionId */
 function findMission(state, missionId) {

@@ -167,15 +167,35 @@ Decisions above are unchanged; this note records how they were realized.
   enters the existing durable `merge` job and settles through the existing
   `job.settled` notice/wake path; `landing.land` shares the same internal use
   case and the plan auto-review gate. The scheduler `autoMerge` calls the same
-  internal merge and never bypasses the gate.
+  internal merge and never bypasses the gate. The public TypeBox contracts
+  `PlanInput.missions[]` and `MissionInput` (`missionFields` for single and bulk
+  items) declare optional `landing: "branch" | "pr"`; `tools/mission.js`
+  forwards single-form `landing` and `normalizeMissionBatch` admits it with the
+  same up-front preflight in single, bulk and `tower_script` paths (rework).
 - **Idempotent lifecycle and durability.** `landing.open` commits an `open`
   intent before any push/provider call, serialises forge mutations on the
   repository git mutex, reconciles `findByHead`/`ls-remote` before acting, pushes
-  only an absent remote ref at the recorded tip, refuses a moved remote branch
-  as `stale-head` without force-pushing, and reconciles create collisions or
-  lost responses by `findByHead`; retries/concurrent calls yield exactly one PR.
-  Identity `{provider,repo,number,url,headSha,baseRef}` (plus state/checks/stale
-  observation) is persisted once and emits `tower.mission.pr-opened` once.
+  only an absent remote ref at the recorded tip while opening, refuses a moved
+  remote branch as `stale-head` without force-pushing, and reconciles create
+  collisions or lost responses by `findByHead`; retries/concurrent calls yield
+  exactly one PR. Identity `{provider,repo,number,url,headSha,baseRef}` (plus
+  state/checks/stale observation) is persisted once and emits
+  `tower.mission.pr-opened` once. **Rework (lead review):** repeating
+  `landing.open` for an already-open PR is not an unconditional no-op. Tower
+  observes the PR first: merged/closed PRs reconcile their terminal state and
+  are never pushed; an open PR compares the current local mission tip with the
+  remote branch head and pushes non-force only when the local tip descends from
+  (or equals) the remote head. Equal remote tip is a no-op when the observation
+  is unchanged, otherwise the observation is reconciled into state. A successful
+  fast-forward push keeps the same PR number/identity, re-reads provider
+  readiness and reconciles head/checks into `mission.pr` under a short lock
+  without emitting `pr-opened`; `acceptedHeadOf` stays the previously reviewed or
+  accepted tip, so a new unreviewed B records stale `{acceptedSha, landedSha}`
+  and emits `pr-stale` once until a clean review at B. Remote-ahead/diverged or
+  missing branches, and a non-force push rejected as non-fast-forward after a
+  race (re-read actual remote head), return `stale-head` naming both full SHAs
+  with state, activity and remote refs untouched. A pending merge intent refuses
+  refresh with `forge-intent-pending`.
   Merge commits a `merge` intent with expected head SHA and method before calling
   `merge({method, headSha})`; transient/unknown `unreachable` outcomes retain the
   intent so refresh/retry reconciles provider state before any resubmission.

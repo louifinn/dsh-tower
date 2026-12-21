@@ -130,6 +130,36 @@ function eventsOfType(state, type) {
   return (state.events ?? []).filter((event) => event.type === type)
 }
 
+/** Commit a follow-up change on the mission branch and return its full tip. */
+function commitFollowUp(wt, file, content, message) {
+  fs.writeFileSync(path.join(wt, 'src', file), content)
+  git(wt, ['add', '-A'])
+  git(wt, ['commit', '-m', message])
+  return git(wt, ['rev-parse', 'HEAD'])
+}
+
+/**
+ * Simulate another actor fast-forwarding the remote mission branch with a
+ * commit the local mission checkout does not have (a diverged remote head).
+ */
+function pushOtherActorCommit(ctx, mission, marker) {
+  const other = path.join(ctx.root, `other-${marker.replace(/[^a-z0-9]/gi, '-')}`)
+  fs.mkdirSync(other)
+  git(other, ['init'])
+  git(other, ['config', 'core.autocrlf', 'false'])
+  git(other, ['config', 'user.email', 'other@test'])
+  git(other, ['config', 'user.name', 'Other Actor'])
+  git(other, ['fetch', ctx.bare, `refs/heads/${mission.branch}`])
+  git(other, ['checkout', '-b', mission.branch, 'FETCH_HEAD'])
+  fs.mkdirSync(path.join(other, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(other, 'src', 'other-actor.txt'), `${marker}\n`)
+  git(other, ['add', '-A'])
+  git(other, ['commit', '-m', `other actor: ${marker}`])
+  const sha = git(other, ['rev-parse', 'HEAD'])
+  git(other, ['push', ctx.bare, `HEAD:refs/heads/${mission.branch}`])
+  return sha
+}
+
 test('PR mode refuses up front for missing provider, credential, review gate and survey shape; branch default is unchanged', async (t) => {
   // Missing provider: repo default pr AND explicit pr both refuse before state exists.
   {
@@ -214,14 +244,16 @@ test('landing.open pushes to the fake remote, creates exactly one PR idempotentl
   assert.equal(first.pr.baseRef, baseBranch)
   assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${mission.branch}`]), mission.tip, 'remote branch was pushed to the bare fake remote')
   assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1)
-  // Second call: recorded identity is returned without another push/create/API call.
-  const callsBefore = ctx.fake.calls.length
+  // Second call with the same tip: recorded identity is returned without pushing, creating or writing again.
+  const stateBeforeNoop = fs.readFileSync(ctx.tower.paths.state, 'utf8')
+  const readinessBefore = ctx.fake.callsOf('readiness').length
   const second = await openPullRequest(ctx.tower, { missionId: 'M1' })
   assert.equal(second.ok, true)
   assert.equal(second.alreadyOpened, true)
   assert.equal(second.opened, false)
   assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1)
-  assert.ok(ctx.fake.calls.length <= callsBefore + 1, 'already-opened path only probes capabilities at most')
+  assert.equal(ctx.fake.callsOf('readiness').length - readinessBefore, 1, 'already-opened path only observes provider readiness')
+  assert.equal(fs.readFileSync(ctx.tower.paths.state, 'utf8'), stateBeforeNoop, 'equal remote head is an idempotent no-op with no state write')
   const state = readState(ctx.tower)
   assert.equal(readState(ctx.tower).forgeIntent ?? null, null)
   assert.ok(state.forgeSeq >= 1)
@@ -449,11 +481,24 @@ test('external/human merge reconciles to merged with pr-external origin, clears 
   assert.equal(eventsOfType(state, 'mission.merged').length, 1)
   // Activity records landing origin and reconciled provider commit.
   assert.match(readActivity(ctx.tower), new RegExp(`${externalCommit.slice(0, 12)}.*pr-external|pr-external.*${externalCommit.slice(0, 12)}`, 's'))
+  // A later local commit never gets pushed through landing.open for an already-merged PR.
+  fs.writeFileSync(path.join(mission.wt, 'src', 'M1.txt'), 'post-merge local commit\n')
+  git(mission.wt, ['add', '-A'])
+  git(mission.wt, ['commit', '-m', 'post-merge local commit that must not be pushed'])
+  const postTip = git(mission.wt, ['rev-parse', 'HEAD'])
+  assert.notEqual(postTip, mission.tip)
+  const reopened = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(reopened.ok, true)
+  assert.equal(reopened.alreadyOpened, true)
+  assert.equal(reopened.pr.state, 'merged')
+  assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${mission.branch}`]), mission.tip, 'merged PR: no push happened')
+  assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1)
+  assert.equal(ctx.fake.callsOf('merge').length, 0)
 })
 
 test('closed-unmerged PR reconciles without marking merged or falling back, emits pr-closed once and blocks explicitly', async (t) => {
   const ctx = await makeRepo(t)
-  await readyMission(t, ctx)
+  const closedMission = await readyMission(t, ctx)
   assert.equal((await openPullRequest(ctx.tower, { missionId: 'M1' })).ok, true)
   ctx.fake.externalClose({ repo: 'acme/demo', number: 1 })
   const synced = await refreshPullRequest(ctx.tower, { missionId: 'M1' })
@@ -477,6 +522,17 @@ test('closed-unmerged PR reconciles without marking merged or falling back, emit
   state = readState(ctx.tower)
   assert.equal(eventsOfType(state, 'tower.mission.pr-closed').length, 1)
   assert.equal(ctx.fake.callsOf('merge').length, 0, 'closed PR is never merged or double-merged')
+  // A new local commit is not pushed for a closed PR either.
+  fs.writeFileSync(path.join(closedMission.wt, 'src', 'M1.txt'), 'post-close local commit\n')
+  git(closedMission.wt, ['add', '-A'])
+  git(closedMission.wt, ['commit', '-m', 'post-close local commit that must not be pushed'])
+  const reopened = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(reopened.ok, false)
+  assert.equal(reopened.blockers[0].code, 'pr-closed')
+  assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${closedMission.branch}`]), closedMission.tip, 'closed PR: no push happened')
+  assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1)
+  assert.equal(ctx.fake.callsOf('merge').length, 0)
+  assert.equal(eventsOfType(readState(ctx.tower), 'tower.mission.pr-closed').length, 1)
 })
 
 test('unknown merge outcome retains the write-ahead intent and reconciles to pr-tower without resubmitting or double-merging', async (t) => {
@@ -622,6 +678,149 @@ test('tokens never enter blockers, state or activity and redaction strips token 
   assert.ok(!String(planned.error.message).includes(token), 'error message is redacted')
   assert.ok(!readActivity(ctx.tower).includes(token))
   assert.ok(!fs.readFileSync(ctx.tower.paths.state, 'utf8').includes(token))
+})
+
+test('landing.open fast-forwards an already-open PR to a new tip without recreating it; gate still requires a clean review at B before landing', async (t) => {
+  const ctx = await makeRepo(t)
+  const mission = await readyMission(t, ctx)
+  const opened = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(opened.ok, true, JSON.stringify(opened))
+  assert.equal(opened.pr.number, 1)
+  const tipA = mission.tip
+  assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${mission.branch}`]), tipA)
+  const revisionAfterOpen = readState(ctx.tower).revision
+  // Worker answers review with a new commit B on the mission branch.
+  const tipB = commitFollowUp(mission.wt, 'M1.txt', 'M1 work B\n', 'M1: follow-up B')
+  assert.notEqual(tipB, tipA)
+  const refreshed = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed))
+  assert.equal(refreshed.opened, false, 'no new PR is created')
+  assert.equal(refreshed.alreadyOpened, true)
+  assert.equal(refreshed.refreshed, true)
+  assert.equal(refreshed.pushed, true)
+  assert.equal(refreshed.previousHeadSha, tipA)
+  assert.equal(refreshed.headSha, tipB)
+  assert.equal(refreshed.pr.number, 1, 'same PR identity/number is kept')
+  assert.equal(refreshed.pr.url, 'https://github.com/acme/demo/pull/1')
+  assert.deepEqual({ acceptedSha: refreshed.stale.acceptedSha, landedSha: refreshed.stale.landedSha }, { acceptedSha: tipA, landedSha: tipB })
+  assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${mission.branch}`]), tipB, 'remote branch was fast-forwarded to B with a non-force push')
+  assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1, 'PR was not recreated')
+  assert.equal(ctx.fake.callsOf('merge').length, 0)
+  let state = readState(ctx.tower)
+  let bound = state.missions.find((m) => m.id === 'M1')
+  assert.equal(bound.pr.number, 1)
+  assert.equal(bound.pr.headSha, tipB, 'provider observation is reconciled into state at B')
+  assert.equal(bound.pr.stale.acceptedSha, tipA)
+  assert.equal(bound.pr.stale.landedSha, tipB)
+  assert.equal(state.forgeIntent ?? null, null)
+  assert.ok(state.revision > revisionAfterOpen)
+  assert.equal(eventsOfType(state, 'tower.mission.pr-opened').length, 1, 'pr-opened is not emitted again')
+  assert.equal(state.messages.filter((message) => message.eventType === 'tower.mission.pr-opened').length, 1)
+  assert.equal(eventsOfType(state, 'tower.mission.pr-stale').length, 1, 'new unreviewed B is recorded stale against accepted A')
+  // Repeated open at the same tip B is an idempotent no-op (no push, no state write, no new event).
+  const rawBefore = fs.readFileSync(ctx.tower.paths.state, 'utf8')
+  const again = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(again.ok, true)
+  assert.equal(again.alreadyOpened, true)
+  assert.equal(again.opened, false)
+  assert.equal(fs.readFileSync(ctx.tower.paths.state, 'utf8'), rawBefore)
+  assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${mission.branch}`]), tipB)
+  assert.equal(eventsOfType(readState(ctx.tower), 'tower.mission.pr-stale').length, 1)
+  // Before review B the merge gate refuses: reviewed/accepted A != new tip B and B is unreviewed.
+  const tooEarly = await landPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(tooEarly.ok, false)
+  assert.ok(tooEarly.blockers.some((b) => b.code === 'stale-head' && b.details.acceptedSha === tipA && b.details.landedSha === tipB), JSON.stringify(tooEarly.blockers))
+  assert.ok(tooEarly.blockers.some((b) => b.code === 'tip-moved'), `existing local review drift blocker remains: ${JSON.stringify(tooEarly.blockers)}`)
+  assert.equal(ctx.fake.callsOf('merge').length, 0, 'unreviewed B never reaches provider.merge')
+  assert.equal(readState(ctx.tower).missions[0].status, 'completed')
+  // Clean review at B binds acceptance to B; landing then merges with expectedHeadSha === B.
+  await ctx.tower.submitReview({
+    missionId: 'M1', agentId: 'reviewer-forge', status: 'clean', merge: 'merge', findings: [], decision: 'clean at B',
+    actor: { name: 'tower', role: 'tower' }, breakGlassReason: 'PR refresh fixture',
+  })
+  const landed = await landPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(landed.ok, true, JSON.stringify(landed))
+  assert.equal(landed.merged, true)
+  assert.equal(landed.landingOrigin, 'pr-tower')
+  assert.equal(landed.mergedCommit, fakeSha(`merged:${tipB}:merge`))
+  assert.deepEqual(ctx.fake.callsOf('merge').map((call) => ({ method: call.method, headSha: call.headSha })), [{ method: 'merge', headSha: tipB }], 'provider merge is guarded by expectedHeadSha B')
+  state = readState(ctx.tower)
+  bound = state.missions.find((m) => m.id === 'M1')
+  assert.equal(bound.status, 'merged')
+  assert.equal(bound.mergedCommit, fakeSha(`merged:${tipB}:merge`))
+  assert.equal(bound.landingOrigin, 'pr-tower')
+  assert.equal(bound.pr.headSha, tipB)
+  assert.equal(bound.pr.stale ?? null, null, 'clean review at B clears stale')
+  assert.equal(bound.pr.number, 1)
+  assert.equal(eventsOfType(state, 'tower.mission.pr-opened').length, 1)
+  assert.equal(eventsOfType(state, 'tower.mission.pr-merged').length, 1)
+  assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1)
+})
+
+test('landing.open refuses a diverged remote head with stale-head naming both SHAs and leaves state, activity and remote untouched', async (t) => {
+  const ctx = await makeRepo(t)
+  const mission = await readyMission(t, ctx)
+  assert.equal((await openPullRequest(ctx.tower, { missionId: 'M1' })).ok, true)
+  const tipB = commitFollowUp(mission.wt, 'M1.txt', 'local B\n', 'local B')
+  const remoteC = pushOtherActorCommit(ctx, mission, 'diverged remote')
+  assert.notEqual(remoteC, tipB)
+  assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${mission.branch}`]), remoteC, 'other actor advanced the remote')
+  const stateBefore = fs.readFileSync(ctx.tower.paths.state, 'utf8')
+  const activityBefore = readActivity(ctx.tower)
+  const refused = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.equal(refused.ok, false)
+  const stale = refused.blockers.find((blocker) => blocker.code === 'stale-head')
+  assert.ok(stale, JSON.stringify(refused.blockers))
+  assert.equal(stale.class, 'stale-head')
+  assert.equal(stale.details.localTip, tipB)
+  assert.equal(stale.details.remoteSha, remoteC)
+  assert.equal(stale.details.acceptedSha, tipB)
+  assert.equal(stale.details.landedSha, remoteC)
+  assert.ok(stale.detail.includes(tipB), 'blocker names the full local tip SHA')
+  assert.ok(stale.detail.includes(remoteC), 'blocker names the full remote head SHA')
+  assert.match(stale.remedy, /reconcile|rebase|review/i)
+  assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${mission.branch}`]), remoteC, 'remote is never overwritten or force-pushed')
+  assert.equal(fs.readFileSync(ctx.tower.paths.state, 'utf8'), stateBefore, 'state is untouched on refusal')
+  assert.equal(readActivity(ctx.tower), activityBefore, 'activity is untouched on refusal')
+  assert.equal(git(mission.wt, ['rev-parse', mission.branch]), tipB, 'local mission branch is untouched')
+  assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1)
+  assert.equal(ctx.fake.callsOf('merge').length, 0)
+  assert.equal(eventsOfType(readState(ctx.tower), 'tower.mission.pr-opened').length, 1)
+})
+
+test('landing.open turns a race-rejected non-fast-forward push into stale-head naming both SHAs with state and remote untouched', async (t) => {
+  const ctx = await makeRepo(t)
+  const mission = await readyMission(t, ctx)
+  assert.equal((await openPullRequest(ctx.tower, { missionId: 'M1' })).ok, true)
+  const tipB = commitFollowUp(mission.wt, 'M1.txt', 'local B racing remote\n', 'local B race')
+  let raceCommit = null
+  const originalGit = ctx.tower.git.bind(ctx.tower)
+  // Move the remote after Tower's ls-remote/ancestry check but before the non-force push executes.
+  ctx.tower.git = async (cwd, args, options = {}) => {
+    if (raceCommit === null && Array.isArray(args) && args[0] === 'push') {
+      raceCommit = pushOtherActorCommit(ctx, mission, 'race winner')
+    }
+    return originalGit(cwd, args, options)
+  }
+  const stateBefore = fs.readFileSync(ctx.tower.paths.state, 'utf8')
+  const activityBefore = readActivity(ctx.tower)
+  const refused = await openPullRequest(ctx.tower, { missionId: 'M1' })
+  assert.ok(raceCommit, 'test moved the remote during the push attempt')
+  assert.equal(refused.ok, false, JSON.stringify(refused))
+  const stale = refused.blockers.find((blocker) => blocker.code === 'stale-head')
+  assert.ok(stale, JSON.stringify(refused.blockers))
+  assert.equal(stale.class, 'stale-head')
+  assert.equal(stale.details.localTip, tipB)
+  assert.equal(stale.details.remoteSha, raceCommit)
+  assert.equal(stale.details.landedSha, raceCommit)
+  assert.ok(stale.detail.includes(tipB) && stale.detail.includes(raceCommit), 'both full SHAs are named after the rejected push')
+  assert.equal(git(ctx.bare, ['rev-parse', `refs/heads/${mission.branch}`]), raceCommit, 'remote keeps the racing commit; the rejected push overwrote nothing')
+  assert.equal(git(mission.wt, ['rev-parse', mission.branch]), tipB, 'local branch keeps B')
+  assert.equal(fs.readFileSync(ctx.tower.paths.state, 'utf8'), stateBefore, 'state is untouched after the rejected push')
+  assert.equal(readActivity(ctx.tower), activityBefore, 'activity is untouched after the rejected push')
+  assert.equal(ctx.fake.callsOf('createChangeRequest').length, 1)
+  assert.equal(ctx.fake.callsOf('merge').length, 0)
+  assert.equal(eventsOfType(readState(ctx.tower), 'tower.mission.pr-opened').length, 1)
 })
 
 test('forge landing surface is only tower_script resource methods with the settled ACL, strict inputs and no default-async growth', () => {

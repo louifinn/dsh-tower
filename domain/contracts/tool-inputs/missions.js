@@ -19,6 +19,7 @@ import {
   WIDEN_RESOLVE_STATUSES,
 } from '../../vocabulary.js'
 import { Type, enumOf } from './shared.js'
+import { LANDING_MODES } from '../../forge/model.js'
 
 export const PlanInput = Type.Object({
   missions: Type.Array(
@@ -30,6 +31,7 @@ export const PlanInput = Type.Object({
       tasks: Type.Optional(Type.Array(Type.String(), { description: 'Verifiable task items the worker ticks off.' })),
       deps: Type.Optional(Type.Array(Type.String(), { description: 'Mission ids that must be satisfied before this one: merged for a build, completed for a survey. A dep may also name an existing mission id, a key defined by this plan, or a would-be id this plan assigns.' })),
       kind: Type.Optional(enumOf(MISSION_KINDS, { description: 'build = writes code behind a review gate; survey = read-only investigation that reserves no scope; artifact = writes deliverables (declared via artifacts) that a human accepts at the committed tip instead of a review.' })),
+      landing: Type.Optional(enumOf(LANDING_MODES, { description: 'Optional per-mission landing mode: branch (local --no-ff merge, the default) or pr (Tower-owned forge PR landing). Omitted uses repository landing.default; surveys cannot select a landing mode. PR mode is refused up front with forge-unavailable when forge.provider/remote/credential or the Tower review gate is unavailable, and never falls back automatically.' })),
       artifacts: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: 'Artifact only: the concrete deliverable paths (no globs) the mission must land. Each path must be inside the mission scope and committed at the branch tip before tower_complete admits completion; the merge gate additionally needs a human acceptance of the whole tip.' })),
       context: Type.Optional(Type.String({ description: "The user's own key sentences, verbatim (max 4096 chars)." })),
       references: Type.Optional(Type.Array(Type.String(), { maxItems: 20, description: 'Read-only pointers/files the worker should read (max 20); copied into the briefing.' })),
@@ -130,6 +132,7 @@ const missionFields = {
   }, { additionalProperties: false, description: 'Tower only, single form: how one call treats a widen\'s conflicting neighbours. Without scope it must set restoreDeferrals.' })),
   pause_cause: Type.Optional(enumOf(PAUSE_CAUSES, { description: 'With status=paused: why the mission was paused (default user).' })),
   authorization: Type.Optional(Type.String({ description: 'Authorization reference recorded when resuming a user-paused mission.' })),
+  landing: Type.Optional(enumOf(LANDING_MODES, { description: 'Optional landing mode for this mission: branch or pr. Editable only while the mission is planned, paused or blocked and before any PR identity or forge intent exists; switching to pr is refused up front with forge-unavailable when forge provider/remote/credential or the Tower review gate is unavailable, and Tower never falls back automatically.' })),
   fold_notes: Type.Optional(Type.Boolean({ description: 'Tower only, single form: fold this mission\'s open review notes into its task list as done history and mark them folded, in the same revision bump. Never blocks or reopens the mission; notes of another mission are refused.' })),
   // #264 Phase 1: a tower-only explicit checkpoint at the current mission
   // branch tip; automatic checkpoints are recorded on task_done. Single form only.

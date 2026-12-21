@@ -14,7 +14,7 @@ import { resolvedRepoRoot } from '../host/tool-repo.js'
  * @param {any} args
  * @returns {string[]}
  */
-const MISSION_CHANGE_ORDER = ['status', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request', 'checkpoint']
+const MISSION_CHANGE_ORDER = ['status', 'landing', 'note', 'tasks', 'scope', 'blockers', 'deferred', 'pause', 'authorization', 'accept', 'folded_notes', 'request', 'checkpoint']
 function missionChanged(args) {
   const tokens = changedTokens(args)
   if (args.task_start === undefined && args.task_stop === undefined) return tokens
@@ -23,7 +23,6 @@ function missionChanged(args) {
   if (index === -1) return [...tokens, 'tasks']
   return [...tokens.slice(0, index), 'tasks', ...tokens.slice(index)]
 }
-
 /**
  * @param {any} ctx
  * @param {{ define: import('../types/index.js').DefineTool, openTower: any, actorFor: any, requireKnownActor: any, requestHumanAcceptance?: any }} deps
@@ -169,6 +168,7 @@ export function registerMissionTool(ctx, deps) {
         widen: args.widen,
         pause_cause: args.pause_cause,
         authorization: args.authorization,
+        landing: args.landing,
         fold_notes: args.fold_notes,
         checkpoint: args.checkpoint,
         missions: args.missions,

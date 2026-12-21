@@ -233,3 +233,20 @@ export function malformed(message) {
 export function isPrMission(mission) {
   return missionLandingMode(mission) === 'pr'
 }
+
+/**
+ * Validate a persisted PR identity against the current landing configuration.
+ * Never silently retargets a different repository/base/branch.
+ * @param {any} state @param {any} mission @param {any} cfg @param {{repo: string}} remote
+ * @returns {string | null}
+ */
+export function identityConfigProblem(state, mission, cfg, remote) {
+  const pr = mission.pr
+  if (!pr) return null
+  if (pr.provider !== cfg.provider) return `recorded PR #${pr.number} belongs to provider ${pr.provider}, but forge.provider is ${cfg.provider}`
+  if (pr.repo !== remote.repo) return `recorded PR #${pr.number} belongs to ${pr.repo}, but remote ${cfg.remote} resolves to ${remote.repo}`
+  if (pr.baseRef !== state.base) return `recorded PR #${pr.number} targets base ${pr.baseRef}, but the recorded base is ${state.base}`
+  const branch = mission.worktree?.branch
+  if (pr.headRef && pr.headRef !== branch) return `recorded PR #${pr.number} tracks head ${pr.headRef}, but mission ${mission.id} uses branch ${branch}`
+  return null
+}

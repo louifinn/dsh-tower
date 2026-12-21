@@ -41,6 +41,22 @@ export function createFakeForge(options = {}) {
     return pr
   }
 
+  /**
+   * Like GitHub, an open PR's head tracks its source branch: tests wire
+   * headShaFor to `git rev-parse refs/heads/<branch>` on the bare remote, so a
+   * Tower fast-forward push advances the observed provider head. An explicit
+   * setReadiness({headSha}) overrides this to simulate an out-of-band head move.
+   * @param {any} pr
+   */
+  function currentHead(pr) {
+    if (pr.providerHeadOverride === true) return pr.headSha
+    if (!pr.merged && pr.state === 'open' && typeof options.headShaFor === 'function') {
+      const actual = options.headShaFor(pr.repo, pr.headRef)
+      if (typeof actual === 'string' && /^[0-9a-f]{40}$/.test(actual)) return actual
+    }
+    return pr.headSha
+  }
+
   /** @param {any} pr */
   function normalize(pr) {
     return {
@@ -48,7 +64,7 @@ export function createFakeForge(options = {}) {
       repo: pr.repo,
       number: pr.number,
       url: pr.url,
-      headSha: pr.headSha,
+      headSha: currentHead(pr),
       headRef: pr.headRef,
       baseRef: pr.baseRef,
       state: pr.merged ? 'merged' : pr.state,
@@ -170,9 +186,11 @@ export function createFakeForge(options = {}) {
       if (pr.merged) throw new ForgeError('stale-head', 'Head branch was modified: pull request is already merged', { status: 409 })
       if (pr.state !== 'open') throw new ForgeError('protected', 'Pull Request is not mergeable', { status: 405 })
       if (!hooks.mergeMethods.includes(method)) throw new ForgeError('method-not-allowed', `${method} merging is not allowed for this repository`, { status: 405 })
-      if (headSha !== pr.headSha) throw new ForgeError('stale-head', 'Head branch was modified. Review and try the merge again.', { status: 409, details: { acceptedSha: headSha, landedSha: pr.headSha } })
+      const head = currentHead(pr)
+      if (headSha !== head) throw new ForgeError('stale-head', 'Head branch was modified. Review and try the merge again.', { status: 409, details: { acceptedSha: headSha, landedSha: head } })
       if (pr.mergeReady === false) throw new ForgeError('protected', pr.protectedReason ?? 'Required status checks are not satisfied', { status: 405 })
-      const landed = typeof options.mergedCommitFor === 'function' ? options.mergedCommitFor({ repo, number, method, headSha }) : fakeSha(`merged:${pr.headSha}:${method}`)
+      pr.headSha = head
+      const landed = typeof options.mergedCommitFor === 'function' ? options.mergedCommitFor({ repo, number, method, headSha }) : fakeSha(`merged:${head}:${method}`)
       pr.state = 'merged'
       pr.merged = true
       pr.mergedCommit = landed
@@ -192,9 +210,11 @@ export function createFakeForge(options = {}) {
     externalMerge({ repo, number, commit, by = 'alice' }) {
       const pr = prs.get(key(repo, number))
       if (!pr) throw new Error(`fake: no PR #${number}`)
+      const head = currentHead(pr)
+      pr.headSha = head
       pr.state = 'merged'
       pr.merged = true
-      pr.mergedCommit = commit ?? fakeSha(`external:${pr.headSha}`)
+      pr.mergedCommit = commit ?? fakeSha(`external:${head}`)
       pr.mergedAt = Date.now()
       pr.mergedBy = by
       pr.mergeReady = false
@@ -211,6 +231,7 @@ export function createFakeForge(options = {}) {
     setReadiness({ repo, number, patch }) {
       const pr = prs.get(key(repo, number))
       if (!pr) throw new Error(`fake: no PR #${number}`)
+      if (Object.hasOwn(patch, 'headSha')) pr.providerHeadOverride = true
       Object.assign(pr, patch)
     },
     get({ repo, number }) {
