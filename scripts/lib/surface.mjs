@@ -170,7 +170,7 @@ function renderReadmeEnRolePhase(raw) {
   const survey = f.profileBytes["preset:survey"]
   const sandbox = f.profileBytes["preset:survey-sandbox"]
   const surveyClause = survey.tools === sandbox.tools ? `survey/survey-sandbox ${survey.tools} each` : `survey ${survey.tools}, survey-sandbox ${sandbox.tools}`
-  return `**Role × phase exposure (#164).** What a session sees is a step-time projection of the role contract and the host phase. A tower session with mode off advertises only \`tower_mode\` (${n(f.profileBytes["host:mode-off"].bytes)} B); mode on with no state file adds \`tower_script\` (${n(f.profileBytes["host:idle"].bytes)} B); once state exists it advertises the default host-admitted set — ${f.profileBytes["host:active"].tools} tools, ${n(f.profileBytes["host:active"].bytes)} B (\`tower_mode\` + \`tower_script\`; the 3.0 facade has no per-role direct-tool subtraction). The ${f.build.tools}-tool / ${n(f.build.bytes)} B figure is the all-on build surface, which adds the optional direct \`tower_reload\` from the shipped-off \`tower-hmr\` row; it is not a session baseline. Spawned role presets are exempt from the ladder and keep their explicit allow-lists (worker ${f.worker.tools} tower tools, reviewer ${f.reviewer.tools}, ${surveyClause}). The admitted set is resolved once per model step, so a hidden tool resolves exactly like a missing one (\`UNKNOWN_TOOL\`); the gate fails open and only subtracts. Per-profile byte baselines and the gate rules are in [surface budget](docs/reference/surface-budget.md), and the design record is [ADR 0009](docs/adr/0009-role-phase-exposure.md).`
+  return `**Role × phase exposure (#164).** What a session sees is a step-time projection of the role contract and the host phase. A tower session with mode off advertises only \`tower_mode\` (${n(f.profileBytes["host:mode-off"].bytes)} B); mode on with no state file adds \`tower_script\` (${n(f.profileBytes["host:idle"].bytes)} B); once state exists it advertises the default host-admitted set — ${f.profileBytes["host:active"].tools} tools, ${n(f.profileBytes["host:active"].bytes)} B (\`tower_mode\` + \`tower_script\`; the 3.0 facade has no per-role direct-tool subtraction). The ${f.build.tools}-tool / ${n(f.build.bytes)} B figure is the all-on build surface, which adds the optional direct \`tower_reload\` from the shipped-off \`tower-hmr\` row; it is not a session baseline. Spawned role presets are exempt from the ladder and keep their explicit allow-lists (worker ${f.worker.tools} tower ${f.worker.tools === 1 ? 'tool' : 'tools'}, reviewer ${f.reviewer.tools}, ${surveyClause}). The admitted set is resolved once per model step, so a hidden tool resolves exactly like a missing one (\`UNKNOWN_TOOL\`); the gate fails open and only subtracts. Per-profile byte baselines and the gate rules are in [surface budget](docs/reference/surface-budget.md), and the design record is [ADR 0009](docs/adr/0009-role-phase-exposure.md).`
 }
 
 function renderBudgetLadder(raw) {
@@ -208,14 +208,15 @@ function renderBudgetPresets(raw) {
   const reviewer = f.profileBytes["preset:reviewer"]
   const survey = f.profileBytes["preset:survey"]
   const sandbox = f.profileBytes["preset:survey-sandbox"]
+  const unit = (entry) => `${entry.tools} ${entry.tools === 1 ? 'tool' : 'tools'}`
   const surveyLine = survey.bytes === sandbox.bytes && survey.tools === sandbox.tools
-    ? `\`preset:survey\` and \`preset:survey-sandbox\` **${n(survey.bytes)} B / ${survey.tools}** each (the`
-    : `\`preset:survey\` **${n(survey.bytes)} B / ${survey.tools}**, \`preset:survey-sandbox\` **${n(sandbox.bytes)} B / ${sandbox.tools}** (the`
+    ? `\`preset:survey\` and \`preset:survey-sandbox\` **${n(survey.bytes)} B / ${unit(survey)}** each (the`
+    : `\`preset:survey\` **${n(survey.bytes)} B / ${unit(survey)}**, \`preset:survey-sandbox\` **${n(sandbox.bytes)} B / ${unit(sandbox)}** (the`
   return [
     "Spawned role presets are not gated by the ladder: their `restrict` allow-list",
     "is the contract; per-method role ownership is enforced inside the facade ACL.",
     "Measured over the tower tools each preset advertises:",
-    `\`preset:worker\` **${n(worker.bytes)} B / ${worker.tools} tools**, \`preset:reviewer\` **${n(reviewer.bytes)} B / ${reviewer.tools}**,`,
+    `\`preset:worker\` **${n(worker.bytes)} B / ${unit(worker)}**, \`preset:reviewer\` **${n(reviewer.bytes)} B / ${unit(reviewer)}**,`,
     surveyLine,
     "non-Tower names in their allow-lists are not part of this budget). The source",
     "of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which",

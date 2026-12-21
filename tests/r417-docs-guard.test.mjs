@@ -26,25 +26,55 @@ const CURRENT_DOCS = [
   'docs/reference/deny.md', 'docs/zh/reference/deny.md',
   'docs/reference/dsh-go.md', 'docs/zh/reference/dsh-go.md',
   'docs/reference/shapes.md',
+  'docs/reference/testing.md', 'docs/zh/reference/testing.md',
   'skills/tower-worker-protocol.md', 'skills/tower-review.md', 'skills/tower-recovery.md',
 ]
 const REMOVED_DIRECT_TOOL = /\btower_(init|inspect|plan|spawn|mission|send|inbox|complete|interrupt|finding|review|verify|merge|rebase|recover|teardown|test|batch|resource|import|wait)\b/
 // An old name may be named only when the same sentence/line explicitly marks it removed/historical or as a compatibility fixture.
 const HISTORICAL_MARKER = /removed|legacy|historical|history|former|old(?:er)?\b|no longer|never registered|not registered|removal|迁移|移除|历史|旧的|旧版|旧工具|不再|从不注册|曾经/i
 
-test('R417 docs guard: current-facing guides/references/skills do not advertise removed direct tools as live calls', () => {
+function docProblems(relative, text) {
+  const problems = []
+  let historical = false
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    if (line.includes('<!-- r417-historical:begin')) { historical = true; continue }
+    if (line.includes('<!-- r417-historical:end')) { historical = false; continue }
+    if (historical) continue
+    if (!REMOVED_DIRECT_TOOL.test(line)) continue
+    if (HISTORICAL_MARKER.test(line)) continue
+    problems.push(`${relative}:${index + 1}: ${line.trim().slice(0, 200)}`)
+  }
+  return problems
+}
+
+test('R417/R418 docs guard: current-facing guides/references/skills do not advertise removed direct tools as live calls', () => {
   const problems = []
   for (const relative of CURRENT_DOCS) {
     const full = path.join(root, relative)
     assert.ok(fs.existsSync(full), `${relative} exists`)
-    const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/)
-    for (const [index, line] of lines.entries()) {
-      if (!REMOVED_DIRECT_TOOL.test(line)) continue
-      if (HISTORICAL_MARKER.test(line)) continue
-      problems.push(`${relative}:${index + 1}: ${line.trim().slice(0, 200)}`)
-    }
+    problems.push(...docProblems(relative, fs.readFileSync(full, 'utf8')))
   }
   assert.deepEqual(problems, [], 'migrate these lines to tower_script / generated tower.* methods or mark them explicitly historical')
+})
+
+test('R418 docs guard negative check: an injected old-tool instruction outside the explicit historical block is rejected in both testing docs', () => {
+  for (const relative of ['docs/reference/testing.md', 'docs/zh/reference/testing.md']) {
+    const actual = fs.readFileSync(path.join(root, relative), 'utf8')
+    assert.deepEqual(docProblems(relative, actual), [], `${relative} live sections stay clean`)
+    // The #349 historical subsection is explicitly bounded: old names inside it are allowed and remain present.
+    assert.match(actual, /<!-- r417-historical:begin[\s\S]*tower_(inspect|mission|send|inbox)[\s\S]*<!-- r417-historical:end -->/, `${relative} marks its historical direct-tool measurements`)
+    const tampered = `${actual}\n\nRun \`tower_inspect({view:"status"})\` to inspect live state.\n`
+    const problems = docProblems(relative, tampered)
+    assert.equal(problems.length, 1, `${relative} tamper is detected outside historical markers`)
+    assert.match(problems[0], new RegExp(`^${relative.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\d+:.*tower_inspect`))
+  }
+  // The EN testing doc now teaches real facade operations in the previously stale current sections.
+  const en = fs.readFileSync(path.join(root, 'docs/reference/testing.md'), 'utf8')
+  const zh = fs.readFileSync(path.join(root, 'docs/zh/reference/testing.md'), 'utf8')
+  for (const expected of ['tower.mission.complete', 'tower.test.run({ missionId })', 'tower.review.submit', 'tower.repo.doctor({})', 'tower.mission.preflight({ missionId })', 'tower.mission.findings({ missionId })']) assert.ok(en.includes(expected), `EN testing doc teaches ${expected}`)
+  for (const expected of ['tower.mission.complete', 'tower.test.run({ missionId })', 'tower.repo.doctor({})', 'tower.mission.preflight({ missionId })', 'tower.mission.get({ missionId })']) assert.ok(zh.includes(expected), `ZH testing doc teaches ${expected}`)
+  assert.match(en, /13 real `tower_script` rows per fixture/)
+  assert.match(zh, /13 条真实 `tower_script` 行/)
 })
 
 test('R417 docs guard: the new facade command examples use camelCase and current names', () => {
@@ -79,4 +109,9 @@ test('R417 docs guard: the new facade command examples use camelCase and current
   assert.match(zhTesting, /共 \*\*78 条调用 SLO 行\*\*/)
   assert.match(zhTesting, /p99 \*\*389 ms\*\*/)
   assert.match(zhTesting, /77 倍/)
+  const budget = read('docs/reference/surface-budget.md')
+  assert.match(budget, /`preset:worker` \*\*718 B \/ 1 tool\*\*, `preset:reviewer` \*\*718 B \/ 1 tool\*\*/)
+  assert.match(budget, /`preset:survey` and `preset:survey-sandbox` \*\*718 B \/ 1 tool\*\* each/)
+  assert.doesNotMatch(budget, /718 B \/ 1 tools|1 tower tools/)
+  assert.match(read('README.en.md'), /worker 1 tower tool, reviewer 1/)
 })

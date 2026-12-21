@@ -658,9 +658,10 @@ test("#223: a labeled byte figure must match its own subject, and the message ca
   const worker = raw.profileBytes.profiles["preset:worker"]
   const expected = formatSurfaceFigure(worker.bytes)
   const wrong = formatSurfaceFigure(inventedBytes(raw))
-  const needle = `\`preset:worker\` **${expected} B / ${worker.tools} tools**`
+  const unit = `${worker.tools} ${worker.tools === 1 ? 'tool' : 'tools'}`
+  const needle = `\`preset:worker\` **${expected} B / ${unit}**`
   assert.ok(text.includes(needle), "the presets paragraph carries the stored worker bytes")
-  fs.writeFileSync(page, text.replace(needle, `\`preset:worker\` **${wrong} B / ${worker.tools} tools**`))
+  fs.writeFileSync(page, text.replace(needle, `\`preset:worker\` **${wrong} B / ${unit}**`))
   const problems = surfaceFigureProblems(copy)
   assert.ok(
     problems.some((problem) => /^docs\/reference\/surface-budget\.md:\d+: /.test(problem)

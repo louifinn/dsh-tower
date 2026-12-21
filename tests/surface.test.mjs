@@ -628,9 +628,10 @@ test('#340: a tampered reference-doc figure fails with file, expected and actual
   const wrong = formatSurfaceFigure(worker.bytes + 100000)
   const page = path.join(dir, 'docs', 'reference', 'surface-budget.md')
   const before = fs.readFileSync(page, 'utf8')
-  const needle = `\`preset:worker\` **${expected} B / ${worker.tools} tools**`
+  const unit = `${worker.tools} ${worker.tools === 1 ? 'tool' : 'tools'}`
+  const needle = `\`preset:worker\` **${expected} B / ${unit}**`
   assert.ok(before.includes(needle), 'surface-budget.md carries the derived worker preset figure')
-  fs.writeFileSync(page, before.replace(needle, `\`preset:worker\` **${wrong} B / ${worker.tools} tools**`))
+  fs.writeFileSync(page, before.replace(needle, `\`preset:worker\` **${wrong} B / ${unit}**`))
   const findings = checkDerivedSurfaceCopies(dir, raw)
   const finding = findings.find((entry) => entry.file === 'docs/reference/surface-budget.md' && entry.code === 'derived-copy-stale')
   assert.ok(finding, findings.map((entry) => entry.message).join('\n'))

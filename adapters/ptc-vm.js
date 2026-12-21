@@ -209,7 +209,11 @@ export async function runVmProgram(input) {
     pendingCalls.add(pending)
     try {
       const value = await pending
-      if (aborted || settled) return JSON.stringify({ ok: false, error: { code: failureReason?.kind ?? 'protocol', message: failureReason?.message ?? 'script already ended' } })
+      // Once interrupted, late host completions are ignored by the stopped
+      // script. Resolve them as null instead of rejecting the VM-side promise:
+      // an unawaited tower.* call must not surface as an unhandled rejection
+      // after the provider has already reported timeout/abort.
+      if (aborted || settled) return JSON.stringify({ ok: true, value: null })
       try {
         return JSON.stringify({ ok: true, value: value === undefined ? null : value })
       } catch (error) {
@@ -220,8 +224,9 @@ export async function runVmProgram(input) {
       }
     } catch (error) {
       // Cancellation of an in-flight handler is expected after a timeout/abort;
-      // it must not be reclassified as a fatal script refusal.
-      if (aborted || settled) return JSON.stringify({ ok: false, error: { code: failureReason?.kind ?? 'protocol', message: failureReason?.message ?? 'script already ended' } })
+      // it must not be reclassified as a fatal script refusal or reject an
+      // unawaited VM promise after the script has stopped.
+      if (aborted || settled) return JSON.stringify({ ok: true, value: null })
       const code = typeof error?.code === 'string' ? error.code : 'tool-internal'
       const message = String(error?.message ?? error)
       fatalRefusal = { code, message }
@@ -319,7 +324,19 @@ export async function runVmProgram(input) {
     runPromise = Promise.resolve(script.runInContext(context, { timeout: syncBudget, breakOnSigint: false, displayErrors: true }))
   } catch (error) {
     const isSyncTimeout = error?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT'
-    return failure(isSyncTimeout ? 'timeout' : 'exception', String(error?.message ?? error))
+    const kind = isSyncTimeout ? 'timeout' : 'exception'
+    const message = isSyncTimeout
+      ? `tower_script exceeded its ${timeoutMs} ms execution budget; execution was interrupted`
+      : String(error?.message ?? error)
+    // Synchronous runInContext rejection ends the VM before the normal race
+    // path below. The controller must still abort every queued/in-flight host
+    // call, and the provider must wait for their settlement before reporting
+    // failure: an unawaited tower.* mutation queued in a microtask must never
+    // start with a live signal or commit after this report.
+    abort(kind, message)
+    settled = true
+    if (pendingCalls.size > 0) await Promise.allSettled([...pendingCalls])
+    return failure(kind, message)
   }
 
   const remainingBudget = Math.max(0, timeoutMs - (Date.now() - startedAt))

@@ -235,8 +235,8 @@ is enabled, never in the shipped default profile.
 Spawned role presets are not gated by the ladder: their `restrict` allow-list
 is the contract; per-method role ownership is enforced inside the facade ACL.
 Measured over the tower tools each preset advertises:
-`preset:worker` **718 B / 1 tools**, `preset:reviewer` **718 B / 1**,
-`preset:survey` and `preset:survey-sandbox` **718 B / 1** each (the
+`preset:worker` **718 B / 1 tool**, `preset:reviewer` **718 B / 1 tool**,
+`preset:survey` and `preset:survey-sandbox` **718 B / 1 tool** each (the
 non-Tower names in their allow-lists are not part of this budget). The source
 of truth for all four lists is `domain/exposure.js` (`PRESET_ALLOWS`), which
 `host/tool-profiles.js` re-exports for the role predicates and the preset

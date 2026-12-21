@@ -283,6 +283,67 @@ test('F323-3/F323-4: VM timeout cancels the in-flight handler signal, waits for 
   }
 })
 
+test('R418 F323-3: a synchronous VM timeout aborts and drains queued unawaited tower.* calls before reporting; no mutation lands', async (t) => {
+  // Production facade path: the unawaited call is queued in a microtask, then
+  // the script busy-loops past timeoutMs so vm.Script.runInContext itself throws.
+  const { tools } = install(t)
+  const { root, repo } = seedRepo('dsh-tower-r418-sync-timeout-')
+  t.after(() => removeTemp(root))
+  const owner = { id: 'owner-sync-timeout', cwd: repo, session: { header: { cwd: repo } } }
+  assert.equal((await script(tools, 'return await tower.repo.init({})', execFor(owner))).ok, true)
+  assert.equal((await script(tools, `return await tower.mission.plan({ missions: [{ title: 'Queued', scope: ['README.md'], tasks: ['x'] }] })`, execFor(owner))).ok, true)
+  const tower = await Tower.open(repo)
+  const stateBefore = fs.readFileSync(tower.paths.state, 'utf8')
+  const activityBefore = fs.readFileSync(tower.paths.activity, 'utf8').trim().split('\n').filter(Boolean).length
+  const result = await script(
+    tools,
+    `tower.mission.update({ missionId: 'M1', note: 'R418-MUST-NOT-LAND' }); const end = Date.now() + 220; while (Date.now() < end) {}`,
+    execFor(owner),
+    { timeoutMs: 45 },
+  )
+  assert.equal(result.ok, false)
+  assert.equal(result.error.kind, 'timeout')
+  assert.equal(JSON.stringify(result).includes('R418-MUST-NOT-LAND'), false)
+  assert.equal(fs.readFileSync(tower.paths.state, 'utf8'), stateBefore, 'the queued unawaited mutation did not write state before timeout was reported')
+  assert.equal(JSON.parse(stateBefore).missions[0].notes.length, 0)
+  // The pending dispatch still ran during the provider's drain, but with the
+  // VM controller already aborted: the facade entry guard refused it and
+  // recorded a cancellation row (activity only), never entering the mutation.
+  const activity = fs.readFileSync(tower.paths.activity, 'utf8').trim().split('\n').filter(Boolean).slice(activityBefore).map((line) => JSON.parse(line))
+  assert.equal(activity.length, 1, JSON.stringify(activity))
+  assert.equal(activity[0].type, 'cancelled')
+  assert.equal(activity[0].tool, 'mission.update')
+  assert.equal(activity[0].phase, 'entry')
+  // Nothing may land after the caller already has the timeout result.
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  assert.equal(fs.readFileSync(tower.paths.state, 'utf8'), stateBefore, 'no delayed post-report mutation committed')
+
+  // Provider-level drain: a custom dispatch ignores the abort and finishes a
+  // late write; runVmProgram still waits for settlement before returning timeout.
+  const { runVmProgram } = await import('../adapters/ptc-vm.js')
+  let sawAborted = false
+  let committedAt = 0
+  const providerResult = await runVmProgram({
+    code: `tower.mission.update({ missionId: 'M1', note: 'queued-unawaited' }); const end = Date.now() + 160; while (Date.now() < end) {}`,
+    timeoutMs: 45,
+    allowedMethods: ['mission.update'],
+    knownMethods: ['mission.update'],
+    namespaces: ['mission'],
+    dispatch: async (_method, _args, signal) => {
+      sawAborted = signal.aborted === true
+      await new Promise((resolve) => setTimeout(resolve, 70))
+      committedAt = Date.now()
+      return { ok: true }
+    },
+  })
+  const reportedAt = Date.now()
+  assert.equal(providerResult.error?.kind, 'timeout')
+  assert.equal(sawAborted, true, 'the queued dispatch received the already-aborted VM controller signal')
+  assert.ok(committedAt > 0, 'the simulated in-flight handler completed during drain')
+  assert.ok(reportedAt >= committedAt, 'timeout was reported only after the late handler settled; it cannot commit after the report')
+  assert.ok(reportedAt - committedAt < 80, 'the provider returned promptly once the drained handler settled')
+})
+
 test('F323-4: synchronous burn plus async tail shares one timeout budget', async () => {
   const { runVmProgram } = await import('../adapters/ptc-vm.js')
   const timeoutMs = 260
