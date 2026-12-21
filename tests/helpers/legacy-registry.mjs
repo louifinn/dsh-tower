@@ -10,6 +10,7 @@ import * as real from '../../host/tool-registry.js'
 import { define, runtimeState } from '../../host/tool-runtime.js'
 import { apply as applyReal } from '../../index.js'
 
+export { inject } from '../../index.js'
 export * from '../../host/tool-registry.js'
 
 /** Real production registerTowerTools() without legacy bridge definitions. */
