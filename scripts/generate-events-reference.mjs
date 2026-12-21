@@ -134,12 +134,17 @@ Job settlements in every terminal state (\`completed\`, \`failed\`, \`cancelled\
 \`job.settled\` event with one notice and at most one best-effort wake attempt: idle live owners get
 \`followup\`, busy live owners get \`steer\`, and absent or cold owners are notice-only.
 
-The model-facing read contract is the bounded cursor page \`event.list({ after?, limit?, type?, missionId? })\`
-(default 20, maximum 100 rows; tower sees all retained rows, other roles only rows addressed to them).
+The automatic-event layer also provides an internal bounded cursor read service
+\`event.list({ after?, limit?, type?, missionId? })\` (default 20, maximum 100 rows; tower sees all
+retained rows, other roles only rows addressed to them), with service-layer descriptors in
+\`domain/facade-contract.js\`. It is **not** one of the
+64 model-facing \`tower_script\` methods in 3.0.0-rc.1 (the facade ACL in \`domain/facade/acl.js\` is
+authoritative): automatic events reach the model as durable inbox notices carrying \`eventId\` and
+\`eventType\`, read with \`inbox.list({ ... })\` (pure read) and acknowledged with \`inbox.ack({ ... })\`.
 Job reads are \`job.list({ status?, kind?, missionId?, limit?, offset? })\` (default 20, maximum 100;
 returns summaries plus \`total\` and \`nextOffset\`) and \`job.get({ jobId })\` (the complete bounded record
-including \`result\`, \`error\` and \`attempts\`), restricted to the tower or the job owner. \`tower_script\`
-exposes these reads in M323; the ACL descriptors live in \`domain/facade-contract.js\`.
+including \`result\`, \`error\` and \`attempts\`), restricted to the tower or the job owner. All four
+\`tower_script\` methods are exposed for every role subject to those ownership rules.
 `
 
 if (process.argv.includes('--check')) {

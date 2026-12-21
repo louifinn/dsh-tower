@@ -247,8 +247,10 @@ Decisions above are unchanged; this note records how they were realized.
   during Tower PR runs or only one path may be used at a time.
 - **Surface/contracts/evidence.** Config keys 74 → 78, sections 22 → 24, facade
   methods 60 → 64, blocker codes 40 → 48, error codes 59 → 60, automatic events
-  12 → 16; tools 3, components 12, process-local events 28 and package version
-  2.16.0 unchanged. Generated config/facade/events/blockers/errors/types/
+  12 → 16; tools 3, components 12 and process-local events 28 stayed unchanged.
+  The package version stayed 2.16.0 during implementation on the
+  development branch and is released as **3.0.0-rc.1** (pre-release on `next`,
+  not stable 3.0.0). Generated config/facade/events/blockers/errors/types/
   components references, surface baseline and classification, CHANGELOG
   Unreleased, EN/ZH quickstart/upgrade/reference/config/forge docs and pack
   manifest were updated. Evidence: `tests/forge-domain.test.mjs`,

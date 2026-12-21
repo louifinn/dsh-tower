@@ -173,7 +173,8 @@ through `tower.deps.forge` or `options.forge`; branch mode never touches it.
 
 Live GitHub semantics for push authentication depend on the configured git
 credential helper or a `gh`-authenticated environment; the optional live smoke in
-`tests/forge-github-adapter.test.mjs` is skipped unless `TOWER_FORGE_LIVE=1`,
-`GITHUB_TOKEN` and `TOWER_FORGE_LIVE_REPO` are provided (read-only call). The
+`tests/forge-github-adapter.test.mjs` is skipped cleanly unless `TOWER_FORGE_LIVE`
+is exactly `1` and `GITHUB_TOKEN` is set; when those enable it,
+`TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted (read-only call). The
 fake-remote end-to-end suite covers push/open/merge/stale/external/closed
 without network.

@@ -2,7 +2,7 @@
 
 [English](../../reference/scheduler.md) | **简体中文**
 
-状态：2.16.0 为 3.0.0 实现（#263、#267、ADR 0018、ADR 0021，以及 R424 加固轮）。
+状态：随 3.0.0-rc.1 预发布交付（#263、#267、ADR 0018、ADR 0021，在 2.16.0 基线的 3.0.0 开发期间实现，并包含 R424/R425 加固轮）。
 所有模型可见操作都是 `tower_script` 的 `resource.verb` 方法；没有专用调度器/计划/审查工具，
 也没有 `tower_wait` 或轮询原语。引擎直接调用内部 Tower 服务，绝不经过 `tower_script`。
 
@@ -23,12 +23,12 @@
 调度器启用时它们是显式手动/覆盖路径，不能重复 spawn 或绕过门禁。
 
 `tower.plan.revised` 与 `tower.plan.reviewed` 是进程内领域事件；持久自动事件新增
-`plan.review.verdict` 与 `scheduler.attention`（自动事件 8 来源 / 12 类型，事件共 28 个）。
+`plan.review.verdict` 与 `scheduler.attention`（最终自动事件目录为 9 个来源 / 16 个具名类型，进程内事件共 28 个）。
 计划修订不对自身发自动通知，避免唤醒循环。`tower.plan.reviewed` 由提交 `pass`/`needs-human` 结论的
 审查轮次、以及人类 pass/reject 决定发出（可带 `decision` 与解析后的 `reviewerRoute` 载荷字段）；
 人类 revise 是计划编辑，只发 `tower.plan.revised`，绝不伪造 verdict。
 
-## 配置键（共 74 个配置键 / 22 个 section）
+## 配置键（最终表面：78 个配置键 / 24 个 section；以下为 scheduler 与 plan.autoReview 设置）
 
 - `scheduler.enabled`（默认 `true`）：内部服务自动推进；`false` 只关自动推进，手动 facade 路径保留。
 - `scheduler.autoMerge`（默认 `false`）：显式选择后，在既有合并门禁已全部通过时调用内部 merge；
@@ -51,7 +51,7 @@
 - `plan.autoReview.timeoutMs`（默认 `120000`）：单轮超时；超时失败关闭。
 - `plan.autoReview.onReviewerError`（仅 `needs-human`）：错误、超时、畸形输出、缺失/含糊审查者配置都失败关闭。
 
-表面基线：74 个配置键（+4）、22 个 section（+2）、3 个工具与 12 个可见组件不变。
+表面基线：scheduler 与 plan.autoReview 共新增四个调优键、两个 section（该步为 74 个配置键 / 22 个 section）；随后 forge/landing 的键使 3.0.0-rc.1 最终表面为 **78 个配置键 / 24 个 section**，3 个工具与 12 个可见组件不变。
 `scripts/component-surface.json`、`scripts/surface-baseline.json`、生成参考与 `scripts/pack-manifest.txt` 同步更新。
 
 ## 持久状态（schema v5 上的可选增量）

@@ -550,13 +550,21 @@ them mandatory for every configuration.
 
 ## Merged Web UI (#276, M325, 3.0.0)
 
-The separate private `ui-bundle` package identity (`dsh-tower-ui`), its own version, its `cordis.patch.yml` row (`tower-ui`) and its package locale metadata are retired. The Web UI now ships inside the root `dsh-tower` bundle as one client entry; the internal chunks are not exported or counted as a component row. The component surface records `components` **13 → 12** (a dated contraction decision in `scripts/surface-baseline.json`) and the config surface adds one profile-only tuning key `ui.enabled` (boolean, default true) in its own `ui` section: config keys **69 → 70**, sections **19 → 20**. The key is a presentation switch classified `optional-config` with a dated tuning-only exemption in `scripts/component-surface.json`; it removes no host tool, state, gate or capability, and the settings form stays available when it is false. A legacy profile that still lists the old separate UI bundle is warned by doctor for one minor compatibility window (3.0.x; remove before 3.1.0), and the root client ignores its own duplicate UI surfaces while the legacy module is registered so they can never double-register.
+The separate private `ui-bundle` package identity (`dsh-tower-ui`), its own version, its `cordis.patch.yml` row (`tower-ui`) and its package locale metadata are retired. The Web UI now ships inside the root `dsh-tower` bundle as one client entry; the internal chunks are not exported or counted as a component row. The component surface records `components` **13 → 12** (a dated contraction decision in `scripts/surface-baseline.json`) and the config surface adds one profile-only tuning key `ui.enabled` (boolean, default true) in its own `ui` section. This M325 step moved config keys **69 → 70** and sections **19 → 20**; the later scheduler/plan-review and forge/landing waves bring the final 3.0.0-rc.1 surface to **78 config keys / 24 sections**, **3 tools** (2 mounted by default), **64 `tower_script` methods** and **12 visible components**. The key `ui.enabled` is a presentation switch classified `optional-config` with a dated tuning-only exemption in `scripts/component-surface.json`; it removes no host tool, state, gate or capability, and the settings form stays available when it is false. A legacy profile that still lists the old separate UI bundle is warned by doctor for one minor compatibility window (3.0.x; remove before 3.1.0), and the root client ignores its own duplicate UI surfaces while the legacy module is registered so they can never double-register.
 
 ## Model pool routing and runtime context (#359, M324)
 
 ADR 0027 replaces the removed `spawn.workerModel`, `spawn.reviewerModel` and
 `spawn.surveyModel` keys with the profile-owned `spawn.models`, `spawn.defaults`
-and `spawn.followMain` triple above. The config-key count stays at 69 and the
+and `spawn.followMain` triple above. That is a neutral **three-for-three route
+replacement**: the M324 step moved config keys **69 → 69** and left sections at
+**19**. The earlier M323 facade step had already moved keys **67 → 69** by
+adding the two rule/permission keys `spawn.rule` and `spawn.agentCanEditRule`;
+the routing change did not replace those rule keys. After M324, the separate
+M325 `ui.enabled` key moved keys **69 → 70** and sections **19 → 20**, the
+scheduler/plan-review waves moved keys **70 → 74** and sections **20 → 22**,
+and the forge/landing wave moved keys **74 → 78** and sections **22 → 24**,
+bringing the final 3.0.0-rc.1 surface to **78 config keys / 24 sections**. The
 advertised `tower_script` input schema is byte-identical (`{code, timeoutMs?}`,
 931 schema bytes in the tower profile): per-spawn selection is a single optional
 `spawnModel` field on `agent.spawn` and `agent.takeover` only, and no other

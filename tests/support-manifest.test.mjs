@@ -62,7 +62,8 @@ test('the checkout states one support floor everywhere', () => {
   assert.equal(result.facts.hostPin, result.facts.dsh)
   assert.deepEqual(result.facts.liveMatrixPins, [result.facts.dsh])
   assert.equal(result.facts.newestRow.hostVersion, result.facts.dsh)
-  assert.match(result.facts.newestRow.tag, /^v\d+\.\d+\.\d+$/)
+  // The supported tag may be a SemVer pre-release candidate (v3.0.0-rc.1), matching release-check.
+  assert.match(result.facts.newestRow.tag, /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
   assert.equal(newestCompatibilityRow(inputs.compatibility).hostVersion, inputs.support.dsh)
   assert.deepEqual(liveMatrixPins(inputs.workflow), [inputs.support.dsh])
 })

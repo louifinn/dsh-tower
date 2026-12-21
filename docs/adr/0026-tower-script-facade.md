@@ -4,7 +4,9 @@
 - Date: 2026-12-20
 - Deciders: Tower owner (accepted 2026-12-20 after grilling; design close-out on #358)
 - Ref: #358, #263, #266, #267, #278, #357, #359
-- Implementation: M323 (2026-12-21). `domain/facade/acl.js` is the one 53-method matrix;
+- Implementation: M323 (2026-12-21) delivered the facade; M326 (scheduler and plan auto-review,
+  7 methods) and M327 (forge/landing, 4 methods) completed it. `domain/facade/acl.js` is the one
+  **64-method** matrix shipped in 3.0.0-rc.1 (it began as the 53-method M323 matrix);
   `host/facade-runtime.js` is the single dispatcher; `adapters/ptc-vm.js` is Tower's isolated
   `node:vm` PTC provider with `codeGeneration: {strings:false,wasm:false}` and the ADR budgets.
   Installed Host 0.3.0-rc.4 provider evidence: `@deepseek-ai/dsh-ptc-runtime` exports the abstract
@@ -13,13 +15,17 @@
   `@deepseek-ai/dsh-ptc-runtime-node` has `executionMode: vm-script` and `disableNodeApi: true`.
   Its flat binding namespaces cannot express nested `tower.*` generated per role, so the documented
   provider seam requires the Host service for the hard floor and uses Tower's own VM runtime for
-  nested bindings. Scheduler/forge/plan-review behavior is staged only (`domain/facade/boundary.js`).
+  nested bindings. Scheduler (#263), plan auto-review (#267) and forge/PR landing (#266) are
+  implemented and delivered only through this matrix (see the implementation notes in ADR 0018,
+  ADR 0021 and ADR 0020); `domain/facade/boundary.js` records the implemented slots.
   M327 (#266, ADR 0020, 2026-12-21) implemented the forge slot: `landing.status`
   (read, all roles), `landing.open`, `landing.sync`, `landing.land` (tower-only
   synchronous actions; not default-async) and optional `mission.update.landing`.
   There is no dedicated forge tool, the four default-async methods are unchanged,
   and `mission.merge` routes PR-mode missions through the existing durable merge
-  job. The one ACL matrix now has 64 methods. Decisions above are unchanged.
+  job. M326 added `mission.planDag`, `mission.schedulerStatus`, `mission.hotEdit`,
+  `mission.pauseScheduler`, `mission.resumeScheduler`, `mission.requestPlanReview`
+  and human-gated `mission.revisePlan`. Decisions above are unchanged.
 
 ## Context
 

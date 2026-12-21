@@ -75,7 +75,7 @@ schema v5 上的可选增字段（无迁移，旧文档原样加载）：`missio
 
 ## 提供商端口与 GitHub 适配器
 
-端口方法：`capabilities`、`findByHead`、`getChangeRequest`、`readiness`、`diff`、`fileText`、`createChangeRequest`、`updateChangeRequest`、`closeChangeRequest`、`submitReview`、`merge`。测试通过 `tower.deps.forge` 或 `options.forge` 注入 fake provider；branch 模式从不接触它。真实推送认证依赖 git credential helper 或 `gh` 认证；`tests/forge-github-adapter.test.mjs` 中可选 live smoke 仅在 `TOWER_FORGE_LIVE=1`、`GITHUB_TOKEN`、`TOWER_FORGE_LIVE_REPO` 同时存在时运行（只读调用），否则干净跳过；fake-remote 端到端套件不访问网络。
+端口方法：`capabilities`、`findByHead`、`getChangeRequest`、`readiness`、`diff`、`fileText`、`createChangeRequest`、`updateChangeRequest`、`closeChangeRequest`、`submitReview`、`merge`。测试通过 `tower.deps.forge` 或 `options.forge` 注入 fake provider；branch 模式从不接触它。真实推送认证依赖 git credential helper 或 `gh` 认证；`tests/forge-github-adapter.test.mjs` 中可选 live smoke 仅在 `TOWER_FORGE_LIVE` 恰为 `1` 且已设置 `GITHUB_TOKEN` 时启用（否则干净跳过），启用后必须提供并通过断言 `TOWER_FORGE_LIVE_REPO=owner/repo`（只读调用）；fake-remote 端到端套件不访问网络。
 
 ## 当前边界（未验证/未实现）
 
