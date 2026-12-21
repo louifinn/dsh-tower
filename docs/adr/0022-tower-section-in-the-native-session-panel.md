@@ -219,3 +219,30 @@ implementation depends on.
   violate read-only safety.
 - **Add a config key or feature flag for the section.** Not chosen: visibility
   follows Tower mode for the session, and no new config key is added.
+
+## Amendment 2026-12-21 (#276, M325): merged delivery and `ui.enabled`
+
+- Status: accepted; delivery path and gating amended, section contract unchanged
+
+#276 has now landed for 3.0.0. The historical statements above that the UI is a
+separate `dsh-tower-ui` package under `ui-bundle/` and that #276 is shelved are
+superseded for delivery only:
+
+- The read-only native session-panel Tower section (`id: "tower"`, `order: 150`,
+  keyed `tower` actions, read-only `towerUi` projection, native panel chrome
+  and accessibility contract) and the merged `tower_script` facade contract are
+  unchanged. The section chunk is still `client.section.js` (377 lines); it now
+  sits beside root `client.js` because DSH resolves package-local chunks from
+  the entry's directory, and it registers under the root `dsh-tower` module id
+  and locale namespace rather than `dsh-tower-ui`/`tower-ui`.
+- Visibility still follows the read-only projection and Tower mode for the
+  session, while the new profile-only `ui.enabled` (default `true`) is the
+  single switch for every rendered Tower UI surface including this section:
+  `false` registers no section/actions (and no other UI surface or dictionary
+  entry) while the Host `towerUi` service, settings form, config validation and
+  every Host tool/state path keep working. `ui.enabled` is a config key, not a
+  component row (ADR 0005 wave 6); a legacy separate `dsh-tower-ui` row is
+  warned for the 3.0.x window and duplicate root UI registration is skipped.
+- The budget move for the merged entry is recorded in ADR 0011's 2026-12-21
+  amendment (3,300 → 3,600 logic ceiling, 3,471 measured); the per-file 400-line
+  chunk cap and locale data guards still hold.

@@ -174,6 +174,19 @@ export const Config = Schema.object({
   })
     .default({})
     .description('Review policy: off, optional (default) or required.'),
+  // #276 (3.0.0): the separate tower-ui row and dsh-tower-ui package are gone.
+  // The top-level section is volatile so the Host projects its effective value
+  // to the Web Client activation (and the Browser can update live without
+  // remounting); it stays profile-only because one browser page serves every
+  // repository and a repository config cannot own the global client surface.
+  ui: Schema.object({
+    enabled: Schema.boolean()
+      .default(true)
+      .description('Render the Tower Web Client surfaces: tool cards, composer dock, denied-tool rows, mode chip, overlay status strip, session-panel Tower section and its UI dictionary. Default true. False disables every rendered Tower UI surface while the review-policy settings form, config validation, host tools, missions, gates and state keep working. Profile-only: a repository config cannot set it.'),
+  })
+    .default({})
+    .volatile()
+    .description('Tower Web Client presentation switch (profile-only).'),
   merge: Schema.object({
     timeoutMs: Schema.natural().min(1000).default(900000).description('Default tower.mission.merge timeout, including pre-merge hooks.'),
     maxBufferBytes: Schema.natural().min(65536).default(67108864).description('Captured merge output buffer.'),
@@ -598,6 +611,26 @@ export function assertPerfValues(raw, label = 'Tower config') {
   }
 }
 
+/**
+ * #276: `ui.enabled` is a strict boolean. Schemastery treats `null` as absent
+ * and would silently substitute the default, so the raw section is checked
+ * before parsing (like #348's perf bounds); non-objects and wrong types fail
+ * with `config-invalid` instead of coercing.
+ * @param {any} raw
+ * @param {string} [label]
+ */
+export function assertUiValues(raw, label = 'Tower config') {
+  if (!isPlainObject(raw) || raw.ui === undefined) return
+  const ui = raw.ui
+  if (!isPlainObject(ui)) {
+    throw new TowerToolError('config-invalid', `${label} ui must be an object (got ${JSON.stringify(ui)})`)
+  }
+  if (ui.enabled !== undefined && typeof ui.enabled !== 'boolean') {
+    const got = typeof ui.enabled === 'number' || typeof ui.enabled === 'boolean' ? String(ui.enabled) : JSON.stringify(ui.enabled)
+    throw new TowerToolError('config-invalid', `${label} ui.enabled must be a boolean (got ${got})`)
+  }
+}
+
 /** @param {any} [rawConfig] */
 export function resolveTowerConfig(rawConfig) {
   // #M40: the profile config Cordis hands `apply()` carries `review.mode` as a
@@ -607,6 +640,7 @@ export function resolveTowerConfig(rawConfig) {
   if (raw !== null && typeof raw !== 'object') throw new TowerToolError('config-invalid', 'Tower config must be an object')
   assertKnownKeys(raw, 'Tower config')
   assertPerfValues(raw, 'Tower config')
+  assertUiValues(raw, 'Tower config')
   // ADR 0027: strict profile validation of spawn.models/defaults/followMain/rule
   // (unknown route keys, required provider/model, reserved inherit, fallback
   // membership/dedupe/max 4, default alias references and rule shape).
@@ -657,11 +691,14 @@ export function resolveTowerConfig(rawConfig) {
   if (spawnResolved.rule && typeof spawnResolved.rule === 'object') {
     spawnResolved.rule = materializeVolatile(parsed.spawn?.rule ?? {})
   }
+  const ui = materializeVolatile(parsed.ui ?? {})
+  if (ui.enabled === undefined) ui.enabled = true
   return {
     section: mode.promptSection,
     init: clone(parsed.init ?? {}),
     mode,
     review,
+    ui: clone(ui),
     merge: clone(parsed.merge ?? {}),
     git: clone(parsed.git ?? {}),
     worktrees: clone(parsed.worktrees ?? {}),

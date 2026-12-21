@@ -105,9 +105,7 @@ dsh plugin --profile <profile> add <本仓库的绝对路径>
 
 Host 插件在 DSH 进程启动时加载，**安装或更新后需重启 DSH**。卸载时先退出 DSH，再用 DSH CLI 移除：`dsh plugin --profile <profile> remove dsh-tower`。该命令会移除 `dsh-tower` 依赖、`node_modules/dsh-tower` 及 `dsh.profile.bundles` 中的选择项，完成后重新启动 DSH。这一路径已在随 Desktop 发布的 DSH 0.3.0-rc.2 CLI 上用 `dsh-tower` 2.11.3 实测（见[卸载](docs/zh/guide/install-upgrade-migration.md#卸载)）。插件加载期间不要用 `plugin_manager` 的 `remove_bundle`：它读取 live loader，会以 `bundle-in-use` 拒绝（见 #304）。
 
-可选的 Web UI 随 npm 包一起发布在 `ui-bundle/`：npm 安装后目标为
-`<profile>/node_modules/dsh-tower/ui-bundle`，源码安装时为目标仓库的 `ui-bundle/` 目录。用
-`plugin_manager({action:"install_bundle", target:"<该目录>"})` 安装并重启 DSH，然后刷新页面。
+自 3.0.0 起（#276），Tower Web UI 已合并进 `dsh-tower` 主包的单一 Client 入口（`client.js` 及其内部 `client.*.js` 分块），**不需要也不存在单独的 `dsh-tower-ui` 安装**：安装或启用 `dsh-tower` 即同时获得 Host 与 Web UI。`ui.enabled` 配置键默认 `true`，可一次性关闭全部 Tower UI 表面（工具卡片、输入框 dock、模式感知的 denied 行、模式 chip、overlay 状态条、原生会话面板 Tower 区段与 UI 词典），而配置校验与插件页审查策略表单继续工作；它是 profile 级开关，仓库配置不能设置。旧 profile 若仍单独列出 `dsh-tower-ui`/`tower-ui` 行，3.0.x 的兼容窗口内启动时会跳过重复的根 UI 注册且 doctor 的 `legacy-ui-bundle` 检查会警告；请在该 profile 中移除旧包/行（例如 `pnpm remove dsh-tower-ui`，或用 `dsh plugin --profile <profile> remove dsh-tower-ui`），然后重新加载 profile；3.1.0 起不再提供该兼容窗口。迁移与命令细节见[安装、升级与迁移](docs/zh/guide/install-upgrade-migration.md)。
 
 ### 已知冲突
 
@@ -237,7 +235,7 @@ reviewer 行，策略为 `required` 时会以带解释的 `preset-missing` 锁�
 - **worktree 归属。** 脏工作树、运行中的 worker、已关闭 mission 的分支都会阻止合并或 teardown。
 - **goal 隔离。** 进入 Tower 模式会暂停活跃 goal 并记录；退出不会自动恢复，需要你自行恢复。
 
-表面计数（实时，由 `npm run docs:check` 校验）：3 个工具、55 个工具错误码、26 个进程内事件、69 个配置键、40 个稳定 blocker/failure code、13 个可见组件。默认塔 profile 注册其中 2 个工具（`tower_script` 与 `tower_mode`）。
+表面计数（实时，由 `npm run docs:check` 校验）：3 个工具、55 个工具错误码、26 个进程内事件、70 个配置键、40 个稳定 blocker/failure code、12 个可见组件。默认塔 profile 注册其中 2 个工具（`tower_script` 与 `tower_mode`）。
 
 五个子系统行默认关闭；`tower.repo.doctor()` 逐条显示「已关闭 + 开启方式」，同一张表在 [docs/reference/tools.md](docs/reference/tools.md)：
 
@@ -278,7 +276,7 @@ worker 与 reviewer 是使用内置 `tower-worker` preset 的普通 DSH 子代�
 | `index.js`、`host/`、`adapters/`、`app/`、`domain/`、`ports/`、`tools/`、`worker.js` | Host 入口；`domain/` 纯核心；`ports/` 契约；`adapters/` 唯一 I/O；`app/` 用例；`host/` 组合根与会话胶水；`tools/` 每工具一个 handler；worker preset 策略 |
 | `locale/`、`icon.svg` | 本地化与图标 |
 | `tests/` | 纯函数、协议 e2e、插件级测试；可选的真实 Web 运行时脚本 |
-| `ui-bundle/` | 可选 Client 小挂件（Tower 工具卡片、Tower·on 状态 chip、模式感知的 disabled 行、dock 摘要、临时 overlay 状态条），默认不安装 |
+| `client.js`、`client.*.js` | 根 `dsh-tower` 包的单一 Web Client 入口与内部 UI 分块（工具卡片、Tower·on 模式 chip、模式感知的 denied 行、dock 摘要、临时 overlay 状态条、原生会话面板 Tower 区段）；由 `ui.enabled`（默认 `true`）整体开关，无独立包/bundle 行；`ui-bundle/README.md` 保留维护者架构记录 |
 | `.github/workflows/test.yml` | CI：Ubuntu 上 Node 22/24 与 Windows 上 Node 22 的离线套件、release 与覆盖率检查、Node 24 挂载 smoke 与种子失败 fixtures（固定 host 要求 Node >=24.9） |
 
 ## 开发与测试

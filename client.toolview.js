@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.3.0 — the toolview card surface (one keyed view per tool).
+// dsh-tower — internal Web Client chunk: the toolview card surface (one keyed view per tool).
 //
 // A keyed `tool.call.toolview` entry REPLACES the native tool row (the host
 // renderSlot in `dsh-client-ui-tool` only falls back when no keyed entry
@@ -11,7 +11,7 @@
 // exists only while expanded. The lifecycle transitions still publish into the
 // notice store the root-scoped overlay injects. Package-local chunk (#71).
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.toolview.js',
   factory() {
     function createToolview(env) {

@@ -9,7 +9,7 @@ It returns:
   "ok": true,
   "checks": [
     { "id": "git", "status": "pass", "detail": "git version 2.55.0" },
-    { "id": "surface", "status": "pass", "detail": "config keys: 69 · sections: 19 · tools: 3 (baseline 2026-11-12)" },
+    { "id": "surface", "status": "pass", "detail": "config keys: 70 · sections: 20 · tools: 3 (baseline 2026-11-12)" },
     { "id": "state", "status": "pass", "detail": ".../state.json revision 7" },
     { "id": "workspace-identity", "status": "pass", "detail": "session cwd D:/repo matches state repoRoot D:/repo and commonDir D:/repo/.git" },
     { "id": "state-schema", "status": "pass", "detail": "schemaVersion 5 is current" },
@@ -20,11 +20,11 @@ It returns:
     { "id": "case-mode", "status": "pass", "detail": "caseInsensitive: true; scope matching uses case-insensitive comparison" }
   ],
   "surface": {
-    "configKeys": 69,
-    "sections": 19,
+    "configKeys": 70,
+    "sections": 20,
     "tools": 3,
     "baselineDate": "2026-11-12",
-    "line": "config keys: 69 · sections: 19 · tools: 3"
+    "line": "config keys: 70 · sections: 20 · tools: 3"
   },
   "stateLock": {
     "held": true,
@@ -565,6 +565,21 @@ with the action to remove or disable the duplicate row in the profile's `cordis.
 restart DSH and re-run the environment health check. A disabled row is installed but not mounted, so
 it is never a conflict. When the loader inventory cannot be read the
 check is a `warn` (`loader inventory unavailable`), never a pass.
+
+The `legacy-ui-bundle` check covers the one-minor 3.0.0 UI migration window (#276). Since 3.0.0
+the Tower Web UI ships inside the single root `dsh-tower` client entry (`client.js` plus its
+internal `client.*.js` chunks) and is controlled by the profile-only `ui.enabled` config key
+(default `true`); the separate `tower-ui` row / `dsh-tower-ui` package identity and its own
+version no longer exist. When the loader inventory still lists a row with id `tower-ui` or
+package name `dsh-tower-ui` (enabled or disabled), doctor emits a `warn` naming the legacy
+row(s) and the migration remedy: remove the legacy package/row from the profile (for example
+`pnpm remove dsh-tower-ui` in that profile or `dsh plugin --profile <name> remove dsh-tower-ui`),
+then reload the profile and keep only `dsh-tower`. While the legacy module is still registered
+beside 3.0, the root entry detects it and skips its own duplicate UI registration, so the UI
+surfaces never double-register; this compatibility window is limited to the 3.0.x minor line
+and removal is required before 3.1.0. Doctor never removes or mutates anything; with no legacy
+row and a readable loader inventory the row is `pass`, and when the inventory is unavailable it
+is a `warn` rather than an assumed pass.
 
 ### Non-Tower capabilities (#188, #189)
 

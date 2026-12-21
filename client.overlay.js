@@ -1,10 +1,10 @@
-// dsh-tower-ui 0.3.0 — the transient shell.overlay status strip.
+// dsh-tower — internal Web Client chunk: the transient shell.overlay status strip.
 //
 // Root-scoped (no chat hooks), so the toolview publishes a notice into this
 // observable and the strip injects it; the timer is owned by apply's ctx.effect.
 // Package-local chunk (#71).
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.overlay.js',
   factory() {
     function createOverlay(env) {

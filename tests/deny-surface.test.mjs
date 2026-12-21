@@ -39,11 +39,11 @@ function ownerPins() {
   return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).devDependencies
 }
 
-/** The ui-bundle ships a static mirror of the default deny list (no imports). */
+/** The root client's internal helper chunk ships a static mirror of the default deny list (no imports). */
 function uiBundleDefaultDenied() {
-  const source = fs.readFileSync(path.join(root, 'ui-bundle', 'client.helpers.js'), 'utf8')
+  const source = fs.readFileSync(path.join(root, 'client.helpers.js'), 'utf8')
   const match = /const DEFAULT_DENIED_TOOLS = \[([\s\S]*?)\]/.exec(source)
-  assert.ok(match, 'ui-bundle/client.helpers.js must define DEFAULT_DENIED_TOOLS')
+  assert.ok(match, 'client.helpers.js must define DEFAULT_DENIED_TOOLS')
   return [...match[1].matchAll(/'([a-z_]+)'/g)].map((entry) => entry[1])
 }
 
@@ -76,7 +76,7 @@ test('the stale hand-written names are gone from every deny source', () => {
   }
 })
 
-test('the ui-bundle static mirror equals the derived default deny list', () => {
+test('the root client helper chunk static mirror equals the derived default deny list', () => {
   assert.deepEqual(uiBundleDefaultDenied().sort(), [...DEFAULT_DENY_TOOLS].sort())
 })
 

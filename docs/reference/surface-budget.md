@@ -524,6 +524,7 @@ record. Recorded as growth decisions in
 | `perf.asyncAcceptanceP99TargetMs` | tuning | Advisory async acceptance SLO target (default 200, range 1..600000); validated and reported as not applicable because the #347 harness records only synchronous call rows and measures no async tool (async tools exist since 2.13.0). Async admission stays ADR 0013's gate, separate from this key (#348). |
 | `perf.ciCoarseCeilingMs` | tuning | Coarse absolute p99 ceiling (default 30000, range 1..600000) enforced by the dual CI perf gate for catastrophic regressions; about 77× the 389 ms worst row of the current M323 78-row `tower_script` committed baseline (clean `c3ef7d5`, `--reps 15 --warmup 2`, shared Windows host); the earlier #349 90-row `dad096a` 252 ms baseline and M291 11,150 ms sizing row are historical, not current; a breach fails unless an explicit dated waiver covers the exact row and class. Not the 300 ms target; the gate does not enforce that target (#348, #349 rework). |
 | `perf.baselineRegressionTolerancePct` | tuning | Allowed relative regression above the committed baseline (default 200, range 0..1000) before the dual CI perf gate fails; with a positive tolerance a row regresses only when measured p99 and median p50 each exceed allowed = baseline + max(baseline × pct / 100, 50 ms), so a lone p99 spike is an ignored `[tail-spike]` note (0 is strict p99 any-increase with no floor and no median bound), noise headroom for shared runners, separate from the SLO targets (#348, #349 rework F197, F199). |
+| `ui.enabled` | tuning | Profile-only Web Client presentation switch (boolean, default true; #276, 3.0.0). False renders no Tower UI surface or UI dictionary entry while the review-policy settings form, config validation and every host capability keep working. It replaces the retired `tower-ui` component row as configuration, not as a capability row. |
 
 ## Tools
 
@@ -538,6 +539,10 @@ them mandatory for every configuration.
 | `tower_mode` | core | Reads the session stance; writes enter/leave/takeover with `active`; `mode.allowAgentControl:false` refuses writes (ADR 0003). Direct tower-only tool. |
 | `tower_reload` | optional | Dev-only direct tower-only reload tool; component `tower-hmr` (shipped off). |
 | `tower_script` | core | Sole model-facing orchestration entry for all five roles (ADR 0026): one strict `{code,timeoutMs?}` input; role-filtered `tower.*` methods are generated from the facade ACL matrix and documented in `tower-script.generated.md`. |
+
+## Merged Web UI (#276, M325, 3.0.0)
+
+The separate private `ui-bundle` package identity (`dsh-tower-ui`), its own version, its `cordis.patch.yml` row (`tower-ui`) and its package locale metadata are retired. The Web UI now ships inside the root `dsh-tower` bundle as one client entry; the internal chunks are not exported or counted as a component row. The component surface records `components` **13 → 12** (a dated contraction decision in `scripts/surface-baseline.json`) and the config surface adds one profile-only tuning key `ui.enabled` (boolean, default true) in its own `ui` section: config keys **69 → 70**, sections **19 → 20**. The key is a presentation switch classified `optional-config` with a dated tuning-only exemption in `scripts/component-surface.json`; it removes no host tool, state, gate or capability, and the settings form stays available when it is false. A legacy profile that still lists the old separate UI bundle is warned by doctor for one minor compatibility window (3.0.x; remove before 3.1.0), and the root client ignores its own duplicate UI surfaces while the legacy module is registered so they can never double-register.
 
 ## Model pool routing and runtime context (#359, M324)
 

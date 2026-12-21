@@ -129,9 +129,41 @@ advisory and spawn is authoritative; Tower never uses the Host `defaultModel`. N
 pools, removed 2.x keys, allowed-route violations and invalid Host selection (fail) and advisory catalog
 gaps (warn).
 
+**Web UI merge and `ui.enabled` (#276).** 3.0.0 merges the Tower Web UI into the main `dsh-tower`
+package as one root Client entry (`client.js` plus its internal `client.*.js` chunks); the
+separate `ui-bundle/package.json` identity (`dsh-tower-ui`), its `ui-bundle/cordis.patch.yml`
+`tower-ui` row, its independent version (0.3.0), its profile locale files and the `tower-ui`
+component row are retired. There is no second bundle to install or enable: installing or enabling
+`dsh-tower` ships the UI, and the visible component count moves 13 → 12 (the config surface gains
+the profile-only `ui.enabled` key: 69 → 70 keys, 19 → 20 sections).
+
+- **New profiles:** install only `dsh-tower` (`dsh plugin --profile <profile> add dsh-tower`);
+  do not add a separate UI package. The UI locale namespace is now the root `dsh-tower`
+  namespace, and the root bundle's `dsh.client` declaration carries the UI module metadata
+  (`external` primitives and conversation/tool/layout injections).
+- **Existing profiles with the legacy separate UI package:** remove the old `dsh-tower-ui`
+  package and its `tower-ui`/`dsh-tower-ui` loader row from the profile, then reload/restart DSH.
+  From a checkout/profile directory use the package manager, for example `pnpm remove dsh-tower-ui`,
+  or let the DSH plugin CLI remove the bundle (`dsh plugin --profile <profile> remove dsh-tower-ui`);
+  if the row was hand-added to the profile's `cordis.patch.yml`, delete that row as well. Tower
+  never mutates or removes profile packages automatically; doctor's read-only `legacy-ui-bundle`
+  check warns and names the row(s) with the remedy.
+- **One-minor compatibility window:** for the 3.0.x minor line (3.0.0 prereleases and 3.0.x
+  patches; removal required before 3.1.0), if a legacy `dsh-tower-ui` module is still registered
+  beside the root bundle, the root entry detects the legacy module id and skips its own duplicate
+  UI registration, so the Tower UI surfaces never double-register. Remove the legacy package/row
+  to get the 3.0 root UI behavior and controls; after 3.1.0 the compatibility window is gone.
+- **`ui.enabled` (default true):** a strict boolean in the profile config section
+  `ui: { enabled: false }` disables every Tower Web UI surface and the UI dictionary (tool cards,
+  composer dock, mode chip, mode-aware denied rows, overlay status strip and the native
+  session-panel Tower section) while the review-policy settings form, config validation and every
+  Host tool, mission, gate and state path keep working. It is a config key, not a component row,
+  and is profile-only: a repository `config.json` containing `ui` is rejected with `config-invalid`.
+  Invalid non-boolean values also fail with `config-invalid`; there is no coercion or alias.
+
 **Configuration/reference updates.** Tool count is now 3 build tools / 2 default (`tower_script`,
 `tower_mode`; optional direct `tower_reload`), all 53 methods live inside `tower_script` and are listed in
-`docs/reference/tower-script.generated.md`. Config keys are 69 (the three routing keys replace the three
+`docs/reference/tower-script.generated.md`. Config keys are 70 (69 before the #276 `ui.enabled` key; the three routing keys replace the three
 removed route keys, with the two rule keys above), tool error codes 55. Update any profile presets/allow-lists that still name old Tower tools to `tower_script`; update
 scripts calling old tools to `tower.<resource>.<verb>` with camelCase inputs and `async: false` where the
 synchronous result is still required. The complete curated guide is `docs/reference/tools.md`.

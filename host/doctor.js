@@ -205,6 +205,22 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
   } else {
     checks.push(loaderConflictCheck(rows))
   }
+  // #276: one-minor compatibility warning for a legacy separate UI bundle row.
+  const legacyUi = Array.isArray(rows)
+    ? rows.filter((row) => row && (row.id === 'tower-ui' || row.name === 'dsh-tower-ui' || (typeof row.name === 'string' && row.name.startsWith('dsh-tower-ui/'))))
+    : null
+  checks.push(
+    legacyUi === null
+      ? check('legacy-ui-bundle', 'warn', 'loader inventory unavailable; cannot detect a legacy separate Tower UI bundle row')
+      : legacyUi.length === 0
+        ? check('legacy-ui-bundle', 'pass', 'no legacy separate Tower UI bundle row')
+        : check(
+            'legacy-ui-bundle',
+            'warn',
+            `legacy separate Tower UI bundle row(s) still listed (${legacyUi.map((row) => `${row.id ?? '?'} (${row.name ?? '?'})`).join(', ')}); 3.0.0 merges the Web UI into dsh-tower, and this one-minor compatibility window (3.0.x; remove before 3.1.0) suppresses duplicate root UI registration`,
+            'remove the legacy dsh-tower' + '-ui row and package from the profile (pnpm remove dsh-tower' + '-ui in that profile, or dsh plugin --profile <name> remove dsh-tower' + '-ui), then reload the profile; keep only dsh-tower and use its configuration toggle only if the Web UI itself should be hidden',
+          ),
+  )
   // F188: the mask record the tool registration seam left behind, read-only.
   checks.push(toolMaskCheck(ctx))
   checks.push(check('repository', 'pass', `${tower.root} (common ${tower.commonDir})`))

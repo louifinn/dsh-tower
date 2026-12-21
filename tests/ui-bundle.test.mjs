@@ -1,12 +1,14 @@
 import './helpers/ptc-stub.mjs'
-// Offline contract test for the optional Tower Web Client bundle.
+// Offline contract test for the root dsh-tower Web Client entry and its
+// internal UI chunks.
 //
-// No browser, no Harness install: the test loads ui-bundle/client.js through a
-// fake `window.__ModuleLoader__`, supplies a fake `react` module, runs
-// `apply(ctx)` against a recording Cordis-like context, then renders the
-// registered components directly with fake hooks. This checks the shipped
-// slot ids/keys, the loader format, locale dictionary parity, theme-token
-// discipline, and the defensive component behaviour.
+// No browser, no Harness install: the test loads root client.js through a fake
+// `window.__ModuleLoader__`, supplies a fake `react` module, runs `apply(ctx)`
+// against a recording Cordis-like context, then renders the registered
+// components directly with fake hooks. This checks the shipped slot ids/keys,
+// the loader format, locale dictionary parity, theme-token discipline, the
+// `ui.enabled` switch, legacy duplicate suppression, and the defensive
+// component behaviour.
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -18,12 +20,13 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
-const CLIENT_DIR = path.join(ROOT, 'ui-bundle')
-const CLIENT_PATH = path.join(CLIENT_DIR, 'client.js')
-const PACKAGE_PATH = path.join(CLIENT_DIR, 'package.json')
-const EN_PATH = path.join(CLIENT_DIR, 'locale', 'en.json')
-const ZH_PATH = path.join(CLIENT_DIR, 'locale', 'zh.json')
-const LOCALES_PATH = path.join(CLIENT_DIR, 'client.locales.js')
+// #276: the single client entry is root client.js and its internal chunks sit
+// beside it (DSH package-local chunks resolve from dirname(exports["./client"])).
+const CLIENT_DIR = ROOT
+const CLIENT_PATH = path.join(ROOT, 'client.js')
+const PACKAGE_PATH = path.join(ROOT, 'package.json')
+const README_PATH = path.join(ROOT, 'ui-bundle', 'README.md')
+const LOCALES_PATH = path.join(ROOT, 'client.locales.js')
 const SOURCE = fs.readFileSync(CLIENT_PATH, 'utf8')
 // The bundle is split into an entry plus package-local chunks (#71); the
 // loader-format, theme-token and no-DOM checks cover every client source file.
@@ -180,6 +183,15 @@ function loadBundle(react, options = {}) {
   const required = []
   const asyncRequired = []
   const fakeRequire = (id) => {
+    // A missing module-table id is not recorded as an observed edge (mirrors
+    // DSH ClientModuleLoader.makeRequire: resolve first, record after success).
+    if (id === 'dsh-tower-ui') {
+      if (options.legacyUi === true) {
+        required.push(id)
+        return options.legacyUiModule ?? { name: 'dsh-tower-ui', legacy: true }
+      }
+      throw new Error('client-modules: require("dsh-tower-ui") missed the module table')
+    }
     required.push(id)
     if (id === 'react') return react
     if (id === '@deepseek-ai/dsh-client-ui-primitives') {
@@ -211,7 +223,7 @@ function loadBundle(react, options = {}) {
     }
     const definition = chunkDefinitions.get(file)
     assert.ok(definition, `${file} must register through window.__ModuleLoader__.load`)
-    assert.equal(definition.id, 'dsh-tower-ui', `${file} must register for the bundle id`)
+    assert.equal(definition.id, 'dsh-tower', `${file} must register for the root bundle id`)
     assert.equal(definition.chunk, file)
     if (!materialized.has(file)) materialized.set(file, definition.factory(fakeRequire))
     return materialized.get(file)
@@ -236,8 +248,12 @@ function createFakeContext(options = {}) {
     },
     locale: {
       register(namespace, dictionaries) {
-        localeRegistrations.push({ namespace, dictionaries })
-        return () => {}
+        const entry = { namespace, dictionaries }
+        localeRegistrations.push(entry)
+        return () => {
+          const index = localeRegistrations.indexOf(entry)
+          if (index >= 0) localeRegistrations.splice(index, 1)
+        }
       },
       // Mirror the locale service's namespace-bound seat: the bound function
       // reads the registered dictionary at call time (English here), so a
@@ -256,8 +272,14 @@ function createFakeContext(options = {}) {
     },
     slots: {
       inject(owner, callback) {
-        injections.push({ owner, callback })
-        return () => {}
+        const injection = { owner, callback, result: null, disposed: false, executed: false }
+        injections.push(injection)
+        return () => {
+          injection.disposed = true
+          const dispose = injection.result
+          injection.result = null
+          if (typeof dispose === 'function') dispose()
+        }
       },
       register(options, component) {
         const entry = { owner: activeOwner, options, component }
@@ -274,11 +296,15 @@ function createFakeContext(options = {}) {
   }
   function runInjections() {
     for (const injection of injections) {
+      if (injection.disposed === true || injection.executed === true) continue
+      injection.executed = true
       activeOwner = injection.owner
       const result = injection.callback()
       if (result && typeof result === 'object' && typeof result.next === 'function') {
         let step = result.next()
         while (step.done !== true) step = result.next()
+      } else {
+        injection.result = typeof result === 'function' ? result : null
       }
       activeOwner = null
     }
@@ -470,7 +496,8 @@ test('client chunks are plain-JS __ModuleLoader__ modules and syntax-check', () 
   for (const name of CLIENT_FILES) {
     const text = fs.readFileSync(path.join(CLIENT_DIR, name), 'utf8')
     assert.match(text, /window\.__ModuleLoader__\.load\(/, `${name} must register through the loader`)
-    assert.match(text, /id:\s*'dsh-tower-ui'/, `${name} must register for the same bundle id`)
+    assert.match(text, /id:\s*'dsh-tower'/, `${name} must register for the root bundle id`)
+    assert.doesNotMatch(text, /id:\s*'dsh-tower-ui'|VERSION\s*=\s*'0\.3\.0'|0\.3\.0 —/, `${name} must not carry a separate UI bundle identity or version`)
     assert.doesNotMatch(text, /^\s*(import|export)\s/m, `${name}: plain browser artifact, not an ES module`)
     const check = spawnSync(process.execPath, ['--check', path.join(CLIENT_DIR, name)], { encoding: 'utf8' })
     assert.equal(check.status, 0, `node --check failed for ${name}: ${check.stderr}`)
@@ -480,7 +507,7 @@ test('client chunks are plain-JS __ModuleLoader__ modules and syntax-check', () 
   assert.doesNotMatch(SOURCE, /\bchunk:/, 'the entry is not a package-local chunk')
 
   const { loaded, plugin, required } = loadBundle(createFakeReact())
-  assert.equal(loaded.id, 'dsh-tower-ui')
+  assert.equal(loaded.id, 'dsh-tower')
   assert.deepEqual(required, ['react'], 'the entry factory may only require react')
   assert.ok(Array.isArray(plugin.inject))
   assert.deepEqual(plugin.inject, ['slots', 'locale'])
@@ -530,7 +557,7 @@ test('a shell without the UI-primitives word leaves the host native tool rows al
   )
 })
 
-test('client logic stays within the #71 budget and every file at most 400 lines', () => {
+test('client logic stays within the #71 budget and every UI chunk at most 400 lines', () => {
   // #71: the pre-split client.js was 1,980 lines. #F67: the ratchet covers
   // client *logic*; client.locales.js is the bilingual translation catalogue,
   // whose copy must grow with the surface, so it is excluded from the sum and
@@ -555,24 +582,32 @@ test('client logic stays within the #71 budget and every file at most 400 lines'
   // records the measured logic total. R349 stays under that ceiling: the
   // sheet-owned resting surfaces and in-dialog feedback measure 2,578
   // (client.dock.js 390, client.styles.js 303).
-  // #269: ADR 0011's 2026-12-18 owner-approved amendment moves the ceiling to
-  // 3,300 and adds the one new chunk client.section.js for the native
-  // session-panel Tower section (stream/expansion state and accessibility).
-  // The 1,782 floor, the 400-line per-file cap (locales included) and the
-  // locale data guards are unchanged.
+  // #269: ADR 0011's 2026-12-18 owner-approved amendment moved the ceiling to
+  // 3,300 and added client.section.js for the native session-panel Tower
+  // section.
+  // #276 (3.0.0): the separate dsh-tower-ui entry is merged into root
+  // client.js. The logic ratchet now sums root client.js plus the nine internal
+  // surface chunks (client.locales.js stays excluded data); ADR 0011's
+  // 2026-12-21 amendment records the measured total and the merged-entry
+  // ceiling. The 1,782 floor, the 400-line cap on every internal UI chunk and
+  // the locale data guards are unchanged.
   const FLOOR = 1782
-  const CEILING = 3300
+  const CEILING = 3600
   const CATALOGUE = 'client.locales.js'
   const files = fs
     .readdirSync(CLIENT_DIR, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
+    .filter((entry) => entry.isFile() && /^client(\.[A-Za-z0-9._-]+)?\.js$/.test(entry.name))
     .map((entry) => entry.name)
   const sizes = files.map((name) => ({
     name,
     lines: fs.readFileSync(path.join(CLIENT_DIR, name), 'utf8').split('\n').length,
   }))
   for (const file of sizes) {
-    assert.ok(file.lines <= 400, `${file.name} is ${file.lines} lines (split target: <= 400)`)
+    if (file.name === 'client.js') {
+      assert.ok(file.lines <= 800, `root client.js is ${file.lines} lines (architecture cap: <= 800)`)
+    } else {
+      assert.ok(file.lines <= 400, `${file.name} is ${file.lines} lines (split target: <= 400)`)
+    }
   }
   assert.ok(
     sizes.some((file) => file.name === CATALOGUE),
@@ -585,10 +620,10 @@ test('client logic stays within the #71 budget and every file at most 400 lines'
   )
   assert.ok(
     total <= CEILING,
-    `client logic total ${total} lines exceeds the ${CEILING}-line ceiling from ADR 0011's 2026-12-15 amendment (excluding ${CATALOGUE} translation data)`,
+    `client logic total ${total} lines exceeds the ${CEILING}-line ceiling from ADR 0011's 2026-12-21 amendment (excluding ${CATALOGUE} translation data)`,
   )
   // The chunk list is the shipped surface list; every client.<surface>.js file
-  // is a real chunk the entry loads exactly once.
+  // is a real chunk the root entry loads exactly once.
   const chunks = CLIENT_FILES.filter((name) => name !== 'client.js')
   assert.deepEqual(chunks, [
     'client.cards.js',
@@ -603,7 +638,7 @@ test('client logic stays within the #71 budget and every file at most 400 lines'
     'client.toolview.js',
   ])
   for (const name of chunks) {
-    assert.ok(SOURCE.includes(`'./${name}'`), `${name} must be loaded by the entry`)
+    assert.ok(SOURCE.includes(`'./${name}'`), `${name} must be loaded by the root entry`)
   }
 })
 
@@ -624,7 +659,7 @@ function loadClientCatalog() {
   // eslint-disable-next-line no-new-func -- the chunk is a plain browser script
   new Function('window', source)(window)
   assert.ok(definition && typeof definition.factory === 'function', 'client.locales.js must register a factory')
-  assert.equal(definition.id, 'dsh-tower-ui')
+  assert.equal(definition.id, 'dsh-tower')
   assert.equal(definition.chunk, 'client.locales.js')
   const catalog = definition.factory()
   assert.ok(
@@ -683,14 +718,15 @@ test('the client locale catalogue is bounded data, not a logic escape hatch (#F6
   assert.doesNotMatch(source, /\brequire\s*\(|^\s*import\s/m, 'client.locales.js must not require or import modules')
 })
 
-test('bundle manifest is private 0.3.0 and exports the client artifact', () => {
+test('root manifest owns the single dsh-tower client entry and merges UI metadata', () => {
   const pkg = JSON.parse(fs.readFileSync(PACKAGE_PATH, 'utf8'))
-  assert.equal(pkg.name, 'dsh-tower-ui')
-  assert.equal(pkg.version, '0.3.0')
-  assert.equal(pkg.private, true)
+  assert.equal(pkg.name, 'dsh-tower')
+  assert.notEqual(pkg.version, '0.3.0', 'the UI has no independent version')
   assert.equal(pkg.exports['./client'], './client.js')
   assert.ok(pkg.files.includes('client.js'))
-  assert.ok(pkg.files.includes('client.*.js'), 'the split chunks must ship with the bundle')
+  assert.ok(pkg.files.includes('client.*.js'), 'the internal split chunks must ship with the root bundle')
+  assert.ok(pkg.files.includes('ui-bundle/README.md'))
+  assert.equal(pkg.files.includes('ui-bundle/'), false, 'stale ui-bundle config files must not be published')
   assert.ok(pkg.files.includes('cordis.patch.yml'))
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh.client.platform, 'web')
@@ -705,16 +741,21 @@ test('bundle manifest is private 0.3.0 and exports the client artifact', () => {
     pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-tool'),
     'tool.call.toolview is declared by ui-tool; activation order must include it',
   )
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-layout'))
+  assert.equal(JSON.stringify(pkg).includes('dsh-tower-ui'), false, 'no separate UI package identity remains')
+  for (const file of ['ui-bundle/package.json', 'ui-bundle/cordis.patch.yml', 'ui-bundle/index.js', 'ui-bundle/locale/en.json']) {
+    assert.equal(fs.existsSync(path.join(ROOT, file)), false, `${file} is retired`)
+  }
 })
 
-test('locale metadata is present in en/zh', () => {
-  const en = JSON.parse(fs.readFileSync(EN_PATH, 'utf8'))
-  const zh = JSON.parse(fs.readFileSync(ZH_PATH, 'utf8'))
-  assert.equal(typeof en.meta.title, 'string')
-  assert.equal(typeof en.meta.description, 'string')
-  assert.equal(typeof zh.meta.title, 'string')
-  assert.equal(typeof zh.meta.description, 'string')
-  assert.deepEqual(Object.keys(en.meta).sort(), Object.keys(zh.meta).sort())
+test('the internal chunks are not separate package identities or exported entries', () => {
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_PATH, 'utf8'))
+  for (const name of CLIENT_FILES.filter((file) => file !== 'client.js')) {
+    assert.equal(Object.hasOwn(pkg.exports, `./${name}`), false, `${name} is an internal chunk, not an export`)
+    assert.equal(Object.hasOwn(pkg.exports, `./${name.replace(/\.js$/, '')}`), false)
+  }
+  assert.equal(Object.hasOwn(pkg.exports, './ui-bundle'), false)
+  assert.equal(Object.hasOwn(pkg.exports, './ui-bundle/client'), false)
 })
 
 // The expanded io-card reproduces the host `ToolRow.module.css` verbatim, and
@@ -779,14 +820,14 @@ test('client code touches the DOM only through the sanctioned style-tag injectio
 // ---------------------------------------------------------------------------
 // 2. Slot registrations and locale dictionaries.
 // ---------------------------------------------------------------------------
-async function registerAll() {
+async function registerAll(options = {}) {
   const react = createFakeReact()
-  const bundle = loadBundle(react)
+  const bundle = loadBundle(react, options)
   const fakeCtx = createFakeContext()
   CLEANUPS.push(fakeCtx)
-  // The split client loads its surface chunks before registering, so apply
-  // settles as a promise in the real loader as well.
-  await bundle.plugin.apply(fakeCtx.ctx)
+  // The root client loads its internal UI chunks before registering the UI
+  // surfaces, so apply settles as a promise in the real loader as well.
+  await bundle.plugin.apply(fakeCtx.ctx, options.config)
   fakeCtx.runInjections()
   return { react, ...bundle, ...fakeCtx }
 }
@@ -797,7 +838,7 @@ test('registers the nine keyed tool.call.toolview entries', async () => {
   assert.equal(toolviews.length, TOOL_NAMES.length)
   assert.deepEqual(toolviews.map((entry) => entry.options.key).sort(), TOOL_NAMES)
   for (const entry of toolviews) {
-    assert.equal(entry.options.locale, 'tower-ui')
+    assert.equal(entry.options.locale, 'dsh-tower')
     assert.equal(typeof entry.component, 'function')
   }
   assert.ok(registrations.some((entry) => entry.options.key === 'tower_inspect'))
@@ -845,7 +886,7 @@ test('the live ui check derives its toolview keys from the bundle TOOL_NAMES (#F
   }
 
   // The README count and the table row are part of the same contract.
-  const readme = fs.readFileSync(path.join(CLIENT_DIR, 'README.md'), 'utf8')
+  const readme = fs.readFileSync(README_PATH, 'utf8')
   assert.match(readme, /`TOOL_NAMES`/, 'the README must name the bundle key table as the source')
   assert.doesNotMatch(readme, /\b(?:12|twelve)\s+(?:toolview\s+)?(?:entries|keys)\b/i, 'the README must not repeat the retired count')
   const entryClaims = [...readme.matchAll(/(\d+)\s+entries\b/g)].map((match) => Number(match[1]))
@@ -902,7 +943,7 @@ test('registers the composer dock hint/summary entry', async () => {
   assert.equal(dock.length, 1)
   assert.equal(dock[0].options.id, 'tower-hint')
   assert.equal(dock[0].options.order, 6)
-  assert.equal(dock[0].options.locale, 'tower-ui')
+  assert.equal(dock[0].options.locale, 'dsh-tower')
   assert.equal(typeof dock[0].component, 'function')
 })
 
@@ -912,7 +953,7 @@ test('registers the shell.overlay status strip with an injected notice hook', as
   assert.equal(overlay.length, 1)
   assert.equal(overlay[0].options.id, 'tower-status-strip')
   assert.equal(overlay[0].options.order, 20)
-  assert.equal(overlay[0].options.locale, 'tower-ui')
+  assert.equal(overlay[0].options.locale, 'dsh-tower')
   assert.equal(typeof overlay[0].options.inject, 'function')
   const injected = overlay[0].options.inject()
   assert.equal(typeof injected.hooks.towerNotice.getSnapshot, 'function')
@@ -920,11 +961,13 @@ test('registers the shell.overlay status strip with an injected notice hook', as
   assert.equal(injected.hooks.towerNotice.getSnapshot(), null)
 })
 
-test('locale dictionaries registered for tower-ui are complete in en/zh', async () => {
+test('locale dictionaries registered for dsh-tower are complete in en/zh', async () => {
   const { localeRegistrations } = await registerAll()
   assert.equal(localeRegistrations.length, 1)
   const { namespace, dictionaries } = localeRegistrations[0]
-  assert.equal(namespace, 'tower-ui')
+  assert.equal(namespace, 'dsh-tower')
+  assert.equal(typeof dictionaries.en['config.title'], 'string', 'review-policy settings copy shares the root namespace')
+  assert.equal(typeof dictionaries.zh['config.title'], 'string')
   const en = dictionaries.en
   const zh = dictionaries.zh
   assert.ok(en && zh)
@@ -990,8 +1033,9 @@ test('diagnostics record every registration and no guarded failure', async () =>
   const { window } = await registerAll()
   const diagnostics = window.__TOWER_UI_DIAG__
   assert.ok(diagnostics && typeof diagnostics === 'object')
-  assert.equal(diagnostics.plugin, 'dsh-tower-ui')
-  assert.equal(diagnostics.version, '0.3.0')
+  assert.equal(diagnostics.plugin, 'dsh-tower')
+  assert.equal(diagnostics.namespace, 'dsh-tower')
+  assert.equal('version' in diagnostics, false, 'the UI has no independent version')
   assert.equal(diagnostics.applied, true)
   assert.equal(diagnostics.errors.length, 0, JSON.stringify(diagnostics.errors))
   assert.deepEqual(diagnostics.toolviews.slice().sort(), TOOL_NAMES)
@@ -1009,8 +1053,138 @@ test('the entry loads every split chunk through the module system exactly once',
     CLIENT_FILES.filter((name) => name !== 'client.js'),
   )
   for (const definition of chunkDefinitions.values()) {
-    assert.equal(definition.id, 'dsh-tower-ui')
+    assert.equal(definition.id, 'dsh-tower')
     assert.equal(typeof definition.factory, 'function')
+  }
+})
+
+// #276: UI switch, default and legacy duplicate suppression.
+async function settleUi() {
+  for (let turn = 0; turn < 12; turn += 1) await new Promise((resolve) => setImmediate(resolve))
+}
+function uiConfig(enabled = true) {
+  let snapshot = { enabled }
+  const listeners = new Set()
+  return {
+    config: {
+      ui: {
+        get: () => snapshot,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      },
+    },
+    set(next) {
+      snapshot = { enabled: next }
+      for (const listener of [...listeners]) listener()
+    },
+    listenerCount: () => listeners.size,
+  }
+}
+const UI_SLOT_NAMES = ['tool.call.toolview', 'conversation.composer.dock', 'shell.overlay', 'conversation.session.panel.section', 'conversation.session.panel.section.actions']
+
+test('#276 ui.enabled:false registers no rendered UI surface while the review-policy form remains', async () => {
+  const control = uiConfig(false)
+  const mounted = await registerAll({ config: control.config })
+  assert.equal(mounted.registrations.length, 1, 'only the core settings form registers')
+  const settings = mounted.registrations[0]
+  assert.equal(settings.options.name, 'plugins.bundle.config')
+  assert.equal(settings.options.key, 'dsh-tower')
+  assert.equal(mounted.registrations.some((entry) => UI_SLOT_NAMES.includes(entry.options.name)), false)
+  assert.deepEqual(mounted.asyncRequired, [], 'no UI chunk is even requested while disabled')
+  assert.equal(mounted.required.includes('@deepseek-ai/dsh-client-ui-primitives'), false)
+  assert.equal(mounted.window.__TOWER_UI_DIAG__.uiEnabled, false)
+  assert.equal(mounted.window.__TOWER_UI_DIAG__.legacyUi, false)
+  assert.equal(mounted.window.__TOWER_UI_DIAG__.errors.length, 0)
+  // The settings dictionary is still present, and carries no UI strings.
+  assert.equal(mounted.localeRegistrations.length, 1)
+  const { namespace, dictionaries } = mounted.localeRegistrations[0]
+  assert.equal(namespace, 'dsh-tower')
+  for (const lang of ['en', 'zh']) {
+    assert.equal(typeof dictionaries[lang]['config.title'], 'string')
+    assert.equal('card.title' in dictionaries[lang], false)
+    assert.equal('dock.hint.title' in dictionaries[lang], false)
+    assert.equal('section.title' in dictionaries[lang], false)
+  }
+  // The settings form renders normally for the off value.
+  const form = {
+    getSnapshot: () => ({ status: 'ready', writable: true, revision: 1, value: { review: { mode: 'off' }, ui: { enabled: false } } }),
+    subscribe: () => () => {},
+    mutate: () => Promise.resolve(true),
+  }
+  const tree = render(mounted.react, settings.component, { form })
+  assert.match(textOf(tree), /Review policy/)
+  assert.match(textOf(tree), /Current choice: Off/)
+})
+
+test('#276 ui.enabled is synced live: false disposes every surface and true restores them without reloading chunks', async () => {
+  const control = uiConfig(true)
+  const mounted = await registerAll({ config: control.config })
+  const before = mounted.registrations.length
+  assert.ok(before > 1, 'default true mounts the UI surfaces')
+  assert.ok(mounted.registrations.some((entry) => entry.options.name === 'conversation.composer.dock'))
+  assert.ok(mounted.registrations.some((entry) => entry.options.name === 'shell.overlay'))
+  assert.ok(mounted.registrations.some((entry) => entry.options.name === 'conversation.session.panel.section'))
+  assert.equal(mounted.localeRegistrations.length, 1)
+  assert.ok('card.title' in mounted.localeRegistrations[0].dictionaries.en)
+  const loadedBefore = mounted.asyncRequired.length
+
+  control.set(false)
+  await settleUi()
+  assert.equal(mounted.registrations.length, 1, 'only plugins.bundle.config remains after disabling')
+  assert.equal(mounted.registrations[0].options.name, 'plugins.bundle.config')
+  assert.equal(mounted.localeRegistrations.length, 1)
+  assert.equal('card.title' in mounted.localeRegistrations[0].dictionaries.en, false)
+  assert.equal(typeof mounted.localeRegistrations[0].dictionaries.en['config.title'], 'string')
+  assert.equal(mounted.window.__TOWER_UI_DIAG__.uiEnabled, false)
+  assert.equal(mounted.window.__TOWER_UI_DIAG__.errors.length, 0)
+
+  control.set(true)
+  await settleUi()
+  mounted.runInjections()
+  await settleUi()
+  assert.equal(mounted.registrations.length, before, 'all UI surfaces return after enabling')
+  for (const name of UI_SLOT_NAMES) {
+    assert.ok(mounted.registrations.some((entry) => entry.options.name === name), `${name} returns`)
+  }
+  assert.ok(mounted.registrations.some((entry) => entry.options.name === 'tool.call.toolview' && entry.options.key === 'tower_inspect'))
+  assert.equal(mounted.window.__TOWER_UI_DIAG__.uiEnabled, true)
+  assert.equal(mounted.localeRegistrations.length, 1)
+  assert.ok('card.title' in mounted.localeRegistrations[0].dictionaries.en)
+  assert.equal(mounted.asyncRequired.length, loadedBefore, 'chunks are cached, not re-requested on re-enable')
+})
+
+test('#276 a registered legacy dsh-tower-ui module suppresses duplicate root UI registration', async () => {
+  const mounted = await registerAll({ legacyUi: true })
+  assert.equal(mounted.window.__TOWER_UI_DIAG__.legacyUi, true)
+  assert.equal(mounted.window.__TOWER_UI_DIAG__.uiEnabled, false)
+  assert.equal(mounted.required.includes('dsh-tower-ui'), true)
+  assert.equal(mounted.registrations.length, 1, 'root registers only its settings form; the legacy UI keeps the surfaces')
+  assert.equal(mounted.registrations[0].options.name, 'plugins.bundle.config')
+  assert.deepEqual(mounted.asyncRequired, [])
+  assert.equal(mounted.localeRegistrations.length, 1)
+  assert.equal('card.title' in mounted.localeRegistrations[0].dictionaries.en, false)
+  // An already-applied legacy diagnostics object is detected the same way.
+  const react = createFakeReact()
+  const bundle = loadBundle(react)
+  bundle.window.__TOWER_UI_DIAG__ = { plugin: 'dsh-tower-ui', applied: true }
+  const fakeCtx = createFakeContext()
+  CLEANUPS.push(fakeCtx)
+  await bundle.plugin.apply(fakeCtx.ctx)
+  fakeCtx.runInjections()
+  assert.equal(bundle.window.__TOWER_UI_DIAG__.legacyUi, true)
+  assert.equal(fakeCtx.registrations.length, 1)
+  assert.equal(fakeCtx.registrations[0].options.name, 'plugins.bundle.config')
+})
+
+test('#276 default ui.enabled true still exposes the same UI registration count', async () => {
+  for (const options of [{}, { config: uiConfig(true).config }]) {
+    const mounted = await registerAll(options)
+    assert.ok(mounted.registrations.length > 1)
+    assert.equal(mounted.localeRegistrations.length, 1)
+    assert.ok('dock.hint.title' in mounted.localeRegistrations[0].dictionaries.en)
+    assert.equal(mounted.window.__TOWER_UI_DIAG__.uiEnabled, true)
   }
 })
 
@@ -2272,7 +2446,7 @@ test('dock discards corrupt, foreign and oversized stored snapshots without thro
     setItem: (key, value) => store.set(key, value),
     removeItem: (key) => store.delete(key),
   }
-  const key = 'dsh-tower-ui:mode:session-corrupt'
+  const key = 'dsh-tower:mode:session-corrupt'
   const base = { on: true, denied: null, repo: null, lock: null, lastBy: 'user', lastReason: null, at: Date.now() }
   const cases = [
     ['invalid json', '{not-json'],
@@ -2395,7 +2569,7 @@ test('overlay strip renders the notice with native toast actions, and auto-dismi
 
   // The auto-dismiss timer lives in the plugin body and its cleanup is
   // registered with ctx.effect; freeing effects must be safe and idempotent.
-  assert.ok(effects.some((effect) => effect.label === 'tower-ui: status strip timer'))
+  assert.ok(effects.some((effect) => effect.label === 'dsh-tower: status strip timer'))
   assert.doesNotThrow(() => freeTimer({ effects }))
 })
 
@@ -3087,18 +3261,18 @@ test('all three module stylesheets are injected once and only once per page (#19
     const stripTag = appended[0]
     const cardTag = appended[1]
     const pillTag = appended[2]
-    assert.equal(stripTag.dataset.plugin, 'dsh-tower-ui', 'the tag is owned by this bundle for unload cleanup')
-    assert.equal(stripTag.dataset.pluginCss, 'dsh-tower-ui/status-strip.css')
+    assert.equal(stripTag.dataset.plugin, 'dsh-tower', 'the tag is owned by the root bundle for unload cleanup')
+    assert.equal(stripTag.dataset.pluginCss, 'dsh-tower/status-strip.css')
     assert.equal(stripTag.textContent, styles.STRIP_CSS)
     assertStripMotion(stripTag.textContent)
-    assert.equal(cardTag.dataset.plugin, 'dsh-tower-ui')
+    assert.equal(cardTag.dataset.plugin, 'dsh-tower')
     assert.equal(cardTag.dataset.pluginCss, styles.TOOL_CARD_CSS_ID)
     assert.equal(cardTag.textContent, styles.TOOL_CARD_CSS)
     assertInspectRuleSet(cardTag.textContent)
     assertFileTargetRuleSet(cardTag.textContent)
-    assert.equal(pillTag.dataset.plugin, 'dsh-tower-ui')
+    assert.equal(pillTag.dataset.plugin, 'dsh-tower')
     assert.equal(pillTag.dataset.pluginCss, styles.PILL_CSS_ID)
-    assert.equal(pillTag.dataset.pluginCss, 'dsh-tower-ui/dock-pill.css')
+    assert.equal(pillTag.dataset.pluginCss, 'dsh-tower/dock-pill.css')
     assert.equal(pillTag.textContent, styles.PILL_CSS)
     assertPillRuleSet(pillTag.textContent)
     await components()
@@ -4026,7 +4200,7 @@ test('Tower mode dynamically registers the denied toolviews and disposes them of
     ['custom_tool', 'todo_write', 'update_goal'],
   )
   for (const entry of registered) {
-    assert.equal(entry.options.locale, 'tower-ui')
+    assert.equal(entry.options.locale, 'dsh-tower')
     assert.equal(entry.options.priority, -10)
     assert.equal(typeof entry.component, 'function')
   }
@@ -4458,13 +4632,13 @@ test('#269 registers only the verified native session-panel section and keyed ac
   assert.equal(sectionEntry.options.name, 'conversation.session.panel.section')
   assert.equal(sectionEntry.options.id, 'tower')
   assert.equal(sectionEntry.options.order, 150)
-  assert.equal(sectionEntry.options.locale, 'tower-ui')
+  assert.equal(sectionEntry.options.locale, 'dsh-tower')
   assert.equal(typeof sectionEntry.component, 'function')
   assert.equal(typeof sectionEntry.options.label, 'function')
   assert.equal(sectionEntry.options.label(), 'Tower', 'the label thunk resolves localized copy')
   assert.equal(actionsEntry.options.name, 'conversation.session.panel.section.actions')
   assert.equal(actionsEntry.options.key, 'tower')
-  assert.equal(actionsEntry.options.locale, 'tower-ui')
+  assert.equal(actionsEntry.options.locale, 'dsh-tower')
   assert.equal(typeof actionsEntry.component, 'function')
   const names = fakeCtx.registrations.map((entry) => entry.options.name)
   assert.ok(!names.includes('conversation.chat.aside'), 'the native session panel must never be replaced')
@@ -5141,43 +5315,54 @@ const SECTION_CHUNKS = [
   'client.cards.js', 'client.denied.js', 'client.dock.js', 'client.helpers.js', 'client.locales.js',
   'client.mode.js', 'client.overlay.js', 'client.section.js', 'client.styles.js', 'client.toolview.js',
 ]
-function budgetCheck(files, entrySource, ceiling = 3300) {
+function budgetCheck(files, entrySource, ceiling = 3600) {
   const errors = []
   const sizes = files.map((file) => ({ name: file.name, lines: file.lines }))
-  for (const file of sizes) if (file.lines > 400) errors.push(`${file.name} is ${file.lines} lines (split target: <= 400)`)
+  for (const file of sizes) {
+    if (file.name === 'client.js') {
+      if (file.lines > 800) errors.push(`${file.name} is ${file.lines} lines (architecture cap: <= 800)`)
+    } else if (file.lines > 400) {
+      errors.push(`${file.name} is ${file.lines} lines (split target: <= 400)`)
+    }
+  }
   const total = sizes.reduce((sum, file) => sum + (file.name === 'client.locales.js' ? 0 : file.lines), 0)
   if (total < 1782) errors.push(`logic total ${total} fell below the 1782-line floor`)
   if (total > ceiling) errors.push(`logic total ${total} exceeds the ${ceiling}-line ceiling`)
-  const chunks = sizes.filter((file) => file.name !== 'client.js' && file.name !== 'index.js').map((file) => file.name).sort()
+  const chunks = sizes.filter((file) => file.name !== 'client.js').map((file) => file.name).sort()
   if (JSON.stringify(chunks) !== JSON.stringify(SECTION_CHUNKS.slice().sort())) errors.push('chunk list differs from the ten pinned chunks')
   for (const name of SECTION_CHUNKS) if (!entrySource.includes(`'./${name}'`)) errors.push(`${name} must be loaded by the entry`)
   return { total, sizes, errors }
 }
-test('#269 budget amendment is pinned: 3,300 logic ceiling, ten real chunks, every JS file at most 400 lines, with red mutations', () => {
-  const files = fs.readdirSync(CLIENT_DIR).filter((name) => name.endsWith('.js')).map((name) => ({
+test('#276 budget amendment is pinned: 3,600 logic ceiling, ten internal chunks, root client <= 800 lines with red mutations', () => {
+  const files = CLIENT_FILES.map((name) => ({
     name, lines: fs.readFileSync(path.join(CLIENT_DIR, name), 'utf8').split('\n').length,
   }))
   const real = budgetCheck(files, SOURCE)
   assert.deepEqual(real.errors, [], JSON.stringify(real.errors))
-  assert.equal(real.total, 3073, 'measured logic total excluding client.locales.js')
+  assert.equal(real.total, 3471, 'measured root entry + nine logic chunks excluding client.locales.js')
+  assert.equal(real.sizes.find((file) => file.name === 'client.js').lines, 792)
   assert.equal(real.sizes.find((file) => file.name === 'client.section.js').lines, 377)
-  const oldCeiling = budgetCheck(files, SOURCE, 2600)
-  assert.ok(oldCeiling.errors.some((message) => /exceeds the 2600-line ceiling/.test(message)), 'the #269 section does not fit the pre-amendment 2,600 ceiling')
-  assert.ok(!oldCeiling.errors.some((message) => /exceeds the 3300-line ceiling/.test(message)))
-  // Mutation 1: adding lines only to the new chunk crosses the per-file cap (every .js including locales is capped).
+  const oldCeiling = budgetCheck(files, SOURCE, 3300)
+  assert.ok(oldCeiling.errors.some((message) => /exceeds the 3300-line ceiling/.test(message)), 'the merged root entry does not fit the pre-amendment 3,300 ceiling')
+  assert.ok(!oldCeiling.errors.some((message) => /exceeds the 3600-line ceiling/.test(message)))
+  // Mutation 1: adding lines only to the section chunk crosses its 400-line cap.
   const overFile = files.map((file) => file.name === 'client.section.js' ? { name: file.name, lines: file.lines + 24 } : file)
   const fileResult = budgetCheck(overFile, SOURCE)
   assert.ok(fileResult.errors.some((message) => /client\.section\.js is 401 lines/.test(message)), JSON.stringify(fileResult.errors))
-  // Mutation 2: spreading 300 extra logic lines inside existing per-file headroom crosses only the 3,300 ceiling.
+  // Mutation 1b: the merged root entry is bounded by the 800-line architecture cap.
+  const overEntry = files.map((file) => file.name === 'client.js' ? { name: file.name, lines: file.lines + 9 } : file)
+  const entryResult = budgetCheck(overEntry, SOURCE)
+  assert.ok(entryResult.errors.some((message) => /client\.js is 801 lines \(architecture cap/.test(message)), JSON.stringify(entryResult.errors))
+  // Mutation 2: spreading 300 extra logic lines inside existing per-file headroom crosses only the 3,600 ceiling.
   const spread = { 'client.overlay.js': 100, 'client.mode.js': 100, 'client.denied.js': 50, 'client.toolview.js': 50 }
   const overTotal = files.map((file) => spread[file.name] ? { name: file.name, lines: file.lines + spread[file.name] } : file)
   const totalResult = budgetCheck(overTotal, SOURCE)
-  assert.equal(totalResult.total, 3373)
-  assert.deepEqual(totalResult.errors, ['logic total 3373 exceeds the 3300-line ceiling'])
-  // Mutation 3: deleting the new chunk from the shipped set breaks the ten-chunk pin.
+  assert.equal(totalResult.total, 3771)
+  assert.deepEqual(totalResult.errors, ['logic total 3771 exceeds the 3600-line ceiling'])
+  // Mutation 3: deleting the section chunk from the shipped set breaks the ten-chunk pin.
   const deleted = budgetCheck(files.filter((file) => file.name !== 'client.section.js'), SOURCE)
   assert.ok(deleted.errors.includes('chunk list differs from the ten pinned chunks'))
-  // Mutation 4: leaving the chunk on disk but not loaded by the entry breaks the loader pin.
+  // Mutation 4: leaving the chunk on disk but not loaded by the root entry breaks the loader pin.
   const unloaded = budgetCheck(files, SOURCE.replace("'./client.section.js',", ''))
   assert.deepEqual(unloaded.errors, ['client.section.js must be loaded by the entry'])
 })

@@ -293,8 +293,12 @@ test('the package ships one plain-JS client half declared as a Web bundle', () =
   const syntax = spawnSync(process.execPath, ['--check', CLIENT_PATH], { encoding: 'utf8' })
   assert.equal(syntax.status, 0, syntax.stderr)
   assert.doesNotMatch(SOURCE, /^\s*(import|export)\s/m, 'plain browser artifact, not an ES module')
-  assert.doesNotMatch(SOURCE, /@deepseek-ai\//, 'the Client half must not import Harness packages')
-  assert.doesNotMatch(SOURCE, /\brequire\(\s*['"](?!react['"])/, 'the Client half may only require react')
+  assert.doesNotMatch(SOURCE, /from\s+['"]@deepseek-ai\//, 'the Client half must not import Harness packages')
+  assert.doesNotMatch(
+    SOURCE,
+    /\brequire\(\s*['"](?!react['"]|@deepseek-ai\/dsh-client-ui-primitives['"]|dsh-tower-ui['"])/,
+    'the root Client half may only look up react, the UI-primitives static-table word, and the legacy duplicate-suppression id',
+  )
 
   const { loaded, plugin, required } = loadBundle(createReact().React)
   assert.equal(loaded.id, 'dsh-tower')
@@ -320,11 +324,10 @@ test('apply registers exactly one plugins.bundle.config slot for key dsh-tower',
   assert.equal(typeof registration.options.inject, 'function')
   assert.equal(registration.options.inject().form, form)
 
-  // The source has exactly one slot registration call: a second row would have
-  // to be another registration, and the fixture below proves rows stay
-  // independent of this control.
-  assert.equal((SOURCE.match(/ctx\.slots\.register\(/g) || []).length, 1)
-  assert.equal((SOURCE.match(/ctx\.slots\.inject\(/g) || []).length, 1)
+  // In this settings-only fixture (no require.async module system) the root
+  // entry registers exactly one settings slot and no UI surface; the UI slot
+  // registrations live in the same root entry behind the optional chunk load.
+  assert.equal((SOURCE.match(/name: 'plugins\.bundle\.config'/g) || []).length, 1)
 })
 
 test('the locale registration carries both dictionaries with three labelled options', async () => {

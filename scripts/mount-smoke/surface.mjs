@@ -27,6 +27,82 @@ export const BUNDLE_ID = 'tower'
 /** Rows that must stay nested inside {@link BUNDLE_ID}. */
 export const BUNDLE_CHILD_IDS = ['preset-tower-worker', 'tower-host']
 
+/** #276: the one root Web Client entry and its internal package-local chunks. */
+export const CLIENT_ENTRY_ID = 'dsh-tower'
+export const CLIENT_CHUNKS = [
+  'client.cards.js',
+  'client.denied.js',
+  'client.dock.js',
+  'client.helpers.js',
+  'client.locales.js',
+  'client.mode.js',
+  'client.overlay.js',
+  'client.section.js',
+  'client.styles.js',
+  'client.toolview.js',
+]
+export const CLIENT_EXTERNALS = ['@deepseek-ai/dsh-client-ui-primitives']
+export const CLIENT_INJECTS = [
+  '@deepseek-ai/dsh-client-ui-conversation',
+  '@deepseek-ai/dsh-client-ui-tool',
+  '@deepseek-ai/dsh-client-ui-layout',
+]
+
+/**
+ * Assert the installed bundle exposes exactly one root `dsh-tower` Client entry
+ * with its merged UI metadata and all ten internal chunks beside it; a legacy
+ * separate UI package must be absent from the composed Client graph (#276).
+ * @param {{ source?: string, entries?: Array<{ id?: string, external?: string[], inject?: string[] }>, clientPath?: string | null, chunks?: string[], error?: string } | null | undefined} client
+ * @returns {string[]} one failure line per violated claim
+ */
+export function checkClientEntry(client) {
+  const failures = []
+  if (!client || client.error) {
+    return [`client: ${client?.error ?? 'the boot smoke reported no Client entry surface'}`]
+  }
+  const entries = Array.isArray(client.entries) ? client.entries.filter(Boolean) : []
+  const legacy = entries.filter((entry) => entry.id === CLIENT_ENTRY_ID + '-ui' || entry.id === 'tower-ui')
+  if (legacy.length > 0) {
+    failures.push(`client: legacy separate UI client entry present (${legacy.map((entry) => entry.id).join(', ')})`)
+  }
+  const tower = entries.filter((entry) => entry.id === CLIENT_ENTRY_ID)
+  if (tower.length !== 1) {
+    failures.push(
+      tower.length === 0
+        ? `client: no ${CLIENT_ENTRY_ID} Client entry in the mounted graph`
+        : `client: found ${tower.length} ${CLIENT_ENTRY_ID} Client entries, expected exactly 1`,
+    )
+    return failures
+  }
+  const entry = tower[0]
+  for (const external of CLIENT_EXTERNALS) {
+    if (!Array.isArray(entry.external) || !entry.external.includes(external)) {
+      failures.push(`client: ${CLIENT_ENTRY_ID} is missing external ${external}`)
+    }
+  }
+  for (const inject of CLIENT_INJECTS) {
+    if (!Array.isArray(entry.inject) || !entry.inject.includes(inject)) {
+      failures.push(`client: ${CLIENT_ENTRY_ID} is missing inject ${inject}`)
+    }
+  }
+  if (typeof client.clientPath === 'string') {
+    const normalized = client.clientPath.replace(/\\/g, '/')
+    if (!normalized.endsWith(`/${CLIENT_ENTRY_ID}/client.js`) && normalized !== `${CLIENT_ENTRY_ID}/client.js`) {
+      failures.push(`client: ${CLIENT_ENTRY_ID} clientPath ${JSON.stringify(normalized)} must name the package-root client.js`)
+    }
+  } else {
+    failures.push(`client: ${CLIENT_ENTRY_ID} clientPath is unavailable`)
+  }
+  const chunks = Array.isArray(client.chunks) ? client.chunks : []
+  for (const chunk of CLIENT_CHUNKS) {
+    if (!chunks.includes(chunk)) failures.push(`client: ${CLIENT_ENTRY_ID} internal chunk missing: ${chunk}`)
+  }
+  for (const chunk of chunks) {
+    if (!CLIENT_CHUNKS.includes(chunk)) failures.push(`client: unexpected internal chunk ${chunk}`)
+  }
+  return failures
+}
+
 /** The optional capability rows that sit at the top level beside the host. */
 export const OPTIONAL_ROW_IDS = [
   'preset-tower-reviewer',

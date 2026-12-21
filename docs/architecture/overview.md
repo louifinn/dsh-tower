@@ -10,7 +10,7 @@ that mounts the Host plugin and the mandatory worker preset), then
 off removes exactly that capability; the host, the diagnostics and the recovery
 escape keep working.
 
-Surface counts (live, checked by `npm run docs:check`): 3 tools, 55 tool error codes, 26 process-local events, 69 config keys, 40 stable blocker/failure codes, 13 visible components. The default profile mounts 2 (`tower_script`, `tower_mode`); the optional `tower-hmr` row adds direct `tower_reload`. A host session does not advertise all mounted tools at once: since #164 the role × phase gate (ADR 0009) projects them onto the session phase — mode off exposes only `tower_mode`, mode on without state adds `tower_script`, and state existence exposes the same default set — while spawned role presets keep their explicit allow-lists (all allow `tower_script`). The 3-tool figure is the all-on build surface, not a session baseline (ADR 0025 removed the old polling wait tool; ADR 0026 replaced the former large tool list with the script facade).
+Surface counts (live, checked by `npm run docs:check`): 3 tools, 55 tool error codes, 26 process-local events, 70 config keys, 40 stable blocker/failure codes, 12 visible components. The default profile mounts 2 (`tower_script`, `tower_mode`); the optional `tower-hmr` row adds direct `tower_reload`. A host session does not advertise all mounted tools at once: since #164 the role × phase gate (ADR 0009) projects them onto the session phase — mode off exposes only `tower_mode`, mode on without state adds `tower_script`, and state existence exposes the same default set — while spawned role presets keep their explicit allow-lists (all allow `tower_script`). The 3-tool figure is the all-on build surface, not a session baseline (ADR 0025 removed the old polling wait tool; ADR 0026 replaced the former large tool list with the script facade).
 
 [Principle 11](../../PRINCIPLES.md) and
 [ADR 0005](../adr/0005-component-surface.md) say a component may exist only for
@@ -333,7 +333,9 @@ clear-stale-lock` with `confirm:"CLEAR_STALE_LOCK"` and `force:true` renames the
   The rule is enforced over the source roots — `host/`, `app/`, `domain/`, `tools/`,
   `adapters/`, `ports/` — and does not cover `scripts/**`, which holds maintenance
   entry points (release check, mount smoke, docs generators) that may spawn git or npm.
-  The optional Web client (`ui-bundle/`) is its own tier with its own rules.
+  The Web client tier is the root `client.js` entry plus its internal
+  `client.*.js` chunks (moved out of the retired separate `ui-bundle` package
+  in 3.0.0 #276) with its own rules.
 - `tools/**` must stay thin and free of status/type literals (`tools-thin`, `tools-vocabulary`);
   `tools/index.js` is the thin public wiring module (it imports `host/tool-registry.js`, not a
   `node:` module), while registration/shared machinery lives behind that facade in
@@ -353,13 +355,16 @@ clear-stale-lock` with `confirm:"CLEAR_STALE_LOCK"` and `force:true` renames the
   may import an adapter (`composition-root`); `app/`, `tools/`, `domain/` and `ports/` never may.
 - Every `ports/**` module must export a runtime contract (`const`/`function`/`class`) and must not
   import an implementation (`port-shape`); a typedef plus `export {}` is no longer accepted.
-- `ui-bundle/**` is a browser tier, not host code (#71): no `node:*` import
+- The Web client tier — root `client.js` and its internal `client.*.js` chunks
+  since #276 (3.0.0), with the historical `ui-bundle/**` path kept covered for
+  fixtures — is a browser tier, not host code (#71): no `node:*` import
   (`client-no-node` — DOM globals are fine; host capabilities must come through the
   plugin's registration surface), every client file stays at or below 800 lines
   (`client-size`), and module-level mutable state is banned exactly as it is for
   `app/**` (`client-ambient`); the split surfaces keep their state inside the
-  `create*` closure the entry composes. `ui-bundle/` is also excluded from
-  `aggregate-size`, which it would otherwise duplicate.
+  `create*` closure the entry composes. That client tier is also excluded from
+  `aggregate-size`, which it would otherwise duplicate, and its logic-line
+  budget (ADR 0011) sums root `client.js` plus the nine internal logic chunks.
 
 ### Exemptions are justified data
 
@@ -408,15 +413,17 @@ All epic DoD items now have an executable gate:
 
 - Pure domain share: **39.5%** (7,475 / 18,936 host source lines), enforced by
   `npm run domain:check` (threshold 35%). `npm run domain:metrics` also prints a
-  separate `ui-bundle` line, so Web-client growth is visible in CI output while the
-  share itself still measures the Host architecture.
+  separate client-tier line (root `client.js`, its internal `client.*.js` chunks
+  and the historical `ui-bundle` path), so Web-client growth is visible in CI
+  output while the share itself still measures the Host architecture.
 - `domain/**` imports no fs, child_process, adapters, app, tools, or host infrastructure;
   `domain-pure` is a blocking architecture rule.
 - Inside the source roots, only `adapters/vcs-git.js` imports `node:child_process`; only
   `adapters/store-fs.js` imports `node:fs`; both are blocking rules whose files are the only
   `child-process-surface`/`fs-surface` entries in `scripts/architecture-waivers.json`.
 - `host`, `app`, and `domain` files stay <= 800 lines; the same ceiling applies to
-  `ui-bundle/**` (`client-size`); every `tools/**` file stays
+  root `client.js` and its internal `client.*.js` chunks (`client-size`, the
+  merged 3.0 Web client tier); every `tools/**` file stays
   40-200 lines (one handler module per tool; `tools/index.js` is 40-line wiring).
 - No `withLock` scope starts a process; the two-phase tests instrument every git call.
 - `tools/**` has no status/type/enum literal; vocabulary is owned by

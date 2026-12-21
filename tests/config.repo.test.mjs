@@ -13,7 +13,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 
 import { resolveTowerConfig } from '../domain/config/schema.js'
 import { Tower } from '../host/tower.js'
-import { configureRuntime, repoConfigPath } from '../host/config.js'
+import { configureRuntime, repoConfigPath, runtimeConfig } from '../host/config.js'
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -162,6 +162,37 @@ test('repo config: resolveTowerConfig is a one-pass fixed point (#130 F17)', () 
   assert.equal(both.section, 'canonical text')
   assert.equal(both.mode.promptSection, 'canonical text')
   assert.ok(isDeepStrictEqual(both, resolveTowerConfig(both)))
+})
+
+test('repo config: ui.enabled is a profile-only switch and repository ui is rejected (#276)', async () => {
+  const { root, repo } = makeRepo()
+  try {
+    configureRuntime({ ui: { enabled: false } })
+    assert.equal(runtimeConfig().ui.enabled, false)
+    writeRepoConfig(repo, { ui: { enabled: true } })
+    await assert.rejects(
+      () => Tower.open(repo),
+      (error) =>
+        error.code === 'config-invalid' &&
+        /ui/.test(error.message) &&
+        /profile-only/.test(error.message) &&
+        /move ui\.enabled to the profile config/.test(error.message),
+    )
+
+    configureRuntime({})
+    writeRepoConfig(repo, { ui: { enabled: false } })
+    await assert.rejects(() => Tower.open(repo), /\[tower:config-invalid\].*ui.*profile-only/)
+
+    // Shape/type validation still runs first: malformed ui values fail as
+    // invalid booleans/objects, never silently ignored by the profile-only rule.
+    writeRepoConfig(repo, { ui: { enabled: 'false' } })
+    await assert.rejects(() => Tower.open(repo), /\[tower:config-invalid\].*ui\.enabled must be a boolean/)
+    writeRepoConfig(repo, { ui: null })
+    await assert.rejects(() => Tower.open(repo), /\[tower:config-invalid\].*ui must be an object/)
+  } finally {
+    configureRuntime({})
+    removeTemp(root)
+  }
 })
 
 test('repo config: worktrees.root places new mission worktrees there', async () => {

@@ -1,11 +1,12 @@
 // Fail when the published file list drifts from the reviewed snapshot.
 // Run: node scripts/check-pack.mjs [--write] [--root <dir>]
 //
-// #71: the optional Web client ships inside the main package, so the required
-// list asserts the client package manifest and its bundle patch — not just the
-// directory's index.js. `requiredMissing` is exported so a fixture can prove
-// that removing one of them fails the check; `--root` lets that fixture run the
-// real gate against a temporary package.
+// #71/#276: the Web client ships inside the main package as one root client
+// entry plus internal chunks beside it, so the required list asserts the root
+// entry, every chunk and the merged package manifest — the old ui-bundle
+// package/patch identity must stay out. `requiredMissing` is exported so a
+// fixture can prove that removing one of them fails the check; `--root` lets
+// that fixture run the real gate against a temporary package.
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -19,6 +20,18 @@ const REQUIRED_FILES = [
   // #M40: the core Web Client half carries the Plugins-page review policy
   // control; it is part of the published bundle like ui-bundle/.
   'client.js',
+  // #276: the internal UI chunks live beside the single root client entry
+  // (DSH package-local chunks resolve from dirname(exports["./client"])).
+  'client.cards.js',
+  'client.denied.js',
+  'client.dock.js',
+  'client.helpers.js',
+  'client.locales.js',
+  'client.mode.js',
+  'client.overlay.js',
+  'client.section.js',
+  'client.styles.js',
+  'client.toolview.js',
   'locale/en.json',
   'locale/zh.json',
   // #121: every optional capability row and both preset-declaring rows explain
@@ -30,9 +43,7 @@ const REQUIRED_FILES = [
   'host/preset-reviewer.js',
   'host/preset-survey.js',
   'survey.js',
-  'ui-bundle/index.js',
-  'ui-bundle/package.json',
-  'ui-bundle/cordis.patch.yml',
+  'ui-bundle/README.md',
   'COMPATIBILITY.md',
 ]
 

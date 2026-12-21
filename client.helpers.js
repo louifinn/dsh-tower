@@ -1,11 +1,11 @@
-// dsh-tower-ui 0.3.0 — tool vocabulary and the defensive payload helpers.
+// dsh-tower — internal Web Client chunk: tool vocabulary and the defensive payload helpers.
 //
 // Every helper is defensive: a tool result is durable user-facing data and may
 // be an older shape, a partial stream, an error, or plain text instead of
 // JSON. Package-local chunk loaded by client.js (#71); the translation helpers
 // are injected once so the module stays free of top-level state.
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.helpers.js',
   factory() {
     const MAX_TEXT = 150

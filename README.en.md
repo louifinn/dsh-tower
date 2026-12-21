@@ -100,9 +100,7 @@ dsh plugin --profile <profile> add <absolute path to this repository>
 
 The Host plugin is loaded when the DSH process starts, so **restart DSH after installing or updating**. To uninstall, quit DSH and remove the package with the DSH CLI: `dsh plugin --profile <profile> remove dsh-tower`. The command removes the `dsh-tower` dependency, `node_modules/dsh-tower` and the `dsh.profile.bundles` selection; start DSH again afterwards. This route was exercised with `dsh-tower` 2.11.3 on the DSH 0.3.0-rc.2 CLI shipped with Desktop (see [Uninstall](docs/guide/install-upgrade-migration.md#uninstall)). Do not use `plugin_manager`'s `remove_bundle` while the plugin is loaded: it reads the live loader and refuses with `bundle-in-use` (see #304).
 
-The optional Web UI ships inside the npm package at `ui-bundle/`: for an npm install the target is
-`<profile>/node_modules/dsh-tower/ui-bundle`, or `ui-bundle/` in a source checkout. Install it with
-`plugin_manager({action:"install_bundle", target:"<that directory>"})`, restart DSH, then refresh the page.
+Since 3.0.0 (#276) the Tower Web UI is merged into the main `dsh-tower` package as one root Client entry (`client.js` plus its internal `client.*.js` chunks); there is **no separate `dsh-tower-ui` install**. Installing or enabling `dsh-tower` ships both the Host and the Web UI. The `ui.enabled` config key defaults to `true` and disables every Tower UI surface at once (tool cards, composer dock, mode-aware denied rows, mode chip, overlay status strip, native session-panel Tower section and its UI dictionary) while config validation and the plugin-page review-policy form keep working; it is profile-only and a repository config cannot set it. If an old profile still lists a separate `dsh-tower-ui`/`tower-ui` row, during the 3.0.x compatibility window the root entry skips its duplicate UI registration and doctor's `legacy-ui-bundle` check warns; remove the legacy package/row from that profile (for example `pnpm remove dsh-tower-ui`, or `dsh plugin --profile <profile> remove dsh-tower-ui`) and reload the profile. The compatibility window ends before 3.1.0. See [install, upgrade and migration](docs/guide/install-upgrade-migration.md) for the migration commands.
 
 ### Known conflicts
 
@@ -236,7 +234,7 @@ The 3.0.0 model-facing surface is **one** `tower_script` tool for all five roles
 - **Worktree ownership.** Dirty worktrees, a running worker, or a branch owned by a closed mission block teardown/merge.
 - **Goal isolation.** Entering Tower mode pauses the active goal and records it; leaving does not resume it. Use `/tower off` and resume the goal yourself.
 
-Surface counts (live, checked by `npm run docs:check`): 3 tools, 55 tool error codes, 26 process-local events, 69 config keys, 40 stable blocker/failure codes, 13 visible components. The default tower profile registers 2 of those tools (`tower_script` and `tower_mode`); the optional `tower-hmr` row adds `tower_reload`.
+Surface counts (live, checked by `npm run docs:check`): 3 tools, 55 tool error codes, 26 process-local events, 70 config keys, 40 stable blocker/failure codes, 12 visible components. The default tower profile registers 2 of those tools (`tower_script` and `tower_mode`); the optional `tower-hmr` row adds `tower_reload`.
 
 Five subsystem rows ship off; `tower.repo.doctor()` lists each one as disabled plus how to enable it, and the same table lives in [docs/reference/tools.md](docs/reference/tools.md) under “Default-off subsystems”:
 
@@ -279,7 +277,7 @@ Workers use the bundled `tower-worker` preset (writable worktree surface); revie
 | `docs/` | guides, reference, architecture, operations, FAQ and examples |
 | `locale/`, `icon.svg` | localization and icon |
 | `tests/` | pure-function, protocol end-to-end, and plugin-level tests; optional isolated Web-runtime scripts |
-| `ui-bundle/` | optional Client widget (Tower tool cards, persistent Tower-mode chip, mode-aware denied rows, dock summary, transient overlay strip), not installed by default |
+| `client.js`, `client.*.js` | single root `dsh-tower` Web Client entry and its internal UI chunks (tool cards, persistent Tower-mode chip, mode-aware denied rows, dock summary, transient overlay strip, native session-panel Tower section); gated together by `ui.enabled` (default `true`), with no separate package/bundle row; `ui-bundle/README.md` remains the maintainer architecture record |
 | `.github/workflows/test.yml` | CI running the offline suite on Node 22/24 (Ubuntu) and Node 22 (Windows), the release and coverage checks, and the Node 24 mount smoke and seeded fixtures (the pinned host requires Node >=24.9) |
 
 ## Development and testing

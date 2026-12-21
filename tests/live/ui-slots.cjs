@@ -1,11 +1,12 @@
-// Opt-in live check for the optional Tower Client bundle (ui-bundle/).
+// Opt-in live check for the root dsh-tower Web Client entry and its internal
+// UI chunks (shipped in the main package since 3.0.0, #276).
 //
 // Read-only: this script never installs anything and never opens the live
 // desktop profile. Point DSH_TEST_URL at an isolated DSH Web server that you
 // booted yourself (see tests/README.md, "Real Web runtime"), for example:
 //
 //   dsh --profile towertest --from-default-profile web --dump-config
-//   dsh plugin --profile towertest add <repo-root>\ui-bundle
+//   dsh plugin --profile towertest add <repo-root>
 //   dsh --profile towertest --port 59001 --no-open
 //   $env:DSH_LIVE='1'
 //   $env:DSH_HOME=(New-Item -ItemType Directory "$env:TEMP\dsh-live").FullName
@@ -31,8 +32,8 @@
 // diagnostic object (window.__TOWER_UI_DIAG__) naming every slot registration
 // it applied; this script asserts the toolview keys, dock id and overlay id.
 // The expected toolview keys are derived from the bundle's own `TOOL_NAMES`
-// literal in ui-bundle/client.helpers.js (#F85) instead of a second hardcoded
-// list, so this check cannot fall behind a bundle that adds or removes a key;
+// literal in client.helpers.js (#F85) instead of a second hardcoded list, so
+// this check cannot fall behind a bundle that adds or removes a key;
 // tests/ui-bundle.test.mjs requires the derivation and proves the mismatch
 // path reddens when the bundle and the expectation drift.
 // The script binds a fresh session with a bare `/tower` host command when one
@@ -50,7 +51,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-const BUNDLE_DIR = path.resolve(__dirname, '..', '..', 'ui-bundle')
+const BUNDLE_DIR = path.resolve(__dirname, '..', '..')
 
 /**
  * Read the one authoritative key table — `TOOL_NAMES` in the bundle's
@@ -64,7 +65,7 @@ function readBundleToolNames(dir) {
   const bundleDir = dir || BUNDLE_DIR
   const source = fs.readFileSync(path.join(bundleDir, 'client.helpers.js'), 'utf8')
   const match = /const\s+TOOL_NAMES\s*=\s*\[([\s\S]*?)\]/.exec(source)
-  if (!match) throw new Error('ui-bundle/client.helpers.js must declare const TOOL_NAMES = [...]')
+  if (!match) throw new Error('client.helpers.js must declare const TOOL_NAMES = [...]')
   const body = match[1]
   // The array must be data only: single-quoted strings, commas and whitespace.
   // Anything else (an expression, a comment, a template) is rejected so this
@@ -82,7 +83,7 @@ function readBundleToolNames(dir) {
   return names
 }
 
-// Keys ui-bundle/client.js registers with the Chat tool-call tree, derived from
+// Keys root client.js registers with the Chat tool-call tree, derived from
 // the bundle instead of duplicated here. tests/ui-bundle.test.mjs compares this
 // list with the keys the loaded client actually registers.
 const EXPECTED_TOOLVIEWS = readBundleToolNames()
@@ -103,7 +104,7 @@ function toolviewMismatch(expected, actual) {
   if (missing.length > 0) detail.push(`expected but not registered: ${JSON.stringify(missing)}`)
   if (extra.length > 0) detail.push(`registered but not expected: ${JSON.stringify(extra)}`)
   const suffix = detail.length > 0 ? ` (${detail.join('; ')})` : ''
-  return `tower-ui toolview keys mismatch: expected ${JSON.stringify(left)}, got ${JSON.stringify(right)}${suffix}`
+  return `dsh-tower toolview keys mismatch: expected ${JSON.stringify(left)}, got ${JSON.stringify(right)}${suffix}`
 }
 
 const OUT = __dirname
@@ -277,17 +278,19 @@ async function main() {
   log('closed')
 
   console.log('')
-  console.log('Manual ui-bundle install/remove (isolated profile ONLY; never the desktop profile):')
+  console.log('Manual dsh-tower install/remove (isolated profile ONLY; never the desktop profile):')
   console.log('  install:')
   console.log('    dsh --profile towertest --from-default-profile web --dump-config')
-  console.log('    dsh plugin --profile towertest add <absolute path to ui-bundle>')
+  console.log('    dsh plugin --profile towertest add <absolute path to this repo>')
   console.log('    dsh --profile towertest --port 59001 --no-open   # note the tokenized URL')
   console.log('    $env:DSH_TEST_URL=\'http://127.0.0.1:59001/?token=<token>\'')
   console.log('    $env:DSH_TEST_EXPECT_HINT=\'1\'; node tests/live/ui-slots.cjs')
   console.log('    # From a session in that profile, plugin_manager({action:"install_bundle",')
-  console.log('    # target:"<absolute path to ui-bundle>"}) performs the same add + enable.')
+  console.log('    # target:"<absolute path to this repo>"}) performs the same add + enable;')
+  console.log('    # since 3.0.0 the one dsh-tower client entry ships the Tower UI.')
   console.log('  remove:')
-  console.log('    dsh plugin --profile towertest remove dsh-tower-ui')
+  console.log('    dsh plugin --profile towertest remove dsh-tower')
+  console.log('    dsh plugin --profile towertest remove dsh-tower' + '-ui   # remove any legacy separate UI package')
   console.log('    # or remove the throwaway profile entirely:')
   console.log('    Remove-Item -Recurse -Force "$env:USERPROFILE\\.dsh\\profiles\\towertest"')
   console.log('')
@@ -306,10 +309,10 @@ async function main() {
       failures.push('Tower UI client module did not load (window.__TOWER_UI_DIAG__ missing)')
     }
   } else {
-    log('tower-ui:diagnostics-present')
-    if (ui.diag.applied !== true) failures.push('tower-ui diagnostics: apply() did not run')
+    log('dsh-tower:diagnostics-present')
+    if (ui.diag.applied !== true) failures.push('dsh-tower diagnostics: apply() did not run')
     if (Array.isArray(ui.diag.errors) && ui.diag.errors.length > 0) {
-      failures.push(`tower-ui registration error(s): ${JSON.stringify(ui.diag.errors).slice(0, 400)}`)
+      failures.push(`dsh-tower registration error(s): ${JSON.stringify(ui.diag.errors).slice(0, 400)}`)
     }
     const toolviews = Array.isArray(ui.diag.toolviews) ? [...ui.diag.toolviews].sort() : []
     const mismatch = toolviewMismatch(EXPECTED_TOOLVIEWS, toolviews)
@@ -317,15 +320,15 @@ async function main() {
     const slots = Array.isArray(ui.diag.slots) ? ui.diag.slots : []
     for (const required of ['tool.call.toolview', 'conversation.composer.dock', 'shell.overlay']) {
       if (!slots.some((entry) => entry && entry.slot === required)) {
-        failures.push(`tower-ui missing ${required} registration`)
+        failures.push(`dsh-tower missing ${required} registration`)
       }
     }
-    if (!dockEntryRendered) failures.push('tower-ui dock entry did not render')
-    if (ui.dockHints > 0) log('tower-ui:dock-hint-rendered')
-    if (ui.dockSummaries > 0) log('tower-ui:dock-summary-rendered (conversation already has a Tower tool result)')
-    if (ui.dockModes > 0) log(`tower-ui:mode-chip-rendered modeOn=${ui.dockModesOn}`)
-    if (ui.deniedRows > 0) log(`tower-ui:denied-rows-rendered count=${ui.deniedRows}`)
-    if (ui.statusStrips > 0) log('tower-ui:status-strip-rendered')
+    if (!dockEntryRendered) failures.push('dsh-tower dock entry did not render')
+    if (ui.dockHints > 0) log('dsh-tower:dock-hint-rendered')
+    if (ui.dockSummaries > 0) log('dsh-tower:dock-summary-rendered (conversation already has a Tower tool result)')
+    if (ui.dockModes > 0) log(`dsh-tower:mode-chip-rendered modeOn=${ui.dockModesOn}`)
+    if (ui.deniedRows > 0) log(`dsh-tower:denied-rows-rendered count=${ui.deniedRows}`)
+    if (ui.statusStrips > 0) log('dsh-tower:status-strip-rendered')
     // The bind step runs a bare `/tower`, which turns the Host mode on; the
     // bundle must then derive the stance from that durable command and show the
     // chip instead of the static hint (#11).
@@ -345,11 +348,11 @@ async function main() {
     return
   }
   if (ui.diag !== null) {
-    console.log('PASS ui-slots (dock present, tower-ui registrations verified, mode chip checked, no page/console errors)')
+    console.log('PASS ui-slots (dock present, dsh-tower registrations verified, mode chip checked, no page/console errors)')
     return
   }
   if (!hintRendered) {
-    console.log('PASS ui-slots (dock present, no page/console errors; hint absent — ui-bundle not installed here)')
+    console.log('PASS ui-slots (dock present, no page/console errors; hint absent — dsh-tower UI disabled here)')
     return
   }
   console.log('PASS ui-slots (dock present, /tower hint rendered, no page/console errors)')

@@ -16,11 +16,13 @@
 // a violation even as a second declarator or a second statement on one line.
 // The green summary prints the number of waivers applied.
 //
-// Since #71 the optional Web client (`ui-bundle/`) is its own tier, not host
-// code: `client-no-node` keeps Host capabilities behind the plugin's own
-// registration surface, `client-size` caps any single client file at 800
-// lines, and `client-ambient` applies the app/ top-level-`let` rule to the
-// browser half (its mutable state must live in a create* closure).
+// Since #71 the Web client is its own tier, not host code: `client-no-node`
+// keeps Host capabilities behind the plugin's own registration surface,
+// `client-size` caps any single client file at 800 lines, and `client-ambient`
+// applies the app/ top-level-`let` rule to the browser half (its mutable state
+// must live in a create* closure). Since #276 (3.0.0) the tier is the root
+// `client.js` entry plus its internal `client.*.js` chunks; the historical
+// `ui-bundle/` prefix remains covered for fixtures.
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -51,6 +53,8 @@ const RULES = new Set([
 // globals are not Host capabilities, and the only module request a client
 // bundle may make is a browser module-table word such as `react`.
 const CLIENT_ROOT = 'ui-bundle/'
+const ROOT_CLIENT_FILE = /^client(?:\.[A-Za-z0-9._-]+)?\.js$/
+const isClientFile = (file) => file.startsWith(CLIENT_ROOT) || ROOT_CLIENT_FILE.test(file)
 const CLIENT_NODE_SPEC = /^node:/
 // #71: 800-line ceiling for any single client file. The split already keeps
 // every surface well below it; a documented waiver is still possible through
@@ -469,7 +473,15 @@ function loadWaivers(file = WAIVER_FILE) {
 }
 
 function evaluator(root, options = {}) {
-  const files = ROOTS.flatMap((dir) => walk(root, dir)).filter((file) => !file.includes('/node_modules/'))
+  const rootClientFiles = fs.existsSync(root)
+    ? fs
+        .readdirSync(root, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && ROOT_CLIENT_FILE.test(entry.name))
+        .map((entry) => entry.name)
+    : []
+  const files = [...ROOTS.flatMap((dir) => walk(root, dir)), ...rootClientFiles].filter(
+    (file) => !file.includes('/node_modules/'),
+  )
   const violations = []
   const record = (rule, file, detail, level, match) => {
     violations.push(match === undefined ? { rule, file, detail, level } : { rule, file, detail, level, match })
@@ -622,7 +634,7 @@ function evaluator(root, options = {}) {
       if (lines.length < 40 || lines.length > 200) {
         record('aggregate-size', file, `${lines.length} lines outside 40-200`, 'error')
       }
-    } else if (!file.startsWith(CLIENT_ROOT) && lines.length > 800) {
+    } else if (!isClientFile(file) && lines.length > 800) {
       record('aggregate-size', file, `${lines.length} lines exceeds 800`, 'error')
     }
     // #70 host-scope: process/session state is a host privilege. The app and
@@ -638,7 +650,7 @@ function evaluator(root, options = {}) {
     // entry hands each surface chunk. The ambient scan is the same statement-
     // aware one app/ uses, so a second declarator or same-line statement is
     // caught too.
-    if (file.startsWith(CLIENT_ROOT)) {
+    if (isClientFile(file)) {
       for (const spec of imports) {
         if (CLIENT_NODE_SPEC.test(spec)) {
           record(
@@ -656,7 +668,7 @@ function evaluator(root, options = {}) {
         record(
           'client-ambient',
           file,
-          `top-level let '${binding}' under ui-bundle/**; keep client state inside its create* closure`,
+          `top-level let '${binding}' under client.js / client.*.js; keep client state inside its create* closure`,
           'error',
           binding,
         )

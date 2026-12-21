@@ -54,6 +54,21 @@ merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON �
 的值（例如 `merge.timeoutMs` 小于 1000）会以稳定的 `config-invalid` / `config-unknown-key`
 工具错误码失败。
 
+## Web UI 开关（`ui.enabled`，#276）
+
+3.0.0 把 Tower Web UI 合并进 `dsh-tower` 主包的单一根 Client 入口（`client.js` 及其内部
+`client.*.js` 分块）；独立的 `tower-ui` 组件行与私有 `dsh-tower-ui` 包身份/版本均已退役。
+`ui.enabled` 是严格布尔值（默认 `true`），也是全部已渲染 Tower UI 表面的唯一 profile 级开关：
+工具卡片、输入框 dock、模式感知的 denied 行、模式 chip、overlay 状态条、只读原生会话面板
+Tower 区段，以及根 `dsh-tower` locale 命名空间下的 UI 词典。设为 `false` 时不注册任何这些表面
+或 UI 词典条目，但插件页审查策略表单、配置校验及所有 Host 工具、任务线、门禁和状态路径继续
+工作。`null`、字符串、数字等非布尔值会以 `config-invalid` 被拒绝，绝不强制转换或回退到默认值。
+该键仅限 profile：包含 `ui` 的仓库配置会以 `config-invalid` 被拒绝（一个浏览器页面服务所有仓库）；
+profile 值会同步到 Client，因此在线修改无需重新挂载 Host 插件即可停用或重新启用这些表面。
+若旧 profile 仍列出独立 UI bundle，doctor 的 `legacy-ui-bundle` 检查会给出一个次版本兼容窗口
+（3.0.x；3.1.0 之前移除）的警告；当旧模块仍注册时根入口会跳过自身重复的 UI 注册，表面绝不会
+重复注册。
+
 ## 模型池、默认选择与操作规则（ADR 0027，#359）
 
 模型路由属于 profile 拥有的调优配置。profile 定义命名模型池以及选择它的默认值：

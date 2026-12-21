@@ -1,4 +1,4 @@
-// dsh-tower-ui 0.3.0 — the mode-aware denied-tool row surface (#12).
+// dsh-tower — internal Web Client chunk: the mode-aware denied-tool row surface (#12).
 //
 // The entries exist only while the session is in Tower mode and register at a
 // negative priority so the native toolviews return when the mode turns off.
@@ -8,7 +8,7 @@
 // io-card body while the row is expanded. The raw host denial sentence is a
 // detection signal, never visible copy. Package-local chunk (#71).
 window.__ModuleLoader__.load({
-  id: 'dsh-tower-ui',
+  id: 'dsh-tower',
   chunk: 'client.denied.js',
   factory() {
     function createDenied(env) {
