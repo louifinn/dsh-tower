@@ -80,6 +80,13 @@ function legacyNameFor(handler) {
     'mission.foldNotes': 'tower_mission',
     'mission.merge': 'tower_merge',
     'mission.rebase': 'tower_rebase',
+    'mission.planDag': 'tower_inspect',
+    'mission.schedulerStatus': 'tower_inspect',
+    'mission.hotEdit': 'tower_mission',
+    'mission.pauseScheduler': 'tower_mission',
+    'mission.resumeScheduler': 'tower_mission',
+    'mission.requestPlanReview': 'tower_mission',
+    'mission.revisePlan': 'tower_mission',
     'agent.spawn': 'tower_spawn',
     'agent.takeover': 'tower_spawn',
     'agent.roster': 'tower_inspect',
@@ -268,6 +275,33 @@ export const FACADE_INPUTS = Object.freeze({
     adoptTip: opt(bool('Re-record the real branch tip as the reviewed/rebased tip.')),
     continue: opt(bool('Finish a recorded rebase conflict.')),
     abort: opt(bool('Abandon a recorded rebase conflict.')),
+  },
+  // #263 / #267 (M326, ADR 0018/0021): plan DAG / scheduler / plan-review
+  // surfaces are tower_script resource.verb methods only — no dedicated tool.
+  'mission.planDag': {
+    offset: opt(int('Graph node page offset (default 0).', { min: 0 })),
+    limit: opt(int('Bounded page size for graph nodes and status lists (default 50, max 200).', { min: 1, max: 200 })),
+    includeGraph: opt(bool('Include graph nodes/edges (default true); false returns revision and scheduler state only.')),
+  },
+  'mission.schedulerStatus': {},
+  'mission.hotEdit': {
+    expectedRevision: int('Compare-and-set expected plan revision from mission.planDag; a mismatch refuses with plan-revision-conflict.', { required: true, min: 0 }),
+    operations: arr('Atomic hot-edit operations: add, remove, rewire, retitle, retask, pause, resume, defer, annotate (all-or-nothing).', { required: true, items: 'object', minItems: 1, maxItems: 32 }),
+    note: opt(str('Optional decision-log note recorded with the edit and activity.', { maxLength: 4000 })),
+  },
+  'mission.pauseScheduler': {
+    reason: opt(str('Why automatic advancement is paused.', { maxLength: 300 })),
+  },
+  'mission.resumeScheduler': {
+    note: opt(str('Optional decision-log note recorded with the resume.', { maxLength: 4000 })),
+  },
+  'mission.requestPlanReview': {
+    expectedRevision: opt(int('Optional expected plan revision CAS; a mismatch refuses with plan-revision-conflict.', { min: 0 })),
+  },
+  'mission.revisePlan': {
+    expectedRevision: opt(int('Optional expected plan revision CAS for the human decision.', { min: 0 })),
+    edits: opt(arr('Proposed hot-edit operations the human may approve (revise applies them atomically through the same transaction as mission.hotEdit, then re-runs review).', { items: 'object', maxItems: 32 })),
+    opinion: opt(str('Optional proposed human opinion carried into the next reviewer round with previous findings.', { maxLength: 2000 })),
   },
   'agent.spawn': {
     missionId: str('Mission id to staff.', { required: true }),
@@ -484,6 +518,14 @@ export const FACADE_ACL = Object.freeze({
   'mission.foldNotes': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'mission.foldNotes', summary: 'Fold open review notes into the task history.', fields: FACADE_INPUTS['mission.foldNotes'] }),
   'mission.merge': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'mission.merge', asyncDefault: true, summary: 'Merge a reviewed mission branch; default async through the durable job layer.', fields: FACADE_INPUTS['mission.merge'] }),
   'mission.rebase': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'mission.rebase', summary: 'Rebase or adopt a mission branch tip under the merge gate.', fields: FACADE_INPUTS['mission.rebase'] }),
+  // M326 (#263/#267): plan revision / hot edit / scheduler control / plan review.
+  'mission.planDag': method({ access: 'read', roles: ALL, ownership: 'all roles; pure bounded read', handler: 'mission.planDag', summary: 'Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human and plan-review state.', fields: FACADE_INPUTS['mission.planDag'] }),
+  'mission.schedulerStatus': method({ access: 'read', roles: ALL, ownership: 'all roles; pure bounded read', handler: 'mission.schedulerStatus', summary: 'Read compact scheduler status without a graph page.', fields: FACADE_INPUTS['mission.schedulerStatus'] }),
+  'mission.hotEdit': method({ access: 'admin', roles: TOWER, ownership: 'tower only; expectedRevision CAS and editability matrix', handler: 'mission.hotEdit', summary: 'Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged.', fields: FACADE_INPUTS['mission.hotEdit'] }),
+  'mission.pauseScheduler': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'mission.pauseScheduler', summary: 'Pause automatic scheduler advancement without killing live workers.', fields: FACADE_INPUTS['mission.pauseScheduler'] }),
+  'mission.resumeScheduler': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'mission.resumeScheduler', summary: 'Resume automatic scheduler advancement (paused nodes still need a hot-edit resume).', fields: FACADE_INPUTS['mission.resumeScheduler'] }),
+  'mission.requestPlanReview': method({ access: 'action', roles: TOWER, ownership: 'tower only; never overrides a human decision', handler: 'mission.requestPlanReview', summary: 'Explicitly arm or re-request plan auto-review for the current revision when enabled.', fields: FACADE_INPUTS['mission.requestPlanReview'] }),
+  'mission.revisePlan': method({ access: 'action', roles: TOWER, humanGate: true, ownership: 'tower only; explicit human decision through userQuestions', handler: 'mission.revisePlan', summary: 'Put a needs-human plan to the human: pass, revise with proposed hot edits and re-review, or reject (audited).', fields: FACADE_INPUTS['mission.revisePlan'] }),
   'agent.spawn': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'agent.spawn', summary: 'Spawn a worker, reviewer or survey child; completion arrives through automatic events.', fields: FACADE_INPUTS['agent.spawn'] }),
   'agent.takeover': method({ access: 'admin', roles: TOWER, ownership: 'tower only', handler: 'agent.takeover', summary: 'Replace a live worker entry that is no longer running.', fields: FACADE_INPUTS['agent.takeover'] }),
   'agent.roster': method({ access: 'read', roles: ALL, ownership: 'all roles', handler: 'agent.roster', summary: 'Read the roster with live activity and liveness facts.', fields: FACADE_INPUTS['agent.roster'] }),

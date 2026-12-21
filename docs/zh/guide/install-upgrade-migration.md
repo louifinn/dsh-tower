@@ -40,7 +40,7 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 - **一个次版本的兼容窗口：** 在 3.0.x 次版本线内（3.0.0 预发布与 3.0.x 补丁；3.1.0 之前必须移除），若旧 `dsh-tower-ui` 模块仍与根 bundle 同时注册，根入口会检测到旧模块 id 并跳过自身重复的 UI 注册，因此 Tower UI 表面绝不会重复注册。请移除旧包/行，以获得 3.0 根 UI 的行为与控制；3.1.0 之后不再保留该兼容窗口。
 - **`ui.enabled`（默认 true）：** profile 配置中的严格布尔值，`ui: { enabled: false }` 会一次性停用所有 Tower Web UI 表面与 UI 词典（工具卡片、输入框 dock、模式 chip、模式感知的 denied 行、overlay 状态条与原生会话面板 Tower 区段），同时审查策略设置表单、配置校验及所有 Host 工具、任务线、门禁和状态路径继续工作。它是配置键，不是组件行，且仅限 profile：包含 `ui` 的仓库 `config.json` 会以 `config-invalid` 被拒绝；非布尔值同样以 `config-invalid` 失败，不做强制转换或别名。
 
-- **计数/参考：** 注册工具 3 个（默认 2 个：`tower_script`、`tower_mode`；可选直接 `tower_reload`）；53 个方法全部在 `tower_script` 内，由 `docs/reference/tower-script.generated.md` 生成列出。配置键 70 个（#276 新增 `ui.enabled` 前为 69 个；三个路由键替换三个已移除路由键，另有上述两个规则键），工具错误码 55 个。旧的 profile/preset allow-list 与脚本需改为 `tower_script` 与 `tower.<resource>.<verb>` camelCase 调用；需要旧同步结果时传 `async:false`。
+- **计数/参考：** 注册工具 3 个（默认 2 个：`tower_script`、`tower_mode`；可选直接 `tower_reload`）；60 个方法全部在 `tower_script` 内，由 `docs/reference/tower-script.generated.md` 生成列出。配置键 74 个（#276 时 70 个；#263/#267 新增 `scheduler` section 的 `enabled`/`autoMerge`/`fallbackIntervalMs` 与 `plan.autoReview` 键），工具错误码 59 个。旧的 profile/preset allow-list 与脚本需改为 `tower_script` 与 `tower.<resource>.<verb>` camelCase 调用；需要旧同步结果时传 `async:false`。
 
 | 2.16 工具 | 3.0.0 替代 |
 |---|---|
@@ -118,6 +118,17 @@ loader 的答案。DSH 0.3.0-rc.2 的插件管理器仍保留这一拒绝逻辑�
 `removeBundle` 会抛出 `bundle-in-use`）。bundle 仍安装时，
 `install_bundle dsh-tower@<version>` 会以 `already-installed` 拒绝该版本。要卸载，请先退出 DSH，
 使用[卸载](#卸载)中的 CLI 路径。
+
+### 3.0.0 新特性：自主 mission-DAG 调度器与计划自动审查（#263、#267，M326，ADR 0018/0021）
+
+两个增量特性共享同一计划修订/hot-edit 执行契约与同一内部执行权威。不改变 state schema 版本，无需迁移命令，不新增模型可见工具。
+
+- **新增 `tower_script` 方法（共 60 个，新增 7 个）：** `mission.planDag`、`mission.schedulerStatus`（所有角色可用的有界读取），`mission.hotEdit`、`mission.pauseScheduler`、`mission.resumeScheduler`、`mission.requestPlanReview`（仅控制塔），以及人类门禁 `mission.revisePlan`（仅控制塔；打开 Host `userQuestions` 对话框选择 pass / 带拟议编辑的 revise / reject）。不存在 `tower_wait`、poll、sleep 或 subscribe 方法；调度器由事件驱动，只有 Host 内部兜底定时器。
+- **调度器默认启用。** `scheduler.enabled: true` 通过内部服务自动推进已完成计划的 ready mission：按 `spawn.maxLiveWorkers` 限制的 ready 节点 spawn、需要时的完成后 reviewer spawn，以及既有合并门禁。blocked、paused、needs-human、review-findings 与门禁状态通过 `mission.planDag`/`mission.schedulerStatus` 与一次持久 `scheduler.attention` 通知暴露；死亡或无记录消失的 worker 会对账为死亡尝试并暂停节点，绝不静默重试。若要保持纯手动推进，在 profile 或仓库配置设置 `scheduler.enabled: false`；直接 facade 动作仍是正常路径。
+- **自动合并仍需显式开启。** 默认 `scheduler.autoMerge: false`：门禁已通过的已完成 mission 报告为 `merge-awaiting-human`。设为 true 时也只在所有既有门禁通过后才调用同一内部 merge 用例；拒绝记录为 hold，绝不绕过或循环重试。teardown 仍为显式 `repo.teardown`。
+- **计划自动审查默认关闭。** `plan.autoReview.enabled: false` 时计划与 spawn 行为不变。设置 `plan.autoReview: { enabled: true, reviewerPreset?, reviewerModel?, maxRounds?: 3, timeoutMs?: 120000 }` 可在每个计划修订首次 spawn 前要求一轮独立审查。审查者错误/超时/畸形输出失败关闭为 `needs-human`；由人类通过 `mission.revisePlan` 解决，人类 `revise` 通过同一原子 hot-edit 事务应用拟议编辑，并将意见与先前发现附到下一轮审查直至通过、人类 pass、reject 或达到 `maxRounds` 耗尽。任何计划编辑都会使先前的通过结果失效。
+- **状态与事件。** 可选增量 `state.plan` 与 `state.scheduler` 仍位于 schema v5；旧状态读作计划修订 0 且调度器 idle，在下一次计划或 hot edit 前绝不被自动 spawn。新增领域事件 `tower.plan.revised`/`tower.plan.reviewed` 与自动事件 `plan.review.verdict`/`scheduler.attention`（共 28 个进程内事件、8 个来源 12 个自动事件类型）。新增稳定错误码：`plan-revision-conflict`、`plan-edit-refused`、`plan-review-blocked`、`scheduler-paused`。新增配置键 `scheduler.enabled`、`scheduler.autoMerge`、`scheduler.fallbackIntervalMs`、`plan.autoReview`（共 74 个配置键、22 个 section）。生成的工具/配置/错误/事件/组件参考、中英文文档与 pack 清单随版本更新。
+- **旧脚本。** 用 `mission.planDag`/`mission.schedulerStatus` 读取，用 `mission.hotEdit` 编辑，替代已移除的等待/轮询调用；脚本绝不等待、sleep 或轮询。完整参考见 `docs/zh/reference/scheduler.md`。
 
 ## 迁移说明
 

@@ -65,6 +65,18 @@ export const MISSION_EVENT_TABLE = Object.freeze(
   MISSION_EVENT_TYPES.map((type) => /** @type {MissionEventEntry} */ (MISSION_EVENTS[type])),
 )
 
+/**
+ * Plan-revision and plan-review domain events (#263/#267, ADR 0018/0021).
+ * Emitted only after the state write commits; payloads carry at least
+ * `{ at, planRevision, revision }`. They are process-local facts, distinct
+ * from the durable automatic `plan.review.verdict` notice.
+ * @type {ReadonlyArray<{ name: string, payload: string[], description: string }>}
+ */
+export const PLAN_EVENT_TABLE = Object.freeze([
+  { name: 'tower.plan.revised', payload: ['at', 'planRevision', 'revision', 'source', 'operations'], description: 'a plan revision was recorded by mission.plan, mission.hotEdit or a human revise' },
+  { name: 'tower.plan.reviewed', payload: ['at', 'planRevision', 'revision', 'round', 'reviewId', 'verdict'], description: 'a plan-review round or human decision committed a verdict for a plan revision' },
+])
+
 /** Tool-shaped alias events, kept for one minor release (#75). */
 export const LEGACY_TOOL_EVENT_TABLE = Object.freeze([
   { name: 'tower/init', description: '`tower.repo.init` created/re-anchored state or adopted the roster (`value.op`)' },
@@ -94,7 +106,7 @@ export const LEGACY_TOOL_EVENT_TABLE = Object.freeze([
 export const LEGACY_TOOL_EVENT_NAMES = Object.freeze(LEGACY_TOOL_EVENT_TABLE.map((entry) => entry.name))
 
 /** Total number of process-local events described by the generated reference. */
-export const EVENT_COUNT = MISSION_EVENT_TABLE.length + LEGACY_TOOL_EVENT_TABLE.length
+export const EVENT_COUNT = MISSION_EVENT_TABLE.length + PLAN_EVENT_TABLE.length + LEGACY_TOOL_EVENT_TABLE.length
 
 /**
  * The runtime name of a domain event type. Throws on an unknown type so a typo

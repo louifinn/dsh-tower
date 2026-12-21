@@ -9,6 +9,7 @@
 
 > 当前版本的能力入口是 3.0 的 `tower_script` facade；以下能力都通过 `tower_script` 内严格 camelCase 的生成 `tower.<resource>.<verb>({ ... })` 方法调用，只有 `tower_mode` 与可选的 `tower_reload` 是直接工具。
 
+- **自主 DAG 调度与计划审查（默认启用调度器 / 默认关闭计划自动审查）**：[调度器与计划自动审查](reference/scheduler.md)（`tower_script` 内的 `tower.mission.planDag`、`tower.mission.hotEdit`、`tower.mission.schedulerStatus`、`tower.mission.pauseScheduler`/`resumeScheduler`、`tower.mission.requestPlanReview` 与人类门禁 `tower.mission.revisePlan`；无专用工具、无等待/轮询表面）。
 - **只读健康检查**：[Doctor](reference/doctor.md)（在 `tower_script` 内调用 `tower.repo.doctor({})`）检查 git、state、配置、preset、
   workspace 锁、roster、worktree 归属、测试策略与租约，不写任何状态。
 - **测试发现与完成证据**：[测试、发现与证据](reference/testing.md)。仓库可在
@@ -46,6 +47,7 @@
 - [热重载（开发）](guide/hot-reload.md)
 - [工具参考](reference/tools.md)
 - [配置参考](reference/config.md)
+- [自主 mission-DAG 调度器与计划自动审查](reference/scheduler.md)
 - [blocker 与失败码](reference/blockers.md)
 - [工具错误码](reference/errors.md)
 - [Tower 事件](reference/events.md)

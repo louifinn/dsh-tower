@@ -1,0 +1,544 @@
+// Plan auto-review runner and human decision transaction (#267, ADR 0021).
+//
+// One reviewer round per pending plan revision: claim durably (write-ahead
+// `running`), run one fresh independent reviewer outside the state lock, then
+// commit the verdict only if the same revision/round is still current. Errors,
+// timeouts, malformed output and non-independent reviewer identities all fail
+// closed to needs-human. A human `revise` applies its edits through the same
+// atomic hot-edit transaction as mission.hotEdit, then re-arms review with the
+// human opinion and previous findings bounded by plan.autoReview.maxRounds.
+// @ts-check
+import { TowerToolError } from '../domain/errors.js'
+import { validateState } from '../domain/state.js'
+import { appendAutomaticEventInState } from '../domain/automatic-events.js'
+import { isPlainObject, boundPlanText, PLAN_REVIEW_HISTORY_LIMIT, ensurePlanState, ensureSchedulerState, syncPlanState } from '../domain/plan/state.js'
+import {
+  PLAN_REVIEW_VERDICT_SCHEMA,
+  PLAN_REVIEW_QUESTION_ID,
+  PLAN_REVIEW_OPTIONS,
+  PLAN_REVIEW_FAILURES,
+  planAutoReviewEnabled,
+  planReviewLimits,
+  planReviewVerdictDraft,
+  buildPlanReviewSnapshot,
+  buildPlanReviewPrompt,
+  parsePlanReviewVerdict,
+  reviewerIndependenceError,
+} from '../domain/plan/review.js'
+import { applyHotEdit } from '../domain/plan/edit.js'
+import { armPlanReview, emitPlanRevised } from './plan-control.js'
+
+/**
+ * Run one plan-reviewer round if the current revision is pending. Safe to call
+ * repeatedly: pending/running/passed/finished states are no-ops (a stale
+ * crashed `running` claim fails closed as needs-human after timeout grace).
+ * @param {any} tower
+ * @param {{ now?: number, timeoutMs?: number, runner?: Function }} [options]
+ */
+export async function runPlanReviewRound(tower, options = {}) {
+  const config = tower.config
+  if (!planAutoReviewEnabled(config)) return { ran: false, status: 'off', reason: 'plan.autoReview is disabled' }
+  const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
+  const limits = planReviewLimits(config)
+  const requestedTimeout = Number(options.timeoutMs)
+  const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0 ? requestedTimeout : limits.timeoutMs
+  /** @type {any} */
+  let claim = null
+
+  await tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    if (!isPlainObject(state.plan) || !Number.isInteger(state.plan.revision) || state.plan.revision < 1) {
+      claim = { ran: false, status: 'unreviewed', reason: 'no plan revision exists yet' }
+      return
+    }
+    ensurePlanState(state, now)
+    ensureSchedulerState(state, now)
+    syncPlanState(state, now)
+    const plan = state.plan
+    const review = plan.review
+    if (!isPlainObject(review)) {
+      armPlanReview(state, { now, config, round: 1 })
+      state.revision = (state.revision ?? 0) + 1
+      state.updatedAt = now
+      validateState(state, tower.paths.state)
+      await tower.writeState(state, held)
+      claim = { ran: false, status: 'pending', armed: true, reason: 'review state was missing and has been armed' }
+      return
+    }
+    if (review.revision !== plan.revision) {
+      armPlanReview(state, { now, config, round: 1 })
+      state.revision = (state.revision ?? 0) + 1
+      state.updatedAt = now
+      validateState(state, tower.paths.state)
+      await tower.writeState(state, held)
+      claim = { ran: false, status: 'pending', armed: true, reason: 'review state belonged to an older revision and has been re-armed' }
+      return
+    }
+    if (review.status === 'pending' || (review.status === 'passed' && review.digest !== plan.digest)) {
+      const round = review.status === 'passed' ? (Number.isInteger(review.round) ? review.round : 1) + 1 : (Number.isInteger(review.round) ? review.round : 1)
+      if (round > limits.maxRounds) {
+        // Content drifted (e.g. legacy mission.update) after the final round:
+        // fail closed as exhausted.
+        plan.review = { ...review, revision: plan.revision, status: 'exhausted', round: limits.maxRounds, decidedAt: now, digest: plan.digest, errorReason: 'rounds-exhausted', ...(review.status === 'passed' ? { staleFromDigest: review.digest ?? null } : {}) }
+        state.revision = (state.revision ?? 0) + 1
+        state.updatedAt = now
+        validateState(state, tower.paths.state)
+        await tower.writeState(state, held)
+        await tower.appendActivity({ at: now, type: 'plan.review', planRevision: plan.revision, text: `plan review r${plan.revision}: maxRounds ${limits.maxRounds} exhausted after content drift; parked as needs-human` })
+        claim = { ran: false, status: 'exhausted', round: limits.maxRounds }
+        return
+      }
+      plan.review = {
+        ...review,
+        revision: plan.revision,
+        status: 'running',
+        round,
+        startedAt: now,
+        runnerStartedAt: now,
+        pendingSince: review.pendingSince ?? now,
+        decidedAt: null,
+        digest: plan.digest,
+        reviewerPreset: limits.reviewerPreset,
+        reviewerModel: limits.reviewerModel,
+        ...(review.status === 'passed' ? { staleFromDigest: review.digest ?? null, status: 'running' } : {}),
+      }
+      await tower.appendActivity({ at: now, type: 'plan.review', planRevision: plan.revision, text: `plan review r${plan.revision} round ${round}: reviewer round started (reviewer preset ${limits.reviewerPreset}, model ${limits.reviewerModel || 'default'})` })
+      state.revision = (state.revision ?? 0) + 1
+      state.updatedAt = now
+      validateState(state, tower.paths.state)
+      await tower.writeState(state, held)
+      claim = { ran: true, startedAt: now, round, revision: plan.revision, snapshotState: structuredClone(state), limits, timeoutMs }
+      return
+    }
+    if (review.status === 'running') {
+      const elapsed = now - Number(review.startedAt ?? 0)
+      if (elapsed < timeoutMs + 5000) {
+        claim = { ran: false, status: 'running', busy: true, round: review.round, reason: 'a reviewer round is already running' }
+        return
+      }
+      // Reviewer runner crashed without recording a verdict: fail closed.
+      const outcome = await finishRound(tower, { state, held, now, claim: { round: review.round, revision: plan.revision, startedAt: review.startedAt }, limits, outcome: { ok: false, error: { code: PLAN_REVIEW_FAILURES.timeout, message: `reviewer round did not settle within ${timeoutMs}ms and was presumed dead` } } })
+      claim = { ...outcome, ran: false, recovered: true }
+      return
+    }
+    claim = { ran: false, status: review.status, round: review.round ?? null, planRevision: plan.revision }
+  })
+  if (!claim || claim.ran !== true) return claim
+  const { snapshotState, round, revision, limits: roundLimits } = claim
+  const raceTimeoutMs = Number.isFinite(claim.timeoutMs) ? Number(claim.timeoutMs) : limits.timeoutMs
+  const review = snapshotState.plan.review
+  const snapshot = buildPlanReviewSnapshot(snapshotState, { now })
+  const prompt = buildPlanReviewPrompt({
+    snapshot,
+    round,
+    humanOpinion: review.humanOpinion ?? '',
+    previousFindings: review.previousFindings ?? [],
+    previousSuggestions: review.previousSuggestions ?? [],
+  })
+  /** @type {{ ok: boolean, parsed?: any, reviewer?: any, error?: { code: string, message: string } }} */
+  let outcome
+  const runner = options.runner ?? tower.planReviewRunner ?? tower.schedulerRuntime?.planReviewRunner
+  const authorAgentId = typeof snapshotState.towerAgentId === 'string' ? snapshotState.towerAgentId : null
+  if (roundLimits.reviewerPreset === 'tower' || roundLimits.reviewerPreset.trim().length === 0) {
+    outcome = { ok: false, error: { code: PLAN_REVIEW_FAILURES.notIndependent, message: `plan.autoReview.reviewerPreset must name a fresh reviewer preset distinct from tower (got "${roundLimits.reviewerPreset}")` } }
+  } else if (typeof runner !== 'function') {
+    outcome = { ok: false, error: { code: PLAN_REVIEW_FAILURES.unavailable, message: 'no plan-reviewer runner is configured in this composition; fail closed to needs-human' } }
+  } else {
+    const controller = new AbortController()
+    /** @type {any} */
+    let timer = null
+    try {
+      const runnerPromise = Promise.resolve().then(() => runner({
+        prompt,
+        snapshot,
+        verdictSchema: PLAN_REVIEW_VERDICT_SCHEMA,
+        reviewerPreset: roundLimits.reviewerPreset,
+        reviewerModel: roundLimits.reviewerModel,
+        expectedRevision: revision,
+        round,
+        timeoutMs,
+        signal: controller.signal,
+        authorAgentId,
+        cwd: tower.root,
+      }))
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          try { controller.abort() } catch { /* ignore */ }
+          reject(Object.assign(new Error(`plan reviewer timed out after ${raceTimeoutMs}ms`), { code: PLAN_REVIEW_FAILURES.timeout }))
+        }, raceTimeoutMs)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+      })
+      const raw = await Promise.race([runnerPromise, timeout])
+      // A late rejection from the losing runner must not become unhandled.
+      runnerPromise.catch(() => {})
+      outcome = normalizeRunnerOutcome(raw, { authorAgentId, preset: roundLimits.reviewerPreset, model: roundLimits.reviewerModel })
+    } catch (error) {
+      outcome = { ok: false, error: { code: typeof error?.code === 'string' && error.code.startsWith('reviewer-') ? error.code : PLAN_REVIEW_FAILURES.error, message: boundPlanText(String(error?.message ?? error), 500) } }
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+  const finishedAt = Number.isFinite(options.now) ? Number(options.now) + 1 : Date.now()
+  const result = await tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    const current = state.plan?.review
+    if (
+      !isPlainObject(state.plan) || state.plan.revision !== revision ||
+      !isPlainObject(current) || current.status !== 'running' || current.startedAt !== claim.startedAt || current.round !== round
+    ) {
+      return { stale: true, ran: true, planRevision: isPlainObject(state.plan) ? state.plan.revision : null, reviewStatus: current?.status ?? null }
+    }
+    return finishRound(tower, { state, held, now: finishedAt, claim, limits: roundLimits, outcome })
+  })
+  if (result.stale === true) {
+    try {
+      await tower.appendActivity({ at: finishedAt, type: 'plan.review', planRevision: result.planRevision, text: `plan review round ${round} for revision ${revision} finished after the revision/round changed; stale verdict discarded, current review is ${result.reviewStatus}` })
+    } catch { /* activity is advisory */ }
+  }
+  return { ran: true, round, ...result }
+}
+
+/**
+ * Normalize one runner outcome to `{ok, parsed?, reviewer?, error?}`.
+ * @param {any} raw
+ * @param {{ authorAgentId: string | null, preset: string, model: string }} context
+ */
+function normalizeRunnerOutcome(raw, context) {
+  if (isPlainObject(raw) && raw.ok === false) {
+    const error = isPlainObject(raw.error) ? raw.error : { code: PLAN_REVIEW_FAILURES.error, message: String(raw.error ?? raw.message ?? 'reviewer failed') }
+    return { ok: false, error: { code: String(error.code ?? 'reviewer-error'), message: boundPlanText(String(error.message ?? ''), 500) } }
+  }
+  let value = raw
+  if (isPlainObject(raw) && Object.hasOwn(raw, 'verdict') && isPlainObject(raw.reviewer)) value = raw
+  else if (isPlainObject(raw) && (isPlainObject(raw.structured) || isPlainObject(raw.verdict) || typeof raw.output === 'string')) value = raw
+  const reviewerSource = isPlainObject(raw) && isPlainObject(raw.reviewer) ? raw.reviewer : raw
+  const reviewer = {
+    agentId: typeof reviewerSource?.agentId === 'string' ? reviewerSource.agentId : typeof reviewerSource?.childId === 'string' ? reviewerSource.childId : '',
+    name: typeof reviewerSource?.name === 'string' && reviewerSource.name.trim().length > 0 ? reviewerSource.name.trim() : 'plan-reviewer',
+    preset: typeof reviewerSource?.preset === 'string' && reviewerSource.preset.trim().length > 0 ? reviewerSource.preset.trim() : context.preset,
+    model: typeof reviewerSource?.model === 'string' ? reviewerSource.model : context.model || 'inherit',
+  }
+  const independence = reviewerIndependenceError({ reviewer, authorAgentId: context.authorAgentId })
+  if (independence) {
+    return { ok: false, error: { code: independence, message: 'plan reviewer identity is not an independent fresh child agent; self-review is impossible and this round fails closed to needs-human' } }
+  }
+  let rawVerdict = value
+  if (isPlainObject(raw)) {
+    if (Object.hasOwn(raw, 'structured') && raw.structured !== undefined) rawVerdict = raw.structured
+    else if (Object.hasOwn(raw, 'verdict') && typeof raw.verdict !== 'string') rawVerdict = raw.verdict
+    else if (typeof raw.output === 'string') rawVerdict = raw.output
+    else if (Array.isArray(raw.output)) rawVerdict = raw.output.filter((block) => block?.type === 'text').map((block) => block.text).join('')
+  }
+  const parsed = parsePlanReviewVerdict(rawVerdict)
+  if (!parsed.ok) return { ok: false, error: { code: PLAN_REVIEW_FAILURES.invalidVerdict, message: `reviewer output was not a valid verdict: ${parsed.reason}` }, reviewer }
+  return { ok: true, parsed: parsed.verdict, reviewer }
+}
+
+/**
+ * Commit one reviewer round outcome into the locked state draft.
+ * @param {any} tower
+ * @param {{ state: any, held: any, now: number, claim: any, limits: any, outcome: any }} input
+ */
+async function finishRound(tower, { state, held, now, claim, limits, outcome }) {
+  const plan = state.plan
+  const review = plan.review
+  const revision = plan.revision
+  const round = claim.round
+  const reviewId = `pr-${(Number.isInteger(plan.reviewSeq) ? plan.reviewSeq : 0) + 1}`
+  /** @type {Record<string, any>} */
+  const entry = {
+    id: reviewId,
+    revision,
+    round,
+    reviewer: outcome.ok ? outcome.reviewer.name : 'reviewer-error',
+    ...(outcome.ok ? { reviewerAgentId: outcome.reviewer.agentId, preset: outcome.reviewer.preset } : {}),
+    model: outcome.ok ? outcome.reviewer.model : limits.reviewerModel || 'inherit',
+    verdict: outcome.ok ? outcome.parsed.verdict : 'needs-human',
+    findings: outcome.ok ? outcome.parsed.findings : [{
+      title: `Reviewer round failed: ${outcome.error.code}`,
+      summary: outcome.error.message,
+      severity: 'high',
+      blocking: true,
+    }],
+    suggestions: outcome.ok ? outcome.parsed.suggestions : [
+      'A reviewer error, timeout, malformed verdict or non-independent identity fails closed to needs-human: inspect the reviewer setup or apply human plan edits with an opinion via mission.revisePlan; a reviewer failure never auto-passes',
+    ],
+    risks: outcome.ok ? outcome.parsed.risks : [],
+    questions: outcome.ok ? outcome.parsed.questions : [],
+    at: now,
+    digest: plan.digest,
+    ...(outcome.ok ? {} : { error: { code: outcome.error.code, message: outcome.error.message } }),
+  }
+  const reviews = Array.isArray(plan.reviews) ? plan.reviews : (plan.reviews = [])
+  reviews.push(entry)
+  if (reviews.length > PLAN_REVIEW_HISTORY_LIMIT) reviews.splice(0, reviews.length - PLAN_REVIEW_HISTORY_LIMIT)
+  plan.reviewSeq = (Number.isInteger(plan.reviewSeq) ? plan.reviewSeq : 0) + 1
+  const passed = outcome.ok && outcome.parsed.verdict === 'pass'
+  if (passed) {
+    plan.review = {
+      revision,
+      status: 'passed',
+      round,
+      startedAt: claim.startedAt ?? review?.startedAt ?? now,
+      decidedAt: now,
+      digest: plan.digest,
+      reviewId,
+      passedBy: 'reviewer',
+    }
+  } else {
+    plan.review = {
+      revision,
+      status: 'needs-human',
+      round,
+      startedAt: claim.startedAt ?? review?.startedAt ?? now,
+      decidedAt: now,
+      digest: plan.digest,
+      reviewId,
+      questionId: PLAN_REVIEW_QUESTION_ID,
+      humanRequest: {
+        id: `prq-${revision}-${round}`,
+        questionId: PLAN_REVIEW_QUESTION_ID,
+        revision,
+        round,
+        openedAt: now,
+        status: 'open',
+        options: [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise, PLAN_REVIEW_OPTIONS.reject],
+      },
+      ...(outcome.ok ? {} : { error: { code: outcome.error.code, message: outcome.error.message } }),
+    }
+  }
+  let eventRow = null
+  try {
+    const summary = passed
+      ? `plan revision ${revision} round ${round}: reviewer passed (${entry.reviewer})`
+      : `plan revision ${revision} round ${round}: needs-human (${outcome.ok ? 'reviewer verdict' : outcome.error.code}) — ${entry.findings[0]?.title ?? 'needs human decision'}`
+    const draftEvent = planReviewVerdictDraft(state, { reviewId, revision, round, verdict: passed ? 'pass' : 'needs-human', summary })
+    if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
+  } catch { /* notice projection is best effort; review row is durable */ }
+  state.revision = (state.revision ?? 0) + 1
+  state.updatedAt = now
+  validateState(state, tower.paths.state)
+  await tower.writeState(state, held)
+  await tower.appendActivity({
+    at: now,
+    type: 'plan.review',
+    planRevision: revision,
+    text: passed
+      ? `plan review r${revision} round ${round}: pass by ${entry.reviewer}${entry.model ? ` (${entry.model})` : ''}`
+      : `plan review r${revision} round ${round}: needs-human${outcome.ok ? '' : ` (${outcome.error.code})`} — human pass/revise/reject requested`,
+    ...(eventRow ? { eventId: eventRow.id } : {}),
+  })
+  try {
+    const events = tower.deps?.events
+    if (events && typeof events.emit === 'function') {
+      events.emit('tower.plan.reviewed', { planRevision: revision, round, reviewId, verdict: passed ? 'pass' : 'needs-human', revision: state.revision, at: now })
+    }
+  } catch { /* optional observation channel */ }
+  return {
+    status: plan.review.status,
+    planRevision: revision,
+    round,
+    reviewId,
+    review: entry,
+    revision: state.revision,
+    summary: passed ? `plan revision ${revision} round ${round} passed` : `plan revision ${revision} round ${round} needs human: ${entry.findings[0]?.title ?? 'reviewer needs human decision'}`,
+  }
+}
+
+/**
+ * Record one explicit human pass/revise/reject decision on a needs-human plan
+ * review. `pass` stores an audited override carrying authorizationRef; `revise`
+ * applies its edits through the atomic hot-edit transaction and re-arms review
+ * with the opinion + previous findings; `reject` leaves the plan unspawned.
+ * The Host human-gate method collects the decision through userQuestions and
+ * supplies authorizationRef; nothing here trusts unverified model consent.
+ * @param {any} tower
+ * @param {{ expectedRevision?: number, decision: 'pass'|'revise'|'reject', opinion?: string, edits?: any[], authorizationRef?: string }} input
+ * @param {{ now?: number }} [options]
+ */
+export async function resolveHumanPlanDecision(tower, input, options = {}) {
+  const config = tower.config
+  if (!planAutoReviewEnabled(config)) {
+    throw new TowerToolError('plan-review-blocked', 'plan.autoReview is disabled (default off): there is no plan review to decide')
+  }
+  if (!isPlainObject(input) || !['pass', 'revise', 'reject'].includes(input.decision)) {
+    throw new TowerToolError('invalid-argument', 'revisePlan requires decision: pass, revise or reject')
+  }
+  const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
+  const limits = planReviewLimits(config)
+  const opinion = typeof input.opinion === 'string' ? input.opinion.trim().slice(0, 2000) : ''
+  return tower.withStateLock(async (_paths, held) => {
+    const state = await tower.load()
+    if (!isPlainObject(state.plan) || !Number.isInteger(state.plan.revision) || state.plan.revision < 1) {
+      throw new TowerToolError('plan-review-blocked', 'no plan revision exists to decide')
+    }
+    const plan = state.plan
+    if (input.expectedRevision !== undefined && input.expectedRevision !== plan.revision) {
+      throw new TowerToolError('plan-revision-conflict', `plan revision is ${plan.revision}, but expectedRevision was ${String(input.expectedRevision)}; re-read mission.planDag before deciding`, { details: { expectedRevision: input.expectedRevision, currentRevision: plan.revision } })
+    }
+    const review = plan.review
+    if (!isPlainObject(review) || review.revision !== plan.revision) {
+      throw new TowerToolError('plan-review-blocked', `plan revision ${plan.revision} has no current review request to decide (review is ${review?.status ?? 'missing'})`)
+    }
+    if (review.status !== 'needs-human' && review.status !== 'exhausted') {
+      throw new TowerToolError('plan-review-blocked', `plan revision ${plan.revision} is not waiting for a human decision (status ${review.status})`)
+    }
+    const round = Number.isInteger(review.round) ? review.round : 1
+    const decision = input.decision
+    const attachHuman = (draft, targetRevision, targetRound, human) => {
+      const rows = Array.isArray(draft.plan.reviews) ? draft.plan.reviews : []
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        const row = rows[i]
+        if (row && row.revision === targetRevision && row.round === targetRound) {
+          row.human = human
+          return row
+        }
+      }
+      const row = {
+        id: `pr-${(Number.isInteger(draft.plan.reviewSeq) ? draft.plan.reviewSeq : 0) + 1}`,
+        revision: targetRevision,
+        round: targetRound,
+        reviewer: 'human',
+        model: null,
+        verdict: 'needs-human',
+        findings: [],
+        suggestions: [],
+        risks: [],
+        questions: [],
+        at: human.at,
+        digest: draft.plan.digest,
+        human,
+      }
+      draft.plan.reviews.push(row)
+      draft.plan.reviewSeq = (Number.isInteger(draft.plan.reviewSeq) ? draft.plan.reviewSeq : 0) + 1
+      if (draft.plan.reviews.length > PLAN_REVIEW_HISTORY_LIMIT) draft.plan.reviews.splice(0, draft.plan.reviews.length - PLAN_REVIEW_HISTORY_LIMIT)
+      return row
+    }
+    const pruneReviewHistory = (draft) => {
+      if (Array.isArray(draft.plan?.reviews) && draft.plan.reviews.length > PLAN_REVIEW_HISTORY_LIMIT) {
+        draft.plan.reviews.splice(0, draft.plan.reviews.length - PLAN_REVIEW_HISTORY_LIMIT)
+      }
+    }
+    if (decision === 'pass') {
+      const authorizationRef = typeof input.authorizationRef === 'string' ? input.authorizationRef.trim() : ''
+      if (authorizationRef.length === 0) {
+        throw new TowerToolError('approval-unavailable', 'a human plan pass requires an audited authorizationRef collected through the human question channel; it is never auto-recorded')
+      }
+      const human = { decision: 'pass', opinion, by: 'human', at: now, authorizationRef: boundPlanText(authorizationRef, 200) }
+      attachHuman(state, plan.revision, round, human)
+      pruneReviewHistory(state)
+      const reviewId = review.reviewId ?? `pr-${plan.reviewSeq}`
+      plan.review = {
+        ...review,
+        status: 'passed',
+        decidedAt: now,
+        passedBy: 'human',
+        humanOverride: { at: now, opinion, authorizationRef: human.authorizationRef },
+        ...(isPlainObject(review.humanRequest) ? { humanRequest: { ...review.humanRequest, status: 'answered', answeredAt: now, decision: 'pass', authorizationRef: human.authorizationRef } } : {}),
+      }
+      let eventRow = null
+      try {
+        const draftEvent = planReviewVerdictDraft(state, { reviewId, revision: plan.revision, round, verdict: 'pass', decision: 'human-pass', summary: `plan revision ${plan.revision} round ${round}: human pass override recorded (authorization ${human.authorizationRef})` })
+        if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
+      } catch { /* best effort */ }
+      state.revision = (state.revision ?? 0) + 1
+      state.updatedAt = now
+      validateState(state, tower.paths.state)
+      await tower.writeState(state, held)
+      await tower.appendActivity({ at: now, type: 'plan.review', planRevision: plan.revision, text: `plan review r${plan.revision} round ${round}: human PASS override (authorization ${human.authorizationRef})${opinion ? ` — ${boundPlanText(opinion, 300)}` : ''}`, ...(eventRow ? { eventId: eventRow.id } : {}) })
+      return { decision: 'pass', planRevision: plan.revision, round, reviewStatus: 'passed', humanPass: true, authorizationRef: human.authorizationRef, revision: state.revision, summary: `human pass recorded for plan revision ${plan.revision} round ${round}; execution is unblocked` }
+    }
+    if (decision === 'reject') {
+      const human = { decision: 'reject', opinion, by: 'human', at: now, ...(typeof input.authorizationRef === 'string' && input.authorizationRef.trim() ? { authorizationRef: boundPlanText(input.authorizationRef.trim(), 200) } : {}) }
+      attachHuman(state, plan.revision, round, human)
+      pruneReviewHistory(state)
+      const reviewId = review.reviewId ?? `pr-${plan.reviewSeq}`
+      plan.review = {
+        ...review,
+        status: 'rejected',
+        decidedAt: now,
+        ...(isPlainObject(review.humanRequest) ? { humanRequest: { ...review.humanRequest, status: 'answered', answeredAt: now, decision: 'reject' } } : {}),
+      }
+      let eventRow = null
+      try {
+        const draftEvent = planReviewVerdictDraft(state, { reviewId, revision: plan.revision, round, verdict: 'rejected', decision: 'human-reject', summary: `plan revision ${plan.revision} round ${round}: human rejected the plan; it stays unspawned` })
+        if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
+      } catch { /* best effort */ }
+      state.revision = (state.revision ?? 0) + 1
+      state.updatedAt = now
+      validateState(state, tower.paths.state)
+      await tower.writeState(state, held)
+      await tower.appendActivity({ at: now, type: 'plan.review', planRevision: plan.revision, text: `plan review r${plan.revision} round ${round}: human REJECT${opinion ? ` — ${boundPlanText(opinion, 300)}` : ''}; plan stays unspawned`, ...(eventRow ? { eventId: eventRow.id } : {}) })
+      return { decision: 'reject', planRevision: plan.revision, round, reviewStatus: 'rejected', revision: state.revision, summary: `human rejected plan revision ${plan.revision}; no mission will spawn` }
+    }
+    // decision === 'revise': apply edits through the same atomic hot-edit
+    // transaction, then re-run review with the human opinion + prior findings.
+    if (!Array.isArray(input.edits) || input.edits.length === 0) {
+      throw new TowerToolError('invalid-argument', 'revisePlan decision "revise" requires a non-empty edits array of hotEdge operations applied through the hot-edit transaction; pass or reject without edits')
+    }
+    if (round >= limits.maxRounds) {
+      // Round exhaustion parks the plan as needs-human; never loops or passes.
+      plan.review = {
+        ...review,
+        status: 'exhausted',
+        decidedAt: now,
+        errorReason: 'rounds-exhausted',
+        ...(isPlainObject(review.humanRequest) ? { humanRequest: { ...review.humanRequest, status: 'parked', parkedAt: now, reason: 'rounds-exhausted' } } : {}),
+      }
+      state.revision = (state.revision ?? 0) + 1
+      state.updatedAt = now
+      validateState(state, tower.paths.state)
+      await tower.writeState(state, held)
+      await tower.appendActivity({ at: now, type: 'plan.review', planRevision: plan.revision, text: `plan review r${plan.revision} round ${round}: maxRounds ${limits.maxRounds} exhausted; revise refused, plan parked as needs-human` })
+      return { ok: false, error: `plan review for revision ${plan.revision} exhausted maxRounds=${limits.maxRounds}; the plan is parked as needs-human — decide pass or reject (or start a fresh plan edit)`, code: 'plan-review-blocked', status: 'exhausted', planRevision: plan.revision, round, reviewStatus: 'exhausted', revision: state.revision }
+    }
+    let knownTerminalIds = []
+    try {
+      const archive = await tower.archiveIndex()
+      if (archive?.ok && Array.isArray(archive.missions)) knownTerminalIds = archive.missions.map((entry) => entry.id).filter((id) => typeof id === 'string')
+    } catch { /* advisory */ }
+    const previousRow = (Array.isArray(plan.reviews) ? plan.reviews : []).filter((row) => row && row.revision === plan.revision && row.round === round).pop()
+    const previousFindings = (previousRow?.findings ?? []).map((finding) => typeof finding === 'string' ? finding : `${finding.title}: ${finding.summary}`)
+    const previousSuggestions = Array.isArray(previousRow?.suggestions) ? previousRow.suggestions : []
+    const editInput = { expectedRevision: plan.revision, operations: input.edits, ...(opinion ? { note: `human revise: ${opinion}` } : {}) }
+    const edited = applyHotEdit(state, editInput, { now, knownTerminalIds, read: { commit: state.baseCommit ?? state.snapshotCommit ?? undefined, dirty: [] } })
+    const draft = /** @type {Record<string, any>} */ (edited.state)
+    // The previous revision's round records the human revise decision.
+    const human = { decision: 'revise', opinion, by: 'human', at: now, ...(typeof input.authorizationRef === 'string' && input.authorizationRef.trim() ? { authorizationRef: boundPlanText(input.authorizationRef.trim(), 200) } : {}) }
+    for (let i = draft.plan.reviews.length - 1; i >= 0; i -= 1) {
+      const row = draft.plan.reviews[i]
+      if (row && row.revision === plan.revision && row.round === round) {
+        row.human = human
+        break
+      }
+    }
+    const nextRevision = draft.plan.revision
+    const nextRound = round + 1
+    draft.plan.review = armPlanReview(draft, { now, config, round: nextRound, humanOpinion: opinion, previousFindings, previousSuggestions })
+    const scheduler = draft.scheduler
+    if (isPlainObject(scheduler?.workflow) && (scheduler.workflow.status === 'idle' || scheduler.workflow.status === 'completed')) {
+      scheduler.workflow.status = 'active'
+      scheduler.workflow.startedAt = scheduler.workflow.startedAt ?? now
+      scheduler.workflow.completedAt = null
+      scheduler.workflow.campaignRevision = nextRevision
+    }
+    draft.revision = (draft.revision ?? 0) + 1
+    draft.updatedAt = now
+    validateState(draft, tower.paths.state)
+    await tower.writeState(draft, held)
+    await tower.appendActivity({ at: now, type: 'plan.review', planRevision: nextRevision, text: `plan review human revise r${plan.revision} round ${round} -> r${nextRevision} round ${nextRound}: ${edited.applied.map((entry) => `${entry.op} ${entry.missionId ?? ''}`.trim()).join(', ')}${opinion ? ` — opinion: ${boundPlanText(opinion, 300)}` : ''}; review re-armed with previous findings` })
+    await emitPlanRevised(tower, draft, { planRevision: nextRevision, now, operations: edited.applied.map((entry) => entry.op), summary: `human revise: revision ${nextRevision}`, source: 'human-revise' })
+    return {
+      decision: 'revise',
+      previousRevision: plan.revision,
+      planRevision: nextRevision,
+      round: nextRound,
+      applied: edited.applied,
+      reviewStatus: 'pending',
+      revision: draft.revision,
+      summary: `human revise applied ${edited.applied.length} edit(s) as plan revision ${nextRevision}; review re-armed at round ${nextRound}`,
+    }
+  })
+}
+
+export { PLAN_REVIEW_QUESTION_ID, PLAN_REVIEW_OPTIONS }

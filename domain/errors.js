@@ -411,6 +411,32 @@ export const ERROR_CODES = {
     nextAction:
       'wait for the active job to settle and read its durable inbox notice with tower.inbox.list({}) inside tower_script, or repeat the same async call to deduplicate onto the running job, then retry',
   },
+  // #263/#267 (ADR 0018/0021): plan revision CAS, atomic hot-edit refusal,
+  // plan auto-review gate and paused scheduler.
+  'plan-revision-conflict': {
+    description: 'The plan revision changed before this hot edit committed, so the compare-and-set expectedRevision did not match and nothing was written.',
+    trigger: 'mission.hotEdit or a human revise with an expectedRevision older than the current plan.revision (concurrent edit or an earlier write bumped it)',
+    retryable: true,
+    nextAction: 're-read the current plan revision with mission.planDag inside tower_script, then retry the hot edit with the fresh expectedRevision',
+  },
+  'plan-edit-refused': {
+    description: 'One atomic plan hot-edit transaction was refused without changing the plan revision or any mission; the message and details name the conflicting neighbours, dependants, cycle or editability rule.',
+    trigger: 'hotEdit add/remove/rewire/retitle/retask/pause/resume/defer touching an in-progress, completed or terminal mission illegally; a cyclic or scope-overlapping result; an unknown dependency; removing a node with dependants; exceeding plan bounds',
+    retryable: false,
+    nextAction: 'fix the named conflict or editability rule and retry the whole hot edit with the same expectedRevision',
+  },
+  'plan-review-blocked': {
+    description: 'The current plan revision has no valid plan auto-review pass, so spawning or merging under it is refused (fail closed).',
+    trigger: 'plan.autoReview is enabled and the revision is pending, running, needs-human, exhausted, rejected or stale relative to its pass',
+    retryable: false,
+    nextAction: 'read mission.planDag for the review state; wait for the reviewer round, or use mission.revisePlan to pass/revise/reject a needs-human plan explicitly',
+  },
+  'scheduler-paused': {
+    description: 'The repository scheduler workflow is paused, so the requested automatic advancement is held until it is explicitly resumed.',
+    trigger: 'mission.resumeScheduler is needed after mission.pauseScheduler (or the workflow was paused for a human decision)',
+    retryable: true,
+    nextAction: 'finish the pending human decision, then call mission.resumeScheduler inside tower_script to continue automatic advancement',
+  },
   'tool-internal': {
     description: 'An unexpected failure; read the message and the activity log.',
     trigger: 'a bug; read the message and the activity log',

@@ -268,12 +268,18 @@ test('a full mission lifecycle emits planned, completed, reviewed, merged and ab
 
     for (const event of record.events) {
       const keys = Object.keys(event.payload).sort()
-      assert.deepEqual(
-        keys,
-        event.name === 'tower.mission.merged' ? ['at', 'commit', 'missionId', 'revision'] : ['at', 'missionId', 'revision'],
-        event.name,
-      )
+      const expected = event.name === 'tower.mission.merged'
+        ? ['at', 'commit', 'missionId', 'revision']
+        : event.name === 'tower.plan.revised'
+          ? ['at', 'operations', 'planRevision', 'revision', 'source']
+          : event.name === 'tower.plan.reviewed'
+            ? ['at', 'planRevision', 'reviewId', 'revision', 'round', 'verdict']
+            : ['at', 'missionId', 'revision']
+      assert.deepEqual(keys, expected, event.name)
     }
+    // M326: the two tower.plan calls each emit one plan-revised domain event
+    // after their state write; mission events keep their historical shapes.
+    assert.equal(record.named('tower.plan.revised').length, 2)
     assert.equal(record.named('tower.mission.planned').length, 2)
     assert.equal(record.named('tower.mission.completed').length, 1)
     assert.equal(record.named('tower.mission.reviewed').length, 1)

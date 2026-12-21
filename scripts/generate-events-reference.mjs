@@ -8,6 +8,7 @@ import {
   EVENT_COUNT,
   LEGACY_TOOL_EVENT_TABLE,
   MISSION_EVENT_TABLE,
+  PLAN_EVENT_TABLE,
 } from '../domain/events.js'
 import {
   AUTOMATIC_EVENT_CATALOG,
@@ -26,6 +27,9 @@ const payloadCell = (entry) => `\`{ ${entry.payload.join(', ')} }\``
 const missionRows = MISSION_EVENT_TABLE.map(
   (entry) => `| \`${entry.name}\` | ${payloadCell(entry)} | ${entry.description} |`,
 ).join('\n')
+const planRows = PLAN_EVENT_TABLE.map(
+  (entry) => `| \`${entry.name}\` | ${payloadCell(entry)} | ${entry.description} |`,
+).join('\n')
 const legacyRows = LEGACY_TOOL_EVENT_TABLE.map((entry) => `| \`${entry.name}\` | ${entry.description} |`).join('\n')
 const automaticRows = AUTOMATIC_EVENT_TYPES.map((type) => {
   const entry = AUTOMATIC_EVENT_CATALOG[type]
@@ -41,7 +45,7 @@ const expected = `# Tower events
 
 Tower emits process-local Cordis events after successful tool calls (mutations and read-only tools), so
 other plugins can observe a repository without polling. This release defines ${EVENT_COUNT} process-local events:
-${MISSION_EVENT_TABLE.length} stable domain events and ${LEGACY_TOOL_EVENT_TABLE.length} deprecated tool-shaped
+${MISSION_EVENT_TABLE.length} stable mission domain events, ${PLAN_EVENT_TABLE.length} stable plan domain events and ${LEGACY_TOOL_EVENT_TABLE.length} deprecated tool-shaped
 aliases. Events are **not** sent over the network and carry no telemetry.
 
 ## Domain events (stable)
@@ -55,10 +59,14 @@ replayed.
 | Event | Payload | Emitted after |
 |---|---|---|
 ${missionRows}
+${planRows}
 
 \`\`\`js
 ctx.on('tower.mission.merged', ({ missionId, revision, at, commit }) => {
   // the merge is already durable; commit is the merge commit that landed
+})
+ctx.on('tower.plan.revised', ({ planRevision, revision, source, operations, at }) => {
+  // the plan revision is persisted in state.plan; schedule.next ticks wake on the state write
 })
 \`\`\`
 
@@ -89,7 +97,7 @@ events are process-local and are not replayed.
 
 Automatic events are **durable** and different from the process-local Cordis
 events above. The catalog is finite and system-owned: exactly ${AUTOMATIC_EVENT_TYPES.length}
-typed names from six sources. There is no generic any-change stream, no watch
+typed names from ${Object.keys(AUTOMATIC_EVENT_SOURCES).length} sources. There is no generic any-change stream, no watch
 registry and no \`watches\`/\`watchSeq\` state. Ordinary edits, notes, task and
 scope changes, pause and planned→active transitions emit nothing; mission
 transitions emit only for ${AUTOMATIC_MISSION_STATUSES.map((status) => `\`${status}\``).join(', ')}.

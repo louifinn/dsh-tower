@@ -36,7 +36,7 @@ One global `tower` object exposes singular resource namespaces with strict camel
 - Operational/business refusals return `ok: false` without throwing. Parameter, schema, ACL, unknown-method and read failures throw whole-script.
 - Only `mission.complete`, `mission.merge`, `verify.run`, `test.run` default async through the existing durable job layer. Their accepted handle is `{ ok: true, detached: true, fields: { jobId } }`; `async: false` returns the synchronous result. All other methods are synchronous fast paths and do not accept `async`.
 - Pre-accept schema/ACL/unknown-method errors throw before a handler or job row. A business refusal on the async path creates no job. After acceptance, failures settle on the job/event ledger, not into the returned script.
-- Human-confirmed synchronous gates: `repo.init`, `mission.accept`, `rule.set` (and direct `tower_mode` takeover). Missing or refused approval returns `approval-unavailable`/`approval-declined`; never automatic acceptance.
+- Human-confirmed synchronous gates: `repo.init`, `mission.accept`, `mission.revisePlan`, `rule.set` (and direct `tower_mode` takeover). Missing or refused approval returns `approval-unavailable`/`approval-declined`; never automatic acceptance.
 - `inbox.list` is pure; `inbox.ack` explicitly acknowledges; unread mail still blocks completion.
 - `agent.send` names its tower-only preemption flag `preempt`: it interrupts the recipient in-flight turn so the message takes effect, never stops the agent and never writes a roster `interrupted` state. `wake` stays.
 - `mission.findings` returns review findings; `finding.*` is the reported-findings ledger. `review.submit` keeps optional `request` atomic with the verdict. `mission.updateMany` is the atomic multi-target form.
@@ -69,6 +69,13 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 | `mission.foldNotes` | admin | tower | no | no | core | tower only | Fold open review notes into the task history. |
 | `mission.merge` | admin | tower | yes | no | core | tower only | Merge a reviewed mission branch; default async through the durable job layer. |
 | `mission.rebase` | admin | tower | no | no | core | tower only | Rebase or adopt a mission branch tip under the merge gate. |
+| `mission.planDag` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read | Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human and plan-review state. |
+| `mission.schedulerStatus` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles; pure bounded read | Read compact scheduler status without a graph page. |
+| `mission.hotEdit` | admin | tower | no | no | core | tower only; expectedRevision CAS and editability matrix | Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged. |
+| `mission.pauseScheduler` | admin | tower | no | no | core | tower only | Pause automatic scheduler advancement without killing live workers. |
+| `mission.resumeScheduler` | admin | tower | no | no | core | tower only | Resume automatic scheduler advancement (paused nodes still need a hot-edit resume). |
+| `mission.requestPlanReview` | action | tower | no | no | core | tower only; never overrides a human decision | Explicitly arm or re-request plan auto-review for the current revision when enabled. |
+| `mission.revisePlan` | action | tower | no | yes | core | tower only; explicit human decision through userQuestions | Put a needs-human plan to the human: pass, revise with proposed hot edits and re-review, or reject (audited). |
 | `agent.spawn` | admin | tower | no | no | core | tower only | Spawn a worker, reviewer or survey child; completion arrives through automatic events. |
 | `agent.takeover` | admin | tower | no | no | core | tower only | Replace a live worker entry that is no longer running. |
 | `agent.roster` | read | tower, worker, reviewer, survey, survey-sandbox | no | no | core | all roles | Read the roster with live activity and liveness facts. |
@@ -104,33 +111,33 @@ Access classes: `read`, `write`, `action`, `admin`. `tower` may call every metho
 
 ## Methods per role
 
-### `tower` (53)
+### `tower` (60)
 
-`repo.init`, `repo.adopt`, `repo.status`, `repo.gate`, `repo.doctor`, `repo.teardown`, `mission.plan`, `mission.list`, `mission.get`, `mission.update`, `mission.updateMany`, `mission.accept`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.resolveWiden`, `mission.foldNotes`, `mission.merge`, `mission.rebase`, `agent.spawn`, `agent.takeover`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `agent.interrupt`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `test.run`, `job.list`, `job.get`, `lock.status`, `lock.clearStale`, `lock.clearWorkspace`, `rule.set`, `batch.status`, `batch.create`, `batch.close`, `batch.abandon`, `lease.status`, `lease.acquire`, `lease.release`, `import.snapshot`, `import.map`, `import.status`.
-
-Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
-
-### `worker` (24)
-
-`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `job.list`, `job.get`.
+`repo.init`, `repo.adopt`, `repo.status`, `repo.gate`, `repo.doctor`, `repo.teardown`, `mission.plan`, `mission.list`, `mission.get`, `mission.update`, `mission.updateMany`, `mission.accept`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.resolveWiden`, `mission.foldNotes`, `mission.merge`, `mission.rebase`, `mission.planDag`, `mission.schedulerStatus`, `mission.hotEdit`, `mission.pauseScheduler`, `mission.resumeScheduler`, `mission.requestPlanReview`, `mission.revisePlan`, `agent.spawn`, `agent.takeover`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `agent.interrupt`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `test.run`, `job.list`, `job.get`, `lock.status`, `lock.clearStale`, `lock.clearWorkspace`, `rule.set`, `batch.status`, `batch.create`, `batch.close`, `batch.abandon`, `lease.status`, `lease.acquire`, `lease.release`, `import.snapshot`, `import.map`, `import.status`.
 
 Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
 
-### `reviewer` (22)
+### `worker` (26)
 
-`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.diff`, `mission.preflight`, `mission.findings`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `job.list`, `job.get`.
-
-Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
-
-### `survey` (21)
-
-`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `agent.roster`, `agent.get`, `agent.transcript`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `job.list`, `job.get`.
+`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `job.list`, `job.get`.
 
 Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
 
-### `survey-sandbox` (21)
+### `reviewer` (24)
 
-`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `agent.roster`, `agent.get`, `agent.transcript`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `job.list`, `job.get`.
+`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `agent.send`, `inbox.list`, `inbox.ack`, `review.submit`, `finding.report`, `finding.list`, `finding.update`, `verify.run`, `verify.record`, `job.list`, `job.get`.
+
+Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
+
+### `survey` (23)
+
+`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `job.list`, `job.get`.
+
+Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
+
+### `survey-sandbox` (23)
+
+`repo.status`, `repo.gate`, `repo.doctor`, `mission.list`, `mission.get`, `mission.update`, `mission.complete`, `mission.diff`, `mission.preflight`, `mission.findings`, `mission.requestWiden`, `mission.planDag`, `mission.schedulerStatus`, `agent.roster`, `agent.get`, `agent.transcript`, `inbox.list`, `inbox.ack`, `finding.report`, `finding.list`, `finding.update`, `job.list`, `job.get`.
 
 Forbidden or unknown calls raise stable `not-authorized` / `unknown-method` before any handler; disallowed methods are absent from the generated bindings (`Object.keys`, `in`, `getOwnPropertyDescriptor`) for this role.
 
@@ -379,6 +386,68 @@ Rebase or adopt a mission branch tip under the merge gate. Access: `admin`; role
 | `adoptTip` | no | boolean | Re-record the real branch tip as the reviewed/rebased tip. |
 | `continue` | no | boolean | Finish a recorded rebase conflict. |
 | `abort` | no | boolean | Abandon a recorded rebase conflict. |
+
+### `mission.planDag`
+
+Read the plan revision, bounded DAG, ready/blocked/running/queue, attempts, needs-human and plan-review state. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `offset` | no | integer (min 0) | Graph node page offset (default 0). |
+| `limit` | no | integer (min 1; max 200) | Bounded page size for graph nodes and status lists (default 50, max 200). |
+| `includeGraph` | no | boolean | Include graph nodes/edges (default true); false returns revision and scheduler state only. |
+
+### `mission.schedulerStatus`
+
+Read compact scheduler status without a graph page. Access: `read`; roles: tower, worker, reviewer, survey, survey-sandbox; ownership: all roles; pure bounded read.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| _(none)_ | | | |
+
+### `mission.hotEdit`
+
+Atomically edit the plan DAG (add/remove/rewire/retitle/retask/pause/resume/defer/annotate) under expectedRevision CAS; refusals leave the revision unchanged. Access: `admin`; roles: tower; ownership: tower only; expectedRevision CAS and editability matrix.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `expectedRevision` | yes | integer (min 0) | Compare-and-set expected plan revision from mission.planDag; a mismatch refuses with plan-revision-conflict. |
+| `operations` | yes | array (items: object) | Atomic hot-edit operations: add, remove, rewire, retitle, retask, pause, resume, defer, annotate (all-or-nothing). |
+| `note` | no | string (maxLength 4000) | Optional decision-log note recorded with the edit and activity. |
+
+### `mission.pauseScheduler`
+
+Pause automatic scheduler advancement without killing live workers. Access: `admin`; roles: tower; ownership: tower only.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `reason` | no | string (maxLength 300) | Why automatic advancement is paused. |
+
+### `mission.resumeScheduler`
+
+Resume automatic scheduler advancement (paused nodes still need a hot-edit resume). Access: `admin`; roles: tower; ownership: tower only.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `note` | no | string (maxLength 4000) | Optional decision-log note recorded with the resume. |
+
+### `mission.requestPlanReview`
+
+Explicitly arm or re-request plan auto-review for the current revision when enabled. Access: `action`; roles: tower; ownership: tower only; never overrides a human decision.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `expectedRevision` | no | integer (min 0) | Optional expected plan revision CAS; a mismatch refuses with plan-revision-conflict. |
+
+### `mission.revisePlan`
+
+Put a needs-human plan to the human: pass, revise with proposed hot edits and re-review, or reject (audited). Access: `action`; roles: tower; ownership: tower only; explicit human decision through userQuestions.
+
+| Input | Required | Type | Description |
+|---|---|---|---|
+| `expectedRevision` | no | integer (min 0) | Optional expected plan revision CAS for the human decision. |
+| `edits` | no | array (items: object) | Proposed hot-edit operations the human may approve (revise applies them atomically through the same transaction as mission.hotEdit, then re-runs review). |
+| `opinion` | no | string (maxLength 2000) | Optional proposed human opinion carried into the next reviewer round with previous findings. |
 
 ### `agent.spawn`
 
@@ -722,9 +791,8 @@ Read the read-only legacy import audit status. Access: `read`; roles: tower; own
 |---|---|---|---|
 | _(none)_ | | | |
 
-## Shared #263/#358 boundary (staged, not implemented here)
-
-`tower_script` is the sole model-facing entry for future DAG plan and scheduler operations. The scheduler engine calls internal Tower domain/app job and event services directly and never invokes `tower_script`; both paths share state.json revision/CAS, gates, ACL and events. No dedicated scheduler/forge/plan-review tool is added, and this release does not pre-build their behavior.
+## Shared #263/#358 boundary (M326: scheduler + plan review implemented; forge #266 remains future)
+`tower_script` is the sole model-facing entry for DAG plan, scheduler and plan-review operations: `mission.planDag`, `mission.hotEdit`, `mission.schedulerStatus`, `mission.pauseScheduler`, `mission.resumeScheduler`, `mission.requestPlanReview` and `mission.revisePlan`. There is no dedicated scheduler/plan/review tool and no wait/poll/sleep/subscribe method. The scheduler engine calls internal Tower domain/job/event services directly through `app/scheduler.js` and never invokes `tower_script`; both paths share `state.json` plan revision/CAS, the ACL matrix and the existing gates. `mission.revisePlan` is a human question gate; `mission.hotEdit` and scheduler controls are tower-only. Plan auto-review is default off; the scheduler is default enabled (ADR 0018/0021).
 
 Internal service seams:
 
@@ -734,12 +802,12 @@ Internal service seams:
 - `authorization`: host/authorization.js + domain/facade/acl.js (actor, role and ownership checks)
 - `gates`: domain/gate.js + app/gate.js (merge/completion gates)
 
-Reserved extension slots (absent from the matrix and bindings; calling them now is `unknown-method`):
+Extension slots (implemented members are in the matrix above; unimplemented reserved names are absent from the matrix and bindings):
 
-- `scheduler` (#263 / ADR 0018 (M326)): namespace `mission`, reserved `planDag`, `hotEdit`, `schedulerStatus`, `pauseScheduler`, `resumeScheduler`; entry: tower_script only; no dedicated scheduler tool; execution: internal domain/job/event services directly; never calls tower_script.
+- `scheduler` (#263 / ADR 0018 (implemented M326)): namespace `mission`, implemented methods `planDag`, `hotEdit`, `schedulerStatus`, `pauseScheduler`, `resumeScheduler`; entry: tower_script only; no dedicated scheduler tool; execution: internal domain/job/event services directly; never calls tower_script.
 - `forge` (#266 / ADR 0020): namespace `mission`, reserved `land`, `forgeStatus`; entry: tower_script only; execution: internal landing service directly; explicit landing mode, no auto-merge bypass.
-- `planReview` (#267 / ADR 0021): namespace `mission`, reserved `requestPlanReview`, `revisePlan`; entry: tower_script only; execution: internal plan-review service; human revise uses #263 hot-edit transaction.
+- `planReview` (#267 / ADR 0021 (implemented M326)): namespace `mission`, implemented methods `requestPlanReview`, `revisePlan`; entry: tower_script only; revisePlan is a human question gate; execution: internal plan-review service; human revise uses #263 hot-edit transaction.
 
 Implemented model-routing surface (ADR 0027, M324): input `spawnModel` on `agent.spawn` and `agent.takeover` only; values are profile-defined spawn.models alias or the reserved "inherit" selection. The profile owns `spawn.models`/`spawn.defaults`/`spawn.followMain`/`spawn.rule`/`spawn.agentCanEditRule`; current pool aliases, descriptions, reasoning efforts and enabled literal rule text are injected as Host runtime context outside this method schema (never interpolated, stable schema, next request sees changed volatile values). `rule.set` is synchronous human-gated.
 
-The reserved model alias `inherit` is never a real pool alias. Test and acceptance of the scheduler/forge/plan-review boundary are joint with #263: the owning feature adds its descriptors to the one matrix and cross-cutting tests for CAS/editability, single execution authority, no-polling wakeups, role ACL, gates and internal-vs-model separation.
+The reserved model alias `inherit` is never a real pool alias. M326 covers the joint #263/#358 and #267 boundary: one plan-revision/hot-edit contract, one execution authority (internal services, never `tower_script`), no-polling wakeups through automatic events, role ACL (read methods for all roles; hot edit, scheduler controls and plan review tower-only; plan pass/revise/reject human-gated), gates unchanged and internal-vs-model separation. Forge/PR landing (#266) remains future work.

@@ -111,9 +111,9 @@ test('surface: only tower_script + direct tower_mode/optional tower_reload regis
 
 test('ACL matrix: one source for enforcement, role bindings and generated docs', async () => {
   assert.deepEqual([...FACADE_DEFAULT_ASYNC_METHODS].sort(), ['mission.complete', 'mission.merge', 'test.run', 'verify.run'])
-  assert.deepEqual([...FACADE_HUMAN_GATE_METHODS].sort(), ['mission.accept', 'repo.init', 'rule.set'])
-  assert.equal(FACADE_METHOD_NAMES.length, 53)
-  assert.equal(new Set(FACADE_METHOD_NAMES).size, 53)
+  assert.deepEqual([...FACADE_HUMAN_GATE_METHODS].sort(), ['mission.accept', 'mission.revisePlan', 'repo.init', 'rule.set'])
+  assert.equal(FACADE_METHOD_NAMES.length, 60)
+  assert.equal(new Set(FACADE_METHOD_NAMES).size, 60)
   // Operational reads are available to all five roles.
   for (const method of ['repo.status', 'repo.gate', 'repo.doctor', 'mission.list', 'mission.get', 'mission.diff', 'mission.preflight', 'mission.findings', 'agent.roster', 'agent.get', 'agent.transcript', 'inbox.list', 'finding.list']) {
     assert.deepEqual([...FACADE_ACL[method].roles].sort(), [...FACADE_ROLES].sort(), method)
@@ -183,8 +183,8 @@ test('role bindings: allowed methods visible, forbidden/unknown absent yet stabl
   assert.equal(denied.error?.fatal, true)
   assert.equal(denied.error?.code, 'not-authorized')
   assert.equal(calls.length, 0, 'disallowed method never reaches dispatch handler side effects')
-  // Unknown names are unknown-method and never reach the handler.
-  const unknown = await runAs('tower', `try { return await tower.mission.planDag({}) } catch (error) { return error.code }`)
+  // Unknown/reserved names (e.g. future forge #266) are unknown-method and never reach the handler.
+  const unknown = await runAs('tower', `try { return await tower.mission.land({}) } catch (error) { return error.code }`)
   assert.equal(unknown.error?.code, 'unknown-method')
   // Blocked component method is unknown-method when tower-tests is off.
   const disabled = await runVmProgram({ code: `return await tower.test.run({ missionId: 'M1' })`, allowedMethods: methodsForRole('tower', () => false), knownMethods, namespaces, dispatch: async (method) => {
@@ -363,8 +363,8 @@ test('tower_script end to end: repo.init -> mission.plan -> actions, business re
     for (const bad of [`{ mission_id: 'M1' }`, `{ op: 'update', missionId: 'M1' }`, `{ missionId: 'M1', task_done: 'a' }`, `{ repoRoot: ${JSON.stringify(repo)} }`, `{ missionId: 'M1', unknownKey: 1 }`]) {
       await expectReject(script(tools, `try { return await tower.mission.update(${bad}) } catch (e) { return 'caught' }`, exec), 'invalid-argument')
     }
-    // Unknown method throws unknown-method whole-script.
-    await expectReject(script(tools, `try { return await tower.mission.planDag({}) } catch (e) { return 'caught' }`, exec), 'unknown-method')
+    // Unknown/reserved method throws unknown-method whole-script (M326 adds planDag; forge stays reserved).
+    await expectReject(script(tools, `try { return await tower.mission.land({}) } catch (e) { return 'caught' }`, exec), 'unknown-method')
     // Business refusal: no unread mail to acknowledge? inbox.ack on empty succeeds; mission.accept on non-artifact is a refusal value.
     const refusal = await script(tools, `return await tower.mission.accept({ missionId: 'M1' })`, exec)
     assert.equal(refusal.ok, true, 'script itself ran and returned a refusal value')
@@ -575,7 +575,7 @@ test('roles and ownership: worker/reviewer/survey resolve to their ACL proxies; 
     // Worker keys: own-mission methods present, tower-only plan/spawn/merge/rule absent.
     const workerKeys = await script(tools, `const out = {}; for (const ns of Object.keys(tower)) out[ns] = Object.keys(tower[ns]); return JSON.stringify(out)`, execFor(worker1))
     assert.equal(workerKeys.ok, true)
-    assert.match(workerKeys.output, /"mission":\["list","get","update","complete","diff","preflight","findings","requestWiden"\]/)
+    assert.match(workerKeys.output, /"mission":\["list","get","update","complete","diff","preflight","findings","requestWiden","planDag","schedulerStatus"\]/)
     assert.match(workerKeys.output, /"rule":\[\]/)
     // Worker cannot call a tower-only method: whole-script not-authorized, handler never runs.
     await expectReject(script(tools, `try { return await tower.mission.plan({ missions: [] }) } catch (e) { return 'caught' }`, execFor(worker1)), 'not-authorized')
@@ -600,7 +600,7 @@ test('roles and ownership: worker/reviewer/survey resolve to their ACL proxies; 
     const reviewerKeys = await script(tools, `const out = {}; for (const ns of Object.keys(tower)) out[ns] = Object.keys(tower[ns]); return JSON.stringify(out)`, execFor(reviewer1))
     assert.match(reviewerKeys.output, /"review":\["submit"\]/)
     assert.match(reviewerKeys.output, /"verify":\["run","record"\]/)
-    assert.match(reviewerKeys.output, /"mission":\["list","get","diff","preflight","findings"\]/)
+    assert.match(reviewerKeys.output, /"mission":\["list","get","diff","preflight","findings","planDag","schedulerStatus"\]/)
     // The recorded check runs are persisted with ownership-safe evidence.
     const state = await tower.load({ persist: false })
     const runs = state.missions.find((entry) => entry.id === 'M1').checkRuns ?? []

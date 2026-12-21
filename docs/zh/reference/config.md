@@ -113,6 +113,24 @@ spawn:
 
 Doctor 新增只读 `model-routing` 行：配置的池/默认/fallback/规则形状无效、存在已移除 2.x 键，或池路由超出实时 Host 允许集合时为 fail；目录提示性缺口为 warn；通过时摘要池别名数、默认值、followMain、规则状态、`agentCanEditRule` 与允许路由策略。
 
+## 调度器与计划自动审查（`scheduler`、`plan.autoReview`，#263/#267，ADR 0018/0021）
+
+自主 mission-DAG 调度器**默认启用**（`scheduler.enabled: true`），并与 spawn 共享 `spawn.maxLiveWorkers`
+作为唯一并发预算。`scheduler.autoMerge` 默认 **false**：门禁已通过的已完成 mission 会显式暴露为等待人工
+合并；设为 true 也只让调度器调用同一个既有合并门禁，绝不绕过。`scheduler.fallbackIntervalMs`（默认
+`30000`，1000–3600000 ms）是 Host 内部有界兜底 tick 定时器，不是模型可见的等待接口。`scheduler.autoMerge`
+不会强制绕过 review、acceptance、blocker、测试或基线检查。
+
+`plan.autoReview.enabled` 默认 **false**：关闭时不创建任何计划审查门禁、轮次或结论事件，计划与 spawn
+行为完全不变。开启后 `plan.autoReview` 包含 `reviewerPreset`（默认 `tower-reviewer`）、`reviewerModel`
+（空或 profile 模型池别名/`inherit`）、`maxRounds`（默认 3，1–10）、`timeoutMs`（默认 120000）与
+`onReviewerError: "needs-human"`。任何审查者错误、超时、畸形输出或非独立身份都失败关闭为 needs-human；
+审查者只能返回 `pass` 或 `needs-human`，通过结果绑定到一个计划修订/摘要。
+
+这些键是设置/调优，不是组件行：`scheduler.enabled`、`scheduler.autoMerge`、`scheduler.fallbackIntervalMs`
+与 `plan.autoReview` 已在 `docs/reference/surface-budget.md` 与 `scripts/component-surface.json` 分类。
+完整行为、可编辑矩阵、准入策略与人类循环见 [scheduler.md](scheduler.md)。
+
 ## 全部键与默认值
 
 键列表、每个解析后的默认值与一行含义都从 `domain/config/schema.js` 生成到

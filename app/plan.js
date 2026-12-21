@@ -22,6 +22,7 @@ import { sweepArchive } from './archive.js'
 import { surveyStaleWarnings } from './freshness.js'
 import { readFacts } from './sharedCheckout.js'
 import { resolveBaseTip } from './landing.js'
+import { registerCreatedPlan, emitPlanRevised } from './plan-control.js'
 
 /** @typedef {{ kind: string, index?: number, message: string, nextAction?: string, entry?: string, closestPrefix?: string, candidates?: string[] }} PlanProblem */
 
@@ -498,6 +499,11 @@ export async function plan(tower, input = {}, options = {}) {
     }
     warnings.push(...broadScopeWarnings(created, state.missions))
     const swept = await sweepArchive(tower, state, { now })
+    // #263/#267 (M326): a created plan is one plan revision. Register the
+    // additive plan/scheduler slices, arm plan auto-review when enabled
+    // (default off: inert marker only) and append the durable plan.revised
+    // automatic event + notice in this same state transaction.
+    const planRevision = registerCreatedPlan(state, { now, config: tower.config })
     state.revision += 1
     state.updatedAt = now
 
@@ -506,11 +512,13 @@ export async function plan(tower, input = {}, options = {}) {
     await tower.appendActivity({
       at: now,
       type: 'plan',
-      text: `created ${created.map((mission) => mission.id).join(', ')}`,
+      planRevision,
+      text: `created ${created.map((mission) => mission.id).join(', ')} (plan revision ${planRevision})`,
     })
     // Persist first, then describe: the event carries the revision the caller
     // can read back from state.json (#75).
     tower.emitEvents(applied.events, { revision: state.revision, at: now })
+    await emitPlanRevised(tower, state, { planRevision, now, operations: ['plan'], summary: `plan revision ${planRevision} created`, source: 'plan' })
     return {
       revision: state.revision,
       missions: created.map((mission) => fullMission(mission)),

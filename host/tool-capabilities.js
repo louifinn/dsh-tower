@@ -22,6 +22,7 @@ import { reviewUnavailable } from '../domain/integration/review.js'
 import { runDoctor } from './doctor.js'
 import { createHmrBridge } from './hmr.js'
 import { createJobRuntime } from './job-runtime.js'
+import { createSchedulerRuntime } from './scheduler-runtime.js'
 import { flushAutomaticEventWakes } from './auto-event-wake.js'
 import { requestHumanAcceptance } from './acceptance.js'
 import { assertRuntimePreconditions } from './presets.js'
@@ -417,6 +418,17 @@ export function registerCoreTowerTools(ctx, options = {}) {
   // plugin teardown/HMR.
   const jobs = createJobRuntime(ctx, options.jobs ?? {})
   Object.assign(runtimeState, { jobsRuntime: jobs })
+  // M326 (#263/#267): one Host scheduler runtime per plugin instance, disposed
+  // with the plugin. It owns only timers and internal-service adapters; the
+  // durable state machine lives in domain/plan + app/scheduler.js.
+  const schedulerRuntime = createSchedulerRuntime(ctx, { getHandlers: () => runtimeState.facadeHandlers })
+  runtimeState.schedulerRuntime = schedulerRuntime
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      schedulerRuntime.dispose()
+      if (runtimeState.schedulerRuntime === schedulerRuntime) runtimeState.schedulerRuntime = null
+    })
+  }
   // #121/#122: capability tools are part of this build even while their
   // component row is off. A row's entry point only runs when the row is on, so
   // record the declared capability names here — before any row gates

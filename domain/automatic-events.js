@@ -32,6 +32,12 @@ export const AUTOMATIC_EVENT_SOURCES = Object.freeze({
   mission: Object.freeze(['mission.completed', 'mission.merged', 'mission.blocked', 'mission.abandoned']),
   agent: Object.freeze(['agent.inactive', 'agent.died']),
   human: Object.freeze(['human.answer']),
+  // #267/#263 (M326): plan-review verdict and one-shot scheduler attention
+  // notices address the tower only. Synchronous plan revisions emit the domain
+  // event tower.plan.revised, never a self-notice (ADR 0025: no wake loops);
+  // ordinary ticks, readiness changes and queue movement emit nothing.
+  planReview: Object.freeze(['plan.review.verdict']),
+  scheduler: Object.freeze(['scheduler.attention']),
 })
 
 /**
@@ -50,6 +56,8 @@ export const AUTOMATIC_EVENT_CATALOG = Object.freeze({
   'agent.inactive': Object.freeze({ source: 'agent', relationship: 'parent session recorded on the roster row, otherwise tower', sender: AUTO_EVENT_FROM }),
   'agent.died': Object.freeze({ source: 'agent', relationship: 'parent session recorded on the roster row, otherwise tower', sender: AUTO_EVENT_FROM }),
   'human.answer': Object.freeze({ source: 'human', relationship: 'the questioner captured when the question was asked', sender: AUTO_EVENT_FROM }),
+  'plan.review.verdict': Object.freeze({ source: 'planReview', relationship: 'tower (state.towerAgentId)', sender: AUTO_EVENT_FROM }),
+  'scheduler.attention': Object.freeze({ source: 'scheduler', relationship: 'tower (state.towerAgentId)', sender: AUTO_EVENT_FROM }),
 })
 
 /** Closed list of automatic event type strings. */
@@ -71,6 +79,8 @@ export const EVENT_OPTIONAL_FIELDS = Object.freeze([
   'missionId', 'jobId', 'jobKind', 'status', 'agentId', 'agentName', 'rosterName', 'reviewId',
   'round', 'reviewStatus', 'mergeVerdict', 'reviewerName', 'reviewedCommit', 'attemptId', 'cause',
   'code', 'signal', 'resume', 'nextAction', 'detail', 'questionId', 'answer', 'summary',
+  // #263/#267 (M326): plan revision, plan-review verdict/round and scheduler attention kind.
+  'planRevision', 'round', 'verdict', 'decision',
 ])
 
 const CATALOG_KEYS = new Set(Object.keys(AUTOMATIC_EVENT_CATALOG))
@@ -496,6 +506,22 @@ export function automaticEventNotice(draft) {
       to,
       subject: `mission ${draft.missionId} ${status}`,
       body: boundEventBody(`Mission ${draft.missionId} is now ${status}.`),
+    }
+  }
+  if (type === 'plan.review.verdict') {
+    return {
+      from: entry.sender,
+      to,
+      subject: `plan review r${draft.planRevision ?? '?'} round ${draft.round ?? 1}: ${draft.verdict ?? draft.status ?? 'verdict'}`,
+      body: boundEventBody(`${boundEventText(draft.summary ?? `plan review verdict ${draft.verdict ?? draft.status ?? ''} on revision ${draft.planRevision ?? '?'}`, EVENT_TEXT_MAX)}. Read the durable review record with tower.mission.planDag inside tower_script.`),
+    }
+  }
+  if (type === 'scheduler.attention') {
+    return {
+      from: entry.sender,
+      to,
+      subject: `scheduler attention: ${draft.status ?? 'needs-human'}${typeof draft.missionId === 'string' ? ` on ${draft.missionId}` : ''}`,
+      body: boundEventBody(`${boundEventText(draft.summary ?? 'the scheduler needs a human decision', EVENT_TEXT_MAX)}. Read authoritative state with tower.mission.planDag inside tower_script; no automatic retry will start.`),
     }
   }
   if (type === 'human.answer') {

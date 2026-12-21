@@ -162,9 +162,11 @@ the profile-only `ui.enabled` key: 69 → 70 keys, 19 → 20 sections).
   Invalid non-boolean values also fail with `config-invalid`; there is no coercion or alias.
 
 **Configuration/reference updates.** Tool count is now 3 build tools / 2 default (`tower_script`,
-`tower_mode`; optional direct `tower_reload`), all 53 methods live inside `tower_script` and are listed in
-`docs/reference/tower-script.generated.md`. Config keys are 70 (69 before the #276 `ui.enabled` key; the three routing keys replace the three
-removed route keys, with the two rule keys above), tool error codes 55. Update any profile presets/allow-lists that still name old Tower tools to `tower_script`; update
+`tower_mode`; optional direct `tower_reload`), all 60 methods live inside `tower_script` and are listed in
+`docs/reference/tower-script.generated.md`. Config keys are 74 (70 before #263/#267 added the
+`scheduler` section with `enabled`, `autoMerge`, `fallbackIntervalMs` and the `plan.autoReview`
+settings key; earlier the three routing keys replaced the three removed route keys, with the two rule
+keys above), tool error codes 59. Update any profile presets/allow-lists that still name old Tower tools to `tower_script`; update
 scripts calling old tools to `tower.<resource>.<verb>` with camelCase inputs and `async: false` where the
 synchronous result is still required. The complete curated guide is `docs/reference/tools.md`.
 
@@ -222,6 +224,49 @@ DSH 0.3.0-rc.2 plugin manager still contains that refusal (`removeBundle` throws
 contributed row still has a live loader entry). With the bundle still installed,
 `install_bundle dsh-tower@<version>` then refuses that version as `already-installed`. To uninstall,
 quit DSH and use the CLI route in [Uninstall](#uninstall).
+
+### 3.0.0 features: autonomous mission-DAG scheduler and plan auto-review (#263, #267, M326, ADR 0018/0021)
+
+Two additive features share one plan-revision / hot-edit execution contract and one internal execution
+authority. There is no schema-version bump, no migration command and no new model-facing tool.
+
+- **New `tower_script` methods (60 total, 7 new):** `mission.planDag`, `mission.schedulerStatus`
+  (bounded reads for all roles), `mission.hotEdit`, `mission.pauseScheduler`, `mission.resumeScheduler`,
+  `mission.requestPlanReview` (tower-only) and the human-gated `mission.revisePlan` (tower-only; opens
+  the Host `userQuestions` dialog for pass / revise with proposed edits / reject). No `tower_wait`,
+  poll, sleep or subscribe method exists; the scheduler is event-driven with a Host-internal fallback
+  timer only.
+- **Scheduler default enabled.** `scheduler.enabled: true` advances ready missions of a completed plan
+  automatically through internal services: ready-node spawn (bounded by `spawn.maxLiveWorkers`),
+  required post-completion reviewer spawn, and the existing merge gate. Blocked, paused, needs-human,
+  review-finding and gate states are surfaced through `mission.planDag`/`mission.schedulerStatus` and
+  one durable `scheduler.attention` notice; workers that die or vanish without a record are reconciled
+  to a death attempt and a paused node and are never silently retried. To keep purely manual
+  advancement, set `scheduler.enabled: false` in the profile or repository config; direct facade
+  actions then remain the normal path.
+- **Auto-merge stays opt-in.** `scheduler.autoMerge: false` is the default: a gate-clear completed
+  mission is reported as `merge-awaiting-human`. Setting it to true makes the scheduler call the same
+  internal merge use case only after every existing gate passes; refusals are recorded as holds and
+  never bypassed or retried in a loop. Teardown stays explicit (`repo.teardown`).
+- **Plan auto-review stays off by default.** With `plan.autoReview.enabled: false`, plan and spawn
+  behaviour is unchanged. Set `plan.autoReview: { enabled: true, reviewerPreset?, reviewerModel?,
+  maxRounds?: 3, timeoutMs?: 120000 }` to require one independent reviewer round per plan revision
+  before its first spawn. Reviewer errors/timeouts/malformed output fail closed to `needs-human`;
+  a human resolves through `mission.revisePlan`, and human `revise` applies proposed edits through the
+  same atomic hot-edit transaction and re-runs review with the opinion and previous findings until
+  pass, human pass, reject or `maxRounds` exhaustion. Any plan edit invalidates a previous pass.
+- **State and events.** Optional additive `state.plan` and `state.scheduler` slices stay on schema
+  v5; legacy state reads as plan revision 0 with an idle scheduler and is never auto-spawned until the
+  next plan or hot edit. New domain events `tower.plan.revised` / `tower.plan.reviewed` and automatic
+  events `plan.review.verdict` / `scheduler.attention` join the existing 28 events / 12 automatic
+  types. New stable error codes: `plan-revision-conflict`, `plan-edit-refused`,
+  `plan-review-blocked`, `scheduler-paused`. New config keys are `scheduler.enabled`,
+  `scheduler.autoMerge`, `scheduler.fallbackIntervalMs`, `plan.autoReview` (74 config keys, 22
+  sections). Generated method/config/error/event/component references, EN+ZH docs and the pack
+  manifest are updated with the release.
+- **Old scripts.** Replace any removed wait/poll calls with reads through `mission.planDag` /
+  `mission.schedulerStatus` and edits through `mission.hotEdit`; scripts never wait, sleep or poll.
+  Full reference: `docs/reference/scheduler.md`.
 
 ## Migration notes
 

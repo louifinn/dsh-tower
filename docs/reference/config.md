@@ -124,6 +124,29 @@ spawn:
 
 Doctor adds the read-only `model-routing` row: it fails for invalid pool/defaults/fallback/rule shape, removed 2.x keys, or pool routes outside the live Host allowed set; it warns for advisory catalog gaps and passes with a summary of pool aliases, defaults, followMain, rule state, `agentCanEditRule` and allowed-route policy.
 
+## Scheduler and plan auto-review (`scheduler`, `plan.autoReview`, #263/#267, ADR 0018/0021)
+
+The autonomous mission-DAG scheduler is **default enabled** (`scheduler.enabled: true`) and shares
+`spawn.maxLiveWorkers` as its only concurrency budget. `scheduler.autoMerge` defaults **false**: a
+gate-clear completed mission is surfaced as awaiting an explicit merge; setting it true only lets the
+scheduler call the same existing merge gate, never bypass it. `scheduler.fallbackIntervalMs`
+(default `30000`, 1000–3600000 ms) is the Host-internal bounded fallback tick timer; it is not a
+model-facing wait surface. Note that `scheduler.autoMerge` does not force work through review,
+acceptance, blockers, tests or base checks.
+
+`plan.autoReview.enabled` defaults **false**: when off no plan-review gate, round or verdict event is
+created and plan/spawn behaviour is unchanged. When on, `plan.autoReview` carries `reviewerPreset`
+(default `tower-reviewer`), `reviewerModel` (empty or a profile pool alias/`inherit`), `maxRounds`
+(default 3, 1–10), `timeoutMs` (default 120000) and `onReviewerError: "needs-human"`. Every reviewer
+error, timeout, malformed output or non-independent identity fails closed to needs-human; the
+reviewer can only return `pass` or `needs-human` and a pass is bound to one plan revision/digest.
+
+These keys are tuning/settings, not component rows: `scheduler.enabled`, `scheduler.autoMerge`,
+`scheduler.fallbackIntervalMs` and `plan.autoReview` are classified in
+`docs/reference/surface-budget.md` and `scripts/component-surface.json`. Full behaviour, the
+editability matrix, admission policy and human loop are documented in
+[scheduler.md](scheduler.md).
+
 ## All keys and defaults
 
 The key list, each resolved default and the one-line meaning are generated from

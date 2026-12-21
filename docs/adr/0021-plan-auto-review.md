@@ -106,3 +106,62 @@ The owner's 2026-11-30 grilling decisions, combined with the proposed design in
   the plan as needed-human instead of looping or auto-passing.
 - **Reviewer on the same preset/model as the planner.** The owner requires
   independence: a fresh child with a different preset/model and read-only tools.
+
+## Implementation evidence (2026-12-21): M326 (#267 × #263/#358)
+
+Decisions above are unchanged; this note records the realized contract.
+
+- **Config and default off.** `plan.autoReview` adds `enabled: false`,
+  `reviewerPreset: "tower-reviewer"`, `reviewerModel: ""`, `maxRounds: 3`,
+  `timeoutMs: 120000`, `onReviewerError: "needs-human"`. Off creates only an inert
+  `plan.review.status: "off"` marker: no pending gate, no reviewer round and no
+  review event. Config schema, generated config reference, component
+  classification and surface baseline include the setting.
+- **Revision binding.** `plan.reviews[]` and `plan.review` are additive on schema
+  v5 in `state.plan`. A plan revision gets one reviewer round before its first
+  spawn; only a well-formed `pass` (or explicit human pass) bound to the exact
+  revision and `plan.digest` unblocks. Any `mission.hotEdit`/human revise bumps
+  the revision and arms a fresh pending review; legacy `mission.update` changes
+  to plan-bearing fields are detected by digest drift and require a fresh bounded
+  round. A result that arrives after the revision/round changed is discarded as
+  stale. `app/plan-review.js` claims `running` durably before acting; pure
+  contract (snapshot, prompt, verdict validation, independence, projections) is
+  `domain/plan/review.js`.
+- **Independence and data safety.** The reviewer is a fresh child via
+  `ctx.subagents.startActivation` using the configured read-only preset
+  (default `tower-reviewer`, never `tower`) and optional model-pool alias, with
+  structured output schema `{verdict, findings, reviseSuggestions, risks,
+  questions}`. The planner/tower agent id, the name `tower` and preset `tower`
+  are rejected as self-review. The snapshot is bounded plan data only (no tower
+  reasoning/transcripts); plan text, human opinion and prior findings are
+  escaped JSON in delimited untrusted-data blocks with marker escaping.
+- **Fail closed.** Malformed output, pass with a blocking finding, needs-human
+  without an actionable suggestion, missing runner, non-independent identity,
+  errors and timeout all produce a durable `needs-human` review row with an
+  error and actionable suggestion; never an automatic pass. `maxRounds` caps the
+  human-guided loop; exhaustion parks the plan as needs-human; a further revise
+  is refused without editing and the human may still explicitly pass or reject.
+- **Human loop and records.** `needs-human` opens one durable
+  `plan.review.humanRequest` (`questionId: "tower-plan-review"`) and emits one
+  `plan.review.verdict` automatic notice/wake. The explicit decision is collected
+  through human-gated `mission.revisePlan` (`ctx.get("userQuestions")`); the tower
+  may propose `edits`/`opinion` but cannot decide. Pass records the human
+  override with `authorizationRef` derived from the answered question and
+  `by: "human"`; revise applies the proposed edits atomically through
+  `applyHotEdit` (revision bump), records the human revise on the prior round and
+  re-runs review with opinion + previous findings at round + 1; reject leaves the
+  plan unspawned. Missing channel, cancellation or no selection is
+  `approval-unavailable`/`approval-declined` and records nothing. Durable rows
+  follow `{id, revision, round, reviewer, model, verdict, findings, suggestions,
+  risks, questions, at, digest, error?, human?}` and are bounded to 50.
+- **Observability and evidence.** `mission.planDag` / `mission.schedulerStatus`
+  expose per-revision status and `needs-human, waiting`; `scheduler.attention`
+  carries blocked/needs-human conditions; `host/doctor-plan-review.js` adds a
+  read-only doctor `plan-review` row warning on enabled-but-unreviewed, stale,
+  needs-human/exhausted or rejected plans (no row when off), sharing
+  `planReviewProjection`. Tests: `tests/plan-review.test.mjs`,
+  `tests/plan-facade.test.mjs` (real `tower_script` + `userQuestions`),
+  `tests/plan-scheduler.test.mjs` and the property suite. The interactive dialog
+  is opened by `mission.revisePlan` rather than a detached background prompt
+  because Host questions require a live turn/answerer; live-model reviewer
+  activation remains release-environment verification.

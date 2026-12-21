@@ -318,6 +318,16 @@ export function toLegacyArgs(method, input) {
       return { op: 'snapshot', sourcePath: input.sourcePath }
     case 'import.map':
       return rename(input, {}, { op: 'map', action: 'map' })
+    // M326 (#263/#267): plan / scheduler / plan-review methods dispatch by name
+    // to internal services; the camelCase input is forwarded unchanged.
+    case 'mission.planDag':
+    case 'mission.schedulerStatus':
+    case 'mission.hotEdit':
+    case 'mission.pauseScheduler':
+    case 'mission.resumeScheduler':
+    case 'mission.requestPlanReview':
+    case 'mission.revisePlan':
+      return rename(input)
     case 'import.status':
       return { op: 'map', action: 'status' }
     default:
