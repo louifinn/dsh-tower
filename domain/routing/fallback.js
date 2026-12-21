@@ -7,10 +7,53 @@
 // @ts-check
 import { TowerToolError } from '../errors.js'
 import { isPlainObject, modelRouteDeniedRemedy } from './model-pool.js'
-import { MAX_ROUTING_ERROR_CHARS, sanitizeRoutingError } from './provenance.js'
+import { MAX_ROUTING_ERROR_CHARS, resolveEffectiveChildRoute, sanitizeRoutingError } from './provenance.js'
 
-const ROUTE_CODE = /MODEL|PROVIDER|LLM|ROUTE|QUOTA|RATE.?LIMIT|OVERLOAD|CAPACITY|INSUFFICIENT|TOKEN|CONTEXT/i
-const NON_ROUTE_MESSAGE = /preset|max.?depth|parent|delegat(?:ion|e)|permission|not authori[sz]ed|unauthori[sz]ed|forbidden|invalid (?:argument|parameter|option|request|input)|missing required|requires? exactly|unsupported (?:field|option|configuration)|already exists|not allowed to/i
+// Positive classification against installed DSH 0.3.0-rc.4 taxonomies. Only a
+// model/provider/route/capacity failure for this candidate may advance to a
+// different alias. A capability/validation/admission/continuation/persistence
+// SubagentError or an argument/config LlmError is never fallback-eligible: it
+// keeps its original code and is rethrown unchanged.
+const SUBAGENT_ROUTE_CODES = new Set([
+  'MODEL_ROUTE_NOT_ALLOWED',
+  'MODEL_UNAVAILABLE',
+  'LLM_PROVIDER_NOT_FOUND',
+  'MODEL_DOES_NOT_SUPPORT_IMAGES',
+])
+const LLM_ROUTE_CODES = new Set([
+  // Provider route, credentials, quota and availability.
+  'AUTH',
+  'ACCOUNT_SIGN_IN_REQUIRED',
+  'ACCOUNT_TOKEN_INVALID',
+  'INVALID_CREDENTIAL',
+  'MISSING_CREDENTIAL',
+  'NO_CREDENTIAL_STORE',
+  'ACCOUNT_QUOTA',
+  'QUOTA',
+  'RATE_LIMIT',
+  'SERVER',
+  'TIMEOUT',
+  'TRANSPORT',
+  'STREAM_CLOSED',
+  'NO_ADAPTER',
+  // Exact model id / route metadata / request options that another direct alias may satisfy.
+  'MODEL_UNSUPPORTED',
+  'UNKNOWN_MODEL',
+  'INVALID_MODEL_INFO',
+  'INVALID_MODEL_CONTEXT',
+  'INVALID_MODEL_REASONING',
+  'INVALID_MODEL_MAX_TOKENS',
+  'UNSUPPORTED_REASONING_EFFORT',
+  'UNSUPPORTED_OPTION',
+  'UNSUPPORTED_CONTENT',
+  'CONTEXT_WINDOW_EXCEEDED',
+  'IMAGE_OFFLOAD_REQUIRED',
+])
+// Attempt-ledger label for an untyped, non-route error with no stable code of
+// its own; it is not a TowerToolError/blocker catalogue code.
+const OPAQUE_PRE_START_CODE = 'spawn-pre-start-failed'
+const ROUTE_MESSAGE = /model|provider|\bllm\b|\broute\b|quota|rate.?limit|too many requests|overload|capacity|unavailable|\b(?:429|5\d\d)\b|unauthori[sz]ed|credentials?|authentication|not found|unsupported|context (?:length|window)|token limit/i
+const NON_ROUTE_MESSAGE = /preset|max.?depth|parent|delegat(?:ion|e)|permission|not authori[sz]ed|unauthori[sz]ed|forbidden|invalid (?:argument|parameter|option|request|input)|missing required|requires? exactly|unsupported (?:field|option|configuration|capability)|already exists|not allowed to/i
 
 /**
  * Classify one error thrown while resolving or starting a candidate child,
@@ -19,10 +62,15 @@ const NON_ROUTE_MESSAGE = /preset|max.?depth|parent|delegat(?:ion|e)|permission|
  * - TowerToolError (argument, ACL, domain, cancellation, deadline, internal
  *   validation) never triggers fallback and is rethrown unchanged.
  * - Abort/cancel errors never trigger fallback.
- * - Host model/provider/route/quota errors trigger fallback.
- * - Other Host errors from the pre-start activation call trigger fallback
- *   unless their message identifies a non-route validation/preset/parent/depth
- *   failure.
+ * - Known Host SubagentError codes are eligible only for explicit child model
+ *   route/availability failures; capability, admission, validation,
+ *   continuation and persistence codes are non-route and keep their own code.
+ * - Known Host LlmError codes are eligible only for provider/credential/quota/
+ *   availability or exact-model/option failures; request/config/argument codes
+ *   are non-route.
+ * - An untyped error with no recognized code is eligible only when its message
+ *   positively identifies a model/provider/route/quota/availability failure and
+ *   not a validation/preset/capability failure. Everything else fails closed.
  *
  * @param {any} error
  * @returns {{ fallbackEligible: boolean, code: string, message: string }}
@@ -38,16 +86,26 @@ export function classifyActivationFailure(error) {
   if (error instanceof TowerToolError || name === 'TowerToolError') {
     return { fallbackEligible: false, code: rawCode || 'tool-internal', message }
   }
-  if (name === 'AbortError' || rawCode === 'ABORT_ERR' || rawCode === 'ASK_CANCELLED' || rawCode === 'ASK_ABORTED' || /cancel|abort/i.test(rawCode) || /^\s*(?:tower_spawn was cancelled|cancelled\b)/i.test(message)) {
+  if (name === 'AbortError' || rawCode === 'ABORT_ERR' || rawCode === 'ASK_CANCELLED' || rawCode === 'ASK_ABORTED' || rawCode === 'ABORTED' || rawCode === 'CANCELLED' || /^(?:cancel|abort)/i.test(rawCode) || /^\s*(?:tower_spawn was cancelled|cancelled\b)/i.test(message)) {
     return { fallbackEligible: false, code: rawCode || 'cancelled', message }
   }
-  const routeCode = rawCode !== '' && ROUTE_CODE.test(rawCode)
-  if (!routeCode && NON_ROUTE_MESSAGE.test(message)) {
-    return { fallbackEligible: false, code: rawCode || 'spawn-pre-start-failed', message }
+  if (rawCode !== '') {
+    const routeCode = SUBAGENT_ROUTE_CODES.has(rawCode) || LLM_ROUTE_CODES.has(rawCode) || /^HTTP_\d+$/.test(rawCode)
+    if (routeCode) return { fallbackEligible: true, code: rawCode, message }
+    // Every other typed Host error (UNSUPPORTED_CAPABILITY,
+    // CONTINUATION_UNAVAILABLE, UNAUTHORIZED, PRESET_*, MODEL_SELECTION_DISABLED,
+    // INVALID_MODEL_SELECTION_SETTINGS, INVALID_REQUEST, INVALID_DEPTH, ...) is
+    // a validation/capability/admission failure that retrying another alias
+    // cannot fix. Keep its own code and original error.
+    return { fallbackEligible: false, code: rawCode, message }
   }
-  // Remaining Host errors happen inside the pre-start activation call: model,
-  // provider, route, quota, capacity and other pre-start failures are eligible.
-  return { fallbackEligible: true, code: rawCode || 'model-route-unavailable', message }
+  if (name === 'SubagentError' || name === 'LlmError') {
+    return { fallbackEligible: false, code: OPAQUE_PRE_START_CODE, message }
+  }
+  if (NON_ROUTE_MESSAGE.test(message) || !ROUTE_MESSAGE.test(message)) {
+    return { fallbackEligible: false, code: OPAQUE_PRE_START_CODE, message }
+  }
+  return { fallbackEligible: true, code: 'model-route-unavailable', message }
 }
 
 /**
@@ -82,6 +140,10 @@ export function recordFailedAttempt(assignment, candidate, failure) {
   const error = sanitizeRoutingError(failure.message ?? failure.error ?? 'model route failed', MAX_ROUTING_ERROR_CHARS)
   assignment.alias = candidate.alias
   assignment.source = candidate.index > 0 ? 'fallback' : assignment.source
+  // F324-1: an inherit candidate legitimately has no provider/model of its own
+  // and no resolved parent route when it fails. Keep inherited:true so the
+  // failed provenance is a valid recorded assignment instead of being dropped.
+  assignment.inherited = candidate.inherited === true
   assignment.provider = candidate.provider ?? null
   assignment.model = candidate.model ?? null
   delete assignment.reasoningEffort
@@ -108,26 +170,23 @@ export function recordFailedAttempt(assignment, candidate, failure) {
  */
 export function recordStartedAttempt(assignment, candidate, inheritedParent = { provider: null, model: null }) {
   const inherited = candidate.inherited === true
+  // F324-2: record the effective child route after the same Host merge
+  // resolveChildAgentOptions performs, including inherited maxTokens and
+  // same-route reasoningEffort, not only the fields named by the alias.
+  const effective = resolveEffectiveChildRoute(candidate, inheritedParent)
   assignment.alias = candidate.alias
   assignment.source = candidate.index > 0 ? 'fallback' : assignment.source
   assignment.inherited = inherited
-  assignment.provider = inherited ? inheritedParent.provider ?? null : candidate.provider
-  assignment.model = inherited ? inheritedParent.model ?? null : candidate.model
-  if (inherited) {
-    delete assignment.reasoningEffort
-    delete assignment.maxTokens
-    if (inheritedParent.reasoningEffort !== undefined) assignment.reasoningEffort = inheritedParent.reasoningEffort
-    if (inheritedParent.maxTokens !== undefined) assignment.maxTokens = inheritedParent.maxTokens
-  } else {
-    if (candidate.reasoningEffort !== undefined) assignment.reasoningEffort = candidate.reasoningEffort
-    else delete assignment.reasoningEffort
-    if (candidate.maxTokens !== undefined) assignment.maxTokens = candidate.maxTokens
-    else delete assignment.maxTokens
-  }
+  assignment.provider = effective.provider
+  assignment.model = effective.model
+  delete assignment.reasoningEffort
+  delete assignment.maxTokens
+  if (effective.reasoningEffort !== undefined) assignment.reasoningEffort = effective.reasoningEffort
+  if (effective.maxTokens !== undefined) assignment.maxTokens = effective.maxTokens
   assignment.attempts.push({
     alias: candidate.alias,
-    provider: inherited ? assignment.provider : candidate.provider,
-    model: inherited ? assignment.model : candidate.model,
+    provider: effective.provider,
+    model: effective.model,
     outcome: 'started',
     at: Date.now(),
   })

@@ -109,21 +109,30 @@ A repository config may only select `spawn.defaults.{worker,reviewer,survey}`; `
 direct ordered per-alias list only, deduplicated, bounded to four candidates including the primary and
 never recursive; only spawn-time model resolution/route/pre-start failures advance it, while
 argument/ACL/domain/cancellation/post-start failures never do and a started child is never switched.
-Every spawn records requested alias, source (`default|override|fallback`), actual route, every attempt
-and failure code and outcome on the roster row (`modelAssignment`), mission `latestAssignment` and
-bounded activity; legacy rows stay valid and read as `{known:false,status:"unknown"}`. When the Host
+Every spawn records requested alias, source (`default|override|fallback`), the effective child
+route/reasoningEffort/maxTokens after Host parent-option merging, every attempt and failure code and
+outcome on the roster row (`modelAssignment`), mission `latestAssignment` and bounded activity; failed
+inherit attempts persist as valid `inherited:true` failed assignments, warm in-place resume keeps its
+prior assignment and adds a `modelWarning` when an explicit differing `spawnModel` is not applied, and
+legacy rows stay valid and read as `{known:false,status:"unknown"}`. When the Host
 `subagentModelSelection` setting is enabled with a non-empty allowed list, every pool route must lie in
-`allowedRoutes()` (config load/save, doctor and spawn enforce it); the `ctx.llm` catalog is advisory and
-spawn is authoritative; Tower never uses the Host `defaultModel`. New stable error codes:
-`model-alias-unknown`, `model-route-not-allowed`, `model-route-unavailable`, `model-fallback-exhausted`
-(alongside the earlier `unknown-method`, `host-unsupported`, `approval-unavailable`,
-`approval-declined`). Doctor gains a read-only `model-routing` row for invalid pools, removed 2.x keys,
-allowed-route violations (fail) and advisory catalog gaps (warn).
+`allowedRoutes()` (config load/save, doctor and spawn enforce it); an enabled-but-invalid setting (rc.4
+throws `INVALID_MODEL_SELECTION_SETTINGS` for empty/malformed/duplicate `allowedModels`) fails closed
+with `model-selection-invalid` at config load, repository open, spawn and as a doctor fail, never
+unrestricted. Fallback classification is positive against installed Host codes: typed non-route
+failures such as `UNSUPPORTED_CAPABILITY`, `CONTINUATION_UNAVAILABLE`, `UNAUTHORIZED` or
+`INVALID_REQUEST` keep their own code end to end and never retry another alias. The `ctx.llm` catalog is
+advisory and spawn is authoritative; Tower never uses the Host `defaultModel`. New stable error codes:
+`model-alias-unknown`, `model-selection-invalid`, `model-route-not-allowed`, `model-route-unavailable`,
+`model-fallback-exhausted` (alongside the earlier `unknown-method`, `host-unsupported`,
+`approval-unavailable`, `approval-declined`). Doctor gains a read-only `model-routing` row for invalid
+pools, removed 2.x keys, allowed-route violations and invalid Host selection (fail) and advisory catalog
+gaps (warn).
 
 **Configuration/reference updates.** Tool count is now 3 build tools / 2 default (`tower_script`,
 `tower_mode`; optional direct `tower_reload`), all 53 methods live inside `tower_script` and are listed in
 `docs/reference/tower-script.generated.md`. Config keys are 69 (the three routing keys replace the three
-removed route keys, with the two rule keys above), tool error codes 54. Update any profile presets/allow-lists that still name old Tower tools to `tower_script`; update
+removed route keys, with the two rule keys above), tool error codes 55. Update any profile presets/allow-lists that still name old Tower tools to `tower_script`; update
 scripts calling old tools to `tower.<resource>.<verb>` with camelCase inputs and `async: false` where the
 synchronous result is still required. The complete curated guide is `docs/reference/tools.md`.
 

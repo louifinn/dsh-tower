@@ -22,9 +22,9 @@ const PROFILE = {
   },
 }
 
-test('Host subagentModelSelection adapter: allowedRoutes() is the only policy source; never reads defaultModel/defaultRoute; failures are unavailable/unrestricted, not guessed', () => {
+test('Host subagentModelSelection adapter: allowedRoutes() is the only source; never reads defaultModel/defaultRoute; only valid disabled or genuinely absent service is unrestricted, present invalid selection is fail-closed mode invalid', () => {
   let enabled = true
-  let routes = [{ provider: 'p', model: 'm1' }, { provider: 'p', model: 'm1' }]
+  let routes = [{ provider: 'p', model: 'm1' }, { provider: 'p', model: 'm2' }]
   let defaultRouteReads = 0
   const service = {
     allowedRoutes() { return enabled ? routes.map((route) => ({ ...route })) : undefined },
@@ -34,23 +34,58 @@ test('Host subagentModelSelection adapter: allowedRoutes() is the only policy so
   const ctx = ctxWith({ subagentModelSelection: service })
   const enforced = readHostModelSelection(ctx)
   assert.equal(enforced.mode, 'enforced')
-  assert.deepEqual(enforced.routes, [{ provider: 'p', model: 'm1' }])
+  assert.deepEqual(enforced.routes, [{ provider: 'p', model: 'm1' }, { provider: 'p', model: 'm2' }])
   assert.equal(defaultRouteReads, 0)
   enabled = false
   assert.deepEqual(readHostModelSelection(ctx), { mode: 'disabled', routes: [] })
   enabled = true
+  // A valid enabled setting never returns an empty/duplicate/malformed list:
+  // installed rc.4 throws INVALID_MODEL_SELECTION_SETTINGS before returning.
   routes = []
-  assert.deepEqual(readHostModelSelection(ctx), { mode: 'disabled', routes: [] }, 'empty list imposes no restriction')
+  let invalid = readHostModelSelection(ctx)
+  assert.equal(invalid.mode, 'invalid')
+  assert.equal(invalid.code, 'INVALID_MODEL_SELECTION_SETTINGS')
+  assert.match(invalid.reason, /enabled but the allowed route list is empty/)
+  assert.equal(defaultRouteReads, 0)
+  routes = [{ provider: 'p', model: 'm1' }, { provider: 'p', model: 'm1' }]
+  invalid = readHostModelSelection(ctx)
+  assert.equal(invalid.mode, 'invalid')
+  assert.match(invalid.reason, /repeats route "p\/m1"/)
+  routes = [{ provider: 'p', model: 'm1' }, { provider: 'p', model: '' }]
+  invalid = readHostModelSelection(ctx)
+  assert.equal(invalid.mode, 'invalid')
+  assert.match(invalid.reason, /malformed provider\/model entry/)
   routes = [{ provider: 'p', model: 'm1' }]
-  service.allowedRoutes = () => { const error = new Error('enabled subagent model selection requires at least one allowed model'); error.code = 'INVALID_MODEL_SELECTION_SETTINGS'; throw error }
-  const invalid = readHostModelSelection(ctx)
-  assert.equal(invalid.mode, 'unavailable')
+  // Real rc.4 shape: enabled allowedRoutes() throws SubagentError INVALID_MODEL_SELECTION_SETTINGS (message from model-selection-settings.ts).
+  service.allowedRoutes = () => {
+    const error = new Error('enabled subagent model selection requires at least one allowed model')
+    error.name = 'SubagentError'
+    error.code = 'INVALID_MODEL_SELECTION_SETTINGS'
+    throw error
+  }
+  invalid = readHostModelSelection(ctx)
+  assert.equal(invalid.mode, 'invalid')
+  assert.equal(invalid.code, 'INVALID_MODEL_SELECTION_SETTINGS')
+  assert.match(invalid.reason, /live allowedRoutes\(\) validation failed/)
   assert.match(invalid.error, /requires at least one allowed model/)
   assert.equal(defaultRouteReads, 0)
-  // Missing service is unavailable (spawn authoritative), never an error or a fabricated pass.
+  // Any error from a present service's policy reader is fail-closed, not an unrestricted guess.
+  service.allowedRoutes = () => { throw new Error('policy storage unavailable') }
+  invalid = readHostModelSelection(ctx)
+  assert.equal(invalid.mode, 'invalid')
+  assert.match(invalid.error, /policy storage unavailable/)
+  assert.equal(defaultRouteReads, 0)
+  // Missing service is genuinely absent: unavailable (no installed setting to enforce).
   assert.equal(readHostModelSelection(ctxWith({})).mode, 'unavailable')
-  // Plain enabled test-double shape is supported without touching default fields.
+  // A lookup that itself throws is not proof of absence: fail closed.
+  assert.equal(readHostModelSelection({ get() { throw new Error('registry failed') } }).mode, 'invalid')
+  // Plain enabled test-double shape is supported without touching default fields; invalid lists still fail closed.
   assert.deepEqual(readHostModelSelection(ctxWith({ subagentModelSelection: { enabled: true, allowedModels: [{ provider: 'q', model: 'z' }] } })), { mode: 'enforced', routes: [{ provider: 'q', model: 'z' }] })
+  assert.equal(readHostModelSelection(ctxWith({ subagentModelSelection: { enabled: false, allowedModels: [] } })).mode, 'disabled')
+  assert.equal(readHostModelSelection(ctxWith({ subagentModelSelection: { enabled: true, allowedModels: [] } })).mode, 'invalid')
+  assert.equal(readHostModelSelection(ctxWith({ subagentModelSelection: { enabled: true, allowedModels: [{ provider: 'q', model: 'z' }, { provider: 'q', model: 'z' }] } })).mode, 'invalid')
+  assert.equal(readHostModelSelection(ctxWith({ subagentModelSelection: { enabled: true } })).mode, 'invalid')
+  assert.equal(readHostModelSelection(ctxWith({ subagentModelSelection: { someOtherApi: true } })).mode, 'invalid')
 })
 
 test('Host catalog check is best-effort and advisory: listed, unlisted, unregistered provider, catalog errors and unavailable service never reject a model', async () => {
@@ -93,7 +128,7 @@ test('Host catalog check is best-effort and advisory: listed, unlisted, unregist
   assert.equal((await inspectHostModelCatalog(ctxWith({ llm: {} }), [{ provider: 'p', model: 'm1' }])).status, 'unavailable')
 })
 
-test('doctor model-routing: pass for valid pool; fail for invalid pool, removed legacy keys and Host allowed-route violations; warn only for advisory catalog', async () => {
+test('doctor model-routing: pass for valid pool; fail for invalid pool, removed legacy keys, Host allowed-route violations and invalid enabled Host selection; warn only for advisory catalog', async () => {
   const config = resolveTowerConfig(PROFILE)
   const policy = { allowedRoutes: () => [{ provider: 'p', model: 'm1' }, { provider: 'p', model: 'm2' }] }
   const llm = {
@@ -145,6 +180,33 @@ test('doctor model-routing: pass for valid pool; fail for invalid pool, removed 
   assert.match(failPolicy.detail, /p\/m2/)
   assert.match(failPolicy.detail, /p\/m1/)
   assert.match(failPolicy.action, /spawn\.models\.strong/)
+
+  // F324-4: installed rc.4 enabled-but-invalid allowedRoutes() throw is a doctor FAIL naming invalid selection config; it never passes as unrestricted.
+  const invalidSelectionPolicy = {
+    allowedRoutes() {
+      const error = new Error('enabled subagent model selection requires at least one allowed model')
+      error.name = 'SubagentError'
+      error.code = 'INVALID_MODEL_SELECTION_SETTINGS'
+      throw error
+    },
+  }
+  const invalidSelectionCtx = ctxWith({ subagentModelSelection: invalidSelectionPolicy, llm })
+  const failInvalidSelection = await modelRoutingCheck({ ctx: invalidSelectionCtx, config, profile: {} })
+  assert.equal(failInvalidSelection.status, 'fail')
+  assert.match(failInvalidSelection.detail, /model-selection-invalid/)
+  assert.match(failInvalidSelection.detail, /Host subagent model selection configuration is invalid \(fail closed\)/)
+  assert.match(failInvalidSelection.detail, /INVALID_MODEL_SELECTION_SETTINGS/)
+  assert.match(failInvalidSelection.detail, /requires at least one allowed model/)
+  assert.match(failInvalidSelection.action, /subagentModelSelection setting/)
+  assert.match(failInvalidSelection.action, /allowedModels/)
+  assert.match(failInvalidSelection.action, /disable enabled model selection/)
+  // Duplicate enabled list and a service present without a readable policy API also fail closed in doctor.
+  const dupSelection = await modelRoutingCheck({ ctx: ctxWith({ subagentModelSelection: { enabled: true, allowedModels: [{ provider: 'p', model: 'm1' }, { provider: 'p', model: 'm1' }] }, llm }), config, profile: {} })
+  assert.equal(dupSelection.status, 'fail')
+  assert.match(dupSelection.detail, /repeats route "p\/m1"/)
+  const opaqueService = await modelRoutingCheck({ ctx: ctxWith({ subagentModelSelection: { opaque: true }, llm }), config, profile: {} })
+  assert.equal(opaqueService.status, 'fail')
+  assert.match(opaqueService.detail, /exposes neither allowedRoutes\(\) nor an enabled state/)
 
   // Advisory catalog: unlisted model warns, never fails, and explicitly keeps spawn authoritative.
   const unlistedCtx = ctxWith({ subagentModelSelection: policy, llm: { listProviders: () => [{ id: 'p' }], async listModels() { return [{ id: 'm1' }] } } })

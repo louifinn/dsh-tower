@@ -3,7 +3,7 @@
 [English](../../reference/errors.md) | **简体中文**
 
 工具失败是抛出的错误，不是 `{ok:false}` 结果（门禁结果是例外：见 [blockers.md](blockers.md)）。
-每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 54 个工具错误码。
+每个抛出的错误都以稳定 code 作为消息前缀。本版本定义 55 个工具错误码。
 
 ```
 [tower:mission-not-found] unknown mission "M9"
@@ -38,6 +38,7 @@
 | `model-route-not-allowed` | Host 启用子代理模型选择且允许路由列表非空时，某个模型池路由不在允许集合内。 | `spawn.models` 别名（或选择它的默认/覆盖）的 provider/model 不被当前 Host `subagentModelSelection.allowedRoutes()` 允许；Tower 绝不改用 Host `defaultModel`。配置 load/save、doctor 报告，spawn 权威拒绝 |
 | `model-route-unavailable` | 选定的模型别名在 spawn 时无法解析或启动，且没有任何直接 fallback 候选成功启动。 | `startActivation` 在注册新 child 之前以模型/provider/路由/预启动错误拒绝，或仅有的候选在预启动 Host 允许路由检查中被拒绝 |
 | `model-fallback-exhausted` | 主别名及其有界直接 fallback 列表中的所有候选都在 child 启动前失败；最终错误列出每次尝试与失败 code。 | 同一次 spawn 中有两个或以上 spawn 时模型解析/路由/预启动尝试失败。参数、ACL、域校验失败与启动后失败绝不推进 fallback；已启动的 child 永不被切换 |
+| `model-selection-invalid` | 已挂载的 Host 子代理模型选择设置处于启用状态但无效或不可读；Tower fail closed，拒绝显式模型路由，绝不把该限制当作不受限。 | 实时 Host `subagentModelSelection.allowedRoutes()` 因启用的 `allowedModels` 为空、格式错误或重复而抛出 `INVALID_MODEL_SELECTION_SETTINGS`（已安装 DSH 0.3.0-rc.4），或存在但无有效策略 API 的服务返回格式错误/空/重复的路由列表；配置加载、仓库打开、spawn 与 doctor 均检查 |
 | `preset-missing` | 该 Tower 配置需要的 agent preset 未注册。 | 配置变更或升级后所需的 preset 未注册，或安装后未重启 DSH |
 | `reviewer-prerequisite` | reviewer spawn 的前置条件未满足。 | mission 尚未 `completed` 或还没有 worktree 就 spawn reviewer |
 | `review-disabled` | 本项目的插件配置已将合并前审查关闭，因此没有审查代理、审查结论或审查阻塞项。 | 在合并前审查关闭时启动审查代理，或记录一次审查 |
@@ -49,8 +50,8 @@
 | `mode-persist-failed` | Tower 模式变更无法写入模式存储；执行 `/tower off` 时会回滚，使会话保持磁盘记录的模式。 | `/tower on/off`、`tower_mode` 或 workspace 锁持久化无法写入模式存储（损坏的字节、不可写路径，或模式存储锁被占用） |
 | `owner-live` | 当前 Tower 属主仍在活动，无法转移所有权。 | 旧属主 Tower 模式仍开启且持有活动 workspace 锁时执行 takeover |
 | `owner-busy` | 仍有活动的 roster Agent 或外部 workspace 锁，阻止所有权转移。 | 有运行中的 worker，或另一个会话持有 workspace 锁时执行 takeover |
-| `approval-unavailable` | 所有权转移、交付物接受或 git-init 授权所需的人类批准通道不可用。 | 没有 userQuestions 服务的 profile 中调用 `tower_mode({active:"takeover"})`、`tower.mission.accept({ missionId })`，或在非 Git cwd 且 `init.autoGitInit:true` 时在 `tower_script` 内调用 `tower.repo.init({})` |
-| `approval-declined` | 人类拒绝、取消或未回答会话 cwd 的 git-init 授权；未创建任何内容（没有 `.git`、Tower 状态或待决 marker）。 | 非 Git cwd 且 `init.autoGitInit:true` 时调用 在 `tower_script` 内调用 `tower.repo.init({})`，人类选择取消、关闭对话框或不作答；同一回合的重复调用直接失败且不再询问（下一回合可重新询问） |
+| `approval-unavailable` | 所有权转移、交付物接受、git-init 授权或塔的 `rule.set` 操作规则编辑所需的人类批准通道不可用，或策略拒绝批准。 | 缺少 userQuestions 服务、批准被策略阻止或 answerer 不可用时调用 `tower_mode({active:"takeover"})`、`tower.mission.accept({ missionId })`、非 Git cwd 且 `init.autoGitInit:true` 的 `tower.repo.init({})`，或 `spawn.rule.requireApproval:true` 时的 `rule.set({ text })` |
+| `approval-declined` | 人类拒绝或取消批准，或未回答 git-init 授权；未改动任何内容（对 `rule.set` 规则文本、配置与审计均不变；对 git init 未创建 `.git`、Tower 状态或 pending marker）。 | `requireApproval` 下的 `rule.set({ text })` 中人类选择 Keep current rule、关闭对话框或不作答；artifact 接受或 `tower.repo.init({})` git-init 授权被拒绝、取消、超时或未回答；同一回合重复 git-init 调用直接失败且不再询问 |
 | `acceptance-human-only` | artifact mission 只有在人类接受整个已提交 tip 后才能合并；agent 不能代为接受。 | worker 对 artifact mission 调用 tower.mission.accept |
 | `worker-limit` | 仓库达到 `spawn.maxLiveWorkers` 个活跃 worker。 | 默认上限下 spawn 第五个 worker |
 | `rate-limited` | 达到 `tower.agent.send` 的每分钟速率限制。 | 超出 `send.maxPerMinute`；稍后重试 |

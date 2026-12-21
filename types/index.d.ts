@@ -60,6 +60,7 @@ export type ErrorCode =
   | 'model-route-not-allowed'
   | 'model-route-unavailable'
   | 'model-fallback-exhausted'
+  | 'model-selection-invalid'
   | 'preset-missing'
   | 'reviewer-prerequisite'
   | 'review-disabled'

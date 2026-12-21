@@ -98,39 +98,108 @@ export function sanitizeRoutingError(error, maxChars = MAX_ROUTING_ERROR_CHARS) 
 }
 
 /**
- * Best-effort truthful parent route for an `inherit` assignment. Reads only
- * the caller's own live Agent model selection/options; if the Host exposes
- * neither, provider/model stay null (known to be inherited, route unknown).
- * Never uses the Host defaultModel.
+ * Best-effort truthful parent delegation options, mirroring installed DSH
+ * 0.3.0-rc.4 `parentAgentOptionsForDelegation(parent)`: the parent's live
+ * `model.current()` supplies provider/model/reasoningEffort (a recorded choice
+ * may omit a defaulted effort), while `maxTokens` is a created Agent option on
+ * `parent.options` and is never part of the `ModelSelection` returned by
+ * `current()`. If the Host exposes neither route source, provider/model stay
+ * null (known to be inherited, route unknown). Never uses the Host
+ * `defaultModel`.
  * @param {any} agent
  * @returns {{ provider: string | null, model: string | null, reasoningEffort?: string, maxTokens?: number }}
  */
 export function readInheritedParentRoute(agent) {
-  try {
-    const current = typeof agent?.model?.current === 'function' ? agent.model.current() : null
-    if (current && nonEmpty(current.provider) && nonEmpty(current.model)) {
-      /** @type {{ provider: string, model: string, reasoningEffort?: string, maxTokens?: number }} */
-      const out = { provider: current.provider, model: current.model }
-      if (nonEmpty(current.reasoningEffort)) out.reasoningEffort = current.reasoningEffort
-      if (typeof current.maxTokens === 'number' && Number.isSafeInteger(current.maxTokens) && current.maxTokens >= 1) out.maxTokens = current.maxTokens
-      return out
-    }
-  } catch {
-    // Best effort only: an opaque or throwing live accessor means route unknown.
-  }
+  /** @type {number | undefined} */
+  let maxTokens
   try {
     const options = agent?.options
-    if (options && nonEmpty(options.provider) && nonEmpty(options.model)) {
-      /** @type {{ provider: string, model: string, reasoningEffort?: string, maxTokens?: number }} */
-      const out = { provider: options.provider, model: options.model }
-      if (nonEmpty(options.reasoningEffort)) out.reasoningEffort = options.reasoningEffort
-      if (typeof options.maxTokens === 'number' && Number.isSafeInteger(options.maxTokens) && options.maxTokens >= 1) out.maxTokens = options.maxTokens
-      return out
+    if (typeof options?.maxTokens === 'number' && Number.isSafeInteger(options.maxTokens) && options.maxTokens >= 1) maxTokens = options.maxTokens
+  } catch {
+    // Best effort only: an opaque options accessor leaves maxTokens unknown.
+  }
+  /** @type {string | null} */
+  let provider = null
+  /** @type {string | null} */
+  let model = null
+  /** @type {string | undefined} */
+  let reasoningEffort
+  let currentDecided = false
+  try {
+    if (typeof agent?.model?.current === 'function') {
+      const current = agent.model.current()
+      currentDecided = true
+      if (current && nonEmpty(current.provider) && nonEmpty(current.model)) {
+        provider = current.provider
+        model = current.model
+        if (nonEmpty(current.reasoningEffort)) reasoningEffort = current.reasoningEffort
+      }
     }
   } catch {
-    // Same best-effort boundary as above.
+    // Treat a throwing live accessor like an older/fake embedder without one:
+    // fall back below to the plain created options when they carry a route.
+    currentDecided = false
   }
-  return { provider: null, model: null }
+  if (!currentDecided) {
+    try {
+      const options = agent?.options
+      if (options && nonEmpty(options.provider) && nonEmpty(options.model)) {
+        provider = options.provider
+        model = options.model
+        if (nonEmpty(options.reasoningEffort)) reasoningEffort = options.reasoningEffort
+      }
+    } catch {
+      // Same best-effort boundary as above.
+    }
+  }
+  /** @type {{ provider: string | null, model: string | null, reasoningEffort?: string, maxTokens?: number }} */
+  const out = { provider, model }
+  if (reasoningEffort !== undefined) out.reasoningEffort = reasoningEffort
+  if (maxTokens !== undefined) out.maxTokens = maxTokens
+  return out
+}
+
+/**
+ * Effective child options after the Host's `resolveChildAgentOptions(parent,
+ * requested, depth)` merge (DSH 0.3.0-rc.4), used to record what the child
+ * actually runs with rather than only the alias's explicit fields. The parent
+ * route/effort/maxTokens are inherited by `inherit`; an explicit alias always
+ * wins provider/model and its named reasoningEffort/maxTokens, keeps a parent
+ * maxTokens it does not override, and keeps parent reasoningEffort only when
+ * the resolved provider/model route is unchanged and the alias names no effort.
+ * @param {any} candidate
+ * @param {{ provider?: string | null, model?: string | null, reasoningEffort?: string, maxTokens?: number }} [parentOptions]
+ * @returns {{ provider: string | null, model: string | null, reasoningEffort?: string, maxTokens?: number }}
+ */
+export function resolveEffectiveChildRoute(candidate, parentOptions = { provider: null, model: null }) {
+  const parentProvider = nonEmpty(parentOptions.provider) ? parentOptions.provider : undefined
+  const parentModel = nonEmpty(parentOptions.model) ? parentOptions.model : undefined
+  /** @type {number | undefined} */
+  let parentMaxTokens
+  if (typeof parentOptions.maxTokens === 'number' && Number.isSafeInteger(parentOptions.maxTokens) && parentOptions.maxTokens >= 1) parentMaxTokens = parentOptions.maxTokens
+  if (candidate?.inherited === true) {
+    /** @type {{ provider: string | null, model: string | null, reasoningEffort?: string, maxTokens?: number }} */
+    const inherited = { provider: parentProvider ?? null, model: parentModel ?? null }
+    if (nonEmpty(parentOptions.reasoningEffort)) inherited.reasoningEffort = parentOptions.reasoningEffort
+    if (parentMaxTokens !== undefined) inherited.maxTokens = parentMaxTokens
+    return inherited
+  }
+  const requested = isPlainObject(candidate?.options) ? candidate.options : {}
+  const provider = nonEmpty(requested.provider) ? requested.provider : parentProvider ?? null
+  const model = nonEmpty(requested.model) ? requested.model : parentModel ?? null
+  /** @type {{ provider: string | null, model: string | null, reasoningEffort?: string, maxTokens?: number }} */
+  const effective = { provider, model }
+  if (nonEmpty(requested.reasoningEffort)) {
+    effective.reasoningEffort = requested.reasoningEffort
+  } else {
+    const routeChanged = provider !== (parentProvider ?? null) || model !== (parentModel ?? null)
+    if (!routeChanged && nonEmpty(parentOptions.reasoningEffort)) effective.reasoningEffort = parentOptions.reasoningEffort
+  }
+  let maxTokens
+  if (typeof requested.maxTokens === 'number' && Number.isSafeInteger(requested.maxTokens) && requested.maxTokens >= 1) maxTokens = requested.maxTokens
+  else if (parentMaxTokens !== undefined) maxTokens = parentMaxTokens
+  if (maxTokens !== undefined) effective.maxTokens = maxTokens
+  return effective
 }
 
 /** @param {any} attempt */

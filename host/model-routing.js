@@ -22,23 +22,51 @@ import {
 } from '../domain/routing/context.js'
 
 /**
+ * @typedef {{ mode: 'disabled' | 'enforced' | 'unavailable' | 'invalid', routes: { provider: string, model: string }[], reason?: string, code?: string, error?: string }} HostModelSelectionRead
+ */
+
+/** @param {any} error @param {string} fallback @returns {string} */
+function validationCode(error, fallback) {
+  return typeof error?.code === 'string' && error.code.length > 0 ? error.code : fallback
+}
+
+/** @param {string} reason @param {string} [code] @param {any} [error] @returns {HostModelSelectionRead} */
+function invalidSelection(reason, code, error) {
+  return {
+    mode: 'invalid',
+    routes: [],
+    reason,
+    ...(code ? { code } : {}),
+    ...(error !== undefined ? { error: sanitizeRoutingError(error) } : {}),
+  }
+}
+
+/**
  * Read the live Host subagent model selection policy. Never throws.
+ *
+ * Fail-closed boundary (F324-4): only a genuinely absent service (unavailable,
+ * no installed setting to enforce) or a valid disabled setting (allowedRoutes()
+ * returns undefined / enabled:false) is unrestricted. A present service whose
+ * live `allowedRoutes()` throws — installed DSH 0.3.0-rc.4 throws
+ * `INVALID_MODEL_SELECTION_SETTINGS` for empty, malformed or duplicate
+ * allowedModels — or that returns a malformed/empty/duplicate list is
+ * `mode:"invalid"` and every consumer refuses explicit model routing.
  * @param {any} ctx
- * @returns {{ mode: 'disabled' | 'enforced' | 'unavailable', routes: { provider: string, model: string }[], reason?: string, error?: string }}
+ * @returns {HostModelSelectionRead}
  */
 export function readHostModelSelection(ctx) {
   let service
   try {
     service = typeof ctx?.get === 'function' ? ctx.get('subagentModelSelection') : ctx?.subagentModelSelection
   } catch (error) {
-    return { mode: 'unavailable', routes: [], reason: 'service lookup threw', error: sanitizeRoutingError(error) }
+    return invalidSelection('Host subagent model selection service lookup threw', validationCode(error, 'INVALID_MODEL_SELECTION_SETTINGS'), error)
   }
   if (!service) {
     // Cordis also exposes services as own properties on some embedder shapes.
     try {
       service = ctx?.subagentModelSelection
-    } catch {
-      service = undefined
+    } catch (error) {
+      return invalidSelection('Host subagent model selection service lookup threw', validationCode(error, 'INVALID_MODEL_SELECTION_SETTINGS'), error)
     }
   }
   if (!service || (typeof service !== 'object' && typeof service !== 'function')) {
@@ -46,7 +74,16 @@ export function readHostModelSelection(ctx) {
   }
   try {
     if (typeof service.allowedRoutes === 'function') {
-      const routes = service.allowedRoutes()
+      let routes
+      try {
+        routes = service.allowedRoutes()
+      } catch (error) {
+        return invalidSelection(
+          'the Host subagent model selection setting is enabled but its live allowedRoutes() validation failed',
+          validationCode(error, 'INVALID_MODEL_SELECTION_SETTINGS'),
+          error,
+        )
+      }
       if (routes === undefined || routes === null) return { mode: 'disabled', routes: [] }
       return normalizeRouteList(routes)
     }
@@ -57,40 +94,46 @@ export function readHostModelSelection(ctx) {
       enabled = typeof raw === 'boolean' ? raw : typeof raw?.get === 'function' ? raw.get() === true : undefined
     }
     if (enabled === false) return { mode: 'disabled', routes: [] }
-    let list = service.allowedRoutes !== undefined ? service.allowedRoutes : service.allowedModels
-    if (typeof list?.get === 'function') list = list.get()
     if (enabled === true) {
-      if (!Array.isArray(list)) return { mode: 'unavailable', routes: [], reason: 'enabled selection exposes no allowed route list' }
+      let list = service.allowedRoutes !== undefined ? service.allowedRoutes : service.allowedModels
+      if (typeof list?.get === 'function') list = list.get()
+      if (!Array.isArray(list)) {
+        return invalidSelection('enabled subagent model selection exposes no valid allowed route list', 'INVALID_MODEL_SELECTION_SETTINGS')
+      }
       return normalizeRouteList(list)
     }
-    return { mode: 'unavailable', routes: [], reason: 'service exposes neither allowedRoutes() nor enabled routes' }
+    return invalidSelection('the mounted Host subagent model selection service exposes neither allowedRoutes() nor an enabled state', 'INVALID_MODEL_SELECTION_SETTINGS')
   } catch (error) {
-    return { mode: 'unavailable', routes: [], reason: 'Host subagent model selection could not be read', error: sanitizeRoutingError(error) }
+    return invalidSelection('the Host subagent model selection configuration could not be read', validationCode(error, 'INVALID_MODEL_SELECTION_SETTINGS'), error)
   }
 }
 
 /**
+ * Validate a live allowed-route list. Contract violations are invalid
+ * (fail-closed), not an unrestricted policy: installed rc.4 rejects empty,
+ * malformed and duplicate arrays itself, and `allowedRoutes()` never returns an
+ * empty array for a valid enabled setting.
  * @param {unknown} routes
- * @returns {{ mode: 'disabled' | 'enforced' | 'unavailable', routes: { provider: string, model: string }[], reason?: string }}
+ * @returns {HostModelSelectionRead}
  */
 function normalizeRouteList(routes) {
-  if (!Array.isArray(routes)) return { mode: 'unavailable', routes: [], reason: 'allowed route list is not an array' }
+  if (!Array.isArray(routes)) return invalidSelection('allowed route list is not an array', 'INVALID_MODEL_SELECTION_SETTINGS')
+  if (routes.length === 0) return invalidSelection('subagent model selection is enabled but the allowed route list is empty', 'INVALID_MODEL_SELECTION_SETTINGS')
   /** @type {{ provider: string, model: string }[]} */
   const out = []
   const seen = new Set()
   for (const route of routes) {
     if (!isPlainObject(route) || typeof route.provider !== 'string' || route.provider.length === 0 || typeof route.model !== 'string' || route.model.length === 0) {
-      return { mode: 'unavailable', routes: [], reason: 'allowed route list contains a malformed provider/model entry' }
+      return invalidSelection('allowed route list contains a malformed provider/model entry', 'INVALID_MODEL_SELECTION_SETTINGS')
     }
     const key = `${route.provider}\u0000${route.model}`
-    if (seen.has(key)) continue
+    if (seen.has(key)) {
+      return invalidSelection(`allowed route list repeats route "${route.provider}/${route.model}"`, 'INVALID_MODEL_SELECTION_SETTINGS')
+    }
     seen.add(key)
     out.push({ provider: route.provider, model: route.model })
   }
-  // The Host's own allowedRoutes() already throws for enabled+empty; a plain
-  // test double returning [] means no non-empty allowed set, hence no Tower side
-  // restriction. Any non-empty list is enforced exactly.
-  return out.length === 0 ? { mode: 'disabled', routes: [] } : { mode: 'enforced', routes: out }
+  return { mode: 'enforced', routes: out }
 }
 
 /**

@@ -317,6 +317,9 @@ function enforcedRoutes(policy) {
  * @returns {boolean}
  */
 export function isAllowedModelRoute(route, policy) {
+  // F324-4: a present-but-invalid Host selection policy fails closed. Callers
+  // that need a stable diagnostic throw modelSelectionInvalidError first.
+  if (policy?.mode === 'invalid') return false
   const routes = enforcedRoutes(policy)
   if (routes === null || routes.length === 0) return true
   if (!route) return false
@@ -335,10 +338,38 @@ function short(value, max = 120) {
  * @param {number} [limit]
  */
 export function allowedRoutesSummary(policy, limit = 8) {
+  if (policy?.mode === 'invalid') return 'invalid Host subagent model selection configuration (fail closed)'
   const routes = enforcedRoutes(policy) ?? []
   if (routes.length === 0) return 'none'
   const shownRoutes = routes.slice(0, limit).map((route) => `${short(route.provider, 80)}/${short(route.model, 100)}`)
   return shownRoutes.join(', ') + (routes.length > limit ? `, ... (${routes.length - limit} more)` : '')
+}
+
+/**
+ * Stable fail-closed refusal for a present Host subagent model selection
+ * service whose live configuration is enabled-but-invalid (installed DSH
+ * 0.3.0-rc.4 `allowedRoutes()` throws `INVALID_MODEL_SELECTION_SETTINGS` for
+ * empty, malformed or duplicate `allowedModels`) or cannot be read reliably.
+ * Only a genuinely absent service or a valid disabled setting is unrestricted.
+ * @param {any} policy
+ * @param {{ label?: string }} [options]
+ * @returns {TowerToolError}
+ */
+export function modelSelectionInvalidError(policy, options = {}) {
+  const where = options.label ? `${options.label}: ` : ''
+  const reason = typeof policy?.reason === 'string' && policy.reason.trim().length > 0
+    ? short(policy.reason.trim(), 300)
+    : 'the Host subagent model selection setting could not be validated'
+  const validationCode = typeof policy?.code === 'string' && policy.code.length > 0 ? short(policy.code, 100) : null
+  const hostError = typeof policy?.error === 'string' && policy.error.length > 0 ? `; ${short(policy.error, 300)}` : ''
+  return new TowerToolError(
+    'model-selection-invalid',
+    `${where}Host subagent model selection configuration is invalid (fail closed)${validationCode ? ` [${validationCode}]` : ''}: ${reason}${hostError}; Tower refuses explicit model routes until the Host setting is corrected`,
+    {
+      nextAction: 'fix the Host subagentModelSelection setting: provide a non-empty list of valid unique provider/model entries in allowedModels so allowedRoutes() returns them, or disable enabled model selection; Tower accepts no explicit model route while the selection configuration is invalid',
+      details: { mode: 'invalid', reason: policy?.reason ?? null, validationCode, hostError: policy?.error ?? null },
+    },
+  )
 }
 
 /**
@@ -385,9 +416,11 @@ export function modelRouteDeniedRemedy({ alias, provider, model, policy }) {
  * @returns {number}
  */
 export function assertSpawnConfigAllowed(spawnConfig, policy, options = {}) {
+  const label = options.label ?? 'Tower config'
+  // F324-4: present-but-invalid Host policy is never treated as unrestricted.
+  if (policy?.mode === 'invalid') throw modelSelectionInvalidError(policy, { label })
   const routes = enforcedRoutes(policy)
   if (routes === null || routes.length === 0) return 0
-  const label = options.label ?? 'Tower config'
   const models = isPlainObject(spawnConfig?.models) ? spawnConfig.models : {}
   /** @type {{ alias: string, provider: string, model: string }[]} */
   const violations = []
@@ -424,6 +457,7 @@ export function assertSpawnConfigAllowed(spawnConfig, policy, options = {}) {
  */
 export function resolveRepoRoutingSelection(rawRepoConfig, baseProfileSpawn, options = {}) {
   const label = options.label ?? 'repository config'
+  if (options.policy?.mode === 'invalid') throw modelSelectionInvalidError(options.policy, { label })
   const rawSpawn = isPlainObject(rawRepoConfig) ? rawRepoConfig.spawn : undefined
   validateRepoRoutingLayer(rawSpawn, label)
   const selection = isPlainObject(rawSpawn?.defaults) ? rawSpawn.defaults : {}

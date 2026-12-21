@@ -55,7 +55,11 @@ export function renderModelRoutingContext(config, limits = MODEL_ROUTING_CONTEXT
 
   const sections = []
   if (aliases.length > 0 || followMain) {
-    const heading = 'Tower model routing (profile-owned). Pass a configured alias or "inherit" as spawnModel to agent.spawn or agent.takeover; omit spawnModel to use the role default.'
+    // F324-5: the heading must not advertise the reserved `inherit` choice
+    // unless followMain exposes it; the pool section stays literal and stable.
+    const heading = followMain
+      ? 'Tower model routing (profile-owned). Pass a configured alias or "inherit" as spawnModel to agent.spawn or agent.takeover; omit spawnModel to use the role default.'
+      : 'Tower model routing (profile-owned). Pass a configured alias from the pool as spawnModel to agent.spawn or agent.takeover; omit spawnModel to use the role default.'
     const poolLines = []
     if (followMain) poolLines.push(clip(`- ${INHERIT_ALIAS}: follow the tower's current model (parent inheritance)`, limits.inheritEntryChars))
     let omitted = 0
@@ -81,7 +85,7 @@ export function renderModelRoutingContext(config, limits = MODEL_ROUTING_CONTEXT
       if (room > 4) poolLines.push(clip(note, room))
     }
     // Even a pathological pool must never exceed the pool section bound.
-    let poolSection = clip(poolLines.join('\n'), limits.poolSectionChars)
+    const poolSection = clip(poolLines.join('\n'), limits.poolSectionChars)
     sections.push(`${clip(heading, limits.headerChars)}\nModel pool:\n${poolSection}`)
   }
   if (enabledRule) {

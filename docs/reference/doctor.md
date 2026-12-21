@@ -272,9 +272,13 @@ used). A `pass` summarizes the alias count/names, worker/reviewer/survey default
 rule length, `agentCanEditRule`, the Host allowed-route policy and the number of catalog-listed routes.
 The `ctx.llm` catalog probe is best-effort and advisory only: an unavailable catalog, an unlisted
 model or a catalog error is a `warn` that explicitly leaves spawn authoritative, because adapters may
-accept unlisted ids. An unavailable Host selection service is reported as unavailable policy rather
-than a fabricated pass or failure. The row never writes state, config or activity and never reads
-`defaultModel`/`defaultRoute()`.
+accept unlisted ids. A genuinely absent Host selection service is reported as unavailable policy
+rather than a fabricated pass or failure. A present service whose live `allowedRoutes()` throws —
+rc.4 `INVALID_MODEL_SELECTION_SETTINGS` for enabled empty/malformed/duplicate `allowedModels` — or
+exposes a malformed/empty/duplicate route list is a fail-closed `model-selection-invalid` **fail**
+naming the invalid subagent model selection configuration and the remedy to fix `allowedModels` or
+disable enabled model selection; it is never treated as unrestricted. The row never writes state,
+config or activity and never reads `defaultModel`/`defaultRoute()`.
 
 `gitLock` (and the `git-lock` check) reports the repo-scoped git mutex: `{held, pid, phase, heldMs}`
 while a merge/rebase/init/teardown/provision holds it, and `{held: false}` when free. A merge may hold

@@ -1,7 +1,8 @@
 // ADR 0027 (#359): read-only doctor row for the profile model pool and routing.
 //
 // Fails for invalid pool/default/fallback/rule configuration, removed 2.x
-// spawn.*Model keys, or a pool alias outside the live Host allowed-route set.
+// spawn.*Model keys, a pool alias outside the live Host allowed-route set, or
+// a present-but-invalid Host subagentModelSelection configuration (fail closed).
 // Catalog membership is advisory (warn only) because adapters may accept
 // unlisted models and the actual spawn remains authoritative. Never writes,
 // never reads the Host defaultModel, never throws into doctor.
@@ -47,7 +48,7 @@ export async function modelRoutingCheck({ ctx, config, profile }) {
     try {
       policy = readHostModelSelection(ctx)
     } catch (error) {
-      policy = { mode: 'unavailable', routes: [], reason: 'Host policy lookup failed', error: sanitizeRoutingError(error) }
+      policy = { mode: 'invalid', routes: [], reason: 'Host subagent model selection policy lookup failed', error: sanitizeRoutingError(error) }
     }
     let policyError = null
     if (configProblems.length === 0) {
@@ -67,7 +68,9 @@ export async function modelRoutingCheck({ ctx, config, profile }) {
       ? `Host allowed routes enforced (${allowedRoutesSummary(policy)})`
       : policy.mode === 'disabled'
         ? 'Host model selection disabled'
-        : `Host allowed-route policy unavailable (${bound(policy.reason ?? 'service not mounted', 140)}); spawn remains authoritative`
+        : policy.mode === 'invalid'
+          ? `Host model selection invalid (fail closed: ${bound(policy.reason ?? 'validation failed', 120)})`
+          : `Host allowed-route policy unavailable (${bound(policy.reason ?? 'service not mounted', 140)}); spawn remains authoritative`
     const facts = [
       `model pool: ${aliases.length} alias${aliases.length === 1 ? '' : 'es'}${aliases.length > 0 ? ` (${bound(aliases.slice(0, 12).join(', '), 220)}${aliases.length > 12 ? ', ...' : ''})` : ''}`,
       `defaults: worker=${defaults.worker ?? 'inherit(omitted)'}, reviewer=${defaults.reviewer ?? 'inherit(omitted)'}, survey=${defaults.survey ?? 'inherit(omitted)'}`,
@@ -83,6 +86,10 @@ export async function modelRoutingCheck({ ctx, config, profile }) {
     }
     if (policyError) {
       return row('fail', bound(`invalid model routing config: ${policyError.message}`, 1400), policyError.nextAction ?? 'change the disallowed spawn.models route or the Host allowed models, then retry')
+    }
+    // Defensive: an invalid policy must never reach the advisory/pass branches.
+    if (policy.mode === 'invalid') {
+      return row('fail', bound(`invalid model routing config: [tower:model-selection-invalid] Host subagent model selection configuration is invalid (fail closed): ${policy.reason ?? 'validation failed'}${policy.error ? `; ${policy.error}` : ''}`, 1400), 'fix the Host subagentModelSelection setting: provide a non-empty list of valid unique provider/model entries in allowedModels or disable enabled model selection; Tower accepts no explicit model route while it is invalid')
     }
     // Best-effort advisory catalog check. Only valid provider/model pairs are probed.
     const routes = []

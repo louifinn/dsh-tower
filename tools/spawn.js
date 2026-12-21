@@ -7,7 +7,7 @@ import { spawnSummary } from '../domain/summary.js'
 import { defaultPresetFor, shapeFor } from '../domain/shapes/index.js'
 import { DEFAULT_ROLE, ROLES as ROLE_ENUM, SPAWN_OUTCOME, isCompletedStopReason, isSpawnAdmission } from '../domain/vocabulary.js'
 import { resolveRoleSpawn } from '../domain/roles.js'
-import { planModelRouteChain } from '../domain/routing/model-pool.js'
+import { modelSelectionInvalidError, planModelRouteChain } from '../domain/routing/model-pool.js'
 import { readHostModelSelection } from '../host/model-routing.js'
 import { assertSpawnContextForRole, parseSpawnContext } from '../domain/collab/spawn-context.js'
 import { dispatchSpawnInQueue } from '../app/spawn-flow.js'
@@ -99,6 +99,10 @@ export function registerSpawnTool(ctx, deps) {
           // its direct-only candidate chain. Unknown aliases/invalid input fail
           // here before any queue slot, worktree or roster write.
           const routingPlan = planModelRouteChain({ spawn: config.spawn, slot: modelSlot, override: /** @type {any} */ (args).spawnModel })
+          // F324-4: a present-but-invalid Host allowed-route setting fails
+          // closed at spawn before queueing/provisioning, never unrestricted.
+          const hostPolicy = readHostModelSelection(ctx)
+          if (hostPolicy.mode === 'invalid') throw modelSelectionInvalidError(hostPolicy, { label: 'Tower spawn' })
           // #237: the pre-flight awaits the same queue every other spawn awaits, so
           // the queue is part of the bound: a call that cannot get the slot within
           // the deadline fails as `spawn-unavailable` `phase: 'queue'` instead of

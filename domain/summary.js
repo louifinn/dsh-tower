@@ -236,6 +236,7 @@ export function spawnSummary(report, activation) {
     briefingChars: report.briefingChars,
     takeover: report.takeover,
     ...(report.modelAssignment !== undefined ? { modelAssignment: report.modelAssignment } : {}),
+    ...(typeof report.modelWarning === 'string' && report.modelWarning.length > 0 ? { modelWarning: report.modelWarning } : {}),
   }
   // ADR 0025: spawn never blocks, so timedOut/timeoutMs/waitUnsupported are gone.
   // #264 Phase 1: name the environment branch and provenance for context calls;

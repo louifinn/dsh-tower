@@ -8,6 +8,7 @@ import {
   INHERIT_ALIAS,
   MAX_MODEL_CANDIDATES,
   RULE_TEXT_MAX_CHARS,
+  allowedRoutesSummary,
   assertSpawnConfigAllowed,
   inspectRepoRoutingLayer,
   inspectSpawnRoutingConfig,
@@ -342,11 +343,18 @@ test('runtime context: current aliases, descriptions, reasoning efforts and enab
   assert.match(text, /- cheap: Cheap routine work \(reasoning effort: low\)/)
   assert.match(text, /- strong: Hard implementation/)
   assert.match(text, /- other\s*$/m)
-  assert.doesNotMatch(text, /- inherit:/)
+  // F324-5: with followMain:false neither the heading nor any pool bullet mentions `inherit`.
+  assert.doesNotMatch(text, /inherit/i)
+  assert.match(text, /Pass a configured alias from the pool as spawnModel to agent\.spawn or agent\.takeover/)
   assert.ok(text.includes('Prefer {{unresolved_variable}} and ${not_a_template}; keep `ticks`.'), 'rule text is emitted verbatim with no template/variable interpolation')
   assert.ok(text.includes('Tower operating rule (enabled; literal text, never interpolated):'))
-  // followMain true adds the reserved inherit context entry even with an otherwise empty pool.
+  // An aliases-only context (no rule) likewise never advertises the reserved choice.
+  const aliasesOnly = renderModelRoutingContext({ spawn: { followMain: false, models: { cheap: { provider: 'p', model: 'm' } } } })
+  assert.match(aliasesOnly, /^-?Tower model routing.*configured alias from the pool/s)
+  assert.doesNotMatch(aliasesOnly, /inherit/i)
+  // followMain true adds both the reserved inherit heading choice and context bullet even with an otherwise empty pool.
   const withFollow = renderModelRoutingContext({ spawn: { followMain: true, models: {}, rule: { enabled: false, text: 'hidden' } } })
+  assert.match(withFollow, /Pass a configured alias or "inherit" as spawnModel/)
   assert.match(withFollow, /- inherit: follow the tower's current model/)
   assert.doesNotMatch(withFollow, /hidden/)
   // Disabled rule is never injected even when text is present; enabled empty rule injects nothing.
@@ -385,7 +393,7 @@ test('fallback: primary route error advances to the next direct deduped candidat
   const config = resolveTowerConfig(poolConfig())
   const plan = planModelRouteChain({ spawn: config.spawn, slot: 'worker' })
   const subagents = fakeSubagents((call) => {
-    if (call === 1) return { __throw: true, error: failure('RATE_LIMITED', 'provider p-local returned HTTP 429 rate limit') }
+    if (call === 1) return { __throw: true, error: failure('RATE_LIMIT', 'provider p-local returned HTTP 429 rate limit') }
     return {}
   })
   const started = await startActivationWithFallback({
@@ -406,7 +414,7 @@ test('fallback: primary route error advances to the next direct deduped candidat
   assert.equal(a.outcome, 'started')
   assert.equal(a.inherited, false)
   assert.equal(a.attempts.length, 2)
-  assert.deepEqual(a.attempts.map((x) => [x.alias, x.outcome, x.code]), [['cheap', 'failed', 'RATE_LIMITED'], ['strong', 'started', undefined]])
+  assert.deepEqual(a.attempts.map((x) => [x.alias, x.outcome, x.code]), [['cheap', 'failed', 'RATE_LIMIT'], ['strong', 'started', undefined]])
   assert.match(a.attempts[0].error, /429 rate limit/)
   assert.deepEqual(started.agentOptions, { provider: 'p-cloud', model: 'large-2' })
 })
@@ -453,7 +461,7 @@ test('fallback: all candidates fail -> model-fallback-exhausted lists every atte
   const plan = planModelRouteChain({ spawn: config.spawn, slot: 'worker' })
   const subagents = fakeSubagents((call) => ({
     __throw: true,
-    error: failure(['MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'PROVIDER_OVERLOADED'][call - 1], `provider attempt ${call} failed Authorization: Bearer sk-supersecret123456 api_key=topsecretvalue url=https://user:pass@example.test/path`),
+    error: failure(['UNKNOWN_MODEL', 'QUOTA', 'SERVER'][call - 1], `provider attempt ${call} failed Authorization: Bearer sk-supersecret123456 api_key=topsecretvalue url=https://user:pass@example.test/path`),
   }))
   let caught
   try {
@@ -474,18 +482,18 @@ test('fallback: all candidates fail -> model-fallback-exhausted lists every atte
   assert.equal(a.alias, 'other')
   assert.equal(a.provider, 'p-backup')
   assert.equal(a.model, 'mid-3')
-  assert.deepEqual(a.attempts.map((x) => [x.alias, x.code]), [['cheap', 'MODEL_NOT_FOUND'], ['strong', 'QUOTA_EXCEEDED'], ['other', 'PROVIDER_OVERLOADED']])
+  assert.deepEqual(a.attempts.map((x) => [x.alias, x.code]), [['cheap', 'UNKNOWN_MODEL'], ['strong', 'QUOTA'], ['other', 'SERVER']])
   assert.equal(caught.details.attempts.length, 3)
   for (const text of [caught.message, JSON.stringify(caught.details), describeModelAssignment(a)]) {
     assert.doesNotMatch(text, /sk-supersecret|topsecretvalue|user:pass/)
   }
-  assert.match(caught.message, /after 3 attempt\(s\).*\[1\] cheap.*MODEL_NOT_FOUND.*\[2\] strong.*QUOTA_EXCEEDED.*\[3\] other.*PROVIDER_OVERLOADED/)
+  assert.match(caught.message, /after 3 attempt\(s\).*\[1\] cheap.*UNKNOWN_MODEL.*\[2\] strong.*QUOTA.*\[3\] other.*SERVER/)
   assert.match(caught.message, /spawn\.models\.cheap|cheap/)
   assert.match(caught.nextAction, /spawn\.models\.cheap/)
   assert.equal(isValidModelAssignment(a), true)
 })
 
-test('fallback: argument/ACL/domain TowerToolError and cancellation never trigger fallback; a non-route start error keeps its own code', async () => {
+test('fallback: argument/ACL/domain TowerToolError and cancellation never trigger fallback and keep their own code', async () => {
   const config = resolveTowerConfig(poolConfig())
   const plan = planModelRouteChain({ spawn: config.spawn, slot: 'worker' })
   const bad = new TowerToolError('invalid-argument', 'bad spawn argument')
@@ -513,20 +521,69 @@ test('fallback: argument/ACL/domain TowerToolError and cancellation never trigge
   )
   assert.equal(subAbort.calls.length, 1)
   assert.equal(classifyActivationFailure(abort).fallbackEligible, false)
-  // A Host error whose message identifies a non-route validation problem is not fallback-eligible.
-  const presetErr = failure('SUBAGENT_ERROR', 'agent preset "tower-worker" is not registered')
-  assert.equal(classifyActivationFailure(presetErr).fallbackEligible, false)
-  const hostArgs = failure('SUBAGENT_INVALID_OPTIONS', 'invalid argument: maxDepth exceeds provider limit')
-  assert.equal(classifyActivationFailure(hostArgs).fallbackEligible, false)
-  // Route/model/provider quota errors and generic pre-start Host failures are eligible.
-  for (const err of [
-    failure('MODEL_ROUTE_NOT_ALLOWED', 'child LLM route "p/m" is not allowed by the current subagent model selection setting'),
-    failure('PROVIDER_NOT_FOUND', 'provider p-local is not registered'),
-    failure('LLM_ERROR', 'provider returned 503 service unavailable'),
-    Object.assign(new Error('boom before child started'), { name: 'Error' }),
+  // F324-3: positive classification against real installed rc.4 codes. The
+  // capability/validation/admission failures below keep their own code and do
+  // not advance to another alias.
+  for (const [name, code, message] of [
+    ['SubagentError', 'UNSUPPORTED_CAPABILITY', 'subagent provider "spawn" does not support the "agentOptions" capability'],
+    ['SubagentError', 'CONTINUATION_UNAVAILABLE', 'continuable subagents require the agents service'],
+    ['SubagentError', 'UNAUTHORIZED', 'subagent creation requires the exact live parent agent'],
+    ['SubagentError', 'PRESET_UNAVAILABLE', 'the selected agent preset service is unavailable'],
+    ['SubagentError', 'INVALID_DEPTH', 'subagent child depth exceeds the safe-integer range'],
+    ['SubagentError', 'DEPTH_EXCEEDED', 'subagent child depth exceeds the configured maximum'],
+    ['SubagentError', 'MODEL_SELECTION_DISABLED', 'child model selection is disabled for this tool instance'],
+    ['SubagentError', 'INVALID_MODEL_SELECTION_SETTINGS', 'enabled subagent model selection requires at least one allowed model'],
+    ['SubagentError', 'PERSISTENCE_UNAVAILABLE', 'continuation needs Session persistence that is absent or failed'],
+    ['SubagentError', 'ACTIVATION_LIMIT_REACHED', 'the subagent tree is at its activation limit'],
+    ['SubagentError', 'PROVIDER_CHANGED', 'the selected subagent provider was replaced while starting'],
+    ['SubagentError', 'INVALID_CWD', 'out-of-process child working directory is not enterable'],
+    ['SubagentError', 'WORKING_DIRECTORY_UNAVAILABLE', 'local subagents require the working-directory service'],
+    ['LlmError', 'INVALID_REQUEST', 'the model request arguments are invalid'],
+    ['LlmError', 'INVALID_CONFIG', 'provider configuration is invalid'],
+    ['LlmError', 'INVALID_PREPARED_CALL', 'prepared call can only be dispatched once'],
+    ['LlmError', 'CONTENT_REFUSED', 'the model provider refused the content'],
+    ['LlmError', 'MALFORMED_RESPONSE', 'the provider returned a malformed response'],
+    ['LlmError', 'INVALID_TOOL_ARGUMENTS', 'tool arguments were invalid'],
   ]) {
-    assert.equal(classifyActivationFailure(err).fallbackEligible, true, err.code || err.message)
+    const decision = classifyActivationFailure(failure(code, message, name))
+    assert.equal(decision.fallbackEligible, false, `${name} ${code}`)
+    assert.equal(decision.code, code, `${name} ${code} keeps its own code`)
   }
+  // Real rc.4 route/model/provider codes positively classify as eligible and preserve the Host code for the attempt ledger.
+  for (const [name, code, message] of [
+    ['SubagentError', 'MODEL_ROUTE_NOT_ALLOWED', 'child LLM route "p/m" is not allowed by the current subagent model selection setting'],
+    ['SubagentError', 'MODEL_UNAVAILABLE', 'cannot validate the selected subagent model because the LLM service is unavailable'],
+    ['SubagentError', 'LLM_PROVIDER_NOT_FOUND', 'the requested LLM provider is not registered'],
+    ['SubagentError', 'MODEL_DOES_NOT_SUPPORT_IMAGES', 'the selected child model does not accept image input'],
+    ['LlmError', 'RATE_LIMIT', 'provider returned HTTP 429 rate limit'],
+    ['LlmError', 'QUOTA', 'provider quota exhausted'],
+    ['LlmError', 'ACCOUNT_QUOTA', 'account quota exhausted'],
+    ['LlmError', 'SERVER', 'provider returned HTTP 503 service unavailable'],
+    ['LlmError', 'HTTP_429', 'provider returned HTTP 429'],
+    ['LlmError', 'UNKNOWN_MODEL', 'unknown model id'],
+    ['LlmError', 'MODEL_UNSUPPORTED', 'model is not supported by this adapter'],
+    ['LlmError', 'UNSUPPORTED_REASONING_EFFORT', 'reasoning effort is not supported by this model'],
+    ['LlmError', 'INVALID_MODEL_MAX_TOKENS', 'maxTokens is invalid for this model'],
+    ['LlmError', 'AUTH', 'provider authentication failed'],
+    ['LlmError', 'INVALID_CREDENTIAL', 'provider credential is malformed'],
+    ['LlmError', 'TIMEOUT', 'provider request timed out'],
+    ['LlmError', 'TRANSPORT', 'provider transport failed'],
+    ['LlmError', 'NO_ADAPTER', 'no LLM adapter is registered for provider'],
+  ]) {
+    const decision = classifyActivationFailure(failure(code, message, name))
+    assert.equal(decision.fallbackEligible, true, `${name} ${code}`)
+    assert.equal(decision.code, code, `${name} ${code}`)
+  }
+  // Untyped errors require a positive route/provider/quota message; an opaque
+  // "boom" or an argument failure is not default-allowed into fallback.
+  const plainRoute = classifyActivationFailure(new Error('provider p-local returned HTTP 429 rate limit'))
+  assert.equal(plainRoute.fallbackEligible, true)
+  assert.equal(plainRoute.code, 'model-route-unavailable')
+  const opaque = classifyActivationFailure(new Error('boom before child started'))
+  assert.equal(opaque.fallbackEligible, false)
+  assert.equal(opaque.code, 'spawn-pre-start-failed')
+  const plainArgs = classifyActivationFailure(new Error('invalid argument for provider route'))
+  assert.equal(plainArgs.fallbackEligible, false)
 })
 
 test('fallback: Host allowed-route denial at spawn is a route error that can advance to an allowed direct candidate; all denied is bounded', async () => {
@@ -567,13 +624,226 @@ test('post-start: a started child is never switched even when its later result r
   assert.equal(started.assignment.alias, 'cheap')
   assert.equal(started.assignment.outcome, 'started')
   assert.equal(started.assignment.source, 'default')
-  rejectResult(failure('QUOTA_EXCEEDED', 'provider quota exhausted during first step'))
+  rejectResult(failure('QUOTA', 'provider quota exhausted during first step'))
   await assert.rejects(() => later, /quota exhausted/)
   // Give any detached thenable a chance; no second activation may occur.
   await new Promise((resolve) => setTimeout(resolve, 10))
   assert.equal(subagents.calls.length, 1, 'started child is never switched and fallback never advances post-start')
   assert.equal(started.assignment.alias, 'cheap')
   assert.equal(started.assignment.outcome, 'started')
+})
+
+// ---------------------------------------------------------------------------
+// R421 rework: failed inherit persistence, effective options, positive
+// classification and fail-closed invalid Host selection
+// ---------------------------------------------------------------------------
+
+test('F324-1: a failed inherit candidate persists valid inherited:true failed provenance (null route, attempt code) instead of being dropped as malformed', async () => {
+  const spawn = resolveTowerConfig({ spawn: { defaults: { worker: 'inherit' } } }).spawn
+  const plan = planModelRouteChain({ spawn, slot: 'worker' })
+  const unavailable = failure('MODEL_UNAVAILABLE', 'cannot validate the selected subagent model because the LLM service is unavailable', 'SubagentError')
+  const subagents = fakeSubagents(() => ({ __throw: true, error: unavailable }))
+  let caught
+  try {
+    await startActivationWithFallback({
+      subagents, provider: 'spawn', label: 'worker-M1', exec: { agent: { id: 'tower-agent' } }, plan, readPolicy: () => DISABLED,
+      baseRequest: { cwd: '/tmp/w', prompt: [], parent: { id: 'tower-agent' }, maxDepth: 1 },
+    })
+  } catch (error) {
+    caught = error
+  }
+  assert.ok(caught instanceof TowerToolError)
+  assert.equal(caught.code, 'model-route-unavailable')
+  assert.equal(subagents.calls.length, 1)
+  assert.equal('agentOptions' in subagents.calls[0].request, false)
+  const assignment = caught.details.modelAssignment
+  assert.equal(isValidModelAssignment(assignment), true, 'failed inherit provenance must pass the state validator so recordSpawnOutcome persists it')
+  assert.equal(assignment.requestedAlias, 'inherit')
+  assert.equal(assignment.source, 'default')
+  assert.equal(assignment.alias, 'inherit')
+  assert.equal(assignment.inherited, true)
+  assert.equal(assignment.provider, null)
+  assert.equal(assignment.model, null)
+  assert.equal(assignment.outcome, 'failed')
+  assert.deepEqual(assignment.attempts.map((a) => [a.alias, a.provider, a.model, a.outcome, a.code]), [['inherit', null, null, 'failed', 'MODEL_UNAVAILABLE']])
+  assert.match(assignment.attempts[0].error, /cannot validate the selected subagent model/)
+  assert.match(caught.message, /requested alias "inherit".*\[1\] inherit: failed \[MODEL_UNAVAILABLE\]/)
+  const view = modelAssignmentView(assignment)
+  assert.equal(view.known, true)
+  assert.equal(view.inherited, true)
+  // Explicit override failed-inherit shape (with error text) is also valid and reads as recorded, not unknown.
+  const failedInherit = {
+    requestedAlias: 'inherit', source: 'override', alias: 'inherit', provider: null, model: null, inherited: true,
+    attempts: [{ alias: 'inherit', provider: null, model: null, outcome: 'failed', code: 'MODEL_UNAVAILABLE', error: 'LLM service unavailable', at: 1 }],
+    outcome: 'failed', at: 2,
+  }
+  assert.equal(isValidModelAssignment(failedInherit), true)
+  assert.equal(modelAssignmentView(failedInherit).status, 'recorded')
+  assert.match(describeModelAssignment(failedInherit), /failed alias "inherit" \(parent session model\); attempts: \[1\] inherit: failed \[MODEL_UNAVAILABLE\]: LLM service unavailable/)
+})
+
+test('F324-3: real rc.4 SubagentError UNSUPPORTED_CAPABILITY/CONTINUATION_UNAVAILABLE/UNAUTHORIZED stay non-route, surface with their own code end to end and never retry fallback', async () => {
+  const config = resolveTowerConfig(poolConfig())
+  const plan = planModelRouteChain({ spawn: config.spawn, slot: 'worker' })
+  for (const [code, message] of [
+    ['UNSUPPORTED_CAPABILITY', 'subagent provider "spawn" does not support the "agentOptions" capability'],
+    ['CONTINUATION_UNAVAILABLE', 'continuable subagents require the agents service'],
+    ['UNAUTHORIZED', 'subagent creation requires the exact live parent agent'],
+  ]) {
+    const original = failure(code, message, 'SubagentError')
+    const subagents = fakeSubagents(() => ({ __throw: true, error: original }))
+    let surfaced
+    try {
+      await startActivationWithFallback({
+        subagents, provider: 'spawn', label: 'worker-M1', exec: { agent: { id: 'tower-agent' } }, plan, readPolicy: () => DISABLED,
+        baseRequest: { cwd: '/tmp/w', prompt: [], parent: { id: 'tower-agent' }, maxDepth: 1 },
+      })
+    } catch (error) {
+      surfaced = error
+    }
+    assert.ok(surfaced instanceof TowerToolError)
+    assert.equal(surfaced.code, code, 'Host non-route code is preserved end to end, never rewritten to model-route-unavailable/fallback-exhausted/tool-internal')
+    assert.equal(surfaced.cause, original)
+    assert.match(surfaced.message, new RegExp(message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    assert.equal(surfaced.details.nonRoute, true)
+    assert.equal(surfaced.details.hostErrorName, 'SubagentError')
+    assert.equal(subagents.calls.length, 1, `${code} must not retry strong/other fallback candidates`)
+    assert.equal(isValidModelAssignment(surfaced.details.modelAssignment), true)
+    assert.equal(surfaced.details.modelAssignment.outcome, 'failed')
+    assert.equal(surfaced.details.modelAssignment.alias, 'cheap')
+    assert.deepEqual(surfaced.details.modelAssignment.attempts.map((a) => [a.alias, a.outcome, a.code]), [['cheap', 'failed', code]])
+    assert.equal(isValidModelAssignment(original.modelAssignment), true, 'failed provenance is also attached to the original Host error')
+  }
+})
+
+test('F324-2: started provenance records the effective child options after Host merge: inherited maxTokens, same-route parent effort, route-change effort drop and explicit alias overrides', async () => {
+  const config = resolveTowerConfig({ spawn: {
+    models: {
+      same: { provider: 'p', model: 'm' },
+      other: { provider: 'q', model: 'n' },
+      tunedSame: { provider: 'p', model: 'm', reasoningEffort: 'low', maxTokens: 2048 },
+      tunedOther: { provider: 'q', model: 'n', reasoningEffort: 'medium', maxTokens: 1024 },
+    },
+    defaults: { worker: 'same' },
+  } })
+  const parent = {
+    id: 'tower-agent',
+    options: { provider: 'p', model: 'm', reasoningEffort: 'high', maxTokens: 4096 },
+    model: { current: () => ({ provider: 'p', model: 'm', reasoningEffort: 'high' }) },
+  }
+  assert.deepEqual(readInheritedParentRoute(parent), { provider: 'p', model: 'm', reasoningEffort: 'high', maxTokens: 4096 })
+  const actualFor = async (override, agent = parent) => {
+    const subagents = fakeSubagents(() => ({}))
+    const plan = planModelRouteChain({ spawn: config.spawn, slot: 'worker', override })
+    const started = await startActivationWithFallback({
+      subagents, provider: 'spawn', label: 'worker-M1', exec: { agent }, plan, readPolicy: () => DISABLED,
+      baseRequest: { cwd: '/tmp/w', prompt: [], parent: agent, maxDepth: 1 },
+    })
+    assert.equal(started.activation.childId, 'child-1')
+    return { assignment: started.assignment, request: subagents.calls[0].request }
+  }
+  // Same-route alias naming neither effort nor maxTokens: Host keeps parent effort and parent maxTokens.
+  const same = await actualFor(undefined)
+  assert.deepEqual(same.request.agentOptions, { provider: 'p', model: 'm' })
+  assert.equal(same.assignment.alias, 'same')
+  assert.equal(same.assignment.provider, 'p')
+  assert.equal(same.assignment.model, 'm')
+  assert.equal(same.assignment.reasoningEffort, 'high')
+  assert.equal(same.assignment.maxTokens, 4096)
+  assert.equal(same.assignment.inherited, false)
+  assert.equal(same.assignment.source, 'default')
+  // Inherit records the full effective parent route including maxTokens from parent.options (current() has no maxTokens).
+  const inherited = await actualFor('inherit')
+  assert.equal('agentOptions' in inherited.request, false)
+  assert.equal(inherited.assignment.alias, 'inherit')
+  assert.equal(inherited.assignment.inherited, true)
+  assert.equal(inherited.assignment.provider, 'p')
+  assert.equal(inherited.assignment.model, 'm')
+  assert.equal(inherited.assignment.reasoningEffort, 'high')
+  assert.equal(inherited.assignment.maxTokens, 4096)
+  assert.equal(inherited.assignment.source, 'override')
+  assert.equal(inherited.assignment.attempts[0].provider, 'p')
+  assert.equal(inherited.assignment.attempts[0].model, 'm')
+  assert.equal(isValidModelAssignment(inherited.assignment), true)
+  // Explicit alias fields override both parent controls on the same route.
+  const tunedSame = await actualFor('tunedSame')
+  assert.deepEqual(tunedSame.request.agentOptions, { provider: 'p', model: 'm', reasoningEffort: 'low', maxTokens: 2048 })
+  assert.equal(tunedSame.assignment.reasoningEffort, 'low')
+  assert.equal(tunedSame.assignment.maxTokens, 2048)
+  // Route change without an alias effort drops parent effort, but the Host still keeps parent maxTokens.
+  const other = await actualFor('other')
+  assert.deepEqual(other.request.agentOptions, { provider: 'q', model: 'n' })
+  assert.equal(other.assignment.provider, 'q')
+  assert.equal(other.assignment.model, 'n')
+  assert.equal(Object.hasOwn(other.assignment, 'reasoningEffort'), false, 'route-owned parent effort is cleared when provider/model changes')
+  assert.equal(other.assignment.maxTokens, 4096, 'parent maxTokens survives a route change unless the alias overrides it')
+  // Route change with explicit alias controls records those instead.
+  const tunedOther = await actualFor('tunedOther')
+  assert.deepEqual(tunedOther.request.agentOptions, { provider: 'q', model: 'n', reasoningEffort: 'medium', maxTokens: 1024 })
+  assert.equal(tunedOther.assignment.reasoningEffort, 'medium')
+  assert.equal(tunedOther.assignment.maxTokens, 1024)
+  // A recorded parent selection with no effort overrides the created options' effort: Host uses model.current() only.
+  const recordedNoEffort = {
+    id: 'tower-agent',
+    options: { provider: 'p', model: 'm', reasoningEffort: 'high', maxTokens: 4096 },
+    model: { current: () => ({ provider: 'p', model: 'm' }) },
+  }
+  assert.deepEqual(readInheritedParentRoute(recordedNoEffort), { provider: 'p', model: 'm', maxTokens: 4096 })
+  const sameNoEffort = await actualFor(undefined, recordedNoEffort)
+  assert.equal(Object.hasOwn(sameNoEffort.assignment, 'reasoningEffort'), false, 'parent effort from created options is not resurrected when current() omits it')
+  assert.equal(sameNoEffort.assignment.maxTokens, 4096)
+  // current() returning undefined decides the route as absent; created maxTokens remains for an explicit alias to inherit.
+  const noCurrentRoute = { id: 'tower-agent', options: { provider: 'p', model: 'm', reasoningEffort: 'high', maxTokens: 4096 }, model: { current: () => undefined } }
+  assert.deepEqual(readInheritedParentRoute(noCurrentRoute), { provider: null, model: null, maxTokens: 4096 })
+  const otherNoParent = await actualFor('other', noCurrentRoute)
+  assert.equal(otherNoParent.assignment.provider, 'q')
+  assert.equal(Object.hasOwn(otherNoParent.assignment, 'reasoningEffort'), false)
+  assert.equal(otherNoParent.assignment.maxTokens, 4096)
+  // Fake/older agents without model.current() fall back best-effort to plain created options, including both controls.
+  const optionsOnly = { id: 'tower-agent', options: { provider: 'p', model: 'm', reasoningEffort: 'high', maxTokens: 4096 } }
+  assert.deepEqual(readInheritedParentRoute(optionsOnly), { provider: 'p', model: 'm', reasoningEffort: 'high', maxTokens: 4096 })
+  const optionsStarted = await actualFor(undefined, optionsOnly)
+  assert.equal(optionsStarted.assignment.reasoningEffort, 'high')
+  assert.equal(optionsStarted.assignment.maxTokens, 4096)
+})
+
+test('F324-4: present-but-invalid Host allowed-route policy fails closed in pure policy checks and before startActivation with stable model-selection-invalid code', async () => {
+  const config = resolveTowerConfig(poolConfig())
+  const invalidPolicy = { mode: 'invalid', routes: [], reason: 'the Host subagent model selection setting is enabled but its live allowedRoutes() validation failed', code: 'INVALID_MODEL_SELECTION_SETTINGS', error: 'enabled subagent model selection requires at least one allowed model' }
+  assert.equal(isAllowedModelRoute({ provider: 'p-local', model: 'small-1' }, invalidPolicy), false, 'invalid policy is never unrestricted')
+  assert.match(allowedRoutesSummary(invalidPolicy), /invalid Host subagent model selection configuration \(fail closed\)/)
+  for (const [run, label] of [
+    [() => assertSpawnConfigAllowed(config.spawn, invalidPolicy, { label: 'Tower config' }), /Tower config: Host subagent model selection configuration is invalid/],
+    [() => resolveRepoRoutingSelection({ spawn: { defaults: { worker: 'inherit' } } }, config.spawn, { label: 'repo config at X', policy: invalidPolicy }), /repo config at X: Host subagent model selection configuration is invalid/],
+  ]) {
+    assert.throws(run, (error) => error.code === 'model-selection-invalid'
+      && label.test(error.message)
+      && /fail closed/.test(error.message)
+      && /INVALID_MODEL_SELECTION_SETTINGS/.test(error.message)
+      && /requires at least one allowed model/.test(error.message)
+      && /allowedModels/.test(error.nextAction ?? '')
+      && /disable/.test(error.nextAction ?? '')
+      && error.details.mode === 'invalid')
+  }
+  const plan = planModelRouteChain({ spawn: config.spawn, slot: 'worker' })
+  const subagents = fakeSubagents(() => ({}))
+  await assert.rejects(
+    () => startActivationWithFallback({
+      subagents, provider: 'spawn', label: 'worker-M1', exec: { agent: { id: 'tower-agent' } }, plan, readPolicy: () => invalidPolicy,
+      baseRequest: { cwd: '/tmp/w', prompt: [], parent: { id: 'tower-agent' }, maxDepth: 1 },
+    }),
+    (error) => error.code === 'model-selection-invalid' && /Tower spawn: Host subagent model selection configuration is invalid/.test(error.message) && /allowedModels/.test(error.nextAction ?? ''),
+  )
+  assert.equal(subagents.calls.length, 0, 'invalid policy refuses before any candidate is sent to the Host')
+  // A throwing policy reader during spawn is also fail-closed, not an unrestricted fallback.
+  await assert.rejects(
+    () => startActivationWithFallback({
+      subagents, provider: 'spawn', label: 'worker-M1', exec: { agent: { id: 'tower-agent' } }, plan, readPolicy: () => { throw new Error('policy getter failed') },
+      baseRequest: { cwd: '/tmp/w', prompt: [], parent: { id: 'tower-agent' }, maxDepth: 1 },
+    }),
+    (error) => error.code === 'model-selection-invalid' && /policy lookup threw/.test(error.message),
+  )
+  assert.equal(subagents.calls.length, 0)
 })
 
 // ---------------------------------------------------------------------------
@@ -584,7 +854,7 @@ test('provenance: validator accepts only bounded truthful shapes; unknown/old ro
   const good = {
     requestedAlias: 'cheap', source: 'fallback', alias: 'strong', provider: 'p-cloud', model: 'large-2', inherited: false,
     attempts: [
-      { alias: 'cheap', provider: 'p-local', model: 'small-1', outcome: 'failed', code: 'RATE_LIMITED', error: 'rate limit', at: 1 },
+      { alias: 'cheap', provider: 'p-local', model: 'small-1', outcome: 'failed', code: 'RATE_LIMIT', error: 'rate limit', at: 1 },
       { alias: 'strong', provider: 'p-cloud', model: 'large-2', outcome: 'started', at: 2 },
     ],
     outcome: 'started', at: 123,
@@ -615,7 +885,7 @@ test('provenance: validator accepts only bounded truthful shapes; unknown/old ro
   }
   const inheritGood = { ...good, requestedAlias: 'inherit', source: 'override', alias: 'inherit', inherited: true, provider: null, model: null, attempts: [{ alias: 'inherit', provider: null, model: null, outcome: 'started', at: 1 }] }
   assert.equal(isValidModelAssignment(inheritGood), true)
-  assert.match(describeModelAssignment(good), /requested "cheap" via fallback: started alias "strong" \(p-cloud\/large-2\); attempts: \[1\] cheap p-local\/small-1: failed \[RATE_LIMITED\]: rate limit; \[2\] strong p-cloud\/large-2: started/)
+  assert.match(describeModelAssignment(good), /requested "cheap" via fallback: started alias "strong" \(p-cloud\/large-2\); attempts: \[1\] cheap p-local\/small-1: failed \[RATE_LIMIT\]: rate limit; \[2\] strong p-cloud\/large-2: started/)
   assert.match(describeModelAssignment(good), /requested "cheap" via fallback/)
   assert.equal(describeModelAssignment(undefined), 'model assignment unknown (no recorded model provenance)')
   const text = sanitizeRoutingError('Authorization: Bearer abc.def.ghi api_key=sk-live-1234567890 password: hunter2 https://user:pw@host.test/x sk-1234567890abcdef ' + 'x'.repeat(1000), 120)
@@ -633,7 +903,7 @@ test('read projections: legacy roster/mission rows without provenance read as ex
   assert.deepEqual(legacyMission.latestAssignment, { known: false, status: 'unknown' })
   const assignment = {
     requestedAlias: 'cheap', source: 'fallback', alias: 'strong', provider: 'p-cloud', model: 'large-2', inherited: false,
-    attempts: [{ alias: 'cheap', provider: 'p-local', model: 'small-1', outcome: 'failed', code: 'RATE_LIMITED', error: 'rate limit' }, { alias: 'strong', provider: 'p-cloud', model: 'large-2', outcome: 'started' }],
+    attempts: [{ alias: 'cheap', provider: 'p-local', model: 'small-1', outcome: 'failed', code: 'RATE_LIMIT', error: 'rate limit' }, { alias: 'strong', provider: 'p-cloud', model: 'large-2', outcome: 'started' }],
     outcome: 'started', at: 5,
   }
   const newAgent = agentRowSummary({ name: 'worker-m2', role: 'worker', missionId: 'M2', state: 'active', modelAssignment: assignment })

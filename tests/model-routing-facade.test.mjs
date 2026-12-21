@@ -22,7 +22,6 @@ const { resolveTowerConfig } = await import('../domain/config/schema.js')
 const { readHostModelSelection, inspectHostModelCatalog } = await import('../host/model-routing.js')
 const { modelRoutingCheck } = await import('../host/doctor-model-routing.js')
 const { RULE_TEXT_MAX_CHARS } = await import('../domain/routing/model-pool.js')
-const { TowerToolError } = await import('../domain/errors.js')
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -227,7 +226,9 @@ test('runtime context: live pool/rule injected outside stable tower_script schem
     const first = context.text({})
     assert.match(first, /- cheap: Cheap routine work \(reasoning effort: low\)/)
     assert.match(first, /- strong\s*$/m)
-    assert.doesNotMatch(first, /- inherit:/, 'followMain defaults false: inherit is not advertised')
+    // F324-5: followMain defaults false, so neither heading nor pool mentions inherit at all.
+    assert.doesNotMatch(first, /inherit/i, 'followMain defaults false: inherit is not advertised anywhere in runtime context')
+    assert.match(first, /Pass a configured alias from the pool as spawnModel/)
     assert.ok(first.includes('first live rule {{not_interpolated}} ${literal}'), 'rule text is literal, no variable/template interpolation')
     // Volatile settings write updates the live reference in place: the next request reads the new text with no remount/schema change.
     cell.value = 'second live rule after settings.mutate'
@@ -244,6 +245,7 @@ test('runtime context: live pool/rule injected outside stable tower_script schem
       },
     })
     const afterChange = context.text({})
+    assert.match(afterChange, /Pass a configured alias or "inherit" as spawnModel/)
     assert.match(afterChange, /- inherit: follow the tower's current model/)
     assert.match(afterChange, /- reviewerOnly: Reviewer choice \(reasoning effort: high\)/)
     assert.doesNotMatch(afterChange, /Cheap routine work|cheap/)
@@ -402,14 +404,29 @@ test('rule.set through tower_script: human approval required/default, missing/po
 test('config load/dynamic policy and repository override: profile pool must fit Host allowed routes; repo may only select defaults and saves nothing else', async () => {
   const { root, repo } = seedRepo('dsh-tower-m324-config-')
   let allowed = [{ provider: 'p', model: 'small' }, { provider: 'p', model: 'large' }]
-  const policyService = { allowedRoutes: () => (allowed === null ? undefined : allowed.map((route) => ({ ...route }))) }
-  const env = makeEnv({ subagentModelSelection: policyService })
+  let policyFault = null
+  const policyService = {
+    allowedRoutes: () => {
+      if (policyFault !== null) {
+        const error = new Error(policyFault)
+        error.name = 'SubagentError'
+        error.code = 'INVALID_MODEL_SELECTION_SETTINGS'
+        throw error
+      }
+      return allowed === null ? undefined : allowed.map((route) => ({ ...route }))
+    },
+  }
+  const subagents = routedSubagents()
+  const env = makeEnv({ subagentModelSelection: policyService, subagents, agentPresets: fakeAgentPresets() })
   const writeRepo = (value) => {
     const file = repoConfigPath(path.join(repo, '.git'))
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, JSON.stringify(value, null, 2))
   }
   try {
+    __testResetToolSurface()
+    __testResetComponentRegistry()
+    registerTowerTools(env.ctx)
     configureRuntime({ spawn: {
       models: { cheap: { provider: 'p', model: 'small' }, strong: { provider: 'p', model: 'large' } },
       defaults: { worker: 'cheap' },
@@ -465,6 +482,42 @@ test('config load/dynamic policy and repository override: profile pool must fit 
     // Even an unselected pool alias outside the live set is rejected when the effective config is opened again.
     writeRepo({ spawn: { defaults: { worker: 'cheap' } } })
     await assert.rejects(() => Tower.open(repo), (error) => error.code === 'model-route-not-allowed' && /spawn\.models\.strong/.test(error.message))
+    // F324-4: enabled-but-invalid Host selection (rc.4 allowedRoutes() throws INVALID_MODEL_SELECTION_SETTINGS)
+    // fails closed at config load, repository open and real facade spawn — never unrestricted.
+    allowed = [{ provider: 'p', model: 'small' }, { provider: 'p', model: 'large' }]
+    policyFault = 'enabled subagent model selection requires at least one allowed model'
+    assert.throws(
+      () => configureRuntime({ spawn: { models: { cheap: { provider: 'p', model: 'small' }, strong: { provider: 'p', model: 'large' } } } }, { hostPolicy: () => readHostModelSelection(env.ctx) }),
+      (error) => error.code === 'model-selection-invalid'
+        && /Tower config: Host subagent model selection configuration is invalid \(fail closed\)/.test(error.message)
+        && /INVALID_MODEL_SELECTION_SETTINGS/.test(error.message)
+        && /requires at least one allowed model/.test(error.message)
+        && /allowedModels/.test(error.nextAction ?? '')
+        && error.retryable === false,
+    )
+    await assert.rejects(
+      () => Tower.open(repo),
+      (error) => error.code === 'model-selection-invalid'
+        && /repo config at/.test(error.message)
+        && /Host subagent model selection configuration is invalid \(fail closed\)/.test(error.message)
+        && /allowedModels/.test(error.nextAction ?? ''),
+    )
+    const owner = ownerFor(repo)
+    await assert.rejects(
+      () => script(env.tools, `return await tower.agent.spawn({ missionId: 'M1' })`, execFor(owner)),
+      (error) => error.code === 'model-selection-invalid' && /fail closed/.test(error.message) && /allowedModels/.test(error.nextAction ?? ''),
+    )
+    assert.equal(subagents.activations.length, 0, 'invalid Host selection performs zero startActivation calls')
+    // Disabling the setting again is the documented escape: valid config opens with no Tower restriction.
+    policyFault = null
+    allowed = null
+    configureRuntime({ spawn: {
+      models: { cheap: { provider: 'p', model: 'small' }, strong: { provider: 'p', model: 'large' } },
+      defaults: { worker: 'cheap' }, followMain: false,
+      rule: { enabled: true, text: 'profile rule', requireApproval: true }, agentCanEditRule: false,
+    } }, { hostPolicy: () => readHostModelSelection(env.ctx) })
+    tower = await Tower.open(repo)
+    assert.equal(tower.config.spawn.defaults.worker, 'cheap')
   } finally {
     disposeEnv(env)
     configureRuntime({})
@@ -543,7 +596,7 @@ test('agent.spawn real facade: default/override/fallback/all-failed record actua
     // 3. Primary route fails at startActivation (pre-start); next direct allowed candidate succeeds.
     const rate = new Error('provider p-local returned HTTP 429 rate limit Authorization: Bearer sk-integration-secret123456 api_key=topsecretvalue')
     rate.name = 'LlmError'
-    rate.code = 'RATE_LIMITED'
+    rate.code = 'RATE_LIMIT'
     subagents.push(rate, null)
     const r3 = await script(env.tools, `return await tower.agent.spawn({ missionId: 'M3' })`, exec)
     assert.equal(r3.ok, true, JSON.stringify(r3.fields))
@@ -555,7 +608,7 @@ test('agent.spawn real facade: default/override/fallback/all-failed record actua
     assert.equal(r3.fields.modelAssignment.provider, 'p-cloud')
     assert.equal(r3.fields.modelAssignment.model, 'large-2')
     assert.equal(r3.fields.modelAssignment.outcome, 'started')
-    assert.deepEqual(r3.fields.modelAssignment.attempts.map((a) => [a.alias, a.outcome, a.code]), [['cheap', 'failed', 'RATE_LIMITED'], ['strong', 'started', undefined]])
+    assert.deepEqual(r3.fields.modelAssignment.attempts.map((a) => [a.alias, a.outcome, a.code]), [['cheap', 'failed', 'RATE_LIMIT'], ['strong', 'started', undefined]])
     assert.doesNotMatch(JSON.stringify(r3.fields), /sk-integration-secret|topsecretvalue/)
     const row3 = await waitForRowSettled(tower, 'worker-m3')
     assert.equal(row3.modelAssignment.source, 'fallback')
@@ -568,7 +621,7 @@ test('agent.spawn real facade: default/override/fallback/all-failed record actua
     const activityText = fs.readFileSync(tower.paths.activity, 'utf8')
     assert.doesNotMatch(activityText, /sk-integration-secret|topsecretvalue/)
     const spawnLines = activityText.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.type === 'spawn')
-    assert.ok(spawnLines.some((entry) => entry.text.includes('worker-m3 (child-3) — model requested "cheap" via fallback: started alias "strong" (p-cloud/large-2, maxTokens 2048); attempts: [1] cheap p-local/small-1: failed [RATE_LIMITED]')), 'activity records actual model + every attempt/failure code, bounded and secret-free')
+    assert.ok(spawnLines.some((entry) => entry.text.includes('worker-m3 (child-3) — model requested "cheap" via fallback: started alias "strong" (p-cloud/large-2, maxTokens 2048); attempts: [1] cheap p-local/small-1: failed [RATE_LIMIT]')), 'activity records actual model + every attempt/failure code, bounded and secret-free')
     assert.ok(spawnLines.some((entry) => entry.text.includes('worker-m3 inactive') && entry.text.includes('model requested "cheap" via fallback: started alias "strong"')))
     // Inspection projection exposes the same provenance, plus unknown for legacy rows.
     const roster = await script(env.tools, `return await tower.agent.roster({})`, exec)
@@ -589,9 +642,9 @@ test('agent.spawn real facade: default/override/fallback/all-failed record actua
 
     // 4. All direct candidates fail -> bounded final cross-attempt error; failed provenance is still persisted.
     const failures = [
-      Object.assign(new Error('model small-1 was not found on p-local'), { name: 'LlmError', code: 'MODEL_NOT_FOUND' }),
-      Object.assign(new Error('provider p-cloud quota exceeded'), { name: 'LlmError', code: 'QUOTA_EXCEEDED' }),
-      Object.assign(new Error('provider p-backup overloaded 503'), { name: 'LlmError', code: 'PROVIDER_OVERLOADED' }),
+      Object.assign(new Error('model small-1 was not found on p-local'), { name: 'LlmError', code: 'UNKNOWN_MODEL' }),
+      Object.assign(new Error('provider p-cloud quota exceeded'), { name: 'LlmError', code: 'QUOTA' }),
+      Object.assign(new Error('provider p-backup overloaded 503'), { name: 'LlmError', code: 'SERVER' }),
     ]
     subagents.push(...failures)
     const r4 = await script(env.tools, `const r = await tower.agent.spawn({ missionId: 'M4' }); return { ok: r.ok, code: r.fields?.code, details: r.fields?.details, output: r.output }`, exec)
@@ -600,8 +653,8 @@ test('agent.spawn real facade: default/override/fallback/all-failed record actua
     assert.equal(subagents.activations.length, 7, 'exactly three direct call attempts for M4; cheap self-duplicate and strong.backup recursion never add calls')
     assert.deepEqual([4, 5, 6].map((i) => subagents.activations[i].agentOptions.model), ['small-1', 'large-2', 'mid-3'])
     assert.equal(r4.details.attempts.length, 3)
-    assert.deepEqual(r4.details.attempts.map((a) => [a.alias, a.outcome, a.code]), [['cheap', 'failed', 'MODEL_NOT_FOUND'], ['strong', 'failed', 'QUOTA_EXCEEDED'], ['backup', 'failed', 'PROVIDER_OVERLOADED']])
-    assert.match(r4.output, /after 3 attempt\(s\).*MODEL_NOT_FOUND.*QUOTA_EXCEEDED.*PROVIDER_OVERLOADED/)
+    assert.deepEqual(r4.details.attempts.map((a) => [a.alias, a.outcome, a.code]), [['cheap', 'failed', 'UNKNOWN_MODEL'], ['strong', 'failed', 'QUOTA'], ['backup', 'failed', 'SERVER']])
+    assert.match(r4.output, /after 3 attempt\(s\).*UNKNOWN_MODEL.*QUOTA.*SERVER/)
     assert.equal(r4.details.modelAssignment.outcome, 'failed')
     assert.equal(r4.details.modelAssignment.source, 'fallback')
     state = await tower.load({ persist: false })
@@ -610,24 +663,30 @@ test('agent.spawn real facade: default/override/fallback/all-failed record actua
     assert.equal(failedRow.state, 'failed')
     assert.equal(failedRow.agentId, null)
     assert.equal(failedRow.modelAssignment.outcome, 'failed')
-    assert.deepEqual(failedRow.modelAssignment.attempts.map((a) => a.code), ['MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'PROVIDER_OVERLOADED'])
+    assert.deepEqual(failedRow.modelAssignment.attempts.map((a) => a.code), ['UNKNOWN_MODEL', 'QUOTA', 'SERVER'])
     const mission4 = state.missions.find((m) => m.id === 'M4')
     assert.equal(mission4.latestAssignment.outcome, 'failed')
     assert.equal(mission4.latestAssignment.attempts.length, 3)
     assert.equal(mission4.owner ?? null, null, 'no agent became owner on all-failed routing')
 
-    // 4b. A non-route/domain TowerToolError before the child starts records the single failed attempt but NEVER advances fallback.
-    subagents.push(new TowerToolError('invalid-argument', 'bad spawn argument rejected by domain validation'))
-    const r5 = await script(env.tools, `const r = await tower.agent.spawn({ missionId: 'M5' }); return { ok: r.ok, code: r.fields?.code }`, exec)
+    // 4b. F324-3: real rc.4 SubagentError UNSUPPORTED_CAPABILITY is a non-route capability failure: one attempt, original code preserved, no fallback, failed provenance still persisted.
+    const unsupported = new Error('subagent provider "spawn" does not support the "agentOptions" capability')
+    unsupported.name = 'SubagentError'
+    unsupported.code = 'UNSUPPORTED_CAPABILITY'
+    subagents.push(unsupported)
+    const r5 = await script(env.tools, `const r = await tower.agent.spawn({ missionId: 'M5' }); return { ok: r.ok, code: r.fields?.code, message: r.fields?.message }`, exec)
     assert.equal(r5.ok, false)
-    assert.equal(r5.code, 'invalid-argument')
-    assert.equal(subagents.activations.length, 8, 'only the primary was attempted; strong/backup fallback were never called')
+    assert.equal(r5.code, 'UNSUPPORTED_CAPABILITY', 'the real rc.4 capability code reaches the facade unchanged')
+    assert.match(r5.message, /does not support the "agentOptions" capability/)
+    assert.doesNotMatch(`${r5.code} ${r5.message}`, /model-route-unavailable|model-fallback-exhausted|tool-internal/)
+    assert.equal(subagents.activations.length, 8, 'only the primary was attempted; strong/backup fallback were never called and the original code was not rewritten')
     state = await tower.load({ persist: false })
     const failedNonRoute = state.roster.find((row) => row.name === 'worker-m5')
     assert.equal(failedNonRoute.state, 'failed')
     assert.equal(failedNonRoute.modelAssignment.outcome, 'failed')
     assert.equal(failedNonRoute.modelAssignment.source, 'default')
-    assert.deepEqual(failedNonRoute.modelAssignment.attempts.map((a) => [a.alias, a.outcome, a.code]), [['cheap', 'failed', 'invalid-argument']])
+    assert.deepEqual(failedNonRoute.modelAssignment.attempts.map((a) => [a.alias, a.outcome, a.code]), [['cheap', 'failed', 'UNSUPPORTED_CAPABILITY']])
+    assert.match(failedNonRoute.modelAssignment.attempts[0].error, /does not support the "agentOptions" capability/)
     assert.equal(state.missions.find((m) => m.id === 'M5').latestAssignment.outcome, 'failed')
 
     // 5. In-place resume of the already-started M1 worker never switches its model even with an explicit spawnModel override.
@@ -639,6 +698,11 @@ test('agent.spawn real facade: default/override/fallback/all-failed record actua
     assert.equal(resume.fields.modelAssignment.alias, 'cheap')
     assert.equal(resume.fields.modelAssignment.provider, 'p-local')
     assert.equal(resume.fields.modelAssignment.source, 'default')
+    // N421.1: explicitly different spawnModel on warm in-place resume keeps prior truthful assignment but returns a receipt warning.
+    assert.match(resume.fields.modelWarning, /spawnModel "backup" was not applied: worker-m1 is the same already-started child/)
+    assert.match(resume.fields.modelWarning, /a started agent is never switched between models/)
+    assert.match(resume.fields.modelWarning, /Kept model requested "cheap" via default: started alias "cheap" \(p-local\/small-1, reasoningEffort low\)/)
+    assert.match(resume.fields.modelWarning, /Use a fresh spawn to choose a different model\./)
     assert.equal(subagents.activations.length, 8, 'warm in-place resume performed zero startActivation calls and never switched the started agent')
     const afterResume = await tower.load({ persist: false })
     const row1After = afterResume.roster.find((row) => row.name === 'worker-m1')
@@ -670,6 +734,37 @@ test('agent.spawn real facade: default/override/fallback/all-failed record actua
     assert.equal(predecessor.modelAssignment.model, 'large-2')
     assert.equal(predecessor.modelAssignment.source, 'override')
     assert.equal(afterTakeover.missions.find((m) => m.id === 'M2').latestAssignment.provider, 'p-backup')
+
+    // 7. F324-1 end-to-end persistence: an explicit inherit candidate whose pre-start resolution fails with rc.4 MODEL_UNAVAILABLE is never dropped as malformed.
+    const inheritUnavailable = new Error('cannot validate the selected subagent model because the LLM service is unavailable')
+    inheritUnavailable.name = 'SubagentError'
+    inheritUnavailable.code = 'MODEL_UNAVAILABLE'
+    subagents.push(inheritUnavailable)
+    const r6 = await script(env.tools, `const r = await tower.agent.spawn({ missionId: 'M6', spawnModel: 'inherit' }); return { ok: r.ok, code: r.fields?.code, details: r.fields?.details, output: r.output }`, exec)
+    assert.equal(r6.ok, false)
+    assert.equal(r6.code, 'model-route-unavailable')
+    assert.match(r6.output, /requested alias "inherit".*\[1\] inherit: failed \[MODEL_UNAVAILABLE\]/)
+    assert.equal(subagents.activations.length, 10)
+    assert.equal('agentOptions' in subagents.activations[9], false, 'inherit sends no explicit route to the Host')
+    assert.equal(r6.details.modelAssignment.inherited, true)
+    assert.equal(r6.details.modelAssignment.provider, null)
+    assert.equal(r6.details.modelAssignment.model, null)
+    const afterFailedInherit = await tower.load({ persist: false })
+    const failedInheritRow = afterFailedInherit.roster.find((row) => row.name === 'worker-m6')
+    assert.ok(failedInheritRow, 'failed inherit spawn row remains')
+    assert.equal(failedInheritRow.state, 'failed')
+    assert.equal(failedInheritRow.modelAssignment.inherited, true)
+    assert.equal(failedInheritRow.modelAssignment.outcome, 'failed')
+    assert.equal(failedInheritRow.modelAssignment.provider, null)
+    assert.equal(failedInheritRow.modelAssignment.model, null)
+    assert.deepEqual(failedInheritRow.modelAssignment.attempts.map((a) => [a.alias, a.provider, a.model, a.outcome, a.code]), [['inherit', null, null, 'failed', 'MODEL_UNAVAILABLE']])
+    assert.equal(afterFailedInherit.missions.find((m) => m.id === 'M6').latestAssignment.inherited, true)
+    assert.equal(afterFailedInherit.missions.find((m) => m.id === 'M6').latestAssignment.outcome, 'failed')
+    const inspectedM6 = await script(env.tools, `return await tower.agent.get({ agent: 'worker-m6' })`, exec)
+    const viewedM6 = inspectedM6.agent
+    assert.equal(viewedM6.modelAssignment.known, true, 'persisted failed inherit provenance reads recorded, not unknown')
+    assert.equal(viewedM6.modelAssignment.inherited, true)
+    assert.equal(viewedM6.modelAssignment.attempts[0].code, 'MODEL_UNAVAILABLE')
   } finally {
     disposeEnv(env)
     configureRuntime({})
