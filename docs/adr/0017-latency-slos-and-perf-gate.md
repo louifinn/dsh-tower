@@ -376,3 +376,8 @@ release/waiver procedure.
 - **One mega-mission implementing the whole #272 program.** The owner chose to
   keep #272 as the umbrella and open executable child issues so each slice can
   be planned, reviewed and measured independently.
+
+
+## Addendum (M323 facade recapture)
+
+M323 / ADR 0026 replaced every measured direct `tower_*` tool with the single `tower_script` facade. The historical 90-row `dad096a` baseline measured removed tools and is retained only in the #349 report as history. `scripts/perf-baseline.json` was recaptured by the migrated real harness at clean commit `c3ef7d5` with defaults `--reps 15 --warmup 2`: 13 `tower_script` rows per fixture x 6 fixtures = 78 rows, `sourceDirty:false`, worst measured p99 389 ms. Threshold policy is unchanged: default coarse ceiling 30000 ms (about 77x the recaptured worst row), tolerance 200%, 50 ms noise floor. The gate reads the live baseline rows generically; no removed-tool waivers or fabricated pass values were added.

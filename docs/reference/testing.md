@@ -464,20 +464,20 @@ measurement data only: volatile `generatedAt` timestamps and `environment` (`nod
 the full report's metadata and never enter the baseline; `parseBaseline(text)` validates schema, version and
 row shape and rejects volatile timestamp injection. The committed baseline is
 [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), generated with the harness as the
-measurement oracle on a **shared Windows host** (not a quiet lab): #349 regenerated it at the CI
-`--reps 5 --warmup 1` configuration on clean commit
-`dad096ac2daf45be9d236d3b411ab4e7163e72b0`, producing 90 call-SLO rows across the six fixtures. The row
-count grew from 72 because the three hot tools named by #349 (`tower_mission` note, `tower_send` queued
-worker and `tower_inbox` tower read) are now measured rows instead of N/A; all measured numbers improved.
-The committed baseline's worst row is `injected-slow-disk/tower_inspect[doctor]` at measured p99 252 ms.
-The previous committed baseline (72 rows at the same `--reps 5 --warmup 1` configuration from clean
-`8d5eed36166d84cf8aa7636a20ed5920f3c8bd87`) had its worst row at `many-worktree/tower_inspect[doctor]`
-11,150 ms; that is history only, recorded in the #349 performance report. Policy thresholds live in the
-`perf` config section and the gate, never in the baseline document. Regenerate the baseline only
-deliberately, with the documented flags on a shared Windows host comparable to the one the baseline was
-measured on (never silently re-measured on a quiet lab, which would make the shared-runner gate policy
-and the baseline disagree), in the same change that updates the documented measurement configuration.
-Later correctness/cache commits after `dad096a` on the #349 branch are not in the committed baseline.
+measurement oracle on a **shared Windows host** (not a quiet lab). M323 regenerated it for the
+3.0 facade with the harness defaults `--reps 15 --warmup 2` on clean commit
+`c3ef7d5361d04b6f973e707da57301df5e8c49ca` (`sourceDirty:false`): 13 real `tower_script` call-SLO rows
+per fixture across the six fixtures, **78 rows total**. Every measured row invokes the registered
+`tower_script` tool and awaits a generated `tower.*` method; removed 2.x tool names are not live rows.
+The six read concerns keep their historical labels (status, roster, diff, preflight, findings, doctor).
+`tower_mode` and optional `tower_reload` are the two explicit N/A tools. The worst measured row in this
+recapture is an injected-slow-disk row at p99 **389 ms**; all sample values and flags are in
+[`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), and `npm run perf:gate` round-trips it.
+Earlier #349 numbers (90 rows from `dad096a` at `--reps 5 --warmup 1`, worst 252 ms) and the 72-row
+`8d5eed3` baseline are history recorded in the #349 performance report; they measured removed 2.x tools
+and are not the live baseline. Regenerate the baseline only deliberately, with documented flags on a
+shared Windows host comparable to the baseline host, in the same change that updates the documented
+measurement configuration.
 
 ## Dual performance gate (#348)
 
@@ -498,8 +498,8 @@ synchronous-only and this section describes its sync measurements.
   sync p99; the advisory doctor row compares the latest recorded report against the sync target.
   Shared runners never assert these targets as hard targets.
 - **The CI dual gate** describes when a shared runner fails: the coarse absolute ceiling
-  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **119×** the 252 ms worst
-  row of the committed 90-row baseline measured on a shared Windows host from clean `dad096a`) plus
+  `perf.ciCoarseCeilingMs` (natural `1..600000`, default `30000` ms; about **77×** the 389 ms worst
+  row of the committed 78-row facade baseline measured on a shared Windows host from clean `c3ef7d5`) plus
   the baseline regression rule driven by `perf.baselineRegressionTolerancePct` (natural `0..1000`,
   default `200` %). For a positive tolerance a row regresses only on a **sustained** slowdown: its
   measured p99 **and** its measured median p50 must each exceed the allowance computed from the
@@ -527,7 +527,7 @@ synchronous-only and this section describes its sync measurements.
 
 ```powershell
 # 1. Measure the bounded sample configuration that matches the committed baseline.
-node scripts/bench-tools.mjs --reps 5 --warmup 1 --json perf-report.json --md perf-report.md
+node scripts/bench-tools.mjs --reps 15 --warmup 2 --json perf-report.json --md perf-report.md
 
 # 2. Compare the report with the committed baseline and the coarse ceiling plus
 #    baseline-regression rule (relative tolerance with the 50 ms noise floor).
@@ -668,7 +668,7 @@ a pass there).
 `perf`, `ubuntu-latest`, Node 24.9, `timeout-minutes: 45`, `cache: npm`). It is not one of the four
 required canonical contexts and runs outside `npm run check` and `npm test`. On every push, pull
 request and scheduled/manual run it installs dependencies with `npm ci`, runs the bounded benchmark
-(`node scripts/bench-tools.mjs --reps 5 --warmup 1 --json "$RUNNER_TEMP/perf-report.json" ...`) and then
+(`node scripts/bench-tools.mjs --reps 15 --warmup 2 --json "$RUNNER_TEMP/perf-report.json" ...`) and then
 the gate (`node scripts/perf-gate.mjs --report "$RUNNER_TEMP/perf-report.json" --record-latest`). Waiver ids reach the
 gate only through the explicitly referenced repository variable `PERF_WAIVER_IDS` (comma-separated,
 empty by default), which the step translates into `--waiver <id>` arguments; nothing auto-waives.
