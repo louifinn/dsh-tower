@@ -7,6 +7,7 @@
 // with a single state.revision bump and emits `tower.plan.revised`.
 // @ts-check
 import { TowerToolError } from '../domain/errors.js'
+import { withPlanActionGate } from './plan-action-gate.js'
 import { validateState } from '../domain/state.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
 import {
@@ -176,7 +177,7 @@ export async function readSchedulerStatus(tower, input = {}) {
  * @param {{ expectedRevision: number, operations: any[], note?: string, allowMissingScope?: boolean }} input
  * @param {{ reviewRound?: number, humanOpinion?: string, previousFindings?: string[], previousSuggestions?: string[], source?: string, now?: number, afterEdit?: (draft: any) => void }} [options]
  */
-export async function hotEditPlan(tower, input, options = {}) {
+async function hotEditPlanBody(tower, input, options = {}) {
   const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
@@ -249,7 +250,7 @@ export async function hotEditPlan(tower, input, options = {}) {
  * @param {any} tower
  * @param {{ reason?: string }} [input]
  */
-export async function pauseScheduler(tower, input = {}) {
+async function pauseSchedulerBody(tower, input = {}) {
   const now = Date.now()
   return tower.withStateLock(async (_paths, held) => {
     const draft = await tower.load()
@@ -276,7 +277,7 @@ export async function pauseScheduler(tower, input = {}) {
  * @param {any} tower
  * @param {{ note?: string }} [input]
  */
-export async function resumeScheduler(tower, input = {}) {
+async function resumeSchedulerBody(tower, input = {}) {
   const now = Date.now()
   return tower.withStateLock(async (_paths, held) => {
     const draft = await tower.load()
@@ -308,7 +309,7 @@ export async function resumeScheduler(tower, input = {}) {
  * @param {any} tower
  * @param {{ expectedRevision?: number }} [input]
  */
-export async function requestPlanReview(tower, input = {}) {
+async function requestPlanReviewBody(tower, input = {}) {
   const now = Date.now()
   if (!planAutoReviewEnabled(tower.config)) {
     throw new TowerToolError('plan-review-blocked', 'plan.autoReview is disabled (default off): no plan review is armed or run; enable plan.autoReview in configuration first')
@@ -363,4 +364,24 @@ export async function requestPlanReview(tower, input = {}) {
     await tower.appendActivity({ at: now, type: 'plan.review', planRevision: plan.revision, text: `plan review r${plan.revision} round ${round} requested${staleByDigest ? ' (stale pass invalidated by plan content change)' : ''}` })
     return { planRevision: plan.revision, status: 'pending', round, requested: true, revision: draft.revision, summary: `plan review pending for revision ${plan.revision} round ${round}` }
   })
+}
+
+/** One atomic hot edit, serialized with in-process scheduled side effects (R424 F326-3). */
+export async function hotEditPlan(tower, input, options = {}) {
+  return withPlanActionGate(tower, () => hotEditPlanBody(tower, input, options))
+}
+
+/** Pause automatic scheduling, serialized with in-process scheduled side effects. */
+export async function pauseScheduler(tower, input = {}) {
+  return withPlanActionGate(tower, () => pauseSchedulerBody(tower, input))
+}
+
+/** Resume automatic scheduling, serialized with in-process scheduled side effects. */
+export async function resumeScheduler(tower, input = {}) {
+  return withPlanActionGate(tower, () => resumeSchedulerBody(tower, input))
+}
+
+/** Explicitly arm a pending/stale plan review, serialized with scheduled side effects. */
+export async function requestPlanReview(tower, input = {}) {
+  return withPlanActionGate(tower, () => requestPlanReviewBody(tower, input))
 }

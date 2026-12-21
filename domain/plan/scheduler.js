@@ -37,6 +37,7 @@ import {
   syncPlanState,
   isPlainObject,
   boundPlanText,
+  planDigest,
   SCHEDULER_NEEDS_HUMAN_LIMIT,
   SCHEDULER_QUEUE_LIMIT,
   SCHEDULER_ACTIONS_PER_TICK,
@@ -44,18 +45,15 @@ import {
   SCHEDULER_HISTORY_LIMIT,
 } from './state.js'
 import { planReviewGate } from './review.js'
-import { LIVE_ROSTER, latestRosterRow, raiseAttention, boundList, dependencySatisfied } from './reconcile.js'
+import { LIVE_ROSTER, latestRosterRow, raiseAttention, boundList, dependencySatisfied, activeSchedulerHold, livenessEntry, normalizeLivenessObservation, mergeJobBlockReason, nodeMeta } from './reconcile.js'
 export { dependencySatisfied } from './reconcile.js'
-
 /** Internal placeholder blocker code for an unexpected gate evaluation error. */
 const GATE_BLOCKED_FAILURE = 'gate-blocked'
-
 /** @param {string} id @returns {number} */
 function numericId(id) {
   const match = /^M(\d+)$/.exec(String(id))
   return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER
 }
-
 /**
  * Deterministic topological rank (Kahn) over mission ids; ties broken by id.
  * @param {any[]} missions
@@ -85,13 +83,105 @@ export function topologicalRanks(missions) {
   for (const mission of missions) if (!rank.has(mission.id)) rank.set(mission.id, next++)
   return rank
 }
-
+/**
+ * Under-lock precondition check for an already admitted action, run by
+ * `claimScheduledAction` immediately before any side effect. It never mutates
+ * state. A non-null reason means the action is stale/superseded and must be
+ * cancelled without spawning, reviewing or merging.
+ * @param {Record<string, any>} state loaded state
+ * @param {Record<string, any>} action pending intent / action returned by a tick
+ * @param {any} config effective Tower config
+ * @returns {string|null} refusal reason, or null when every precondition still holds
+ */
+export function scheduledActionBlocker(state, action, config) {
+  if (!isPlainObject(state?.plan)) return 'no-plan'
+  const plan = state.plan
+  if (!isPlainObject(action) || typeof action.actionId !== 'string' || typeof action.missionId !== 'string') return 'invalid-action'
+  const scheduler = isPlainObject(state.scheduler) ? state.scheduler : null
+  if (!scheduler) return 'scheduler-missing'
+  const pending = Array.isArray(scheduler.pending) ? scheduler.pending.find((entry) => entry && entry.actionId === action.actionId) : null
+  if (!pending) return 'pending-intent-missing'
+  if (pending.kind !== action.kind || pending.missionId !== action.missionId) return 'intent-mismatch'
+  if (pending.claimedAt !== undefined) return 'already-claimed'
+  if (pending.planRevision !== plan.revision || action.planRevision !== plan.revision) return 'plan-revision-changed'
+  const digest = planDigest(state.missions ?? [])
+  if (typeof pending.digest !== 'string' || pending.digest.length === 0) return 'action-digest-missing'
+  if (pending.digest !== digest) return 'plan-content-changed'
+  if (typeof plan.digest === 'string' && plan.digest.length > 0 && plan.digest !== digest) return 'plan-content-changed'
+  const gate = planReviewGate(state, config)
+  if (!gate.ok) return `plan-review-${gate.status}`
+  const mission = (Array.isArray(state.missions) ? state.missions : []).find((entry) => entry && entry.id === action.missionId)
+  if (!mission) return 'mission-missing'
+  const hold = activeSchedulerHold(scheduler, mission)
+  if (hold) return `hold:${hold.kind}`
+  const enabled = config?.scheduler?.enabled !== false
+  if (!enabled) return 'scheduler-disabled'
+  const wf = scheduler.workflow
+  if (!isPlainObject(wf) || wf.status === 'paused') return 'scheduler-paused'
+  if (wf.status !== 'active') return `workflow-${String(wf?.status ?? 'missing')}`
+  const running = Array.isArray(scheduler.running) ? scheduler.running : []
+  const pendingRows = Array.isArray(scheduler.pending) ? scheduler.pending : []
+  const otherRun = (role) => running.some((run) => run && run.missionId === mission.id && run.role === role && run.phase !== 'settled' && run.actionId !== pending.actionId && run.attemptId !== pending.actionId)
+  const otherPending = (kind) => pendingRows.some((entry) => entry && entry.missionId === mission.id && entry.kind === kind && entry.actionId !== pending.actionId)
+  const liveAgentFor = (role) => (Array.isArray(state.roster) ? state.roster : []).some((row) => row && row.missionId === mission.id && row.role === role && LIVE_ROSTER(state, row) && row.state !== 'reserved')
+  const shape = shapeFor(mission.kind)
+  const node = (plan.graph?.nodes ?? []).find((entry) => entry && entry.id === mission.id)
+  if (pending.kind === 'spawn-worker') {
+    if (mission.status !== 'planned') return `mission-${mission.status}`
+    if (node?.paused === true) return 'node-paused'
+    if (mission.deferred === true || node?.deferred === true) return 'deferred'
+    if (Array.isArray(mission.blockers) && mission.blockers.length > 0) return 'blockers'
+    const waiting = (Array.isArray(mission.deps) ? mission.deps : []).filter((dep) => !dependencySatisfied(dep, state.missions ?? []))
+    if (waiting.length > 0) return `waiting-deps:${waiting.join(',')}`
+    if (otherRun('worker')) return 'worker-running'
+    if (otherPending('spawn-worker')) return 'duplicate-pending'
+    if (liveAgentFor('worker')) return 'live-worker-exists'
+    const byId = new Map((state.missions ?? []).map((entry) => [entry.id, entry]))
+    const conflicts = (state.missions ?? []).filter((other) => {
+      if (!other || other.id === mission.id) return false
+      let otherShape
+      try { otherShape = shapeFor(other.kind) } catch { return false }
+      if (!otherShape.reach.ownsPaths) return false
+      if (!['active', 'completed'].includes(other.status) && !running.some((run) => run && run.missionId === other.id) && !pendingRows.some((entry) => entry && entry.missionId === other.id && entry.role)) return false
+      if (!scopesOverlap(mission.scope ?? [], other.scope ?? [], { caseInsensitive: state.caseInsensitive === true })) return false
+      return !(hasDependencyPath(byId, mission.id, other.id) || hasDependencyPath(byId, other.id, mission.id))
+    }).map((other) => other.id)
+    if (conflicts.length > 0) return `scope-conflict:${conflicts.join(',')}`
+    return null
+  }
+  if (pending.kind === 'spawn-reviewer') {
+    if (mission.status !== 'completed') return `mission-${mission.status}`
+    if (shape.canMerge === false) return 'review-not-applicable'
+    if (shape.fields.acceptance && !mission.acceptance) return 'awaiting-acceptance'
+    if (isReviewExempt(mission, config)) return 'review-not-required'
+    if (latestReview(reviewsForBranch(state.reviews ?? [], mission.worktree?.branch ?? null) ?? [])) return 'review-already-recorded'
+    if (otherRun('reviewer')) return 'reviewer-running'
+    if (otherPending('spawn-reviewer')) return 'duplicate-pending'
+    if (liveAgentFor('reviewer')) return 'live-reviewer-exists'
+    return null
+  }
+  if (pending.kind === 'merge') {
+    if (mission.status !== 'completed') return `mission-${mission.status}`
+    const mergeJob = mergeJobBlockReason(state, mission)
+    if (mergeJob) return mergeJob.status
+    if (shape.canMerge === false) return 'merge-not-applicable'
+    if (shape.fields.acceptance && !mission.acceptance) return 'awaiting-acceptance'
+    if (!isReviewExempt(mission, config)) {
+      const latest = latestReview(reviewsForBranch(state.reviews ?? [], mission.worktree?.branch ?? null) ?? [])
+      if (!latest || latest.status !== 'clean' || latest.mergeVerdict === 'hold') return 'review-not-clean'
+    }
+    if (config?.scheduler?.autoMerge !== true) return 'auto-merge-off'
+    if (otherPending('merge')) return 'duplicate-pending'
+    return null
+  }
+  return 'unknown-action-kind'
+}
 /**
  * Evaluate the scheduler projection and the next actions from a reconciled
  * state draft. Mutates only `draft.scheduler` projection fields and appends
  * new pending intents/attempts; the caller persists before executing actions.
  * @param {Record<string, any>} draft
- * @param {{ config: any, now: number, gates?: Record<string, { ok: boolean, blockers: Array<{ code: string, detail?: string }> }>, attention?: any[] }} options
+ * @param {{ config: any, now: number, gates?: Record<string, { ok: boolean, blockers: Array<{ code: string, detail?: string }> }>, attention?: any[], liveness?: any }} options
  * @returns {{ actions: Array<Record<string, any>>, attention: Array<Record<string, any>>, activity: string[], changed: boolean, decision: Record<string, any> }}
  */
 export function evaluateScheduler(draft, options) {
@@ -125,7 +215,6 @@ export function evaluateScheduler(draft, options) {
   const pausedWorkflow = wf.status === 'paused'
   const planGate = planReviewGate(draft, config)
   const ranks = topologicalRanks(missions)
-
   // Workflow lifecycle: a plan exists => active unless explicitly paused or
   // already completed. A completed graph reopens on a new ready node (edit).
   const anyOpen = missions.some((mission) => {
@@ -153,14 +242,30 @@ export function evaluateScheduler(draft, options) {
       activity.push(`scheduler: workflow completed on plan revision ${planRevision}`)
     }
   }
-
-  // Track manual/untracked live workers as explicit manual/override runs so
-  // the scheduler neither duplicates them nor ignores them.
+  // Track manual/untracked live workers as explicit manual/override runs only
+  // when the Host liveness observation proves them live. A roster row alone is
+  // never liveness proof; absent/unknown rows are left to the active-unowned
+  // fail-closed path below (never silently adopted or duplicated).
+  const liveness = normalizeLivenessObservation(options?.liveness)
   for (const mission of missions) {
     if (mission.status !== 'active') continue
     if (scheduler.running.some((run) => run.missionId === mission.id && isWorkerRole(run.role))) continue
     const row = latestRosterRow(draft, mission.id, 'worker')
     if (row && LIVE_ROSTER(draft, row)) {
+      const observed = livenessEntry(liveness, row.agentId ?? null)
+      if (observed.state !== 'live') {
+        if (observed.state === 'unknown') {
+          raiseAttention(scheduler, {
+            key: `manual-worker-liveness-unknown:${mission.id}:${row.name}`,
+            kind: 'agent-liveness-unknown',
+            missionId: mission.id,
+            reason: `active mission ${mission.id} has roster worker ${row.name} whose Host liveness cannot be verified (${observed.reason ?? 'unknown'}); it is not adopted as live and the scheduler never duplicates it`,
+            planRevision,
+            at: now,
+          }, ctx, attention)
+        }
+        continue
+      }
       scheduler.running.push({
         missionId: mission.id,
         role: 'worker',
@@ -172,10 +277,9 @@ export function evaluateScheduler(draft, options) {
         phase: row.state === 'reserved' ? 'pending' : 'running',
         source: 'manual',
       })
-      activity.push(`scheduler: adopted live manual worker ${row.name} on ${mission.id} as an explicit override run`)
+      activity.push(`scheduler: adopted verified live manual worker ${row.name} on ${mission.id} as an explicit override run`)
     }
   }
-
   /** @type {Map<string, any>} */
   const runningByMission = new Map()
   for (const run of scheduler.running) {
@@ -184,7 +288,6 @@ export function evaluateScheduler(draft, options) {
   const pendingSpawns = scheduler.pending.filter((pending) => (pending.kind === 'spawn-worker' || pending.kind === 'spawn-reviewer') && !scheduler.running.some((run) => run.actionId === pending.actionId))
   const pendingByMission = new Map(pendingSpawns.map((pending) => [pending.missionId, pending]))
   const pendingMergeByMission = new Map(scheduler.pending.filter((pending) => pending.kind === 'merge').map((pending) => [pending.missionId, pending]))
-
   // Live agent count against spawn.maxLiveWorkers.
   const rosterLive = (Array.isArray(draft.roster) ? draft.roster : []).filter((row) =>
     row && (isWorkerRole(row.role) || isReviewerRole(row.role)) && LIVE_ROSTER(draft, row) && row.state !== 'reserved' &&
@@ -195,7 +298,6 @@ export function evaluateScheduler(draft, options) {
   const trackedLive = scheduler.running.filter((run) => run.phase !== 'settled').length + pendingSpawns.length
   const liveAgents = Math.max(rosterLive, trackedLive)
   let freeSlots = Math.max(0, maxLiveWorkers - liveAgents)
-
   /** @type {Array<Record<string, any>>} */
   const blocked = []
   /** @type {Array<Record<string, any>>} */
@@ -209,7 +311,6 @@ export function evaluateScheduler(draft, options) {
     if (blocked.some((entry) => entry.missionId === missionId)) return
     blocked.push({ missionId, reason, ...(detail ? { detail: boundPlanText(detail, 300) } : {}), planRevision })
   }
-  const coveredMissionIds = new Set()
   // Attention for the current plan review state is emitted once per round/revision.
   if (config.plan?.autoReview?.enabled === true && !planGate.ok) {
     const status = scheduler.planReviewStatus ?? planGate.status
@@ -224,27 +325,20 @@ export function evaluateScheduler(draft, options) {
       }, ctx, attention)
     }
   }
-  // Active holds from failed/unknown merge outcomes.
-  const holdByMission = new Map(scheduler.holds.map((hold) => [hold.missionId, hold]))
-
   for (const mission of missions) {
     const node = nodes.get(mission.id)
     const priority = Number.isInteger(node?.priority) ? node.priority : 0
     const role = mission.kind
     const shape = shapeFor(role)
     // Terminal success states need no scheduler step.
-    if (mission.status === 'merged' || mission.status === 'abandoned') {
-      coveredMissionIds.add(mission.id)
-      continue
-    }
-    if (mission.status === 'completed' && shape.canMerge === false) {
-      coveredMissionIds.add(mission.id)
-      continue
-    }
-    // A scheduler run is in flight or starting.
+    if (mission.status === 'merged' || mission.status === 'abandoned') continue
+    if (mission.status === 'completed' && shape.canMerge === false) continue
+    // A scheduler run is in flight or starting (including `unverified`: it
+    // still blocks duplicate spawn/reviewer/merge until liveness settles).
     const run = runningByMission.get(mission.id)
     if (run) {
-      coveredMissionIds.add(mission.id)
+      const deferred = (scheduler.pending ?? []).find((entry) => entry && entry.actionId === (run.actionId ?? run.attemptId))
+      if (deferred && deferred.deferredAt !== undefined && deferred.claimedAt === undefined) actions.push({ actionId: deferred.actionId, kind: deferred.kind, missionId: deferred.missionId, role: deferred.role, planRevision: deferred.planRevision })
       continue
     }
     if (mission.status === 'active') {
@@ -287,8 +381,7 @@ export function evaluateScheduler(draft, options) {
     }
     const pending = pendingByMission.get(mission.id)
     if (pending) {
-      coveredMissionIds.add(mission.id)
-      // Listed in `running` with phase pending by the projection below.
+      if (pending.deferredAt !== undefined && pending.claimedAt === undefined) actions.push({ actionId: pending.actionId, kind: pending.kind, missionId: pending.missionId, role: pending.role, planRevision: pending.planRevision })
       continue
     }
     if (mission.status === 'planned') {
@@ -330,8 +423,12 @@ export function evaluateScheduler(draft, options) {
       continue
     }
     if (mission.status === 'completed') {
-      const hold = holdByMission.get(mission.id)
-      if (hold && Number(hold.at ?? 0) >= Number(mission.updatedAt ?? 0)) {
+      // A durable scheduling hold (reviewer failure/death/crash or refused
+      // merge) blocks both reviewer spawn and merge until an explicit
+      // human/tower resume or edit releases it. Checked before every completed
+      // step, so a held reviewer is never re-admitted with a fresh actionId.
+      const hold = activeSchedulerHold(scheduler, mission)
+      if (hold) {
         block(mission.id, `hold:${hold.kind}`, hold.reason)
         raiseAttention(scheduler, {
           key: `hold:${mission.id}:${hold.kind}:${hold.at}`,
@@ -343,6 +440,8 @@ export function evaluateScheduler(draft, options) {
         }, ctx, attention)
         continue
       }
+      const mergeJobBlock = mergeJobBlockReason(draft, mission)
+      if (mergeJobBlock) { block(mission.id, mergeJobBlock.status, mergeJobBlock.detail); continue }
       // Artifact acceptance is always a human gate.
       if (shape.fields.acceptance && !mission.acceptance) {
         block(mission.id, 'awaiting-acceptance', `artifact mission ${mission.id} awaits explicit human acceptance (mission.accept); the scheduler never records acceptance`)
@@ -442,7 +541,6 @@ export function evaluateScheduler(draft, options) {
       mergeCandidates.push({ mission, node, priority })
     }
   }
-
   // ----- queue and admission ----------------------------------------------
   const previousQueue = new Map((Array.isArray(scheduler.queue) ? scheduler.queue : []).map((entry) => [entry.missionId, entry]))
   const queueSort = (a, b) => {
@@ -469,7 +567,7 @@ export function evaluateScheduler(draft, options) {
       waitedTicks,
       starved: waitedTicks >= SCHEDULER_STARVATION_TICKS,
       rank: ranks.get(mission.id) ?? Number.MAX_SAFE_INTEGER,
-      source: node_meta(scheduler, draft, mission.id)?.addedBy === 'edit' ? 'human-added' : 'plan',
+      source: nodeMeta(draft, mission.id)?.addedBy === 'edit' ? 'human-added' : 'plan',
     }
   }).sort(queueSort)
   // Queue depth cap: excess ready nodes are surfaced as queue-full.
@@ -513,7 +611,7 @@ export function evaluateScheduler(draft, options) {
     if (candidate.kind === 'spawn-worker') admittedQueue.add(candidate.missionId)
     const actionId = `act-p${planRevision}-t${scheduler.tickSeq + 1}-${candidate.missionId}-${candidate.kind === 'spawn-reviewer' ? 'rev' : 'w'}`
     const role = candidate.kind === 'spawn-reviewer' ? 'reviewer' : 'worker'
-    scheduler.pending.push({ actionId, kind: candidate.kind, missionId: candidate.missionId, role, planRevision, createdAt: now })
+    scheduler.pending.push({ actionId, kind: candidate.kind, missionId: candidate.missionId, role, planRevision, createdAt: now, digest: plan.digest })
     scheduler.attempts.push({ attemptId: actionId, missionId: candidate.missionId, role, state: 'pending', createdAt: now, planRevision })
     // Track the spawning run from the intent itself so reconciliation and the
     // read projection see the same durable row (actionId survives every tick).
@@ -528,7 +626,7 @@ export function evaluateScheduler(draft, options) {
     if (pendingMergeByMission.has(candidate.mission.id)) continue
     admittedMissions.add(candidate.mission.id)
     const actionId = `act-p${planRevision}-t${scheduler.tickSeq + 1}-${candidate.mission.id}-merge`
-    scheduler.pending.push({ actionId, kind: 'merge', missionId: candidate.mission.id, planRevision, createdAt: now })
+    scheduler.pending.push({ actionId, kind: 'merge', missionId: candidate.mission.id, planRevision, createdAt: now, digest: plan.digest })
     actions.push({ actionId, kind: 'merge', missionId: candidate.mission.id, planRevision })
     actionBudget -= 1
   }
@@ -556,17 +654,17 @@ export function evaluateScheduler(draft, options) {
       block(candidate.mission.id, 'merge-queued', 'merge action queued for the next scheduler step')
     }
   }
-
   // Running projection: live tracked runs + fresh pending spawn intents.
   const runningProjection = scheduler.running.map((run) => ({
     missionId: run.missionId,
     role: run.role,
     actionId: run.actionId ?? run.attemptId ?? null,
     attemptId: run.attemptId ?? null,
+    ...(run.stateAttemptId ? { stateAttemptId: run.stateAttemptId } : {}),
     rosterName: run.rosterName ?? null,
     agentId: run.agentId ?? null,
     startedAt: run.startedAt ?? now,
-    phase: run.phase === 'pending' ? 'pending' : 'running',
+    phase: run.phase === 'pending' ? 'pending' : run.phase === 'unverified' ? 'unverified' : 'running',
     ...(run.source === 'manual' ? { source: 'manual' } : {}),
     planRevision: run.planRevision ?? planRevision,
   }))
@@ -590,7 +688,6 @@ export function evaluateScheduler(draft, options) {
       // admitted this tick: listed in running (pending), not in ready
     }
   }
-
   // Persist projection fields.
   const previousProjection = JSON.stringify({
     workflow: scheduler.workflow,
@@ -615,7 +712,7 @@ export function evaluateScheduler(draft, options) {
   for (const row of scheduler.needsHuman) {
     if (!row || typeof row.key !== 'string') continue
     // Determine whether this condition is still active.
-    if (rowStillActive(row, blocked, planGate, scheduler, draft, mission_hold_message(holdByMission, row), pausedWorkflow)) {
+    if (rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow)) {
       if (!mergedNeedsHuman.some((entry) => entry.key === row.key)) mergedNeedsHuman.push(row)
     }
   }
@@ -656,48 +753,42 @@ export function evaluateScheduler(draft, options) {
   if (actions.length > 0) activity.push(`scheduler: ${scheduler.lastDecision?.summary ?? `admitted ${actions.length} action(s)`}`)
   return { actions, attention, activity, changed, decision: scheduler.lastDecision }
 }
-
-/** @param {any} scheduler @param {any} draft @param {string} missionId */
-function node_meta(scheduler, draft, missionId) {
-  return (draft.plan?.graph?.nodes ?? []).find((node) => node.id === missionId)
-}
-
-/** @param {Map<string, any>} holds @param {any} row */
-function mission_hold_message(holds, row) {
-  if (!row.missionId) return null
-  const hold = holds.get(row.missionId)
-  return hold && row.kind === hold.kind ? hold.reason : null
-}
-
 /**
  * Whether a needs-human row is still an active condition for this tick.
- * @param {any} row @param {any[]} blocked @param {any} planGate @param {any} scheduler @param {any} draft @param {string|null} _hold @param {boolean} pausedWorkflow
+ * @param {any} row @param {any[]} blocked @param {any} planGate @param {any} scheduler @param {any} draft @param {boolean} pausedWorkflow
  */
-function rowStillActive(row, blocked, planGate, scheduler, draft, _hold, pausedWorkflow) {
+function rowStillActive(row, blocked, planGate, scheduler, draft, pausedWorkflow) {
   const kind = String(row.kind ?? '')
+  const mission = (draft.missions ?? []).find((entry) => entry.id === row.missionId)
   if (kind.startsWith('plan-review-')) {
     return planGate.ok !== true && kind === `plan-review-${planGate.status}`
   }
   if (kind === 'merge-awaiting-human') return blocked.some((entry) => entry.missionId === row.missionId && entry.reason === 'merge-awaiting-human')
-  if (kind === 'reviewer-died' || kind === 'reviewer-crash-no-record') {
-    const mission = (draft.missions ?? []).find((entry) => entry.id === row.missionId)
+  // Any needs-human row backed by a durable scheduler hold stays active until
+  // an explicit resume/edit removes that hold (or advances mission.updatedAt).
+  if (mission && (scheduler.holds ?? []).some((hold) => hold && hold.missionId === mission.id && hold.kind === kind && activeSchedulerHold({ holds: [hold] }, mission))) return true
+  if (kind === 'worker-liveness-unknown') {
+    return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isWorkerRole(run.role) && run.phase === 'unverified')
+  }
+  if (kind === 'reviewer-liveness-unknown') {
+    return (scheduler.running ?? []).some((run) => run && run.missionId === row.missionId && isReviewerRole(run.role) && run.phase === 'unverified')
+  }
+  if (kind === 'agent-liveness-unknown') return Boolean(mission && mission.status === 'active' && latestRosterRow(draft, mission.id, 'worker'))
+  if (kind === 'reviewer-died' || kind === 'reviewer-crash-no-record' || kind === 'reviewer-spawn-failed') {
     return Boolean(mission && mission.status === 'completed' && !latestReview(reviewsForBranch(draft.reviews ?? [], mission.worktree?.branch ?? null) ?? []))
   }
   if (kind === 'awaiting-acceptance') {
-    const mission = (draft.missions ?? []).find((entry) => entry.id === row.missionId)
     return Boolean(mission && mission.status === 'completed' && !mission.acceptance)
   }
-  if (kind === 'merge-outcome-unknown') return (scheduler.holds ?? []).some((hold) => hold.missionId === row.missionId && hold.kind === kind && `hold:${row.missionId}:${hold.kind}:${hold.at}` === row.key)
-  if (['worker-died', 'worker-interrupted', 'worker-settled-unfinished', 'worker-crash-no-record', 'spawn-failed'].includes(kind) || kind === 'active-unowned') {
+  if (kind === 'merge-outcome-unknown') return (scheduler.holds ?? []).some((hold) => hold && hold.missionId === row.missionId && hold.kind === kind && `hold:${row.missionId}:${hold.kind}:${hold.at}` === row.key)
+  if (['worker-died', 'worker-interrupted', 'worker-settled-unfinished', 'worker-crash-no-record', 'spawn-failed', 'merge-failed'].includes(kind) || kind === 'active-unowned') {
     // Stays until the mission is resumed/spawned/edited to a different state.
-    const mission = (draft.missions ?? []).find((entry) => entry.id === row.missionId)
     if (!mission) return false
     if (kind === 'active-unowned') return mission.status === 'active'
     return ['paused', 'blocked'].includes(mission.status)
   }
   if (kind === 'mission-blocked') return blocked.some((entry) => entry.missionId === row.missionId && entry.reason === 'blockers')
   if (kind === 'review-findings') {
-    const mission = (draft.missions ?? []).find((entry) => entry.id === row.missionId)
     if (!mission || mission.status !== 'completed') return false
     const latest = latestReview(reviewsForBranch(draft.reviews ?? [], mission.worktree?.branch ?? null) ?? [])
     return Boolean(latest && !(latest.status === 'clean' && latest.mergeVerdict !== 'hold'))
@@ -706,4 +797,3 @@ function rowStillActive(row, blocked, planGate, scheduler, draft, _hold, pausedW
   if (kind === 'review-pending') return scheduler.pending.some((entry) => entry.kind === 'spawn-reviewer' && entry.missionId === row.missionId)
   return false
 }
-

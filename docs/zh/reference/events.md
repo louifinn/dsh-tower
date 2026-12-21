@@ -35,7 +35,7 @@ ctx.on('tower/merge', (payload) => {
 | `tower/mode` | `tower_mode` 读取、进入、退出或接管会话模式之后（`value.mode`、`value.action`，操作者/理由在 `value` 中） |
 | `tower/reload` | `tower_reload` 返回重载调度/结果之后 |
 
-两个稳定 plan 领域事件由 #263/#267 新增：`tower.plan.revised`（`mission.plan`、`mission.hotEdit` 或人类 revise 提交计划修订后发出，载荷 `{ at, planRevision, revision, source, operations }`）与 `tower.plan.reviewed`（一轮计划审查或人类决定提交结论后发出，载荷 `{ at, planRevision, revision, round, reviewId, verdict }`）。计划修订本身只发进程内领域事件，不发自我通知，避免唤醒循环。
+两个稳定 plan 领域事件由 #263/#267 新增：`tower.plan.revised`（`mission.plan`、`mission.hotEdit` 或人类 revise 提交计划修订后发出，载荷 `{ at, planRevision, revision, source, operations }`）与 `tower.plan.reviewed`（审查轮次提交 pass/needs-human 结论，或人类 pass/reject 决定提交结论后发出，载荷 `{ at, planRevision, revision, round, reviewId, verdict, decision?, reviewerRoute? }`；人类 pass/reject 带 `decision: "human-pass"` / `"human-reject"`，已解析审查者路由带真实 `reviewerRoute`；人类 revise 属于计划编辑，只发 `tower.plan.revised`，不发 reviewed）。计划修订本身只发进程内领域事件，不发自我通知，避免唤醒循环。
 
 payload 是 JSON：`{tool, repoRoot, value}`；其中 `repoRoot` 是从会话 cwd 解析出的仓库根，自 3.0.0 起绝不是工具输入参数（#277）。监听器抛错不会影响工具结果。
 

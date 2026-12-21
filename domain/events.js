@@ -74,7 +74,7 @@ export const MISSION_EVENT_TABLE = Object.freeze(
  */
 export const PLAN_EVENT_TABLE = Object.freeze([
   { name: 'tower.plan.revised', payload: ['at', 'planRevision', 'revision', 'source', 'operations'], description: 'a plan revision was recorded by mission.plan, mission.hotEdit or a human revise' },
-  { name: 'tower.plan.reviewed', payload: ['at', 'planRevision', 'revision', 'round', 'reviewId', 'verdict'], description: 'a plan-review round or human decision committed a verdict for a plan revision' },
+  { name: 'tower.plan.reviewed', payload: ['at', 'planRevision', 'revision', 'round', 'reviewId', 'verdict', 'decision?', 'reviewerRoute?'], description: 'a plan-review round committed a pass/needs-human verdict, or a human pass/reject decision committed a verdict (human decisions carry decision; resolved reviewer routes carry reviewerRoute; human revise records an edit and emits tower.plan.revised instead)' },
 ])
 
 /** Tool-shaped alias events, kept for one minor release (#75). */

@@ -77,7 +77,9 @@ test('property: every hot-edit attempt either refuses atomically or yields one v
     const { missions, plan } = result.state
     assert.equal(new Set(missions.map((m) => m.id)).size, missions.length, 'mission ids are unique')
     assert.equal(acyclic(missions), true, 'dependency graph is acyclic')
-    for (const mission of missions) for (const dep of mission.deps ?? []) assert.ok(missions.some((m) => m.id === dep) || /^M\d+$/.test(dep), `dep ${dep} exists`)
+    // No archived terminal ids are supplied in this property: every surviving
+    // dependency must name an actual mission in the resulting live graph.
+    for (const mission of missions) for (const dep of mission.deps ?? []) assert.ok(missions.some((m) => m.id === dep), `dep ${dep} names a live mission`)
     assert.deepEqual(plan.graph.nodes.map((n) => n.id).sort(), missions.map((m) => m.id).sort(), 'graph nodes mirror missions')
     assert.equal(plan.graph.edges.length, missions.reduce((sum, m) => sum + (m.deps ?? []).length, 0), 'one edge per dependency')
     for (const edge of plan.graph.edges) assert.ok(missions.some((m) => m.id === edge.to && (m.deps ?? []).includes(edge.from)))

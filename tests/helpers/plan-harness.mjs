@@ -6,6 +6,7 @@ import { loadStateFile } from '../../adapters/stateFile.js'
 import { resolveTowerConfig } from '../../domain/config/schema.js'
 import { createMemoryStore } from '../support/memory-store.js'
 import { createScriptedVcs } from '../support/scripted-vcs.js'
+import { beginAttempt } from '../../app/attempts.js'
 
 export const PLAN_REPO_ROOT = '/virtual/repo'
 export const PLAN_COMMON_DIR = '/virtual/repo/.git'
@@ -66,8 +67,22 @@ export async function createPlanTower(overrides = {}, options = {}) {
  */
 export function createFakeSchedulerRuntime() {
   const spawned = []
+  const liveFor = (tower) => {
+    if (!(tower.__planFakeLiveAgents instanceof Set)) tower.__planFakeLiveAgents = new Set()
+    return tower.__planFakeLiveAgents
+  }
   return {
     spawned,
+    /** Explicit fake-Host liveness: only agents this runtime actually spawned and has not settled are live. */
+    observeAgentLiveness(tower, agentIds) {
+      const live = liveFor(tower)
+      /** @type {Record<string, any>} */
+      const agents = {}
+      for (const id of Array.isArray(agentIds) ? agentIds : []) {
+        agents[String(id)] = live.has(id) ? { state: 'live', status: 'running' } : { state: 'absent' }
+      }
+      return { status: 'available', checkedAt: Date.now(), agents }
+    },
     async spawnScheduledAgent(tower, action) {
       spawned.push({ ...action })
       const state = await tower.load()
@@ -83,8 +98,10 @@ export function createFakeSchedulerRuntime() {
       // A real spawn provisions a branch worktree; the fake records the same
       // mission facts so review gate classification sees a branch.
       const fakeWorktree = mission.worktree ?? { path: `${PLAN_WORKTREES}/${action.missionId}`, branch: `tower/${action.missionId}-fake`, baseCommit: 'a'.repeat(40) }
+      await beginAttempt(tower, { missionId: action.missionId, rosterName: name, agentId: `agent-${name}`, lastEvent: 'activation requested', requestId: action.actionId })
       await tower.reserveRoster({ missionId: action.missionId, name, role, parentSessionId: String(state.towerAgentId ?? 'agent-tower'), ...fakeReview })
       await tower.recordSpawn({ missionId: action.missionId, name, role, agentId: `agent-${name}`, parentSessionId: String(state.towerAgentId ?? 'agent-tower'), cwd: PLAN_WORKTREES, requestId: action.actionId, worktree: fakeWorktree, baseCommit: fakeWorktree.baseCommit, ...fakeReview })
+      liveFor(tower).add(`agent-${name}`)
       return { ok: true }
     },
   }
@@ -118,6 +135,7 @@ export async function settleFakeWorker(tower, rosterName, outcome = {}) {
     attempt.at = now
     attempt.code = outcome.code ?? null
     row.state = outcome.state ?? (cause === 'report' ? 'inactive' : cause === 'interrupted' ? 'interrupted' : 'failed')
+    if (tower.__planFakeLiveAgents instanceof Set && row.agentId) tower.__planFakeLiveAgents.delete(row.agentId)
     if (mission && outcome.missionStatus) {
       mission.status = outcome.missionStatus
       mission.updatedAt = now

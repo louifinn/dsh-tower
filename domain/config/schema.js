@@ -178,10 +178,10 @@ export const Config = Schema.object({
         .description('Enable adversarial plan auto-review before the first spawn of each plan revision (default false: no plan-review behaviour change when off).'),
       reviewerPreset: Schema.string()
         .default('tower-reviewer')
-        .description('Fresh child preset used for the read-only independent plan reviewer (default tower-reviewer; must differ from the tower/planner preset).'),
+        .description('Read-only fresh child preset for the independent plan reviewer (default tower-reviewer). Host 0.3.0-rc.4 exposes no tool/read-only metadata for arbitrary presets, so only the built-in tower-reviewer composition with its active dsh-tower/reviewer read-only policy is accepted; others fail closed to needs-human.'),
       reviewerModel: Schema.string()
         .default('')
-        .description('Optional profile model-pool alias (or "inherit") for the plan reviewer; empty uses the reviewer default route. The reviewer is always a distinct fresh child agent, never the planner.'),
+        .description('REQUIRED when plan.autoReview.enabled is true: explicit spawn.models alias whose resolved provider/model route differs from the live tower/planner route. Empty, "inherit", unknown aliases, or a route resolving to the planner route fail closed to needs-human. Never falls back to spawn.defaults.reviewer or the parent; the actual child route is verified after activation and recorded on the review.'),
       maxRounds: Schema.natural()
         .min(1)
         .max(10)

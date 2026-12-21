@@ -1279,6 +1279,13 @@ export interface PlanGraphEdge {
   to: string
 }
 
+/** Resolved model route of the live reviewer child (ADR 0021, R424 F326-7). */
+export interface PlanReviewerRoute {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
 /** One durable plan auto-review round or human override (#267, ADR 0021). */
 export interface PlanReviewRecord {
   id: string
@@ -1288,6 +1295,8 @@ export interface PlanReviewRecord {
   reviewerAgentId?: string
   preset?: string
   model: string | null
+  modelAlias?: string
+  reviewerRoute?: PlanReviewerRoute
   verdict: 'pass' | 'needs-human'
   findings: Array<Record<string, unknown>>
   suggestions: string[]
@@ -1323,6 +1332,46 @@ export interface SchedulerAttemptRecord {
   cause?: string
   detail?: string
   planRevision?: number
+  stateAttemptId?: string
+  claimedAt?: number
+}
+
+/** One durable reviewer/merge scheduling hold; cleared only by explicit human/tower resume or edit. */
+export interface SchedulerHoldRecord {
+  missionId: string
+  kind: string
+  reason: string
+  at: number
+  planRevision?: number
+  digest?: string
+}
+
+/** One durable, revalidated scheduler pending intent (action id is the spawn/merge idempotency token). */
+export interface SchedulerPendingRecord {
+  actionId: string
+  kind: 'spawn-worker' | 'spawn-reviewer' | 'merge'
+  missionId: string
+  role?: 'worker' | 'reviewer'
+  planRevision: number
+  createdAt: number
+  digest?: string
+  claimedAt?: number
+  deferredAt?: number
+}
+
+/** One tracked scheduler run; `unverified` means Host liveness is unknown/unreadable and is never live proof. */
+export interface SchedulerRunningRecord {
+  missionId: string
+  role: 'worker' | 'reviewer'
+  actionId?: string | null
+  attemptId?: string | null
+  stateAttemptId?: string | null
+  rosterName?: string | null
+  agentId?: string | null
+  startedAt?: number
+  phase?: 'pending' | 'running' | 'unverified'
+  source?: 'manual' | 'scheduler'
+  planRevision?: number
 }
 
 /** Additive optional `state.scheduler` projection and execution ledger (schema v5). */
@@ -1337,11 +1386,11 @@ export interface SchedulerStateRecord {
   }
   ready?: string[]
   blocked?: Array<{ missionId: string; reason: string; detail?: string; planRevision?: number }>
-  running?: Array<{ missionId: string; role: string; actionId?: string | null; attemptId?: string | null; rosterName?: string | null; agentId?: string | null; startedAt?: number; phase?: 'pending' | 'running'; source?: 'manual'; planRevision?: number }>
+  running?: SchedulerRunningRecord[]
   queue?: Array<{ missionId: string; priority: number; enqueuedAt: number; waitedTicks: number; starved?: boolean }>
   attempts?: SchedulerAttemptRecord[]
-  pending?: Array<{ actionId: string; kind: 'spawn-worker' | 'spawn-reviewer' | 'merge'; missionId: string; role?: string; planRevision?: number; createdAt?: number }>
-  holds?: Array<{ missionId: string; kind: string; reason: string; at: number; planRevision?: number }>
+  pending?: SchedulerPendingRecord[]
+  holds?: SchedulerHoldRecord[]
   needsHuman?: Array<{ id: string; key: string; kind: string; missionId?: string; reason: string; at: number; planRevision?: number; resolved?: boolean }>
   attentionKeys?: string[]
   lastDecision?: Record<string, unknown> | null

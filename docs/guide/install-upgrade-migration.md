@@ -241,20 +241,36 @@ authority. There is no schema-version bump, no migration command and no new mode
   required post-completion reviewer spawn, and the existing merge gate. Blocked, paused, needs-human,
   review-finding and gate states are surfaced through `mission.planDag`/`mission.schedulerStatus` and
   one durable `scheduler.attention` notice; workers that die or vanish without a record are reconciled
-  to a death attempt and a paused node and are never silently retried. To keep purely manual
+  to a death attempt and a paused node and are never silently retried. A dead/absent Host agent is
+  reconciled from explicit liveness observation even if its roster row still looks active; unknown
+  liveness is surfaced as `unverified` and never live proof. Reviewer spawn failures/deaths/crashes
+  write durable holds blocking reviewer respawn and merge until an explicit resume/edit. Every
+  admitted action is revalidated against the current plan revision/digest, readiness, review gate
+  and holds under the state lock before its side effect. To keep purely manual
   advancement, set `scheduler.enabled: false` in the profile or repository config; direct facade
   actions then remain the normal path.
 - **Auto-merge stays opt-in.** `scheduler.autoMerge: false` is the default: a gate-clear completed
   mission is reported as `merge-awaiting-human`. Setting it to true makes the scheduler call the same
   internal merge use case only after every existing gate passes; refusals are recorded as holds and
   never bypassed or retried in a loop. Teardown stays explicit (`repo.teardown`).
-- **Plan auto-review stays off by default.** With `plan.autoReview.enabled: false`, plan and spawn
-  behaviour is unchanged. Set `plan.autoReview: { enabled: true, reviewerPreset?, reviewerModel?,
-  maxRounds?: 3, timeoutMs?: 120000 }` to require one independent reviewer round per plan revision
-  before its first spawn. Reviewer errors/timeouts/malformed output fail closed to `needs-human`;
-  a human resolves through `mission.revisePlan`, and human `revise` applies proposed edits through the
-  same atomic hot-edit transaction and re-runs review with the opinion and previous findings until
-  pass, human pass, reject or `maxRounds` exhaustion. Any plan edit invalidates a previous pass.
+- **Plan auto-review stays off by default; enabling it has profile requirements.** With
+  `plan.autoReview.enabled: false`, plan and spawn behaviour is unchanged. To enable it the profile
+  must (1) register the built-in read-only `tower-reviewer` preset (with the `dsh-tower/reviewer`
+  policy and read-only file tools) and (2) define a distinct reviewer route in `spawn.models`, then
+  set `plan.autoReview: { enabled: true, reviewerPreset: "tower-reviewer", reviewerModel:
+  "<distinct-pool-alias>", maxRounds?: 3, timeoutMs?: 120000 }`. Empty/`inherit` no longer falls
+  back to `spawn.defaults.reviewer` or the parent route; arbitrary/writable presets, broken or
+  unreadable registry metadata, unknown aliases, and routes equal to the live planner route fail
+  closed to `needs-human`. The actual child route is verified after activation and recorded as
+  `reviewerRoute` on the review/state/event. Reviewer errors/timeouts/malformed output/same-revision
+  digest drift fail closed (`needs-human` or discarded verdict and a fresh bounded round). A
+  needs-human/exhausted commit lets the Host runtime open one `tower-plan-review` question
+  (pass/revise/reject) against the live owner session when `userQuestions` is available; a revise
+  selection records opinion only and still requires explicit `mission.revisePlan` edits. The
+  on-demand dialog applies proposed edits through the same atomic hot-edit transaction and re-runs
+  review with the opinion and previous findings until pass, human pass, reject or `maxRounds`
+  exhaustion. Any plan edit invalidates a previous pass. Live-model and connected-UI dialog smokes
+  remain release-environment verification.
 - **State and events.** Optional additive `state.plan` and `state.scheduler` slices stay on schema
   v5; legacy state reads as plan revision 0 with an idle scheduler and is never auto-spawned until the
   next plan or hot edit. New domain events `tower.plan.revised` / `tower.plan.reviewed` and automatic

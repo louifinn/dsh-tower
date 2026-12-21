@@ -11,7 +11,7 @@
 import { TowerToolError } from '../domain/errors.js'
 import { validateState } from '../domain/state.js'
 import { appendAutomaticEventInState } from '../domain/automatic-events.js'
-import { isPlainObject, boundPlanText, PLAN_REVIEW_HISTORY_LIMIT, ensurePlanState, ensureSchedulerState, syncPlanState } from '../domain/plan/state.js'
+import { isPlainObject, boundPlanText, PLAN_REVIEW_HISTORY_LIMIT, ensurePlanState, ensureSchedulerState, syncPlanState, planDigest } from '../domain/plan/state.js'
 import {
   PLAN_REVIEW_VERDICT_SCHEMA,
   PLAN_REVIEW_QUESTION_ID,
@@ -27,6 +27,7 @@ import {
 } from '../domain/plan/review.js'
 import { applyHotEdit } from '../domain/plan/edit.js'
 import { armPlanReview, emitPlanRevised } from './plan-control.js'
+import { withPlanActionGate } from './plan-action-gate.js'
 
 /**
  * Run one plan-reviewer round if the current revision is pending. Safe to call
@@ -107,7 +108,7 @@ export async function runPlanReviewRound(tower, options = {}) {
       state.updatedAt = now
       validateState(state, tower.paths.state)
       await tower.writeState(state, held)
-      claim = { ran: true, startedAt: now, round, revision: plan.revision, snapshotState: structuredClone(state), limits, timeoutMs }
+      claim = { ran: true, startedAt: now, round, revision: plan.revision, digest: plan.digest, snapshotState: structuredClone(state), limits, timeoutMs }
       return
     }
     if (review.status === 'running') {
@@ -117,7 +118,7 @@ export async function runPlanReviewRound(tower, options = {}) {
         return
       }
       // Reviewer runner crashed without recording a verdict: fail closed.
-      const outcome = await finishRound(tower, { state, held, now, claim: { round: review.round, revision: plan.revision, startedAt: review.startedAt }, limits, outcome: { ok: false, error: { code: PLAN_REVIEW_FAILURES.timeout, message: `reviewer round did not settle within ${timeoutMs}ms and was presumed dead` } } })
+      const outcome = await finishRound(tower, { state, held, now, claim: { round: review.round, revision: plan.revision, startedAt: review.startedAt, digest: typeof review.digest === 'string' ? review.digest : plan.digest }, limits, outcome: { ok: false, error: { code: PLAN_REVIEW_FAILURES.timeout, message: `reviewer round did not settle within ${timeoutMs}ms and was presumed dead` } } })
       claim = { ...outcome, ran: false, recovered: true }
       return
     }
@@ -188,14 +189,111 @@ export async function runPlanReviewRound(tower, options = {}) {
     ) {
       return { stale: true, ran: true, planRevision: isPlainObject(state.plan) ? state.plan.revision : null, reviewStatus: current?.status ?? null }
     }
-    return finishRound(tower, { state, held, now: finishedAt, claim, limits: roundLimits, outcome })
+    // Same revision and round are not enough: a legacy mission.update can
+    // change plan-bearing content without bumping plan.revision. Only the exact
+    // digest captured with the running claim may commit a verdict.
+    const currentDigest = planDigest(state.missions ?? [])
+    if (typeof claim.digest !== 'string' || currentDigest !== claim.digest) {
+      return discardDriftedVerdict(tower, { state, held, now: finishedAt, claim: { ...claim, round }, limits: roundLimits, currentDigest })
+    }
+    return finishRound(tower, { state, held, now: finishedAt, claim: { ...claim, round }, limits: roundLimits, outcome })
   })
-  if (result.stale === true) {
+  if (result.stale === true && result.drift !== true) {
     try {
       await tower.appendActivity({ at: finishedAt, type: 'plan.review', planRevision: result.planRevision, text: `plan review round ${round} for revision ${revision} finished after the revision/round changed; stale verdict discarded, current review is ${result.reviewStatus}` })
     } catch { /* activity is advisory */ }
   }
   return { ran: true, round, ...result }
+}
+
+/**
+ * Discard a verdict whose claimed plan digest no longer matches the current
+ * plan content (same plan revision, legacy write drift). Never records a pass
+ * or stamps the post-drift digest on a verdict: consumes the bounded round and
+ * either re-arms a fresh pending round for the new digest or parks exhausted
+ * as needs-human when maxRounds is reached.
+ * @param {any} tower
+ * @param {{ state: any, held: any, now: number, claim: any, limits: any, currentDigest: string }} input
+ */
+async function discardDriftedVerdict(tower, { state, held, now, claim, limits, currentDigest }) {
+  const plan = ensurePlanState(state, now)
+  const review = isPlainObject(plan.review) ? plan.review : null
+  if (!review) return { stale: true, drift: true, ran: true, planRevision: plan.revision, reviewStatus: null }
+  syncPlanState(state, now)
+  const round = Number.isInteger(claim.round) ? claim.round : Number(review.round ?? 1)
+  const maxRounds = Number.isInteger(limits?.maxRounds) ? limits.maxRounds : 3
+  const exhausted = round >= maxRounds
+  if (exhausted) {
+    plan.review = {
+      ...review,
+      revision: plan.revision,
+      status: 'exhausted',
+      round,
+      decidedAt: now,
+      digest: currentDigest,
+      errorReason: 'plan-content-drift',
+      reviewerPreset: limits.reviewerPreset,
+      reviewerModel: limits.reviewerModel,
+      questionId: PLAN_REVIEW_QUESTION_ID,
+      humanRequest: {
+        id: `prq-${plan.revision}-${round}`,
+        questionId: PLAN_REVIEW_QUESTION_ID,
+        revision: plan.revision,
+        round,
+        openedAt: now,
+        status: 'open',
+        options: [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise, PLAN_REVIEW_OPTIONS.reject],
+      },
+    }
+  } else {
+    plan.review = {
+      ...review,
+      revision: plan.revision,
+      status: 'pending',
+      round: round + 1,
+      startedAt: null,
+      runnerStartedAt: null,
+      pendingSince: now,
+      decidedAt: null,
+      digest: currentDigest,
+      reviewerPreset: limits.reviewerPreset,
+      reviewerModel: limits.reviewerModel,
+      errorReason: 'plan-content-drift-discarded',
+    }
+  }
+  let eventRow = null
+  if (exhausted) {
+    try {
+      const draftEvent = planReviewVerdictDraft(state, { reviewId: `pr-r${plan.revision}-round${round}-drift`, revision: plan.revision, round, verdict: 'needs-human', decision: 'drift-exhausted', summary: `plan revision ${plan.revision} round ${round}: plan content drifted while reviewer was running (same revision); verdict discarded and maxRounds exhausted` })
+      if (draftEvent) eventRow = appendAutomaticEventInState(state, draftEvent, now).event
+    } catch { /* notice projection is best effort; exhausted state is durable */ }
+  }
+  state.revision = (state.revision ?? 0) + 1
+  state.updatedAt = now
+  validateState(state, tower.paths.state)
+  await tower.writeState(state, held)
+  await tower.appendActivity({
+    at: now,
+    type: 'plan.review',
+    planRevision: plan.revision,
+    text: `plan review r${plan.revision} round ${round}: plan content drifted while reviewer was running (same plan revision); verdict discarded, ${exhausted ? `maxRounds ${maxRounds} exhausted and parked as needs-human` : `re-armed pending round ${round + 1} for the new digest`}`,
+    ...(eventRow ? { eventId: eventRow.id } : {}),
+  })
+  return {
+    stale: true,
+    drift: true,
+    discarded: true,
+    ran: true,
+    status: plan.review.status,
+    reviewStatus: plan.review.status,
+    planRevision: plan.revision,
+    round: plan.review.round,
+    discardedRound: round,
+    digest: currentDigest,
+    previousDigest: claim.digest ?? null,
+    revision: state.revision,
+    ...(exhausted ? { errorReason: 'plan-content-drift' } : {}),
+  }
 }
 
 /**
@@ -212,11 +310,14 @@ function normalizeRunnerOutcome(raw, context) {
   if (isPlainObject(raw) && Object.hasOwn(raw, 'verdict') && isPlainObject(raw.reviewer)) value = raw
   else if (isPlainObject(raw) && (isPlainObject(raw.structured) || isPlainObject(raw.verdict) || typeof raw.output === 'string')) value = raw
   const reviewerSource = isPlainObject(raw) && isPlainObject(raw.reviewer) ? raw.reviewer : raw
+  const route = normalizeReviewerRoute(reviewerSource?.route ?? reviewerSource?.reviewerRoute)
   const reviewer = {
     agentId: typeof reviewerSource?.agentId === 'string' ? reviewerSource.agentId : typeof reviewerSource?.childId === 'string' ? reviewerSource.childId : '',
     name: typeof reviewerSource?.name === 'string' && reviewerSource.name.trim().length > 0 ? reviewerSource.name.trim() : 'plan-reviewer',
     preset: typeof reviewerSource?.preset === 'string' && reviewerSource.preset.trim().length > 0 ? reviewerSource.preset.trim() : context.preset,
-    model: typeof reviewerSource?.model === 'string' ? reviewerSource.model : context.model || 'inherit',
+    model: typeof reviewerSource?.model === 'string' && reviewerSource.model.length > 0 ? reviewerSource.model : (route?.model ?? context.model) || 'inherit',
+    ...(route ? { route } : {}),
+    ...(typeof reviewerSource?.modelAlias === 'string' && reviewerSource.modelAlias.length > 0 ? { modelAlias: reviewerSource.modelAlias } : {}),
   }
   const independence = reviewerIndependenceError({ reviewer, authorAgentId: context.authorAgentId })
   if (independence) {
@@ -235,16 +336,36 @@ function normalizeRunnerOutcome(raw, context) {
 }
 
 /**
+ * Normalize an actual resolved reviewer route `{provider, model, reasoningEffort?}`.
+ * @param {any} value
+ * @returns {{ provider: string, model: string, reasoningEffort?: string } | null}
+ */
+function normalizeReviewerRoute(value) {
+  if (!isPlainObject(value)) return null
+  const provider = typeof value.provider === 'string' ? value.provider.trim() : ''
+  const model = typeof value.model === 'string' ? value.model.trim() : ''
+  if (!provider || !model) return null
+  const effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort.trim() : ''
+  return { provider: provider.slice(0, 160), model: model.slice(0, 240), ...(effort ? { reasoningEffort: effort.slice(0, 80) } : {}) }
+}
+
+/**
  * Commit one reviewer round outcome into the locked state draft.
  * @param {any} tower
  * @param {{ state: any, held: any, now: number, claim: any, limits: any, outcome: any }} input
  */
 async function finishRound(tower, { state, held, now, claim, limits, outcome }) {
+  // Defensive second gate: no caller may stamp a verdict onto drifted content.
+  const liveDigest = planDigest(state.missions ?? [])
+  if (typeof claim.digest === 'string' && liveDigest !== claim.digest) {
+    return discardDriftedVerdict(tower, { state, held, now, claim, limits, currentDigest: liveDigest })
+  }
   const plan = state.plan
   const review = plan.review
   const revision = plan.revision
   const round = claim.round
   const reviewId = `pr-${(Number.isInteger(plan.reviewSeq) ? plan.reviewSeq : 0) + 1}`
+  const resolvedRoute = outcome.ok && isPlainObject(outcome.reviewer.route) ? outcome.reviewer.route : null
   /** @type {Record<string, any>} */
   const entry = {
     id: reviewId,
@@ -253,6 +374,8 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
     reviewer: outcome.ok ? outcome.reviewer.name : 'reviewer-error',
     ...(outcome.ok ? { reviewerAgentId: outcome.reviewer.agentId, preset: outcome.reviewer.preset } : {}),
     model: outcome.ok ? outcome.reviewer.model : limits.reviewerModel || 'inherit',
+    ...(resolvedRoute ? { reviewerRoute: resolvedRoute } : {}),
+    ...(outcome.ok && outcome.reviewer.modelAlias ? { modelAlias: outcome.reviewer.modelAlias } : {}),
     verdict: outcome.ok ? outcome.parsed.verdict : 'needs-human',
     findings: outcome.ok ? outcome.parsed.findings : [{
       title: `Reviewer round failed: ${outcome.error.code}`,
@@ -284,6 +407,7 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
       digest: plan.digest,
       reviewId,
       passedBy: 'reviewer',
+      ...(resolvedRoute ? { reviewerRoute: resolvedRoute } : {}),
     }
   } else {
     plan.review = {
@@ -294,6 +418,7 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
       decidedAt: now,
       digest: plan.digest,
       reviewId,
+      ...(resolvedRoute ? { reviewerRoute: resolvedRoute } : {}),
       questionId: PLAN_REVIEW_QUESTION_ID,
       humanRequest: {
         id: `prq-${revision}-${round}`,
@@ -324,14 +449,14 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
     type: 'plan.review',
     planRevision: revision,
     text: passed
-      ? `plan review r${revision} round ${round}: pass by ${entry.reviewer}${entry.model ? ` (${entry.model})` : ''}`
+      ? `plan review r${revision} round ${round}: pass by ${entry.reviewer}${entry.model ? ` (${entry.model}${resolvedRoute ? ` via ${resolvedRoute.provider}` : ''})` : ''}`
       : `plan review r${revision} round ${round}: needs-human${outcome.ok ? '' : ` (${outcome.error.code})`} — human pass/revise/reject requested`,
     ...(eventRow ? { eventId: eventRow.id } : {}),
   })
   try {
     const events = tower.deps?.events
     if (events && typeof events.emit === 'function') {
-      events.emit('tower.plan.reviewed', { planRevision: revision, round, reviewId, verdict: passed ? 'pass' : 'needs-human', revision: state.revision, at: now })
+      events.emit('tower.plan.reviewed', { planRevision: revision, round, reviewId, verdict: passed ? 'pass' : 'needs-human', ...(resolvedRoute ? { reviewerRoute: resolvedRoute } : {}), revision: state.revision, at: now })
     }
   } catch { /* optional observation channel */ }
   return {
@@ -356,7 +481,7 @@ async function finishRound(tower, { state, held, now, claim, limits, outcome }) 
  * @param {{ expectedRevision?: number, decision: 'pass'|'revise'|'reject', opinion?: string, edits?: any[], authorizationRef?: string }} input
  * @param {{ now?: number }} [options]
  */
-export async function resolveHumanPlanDecision(tower, input, options = {}) {
+async function resolveHumanPlanDecisionBody(tower, input, options = {}) {
   const config = tower.config
   if (!planAutoReviewEnabled(config)) {
     throw new TowerToolError('plan-review-blocked', 'plan.autoReview is disabled (default off): there is no plan review to decide')
@@ -366,13 +491,19 @@ export async function resolveHumanPlanDecision(tower, input, options = {}) {
   }
   const now = Number.isFinite(options.now) ? Number(options.now) : Date.now()
   const limits = planReviewLimits(config)
-  const opinion = typeof input.opinion === 'string' ? input.opinion.trim().slice(0, 2000) : ''
+  const explicitOpinion = typeof input.opinion === 'string' ? input.opinion.trim().slice(0, 2000) : ''
   return tower.withStateLock(async (_paths, held) => {
     const state = await tower.load()
     if (!isPlainObject(state.plan) || !Number.isInteger(state.plan.revision) || state.plan.revision < 1) {
       throw new TowerToolError('plan-review-blocked', 'no plan revision exists to decide')
     }
     const plan = state.plan
+    // A detached dialog's Revise selection has no structured edits but its
+    // free-text opinion is durable on review.humanOpinion; an explicit
+    // mission.revisePlan without a new opinion carries that recorded opinion
+    // into the next reviewer prompt instead of dropping it.
+    const recordedOpinion = isPlainObject(plan.review) && typeof plan.review.humanOpinion === 'string' ? plan.review.humanOpinion.trim().slice(0, 2000) : ''
+    const opinion = explicitOpinion || recordedOpinion
     if (input.expectedRevision !== undefined && input.expectedRevision !== plan.revision) {
       throw new TowerToolError('plan-revision-conflict', `plan revision is ${plan.revision}, but expectedRevision was ${String(input.expectedRevision)}; re-read mission.planDag before deciding`, { details: { expectedRevision: input.expectedRevision, currentRevision: plan.revision } })
     }
@@ -385,6 +516,15 @@ export async function resolveHumanPlanDecision(tower, input, options = {}) {
     }
     const round = Number.isInteger(review.round) ? review.round : 1
     const decision = input.decision
+    /** Emit the process-local reviewed fact only after a committed human verdict. */
+    const emitHumanReviewed = (verdict, _round, reviewId) => {
+      try {
+        const events = tower.deps?.events
+        if (events && typeof events.emit === 'function') {
+          events.emit('tower.plan.reviewed', { planRevision: plan.revision, round, reviewId, verdict, decision: verdict === 'pass' ? 'human-pass' : 'human-reject', revision: state.revision, at: now })
+        }
+      } catch { /* optional observation channel */ }
+    }
     const attachHuman = (draft, targetRevision, targetRound, human) => {
       const rows = Array.isArray(draft.plan.reviews) ? draft.plan.reviews : []
       for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -446,6 +586,7 @@ export async function resolveHumanPlanDecision(tower, input, options = {}) {
       validateState(state, tower.paths.state)
       await tower.writeState(state, held)
       await tower.appendActivity({ at: now, type: 'plan.review', planRevision: plan.revision, text: `plan review r${plan.revision} round ${round}: human PASS override (authorization ${human.authorizationRef})${opinion ? ` — ${boundPlanText(opinion, 300)}` : ''}`, ...(eventRow ? { eventId: eventRow.id } : {}) })
+      emitHumanReviewed('pass', round, reviewId)
       return { decision: 'pass', planRevision: plan.revision, round, reviewStatus: 'passed', humanPass: true, authorizationRef: human.authorizationRef, revision: state.revision, summary: `human pass recorded for plan revision ${plan.revision} round ${round}; execution is unblocked` }
     }
     if (decision === 'reject') {
@@ -469,6 +610,7 @@ export async function resolveHumanPlanDecision(tower, input, options = {}) {
       validateState(state, tower.paths.state)
       await tower.writeState(state, held)
       await tower.appendActivity({ at: now, type: 'plan.review', planRevision: plan.revision, text: `plan review r${plan.revision} round ${round}: human REJECT${opinion ? ` — ${boundPlanText(opinion, 300)}` : ''}; plan stays unspawned`, ...(eventRow ? { eventId: eventRow.id } : {}) })
+      emitHumanReviewed('rejected', round, reviewId)
       return { decision: 'reject', planRevision: plan.revision, round, reviewStatus: 'rejected', revision: state.revision, summary: `human rejected plan revision ${plan.revision}; no mission will spawn` }
     }
     // decision === 'revise': apply edits through the same atomic hot-edit
@@ -539,6 +681,18 @@ export async function resolveHumanPlanDecision(tower, input, options = {}) {
       summary: `human revise applied ${edited.applied.length} edit(s) as plan revision ${nextRevision}; review re-armed at round ${nextRound}`,
     }
   })
+}
+
+/**
+ * Record one explicit human pass/revise/reject decision, serialized with
+ * in-process scheduled side effects so a claimed merge/spawn cannot overtake a
+ * concurrent human gate change.
+ * @param {any} tower
+ * @param {{ expectedRevision?: number, decision: 'pass'|'revise'|'reject', opinion?: string, edits?: any[], authorizationRef?: string }} input
+ * @param {{ now?: number }} [options]
+ */
+export async function resolveHumanPlanDecision(tower, input, options = {}) {
+  return withPlanActionGate(tower, () => resolveHumanPlanDecisionBody(tower, input, options))
 }
 
 export { PLAN_REVIEW_QUESTION_ID, PLAN_REVIEW_OPTIONS }

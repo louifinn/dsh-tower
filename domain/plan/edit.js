@@ -144,6 +144,7 @@ export function applyHotEdit(state, input, options = {}) {
     ...state,
     missions: structuredClone(Array.isArray(state.missions) ? state.missions : []),
     plan: structuredClone(isPlainObject(state.plan) ? state.plan : { revision: 0, graph: { nodes: [], edges: [] }, editSeq: 0, reviewSeq: 0, reviews: [], review: null, digest: '' }),
+    ...(isPlainObject(state.scheduler) ? { scheduler: structuredClone(state.scheduler) } : {}),
   }
   const plan = ensurePlanState(draft, now)
   // First synchronize the graph from the live mission list so legacy state and
@@ -164,6 +165,8 @@ export function applyHotEdit(state, input, options = {}) {
   const touched = []
   /** @type {Map<string, Record<string, any>>} */
   const pendingMeta = new Map()
+  /** Missions whose scheduler holds this explicit edit releases. */
+  const releasedHolds = new Set()
 
   for (let index = 0; index < input.operations.length; index += 1) {
     const op = input.operations[index]
@@ -219,11 +222,29 @@ export function applyHotEdit(state, input, options = {}) {
       const mission = byId(op.missionId)
       if (!mission) refuse(index, kind, 'unknown-mission', `hotEdit resume: unknown mission "${String(op.missionId)}"`, { missionId: op.missionId })
       const cls = editClassOf(mission)
-      if (cls === 'terminal' || cls === 'completed') {
-        refuse(index, kind, cls === 'terminal' ? 'terminal-immutable' : 'completed-history', `cannot resume mission ${mission.id}: a ${mission.status} mission cannot be resumed`, { missionId: mission.id, status: mission.status })
+      const held = Array.isArray(draft.scheduler?.holds) && draft.scheduler.holds.some((hold) => hold && hold.missionId === mission.id)
+      if (cls === 'terminal') {
+        refuse(index, kind, 'terminal-immutable', `cannot resume mission ${mission.id}: a ${mission.status} mission cannot be resumed`, { missionId: mission.id, status: mission.status })
+      }
+      if (cls === 'completed') {
+        // Completed history is append-only. The single exception is an explicit
+        // resume that releases a durable scheduler hold (for example a failed or
+        // dead reviewer, or a refused merge): it clears the scheduling condition
+        // without editing mission status, tasks or acceptance.
+        if (!held) {
+          refuse(index, kind, 'completed-history', `cannot resume mission ${mission.id}: a completed mission only accepts an explicit resume that releases a scheduler hold`, { missionId: mission.id, status: mission.status })
+        }
+        pendingMeta.set(mission.id, { paused: false })
+        mission.updatedAt = now
+        releasedHolds.add(mission.id)
+        touched.push(mission.id)
+        applied.push({ op: 'resume', missionId: mission.id, schedulingOnly: true, holdReleased: true })
+        continue
       }
       if (mission.status === 'active') {
         pendingMeta.set(mission.id, { paused: false })
+        mission.updatedAt = now
+        if (held) releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'resume', missionId: mission.id, schedulingOnly: true })
         continue
@@ -249,6 +270,7 @@ export function applyHotEdit(state, input, options = {}) {
       }
       pendingMeta.set(mission.id, { paused: false })
       mission.updatedAt = now
+      if (held) releasedHolds.add(mission.id)
       touched.push(mission.id)
       applied.push({ op: 'resume', missionId: mission.id })
       continue
@@ -270,7 +292,11 @@ export function applyHotEdit(state, input, options = {}) {
           refuse(index, kind, 'has-dependants', `cannot remove mission ${mission.id}: dependants ${dependants.join(', ')} still declare it as a dependency`, { missionId: mission.id, dependants })
         }
         draft.missions = draft.missions.filter((other) => other.id !== mission.id)
+        // A removed mission is no longer a live dependency target: later
+        // operations in this same transaction cannot add/rewire onto it.
+        knownIds.delete(mission.id)
         pendingMeta.delete(mission.id)
+        releasedHolds.add(mission.id)
         applied.push({ op: 'remove', missionId: mission.id })
         break
       }
@@ -285,6 +311,7 @@ export function applyHotEdit(state, input, options = {}) {
         if (unknownDeps.length > 0) refuse(index, kind, 'missing-dependency', `cannot rewire mission ${mission.id}: unknown dependenc${unknownDeps.length === 1 ? 'y' : 'ies'} ${unknownDeps.join(', ')}`, { missingDependencies: unknownDeps })
         mission.deps = deps
         mission.updatedAt = now
+        releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'rewire', missionId: mission.id, deps: [...deps] })
         break
@@ -299,6 +326,7 @@ export function applyHotEdit(state, input, options = {}) {
         }
         mission.title = title
         mission.updatedAt = now
+        releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'retitle', missionId: mission.id })
         break
@@ -344,6 +372,7 @@ export function applyHotEdit(state, input, options = {}) {
           mission.scope = scope
         }
         mission.updatedAt = now
+        releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'retask', missionId: mission.id, fields: given })
         break
@@ -378,6 +407,7 @@ export function applyHotEdit(state, input, options = {}) {
         if (op.deferred) mission.deferred = true
         else delete mission.deferred
         mission.updatedAt = now
+        releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'defer', missionId: mission.id, deferred: op.deferred })
         break
@@ -390,6 +420,7 @@ export function applyHotEdit(state, input, options = {}) {
         if (mission.notes.length >= MAX_NOTES) refuse(index, kind, 'note-limit', `mission ${mission.id} already carries ${MAX_NOTES} notes; the plan note cap prevents unbounded state`, { missionId: mission.id })
         mission.notes.push(boundPlanText(`[plan r${plan.revision + 1}] ${op.note.trim()}`, 1000))
         mission.updatedAt = now
+        releasedHolds.add(mission.id)
         touched.push(mission.id)
         applied.push({ op: 'annotate', missionId: mission.id })
         break
@@ -457,6 +488,9 @@ export function applyHotEdit(state, input, options = {}) {
   plan.digest = ''
   syncPlanState(draft, now)
   plan.updatedAt = now
+  if (releasedHolds.size > 0 && Array.isArray(draft.scheduler?.holds)) {
+    draft.scheduler.holds = draft.scheduler.holds.filter((hold) => !hold || !releasedHolds.has(hold.missionId))
+  }
   // Any plan edit invalidates a previous plan-review pass. With auto review
   // enabled the app layer re-arms a pending review for the new revision; here
   // we only mark the stale state so no reader can reuse the old pass.

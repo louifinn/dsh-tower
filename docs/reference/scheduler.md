@@ -1,90 +1,131 @@
 # Autonomous mission-DAG scheduler and plan auto-review
 
-Status: implemented in 2.16.0 for 3.0.0 (#263, #267, ADR 0018, ADR 0021, ADR 0025,
-ADR 0026, ADR 0027). All model-facing operations are `tower_script` resource.verb
-methods; there is no dedicated scheduler, plan or review tool and no `tower_wait`
-or polling primitive. The engine calls internal Tower services directly and never
-goes through `tower_script`.
+[English](scheduler.md) | [简体中文](../zh/reference/scheduler.md)
 
-## Surface
+Status: implemented for 3.0.0 in package 2.16.0 (#263, #267; ADR 0018,
+ADR 0021, plus the R424 hardening round). All model-facing operations are
+`tower_script` `resource.verb` methods; there is no dedicated scheduler/plan/
+review tool and no `tower_wait` or polling primitive. The engine calls internal
+Tower services directly and never goes through `tower_script`.
 
-| `tower_script` method | Access / roles | Purpose |
+## Methods (only through `tower_script`)
+
+| Method | Access/role | Meaning |
 |---|---|---|
-| `mission.planDag({ offset?, limit?, includeGraph? })` | read; all roles | Pure bounded read of plan revision, graph `{nodes, edges}`, ready/blocked/running/queue, attempt counts, needs-human queue, holds and plan-review state. Default page 50, max 200 nodes; truncated/total reported. |
-| `mission.schedulerStatus({})` | read; all roles | Compact scheduler status without a graph page. |
+| `mission.planDag({ offset?, limit?, includeGraph? })` | read; all roles | Bounded read of the plan revision, graph `{nodes, edges}`, ready/blocked/running/queue, attempt counts, needs-human queue, holds and plan-review state. Default page 50, max 200 nodes; `total`/`truncated` reported. |
+| `mission.schedulerStatus({})` | read; all roles | Compact scheduler status without graph paging. |
 | `mission.hotEdit({ expectedRevision, operations, note? })` | admin; tower only | One atomic plan-revision transaction with `expectedRevision` CAS. |
-| `mission.pauseScheduler({ reason? })` | admin; tower only | Pause automatic advancement; in-flight workers are not killed. |
-| `mission.resumeScheduler({ note? })` | admin; tower only | Resume automatic advancement; paused nodes still need a hot-edit resume. |
-| `mission.requestPlanReview({ expectedRevision? })` | action; tower only | Arm/request plan auto-review for the current revision when enabled; never overrides a human decision. |
-| `mission.revisePlan({ expectedRevision?, edits?, opinion? })` | action; tower only, **human gate** | Collects the human pass / revise / reject decision through Host `userQuestions`; see below. |
+| `mission.pauseScheduler({ reason? })` | admin; tower only | Pauses automatic advancement; does not kill a running worker. |
+| `mission.resumeScheduler({ note? })` | admin; tower only | Resumes automatic advancement; paused nodes still need an explicit hot-edit `resume`. |
+| `mission.requestPlanReview({ expectedRevision? })` | action; tower only | When enabled, explicitly arms a pending/stale review for the current revision; never overrides a human decision. |
+| `mission.revisePlan({ expectedRevision?, edits?, opinion? })` | action; tower only, **human gate** | Collects a human pass/revise/reject decision through Host `userQuestions`; see below. |
 
-Existing gates and manual actions (`agent.spawn`, `mission.merge`, `mission.complete`,
-`review.submit`, `mission.accept`, `repo.teardown`) keep their contracts. With the
-scheduler enabled they share the same `state.json`, plan revision and gates:
-direct calls are explicit manual/override actions. They cannot duplicate a
-scheduler spawn because every spawn records the same roster/attempt facts and the
-scheduler reconciles them; they cannot bypass a gate.
+Existing gates and manual actions (`agent.spawn`, `mission.merge`,
+`mission.complete`, `review.submit`, `mission.accept`, `repo.teardown`) keep
+their contracts and share the same `state.json`, plan revision and gates. With
+the scheduler enabled they are explicit manual/override paths and cannot
+duplicate a scheduler spawn or bypass a gate.
 
-`tower.plan.revised` and `tower.plan.reviewed` are process-local domain events
-(28 events total, docs/reference/events.md). Durable automatic events add
-`plan.review.verdict` and `scheduler.attention` (12 typed names from 8 sources).
-Plan revisions themselves emit only the domain event: a synchronous tower action
-does not send itself a wake notice.
+`tower.plan.revised` and `tower.plan.reviewed` are process-local domain events.
+Persistent automatic events add `plan.review.verdict` and
+`scheduler.attention` (8 sources / 12 typed automatic names, 28 generated
+events in total). Plan revisions send no automatic self-notice, avoiding wake
+loops. `tower.plan.reviewed` is emitted by reviewer rounds that commit a
+`pass`/`needs-human` verdict and by human pass/reject decisions (with optional
+`decision` and resolved `reviewerRoute` payload fields); human revise is a plan
+edit and emits `tower.plan.revised`, never a fake verdict.
 
-## Configuration
+## Configuration keys (74 keys / 22 sections)
 
-| Key | Default | Meaning |
-|---|---|---|
-| `scheduler.enabled` | `true` | Autonomous advancement through internal services. `false` disables automatic ticks only; the plan state and all direct facade actions remain. |
-| `scheduler.autoMerge` | `false` | Opt-in: when every existing merge gate already passes, the scheduler invokes the internal merge use case. Default `false` surfaces a gate-clear completed mission as `merge-awaiting-human`. Never bypasses review, acceptance, blockers, base checks or tests. |
-| `scheduler.fallbackIntervalMs` | `30000` | Host-internal bounded fallback timer (1000–3600000 ms). It is not a model-facing wait surface. |
-| `plan.autoReview.enabled` | `false` | Enables adversarial plan review. Off means no plan-review behaviour change of any kind. |
-| `plan.autoReview.reviewerPreset` | `tower-reviewer` | Fresh read-only child preset for the independent reviewer; never the tower/planner preset. |
-| `plan.autoReview.reviewerModel` | `""` | Optional profile `spawn.models` alias (or `inherit`) for the reviewer; resolution failures fail closed to needs-human. |
-| `plan.autoReview.maxRounds` | `3` | Total review rounds in one human-guided review loop (1–10). |
-| `plan.autoReview.timeoutMs` | `120000` | Timeout for one reviewer round; timeout fails closed to needs-human. |
-| `plan.autoReview.onReviewerError` | `needs-human` | The only policy: errors/timeouts/malformed output fail closed. |
+- `scheduler.enabled` (default `true`): automatic advancement through internal
+  services. `false` disables automatic ticks only; manual facade paths remain.
+- `scheduler.autoMerge` (default `false`): when explicitly enabled and every
+  existing merge gate already passes, invokes the internal merge use case.
+  Default `false` surfaces a gate-clear mission as `merge-awaiting-human`.
+  Never bypasses review, acceptance, blockers, tests or base gates.
+- `scheduler.fallbackIntervalMs` (default `30000`, 1000–3600000): Host-internal
+  bounded fallback timer; never a model-facing wait/poll API.
+- `plan.autoReview.enabled` (default `false`): when off, plan/spawn behaviour is
+  unchanged (no pending review, gate, reviewer round or review event).
+- `plan.autoReview.reviewerPreset` (default `tower-reviewer`): must resolve to
+  the verified built-in read-only Tower reviewer composition. Host 0.3.0-rc.4's
+  `agentPresets.list()` exposes only `{id, name?, description?, order?, broken?}`
+  (no tool, permission or read-only metadata), so arbitrary/custom presets
+  cannot be proven read-only and are refused. The active
+  `agentPresets.compositionInventory()` rows must include enabled
+  `dsh-tower/reviewer` (which installs the read-only allow-list) and only the
+  reviewed read-only file tool modules. Missing/broken/unreadable/extra-module
+  definitions fail closed to `needs-human`.
+- `plan.autoReview.reviewerModel` (default `""`): **must be explicitly set when
+  auto-review is enabled** to a `spawn.models` alias. Empty, `"inherit"`,
+  unknown aliases and routes equal to the live tower/planner route fail closed
+  to `needs-human`. There is no fallback to `spawn.defaults.reviewer` or the
+  parent route. The planned route is checked against the live owner Agent
+  (`model.current()` with `options` fallback), then the actual live reviewer
+  child's resolved route is read from `ctx.get('agents')` after activation; it
+  must equal the planned route and differ from the owner route. The actual
+  `{provider, model, reasoningEffort?}` is recorded on the review row
+  (`reviewerRoute`), on `plan.review.reviewerRoute`, and on the emitted
+  `tower.plan.reviewed` payload (not just the alias).
+- `plan.autoReview.maxRounds` (default 3, range 1–10): total review rounds in
+  one human-guided loop.
+- `plan.autoReview.timeoutMs` (default `120000`): one reviewer round timeout;
+  timeout fails closed.
+- `plan.autoReview.onReviewerError` (only `needs-human`): errors/timeouts/
+  malformed output/missing or ambiguous reviewer configuration fail closed.
 
 Surface baseline: 74 config keys (+4), 22 sections (+2), 3 tools and 12 visible
-components unchanged. `scripts/component-surface.json`, `scripts/surface-baseline.json`,
-generated references and `scripts/pack-manifest.txt` are updated together.
+components unchanged. `scripts/component-surface.json`,
+`scripts/surface-baseline.json`, generated references and
+`scripts/pack-manifest.txt` are updated together.
 
 ## Durable state (additive on schema v5)
 
-`state.json` remains the single source of truth. Two optional additive root keys
-are validated by `domain/state/schema.js` and `domain/plan/state.js`:
+`state.json` remains the single source of truth. Two optional additive root
+keys are validated by `domain/state/schema.js` and `domain/plan/state.js`:
 
 - `plan`: `{ revision, graph: { nodes, edges }, editSeq, reviewSeq, reviews[],
   review, digest, updatedAt }`. Nodes carry `{ id, title, kind, status, deps,
-  priority, deferred, paused, addedBy }`; edges are `{ from, to }` for each
+  priority, deferred, paused, addedBy }`; edges are `{ from, to }` per
   dependency. Bounds: 200 nodes, 1000 edges, 50 retained review records.
 - `scheduler`: `{ workflow: { status: idle|active|paused|completed, startedAt,
   pausedAt, pauseReason, campaignRevision }, ready[], blocked[],
   running[], queue[], attempts[], pending[], holds[], needsHuman[],
   attentionKeys[], lastDecision, decisions[], tickSeq, updatedAt }`. Bounds:
   64 queue entries, 200 attempt summaries, 50 needs-human rows, 20 decisions,
-  32 merge holds, 100 attention keys.
+  200 holds (one most-recent hold per plan node), 100 attention keys, 200
+  running rows, 264 pending intents.
 
-Legacy states without either key remain valid and read as plan revision 0 with an
-idle scheduler; no schema-version bump or migration is needed. A tick never
-evaluates a legacy state that has no plan record, so upgrading never
-auto-spawns pre-existing manual missions. The first `mission.plan` (or first
-hot edit) initializes the plan at revision 1+ and activates the workflow.
+`planStateError` validates the shapes and bounds of `holds` (missionId, kind,
+reason, timestamp, planRevision/digest), `decisions` (timestamp/revision/
+tickSeq, action/ready/blocked/running lists, summary, queueDepth), `attentionKeys`
+(non-empty bounded strings), `pending` (unique actionId, kind, missionId,
+planRevision, createdAt, role, digest, claimedAt, deferredAt), `running` (missionId, role,
+phase, linked state attempt), `attempts`, `needsHuman`, `queue`, and the
+plan-review `humanRequest` plus its `autoOpen`/`lastAnswer` dialog metadata.
+Malformed on-disk state is rejected rather than silently accepted.
+
+Legacy states without either key remain valid and read as plan revision 0 with
+an idle scheduler; no schema-version bump or migration is needed. A tick never
+evaluates a legacy state with no plan record, so upgrading never auto-spawns
+existing manual missions. The first `mission.plan` or hot edit initializes the
+plan at revision 1+ and activates the workflow.
 
 `plan.digest` is a deterministic digest of plan-bearing mission fields (title,
 kind, scope, task texts, deps, context, references, policy, artifacts,
-deferred) — never operational lifecycle status, so spawning/working/merging does
-not invalidate a pass. A pass is bound to `{revision, digest}`. Hot edits bump the revision;
-a legacy `mission.update` that changes plan-bearing content without bumping the
-revision makes the pass stale by digest instead.
+deferred) — never operational lifecycle status, so spawning/working/merging
+does not invalidate a pass. A pass is bound to `{revision, digest}`. Hot edits
+bump the revision; a legacy `mission.update` that changes plan-bearing content
+without bumping the revision makes the pass stale by digest and forces a fresh
+bounded review round.
 
 ## Plan revisions and hot editing
 
 `mission.plan` creates revision 1. Every `mission.hotEdit` and every human
 `revise` is one transaction that increments `plan.revision` exactly once and
 persists through one state write/revision bump. `expectedRevision` is a
-compare-and-set: a mismatch throws/returns `plan-revision-conflict` with
-`{expectedRevision, currentRevision}` and writes nothing. Two concurrent edits
+compare-and-set: a mismatch returns/throws `plan-revision-conflict` with
+`{expectedRevision, currentRevision}` and writes nothing. Concurrent edits
 serialize on the state lock; the loser observes the conflict.
 
 Operations (1–32 per transaction, applied in order, all-or-nothing):
@@ -98,18 +139,21 @@ Refusals are stable `plan-edit-refused` errors whose message and `details`
 name the reason and conflicting neighbours/dependants/cycle (`scope-conflict`,
 `cycle`, `has-dependants`, `missing-dependency`, `in-progress-immutable`,
 `completed-history`, `terminal-immutable`, `node-limit`, `edge-limit`, …).
-The caller's state and the revision are unchanged on refusal.
+The caller's state and revision are unchanged on refusal.
 
-Validated atomically: dependency existence (existing or archived ids), no
-self-dependency and acyclicity over the resulting graph, scope ordering
-(overlapping open owning-path missions must be ordered by a dependency path,
-otherwise refused naming both neighbours), bounds, and the editability matrix:
+Validated atomically: dependency existence against **surviving live missions
+plus archived terminal ids only** (removing a mission in the transaction also
+removes its id from the live dependency allowance, so a later `add`/`rewire` in
+the same transaction cannot depend on it), no self-dependency and acyclicity
+over the resulting graph, scope ordering (overlapping open owning-path missions
+must be ordered by a dependency path, otherwise refused naming both neighbours),
+bounds, and the editability matrix:
 
 | Mission state | Allowed |
 |---|---|
 | `planned`, `paused`, `blocked` | Fully editable: add/remove (if no dependants), rewire, retitle, retask (tasks/context/scope), pause, resume, defer, annotate. Removing names any dependants. |
-| `active` (in progress) | Graph-wise immutable. Allowed: annotate; pause/resume as a **scheduling pause** of the node flag only — a live worker is never killed or orphaned and mission status/pauseCause do not change; interrupt remains the explicit separate control. |
-| `completed` | History preserved: annotate and append-only tasks (existing task texts must be an unchanged prefix); no rewiring, retitle, scope/context change, pause, resume, defer or removal. |
+| `active` (in progress) | Graph-wise immutable. Allowed: annotate; pause/resume as a **scheduling pause** of the node flag only — a live worker is never killed or orphaned and mission status/pauseCause do not change; interrupt remains the separate explicit control. |
+| `completed` | History preserved: annotate and append-only tasks (existing task texts must be an unchanged prefix); no rewiring, retitle, scope/context change, pause or removal. The single exception is an explicit `resume` when a durable scheduler hold exists for that mission (for example a failed/dead reviewer or refused merge): it releases the hold without changing completed status, history or acceptance. `resume` on an unheld completed mission is refused. |
 | `merged`, `abandoned` | Terminal, immutable (even annotate refused). |
 
 Pausing a `planned` node sets status `paused` (`pauseCause` default `user`);
@@ -118,6 +162,12 @@ when its blockers are worker-death (`worker-died`) blockers: blockers clear,
 status returns to `planned` for a fresh recorded attempt. Other blockers must be
 resolved by their owning flow first. Removing a node refuses and names
 dependants.
+
+Any explicit edit targeting a mission (resume, annotate, retask, retitle,
+rewire, defer or remove) also releases that mission's durable scheduler holds;
+editing an unrelated mission does not. A legacy `mission.update` on the mission
+advances `updatedAt`, so holds older than the mission edit are treated as
+released. Reviewer holds do not disappear merely because time passes.
 
 Plan review invalidation: any hot edit invalidates a previous pass; with
 `plan.autoReview.enabled` the new revision starts `pending` at round 1 (or the
@@ -129,13 +179,14 @@ inert `off`.
 A node is **ready** when: status `planned`; every dependency is satisfied
 (merged, abandoned, or a completed branchless survey); not deferred, paused or
 blocked; no scope conflict with an in-flight owning-path mission; plan
-auto-review passed for the revision when enabled; workflow active. A pending
-spawn intent blocks a duplicate spawn of the same mission.
+auto-review passed for the revision when enabled; workflow active; and no
+active scheduler hold on the mission. A pending spawn intent blocks a duplicate
+spawn of the same mission.
 
 Budget: `spawn.maxLiveWorkers` (default 4, max 64) shared with spawns; the
-scheduler counts live scheduled agents (workers and reviewers, running or
-spawning) and live roster workers/reviewers. There is no separate concurrency
-knob.
+scheduler counts live scheduled agents (workers and reviewers, running,
+spawning or `unverified`) and live roster workers/reviewers. There is no
+separate concurrency knob.
 
 Deterministic order: starvation-protected entries first (ready and not admitted
 for at least 3 ticks, ordered by `enqueuedAt` oldest first), then priority
@@ -149,12 +200,12 @@ protection is active.
 Advancement: ready nodes receive a `spawn-worker` action through the internal
 spawn pipeline with the action id as the attempt idempotency token. A completed
 mission whose review is required and not exempt (`review.mode: required`, or
-artifact acceptance remains a human gate) gets at most one automatic
-`spawn-reviewer`; the reviewer is a role `reviewer` child on the mission branch.
-Only a clean merge-recommended review advances to the merge gate; findings or
-hold verdicts surface `review-findings` and never auto-loop. With review
-`optional`/`off` or an allowed exemption the review is not required and the merge
-gate is evaluated directly.
+artifact acceptance remains a human gate) gets an automatic `spawn-reviewer`;
+the reviewer is a role `reviewer` child on the mission branch. Only a clean
+merge-recommended review advances to the merge gate; findings or hold verdicts
+surface `review-findings` and never auto-loop. With review `optional`/`off` or
+an allowed exemption the review is not required and the merge gate is evaluated
+directly.
 
 An artifact mission waits for explicit human `mission.accept`
 (`awaiting-acceptance`). Completed missions are evaluated by the existing merge
@@ -163,12 +214,33 @@ gate. When the gate is clear:
   `merge-awaiting-human` needs-human row and one `scheduler.attention` notice.
 - `scheduler.autoMerge: true`: a `merge` action invokes the internal merge use
   case; a gate refusal records a durable `holds` entry and attention notice,
-  never a bypass or retry loop. A refusal can be retried explicitly (manual
-  merge, or an annotation/edit that updates the mission, or by clearing state
-  through normal flows).
+  never a bypass or retry loop. The hold can be released explicitly by
+  `mission.hotEdit { op: "resume" }` or an edit targeting that mission; the next
+  tick re-evaluates readiness and gates from scratch.
 
 The scheduler does not automatically run `repo.teardown`; terminal worktrees are
 removed by the explicit teardown path.
+
+### Reviewer holds — never auto-respawned
+
+A scheduled reviewer that cannot reach a verdict is **held**, not retried:
+- spawn failure (`recordSchedulerActionFailure`): scheduler attempt `failed`,
+  durable hold `kind: "reviewer-spawn-failed"`, attention/needs-human row;
+  the mission remains `completed`.
+- reviewer death, interruption or report without a verdict discovered by
+  reconciliation: scheduler attempt closed (`died`/`cancelled`, cause recorded),
+  durable hold `kind: "reviewer-died"`, attention/needs-human row.
+- pending reviewer intent with no activation/roster record past the 60 s grace,
+  or an ended attempt observed before promotion: durable hold
+  `kind: "reviewer-crash-no-record"` or `reviewer-died`, one attention.
+
+A hold blocks **both** reviewer spawn and merge in every subsequent evaluation,
+regardless of how many ticks or unrelated state writes occur. No new reviewer
+pending intent, attempt or action id is created while held. The hold is
+released only by an explicit human/tower `mission.hotEdit` resume or edit of
+that mission (for a completed held mission, `resume` is allowed solely to
+release the hold). After release, the next tick may admit a fresh reviewer or
+merge with a new action id.
 
 ### Workflow and control
 
@@ -185,37 +257,115 @@ new plan revision instead.
 Ticks are triggered by state commits (`app/merge-write.js` → Host runtime
 `onStateCommitted`), worker settlement, plan revisions, human actions, and one
 bounded unref'd fallback timer (`scheduler.fallbackIntervalMs`). The Host
-runtime only runs a tick while the tower owner agent is live in
-`ctx.get('agents')`; cold/absent sessions keep the durable notice and are never
-auto-resumed. Ticks are coalesced (`state.running` / `state.again`) and never
-poll. Tests drive `tickScheduler(tower, { now })` deterministically.
+runtime attaches the fallback timer on `attach` (reload) without waiting for a
+state write, and rearms it after **every** firing — including unchanged ticks —
+until `dispose` clears it. The runtime only runs a tick while the tower owner
+agent is live in `ctx.get('agents')`; cold/absent sessions keep the durable
+notice and are never auto-resumed. Ticks are coalesced (`state.running` /
+`state.again`) and never poll.
 
-A tick: locks state → reconciles durable rows against roster/attempt facts →
-evaluates the pure engine → records projection, attempts, pending intents and
-attention events in one write-ahead state transaction → releases the lock →
-executes actions through internal services. Re-running a tick on the same
-revision is idempotent: pending intents/running rows and persisted attempt ids
-prevent a second spawn.
+A tick: locks state → obtains one explicit liveness observation and reconciles
+durable rows against roster, state-attempt and Host liveness facts → evaluates
+the pure engine → records projection, attempts, pending intents and attention
+events in one write-ahead state transaction → releases the lock → executes
+actions through internal services. Re-running a tick on the same revision is
+idempotent: pending intents/running rows and persisted attempt ids prevent a
+second spawn.
+
+### Revalidation before every side effect
+
+A tick's action list is only a proposal. Immediately before any runtime call,
+`executeScheduledActions` invokes `claimScheduledAction`, which takes the state
+lock and revalidates the action atomically against the persisted state:
+- the pending intent still exists, matches kind/mission and is not already
+  claimed;
+- the expected `plan.revision`, `plan.digest` and the digest captured when the
+  intent was admitted still match the current plan content (so a hot edit or a
+  same-revision legacy drift supersedes it);
+- plan review still passes for the current revision when enabled;
+- no durable hold exists for the mission;
+- workflow is active for automatic actions; for workers the mission is still
+  `planned` with satisfied dependencies, no blockers/deferral/paused node/scope
+  conflict and no other live/pending worker; for reviewers the mission is still
+  completed, acceptance satisfied, review still required and missing, with no
+  other reviewer running/pending/live; for merges the mission is still
+  completed, review is clean/exempt, `scheduler.autoMerge` is still true and no
+  duplicate merge is pending.
+
+On success it writes `claimedAt` to the pending intent under the lock. If any
+precondition fails, no runtime spawn/reviewer/merge call is made: the pending
+intent is removed, the scheduler attempt is closed `cancelled` / `superseded`
+with a reason, and an activity line is appended. A fresh tick under the new
+revision/state admits new work normally. Even when plan review is off, a hot
+edit between admission and execution cannot be overtaken by the older action.
+
+The claim, the runtime side effect and any failure recording execute while
+holding the process-local repository action gate (`app/plan-action-gate.js`).
+In-process plan/scheduler mutations (`mission.plan`, `mission.update`/`updateMany`,
+`mission.hotEdit`, human revise, scheduler pause/resume and explicit review
+requests) acquire the same gate, so a concurrent edit either commits before the
+claim (stale action cancelled with no side effect) or waits until the side
+effect finishes. The state lock remains authoritative across processes; its
+claim marker + digest/revision checks make a cross-process stale action fail
+closed. If the runtime reports the owner is cold (`deferred: true`), the claim
+is released, `deferredAt` is recorded, no failure/death is fabricated and no
+crash grace is charged; later live ticks re-propose the same unclaimed intent
+under its action id and it must pass claim revalidation again. A deferred
+intent whose plan revision/digest changed is cancelled `superseded` without
+side effects. A tick under a new revision/state admits new work normally.
+
+### Durable attempt resolution and liveness reconciliation
+
+The scheduler resolves the actual durable state attempt created for a scheduled
+spawn using the stored `stateAttemptId`, then `requestId === actionId` (the
+idempotency token the spawn pipeline records), then matching roster/agent
+identity. It links `attemptId` on the run and attempt summary and honors the
+state attempt's `endedAt`/`cause`:
+- `interrupted`/`cancelled` → scheduler attempt `cancelled`, cause `interrupted`;
+  worker mission paused (`pauseCause: user`) and `worker-interrupted` attention.
+- ended `report` without mission completion → scheduler attempt `died`, cause
+  `report-without-completion`; worker paused (`pauseCause: failure`) and
+  `worker-settled-unfinished` attention.
+- crash/failed/absent Host agent without a normal report → scheduler attempt
+  `died`, cause `crash`; worker paused (`pauseCause: failure`) and `worker-died`
+  attention; reviewer death writes `reviewer-died` hold.
+
+The Host runtime supplies the explicit observation from the installed
+`ctx.get('agents')` AgentRegistry (`list()` is authoritative for live agents;
+`get(id)` is the per-id fallback if listing fails). Only an available
+observation with an explicit `live` entry proves liveness. A dead/absent worker
+— even while a stale `active`/`reserved` roster row remains — becomes a durable
+death record, a paused node and attention, and is never kept running forever or
+silently respawned. When the registry is missing, unreadable, list/get throws,
+or no observation/probe exists, liveness is `unknown`: the tracked run moves to
+`phase: "unverified"` and raises one `worker-liveness-unknown` /
+`reviewer-liveness-unknown` attention. It is **never** treated as live proof:
+it is not counted as a confirmed live run, cannot spawn/merge, and is not
+fabricated into a death. Later verified `live` restores `running`; confirmed
+`absent` settles death. Manual active missions are adopted only when the Host
+observation proves the roster agent live; otherwise they surface through the
+fail-closed `active-unowned`/liveness attention path.
 
 Crash recovery: a pending spawn intent with no attempt/roster record for 60 s is
 reconciled as a crash: a durable `died`/`crash` attempt summary is recorded, a
-planned node becomes `paused` with `pauseCause: failure`, one
+planned worker node becomes `paused` with `pauseCause: failure`, one
 `scheduler.attention` notice is emitted, and no duplicate spawn or automatic
-retry occurs. A tracked worker that dies/interrupts/settles without completing
-is reconciled from roster + attempt facts: the attempt closes with the recorded
-cause, the mission moves `active → paused` (`pauseCause: failure`), and one
-worker-died/interrupted/unfinished attention condition is raised. A reviewer
-that dies before a verdict surfaces `reviewer-died` without auto-respawn. A
-merge intent past the grace window records a `merge-outcome-unknown` hold. A
-manual active mission with no live roster row is surfaced as `active-unowned`
-and never duplicated.
+retry occurs; a reviewer in the same crash window gets a
+`reviewer-crash-no-record` hold. A merge intent past the grace window records a
+`merge-outcome-unknown` hold. A manual active mission with no verified live
+roster worker is surfaced as `active-unowned` and never duplicated. While an
+explicit async merge job for the state is `running`, the tick yields without
+writing state; a failed/cancelled/unknown explicit merge job that already
+settled at/after the mission's last update is not duplicated as a second
+scheduler attention (its job notice is the surfaced outcome).
 
 Human resume of a paused node (`mission.hotEdit { op: "resume" }`) returns it to
-`planned`; the next tick creates a new action/attempt id (attempt count 2+). An
-immediate spawn failure records a `failed` attempt, pauses the node (worker) or
-surfaces reviewer failure, and never loops. If the Host runtime has no live
-owner agent when a spawn action runs, the action is deferred: the intent stays
-pending for a later live turn and is not recorded as a failure.
+`planned`; the next tick creates a new action/attempt id (attempt count 2+).
+Immediate spawn failure records a `failed` attempt, pauses the node (worker),
+stores a reviewer hold (reviewer) or a merge hold (merge), and never loops. If
+the Host runtime has no live owner agent when a spawn action is claimed, the
+internal handler is not started and the action is deferred: the intent stays
+pending for a later live tick and is not recorded as a failure.
 
 All decision changes and attention conditions append bounded activity entries
 (`type: "scheduler"`); plan edits append `type: "plan.edit"`; review rounds
@@ -229,18 +379,36 @@ addition is an inert `plan.review.status: "off"` marker.
 
 When on, each plan revision gets one reviewer round before its first spawn:
 `mission.plan`/`hotEdit`/human revise arm `pending`; a tick/admission never
-spawns or merges under a revision without a pass. `runPlanReviewRound` (called
-by the Host runtime, or directly in tests) claims `running` durably under lock,
+spawns or merges under a revision without a pass. `runPlanReviewRound` claims
+`running` durably under lock with the snapshot and its **claimed digest**,
 runs one reviewer outside the lock, then commits only if the same
-revision/round/claim is still current; a result arriving after a plan edit is
-discarded as stale and cannot pass the new revision.
+revision/round/startedAt claim is current **and** the current plan digest still
+equals the claimed digest. A result arriving after a plan edit/revision/round
+change is discarded as stale. A same-revision legacy drift detected while the
+reviewer was pending discards the verdict (it can never commit a pass), consumes
+the bounded round and re-arms `pending` for round + 1 on the new digest; if
+`maxRounds` was reached it parks `exhausted` (`errorReason:
+"plan-content-drift"`) with a `needs-human` notice. `finishRound` enforces the
+same digest guard defensively and never stamps the post-drift digest on a
+verdict.
 
 Reviewer independence and safety:
-- One fresh child agent through `ctx.subagents.startActivation` with preset
-  `plan.autoReview.reviewerPreset` (default `tower-reviewer`, never `tower`),
-  optional model alias from `plan.autoReview.reviewerModel`/reviewer default,
-  read-only reviewer preset tools, `maxDepth: 1`, structured output schema
+- One fresh child agent through `ctx.subagents.startActivation` with the
+  verified read-only built-in preset `tower-reviewer` (never `tower`; see the
+  configuration rules above for why arbitrary presets cannot be proven
+  read-only under Host 0.3.0-rc.4), an explicit `plan.autoReview.reviewerModel`
+  alias, `maxDepth: 1`, and structured output schema
   `{verdict: "pass"|"needs-human", findings[], reviseSuggestions[], risks[], questions[]}`.
+- The planner route is read from the live tower owner Agent. The configured
+  alias's planned `{provider, model}` must differ. After activation the live
+  child Agent's actual resolved route is read from `ctx.get('agents')`; it must
+  equal the planned route and differ from the owner route, otherwise the
+  activation is disposed and the round fails closed (`reviewer-route-unverified`
+  / `reviewer-route-not-distinct`). The actual route is recorded, never just
+  the alias. Missing config yields `reviewer-model-unconfigured`; unknown alias
+  `reviewer-model-unknown`; non-read-only/extra-module preset
+  `reviewer-preset-not-read-only`; missing preset `reviewer-preset-missing`;
+  unverifiable/broken preset registry `reviewer-preset-not-verified`.
 - The reviewer never receives the tower's private reasoning or transcripts.
   Snapshot = missions (id,title,kind,status,scope,deps,tasks,context,references,
   policy,artifacts,deferred), graph edges/priority, bounded risks and gate
@@ -251,7 +419,7 @@ Reviewer independence and safety:
   parsed strictly as data.
 - Self-review is impossible: the validator rejects an empty identity, the
   tower/planner agent id, the name `tower`, and the `tower` preset. The reviewer
-  record stores actual child id, name, preset and model.
+  record stores actual child id, name, preset, actual model and `reviewerRoute`.
 
 Verdict validation: `pass` requires no blocking finding (`blocking: true` or
 severity `high`/`critical` invalidates a pass); `needs-human` requires at least
@@ -261,77 +429,137 @@ durable `needs-human` review row with a high-severity blocking finding, an error
 `{code, message}` and actionable suggestions — never an automatic pass. Runner
 timeout defaults to `plan.autoReview.timeoutMs` (120 s).
 
-Human loop: a `needs-human` (or `exhausted`) review opens one durable human
-decision request (`plan.review.humanRequest {id, questionId:
-"tower-plan-review", revision, round, openedAt, status, options}`) and emits one
-`plan.review.verdict` durable notice/wake. The interactive decision is the
-human-gated `mission.revisePlan` method (the Host `userQuestions` dialog; a
-detached background prompt is deliberately not opened because Host questions
-need a live turn/answerer). The tower may pass proposed `edits` and an optional
-`opinion`; the human sees the plan summary, reviewer findings/suggestions,
-proposed edits and chooses one of:
-- **Pass the plan** — records a human override with an audited `authorizationRef`
-  derived from the answered question interaction, `by: "human"`, `passedBy:
-  "human"`, `humanOverride` and `humanRequest.status: "answered"`; unblocks.
-- **Apply edits and re-review** (offered only when edits were proposed and the
-  round limit is not reached) — the human's selection/opinion, not the model's,
-  authorizes one atomic hot-edit transaction: new plan revision, round +1,
-  previous findings/suggestions and human opinion attached to the next reviewer
-  prompt; review re-runs.
-- **Reject the plan** — records the human reject decision; the plan stays
-  unspawned and surfaces `plan-review-rejected`.
+### Human decision loop — detached dialog and on-demand gate
 
-Cancellation, missing selection/service and policy refusal record nothing and
-never auto-pass (`approval-declined` / `approval-unavailable`). `revise` without
-`edits` is invalid; a revise at `maxRounds` is refused with `plan-review-blocked`
-and parks the review as `exhausted` (needs-human), never looping. `maxRounds`
-bounds total rounds in a human-guided loop; exhaustion parks the plan as
-needs-human; the human may still explicitly pass or reject. Records are bounded
-to the latest 50 rows in `plan.reviews[]` with `{id, revision, round, reviewer,
-reviewerAgentId?, preset?, model, verdict, findings, suggestions, risks,
-questions, at, digest, error?, human?}`. A human pass is attached to the current
-round row (`human: {decision, opinion, by, at, authorizationRef?}`).
+`finishRound` records a `needs-human` (or exhausted) review with a durable
+`plan.review.humanRequest { id, questionId: "tower-plan-review", revision,
+round, openedAt, status: "open", options: [pass, revise, reject] }` and emits
+one `plan.review.verdict` automatic notice/wake. After the durable commit, the
+Host runtime itself opens the decision dialog when the owner is live:
+
+- It checks the exact live owner root Agent in `ctx.get('agents')` and calls
+  `ctx.get('userQuestions').ask({ agent: ownerAgent, signal, questions:
+  [{ id: "tower-plan-review", header, question, detail, options:
+  [PLAN_REVIEW_OPTIONS.pass, PLAN_REVIEW_OPTIONS.revise,
+  PLAN_REVIEW_OPTIONS.reject] }] })`. Installed Host 0.3.0-rc.4's
+  `UserQuestionService.ask` validates the exact live root Agent (and rejects
+  delegated subagent callers) but does not itself require an active tool turn;
+  its scoped waterfall is forwarded to the owner session's `userQuestions`
+  request event. The one question is the same durable request id for that
+  review revision/round.
+- `humanRequest.autoOpen` records `{ state: "opening" → "opened" → "answered",
+  at, updatedAt, ownerAgentId, decision?, answeredAt?, reason?, replacedStaleOwner? }`.
+  The in-process dialog map plus durable state dedupe repeated ticks/drains so
+  exactly one question is opened per request. A stale `opening`/`opened` state
+  from a previous runtime (reload) is marked `replacedStaleOwner` and one new
+  dialog replaces it. A late answer is applied only if the same plan revision,
+  round and request id are still current; it is never written into a newer
+  review. Invalid/no selection is recorded `answered` with `invalid: true` and
+  leaves the plan needs-human (no auto-pass, no reopen loop).
+- **Pass** answer resolves through `resolveHumanPlanDecision` with an audited
+  `authorizationRef` derived from the answered interaction; the human override
+  has `by: "human"`, `passedBy: "human"`, `humanOverride`, the review row gets
+  `human: {decision, opinion, by, at, authorizationRef}`, and the dialog is
+  recorded `answered`. **Reject** resolves the same way and leaves the plan
+  unspawned. Both record a human answer event and emit `tower.plan.reviewed`
+  with `decision: "human-pass"` / `"human-reject"`. A stale/conflicting answer
+  fails closed and never affects a newer revision.
+- **Revise** selection carries optional free-text opinion only; the detached
+  dialog has no structured edit payload and never parses edits from prose. It
+  records `humanRequest.lastAnswer { decision: "revise", opinion, at,
+  nextAction }`, `humanOpinion`, and `autoOpen.state: "answered"` while the
+  review stays `needs-human` at the same round; it never advances or reopens in
+  a loop. The tower (or caller) must then use the human-gated
+  `mission.revisePlan` path with explicit structured `edits` and the opinion.
+  `resolveHumanPlanDecision({ decision: "revise", edits, opinion, ... })`
+  applies those edits through the same atomic hot-edit transaction: new plan
+  revision, round + 1, prior findings/suggestions and human opinion attached to
+  the next reviewer prompt, review re-armed `pending`. A revise without `edits`
+  is invalid; a revise at `maxRounds` is refused (`plan-review-blocked`) and
+  parks `exhausted`, never looping. On exhaustion the human may still pass or
+  reject explicitly.
+- If `userQuestions` is missing or has no answerer, the runtime records
+  `autoOpen.state: "unavailable"` (`user-questions-unavailable` /
+  `NO_PROVIDER`) once, keeps the durable open request and does not repeatedly
+  rewrite or claim a dialog was shown. If the owner is not live, nothing is
+  opened or claimed. The on-demand `mission.revisePlan` method remains fully
+  available; it is the only path that can turn a Revise selection/opinion into
+  actual plan edits. This module cannot prove a connected GUI displayed or a
+  human saw the detached question; a live UI smoke remains release
+  verification.
+
+`mission.revisePlan` (through `host/plan-review-human.js`) is the synchronous
+human gate for proposed edits: it calls `ctx.userQuestions.ask` with the same
+`tower-plan-review` question id, shows the plan summary, reviewer findings/
+suggestions and proposed edits, and offers Pass, Revise (only when edits were
+proposed and the round limit is not reached) and Reject. Cancellation, missing
+selection/service and policy refusal record nothing and never auto-pass
+(`approval-declined` / `approval-unavailable`). `authorizationRef` is derived
+from the answered interaction, never from model consent. `maxRounds` bounds
+total rounds in a human-guided loop; exhaustion parks the plan as needs-human.
+
+Records are bounded to the latest 50 rows in `plan.reviews[]` with `{id,
+revision, round, reviewer, reviewerAgentId?, preset?, model, modelAlias?,
+reviewerRoute?, verdict, findings, suggestions, risks, questions, at, digest,
+error?, human?}`. A human pass is attached to the current round row.
+`tower.plan.reviewed` payload carries `{at, planRevision, revision, round,
+reviewId, verdict}` plus optional `decision` for human decisions and optional
+`reviewerRoute` for resolved reviewer rounds.
 
 `mission.requestPlanReview` explicitly arms a pending/stale review (idempotent
 while pending/running; no-op when already passed; refuses needs-human/exhausted/
-rejected so it never overrides a human decision). When auto-review is enabled the
-same revision-bound gate also refuses direct manual `agent.spawn`,
+rejected so it never overrides a human decision). When auto-review is enabled
+the same revision-bound gate also refuses direct manual `agent.spawn`,
 `agent.takeover` and `mission.merge` calls through `tower_script` with
 `plan-review-blocked` before any job acceptance or side effect, so a script
-cannot bypass the plan gate that the scheduler enforces. `mission.planDag.planReview`
-and `mission.schedulerStatus.planReview` expose durable state plus computed
-`enabled/status/round/stale/waitingForHuman`. When enabled, `repo.doctor` adds a
-read-only `plan-review` row warning on an enabled-but-unreviewed plan, a stale
-pass or a needs-human/exhausted/rejected review (absent when off, so default
-doctor output is unchanged). The model-facing observability surface is
-`mission.planDag`.
+cannot bypass the plan gate that the scheduler enforces.
+`mission.planDag.planReview` and `mission.schedulerStatus.planReview` expose
+durable state plus computed `enabled/status/round/stale/waitingForHuman`. When
+enabled, `repo.doctor` adds a read-only `plan-review` row warning on an
+enabled-but-unreviewed plan, a stale pass or a needs-human/exhausted/rejected
+review (absent when off, so default doctor output is unchanged). The
+model-facing observability surface is `mission.planDag`.
 
 ## Limits, migration and known boundaries
 
 - The Host live reviewer activation path (`host/scheduler-runtime.js`) uses
-  `ctx.subagents.startActivation` with `outputSchema` and requires a live tower
-  owner in `ctx.get('agents')`; automated tests cover the runner contract with
-  injected runners and the internal services. A live-model reviewer smoke
-  remains a release-environment check, not claimed as run here.
+  `ctx.subagents.startActivation` with `outputSchema`, checks the installed
+  Host preset registry/composition inventory and the actual child route, and
+  requires a live tower owner in `ctx.get('agents')`. Automated tests cover the
+  runner contract, policy refusals, route recording, timers, liveness
+  observation and the detached dialog with fakes/injected runners. A live-model
+  reviewer smoke and a real connected-UI dialog smoke remain release-environment
+  checks, not claimed as run here.
 - Forge/PR landing (#266) is not implemented. `mission.land`/`mission.forgeStatus`
-  remain reserved/unknown.
-- Scheduled reviewer spawn reuses the internal `tower_spawn` handler and the
-  configured reviewer placement; it requires the normal reviewer prerequisites
-  (preset/route) and records refusals as reviewer attention, never bypassing them.
+  remain reserved/unknown. Automatic teardown is not performed (explicit
+  `repo.teardown` after merges); `scheduler.autoMerge` defaults false and is
+  opt-in only.
+- Reviewer activation requires the built-in `tower-reviewer` profile row (with
+  its `dsh-tower/reviewer` policy and read-only file tools) and an explicit
+  `plan.autoReview.reviewerModel` alias whose provider/model differs from the
+  live planner route. A repository-only config cannot supply the profile model
+  pool; migrations must add the alias and choice at profile level.
 - `mission.update` remains for ordinary lifecycle/task/scope edits. It is not a
   plan hot edit and does not bump `plan.revision`; when auto-review is enabled,
   changes to plan-bearing fields are detected by digest and force a fresh
-  bounded review round (fail-closed).
-- Auto teardown is not performed; use `repo.teardown` explicitly after merges.
+  bounded review round (fail-closed). Reviewer holds remain until an explicit
+  resume/edit and are not cleared by the passage of time.
+- Scheduled reviewer spawn reuses the internal `tower_spawn` handler and the
+  configured reviewer placement. Missing live owner defers the intent; other
+  activation/route/preset refusals are recorded as reviewer holds/attention,
+  never bypassed.
 
 ## Upgrade notes
 
 No migration command or schema-version change is required. Existing states load
 and read as plan revision 0/idle; the first plan or edit initializes the slices.
-Remove any stale model scripts that called removed wait/poll tools: read with
+Remove stale model scripts that called removed wait/poll tools: read with
 `mission.planDag`/`mission.schedulerStatus`, edit with `mission.hotEdit`, and
 resolve plan review with `mission.revisePlan`. The scheduler is enabled by
 default; set `scheduler.enabled: false` to retain purely manual advancement, and
 leave `scheduler.autoMerge: false` unless automatic gate-approved merges are
-wanted. Enable `plan.autoReview.enabled: true` deliberately; it is off by
-default.
+wanted. `plan.autoReview.enabled` remains off by default. To enable it, the
+profile must (1) register the built-in read-only `tower-reviewer` preset and
+(2) define a `spawn.models` alias for the reviewer whose provider/model differs
+from the live planner route, then set `plan.autoReview.reviewerModel` to that
+alias; empty/`inherit` no longer falls back to `spawn.defaults.reviewer`.

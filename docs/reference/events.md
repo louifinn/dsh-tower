@@ -23,7 +23,7 @@ replayed.
 | `tower.mission.merged` | `{ missionId, revision, at, commit }` | tower.mission.merge recorded the merge commit that landed the mission branch |
 | `tower.mission.abandoned` | `{ missionId, revision, at }` | a mission transitioned to "abandoned" |
 | `tower.plan.revised` | `{ at, planRevision, revision, source, operations }` | a plan revision was recorded by mission.plan, mission.hotEdit or a human revise |
-| `tower.plan.reviewed` | `{ at, planRevision, revision, round, reviewId, verdict }` | a plan-review round or human decision committed a verdict for a plan revision |
+| `tower.plan.reviewed` | `{ at, planRevision, revision, round, reviewId, verdict, decision?, reviewerRoute? }` | a plan-review round committed a pass/needs-human verdict, or a human pass/reject decision committed a verdict (human decisions carry decision; resolved reviewer routes carry reviewerRoute; human revise records an edit and emits tower.plan.revised instead) |
 
 ```js
 ctx.on('tower.mission.merged', ({ missionId, revision, at, commit }) => {

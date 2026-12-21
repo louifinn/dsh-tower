@@ -123,9 +123,16 @@ Doctor 新增只读 `model-routing` 行：配置的池/默认/fallback/规则形
 
 `plan.autoReview.enabled` 默认 **false**：关闭时不创建任何计划审查门禁、轮次或结论事件，计划与 spawn
 行为完全不变。开启后 `plan.autoReview` 包含 `reviewerPreset`（默认 `tower-reviewer`）、`reviewerModel`
-（空或 profile 模型池别名/`inherit`）、`maxRounds`（默认 3，1–10）、`timeoutMs`（默认 120000）与
-`onReviewerError: "needs-human"`。任何审查者错误、超时、畸形输出或非独立身份都失败关闭为 needs-human；
-审查者只能返回 `pass` 或 `needs-human`，通过结果绑定到一个计划修订/摘要。
+（默认 `""`，**启用时必须显式配置**）、`maxRounds`（默认 3，1–10）、`timeoutMs`（默认 120000）与
+`onReviewerError: "needs-human"`。任何审查者错误、超时、畸形输出、非独立身份、无法验证的 preset 或含糊
+路由都失败关闭为 needs-human；审查者只能返回 `pass` 或 `needs-human`，通过结果绑定到计划修订号**与申明
+摘要**（同修订旧式漂移会丢弃结论）。`reviewerPreset` 只接受经已安装 Host registry 名册与组合清单验证的内置
+只读 `tower-reviewer` 组合（Host 0.3.0-rc.4 不为任意 preset 发布工具/只读元数据）。`reviewerModel` 必须显式
+命名 profile `spawn.models` 别名；空/`inherit` 不再回退到 `spawn.defaults.reviewer`，配置的 provider/model
+与真实 child 解析路由都必须不同于存活控制塔/规划者路由。真实解析路由记录在审查/状态/事件上。兜底定时器在
+attach 时武装，每次触发后重新武装。needs-human/exhausted 提交后，若属主会话存活且 `userQuestions` 可用，
+Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revise/reject）；选择 revise 只记录意见，
+仍须显式 `mission.revisePlan` 提交编辑。完整契约与发布环境冒烟边界见 [scheduler.md](scheduler.md)。
 
 这些键是设置/调优，不是组件行：`scheduler.enabled`、`scheduler.autoMerge`、`scheduler.fallbackIntervalMs`
 与 `plan.autoReview` 已在 `docs/reference/surface-budget.md` 与 `scripts/component-surface.json` 分类。

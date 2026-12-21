@@ -62,6 +62,7 @@ app/mission-scope.js
 app/mission.js
 app/missionContext.js
 app/ownership.js
+app/plan-action-gate.js
 app/plan-control.js
 app/plan-review.js
 app/plan.js
