@@ -49,8 +49,8 @@ export function isUnknownRole(role) {
  * The one role contract. Every field is a role fact, never a shape fact:
  *
  *   preset: 'shape' uses the shape's resolved default preset, otherwise the
- *           reviewer preset row; `model` names the config.spawn.<slot>Model
- *           route (a shape supplies its own slot through shape.spawn.model);
+ *           reviewer preset row; `model` names the role's spawn.defaults slot
+ *           (a shape supplies its own slot through shape.spawn.model; ADR 0027);
  *   placement: 'mission' provisions the mission placement (branch worktree,
  *              shared checkout or detached sandbox), 'review-checkout' creates
  *              the disposable detached review checkout;
@@ -171,9 +171,11 @@ export function roleSupportsWorkerContext(role, shape) {
 }
 
 /**
- * Resolve the role-controlled spawn facts: preset, model route, placement and
+ * Resolve the role-controlled spawn facts: preset, model slot, placement and
  * briefing. The shape supplies `canMerge`/`worktree`/`spawn.model`; the role
- * decides how they are used.
+ * decides how they are used. The returned `modelSlot` names the profile-owned
+ * `spawn.defaults.<slot>` selection resolved by the pure routing planner; no
+ * model route object is read from the old 2.x per-role keys (they are removed).
  * @param {string} role
  * @param {{ config: any, shape: any, shapePreset?: string | null }} input
  */
@@ -183,8 +185,7 @@ export function resolveRoleSpawn(role, { config, shape, shapePreset = null }) {
   if (!spec) return null
   const preset = spec.preset === 'shape' ? (shapePreset ?? spawnConfig.workerPreset) : spawnConfig.reviewerPreset
   const modelSlot = spec.model === 'shape' ? (shape?.spawn?.model ?? 'worker') : 'reviewer'
-  const model = spawnConfig[`${modelSlot}Model`]
-  return { preset, model, placement: spec.placement, briefing: spec.briefing }
+  return { preset, modelSlot, placement: spec.placement, briefing: spec.briefing }
 }
 
 /**

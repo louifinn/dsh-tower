@@ -56,7 +56,8 @@ import {
 } from './checkpoints.js'
 import { openTurnInState } from './turns.js'
 import { isNotResumable, registerSpawnReservation } from './spawn.js'
-import { activateAndRecordSpawn, activationSignalFor, buildAgentOptions, buildSpawnBriefing } from './spawn-support.js'
+import { activateAndRecordSpawn, activationSignalFor, buildSpawnBriefing } from './spawn-support.js'
+import { describeModelAssignment, modelAssignmentView } from '../domain/routing/provenance.js'
 import { removeUnrecordedWorktree, resolveCheckoutRoot } from './provision.js'
 
 import {
@@ -72,6 +73,40 @@ import {
   resolveWorkerContextTarget,
 } from './spawn-environment.js'
 /**
+ * N421.1: an in-place resume wakes one already-started child and can never
+ * switch its model. When the caller explicitly passed a different spawnModel,
+ * keep the truthful prior assignment but return a clear receipt warning instead
+ * of silently ignoring the request. Omitted/default selections are not caller
+ * overrides and keep the historical quiet resume receipt.
+ * @param {any} plan
+ * @param {any} entry
+ * @returns {string | null}
+ */
+function warmResumeModelWarning(plan, entry) {
+  if (plan?.requestedSource !== 'override') return null
+  const requestedAlias = String(plan.requestedAlias ?? '')
+  const prior = entry?.modelAssignment
+  const priorView = modelAssignmentView(prior)
+  let sameActual = false
+  if (priorView.known) {
+    if (requestedAlias === 'inherit') {
+      sameActual = priorView.inherited === true
+    } else {
+      const candidate = Array.isArray(plan.candidates) ? plan.candidates[0] : null
+      sameActual = priorView.inherited !== true
+        && priorView.alias === requestedAlias
+        && priorView.provider === candidate?.provider
+        && priorView.model === candidate?.model
+        && (candidate?.reasoningEffort === undefined || priorView.reasoningEffort === candidate.reasoningEffort)
+        && (candidate?.maxTokens === undefined || priorView.maxTokens === candidate.maxTokens)
+    }
+  }
+  if (sameActual) return null
+  const aliasText = requestedAlias.length > 120 ? `${requestedAlias.slice(0, 117)}...` : requestedAlias
+  return `spawnModel "${aliasText}" was not applied: ${entry.name} is the same already-started child (${entry.agentId}) and a started agent is never switched between models. Kept ${describeModelAssignment(prior)}. Use a fresh spawn to choose a different model.`
+}
+
+/**
  * Execute a `tower_spawn` call with `context:"worker:<name>"`. Returns the same
  * `{report, activation, recordOutcome}` envelope as the fresh path; the in-place
  * resume additionally sets `resumed: true` and an activation without a result
@@ -79,7 +114,7 @@ import {
  * @param {{
  *   tower: any, ctx: any, config: any, context: any, mission: any, role: string, shape: any,
  *   args: any, request: any, view: any, observed: any, exec: any, signal: any,
- *   subagents: any, provider: any, preset: string, model: any,
+ *   subagents: any, provider: any, preset: string, routingPlan?: any, readModelPolicy?: any,
  *   reach: (phase: string) => void, assertLive: (phase: string) => void,
  *   markStarted?: any, recordSpawnSuccess: any, recordSpawnThrottle: any,
  *   runMissionDiscovery?: any, isSpawnAdmission?: (admission: any) => boolean,
@@ -88,7 +123,7 @@ import {
 export async function spawnWithWorkerContext(options) {
   const {
     tower, config, context, mission, role, shape, args, request, view, observed, exec, signal,
-    subagents, provider, preset, model, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
+    subagents, provider, preset, routingPlan, readModelPolicy, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
     runMissionDiscovery, isSpawnAdmission,
   } = options
   const missionId = mission.id
@@ -470,6 +505,7 @@ export async function spawnWithWorkerContext(options) {
       return { entry: row, attempt: attemptNow }
     })
     const entry = confirmed.entry
+    const modelWarning = warmResumeModelWarning(routingPlan, entry)
     const report = {
       name: entry.name,
       agentId: String(entry.agentId),
@@ -478,7 +514,11 @@ export async function spawnWithWorkerContext(options) {
       preset,
       provider,
       maxDepth,
-      ...(Object.keys(buildAgentOptions(model)).length > 0 ? { agentOptions: buildAgentOptions(model) } : {}),
+      // ADR 0027: an in-place resume wakes the same child in the same session;
+      // it never switches models, so it reports the prior recorded assignment
+      // truthfully (unknown for legacy rows) and sends no new agentOptions.
+      modelAssignment: modelAssignmentView(entry.modelAssignment),
+      ...(modelWarning ? { modelWarning } : {}),
       worktree: worktree ? { path: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit } : null,
       nodeModulesLink: worktree?.nodeModulesLink ?? null,
       sandbox: null,
@@ -548,7 +588,6 @@ export async function spawnWithWorkerContext(options) {
       completionReport: typeof mission.completionReport?.report === 'string' ? mission.completionReport.report : null,
     })
     briefing = `${baseBriefing}\n\n${resumeSection}`
-    const agentOptions = buildAgentOptions(model)
     if (runMissionDiscovery && isSpawnAdmission && roleSpawnDiscovery(role, shape) && isSpawnAdmission(config.tests?.admission)) {
       reach('discovery')
       const discovery = await runMissionDiscovery(tower, missionWithNew, { signal, tool: 'tower_spawn' })
@@ -570,7 +609,8 @@ export async function spawnWithWorkerContext(options) {
       mission: missionWithNew,
       role,
       config,
-      agentOptions,
+      routingPlan,
+      readModelPolicy,
       takeover: false,
       worktree: newWorktree,
       sandbox: null,

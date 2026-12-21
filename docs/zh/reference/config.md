@@ -54,6 +54,50 @@ merge、worktree 与 spawn 策略。它使用与 profile 配置相同的 JSON �
 的值（例如 `merge.timeoutMs` 小于 1000）会以稳定的 `config-invalid` / `config-unknown-key`
 工具错误码失败。
 
+## 模型池、默认选择与操作规则（ADR 0027，#359）
+
+模型路由属于 profile 拥有的调优配置。profile 定义命名模型池以及选择它的默认值：
+
+```yaml
+spawn:
+  models:
+    cheap:
+      provider: deepseek-account
+      model: deepseek-flash
+      description: 日常实现与调查。
+      reasoningEffort: low
+      fallback: [strong]
+    strong:
+      provider: deepseek-account
+      model: deepseek-pro
+      description: 困难实现与审查。
+      maxTokens: 8192
+  defaults:
+    worker: cheap        # 池别名或 inherit；省略则继承父会话
+    reviewer: inherit    # 省略则继承塔/当前模型
+    survey: cheap
+  followMain: false      # true 时在运行时上下文中列出保留的 inherit 选项
+  rule:
+    enabled: false
+    text: ''
+    requireApproval: true
+  agentCanEditRule: false
+```
+
+- 每个 `spawn.models.<别名>` 必须提供非空 `provider` 与 `model`；`description`、`reasoningEffort`、`maxTokens`（正整数）与 `fallback` 可选，其他路由键一律拒绝。`inherit` 为保留值，不能作为真实别名。
+- `spawn.defaults.{worker,reviewer,survey}` 各自是已定义的池别名或 `inherit`。仓库配置只能选择这三个值；`spawn.models`、`spawn.followMain`、`spawn.rule` 与 `spawn.agentCanEditRule` 归 profile 所有，仓库文件设置它们会以 `config-invalid` 被拒绝。仓库选择必须引用 profile 定义的别名，并仍受实时 Host 允许路由集合约束。
+- `fallback` 只是池别名的直接有序列表：与主别名一起去重，含主别名最多四个候选，绝不展开后续候选自己的 fallback 列表，`inherit` 也不能作为 fallback 候选。每个候选都必须存在于池中并满足 Host 允许路由。
+- 逐次 spawn 选择仅是 `tower.agent.spawn` 与 `tower.agent.takeover` 上的可选严格 `spawnModel`：池别名或 `inherit`；省略则使用角色默认值。`mission.plan` 与其他任何方法都不接受、也不绑定模型。提供 `spawnModel` 时请求来源为 `override`，否则来自默认选择（`default`）；若较后的直接 fallback 候选启动，记录的来源为 `fallback`。
+- 已移除的 2.x 键 `spawn.workerModel`、`spawn.reviewerModel`、`spawn.surveyModel` 绝不读取或静默映射。profile 或仓库配置中出现任一个都会在加载/保存/spawn 时以 `config-unknown-key` 失败，并给出点名 `spawn.models` 与 `spawn.defaults.<worker|reviewer|survey>` 的带日期迁移提示；请在 `spawn.models` 定义命名路由并在 `spawn.defaults` 选择。仓库仍不能定义模型池。
+
+**Host 校验与 fallback。** 当 Host `subagentModelSelection.enabled` 为 true 且允许列表非空时，`allowedRoutes()` 必须包含每个池别名的 provider/model；违规会在配置加载/保存时以 `model-route-not-allowed` 失败，doctor 的 `model-routing` 行报告，spawn 时拒绝（仓库默认值新选中被禁路由时错误点名仓库路径）。`ctx.llm` 目录成员关系是尽力而为的提示：模型未列出或目录不可用时 doctor 仅 warn，Host 适配器仍可能接受，实际 spawn 才是权威。Tower 绝不读取或使用 Host `defaultModel`/`defaultRoute()`。未知别名报 `model-alias-unknown`；单个主路由失败或被拒报 `model-route-unavailable` 或 `model-route-not-allowed`；两个或以上直接尝试失败报 `model-fallback-exhausted`。fallback 只在 child 启动前的模型解析/路由/预启动错误（例如激活时 provider 不可用或配额）时推进；参数、ACL、域校验、取消与启动后失败绝不推进，已启动 child 永不被切换。分类针对已安装 Host 错误码正向判定：路由/模型/provider/配额/可用性 code 可推进，而 `UNSUPPORTED_CAPABILITY`、`CONTINUATION_UNAVAILABLE`、`UNAUTHORIZED`、`INVALID_REQUEST`、`MODEL_SELECTION_DISABLED` 或 `INVALID_MODEL_SELECTION_SETTINGS` 等已类型化的非路由失败绝不重试其他别名，端到端保留自身 code（原始 Host 错误保留为 cause），绝不被改写为 `model-route-unavailable`、`model-fallback-exhausted` 或 `tool-internal`。已存在 Host 选择服务但实时 `allowedRoutes()` 抛错（rc.4 对启用的空/格式错误/重复 `allowedModels` 抛 `INVALID_MODEL_SELECTION_SETTINGS`）或返回格式错误/空/重复列表时，在配置加载、仓库打开、真实 spawn（任何候选激活之前）以稳定错误码 `model-selection-invalid` fail closed，doctor 报告 `fail`；只有有效的 disabled 设置或真正缺失的服务才不受限。
+
+**来源记录。** 每次 spawn 都记录请求别名、来源、实际 provider/model/reasoningEffort/maxTokens、每次尝试及失败 code（错误文本有界并脱敏）与结果 `started|failed`。同一对象作为可选 roster `modelAssignment` 与 mission `latestAssignment` 持久化，并在有界 activity 中摘要。检查视图（`agent.roster`/`agent.get`/`mission.get`）把新行投影为 `{known:true,status:"recorded",...}`，没有这些可选字段的旧行投影为 `{known:false,status:"unknown"}`；字段可选且存在时严格校验，因此 state 仍为 schema v5。已启动的分配记录 Host 父选项合并后的实际生效 child 选项，而不只是别名显式命名的字段：父 `agent.options.maxTokens` 在路由改变时仍会继承，除非别名设置了自己的 `maxTokens`；父 `reasoningEffort` 仅在解析后的 provider/model 等于父路由（取自 `model.current()`）且别名未命名 effort 时保留；别名显式的 `reasoningEffort`/`maxTokens` 会覆盖两者。`inherit` spawn 记录 `inherited:true`，若实时 Agent 暴露父路由/reasoningEffort/maxTokens 则如实记录（否则 provider/model 为 null 且记录已知 maxTokens），并且不发送显式 `agentOptions`。失败的 `inherit` 候选仍持久化合法的 `inherited:true` 失败分配，route 为 null 并带尝试/失败 code。原地 `context:"worker:<name>"` 续跑不发送新路由并保留先前真实分配；若调用方显式传入不同的 `spawnModel`，回执保留先前分配并追加 `modelWarning`，说明已启动的 child 未被切换且需使用新的 spawn。
+
+**运行时上下文与 `rule.set`。** 每次请求时 Host 会在稳定的 `tower_script` 方法 schema 之外收到有界的 `tower:model-routing` 运行时上下文贡献：当前池别名、描述与 reasoning effort（池段落最多 3,500 字符；仅当 `spawn.followMain:true` 时标题才提及且池中列出保留的 `inherit` 条目，为 false 时渲染出的上下文完全不出现 `inherit` 字样），加上启用的 `spawn.rule.text` 原文（最多 12,000 字符）；总计最多 16,384 字符，`interpolate:false`。提供者在每次请求重新读取生效配置，因此易变的 `spawn.rule.text` 编辑在下一次请求即生效，无需重挂载或更改方法 schema。`rule.set` 同步、仅塔可用，并要求 `spawn.agentCanEditRule:true`；严格输入只有 `text`（绝不接受 `enabled`、权限或其他配置）。`spawn.rule.requireApproval` 为 true（默认）时，塔通过 Host `userQuestions` 收集批准；缺少通道、策略阻止批准或 answerer 不可用返回 `approval-unavailable`，拒绝或附带自定义文本的回答返回 `approval-declined`，任何拒绝都零配置/审计写入。批准后只通过 Host settings API（`ctx.settings.mutate('tower-host', [{op:'set', path:['spawn','rule','text'], value}], expectedRevision)`）持久化，Tower 追加一条结构化 `type:"rule"` 审计活动，含 actor、source、新旧 SHA-256 哈希与长度、时间与审批状态。Tower 绝不直接写入 profile YAML。
+
+Doctor 新增只读 `model-routing` 行：配置的池/默认/fallback/规则形状无效、存在已移除 2.x 键，或池路由超出实时 Host 允许集合时为 fail；目录提示性缺口为 warn；通过时摘要池别名数、默认值、followMain、规则状态、`agentCanEditRule` 与允许路由策略。
+
 ## 全部键与默认值
 
 键列表、每个解析后的默认值与一行含义都从 `domain/config/schema.js` 生成到
@@ -230,9 +274,15 @@ doctor 的 `perf-latency` 行读取标准的最新报告路径 `<git-common-dir>
     merge:
       timeoutMs: 1800000
     spawn:
-      reviewerModel:
-        provider: deepseek-account
-        model: deepseek-flash
+      models:
+        strong:
+          provider: deepseek-account
+          model: deepseek-pro
+          description: 困难实现与审查。
+          reasoningEffort: high
+      defaults:
+        worker: strong
+        reviewer: inherit
 ```
 
 可选能力（`tower-skills`、`tower-batch`、`tower-import`、`tower-leases`、

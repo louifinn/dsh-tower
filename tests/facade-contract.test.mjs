@@ -9,7 +9,7 @@ import { FACADE_INPUTS } from '../domain/facade/acl.js'
 import { validateFacadeInput, toLegacyArgs, isPlainObject } from '../domain/facade/input.js'
 import { actionOutcome, refusalOutcome, facadeDetachedHandle, detachedHandle } from '../domain/facade/results.js'
 import { validateTowerScriptInput, facadeRuntimeLimits, countLines, FACADE_MAX_CALLS, FACADE_MAX_CODE_CHARS, FACADE_MAX_CODE_LINES, FACADE_MAX_OUTPUT_CHARS, FACADE_MAX_OUTPUT_LINES, FACADE_MAX_TIMEOUT_MS, FACADE_DEFAULT_TIMEOUT_MS, FACADE_MIN_TIMEOUT_MS, FACADE_RUNTIME_ERROR_KINDS } from '../domain/facade/limits.js'
-import { INTERNAL_FACADE_SERVICES, FACADE_EXTENSION_SLOTS, RESERVED_MODEL_ALIAS, REMOVED_WAIT_SURFACE, isExtensionDescriptor } from '../domain/facade/boundary.js'
+import { INTERNAL_FACADE_SERVICES, FACADE_EXTENSION_SLOTS, MODEL_ROUTING_SURFACE, RESERVED_MODEL_ALIAS, REMOVED_WAIT_SURFACE, isExtensionDescriptor } from '../domain/facade/boundary.js'
 import { TowerToolError } from '../domain/errors.js'
 import { runVmProgram } from '../adapters/ptc-vm.js'
 
@@ -178,8 +178,13 @@ test('limits: input validation and runtime budget constants cover every boundary
 
 test('staged #263/#358 boundary: scheduler/forge/plan-review slots are exported names only, absent from the live matrix and bindings', async () => {
   assert.deepEqual(Object.keys(INTERNAL_FACADE_SERVICES).sort(), ['authorization', 'events', 'gates', 'jobs', 'state'])
-  assert.deepEqual(Object.keys(FACADE_EXTENSION_SLOTS).sort(), ['forge', 'modelRouting', 'planReview', 'scheduler'])
+  // M324 implements model routing as spawnModel on existing agent methods, so
+  // only the future scheduler/forge/plan-review slots remain reserved names.
+  assert.deepEqual(Object.keys(FACADE_EXTENSION_SLOTS).sort(), ['forge', 'planReview', 'scheduler'])
   assert.equal(RESERVED_MODEL_ALIAS, 'inherit')
+  assert.equal(MODEL_ROUTING_SURFACE.input, 'spawnModel')
+  assert.deepEqual([...MODEL_ROUTING_SURFACE.methods], ['agent.spawn', 'agent.takeover'])
+  assert.equal(MODEL_ROUTING_SURFACE.ruleMethod, 'rule.set')
   assert.ok(REMOVED_WAIT_SURFACE.includes('wait') && REMOVED_WAIT_SURFACE.includes('watches'))
   for (const slot of Object.values(FACADE_EXTENSION_SLOTS)) {
     assert.equal(isExtensionDescriptor(slot) || typeof slot === 'object', true)

@@ -5,6 +5,7 @@ import { reviewsNewestFirst } from '../integration/review.js'
 import { FINDING_STATUSES, MISSION_STATUSES } from '../mission.js'
 import { fullMission, findingSummary, taskCounts } from '../summary.js'
 import { baseMismatchMessage, isReviewerRole } from '../vocabulary.js'
+import { modelAssignmentView } from '../routing/provenance.js'
 
 /** @typedef {import('../../types/index.js').Mission} Mission */
 /** @typedef {import('../../types/index.js').TowerState} TowerState */
@@ -316,6 +317,8 @@ export function agentRowSummary(entry, observation = {}) {
     activity: observation.activity ?? null,
     observed: observation.observed === true,
     stale: observation.stale === true,
+    // ADR 0027: actual model provenance; legacy rows without it read as unknown.
+    modelAssignment: modelAssignmentView(entry?.modelAssignment),
   }
   for (const key of ['lastObservedAt', 'failureReason', 'previousOutcome', 'outcome', 'outcomeAt', 'environment', 'context', 'summarySource', 'summaryChars', 'checkpointId', 'resumeOf', 'lastAttemptId', 'previousState', 'previousAttemptId', 'previousResumable', 'priorCause']) {
     if (entry?.[key] !== undefined) summary[key] = entry[key]

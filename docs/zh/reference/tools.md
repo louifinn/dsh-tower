@@ -42,6 +42,8 @@ event/notice 上。其他方法均为同步快路径。`mission.accept`、`rule.
 `preempt`（取代旧 `interrupt`）：抢占对方正在进行的回合使消息生效，绝不停止 agent，也不写入 roster
 `interrupted`；`wake` 保留，`agent.interrupt` 仍是生命周期停止。
 
+**模型路由与 `rule.set`（ADR 0027）。** profile 拥有 `spawn.models`（命名路由别名）、`spawn.defaults.{worker,reviewer,survey}`（别名或保留的 `inherit`）、`spawn.followMain`，以及操作规则 `spawn.rule { enabled, text, requireApproval }` 与 `spawn.agentCanEditRule`（默认 false）；仓库只能选择 `spawn.defaults`，不能定义模型、规则或权限。`agent.spawn` 与 `agent.takeover` 接受可选严格 `spawnModel`（池别名或 `inherit`）；其他方法不接受，`mission.plan` 永不绑定模型。fallback 只是直接有序别名列表，去重、含主别名最多四个候选且绝不递归；只有 spawn 时模型解析/路由/预启动失败会推进，参数/ACL/域/取消或启动后失败绝不推进，已启动 child 永不被切换。每次 spawn 都在 roster（`modelAssignment`）、mission（`latestAssignment`）与 activity 记录请求别名、来源（`default|override|fallback`）、经 Host 父选项合并后的实际生效 child 路由/effort/maxTokens、尝试/错误与结果；失败的 `inherit` 选择也记录为合法的 `inherited:true` 失败分配，旧行读取为 unknown。原地续跑保留先前分配，若显式不同的 `spawnModel` 未应用则在回执中追加 `modelWarning`。实时 Host `subagentModelSelection.allowedRoutes()` 集合在加载/保存、doctor 与 spawn 强制；已存在服务的启用选择无效或不可读时，在配置加载、仓库打开、spawn 以 `model-selection-invalid` fail closed，并由 doctor 报告 fail（只有真正缺失的服务或有效 disabled 设置不受限）。`ctx.llm` 目录仅作提示，spawn 才是权威；绝不使用 Host `defaultModel`。Host 错误分类为正向判定：能力、校验、准入、续接与参数失败端到端保留自身 code，绝不推进 fallback，也绝不被改写为模型路由失败。当前别名、描述、reasoning effort 与启用的规则原文以关闭插值的方式注入稳定 `tower_script` schema 之外的有界易变运行时上下文。`rule.set` 仅塔可用、只能改 `text`，要求 `agentCanEditRule:true`，默认通过 `userQuestions` 需人类批准（审批通道缺失/被策略阻止/不可用返回 `approval-unavailable`，拒绝返回 `approval-declined`，绝不写配置或审计），通过 Host settings 持久化并记录结构化审计活动。稳定路由错误码：`model-alias-unknown`、`model-route-not-allowed`、`model-route-unavailable`、`model-fallback-exhausted`、`model-selection-invalid`。Doctor 的只读 `model-routing` 行把无效池/默认/fallback/规则配置、已移除的 2.x `spawn.workerModel`/`reviewerModel`/`surveyModel` 键、允许路由违规以及已存在但无效的 Host 模型选择设置报告为 fail，把提示性目录缺口报告为 warn。
+
 ## 角色 ACL 概要
 
 五种角色（tower、worker、reviewer、survey、survey-sandbox）都只看到同一个 `tower_script` 工具，
@@ -74,7 +76,7 @@ event/notice 上。其他方法均为同步快路径。`mission.accept`、`rule.
 - `tower_mode`、`tower_reload` 保留为直接工具；后者仍仅随可选 `tower-hmr` 行注册
 
 所有参数改为严格 camelCase；`task_done`、`dry_run`、`include_read`、`auto_git_init`、
-`suggested_fix` 等旧写法被拒绝。`inherit` 为模型路由扩展（M324）保留，不是别名或方法。
+`suggested_fix` 等旧写法被拒绝。`inherit` 是保留的模型路由选择：只作为 `spawn.defaults.{worker,reviewer,survey}` 的值或 `agent.spawn`/`agent.takeover` 的可选 `spawnModel` 被接受，绝不是真实池别名、方法、工具或参数别名。
 
 ## 共享调度边界（预留）
 

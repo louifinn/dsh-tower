@@ -50,18 +50,24 @@ export const FACADE_EXTENSION_SLOTS = Object.freeze({
     entry: 'tower_script only',
     execution: 'internal plan-review service; human revise uses #263 hot-edit transaction',
   }),
-  modelRouting: Object.freeze({
-    owner: '#359 / ADR 0027 (M324)',
-    namespace: 'agent',
-    reserved: Object.freeze(['model']),
-    entry: 'per-spawn optional field on agent.spawn/agent.takeover; never on other methods',
-    execution: 'profile-owned model pool; reserved alias `inherit` is not a real pool alias',
-    note: 'M323 reserves the boundary only; rule.set is wired through the facade human gate and persistence seam, while pool/config schema lands with M324',
-  }),
 })
 
 /** Reserved model alias that can never name a pool entry. */
 export const RESERVED_MODEL_ALIAS = 'inherit'
+
+/**
+ * Implemented M324 model-routing surface (ADR 0027). The only per-call input is
+ * `spawnModel` on agent.spawn/agent.takeover; models, defaults, followMain,
+ * rule and permissions stay profile-owned, and tower_script runtime context is
+ * injected outside the stable method schema.
+ */
+export const MODEL_ROUTING_SURFACE = Object.freeze({
+  owner: '#359 / ADR 0027 (M324)',
+  input: 'spawnModel',
+  methods: Object.freeze(['agent.spawn', 'agent.takeover']),
+  values: 'profile-defined spawn.models alias or the reserved "inherit" selection',
+  ruleMethod: 'rule.set',
+})
 
 /** Namespaces/methods a script must never see from this layer. */
 export const REMOVED_WAIT_SURFACE = Object.freeze(['wait', 'poll', 'sleep', 'subscribe', 'watch', 'watches', 'watchSeq'])

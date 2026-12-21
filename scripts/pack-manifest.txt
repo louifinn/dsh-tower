@@ -79,6 +79,7 @@ app/spawn-environment.js
 app/spawn-flow.js
 app/spawn-identity.js
 app/spawn-prechecks.js
+app/spawn-routing.js
 app/spawn-support.js
 app/spawn.js
 app/teardown-exclude.js
@@ -245,6 +246,10 @@ domain/read/views.js
 domain/report.js
 domain/roles.js
 domain/roster.js
+domain/routing/context.js
+domain/routing/fallback.js
+domain/routing/model-pool.js
+domain/routing/provenance.js
 domain/scope.js
 domain/shapes/artifact.js
 domain/shapes/blockers.js
@@ -280,6 +285,7 @@ host/doctor-acceptance.js
 host/doctor-identity.js
 host/doctor-links.js
 host/doctor-locks.js
+host/doctor-model-routing.js
 host/doctor-perf.js
 host/doctor-worktrees.js
 host/doctor.js
@@ -300,6 +306,7 @@ host/mode-state.js
 host/modeState.js
 host/modeStore.js
 host/model-health.js
+host/model-routing.js
 host/ownership.js
 host/preset-reviewer.js
 host/preset-survey-sandbox.js

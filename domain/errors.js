@@ -178,6 +178,36 @@ export const ERROR_CODES = {
     retryable: true,
     nextAction: 'wait for the cooldown to expire, then retry',
   },
+  'model-alias-unknown': {
+    description: 'A model pool alias selection or direct fallback reference names an alias that is not defined under spawn.models in the Tower profile.',
+    trigger: 'spawn.defaults (profile or repository), spawn.models.<alias>.fallback, or per-spawn spawnModel on agent.spawn/agent.takeover names an undefined alias',
+    retryable: false,
+    nextAction: 'define the alias under spawn.models in the Tower profile, or select a defined alias or "inherit"; a repository config may only select a profile-defined alias',
+  },
+  'model-route-not-allowed': {
+    description: 'A model pool route lies outside the Host subagent model selection allowed routes while that setting is enabled with a non-empty allowed list.',
+    trigger: 'a spawn.models alias (or the default/override that selects it) has a provider/model pair the live Host subagentModelSelection.allowedRoutes() does not allow; Tower never substitutes the Host defaultModel',
+    retryable: false,
+    nextAction: 'add the provider/model route to the Host subagent model selection allowed models, or change the Tower profile spawn.models route/default to an allowed one; per-spawn, pass an allowed alias or "inherit" as spawnModel',
+  },
+  'model-route-unavailable': {
+    description: 'The selected model alias could not be resolved or started by the Host at spawn time and no direct fallback candidate started.',
+    trigger: 'startActivation rejects a new child before it is registered with a model/provider/route/pre-start error, or a pre-start Host allowed-route check denies the only candidate',
+    retryable: true,
+    nextAction: 'retry when the provider is available, or define a bounded direct fallback list under spawn.models.<alias>.fallback naming other configured aliases (at most 4 candidates including the primary)',
+  },
+  'model-fallback-exhausted': {
+    description: 'Every candidate in the primary alias and its bounded direct fallback list failed before a child started; the final error lists every attempt and failure code.',
+    trigger: 'two or more spawn-time model resolution/route/pre-start attempts failed for one spawn; argument, ACL, domain and post-start failures never advance the fallback list, and a started child is never switched',
+    retryable: false,
+    nextAction: 'inspect the recorded attempts on the roster/mission modelAssignment and in activity, retry when a provider is available, or adjust spawn.models.<alias>.fallback to direct aliases that can serve this route (max 4 candidates including the primary)',
+  },
+  'model-selection-invalid': {
+    description: 'The mounted Host subagent model selection setting is enabled but invalid or unreadable, so Tower fails closed and refuses explicit model routes instead of treating the restriction as unrestricted.',
+    trigger: 'the live Host `subagentModelSelection.allowedRoutes()` throws `INVALID_MODEL_SELECTION_SETTINGS` for an enabled empty/malformed/duplicate `allowedModels` setting (installed DSH 0.3.0-rc.4), or a present service exposes a malformed/empty/duplicate route list; checked at config load, repository open, spawn and doctor',
+    retryable: false,
+    nextAction: 'fix the Host subagentModelSelection setting: provide a non-empty list of valid unique provider/model entries in allowedModels so allowedRoutes() returns them, or disable enabled model selection; Tower accepts no explicit model route while the selection configuration is invalid',
+  },
   'preset-missing': {
     // #F79: the registry is the fallback copy for callers that throw this code
     // without their own remedy. It cannot know which preset row is missing, so
@@ -251,16 +281,16 @@ export const ERROR_CODES = {
     nextAction: 'stop live workers, release the foreign workspace lock, then retry the takeover',
   },
   'approval-unavailable': {
-    description: 'The human approval channel is unavailable for an ownership transfer, an artifact acceptance or a git-init authorization.',
-    trigger: '`tower_mode({ active: "takeover" })`, `tower.mission.accept({ missionId })` or `tower.repo.init({})` on a non-Git cwd with `init.autoGitInit:true` in a profile without the userQuestions service',
+    description: 'The human approval channel is unavailable or policy-refuses approval for an ownership transfer, an artifact acceptance, a git-init authorization or a tower rule.set operating-rule edit.',
+    trigger: '`tower_mode({ active: "takeover" })`, `tower.mission.accept({ missionId })`, `tower.repo.init({})` on a non-Git cwd with `init.autoGitInit:true`, or `rule.set({ text })` with `spawn.rule.requireApproval:true` when the profile lacks the userQuestions service, approval is policy-blocked, or the answerer is unavailable',
     retryable: false,
-    nextAction: 'use the human /tower takeover <reason> command (or accept in a session with the user-questions service available, or start the session in an existing Git repository); an artifact acceptance or git init is never auto-approved',
+    nextAction: 'use a profile with the user-questions approval channel and an approving policy (or the human /tower takeover <reason> command, an existing Git repository, or a profile-operator rule edit); ownership transfer, artifact acceptance, git init and rule.set are never auto-approved, and a refused rule.set changes no config or audit',
   },
   'approval-declined': {
-    description: 'The human declined, cancelled or did not answer the git-init authorization for the session cwd; nothing was created (no .git, no Tower state, no marker).',
-    trigger: '`tower.repo.init({})` inside tower_script on a non-Git cwd with `init.autoGitInit:true` when the human selects Cancel/closes the dialog/gives no answer; a repeated call in the same turn fails fast without asking again',
+    description: 'The human declined or cancelled an approval, or did not answer the git-init authorization; nothing was changed (for rule.set the rule text, config and audit are untouched; for git init no .git, Tower state or marker was created).',
+    trigger: '`rule.set({ text })` with requireApproval when the human selects Keep current rule, closes the dialog or gives no answer; artifact acceptance or `tower.repo.init({})` git-init authorization declined, cancelled, timed out or unanswered; a repeated same-turn git-init call fails fast without asking again',
     retryable: true,
-    nextAction: 'retry tower.repo.init({}) in a later turn if the human changes their mind, or start the session in an existing Git repository root',
+    nextAction: 'retry the request in a later turn if the human changes their mind; for rule.set the previous operating-rule text remains in force, and for git init start the session in an existing Git repository root',
   },
   'acceptance-human-only': {
     description: 'An artifact mission merges on a human acceptance of the committed tip; an agent cannot accept.',

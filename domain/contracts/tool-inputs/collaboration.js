@@ -33,6 +33,10 @@ export const SpawnInput = Type.Object({
     pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$',
     description: 'Optional caller-supplied idempotency token for tower_spawn: non-empty, at most 120 characters from A-Z a-z 0-9 . _ : - and starting alphanumeric. One token can start/activate at most one worker across all missions and roster names: the first durable attempt write consumes it. A retry or reuse with the same token is refused deterministically (invalid-transition with details.existing/attemptId and a remedy to retry without the token or use a new one) before any activation; refused pre-flight calls before that write consume nothing. Stored on the attempt as requestId (distinct from Tower\'s generated attemptId).',
   })),
+  spawnModel: Type.Optional(Type.String({
+    minLength: 1,
+    description: 'Per-spawn model selection for tower_script agent.spawn and agent.takeover: a profile-defined spawn.models alias, or "inherit" to follow the tower/parent current model. Omit to use the role default. Never accepted by mission.plan or any other method.',
+  })),
 }, { additionalProperties: false })
 
 export const RosterInput = Type.Object({}, { additionalProperties: false })

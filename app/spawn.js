@@ -23,6 +23,7 @@ import {
 } from './attempts.js'
 import { closeTurnInState, openTurnInState } from './turns.js'
 import { linkWorktreeDependencies } from './dependency-links.js'
+import { describeModelAssignment, isValidModelAssignment } from '../domain/routing/provenance.js'
 export { linkTargetIdentity, linkTargetKeepReason } from './dependency-links.js'
 
 function fail(message, code = 'invalid-argument') {
@@ -161,6 +162,14 @@ export async function recordSpawnOutcome(tower, input) {
       return null
     }
     applySpawnOutcome(entry, input, now)
+    // ADR 0027: persist failed/routed provenance with the outcome in the same
+    // state write. A started child keeps the actual assignment it was given;
+    // later deaths or retries never rewrite its model.
+    if (isValidModelAssignment(input.modelAssignment)) {
+      entry.modelAssignment = input.modelAssignment
+      const assignedMission = state.missions.find((mission) => mission.id === entry.missionId)
+      if (assignedMission) assignedMission.latestAssignment = input.modelAssignment
+    }
     const ended = endAttemptForOutcome(state, input, entry, now, lastTip)
     // #265: a failed/ended activation must not leave its mission `active` with
     // no live worker. The ending timestamp is the child's death time, so the
@@ -177,7 +186,7 @@ export async function recordSpawnOutcome(tower, input) {
       at: now,
       type: 'spawn',
       missionId: input.missionId,
-      text: `${entry.name} ${entry.state}${entry.outcome ? `: ${entry.outcome.slice(0, 160)}` : ''}`,
+      text: `${entry.name} ${entry.state}${entry.outcome ? `: ${entry.outcome.slice(0, 160)}` : ''}${isValidModelAssignment(entry.modelAssignment) ? ` (${describeModelAssignment(entry.modelAssignment)})` : ''}`,
     })
     if (reconciled) {
       await tower.appendActivity({
@@ -583,6 +592,10 @@ export async function recordSpawn(tower, input) {
     if (!mission) fail(`unknown mission "${input.missionId}"`)
     if (!Array.isArray(state.roster)) state.roster = []
     const now = Date.now()
+    // ADR 0027: the mission's latest assignment names the actual route chosen
+    // for this spawn; the same object is stored on the roster row below.
+    const assignment = isValidModelAssignment(input.modelAssignment) ? input.modelAssignment : null
+    if (assignment) mission.latestAssignment = assignment
     // #264 Phase 1: a recreated environment installs its fresh branch/worktree
     // in the same state write that records the new worker; the old checkout is
     // never adopted or overwritten.
@@ -660,7 +673,7 @@ export async function recordSpawn(tower, input) {
       at: now,
       type: 'spawn',
       missionId: input.missionId,
-      text: `${input.role} ${input.name} (${input.agentId})${towerSummaryNote}`,
+      text: `${input.role} ${input.name} (${input.agentId})${towerSummaryNote}${assignment ? ` — ${describeModelAssignment(assignment)}` : ''}`,
     })
     if (clearedWorkerDied) {
       await tower.appendActivity({

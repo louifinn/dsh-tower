@@ -42,7 +42,7 @@ boundary).
 
 **Strict camelCase inputs and one ACL matrix.** Inputs are one plain object per method with camelCase keys
 only. Old `op`/`ids` multiplexers, bulk `ids` shorthand and historical aliases/snake_case spellings are
-refused with `invalid-argument` whole-script. `inherit` is reserved for the model-routing extension (M324).
+refused with `invalid-argument` whole-script. `inherit` is the reserved model-routing selection (ADR 0027): it is accepted only as a `spawn.defaults.{worker,reviewer,survey}` value or per-spawn `spawnModel` on `agent.spawn`/`agent.takeover`, and is never a real pool alias, method, tool or historical input alias.
 Every role's `tower.*` bindings and the generated reference derive from `domain/facade/acl.js`; forbidden
 methods are absent from that role's proxy/bindings, and calling one throws stable `not-authorized`; unknown
 or component-disabled methods throw `unknown-method`. `tower` can call every available method subject to
@@ -87,14 +87,52 @@ script. All other methods are synchronous and reject an `async` input.
 **Human gates.** `mission.accept`, `rule.set`, `repo.init` when `autoGitInit` needs #275 authorization, and
 direct `tower_mode` takeover remain synchronous explicit human gates. Missing approval channel or refused
 policy returns `approval-unavailable`/`approval-declined`; approved answers are recorded once as
-`human.answer` with stable ids. The new profile keys `spawn.rule` (`enabled`, `text`, `requireApproval`) and
-`spawn.agentCanEditRule` (default false) gate `rule.set`, which may edit only `text`; the full model pool and
-routing keys remain M324 work. New error codes: `unknown-method`, `host-unsupported`.
+`human.answer` with stable ids. The profile keys `spawn.rule` (`enabled`, `text`, `requireApproval`) and
+`spawn.agentCanEditRule` (default false) gate `rule.set`, which may edit only `text` through the Host
+settings API (`spawn.rule.text` is volatile; the next request sees it live). When the rule is enabled its
+text is injected literally into bounded `tower_script` runtime context with interpolation disabled.
+Missing/ policy-blocked/unavailable approval returns `approval-unavailable`; declined answers return
+`approval-declined`; neither writes config or audit. Approved edits record a structured Tower audit row.
+
+**Model pool and routing (#359, ADR 0027) — breaking configuration migration.** The 2.x
+`spawn.workerModel`, `spawn.reviewerModel` and `spawn.surveyModel` keys are removed. Any profile or
+repository config still containing one fails load/save/spawn with `config-unknown-key` and a migration
+note naming `spawn.models` + `spawn.defaults.<worker|reviewer|survey>`; there is no silent fallback.
+Define named routes under the profile-owned `spawn.models` (`alias → { provider, model, description?,
+reasoningEffort?, maxTokens?, fallback? }`) and choose role defaults under `spawn.defaults.{worker,
+reviewer,survey}` (a defined alias or the reserved `inherit`; omitted inherits the parent/tower model).
+`spawn.followMain` defaults false and only controls whether `inherit` is advertised in runtime context.
+A repository config may only select `spawn.defaults.{worker,reviewer,survey}`; `spawn.models`,
+`followMain`, `rule` and `agentCanEditRule` are profile-owned and rejected in a repository file with
+`config-invalid`. `tower.agent.spawn` and `tower.agent.takeover` accept optional strict `spawnModel`
+(alias or `inherit`); no other method takes it and `mission.plan` never binds a model. Fallback is a
+direct ordered per-alias list only, deduplicated, bounded to four candidates including the primary and
+never recursive; only spawn-time model resolution/route/pre-start failures advance it, while
+argument/ACL/domain/cancellation/post-start failures never do and a started child is never switched.
+Every spawn records requested alias, source (`default|override|fallback`), the effective child
+route/reasoningEffort/maxTokens after Host parent-option merging, every attempt and failure code and
+outcome on the roster row (`modelAssignment`), mission `latestAssignment` and bounded activity; failed
+inherit attempts persist as valid `inherited:true` failed assignments, warm in-place resume keeps its
+prior assignment and adds a `modelWarning` when an explicit differing `spawnModel` is not applied, and
+legacy rows stay valid and read as `{known:false,status:"unknown"}`. When the Host
+`subagentModelSelection` setting is enabled with a non-empty allowed list, every pool route must lie in
+`allowedRoutes()` (config load/save, doctor and spawn enforce it); an enabled-but-invalid setting (rc.4
+throws `INVALID_MODEL_SELECTION_SETTINGS` for empty/malformed/duplicate `allowedModels`) fails closed
+with `model-selection-invalid` at config load, repository open, spawn and as a doctor fail, never
+unrestricted. Fallback classification is positive against installed Host codes: typed non-route
+failures such as `UNSUPPORTED_CAPABILITY`, `CONTINUATION_UNAVAILABLE`, `UNAUTHORIZED` or
+`INVALID_REQUEST` keep their own code end to end and never retry another alias. The `ctx.llm` catalog is
+advisory and spawn is authoritative; Tower never uses the Host `defaultModel`. New stable error codes:
+`model-alias-unknown`, `model-selection-invalid`, `model-route-not-allowed`, `model-route-unavailable`,
+`model-fallback-exhausted` (alongside the earlier `unknown-method`, `host-unsupported`,
+`approval-unavailable`, `approval-declined`). Doctor gains a read-only `model-routing` row for invalid
+pools, removed 2.x keys, allowed-route violations and invalid Host selection (fail) and advisory catalog
+gaps (warn).
 
 **Configuration/reference updates.** Tool count is now 3 build tools / 2 default (`tower_script`,
 `tower_mode`; optional direct `tower_reload`), all 53 methods live inside `tower_script` and are listed in
-`docs/reference/tower-script.generated.md`. Config keys are 69 (the two new rule keys above), tool error
-codes 50. Update any profile presets/allow-lists that still name old Tower tools to `tower_script`; update
+`docs/reference/tower-script.generated.md`. Config keys are 69 (the three routing keys replace the three
+removed route keys, with the two rule keys above), tool error codes 55. Update any profile presets/allow-lists that still name old Tower tools to `tower_script`; update
 scripts calling old tools to `tower.<resource>.<verb>` with camelCase inputs and `async: false` where the
 synchronous result is still required. The complete curated guide is `docs/reference/tools.md`.
 

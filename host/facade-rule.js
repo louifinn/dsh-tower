@@ -8,6 +8,7 @@
 // @ts-check
 import { createHash } from 'node:crypto'
 import { TowerToolError } from '../domain/errors.js'
+import { RULE_TEXT_MAX_CHARS } from '../domain/routing/model-pool.js'
 import { runtimeConfig } from './config.js'
 import { recordQuestionAnswer } from './human-answer-events.js'
 import { assertNotCancelled, isCancelled } from './tool-deadline.js'
@@ -53,7 +54,7 @@ export async function runRuleSet(ctx, { exec, tower, actor, input }) {
     )
   }
   const text = typeof input.text === 'string' ? input.text : ''
-  if (text.length > 12000) throw new TowerToolError('invalid-argument', 'rule.set text must be at most 12000 characters')
+  if (text.length > RULE_TEXT_MAX_CHARS) throw new TowerToolError('invalid-argument', `rule.set text must be at most ${RULE_TEXT_MAX_CHARS} characters`)
   const rule = spawn.rule && typeof spawn.rule === 'object' ? spawn.rule : {}
   const requireApproval = rule.requireApproval !== false
   const previousText = typeof rule.text === 'string' ? rule.text : ''
@@ -149,10 +150,33 @@ export async function runRuleSet(ctx, { exec, tower, actor, input }) {
     source: 'tower_script rule.set',
     previousHash,
     textHash,
+    previousChars: previousText.length,
+    chars: text.length,
     approval: approval.required ? 'approved' : 'not-required',
+    approvalRequired: approval.required,
   }
+  let auditRecorded = false
   try {
-    await tower.appendActivity({ at, type: 'rule', text: `rule.set by ${audit.actor} (${audit.source}): ${previousHash.slice(0, 12)} -> ${textHash.slice(0, 12)} (${audit.approval})` })
+    // Tower's own append-only activity is the audit ledger. Hashes and lengths
+    // identify old/new text without copying potentially sensitive prose into
+    // every log reader; actor/source/time/approval are structured fields too.
+    await tower.appendActivity({
+      at,
+      type: 'rule',
+      text: `rule.set by ${audit.actor} (${audit.source}): ${previousHash.slice(0, 12)} -> ${textHash.slice(0, 12)} (${audit.approval})`,
+      audit: {
+        actor: audit.actor,
+        source: audit.source,
+        previousHash,
+        textHash,
+        previousChars: audit.previousChars,
+        chars: audit.chars,
+        at,
+        approval: audit.approval,
+        approvalRequired: audit.approvalRequired,
+      },
+    })
+    auditRecorded = true
   } catch {
     // The settings write is the authoritative change; a missing activity
     // record is reported in the result but never rolls back the config.
@@ -164,6 +188,8 @@ export async function runRuleSet(ctx, { exec, tower, actor, input }) {
     textHash,
     approval: { required: approval.required, approved: true },
     actor: audit.actor,
+    source: audit.source,
     at,
+    audit: { ...audit, recorded: auditRecorded },
   }
 }

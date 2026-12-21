@@ -62,6 +62,38 @@ acknowledges explicitly and unread mail still blocks completion. `agent.send` us
 message takes effect, never stops the agent and never writes a roster `interrupted` state; `wake`
 stays and `agent.interrupt` remains the lifecycle stop.
 
+**Model routing and `rule.set` (ADR 0027).** The profile owns `spawn.models` (named route aliases),
+`spawn.defaults.{worker,reviewer,survey}` (alias or reserved `inherit`), `spawn.followMain` and the
+operating rule `spawn.rule { enabled, text, requireApproval }` with `spawn.agentCanEditRule` (default
+false); a repository may only select `spawn.defaults` and cannot define models, rules or permissions.
+`agent.spawn` and `agent.takeover` accept optional strict `spawnModel` (a pool alias or `inherit`);
+no other method takes it and `mission.plan` never binds a model. Fallback is a direct ordered alias
+list only, deduplicated, at most four candidates including the primary and never recursive; it advances
+only on spawn-time model resolution/route/pre-start failures, never on argument/ACL/domain/cancellation
+or post-start failures, and a started child is never switched. Every spawn records requested alias,
+source (`default|override|fallback`), the effective child route/effort/maxTokens after Host parent
+merging, attempts/errors and outcome on the roster (`modelAssignment`), mission (`latestAssignment`)
+and activity; failed inherit selections are recorded as valid `inherited:true` failed assignments,
+and old rows read as unknown. Warm in-place resume keeps the prior assignment and adds a
+`modelWarning` receipt when an explicitly differing `spawnModel` was not applied. The live Host
+`subagentModelSelection.allowedRoutes()` set is enforced at load/save, doctor and spawn; a present
+service whose enabled selection is invalid or unreadable fails closed with `model-selection-invalid`
+at config load, repository open, spawn and as a doctor fail (only a genuinely absent service or valid
+disabled setting is unrestricted). The `ctx.llm` catalog is advisory and spawn is authoritative; the
+Host `defaultModel` is never used. Host error classification is positive: capability, validation,
+admission, continuation and argument failures keep their own code end to end, never advance fallback
+and are never rewritten as model-route failures. Current aliases,
+descriptions, reasoning efforts and enabled literal rule text are injected as bounded volatile runtime
+context outside the stable `tower_script` schema with interpolation disabled. `rule.set` is tower-only,
+text-only, requires `agentCanEditRule:true`, defaults to human approval through `userQuestions`
+(missing/policy-blocked/unavailable channel returns `approval-unavailable`, declined returns
+`approval-declined`, never a config/audit write), persists via Host settings and records structured
+audit activity. Stable routing error codes: `model-alias-unknown`, `model-route-not-allowed`,
+`model-route-unavailable`, `model-fallback-exhausted`, `model-selection-invalid`. Doctor's read-only
+`model-routing` row reports invalid pool/defaults/fallback/rule configuration, removed 2.x
+`spawn.workerModel`/`reviewerModel`/`surveyModel` keys, allowed-route violations and an invalid
+present Host model selection setting as fail, and advisory catalog gaps as warn.
+
 The complete generated ACL matrix, per-role method lists, ownership rules and each method's inputs
 are in [tower-script.generated.md](tower-script.generated.md). Do not duplicate that table by hand.
 
@@ -157,8 +189,10 @@ each disabled row and its enable step.
 | `tower_reload` | unchanged direct tower-only tool, only while `tower-hmr` is on |
 
 All parameters are strict camelCase: old spellings such as `task_done`, `dry_run`, `include_read`,
-`auto_git_init`, `fixCommit` variants or `suggested_fix` are refused. `inherit` is reserved for the
-model-routing extension (M324) and is never a method or alias.
+`auto_git_init`, `fixCommit` variants or `suggested_fix` are refused. `inherit` is the reserved
+model-routing selection: accepted only in `spawn.defaults.{worker,reviewer,survey}` or as optional
+`spawnModel` on `agent.spawn`/`agent.takeover`, and never a real pool alias, method, tool or argument
+alias.
 
 ## Shared scheduler boundary (staged)
 

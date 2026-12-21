@@ -56,6 +56,11 @@ export type ErrorCode =
   | 'spawn-unavailable'
   | 'provider-missing'
   | 'provider-cooldown'
+  | 'model-alias-unknown'
+  | 'model-route-not-allowed'
+  | 'model-route-unavailable'
+  | 'model-fallback-exhausted'
+  | 'model-selection-invalid'
   | 'preset-missing'
   | 'reviewer-prerequisite'
   | 'review-disabled'
@@ -469,6 +474,8 @@ export interface MissionBase {
   rebase?: RebaseRecord | null
   scopeGeneration?: number
   ownerGeneration?: number
+  /** ADR 0027 (#359): provenance of the latest spawn assignment on this mission; absent on legacy rows. */
+  latestAssignment?: ModelAssignment
   pauseCause?: string | null
   /** #251: bounded pending/resolved widen-request history on this mission. */
   widenRequests?: WidenRequestRecord[]
@@ -916,6 +923,47 @@ export interface TurnRecord {
  */
 export type ModelHealth = 'working' | 'retrying' | 'idle' | 'unknown'
 
+/** ADR 0027 (#359): how the final attempted/started pool alias was chosen. */
+export type ModelAssignmentSource = 'default' | 'override' | 'fallback'
+
+/** One bounded direct candidate attempt (at most four per spawn, including the primary). */
+export interface ModelAssignmentAttempt {
+  alias: string
+  /** Actual provider for an explicit route; best-effort parent provider for inherit, else null. */
+  provider: string | null
+  /** Actual model for an explicit route; best-effort parent model for inherit, else null. */
+  model: string | null
+  outcome: 'started' | 'failed'
+  /** Stable failure code, required on a failed attempt (Host code or Tower routing code). */
+  code?: string
+  /** Bounded, secret-sanitized failure text; never credentials or request bodies. */
+  error?: string
+  at?: number
+}
+
+/**
+ * Actual model provenance recorded with a spawn (ADR 0027). Persisted
+ * additively as the optional roster `modelAssignment` and mission
+ * `latestAssignment`; legacy rows without it stay valid and their inspection
+ * projection is `{ known: false, status: 'unknown' }`.
+ */
+export interface ModelAssignment {
+  requestedAlias: string
+  source: ModelAssignmentSource
+  alias: string
+  provider: string | null
+  model: string | null
+  reasoningEffort?: string
+  maxTokens?: number
+  inherited: boolean
+  attempts: ModelAssignmentAttempt[]
+  outcome: 'started' | 'failed'
+  at: number
+}
+
+/** Inspection view of persisted model provenance; unknown for old/missing rows. */
+export type ModelAssignmentView = { known: false; status: 'unknown' } | ({ known: true; status: 'recorded' } & ModelAssignment)
+
 export interface RosterEntry {
   name: string
   role: Role
@@ -930,6 +978,8 @@ export interface RosterEntry {
    * rows without it remain valid and are checked against state.commonDir.
    */
   expectedCommonDir?: string
+  /** ADR 0027 (#359): actual model provenance for this spawn; absent on legacy rows (read as unknown). */
+  modelAssignment?: ModelAssignment | ModelAssignmentView
   spawnTip?: string | null
   /** The commit a reviewer's verdict is stamped with (#149 W3). */
   reviewCommit?: string | null
@@ -1308,6 +1358,12 @@ export interface MissionSummary {
   acceptance?: MissionAcceptance | null
   /** Size of the completion report without loading its body; null when absent. */
   reportBytes: number | null
+  /**
+   * ADR 0027 (#359): inspection projection of the mission's latest spawn model
+   * assignment: required actual/attempted route, requested alias, source,
+   * attempts and outcome; `{known:false,status:'unknown'}` for legacy rows.
+   */
+  latestAssignment: ModelAssignmentView
   /**
    * #268: `tower_inspect` status view derives this from the mission's task list;
    * absent on replies that do not carry it (e.g. tower_plan/tower_complete).

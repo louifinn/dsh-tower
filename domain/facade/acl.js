@@ -279,6 +279,7 @@ export const FACADE_INPUTS = Object.freeze({
     context: opt(str('fresh (default), worker:<name>, or tower.')),
     environment: opt(str('With context worker:<name>: auto (default), reuse or recreate.', { enum: ['auto', 'reuse', 'recreate'] })),
     attemptId: opt(str('Optional caller-supplied idempotency token.')),
+    spawnModel: opt(str('Per-spawn model selection: a profile-defined spawn.models alias, or "inherit" to follow the tower/parent current model. Omit for the role default. Only agent.spawn and agent.takeover accept it.')),
     full: opt(bool('Return full objects.')),
   },
   'agent.takeover': {
@@ -288,6 +289,7 @@ export const FACADE_INPUTS = Object.freeze({
     instructions: opt(str('Extra tower instructions for the replacement.')),
     worktreeRoot: opt(str('Optional absolute parent directory for the worktree.')),
     includeDirtyBase: opt(bool('Use the recorded snapshotCommit baseline when true.')),
+    spawnModel: opt(str('Per-spawn model selection for the replacement: a profile-defined spawn.models alias, or "inherit". Omit for the role default. Only agent.spawn and agent.takeover accept it.')),
     full: opt(bool('Return full objects.')),
   },
   'agent.roster': {

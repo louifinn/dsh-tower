@@ -221,6 +221,10 @@ export function recordSpawnEntry({ roster, missions = [], mission, input, spawnT
     ...(typeof input.checkpointId === 'string' && input.checkpointId.length > 0 ? { checkpointId: input.checkpointId } : {}),
     ...(typeof input.resumeOf === 'string' && input.resumeOf.length > 0 ? { resumeOf: input.resumeOf } : {}),
     ...(typeof input.attemptId === 'string' && input.attemptId.length > 0 ? { lastAttemptId: input.attemptId } : {}),
+    // ADR 0027 (#359): additive optional actual-model provenance; old rows
+    // without this field remain valid and read as unknown. Validated at the
+    // state boundary by domain/state/schema.js.
+    ...(input.modelAssignment && typeof input.modelAssignment === 'object' ? { modelAssignment: input.modelAssignment } : {}),
     spawnTip,
     state: ROSTER_STATE.active,
     spawnedAt: now,

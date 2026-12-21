@@ -7,6 +7,8 @@ import { spawnSummary } from '../domain/summary.js'
 import { defaultPresetFor, shapeFor } from '../domain/shapes/index.js'
 import { DEFAULT_ROLE, ROLES as ROLE_ENUM, SPAWN_OUTCOME, isCompletedStopReason, isSpawnAdmission } from '../domain/vocabulary.js'
 import { resolveRoleSpawn } from '../domain/roles.js'
+import { modelSelectionInvalidError, planModelRouteChain } from '../domain/routing/model-pool.js'
+import { readHostModelSelection } from '../host/model-routing.js'
 import { assertSpawnContextForRole, parseSpawnContext } from '../domain/collab/spawn-context.js'
 import { dispatchSpawnInQueue } from '../app/spawn-flow.js'
 import {
@@ -92,7 +94,15 @@ export function registerSpawnTool(ctx, deps) {
           const shapePreset = defaultPresetFor(context.mission.kind, config, context.mission)
           const roleSpawn = resolveRoleSpawn(role, { config, shape, shapePreset })
           if (!roleSpawn) throw new TowerToolError('invalid-argument', `role must be one of ${ROLE_ENUM.join('|')}`)
-          const { preset, model } = roleSpawn
+          const { preset, modelSlot } = roleSpawn
+          // ADR 0027: pure selection of the requested override/default alias and
+          // its direct-only candidate chain. Unknown aliases/invalid input fail
+          // here before any queue slot, worktree or roster write.
+          const routingPlan = planModelRouteChain({ spawn: config.spawn, slot: modelSlot, override: /** @type {any} */ (args).spawnModel })
+          // F324-4: a present-but-invalid Host allowed-route setting fails
+          // closed at spawn before queueing/provisioning, never unrestricted.
+          const hostPolicy = readHostModelSelection(ctx)
+          if (hostPolicy.mode === 'invalid') throw modelSelectionInvalidError(hostPolicy, { label: 'Tower spawn' })
           // #237: the pre-flight awaits the same queue every other spawn awaits, so
           // the queue is part of the bound: a call that cannot get the slot within
           // the deadline fails as `spawn-unavailable` `phase: 'queue'` instead of
@@ -120,7 +130,8 @@ export function registerSpawnTool(ctx, deps) {
               throw new TowerToolError('provider-cooldown', `provider cooldown active; retry in ${seconds}s (${backoff.failures} recent failures)`)
             }
             return dispatchSpawnInQueue({
-              tower, ctx, config, context, missionId, role, shape, args, request, preset, model, actor, exec,
+              tower, ctx, config, context, missionId, role, shape, args, request, preset, routingPlan, actor, exec,
+              readModelPolicy: () => readHostModelSelection(ctx),
               observed, backoff, signal, reach, assertLive, markStarted, recordSpawnSuccess, recordSpawnThrottle,
               observeActivity, inspectLeases: deps.inspectLeases, leaseComponent: deps.leaseComponent,
               runMissionDiscovery, isSpawnAdmission,

@@ -483,20 +483,20 @@ record. Recorded as growth decisions in
 | `git.timeoutMs` | tuning | Default Git command timeout outside merge. |
 | `worktrees.root` | tuning | Default worktree placement. |
 | `spawn.workerPreset` | core | Chooses the tool surface a worker receives. |
-| `spawn.surveyModel` | tuning | Optional model route for survey agents. |
+| `spawn.models` | tuning | Profile-owned named model pool alias → `{provider, model, description?, reasoningEffort?, maxTokens?, fallback?}`; direct fallback is deduplicated, bounded to four candidates including the primary and never recursive. Governance stays elsewhere: a repository config cannot define models, and every alias must fit the live Host allowed routes (ADR 0027). |
+| `spawn.defaults` | tuning | Profile-owned default selections `{worker, reviewer, survey}`, each a defined `spawn.models` alias or `inherit`; omitted inherits the parent/tower model. It is the only routing selection a repository config may set (ADR 0027). |
+| `spawn.followMain` | tuning | Profile-only boolean (default false): when true, expose the reserved `inherit` choice in `tower_script` runtime context. `inherit` remains accepted in defaults and per-spawn `spawnModel` regardless (ADR 0027). |
 | `survey.sandbox` | tuning | Placement only: shared read-only checkout (default) or a disposable detached sandbox. The tower-survey row is still the switch. |
 | `spawn.reviewerPreset` | core | Chooses the read-only reviewer surface. |
 | `spawn.maxDepth` | tuning | Subagent depth requested at spawn. |
 | `spawn.provider` | tuning | Provider route for spawned agents. |
-| `spawn.workerModel` | tuning | Optional model route for workers. |
-| `spawn.reviewerModel` | tuning | Optional independent model route for reviewers. |
 | `spawn.maxLiveWorkers` | core | Resource-safety cap on live workers. |
 | `spawn.staleMs` | tuning | Roster staleness window before merge is blocked. |
 | `spawn.maxWaitMs` | tuning | Retained for configuration compatibility only; accepted and validated but ignored since blocking spawn waits were removed in 3.0.0 (ADR 0025). |
 | `spawn.preflightTimeoutMs` | tuning | One deadline for the whole `tower_spawn` pre-flight (queueing plus every read before the roster reservation); expiry refuses with `phase` and `elapsedMs`. |
 | `spawn.requireLease` | niche | Advisory-lease gate added for one multi-agent workflow. Removal note: fold into `tower_resource` policy in the next minor unless a second workflow uses it. |
-| `spawn.rule` | core | Profile-global operating rule `{enabled,text,requireApproval}`; only the tower can edit `text` through the human-gated `rule.set` when `spawn.agentCanEditRule` is true (ADR 0026/0027). Governance, not a component. |
-| `spawn.agentCanEditRule` | core | Permission rule (default false): whether the tower role may call `rule.set` for text-only operating-rule edits. Never a capability switch or self-granted permission. |
+| `spawn.rule` | core | Profile-global operating rule `{enabled,text,requireApproval}`. Enabled text is injected literally into `tower_script` runtime context without interpolation; only the tower can edit `text` through the human-gated `rule.set` when `spawn.agentCanEditRule` is true. A repository config cannot define rules. Governance, not a component (ADR 0026/0027). |
+| `spawn.agentCanEditRule` | core | Permission rule (default false): whether the tower role may call `rule.set` for text-only operating-rule edits. Profile-only; a repository config cannot set it. Never a capability switch or self-granted permission. |
 | `spawn.nodeModules` | tuning | Dependency visibility for a spawned worktree: `none` (default) leaves it without `node_modules`; `link` creates `<worktree>/node_modules` as a junction to the baseline checkout's installed dependencies and records it so teardown only ever unlinks that link. Placement tuning, not a capability row; a missing target refuses the spawn. |
 | `send.maxPerMinute` | tuning | Process-local advisory message rate limit; zero disables it. |
 | `send.interruptDefault` | tuning | Default for the interrupt-before-deliver flag. |
@@ -538,6 +538,26 @@ them mandatory for every configuration.
 | `tower_mode` | core | Reads the session stance; writes enter/leave/takeover with `active`; `mode.allowAgentControl:false` refuses writes (ADR 0003). Direct tower-only tool. |
 | `tower_reload` | optional | Dev-only direct tower-only reload tool; component `tower-hmr` (shipped off). |
 | `tower_script` | core | Sole model-facing orchestration entry for all five roles (ADR 0026): one strict `{code,timeoutMs?}` input; role-filtered `tower.*` methods are generated from the facade ACL matrix and documented in `tower-script.generated.md`. |
+
+## Model pool routing and runtime context (#359, M324)
+
+ADR 0027 replaces the removed `spawn.workerModel`, `spawn.reviewerModel` and
+`spawn.surveyModel` keys with the profile-owned `spawn.models`, `spawn.defaults`
+and `spawn.followMain` triple above. The config-key count stays at 69 and the
+advertised `tower_script` input schema is byte-identical (`{code, timeoutMs?}`,
+931 schema bytes in the tower profile): per-spawn selection is a single optional
+`spawnModel` field on `agent.spawn` and `agent.takeover` only, and no other
+method or planned mission item accepts it.
+
+The routing surface's only new prompt cost is live Host runtime context,
+outside the method schema. On each request Tower contributes bounded current
+alias names, descriptions and reasoning-effort values (at most 3,500 characters
+for the pool section, including the reserved `inherit` entry only when
+`spawn.followMain` is true) plus the enabled operating-rule text verbatim (at
+most 12,000 characters); the rendered block is capped at 16,384 characters,
+carries `interpolate: false`, stays stable in schema as config changes and
+picks up volatile rule edits on the next request. Unknown or unavailable
+routing and catalog facts never expand this budget.
 
 ## Non-goals
 

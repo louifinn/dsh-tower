@@ -17,6 +17,7 @@ import { Type } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import { SCHEMA_VERSION } from '../mission.js'
 import { isShapeKind, shapeFor } from '../shapes/index.js'
+import { isValidModelAssignment } from '../routing/provenance.js'
 import {
   INIT_AUTHORIZATION_ANSWER,
   INIT_AUTHORIZATION_CHANNEL,
@@ -71,6 +72,8 @@ const BuildMissionSchema = Type.Object(
     // #264 Phase 1: bounded Tower-owned checkpoints (optional, state v5).
     checkpoints: Type.Optional(Type.Array(Type.Unknown())),
     checkpointSeq: Type.Optional(NonNegativeInteger),
+    // ADR 0027 (#359): additive optional latest model assignment (state v5).
+    latestAssignment: Type.Optional(Type.Unknown()),
     // A build mission reads a base and writes a branch; it never carries the
     // survey fingerprint, a detached survey sandbox, the artifact deliverables
     // or a human acceptance record.
@@ -94,6 +97,7 @@ const SurveyMissionSchema = Type.Object(
     reviewPolicy: Type.Optional(Type.String()),
     readCommit: Type.String(),
     readDirty: Type.Optional(Type.Array(Type.String())),
+    latestAssignment: Type.Optional(Type.Unknown()),
     // #148 W2: an optional path to the disposable detached sandbox. Absent for
     // a shared-checkout survey and for every build.
     sandbox: Type.Optional(Type.String()),
@@ -136,6 +140,7 @@ const ArtifactMissionSchema = Type.Object(
     // #264 Phase 1: bounded Tower-owned checkpoints (optional, state v5).
     checkpoints: Type.Optional(Type.Array(Type.Unknown())),
     checkpointSeq: Type.Optional(NonNegativeInteger),
+    latestAssignment: Type.Optional(Type.Unknown()),
     // #159 D3: the human acceptance record that replaces the review. Absent
     // until a human accepts the whole committed tip.
     acceptance: Type.Optional(Type.Object({}, optional)),
@@ -157,6 +162,8 @@ const RosterEntrySchema = Type.Object(
     // #274: optional parent common-dir identity for spawned children (state v5,
     // additive; legacy rows without it stay valid).
     expectedCommonDir: Type.Optional(Type.String()),
+    // ADR 0027 (#359): additive optional actual-model provenance.
+    modelAssignment: Type.Optional(Type.Unknown()),
   },
   optional,
 )
@@ -410,7 +417,7 @@ export const StateSchema = Type.Object(
 
 /**
  * @param {unknown} value
- * @returns {boolean}
+ * @returns {value is Record<string, any>}
  */
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -484,6 +491,9 @@ function firstShapeMessage(state, where) {
     }
     if (mission.worktree !== undefined && mission.worktree !== null && !isPlainObject(mission.worktree)) {
       return `mission ${id} has an invalid worktree record${where}`
+    }
+    if (mission.latestAssignment !== undefined && !isValidModelAssignment(mission.latestAssignment)) {
+      return `mission ${id} has an invalid latestAssignment model provenance record${where}`
     }
   }
   for (const key of ['base', 'repoRoot', 'commonDir']) {
@@ -568,6 +578,9 @@ function firstShapeMessage(state, where) {
       if (!isPlainObject(entry) || typeof entry.name !== 'string') return `invalid roster entry${where}`
       if (entry.agentId !== undefined && entry.agentId !== null && typeof entry.agentId !== 'string') {
         return `invalid roster entry${where}`
+      }
+      if (entry.modelAssignment !== undefined && !isValidModelAssignment(entry.modelAssignment)) {
+        return `invalid roster entry modelAssignment model provenance${where}`
       }
     }
   }
@@ -657,6 +670,23 @@ function firstShapeMessage(state, where) {
  */
 export function stateShapeError(state, where = '') {
   if (!isPlainObject(state)) return `tower state is not an object${where}`
+  // ADR 0027 additive provenance fields are optional but validated whenever
+  // present. Object schemas allow additional properties for forward
+  // compatibility, so this check runs before the permissive Value.Check.
+  if (Array.isArray(state.missions)) {
+    for (const mission of state.missions) {
+      if (isPlainObject(mission) && mission.latestAssignment !== undefined && !isValidModelAssignment(mission.latestAssignment)) {
+        return `mission ${String(mission.id ?? 'unknown')} has an invalid latestAssignment model provenance record${where}`
+      }
+    }
+  }
+  if (Array.isArray(state.roster)) {
+    for (const entry of state.roster) {
+      if (isPlainObject(entry) && entry.modelAssignment !== undefined && !isValidModelAssignment(entry.modelAssignment)) {
+        return `invalid roster entry modelAssignment model provenance${where}`
+      }
+    }
+  }
   if (Value.Check(StateSchema, state)) return null
   const record = /** @type {Record<string, any>} */ (state)
   return firstShapeMessage(record, where) ?? `tower state does not match the state schema${where}`

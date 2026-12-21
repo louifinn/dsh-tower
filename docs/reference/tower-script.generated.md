@@ -395,6 +395,7 @@ Spawn a worker, reviewer or survey child; completion arrives through automatic e
 | `context` | no | string | fresh (default), worker:<name>, or tower. |
 | `environment` | no | string (enum: auto, reuse, recreate) | With context worker:<name>: auto (default), reuse or recreate. |
 | `attemptId` | no | string | Optional caller-supplied idempotency token. |
+| `spawnModel` | no | string | Per-spawn model selection: a profile-defined spawn.models alias, or "inherit" to follow the tower/parent current model. Omit for the role default. Only agent.spawn and agent.takeover accept it. |
 | `full` | no | boolean | Return full objects. |
 
 ### `agent.takeover`
@@ -409,6 +410,7 @@ Replace a live worker entry that is no longer running. Access: `admin`; roles: t
 | `instructions` | no | string | Extra tower instructions for the replacement. |
 | `worktreeRoot` | no | string | Optional absolute parent directory for the worktree. |
 | `includeDirtyBase` | no | boolean | Use the recorded snapshotCommit baseline when true. |
+| `spawnModel` | no | string | Per-spawn model selection for the replacement: a profile-defined spawn.models alias, or "inherit". Omit for the role default. Only agent.spawn and agent.takeover accept it. |
 | `full` | no | boolean | Return full objects. |
 
 ### `agent.roster`
@@ -737,6 +739,7 @@ Reserved extension slots (absent from the matrix and bindings; calling them now 
 - `scheduler` (#263 / ADR 0018 (M326)): namespace `mission`, reserved `planDag`, `hotEdit`, `schedulerStatus`, `pauseScheduler`, `resumeScheduler`; entry: tower_script only; no dedicated scheduler tool; execution: internal domain/job/event services directly; never calls tower_script.
 - `forge` (#266 / ADR 0020): namespace `mission`, reserved `land`, `forgeStatus`; entry: tower_script only; execution: internal landing service directly; explicit landing mode, no auto-merge bypass.
 - `planReview` (#267 / ADR 0021): namespace `mission`, reserved `requestPlanReview`, `revisePlan`; entry: tower_script only; execution: internal plan-review service; human revise uses #263 hot-edit transaction.
-- `modelRouting` (#359 / ADR 0027 (M324)): namespace `agent`, reserved `model`; entry: per-spawn optional field on agent.spawn/agent.takeover; never on other methods; execution: profile-owned model pool; reserved alias `inherit` is not a real pool alias. M323 reserves the boundary only; rule.set is wired through the facade human gate and persistence seam, while pool/config schema lands with M324
 
-The reserved model alias `inherit` is never a real pool alias; model-pool routing lands with M324. Test and acceptance of this boundary are joint with #263: the owning feature adds its descriptors to the one matrix and cross-cutting tests for CAS/editability, single execution authority, no-polling wakeups, role ACL, gates and internal-vs-model separation.
+Implemented model-routing surface (ADR 0027, M324): input `spawnModel` on `agent.spawn` and `agent.takeover` only; values are profile-defined spawn.models alias or the reserved "inherit" selection. The profile owns `spawn.models`/`spawn.defaults`/`spawn.followMain`/`spawn.rule`/`spawn.agentCanEditRule`; current pool aliases, descriptions, reasoning efforts and enabled literal rule text are injected as Host runtime context outside this method schema (never interpolated, stable schema, next request sees changed volatile values). `rule.set` is synchronous human-gated.
+
+The reserved model alias `inherit` is never a real pool alias. Test and acceptance of the scheduler/forge/plan-review boundary are joint with #263: the owning feature adds its descriptors to the one matrix and cross-cutting tests for CAS/editability, single execution authority, no-polling wakeups, role ACL, gates and internal-vs-model separation.

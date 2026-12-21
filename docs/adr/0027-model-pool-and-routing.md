@@ -123,6 +123,76 @@ async rules in ADR 0025.
   documentation config counts, generated references, doctor and migration notes
   must be updated together in the 3.0.0 implementation.
 
+## Implementation evidence (2026-12-21): M324 on installed DSH 0.3.0-rc.4
+
+The installed Host 0.3.0-rc.4 packages were inspected read-only for this implementation. The
+`dsh-tool-subagent` package registers a Cordis `Service` named `subagentModelSelection`
+(`SubagentModelSelectionConfig`, `lib/model-selection-settings.js`) whose settings are volatile
+`enabled`, `allowedModels` and `defaultModel`; `allowedRoutes()` samples the live values, returns
+`undefined` while disabled, and validates/returns a detached non-empty allowed list when enabled,
+while `defaultRoute()`/`defaultModel` is a separate inheritance override. The `dsh-llm` package exposes
+`ctx.llm.listProviders(): LlmProviderInfo[]` (sync, registered routes), `listModels(provider):
+Promise<LlmModelInfo[]>` (advisory adapter catalog; core routing accepts unlisted ids) and
+`resolveModelInfo(provider, model, signal)`. Tower reads only `allowedRoutes()` and the advisory
+catalog; it never calls `defaultRoute()` or reads `defaultModel`. No Host change was required.
+
+Tower implementation: pure `domain/routing/model-pool.js` (profile/repository validation, defaults,
+direct candidate planning, allowed-route membership), `domain/routing/fallback.js` (failure
+classification, attempt bookkeeping, cross-attempt error), `domain/routing/provenance.js` (strict
+optional assignment validation, unknown/recorded inspection views, bounded secret sanitization),
+`domain/routing/context.js` (bounded literal runtime-context renderer), Host adapters
+`host/model-routing.js` and `host/doctor-model-routing.js`, activation loop `app/spawn-routing.js`,
+and provenance/audit wiring in `app/spawn-support.js`, `app/spawn.js`, `app/spawn-context.js`,
+`domain/collab/spawn.js`, `domain/summary.js`, `domain/read/views.js`, `tools/views/roster.js` and
+`host/facade-rule.js`. Tests: `tests/model-routing.test.mjs`,
+`tests/model-routing-facade.test.mjs`, `tests/model-routing-doctor.test.mjs` plus the updated config,
+component, type-surface and facade-contract suites. Decisions above are unchanged.
+
+## R421 rework evidence (round 1, five P2 findings + notes)
+
+- **Failed inherit persistence.** `recordFailedAttempt` now copies
+  `candidate.inherited === true`; a failed planned inherit candidate is a valid
+  `inherited:true` assignment with null provider/model and a recorded attempt
+  code. Pure and real-facade tests cover rc.4 `MODEL_UNAVAILABLE` pre-start
+  failure and verify roster/mission persistence reads recorded, not unknown.
+- **Effective child options.** Installed DSH 0.3.0-rc.4 `child-agent.ts`
+  `parentAgentOptionsForDelegation`/`resolveChildAgentOptions` and
+  `dsh-agent` `Model.current()` show that `current()` carries only
+  provider/model/reasoningEffort while parent `options.maxTokens` is a created
+  option. `readInheritedParentRoute` now retains that maxTokens even when
+  `current()` decides the route. `resolveEffectiveChildRoute` mirrors the Host
+  merge for started provenance: `inherit` gets parent route/effort/maxTokens;
+  an alias keeps parent maxTokens unless it overrides it, keeps parent effort
+  only when provider/model is unchanged and it names no effort, and explicit
+  alias effort/maxTokens override both. Tests cover every branch using the
+  reported parent `{p,m,high,4096}` shape.
+- **Positive non-route classification.** Pure `classifyActivationFailure`
+  classifies against installed rc.4 `SubagentErrorCode` and
+  `LLM_FAILURE_CODES`, not default-allow regexes. Only explicit model/route/
+  provider/quota/availability codes may advance. Real
+  `UNSUPPORTED_CAPABILITY` ("does not support the \"agentOptions\" capability"),
+  `CONTINUATION_UNAVAILABLE`, `UNAUTHORIZED` and other typed validation/
+  admission/argument failures never advance and keep their own code end to
+  end; typed Host non-route failures are surfaced as a Tower refusal with the
+  same code and original Host cause. Untyped errors need a positive route-like
+  message or fail closed.
+- **Fail-closed invalid selection.** Installed rc.4 `allowedRoutes()` throws
+  `SubagentError` code `INVALID_MODEL_SELECTION_SETTINGS` for enabled empty,
+  malformed or duplicate `allowedModels`, and `startActivation` does not
+  recheck it. `readHostModelSelection` now returns `mode:"invalid"` for any
+  error from a present policy service or malformed/empty/duplicate live list,
+  while only a genuinely absent service is `unavailable` and a valid disabled
+  setting is `disabled`. Stable `model-selection-invalid` fails config load,
+  repository resolution/open, real spawn before activation, and doctor.
+- **Heading honesty.** With `followMain:false` the runtime-context heading
+  names only configured pool aliases; tests assert the whole rendered context
+  contains no `inherit` mention, and `followMain:true` exposes both heading
+  choice and `- inherit` entry.
+- **Notes.** Warm in-place resume with an explicit differing `spawnModel` keeps
+  its prior assignment and adds `modelWarning` to the receipt/spawn summary.
+  `approval-unavailable`/`approval-declined` catalogue descriptions now cover
+  `rule.set` and artifact acceptance, with generated references updated.
+
 ## Rejected alternatives
 
 - **Keep only the three per-role routes permanently.** Rejected: it gives no

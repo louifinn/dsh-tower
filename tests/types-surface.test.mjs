@@ -136,8 +136,12 @@ test('types coverage: every root entry point and host module is in the shipped r
   // handoff and bounded flush). R414 added host/human-answer-events.js (stable
   // human-answer identities and the real question-path event drain), so the
   // live host/ directory carries 63 modules. M323 adds host/ptc-floor.js,
-  // host/facade-runtime.js and host/facade-rule.js, so the 3.0.0 directory carries 66.
-  assert.equal(hostModules.length, 66)
+  // host/facade-runtime.js and host/facade-rule.js, so the 3.0.0 directory
+  // carried 66. M324 adds host/model-routing.js (Host model-selection/catalog
+  // adapters and live tower_script runtime context) and
+  // host/doctor-model-routing.js (read-only pool/routes/legacy-key doctor row),
+  // so the directory carries 68.
+  assert.equal(hostModules.length, 68)
   for (const file of hostModules) assert.ok(runtime.includes(file), `${file} must be a shipped runtime file`)
 })
 

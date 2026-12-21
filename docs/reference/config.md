@@ -61,6 +61,50 @@ model-controlled toggle. A malformed file, a non-object value, unknown top-level
 violates the declared schema (for example `merge.timeoutMs` below 1000) fail with the stable
 `config-invalid` / `config-unknown-key` tool error codes.
 
+## Model pool, defaults and the operating rule (ADR 0027, #359)
+
+Model routing is profile-owned tuning. The profile defines a named pool and the defaults that select it:
+
+```yaml
+spawn:
+  models:
+    cheap:
+      provider: deepseek-account
+      model: deepseek-flash
+      description: Routine implementation and surveys.
+      reasoningEffort: low
+      fallback: [strong]
+    strong:
+      provider: deepseek-account
+      model: deepseek-pro
+      description: Hard implementation and review.
+      maxTokens: 8192
+  defaults:
+    worker: cheap        # pool alias or inherit; omitted inherits the parent session
+    reviewer: inherit    # omitted inherits the tower/current model
+    survey: cheap
+  followMain: false      # true adds the reserved inherit choice to runtime context
+  rule:
+    enabled: false
+    text: ''
+    requireApproval: true
+  agentCanEditRule: false
+```
+
+- Each `spawn.models.<alias>` requires non-empty `provider` and `model`; `description`, `reasoningEffort`, `maxTokens` (positive integer) and `fallback` are optional and any other route key is rejected. `inherit` is reserved and cannot be an alias.
+- `spawn.defaults.{worker,reviewer,survey}` each name a defined pool alias or `inherit`. A repository config may only select those three values; `spawn.models`, `spawn.followMain`, `spawn.rule` and `spawn.agentCanEditRule` are profile-owned and rejected with `config-invalid` in a repository file. A repository selection must reference a profile-defined alias, and the live Host allowed-route set still applies.
+- `fallback` is a direct ordered list of pool aliases only: candidates are deduplicated with the primary, at most four candidates including the primary are allowed, later candidates' own fallback lists are never expanded, and `inherit` is never a fallback candidate. Every candidate must exist in the pool and satisfy the Host allowed routes.
+- Per-spawn selection is the optional strict `spawnModel` on `tower.agent.spawn` and `tower.agent.takeover` only: a pool alias or `inherit`; omit it for the role default. `mission.plan` and every other method never accept or bind a model. The resolved alias is `override` when `spawnModel` was supplied, otherwise the default selection (`default`); if a later direct fallback candidate starts, the recorded source is `fallback`.
+- The removed 2.x keys `spawn.workerModel`, `spawn.reviewerModel` and `spawn.surveyModel` are never read or silently mapped. A profile or repository config containing one fails load/save/spawn with `config-unknown-key` and a dated migration note naming `spawn.models` and `spawn.defaults.<worker|reviewer|survey>`; define named routes under `spawn.models` and select them under `spawn.defaults` instead. A repository still cannot define the pool.
+
+**Host validation and fallback.** When Host `subagentModelSelection.enabled` is true with a non-empty allowed list, `allowedRoutes()` must contain every pool alias's provider/model; violations fail config load/save with `model-route-not-allowed`, doctor's `model-routing` row reports them, and spawn rejects them (a repository default selecting a newly disallowed alias reports the repository path). Catalog membership from `ctx.llm` is best-effort and advisory: doctor warns for unlisted models or an unavailable catalog, the Host adapter may still accept them, and the actual spawn is authoritative. Tower never reads or uses the Host `defaultModel`/`defaultRoute()`. Unknown aliases report `model-alias-unknown`; a single failed/denied primary reports `model-route-unavailable` or `model-route-not-allowed`; two or more failed direct attempts report `model-fallback-exhausted`. Fallback advances only when an attempt fails before a child is started (model resolution/route/pre-start errors such as an unavailable provider or quota at activation); argument, ACL, domain, cancellation and post-start failures never advance it, and a started child is never switched. Classification is positive against installed Host error codes: route/model/provider/quota/availability codes are eligible, while typed non-route failures such as `UNSUPPORTED_CAPABILITY`, `CONTINUATION_UNAVAILABLE`, `UNAUTHORIZED`, `INVALID_REQUEST`, `MODEL_SELECTION_DISABLED` or `INVALID_MODEL_SELECTION_SETTINGS` never retry another alias, retain their own code end to end (with the original Host error as cause) and are never rewritten to `model-route-unavailable`, `model-fallback-exhausted` or `tool-internal`. A present Host selection service whose live `allowedRoutes()` throws — rc.4 throws `INVALID_MODEL_SELECTION_SETTINGS` for enabled empty/malformed/duplicate `allowedModels` — or returns a malformed/empty/duplicate list fails closed with `model-selection-invalid` at config load, repository open, real spawn before any candidate activation, and doctor as a `fail`; only a valid disabled setting or a genuinely absent service is unrestricted.
+
+**Provenance.** Every spawn records the requested alias, source, actual provider/model/reasoningEffort/maxTokens, every attempt and failure code (with bounded, secret-sanitized error text) and outcome `started|failed`. The same object is stored as the optional roster `modelAssignment` and mission `latestAssignment` and summarized in bounded activity. Inspection (`agent.roster`/`agent.get`/`mission.get`) projects new rows as `{known:true,status:"recorded",...}` and legacy rows without the additive fields as `{known:false,status:"unknown"}`; state remains schema v5 because the fields are optional and strictly validated when present. Started assignments record the effective child options after the Host's parent merge, not only fields named by the alias: parent `maxTokens` from `agent.options` is inherited even when the route changes unless the alias sets `maxTokens`; parent `reasoningEffort` is kept only when the resolved provider/model equals the parent's route (from `model.current()`) and the alias names no effort; explicit alias `reasoningEffort`/`maxTokens` override both. An `inherit` spawn records `inherited:true`, the parent route/reasoningEffort/maxTokens when the live Agent exposes them (otherwise null provider/model and known maxTokens), and sends no explicit `agentOptions`. A failed `inherit` candidate still persists a valid `inherited:true` failed assignment with null route and its attempt/failure code. In-place `context:"worker:<name>"` resume sends no new route and keeps the prior truthful assignment; if the caller explicitly passes a differing `spawnModel`, the receipt keeps the prior assignment and adds a `modelWarning` explaining that the already-started child was not switched and a fresh spawn is needed.
+
+**Runtime context and `rule.set`.** On each request the Host receives a bounded `tower:model-routing` runtime-context contribution outside the stable `tower_script` schema: current pool alias names, descriptions and reasoning efforts (pool section at most 3,500 characters; both the heading's mention of the reserved choice and the `- inherit` entry appear only when `spawn.followMain:true`, so with false the rendered context never mentions `inherit`), plus enabled `spawn.rule.text` verbatim (at most 12,000 characters); total at most 16,384 characters, `interpolate:false`. The provider re-reads the live resolved config, so a volatile `spawn.rule.text` edit takes effect on the next request without remounting or changing the method schema. `rule.set` is synchronous, tower-only and requires `spawn.agentCanEditRule:true`; its strict input contains only `text` (never `enabled`, permissions or other config). With `spawn.rule.requireApproval` true (the default) the tower collects approval through Host `userQuestions`; a missing channel, policy-blocked approval or unavailable answerer returns `approval-unavailable`, a declining/custom answer returns `approval-declined`, and no refusal writes config or audit. Approval is persisted only through the Host settings API (`ctx.settings.mutate('tower-host', [{op:'set', path:['spawn','rule','text'], value}], expectedRevision)`), and Tower appends a structured `type:"rule"` audit activity row with actor, source, old/new SHA-256 hashes and lengths, time and approval state. Direct profile YAML edits are never performed by Tower.
+
+Doctor adds the read-only `model-routing` row: it fails for invalid pool/defaults/fallback/rule shape, removed 2.x keys, or pool routes outside the live Host allowed set; it warns for advisory catalog gaps and passes with a summary of pool aliases, defaults, followMain, rule state, `agentCanEditRule` and allowed-route policy.
+
 ## All keys and defaults
 
 The key list, each resolved default and the one-line meaning are generated from
@@ -306,9 +350,15 @@ an honest advisory `warn` that says so, never a pass. See
     merge:
       timeoutMs: 1800000
     spawn:
-      reviewerModel:
-        provider: deepseek-account
-        model: deepseek-flash
+      models:
+        strong:
+          provider: deepseek-account
+          model: deepseek-pro
+          description: Hard implementation and review.
+          reasoningEffort: high
+      defaults:
+        worker: strong
+        reviewer: inherit
 ```
 
 The optional capabilities (`tower-skills`, `tower-batch`, `tower-import`,

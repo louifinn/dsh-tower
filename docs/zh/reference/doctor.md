@@ -118,6 +118,8 @@ takeover 会 fail closed，而不会把不可读的模式存储误判为属主�
 可选顶层 `state.authorization`（schema v5），通过现有的 `tower/init` 结果/事件与一条 init 活动行审计
 （[ADR 0029](../../adr/0029-human-authorized-auto-git-init.md)）。
 
+`model-routing` 检查（#359，ADR 0027）只读诊断 profile 模型池与路由面。以下情况报告 `fail` 并给出可执行补救：无效的 `spawn.models`/`spawn.defaults`/`spawn.followMain`/`spawn.rule`/`spawn.agentCanEditRule` 形状或悬空别名（包括被篡改的已解析配置）；原始 profile 中仍存在已移除的 2.x `spawn.workerModel`、`spawn.reviewerModel` 或 `spawn.surveyModel` 键（错误点名替代的 `spawn.models` + `spawn.defaults.<slot>`）；Host `subagentModelSelection` 启用且允许列表非空时，某池别名的 provider/model 不在实时 `allowedRoutes()` 集合内（点名别名、路由、允许路由与补救；绝不读取或使用 Host `defaultModel`）。`pass` 摘要别名数量/名称、worker/reviewer/survey 默认值、`followMain`、启用规则长度、`agentCanEditRule`、Host 允许路由策略与目录列出的路由数。`ctx.llm` 目录探测是尽力而为的提示：目录不可用、模型未列出或目录出错只给 `warn`，并明确保持 spawn 为权威，因为适配器可能接受未列出的 id。真正缺失的 Host 选择服务不可用时如实报告策略不可用，绝不伪造通过或失败；但已存在的服务若实时 `allowedRoutes()` 抛错（rc.4 对启用的空/格式错误/重复 `allowedModels` 抛 `INVALID_MODEL_SELECTION_SETTINGS`）或暴露格式错误/空/重复的路由列表，则 doctor 以稳定错误码 `model-selection-invalid` 报告 **fail**，点名无效的 Host 子代理模型选择配置，并给出修复 `allowedModels` 或关闭启用模型选择的补救；绝不把它当作不受限。该行不写状态、配置或活动，也绝不读取 `defaultModel`/`defaultRoute()`。
+
 `gitLock`（以及 `git-lock` 检查）报告仓库级 git 互斥锁：被 merge/rebase/init/teardown/provision 持有时为
 `{held, pid, phase, heldMs}`，空闲时为 `{held: false}`。merge 可以合法持有到配置的 merge 超时（默认 15 分钟），
 因此“被持有”是 `warn` 而不是失败；持有者的阶段与时长让卡住的控制塔可被诊断。在 `tower_script` 内调用 `tower.repo.status({})` 返回同一个

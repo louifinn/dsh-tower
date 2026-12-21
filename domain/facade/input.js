@@ -128,6 +128,16 @@ export function validateFacadeInput(method, raw) {
   if (method === 'mission.updateMany' && Array.isArray(input.missions)) {
     for (const [index, item] of input.missions.entries()) validateUpdateManyItem(method, index, item)
   }
+  // ADR 0027: mission.plan never binds a model; a per-spawn spawnModel (or a
+  // bare model field) smuggled into a planned mission item is refused, not ignored.
+  if (method === 'mission.plan' && Array.isArray(input.missions)) {
+    for (const [index, item] of input.missions.entries()) {
+      if (!isPlainObject(item)) continue
+      if (Object.hasOwn(item, 'spawnModel') || Object.hasOwn(item, 'model')) {
+        throw invalid(`mission.plan missions[${index}] never binds a model: spawnModel is accepted only by agent.spawn and agent.takeover (a profile-defined spawn.models alias or "inherit")`)
+      }
+    }
+  }
   return { ...input }
 }
 
