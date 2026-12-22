@@ -273,15 +273,20 @@ Tower 自己的挂载；锚点之外再出现第二条启用的 `name: dsh-tower
 未挂载，因此永远不算冲突。loader 清单无法读取时该
 检查为 `warn`（`loader inventory unavailable`），绝不是 `pass`。
 
-`legacy-ui-bundle` 检查覆盖 3.0.0 UI 合并的一个次版本兼容窗口（#276）。自 3.0.0 起，Tower Web UI
+`legacy-ui-bundle` 检查覆盖 3.0.0 UI 合并的一个次版本兼容窗口（#276、#390）。自 3.0.0 起，Tower Web UI
 随 `dsh-tower` 主包的单一 Client 入口（`client.js` 及其内部 `client.*.js` 分块）发布，并由仅限
 profile 的 `ui.enabled` 配置键（默认 `true`）整体控制；独立的 `tower-ui` 行 / `dsh-tower-ui` 包身份及其
 独立版本已不存在。当 loader 清单仍列出 id 为 `tower-ui` 或包名为 `dsh-tower-ui` 的行（无论启用或禁用），
-doctor 发出 `warn`，点名这些遗留行并给出迁移处置：从该 profile 移除旧包/行（例如在该 profile 中运行
-`pnpm remove dsh-tower-ui`，或运行 `dsh plugin --profile <name> remove dsh-tower-ui`），随后重新加载
-profile，只保留 `dsh-tower`。当旧模块仍与 3.0 同时注册时，根入口会检测到它并跳过自身重复的 UI 注册，
-因此界面表面绝不会重复注册；该兼容窗口仅限 3.0.x 次版本线，3.1.0 之前必须完成移除。doctor 绝不自动移除
-或修改任何内容；没有旧行且 loader 清单可读时该行为 `pass`，清单不可读时报告 `warn` 而不是臆断为通过。
+doctor 发出 `warn`，点名这些遗留行并给出迁移处置：运行显式 profile 升级
+（`node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply`）以检测并带备份
+清理遗留的 `dsh-tower-ui`/`tower-ui` 依赖、`dsh.profile.bundles` 条目与 loader 行，或从该 profile 移除旧包/行
+（例如在该 profile 中运行 `pnpm remove dsh-tower-ui`，或运行 `dsh plugin --profile <name> remove dsh-tower-ui`），
+随后重新加载 profile，只保留 `dsh-tower`。显式升级会在按需 doctor 调用之外呈现迁移状态：试运行打印
+`PENDING LEGACY UI MIGRATION` 警告并点名每个条目，`--apply` 要么带备份清理可编辑条目并校验不剩任何残留，
+要么以醒目的待迁移警告与精确处置方式停止。当旧模块仍与 3.0 同时注册时，根入口会检测到它并跳过自身重复的
+UI 注册，因此界面表面绝不会重复注册；该兼容窗口仅限 3.0.x 次版本线，3.1.0 之前必须完成移除。doctor 绝不自动
+移除或修改任何内容，仍是只读的拉取式检查；没有旧行且 loader 清单可读时该行为 `pass`，清单不可读时报告 `warn`
+而不是臆断为通过。不会重新引入独立 UI 包。
 
 ### 非 Tower 能力（#188、#189）
 
