@@ -7,6 +7,8 @@
 // The shared-checkout survey preset (`dsh-tower/survey`) stays strictly
 // read-only; this module is mounted only for a detached sandbox.
 // #164: the allow-list lives in domain/exposure.js (see worker.js).
+// #393: this writable contract carries the host platform's shell (`bash` on
+// POSIX, `pwsh` on Windows), while the shared read-only survey stays shell-less.
 import { PRESET_ALLOWS } from './domain/exposure.js'
 import { applyPresetAllow } from './host/tool-profiles.js'
 

@@ -188,48 +188,105 @@ export const TRANSITION_TOOLS = Object.freeze({
 })
 
 /**
+ * The shell tool id each platform family ships (#393). The DSH web presets
+ * mount `@deepseek-ai/dsh-tool-bash` when `process.platform !== 'win32'` and
+ * `@deepseek-ai/dsh-tool-pwsh` when it is `win32`; the role contracts follow
+ * the same polarity so a writable preset never declares a shell the host does
+ * not mount. Reviewer and read-only survey declare neither shell on any
+ * platform.
+ */
+export const PRESET_SHELL_TOOLS = Object.freeze({
+  win32: 'pwsh',
+  posix: 'bash',
+})
+
+/**
+ * The shell tool id for one Node platform name (#393). The host's own preset
+ * rows use the exact `process.platform === 'win32'` / `!== 'win32'` split, so
+ * every non-win32 platform maps to the POSIX `bash` family.
+ * @param {string} [platform]
+ * @returns {'pwsh' | 'bash'}
+ */
+export function presetShellFor(platform = process.platform) {
+  return platform === 'win32' ? PRESET_SHELL_TOOLS.win32 : PRESET_SHELL_TOOLS.posix
+}
+
+/**
+ * Build the frozen preset tables for one platform shell. Freezing every inner
+ * list preserves the #163 contract: a caller can read the table but never
+ * widen a role's surface at runtime.
+ * @param {'pwsh' | 'bash'} shell
+ */
+function buildPresetAllows(shell) {
+  return Object.freeze({
+    'tower-worker': Object.freeze([
+      'read',
+      'write',
+      'edit',
+      'glob',
+      'grep',
+      shell,
+      'tower_script',
+      'skill',
+    ]),
+    'tower-reviewer': Object.freeze([
+      'read',
+      'glob',
+      'grep',
+      'tower_script',
+      'skill',
+    ]),
+    'tower-survey': Object.freeze([
+      'read',
+      'glob',
+      'grep',
+      'tower_script',
+      'skill',
+    ]),
+    'tower-survey-sandbox': Object.freeze([
+      'read',
+      'write',
+      'edit',
+      'glob',
+      'grep',
+      shell,
+      'tower_script',
+      'skill',
+    ]),
+  })
+}
+
+/**
  * The preset allow-lists, one table for the policy modules, the role
  * predicates (`host/tool-profiles.js` re-exports the same arrays) and the byte
  * baseline. A preset without an explicit allow-list is a bug, never a
  * default; the four lists are the #163 Phase 5 contracts, intersected with
  * whatever this build registers.
+ *
+ * #393: the writable worker and detached-survey-sandbox contracts carry the
+ * host's platform shell (`pwsh` on win32, `bash` on POSIX); the reviewer and
+ * shared read-only survey contracts carry no shell tool on either platform.
+ * `PRESET_ALLOWS_BY_PLATFORM` holds the complete frozen table for both
+ * families so planning and application can be pure functions of an explicit
+ * platform; `PRESET_ALLOWS` stays the frozen current-platform table existing
+ * callers and exported `ALLOW` constants have always read.
  */
-export const PRESET_ALLOWS = Object.freeze({
-  'tower-worker': Object.freeze([
-    'read',
-    'write',
-    'edit',
-    'glob',
-    'grep',
-    'pwsh',
-    'tower_script',
-    'skill',
-  ]),
-  'tower-reviewer': Object.freeze([
-    'read',
-    'glob',
-    'grep',
-    'tower_script',
-    'skill',
-  ]),
-  'tower-survey': Object.freeze([
-    'read',
-    'glob',
-    'grep',
-    'tower_script',
-    'skill',
-  ]),
-  'tower-survey-sandbox': Object.freeze([
-    'read',
-    'write',
-    'edit',
-    'glob',
-    'grep',
-    'pwsh',
-    'tower_script',
-    'skill',
-  ]),
+export const PRESET_ALLOWS_BY_PLATFORM = Object.freeze({
+  win32: buildPresetAllows(PRESET_SHELL_TOOLS.win32),
+  posix: buildPresetAllows(PRESET_SHELL_TOOLS.posix),
 })
+
+/**
+ * The frozen preset allow-list table for one platform family (#393).
+ * @param {string} [platform] Node platform name; any non-win32 value is POSIX.
+ * @returns {{ 'tower-worker': readonly string[], 'tower-reviewer': readonly string[], 'tower-survey': readonly string[], 'tower-survey-sandbox': readonly string[] }}
+ */
+export function presetAllowsFor(platform = process.platform) {
+  return platform === 'win32' ? PRESET_ALLOWS_BY_PLATFORM.win32 : PRESET_ALLOWS_BY_PLATFORM.posix
+}
+
+/** The frozen preset allow-lists for the platform this process runs on. */
+export const PRESET_ALLOWS = presetAllowsFor(process.platform)
 
 /**
  * One preset's allow-list narrowed to the names this host can restrict (#F188).
@@ -246,10 +303,11 @@ export const PRESET_ALLOWS = Object.freeze({
  *
  * @param {string} preset
  * @param {Set<string> | string[] | null | undefined} restrictable
+ * @param {string} [platform] Node platform name; defaults to the current platform
  * @returns {{ allow: string[], dropped: string[] }}
  */
-export function narrowPresetAllow(preset, restrictable) {
-  const list = PRESET_ALLOWS[preset]
+export function narrowPresetAllow(preset, restrictable, platform = process.platform) {
+  const list = presetAllowsFor(platform)[preset]
   if (!Array.isArray(list)) return { allow: [], dropped: [] }
   if (restrictable === null || restrictable === undefined) return { allow: [...list], dropped: [] }
   const known = restrictable instanceof Set ? restrictable : new Set(restrictable)
@@ -280,11 +338,13 @@ const RETIRED_PRESET_ALLOW = new Set(RETIRED_PRESET_ALLOW_NAMES)
  *   exactly as `narrowPresetAllow` did; a missing retired name such as
  *   `skill` is dropped and only restrictable names are sent in `allow`.
  * - **Deny shape (0.3.0-rc.2 web).** The bundle mounts dsh-tool-fs,
- *   dsh-tool-fs-search and dsh-tool-pwsh inside each preset's own scope, so
+ *   dsh-tool-fs-search and the platform shell provider (dsh-tool-bash on
+ *   POSIX, dsh-tool-pwsh on Windows) inside each preset's own scope, so
  *   their registrations are the preset scope's own layer. `names(scope)`
  *   excludes that layer from `restrictable`, so `allow` can never name
- *   `read`/`glob`/`grep`/`pwsh`; a narrowed allow mask would hide them from
- *   every child agent. `deny` accepts any name and a restriction on the
+ *   `read`/`glob`/`grep` or the platform shell (`bash`/`pwsh`); a narrowed
+ *   allow mask would hide them from every child agent. `deny` accepts any
+ *   name and a restriction on the
  *   preset scope applies to the agents below it, so the mask is inverted:
  *   deny every name in the caller's offered namespace that the preset does
  *   not declare (`offered − intendedAllow`). The caller passes the union of
@@ -308,12 +368,13 @@ const RETIRED_PRESET_ALLOW = new Set(RETIRED_PRESET_ALLOW_NAMES)
  * @param {string} preset
  * @param {Set<string> | string[] | null | undefined} restrictable
  * @param {Set<string> | string[] | null | undefined} [offered] names the host offers or knows at this scope (offered ∪ known ∪ restrictable)
+ * @param {string} [platform] Node platform name; defaults to the current platform
  * @returns {{ mode: 'none' | 'legacy' | 'allow' | 'deny', allow: string[], deny: string[], dropped: string[], offeredDropped: string[] }}
  */
-export function planPresetMask(preset, restrictable, offered) {
+export function planPresetMask(preset, restrictable, offered, platform = process.platform) {
   /** @type {{ mode: 'none' | 'legacy' | 'allow' | 'deny', allow: string[], deny: string[], dropped: string[], offeredDropped: string[] }} */
   const empty = { mode: 'none', allow: [], deny: [], dropped: [], offeredDropped: [] }
-  const list = PRESET_ALLOWS[preset]
+  const list = presetAllowsFor(platform)[preset]
   if (!Array.isArray(list)) return empty
   if (restrictable === null || restrictable === undefined) {
     return { mode: 'legacy', allow: [...list], deny: [], dropped: [], offeredDropped: [] }

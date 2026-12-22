@@ -10,6 +10,10 @@ import * as survey from '../survey.js'
 import * as skills from '../skills.js'
 import { Config, resolveTowerConfig } from '../host/config.js'
 import { FACADE_ACL } from '../domain/facade/acl.js'
+import { presetShellFor } from '../domain/exposure.js'
+
+const PLATFORM_SHELL = presetShellFor()
+const OTHER_SHELL = PLATFORM_SHELL === 'pwsh' ? 'bash' : 'pwsh'
 
 function mockCtx() {
   const state = { allow: null, section: null, providers: [] }
@@ -43,9 +47,10 @@ function mockCtx() {
 test('worker preset: writable native surface plus the sole tower_script facade', () => {
   const { ctx, state } = mockCtx()
   worker.apply(ctx)
-  for (const tool of ['read', 'write', 'edit', 'pwsh', 'tower_script', 'skill']) {
+  for (const tool of ['read', 'write', 'edit', PLATFORM_SHELL, 'tower_script', 'skill']) {
     assert.ok(state.allow.includes(tool), `worker should allow ${tool}`)
   }
+  assert.equal(state.allow.includes(OTHER_SHELL), false, `worker must not declare the other platform's shell ${OTHER_SHELL}`)
   assert.deepEqual(state.allow.filter((name) => name.startsWith('tower_')), ['tower_script'], 'only the facade represents Tower capabilities in the model-facing preset allow-list')
   assert.equal(state.allow.includes('tower_review'), false, 'the removed direct review tool is never allowed; review.submit is denied by the facade ACL to workers')
   assert.match(state.section.text, /Tower worker/)
@@ -55,7 +60,7 @@ test('worker preset: writable native surface plus the sole tower_script facade',
 test('reviewer preset: read-only natives plus tower_script; review is an ACL-filtered facade method', () => {
   const { ctx, state } = mockCtx()
   reviewer.apply(ctx)
-  for (const denied of ['write', 'edit', 'pwsh', 'tower_mission', 'tower_complete', 'tower_review', 'tower_verify']) {
+  for (const denied of ['write', 'edit', 'bash', 'pwsh', 'tower_mission', 'tower_complete', 'tower_review', 'tower_verify']) {
     assert.equal(state.allow.includes(denied), false, `reviewer must not allow ${denied}`)
   }
   for (const allowed of ['read', 'glob', 'grep', 'tower_script', 'skill']) {
@@ -82,7 +87,7 @@ test('worker preset: receipt recording is a facade method under the same tower_s
 test('survey preset: read-only natives plus tower_script; inbox acknowledgement is an ACL-filtered method (#148)', () => {
   const { ctx, state } = mockCtx()
   survey.apply(ctx)
-  for (const denied of ['write', 'edit', 'pwsh', 'tower_spawn', 'tower_merge', 'tower_rebase', 'tower_review', 'tower_verify', 'tower_mission', 'tower_complete']) {
+  for (const denied of ['write', 'edit', 'bash', 'pwsh', 'tower_spawn', 'tower_merge', 'tower_rebase', 'tower_review', 'tower_verify', 'tower_mission', 'tower_complete']) {
     assert.equal(state.allow.includes(denied), false, `survey must not allow ${denied}`)
   }
   for (const allowed of ['read', 'glob', 'grep', 'skill', 'tower_script']) {

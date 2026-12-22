@@ -9,12 +9,16 @@ import { fileURLToPath } from 'node:url'
 import {
   EXPOSURE_TABLE,
   PRESET_ALLOWS,
+  PRESET_ALLOWS_BY_PLATFORM,
+  PRESET_SHELL_TOOLS,
   SESSION_PHASES,
   TOWER_PRESET_IDS,
   TRANSITION_TOOLS,
   exposedNames,
   exposes,
   phaseOfFacts,
+  presetAllowsFor,
+  presetShellFor,
 } from '../domain/exposure.js'
 import { SHAPES, SHAPE_KINDS } from '../domain/shapes/index.js'
 import { createExposureGate, installExposureGate } from '../host/exposure.js'
@@ -168,6 +172,40 @@ test('preset allow-lists are the role contracts the gate defers to', () => {
       if (name.startsWith('tower_')) {
         assert.ok(EXPOSURE_TABLE[name] !== undefined, `${preset} allows unknown tower tool ${name}`)
       }
+    }
+  }
+})
+
+test('#393: preset allow-lists are frozen per-platform contracts with the writable shell split', () => {
+  assert.deepEqual(PRESET_SHELL_TOOLS, { win32: 'pwsh', posix: 'bash' })
+  assert.ok(Object.isFrozen(PRESET_ALLOWS_BY_PLATFORM))
+  assert.deepEqual(Object.keys(PRESET_ALLOWS_BY_PLATFORM).sort(), ['posix', 'win32'])
+  for (const table of Object.values(PRESET_ALLOWS_BY_PLATFORM)) {
+    assert.ok(Object.isFrozen(table), 'each platform table is frozen')
+    for (const preset of TOWER_PRESET_IDS) {
+      assert.ok(Object.isFrozen(table[preset]), `${preset} list is frozen`)
+      assert.throws(() => table[preset].push('injected'), TypeError, `${preset} list cannot be widened at runtime`)
+    }
+  }
+  // The exported table keeps the current-platform contract and identity.
+  const currentFamily = process.platform === 'win32' ? 'win32' : 'posix'
+  assert.equal(PRESET_ALLOWS, PRESET_ALLOWS_BY_PLATFORM[currentFamily])
+  assert.equal(PRESET_ALLOWS, presetAllowsFor(process.platform))
+  assert.ok(Object.isFrozen(PRESET_ALLOWS))
+  assert.equal(presetShellFor('win32'), 'pwsh')
+  for (const platform of ['linux', 'darwin', 'freebsd', 'sunos', 'aix']) {
+    assert.equal(presetShellFor(platform), 'bash', `${platform} maps to the POSIX shell`)
+  }
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    const table = presetAllowsFor(platform)
+    const shell = presetShellFor(platform)
+    const other = shell === 'pwsh' ? 'bash' : 'pwsh'
+    for (const preset of ['tower-worker', 'tower-survey-sandbox']) {
+      assert.ok(table[preset].includes(shell), `${preset} on ${platform} declares ${shell}`)
+      assert.equal(table[preset].includes(other), false, `${preset} on ${platform} never declares ${other}`)
+    }
+    for (const preset of ['tower-reviewer', 'tower-survey']) {
+      assert.equal(table[preset].includes('bash') || table[preset].includes('pwsh'), false, `${preset} on ${platform} stays shell-less`)
     }
   }
 })

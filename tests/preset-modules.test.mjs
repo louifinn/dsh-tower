@@ -44,7 +44,10 @@ const ROWS = [
         { id: 'tower-worker-policy', name: 'dsh-tower/worker' },
         { id: 'tower-worker-fs', name: '@deepseek-ai/dsh-tool-fs' },
         { id: 'tower-worker-fs-search', name: '@deepseek-ai/dsh-tool-fs-search', config: { sampleOverCapGlobResults: false } },
-        { id: 'tower-worker-pwsh', name: '@deepseek-ai/dsh-tool-pwsh' },
+        // #393: the writable presets mount exactly the host platform's shell:
+        // bash on POSIX, pwsh on Windows, with the DSH web presets' own !!js polarity.
+        { id: 'tower-worker-bash', name: '@deepseek-ai/dsh-tool-bash', disabled: "!!js process.platform === 'win32'" },
+        { id: 'tower-worker-pwsh', name: '@deepseek-ai/dsh-tool-pwsh', disabled: "!!js process.platform !== 'win32'" },
       ],
     },
   },
@@ -100,6 +103,12 @@ test('each preset row mounts its Tower-owned module and keeps the original confi
     for (const plugin of row.config.plugins) {
       assert.ok(block.text.includes(`- id: ${plugin.id}`), `${row.rowId} declares plugin ${plugin.id}`)
       assert.ok(block.text.includes(`name: '${plugin.name}'`), `${row.rowId} plugin ${plugin.id} names ${plugin.name}`)
+      if (plugin.disabled !== undefined) {
+        assert.ok(
+          block.text.includes(`disabled: ${plugin.disabled}`),
+          `${row.rowId} plugin ${plugin.id} carries the platform condition ${plugin.disabled}`,
+        )
+      }
     }
     // The specifier is exported as the row's plugin entry point.
     const pkg = JSON.parse(read('package.json'))
@@ -167,6 +176,7 @@ test('the two rows register distinct preset ids, names, orders and plugin lists'
     'tower-worker-policy',
     'tower-worker-fs',
     'tower-worker-fs-search',
+    'tower-worker-bash',
     'tower-worker-pwsh',
   ])
   assert.deepEqual(seen[1].plugins.map((plugin) => plugin.id), [
@@ -174,8 +184,12 @@ test('the two rows register distinct preset ids, names, orders and plugin lists'
     'tower-reviewer-fs',
     'tower-reviewer-fs-search',
   ])
-  // The read-only reviewer surface and the worker shell are not interchangeable.
+  // The read-only reviewer surface and the writable worker shell are not
+  // interchangeable: both platform shells are conditionally declared on the
+  // worker, and neither is declared on the reviewer.
+  assert.ok(seen[0].plugins.some((plugin) => plugin.name === '@deepseek-ai/dsh-tool-bash'))
   assert.ok(seen[0].plugins.some((plugin) => plugin.name === '@deepseek-ai/dsh-tool-pwsh'))
+  assert.ok(!seen[1].plugins.some((plugin) => plugin.name === '@deepseek-ai/dsh-tool-bash'))
   assert.ok(!seen[1].plugins.some((plugin) => plugin.name === '@deepseek-ai/dsh-tool-pwsh'))
 })
 

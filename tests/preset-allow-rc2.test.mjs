@@ -17,7 +17,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { applyPresetAllow, presetAllowDrops, presetAllowFailures, presetToolAllow } from '../host/tool-profiles.js'
 import { toolMaskCheck } from '../host/tool-masks.js'
-import { PRESET_ALLOWS, planPresetMask } from '../domain/exposure.js'
+import { PRESET_ALLOWS, planPresetMask, presetShellFor } from '../domain/exposure.js'
 
 /** Global host-plane Tower tools registered on the root tools service. */
 const TOWER_NAMES = [
@@ -38,12 +38,20 @@ const TOWER_NAMES = [
   'tower_reload',
 ]
 
-/** Native names each shipped preset mounts inside its own scope on rc.2. */
-const NATIVE_BY_PRESET = {
-  'tower-worker': ['read', 'write', 'edit', 'glob', 'grep', 'pwsh'],
-  'tower-reviewer': ['read', 'glob', 'grep'],
-  'tower-survey': ['read', 'glob', 'grep'],
-  'tower-survey-sandbox': ['read', 'write', 'edit', 'glob', 'grep', 'pwsh'],
+/**
+ * Native names each shipped preset mounts inside its own scope on rc.2
+ * (#393): the writable presets carry the platform shell, reviewer and
+ * read-only survey none.
+ * @param {string} [platform]
+ */
+function nativeByPreset(platform = process.platform) {
+  const shell = presetShellFor(platform)
+  return {
+    'tower-worker': ['read', 'write', 'edit', 'glob', 'grep', shell],
+    'tower-reviewer': ['read', 'glob', 'grep'],
+    'tower-survey': ['read', 'glob', 'grep'],
+    'tower-survey-sandbox': ['read', 'write', 'edit', 'glob', 'grep', shell],
+  }
 }
 
 const sorted = (list) => [...list].sort()
@@ -176,31 +184,99 @@ function rc2Host({ preset = 'tower-survey', nativeNames = ['read', 'glob', 'grep
   }
 }
 
-test('F189/rc.2: every shipped preset keeps its declared native tools and hides non-allowed Tower tools', () => {
-  for (const [preset, nativeNames] of Object.entries(NATIVE_BY_PRESET)) {
-    const host = rc2Host({ preset, nativeNames })
-    const result = applyPresetAllow(host.ctx, preset)
-    const declared = presetToolAllow(preset)
-    const expected = sorted([...nativeNames, ...declared.filter((name) => TOWER_NAMES.includes(name))])
-    assert.equal(result.applied, true, preset + ' installs a restriction')
-    assert.deepEqual(host.visible(), expected, preset + ' keeps declared natives and allowed Tower tools, and nothing else')
-    const last = host.calls.at(-1)
-    assert.ok(last && Array.isArray(last.deny), preset + ' uses the deny namespace on rc.2 because allow cannot name own-scope tools')
-    assert.equal(last.allow, undefined, preset + ' never asks allow for names the scope cannot restrict')
-    for (const native of nativeNames) assert.equal(last.deny.includes(native), false, native + ' is not denied to ' + preset)
-    const notAllowed = TOWER_NAMES.filter((name) => !declared.includes(name))
-    assert.ok(notAllowed.includes('tower_merge') && notAllowed.includes('tower_spawn'), 'the probe surface has non-allowed Tower tools')
-    for (const hidden of notAllowed) {
-      assert.ok(last.deny.includes(hidden), hidden + ' is denied to ' + preset)
-      assert.equal(host.visible().includes(hidden), false, hidden + ' is absent from ' + preset)
+test('F189/rc.2 + #393: every shipped preset keeps its declared native tools and hides non-allowed Tower tools on both platforms', () => {
+  for (const platform of ['win32', 'linux']) {
+    const nativeTables = nativeByPreset(platform)
+    for (const [preset, nativeNames] of Object.entries(nativeTables)) {
+      const host = rc2Host({ preset, nativeNames })
+      const result = applyPresetAllow(host.ctx, preset, platform)
+      const declared = presetToolAllow(preset, platform)
+      const expected = sorted([...nativeNames, ...declared.filter((name) => TOWER_NAMES.includes(name))])
+      const label = `${preset} on ${platform}`
+      assert.equal(result.applied, true, label + ' installs a restriction')
+      assert.deepEqual(host.visible(), expected, label + ' keeps declared natives and allowed Tower tools, and nothing else')
+      const last = host.calls.at(-1)
+      assert.ok(last && Array.isArray(last.deny), label + ' uses the deny namespace on rc.2 because allow cannot name own-scope tools')
+      assert.equal(last.allow, undefined, label + ' never asks allow for names the scope cannot restrict')
+      for (const native of nativeNames) assert.equal(last.deny.includes(native), false, native + ' is not denied to ' + label)
+      const writable = preset === 'tower-worker' || preset === 'tower-survey-sandbox'
+      const shell = presetShellFor(platform)
+      const otherShell = shell === 'pwsh' ? 'bash' : 'pwsh'
+      if (writable) {
+        assert.ok(nativeNames.includes(shell), label + ' mounts the platform shell')
+        assert.equal(nativeNames.includes(otherShell), false, label + ' does not mount the other platform shell')
+        assert.ok(result.allow.includes(shell), label + ' declares the platform shell')
+        assert.equal(result.allow.includes(otherShell), false, label + ' never declares the other platform shell')
+      } else {
+        assert.equal(nativeNames.includes('bash') || nativeNames.includes('pwsh'), false, label + ' is shell-less')
+        assert.equal(result.allow.includes('bash') || result.allow.includes('pwsh'), false, label + ' declares no shell')
+      }
+      const notAllowed = TOWER_NAMES.filter((name) => !declared.includes(name))
+      assert.ok(notAllowed.includes('tower_merge') && notAllowed.includes('tower_spawn'), 'the probe surface has non-allowed Tower tools')
+      for (const hidden of notAllowed) {
+        assert.ok(last.deny.includes(hidden), hidden + ' is denied to ' + label)
+        assert.equal(host.visible().includes(hidden), false, hidden + ' is absent from ' + label)
+      }
+      if (preset === 'tower-survey' || preset === 'tower-survey-sandbox') {
+        assert.ok(notAllowed.includes('tower_send'), 'tower_send is not declared for ' + label)
+        assert.equal(host.visible().includes('tower_send'), false, 'tower_send stays hidden to ' + label)
+      }
+      assert.equal(host.visible().includes('skill'), false, 'retired skill is absent')
+      assert.deepEqual(result.dropped, ['skill'], 'only the genuinely unknown retired name drops')
+      assert.equal(host.calls.length, 1, label + ' installs exactly one restriction')
     }
-    if (preset === 'tower-survey' || preset === 'tower-survey-sandbox') {
-      assert.ok(notAllowed.includes('tower_send'), 'tower_send is not declared for ' + preset)
-      assert.equal(host.visible().includes('tower_send'), false, 'tower_send stays hidden to ' + preset)
+  }
+})
+
+test('F189/rc.2 + #393: a shell registered after the policy keeps exactly the platform shell for writable presets and none for read-only presets', () => {
+  for (const platform of ['win32', 'linux']) {
+    const shell = presetShellFor(platform)
+    const otherShell = shell === 'pwsh' ? 'bash' : 'pwsh'
+    for (const preset of ['tower-worker', 'tower-survey-sandbox']) {
+      const label = `${preset} on ${platform}`
+      const host = rc2Host({ preset, nativeNames: [], nativeAtApply: false })
+      const result = applyPresetAllow(host.ctx, preset, platform)
+      assert.equal(result.applied, true, label + ': initial deny mask installed')
+      assert.equal(result.mode, 'deny', label + ': inverted mask chosen')
+      assert.equal(host.calls.length, 1, label + ': exactly one initial restrict call')
+
+      // The declared platform shell arrives late: it is already in the
+      // intended allow-list, so it stays visible without extending deny.
+      host.registerNative(shell)
+      assert.equal(host.calls.length, 1, label + ': the declared late shell never extends the deny mask')
+      assert.equal(host.visible().includes(shell), true, label + ': the declared late ' + shell + ' stays visible')
+      assert.equal(result.deny.includes(shell), false, label + ': the returned deny ledger never includes the declared shell')
+
+      // The other platform's shell is undeclared: the tools/change refresh
+      // must subtract it just like any other late undeclared provider.
+      host.registerNative(otherShell)
+      assert.equal(host.calls.length, 2, label + ': the wrong-platform late shell extends the deny mask once')
+      assert.deepEqual(host.calls[1], { deny: [otherShell] }, label + ': the additive rule denies only the wrong-platform shell')
+      assert.equal(host.visible().includes(otherShell), false, label + ': the wrong-platform late ' + otherShell + ' is denied')
+      assert.equal(host.visible().includes(shell), true, label + ': the declared shell remains visible')
+      assert.ok(result.deny.includes(otherShell), label + ': the deny ledger records the wrong-platform shell')
+      for (const kept of ['read', 'write', 'edit']) {
+        host.registerNative(kept)
+        assert.equal(host.visible().includes(kept), true, label + ': declared late ' + kept + ' stays visible')
+      }
+      host.dispose()
     }
-    assert.equal(host.visible().includes('skill'), false, 'retired skill is absent')
-    assert.deepEqual(result.dropped, ['skill'], 'only the genuinely unknown retired name drops')
-    assert.equal(host.calls.length, 1, preset + ' installs exactly one restriction')
+
+    for (const preset of ['tower-reviewer', 'tower-survey']) {
+      const label = `${preset} on ${platform}`
+      const host = rc2Host({ preset, nativeNames: [], nativeAtApply: false })
+      const result = applyPresetAllow(host.ctx, preset, platform)
+      assert.equal(result.applied, true, label + ': initial deny mask installed')
+      host.registerNative(shell)
+      assert.equal(host.calls.length, 2, label + ': the late platform shell extends the deny mask once')
+      assert.deepEqual(host.calls[1], { deny: [shell] }, label + ': the read-only preset denies the late platform shell')
+      assert.equal(host.visible().includes(shell), false, label + ': the read-only preset never exposes ' + shell)
+      host.registerNative(otherShell)
+      assert.equal(host.calls.length, 3, label + ': the late other shell extends the deny mask once')
+      assert.deepEqual(host.calls[2], { deny: [otherShell] }, label + ': the read-only preset denies the late other shell')
+      assert.equal(host.visible().includes(otherShell), false, label + ': the read-only preset never exposes ' + otherShell)
+      host.dispose()
+    }
   }
 })
 
@@ -604,7 +680,9 @@ test('F189/rc.2 real-package probe: real ToolsService keeps native tools visible
     t.skip('0.3.0-rc.2 packages not installed (set DSH_TOWER_RC2_PACKAGES to probe)')
     return
   }
-  const workerNatives = ['read', 'write', 'edit', 'glob', 'grep', 'pwsh']
+  // #393: the real host mounted this process on its own platform, so the
+  // writable presets carry that platform's shell (pwsh on Windows, bash on POSIX).
+  const workerNatives = ['read', 'write', 'edit', 'glob', 'grep', presetShellFor()]
   const fsUndeclared = ['apply_patch', 'read_image']
   const cases = [
     { label: 'survey, natives before policy', preset: 'tower-survey', nativeNames: ['read', 'glob', 'grep'], nativeAtApply: true },

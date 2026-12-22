@@ -23,6 +23,7 @@
 // (#163 Phase 3).
 
 import { COMPONENT_TOOLS } from '../../host/capability-registry.js'
+import { presetShellFor } from '../../domain/exposure.js'
 
 /** Model-facing tools registered by the Host entry/facade rather than by an old handler module. M323: tower_script is the sole orchestration tool. */
 export const INDEX_TOOL_IDS = ['tower_mode', 'tower_script']
@@ -163,6 +164,105 @@ export const PRESET_IDS = PRESET_ROWS.map((row) => row.id).sort()
 
 /** Module specifiers the two preset rows mount; each owns its Plugins-page label. */
 export const PRESET_SPECIFIERS = PRESET_ROWS.map((row) => `dsh-tower/${row.specifier}`)
+
+/** DSH's shipped shell tool modules, keyed by the tool name the role contract uses (#393). */
+export const SHELL_MODULE_BY_TOOL = Object.freeze({
+  bash: '@deepseek-ai/dsh-tool-bash',
+  pwsh: '@deepseek-ai/dsh-tool-pwsh',
+})
+
+/** Both shell modules; at most one may be enabled in a writable preset. */
+export const SHELL_MODULES = Object.freeze(Object.values(SHELL_MODULE_BY_TOOL))
+
+/** Presets whose role contract includes the platform shell tool (#393). */
+export const SHELL_PRESET_IDS = Object.freeze(['tower-worker', 'tower-survey-sandbox'])
+
+/** Presets whose role contract stays shell-less on every platform (#393). */
+export const SHELL_LESS_PRESET_IDS = Object.freeze(['tower-reviewer', 'tower-survey'])
+
+/**
+ * The one shell module a writable preset must enable on a platform (#393).
+ * win32 enables pwsh and disables bash; every other platform enables bash and
+ * disables pwsh — the exact polarity the DSH web presets and Tower's patch rows
+ * use.
+ * @param {string} [platform] Node platform name; defaults to the current platform
+ * @returns {string} the expected shell module name
+ */
+export function expectedShellModule(platform = process.platform) {
+  return SHELL_MODULE_BY_TOOL[presetShellFor(platform)]
+}
+
+/**
+ * Assert the loaded preset compositions enable the platform shell for the two
+ * writable presets and no shell for the two read-only presets (#393).
+ *
+ * `compositions` is the probe's capture of `agentPresets.compositionInventory()`
+ * for the Tower presets:
+ * `{ source: 'compositionInventory', presets: { [id]: { rows: [{ entryId, moduleName, enabled }] } } }`.
+ * When the host cannot answer (`null`/`undefined`, `{ unavailable }` or a
+ * `{ error }` from an inventory call that threw), the oracle leaves shell
+ * composition unverified and returns no failures: an older pinned host must
+ * still boot green. A readable inventory, however, must contain every Tower
+ * preset and pass the exact per-platform shell claim.
+ * @param {any} compositions the probe's composition capture
+ * @param {{ platform?: string }} [options]
+ * @returns {string[]} one failure line per violated shell claim
+ */
+export function checkPresetShellComposition(compositions, options = {}) {
+  if (compositions === null || compositions === undefined || typeof compositions !== 'object') return []
+  // The probe reports every surface through its `read()` helper: `{ value }`
+  // on success, `{ error }` on a throw, or a plain `{ unavailable }` when the
+  // service/API is absent. Accept the raw capture too so the oracle is easy to
+  // exercise offline in either shape.
+  const capture = Object.hasOwn(compositions, 'value') ? compositions.value : compositions
+  if (capture === null || capture === undefined || typeof capture !== 'object') return []
+  if (capture.unavailable !== undefined || capture.error !== undefined) return []
+  if (capture.source !== 'compositionInventory') return []
+  const presets = capture.presets
+  if (presets === null || typeof presets !== 'object') return []
+  const platform = options.platform ?? process.platform
+  const expected = expectedShellModule(platform)
+  const other = SHELL_MODULES.find((name) => name !== expected)
+  /** @param {any} entry */
+  const shellRows = (entry) => {
+    if (!entry || !Array.isArray(entry.rows)) return null
+    return entry.rows
+      .filter((row) => row && typeof row === 'object')
+      .filter((row) => SHELL_MODULES.includes(row.moduleName))
+  }
+  /** @param {any} rows */
+  const enabledShells = (rows) =>
+    [...new Set(rows.filter((row) => row.enabled === true).map((row) => row.moduleName))].sort()
+  const failures = []
+  for (const id of SHELL_PRESET_IDS) {
+    const rows = shellRows(presets[id])
+    if (rows === null) {
+      failures.push(`composition: ${id} is missing from agentPresets.compositionInventory()`)
+      continue
+    }
+    const enabled = enabledShells(rows)
+    if (enabled.length !== 1 || enabled[0] !== expected) {
+      failures.push(
+        `composition: ${id} enabled shell modules [${enabled.join(', ')}], expected [${expected}] on ${platform}`,
+      )
+    }
+    if (enabled.includes(other)) {
+      failures.push(`composition: ${id} enables the wrong-platform shell ${other} on ${platform}`)
+    }
+  }
+  for (const id of SHELL_LESS_PRESET_IDS) {
+    const rows = shellRows(presets[id])
+    if (rows === null) {
+      failures.push(`composition: ${id} is missing from agentPresets.compositionInventory()`)
+      continue
+    }
+    const enabled = enabledShells(rows)
+    if (enabled.length > 0) {
+      failures.push(`composition: read-only preset ${id} enables shell modules [${enabled.join(', ')}], expected none on ${platform}`)
+    }
+  }
+  return failures
+}
 
 /** Cordis fiber state 2: mounted and active. */
 const FIBER_ACTIVE = 2

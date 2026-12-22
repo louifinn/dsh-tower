@@ -276,8 +276,11 @@ test('F188: narrowPresetAllow drops the name the host cannot restrict and keeps 
   assert.deepEqual(dropped, ['tower_script', 'skill'])
   assert.deepEqual(allow, ['read', 'glob', 'grep'])
 
-  // An array works too, and an unknown preset names nothing at all.
-  assert.deepEqual(narrowPresetAllow('tower-worker', ['read', 'pwsh']).allow, ['read', 'pwsh'])
+  // An array works too, and an unknown preset names nothing at all. #393: the
+  // writable preset narrows to the shell of the platform being composed.
+  assert.deepEqual(narrowPresetAllow('tower-worker', ['read', 'pwsh'], 'win32').allow, ['read', 'pwsh'])
+  assert.deepEqual(narrowPresetAllow('tower-worker', ['read', 'bash'], 'linux').allow, ['read', 'bash'])
+  assert.deepEqual(narrowPresetAllow('tower-worker', ['read', 'bash'], 'win32').allow, ['read'])
   assert.deepEqual(narrowPresetAllow('not-a-preset', ['read']), { allow: [], dropped: [] })
 })
 
