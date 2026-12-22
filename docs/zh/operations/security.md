@@ -17,7 +17,7 @@ Tower 提供的是**协作层面的保证**，不是沙箱。需要理解哪些�
   `completed`、`abandoned`、扩大 scope 与清除 blocker 仅限控制塔，完成（连同未读消息/提交门禁）必须
   走 `tower.mission.complete`。仅限控制塔的工具会以 `[tower:not-authorized]` 拒绝 roster 中的 worker。
   每个 mission 只能有一个活跃 worker；接管已停止的 worker 必须显式声明。
-- **只读 reviewer preset。** `tower-reviewer` preset 的 allow-list 只有 `read`、`glob`、`grep`、`skill` 与 `tower_script`；生成的脚本绑定省略 `write`/`edit`/`pwsh` 以及 `mission.update`、`mission.complete`、`mission.merge`、`agent.spawn`、`rule.set` 等控制塔专用或 mission 变更方法；reviewer 只能读、看 diff、发消息、记录 finding、记录验证证据和提交审查。
+- **只读 reviewer preset。** `tower-reviewer` preset 的 allow-list 只有 `read`、`glob`、`grep`、`skill` 与 `tower_script`；它没有 `write` 或 `edit` 工具，且在任一平台上都不挂载任何 shell 工具（Windows 的 `pwsh` 与 POSIX 的 `bash` 均不存在）。生成的脚本绑定省略 `mission.update`、`mission.complete`、`mission.merge`、`agent.spawn`、`rule.set` 等控制塔专用或 mission 变更方法；reviewer 只能读、看 diff、发消息、记录 finding、记录验证证据和提交审查。共享的只读 `tower-survey` preset 保持同样的无 shell 边界。
 - **Scope 门禁。** mission 只能修改其声明 scope glob 匹配的文件；越界改动会阻止合并。
 - **模式控制显式且可配置。** `/tower` 始终可用。`mode.allowAgentControl:true`（默认）时，模型也可以
   带必填理由用 `tower_mode({active:true/false})` 进出；每次变更记录操作者与理由。设为 `false` 则仅人类可控制模式。
@@ -62,12 +62,13 @@ Tower 模式并修复它”。Tower **不认证**这句话背后的人类意图�
 
 ## 不由插件强制执行的约束（部署关注点）
 
-- **Worktree 隔离是协议约定，不是 OS 沙箱。** worker 会被分配独立 worktree/分支并被要求留在其中，但
-  `tower-worker` preset 仍包含 `pwsh`、`write`、`edit`；这些工具可写绝对路径或在主检出执行 Git。
+- **Worktree 隔离是协议约定，不是 OS 沙箱。** worker 会被分配独立 worktree/分支并被要求留在其中，但可写的
+  `tower-worker` 与 `tower-survey-sandbox` preset 仍包含宿主机平台的 shell（Windows 为 `pwsh`，POSIX 为
+  `bash`）以及 `write`、`edit`；这些工具可写绝对路径或在主检出执行 Git。
   scope 门禁检查的是提交后的分支 diff，不是文件系统访问。硬隔离需要容器、独立 OS 用户或受限的 host
   工具策略。
-- **沙箱。** Host 插件运行在文件系统沙箱之外；reviewer 的 shell 能力是在工具面层面移除的，但底层
-  进程仍拥有 DSH 的 OS 权限。需要硬隔离的部署必须自行限制进程/用户。
+- **沙箱。** Host 插件运行在文件系统沙箱之外；只读 preset 在任一平台上都不提供 `bash` 或 `pwsh` 工具，
+  但底层进程仍拥有 DSH 的 OS 权限。需要硬隔离的部署必须自行限制进程/用户。
 - **reviewer 信任。** 审查是 reviewer agent/模型给出的背书；插件能把它绑定到提交，但无法证明
   reviewer 真的推理正确。高价值分支建议使用独立模型/角色。
 - **仓库钩子。** `git merge` 会运行目标仓库的钩子（`pre-merge-commit` 等）。Tower 无法让这些钩子

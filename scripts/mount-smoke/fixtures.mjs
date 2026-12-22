@@ -59,6 +59,26 @@ function replaceOnce(text, search, replacement, label) {
 // booting a profile. After ADR 0026 tools/*.js (except optional reload.js) are
 // internal facade handlers behind tower_script and invisible to the smoke; the
 // renamed-tool-id seed must keep breaking a live Host registration instead.
+/**
+ * #393 mutation seed shared with tests/preset-shell-platform.test.mjs: strip
+ * the conditional platform guards from the writable shell rows of a copied
+ * cordis.patch.yml so both `dsh-tool-bash` and `dsh-tool-pwsh` mount on every
+ * platform. The mount composition oracle must then reject the composed
+ * surface. Throws unless exactly the four shipped guards existed, so the
+ * mutation cannot silently stop mutating.
+ * @param {string} root a throwaway copy of the package root
+ */
+export function seedShellGuardsRemoved(root) {
+  const file = path.join(root, 'cordis.patch.yml')
+  const text = fs.readFileSync(file, 'utf8')
+  const pattern = /^ {16}disabled: !!js process\.platform (?:===|!==) 'win32'\r?\n/gm
+  const matches = text.match(pattern) ?? []
+  if (matches.length !== 4) {
+    throw new Error(`seedShellGuardsRemoved: expected 4 conditional shell guards, found ${matches.length}`)
+  }
+  fs.writeFileSync(file, text.replace(pattern, ''))
+}
+
 export const fixtures = [
   {
     name: 'renamed-tool-id',

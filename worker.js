@@ -3,7 +3,8 @@
 // phase model, so the exposure gates and the byte baseline read the same data
 // the preset applies (a preset without an explicit allow-list is a bug, never
 // a default). host/tool-profiles.js re-exports the same list for the role
-// predicates, so there is exactly one table (#163).
+// predicates, so there is exactly one table (#163). #393: the writable contract
+// carries the host platform's shell (`bash` on POSIX, `pwsh` on Windows).
 import { PRESET_ALLOWS } from './domain/exposure.js'
 import { applyPresetAllow } from './host/tool-profiles.js'
 

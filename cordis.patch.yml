@@ -57,8 +57,15 @@
                 name: '@deepseek-ai/dsh-tool-fs-search'
                 config:
                   sampleOverCapGlobResults: false
+              # #393: writable presets mount exactly the host's platform shell:
+              # bash on POSIX, pwsh on Windows. The predicates match the DSH web
+              # presets' own `!!js` platform conditions.
+              - id: tower-worker-bash
+                name: '@deepseek-ai/dsh-tool-bash'
+                disabled: !!js process.platform === 'win32'
               - id: tower-worker-pwsh
                 name: '@deepseek-ai/dsh-tool-pwsh'
+                disabled: !!js process.platform !== 'win32'
     # Optional capabilities: each row is the switch for exactly one capability.
     # #163 Phase 5: the five subsystem rows ship disabled so the default profile
     # registers 16 tools. Disabled is not deleted: remove `disabled: true` (or
@@ -168,8 +175,14 @@
                 name: '@deepseek-ai/dsh-tool-fs-search'
                 config:
                   sampleOverCapGlobResults: false
+              # #393: same platform shell split as tower-worker; the read-only
+              # reviewer and shared survey presets mount neither shell row.
+              - id: tower-survey-sandbox-bash
+                name: '@deepseek-ai/dsh-tool-bash'
+                disabled: !!js process.platform === 'win32'
               - id: tower-survey-sandbox-pwsh
                 name: '@deepseek-ai/dsh-tool-pwsh'
+                disabled: !!js process.platform !== 'win32'
     # #159: the artifact mission shape is a capability, not a flag on build.
     # The row owns no tool and no preset (an artifact worker uses the mandatory
     # worker preset in a branch worktree like a build): it gates the shape.

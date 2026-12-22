@@ -11,7 +11,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { PRESET_SPECIFIERS } from './surface.mjs'
+import { PRESET_IDS, PRESET_SPECIFIERS } from './surface.mjs'
 
 function parseArgs(argv) {
   const options = {}
@@ -65,7 +65,7 @@ const { ctx, shutdown } = await runProfile({
   args: [],
 })
 
-const surface = { host: { version: hostVersion }, profile: {}, tools: null, skills: null, presets: null, labels: null, commands: null, tree: null, client: null }
+const surface = { host: { version: hostVersion }, profile: {}, tools: null, skills: null, presets: null, compositions: null, labels: null, commands: null, tree: null, client: null }
 try {
   const profileContext = ctx.get('profileContext')
   surface.profile = {
@@ -113,6 +113,43 @@ try {
         }
       })
     : { error: 'the agentPresets service is not mounted (profile has no preset registry)' }
+
+  // #393: capture the composed plugin rows of the four Tower presets. The
+  // writable presets must enable exactly the platform shell module (bash on
+  // POSIX, pwsh on Windows) and the read-only presets none. compositionInventory
+  // is a newer host API: when it is absent or unreadable, report that plainly
+  // so the oracle degrades gracefully instead of failing the boot for a host
+  // shape it cannot observe.
+  surface.compositions = presets
+    ? await read(async () => {
+        if (typeof presets.compositionInventory !== 'function') {
+          return { unavailable: 'agentPresets exposes no compositionInventory' }
+        }
+        const inventory = await presets.compositionInventory()
+        if (!Array.isArray(inventory)) return { unavailable: 'agentPresets.compositionInventory() returned no list' }
+        const tower = new Set(PRESET_IDS)
+        return {
+          source: 'compositionInventory',
+          presets: Object.fromEntries(
+            inventory
+              .filter((preset) => preset && tower.has(preset.id))
+              .map((preset) => [
+                preset.id,
+                {
+                  rows: Array.isArray(preset.rows)
+                    ? preset.rows.map((row) => ({
+                        entryId: row?.entryId ?? null,
+                        moduleName: row?.moduleName ?? null,
+                        enabled: row?.enabled ?? null,
+                        ...(row?.condition === undefined ? {} : { condition: row.condition }),
+                      }))
+                    : [],
+                },
+              ]),
+          ),
+        }
+      })
+    : { unavailable: 'the agentPresets service is not mounted (profile has no preset registry)' }
 
   // The Plugins page labels a row through this exact call. Resolve both preset
   // row specifiers from the installed profile so the smoke proves the two rows

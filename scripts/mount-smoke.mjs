@@ -28,6 +28,7 @@ import {
   checkClientEntry,
   checkPresetLabels,
   checkPresetRows,
+  checkPresetShellComposition,
   checkRowStates,
   compareIds,
   expectedSkillIds,
@@ -179,6 +180,12 @@ function verifySurface(surface, root) {
   // installed package now resolves a distinct label per row (#121).
   const loadedLabels = area(surface, 'labels', 'label', failures)
   if (loadedLabels) failures.push(...checkPresetLabels(loadedLabels))
+
+  // #393: the composed preset rows must enable exactly the host-platform
+  // shell for the writable presets and none for the read-only ones. The oracle
+  // stays quiet when the host exposes no compositionInventory (see
+  // checkPresetShellComposition), so an older pin still boots green.
+  failures.push(...checkPresetShellComposition(surface?.compositions, { platform: process.platform }))
 
   const loadedCommands = area(surface, 'commands', 'command', failures)
   if (loadedCommands && !loadedCommands.includes('tower')) failures.push('command: /tower is not registered in the loaded command registry')

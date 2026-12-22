@@ -16,7 +16,7 @@
 // (six today: status, roster, diff, preflight, findings, doctor) and the
 // same-resource pairs into their canonical tools; Phase 5 completes the role
 // contract.
-import { PRESET_ALLOWS, planPresetMask } from '../domain/exposure.js'
+import { PRESET_ALLOWS, presetAllowsFor, planPresetMask } from '../domain/exposure.js'
 
 /** The tower-worker preset's tool list (the table the preset applies, #164). */
 export const WORKER_ALLOW = PRESET_ALLOWS['tower-worker']
@@ -135,11 +135,13 @@ export function presetForAgent(agent, ctx) {
  * Tower never wrote). This is the #163 L0 contract, read from the one table.
  *
  * @param {string | null | undefined} preset
+ * @param {string} [platform] Node platform name; defaults to the current platform
  * @returns {readonly string[] | null}
  */
-export function presetToolAllow(preset) {
+export function presetToolAllow(preset, platform = process.platform) {
   if (typeof preset !== 'string' || preset === '') return null
-  return Object.hasOwn(PRESET_ALLOWS, preset) ? PRESET_ALLOWS[preset] : null
+  const table = presetAllowsFor(platform)
+  return Object.hasOwn(table, preset) ? table[preset] : null
 }
 
 /** The bounded record of allow-list names a preset had to drop (#F188). */
@@ -159,7 +161,8 @@ const ALLOW_FAILURE_REASON_LIMIT = 300
  * ctx are unscoped reads: `names()` takes a private ScopeKey argument, and a
  * ctx proxy is not that key, so both existing reads only see the GLOBAL layer
  * and miss registrations made in the preset's own layer (dsh-tool-fs,
- * dsh-tool-fs-search, dsh-tool-pwsh). dsh-scope tags the scoped context with a
+ * dsh-tool-fs-search, and the platform shell provider dsh-tool-bash or
+ * dsh-tool-pwsh). dsh-scope tags the scoped context with a
  * module-private symbol; dsh-tower does not depend on @deepseek-ai/dsh-scope,
  * so read that tag through the context's prototype chain and fall back to the
  * unscoped reads when a host (or a test fake) does not carry it. This only
@@ -291,8 +294,9 @@ function offeredNames(ctx, scopeKey) {
  * `names(scope).known` and `names(scope).restrictable` (#F189, R321 F256-1).
  *
  * `restrictable` is what `restrict({ allow })` accepts; `known` additionally
- * includes the scope's OWN registrations (rc.2's dsh-tool-fs, dsh-pwsh and
- * dsh-fs-search inside the preset scope). Neither read looks at which root is
+ * includes the scope's OWN registrations (rc.2's dsh-tool-fs, the platform
+ * shell provider dsh-tool-bash/dsh-tool-pwsh and dsh-fs-search inside the
+ * preset scope). Neither read looks at which root is
  * selected, so a PTC root — whose `getAll()` offers only the `run_code`
  * program entry — still reports every registered binding here. The same three
  * reads as `restrictableNames` are unioned; a read that throws is ignored and
@@ -433,6 +437,10 @@ function listenForToolChanges(ctx, handler, preset) {
  * `tower_inspect({ view: "doctor" })`, together with which dropped names the
  * host actually offered.
  *
+ * #393: the platform argument defaults to `process.platform` and is fixed for
+ * the lifetime of the subscription, so the late refresh keeps using the same
+ * writable contract (`bash` on POSIX, `pwsh` on Windows).
+ *
  * The inverted deny set is not just the offered snapshot (R321 F256-1):
  *
  * - **First install** takes the union of every offered name (`getAll()`,
@@ -465,16 +473,17 @@ function listenForToolChanges(ctx, handler, preset) {
  *
  * @param {any} ctx the preset plugin's scoped context
  * @param {string} preset
+ * @param {string} [platform] Node platform name; defaults to the current platform
  * @returns {{ applied: boolean, allow: string[], deny: string[], dropped: string[], mode: string }}
  */
-export function applyPresetAllow(ctx, preset) {
+export function applyPresetAllow(ctx, preset, platform = process.platform) {
   /** @type {{ applied: boolean, allow: string[], deny: string[], dropped: string[], mode: string }} */
   const result = { applied: false, allow: [], deny: [], dropped: [], mode: 'none' }
   if (typeof ctx?.tools?.restrict !== 'function') return result
   const scopeKey = scopeKeyOf(ctx)
   const restrictable = restrictableNames(ctx, scopeKey)
   const offered = offeredAndKnownNames(ctx, scopeKey)
-  const plan = planPresetMask(preset, restrictable, offered)
+  const plan = planPresetMask(preset, restrictable, offered, platform)
   result.mode = plan.mode
   result.allow = [...plan.allow]
   result.deny = [...plan.deny]
@@ -513,7 +522,7 @@ export function applyPresetAllow(ctx, preset) {
       try {
         const nextOffered = offeredAndKnownNames(ctx, scopeKey)
         if (nextOffered === null) return
-        const nextPlan = planPresetMask(preset, restrictableNames(ctx, scopeKey), nextOffered)
+        const nextPlan = planPresetMask(preset, restrictableNames(ctx, scopeKey), nextOffered, platform)
         if (nextPlan.mode !== 'deny') return
         const additions = nextPlan.deny.filter((name) => !denied.has(name))
         if (additions.length === 0) return

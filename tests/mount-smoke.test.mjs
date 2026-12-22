@@ -23,13 +23,19 @@ import {
   PRESET_IDS,
   PRESET_ROWS,
   PRESET_SPECIFIERS,
+  SHELL_LESS_PRESET_IDS,
+  SHELL_MODULES,
+  SHELL_MODULE_BY_TOOL,
+  SHELL_PRESET_IDS,
   checkBundleRow,
   checkClientEntry,
   checkPresetLabels,
   checkPresetRows,
+  checkPresetShellComposition,
   checkRowStates,
   compareIds,
   defaultOffToolIds,
+  expectedShellModule,
   expectedSkillIds,
   expectedToolIds,
   failedEntryStates,
@@ -355,6 +361,162 @@ test('mount smoke client oracle requires one dsh-tower entry with merged UI meta
   const wrongPath = { ...clean, clientPath: '/profile/node_modules/dsh-tower/ui-bundle/client.js' }
   assert.ok(checkClientEntry(wrongPath).some((line) => /package-root client\.js/.test(line)))
   assert.ok(checkClientEntry({ error: 'clientModules service is not mounted' }).some((line) => /not mounted/.test(line)))
+})
+
+/** Two conditional shell rows as the real rc.4 compositionInventory reports them. */
+function shellRows(platform, prefix) {
+  return [
+    { entryId: `${prefix}-bash`, moduleName: SHELL_MODULE_BY_TOOL.bash, enabled: platform !== 'win32' },
+    { entryId: `${prefix}-pwsh`, moduleName: SHELL_MODULE_BY_TOOL.pwsh, enabled: platform === 'win32' },
+  ]
+}
+
+/** A readable Tower composition capture in the probe's `compositions` shape. */
+function towerInventory(platform) {
+  const base = (id, moduleName) => ({ entryId: id, moduleName, enabled: true })
+  return {
+    source: 'compositionInventory',
+    presets: {
+      'tower-worker': {
+        rows: [
+          base('tower-worker-policy', 'dsh-tower/worker'),
+          base('tower-worker-fs', '@deepseek-ai/dsh-tool-fs'),
+          ...shellRows(platform, 'tower-worker'),
+        ],
+      },
+      'tower-reviewer': {
+        rows: [
+          base('tower-reviewer-policy', 'dsh-tower/reviewer'),
+          base('tower-reviewer-fs', '@deepseek-ai/dsh-tool-fs'),
+        ],
+      },
+      'tower-survey': {
+        rows: [
+          base('tower-survey-policy', 'dsh-tower/survey'),
+          base('tower-survey-fs', '@deepseek-ai/dsh-tool-fs'),
+        ],
+      },
+      'tower-survey-sandbox': {
+        rows: [
+          base('tower-survey-sandbox-policy', 'dsh-tower/survey-sandbox'),
+          base('tower-survey-sandbox-fs', '@deepseek-ai/dsh-tool-fs'),
+          ...shellRows(platform, 'tower-survey-sandbox'),
+        ],
+      },
+    },
+  }
+}
+
+test('mount composition oracle (#393): exactly the platform shell for writable presets and none for read-only presets', () => {
+  assert.deepEqual(SHELL_MODULES, ['@deepseek-ai/dsh-tool-bash', '@deepseek-ai/dsh-tool-pwsh'])
+  assert.deepEqual(SHELL_PRESET_IDS, ['tower-worker', 'tower-survey-sandbox'])
+  assert.deepEqual(SHELL_LESS_PRESET_IDS, ['tower-reviewer', 'tower-survey'])
+  assert.equal(expectedShellModule('win32'), '@deepseek-ai/dsh-tool-pwsh')
+  for (const platform of ['linux', 'darwin', 'freebsd']) {
+    assert.equal(expectedShellModule(platform), '@deepseek-ai/dsh-tool-bash', `${platform} selects the POSIX shell`)
+  }
+  for (const platform of ['win32', 'linux']) {
+    assert.deepEqual(checkPresetShellComposition(towerInventory(platform), { platform }), [], `${platform}: shipped composition is green`)
+    // The real probe wraps each surface in its `read()` envelope `{ value }`.
+    assert.deepEqual(checkPresetShellComposition({ value: towerInventory(platform) }, { platform }), [], `${platform}: probe envelope is green`)
+  }
+  // The oracle is a pure function of the platform argument: the same captured
+  // inventory fails when it is judged against the other platform's polarity.
+  const win32Capture = towerInventory('win32')
+  const judgedAsPosix = checkPresetShellComposition(win32Capture, { platform: 'linux' })
+  assert.ok(judgedAsPosix.some((line) => /tower-worker enabled shell modules \[@deepseek-ai\/dsh-tool-pwsh\], expected \[@deepseek-ai\/dsh-tool-bash\] on linux/.test(line)))
+  assert.ok(judgedAsPosix.some((line) => /tower-survey-sandbox enabled shell modules \[@deepseek-ai\/dsh-tool-pwsh\]/.test(line)))
+})
+
+test('mount composition oracle (#393) degrades gracefully when compositionInventory is unavailable', () => {
+  const unavailable = [
+    null,
+    undefined,
+    {},
+    { unavailable: 'agentPresets exposes no compositionInventory' },
+    { error: 'compositionInventory exploded' },
+    { value: null },
+    { value: { unavailable: 'agentPresets exposes no compositionInventory' } },
+    { value: { error: 'compositionInventory exploded' } },
+    { source: 'some-older-shape', presets: {} },
+    { source: 'compositionInventory', presets: null },
+  ]
+  for (const value of unavailable) {
+    assert.deepEqual(checkPresetShellComposition(value, { platform: 'win32' }), [], `unavailable shape ${JSON.stringify(value)} never fails`)
+  }
+})
+
+test('mount composition oracle (#393) rejects every seeded shell mutation', () => {
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const toggleShell = (rows, prefix, next) => {
+    for (const row of rows) {
+      if (row.entryId === `${prefix}-bash`) row.enabled = next.bash
+      if (row.entryId === `${prefix}-pwsh`) row.enabled = next.pwsh
+    }
+  }
+
+  // 1. Wrong-platform polarity: bash enabled and pwsh disabled on Windows.
+  const swapped = clone(towerInventory('win32'))
+  toggleShell(swapped.presets['tower-worker'].rows, 'tower-worker', { bash: true, pwsh: false })
+  const swappedFailures = checkPresetShellComposition(swapped, { platform: 'win32' })
+  assert.ok(
+    swappedFailures.includes(
+      'composition: tower-worker enabled shell modules [@deepseek-ai/dsh-tool-bash], expected [@deepseek-ai/dsh-tool-pwsh] on win32',
+    ),
+    'wrong-platform shell is named',
+  )
+  assert.ok(swappedFailures.includes('composition: tower-worker enables the wrong-platform shell @deepseek-ai/dsh-tool-bash on win32'))
+
+  // 2. Guards stripped (the real seeded fixture mutation): both shells enabled
+  //    on the writable presets in both platforms.
+  for (const platform of ['win32', 'linux']) {
+    const both = clone(towerInventory(platform))
+    toggleShell(both.presets['tower-worker'].rows, 'tower-worker', { bash: true, pwsh: true })
+    toggleShell(both.presets['tower-survey-sandbox'].rows, 'tower-survey-sandbox', { bash: true, pwsh: true })
+    const bothFailures = checkPresetShellComposition(both, { platform })
+    assert.equal(bothFailures.length, 4, 'each writable preset yields the exact-list and wrong-platform failures')
+    assert.ok(
+      bothFailures.some((line) =>
+        line.startsWith('composition: tower-worker enabled shell modules [@deepseek-ai/dsh-tool-bash, @deepseek-ai/dsh-tool-pwsh]'),
+      ),
+    )
+    assert.ok(
+      bothFailures.some((line) =>
+        line.startsWith('composition: tower-survey-sandbox enabled shell modules [@deepseek-ai/dsh-tool-bash, @deepseek-ai/dsh-tool-pwsh]'),
+      ),
+    )
+  }
+
+  // 3. The platform shell row removed: a writable preset loses its shell.
+  const missingShell = clone(towerInventory('linux'))
+  missingShell.presets['tower-worker'].rows = missingShell.presets['tower-worker'].rows.filter((row) => !SHELL_MODULES.includes(row.moduleName))
+  assert.deepEqual(checkPresetShellComposition(missingShell, { platform: 'linux' }), [
+    'composition: tower-worker enabled shell modules [], expected [@deepseek-ai/dsh-tool-bash] on linux',
+  ])
+
+  // 4. A read-only preset gains an enabled shell in either polarity.
+  for (const id of SHELL_LESS_PRESET_IDS) {
+    for (const moduleName of SHELL_MODULES) {
+      const leaked = clone(towerInventory('linux'))
+      leaked.presets[id].rows.push({ entryId: `${id}-leaked`, moduleName, enabled: true })
+      const failures = checkPresetShellComposition(leaked, { platform: 'linux' })
+      assert.ok(
+        failures.includes(`composition: read-only preset ${id} enables shell modules [${moduleName}], expected none on linux`),
+        `${id} with enabled ${moduleName} is rejected`,
+      )
+    }
+    // A disabled shell row on a read-only preset is not an enabled shell.
+    const disabled = clone(towerInventory('win32'))
+    disabled.presets[id].rows.push({ entryId: `${id}-disabled-bash`, moduleName: SHELL_MODULE_BY_TOOL.bash, enabled: false })
+    assert.deepEqual(checkPresetShellComposition(disabled, { platform: 'win32' }), [])
+  }
+
+  // 5. A readable inventory missing a Tower preset is not silently accepted.
+  const absent = clone(towerInventory('linux'))
+  delete absent.presets['tower-worker']
+  assert.deepEqual(checkPresetShellComposition(absent, { platform: 'linux' }), [
+    'composition: tower-worker is missing from agentPresets.compositionInventory()',
+  ])
 })
 
 test('mount smoke host pin matches the newest compatibility row', () => {

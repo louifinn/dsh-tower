@@ -48,7 +48,7 @@ a deprecated one-release alias; the mapping is in
 [install, upgrade and migration](guide/install-upgrade-migration.md).
 
 **Can a reviewer edit files?**
-No. Reviewers use the read-only `tower-reviewer` preset (no write/edit/pwsh); a branch changed after the
+No. Reviewers use the read-only `tower-reviewer` preset (no write/edit, and no shell tool on either platform: neither `pwsh` on Windows nor `bash` on POSIX); a branch changed after the
 reviewer spawned is rejected. Reviewers file findings for issues outside the mission with `tower.finding.report({ type, title, summary, details, suggestedFix })` inside `tower_script`.
 
 **How do the `tower.finding.*` methods differ?**
