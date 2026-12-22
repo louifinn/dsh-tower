@@ -20,20 +20,12 @@ export const DSH_GO_TOOL_CARD_MAX_TITLE = 80
 export const DSH_GO_TOOL_CARD_MAX_TEXT = 200
 export const DSH_GO_TOOL_CARD_MAX_ITEMS = 4
 
-/** The eleven high-value Tower tools that carry a native tool card (ADR 0025 removed tower_wait from the surface). */
-export const DSH_GO_TOOL_CARD_TOOLS = Object.freeze([
-  'tower_mode',
-  'tower_init',
-  'tower_inspect',
-  'tower_plan',
-  'tower_spawn',
-  'tower_mission',
-  'tower_review',
-  'tower_verify',
-  'tower_test',
-  'tower_complete',
-  'tower_merge',
-])
+/**
+ * The live direct Tower tool that carries a native tool card. The retired 2.x
+ * tools are no longer registered (ADR 0025/0026), so their cards were removed
+ * with them (#391).
+ */
+export const DSH_GO_TOOL_CARD_TOOLS = Object.freeze(['tower_mode'])
 
 /** M323 / ADR 0026: the sole model-facing orchestration tool has its own compact script card. */
 export const DSH_GO_TOOL_CARD_FACADE_TOOLS = Object.freeze(['tower_script'])
