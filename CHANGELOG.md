@@ -4,6 +4,15 @@
 
 ## 未发布（Unreleased）
 
+## 3.0.0-rc.2（2026-12-22）
+
+> **预发布候选（`next`），不是稳定版 3.0.0。** 本候选是针对已发布 `3.0.0-rc.1` 候选 shell 策略的修正，只包含 #393（M330）的平台感知 preset-shell 修复，不重新罗列 3.0 功能，也没有其他产品行为变更。发布渠道仅为 npm `next`（`--tag next`，**绝不**使用 `latest`）；`latest` 在 3.0.0 稳定版发布前保持 2.16.0。按 ADR 0024，任何新的 RC 都会重置 72 小时 soak：计时从 `rc.2` 发布起重新计算，经过至少 72 小时、门禁全绿并验证真实挂载与升级迁移路径后才可发布 3.0.0 稳定版。**此前 rc.1 的全部 3.0 破坏性变更与迁移说明仍然适用**（见下方 3.0.0-rc.1 段与升级指南）；rc.2 没有数据迁移。本准备提交不声称 rc.2 已发布、已打 tag、已有 CI 结果或已创建 GitHub Release；这些由发布负责人在其后完成。
+
+### 修复
+
+- **平台感知的 writable preset shell 契约与条件挂载行（#393，M330）**：`tower-worker` 与可写的 `tower-survey-sandbox` 改为跟随宿主机平台——Windows（`win32`）声明并启用 `pwsh`，POSIX（非 `win32`）声明并启用 `bash`；只读 `tower-reviewer` 与共享只读 `tower-survey` 在任一平台上仍不声明、不启用任何 shell。`domain/exposure.js` 新增 `PRESET_SHELL_TOOLS`/`PRESET_ALLOWS_BY_PLATFORM` 与纯函数 `presetShellFor`/`presetAllowsFor`，`PRESET_ALLOWS` 保持为当前平台的冻结表；`narrowPresetAllow`、`planPresetMask`、`host/tool-profiles.js` 的 `presetToolAllow`/`applyPresetAllow` 及工具变更监听均使用同一平台契约，legacy/allow 与 0.3.0-rc.2 deny 形状在平台表下行为一致，迟到注册的 shell 仍只保留该平台声明的 shell、并以增量 deny 排除另一平台 shell。`cordis.patch.yml` 为 `tower-worker` 与 `tower-survey-sandbox` 各声明一对带 `!!js process.platform` 条件的 bash/pwsh 行（与 DSH Web preset 自身的平台条件同极性：`pwsh` 行在非 Windows 禁用，`bash` 行在 Windows 禁用）；条件行是补丁的一部分，使挂载模块与角色 allow-list 一致，不再把错误平台的 shell 带入 composition。不新增或删除配置键、section、工具、`tower_script` 方法、状态字段、事件或错误码：配置仍为 **78 键 / 24 section**，注册工具仍为 **3** 个（默认挂载 **2** 个），schema 仍为 **v5**，包版本 **3.0.0-rc.2**。
+- **真实挂载冒烟校验宿主机报告的 preset composition（#393，M330）**：`scripts/mount-smoke/probe.mjs` 通过 `agentPresets.compositionInventory()` 采集四个 Tower preset 的组合行，`checkPresetShellComposition` 断言两个可写 preset 恰好启用匹配平台的 shell 模块（Windows 为 `@deepseek-ai/dsh-tool-pwsh`，POSIX 为 `@deepseek-ai/dsh-tool-bash`），两个只读 preset 不启用任何 shell；宿主不提供或无法读取该 API 时如实报告 `unavailable`，不把无法观测当作通过，也不阻止旧 pin 启动。`scripts/mount-smoke/fixtures.mjs` 新增共享变异种子 `seedShellGuardsRemoved`：移除四条平台守卫后 composition oracle 必须报红。新增 `tests/preset-shell-platform.test.mjs`（两个平台的冻结策略、legacy/allow/deny 规划与应用、迟到 shell 注册、补丁条件极性与变异红证），并扩展 `tests/mount-smoke.test.mjs`、`tests/exposure.test.mjs`、`tests/preset-allow-rc2.test.mjs`、`tests/preset-modules.test.mjs`、`tests/presets.test.mjs`、`tests/tool-masks-preset.test.mjs`。验证边界：本次发布准备的真实挂载冒烟在 Windows 主机上运行，只实证 Windows 的 `pwsh` 组合；POSIX `bash` 路径由离线平台测试与 Linux CI 矩阵覆盖，不声称在本地 POSIX 宿主实测；挂载冒烟不调用模型或浏览器。详见 [COMPATIBILITY.md](COMPATIBILITY.md) 最新行与升级迁移指南。
+
 ## 3.0.0-rc.1（2026-12-22）
 
 > **预发布候选（`next`），不是稳定版 3.0.0。** 本候选功能完备，包含 3.0.0 的全部十项实现：#263、#266、#267、#274、#275、#276、#277、#357、#358、#359。按 ADR 0024，预发布只发布到 npm `next`（**绝不**使用 `latest`）并创建标记 Pre-release 的 GitHub Release（`--latest=false`）；`latest` 在 3.0.0 稳定版发布前保持 2.16.0。最后候选需完成至少 72 小时 soak、门禁全绿并验证真实挂载与升级迁移路径后才发布 3.0.0 稳定版；本候选发布后如发现需修改的问题才切 rc.2 并重置 soak。

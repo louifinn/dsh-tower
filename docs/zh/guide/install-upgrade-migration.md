@@ -25,9 +25,42 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 升级
 
+### 从 3.0.0-rc.1 升级到 3.0.0-rc.2（预发布）
+
+`3.0.0-rc.2` 是针对已发布 `3.0.0-rc.1` 候选 shell 策略的定向预发布修正（#393，M330），只包含平台感知的 preset-shell 修复；rc.1 的全部 3.0 破坏性变更与迁移步骤仍然适用。与 rc.1 一样，它是仅面向 npm `next` 的预发布版，绝不发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.2 会重置 72 小时 soak，计时从 rc.2 发布起重新开始。
+
+**无需数据迁移。** 宿主下限与已验证 pin 未变：DSH **`0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`**（已在 **`0.3.0-rc.4`** 验证），Node.js **24.9+**。状态仍为 schema **v5**；状态字段、schema 版本、配置键与迁移命令都没有变化，因此本次升级无需手改 `state.json`（替换包之前仍建议按 rc.1 的建议备份）。契约表面未变：配置 **78 个键 / 24 个 section**；注册工具 **3** 个、默认挂载 **2** 个（`tower_script` 与 `tower_mode`，可选 `tower_reload` 仅在 `tower-hmr` 开启时注册）；`tower_script` 共 **64** 个方法 / **15** 个命名空间（角色计数 tower 64 / worker 27 / reviewer 25 / survey 24 / survey-sandbox 24）；可见组件 **12** 个；进程内事件 **28** 个；自动事件 **16** 个具名类型、来自 **9** 个来源；工具错误码 **60** 个；blocker 码 **48** 个。`ui.enabled` 不变：仍是仅限 profile 的严格布尔键，默认 `true`；调度器/计划审查、forge/PR landing、模型路由、cwd 身份与需人类批准的 `autoGitInit` 均保持 rc.1 的默认值和配置。
+
+**rc.2 的改动 —— 原生平台 shell。**
+
+- `tower-worker` 与可写的分离式 `tower-survey-sandbox` 现在声明并使用**恰好宿主机平台的 shell**：Windows（`win32`）为 `pwsh`，POSIX（所有非 `win32` 平台）为 `bash`。只读的 `tower-reviewer` 与共享只读 `tower-survey` 在两类平台上仍**不带任何 shell**。该变化仅适用于可写 worker/survey-sandbox preset，不新增工具名、`tower_script` 方法、配置键或权限。
+- `cordis.patch.yml` 现在随包提供实现该契约的条件 shell 行：对 `tower-worker` 与 `tower-survey-sandbox` 各有一个在 Windows 上禁用的 `dsh-tool-bash` 行和一个在非 Windows 上禁用的 `dsh-tool-pwsh` 行，使用与 DSH Web preset 相同的 `!!js process.platform` 极性。这些条件行是随包补丁的一部分；不要把它们替换为无条件 shell 行，也不要手动给只读 preset 添加平台 shell。Windows 上可写 preset 获得 `pwsh`，POSIX 上获得 `bash`。
+- rc.2 的挂载冒烟检查宿主报告的 preset composition（`compositionInventory`）：两个可写 preset 必须恰好启用匹配平台的 shell 模块，两个只读 preset 必须一个也不启用。
+
+**步骤。**
+
+1. 从现有 rc.1 profile 更新已安装的包。运行 profile 自带的升级脚本（或使用发布 checkout 中的 `scripts/upgrade-profile.mjs`）；试运行不写入任何内容：
+
+   ```bash
+   node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.2
+   node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.2 --apply
+   ```
+
+   `--apply` 把 `package.json`/`pnpm-workspace.yaml` 备份为 `.bak-3.0.0-rc.2`，将 `dsh-tower` 依赖设为 `3.0.0-rc.2`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| 3.0.0-rc.2`，在 profile 内运行 `pnpm install --prefer-offline` 并在有限窗口内等待安装后的版本；失败时恢复 profile，绝不重载或启动 Host。随后在 profile 目录验证：
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 3.0.0-rc.2
+   ```
+
+2. **替换包后重启 DSH**（若你的环境支持，也可重载 Host/profile）；在 Windows 上升级后请重启/重载，再启动 worker，以便 profile 按 rc.2 的条件 shell 行重新组合。若 Web Client 页面开着请刷新。升级脚本本身从不重载 Host。
+3. 确认 `tower_mode` 的 `pluginVersion` 报告 `"3.0.0-rc.2"` 且 `allowAgentControl` 符合预期；在 `tower_script` 中运行 `inspect(await tower.repo.doctor({}))`，`ptc-runtime`/`workspace-identity` 以及适用时的 `model-routing`/`legacy-ui-bundle`/`plan-review`/`forge` 行应与 rc.1 一致。rc.2 本身不需要任何配置或状态编辑。
+4. 若你从 2.16.0 或更早版本升级，或跳过了部分 3.0 迁移步骤，请继续按下方 rc.1 迁移说明操作（从旧 profile 移除 `dsh-tower-ui`、把已移除的模型键迁移到 `spawn.models`/`spawn.defaults`，并把 rc.1 步骤中的目标版本写为 `3.0.0-rc.2`）。rc.1 的全部破坏性说明仍然适用。
+
+**验证边界。** rc.2 的真实挂载冒烟在 Windows 主机、DSH `0.3.0-rc.4` 上实测，实证的是 Windows 的 `pwsh` 组合；POSIX `bash` 路径由离线平台测试与 Linux CI 矩阵覆盖，此处不声称已本地实测 POSIX 宿主。本指南不声称 rc.2 已发布到 npm、已打 tag、已有 CI 结果或已创建 GitHub Release。
+
 ### 从 2.16.0 升级到 3.0.0-rc.1（预发布）
 
-`3.0.0-rc.1` 是 3.0.0 功能完备的第一个外部预发布候选：包含全部十项实现（#263、#266、#267、#274、#275、#276、#277、#357、#358、#359），并且是**只发布到 npm `next` 的预发布版**，绝不发布到 `latest`。在 3.0.0 稳定版发布之前，`latest` 保持 2.16.0。请勿把本候选当作稳定版 3.0.0；soak 与发布策略见 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)。本指南即 2.16.0 → 3.0.0-rc.1 的迁移路径。
+`3.0.0-rc.1` 是 3.0.0 功能完备的第一个外部预发布候选：包含全部十项实现（#263、#266、#267、#274、#275、#276、#277、#357、#358、#359），并且是**只发布到 npm `next` 的预发布版**，绝不发布到 `latest`。在 3.0.0 稳定版发布之前，`latest` 保持 2.16.0。请勿把本候选当作稳定版 3.0.0；soak 与发布策略见 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)。本指南即 2.16.0 → 3.0.0-rc.1 的迁移路径。当前 `3.0.0-rc.2` 候选请先看上方 rc.1 → rc.2 小节；本 rc.1 迁移仍是有效历史记录，也仍是 2.16.0 出发的基础迁移路径。
 
 **环境要求与宿主下限。**
 
@@ -217,6 +250,15 @@ landing:
 - **重启与缓存。** 更换安装包后重启 DSH；打开的 Web Client 页面请刷新。profile 配置在启动时读取，除非明确为 volatile（`ui.enabled`、`spawn.rule.text`）。`state.json` 只由 Host 在其锁下写入；升级时不要让第二个 Tower 进程访问同一状态。
 
 ## 迁移说明
+
+- **3.0.0-rc.1 → 3.0.0-rc.2 —— 预发布 shell 修正，无需数据迁移**：请按上文“升级”中的“从
+  3.0.0-rc.1 升级到 3.0.0-rc.2（预发布）”操作。rc.2 只让可写的 `tower-worker`/`tower-survey-sandbox`
+  preset 使用宿主机平台 shell（Windows 为 `pwsh`，POSIX 为 `bash`；`cordis.patch.yml` 携带条件行），
+  `tower-reviewer` 与共享 `tower-survey` 仍无 shell。宿主下限（`0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`，
+  已在 `0.3.0-rc.4` 验证）、Node `>=24.9`、状态 schema **v5**、**78** 个配置键 / **24** 个 section、
+  **3** 个工具（默认挂载 **2** 个）、**64** 个 `tower_script` 方法、`ui.enabled` 以及 rc.1 的其余
+  默认值全部不变；没有数据迁移。把包更新到 `3.0.0-rc.2`，重启 DSH（Windows 上请重启/重载以便
+  preset 重新组合），并确认 `tower_mode` 报告 `3.0.0-rc.2`。下文 rc.1 的全部破坏性说明仍然适用。
 
 - **2.16.0 → 3.0.0-rc.1 —— 预发布，含破坏性变更**：请按上文“升级”中的“从 2.16.0 升级到
   3.0.0-rc.1（预发布）”逐步迁移。要点：DSH `0.3.0-rc.2+` 且提供 `ctx.ptcRuntime` 是硬性下限
@@ -1333,7 +1375,7 @@ landing:
 - **PR 模式更严格而非更宽松。** 构建 mission 的 PR 模式即使 `review.mode:optional` 也要求绑定 PR head 的 `clean` + `merge` Tower review；artifact 保持绑定 head 的人类 acceptance。provider 合并携带接受的 `headSha`；squash/rebase 由 provider 产生落地 commit，Tower 记录为 `mergedCommit` 与 `landingOrigin:"pr-tower"`。外部或人工合并对账为 `merged` 与 `landingOrigin:"pr-external"`，绝不双重合并。未合并即关闭的 PR 记录 `closed` 与 `pr-closed`，不标记 mission merged。
 - **新增增量可选状态字段：** `mission.landing`、`mission.pr`、`mission.landingOrigin`、根 `forgeIntent`/`forgeSeq`。新增显式自动事件：`tower.mission.pr-opened`、`tower.mission.pr-merged`、`tower.mission.pr-stale`、`tower.mission.pr-closed`（各一条持久通知，经既有路由至多一次尽力唤醒）。新增稳定错误 `forge-unavailable` 与 merge blocker：`forge-unavailable`、`unauthenticated`、`unreachable`、`stale-head`、`protected`、`method-not-allowed`、`pr-closed`、`forge-intent-pending`（最终计数：60 个工具错误码、48 个 blocker code、自动事件 9 个来源 / 16 个具名类型）。
 - **原始实验性 forge 插件：** Tower 现在拥有带门禁的路径，但 foreign 插件仍为 `warn+allow`，doctor 仅报告、绝不自动禁用。Tower PR 运行期间请保持它未挂载（或一次只走一条路径），避免原始 forge 工具成为无保护的第二旁路。
-- **可选 live smoke：** `tests/forge-github-adapter.test.mjs` 仅当 `TOWER_FORGE_LIVE` 恰为 `1` 且已设置 `GITHUB_TOKEN` 时才启用真实 GitHub 检查，否则干净跳过；启用后必须提供并通过断言 `TOWER_FORGE_LIVE_REPO=owner/repo`。默认测试使用 fake fetch、fake gh 二进制以及基于本地 bare remote 的 fake provider，不访问网络。候选包版本为 **3.0.0-rc.1**（预发布，仅发布到 `next`，不是稳定版 3.0.0）。详见 [forge.md](../../zh/reference/forge.md)。
+- **可选 live smoke：** `tests/forge-github-adapter.test.mjs` 仅当 `TOWER_FORGE_LIVE` 恰为 `1` 且已设置 `GITHUB_TOKEN` 时才启用真实 GitHub 检查，否则干净跳过；启用后必须提供并通过断言 `TOWER_FORGE_LIVE_REPO=owner/repo`。默认测试使用 fake fetch、fake gh 二进制以及基于本地 bare remote 的 fake provider，不访问网络。候选包版本为 **3.0.0-rc.2**（预发布，仅发布到 `next`，不是稳定版 3.0.0）。详见 [forge.md](../../zh/reference/forge.md)。
 
 ## 卸载
 
