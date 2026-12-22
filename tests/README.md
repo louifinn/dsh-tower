@@ -220,6 +220,101 @@ node --test tests/workflow-contract.test.mjs
 
 ## Release evidence
 
+### 3.0.0-rc.2 release evidence (2026-12-22)
+
+3.0.0-rc.2 is a **pre-release candidate** of 3.0.0 (release channel `next` only, never `latest`; not
+stable 3.0.0), prepared on the `release/3.0.0-rc.2` line after the published rc.1 shell policy needed
+the #393 platform-aware preset-shell correction (M330). It contains only that targeted fix and no
+other product behavior change; every rc.1 breaking change, migration step and surface count still
+applies. Per ADR 0024, cutting rc.2 resets the 72-hour soak, which restarts from rc.2 publication.
+Publication to npm `next`, the annotated tag, tag CI and the GitHub Release are lead-owned steps
+after this preparation commit; this block makes no CI and no rc.2 publication claim. State stays
+schema **v5**: no state field or schema version changes and there is no data migration. The Host
+floor is unchanged (`0.3.0-rc.2+` with `ctx.ptcRuntime`), the installed verified pin remains DSH
+`0.3.0-rc.4`, and Node stays `>=24.9`.
+
+**Unchanged rc.2 contract surface.** Registered tools stay **3** in the build surface and **2**
+mounted by default: the sole orchestration entry `tower_script` for all five roles, direct
+tower-only `tower_mode`, and optional direct tower-only `tower_reload` registered only while
+`tower-hmr` is on. `tower_script` still exposes **64** strict camelCase methods in **15** namespaces
+(tower 64, worker 27, reviewer 25, survey 24, survey-sandbox 24), with the same four default-async
+methods and four synchronous human gates. Config stays at **78 keys in 24 sections** (including the
+legacy top-level aliases); visible components stay **12**; process-local events stay **28**; durable
+automatic events stay **16 typed names from 9 sources**; stable tool error codes stay **60** and
+blocker/failure codes stay **48** (32 gate, 14 merge, 3 rebase). `ui.enabled` (still a strict
+profile-only boolean defaulting to true), scheduler/plan-review, forge/PR landing, model routing,
+cwd-only identity and human-authorized `autoGitInit` keep their rc.1 behavior and requirements.
+
+**M330 (#393): platform-aware writable preset shell.** `domain/exposure.js` now derives the
+writable `tower-worker` and `tower-survey-sandbox` preset contracts from the Host platform:
+`pwsh` on Windows (`win32`) and `bash` on POSIX (every non-`win32` platform), while read-only
+`tower-reviewer` and shared read-only `tower-survey` stay shell-less on both platforms. The frozen
+`PRESET_ALLOWS` is the current-platform table; `PRESET_ALLOWS_BY_PLATFORM`, `presetShellFor`,
+`presetAllowsFor`, `narrowPresetAllow`, `planPresetMask`, `presetToolAllow`, `applyPresetAllow`
+and the late tool-change refresh all use the same platform contract, including legacy/allow and
+0.3.0-rc.2 deny host shapes. `cordis.patch.yml` ships conditional bash/pwsh rows for both writable
+presets with the same `!!js process.platform` polarity as the DSH Web presets (`pwsh` disabled on
+non-Windows, `bash` disabled on Windows); those rows are part of the patch rather than profile
+edits. The mount-smoke probe captures `agentPresets.compositionInventory()` for the four Tower
+presets and `checkPresetShellComposition` requires exactly the matching platform shell module for
+the two writable presets and no shell for the two read-only presets, degrading to an explicit
+`unavailable` report (not a false pass or a boot failure) when the host exposes no readable API.
+`seedShellGuardsRemoved` is the shared mutation seed that strips the four shipped guards and must
+redden the oracle. Evidence: `tests/preset-shell-platform.test.mjs` (new; both-platform frozen
+policy, planning/application, late shell registration, patch polarity and mutation red proofs),
+`tests/mount-smoke.test.mjs`, `tests/exposure.test.mjs`, `tests/preset-allow-rc2.test.mjs`,
+`tests/preset-modules.test.mjs`, `tests/presets.test.mjs` and `tests/tool-masks-preset.test.mjs`.
+The real rc.2 mount smoke was measured on a Windows host against DSH `0.3.0-rc.4`; its
+host-reported composition confirmed `pwsh` enabled and `bash` disabled for both writable presets
+and no shell rows for the two read-only presets, as recorded verbatim in the newest
+[COMPATIBILITY.md](../COMPATIBILITY.md) row. The POSIX `bash` path is covered by the offline
+platform tests and the Linux CI matrix and is not claimed as locally live-verified on this Windows
+host.
+
+**Release-preparation checks and measured evidence.** The newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals for this candidate; they are
+deliberately not restated here as run-local counts. They were produced by
+`node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` over every
+`tests/*.test.mjs` file in bounded sequential batches and by `node --test tests/property/*.prop.mjs`
+(same as `npm run test:property`) over every `tests/property/*.prop.mjs` file, on the final release
+tree after all product, test and release-notes edits. The first full pass on the same product/test
+tree happened while the newest COMPATIBILITY row still named rc.1 and was red solely on the
+release-state assertion that the row must name the version being released; that pass is recorded
+honestly in the newest row as history and is not the final count. After the row was renamed to
+v3.0.0-rc.2, the plain-green rerun on the final tree after all product, test and release-notes edits
+passed every batch with runner summary `outcome:"green"`, no failed batch or file, no stalled
+batch, no individual file rerun and no load-only flake; its exact totals are recorded in the newest
+row, and its raw log was captured byte-for-byte to an outside-tree file for the structured facts. The timed real mount smoke
+`node scripts/mount-smoke.mjs --keep` ran on the final release-preparation working tree before this
+evidence wording and the commit; its exact output, duration and host-reported preset shell
+composition are recorded in the newest row, and its kept temporary workspace was removed after
+inspection. The dev-only `node scripts/release-evidence.mjs --check --facts <outside-tree file>`
+verifies the newest row and this block against the structured facts derived from that green
+summary, raw shard log, raw property log and the tree; the facts JSON stays outside the tracked
+tree and is not committed. Other release-preparation checks passed: `npm run support:check`
+(package engines/lock, mount host pin, live CI matrix and newest row agree), `npm run docs:check`
+(`scripts/check-docs.mjs`, including the always-on placeholder, shell-command and guarded-constant
+checks), every `npm run docs:check:generated*` check, `npm run pack:check`,
+`npm run surface:check`, `npm run deny:check`, `npm run architecture:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run docs:check:components`, `npm run blockers:check`,
+`npm run shape:audit`, `npm run domain:check`, `npm run types:coverage`,
+`npm run types:strict:check`, `npm run types:check` (including `tsc --noEmit`), and
+`npm run release:prepublish` (release-check prepublish, support:check, docs:check, every
+generated-reference check and pack:check) verified on the clean committed tree — the release-check
+prepublish mode refuses a dirty worktree, so its component gates were also run directly on the
+measured working tree before the commit. No gate, test or check was weakened and no generated
+reference was hand-edited; the events reference was regenerated with its official generator so its
+method-count prose names 3.0.0-rc.2 (the Chinese mirror was updated to match). Known
+environment-only skips are the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs` on Windows
+and the optional live GitHub smoke in `tests/forge-github-adapter.test.mjs`, which is skipped
+cleanly whenever `TOWER_FORGE_LIVE` is not exactly `1` or `GITHUB_TOKEN` is missing; when those
+enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted, and its default offline
+coverage uses fake fetch, fake `gh` and a local bare remote. The real mount smoke is a packed-bundle
+host boot with no model call or browser; a live-model reviewer round, a connected-UI
+`tower-plan-review` dialog smoke, live GitHub branch-protection/checks/push-auth combinations and a
+locally live POSIX `bash` host smoke were not exercised here and remain release-environment
+verification, not claimed. No CI result is claimed.
+
 ### 3.0.0-rc.1 release evidence (2026-12-22)
 
 3.0.0-rc.1 is the feature-complete **pre-release candidate** of 3.0.0 (release channel `next`, never

@@ -23,6 +23,83 @@ The Host plugin loads at DSH startup: **restart DSH after install or update**.
 
 ## Upgrade
 
+### Upgrading from 3.0.0-rc.1 to 3.0.0-rc.2 (pre-release)
+
+`3.0.0-rc.2` is a targeted pre-release correction to the published `3.0.0-rc.1` candidate's shell
+policy (#393, M330). It contains only the platform-aware preset-shell fix; every 3.0 breaking change
+and migration step from rc.1 still applies. Like rc.1 it is a pre-release for npm `next` only, never
+`latest`; `latest` stays on 2.16.0 until stable 3.0.0 ships. Per
+[ADR 0024](../adr/0024-release-channels-and-issue-delivery.md), cutting rc.2 resets the 72-hour soak,
+which restarts from rc.2's publication.
+
+**No data migration.** The Host floor and verified pin are unchanged: DSH **`0.3.0-rc.2`+ with
+`ctx.ptcRuntime`** (verified on **`0.3.0-rc.4`**) and Node.js **24.9+**. State stays on schema **v5**;
+no state field, schema version, config key or migration command changes, so do not hand-edit
+`state.json` for this upgrade (the rc.1 backup advice still applies before any package replacement).
+The surface is unchanged: **78 config keys in 24 sections**; **3** registered tools with **2** mounted
+by default (`tower_script` and `tower_mode`, plus optional `tower_reload` only while `tower-hmr` is
+on); **64** `tower_script` methods in **15** namespaces (role counts tower 64 / worker 27 / reviewer 25
+/ survey 24 / survey-sandbox 24); **12** visible components; **28** process-local events; **16**
+automatic event types from **9** sources; **60** tool error codes; **48** blocker codes. `ui.enabled`
+is unchanged: a strict profile-only boolean defaulting to `true`; scheduler/plan-review, forge/PR
+landing, model routing, cwd identity and human-authorized `autoGitInit` keep their rc.1 defaults and
+configuration.
+
+**What rc.2 changes — the native platform shell.**
+
+- `tower-worker` and the detached writable `tower-survey-sandbox` now declare **exactly the Host's
+  platform shell**: `pwsh` on Windows (`win32`) and `bash` on POSIX (every non-`win32` platform).
+  The read-only `tower-reviewer` and shared read-only `tower-survey` stay **without any shell** on
+  both platforms. This applies to the writable worker/survey-sandbox presets only; no new tool name,
+  `tower_script` method, config key or permission is added.
+- `cordis.patch.yml` now ships the conditional shell rows that implement that contract: for each of
+  `tower-worker` and `tower-survey-sandbox`, a `dsh-tool-bash` row disabled on Windows and a
+  `dsh-tool-pwsh` row disabled on non-Windows, using the same `!!js process.platform` polarity as the
+  DSH Web presets. These conditional rows are part of the shipped patch; do not replace them with an
+  unconditional shell row or add a platform shell to the read-only presets by hand. On Windows the
+  writable presets receive `pwsh`; on POSIX they receive `bash`.
+- The rc.2 mount smoke checks the Host-reported preset composition (`compositionInventory`): both
+  writable presets must enable exactly the matching platform shell module and both read-only presets
+  must enable none.
+
+**Steps.**
+
+1. Update the installed package from the existing rc.1 profile. Run the profile-shipped upgrade script
+   (or `scripts/upgrade-profile.mjs` from the release checkout); the dry run writes nothing:
+
+   ```bash
+   node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.2
+   node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.2 --apply
+   ```
+
+   `--apply` backs up `package.json`/`pnpm-workspace.yaml` as `.bak-3.0.0-rc.2`, sets the
+   `dsh-tower` dependency to `3.0.0-rc.2`, appends `|| 3.0.0-rc.2` to the `dsh-tower@…` entry under
+   `minimumReleaseAgeExclude`, runs `pnpm install --prefer-offline` in the profile and polls for the
+   installed version; it restores the profile on failure and never reloads or starts the Host. Then
+   verify from the profile directory:
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # must print 3.0.0-rc.2
+   ```
+
+2. **Restart DSH after replacing the package** (or reload the Host/profile if your setup supports
+   it); on Windows, restart/reload after the upgrade before starting workers so the profile is
+   recomposed with the rc.2 conditional shell rows. Refresh an open Web Client page. The upgrade
+   script itself never reloads the Host.
+3. Confirm `tower_mode` reports `pluginVersion: "3.0.0-rc.2"` and `allowAgentControl` is what you
+   expect; inside `tower_script`, `inspect(await tower.repo.doctor({}))` should show the same
+   `ptc-runtime`/`workspace-identity` and conditional `model-routing`/`legacy-ui-bundle`/`plan-review`/
+   `forge` rows as rc.1. No config or state edit is required for rc.2 itself.
+4. Coming from 2.16.0 or earlier, or if you skipped part of the 3.0 migration, use the rc.1 migration
+   below unchanged (remove `dsh-tower-ui` from legacy profiles, migrate removed model keys to
+   `spawn.models`/`spawn.defaults`, and use the rc.1 step names with `3.0.0-rc.2` as the target
+   version). All rc.1 breaking notes still apply.
+
+**Verification caveat.** The real rc.2 mount smoke was measured on a Windows host against DSH
+`0.3.0-rc.4`, proving the Windows `pwsh` composition; the POSIX `bash` path is covered by the offline
+platform tests and the Linux CI matrix and is not claimed as locally live-verified here. No rc.2 npm
+publication, tag, CI result or GitHub Release is claimed by this guide.
+
 ### Upgrading from 2.16.0 to 3.0.0-rc.1 (pre-release)
 
 `3.0.0-rc.1` is the feature-complete first external pre-release of 3.0.0: it contains all ten
@@ -30,7 +107,9 @@ implementation issues (#263, #266, #267, #274, #275, #276, #277, #357, #358, #35
 **pre-release published to npm `next`**, never to `latest`. `latest` stays on 2.16.0 until the stable
 3.0.0 release. Do not treat this candidate as stable 3.0.0; see
 [ADR 0024](../adr/0024-release-channels-and-issue-delivery.md) for the soak and release policy.
-This guide is the 2.16.0 → 3.0.0-rc.1 migration path.
+This guide is the 2.16.0 → 3.0.0-rc.1 migration path. For the current `3.0.0-rc.2` candidate, start
+with the rc.1 → rc.2 section above; this rc.1 migration remains valid history and is still the base
+path from 2.16.0.
 
 **Requirements and host floor.**
 
@@ -494,6 +573,17 @@ uninstall.
   Tower process against the same state while upgrading.
 
 ## Migration notes
+
+- **3.0.0-rc.1 → 3.0.0-rc.2 — pre-release shell correction, no data migration**: follow the
+  [3.0.0-rc.1 → 3.0.0-rc.2 upgrade guide](#upgrading-from-300-rc1-to-300-rc2-pre-release) above.
+  rc.2 only makes the writable `tower-worker`/`tower-survey-sandbox` presets use the Host's platform
+  shell (`pwsh` on Windows, `bash` on POSIX; `cordis.patch.yml` carries the conditional rows) while
+  `tower-reviewer` and shared `tower-survey` stay shell-less. The Host floor (`0.3.0-rc.2+` with
+  `ctx.ptcRuntime`, verified on `0.3.0-rc.4`), Node `>=24.9`, state schema **v5**, **78** config keys
+  in **24** sections, **3** tools (**2** mounted by default), **64** `tower_script` methods,
+  `ui.enabled` and every other rc.1 default are unchanged; there is no data migration. Update the
+  package to `3.0.0-rc.2`, restart DSH (on Windows restart/reload so presets recompose), and confirm
+  `tower_mode` reports `3.0.0-rc.2`. All rc.1 breaking notes below still apply.
 
 - **2.16.0 → 3.0.0-rc.1 — pre-release with breaking changes**: follow the
   [2.16.0 → 3.0.0-rc.1 upgrade guide](#upgrading-from-2160-to-300-rc1-pre-release) in the Upgrade
@@ -2003,7 +2093,7 @@ uninstall.
 - **PR mode is stricter, not looser.** Build missions in PR mode require a clean Tower review with `merge` recommendation bound to the PR head even when `review.mode` is `optional`; artifacts keep their head-bound human acceptance. The provider merge is sent with the accepted `headSha`; squash/rebase land a provider commit that Tower records as `mergedCommit` with `landingOrigin:"pr-tower"`. External or human merges reconcile to `merged` with `landingOrigin:"pr-external"` and are never double-merged. Closed-unmerged PRs record `closed` + `pr-closed` without marking the mission merged.
 - **New state fields (additive optional):** `mission.landing`, `mission.pr`, `mission.landingOrigin`, root `forgeIntent`/`forgeSeq`. New explicit automatic events: `tower.mission.pr-opened`, `tower.mission.pr-merged`, `tower.mission.pr-stale`, `tower.mission.pr-closed` (one durable notice each, one best-effort wake through existing routing). New stable error `forge-unavailable` and merge blocker codes `forge-unavailable`, `unauthenticated`, `unreachable`, `stale-head`, `protected`, `method-not-allowed`, `pr-closed`, `forge-intent-pending` (final counts: 60 tool error codes, 48 blocker codes; 9 automatic event sources and 16 typed event names).
 - **Raw experimental forge plugin:** Tower now owns a gated path, but the foreign plugin remains `warn+allow` and is reported by doctor without being auto-disabled. Keep it unmounted during Tower PR runs (or land through one path at a time) so raw forge tools cannot become an unguarded second bypass.
-- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.1** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
+- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.2** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
 
 ## Uninstall
 
