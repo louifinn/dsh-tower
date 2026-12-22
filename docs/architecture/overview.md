@@ -188,15 +188,20 @@ Host plugin (index.js — Cordis apply/effect glue)
        tools/views/*.js         internal implementations behind tower_script operational read/tower.repo.init/
                                  tower.finding.*/tower.import.* (they register nothing)
  Subagents
- ├─ tower-worker   (dsh-tower/worker)   read/write/edit/pwsh + mission tools + tower.mission.complete + findings
+ ├─ tower-worker   (dsh-tower/worker)   read/write/edit + bash (POSIX) or pwsh (Windows) + mission tools + tower.mission.complete + findings
  └─ tower-reviewer (dsh-tower/reviewer) read/glob/grep + tower_script operational read view diff + tower.verify.run/tower.review.submit/finding
-                                        (read-only; the fixed verification whitelist runs in the mission worktree)
+                                        (read-only; no shell on either platform; the fixed verification whitelist runs in the mission worktree)
 
  Role contract (#163 Phase 5, #202): the tower profile does not mount tower.mission.complete,
  tower.review.submit or tower.verify.run; those tools are registered with a role predicate and belong to
  the worker/survey and reviewer presets. The tower prompt and the role-denial hint point at
  tower.agent.spawn({ role: "worker" }) / tower.agent.spawn({ role: "reviewer" }).
 ```
+
+The writable `tower-worker` and `tower-survey-sandbox` presets carry exactly the host platform's shell —
+`bash` on POSIX and `pwsh` on Windows (#393). Their `cordis.patch.yml` rows mount `@deepseek-ai/dsh-tool-bash`
+and `@deepseek-ai/dsh-tool-pwsh` behind the same `!!js process.platform` conditions the DSH web presets use.
+The read-only `tower-reviewer` and shared `tower-survey` presets mount no shell tool on either platform.
 
 
 The main checkout is the control-tower repo; each mission has a branch `tower/<id>-<slug>` and a
@@ -405,7 +410,11 @@ test failure.
 `dsh` itself calls to compose a profile; the probe uses them to boot without a model, browser, or
 session. `scripts/mount-smoke/host.json` is the single host/pnpm pin (a unit test keeps its `dsh` field
 equal to the newest `COMPATIBILITY.md` row), so a host bump can move those entry points and may require
-probe adjustments in the same change.
+probe adjustments in the same change. The probe also captures `agentPresets.compositionInventory()` for
+the four Tower presets so the smoke asserts the enabled shell module per platform (#393): exactly
+`@deepseek-ai/dsh-tool-pwsh` on Windows or `@deepseek-ai/dsh-tool-bash` on POSIX for the two writable
+presets, and none for the read-only reviewer and survey; a host without `compositionInventory` is
+reported unavailable rather than failing the boot.
 
 ## #56 definition of done
 

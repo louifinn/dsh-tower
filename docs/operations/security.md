@@ -19,7 +19,7 @@ Tower's guarantees are **coordination guarantees**, not a sandbox. Understand wh
   completion (with its unread-inbox/commit gates) must go through `tower.mission.complete`. Tower-only tools reject
   roster workers with `[tower:not-authorized]`. One live worker per mission; taking over a stopped worker
   is explicit.
-- **Read-only reviewer preset.** The `tower-reviewer` preset allows only `read`, `glob`, `grep`, `skill` and `tower_script`; the generated script bindings omit write/edit/pwsh and tower-only or mission-mutation methods such as `mission.update`, `mission.complete`, `mission.merge`, `agent.spawn` and `rule.set`; reviewers can read, diff, message, report findings, record verification and submit a review.
+- **Read-only reviewer preset.** The `tower-reviewer` preset allows only `read`, `glob`, `grep`, `skill` and `tower_script`; it has no `write` or `edit` tool and mounts neither shell tool on either platform (`pwsh` on Windows and `bash` on POSIX are both absent). The generated script bindings omit tower-only or mission-mutation methods such as `mission.update`, `mission.complete`, `mission.merge`, `agent.spawn` and `rule.set`; reviewers can read, diff, message, report findings, record verification and submit a review. The shared read-only `tower-survey` preset keeps the same shell-less boundary.
 - **Scope gate.** A mission may only change files matched by its declared scope globs; out-of-scope
   changes block the merge.
 - **Mode control is explicit and configurable.** `/tower` is always available. With
@@ -104,13 +104,14 @@ repository before Tower work, and run the host under OS-level isolation.
 ## Not enforced by the plugin (deployment concerns)
 
 - **Worktree isolation is a protocol convention, not an OS sandbox.** Workers are assigned a dedicated
-  worktree and branch and told to stay there, but the `tower-worker` preset still includes `pwsh`,
-  `write`, and `edit`; those tools can write absolute paths or run Git in the main checkout. The scope
+  worktree and branch and told to stay there, but the writable `tower-worker` and `tower-survey-sandbox`
+  presets still include the host platform's shell (`pwsh` on Windows, `bash` on POSIX), `write`, and
+  `edit`; those tools can write absolute paths or run Git in the main checkout. The scope
   gate checks the committed branch diff, not filesystem access. For hard isolation use a container,
   separate OS user, or a restricted host tool policy.
-- **Sandboxing.** Host plugins run outside the filesystem sandbox; the reviewer's shell ability is
-  removed at the tool-surface level, but the underlying process still has whatever OS permissions DSH
-  has. Deployments that need hard isolation must restrict the process/user themselves.
+- **Sandboxing.** Host plugins run outside the filesystem sandbox; the read-only presets expose no
+  `bash` or `pwsh` tool on either platform, but the underlying process still has whatever OS permissions
+  DSH has. Deployments that need hard isolation must restrict the process/user themselves.
 - **Reviewer trust.** A review is an attestation by the reviewer agent/model; the plugin binds it to a
   commit but cannot prove the reviewer actually reasoned correctly. Use independent models/roles for
   high-value branches.

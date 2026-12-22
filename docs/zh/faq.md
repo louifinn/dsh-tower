@@ -42,8 +42,9 @@ spawn 一个 reviewer；干净审查后门禁就会变绿。默认 `review.mode:
 [安装、升级与迁移](guide/install-upgrade-migration.md)。
 
 **reviewer 能修改文件吗？**
-不能。reviewer 使用只读的 `tower-reviewer` preset（没有 write/edit/pwsh）；reviewer spawn 之后分支
-被改动，审查会被拒绝。mission 之外的问题在 `tower_script` 内用 `tower.finding.report({ type, title, summary, details, suggestedFix })` 记录，不要直接改文件。
+不能。reviewer 使用只读的 `tower-reviewer` preset（没有 write/edit，也没有任何 shell 工具：Windows 的
+`pwsh` 与 POSIX 的 `bash` 均不提供）；reviewer spawn 之后分支被改动，审查会被拒绝。mission 之外的问题在
+`tower_script` 内用 `tower.finding.report({ type, title, summary, details, suggestedFix })` 记录，不要直接改文件。
 
 **`tower.finding.*` 的几个方法有什么区别？**
 在 `tower_script` 内调用 `tower.finding.report({ type, title, summary, details, suggestedFix })` 创建单条 finding（`open`）；
