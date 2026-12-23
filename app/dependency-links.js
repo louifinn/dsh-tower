@@ -49,6 +49,77 @@ async function inspectLinkEntry(store, linkPath) {
   }
 }
 
+/** @param {string} left @param {string} right @returns {boolean} */
+function sameDependencyPath(left, right) {
+  const a = path.resolve(left)
+  const b = path.resolve(right)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/**
+ * #395: whether the worktree still carries exactly Tower's recorded
+ * `node_modules` link. Completion may excuse this one untracked entry only
+ * when the record names `<worktree>/node_modules`, the path still exists as
+ * a link (not a real directory or file), and its canonical target is the
+ * recorded target directory. A missing, unrecorded, replaced, dangling, or
+ * retargeted link, an unreadable store, or an unavailable canonical resolver
+ * fails closed as not intact, so none of them can be exempted. Ownership is
+ * read-only here: teardown and doctor keep using their own existing checks.
+ * @param {any} tower @param {any} worktree @returns {Promise<boolean>}
+ */
+export async function recordedDependencyLinkIsIntact(tower, worktree) {
+  const record = worktree?.nodeModulesLink
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return false
+  if (typeof record.target !== 'string' || record.target.length === 0) return false
+  if (typeof worktree.path !== 'string' || worktree.path.length === 0) return false
+  const linkPath = path.join(worktree.path, 'node_modules')
+  if (record.path !== undefined) {
+    if (typeof record.path !== 'string' || record.path.length === 0 || !sameDependencyPath(record.path, linkPath)) return false
+  }
+  const store = tower?.deps?.store
+  if (!store) return false
+  const entry = await inspectLinkEntry(store, linkPath)
+  if (!entry.known || !entry.exists || !entry.link) return false
+  const identity = await linkTargetIdentity(tower.deps?.ownership?.canonicalPath, linkPath, record.target)
+  if (identity.status !== 'match') return false
+  let targetInfo = null
+  try {
+    targetInfo = typeof store.stat === 'function' ? await store.stat(record.target) : null
+  } catch {
+    targetInfo = null
+  }
+  return targetInfo !== null && targetInfo !== undefined && targetInfo.isDirectory?.() === true
+}
+
+/**
+ * #395: true only when a mission worktree's `git status --porcelain` output
+ * consists of the single untracked entry for its intact recorded
+ * `node_modules` link. POSIX reports the symlink as `?? node_modules`; a
+ * Windows junction can appear as `?? node_modules/`. Any other entry (staged,
+ * tracked, untracked, or a different path), any additional untracked file, a
+ * clean status, a sandbox cwd, or a non-intact link answers false. This is a
+ * completion-only predicate; it never changes git's ignore rules or the
+ * generic `isClean` check.
+ * @param {any} tower @param {any} mission @param {string} cwd @param {string} status @returns {Promise<boolean>}
+ */
+export async function onlyRecordedDependencyLinkUntracked(tower, mission, cwd, status) {
+  const worktree = mission?.worktree
+  if (!worktree || typeof worktree.path !== 'string' || worktree.path.length === 0) return false
+  if (typeof cwd !== 'string' || !sameDependencyPath(cwd, worktree.path)) return false
+  if (typeof status !== 'string') return false
+  const lines = status
+    .split('\n')
+    .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+    .filter((line) => line.length > 0)
+  if (lines.length !== 1) return false
+  const line = lines[0]
+  if (!line.startsWith('?? ')) return false
+  const listed = line.slice(3).trim()
+  const relative = path.relative(worktree.path, path.join(worktree.path, 'node_modules')).split(path.sep).join('/')
+  if (listed !== relative && listed !== `${relative}/`) return false
+  return recordedDependencyLinkIsIntact(tower, worktree)
+}
+
 /** A retried spawn keeps a recorded link only while it still resolves to the recorded target; a missing link is recreated and anything else is refused, never adopted. @param {any} tower @param {string} linkPath @param {string} target @returns {Promise<boolean>} */
 async function recordedLinkStillResolves(tower, linkPath, target) {
   const resolve = tower.deps?.ownership?.canonicalPath

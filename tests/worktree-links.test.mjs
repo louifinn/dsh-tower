@@ -22,6 +22,7 @@ import { __testResetComponentRegistry, registerComponent } from '../host/capabil
 import { Tower } from '../host/tower.js'
 import { worktreeLinkIssue, worktreeLinksCheck } from '../host/doctor-links.js'
 import { prepareLinkSafeRemoval, settleResidualWorktree } from '../app/reviewCheckout.js'
+import { onlyRecordedDependencyLinkUntracked, recordedDependencyLinkIsIntact } from '../app/dependency-links.js'
 import { createDefaultDeps } from '../adapters/default.js'
 
 const ORIGINAL_DSH_HOME = process.env.DSH_HOME
@@ -824,6 +825,113 @@ test('#345/F287-1: settleResidualWorktree keeps unknown/uninspectable entries an
     assert.equal(fs.readFileSync(path.join(target, 'sentinel.txt'), 'utf8'), 'keep\n')
   } finally {
     unlinkJunction(linkPath)
+    removeTemp(root)
+  }
+})
+
+test('#395: completion link ownership accepts only the intact recorded worktree node_modules link', async () => {
+  const { root, repo } = makeRepo()
+  const baseline = seedDependencies(repo)
+  const foreign = path.join(root, 'foreign-dependencies')
+  fs.mkdirSync(foreign)
+  fs.writeFileSync(path.join(foreign, 'sentinel.txt'), 'foreign\n')
+  const tree = path.join(root, 'tree')
+  fs.mkdirSync(tree)
+  const linkPath = path.join(tree, 'node_modules')
+  const canonicalPath = async (value) => fs.realpathSync.native(value)
+  const store = createDefaultDeps().store
+  const tower = { deps: { store, ownership: { canonicalPath } } }
+  const record = { target: baseline, path: linkPath, createdAt: 1 }
+  const worktree = (registration = record) => ({ path: tree, ...(registration === null ? {} : { nodeModulesLink: registration }) })
+  const mission = (registration = record) => ({ worktree: worktree(registration) })
+  const posixStatus = '?? node_modules\n'
+  const windowsStatus = '?? node_modules/\n'
+  const intact = (registration = record, probe = tower) => recordedDependencyLinkIsIntact(probe, worktree(registration))
+  const onlyUntracked = (status, registration = record, cwd = tree) =>
+    onlyRecordedDependencyLinkUntracked(tower, mission(registration), cwd, status)
+  const { lstat: _lstat, ...storeWithoutLstat } = store
+  try {
+    assert.equal(await intact(), false, 'no link on disk is not intact')
+    makeJunction(baseline, linkPath)
+
+    // The single intact, recorded link is the only ownership completion may excuse.
+    assert.equal(await intact(), true, 'the recorded link resolves to the recorded target directory')
+    assert.equal(await onlyUntracked(posixStatus), true, 'POSIX reports the recorded symlink as `?? node_modules`')
+    assert.equal(await onlyUntracked(windowsStatus), true, 'a Windows junction can be reported as `?? node_modules/`')
+    assert.equal(await onlyUntracked('?? node_modules\r\n'), true, 'CRLF output names the same entry')
+
+    // Real changes beside or instead of the link always stay dirty.
+    assert.equal(await intact(), true, 'the link itself is still intact while another file exists')
+    assert.equal(await onlyUntracked(`${posixStatus}?? notes.txt\n`), false, 'a real untracked file is never excused')
+    assert.equal(await onlyUntracked(`${windowsStatus}?? src/new.js\n`), false, 'another untracked path is never excused')
+    assert.equal(await onlyUntracked(' M README.md\n'), false, 'a tracked modification is never excused')
+    assert.equal(await onlyUntracked(` M README.md\n${posixStatus}`), false, 'an intact link does not hide a tracked modification')
+    assert.equal(await onlyUntracked('?? docs/\n'), false, 'an unrelated untracked directory is never excused')
+    assert.equal(await onlyUntracked(''), false, 'an empty status is not the recorded-link exemption')
+    assert.equal(await onlyUntracked(posixStatus, record, path.join(root, 'sandbox')), false, 'only the mission worktree itself is considered')
+
+    // An unrecorded link (no record) is just an untracked symlink and stays dirty.
+    assert.equal(await intact(null), false, 'a link without its record is not Tower-owned')
+    assert.equal(await onlyUntracked(posixStatus, null), false, 'an unrecorded link is never excused')
+
+    // A record for anything other than <worktree>/node_modules is not this link.
+    assert.equal(await intact({ ...record, path: path.join(tree, 'other') }), false, 'a record naming another path does not match')
+    assert.equal(await intact({ ...record, target: foreign }), false, 'a record naming another target is a retargeted link')
+    assert.equal(await onlyUntracked(posixStatus, { ...record, target: foreign }), false, 'a retargeted link stays dirty')
+
+    // Unverifiable ownership fails closed: no lstat, no canonical resolver, or a failed resolution.
+    assert.equal(await intact(record, { deps: { store: storeWithoutLstat, ownership: { canonicalPath } } }), false, 'a store without lstat cannot prove the link')
+    assert.equal(await intact(record, { deps: { store } }), false, 'a missing canonical resolver cannot prove the link')
+    assert.equal(
+      await intact(record, { deps: { store, ownership: { canonicalPath: async () => { throw new Error('probe unavailable') } } } }),
+      false,
+      'a failed resolution cannot prove the link',
+    )
+
+    // Replaced by a real directory (with a file so git reports it untracked).
+    unlinkJunction(linkPath)
+    fs.mkdirSync(linkPath)
+    fs.writeFileSync(path.join(linkPath, 'index.js'), 'module.exports = {}\n')
+    assert.equal(await intact(), false, 'a real directory is not the recorded link')
+    assert.equal(await onlyUntracked(windowsStatus), false, 'a real untracked directory at the recorded name stays dirty')
+    assert.equal(await onlyUntracked(posixStatus), false, 'a real directory is not excused without the trailing slash')
+    fs.rmSync(linkPath, { recursive: true, force: true })
+
+    // Replaced by a regular file.
+    fs.writeFileSync(linkPath, 'not a link\n')
+    assert.equal(await intact(), false, 'a regular file is not the recorded link')
+    assert.equal(await onlyUntracked(posixStatus), false, 'a regular untracked file at the recorded name stays dirty')
+    fs.rmSync(linkPath)
+
+    // Missing link: even a stale status naming it cannot be exempted.
+    assert.equal(await intact(), false, 'a missing recorded link is not intact')
+    assert.equal(await onlyUntracked(posixStatus), false, 'a missing recorded link is never excused')
+    assert.equal(await onlyUntracked(windowsStatus), false, 'a missing recorded link is never excused with a trailing slash')
+
+    // Retargeted link: still a symlink at the recorded path, wrong target.
+    makeJunction(foreign, linkPath)
+    assert.equal(await intact(), false, 'a retargeted link is not intact')
+    assert.equal(await onlyUntracked(posixStatus), false, 'a retargeted link stays dirty')
+    assert.equal(fs.realpathSync.native(linkPath), fs.realpathSync.native(foreign))
+    unlinkJunction(linkPath)
+
+    // Dangling link: the recorded target directory vanished while the link remains.
+    const danglingTarget = path.join(root, 'vanished-dependencies')
+    fs.mkdirSync(danglingTarget)
+    makeJunction(danglingTarget, linkPath)
+    fs.rmSync(danglingTarget, { recursive: true, force: true })
+    assert.equal(await intact(), false, 'a dangling recorded link is not intact')
+    assert.equal(await onlyUntracked(posixStatus), false, 'a dangling recorded link stays dirty')
+    unlinkJunction(linkPath)
+
+    // Nothing here changed teardown or doctor ownership behavior: the intact
+    // record is still recognized as intact once restored.
+    makeJunction(baseline, linkPath)
+    assert.equal(await intact(), true)
+    assert.equal(await onlyUntracked(posixStatus), true)
+  } finally {
+    unlinkJunction(linkPath)
+    if (fs.existsSync(linkPath)) fs.rmSync(linkPath, { recursive: true, force: true })
     removeTemp(root)
   }
 })

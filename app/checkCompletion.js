@@ -23,6 +23,7 @@ import { closeTurnInState } from './turns.js'
 import { normalizeResolves } from '../domain/missions/findings.js'
 import { redProofCitationProblem } from '../domain/evidence-red.js'
 import { unverifiedCheckWarnings } from '../domain/gate.js'
+import { onlyRecordedDependencyLinkUntracked } from './dependency-links.js'
 
 export { normalizeChecks }
 
@@ -92,10 +93,18 @@ async function completionFacts(tower, mission, invariants, caseInsensitive = fal
   if (invariants.requiresClean) {
     facts.clean = await tower.deps.vcs.isClean(cwd)
     if (!facts.clean) {
-      facts.dirtyPaths = (await tower.git(cwd, ['status', '--porcelain']))
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => line.slice(3).trim())
+      const status = await tower.git(cwd, ['status', '--porcelain'])
+      // #395: the generic isClean stays strict. Completion alone excuses the
+      // worktree's untracked entry when it is exactly Tower's recorded,
+      // still-intact node_modules link; any other change stays dirty.
+      if (await onlyRecordedDependencyLinkUntracked(tower, mission, cwd, status)) {
+        facts.clean = true
+      } else {
+        facts.dirtyPaths = status
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => line.slice(3).trim())
+      }
     }
   }
   facts.readCommit = /** @type {string | undefined} */ (mission.readCommit)
