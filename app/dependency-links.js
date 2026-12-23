@@ -122,7 +122,7 @@ function completionStatusEntries(changes) {
 /**
  * #395: true only when a mission worktree's Git changes consist of the single
  * untracked entry for its intact recorded `node_modules` link. Accepts the
- * structured `tower.deps.vcs.worktreeChanges` entries, with raw
+ * structured entries from the optional VCS `worktreeChanges` port reader, with raw
  * `git status --porcelain` text as the fallback for adapters without that
  * method. POSIX reports the symlink as `?? node_modules`; a Windows junction
  * can appear as `?? node_modules/`. Any other entry (staged, tracked,

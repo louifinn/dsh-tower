@@ -191,9 +191,21 @@ no-polling wakeups, role ACL, gates, and internal-vs-model separation.
   annotated tag, tag CI and the GitHub Release have not happened for rc.2 at
   preparation time and are not claimed here; `latest` remains 2.16.0 until
   stable 3.0.0 ships.
-- **`3.0.0-rc.2` corrects rc.1**, and any further change batch is `rc.3` and
-  so on. Cut a new RC only when the last candidate needs changes; do not cut a
-  ceremonial RC when it has no changes.
+- **Status (2026-12-24):** the rc.2 candidate needed three follow-up fixes,
+  so `3.0.0-rc.3` is prepared on the `release/3.0.0-rc.3` line with only #395
+  (completion clean check accepts only Tower's intact recorded `node_modules`
+  link), #396 (worker briefings default to tip-bound verification receipts) and
+  #398 (stress inventory validated before any child starts, missing files are
+  configuration errors). State stays v5 and the surface counts are unchanged;
+  there is no data migration. The rc.3 release preparation (version, notes,
+  compatibility evidence, EN/ZH migration guides) is committed on the release
+  branch. Publication to npm `next`, the annotated tag, tag CI and the GitHub
+  Release have not happened for rc.3 at preparation time and are not claimed
+  here; `latest` remains 2.16.0 until stable 3.0.0 ships.
+- **`3.0.0-rc.2` corrects rc.1 and `3.0.0-rc.3` carries the #395/#396/#398
+  fixes**; any further change batch is `rc.4` and so on. Cut a new RC only when
+  the last candidate needs changes; do not cut a ceremonial RC when it has no
+  changes.
 - The **last RC candidate** soaks for at least **72 hours** after its npm
   publication: no new unresolved P0/P1 regressions, all gates green, real
   mount smoke and upgrade/migration tests verified. Any new RC restarts the
