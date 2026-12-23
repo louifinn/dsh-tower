@@ -18,6 +18,7 @@ import { killProcessTree } from '../adapters/process-tree.js'
 import { roleAllowsTool } from '../host/tool-profiles.js'
 import { PRESET_ALLOWS } from '../domain/exposure.js'
 import { Tower } from '../host/tower.js'
+import { workerBriefing } from '../app/briefing.js'
 
 // The slow fixture sleeps this long *before* writing its sentinel. The timeout
 // case kills it with a 5s limit, so a descendant that survived the kill reveals
@@ -810,6 +811,215 @@ test('#252: a reviewer receipt at the old tip does not satisfy a claim about the
     assert.notEqual(movedRow.state, 'passed')
     assert.equal(moved.ok, true, 'a stale receipt is advisory, never a blocker')
     assert.equal(moved.blockers.some((blocker) => blocker.code === 'checks-unverified'), false)
+  } finally {
+    removeTemp(fixture.root)
+  }
+})
+
+/** A worker-session exec for tower_script, bound to the fixture's owning worker. */
+function workerScriptExec(fixture) {
+  return {
+    agent: {
+      id: fixture.worker.agentId,
+      session: { header: { cwd: fixture.worktree, agentPreset: 'tower-worker' } },
+    },
+    signal: new AbortController().signal,
+  }
+}
+
+/** Run one tower_script as the owning worker and parse the JSON it returns. */
+async function workerScript(fixture, code) {
+  const result = await fixture.call('tower_script', { code }, workerScriptExec(fixture))
+  assert.equal(result.ok, true, result.output)
+  return JSON.parse(result.output)
+}
+
+// #396: this is the end-to-end proof for the worker briefing. A worker that
+// only reports a shell command's exit code leaves no receipt and preflight
+// warns checks-unverified; a worker following the briefing runs the real
+// tower.verify.run at the tip, cites the returned runId on
+// tower.mission.complete, and preflight clears the warning.
+test('#396: a briefing-following worker completes with verify.run runIds and preflight clears checks-unverified', async () => {
+  const fixture = await makeVerificationFixture()
+  try {
+    const missionId = fixture.missionId
+    const tower = await Tower.open(fixture.repo)
+    const context = await tower.missionContext(missionId)
+    const worktree = context.mission.worktree ?? fixture.worker.worktree
+    const briefing = workerBriefing({
+      repoRoot: tower.root,
+      base: context.base,
+      mission: { ...context.mission, worktree },
+      deps: context.deps,
+      worktree,
+      reviews: context.reviews,
+      findings: context.findings,
+      completionReport: context.completionReport,
+      instructions: null,
+    })
+    // Preconditions: the briefing really teaches the calls this worker follows.
+    assert.ok(
+      briefing.includes(`tower.verify.run({missionId:"${missionId}",checks:[{kind:"tests",files:["tests/<name>.test.mjs"]}]})`),
+      'the worker briefing teaches verify.run for this mission',
+    )
+    assert.ok(
+      briefing.includes(
+        `tower.mission.complete({missionId:"${missionId}",report:"<full handoff>",checks:[{name:"<check name>",runId:"<runId from tower.verify.run>"}]})`,
+      ),
+      'the worker briefing teaches citing runIds on completion',
+    )
+    assert.ok(briefing.includes('Shell commands alone create no receipt'), 'the worker briefing denies receipt credit to shell-only checks')
+    assert.ok(briefing.includes(`tower.verify.record({missionId:"${missionId}",name:"<declared check name>"`), 'the briefing also states the outside-run route')
+
+    const head = git(fixture.worktree, ['rev-parse', 'HEAD'])
+    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId, status: 'active' })
+
+    // First attempt: a shell command claimed directly in the completion report.
+    // No verify.run (and no test.run) executed, so no receipt exists.
+    const shellOnly = await workerScript(
+      fixture,
+      `const r = await tower.mission.complete({ missionId: ${JSON.stringify(missionId)}, report: 'shell-only claim', checks: [{ name: 'unit tests', command: 'node --test tests/pass.test.mjs', exitCode: 0, evidence: '1 passing' }], async: false }); return JSON.stringify({ ok: r.ok, output: r.output })`,
+    )
+    assert.equal(shellOnly.ok, true, shellOnly.output)
+    const afterShell = await readMission(fixture.repo, missionId)
+    assert.equal(afterShell.testRuns.length, 0, 'a shell command alone creates no receipt')
+    assert.equal(afterShell.completionReport.checks[0].name, 'unit tests')
+    const before = await fixture.call('tower_inspect', { repoRoot: fixture.repo, missionId, view: 'preflight' })
+    const beforeWarnings = before.warnings.filter((entry) => entry.code === 'checks-unverified')
+    assert.equal(beforeWarnings.length, 1, JSON.stringify(before.warnings))
+    assert.equal(beforeWarnings[0].check, 'unit tests')
+    assert.equal(beforeWarnings[0].state, 'missing')
+    assert.equal(before.ok, true, 'checks-unverified is advisory and never flips ok')
+    assert.equal(before.blockers.some((blocker) => blocker.code === 'checks-unverified'), false)
+
+    // Second attempt, following the briefing: the worker runs the whitelist at
+    // the final tip, takes the runId from the receipt and cites it on completion.
+    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId, status: 'active' })
+    const followed = await workerScript(
+      fixture,
+      `const verified = await tower.verify.run({ missionId: ${JSON.stringify(missionId)}, checks: [{ kind: 'tests', files: ['tests/pass.test.mjs'] }], async: false }); if (!verified.ok) return JSON.stringify({ stage: 'verify', ok: false, output: verified.output }); const receipt = verified.fields.checks[0]; await tower.inbox.list({}); await tower.inbox.ack({}); const completed = await tower.mission.complete({ missionId: ${JSON.stringify(missionId)}, report: 'verified at the final tip with a tip-bound receipt', checks: [{ name: 'unit tests', runId: receipt.runId }], async: false }); return JSON.stringify({ stage: 'complete', ok: completed.ok, completeOutput: completed.output, runId: receipt.runId, status: receipt.status, tip: receipt.tip, by: receipt.by, role: receipt.role })`,
+    )
+    assert.equal(followed.stage, 'complete', JSON.stringify(followed))
+    assert.equal(followed.ok, true, followed.completeOutput)
+    assert.equal(followed.runId, 'run-1', 'the synchronous verify.run result carries the minted receipt id')
+    assert.equal(followed.status, 'passed')
+    assert.equal(followed.tip, head, 'the receipt binds to the mission tip it ran on')
+    assert.equal(followed.by, fixture.worker.name)
+    assert.equal(followed.role, 'worker')
+
+    const after = await readMission(fixture.repo, missionId)
+    assert.equal(after.status, 'completed')
+    assert.deepEqual(after.completionReport.checks, [{ name: 'unit tests', runId: followed.runId }], 'the completion cites the receipt by runId')
+    assert.equal(after.testRuns.length, 1)
+    assert.equal(after.testRuns[0].id, followed.runId)
+    assert.equal(after.testRuns[0].commit, head)
+    assert.equal(after.testRuns[0].tip, head)
+    assert.equal(after.testRuns[0].ok, true)
+
+    const clean = await fixture.call('tower_inspect', { repoRoot: fixture.repo, missionId, view: 'preflight' })
+    assert.deepEqual(clean.warnings.filter((entry) => entry.code === 'checks-unverified'), [], 'citing the tip-bound receipt clears checks-unverified')
+    const row = clean.checks.find((entry) => entry.name === 'unit tests')
+    assert.ok(row, JSON.stringify(clean.checks))
+    assert.equal(row.state, 'passed')
+    assert.equal(row.runId, followed.runId)
+    assert.equal(row.commit, head)
+    assert.equal(row.resolution, `passed at ${head} (worker receipt by ${fixture.worker.name})`)
+    assert.equal(clean.branchTip, head)
+    assert.equal(clean.ok, true)
+  } finally {
+    removeTemp(fixture.root)
+  }
+})
+
+// #396: verify.record is only for outside runs. This pins the facade contract
+// the briefing and protocol describe: the check name must already be declared,
+// an explicit commit must be the full 40-character sha the run executed on,
+// omitting commit binds the current tip, and only a passing run at the tip
+// preflight reads clears checks-unverified. A failed run never clears it.
+test('#396: verify.record outside runs need a declared name and clear checks-unverified only when passing at the tip', async () => {
+  const fixture = await makeVerificationFixture()
+  try {
+    const missionId = fixture.missionId
+    const head = git(fixture.worktree, ['rev-parse', 'HEAD'])
+    const oldCommit = git(fixture.worktree, ['rev-parse', 'HEAD~1'])
+    assert.match(oldCommit, /^[0-9a-f]{40}$/)
+    await fixture.call('tower_mission', { repoRoot: fixture.repo, missionId, status: 'active' })
+    // The completion report declares the outside check name; only its citation
+    // is missing, which is exactly what verify.record exists to corroborate.
+    const declared = await workerScript(
+      fixture,
+      `const r = await tower.mission.complete({ missionId: ${JSON.stringify(missionId)}, report: 'declares a hand gate run outside Tower', checks: [{ name: 'manual gate' }], async: false }); return JSON.stringify({ ok: r.ok, output: r.output })`,
+    )
+    assert.equal(declared.ok, true, declared.output)
+
+    const refused = await workerScript(
+      fixture,
+      `const r = await tower.verify.record({ missionId: ${JSON.stringify(missionId)}, name: 'not declared', ok: true }); return JSON.stringify({ ok: r.ok, code: r.fields && r.fields.code, output: r.output })`,
+    )
+    assert.equal(refused.ok, false, 'an undeclared check name is a business refusal')
+    assert.equal(refused.code, 'invalid-argument')
+    assert.match(refused.output, /never declared/)
+    let state = await readMission(fixture.repo, missionId)
+    assert.equal((state.checkRuns ?? []).length, 0, 'the refused record persists nothing')
+
+    const oldRun = await workerScript(
+      fixture,
+      `const r = await tower.verify.record({ missionId: ${JSON.stringify(missionId)}, name: 'manual gate', ok: true, commit: ${JSON.stringify(oldCommit)}, detail: 'CI at an older commit' }); return JSON.stringify({ ok: r.ok, output: r.output, checkRun: r.fields && r.fields.checkRun, runId: r.fields && r.fields.runId })`,
+    )
+    assert.equal(oldRun.ok, true, oldRun.output)
+    assert.equal(oldRun.checkRun.name, 'manual gate')
+    assert.equal(oldRun.checkRun.ok, true)
+    assert.equal(oldRun.checkRun.commit, oldCommit, 'an explicit commit is recorded as given')
+    assert.equal(oldRun.checkRun.detail, 'CI at an older commit')
+    assert.equal(oldRun.runId, undefined)
+    state = await readMission(fixture.repo, missionId)
+    assert.equal(state.testRuns.length, 0, 'verify.record writes no testRuns receipt')
+    assert.equal(state.checkRuns.length, 1)
+    let preflight = await fixture.call('tower_inspect', { repoRoot: fixture.repo, missionId, view: 'preflight' })
+    let warnings = preflight.warnings.filter((entry) => entry.code === 'checks-unverified')
+    assert.equal(warnings.length, 1, JSON.stringify(preflight.warnings))
+    assert.equal(warnings[0].check, 'manual gate')
+    assert.equal(warnings[0].state, 'stale', 'a pass recorded at an older commit stays stale')
+    assert.equal(preflight.checks.find((entry) => entry.name === 'manual gate').state, 'stale')
+    assert.equal(preflight.ok, true, 'the stale outside run is advisory and never flips ok')
+    assert.equal(preflight.blockers.some((blocker) => blocker.code === 'checks-unverified'), false)
+
+    const tipRun = await workerScript(
+      fixture,
+      `const r = await tower.verify.record({ missionId: ${JSON.stringify(missionId)}, name: 'manual gate', ok: true, detail: 'CI rerun at the tip' }); return JSON.stringify({ ok: r.ok, output: r.output, checkRun: r.fields && r.fields.checkRun, runId: r.fields && r.fields.runId })`,
+    )
+    assert.equal(tipRun.ok, true, tipRun.output)
+    assert.equal(tipRun.checkRun.ok, true)
+    assert.equal(tipRun.checkRun.commit, head, 'omitting commit binds to the current mission branch tip')
+    assert.equal(tipRun.checkRun.detail, 'CI rerun at the tip')
+    assert.equal(tipRun.runId, undefined)
+    state = await readMission(fixture.repo, missionId)
+    assert.equal(state.testRuns.length, 0, 'an outside run mints no runId and no testRuns receipt')
+    assert.equal(state.checkRuns.length, 2)
+    preflight = await fixture.call('tower_inspect', { repoRoot: fixture.repo, missionId, view: 'preflight' })
+    assert.deepEqual(preflight.warnings.filter((entry) => entry.code === 'checks-unverified'), [], 'a passing outside run at the mission tip clears checks-unverified')
+    const passedRow = preflight.checks.find((entry) => entry.name === 'manual gate')
+    assert.equal(passedRow.state, 'passed')
+    assert.equal(passedRow.commit, head)
+    assert.equal(passedRow.resolution, `passed at ${head}`)
+
+    // A later failing outside run at the tip is the newest evidence and keeps
+    // the warning: recording an outside run never weakens checks-unverified.
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const failedRun = await workerScript(
+      fixture,
+      `const r = await tower.verify.record({ missionId: ${JSON.stringify(missionId)}, name: 'manual gate', ok: false, detail: 'CI rerun fails' }); return JSON.stringify({ ok: r.ok, output: r.output, checkRun: r.fields && r.fields.checkRun })`,
+    )
+    assert.equal(failedRun.ok, true, failedRun.output)
+    assert.equal(failedRun.checkRun.ok, false)
+    assert.equal(failedRun.checkRun.commit, head)
+    preflight = await fixture.call('tower_inspect', { repoRoot: fixture.repo, missionId, view: 'preflight' })
+    warnings = preflight.warnings.filter((entry) => entry.code === 'checks-unverified')
+    assert.equal(warnings.length, 1, JSON.stringify(preflight.warnings))
+    assert.equal(warnings[0].check, 'manual gate')
+    assert.equal(warnings[0].state, 'failed', 'a failing outside run never clears checks-unverified')
+    assert.equal(preflight.checks.find((entry) => entry.name === 'manual gate').state, 'failed')
+    assert.equal(preflight.ok, true)
   } finally {
     removeTemp(fixture.root)
   }
