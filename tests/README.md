@@ -77,8 +77,8 @@ The offline suites are grouped by concern; each file runs as its own process wit
 - `dsh-go-cards.test.mjs` — #360 / ADR 0023 pure Host-safe native tool cards via `output.presentationMeta`: deterministic valid v1 fixtures (historical 2.x tool names are card-rendering inputs only after ADR 0026 removed them from the live surface), no prose/path/stdout/secret leakage, oversize truncation, malformed/throwing/circular/BigInt/Proxy containment, the shared <8 KiB/40-node/6-level v1 validator, attachment preserving `schema`/`render` and prior metadata with isolated fresh views, contained builder failures, and real `apply()` + capability registration covering exactly the 11 selected historical card tool shapes once (including the direct `tower_mode` decoration); the removed `tower_wait` is not selectable.
 - `locale-copy.test.mjs` — the copy gate over the root locale, generated row locales and the root `client.locales.js` client dictionary (en/zh parity, emptiness, glossary, untranslated English), with the retired `ui-bundle/locale/` meta files and `tower-ui` component entry absent; banned config/tool/command/module syntax is applied to page copy and intentionally not to client tooltips that quote `/tower` and `tower_mode`.
 - `plugin-config-client.test.mjs` — the review-policy settings control in the merged root `client.js`: registration, three native radio options, save/refuse/restart states, its labelled-group/described-option/live-status accessibility contract, and the settings-only root entry path when no module system is present. `config-schema.test.mjs` / `config.repo.test.mjs` pin strict boolean `ui.enabled` default true and profile-only repository rejection; `doctor-ownership.test.mjs` pins the `legacy-ui-bundle` warning/remedy; `mount-smoke.test.mjs` pins the one `dsh-tower` Client entry + ten chunks oracle.
-- `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`. #302 adds the `--isolate` classifier: two real fixtures in a temp tree — one that only reddens while its load marker exists, one that is genuinely broken — prove the loaded-only fixture is `load-only` (first alone pass, or a passing confirmation run), the broken one is `real` after two failures and **never** `load-only`, the exit code ignores `load-only` but honours `real` (and an unparsed batch fails closed), and the JSON summary separates `green`, `green-after-isolate` and `red`. #312 adds the stress lane's classifier: a failure that passes alone is `load-sensitive`, one that still fails is `real`, and only the latter fails the lane; the concurrent pool is pinned to its requested width and order.
-- `scripts/stress.mjs` — #312 the scheduled stress lane (`npm run test:stress`): runs the known load-sensitive files (`LOAD_SENSITIVE_FILES`, the #302 and #312 ledgers) concurrently at a configurable width (default 4), re-runs every failure alone, and reports `load-sensitive` versus `real`. It is schedule-only evidence (the `stress` job in `.github/workflows/test.yml`), never a required context and never part of `npm run check`; `test-shards.test.mjs` pins the classification, the exit code and the CLI defaults.
+- `test-shards.test.mjs` — the bounded local runner (`scripts/test-shards.mjs`): its planned file set equals the live `tests/*.test.mjs` set exactly (no duplicates, no silent skips), batch sizes respect the limit and reconstruct the input order, a failing batch still runs the remaining batches and yields exit code 1, and the CLI forwards `node --test` arguments after `--`. #302 adds the `--isolate` classifier: two real fixtures in a temp tree — one that only reddens while its load marker exists, one that is genuinely broken — prove the loaded-only fixture is `load-only` (first alone pass, or a passing confirmation run), the broken one is `real` after two failures and **never** `load-only`, the exit code ignores `load-only` but honours `real` (and an unparsed batch fails closed), and the JSON summary separates `green`, `green-after-isolate` and `red`. #312 adds the stress lane's classifier: a failure that passes alone is `load-sensitive`, one that still fails is `real`, and only the latter fails the lane; the concurrent pool is pinned to its requested width and order. #398 pins the default inventory to existing, deduplicated regular files, drops the stale `tests/wait.test.mjs` entry, and proves that a missing or non-file inventory entry (default or `--files`) rejects with a named configuration error before any child starts or any line is logged, so it never enters the `load-sensitive`/`real` classifier.
+- `scripts/stress.mjs` — #312 the scheduled stress lane (`npm run test:stress`): runs the known load-sensitive files (`LOAD_SENSITIVE_FILES`, the #302 and #312 ledgers) concurrently at a configurable width (default 4), re-runs every failure alone, and reports `load-sensitive` versus `real`. It is schedule-only evidence (the `stress` job in `.github/workflows/test.yml`), never a required context and never part of `npm run check`; `test-shards.test.mjs` pins the classification, the exit code and the CLI defaults. #398 removes the stale `tests/wait.test.mjs` entry (#357, ADR 0025) and validates the complete inventory — default or `--files` — before running: every entry is resolved against the repository root and must exist as a regular file, and missing or non-file paths are reported together as a `StressInventoryError` configuration error with nothing run or classified, instead of becoming a product `real` failure.
 - `bench-tools.test.mjs` — #347 deterministic tests for the developer-only tool-latency benchmark harness: nearest-rank p50/p95/p99 from known samples (including zero-ms envelopes and even counts), result flag classification (`truncated` / `degraded` / `budget-exceeded`), row flag aggregation, exact fixture shape arithmetic, coverage completeness against the live shipped tool surface and registered `tower_inspect` views, JSON/Markdown consistency, committed baseline round-trip and rejection of volatile timestamps, the slow-disk injection self-check passing for effective evidence and failing for delay 0 / zero hits / counter-only / too-short / envelope-mismatch no-ops, a fake-clock shim test (no real sleeping), CLI flag parsing, developer-only packaging, and one real tiny fixture build pinning its deterministic seed commit. No wall-clock assertion is made anywhere in this file.
 - `model-health.test.mjs` — #365 read-time roster inference health over a fake Host `agents` registry and `sessionProjections.stateOf(..., 'llmRetry')`: `working`/`retrying`/`idle`/`unknown` verdicts, the highest retry across provider entries, residual idle retries never making `retrying`, bounded fixed `healthReason` tokens for missing/hostile/malformed services without throwing or leaking Host error text, `stalled` staying independent across the worktree window, selected-row-only probing, the full-table and non-compact single-agent shapes, unchanged `compact` identity and `status` views, and no state or activity writes.
 - `compact-reads.test.mjs` — #368 `doctorProjection` compact summary (`{ok,total,counts,checks}` with per-status counts summing to `total`, only non-passing rows keeping full detail/action/copy, malformed/missing reports degrading to zero rows without throwing) and the `tower_finding` compact list projection (whitelisted identity/locator/status rows without prose or undefined keys, retained counts/total/filtered/action, unchanged default/full/single-id reads/filters/limit, explicit compact/full conflict refusal).
@@ -105,7 +105,9 @@ The offline suites are grouped by concern; each file runs as its own process wit
 >
 > The load-sensitive class has its own lane: `npm run test:stress` runs the known load-sensitive files
 > concurrently on purpose (default 4 at a time), reports which failures vanish when re-run alone, and is wired as
-> a schedule-only job — never a PR gate. See `docs/reference/testing.md` for both workflows.
+> a schedule-only job — never a PR gate. It validates that every listed file exists before starting any test, so a
+> stale inventory entry is a named configuration error rather than a classified `real` failure (#398).
+> See `docs/reference/testing.md` for both workflows.
 
 All temporary repositories and state are created under the OS temp directory and cleaned up automatically. Teardown goes through `tests/helpers/cleanup.mjs`: it retries transient `EPERM`/`EBUSY`/`EACCES`/`ENOTEMPTY` failures with bounded backoff, moves the tree to a fresh sibling name after the first one, and refuses any target that is not a strict child of `os.tmpdir()`. Do not delete a test-owned tree directly — Windows can still hold a handle after the test that created it has finished, and a bare recursive delete turns a green suite red at random. The retry path is proven by `tests/cleanup.test.mjs`, including a real Windows handle, and the seeded `ENOTEMPTY` cases (transient retry, persistent budget, first-attempt non-transient failure, and quarantine rename) are pinned deterministically in `tests/cleanup-helper.test.mjs` (#341).
 
@@ -219,6 +221,127 @@ node --test tests/workflow-contract.test.mjs
 ```
 
 ## Release evidence
+
+### 3.0.0-rc.3 release evidence (2026-12-24)
+
+3.0.0-rc.3 is a **pre-release candidate** of 3.0.0 (release channel `next` only, never `latest`; not
+stable 3.0.0), prepared on the `release/3.0.0-rc.3` line. It contains only three targeted fixes and
+no other product behavior change: #395 (M332) makes the completion clean check recognize Tower's
+own intact recorded `node_modules` link, #396 (M333) makes tip-bound verification receipts the
+worker-briefing default, and #398 (M334) validates the stress inventory before any child starts.
+Every rc.1 breaking change, migration step and surface count still applies, and the rc.2 platform
+shell behavior is unchanged. Per ADR 0024, cutting rc.3 resets the 72-hour soak, which restarts from
+rc.3 publication. Publication to npm `next`, the annotated tag, tag CI and the GitHub Release are
+lead-owned steps after this preparation commit; this block makes no CI and no rc.3 publication
+claim. State stays schema **v5**: no state field or schema version changes and there is no data
+migration. The Host floor is unchanged (`0.3.0-rc.2+` with `ctx.ptcRuntime`), the installed verified
+pin remains DSH `0.3.0-rc.4`, and Node stays `>=24.9`.
+
+**Unchanged rc.3 contract surface.** Registered tools stay **3** in the build surface and **2**
+mounted by default: the sole orchestration entry `tower_script` for all five roles, direct
+tower-only `tower_mode`, and optional direct tower-only `tower_reload` registered only while
+`tower-hmr` is on. `tower_script` still exposes **64** strict camelCase methods in **15** namespaces
+(tower 64, worker 27, reviewer 25, survey 24, survey-sandbox 24), with the same four default-async
+methods and four synchronous human gates. Config stays at **78 keys in 24 sections** (including the
+legacy top-level aliases); visible components stay **12**; process-local events stay **28**; durable
+automatic events stay **16 typed names from 9 sources**; stable tool error codes stay **60** and
+blocker/failure codes stay **48** (32 gate, 14 merge, 3 rebase). `ui.enabled` (still a strict
+profile-only boolean defaulting to true), scheduler/plan-review, forge/PR landing, model routing,
+cwd-only identity and human-authorized `autoGitInit` keep their existing behavior and requirements.
+
+**M332 (#395): completion clean check accepts only Tower's intact recorded `node_modules` link.**
+`app/dependency-links.js` adds `recordedDependencyLinkIsIntact` and
+`onlyRecordedDependencyLinkUntracked`, and `app/checkCompletion.js` uses them only when the clean
+invariant is not already satisfied. The exemption applies only when the worktree's Git changes are
+the single untracked entry for its recorded `node_modules` link, the path still exists as a
+symlink/junction rather than a real directory or file, and its canonical target still equals the
+recorded target directory. Missing, unrecorded, replaced, dangling, retargeted, unreadable or
+unresolvable links fail closed as dirty. Completion prefers the structured
+`tower.deps.vcs.worktreeChanges` port (NUL-delimited, never quoted) and falls back to raw
+`git status --porcelain` when that port is absent or its probe fails; dirty-path reporting keeps
+the current path and includes a rename source. Generic `isClean`, teardown and doctor remain
+strict, and every other staged, tracked, untracked or renamed entry, extra file or sandbox cwd
+still stays dirty. Evidence: the new `tests/completion-link-clean.test.mjs` (with its red proof
+captured before the fix) and the extended `tests/worktree-links.test.mjs`.
+
+**M333 (#396): worker briefings default to tip-bound verification receipts.**
+`app/briefing.js` now adds verification rules for worktree missions (build, artifact), and
+`skills/tower-worker-protocol.md` teaches the same workflow. Workers are told to commit first,
+then call `tower.verify.run({ missionId, checks })` inside `tower_script` with the fixed read-only
+whitelist (`tests`, `tsc`, `shards` or single-file `red`), which runs in the mission worktree and
+records each executed check as a receipt in `mission.testRuns` at the commit it ran on. The
+synchronous result carries each receipt id as `runId`; a settled async job exposes `result.runIds`.
+Completion cites receipts as `tower.mission.complete({ missionId, report, checks: [{ name, runId }] })`;
+any later commit, fix or rebase moves the tip past the receipt, so the worker must re-run at the new
+tip. Checks that report only `command`, `exitCode` and `evidence` are still accepted, but remain
+uncorroborated claims and `tower.mission.preflight` reports them as the advisory
+`checks-unverified` warning (never a blocker, never flips `ok`). `tower.verify.record` remains for
+outside runs the whitelist cannot execute: it is synchronous, limited to the tower, owning worker
+and assigned reviewer, only corroborates a check name already declared in the completion report
+(undeclared names are refused and record nothing), and clears the warning only when a passing run's
+commit equals the tip preflight reads. No tool, method, config key, state field or error code is
+added or changed. Evidence: extended `tests/briefing.test.mjs` and `tests/verify.test.mjs`.
+
+**M334 (#398): stress inventory validated before any test starts.** `scripts/stress.mjs` drops the
+stale `tests/wait.test.mjs` entry from `LOAD_SENSITIVE_FILES` and adds `validateStressFiles` plus
+the named `StressInventoryError`. Both the default inventory and `--files` are checked before any
+log line or child process: missing paths and non-regular files are reported together as a named
+configuration error instead of being classified as `load-sensitive` or `real`. That invalid
+inventory also exits 1: the named `StressInventoryError` is raised before anything runs and the
+CLI maps any non-usage error to exit 1. Exit code 1 therefore means either a reproducible real
+product failure that remained after the lane re-ran it alone or an invalid inventory
+configuration; load-sensitive failures alone never fail the lane. The EN/ZH testing references
+and the test ledger document the contract; evidence is the extended `tests/test-shards.test.mjs`.
+
+**Release-preparation checks and measured evidence.** The newest row of
+[COMPATIBILITY.md](../COMPATIBILITY.md) records the measured totals for this candidate; they are
+deliberately not restated here as run-local counts. They were produced by
+`node scripts/test-shards.mjs --summary <outside-tree file> -- --test-concurrency=1` over every
+`tests/*.test.mjs` file in bounded sequential batches and by `node --test tests/property/*.prop.mjs`
+(same as `npm run test:property`) over every `tests/property/*.prop.mjs` file, on the release tree
+after all package, product, test and release-notes edits. The runner summary recorded
+`outcome:"green"`, with no failed batch or file, no stalled batch, no individual file rerun and no
+load-only flake; the raw log was captured byte-for-byte to an outside-tree file for the structured
+facts. Honest history: an earlier full diagnostic pass on the same product/test tree (before this
+row named rc.3's final counts) was red only in the batches holding the port-call and repository-shape
+guards — the #395 JSDoc in `app/dependency-links.js` wrote the optional VCS reader as a literal
+`deps.vcs.worktreeChanges` call in prose, and the #396 briefing rule in `app/briefing.js` wrote the
+receipt ledger as literal `mission.testRuns`; both are static text guards. The comment was reworded
+to name the optional reader without that call shape, the briefing wording became the mission's
+`testRuns` ledger and the matching assertion in `tests/briefing.test.mjs` was aligned; the affected
+guard files passed alone before the plain-green full run recorded here. That earlier red pass is
+history only and is not the final result. The timed real mount smoke `node scripts/mount-smoke.mjs --keep` ran on the
+release-preparation working tree before this evidence wording and the commit; its exact output,
+duration and loaded surface are recorded in the newest row, and its kept temporary workspace was
+inspected and then removed. The dev-only `node scripts/release-evidence.mjs --check --facts
+<outside-tree file>` verifies the newest row and this block against structured facts derived from
+that green summary, raw shard log, raw property log and the tree; the facts JSON stays outside the
+tracked tree and is not committed. Other release-preparation checks passed: `npm run support:check`
+(package engines/lock, mount host pin, live CI matrix and newest row agree), `npm run docs:check`
+(`scripts/check-docs.mjs`, including the always-on placeholder, shell-command and guarded-constant
+checks), every `npm run docs:check:generated*` check, `npm run pack:check`, `npm run surface:check`,
+`npm run deny:check`, `npm run architecture:check`, `npm run workflow:check`,
+`npm run docs:check:philosophy`, `npm run docs:check:components`, `npm run blockers:check`,
+`npm run shape:audit`, `npm run domain:check`, `npm run types:coverage`,
+`npm run types:strict:check`, `npm run types:check` (including `tsc --noEmit`), and
+`npm run release:prepublish` (release-check prepublish, support:check, docs:check, every
+generated-reference check and pack:check) on the committed clean tree — the release-check
+prepublish mode refuses a dirty worktree, so its component gates were also run directly on the
+measured working tree before the commit. No gate, test or check was weakened and no generated
+reference was hand-edited; the events reference was regenerated with its official generator so its
+method-count prose names 3.0.0-rc.3 (the Chinese mirror was updated to match). Known
+environment-only skips are the POSIX-only `TMPDIR` guard in `tests/live-harness.test.mjs` on Windows,
+the optional live GitHub smoke in `tests/forge-github-adapter.test.mjs`, which is skipped cleanly
+whenever `TOWER_FORGE_LIVE` is not exactly `1` or `GITHUB_TOKEN` is missing (when those enable it,
+`TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted, and its default offline coverage uses
+fake fetch, fake `gh` and a local bare remote), and the optional real-package probe in
+`tests/preset-allow-rc2.test.mjs`, skipped cleanly when the 0.3.0-rc.2 `dsh-tools`/`dsh-scope`
+packages named by `DSH_TOWER_RC2_PACKAGES` are not installed; its default offline coverage uses
+in-process host stubs. The real mount smoke is a packed-bundle
+host boot with no model call or browser; a live-model reviewer round, a connected-UI
+`tower-plan-review` dialog smoke, live GitHub branch-protection/checks/push-auth combinations and a
+locally live POSIX `bash` host smoke were not exercised here and remain release-environment
+verification, not claimed. No CI result is claimed.
 
 ### 3.0.0-rc.2 release evidence (2026-12-22)
 

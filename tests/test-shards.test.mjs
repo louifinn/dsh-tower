@@ -47,6 +47,7 @@ import {
   DEFAULT_CONCURRENCY,
   LOAD_SENSITIVE,
   LOAD_SENSITIVE_FILES,
+  StressInventoryError,
   parseCli as parseStressCli,
   runPool,
   stressLane,
@@ -598,47 +599,144 @@ test('main writes the requested summary and reports where it went', async (t) =>
 })
 
 test('the stress lane clears load-sensitive failures and keeps real ones', async () => {
-  const files = ['tests/ok.test.mjs', 'tests/loaded.test.mjs', 'tests/broken.test.mjs']
-  const run = async (withBroken) => {
-    const counts = new Map()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-stress-classifier-'))
+  try {
+    fs.mkdirSync(path.join(root, 'tests'))
+    // runFile is injected, so the scenario only needs real files to pass the
+    // inventory check before the simulated load and alone runs.
+    const files = ['tests/ok.test.mjs', 'tests/loaded.test.mjs', 'tests/broken.test.mjs']
+    for (const file of files) fs.writeFileSync(path.join(root, file), '// fixture: runFile is injected\n')
+    const run = async (withBroken) => {
+      const counts = new Map()
+      const runs = []
+      const logs = []
+      const result = await stressLane({
+        files: withBroken ? files : files.slice(0, 2),
+        concurrency: 2,
+        root,
+        log: (line) => logs.push(line),
+        runFile: async (file) => {
+          runs.push(file)
+          const count = (counts.get(file) ?? 0) + 1
+          counts.set(file, count)
+          if (file === 'tests/loaded.test.mjs') {
+            return count === 1
+              ? { file, code: 1, ms: 9, output: 'under load' }
+              : { file, code: 0, ms: 2, output: 'passes alone' }
+          }
+          if (file === 'tests/broken.test.mjs') return { file, code: 1, ms: 8, output: 'not ok 1 - broken' }
+          return { file, code: 0, ms: 1, output: 'ok' }
+        },
+      })
+      return { result, runs, logs: logs.join('\n') }
+    }
+
+    const loadSensitiveOnly = await run(false)
+    assert.equal(loadSensitiveOnly.result.exitCode, 0, 'a load-sensitive failure must not fail the lane')
+    assert.equal(loadSensitiveOnly.result.failures.length, 1)
+    assert.equal(loadSensitiveOnly.result.failures[0].verdict, LOAD_SENSITIVE)
+    // The alone run is sequential and happens after every concurrent child exited.
+    assert.equal(loadSensitiveOnly.runs.at(-1), 'tests/loaded.test.mjs')
+    assert.match(loadSensitiveOnly.logs, /LOAD-SENSITIVE/)
+    assert.match(loadSensitiveOnly.logs, /exit 0 \(driven by real, not by load-sensitive\)/)
+
+    const withReal = await run(true)
+    assert.equal(withReal.result.exitCode, 1, 'a real failure must fail the lane')
+    const byFile = Object.fromEntries(withReal.result.failures.map((failure) => [failure.file, failure.verdict]))
+    assert.equal(byFile['tests/loaded.test.mjs'], LOAD_SENSITIVE)
+    assert.equal(byFile['tests/broken.test.mjs'], REAL)
+    assert.match(withReal.logs, /tests\/broken\.test\.mjs !!! REAL/)
+  } finally {
+    removeTemp(root)
+  }
+})
+
+test('#398 every default stress inventory file exists and the stale wait entry is gone', () => {
+  assert.ok(LOAD_SENSITIVE_FILES.length > 0)
+  assert.equal(
+    LOAD_SENSITIVE_FILES.includes('tests/wait.test.mjs'),
+    false,
+    'the removed wait surface took tests/wait.test.mjs; it must not stay in the default inventory',
+  )
+  assert.equal(new Set(LOAD_SENSITIVE_FILES).size, LOAD_SENSITIVE_FILES.length, 'no default file may be listed twice')
+  for (const file of LOAD_SENSITIVE_FILES) {
+    const resolved = path.join(ROOT, file)
+    assert.equal(fs.existsSync(resolved), true, `${file} is in LOAD_SENSITIVE_FILES but does not exist`)
+    assert.equal(fs.statSync(resolved).isFile(), true, `${file} is in LOAD_SENSITIVE_FILES but is not a regular file`)
+  }
+  assert.deepEqual(parseStressCli([]).files, LOAD_SENSITIVE_FILES, 'the CLI default is exactly the validated inventory')
+})
+
+test('#398 a missing inventory entry is a named configuration error and starts nothing', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tower-stress-inventory-'))
+  try {
+    fs.mkdirSync(path.join(root, 'tests'))
+    const present = 'tests/present.test.mjs'
+    fs.writeFileSync(path.join(root, present), '// fixture: runFile is injected\n')
+    const directory = 'tests/directory.test.mjs'
+    fs.mkdirSync(path.join(root, directory))
     const runs = []
     const logs = []
-    const result = await stressLane({
-      files: withBroken ? files : files.slice(0, 2),
-      concurrency: 2,
-      root: ROOT,
-      log: (line) => logs.push(line),
-      runFile: async (file) => {
-        runs.push(file)
-        const count = (counts.get(file) ?? 0) + 1
-        counts.set(file, count)
-        if (file === 'tests/loaded.test.mjs') {
-          return count === 1
-            ? { file, code: 1, ms: 9, output: 'under load' }
-            : { file, code: 0, ms: 2, output: 'passes alone' }
-        }
-        if (file === 'tests/broken.test.mjs') return { file, code: 1, ms: 8, output: 'not ok 1 - broken' }
-        return { file, code: 0, ms: 1, output: 'ok' }
+    const runFile = async (file) => {
+      runs.push(file)
+      return { file, code: 0, ms: 1, output: 'ok' }
+    }
+
+    // A --files override with one missing path must reject before any child
+    // starts, name the path, and never enter the load/alone classifier.
+    await assert.rejects(
+      stressLane({
+        files: [present, 'tests/missing.test.mjs'],
+        root,
+        log: (line) => logs.push(line),
+        runFile,
+      }),
+      (error) => {
+        assert.ok(error instanceof StressInventoryError, 'a missing inventory entry is a configuration error class')
+        assert.match(error.message, /tests\/missing\.test\.mjs/)
+        assert.match(error.message, /missing/)
+        assert.match(error.message, /nothing was run/)
+        assert.doesNotMatch(error.message, /present\.test\.mjs/)
+        return true
       },
+    )
+    assert.deepEqual(runs, [], 'no test process may start when an inventory entry is missing')
+    assert.deepEqual(logs, [], 'the lane must fail before announcing or classifying a run')
+
+    // A directory with a test-like name is not a runnable inventory entry, and
+    // every bad entry is named, not only the first.
+    await assert.rejects(
+      stressLane({
+        files: [directory, 'tests/missing-two.test.mjs'],
+        root,
+        log: (line) => logs.push(line),
+        runFile,
+      }),
+      (error) => {
+        assert.ok(error instanceof StressInventoryError)
+        assert.match(error.message, /tests\/directory\.test\.mjs \(not a file\)/)
+        assert.match(error.message, /tests\/missing-two\.test\.mjs \(missing\)/)
+        return true
+      },
+    )
+    assert.deepEqual(runs, [])
+    assert.deepEqual(logs, [])
+
+    // The default inventory is validated against its root too: on a tree that
+    // has none of the listed files it names them all and still starts nothing.
+    await assert.rejects(stressLane({ root, log: (line) => logs.push(line), runFile }), (error) => {
+      assert.ok(error instanceof StressInventoryError)
+      for (const file of LOAD_SENSITIVE_FILES) {
+        assert.match(error.message, new RegExp(`${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(missing\\)`))
+      }
+      assert.doesNotMatch(error.message, /tests\/wait\.test\.mjs/)
+      return true
     })
-    return { result, runs, logs: logs.join('\n') }
+    assert.deepEqual(runs, [], 'the default inventory must also fail before any run')
+    assert.deepEqual(logs, [])
+  } finally {
+    removeTemp(root)
   }
-
-  const loadSensitiveOnly = await run(false)
-  assert.equal(loadSensitiveOnly.result.exitCode, 0, 'a load-sensitive failure must not fail the lane')
-  assert.equal(loadSensitiveOnly.result.failures.length, 1)
-  assert.equal(loadSensitiveOnly.result.failures[0].verdict, LOAD_SENSITIVE)
-  // The alone run is sequential and happens after every concurrent child exited.
-  assert.equal(loadSensitiveOnly.runs.at(-1), 'tests/loaded.test.mjs')
-  assert.match(loadSensitiveOnly.logs, /LOAD-SENSITIVE/)
-  assert.match(loadSensitiveOnly.logs, /exit 0 \(driven by real, not by load-sensitive\)/)
-
-  const withReal = await run(true)
-  assert.equal(withReal.result.exitCode, 1, 'a real failure must fail the lane')
-  const byFile = Object.fromEntries(withReal.result.failures.map((failure) => [failure.file, failure.verdict]))
-  assert.equal(byFile['tests/loaded.test.mjs'], LOAD_SENSITIVE)
-  assert.equal(byFile['tests/broken.test.mjs'], REAL)
-  assert.match(withReal.logs, /tests\/broken\.test\.mjs !!! REAL/)
 })
 
 test('the stress lane runs files concurrently and the CLI defaults are pinned', () => {
@@ -646,7 +744,7 @@ test('the stress lane runs files concurrently and the CLI defaults are pinned', 
   assert.equal(defaults.concurrency, DEFAULT_CONCURRENCY)
   assert.equal(DEFAULT_CONCURRENCY, 4)
   assert.deepEqual(defaults.files, LOAD_SENSITIVE_FILES)
-  assert.ok(LOAD_SENSITIVE_FILES.includes('tests/wait.test.mjs'))
+  assert.equal(LOAD_SENSITIVE_FILES.includes('tests/wait.test.mjs'), false, '#398 removed the stale wait entry')
   assert.ok(LOAD_SENSITIVE_FILES.includes('tests/doctor-ownership.test.mjs'), 'F164 was a real red and must stay in the lane')
   assert.deepEqual(parseStressCli(['--concurrency=2', '--files=a.test.mjs,b.test.mjs']), {
     help: false,

@@ -49,6 +49,103 @@ async function inspectLinkEntry(store, linkPath) {
   }
 }
 
+/** @param {string} left @param {string} right @returns {boolean} */
+function sameDependencyPath(left, right) {
+  const a = path.resolve(left)
+  const b = path.resolve(right)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/**
+ * #395: whether the worktree still carries exactly Tower's recorded
+ * `node_modules` link. Completion may excuse this one untracked entry only
+ * when the record names `<worktree>/node_modules`, the path still exists as
+ * a link (not a real directory or file), and its canonical target is the
+ * recorded target directory. A missing, unrecorded, replaced, dangling, or
+ * retargeted link, an unreadable store, or an unavailable canonical resolver
+ * fails closed as not intact, so none of them can be exempted. Ownership is
+ * read-only here: teardown and doctor keep using their own existing checks.
+ * @param {any} tower @param {any} worktree @returns {Promise<boolean>}
+ */
+export async function recordedDependencyLinkIsIntact(tower, worktree) {
+  const record = worktree?.nodeModulesLink
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return false
+  if (typeof record.target !== 'string' || record.target.length === 0) return false
+  if (typeof worktree.path !== 'string' || worktree.path.length === 0) return false
+  const linkPath = path.join(worktree.path, 'node_modules')
+  if (record.path !== undefined) {
+    if (typeof record.path !== 'string' || record.path.length === 0 || !sameDependencyPath(record.path, linkPath)) return false
+  }
+  const store = tower?.deps?.store
+  if (!store) return false
+  const entry = await inspectLinkEntry(store, linkPath)
+  if (!entry.known || !entry.exists || !entry.link) return false
+  const identity = await linkTargetIdentity(tower.deps?.ownership?.canonicalPath, linkPath, record.target)
+  if (identity.status !== 'match') return false
+  let targetInfo = null
+  try {
+    targetInfo = typeof store.stat === 'function' ? await store.stat(record.target) : null
+  } catch {
+    targetInfo = null
+  }
+  return targetInfo !== null && targetInfo !== undefined && targetInfo.isDirectory?.() === true
+}
+
+/**
+ * Normalize either `vcs.worktreeChanges` structured entries or raw
+ * `git status --porcelain` output into `{ status, path, origPath }` entries.
+ * Anything not shaped like a complete status entry is rejected, never guessed.
+ * @param {any} changes
+ * @returns {Array<{ status: string, path: string, origPath: string | null }> | null}
+ */
+function completionStatusEntries(changes) {
+  /** @type {Array<{ status: string, path: string, origPath: string | null }>} */
+  const entries = []
+  if (typeof changes === 'string') {
+    for (const raw of changes.split('\n')) {
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+      if (line.length === 0) continue
+      if (line.length < 4 || line.charAt(2) !== ' ') return null
+      entries.push({ status: line.slice(0, 2), path: line.slice(3).trim(), origPath: null })
+    }
+    return entries
+  }
+  if (!Array.isArray(changes)) return null
+  for (const entry of changes) {
+    if (!entry || typeof entry !== 'object' || typeof entry.status !== 'string' || typeof entry.path !== 'string') return null
+    if (entry.origPath !== undefined && entry.origPath !== null && typeof entry.origPath !== 'string') return null
+    entries.push({ status: entry.status, path: entry.path, origPath: entry.origPath ?? null })
+  }
+  return entries
+}
+
+/**
+ * #395: true only when a mission worktree's Git changes consist of the single
+ * untracked entry for its intact recorded `node_modules` link. Accepts the
+ * structured entries from the optional VCS `worktreeChanges` port reader, with raw
+ * `git status --porcelain` text as the fallback for adapters without that
+ * method. POSIX reports the symlink as `?? node_modules`; a Windows junction
+ * can appear as `?? node_modules/`. Any other entry (staged, tracked,
+ * renamed, untracked, or a different path), any additional untracked file, a
+ * clean status, a sandbox cwd, or a non-intact link answers false. This is a
+ * completion-only predicate; it never changes git's ignore rules or the
+ * generic `isClean` check.
+ * @param {any} tower @param {any} mission @param {string} cwd @param {any} changes @returns {Promise<boolean>}
+ */
+export async function onlyRecordedDependencyLinkUntracked(tower, mission, cwd, changes) {
+  const worktree = mission?.worktree
+  if (!worktree || typeof worktree.path !== 'string' || worktree.path.length === 0) return false
+  if (typeof cwd !== 'string' || !sameDependencyPath(cwd, worktree.path)) return false
+  const entries = completionStatusEntries(changes)
+  if (entries === null || entries.length !== 1) return false
+  const entry = entries[0]
+  if (entry.status !== '??' || entry.origPath !== null) return false
+  const listed = entry.path
+  const relative = path.relative(worktree.path, path.join(worktree.path, 'node_modules')).split(path.sep).join('/')
+  if (listed !== relative && listed !== `${relative}/`) return false
+  return recordedDependencyLinkIsIntact(tower, worktree)
+}
+
 /** A retried spawn keeps a recorded link only while it still resolves to the recorded target; a missing link is recreated and anything else is refused, never adopted. @param {any} tower @param {string} linkPath @param {string} target @returns {Promise<boolean>} */
 async function recordedLinkStillResolves(tower, linkPath, target) {
   const resolve = tower.deps?.ownership?.canonicalPath

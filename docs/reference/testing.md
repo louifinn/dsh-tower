@@ -206,12 +206,20 @@ node scripts/stress.mjs                    # known load-sensitive files, 4 at a 
 node scripts/stress.mjs --concurrency 8    # more pressure
 ```
 
-`scripts/stress.mjs` runs the files in `LOAD_SENSITIVE_FILES` — the union of the #302 ledger and the
-#312 timing-sensitive list, including `tests/doctor-ownership.test.mjs`, which was a real red once
-(F164) — concurrently, then re-runs each failure alone, one at a time. A file that passes alone is
-reported `load-sensitive` and does not fail the lane; a file that still fails is `real` and does. The
-exit code is therefore 1 only for a reproducible failure, which keeps the lane honest without turning
-host slowness into a product red.
+`scripts/stress.mjs` runs the files in `LOAD_SENSITIVE_FILES` — the load-sensitive ledger from #302
+and #312, including `tests/doctor-ownership.test.mjs`, which was a real red once (F164) —
+concurrently, then re-runs each failure alone, one at a time. A file that passes alone is reported
+`load-sensitive` and does not fail the lane; a file that still fails is `real` and does. The exit code
+is therefore 1 only for a reproducible failure or an invalid inventory, which keeps the lane honest
+without turning host slowness into a product red.
+
+Before any child starts, the lane validates the whole inventory — the default list or a `--files`
+override — against the repository root. Every entry must exist and be a regular file. A missing or
+non-file entry is a configuration error, not a test result: the lane names every bad path, prints
+nothing about a run, starts no test, and exits 1 without classifying anything as `load-sensitive` or
+`real` (#398). A stale or renamed ledger entry therefore fails loudly as inventory drift instead of
+masquerading as a reproducible product failure. The removed `tests/wait.test.mjs` (#357, ADR 0025) was
+dropped from the default inventory for the same reason.
 
 The lane is wired as a schedule-only job in `.github/workflows/test.yml` (daily cron and
 `workflow_dispatch`, never on push or pull request) and is not one of the required contexts, so it can

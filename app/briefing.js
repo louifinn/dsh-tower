@@ -50,6 +50,24 @@ function boundedReadRule(missionId) {
 }
 
 /**
+ * #396: shell commands alone leave no receipt, so a worker that only reported
+ * `{name, command, exitCode, evidence}` made preflight warn `checks-unverified`.
+ * Make a tip-bound `tower.verify.run` receipt the default evidence, teach the
+ * `runId` citation on completion, and describe `tower.verify.record`
+ * truthfully for outside runs (declared name, tip/commit binding).
+ * @param {string} missionId
+ * @returns {string[]}
+ */
+function verificationRules(missionId) {
+  return [
+    `- Make tip-bound receipts your default evidence, on worktree missions (build, artifact): commit your work first, then call tower.verify.run({missionId:"${missionId}",checks:[{kind:"tests",files:["tests/<name>.test.mjs"]}]}) inside tower_script, or [{kind:"tsc"}], [{kind:"shards",batch:N}] or [{kind:"red",files:[one tests file]}]. The whitelist is fixed and read-only: it runs in this mission's worktree, never an arbitrary shell, and each executed check is recorded as a receipt in the mission's testRuns ledger at the commit it ran on. It defaults to a durable async job ({ok:true,detached:true,fields:{jobId}}); pass async:false for the synchronous result, whose checks each carry the receipt id as runId (for example "run-1"), or read the settled job with tower.job.get({jobId}) and use result.runIds.`,
+    `- Cite those receipts when you complete: tower.mission.complete({missionId:"${missionId}",report:"<full handoff>",checks:[{name:"<your check name>",runId:"run-1"}]}) names each claim and the passing receipt that backs it; the name is your label and the runId must belong to a passing receipt recorded on this mission. Any commit after the run, including a fix or a rebase, moves the tip past the receipt, so re-run tower.verify.run at the new tip and cite the new runId.`,
+    `- Shell commands alone create no receipt: a check that reports only command, exitCode or evidence is an uncorroborated claim, and tower.mission.preflight({missionId:"${missionId}"}) reports it as the advisory checks-unverified warning (never a blocker; it never flips ok). A claimed check clears only when it resolves to a passing receipt or outside run recorded at the mission tip.`,
+    `- tower.verify.record({missionId:"${missionId}",name:"<declared check name>",ok:true,commit:"<40-character sha>",detail:"..."}) is for an outside run (a hand or CI command the whitelist cannot run), not a substitute for receipts or runIds. It is synchronous, limited to the tower, the owning worker and the assigned reviewer, and only corroborates a name already declared in this mission's completion report: an undeclared name is refused and records nothing. ok is required (true or false). commit is optional: pass the full 40-character lowercase sha the run actually executed on, or omit it to bind to the current mission branch tip. Only a passing run whose commit equals the tip preflight reads clears checks-unverified; a failed run stays failed and a run at an older commit stays stale. verify.record writes no runId and no testRuns receipt.`,
+  ]
+}
+
+/**
  * #231: a worker that dies mid-mission used to leave no trace, so the next
  * worker started blind and the tower had to run `git status` by hand. The
  * watchdog sweep records a bounded residue record ({at, filesChanged, branch,
@@ -261,6 +279,7 @@ export function workerBriefing({
       '- Make no commits: this mission reads one fixed commit. Do not write, edit, merge, push, rebase, or spawn other agents.',
     )
   }
+  if (shape.fields.worktree) lines.push(...verificationRules(mission.id))
   lines.push(boundedReadRule(mission.id))
   lines.push(NO_ASK_RULE)
   lines.push(
@@ -269,8 +288,11 @@ export function workerBriefing({
   const resultHint = shape.acceptsResult
     ? ' Optionally record evidence as result:{paths?:string[],symbols?:string[],plan?:string[],notes?:string}.'
     : ''
+  const checksHint = shape.fields.worktree
+    ? 'checks:[{name:"<check name>",runId:"<runId from tower.verify.run>"}]'
+    : 'checks:[{name,command,exitCode,evidence}]'
   lines.push(
-    `- When the work is finished and every task is closed, call tower.mission.complete({missionId:"${mission.id}",report:"<full handoff>",checks:[{name,command,exitCode,evidence}]}) inside tower_script.${resultHint} It defaults to a durable async job ({ok:true,detached:true,fields:{jobId}}); pass async:false for the synchronous result, and read job status with tower.job.get({jobId}). Unread inbox messages block completion, so read them with tower.inbox.list({}) and acknowledge explicitly with tower.inbox.ack({}) first.`,
+    `- When the work is finished and every task is closed, call tower.mission.complete({missionId:"${mission.id}",report:"<full handoff>",${checksHint}}) inside tower_script.${resultHint} It defaults to a durable async job ({ok:true,detached:true,fields:{jobId}}); pass async:false for the synchronous result, and read job status with tower.job.get({jobId}). Unread inbox messages block completion, so read them with tower.inbox.list({}) and acknowledge explicitly with tower.inbox.ack({}) first.`,
   )
   lines.push(
     shape.fields.worktree
