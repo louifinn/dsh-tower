@@ -79,9 +79,12 @@ identity and human-authorized `autoGitInit` keep their existing defaults and con
   `LOAD_SENSITIVE_FILES`, and both the default inventory and `--files` are checked before any
   child process starts: a missing path or non-regular file fails up front with a named
   `StressInventoryError` configuration error that lists every bad entry, instead of being
-  classified as a `load-sensitive` or `real` product failure. Exit code 1 still means a real
-  product failure remained after the lane re-ran it alone; an invalid inventory is a configuration
-  error, not a product red. The contract is documented in the EN/ZH testing references.
+  classified as a `load-sensitive` or `real` product failure. That invalid inventory exits 1
+  too: it is a configuration error, not a product red, and the named `StressInventoryError` is
+  raised before anything runs. Exit code 1 therefore means either a reproducible real product
+  failure that remained after the lane re-ran it alone or an invalid inventory configuration;
+  load-sensitive failures alone never fail the lane. The contract is documented in the EN/ZH
+  testing references.
 
 **Steps.**
 
@@ -2203,7 +2206,7 @@ uninstall.
 - **PR mode is stricter, not looser.** Build missions in PR mode require a clean Tower review with `merge` recommendation bound to the PR head even when `review.mode` is `optional`; artifacts keep their head-bound human acceptance. The provider merge is sent with the accepted `headSha`; squash/rebase land a provider commit that Tower records as `mergedCommit` with `landingOrigin:"pr-tower"`. External or human merges reconcile to `merged` with `landingOrigin:"pr-external"` and are never double-merged. Closed-unmerged PRs record `closed` + `pr-closed` without marking the mission merged.
 - **New state fields (additive optional):** `mission.landing`, `mission.pr`, `mission.landingOrigin`, root `forgeIntent`/`forgeSeq`. New explicit automatic events: `tower.mission.pr-opened`, `tower.mission.pr-merged`, `tower.mission.pr-stale`, `tower.mission.pr-closed` (one durable notice each, one best-effort wake through existing routing). New stable error `forge-unavailable` and merge blocker codes `forge-unavailable`, `unauthenticated`, `unreachable`, `stale-head`, `protected`, `method-not-allowed`, `pr-closed`, `forge-intent-pending` (final counts: 60 tool error codes, 48 blocker codes; 9 automatic event sources and 16 typed event names).
 - **Raw experimental forge plugin:** Tower now owns a gated path, but the foreign plugin remains `warn+allow` and is reported by doctor without being auto-disabled. Keep it unmounted during Tower PR runs (or land through one path at a time) so raw forge tools cannot become an unguarded second bypass.
-- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.2** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
+- **Optional live smoke:** `tests/forge-github-adapter.test.mjs` skips the live GitHub check cleanly unless `TOWER_FORGE_LIVE` is exactly `1` and `GITHUB_TOKEN` is set; when those enable it, `TOWER_FORGE_LIVE_REPO=owner/repo` is required and asserted. Default tests use fake fetch, a fake gh binary and a fake provider over a local bare remote, never the network. The candidate package version is **3.0.0-rc.3** (pre-release on `next`, not stable 3.0.0). See [forge.md](../reference/forge.md).
 
 ## Uninstall
 

@@ -286,8 +286,11 @@ added or changed. Evidence: extended `tests/briefing.test.mjs` and `tests/verify
 stale `tests/wait.test.mjs` entry from `LOAD_SENSITIVE_FILES` and adds `validateStressFiles` plus
 the named `StressInventoryError`. Both the default inventory and `--files` are checked before any
 log line or child process: missing paths and non-regular files are reported together as a named
-configuration error instead of being classified as `load-sensitive` or `real`. Exit code 1 still
-means a real product failure remained after the lane re-ran it alone. The EN/ZH testing references
+configuration error instead of being classified as `load-sensitive` or `real`. That invalid
+inventory also exits 1: the named `StressInventoryError` is raised before anything runs and the
+CLI maps any non-usage error to exit 1. Exit code 1 therefore means either a reproducible real
+product failure that remained after the lane re-ran it alone or an invalid inventory
+configuration; load-sensitive failures alone never fail the lane. The EN/ZH testing references
 and the test ledger document the contract; evidence is the extended `tests/test-shards.test.mjs`.
 
 **Release-preparation checks and measured evidence.** The newest row of
