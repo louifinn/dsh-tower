@@ -97,9 +97,76 @@ test('worker briefing: prior reviews, findings, completion report and rules are 
   // Rules must tell the worker which tools to use, with the concrete ids and
   // without the removed repoRoot argument (#277: the session cwd is the repo).
   assert.ok(text.includes('tower.mission.update({missionId:"M1",taskDone:"..."})'))
-  assert.ok(text.includes('tower.mission.complete({missionId:"M1",report:"<full handoff>",checks:[{name,command,exitCode,evidence}]})'))
+  assert.ok(text.includes('tower.mission.complete({missionId:"M1",report:"<full handoff>",checks:[{name:"<check name>",runId:"<runId from tower.verify.run>"}]})'))
   assert.equal(text.includes('repoRoot:'), false, 'the briefing never advises the removed repoRoot argument')
   assert.match(text, /Extra tower instructions:\nkeep the diff tiny/)
+})
+
+// #396: workers learned only the legacy check shape and ran tests through their
+// shell, so preflight reported checks-unverified. The briefing must make a
+// tip-bound verify.run receipt the default evidence, teach runId citations,
+// say shell commands alone create no receipt, and sit inside Rules:.
+test('#396: worker briefing makes tip-bound verify.run receipts the default and cites runIds', () => {
+  const text = workerBriefing(fixture())
+  const rulesStart = text.indexOf('\nRules:\n')
+  assert.ok(rulesStart >= 0, 'worker briefing keeps its Rules: block')
+  const rules = text.slice(rulesStart)
+  // The concrete facade call and the closed read-only whitelist.
+  assert.ok(rules.includes('tower.verify.run({missionId:"M1",checks:[{kind:"tests",files:["tests/<name>.test.mjs"]}]})'))
+  for (const kind of ['{kind:"tsc"}', '{kind:"shards",batch:N}', '{kind:"red",files:[one tests file]}']) {
+    assert.ok(rules.includes(kind), `verify.run guidance names ${kind}`)
+  }
+  assert.match(rules, /fixed and read-only/)
+  assert.match(rules, /runs in this mission's worktree, never an arbitrary shell/)
+  assert.match(rules, /receipt in mission\.testRuns at the commit it ran on/)
+  // Default async handle, the synchronous result and the job-result route to runIds.
+  assert.match(rules, /defaults to a durable async job/)
+  assert.match(rules, /pass async:false for the synchronous result/)
+  assert.match(rules, /checks each carry the receipt id as runId/)
+  assert.match(rules, /tower\.job\.get\(\{jobId\}\) and use result\.runIds/)
+  // The completion rule and its explanation both cite runIds.
+  assert.ok(
+    rules.includes(
+      'tower.mission.complete({missionId:"M1",report:"<full handoff>",checks:[{name:"<check name>",runId:"<runId from tower.verify.run>"}]})',
+    ),
+  )
+  assert.match(rules, /Cite those receipts when you complete/)
+  assert.match(rules, /the runId must belong to a passing receipt recorded on this mission/)
+  assert.match(rules, /Any commit after the run, including a fix or a rebase, moves the tip past the receipt, so re-run tower\.verify\.run at the new tip and cite the new runId/)
+  // Shell-only claims are called out as uncorroborated, with the advisory truth.
+  assert.match(rules, /Shell commands alone create no receipt/)
+  assert.match(rules, /reports only command, exitCode or evidence is an uncorroborated claim/)
+  assert.match(rules, /tower\.mission\.preflight\(\{missionId:"M1"\}\) reports it as the advisory checks-unverified warning/)
+  assert.match(rules, /never a blocker; it never flips ok/)
+  assert.match(rules, /A claimed check clears only when it resolves to a passing receipt or outside run recorded at the mission tip/)
+  assert.equal(text.includes('repoRoot:'), false, 'the briefing never advises the removed repoRoot argument')
+})
+
+test('#396: worker briefing describes verify.record truthfully for outside runs', () => {
+  const text = workerBriefing(fixture())
+  const rules = text.slice(text.indexOf('\nRules:\n'))
+  assert.ok(
+    rules.includes(
+      'tower.verify.record({missionId:"M1",name:"<declared check name>",ok:true,commit:"<40-character sha>",detail:"..."})',
+    ),
+  )
+  assert.match(rules, /is for an outside run \(a hand or CI command the whitelist cannot run\)/)
+  assert.match(rules, /not a substitute for receipts or runIds/)
+  assert.match(rules, /It is synchronous, limited to the tower, the owning worker and the assigned reviewer/)
+  // Declared-name requirement.
+  assert.match(rules, /only corroborates a name already declared in this mission's completion report/)
+  assert.match(rules, /an undeclared name is refused and records nothing/)
+  // Tip / full-sha requirement and the unchanged checks-unverified binding.
+  assert.match(rules, /ok is required \(true or false\)/)
+  assert.match(rules, /pass the full 40-character lowercase sha the run actually executed on/)
+  assert.match(rules, /or omit it to bind to the current mission branch tip/)
+  assert.match(rules, /Only a passing run whose commit equals the tip preflight reads clears checks-unverified/)
+  assert.match(rules, /a failed run stays failed and a run at an older commit stays stale/)
+  assert.match(rules, /verify\.record writes no runId and no testRuns receipt/)
+  // The guidance is scoped by mission id like every other worker rule.
+  const other = workerBriefing(fixture({ mission: { ...fixture().mission, id: 'M9', title: 'Other' } }))
+  assert.ok(other.includes('tower.verify.record({missionId:"M9",name:"<declared check name>"'))
+  assert.ok(other.includes('tower.verify.run({missionId:"M9",checks:[{kind:"tests"'))
 })
 
 test('worker briefing: #264 towerSummary renders once as a bounded Tower-authored section, never as Extra instructions', () => {
@@ -226,6 +293,10 @@ test('detached survey briefing: the sandbox is the workdir, never the main check
   // R56 P3: a writable sandbox is not a read-only survey.
   assert.match(text, /Scope \(only files you may touch\): \(none declared — the detached survey sandbox is disposable/)
   assert.ok(!text.includes('survey is read-only'))
+  // #396: verify.run/record need a mission worktree; a survey has none, so the
+  // worktree receipt guidance is not advertised to it.
+  assert.equal(text.includes('tower.verify.run('), false, 'a detached survey is not told to run worktree verification')
+  assert.equal(text.includes('tower.verify.record('), false, 'a detached survey is not told to record worktree checks')
 })
 
 test('shared survey briefing: workdir is the main checkout and the scope stays read-only', () => {
@@ -248,6 +319,8 @@ test('shared survey briefing: workdir is the main checkout and the scope stays r
   )
   assert.ok(text.includes(`Read the shared checkout at ${repoRoot}`))
   assert.match(text, /Scope \(only files you may touch\): \(none — survey is read-only\)/)
+  assert.equal(text.includes('tower.verify.run('), false, 'a shared survey is not told to run worktree verification')
+  assert.equal(text.includes('tower.verify.record('), false, 'a shared survey is not told to record worktree checks')
 })
 
 test('detached survey spawn briefing names the provisioned sandbox the child runs in', async () => {
