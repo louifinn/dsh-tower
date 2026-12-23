@@ -74,7 +74,8 @@ Runs the known load-sensitive files concurrently on purpose, re-runs each failur
 alone, and classifies it load-sensitive (passes alone) or real (still fails).
 Every listed file must exist before anything runs: a missing or non-file entry
 is a configuration error naming the path, never a classified failure. Exit code
-is 1 only when a real failure remains. Scheduled-only evidence, never a PR gate;
+is 1 for a real failure or an invalid inventory, and 0 when only load-sensitive
+failures remain. Scheduled-only evidence, never a PR gate;
 see docs/reference/testing.md.`
 
 function concurrencyError(value) {

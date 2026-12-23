@@ -210,8 +210,8 @@ node scripts/stress.mjs --concurrency 8    # more pressure
 and #312, including `tests/doctor-ownership.test.mjs`, which was a real red once (F164) —
 concurrently, then re-runs each failure alone, one at a time. A file that passes alone is reported
 `load-sensitive` and does not fail the lane; a file that still fails is `real` and does. The exit code
-is therefore 1 only for a reproducible failure, which keeps the lane honest without turning host
-slowness into a product red.
+is therefore 1 only for a reproducible failure or an invalid inventory, which keeps the lane honest
+without turning host slowness into a product red.
 
 Before any child starts, the lane validates the whole inventory — the default list or a `--files`
 override — against the repository root. Every entry must exist and be a regular file. A missing or
