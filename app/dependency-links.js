@@ -92,29 +92,55 @@ export async function recordedDependencyLinkIsIntact(tower, worktree) {
 }
 
 /**
- * #395: true only when a mission worktree's `git status --porcelain` output
- * consists of the single untracked entry for its intact recorded
- * `node_modules` link. POSIX reports the symlink as `?? node_modules`; a
- * Windows junction can appear as `?? node_modules/`. Any other entry (staged,
- * tracked, untracked, or a different path), any additional untracked file, a
+ * Normalize either `vcs.worktreeChanges` structured entries or raw
+ * `git status --porcelain` output into `{ status, path, origPath }` entries.
+ * Anything not shaped like a complete status entry is rejected, never guessed.
+ * @param {any} changes
+ * @returns {Array<{ status: string, path: string, origPath: string | null }> | null}
+ */
+function completionStatusEntries(changes) {
+  /** @type {Array<{ status: string, path: string, origPath: string | null }>} */
+  const entries = []
+  if (typeof changes === 'string') {
+    for (const raw of changes.split('\n')) {
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+      if (line.length === 0) continue
+      if (line.length < 4 || line.charAt(2) !== ' ') return null
+      entries.push({ status: line.slice(0, 2), path: line.slice(3).trim(), origPath: null })
+    }
+    return entries
+  }
+  if (!Array.isArray(changes)) return null
+  for (const entry of changes) {
+    if (!entry || typeof entry !== 'object' || typeof entry.status !== 'string' || typeof entry.path !== 'string') return null
+    if (entry.origPath !== undefined && entry.origPath !== null && typeof entry.origPath !== 'string') return null
+    entries.push({ status: entry.status, path: entry.path, origPath: entry.origPath ?? null })
+  }
+  return entries
+}
+
+/**
+ * #395: true only when a mission worktree's Git changes consist of the single
+ * untracked entry for its intact recorded `node_modules` link. Accepts the
+ * structured `tower.deps.vcs.worktreeChanges` entries, with raw
+ * `git status --porcelain` text as the fallback for adapters without that
+ * method. POSIX reports the symlink as `?? node_modules`; a Windows junction
+ * can appear as `?? node_modules/`. Any other entry (staged, tracked,
+ * renamed, untracked, or a different path), any additional untracked file, a
  * clean status, a sandbox cwd, or a non-intact link answers false. This is a
  * completion-only predicate; it never changes git's ignore rules or the
  * generic `isClean` check.
- * @param {any} tower @param {any} mission @param {string} cwd @param {string} status @returns {Promise<boolean>}
+ * @param {any} tower @param {any} mission @param {string} cwd @param {any} changes @returns {Promise<boolean>}
  */
-export async function onlyRecordedDependencyLinkUntracked(tower, mission, cwd, status) {
+export async function onlyRecordedDependencyLinkUntracked(tower, mission, cwd, changes) {
   const worktree = mission?.worktree
   if (!worktree || typeof worktree.path !== 'string' || worktree.path.length === 0) return false
   if (typeof cwd !== 'string' || !sameDependencyPath(cwd, worktree.path)) return false
-  if (typeof status !== 'string') return false
-  const lines = status
-    .split('\n')
-    .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
-    .filter((line) => line.length > 0)
-  if (lines.length !== 1) return false
-  const line = lines[0]
-  if (!line.startsWith('?? ')) return false
-  const listed = line.slice(3).trim()
+  const entries = completionStatusEntries(changes)
+  if (entries === null || entries.length !== 1) return false
+  const entry = entries[0]
+  if (entry.status !== '??' || entry.origPath !== null) return false
+  const listed = entry.path
   const relative = path.relative(worktree.path, path.join(worktree.path, 'node_modules')).split(path.sep).join('/')
   if (listed !== relative && listed !== `${relative}/`) return false
   return recordedDependencyLinkIsIntact(tower, worktree)

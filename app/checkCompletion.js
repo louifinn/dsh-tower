@@ -54,6 +54,31 @@ function normalizeCompletionChecks(checks, scope) {
 }
 
 /**
+ * Read the worktree's changes for the completion clean invariant. #395: prefer
+ * the structured VCS port (`worktreeChanges`, NUL-delimited, never quoted) and
+ * fall back to raw `git status --porcelain` for adapters or mocks that do not
+ * expose it. Both forms name the same entries; dirty-path reporting stays the
+ * current path (and rename source when one exists).
+ * @param {any} tower @param {string} cwd
+ * @returns {Promise<Array<{ status: string, path: string, origPath: string | null }>>}
+ */
+async function completionWorktreeChanges(tower, cwd) {
+  const vcs = tower.deps?.vcs
+  if (typeof vcs?.worktreeChanges === 'function') {
+    try {
+      const changes = await vcs.worktreeChanges(cwd)
+      if (Array.isArray(changes)) return changes
+    } catch {
+      // Fall through to the raw status probe below.
+    }
+  }
+  return (await tower.git(cwd, ['status', '--porcelain']))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => ({ status: line.slice(0, 2), path: line.slice(3).trim(), origPath: null }))
+}
+
+/**
  * Read the primitives the shape's completion invariants need. Which reads happen
  * is declared by the shape, so this layer never asks "is this a survey?"; a
  * detached sandbox declares `requiresSandbox` and its HEAD/commit count is read
@@ -93,17 +118,14 @@ async function completionFacts(tower, mission, invariants, caseInsensitive = fal
   if (invariants.requiresClean) {
     facts.clean = await tower.deps.vcs.isClean(cwd)
     if (!facts.clean) {
-      const status = await tower.git(cwd, ['status', '--porcelain'])
+      const changes = await completionWorktreeChanges(tower, cwd)
       // #395: the generic isClean stays strict. Completion alone excuses the
       // worktree's untracked entry when it is exactly Tower's recorded,
       // still-intact node_modules link; any other change stays dirty.
-      if (await onlyRecordedDependencyLinkUntracked(tower, mission, cwd, status)) {
+      if (await onlyRecordedDependencyLinkUntracked(tower, mission, cwd, changes)) {
         facts.clean = true
       } else {
-        facts.dirtyPaths = status
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => line.slice(3).trim())
+        facts.dirtyPaths = changes.map((entry) => (entry.origPath ? `${entry.origPath} -> ${entry.path}` : entry.path))
       }
     }
   }

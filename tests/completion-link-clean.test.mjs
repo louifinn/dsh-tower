@@ -19,6 +19,7 @@ import { removeTemp } from './helpers/cleanup.mjs'
 import { registerTowerTools } from './helpers/legacy-registry.mjs'
 import { __testResetComponentRegistry, registerComponent } from '../host/capability-registry.js'
 import { Tower } from '../host/tower.js'
+import { createDefaultDeps } from '../adapters/default.js'
 
 const ORIGINAL_DSH_HOME = process.env.DSH_HOME
 
@@ -214,10 +215,29 @@ test('#395: completion is clean for an intact recorded node_modules link alone, 
     assert.match(status, /^\?\? node_modules\/?$/, 'git reports the recorded link as the one untracked entry')
     assert.equal(await tower.deps.vcs.isClean(worktree), false, 'generic isClean is unchanged and still sees the untracked link')
     assert.equal(await tower.isClean(worktree), false, 'Tower isClean is unchanged')
+    assert.equal(typeof tower.deps.vcs.worktreeChanges, 'function', 'the default VCS port exposes structured worktreeChanges')
+    const structured = await tower.deps.vcs.worktreeChanges(worktree)
+    assert.deepEqual(
+      structured,
+      [{ status: '??', path: process.platform === 'win32' ? 'node_modules/' : 'node_modules', origPath: null }],
+      'the structured status has exactly the one untracked link entry',
+    )
 
     // The new behavior: the intact recorded link alone does not block admission.
     const prepared = await tower.checkCompletion({ missionId: 'M1', agentId, report: 'ready to complete' })
     assert.equal(prepared.mission.id, 'M1')
+
+    // A VCS port without structured worktreeChanges (or one whose probe is
+    // unavailable) falls back to raw porcelain output and reaches the same result.
+    const deps = createDefaultDeps()
+    const { worktreeChanges: _worktreeChanges, ...rawOnlyVcs } = deps.vcs
+    const rawOnlyTower = await Tower.open(repo, { ...deps, vcs: rawOnlyVcs })
+    assert.equal((await rawOnlyTower.checkCompletion({ missionId: 'M1', agentId, report: 'ready to complete' })).mission.id, 'M1')
+    const failingStructuredTower = await Tower.open(repo, {
+      ...deps,
+      vcs: { ...rawOnlyVcs, worktreeChanges: async () => { throw new Error('structured probe unavailable') } },
+    })
+    assert.equal((await failingStructuredTower.checkCompletion({ missionId: 'M1', agentId, report: 'ready to complete' })).mission.id, 'M1')
 
     // A real untracked file beside the intact link is still dirty and named.
     const stray = path.join(worktree, 'notes.txt')

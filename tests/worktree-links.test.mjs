@@ -859,15 +859,25 @@ test('#395: completion link ownership accepts only the intact recorded worktree 
     assert.equal(await onlyUntracked(posixStatus), true, 'POSIX reports the recorded symlink as `?? node_modules`')
     assert.equal(await onlyUntracked(windowsStatus), true, 'a Windows junction can be reported as `?? node_modules/`')
     assert.equal(await onlyUntracked('?? node_modules\r\n'), true, 'CRLF output names the same entry')
+    const structured = (status, listed, origPath = null) => [{ status, path: listed, origPath }]
+    assert.equal(await onlyUntracked(structured('??', 'node_modules')), true, 'structured worktreeChanges entry without the POSIX slash')
+    assert.equal(await onlyUntracked(structured('??', 'node_modules/')), true, 'structured worktreeChanges entry with the Windows slash')
+    assert.equal(await onlyUntracked(structured('??', 'node_modules/', null)), true, 'structured origPath null is the ordinary untracked entry')
 
     // Real changes beside or instead of the link always stay dirty.
     assert.equal(await intact(), true, 'the link itself is still intact while another file exists')
     assert.equal(await onlyUntracked(`${posixStatus}?? notes.txt\n`), false, 'a real untracked file is never excused')
     assert.equal(await onlyUntracked(`${windowsStatus}?? src/new.js\n`), false, 'another untracked path is never excused')
+    assert.equal(await onlyUntracked([...structured('??', 'node_modules'), ...structured('??', 'notes.txt')]), false, 'structured output with a real untracked file is never excused')
     assert.equal(await onlyUntracked(' M README.md\n'), false, 'a tracked modification is never excused')
     assert.equal(await onlyUntracked(` M README.md\n${posixStatus}`), false, 'an intact link does not hide a tracked modification')
+    assert.equal(await onlyUntracked(structured(' M', 'node_modules')), false, 'a tracked modification at the link name is never excused')
+    assert.equal(await onlyUntracked(structured('??', 'node_modules', 'old-name')), false, 'a rename entry is never an untracked link')
+    assert.equal(await onlyUntracked(structured('??', 'notes.txt')), false, 'a structured unrelated untracked file is never excused')
     assert.equal(await onlyUntracked('?? docs/\n'), false, 'an unrelated untracked directory is never excused')
     assert.equal(await onlyUntracked(''), false, 'an empty status is not the recorded-link exemption')
+    assert.equal(await onlyUntracked([]), false, 'an empty structured change list is not the recorded-link exemption')
+    assert.equal(await onlyUntracked([{ status: '??' }]), false, 'a malformed structured entry fails closed')
     assert.equal(await onlyUntracked(posixStatus, record, path.join(root, 'sandbox')), false, 'only the mission worktree itself is considered')
 
     // An unrecorded link (no record) is just an untracked symlink and stays dirty.
