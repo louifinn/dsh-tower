@@ -25,6 +25,39 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 升级
 
+### 从 3.0.0-rc.2 升级到 3.0.0-rc.3（预发布）
+
+`3.0.0-rc.3` 是针对 `3.0.0-rc.2` 候选的定向预发布修正，只包含三项修复、没有其他产品行为变更：感知记录的链接的完成干净检查（#395，M332）、worker briefing 默认要求绑定当前 tip 的验证回执（#396，M333）、stress 测试清单在运行前校验（#398，M334）。它不是稳定版 3.0.0：与更早候选一样只发布到 npm `next`，绝不发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.3 会重置 72 小时 soak，计时从 rc.3 发布起重新开始。rc.1 的全部 3.0 破坏性变更与迁移步骤，以及 rc.2 的平台 shell 行为仍然适用。
+
+**无需数据迁移。** 宿主下限与已验证 pin 未变：DSH **`0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`**（已在 **`0.3.0-rc.4`** 验证），Node.js **24.9+**。状态仍为 schema **v5**；状态字段、schema 版本、配置键与迁移命令都没有变化，因此本次升级无需手改 `state.json`（替换包之前仍建议按 rc.1 的建议备份）。契约表面与 rc.2 相同：配置 **78 个键 / 24 个 section**；注册工具 **3** 个、默认挂载 **2** 个（`tower_script` 与 `tower_mode`，可选 `tower_reload` 仅在 `tower-hmr` 开启时注册）；`tower_script` 共 **64** 个方法 / **15** 个命名空间（角色计数 tower 64 / worker 27 / reviewer 25 / survey 24 / survey-sandbox 24）；可见组件 **12** 个；进程内事件 **28** 个；自动事件 **16** 个具名类型、来自 **9** 个来源；工具错误码 **60** 个；blocker 码 **48** 个。`ui.enabled`、调度器/计划审查、forge/PR landing、模型路由、cwd 身份与需人类批准的 `autoGitInit` 均保持既有默认值和配置。
+
+**rc.3 的改动。**
+
+- **完成干净检查识别 Tower 自己记录的 `node_modules` 链接（#395，M332）。** 工作区型 mission 如果其 Git 变更**仅**是 Tower 自己记录的 `node_modules` 链接这一条未跟踪条目，现在可以完成：该条目必须仍是 `<worktree>/node_modules` 处的符号链接/junction，规范化目标必须等于记录的目录，且目标当前仍是目录；缺失、改指向、被替换、未记录或无法解析的链接都失败关闭为脏。该豁免仅限完成检查：通用 `isClean`、teardown 与 doctor 仍保持严格，任何其他暂存/已跟踪/未跟踪/重命名条目或额外文件仍会使干净不变量失败。这是缺陷修复，不新增配置或状态字段，也不改变 Git 忽略规则。
+- **worker briefing 默认要求绑定当前 tip 的验证回执（#396，M333）。** 对带工作区的 mission（build、artifact），生成的 worker briefing 与 worker 协议 skill 现在要求先提交，再在 `tower_script` 内以固定的只读白名单（`tests`、`tsc`、`shards` 或单文件 `red`）调用 `tower.verify.run({ missionId, checks })`。每次实际执行的检查都作为回执保存在 `mission.testRuns`，绑定其运行时的提交；同步结果的 `fields.checks[]` 携带回执 id（`runId`），异步作业结算后使用 `result.runIds`。完成时以 `tower.mission.complete({ missionId, report, checks: [{ name, runId }] })` 引用回执；任何后续提交（包括修复或 rebase）都会使 tip 前移、旧回执过期，worker 必须在新 tip 重跑。完成仍接受只报告 `command`、`exitCode`、`evidence` 的检查，但它们是没有回执佐证的声明，`tower.mission.preflight` 会报告建议性的 `checks-unverified` 警告（不是 blocker，也不改变 `ok`）。`tower.verify.record` 仍只用于白名单无法执行的外部运行，只佐证完成报告中已经声明的检查名（未声明的名称被拒绝且不写任何记录），并且只有通过的外部运行的提交等于 preflight 所读 tip 时才清除警告。不新增或删除任何工具、`tower_script` 方法、配置键、状态字段或错误码。
+- **stress 测试清单在运行任何测试前校验（#398，M334）。** 该改动属于开发者与定时运行的 `scripts/stress.mjs` 泳道，不改变插件运行时行为。`LOAD_SENSITIVE_FILES` 移除已随 `tower_wait` 表面删除的陈旧条目 `tests/wait.test.mjs`，默认清单与 `--files` 都会在启动任何子进程之前检查：缺失路径或非常规文件会以具名的 `StressInventoryError` 配置错误前置失败并列出全部坏条目，而不再被分类为 `load-sensitive` 或 `real` 产品失败。退出码 1 仍表示泳道单独重跑后仍残留真实产品失败；无效清单是配置错误，不是产品红灯。该契约记录在 EN/ZH 测试参考中。
+
+**步骤。**
+
+1. 从现有 rc.2 profile 更新已安装的包。运行 profile 自带的升级脚本（或使用发布 checkout 中的 `scripts/upgrade-profile.mjs`）；试运行不写入任何内容：
+
+   ```bash
+   node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.3
+   node <profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs --profile <profile-dir> --version 3.0.0-rc.3 --apply
+   ```
+
+   `--apply` 把 `package.json`/`pnpm-workspace.yaml` 备份为 `.bak-3.0.0-rc.3`，将 `dsh-tower` 依赖设为 `3.0.0-rc.3`，在 `minimumReleaseAgeExclude` 的 `dsh-tower@…` 条目后追加 `|| 3.0.0-rc.3`，在 profile 内运行 `pnpm install --prefer-offline` 并在有限窗口内等待安装后的版本；失败时恢复 profile，绝不重载或启动 Host。随后在 profile 目录验证：
+
+   ```bash
+   node -p "require('./node_modules/dsh-tower/package.json').version"   # 必须输出 3.0.0-rc.3
+   ```
+
+2. **替换包后重启 DSH**（若你的环境支持，也可重载 Host/profile）；若 Web Client 页面开着请刷新。升级脚本本身从不重载 Host。rc.3 本身不需要任何新的配置或状态编辑；rc.2 的条件 shell 行在该次升级后继续生效。
+3. 确认 `tower_mode` 的 `pluginVersion` 报告 `"3.0.0-rc.3"` 且 `allowAgentControl` 符合预期；在 `tower_script` 中运行 `inspect(await tower.repo.doctor({}))`，`ptc-runtime`/`workspace-identity` 以及适用时的 `model-routing`/`legacy-ui-bundle`/`plan-review`/`forge` 行应与 rc.2 一致。rc.3 本身不需要任何配置或状态编辑。
+4. 若你从 2.16.0 或更早版本升级、从 rc.1 直接跳过 rc.2，或跳过了部分 3.0 迁移步骤，请继续按下方 rc.2 与 rc.1 章节操作（把其中命令的目标版本写为 `3.0.0-rc.3`）。rc.1 的全部破坏性说明与 rc.2 的 shell 行为仍然适用。
+
+**验证边界。** rc.3 的真实挂载冒烟在 Windows 主机、DSH `0.3.0-rc.4` 上实测；POSIX `bash` 路径仍由离线平台测试与 Linux CI 矩阵覆盖，此处不声称已本地实测 POSIX 宿主。实测发布证据记录在最新 [COMPATIBILITY.md](../../../COMPATIBILITY.md) 行中。本指南不声称 rc.3 已发布到 npm、已打 tag、已有 CI 结果或已创建 GitHub Release。
+
 ### 从 3.0.0-rc.1 升级到 3.0.0-rc.2（预发布）
 
 `3.0.0-rc.2` 是针对已发布 `3.0.0-rc.1` 候选 shell 策略的定向预发布修正（#393，M330），只包含平台感知的 preset-shell 修复；rc.1 的全部 3.0 破坏性变更与迁移步骤仍然适用。与 rc.1 一样，它是仅面向 npm `next` 的预发布版，绝不发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.2 会重置 72 小时 soak，计时从 rc.2 发布起重新开始。
@@ -60,7 +93,7 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ### 从 2.16.0 升级到 3.0.0-rc.1（预发布）
 
-`3.0.0-rc.1` 是 3.0.0 功能完备的第一个外部预发布候选：包含全部十项实现（#263、#266、#267、#274、#275、#276、#277、#357、#358、#359），并且是**只发布到 npm `next` 的预发布版**，绝不发布到 `latest`。在 3.0.0 稳定版发布之前，`latest` 保持 2.16.0。请勿把本候选当作稳定版 3.0.0；soak 与发布策略见 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)。本指南即 2.16.0 → 3.0.0-rc.1 的迁移路径。当前 `3.0.0-rc.2` 候选请先看上方 rc.1 → rc.2 小节；本 rc.1 迁移仍是有效历史记录，也仍是 2.16.0 出发的基础迁移路径。
+`3.0.0-rc.1` 是 3.0.0 功能完备的第一个外部预发布候选：包含全部十项实现（#263、#266、#267、#274、#275、#276、#277、#357、#358、#359），并且是**只发布到 npm `next` 的预发布版**，绝不发布到 `latest`。在 3.0.0 稳定版发布之前，`latest` 保持 2.16.0。请勿把本候选当作稳定版 3.0.0；soak 与发布策略见 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)。本指南即 2.16.0 → 3.0.0-rc.1 的迁移路径。当前 `3.0.0-rc.3` 候选请先看上方 rc.2 → rc.3 与 rc.1 → rc.2 小节；本 rc.1 迁移仍是有效历史记录，也仍是 2.16.0 出发的基础迁移路径。
 
 **环境要求与宿主下限。**
 
@@ -250,6 +283,16 @@ landing:
 - **重启与缓存。** 更换安装包后重启 DSH；打开的 Web Client 页面请刷新。profile 配置在启动时读取，除非明确为 volatile（`ui.enabled`、`spawn.rule.text`）。`state.json` 只由 Host 在其锁下写入；升级时不要让第二个 Tower 进程访问同一状态。
 
 ## 迁移说明
+
+- **3.0.0-rc.2 → 3.0.0-rc.3 —— 预发布修复，无需数据迁移**：请按上文“升级”中的“从 3.0.0-rc.2
+  升级到 3.0.0-rc.3（预发布）”操作。rc.3 让完成干净检查识别 Tower 自己记录的完整 `node_modules`
+  链接（#395），让绑定当前 tip 的 `tower.verify.run` 回执成为 worker briefing 的默认要求（#396），
+  并让缺失或非文件的 stress 清单在启动前以具名的 `StressInventoryError` 配置错误失败、而不是
+  产品红灯（#398）。宿主下限（`0.3.0-rc.2+` 且提供 `ctx.ptcRuntime`，已在 `0.3.0-rc.4` 验证）、
+  Node `>=24.9`、状态 schema **v5**、**78** 个配置键 / **24** 个 section、**3** 个工具（默认挂载
+  **2** 个）、**64** 个 `tower_script` 方法、`ui.enabled` 以及其余既有默认值全部不变；没有数据迁移。
+  把包更新到 `3.0.0-rc.3`，重启 DSH，并确认 `tower_mode` 报告 `3.0.0-rc.3`。下文 rc.1 的全部
+  破坏性说明与 rc.2 的平台 shell 行为仍然适用。
 
 - **3.0.0-rc.1 → 3.0.0-rc.2 —— 预发布 shell 修正，无需数据迁移**：请按上文“升级”中的“从
   3.0.0-rc.1 升级到 3.0.0-rc.2（预发布）”操作。rc.2 只让可写的 `tower-worker`/`tower-survey-sandbox`

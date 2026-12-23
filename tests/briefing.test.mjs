@@ -118,7 +118,7 @@ test('#396: worker briefing makes tip-bound verify.run receipts the default and 
   }
   assert.match(rules, /fixed and read-only/)
   assert.match(rules, /runs in this mission's worktree, never an arbitrary shell/)
-  assert.match(rules, /receipt in mission\.testRuns at the commit it ran on/)
+  assert.match(rules, /receipt in the mission's testRuns ledger at the commit it ran on/)
   // Default async handle, the synchronous result and the job-result route to runIds.
   assert.match(rules, /defaults to a durable async job/)
   assert.match(rules, /pass async:false for the synchronous result/)
