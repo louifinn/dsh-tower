@@ -18,10 +18,13 @@
 //
 // The default file list is the union of the #302 and #312 ledgers, so a file
 // only stops being exercised here when the ledger changes; `--files` exists for
-// a local experiment, not for CI to narrow the lane. `tests/test-shards.test.mjs`
-// pins the classifier with injected runs, and the scheduled job in
-// .github/workflows/test.yml runs the real thing.
+// a local experiment, not for CI to narrow the lane. The inventory is checked
+// before any child starts (#398): a missing or non-file entry is a configuration
+// error naming the path, never a red to classify as `load-sensitive` or `real`.
+// `tests/test-shards.test.mjs` pins the classifier with injected runs, and the
+// scheduled job in .github/workflows/test.yml runs the real thing.
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { UsageError, parseArgs, runMain } from './lib/cli.mjs'
@@ -43,7 +46,9 @@ export const LOAD_SENSITIVE = 'load-sensitive'
  * `--isolate` was built against) plus #312's wider timing-sensitive list. The
  * one that was a real red once (tests/doctor-ownership.test.mjs, F164) is
  * included on purpose: this lane must be able to report it as `real`, never
- * wave it through as load.
+ * wave it through as load. Every entry must exist; the removed wait surface
+ * took tests/wait.test.mjs with it (#357, ADR 0025), and #398 dropped the stale
+ * entry and added the startup inventory check below.
  */
 export const LOAD_SENSITIVE_FILES = [
   'tests/cancellation.test.mjs',
@@ -57,7 +62,6 @@ export const LOAD_SENSITIVE_FILES = [
   'tests/spawn-timeout.test.mjs',
   'tests/spawn.mock.test.mjs',
   'tests/turns.test.mjs',
-  'tests/wait.test.mjs',
 ]
 
 export const USAGE = `usage: node scripts/stress.mjs [--concurrency <n>] [--files <a,b,c>] [--help]
@@ -68,8 +72,11 @@ export const USAGE = `usage: node scripts/stress.mjs [--concurrency <n>] [--file
 
 Runs the known load-sensitive files concurrently on purpose, re-runs each failure
 alone, and classifies it load-sensitive (passes alone) or real (still fails).
-Exit code is 1 only when a real failure remains. Scheduled-only evidence, never a
-PR gate; see docs/reference/testing.md.`
+Every listed file must exist before anything runs: a missing or non-file entry
+is a configuration error naming the path, never a classified failure. Exit code
+is 1 for a real failure or an invalid inventory, and 0 when only load-sensitive
+failures remain. Scheduled-only evidence, never a PR gate;
+see docs/reference/testing.md.`
 
 function concurrencyError(value) {
   const error = new UsageError(`--concurrency must be a positive integer (got ${JSON.stringify(value)})`)
@@ -134,6 +141,50 @@ export function parseCli(argv = []) {
     concurrency: parsed.concurrency ?? DEFAULT_CONCURRENCY,
     files: parsed.files ?? [...LOAD_SENSITIVE_FILES],
   }
+}
+
+/** A stale or mistyped stress inventory: configuration, not a product failure. */
+export class StressInventoryError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'StressInventoryError'
+  }
+}
+
+/**
+ * Refuse an inventory that names a file missing from `root` (or a path that is
+ * not a regular file). This runs before any child starts, so a stale ledger
+ * entry is a named configuration error and never enters the load/alone
+ * classifier. Every bad entry is reported, not only the first.
+ *
+ * @param {string[]} files repository-relative test files
+ * @param {{ root?: string }} [options]
+ * @returns {string[]} the validated list, unchanged
+ */
+export function validateStressFiles(files, { root = ROOT } = {}) {
+  const missing = []
+  const notFiles = []
+  for (const file of files) {
+    let stat = null
+    try {
+      stat = fs.statSync(path.resolve(root, file))
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error
+    }
+    if (stat === null) missing.push(file)
+    else if (!stat.isFile()) notFiles.push(file)
+  }
+  if (missing.length > 0 || notFiles.length > 0) {
+    const problems = [
+      ...missing.map((file) => `${file} (missing)`),
+      ...notFiles.map((file) => `${file} (not a file)`),
+    ]
+    throw new StressInventoryError(
+      `inventory lists unusable test file(s): ${problems.join(', ')}; ` +
+        'fix LOAD_SENSITIVE_FILES or --files (nothing was run)',
+    )
+  }
+  return files
 }
 
 /**
@@ -261,6 +312,10 @@ export async function stressLane(options = {}) {
   const timeoutMs = options.timeoutMs ?? DEFAULT_FILE_TIMEOUT_MS
   const runFile = options.runFile ?? runTestFile
   const log = options.log ?? ((line) => console.log(line))
+
+  // Validate the whole inventory before logging a run or starting a child: a
+  // missing file is configuration drift, not something to classify as `real`.
+  validateStressFiles(files, { root })
 
   log(`stress: ${files.length} known load-sensitive file(s) at concurrency ${concurrency}`)
   const loaded = await runPool(files, {

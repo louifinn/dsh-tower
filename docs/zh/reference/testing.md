@@ -141,10 +141,16 @@ node scripts/stress.mjs                    # 已知负载敏感文件，同时�
 node scripts/stress.mjs --concurrency 8    # 施加更大压力
 ```
 
-`scripts/stress.mjs` 会并发运行 `LOAD_SENSITIVE_FILES` 中的文件——即 #302 清单与 #312 时序敏感列表的
-并集，其中包含曾经真实红过一次的 `tests/doctor-ownership.test.mjs`（F164）——然后逐个单独重跑每个
-失败。单独运行通过的文件报告为 `load-sensitive`，不会让通道失败；仍然失败的文件是 `real`，会让通道
-失败。因此退出码只在可复现的失败时为 1：通道保持诚实，同时不会把主机慢当成产品红灯。
+`scripts/stress.mjs` 会并发运行 `LOAD_SENSITIVE_FILES` 中的文件——即来自 #302 与 #312 的负载敏感清单，
+其中包含曾经真实红过一次的 `tests/doctor-ownership.test.mjs`（F164）——然后逐个单独重跑每个失败。
+单独运行通过的文件报告为 `load-sensitive`，不会让通道失败；仍然失败的文件是 `real`，会让通道失败。
+因此退出码只在可复现的失败或清单无效时为 1：通道保持诚实，同时不会把主机慢当成产品红灯。
+
+在启动任何子进程之前，通道会针对仓库根目录校验整份清单（默认清单或 `--files` 覆盖）：每个条目都必须
+存在且是普通文件。缺失或不是文件的条目属于配置错误，而不是测试结果——通道会点名每一个有问题的路径，
+不打印任何运行信息、不启动任何测试，并以 1 退出，绝不把任何东西分类为 `load-sensitive` 或 `real`
+（#398）。因此过期或改名后的清单条目会作为清单漂移明确失败，而不会伪装成可复现的产品红灯。已移除的
+`tests/wait.test.mjs`（#357，ADR 0025）也已出于同样的原因从默认清单中删除。
 
 该通道接在 `.github/workflows/test.yml` 中一个仅定时运行（schedule-only）的 job 上（每日 cron 与
 `workflow_dispatch`，绝不在 push 或 pull request 上运行），也不属于任何必需上下文，因此永远不会阻塞
