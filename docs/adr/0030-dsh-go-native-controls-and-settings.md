@@ -52,7 +52,8 @@ protocol docs/schemas and still awaiting the follow-up probes:
   dead end for now and the existing read-only `towerUi` service stays read-only.
 - View-v2 controls (`toggle`, `select`, `number`/`stepper`, `form`) are negotiated in the
   App caps, but were **not rendered or submitted** in the probes. The published protocol
-  gives a v2 root sixteen extra input/structure components, says a form submit carries
+  gives a v2 root 26 additional components (24 input/structure components plus the
+  empty state and gallery), says a form submit carries
   `{ values: { 'data.path': value } }`, caps `options` at 24 entries, and treats client
   validation as convenience only. Capability negotiation is not rendering proof.
 - The published protocol expects a handler shaped `(scope, event)`; the invoke request
