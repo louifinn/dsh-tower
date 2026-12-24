@@ -219,8 +219,8 @@ async function runDoctorWithBudget({ tower, ctx, agent, hostVersion, compatibili
         : check(
             'legacy-ui-bundle',
             'warn',
-            `legacy separate Tower UI bundle row(s) still listed (${legacyUi.map((row) => `${row.id ?? '?'} (${row.name ?? '?'})`).join(', ')}); 3.0.0 merges the Web UI into dsh-tower, and this one-minor compatibility window (3.0.x; remove before 3.1.0) suppresses duplicate root UI registration`,
-            'remove the legacy dsh-tower' + '-ui row and package from the profile (pnpm remove dsh-tower' + '-ui in that profile, or dsh plugin --profile <name> remove dsh-tower' + '-ui), then reload the profile; keep only dsh-tower and use its configuration toggle only if the Web UI itself should be hidden',
+            `legacy separate Tower UI bundle row(s) still listed (${legacyUi.map((row) => `${row.id ?? '?'} (${row.name ?? '?'})`).join(', ')}); 3.0.0 merges the Web UI into dsh-tower, and this one-minor compatibility window (3.0.x; remove before 3.1.0) suppresses duplicate root UI registration; the explicit upgrade script surfaces and cleans the dependent profile entries with backups`,
+            'run the explicit profile upgrade (`node scripts/upgrade-profile.mjs --profile <profile-dir> --version <version> --apply`) to detect and clean the legacy dsh-tower' + '-ui dependency, dsh.profile.bundles entry and loader row with backups, or remove the legacy dsh-tower' + '-ui row and package from the profile (pnpm remove dsh-tower' + '-ui in that profile, or dsh plugin --profile <name> remove dsh-tower' + '-ui), then reload the profile; keep only dsh-tower and use its configuration toggle only if the Web UI itself should be hidden',
           ),
   )
   // F188: the mask record the tool registration seam left behind, read-only.

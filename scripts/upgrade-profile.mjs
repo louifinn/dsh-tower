@@ -39,6 +39,17 @@
 // no foreign line and no dsh-tower exclude is left written. Foreign lines and
 // the explicit dsh-tower decision are printed for manual recovery.
 //
+// A profile that is upgraded to 3.0.x can still carry the retired separate
+// `dsh-tower-ui`/`tower-ui` entries (#390): a package.json dependency, a
+// `dsh.profile.bundles` selection and/or a loader row in the profile's
+// `cordis.patch.yml`. The doctor check is pull-only, so this explicit upgrade
+// also detects those remnants, removes the safe shapes with backups, and refuses
+// to report a successful migration while any active legacy remnant remains. A
+// shape that cannot be edited exactly stops the run with an unmissable
+// PENDING LEGACY UI MIGRATION warning and the exact manual remediation. It never
+// reintroduces a separate UI package: removing the legacy entries lets the root
+// `dsh-tower` client own the UI (the 3.0.x duplicate-suppression window ends).
+//
 // Usage:
 //   node scripts/upgrade-profile.mjs --profile <dir> --version <version> [--apply] [--pnpm <file>]
 //
@@ -50,6 +61,14 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs, runMain, UsageError } from './lib/cli.mjs'
+import {
+  findStaleLegacyPackages,
+  inspectLegacyPatch,
+  moveStaleLegacyPackage,
+  scanLegacyManifest,
+  serializeManifest,
+  stripLegacyManifest,
+} from './lib/legacy-ui-profile.mjs'
 
 const USAGE = `usage: node scripts/upgrade-profile.mjs --profile <dir> --version <version> [--apply] [--pnpm <file>]
 
@@ -63,7 +82,12 @@ Dry-run is the default: it prints the five steps and the exact edits, and change
 nothing. --apply copies package.json to package.json.bak-<version> and
 pnpm-workspace.yaml to pnpm-workspace.yaml.bak-<version>, edits the dependency and
 the minimumReleaseAgeExclude entry, runs \`pnpm install --prefer-offline\` in the
-profile, and verifies <profile>/node_modules/dsh-tower/package.json.`
+profile, and verifies <profile>/node_modules/dsh-tower/package.json.
+It also detects legacy separate dsh-tower-ui/tower-ui profile remnants (a
+package.json dependency, a dsh.profile.bundles entry and a legacy row in the
+profile cordis.patch.yml), removes the editable shapes with backups and fails
+closed with a PENDING LEGACY UI MIGRATION warning and exact remediation when a
+remnant cannot be cleaned automatically.`
 
 const PACKAGE = 'dsh-tower'
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
@@ -585,6 +609,121 @@ function editManifest(manifest, version) {
   return { text, changed: true }
 }
 
+/**
+ * Rewrite package.json when legacy separate-UI entries must be removed. The
+ * target dsh-tower pin is written in the same edit, then the result is parsed
+ * back and checked: the pin must equal the requested version and no legacy
+ * dependency or bundle selection may remain.
+ */
+function editManifestWithLegacy(manifest, version, legacy) {
+  const data = JSON.parse(manifest.text)
+  const removed = stripLegacyManifest(data)
+  if (!data[manifest.section] || typeof data[manifest.section] !== 'object') {
+    throw refuse(`${manifest.file}: cannot safely rewrite ${manifest.section}.${PACKAGE} while cleaning legacy UI entries; edit it by hand`)
+  }
+  data[manifest.section][PACKAGE] = version
+  const text = serializeManifest(data, manifest.text)
+  let verified
+  try {
+    verified = JSON.parse(text)
+  } catch (error) {
+    throw refuse(`${manifest.file}: legacy UI cleanup produced invalid JSON: ${error?.message ?? error}`)
+  }
+  if (verified?.[manifest.section]?.[PACKAGE] !== version) {
+    throw refuse(`${manifest.file}: legacy UI cleanup did not set ${manifest.section}.${PACKAGE} to ${version}`)
+  }
+  if (scanLegacyManifest(verified).total !== 0) {
+    throw refuse(`${manifest.file}: legacy UI cleanup left a dsh-tower-ui/tower-ui dependency or bundle entry; edit it by hand`)
+  }
+  if (legacy.dependencies.length + legacy.bundles.length === 0 || removed.length === 0) {
+    throw refuse(`${manifest.file}: legacy UI cleanup found no removable entries but was asked to rewrite the manifest`)
+  }
+  return { text, changed: text !== manifest.text, removed }
+}
+
+function legacyRecordLine(entry) {
+  if (entry.kind === 'dependency') {
+    return `package.json ${entry.section}.${entry.name} (${JSON.stringify(entry.spec)})`
+  }
+  return `package.json dsh.profile.bundles entry "${entry.name}"`
+}
+
+/** One-line legacy remainder description used by the plan and failure reports. */
+function describeLegacyPatchRow(row) {
+  return `cordis.patch.yml row ${row.label} at line ${row.line}`
+}
+
+function legacyPlanLines({ directory, version, legacyManifest, patchFile, patchCleanup, stalePackages }) {
+  const lines = []
+  lines.push('  PENDING LEGACY UI MIGRATION (#390) — the retired separate dsh-tower-ui/tower-ui bundle is still listed:')
+  for (const dependency of legacyManifest.dependencies) {
+    lines.push(`    - package.json ${dependency.section}.${dependency.name}: ${JSON.stringify(dependency.spec)}`)
+  }
+  for (const bundle of legacyManifest.bundles) {
+    lines.push(`    - package.json dsh.profile.bundles entry "${bundle.name}"`)
+  }
+  for (const row of patchCleanup.legacyRows ?? []) {
+    lines.push(`    - ${describeLegacyPatchRow(row)}`)
+  }
+  for (const entry of stalePackages) {
+    lines.push(`    - stale installed package node_modules/${entry.name}`)
+  }
+  lines.push(`    - profile: ${directory}`)
+  if (patchCleanup.pending.length > 0) {
+    for (const pending of patchCleanup.pending) {
+      const where = pending.line === null ? pending.text : `${patchFile}:${pending.line}`
+      lines.push(`    - UNEDITABLE legacy reference at ${where}: ${pending.text} (${pending.reason})`)
+    }
+  }
+  lines.push('  action: --apply removes the editable dependency, dsh.profile.bundles entry and cordis.patch.yml row with .bak backups,')
+  lines.push('          prunes/moves any stale node_modules/dsh-tower-ui or tower-ui package, and verifies no legacy entry remains')
+  lines.push('          before reporting success. The root dsh-tower Web UI owns the UI once the legacy row is gone; the')
+  lines.push('          3.0.x compatibility window (remove before 3.1.0) no longer suppresses duplicate root registration.')
+  lines.push('  exact remediation if it cannot be cleaned automatically: remove the legacy tower-ui / dsh-tower-ui row from the')
+  lines.push(`    profile cordis.patch.yml by hand, or run \`pnpm remove dsh-tower-ui\` in the profile / \`dsh plugin --profile <name> remove dsh-tower-ui\`, then reload DSH and re-run:`)
+  lines.push(`    node scripts/upgrade-profile.mjs --profile "${directory}" --version ${version} --apply`)
+  lines.push('  keep only dsh-tower; no separate UI package is reintroduced.')
+  return lines
+}
+
+function pendingLegacyMigrationError({ directory, version, patchFile, legacyManifest, patchCleanup, stalePackages }) {
+  const lines = [
+    'PENDING LEGACY UI MIGRATION — the retired separate dsh-tower-ui/tower-ui bundle could not be cleaned automatically; nothing was written and the migration is not reported as successful.',
+    ...legacyPlanLines({ directory, version, legacyManifest, patchFile, patchCleanup, stalePackages }).map((line) => line.replace(/^  /, '')),
+  ]
+  return refuse(lines.join('\n'))
+}
+
+/** Fail closed unless the profile no longer lists any legacy separate-UI entry. */
+function verifyLegacyCleanup(directory, manifestFile, patchFile) {
+  const issues = []
+  let data
+  try {
+    data = JSON.parse(readText(manifestFile) ?? '')
+  } catch (error) {
+    return [`${manifestFile}: cannot verify legacy UI cleanup: ${error && error.message ? error.message : String(error)}`]
+  }
+  const remnants = scanLegacyManifest(data)
+  for (const dependency of remnants.dependencies) {
+    issues.push(`${manifestFile}: still lists legacy ${dependency.section}.${dependency.name}`)
+  }
+  for (const bundle of remnants.bundles) {
+    issues.push(`${manifestFile}: dsh.profile.bundles still lists legacy "${bundle.name}"`)
+  }
+  const patchText = readText(patchFile)
+  if (patchText !== null) {
+    const patch = inspectLegacyPatch(patchText)
+    for (const row of patch.legacyRows) issues.push(`${patchFile}: still lists legacy row ${row.label}`)
+    for (const pending of patch.pending) {
+      issues.push(`${patchFile}${pending.line ? ':' + pending.line : ''}: still references legacy UI: ${pending.text}`)
+    }
+  }
+  for (const entry of findStaleLegacyPackages(directory)) {
+    issues.push(`${entry.path}: stale legacy package directory still present`)
+  }
+  return issues
+}
+
 /** The version in <profile>/node_modules/dsh-tower/package.json, or null. */
 function installedVersion(directory) {
   const file = path.join(directory, 'node_modules', PACKAGE, 'package.json')
@@ -808,9 +947,11 @@ function restoreSnapshot(snapshot) {
   }
 }
 
-/** Put package.json, pnpm-workspace.yaml and pnpm-lock.yaml back byte for byte. */
+/** Put package.json, pnpm-workspace.yaml, pnpm-lock.yaml and any checked profile patch back byte for byte. */
 function rollbackProfile(snapshots) {
-  const outcomes = [snapshots.manifest, snapshots.workspace, snapshots.lockfile].map(restoreSnapshot)
+  const outcomes = [snapshots.manifest, snapshots.workspace, snapshots.lockfile, snapshots.patch]
+    .filter(Boolean)
+    .map(restoreSnapshot)
   return { ok: outcomes.every((outcome) => outcome.status !== 'failed'), outcomes }
 }
 
@@ -841,6 +982,7 @@ function describeBackup(backup) {
 function rollbackHint(directory, backups, version) {
   return [
     `  roll back: copy ${path.basename(backups.manifest.path)} and ${path.basename(backups.workspace.path)} over the originals,`,
+    ...(backups.patch ? [`             and ${path.basename(backups.patch.path)} over cordis.patch.yml,`] : []),
     `             then run \`pnpm install --prefer-offline\` in ${directory}`,
     `             (the backups are the pre-upgrade state for ${version}).`,
   ].join('\n')
@@ -910,6 +1052,7 @@ function reportInstallFailure({ directory, version, status, retried, policy, wor
   reportRollback(rollback)
   console.error('  backups: ' + describeBackup(backups.manifest))
   console.error('  backups: ' + describeBackup(backups.workspace))
+  if (backups.patch) console.error('  backups: ' + describeBackup(backups.patch))
   console.error('  not verified: node_modules/' + PACKAGE + '/package.json')
   if (policy !== null) {
     if (retried) {
@@ -964,7 +1107,20 @@ function reportInstallFailure({ directory, version, status, retried, policy, wor
   return 1
 }
 
-function printPlan({ directory, version, manifest, manifestEdit, exclusionEdit, pnpm, apply }) {
+function printPlan({
+  directory,
+  version,
+  manifest,
+  manifestEdit,
+  exclusionEdit,
+  pnpm,
+  apply,
+  needsInstall,
+  legacyManifest,
+  patchFile,
+  patchCleanup,
+  stalePackages,
+}) {
   const heading = apply ? 'upgrade-profile: applying the profile upgrade' : 'upgrade-profile: dry run (no files will be changed)'
   console.log(heading)
   console.log(`  profile:   ${directory}`)
@@ -972,11 +1128,21 @@ function printPlan({ directory, version, manifest, manifestEdit, exclusionEdit, 
   console.log(`  package:   ${manifest.file}`)
   console.log(`  workspace: ${path.join(directory, 'pnpm-workspace.yaml')}`)
   console.log(`  pnpm:      ${pnpm}`)
+  if (legacyManifest.total > 0 || patchCleanup.legacyRows.length > 0 || stalePackages.length > 0 || patchCleanup.pending.length > 0) {
+    console.log('')
+    for (const line of legacyPlanLines({ directory, version, legacyManifest, patchFile, patchCleanup, stalePackages })) console.log(line)
+  }
   console.log('')
   console.log(`  1. back up package.json -> ${path.basename(manifest.file)}.bak-${version}`)
   console.log(`     back up pnpm-workspace.yaml -> pnpm-workspace.yaml.bak-${version}`)
+  if (patchCleanup.changed) {
+    console.log(`     back up cordis.patch.yml -> ${path.basename(patchFile)}.bak-${version}`)
+  }
   if (manifestEdit.changed) {
     console.log(`  2. package.json ${manifest.section}.${PACKAGE}: "${manifest.spec}" -> "${version}"`)
+    for (const removed of manifestEdit.legacyRemoved ?? []) {
+      console.log(`     legacy migration: remove ${legacyRecordLine(removed)}`)
+    }
   } else {
     console.log(`  2. package.json ${manifest.section}.${PACKAGE}: already "${version}" (unchanged)`)
   }
@@ -995,10 +1161,25 @@ function printPlan({ directory, version, manifest, manifestEdit, exclusionEdit, 
   } else {
     console.log('  3. pnpm-workspace.yaml minimumReleaseAgeExclude: already contains || ' + version + ' (unchanged)')
   }
-  console.log('  4. pnpm install --prefer-offline   (cwd: ' + directory + ')')
-  console.log('     on a broken lockfile the install retries once with --fix-lockfile; a release-age refusal then prints')
-  console.log('     the offending package and the exact minimumReleaseAgeExclude line (never written for ' + PACKAGE + ').')
-  console.log('     a refused install or failed verification restores the pre-run profile files.')
+  if (patchCleanup.changed) {
+    for (const row of patchCleanup.removed) {
+      console.log(`     legacy migration: remove ${describeLegacyPatchRow(row)} from cordis.patch.yml`)
+    }
+  }
+  if (stalePackages.length > 0) {
+    for (const entry of stalePackages) {
+      console.log(`     legacy migration: move stale node_modules/${entry.name} aside with a .bak-${version} backup`)
+    }
+  }
+  if (needsInstall) {
+    console.log('  4. pnpm install --prefer-offline   (cwd: ' + directory + ')')
+    console.log('     on a broken lockfile the install retries once with --fix-lockfile; a release-age refusal then prints')
+    console.log('     the offending package and the exact minimumReleaseAgeExclude line (never written for ' + PACKAGE + ').')
+    console.log('     a refused install or failed verification restores the pre-run profile files.')
+  } else {
+    console.log('  4. pnpm install: not needed (the pin, the release-age exclusion and the installed version already agree;')
+    console.log('     the legacy cleanup edits are verified without a package-manager change)')
+  }
   console.log('  5. verify node_modules/' + PACKAGE + '/package.json reports ' + version + ', then reload the Host and check tower_mode.pluginVersion')
   console.log('')
 }
@@ -1029,20 +1210,44 @@ async function main() {
   }
   const exclusion = locateExclusion(workspaceFile, workspaceText)
 
-  const manifestEdit = editManifest(manifest, options.version)
+  const legacyManifest = scanLegacyManifest(manifest.data)
+  const patchFile = path.join(directory, 'cordis.patch.yml')
+  const patchText = readText(patchFile)
+  const patchCleanup = patchText === null
+    ? { original: null, text: null, changed: false, legacyRows: [], removed: [], pending: [] }
+    : inspectLegacyPatch(patchText)
+  const stalePackages = findStaleLegacyPackages(directory)
+  if (patchCleanup.pending.length > 0) {
+    throw pendingLegacyMigrationError({
+      directory,
+      version: options.version,
+      patchFile,
+      legacyManifest,
+      patchCleanup,
+      stalePackages,
+    })
+  }
+
+  const manifestEdit = legacyManifest.total > 0
+    ? editManifestWithLegacy(manifest, options.version, legacyManifest)
+    : editManifest(manifest, options.version)
+  if (legacyManifest.total > 0) manifestEdit.legacyRemoved = manifestEdit.removed
   const exclusionEdit = editExclusion(workspaceFile, exclusion, options.version)
   const installed = installedVersion(directory)
+  const legacyWork = legacyManifest.total > 0 || patchCleanup.changed || stalePackages.length > 0
+  const needsInstall = manifestEdit.changed || exclusionEdit.changed || installed !== options.version
 
-  // The only true no-op: the pin, the release-age exclusion and the installed
-  // bytes already agree, so there is nothing an install could improve.
-  if (!manifestEdit.changed && !exclusionEdit.changed && installed === options.version) {
+  // The only true no-op: the pin, the release-age exclusion, the installed
+  // bytes and the legacy UI migration state already agree, so there is nothing
+  // an install or cleanup could improve.
+  if (!manifestEdit.changed && !exclusionEdit.changed && !legacyWork && installed === options.version) {
     console.log(`upgrade-profile: nothing to do — ${PACKAGE} ${options.version} is already pinned, excluded and installed in ${directory}`)
     console.log(`  installed: node_modules/${PACKAGE}/package.json version ${installed}`)
     console.log(`  expected tower_mode.pluginVersion after reload: ${options.version}`)
     return 0
   }
 
-  const pnpm = resolvePnpm(options.pnpm)
+  const pnpm = needsInstall ? resolvePnpm(options.pnpm) : '(not needed: installed version already verified)'
   printPlan({
     directory,
     version: options.version,
@@ -1051,6 +1256,11 @@ async function main() {
     exclusionEdit,
     pnpm,
     apply: options.apply === true,
+    needsInstall,
+    legacyManifest,
+    patchFile,
+    patchCleanup,
+    stalePackages,
   })
 
   if (options.apply !== true) {
@@ -1058,6 +1268,7 @@ async function main() {
     return 0
   }
 
+  const patchChanged = patchCleanup.changed && patchText !== null
   let snapshots
   try {
     snapshots = {
@@ -1065,6 +1276,7 @@ async function main() {
       workspace: snapshotFile(workspaceFile),
       lockfile: snapshotFile(path.join(directory, 'pnpm-lock.yaml')),
     }
+    if (patchChanged) snapshots.patch = snapshotFile(patchFile)
   } catch (error) {
     throw refuse(
       'snapshot failed before any edit: ' + (error && error.message ? error.message : String(error)) +
@@ -1077,6 +1289,7 @@ async function main() {
       manifest: backUp(manifest.file, options.version),
       workspace: backUp(workspaceFile, options.version),
     }
+    if (patchChanged) backups.patch = backUp(patchFile, options.version)
   } catch (error) {
     throw refuse(
       'backup failed before any edit: ' + (error && error.message ? error.message : String(error)) +
@@ -1085,6 +1298,7 @@ async function main() {
   }
   console.log('  backup: ' + describeBackup(backups.manifest))
   console.log('  backup: ' + describeBackup(backups.workspace))
+  if (backups.patch) console.log('  backup: ' + describeBackup(backups.patch))
   console.log('')
 
   const changed = []
@@ -1093,10 +1307,19 @@ async function main() {
     if (manifestEdit.changed) {
       writeText(manifest.file, manifestEdit.text)
       changed.push('package.json ' + manifest.section + '.' + PACKAGE + ' "' + manifest.spec + '" -> "' + options.version + '"')
+      for (const removed of manifestEdit.legacyRemoved ?? []) {
+        changed.push('package.json legacy ' + legacyRecordLine(removed) + ' removed')
+      }
     }
     if (exclusionEdit.changed) {
       writeText(workspaceFile, exclusionEdit.text)
       changed.push('pnpm-workspace.yaml minimumReleaseAgeExclude appended "|| ' + options.version + '"')
+    }
+    if (patchChanged) {
+      writeText(patchFile, patchCleanup.text)
+      for (const row of patchCleanup.removed) {
+        changed.push('cordis.patch.yml legacy ' + describeLegacyPatchRow(row) + ' removed')
+      }
     }
   } catch (error) {
     console.error('upgrade-profile: edit failed: ' + (error && error.message ? error.message : String(error)))
@@ -1110,46 +1333,94 @@ async function main() {
     reportRollback(rollback)
     console.error('  backups: ' + describeBackup(backups.manifest))
     console.error('  backups: ' + describeBackup(backups.workspace))
+    if (backups.patch) console.error('  backups: ' + describeBackup(backups.patch))
     if (!rollback.ok) console.error(rollbackHint(directory, backups, options.version))
     return 1
   }
 
-  console.log('  running: pnpm install --prefer-offline (cwd: ' + directory + ')')
-  const install = installWithLockfileRetry(pnpm, directory)
-  if (!install.result.ok) {
-    const rollback = rollbackProfile(snapshots)
-    return reportInstallFailure({
-      directory,
-      version: options.version,
-      status: install.result.status,
-      retried: install.retried,
-      policy: policyViolation(install.result.output),
-      workspaceFile,
-      originalWorkspaceText,
-      changed,
-      backups,
-      rollback,
-    })
+  let verified = installed
+  if (needsInstall) {
+    console.log('  running: pnpm install --prefer-offline (cwd: ' + directory + ')')
+    const install = installWithLockfileRetry(pnpm, directory)
+    if (!install.result.ok) {
+      const rollback = rollbackProfile(snapshots)
+      return reportInstallFailure({
+        directory,
+        version: options.version,
+        status: install.result.status,
+        retried: install.retried,
+        policy: policyViolation(install.result.output),
+        workspaceFile,
+        originalWorkspaceText,
+        changed,
+        backups,
+        rollback,
+      })
+    }
+
+    verified = waitForInstalledVersion(directory, options.version)
+    if (verified !== options.version) {
+      console.error('upgrade-profile: pnpm install finished, but after waiting up to ' + (VERIFY_TIMEOUT_MS / 1000) + 's node_modules/' + PACKAGE + '/package.json reports ' + (verified ?? 'nothing') + ', expected ' + options.version)
+      const rollback = rollbackProfile(snapshots)
+      if (rollback.ok) {
+        console.error('  The profile files were restored to their pre-run state; the installed version was not verified.')
+      } else {
+        console.error('  The profile files could NOT be fully restored; the installed version was not verified.')
+      }
+      for (const line of changed) console.error('  ' + (rollback.ok ? 'reverted: ' : 'attempted: ') + line)
+      reportRollback(rollback)
+      console.error('  backups: ' + describeBackup(backups.manifest))
+      console.error('  backups: ' + describeBackup(backups.workspace))
+      if (backups.patch) console.error('  backups: ' + describeBackup(backups.patch))
+      if (!rollback.ok) console.error(rollbackHint(directory, backups, options.version))
+      return 1
+    }
   }
 
-  const verified = waitForInstalledVersion(directory, options.version)
-  if (verified !== options.version) {
-    console.error('upgrade-profile: pnpm install finished, but after waiting up to ' + (VERIFY_TIMEOUT_MS / 1000) + 's node_modules/' + PACKAGE + '/package.json reports ' + (verified ?? 'nothing') + ', expected ' + options.version)
-    const rollback = rollbackProfile(snapshots)
-    if (rollback.ok) {
-      console.error('  The profile files were restored to their pre-run state; the installed version was not verified.')
-    } else {
-      console.error('  The profile files could NOT be fully restored; the installed version was not verified.')
+  const remainingStale = findStaleLegacyPackages(directory)
+  const movedPackages = []
+  for (const entry of remainingStale) {
+    try {
+      movedPackages.push({ name: entry.name, from: entry.path, to: moveStaleLegacyPackage(entry, options.version) })
+    } catch (error) {
+      console.error('upgrade-profile: PENDING LEGACY UI MIGRATION — a stale legacy dsh-tower-ui/tower-ui package could not be moved aside from the profile:')
+      console.error('  ' + entry.path + ': ' + (error && error.message ? error.message : String(error)))
+      console.error(`  exact remediation: remove the legacy dsh-tower-ui/tower-ui package from ${directory} (for example \`pnpm remove dsh-tower-ui\` in the profile, or delete/move the stale node_modules entry after quitting DSH), then reload the profile.`)
+      console.error(`  keep only dsh-tower; the profile was otherwise upgraded to ${options.version} and its backups remain in place.`)
+      return 1
     }
-    for (const line of changed) console.error('  ' + (rollback.ok ? 'reverted: ' : 'attempted: ') + line)
-    reportRollback(rollback)
-    console.error('  backups: ' + describeBackup(backups.manifest))
-    console.error('  backups: ' + describeBackup(backups.workspace))
-    if (!rollback.ok) console.error(rollbackHint(directory, backups, options.version))
+  }
+
+  const residualLegacy = verifyLegacyCleanup(directory, manifest.file, patchFile)
+  if (residualLegacy.length > 0) {
+    console.error('upgrade-profile: PENDING LEGACY UI MIGRATION — the retired separate dsh-tower-ui/tower-ui bundle is still referenced after the attempted cleanup; the migration is not reported as successful:')
+    for (const issue of residualLegacy) console.error('  - ' + issue)
+    console.error(`  exact remediation: remove the legacy dsh-tower-ui/tower-ui entries from ${directory} (the package.json dependency and dsh.profile.bundles entry, and the profile cordis.patch.yml row), or run \`pnpm remove dsh-tower-ui\` in the profile and \`dsh plugin --profile <name> remove dsh-tower-ui\`, then reload DSH and re-run:`)
+    console.error(`    node scripts/upgrade-profile.mjs --profile "${directory}" --version ${options.version} --apply`)
+    console.error('  keep only dsh-tower; no separate UI package is reintroduced.')
     return 1
   }
 
   console.log('')
+  if (legacyManifest.total > 0 || patchCleanup.legacyRows.length > 0 || stalePackages.length > 0) {
+    console.log('upgrade-profile: legacy UI migration complete — no legacy dsh-tower-ui/tower-ui dependency, dsh.profile.bundles entry or loader row remains.')
+    for (const dependency of legacyManifest.dependencies) {
+      console.log(`  removed: ${legacyRecordLine({ kind: 'dependency', ...dependency })}`)
+    }
+    for (const bundle of legacyManifest.bundles) {
+      console.log(`  removed: ${legacyRecordLine({ kind: 'bundle', ...bundle })}`)
+    }
+    for (const row of patchCleanup.removed) {
+      console.log(`  removed: ${describeLegacyPatchRow(row)}${backups.patch ? ' (backup ' + path.basename(backups.patch.path) + ')' : ''}`)
+    }
+    if (stalePackages.length > 0 && movedPackages.length === 0) {
+      for (const entry of stalePackages) console.log(`  pruned by pnpm install: node_modules/${entry.name}`)
+    }
+    for (const moved of movedPackages) {
+      console.log(`  moved stale legacy package: node_modules/${moved.name} -> ${path.relative(directory, moved.to).replace(/\\/g, '/')}`)
+    }
+    console.log('  root UI: dsh-tower owns the merged Web UI; reload DSH to activate it. The 3.0.x compatibility window that suppressed duplicate root registration ended with the legacy row removed (remove before 3.1.0).')
+  }
   console.log('upgrade-profile: applied ' + PACKAGE + '@' + verified)
   console.log('  installed: node_modules/' + PACKAGE + '/package.json version ' + verified)
   console.log('  expected tower_mode.pluginVersion after reload: ' + verified)

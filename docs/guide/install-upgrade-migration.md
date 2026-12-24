@@ -261,6 +261,20 @@ version. The script needs Node.js only; it never reloads the running Host or sta
 Releases from 2.9.13 on ship the script inside the package, so later upgrades can also run
 `<profile-dir>/node_modules/dsh-tower/scripts/upgrade-profile.mjs`.
 
+The same explicit upgrade also detects legacy separate UI profile remnants (#390): a
+`dsh-tower-ui`/`tower-ui` dependency in `package.json`, an entry in `dsh.profile.bundles`, and a legacy
+row in the profile's `cordis.patch.yml`. The dry run prints them under a `PENDING LEGACY UI MIGRATION`
+warning, so they are visible without waiting for an on-demand doctor call. `--apply` removes the
+editable dependency, bundle selection and loader row, keeps `package.json.bak-<version>`,
+`pnpm-workspace.yaml.bak-<version>` and (when edited) `cordis.patch.yml.bak-<version>`, moves any stale
+`node_modules/dsh-tower-ui`/`tower-ui` left by the package manager aside to a `.bak-<version>` sibling,
+and verifies that no legacy entry remains before reporting success. If a legacy row shape cannot be
+edited safely, the script writes nothing, exits non-zero with an unmissable pending-migration warning,
+and prints the exact remediation: remove the legacy `tower-ui`/`dsh-tower-ui` row from the profile's
+`cordis.patch.yml` (or run `pnpm remove dsh-tower-ui` in the profile / `dsh plugin --profile <name>
+remove dsh-tower-ui`), reload DSH, and re-run the upgrade. The root `dsh-tower` client then owns the
+merged Web UI; no separate UI package is reintroduced.
+
 If anything fails after the edits were written (a refused install, a policy block, or a version that
 is still missing or wrong after the bounded wait), the profile is restored byte-for-byte:
 `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml` return to their pre-run bytes (or the
@@ -284,16 +298,19 @@ Step 2 of the script's own report verifies the installed dependency version; the
 above is the independent check from the profile directory. Continue with the remaining steps before
 restarting DSH.
 
-**Step 2 — remove the old separate UI package from legacy profiles (#276).** `dsh-tower-ui` no
-longer exists as a separate bundle or version. From the profile directory use its package manager,
-for example `pnpm remove dsh-tower-ui`, or let the DSH plugin CLI remove that bundle
-(`dsh plugin --profile <profile> remove dsh-tower-ui`); if the `tower-ui`/`dsh-tower-ui` row was
-hand-added to the profile's `cordis.patch.yml`, delete that row as well. Tower never mutates or
-removes profile packages automatically. Doctor's read-only `legacy-ui-bundle` check warns and names
-the row(s) with the remedy. For one minor compatibility window (3.0.x pre-releases and patches;
-removal is required before 3.1.0) a still-registered legacy module id suppresses the root bundle's
-duplicate UI registration so surfaces cannot double-register; remove the old package/row to get the
-root UI behavior. New profiles install only `dsh-tower`.
+**Step 2 — remove the old separate UI package from legacy profiles (#276, #390).** `dsh-tower-ui` no
+longer exists as a separate bundle or version. The explicit upgrade in Step 1 detects and cleans the
+legacy dependency, `dsh.profile.bundles` entry and profile `cordis.patch.yml` row with backups (or
+stops with the actionable pending-migration warning when a row cannot be edited safely). The manual
+route remains available: from the profile directory use its package manager, for example
+`pnpm remove dsh-tower-ui`, or let the DSH plugin CLI remove that bundle (`dsh plugin --profile
+<profile> remove dsh-tower-ui`); if the `tower-ui`/`dsh-tower-ui` row was hand-added to the profile's
+`cordis.patch.yml`, delete that row as well. Doctor's read-only `legacy-ui-bundle` check still warns
+and names the row(s) with the remedy for the one-minor compatibility window (3.0.x pre-releases and
+patches; removal is required before 3.1.0). While a legacy module id is still registered, the root
+bundle skips its own duplicate UI registration so surfaces cannot double-register; remove the old
+package/row to reactivate the root UI behavior. The upgrade script itself now surfaces and cleans this
+migration state outside an on-demand doctor call. New profiles install only `dsh-tower`.
 
 **Step 3 — migrate model configuration (#359, ADR 0027).** The 2.x keys `spawn.workerModel`,
 `spawn.reviewerModel` and `spawn.surveyModel` are removed. A profile or repository config that still
@@ -647,7 +664,9 @@ still the clean way to verify the new package. Then check `tower_mode`: `pluginV
 `3.0.0-rc.1` and `allowAgentControl` should be what you expect. Inside `tower_script`, run
 `inspect(await tower.repo.doctor({}))` and confirm `ptc-runtime`, `workspace-identity`, and when
 applicable `model-routing`/`legacy-ui-bundle`/`plan-review`/`forge` are as intended; `doctor`
-`compact:true` returns only non-passing rows. Do not upgrade through `plugin_manager` and do not use
+`compact:true` returns only non-passing rows. If the upgrade script reported a `PENDING LEGACY UI
+MIGRATION` blocker, clean the named `tower-ui`/`dsh-tower-ui` entries (or re-run the explicit upgrade
+after removing the uneditable row) before treating the migration as complete. Do not upgrade through `plugin_manager` and do not use
 it to uninstall while the Host plugin is loaded: `remove_bundle dsh-tower` answers `bundle-in-use`
 because it reads the live loader, which still serves the `tower-host` row — a row that is not in
 `list_plugins` and is not addressable. Quit DSH and use the CLI route in [Uninstall](#uninstall) to
@@ -708,7 +727,9 @@ uninstall.
   canonical session cwd only and `repoRoot` is refused on every tool; `autoGitInit` requires an
   explicit human `userQuestions` approval; removed `spawn.workerModel`/`reviewerModel`/`surveyModel`
   fail with `config-unknown-key` and must move to profile `spawn.models` + `spawn.defaults`; the
-  separate `dsh-tower-ui` package is retired (remove it from legacy profiles) and `ui.enabled` is a
+  separate `dsh-tower-ui` package is retired (the explicit upgrade script detects and cleans
+  `dsh-tower-ui`/`tower-ui` profile remnants with backups or stops with an actionable pending-migration
+  warning; remove them from legacy profiles before 3.1.0) and `ui.enabled` is a
   strict profile boolean defaulting true; the scheduler is enabled by default (`scheduler.autoMerge`
   and `plan.autoReview` default false); forge PR landing is off by default (`forge.provider:"none"`,
   `landing.default:"branch"`). State stays schema **v5** with optional additive fields; back up

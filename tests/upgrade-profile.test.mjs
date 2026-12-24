@@ -21,6 +21,12 @@ import './helpers/ptc-stub.mjs'
 //     are refused before any write;
 //   - #328: after pnpm exits 0 the installed manifest is polled for a bounded
 //     window before reporting a false verification failure;
+//   - #390: an upgraded legacy profile still listing dsh-tower-ui/tower-ui
+//     (dependency, dsh.profile.bundles entry, profile cordis.patch.yml loader
+//     row and a stale node_modules package) gets an explicit PENDING LEGACY UI
+//     MIGRATION warning on dry-run and, on --apply, an editable cleanup with
+//     .bak backups plus a verified root-UI state; an uneditable legacy row
+//     refuses success with the exact manual remediation and writes nothing;
 //   - every refusal path names the missing piece before anything is written;
 //   - an already-installed target is a no-op with exit 0 and needs no pnpm.
 import test from 'node:test'
@@ -41,6 +47,34 @@ const MANIFEST = (dependency = '2.9.12') => ({
   dependencies: { 'dsh-tower': dependency, other: '1.0.0' },
   dsh: { profile: { bundles: ['dsh-tower'] } },
 })
+
+// #390: legacy upgraded profiles can still list the retired separate UI
+// package in package.json, in dsh.profile.bundles and as a legacy loader row.
+const LEGACY_MANIFEST = (dependency = '3.0.0-rc.1') => ({
+  name: 'dsh-profile-test',
+  private: true,
+  dependencies: { 'dsh-tower': dependency, 'dsh-tower-ui': '0.3.0', other: '1.0.0' },
+  devDependencies: { 'tower-ui': '0.3.0' },
+  dsh: { profile: { bundles: ['dsh-tower-ui', 'tower-ui', 'dsh-tower'] } },
+})
+
+const LEGACY_PATCH = [
+  '# profile overlay',
+  '- insert:',
+  '    - id: tower-ui',
+  "      name: 'dsh-tower-ui'",
+  '      disabled: false',
+  '    - id: another-row',
+  '      name: another-plugin',
+  '',
+].join('\n')
+
+const UNEDITABLE_LEGACY_PATCH = [
+  '# profile overlay',
+  '- insert:',
+  '    - { id: tower-ui, name: dsh-tower-ui }',
+  '',
+].join('\n')
 
 const WORKSPACE = (exclude = 'dsh-tower@2.9.10 || 2.9.11', { key = true } = {}) =>
   [
@@ -89,7 +123,9 @@ function makeFixture(t, options = {}) {
   fs.mkdirSync(profile)
 
   if (options.packageJson !== false) {
-    const manifest = options.dependency === null ? { ...MANIFEST(), dependencies: { other: '1.0.0' } } : MANIFEST(options.dependency)
+    const manifest = options.manifest !== undefined
+      ? options.manifest
+      : options.dependency === null ? { ...MANIFEST(), dependencies: { other: '1.0.0' } } : MANIFEST(options.dependency)
     fs.writeFileSync(path.join(profile, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   }
   if (options.workspace !== false) {
@@ -100,6 +136,18 @@ function makeFixture(t, options = {}) {
   }
   if (options.lockfile !== undefined) {
     fs.writeFileSync(path.join(profile, 'pnpm-lock.yaml'), options.lockfile)
+  }
+  if (options.patchText !== undefined) {
+    fs.writeFileSync(path.join(profile, 'cordis.patch.yml'), options.patchText)
+  }
+  if (options.staleLegacyPackage) {
+    const legacy = path.join(profile, 'node_modules', options.staleLegacyPackage)
+    fs.mkdirSync(legacy, { recursive: true })
+    fs.writeFileSync(
+      path.join(legacy, 'package.json'),
+      `${JSON.stringify({ name: options.staleLegacyPackage, version: '0.3.0' }, null, 2)}\n`,
+    )
+    fs.writeFileSync(path.join(legacy, 'client.js'), '// stale legacy separate UI package fixture\n')
   }
   if (options.installedVersion) {
     const installed = path.join(profile, 'node_modules', 'dsh-tower')
@@ -197,10 +245,12 @@ function makeFixture(t, options = {}) {
     manifest: path.join(profile, 'package.json'),
     workspace: path.join(profile, 'pnpm-workspace.yaml'),
     lockfile: path.join(profile, 'pnpm-lock.yaml'),
+    patch: path.join(profile, 'cordis.patch.yml'),
   }
   if (fs.existsSync(pack.manifest)) pack.manifestBytes = fs.readFileSync(pack.manifest)
   if (fs.existsSync(pack.workspace)) pack.workspaceBytes = fs.readFileSync(pack.workspace)
   if (fs.existsSync(pack.lockfile)) pack.lockfileBytes = fs.readFileSync(pack.lockfile)
+  if (fs.existsSync(pack.patch)) pack.patchBytes = fs.readFileSync(pack.patch)
   return pack
 }
 
@@ -784,6 +834,182 @@ test('an already-installed target is a no-op with exit 0 and needs no pnpm', (t)
   assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true)
   assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true)
   assert.equal(fs.existsSync(`${fixture.manifest}.bak-2.9.13`), false)
+  assert.deepEqual(calls(fixture), [])
+})
+
+test('#390 explicit upgrade cleans a legacy dsh-tower-ui profile with backups and root dsh-tower UI active', (t) => {
+  const fixture = makeFixture(t, {
+    manifest: LEGACY_MANIFEST('3.0.0-rc.1'),
+    exclude: 'dsh-tower@3.0.0-rc.1',
+    installedVersion: '3.0.0-rc.1',
+    patchText: LEGACY_PATCH,
+    staleLegacyPackage: 'dsh-tower-ui',
+  })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '3.0.0-rc.1', '--apply', '--pnpm', fixture.shim],
+    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_WRITE_VERSION: '3.0.0-rc.1' } },
+  )
+
+  assert.equal(result.status, 0, combined(result))
+  const output = combined(result)
+  assert.match(output, /PENDING LEGACY UI MIGRATION/)
+  assert.match(output, /package\.json dependencies\.dsh-tower-ui/)
+  assert.match(output, /package\.json devDependencies\.tower-ui/)
+  assert.match(output, /package\.json dsh\.profile\.bundles entry "dsh-tower-ui"/)
+  assert.match(output, /package\.json dsh\.profile\.bundles entry "tower-ui"/)
+  assert.match(output, /cordis\.patch\.yml row tower-ui \(dsh-tower-ui\)/)
+  assert.match(output, /stale installed package node_modules\/dsh-tower-ui/)
+  assert.match(output, /legacy UI migration complete/)
+  assert.match(output, /upgrade-profile: applied dsh-tower@3\.0\.0-rc\.1/)
+  assert.doesNotMatch(output, /upgrade-profile: nothing to do/)
+  assert.match(result.stdout, /root UI: dsh-tower owns the merged Web UI/)
+  assert.match(output, /moved stale legacy package: node_modules\/dsh-tower-ui -> node_modules\/dsh-tower-ui\.bak-3\.0\.0-rc\.1/)
+
+  const manifest = JSON.parse(fs.readFileSync(fixture.manifest, 'utf8'))
+  assert.equal(manifest.dependencies['dsh-tower'], '3.0.0-rc.1')
+  assert.equal(manifest.dependencies['other'], '1.0.0')
+  assert.equal(Object.hasOwn(manifest.dependencies, 'dsh-tower-ui'), false)
+  assert.equal(Object.hasOwn(manifest.devDependencies, 'tower-ui'), false)
+  assert.deepEqual(manifest.dsh.profile.bundles, ['dsh-tower'])
+  assert.equal(/dsh-tower-ui|tower-ui/.test(fs.readFileSync(fixture.manifest, 'utf8')), false)
+  assert.equal(JSON.stringify(manifest).includes('dsh-tower-ui'), false)
+
+  const patch = fs.readFileSync(fixture.patch, 'utf8')
+  assert.equal(/\bdsh-tower-ui\b|\btower-ui\b/.test(patch), false, 'the legacy loader row is gone')
+  assert.match(patch, /# profile overlay/, 'unrelated patch lines keep their bytes')
+  assert.match(patch, /- id: another-row/, 'the other loader row is preserved')
+  assert.match(patch, /name: another-plugin/)
+  assert.equal(fs.existsSync(path.join(fixture.profile, 'node_modules', 'dsh-tower-ui')), false)
+  assert.match(
+    fs.readFileSync(path.join(fixture.profile, 'node_modules', 'dsh-tower-ui.bak-3.0.0-rc.1', 'package.json'), 'utf8'),
+    /dsh-tower-ui/,
+  )
+
+  // Backups keep the exact pre-upgrade bytes of every edited file.
+  assert.equal(fs.readFileSync(fixture.manifest + '.bak-3.0.0-rc.1').equals(fixture.manifestBytes), true)
+  assert.equal(fs.readFileSync(fixture.workspace + '.bak-3.0.0-rc.1').equals(fixture.workspaceBytes), true)
+  assert.equal(fs.readFileSync(fixture.patch + '.bak-3.0.0-rc.1').equals(fixture.patchBytes), true)
+  assert.equal(calls(fixture).length, 1, 'the legacy manifest edit still runs one pnpm install')
+})
+
+test('#390 a refused install on a legacy profile restores the manifest, workspace and profile patch byte-for-byte', (t) => {
+  const fixture = makeFixture(t, {
+    manifest: LEGACY_MANIFEST('3.0.0-rc.1'),
+    exclude: 'dsh-tower@2.9.13',
+    installedVersion: '3.0.0-rc.1',
+    patchText: LEGACY_PATCH,
+    staleLegacyPackage: 'dsh-tower-ui',
+  })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '3.0.0-rc.1', '--apply', '--pnpm', fixture.shim],
+    { env: { FAKE_PNPM_LOG: fixture.log, FAKE_PNPM_EXIT: '5' } },
+  )
+
+  assert.equal(result.status, 1, combined(result))
+  const output = combined(result)
+  assert.match(output, /pnpm install failed \(5\)/)
+  assert.match(output, /restored: package\.json \(/)
+  assert.match(output, /restored: pnpm-workspace\.yaml \(/)
+  assert.match(output, /restored: cordis\.patch\.yml \(/)
+  assert.match(output, /cordis\.patch\.yml\.bak-3\.0\.0-rc\.1/)
+  assert.match(output, /reverted: package\.json legacy package\.json dependencies\.dsh-tower-ui/)
+  assert.match(output, /reverted: cordis\.patch\.yml legacy cordis\.patch\.yml row tower-ui \(dsh-tower-ui\)/)
+  assert.doesNotMatch(output, /upgrade-profile: applied/)
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true)
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true)
+  assert.equal(fs.readFileSync(fixture.patch).equals(fixture.patchBytes), true)
+  assert.equal(fs.readFileSync(fixture.manifest + '.bak-3.0.0-rc.1').equals(fixture.manifestBytes), true)
+  assert.equal(fs.readFileSync(fixture.patch + '.bak-3.0.0-rc.1').equals(fixture.patchBytes), true)
+  assert.equal(fs.existsSync(path.join(fixture.profile, 'node_modules', 'dsh-tower-ui')), true, 'a failed run leaves the stale package in place')
+  assert.equal(calls(fixture).length, 1)
+})
+
+test('#390 dry-run surfaces the pending legacy UI migration warning and changes no byte', (t) => {
+  const fixture = makeFixture(t, {
+    manifest: LEGACY_MANIFEST('3.0.0-rc.1'),
+    exclude: 'dsh-tower@3.0.0-rc.1',
+    installedVersion: '3.0.0-rc.1',
+    patchText: LEGACY_PATCH,
+    staleLegacyPackage: 'dsh-tower-ui',
+  })
+  const result = run(['--profile', fixture.profile, '--version', '3.0.0-rc.1', '--pnpm', fixture.shim])
+
+  assert.equal(result.status, 0, combined(result))
+  const output = combined(result)
+  assert.match(output, /PENDING LEGACY UI MIGRATION/)
+  assert.match(output, /dsh-tower-ui/)
+  assert.match(output, /tower-ui/)
+  assert.match(output, /cordis\.patch\.yml/)
+  assert.match(output, /back up cordis\.patch\.yml -> cordis\.patch\.yml\.bak-3\.0\.0-rc\.1/)
+  assert.match(output, /legacy migration: remove package\.json dependencies\.dsh-tower-ui/)
+  assert.match(output, /legacy migration: remove cordis\.patch\.yml row/)
+  assert.match(output, /dry run: no files were changed/)
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true)
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true)
+  assert.equal(fs.readFileSync(fixture.patch).equals(fixture.patchBytes), true)
+  assert.equal(fs.existsSync(fixture.manifest + '.bak-3.0.0-rc.1'), false)
+  assert.equal(fs.existsSync(fixture.patch + '.bak-3.0.0-rc.1'), false)
+  assert.equal(fs.existsSync(path.join(fixture.profile, 'node_modules', 'dsh-tower-ui')), true)
+  assert.deepEqual(calls(fixture), [])
+})
+
+test('#390 an uneditable legacy loader row stops success with an unmissable actionable warning and writes nothing', (t) => {
+  const fixture = makeFixture(t, {
+    manifest: LEGACY_MANIFEST('3.0.0-rc.1'),
+    exclude: 'dsh-tower@3.0.0-rc.1',
+    installedVersion: '3.0.0-rc.1',
+    patchText: UNEDITABLE_LEGACY_PATCH,
+  })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '3.0.0-rc.1', '--apply', '--pnpm', fixture.shim],
+    { env: { FAKE_PNPM_LOG: fixture.log } },
+  )
+
+  assert.equal(result.status, 1, combined(result))
+  const output = combined(result)
+  assert.match(output, /PENDING LEGACY UI MIGRATION/)
+  assert.match(output, /not reported as successful|could not be cleaned automatically/)
+  assert.match(output, /cordis\.patch\.yml:3/)
+  assert.match(output, /tower-ui/)
+  assert.match(output, /dsh-tower-ui/)
+  assert.match(output, /exact remediation/)
+  assert.match(output, /node scripts\/upgrade-profile\.mjs --profile .* --version 3\.0\.0-rc\.1 --apply/)
+  assert.match(output, /pnpm remove dsh-tower-ui/)
+  assert.match(output, /dsh plugin --profile <name> remove dsh-tower-ui/)
+  assert.match(output, /keep only dsh-tower/)
+  assert.doesNotMatch(output, /upgrade-profile: applied/)
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, 'package.json is untouched')
+  assert.equal(fs.readFileSync(fixture.workspace).equals(fixture.workspaceBytes), true, 'pnpm-workspace.yaml is untouched')
+  assert.equal(fs.readFileSync(fixture.patch).equals(fixture.patchBytes), true, 'cordis.patch.yml is untouched')
+  assert.equal(fs.existsSync(fixture.manifest + '.bak-3.0.0-rc.1'), false)
+  assert.equal(fs.existsSync(fixture.patch + '.bak-3.0.0-rc.1'), false)
+  assert.deepEqual(calls(fixture), [])
+})
+
+test('#390 a legacy loader row alone on an already-upgraded profile is cleaned with a backup and needs no pnpm', (t) => {
+  const fixture = makeFixture(t, {
+    dependency: '3.0.0-rc.1',
+    exclude: 'dsh-tower@3.0.0-rc.1',
+    installedVersion: '3.0.0-rc.1',
+    patchText: LEGACY_PATCH,
+  })
+  const result = run(
+    ['--profile', fixture.profile, '--version', '3.0.0-rc.1', '--apply'],
+    { env: withoutPnpm(fixture) },
+  )
+
+  assert.equal(result.status, 0, combined(result))
+  const output = combined(result)
+  assert.match(output, /PENDING LEGACY UI MIGRATION/)
+  assert.match(output, /pnpm install: not needed/)
+  assert.match(output, /legacy UI migration complete/)
+  assert.match(output, /remove cordis\.patch\.yml row tower-ui \(dsh-tower-ui\)/)
+  assert.match(output, /upgrade-profile: applied dsh-tower@3\.0\.0-rc\.1/)
+  const patch = fs.readFileSync(fixture.patch, 'utf8')
+  assert.equal(/\bdsh-tower-ui\b|\btower-ui\b/.test(patch), false)
+  assert.match(patch, /- id: another-row/)
+  assert.equal(fs.readFileSync(fixture.patch + '.bak-3.0.0-rc.1').equals(fixture.patchBytes), true)
+  assert.equal(fs.readFileSync(fixture.manifest).equals(fixture.manifestBytes), true, 'the clean manifest is unchanged')
   assert.deepEqual(calls(fixture), [])
 })
 
