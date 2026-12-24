@@ -1,8 +1,8 @@
 # 0030 — DSH Go native write controls and a dedicated settings panel
 
 - Date: 2026-12-25
-- Status: Proposed
-- Deciders: Tower owner (grilling answers 2026-12-25); proposed by mission M336
+- Status: Accepted
+- Deciders: Tower owner (accepted 2026-12-25; grilling answers 2026-12-25); proposed by mission M336
 - Ref: #371, ADR 0023, ADR 0027
 
 ## Context
@@ -66,9 +66,9 @@ protocol docs/schemas and still awaiting the follow-up probes:
   background and leave, and the handler-returned `refresh`/`open` effects, are also
   partly unmeasured or untested. `confirm` cancellation was not tapped.
 
-### Owner decisions (grilling answers, 2026-12-25)
+### Owner decisions (grilling answers and acceptance, 2026-12-25)
 
-These are settled:
+The Tower owner accepted this ADR on 2026-12-25 after the grilling answers below. Acceptance settles the design authority and staging in this record; it does not implement or enable any native write. Implementation of the first slice remains gated on the real-device checks recorded in this ADR. These decisions are settled:
 
 1. Plan the complete write-control surface in this ADR and implement in slices. The first
    slice is only **mode enter/leave** plus a **dedicated native settings panel**. No write
