@@ -139,6 +139,7 @@ docs/adr/0026-tower-script-facade.md
 docs/adr/0027-model-pool-and-routing.md
 docs/adr/0028-cwd-only-workspace-identity.md
 docs/adr/0029-human-authorized-auto-git-init.md
+docs/adr/0030-dsh-go-native-controls-and-settings.md
 docs/adr/README.md
 docs/agents/domain.md
 docs/agents/issue-tracker.md
