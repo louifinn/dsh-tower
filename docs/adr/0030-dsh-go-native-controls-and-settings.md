@@ -121,10 +121,11 @@ These are settled:
   `exitMode(key, 'user', message)`. On a real transition into mode it first runs
   `assertRuntimePreconditions(ctx, config)` and resolves the entry workspace, and records
   Ralph release through `recordRalphRelease`. Entry handling covers mode identity,
-  Ralph/plan/team/goal reconciliation and `releasedGoal`/`releasedTeam` facts, then
-  persists the existing mode store; exit persists an off tombstone, rolls back on a failed
-  save so a failed off is still on, and releases the workspace lock only after a persisted
-  off. The store records `lastChange: { by, action, reason, at }` and marks human entries
+   Ralph/plan/team/goal reconciliation and its `pausedGoal`, `ralphReleased`, `releasedTeam`
+   and `planModeCleared` outcomes, then persists the existing mode store; exit persists an
+   off tombstone, rolls back on a failed save so a failed off is still on, and releases the
+   workspace lock only after a persisted off. The store records
+   `lastChange: { by, action, reason, at }` and marks human entries
   with `by: 'user'`.
 - Model `tower_mode` is a separate, authorized tool path (`index.js` around the direct
   registration and `host/session-tools.js`). Its writes require
@@ -188,9 +189,13 @@ this mission.
    a static panel open and mutates nothing. Any other action id is refused without
    reading or writing Tower state and without touching Host settings. There are no raw
    command strings, no shell, no evaluation of `tower_script` code or any user-supplied
-   code from a UI callback, and no generic JSON config editor. Handlers ignore unknown
-   payload properties and derive nothing from caller-supplied targets; an action-specific
-   payload carrying unexpected parameters is refused.
+   code from a UI callback, and no generic JSON config editor. Protocol-envelope fields
+   outside the action payload (for example a display locale or `userGesture`) never
+   authorize or supply targets: the scope binding still comes only from decision 3, locale
+   only selects copy, and gesture metadata is not authority. The action-specific
+   `event.value` (or confirmed form values) is a strict allowlist: unknown properties,
+   unexpected parameters, wrong types and prototype paths are refused before any read or
+   write; there is no permissive pass-through to authority.
 3. **Session binding comes only from the protocol scope.** The published protocol expects
    a handler `(scope, event)`. A handler reads the binding session only from the first
    argument's `scope.sessionId`, which must be a non-empty string within the protocol's
@@ -250,8 +255,11 @@ this mission.
    appropriate to actual state derived from the authoritative snapshot: `off` shows enter,
    `on` shows exit, and `unavailable` (missing/unreadable service, unresolved session,
    malformed snapshot or any other unavailable reason) shows no mode action. No takeover,
-   ownership or other action is added here. The view must not present an action that is
-   wrong for the current state. How a panel's `actions` reflect a state change while the
+   ownership or other mutating action is added here. The only possible non-mode action on
+   this panel is the navigation-only `tower-settings-open` fallback allowed by decisions 2
+   and 13: its handler returns only `open: 'panel:tower-settings'` and changes no Tower,
+   mode or Host-settings state. The view must not present an action that is wrong for the
+   current state. How a panel's `actions` reflect a state change while the
    panel stays open — data-bound visibility, a view rebuild on data change, or another
    confirmed mechanism — is phone gate G3. If App 2.3.3 can only render one static action
    list for the panel's lifetime, the mode buttons do not ship in this form.
@@ -260,8 +268,10 @@ this mission.
    shared Host entry point used by both the command and the native handler. For a native
    enter on a session whose actual mode is off, that path runs the same runtime
    preconditions, mode identity/workspace resolution and `enterMode` with actor `user`
-   and no carried message, including the existing Ralph, plan, team and goal/releasedGoal
-   reconciliation and persisted mode-store records. For a native exit on an actual on
+   and no carried message, including the existing Ralph, plan, team and goal reconciliation
+   and its `pausedGoal`, `ralphReleased`, `releasedTeam` and `planModeCleared` outcomes
+   (plus `goalNote`/`teamNote` when present), and persisted mode-store records. For a
+   native exit on an actual on
    session it runs the same `exitMode` with actor `user`, including off-tombstone
    persistence, rollback on failed save and lock release only after a persisted off. A
    native handler never routes through `model tower_mode`, never checks
@@ -278,9 +288,16 @@ this mission.
     the current state and never chooses a transition from UI state or the tapped button's
     prior view. A stale panel that still shows "enter" after mode was enabled elsewhere
     therefore cannot turn it off, and a duplicate tap after a completed transition is an
-    unchanged success. Native action execution is serialized per bound session key in the
-    gateway (so two quick taps or callbacks cannot interleave the check and transition),
-    on top of the bridge's per-panel dispatch and the existing mode-store/workspace locks.
+   unchanged success. Native action execution is serialized per bound session key in the
+   gateway (so two quick taps or callbacks cannot interleave the check and transition),
+   on top of the bridge's per-panel dispatch and the existing mode-store/workspace locks.
+   That gateway mutex covers only native callbacks: the existing `/tower on|off` command
+   path does not take it. A concurrent explicit human command is a separate intentional
+   authority, so the native handler never relies on the mutex for truth: it re-reads the
+   actual mode before acting, treats a state already at its desired target as unchanged,
+   never flips to the opposite state, and rereads/reports actual mode after any concurrent
+   outcome. Existing mode-store persistence, mode identity and workspace-lock checks
+   remain authoritative over both paths.
 11. **Existing persistence and audit only.** Mode state remains owned by the existing
     mode store and persisted by `persistModes`/`saveModesDetailed`; no new state field,
     config key, process event or error code is introduced for mode controls. The existing
@@ -339,10 +356,12 @@ this mission.
     service, descriptor or its values are missing, unreadable or malformed, the panel
     renders a clear localized unavailable state and no write is permitted. The panel
     writes only the profile layer through the Host settings service; it never writes
-    repository config files, `config.json`, state files or activity directly, never uses
+    repository config files, `config.json`, Tower state files or activity, never uses
     activity as a settings store and never falls back to filesystem edits when Host
-    settings is unavailable. Repository config is read only through the existing
-    read-only readers to display override truth; it is never edited by the panel.
+    settings is unavailable. A confirmed save produces only that Host settings mutation
+    and no Tower activity breadcrumb (decision 24). Repository config is read only through
+    the existing read-only readers to display override truth; it is never edited by the
+    panel.
     Confirming that the DSH Go engine exposes the Host settings service with
     `describe()`/`mutate()`, a `tower-host` namespace and a readable descriptor is phone
     gate G4.
@@ -351,7 +370,7 @@ this mission.
 
     | Config path (op path) | Control | Allowed values and default | Effect, timing and truthful labels |
     |---|---|---|---|
-    | `review.mode` (`['review','mode']`) | select | `off`, `optional`, `required`; omitted resolves to `optional`; friendly localized labels | Existing volatile review policy read live. Review-gate strictness follows the existing resolved policy; `optional` never blocks a merge and `required` blocks until a clean review at the branch tip. A profile-level `off` also omits the review submission binding at plugin apply, so turning reviews on from `off` may require a reload/restart before review submission is available; the panel must say so rather than promise immediate availability. A repository may override `review.mode` (but cannot re-enable a profile-level `off`). |
+    | `review.mode` (`['review','mode']`) | select | `off`, `optional`, `required`; omitted resolves to `optional`; friendly localized labels | Existing volatile review policy read live. For ordinary branch landing with no applicable exemption, `optional` records reviews without gating and `required` gates non-acceptance missions on a clean review at the branch tip. An explicit mission exemption (`reviewPolicy: 'none'` with a non-empty reason when `gates.allowReviewExemption: true`) can bypass that requirement outside PR mode. Two existing shape/landing rules take precedence and must be stated in the row's panel copy instead of claiming `optional` never blocks or `required` always uses a reviewer: (a) a build mission with `landing: 'pr'` always enforces Tower's review gate, even when `review.mode` is `off`/`optional` or the mission requested no review, and no exemption applies (`domain/gate.js:402-405`); (b) an acceptance-shaped artifact mission is judged by the tip-bound human acceptance record even when `review.mode` is `required`, so it gets the acceptance/acceptance-stale blockers instead of reviewer blockers (`domain/gate.js:406-421`). A profile-level `off` also omits the review submission binding at plugin apply, so turning reviews on from `off` may require a reload/restart before review submission is available; the panel must say so rather than promise immediate availability. A repository may override `review.mode` (but cannot re-enable a profile-level `off`). |
     | `ui.enabled` (`['ui','enabled']`) | toggle/switch | boolean `true`/`false`; default `true`; strictly boolean, no coercion | The **Web UI** switch, profile-only (a repository `ui` section is refused). It governs Web Client rendered surfaces only (tool cards, composer dock, denied-tool rows, mode chip, overlay status strip, the native Web session-panel Tower section and its UI dictionary). It does not govern DSH Go native surfaces: the strip, overview, native cards and this settings panel remain available and the panel remains usable to turn the switch back on. Existing volatile `ui` behavior syncs it to a connected Web Client without remounting; a newly loaded/reconnected Web page reads current truth. Label copy must name the Web UI explicitly and state that DSH Go native surfaces are not affected. |
     | `spawn.defaults.worker` (`['spawn','defaults','worker']`) | select | a profile `spawn.models` alias or reserved `inherit`; omitted means inherit the parent session; localized "follow parent/current" wording for inherit | Default for the next applicable build/artifact worker spawn; already spawned workers and explicit per-spawn `spawnModel` choices are unaffected. A repository override or explicit spawn selection can win. Stored as the exact alias or `inherit`. |
     | `spawn.defaults.reviewer` (`['spawn','defaults','reviewer']`) | select | alias or `inherit`; omitted inherits the tower/current model; localized inherit label | Default for the next applicable reviewer spawn; existing agents unaffected; repository/per-spawn selection can win. |
@@ -381,7 +400,16 @@ this mission.
     omitted or already stored as `inherit` is a no-op (no mutate, no "saved" claim).
     Choosing a different alias writes that exact alias; choosing inherit while an
     explicit alias is stored writes the allowed reserved value `"inherit"`. The stored
-    value is never silently rewritten by mere display or refresh. All submitted values
+    value is never silently rewritten by mere display or refresh. This no-op rule is
+    general and is evaluated against the resolved values the form displayed, not only
+    against raw stored keys: an omitted `review.mode`, `ui.enabled`,
+    `spawn.maxLiveWorkers` or `spawn.nodeModules` is displayed as its resolved default
+    (`optional`, `true`, `4`, `none`) and an untouched form submits those values. Such a
+    submission, or choosing the same value as the displayed resolved default while the
+    key is omitted, is a no-op and must not materialise an explicit profile value. Only a
+    submitted selection that differs from the displayed baseline is written, using the
+    exact selection. Explicitly stored values that happen to equal defaults stay stored,
+    and an untouched form still performs no mutate. All submitted values
     are typed exactly as allowed: booleans are real booleans, numbers are real JSON
     integers, selects are exact allowed strings; stringified booleans/numbers are refused
     as invalid, not coerced.
@@ -414,9 +442,13 @@ this mission.
        they differ, a stale panel or concurrent change is detected: no mutate occurs and
        the handler returns explicit localized conflict copy with refresh/retry, then
        re-reads and re-renders actual truth;
-    4. computes changed fields only by comparing submitted allowlisted values with the
-       fresh stored profile values (applying the omitted-as-inherit rule above). Zero
-       changed fields is a no-op: no mutate, no saved claim, just fresh truth;
+    4. recomputes the same display baseline from the fresh descriptor and profile config
+       using the existing resolver (omitted `review.mode`, `ui.enabled`,
+       `spawn.maxLiveWorkers` and `spawn.nodeModules` compare as their resolved defaults
+       `optional`, `true`, `4`, `none`; omitted `spawn.defaults.<slot>` compares as
+       `inherit`), then compares submitted allowlisted values with that baseline. The
+       handler never materialises omitted defaults merely because a form submitted them.
+       Zero changed fields is a no-op: no mutate, no saved claim, just fresh truth;
     5. validates each changed field's type, range and enum, then builds a candidate
        profile config by applying the changes to the current profile layer and runs the
        existing `resolveTowerConfig` authority on it, together with the existing routing
@@ -450,7 +482,7 @@ this mission.
     effective value when a repository override still applies. If read-back fails or does
     not show the values, the handler reports that the save could not be confirmed rather
     than claiming saved, and pushes the best available truth or an unavailable state. A
-    missing activity record or read-back never fabricates success. On reload, reconnect
+    missing or failed read-back never fabricates success. On reload, reconnect
     or reopen the panel re-reads Host/disk truth; no client cache is authoritative. A
     failed or partial save leaves a recoverable state by exposing actual stored values
     for correction or retry; the Host settings persistence remains authoritative.
@@ -468,20 +500,17 @@ this mission.
     never falls back to direct file editing. Because the Web Plugins-page generic
     settings form may also render volatile fields, their descriptions and panel copy must
     remain suitable for both surfaces or explain the difference.
-24. **Audit is a best-effort repository breadcrumb, not the settings authority.** Host
-    settings persistence is authoritative. After a confirmed profile save, the handler
-    makes a best-effort append to the bound repository's existing activity log (the same
-    repository-scoped append path used by other activity records) with actor `user`,
-    source identifying the DSH Go native settings panel (stable label
-    `dsh-go-native-panel`), the changed field paths, the timestamp and the non-secret
-    old/new scalar values (these seven fields are non-secret policy/aliases/numbers; a
-    digest may be stored instead if that ever changes). It does not copy provider/model
-    routes or secrets. A failed or missing breadcrumb never rolls back a successful Host
-    save and never turns it into a failure; the result may report that the breadcrumb was
-    not recorded. The log is per repository, not a global audit, and may be absent when
-    no bound repository is available; this is not presented as global audit. Mode
-    changes reuse existing mode records under decision 11; there is no second settings
-    store and no new persistent state.
+24. **Host settings is the only persistence; no first-slice Tower audit breadcrumb.**
+    Host settings persistence is authoritative for the seven profile fields. The first
+    slice deliberately writes no repository activity entry, `activity.jsonl` record,
+    Tower state file or repository file from a settings save, and does not copy old/new
+    values into a second audit ledger. Read-back through `settings.describe()` and the
+    existing resolvers is the confirmation of what was stored (decision 22); success copy
+    must not claim that an audit record exists. A separate operation/audit trail for
+    settings changes is a later explicit design if the Host settings service does not
+    already provide one; it must not be retrofitted as a best-effort side effect of this
+    write path. Mode changes reuse existing mode records under decision 11; there is no
+    second settings store and no new persistent state.
 
 ### Complete write-control inventory and staging
 
@@ -494,7 +523,7 @@ this mission.
 
     | Control / action | Authority path and existing gate | Stage | Native interaction | Execution class |
     |---|---|---|---|---|
-    | Mode enter/leave | Human `/tower on` / `/tower off` path (`host/mode-command.js` -> `host/mode-state.js` enter/exit with actor `user`); runtime preconditions, mode identity, workspace lock, Ralph/releasedGoal/team/goal handling, mode-store persistence. Model `tower_mode` writes are separate and require `allowAgentControl` + model reason. | **First slice** | Overview `actions` buttons `tower-mode-enter` / `tower-mode-exit`, state-appropriate; no native confirm/form | Fast synchronous, no durable job; idempotent desired-state |
+    | Mode enter/leave | Human `/tower on` / `/tower off` path (`host/mode-command.js` -> `host/mode-state.js` enter/exit with actor `user`); runtime preconditions, mode identity, workspace lock, Ralph release (`ralphReleased`), goal pause (`pausedGoal`), Agent Team release (`releasedTeam`), plan-mode clearing (`planModeCleared`) and other existing mode handling, mode-store persistence. Model `tower_mode` writes are separate and require `allowAgentControl` + model reason. | **First slice** | Overview `actions` buttons `tower-mode-enter` / `tower-mode-exit`, state-appropriate; no native confirm/form | Fast synchronous, no durable job; idempotent desired-state |
     | Dedicated settings save (Host settings edit, not a Tower action) | Host `ctx.settings.describe()`/`mutate('tower-host', ops, revision)` with `resolveTowerConfig` and existing routing/Host-policy validation; Host persistence authoritative | **First slice** (after G2/G4) | `tower-settings` panel view-v2 `toggle`/`select`/`number`/`form` gated on probe; v1 read-only unavailable fallback | Fast synchronous single CAS transaction; no durable job |
     | Ownership takeover | Human `/tower takeover <reason>` (`host/mode-command.js` -> `assertModeEntryIdentity`, `openTowerFor`, `host/ownership.js` `performTakeover` -> `app/ownership.js` `transferOwnership` under the state lock and existing workspace/ownership/liveness checks, with activity/audit). Model `tower_mode active:"takeover"` is a different path requiring `allowAgentControl` and Host `userQuestions` approval; `agent.takeover` is a roster replacement spawn, not ownership transfer. | Later; stays Web/`/tower` | Native `confirm` plus a non-empty reason (form/text) bound to the current session's Human path semantics; no invented model-only `userQuestions` requirement for a direct human tap; if trustworthy scope/confirm/reason cannot be bound it stays disabled | Synchronous under existing locks; no durable job |
     | Review verdict submission (`review.submit`) and human review-decision controls | `review.submit` is tower/reviewer model work through `tower_script` ACL and the review policy; not a human write control. Human acceptance/decision gates are the approval rows below. | Non-goal for a reviewer-verdict native control; any future human review-decision gate is later and approval-gated | None for verdict submission; approval-gated decisions would rely on Host `userQuestions`, never a synthetic confirm | Agent work / Host approval dialog; never auto-approved |
@@ -574,7 +603,6 @@ this mission.
     | Handler timeout or bridge disconnect after a tap | The protocol window may drop effects; handler must finish fast; any write already done stands as stored truth | Never assume success from a missing toast; next panel open/reconnect re-reads actual mode/Host settings; no blind retry; duplicate tap idempotent; no deferred pending |
     | Unexpected handler throw | Contained by gateway; generic localized message; no raw stack/path/token | State unchanged unless authority already committed; re-read truth; warning logging sanitized |
     | `refresh`/handler-`open` effect unverified or ignored | Correctness never depends on them; data feed re-read still emits when changed, panel reopen shows truth | No state impact; fallback entry only ships after verified; otherwise settings panel unreachable and writable controls not shipped |
-    | Activity breadcrumb append fails or repository unavailable | Host settings save stays successful; breadcrumb is best-effort | Success copy reflects confirmed save; activity may be absent and is not claimed as global audit |
 
 ### Verification plan for later implementation (not executed by this ADR)
 
@@ -592,21 +620,28 @@ this mission.
   `allowAgentControl:false` (still enters/leaves as a human), model `tower_mode` /
   `runTowerControl` not called, unchanged `tower_mode` model restrictions, idempotent
   enter-while-on and exit-while-off with no store write or side effect, stale panel and
-  duplicate taps never flipping state, serialization/concurrency test, existing
-  lock/precondition/identity errors mapped to localized bounded copy with raw detail
-  suppressed, persistence failure copies, disposal/reload withdrawing handlers and
-  feeds, unknown action refused without state.
+   duplicate taps never flipping state, gateway serialization between two native
+   callbacks, and a concurrent existing `/tower on|off` command check that rerenders
+   actual truth without claiming the gateway mutex covers that command; existing
+   lock/precondition/identity errors mapped to localized bounded copy with raw detail
+   suppressed, persistence failure copies, disposal/reload withdrawing handlers and
+   feeds, unknown action refused without state.
 - **Host settings tests**: descriptor lookup and missing/unreadable service or
   descriptor, strict field/path/type validation (stringified boolean/number, floats,
   out-of-range, unknown alias, reserved/omitted inherit, unknown fields, prototype keys),
   candidate validation through `resolveTowerConfig` and routing/Host-policy checks with no
-  mutate on invalid, no-op produces no mutate, base-revision stale conflict before
-  mutate, Host CAS rejection, read-back success/partial/failure never fabricating
-  success, multi-op atomicity or single-field fallback, `ui.enabled` does not disable or
-  gate DSH Go native surfaces and remains usable to re-enable, volatile live read for
-  each selected spawn field after a settings write, repository override truth and
-  profile-save-does-not-change-effective copy, best-effort breadcrumb failure not rolling
-  back, success/conflict/unavailable copy in both locales within bounds.
+   mutate on invalid, no-op produces no mutate (including untouched forms on omitted
+   `review.mode`, `ui.enabled`, `spawn.maxLiveWorkers` and `spawn.nodeModules` neither
+   mutating nor materialising explicit defaults, and choosing the displayed resolved
+   default on an omitted key remaining a no-op), base-revision stale conflict before
+   mutate, Host CAS rejection, read-back success/partial/failure never fabricating
+   success, multi-op atomicity or single-field fallback, `ui.enabled` does not disable or
+   gate DSH Go native surfaces and remains usable to re-enable, volatile live read for
+   each selected spawn field after a settings write, repository override truth and
+   profile-save-does-not-change-effective copy, the review-mode copy naming the PR-mode
+   always-review and acceptance-shaped human-acceptance exceptions, a settings save
+   attempting no repository/activity/state write and claiming no audit breadcrumb,
+   success/conflict/unavailable copy in both locales within bounds.
 - **Fake-bridge integration**: optional registration present/absent, allowlisted handler
   dispatch `(scope, event)`, effects limited to declared `toast`/verified `refresh`, no
   `command`/`insert`/`pending` for writes, response-is-hint re-read behavior, handler
@@ -686,7 +721,7 @@ this mission.
   approval-gated control. If any gate fails, the dependent capability stays unavailable
   rather than weakening authority, truth or security.
 - The staged inventory creates a maintenance obligation: each later slice must revisit
-  approval, idempotency, observability, audit and device evidence through the same
+  approval, idempotency, observability, any explicit audit design and device evidence through the same
   gateway. The security boundary remains UI authorization plus existing Tower/Host
   authority, never obfuscation or trusted client state.
 
@@ -728,8 +763,11 @@ this mission.
   proven; long work uses existing durable jobs and observability or stays Web/tool.
 - **Write `config.json` or repository files directly, or add a separate settings store.**
   Rejected: that would bypass Host settings authority/revision CAS, duplicate persistence
-  and risk half-applied or unauthorized files. Host settings is the single authority; the
-  audit breadcrumb is best-effort only and never a second store.
+  and risk half-applied or unauthorized files. Host settings is the single authority for
+  the seven profile fields. This first slice also refuses a best-effort activity
+  breadcrumb: a settings save writes only Host settings (plus that service's own
+  persistence) and never a second Tower audit log (decision 24); a later audit design
+  must be explicit.
 - **Treat App-advertised capabilities as implementation proof.** Rejected: App 2.3.3
   advertises `settings.items` and view-v2 controls in caps yet did not render/edit them
   (and ignored `command`); caps negotiation alone is not evidence. Phone gates G1–G5
