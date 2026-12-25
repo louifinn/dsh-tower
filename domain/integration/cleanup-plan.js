@@ -1,37 +1,30 @@
-// #407/#409: pure read-only safety plan for recorded merged main worktrees
-// (A/B) and finished surveys' disposable detached sandboxes (C, #409). It reads
-// no filesystem, Git, state file, lock, clock or environment: facts are gathered
-// and normalized by the read-only view and the automatic runtime, which still
-// re-reads them under the Git operation right before any mutation. Nothing here
-// deletes, writes state/activity, creates timers or reserves ownership.
+// #407/#409/#410: pure read-only safety plan for recorded A/B merged main
+// worktrees, finished-survey sandboxes (C) and merged-mission review checkouts
+// (D). Facts are gathered by the read-only view/runtime; nothing here reads
+// files/Git/state/locks/clocks, deletes, writes, schedules or reserves.
 // @ts-check
 import path from 'node:path'
 import { LANDING_ORIGINS, isFullSha } from '../forge/model.js'
 import { shapeFor } from '../shapes/index.js'
+import { decideReviewCheckoutDecisions, reviewCheckoutRecordOwnership } from './cleanup-review-checkout.js'
 
 /** Machine category for an A/B merged worktree decision. */
 export const CLEANUP_PLAN_CATEGORY = 'worktree'
 /** Machine category for a C finished-survey sandbox decision (#409). */
 export const CLEANUP_PLAN_SANDBOX_CATEGORY = 'sandbox'
+/** Machine category for a D merged-mission review-checkout decision (#410). */
+export const CLEANUP_PLAN_REVIEW_CHECKOUT_CATEGORY = 'review-checkout'
 /** Every decision category produced by the combined read-only plan. */
-export const CLEANUP_PLAN_CATEGORIES = Object.freeze([CLEANUP_PLAN_CATEGORY, CLEANUP_PLAN_SANDBOX_CATEGORY])
-/** Top-level scope marker for the combined read-only plan (#407/#409). */
+export const CLEANUP_PLAN_CATEGORIES = Object.freeze([CLEANUP_PLAN_CATEGORY, CLEANUP_PLAN_SANDBOX_CATEGORY, CLEANUP_PLAN_REVIEW_CHECKOUT_CATEGORY])
+/** Top-level scope marker for the combined read-only plan (#407/#409/#410). */
 export const CLEANUP_PLAN_SCOPE = 'cleanup'
-/** Decision action domain: remove a proven live worktree/sandbox, reconcile a proven vanished record, or keep. */
+/** Decision action domain: remove a proven live worktree/sandbox/review checkout, reconcile a proven vanished record, or keep. */
 export const CLEANUP_PLAN_ACTIONS = Object.freeze(['remove', 'reconcile', 'keep'])
 /** Advisory vocabulary. Advisories never make an item executable. */
 export const CLEANUP_PLAN_ADVISORIES = Object.freeze({ landedUnrecorded: 'landed-unrecorded' })
 /** @type {readonly string[]} */
 export const CLEANUP_PLAN_ADVISORY_VALUES = Object.freeze(Object.values(CLEANUP_PLAN_ADVISORIES))
-/**
- * Stable machine reasons for #407/#409 (A/B merged main worktrees and C
- * finished-survey sandboxes). `eligible` accompanies the executable preview
- * actions `remove`/`reconcile`; `auto-cleanup-disabled` only replaces an
- * otherwise eligible action when effective `enabled` is false, and
- * `category-disabled` only replaces an otherwise eligible C action when
- * `includeSandboxes` is false. Every other reason is a keep and safety failures
- * always keep their honest reason even when a switch is off.
- */
+/** Stable machine reasons for #407/#409/#410; `auto-cleanup-disabled`/`category-disabled` replace only otherwise-eligible actions, never safety failures. */
 export const CLEANUP_PLAN_REASONS = Object.freeze({
   eligible: 'eligible',
   dirty: 'dirty',
@@ -46,6 +39,7 @@ export const CLEANUP_PLAN_REASONS = Object.freeze({
   surveyNotFinished: 'survey-not-finished',
   liveOwner: 'live-owner',
   livenessUnavailable: 'liveness-unavailable',
+  reviewCheckoutActive: 'review-checkout-active', activeReservation: 'active-reservation',
   rootUnavailable: 'root-unavailable',
   directoryUnavailable: 'directory-unavailable',
   cleanlinessUnavailable: 'cleanliness-unavailable',
@@ -242,6 +236,11 @@ export function cleanupSandboxRecordOwnership(input = {}) {
   return { ok: true, index, mission }
 }
 
+/** #410: state-lock ownership recheck for one D roster review checkout; pure rules live in ./cleanup-review-checkout.js. */
+export function cleanupReviewCheckoutRecordOwnership(input = {}) {
+  return reviewCheckoutRecordOwnership(input, CLEANUP_PLAN_REASONS)
+}
+
 /**
  * #408: pure state-side record ownership recheck used inside the cleanup
  * runtime's state-write lock after a physical mutation already ran. The
@@ -410,14 +409,19 @@ export function expectedCleanupMergeTip(mission, observation) {
  *     A/B `clean` is `{ state:'clean'|'dirty'|'unavailable', reason? }`; `head`
  *     is a full 40-hex sha or null; `mergeParents`/`baselineAncestor` prove a
  *     local merge; `landed` is the read-only landing advisory fact.
+ *   - `reviewCheckouts: { [rosterName]: { location } }` holds fresh D location
+ *     facts for still-recorded roster review checkouts (the same location
+ *     shape; keyed by the unique roster entry name).
  *
  * Returns `{ category:'cleanup', readOnly:true, decisions, aggregates }` where
  * each decision is `{ category, missionId, path, action, reason, advisories }`,
- * ordered like state missions: one `worktree` row per live worktree record, and
- * one `sandbox` row per recorded survey sandbox. `aggregates` carries `total`,
- * `byCategory` (zero-initialized for both categories), `byAction`, `byReason`
- * (all stable reasons zero-initialized) and `byAdvisory`; advisories never
- * affect action/reason. No input is mutated and nothing is deleted or written.
+ * ordered like state: one `worktree` row per live worktree record and one
+ * `sandbox` row per recorded survey sandbox in mission order, then one
+ * `review-checkout` row per roster entry still recording `reviewCheckout` in
+ * roster order. `aggregates` carries `total`, `byCategory` (zero-initialized
+ * for all three categories), `byAction`, `byReason` (all stable reasons
+ * zero-initialized) and `byAdvisory`; advisories never affect action/reason. No
+ * input is mutated and nothing is deleted or written.
  * @param {any} input
  */
 export function buildCleanupPlan(input = {}) {
@@ -429,9 +433,11 @@ export function buildCleanupPlan(input = {}) {
   const observations = isObject(input?.observations) ? input.observations : {}
   const byId = isObject(observations.missions) ? observations.missions : {}
   const sandboxById = isObject(observations.sandboxes) ? observations.sandboxes : {}
+  const reviewById = isObject(observations.reviewCheckouts) ? observations.reviewCheckouts : {}
   const registered = observations.registered
   const cancelled = observations.cancelled === true
   const missions = Array.isArray(state.missions) ? state.missions : []
+  const roster = Array.isArray(state.roster) ? state.roster : []
   const claims = stateClaims(state)
 
   // Canonical target key for every recorded live worktree whose fresh location
@@ -744,6 +750,14 @@ export function buildCleanupPlan(input = {}) {
 
     decisions.push(keep(CLEANUP_PLAN_REASONS.directoryUnavailable))
   }
+
+  // #410 category D rows come from the pure D rules module.
+  const reviewDecisions = decideReviewCheckoutDecisions({
+    missions, roster, claims, reservedKeys, root, canonicalRoot, settings, registered, cancelled,
+    reviewById, byId, sandboxById, liveTargetKeys, sandboxTargetKeys,
+    reasons: CLEANUP_PLAN_REASONS, category: CLEANUP_PLAN_REVIEW_CHECKOUT_CATEGORY,
+  })
+  for (const decision of reviewDecisions) decisions.push(decision)
 
   /** @type {Record<string, number>} */
   const byAction = {}

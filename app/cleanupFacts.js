@@ -1,4 +1,4 @@
-// Shared read-only cleanup facts (#407/#408/#409).
+// Shared read-only cleanup facts (#407/#408/#409/#410).
 //
 // The read-only `cleanup` inspect view (#407) and the automatic cleanup runtime
 // (#408) must feed the SAME pure plan (`domain/integration/cleanup-plan.js`) the
@@ -449,16 +449,17 @@ export function normalizeSandboxLiveness(state, missionId, observed, options = {
 }
 
 /**
- * Gather fresh read-only facts for the pure #407/#409 plan and delegate every
+ * Gather fresh read-only facts for the pure #407/#409/#410 plan and delegate every
  * decision to `buildCleanupPlan`. No lock, timer, state/activity/Git/filesystem
  * write, or teardown helper is called. Partial probe failures only affect their
  * own candidate; they never blank inventory or other decisions.
  *
  * The evidence is returned alongside the plan: `canonicalRoot`, `root`,
- * `reservedKeys`, `registered`, the per-mission worktree `observations` and
- * `sandboxes`, so an authorized executor can later verify record ownership
- * without re-deriving any planning heuristic from scratch. Inspect callers keep
- * using `collectCleanupPlan`, which returns only the pure plan.
+ * `reservedKeys`, `registered`, the per-mission worktree `observations`, the
+ * `sandboxes` and the per-roster-entry review-checkout `reviewCheckouts`, so an
+ * authorized executor can later verify record ownership without re-deriving any
+ * planning heuristic from scratch. Inspect callers keep using
+ * `collectCleanupPlan`, which returns only the pure plan.
  * @param {{ tower: any, state: any, settings: any, root: string, signal: any, options: any, vcs: any, registeredInput: any, observeLiveness?: any, now?: () => number }} facts
  */
 export async function gatherCleanupPlan(facts) {
@@ -480,6 +481,7 @@ export async function gatherCleanupPlan(facts) {
     registered: { available: false, reason: CLEANUP_PLAN_REASONS.cancelled, entries: [] },
     observations: {},
     sandboxes: {},
+    reviewCheckouts: {},
     cancelled: true,
   })
   if (aborted(signal)) return cancelledPlan()
@@ -586,13 +588,34 @@ export async function gatherCleanupPlan(facts) {
     observedSandboxes[missionId] = observed
   }
   if (aborted(signal)) return cancelledPlan()
+  // #410 category D: each roster entry still recording a review checkout gets
+  // a fresh read-only location observation. Dirty/detached/HEAD facts are never
+  // gathered because D never requires them. Key follows the plan's resolver:
+  // the unique roster name, or the roster index for a malformed/missing name.
+  const observedReviewCheckouts = /** @type {Record<string, any>} */ ({})
+  const roster = Array.isArray(state?.roster) ? state.roster : []
+  for (let index = 0; index < roster.length; index += 1) {
+    if (aborted(signal)) return cancelledPlan()
+    const entry = roster[index]
+    if (!isPlainRecord(entry)) continue
+    if (entry.reviewCheckout === undefined || entry.reviewCheckout === null || entry.reviewCheckout === '') continue
+    const key = typeof entry.name === 'string' && entry.name.length > 0 ? entry.name : String(index)
+    /** @type {Record<string, any>} */
+    const observed = {}
+    if (typeof entry.reviewCheckout === 'string' && entry.reviewCheckout.length > 0 && path.isAbsolute(entry.reviewCheckout)) {
+      observed.location = await readWorktreeLocation(tower, entry.reviewCheckout)
+      if (aborted(signal)) return cancelledPlan()
+    }
+    observedReviewCheckouts[key] = observed
+  }
+  if (aborted(signal)) return cancelledPlan()
   const plan = buildCleanupPlan({
     state,
     settings,
     root,
     canonicalRoot,
     reservedKeys,
-    observations: { registered, missions: observedMissions, sandboxes: observedSandboxes },
+    observations: { registered, missions: observedMissions, sandboxes: observedSandboxes, reviewCheckouts: observedReviewCheckouts },
   })
   return {
     plan,
@@ -602,12 +625,13 @@ export async function gatherCleanupPlan(facts) {
     registered,
     observations: observedMissions,
     sandboxes: observedSandboxes,
+    reviewCheckouts: observedReviewCheckouts,
     cancelled: false,
   }
 }
 
 /**
- * Gather fresh read-only facts and return only the pure #407/#409 plan.
+ * Gather fresh read-only facts and return only the pure #407/#409/#410 plan.
  * @param {{ tower: any, state: any, settings: any, root: string, signal: any, options: any, vcs: any, registeredInput: any, observeLiveness?: any, now?: () => number }} facts
  */
 export async function collectCleanupPlan(facts) {

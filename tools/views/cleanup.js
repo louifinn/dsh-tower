@@ -1,7 +1,7 @@
 // tower_inspect view: cleanup — read-only configuration, residual inventory
-// baseline (#406), the pure merged main-worktree A/B plus finished-survey
-// sandbox C preview plan (#407/#409, parent spec #403), and the bounded actual
-// cleanup activity window (#408/#409).
+// baseline (#406), the pure merged main-worktree A/B, finished-survey sandbox C
+// and merged-mission review-checkout D preview plan (#407/#409/#410, parent
+// spec #403), and the bounded actual cleanup activity window (#408/#409/#410).
 //
 // This view is deliberately observation-only. It reports the five effective
 // `worktrees.autoCleanup` booleans, state-derived counts of still-recorded main
@@ -10,13 +10,14 @@
 // effective worktree root, and a per-item read-only plan with aggregates
 // produced by the pure `domain/integration/cleanup-plan.js` rules from fresh
 // normalized facts (including a read-only liveness observation capability for
-// C finished surveys).
+// C finished surveys and read-only location observations for D roster rows).
 //
 // It never runs a cleaner, arm a timer, acquire a lock, write state/activity,
 // delete or modify files/Git, or append cleanup activity. Inventory, the E
 // advisory and safety reasons stay independent of the switches; effective
-// `enabled:false` or `includeSandboxes:false` only replaces an otherwise safe
-// action with `auto-cleanup-disabled` or `category-disabled`.
+// `enabled:false` or `includeSandboxes:false`/`includeReviewCheckouts:false`
+// only replaces an otherwise safe action with `auto-cleanup-disabled` or
+// `category-disabled`.
 //
 // #408 keeps the view read-only while the Host runs the automatic runtime
 // elsewhere: this view reports the bounded tail of actual `cleanup` activity

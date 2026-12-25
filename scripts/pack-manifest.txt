@@ -81,6 +81,7 @@ app/recording.js
 app/refFacts.js
 app/review.js
 app/reviewCheckout.js
+app/reviewCleanup.js
 app/roster.js
 app/sandbox.js
 app/scheduler.js
@@ -251,6 +252,7 @@ domain/gate.js
 domain/generated/deny-surface.js
 domain/integration/cleanup-activity.js
 domain/integration/cleanup-plan.js
+domain/integration/cleanup-review-checkout.js
 domain/integration/gate.js
 domain/integration/init.js
 domain/integration/liveness.js
