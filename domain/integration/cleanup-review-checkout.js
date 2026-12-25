@@ -19,6 +19,48 @@ function pathKey(value) {
   return CASE_INSENSITIVE ? resolved.toLowerCase() : resolved
 }
 
+/**
+ * #410/F342-1: expand one normalized claim or reservation path key across the
+ * configured lexical worktree root and its canonical real root. A row recorded
+ * as `<canonicalRoot>/x` and a claimant recorded as `<configuredRoot>/x` are the
+ * same physical checkout; comparing only recorded lexical keys lets the alias
+ * spelling evade the state-lock ownership recheck. Returns a Set containing
+ * the input key plus its counterpart spelling when it lies strictly inside
+ * either root (case-folded by pathKey on Windows). Pure: no filesystem access.
+ * Unsupported third-party alias spellings require the runtime's optional
+ * canonical claim-key seam (`extraClaimKeys`).
+ * @param {string} value
+ * @param {string} root @param {string | null} canonicalRoot
+ * @returns {Set<string>}
+ */
+export function expandReviewCheckoutAliasKeys(value, root, canonicalRoot) {
+  const key = pathKey(value)
+  const keys = new Set([key])
+  const configured = typeof root === 'string' && root.length > 0 ? pathKey(root) : null
+  const canonical = typeof canonicalRoot === 'string' && canonicalRoot.length > 0 ? pathKey(canonicalRoot) : null
+  if (!configured || !canonical || configured === canonical) return keys
+  for (const [from, to] of [[configured, canonical], [canonical, configured]]) {
+    const rel = path.relative(from, key)
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue
+    keys.add(pathKey(path.join(to, rel)))
+  }
+  return keys
+}
+
+/** Whether `expectedKey` matches `candidateKey` directly or through either root spelling. */
+function claimKeyMatches(candidateKey, expectedKey, root, canonicalRoot) {
+  if (candidateKey === expectedKey) return true
+  return expandReviewCheckoutAliasKeys(candidateKey, root, canonicalRoot).has(expectedKey)
+}
+
+/** Whether any reserved key matches `expectedKey` directly or through either root spelling. */
+function reservedKeyMatches(reservedKeys, expectedKey, root, canonicalRoot) {
+  for (const reserved of reservedKeys) {
+    if (claimKeyMatches(reserved, expectedKey, root, canonicalRoot)) return true
+  }
+  return false
+}
+
 /** @param {unknown} value @returns {string | null} */
 function decisionPath(value) {
   if (typeof value !== 'string' || value.length === 0) return null
@@ -91,9 +133,12 @@ export function reviewCheckoutPlacementReason(entry, rosterIndex, claims, reserv
   const recorded = entry?.reviewCheckout
   if (typeof recorded !== 'string' || recorded.length === 0 || !path.isAbsolute(recorded)) return reasons.ownershipUnclear
   const recordedKey = pathKey(recorded)
+  const recordedAliases = expandReviewCheckoutAliasKeys(recordedKey, root, canonicalRoot)
   const ownOwner = `review:${rosterIndex}`
-  if (claims.some((claim) => claim.key === recordedKey && claim.owner !== ownOwner)) return reasons.ownershipUnclear
-  if (reservedKeys.has(recordedKey)) return reasons.activeReservation
+  if (claims.some((claim) => claim.owner !== ownOwner && (recordedAliases.has(claim.key) || claimKeyMatches(claim.key, recordedKey, root, canonicalRoot)))) {
+    return reasons.ownershipUnclear
+  }
+  if (reservedKeyMatches(reservedKeys, recordedKey, root, canonicalRoot)) return reasons.activeReservation
   if (!canonicalRoot || root.length === 0) return reasons.rootUnavailable
   return null
 }
@@ -106,8 +151,12 @@ export function reviewCheckoutPlacementReason(entry, rosterIndex, claims, reserv
  * recorded path), that row must still be in a known inactive state (never
  * active or a reserved in-flight spawn), the record must still be unreserved
  * and own both its recorded path and canonical target, and no other state claim
- * may have taken either. Reads no filesystem/Git and writes nothing.
- * @param {{ state?: any, missionId?: string | null, rosterName?: string | null, expectedPath?: string | null, targetKey?: string | null, root?: string, canonicalRoot?: string | null, reservedKeys?: string[] }} input
+ * may have taken either. Claim and reservation path keys are compared through
+ * both the configured lexical root and canonical real root spellings (F342-1);
+ * the runtime may also pass optional `extraClaimKeys` computed by
+ * nearest-existing-ancestor canonical normalization for unsupported third alias
+ * spellings. Reads no filesystem/Git and writes nothing.
+ * @param {{ state?: any, missionId?: string | null, rosterName?: string | null, expectedPath?: string | null, targetKey?: string | null, root?: string, canonicalRoot?: string | null, reservedKeys?: string[], extraClaimKeys?: Array<{ owner: string, key: string }> }} input
  * @param {any} reasons stable plan reason codes passed by the combined plan
  * @returns {{ ok: true, index: number, entry: any, mission: any } | { ok: false, reason: string }}
  */
@@ -145,6 +194,14 @@ export function reviewCheckoutRecordOwnership(input = {}, reasons) {
       claims.push({ owner: `review:${rosterIndex}`, kind: 'review-checkout', key: pathKey(row.reviewCheckout) })
     }
   }
+  // Optional runtime seam: normalized canonical keys for fresh state claims
+  // whose recorded spelling is an unsupported third alias outside both roots.
+  if (Array.isArray(input.extraClaimKeys)) {
+    for (const extra of input.extraClaimKeys) {
+      if (!isObject(extra) || typeof extra.owner !== 'string' || typeof extra.key !== 'string' || extra.key.length === 0) continue
+      claims.push({ owner: extra.owner, kind: 'canonical-claim', key: pathKey(extra.key) })
+    }
+  }
   const index = roster.findIndex(
     (entry) =>
       isObject(entry) &&
@@ -152,7 +209,7 @@ export function reviewCheckoutRecordOwnership(input = {}, reasons) {
       entry.missionId === missionId &&
       isRecordedReviewCheckout(entry) &&
       typeof entry.reviewCheckout === 'string' &&
-      pathKey(entry.reviewCheckout) === pathKey(expectedPath),
+      claimKeyMatches(pathKey(entry.reviewCheckout), pathKey(expectedPath), root, canonicalRoot),
   )
   if (index < 0) return { ok: false, reason: reasons.ownershipUnclear }
   const entry = roster[index]
@@ -163,9 +220,9 @@ export function reviewCheckoutRecordOwnership(input = {}, reasons) {
   if (placement) return { ok: false, reason: placement }
   const targetKey = typeof input.targetKey === 'string' && input.targetKey.length > 0 ? input.targetKey : null
   if (targetKey !== null) {
-    if (reservedKeys.has(targetKey)) return { ok: false, reason: reasons.activeReservation }
+    if (reservedKeyMatches(reservedKeys, targetKey, root, canonicalRoot)) return { ok: false, reason: reasons.activeReservation }
     const ownOwner = `review:${index}`
-    if (claims.some((claim) => claim.key === targetKey && claim.owner !== ownOwner)) {
+    if (claims.some((claim) => claim.owner !== ownOwner && claimKeyMatches(claim.key, targetKey, root, canonicalRoot))) {
       return { ok: false, reason: reasons.ownershipUnclear }
     }
   }

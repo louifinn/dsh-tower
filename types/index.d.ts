@@ -946,8 +946,9 @@ export type CleanupPlanAdvisory = 'landed-unrecorded'
  * `reconcile`), the finished-survey sandbox slice (`sandbox`, C remove of a live
  * registered checkout / reconcile of a proven missing directory) and the merged
  * mission roster review-checkout slice (`review-checkout`, D remove of a live
- * registered directory or proven empty shell / reconcile of a proven missing
- * directory; never requires clean/attached HEAD). `path` is the normalized
+ * registered directory / reconcile of a proven missing directory; the runtime's
+ * D removal helper also clears a proven-empty residual shell during that
+ * registered removal; never requires clean/attached HEAD). `path` is the normalized
  * recorded path, or null for a malformed record. `advisories` stays separate
  * from action/reason.
  */

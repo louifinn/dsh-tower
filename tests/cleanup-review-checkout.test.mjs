@@ -32,6 +32,7 @@ import {
   buildCleanupActivity,
   cleanupActivityReport,
 } from '../domain/integration/cleanup-activity.js'
+import { expandReviewCheckoutAliasKeys } from '../domain/integration/cleanup-review-checkout.js'
 
 const T0 = 1_800_000_000_000
 const READ = 'a'.repeat(40)
@@ -515,6 +516,92 @@ test('category D pure state-lock ownership recheck: owning inactive merged row p
   assert.equal(aliasOk.ok, true, 'recorded alias with own canonical target still owned by the same row')
 })
 
+test('R456 F342-1 pure alias claims: canonical recorded row vs alias reserved claimant/provision reservation refuses; root pair expansion covers worktree, sandbox and review claims plus extra normalized third-alias keys', () => {
+  const aliasTarget = path.join(ALIAS_ROOT, 'M1-review-reviewer-1')
+  const aliasKeys = expandReviewCheckoutAliasKeys(keyOf(aliasTarget), ALIAS_ROOT, ROOT)
+  assert.equal(aliasKeys.has(keyOf(aliasTarget)), true, 'alias spelling itself is retained')
+  assert.equal(aliasKeys.has(keyOf(REVIEW_TARGET)), true, 'alias spelling expands to the canonical real spelling')
+  const outsideKeys = expandReviewCheckoutAliasKeys(keyOf(path.join(OUTSIDE, 'M1-review-reviewer-1')), ALIAS_ROOT, ROOT)
+  assert.equal(outsideKeys.has(keyOf(REVIEW_TARGET)), false, 'an outside-root path is never rewritten into the canonical root')
+  const configuredKeys = expandReviewCheckoutAliasKeys(keyOf(REVIEW_TARGET), ALIAS_ROOT, ROOT)
+  assert.equal(configuredKeys.has(keyOf(aliasTarget)), true, 'configured-root spelling expands from the canonical spelling too')
+
+  const expectConflict = (overrides, reason, label) => {
+    const result = ownershipCase(overrides)
+    assert.equal(result.ok, false, label)
+    if (!result.ok) assert.equal(result.reason, reason, label)
+  }
+  // Original row recorded canonical R/M1; new reserved claimant recorded
+  // configured alias A/M1 after physical deletion and before the state lock.
+  expectConflict({
+    state: {
+      missions: [mergedMission()],
+      roster: [
+        reviewEntry({ reviewCheckout: REVIEW_TARGET }),
+        reviewEntry({ name: 'late-alias-claimant', agentId: 'agent-late-alias', state: 'reserved', reviewCheckout: aliasTarget }),
+      ],
+    },
+    root: ALIAS_ROOT,
+    canonicalRoot: ROOT,
+  }, CLEANUP_PLAN_REASONS.ownershipUnclear, 'canonical recorded row vs reserved alias claimant refuses ownership')
+  // Provision reservation key recorded under the alias spelling while the
+  // original row is canonical: must keep as active-reservation, never clear.
+  const reservedAlias = ownershipCase({
+    state: { missions: [mergedMission()], roster: [reviewEntry({ reviewCheckout: REVIEW_TARGET })] },
+    root: ALIAS_ROOT,
+    canonicalRoot: ROOT,
+    reservedKeys: [keyOf(aliasTarget)],
+  })
+  assert.equal(reservedAlias.ok, false)
+  if (!reservedAlias.ok) assert.equal(reservedAlias.reason, CLEANUP_PLAN_REASONS.activeReservation, 'alias provision reservation refuses as active-reservation')
+  // Reverse spelling: original row recorded alias A/M1, new reserved claimant canonical R/M1.
+  expectConflict({
+    target: aliasTarget,
+    canonicalTarget: REVIEW_TARGET,
+    state: {
+      missions: [mergedMission()],
+      roster: [
+        reviewEntry({ reviewCheckout: aliasTarget }),
+        reviewEntry({ name: 'late-canonical-claimant', agentId: 'agent-late-canonical', state: 'reserved', reviewCheckout: REVIEW_TARGET }),
+      ],
+    },
+    root: ALIAS_ROOT,
+    canonicalRoot: ROOT,
+  }, CLEANUP_PLAN_REASONS.ownershipUnclear, 'alias recorded row vs canonical reserved claimant refuses ownership')
+  // Any other kind of state claim recorded with the alias spelling is caught.
+  expectConflict({
+    state: {
+      missions: [mergedMission(), mergedMission({ id: 'M2', worktree: { path: aliasTarget, branch: 'tower/m2' } })],
+      roster: [reviewEntry({ reviewCheckout: REVIEW_TARGET })],
+    },
+    root: ALIAS_ROOT,
+    canonicalRoot: ROOT,
+  }, CLEANUP_PLAN_REASONS.ownershipUnclear, 'alias worktree claim conflicts with canonical recorded review checkout')
+  expectConflict({
+    state: {
+      missions: [mergedMission(), { id: 'M2', kind: 'survey', title: 'S2', status: 'completed', updatedAt: 1, sandbox: aliasTarget }],
+      roster: [reviewEntry({ reviewCheckout: REVIEW_TARGET })],
+    },
+    root: ALIAS_ROOT,
+    canonicalRoot: ROOT,
+  }, CLEANUP_PLAN_REASONS.ownershipUnclear, 'alias sandbox claim conflicts with canonical recorded review checkout')
+  // Third alias B/M1 does not lie under either configured root A or canonical
+  // root R; the runtime seam supplies its normalized canonical key R/M1.
+  const thirdAliasTarget = path.resolve(os.tmpdir(), 'dsh-tower-cleanup-review-pure', 'third-alias', 'checkouts', 'M1-review-reviewer-1')
+  expectConflict({
+    state: {
+      missions: [mergedMission()],
+      roster: [
+        reviewEntry({ reviewCheckout: REVIEW_TARGET }),
+        reviewEntry({ name: 'late-third-alias-claimant', agentId: 'agent-late-third', state: 'reserved', reviewCheckout: thirdAliasTarget }),
+      ],
+    },
+    root: ALIAS_ROOT,
+    canonicalRoot: ROOT,
+    extraClaimKeys: [{ owner: 'review:1', key: keyOf(REVIEW_TARGET) }],
+  }, CLEANUP_PLAN_REASONS.ownershipUnclear, 'extra normalized canonical claim key catches an unsupported third alias spelling')
+})
+
 test('cleanup activity report supports review-checkout removed/reconciled/failed rows over the bounded window only', () => {
   const removed = buildCleanupActivity({ at: T0, text: 'removed review checkout', category: 'review-checkout', missionId: 'M1', path: REVIEW_TARGET, outcome: 'removed' })
   assert.equal(removed.category, 'review-checkout')
@@ -566,43 +653,36 @@ async function loadMutatedPlan(mutate) {
   return import(`data:text/javascript;base64,${Buffer.from(planMutated, 'utf8').toString('base64')}`)
 }
 
-test('mutation proof: removing the D canonical-target reservation guard or the includeReviewCheckouts guard turns a protected review checkout executable and fails the named expectations', async () => {
-  const aliasTarget = path.join(ALIAS_ROOT, 'M1-review-reviewer-1')
-  const reservedInput = {
-    target: aliasTarget,
-    root: ALIAS_ROOT,
-    canonicalRoot: ROOT,
-    canonicalTarget: REVIEW_TARGET,
-    reservedKeys: [keyOf(REVIEW_TARGET)],
-  }
-  const baselineReserved = dPlan(reservedInput)
-  assert.equal(dRows(baselineReserved)[0].action, 'keep')
-  assert.equal(dRows(baselineReserved)[0].reason, CLEANUP_PLAN_REASONS.activeReservation)
-  const mutantReserved = await loadMutatedPlan((source) => {
-    const guard = '    if (reservedKeys.has(targetKey)) {'
-    assert.equal(source.split(guard).length - 1, 1, 'the canonical-target reservation guard is a single load-bearing line')
-    return source.replace(guard, '    if (false) {')
+test('mutation proof: removing the D master enabled guard or the includeReviewCheckouts guard turns a protected review checkout executable and fails the named expectations', async () => {
+  const disabledInput = { settings: { ...CODE_DEFAULTS, enabled: false } }
+  const baselineDisabled = dPlan(disabledInput)
+  assert.equal(dRows(baselineDisabled)[0].action, 'keep')
+  assert.equal(dRows(baselineDisabled)[0].reason, CLEANUP_PLAN_REASONS.autoCleanupDisabled)
+  const mutantDisabled = await loadMutatedPlan((source) => {
+    const guard = '      if (settings.enabled === false) return keep(reasons.autoCleanupDisabled)'
+    assert.equal(source.split(guard).length - 1, 1, 'the master enabled guard is a single load-bearing line')
+    return source.replace(guard, '      if (false) return keep(reasons.autoCleanupDisabled)')
   })
-  const mutatedReserved = mutantReserved.buildCleanupPlan({
-    state: { missions: [mergedMission()], roster: [reviewEntry({ reviewCheckout: aliasTarget })] },
-    settings: CODE_DEFAULTS,
-    root: ALIAS_ROOT,
+  const mutatedDisabled = mutantDisabled.buildCleanupPlan({
+    state: { missions: [mergedMission()], roster: [reviewEntry({ reviewCheckout: REVIEW_TARGET })] },
+    settings: { ...CODE_DEFAULTS, enabled: false },
+    root: ROOT,
     canonicalRoot: ROOT,
-    reservedKeys: [keyOf(REVIEW_TARGET)],
+    reservedKeys: [],
     observations: {
       registered: { available: true, reason: null, entries: [{ path: REVIEW_TARGET, canonicalPath: REVIEW_TARGET, branch: null, head: null }] },
       reviewCheckouts: { 'reviewer-1': directoryObservation(REVIEW_TARGET) },
     },
   })
-  let reservedCaught = false
+  let disabledCaught = false
   try {
-    assert.equal(dRows(mutatedReserved)[0].reason, CLEANUP_PLAN_REASONS.activeReservation, 'active-reservation guard expectation')
+    assert.equal(dRows(mutatedDisabled)[0].reason, CLEANUP_PLAN_REASONS.autoCleanupDisabled, 'auto-cleanup-disabled guard expectation')
   } catch {
-    reservedCaught = true
+    disabledCaught = true
   }
-  assert.equal(reservedCaught, true, 'removing the canonical-target reservation guard fails the named active-reservation expectation')
-  assert.equal(dRows(mutatedReserved)[0].action, 'remove', 'mutant authorizes deletion of a checkout claimed by an active reservation')
-  assert.equal(dRows(mutatedReserved)[0].reason, 'eligible')
+  assert.equal(disabledCaught, true, 'removing the master enabled guard fails the named auto-cleanup-disabled expectation')
+  assert.equal(dRows(mutatedDisabled)[0].action, 'remove', 'mutant authorizes deletion while the master automatic-cleanup switch is off')
+  assert.equal(dRows(mutatedDisabled)[0].reason, 'eligible')
 
   const categoryInput = { settings: { ...CODE_DEFAULTS, includeReviewCheckouts: false } }
   const baselineCategory = dPlan(categoryInput)
@@ -800,7 +880,9 @@ async function buildReviewFixture(prefix, specs, options = {}) {
     const mission = planned.missions.find((entry) => entry.title === `Mission ${spec.key}`)
     const target = path.resolve(typeof spec.path === 'function' ? spec.path(tempRoot, realRoot, mission) : path.join(realRoot, `${mission.id}-review-${spec.key}`))
     const insideReal = !path.relative(realRoot, target).startsWith('..')
-    const recorded = options.aliasedRoot && insideReal ? path.resolve(root, path.relative(realRoot, target)) : target
+    // #410/F342-1 fixtures may configure an aliased root while the original
+    // roster row was recorded with the canonical real spelling.
+    const recorded = options.aliasedRoot && insideReal && !spec.recordCanonical ? path.resolve(root, path.relative(realRoot, target)) : target
     if (spec.createCheckout !== false) git(repo, ['worktree', 'add', '--detach', target, head])
     else if (spec.mkdir) fs.mkdirSync(target, { recursive: true })
     if (spec.dirty) fs.writeFileSync(path.join(target, 'review-dirt.txt'), 'disposable review dirt\n')
@@ -1565,6 +1647,75 @@ test('real repo category D stale preview and concurrent owner: a new reservation
     assert.ok(root)
   } finally {
     removeTemp(tempRoot)
+  }
+})
+
+test('R456 F342-1 real aliased-root commit-time claimant: canonical recorded row + alias-spelled new reserved claimant after physical deletion is never cleared or logged as removed success (configured alias and third alias)', async () => {
+  for (const mode of ['configured-alias', 'third-alias']) {
+    const fixture = await buildReviewFixture(`dsh-tower-review-checkout-f342-1-${mode}-`, [{ key: 'dirty', status: 'merged', dirty: true, recordCanonical: true }], { aliasedRoot: true })
+    const { tower, repo, root, realRoot, tempRoot, records, head } = fixture
+    const record = records.dirty
+    let claimantRoot = root
+    if (mode === 'third-alias') {
+      claimantRoot = path.join(tempRoot, 'checkouts-third-alias')
+      fs.symlinkSync(realRoot, claimantRoot, process.platform === 'win32' ? 'junction' : 'dir')
+    }
+    const claimantCheckout = path.resolve(claimantRoot, path.relative(realRoot, record.target))
+    assert.equal(path.resolve(record.recorded), path.resolve(record.target), 'original roster row records the canonical real spelling while the configured root is an alias')
+    assert.notEqual(path.resolve(claimantCheckout), path.resolve(record.target), 'new reserved claimant uses an alias spelling of the same checkout')
+    const clock = fakeTimers()
+    const { warnings, log } = logCapture()
+    const runtime = createCleanupRuntime(null, { now: clock.now, timers: clock.bag, log, removal: { attempts: 1, delayMs: 0 } })
+    const realWithStateLock = tower.withStateLock.bind(tower)
+    let claimants = 0
+    let revisionBefore
+    tower.withStateLock = async (fn, options) => {
+      if (claimants === 0 && options?.tool === 'auto-cleanup' && options?.phase === 'state-lock') {
+        claimants += 1
+        const disk = readState(tower)
+        revisionBefore = disk.revision
+        disk.roster.push({
+          name: `reviewer-late-${mode}`,
+          role: 'reviewer',
+          agentId: `agent-reviewer-late-${mode}`,
+          missionId: record.id,
+          parentSessionId: 'tower-agent',
+          state: 'reserved',
+          reviewCommit: head,
+          reviewCheckout: claimantCheckout,
+        })
+        disk.revision += 1
+        disk.updatedAt = clock.now()
+        validateState(disk, tower.paths.state)
+        fs.writeFileSync(tower.paths.state, `${JSON.stringify(disk, null, 2)}\n`)
+      }
+      return realWithStateLock(fn, options)
+    }
+    try {
+      runtime.attach(tower)
+      await clock.advance(250)
+      await runtime.drain(tower)
+      assert.equal(claimants, 1, `${mode}: claimant appeared after physical deletion before state-lock accounting`)
+      assert.equal(fs.existsSync(record.target), false, `${mode}: physical deletion authorized for the old owner already ran`)
+      assert.equal(registeredWorktreePaths(repo).includes(record.target), false)
+      const after = readState(tower)
+      const original = after.roster.find((row) => row.name === record.rosterName)
+      assert.equal(original.reviewCheckout, record.recorded, `${mode}: original roster reviewCheckout must stay when an alias-spelled reserved claimant appears before commit`)
+      const late = after.roster.find((row) => row.name === `reviewer-late-${mode}`)
+      assert.ok(late, `${mode}: competing reserved owner record exists`)
+      assert.equal(late.reviewCheckout, claimantCheckout, `${mode}: new owner reservation is preserved with its alias spelling`)
+      assert.equal(late.state, 'reserved')
+      assert.equal(after.revision, revisionBefore + 1, `${mode}: only the competing reservation revision is on disk; no success state write`)
+      assert.equal(readActivity(tower).filter((row) => row.type === 'cleanup' && row.missionId === record.id).length, 0, `${mode}: no removed success activity when ownership did not hold at commit time`)
+      assert.equal(runtime.status(tower).rounds, 1, `${mode}: refused commit schedules no retry round`)
+      assert.equal(clock.pendingCount(), 0)
+      assert.equal(warnings.length, 0, warnings.join('\n'))
+      assert.ok(claimantCheckout)
+    } finally {
+      tower.withStateLock = realWithStateLock
+      runtime.dispose()
+      removeTemp(tempRoot)
+    }
   }
 })
 

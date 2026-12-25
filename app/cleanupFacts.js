@@ -172,6 +172,39 @@ async function expectedAbsentCanonicalPath(recordedPath, io) {
 }
 
 /**
+ * #410/F342-1 read-only canonical key for one fresh state claim path under the
+ * state-write lock. An existing path canonicalizes through the ownership port;
+ * a proven-ENOENT missing checkout canonicalizes its nearest existing ancestor
+ * plus the skipped tail. Any other failure returns null (no ownership grant);
+ * the pure helper's configured-root <-> canonical-root expansion remains the
+ * baseline for supported aliases without this seam.
+ * @param {any} tower @param {string} target
+ * @returns {Promise<string | null>}
+ */
+export async function canonicalStateClaimKey(tower, target) {
+  const store = tower?.deps?.store
+  const canonicalPath = tower?.deps?.ownership?.canonicalPath
+  if (typeof target !== 'string' || target.length === 0 || !path.isAbsolute(target)) return null
+  if (typeof store?.lstat !== 'function' || typeof canonicalPath !== 'function') return null
+  try {
+    const real = await canonicalPath(target)
+    if (typeof real === 'string' && real.length > 0 && path.isAbsolute(real)) return pathKey(real)
+  } catch {
+    // The checkout may have just been physically removed; derive the expected
+    // canonical spelling from its nearest existing ancestor below.
+  }
+  try {
+    const expected = await expectedAbsentCanonicalPath(target, {
+      lstat: (value) => store.lstat(value),
+      canonicalPath: (value) => canonicalPath(value),
+    })
+    return typeof expected === 'string' && expected.length > 0 && path.isAbsolute(expected) ? pathKey(expected) : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Read-only filesystem/directory truth for one recorded worktree path.
  * `lstat` failure with ENOENT is a proven absent directory (category B
  * candidate); EACCES/other failures and unavailable capabilities are explicit

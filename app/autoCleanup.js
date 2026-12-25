@@ -59,6 +59,7 @@ import {
 import { removeDisposableWorktree } from './disposableCleanup.js'
 import { executeReviewCheckoutCandidate } from './reviewCleanup.js'
 import {
+  canonicalStateClaimKey,
   cleanupAdvisoryFailureReason,
   cleanupSettings,
   gatherCleanupPlan,
@@ -492,7 +493,7 @@ async function executeCandidate(tower, candidate, context) {
   if (candidate.category === 'sandbox') return executeSandboxCandidate(tower, candidate, context)
   if (candidate.category === 'review-checkout') {
     return executeReviewCheckoutCandidate(
-      { loadFreshState, readFreshPlan, appendCleanupActivityBestEffort, errorText, logWarn, logDebug, autoPhase: AUTO_CLEANUP_PHASE, autoTool: AUTO_CLEANUP_TOOL },
+      { loadFreshState, readFreshPlan, appendCleanupActivityBestEffort, errorText, logWarn, logDebug, canonicalClaimKey: canonicalStateClaimKey, autoPhase: AUTO_CLEANUP_PHASE, autoTool: AUTO_CLEANUP_TOOL },
       tower,
       candidate,
       context,

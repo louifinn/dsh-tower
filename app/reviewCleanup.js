@@ -13,6 +13,58 @@ import { reservedCleanupKeys } from './cleanupFacts.js'
 import { pathKey } from './reviewCheckout.js'
 
 /**
+ * #410/F342-1: collect read-only canonical claim keys for fresh persisted state
+ * while the state write lock is held. The pure ownership recheck expands the
+ * configured lexical root and canonical real root spellings itself; this seam
+ * additionally normalizes a claim recorded through an unsupported third alias
+ * (or an alias spelling of a worktree/sandbox/review claim) by canonicalizing
+ * the existing path or its nearest existing ancestor. A failed/unknown
+ * canonicalization contributes no extra key and never grants ownership.
+ * Owner tokens mirror reviewCheckoutRecordOwnership's claim table exactly.
+ * @param {any} deps @param {any} tower @param {any} state
+ * @returns {Promise<Array<{ owner: string, key: string }>>}
+ */
+async function canonicalFreshClaimKeys(deps, tower, state) {
+  /** @type {Array<{ owner: string, key: string }>} */
+  const extra = []
+  if (typeof deps?.canonicalClaimKey !== 'function') return extra
+  /** @param {string} owner @param {string} claimPath */
+  const add = async (owner, claimPath) => {
+    let key = null
+    try {
+      key = await deps.canonicalClaimKey(tower, claimPath)
+    } catch {
+      key = null
+    }
+    if (typeof key === 'string' && key.length > 0) extra.push({ owner, key })
+  }
+  const missions = Array.isArray(state?.missions) ? state.missions : []
+  for (let missionIndex = 0; missionIndex < missions.length; missionIndex += 1) {
+    const candidate = missions[missionIndex]
+    if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    const worktree = candidate.worktree
+    if (
+      worktree && !candidate.worktreeRemovedAt &&
+      typeof worktree === 'object' && !Array.isArray(worktree) &&
+      typeof worktree.path === 'string' && worktree.path.length > 0
+    ) {
+      await add(`worktree:${missionIndex}`, worktree.path)
+    }
+    if (typeof candidate.sandbox === 'string' && candidate.sandbox.length > 0) {
+      await add(`sandbox:${missionIndex}`, candidate.sandbox)
+    }
+  }
+  const roster = Array.isArray(state?.roster) ? state.roster : []
+  for (let rosterIndex = 0; rosterIndex < roster.length; rosterIndex += 1) {
+    const row = roster[rosterIndex]
+    if (row !== null && typeof row === 'object' && !Array.isArray(row) && typeof row.reviewCheckout === 'string' && row.reviewCheckout.length > 0) {
+      await add(`review:${rosterIndex}`, row.reviewCheckout)
+    }
+  }
+  return extra
+}
+
+/**
  * #410: commit a successful D review-checkout removal/reconciliation under the
  * state lock after the physical checkout change already ran. Under the lock it
  * reopens fresh persisted state, rechecks that the merged mission still owns
@@ -44,6 +96,11 @@ async function commitReviewCheckoutCleanupSuccess(deps, tower, capture, outcome,
       const fresh = await loadFreshState(tower)
       if (aborted()) return { committed: false, reason: 'disposed' }
       const reservedKeys = reservedCleanupKeys(fresh, capture.root, capture.canonicalRoot)
+      // F342-1: normalize fresh claim spellings (including unsupported third
+      // aliases) before the pure ownership recheck, which itself expands the
+      // configured-root <-> canonical-root pair for claims and reservations.
+      const extraClaimKeys = await canonicalFreshClaimKeys(deps, tower, fresh)
+      if (aborted()) return { committed: false, reason: 'disposed' }
       const ownership = cleanupReviewCheckoutRecordOwnership({
         state: fresh,
         missionId: capture.missionId,
@@ -53,6 +110,7 @@ async function commitReviewCheckoutCleanupSuccess(deps, tower, capture, outcome,
         root: capture.root,
         canonicalRoot: capture.canonicalRoot,
         reservedKeys,
+        extraClaimKeys,
       })
       if (!ownership.ok) {
         logDebug(context.log, `auto-cleanup left review checkout of ${capture.missionId} uncleared: ${ownership.reason}`)
