@@ -63,6 +63,31 @@ function delay(ms) {
 }
 
 /**
+ * Compare a checkout target with a Git registration by real location when the
+ * ownership port can canonicalize it (F341-1). A recorded path reached through
+ * a symlink/junction alias and Git's canonical checkout path are the same
+ * checkout; raw lexical prefix equality would misread it as already-gone and
+ * leave the directory behind. When canonicalization is unavailable (missing
+ * path or degraded host) the normalized lexical path is the honest fallback.
+ * @param {any} tower
+ * @param {string} target
+ * @returns {Promise<string>}
+ */
+async function registrationLocationKey(tower, target) {
+  const resolved = path.resolve(target)
+  const canonicalPath = tower?.deps?.ownership?.canonicalPath
+  if (typeof canonicalPath === 'function') {
+    try {
+      const real = await canonicalPath(resolved)
+      if (typeof real === 'string' && real.length > 0 && path.isAbsolute(real)) return path.resolve(real)
+    } catch {
+      // A vanished or unreadable checkout falls back to its normalized spelling.
+    }
+  }
+  return resolved
+}
+
+/**
  * A registration read is tri-state: a failed `git worktree list` is not proof
  * that the path is unregistered. Keeping the error lets the caller report a
  * truthful failure instead of an idempotent `already-gone` success.
@@ -73,10 +98,16 @@ function delay(ms) {
 async function probeRegistration(tower, target) {
   try {
     const entries = await tower.deps.vcs.listWorktrees(tower.root)
-    return {
-      known: true,
-      registered: entries.some((entry) => entry.path && path.resolve(entry.path) === path.resolve(target)),
+    const targetKey = await registrationLocationKey(tower, target)
+    let registered = false
+    for (const entry of entries) {
+      if (!entry || !entry.path) continue
+      if ((await registrationLocationKey(tower, entry.path)) === targetKey) {
+        registered = true
+        break
+      }
     }
+    return { known: true, registered }
   } catch (error) {
     return { known: false, registered: false, error }
   }

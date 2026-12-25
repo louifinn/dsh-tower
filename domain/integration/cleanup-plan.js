@@ -615,6 +615,13 @@ export function buildCleanupPlan(input = {}) {
       }
       return false
     }
+    // N453.2: a sandbox C record resolving to the same canonical real target as
+    // this A/B worktree makes both records ownership-ambiguous.
+    /** @param {string} targetKey */
+    const conflictingSandboxTarget = (targetKey) => {
+      for (const [, otherKey] of sandboxTargetKeys) if (otherKey === targetKey) return true
+      return false
+    }
 
     if (location.state === 'missing') {
       // Category B: the directory is provably absent (lstat ENOENT) and the
@@ -633,7 +640,7 @@ export function buildCleanupPlan(input = {}) {
         continue
       }
       const expectedKey = pathKey(expectedCanonical)
-      if (reservedKeys.has(expectedKey) || conflictingLiveTarget(expectedKey)) {
+      if (reservedKeys.has(expectedKey) || conflictingLiveTarget(expectedKey) || conflictingSandboxTarget(expectedKey)) {
         decisions.push(keep(CLEANUP_PLAN_REASONS.ownershipUnclear))
         continue
       }
@@ -666,7 +673,7 @@ export function buildCleanupPlan(input = {}) {
         continue
       }
       const targetKey = pathKey(canonicalTarget)
-      if (reservedKeys.has(targetKey) || conflictingLiveTarget(targetKey)) {
+      if (reservedKeys.has(targetKey) || conflictingLiveTarget(targetKey) || conflictingSandboxTarget(targetKey)) {
         decisions.push(keep(CLEANUP_PLAN_REASONS.ownershipUnclear))
         continue
       }

@@ -14,7 +14,7 @@ import { createCleanupRuntime } from '../host/cleanup-runtime.js'
 import { Tower } from '../host/tower.js'
 import { repoConfigPath } from '../host/config.js'
 import { validateState } from '../domain/state.js'
-import { sandboxPath } from '../domain/integration/provision.js'
+import { sandboxPath, worktreePath } from '../domain/integration/provision.js'
 import { teardownWorktreeRoot } from '../app/teardown.js'
 import { normalizeSandboxLiveness } from '../app/cleanupFacts.js'
 import {
@@ -289,6 +289,10 @@ test('category C pure ownership: duplicate/reserved/other claims outside root, d
     registered: { available: true, reason: null, entries: [{ path: sandboxTarget(), canonicalPath: realTarget, branch: null, head: READ }] },
   })
   assert.equal(liveCollision.decisions.find((decision) => decision.missionId === 'M1').reason, CLEANUP_PLAN_REASONS.ownershipUnclear)
+  const collidedWorktree = liveCollision.decisions.find((decision) => decision.missionId === 'M2')
+  assert.equal(collidedWorktree.category, 'worktree')
+  assert.equal(collidedWorktree.action, 'keep')
+  assert.equal(collidedWorktree.reason, CLEANUP_PLAN_REASONS.ownershipUnclear, 'N453.2: A/B row keeps ownership-unclear on a sandbox canonical target collision too')
 })
 
 test('category C pure aggregates with mixed A/B/C rows preserve state mission order and per-category/action/reason counts', () => {
@@ -639,8 +643,16 @@ async function commitOrdinaryState(tower, at) {
  */
 async function buildSurveyFixture(prefix, specs, options = {}) {
   const { tempRoot, repo, head } = seedRepo(prefix)
-  const checkoutRoot = path.join(tempRoot, 'checkouts')
-  fs.mkdirSync(checkoutRoot)
+  // The physical checkouts always sit in the real directory. With
+  // `aliasedRoot` the configured worktree root is a directory junction/symlink
+  // to it, and recorded sandbox paths use the alias spelling while Git reports
+  // the canonical real checkout path.
+  const realCheckoutRoot = path.join(tempRoot, 'checkouts')
+  fs.mkdirSync(realCheckoutRoot)
+  const checkoutRoot = options.aliasedRoot ? path.join(tempRoot, 'checkouts-alias') : realCheckoutRoot
+  if (options.aliasedRoot) {
+    fs.symlinkSync(realCheckoutRoot, checkoutRoot, process.platform === 'win32' ? 'junction' : 'dir')
+  }
   writeRepoConfig(repo, {
     worktrees: {
       root: checkoutRoot,
@@ -654,10 +666,11 @@ async function buildSurveyFixture(prefix, specs, options = {}) {
   const records = {}
   for (const spec of specs) {
     const mission = plannedByKey[spec.key]
-    const target = path.resolve(typeof spec.sandboxPath === 'function' ? spec.sandboxPath(checkoutRoot, mission, plannedByKey, records) : sandboxPath(checkoutRoot, mission.id))
+    const target = path.resolve(typeof spec.sandboxPath === 'function' ? spec.sandboxPath(realCheckoutRoot, mission, plannedByKey, records) : sandboxPath(realCheckoutRoot, mission.id))
+    const recordedTarget = options.aliasedRoot ? path.resolve(sandboxPath(checkoutRoot, mission.id)) : target
     if (spec.createWorktree !== false) git(repo, ['worktree', 'add', '--detach', target, head])
     if (spec.dirty) fs.writeFileSync(path.join(target, 'dirty.txt'), 'disposable dirt\n')
-    records[spec.key] = { mission, id: mission.id, target }
+    records[spec.key] = { mission, id: mission.id, target, recordedTarget }
   }
   const now = T0
   editState(tower, (state) => {
@@ -668,7 +681,7 @@ async function buildSurveyFixture(prefix, specs, options = {}) {
       mission.status = spec.status
       mission.updatedAt = now
       if (spec.status === 'abandoned') mission.abandonedAt = now
-      if (spec.recordSandbox !== false) mission.sandbox = record.target
+      if (spec.recordSandbox !== false) mission.sandbox = record.recordedTarget
       if (spec.sandboxCleanupError) mission.sandboxCleanupError = spec.sandboxCleanupError
       if (spec.sandboxRemovedAt) mission.sandboxRemovedAt = spec.sandboxRemovedAt
     }
@@ -827,6 +840,125 @@ test('real repo category C success: completed/abandoned/observed-gone sandboxes 
     assert.deepEqual(snapshot(tower, repo, checkoutRoot), beforeView, 'reporting after assertions still mutated nothing')
   } finally {
     runtime.dispose()
+    removeTemp(tempRoot)
+  }
+})
+
+test('real repo category C aliased root: the validated canonical target is physically removed and stamped, logging one removed row rather than already-gone', async () => {
+  const fixture = await buildSurveyFixture('dsh-tower-sandbox-alias-', [{ key: 'completed', status: 'completed', sandboxCleanupError: 'old alias error to clear' }], { aliasedRoot: true })
+  const { tower, repo, checkoutRoot, records, tempRoot } = fixture
+  const record = records.completed
+  const clock = fakeTimers()
+  const { warnings, log } = logCapture()
+  const runtime = createCleanupRuntime(null, { now: clock.now, timers: clock.bag, log, removal: { attempts: 1, delayMs: 0 } })
+  try {
+    assert.notEqual(path.resolve(record.recordedTarget), path.resolve(record.target), 'recorded alias spelling differs from the canonical Git-registered checkout path')
+    assert.equal(fs.lstatSync(checkoutRoot).isSymbolicLink(), true, 'configured root is reached through a junction/symlink alias')
+    assert.equal(registeredWorktreePaths(repo).includes(path.resolve(record.target)), true, 'Git registers the canonical real checkout path')
+    assert.equal(fs.existsSync(record.target), true)
+    const beforeState = readState(tower)
+    const beforeActivity = readActivity(tower)
+    runtime.attach(tower)
+    await clock.advance(250)
+    await runtime.drain(tower)
+    assert.equal(fs.existsSync(record.target), false, 'actual canonical checkout directory is physically removed')
+    assert.equal(registeredWorktreePaths(repo).includes(path.resolve(record.target)), false, 'canonical checkout is unregistered')
+    const after = readState(tower)
+    const mission = after.missions.find((entry) => entry.id === record.id)
+    assert.equal(mission.sandbox, undefined)
+    assert.equal(mission.sandboxCleanupError, undefined)
+    assert.equal(mission.sandboxRemovedAt, T0 + 250)
+    assert.equal(mission.updatedAt, T0 + 250)
+    assert.equal(after.revision, beforeState.revision + 1, 'one successful canonical removal commits exactly one revision')
+    const rows = readActivity(tower).slice(beforeActivity.length).filter((row) => row.type === 'cleanup')
+    assert.equal(rows.length, 1, 'exactly one cleanup result row; no already-gone failure retries')
+    assert.equal(rows[0].category, 'sandbox')
+    assert.equal(rows[0].outcome, 'removed', 'aliased path must not be misreported as already-gone')
+    assert.equal(rows[0].missionId, record.id)
+    assert.equal(path.resolve(rows[0].path), path.resolve(record.recordedTarget), 'activity keeps the recorded alias path as identity')
+    assert.equal(rows[0].reason, undefined)
+    assert.equal(rows[0].at, T0 + 250)
+    assert.equal(rows.some((row) => row.outcome === 'failed' || row.reason === 'removal-already-gone'), false)
+    assert.equal(runtime.status(tower).rounds, 2, 'success commit queues one bounded empty rerun and no retry loop')
+    assert.equal(runtime.running, false)
+    assert.equal(runtime.again, false)
+    assert.equal(clock.pendingCount(), 0)
+    assert.equal(warnings.length, 0, warnings.join('\n'))
+  } finally {
+    runtime.dispose()
+    removeTemp(tempRoot)
+  }
+})
+
+test('real repo A/B aliased root: the validated canonical worktree target is removed, stamped, branch -d, and logs one removed row not already-gone (F341-1 same defect path)', async () => {
+  const { tempRoot, repo, head } = seedRepo('dsh-tower-worktree-alias-')
+  try {
+    const realCheckoutRoot = path.join(tempRoot, 'checkouts')
+    fs.mkdirSync(realCheckoutRoot)
+    const aliasRoot = path.join(tempRoot, 'checkouts-alias')
+    fs.symlinkSync(realCheckoutRoot, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir')
+    writeRepoConfig(repo, { worktrees: { root: aliasRoot } })
+    const tower = await Tower.open(repo)
+    await tower.init({})
+    const planned = await tower.plan({ missions: [{ title: 'Aliased build', kind: 'build', scope: ['src/**'] }] })
+    const mission = planned.missions[0]
+    const branch = `tower/${mission.id.toLowerCase()}-alias`
+    const realTarget = path.resolve(worktreePath(realCheckoutRoot, mission.id))
+    const recordedTarget = path.resolve(worktreePath(aliasRoot, mission.id))
+    assert.notEqual(recordedTarget, realTarget, 'recorded lexical alias differs from canonical Git checkout')
+    git(repo, ['worktree', 'add', '-b', branch, realTarget, head])
+    fs.writeFileSync(path.join(realTarget, 'alias.txt'), 'alias work\n')
+    git(realTarget, ['add', '-A'])
+    git(realTarget, ['commit', '-m', `commit ${branch}`])
+    const tip = git(realTarget, ['rev-parse', 'HEAD'])
+    git(repo, ['merge', '--no-ff', branch, '-m', `merge ${branch}`])
+    const mergeSha = git(repo, ['rev-parse', 'HEAD'])
+    editState(tower, (state) => {
+      state.towerAgentId = 'tower-agent'
+      const record = state.missions.find((entry) => entry.id === mission.id)
+      Object.assign(record, {
+        status: 'merged',
+        mergedCommit: mergeSha,
+        mergedAt: T0,
+        updatedAt: T0,
+        worktree: { path: recordedTarget, branch, baseCommit: head, createdAt: T0 },
+      })
+    })
+    await tower.load()
+    assert.equal(registeredWorktreePaths(repo).includes(realTarget), true, 'Git registers canonical real checkout')
+    const clock = fakeTimers()
+    const { warnings, log } = logCapture()
+    const runtime = createCleanupRuntime(null, { now: clock.now, timers: clock.bag, log, removal: { attempts: 1, delayMs: 0 } })
+    try {
+      const beforeState = readState(tower)
+      const beforeActivity = readActivity(tower)
+      runtime.attach(tower)
+      await clock.advance(250)
+      await runtime.drain(tower)
+      assert.equal(fs.existsSync(realTarget), false, 'actual canonical worktree physically removed')
+      assert.equal(registeredWorktreePaths(repo).includes(realTarget), false)
+      const after = readState(tower)
+      const record = after.missions.find((entry) => entry.id === mission.id)
+      assert.equal(record.worktreeRemovedAt, T0 + 250)
+      assert.equal(record.updatedAt, T0 + 250)
+      assert.equal(record.branchDeleteError, undefined)
+      assert.equal(after.revision, beforeState.revision + 1)
+      const rows = readActivity(tower).slice(beforeActivity.length).filter((row) => row.type === 'cleanup')
+      assert.equal(rows.length, 1)
+      assert.equal(rows[0].category, 'worktree')
+      assert.equal(rows[0].outcome, 'removed')
+      assert.equal(path.resolve(rows[0].path), recordedTarget, 'activity keeps recorded alias path as identity')
+      assert.deepEqual(rows[0].branch, { name: branch, outcome: 'deleted' })
+      assert.equal(rows.some((row) => row.outcome === 'failed' || row.reason === 'removal-already-gone'), false)
+      assert.equal(runtime.status(tower).rounds, 2)
+      assert.equal(runtime.running, false)
+      assert.equal(runtime.again, false)
+      assert.equal(clock.pendingCount(), 0)
+      assert.equal(warnings.length, 0, warnings.join('\n'))
+    } finally {
+      runtime.dispose()
+    }
+  } finally {
     removeTemp(tempRoot)
   }
 })

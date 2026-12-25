@@ -371,14 +371,24 @@ async function executeSandboxCandidate(tower, candidate, context) {
         return { phase: 'kept', reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
       }
       const observation = evidence.sandboxes?.[candidate.missionId]
-      const target = decision.action === 'remove'
+      const rawTarget = decision.action === 'remove'
         ? observation?.location?.canonicalPath
         : observation?.location?.expectedCanonicalPath
-      const targetKey = pathKey(typeof target === 'string' && target.length > 0 ? target : sandbox)
+      // F341-1: physical removal must target the validated canonical real
+      // checkout Git reports, never a recorded lexical alias through a
+      // symlink/junction root. Otherwise probeRegistration would treat the live
+      // checkout as unregistered and report a false already-gone failure.
+      const validatedTarget = typeof rawTarget === 'string' && rawTarget.length > 0 && path.isAbsolute(rawTarget)
+        ? path.resolve(rawTarget)
+        : null
+      if (decision.action === 'remove' && !validatedTarget) {
+        return { phase: 'kept', reason: CLEANUP_PLAN_REASONS.directoryUnavailable }
+      }
+      const targetKey = pathKey(validatedTarget ?? sandbox)
       const capture = {
         missionId: candidate.missionId,
         path: decision.path,
-        targetPath: path.resolve(decision.path),
+        targetPath: validatedTarget ?? path.resolve(decision.path),
         targetKey,
         root: evidence.root,
         canonicalRoot: evidence.canonicalRoot,
@@ -494,14 +504,23 @@ async function executeCandidate(tower, candidate, context) {
         return { phase: 'kept', reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
       }
       const observation = evidence.observations?.[candidate.missionId]
-      const target = decision.action === 'remove'
+      const rawTarget = decision.action === 'remove'
         ? observation?.location?.canonicalPath
         : observation?.location?.expectedCanonicalPath
-      const targetKey = pathKey(typeof target === 'string' && target.length > 0 ? target : worktree.path)
+      // F341-1 (same defect path as C): remove the validated canonical real
+      // worktree, never the recorded lexical alias that Git may not report as
+      // the registration path under a symlink/junction root.
+      const validatedTarget = typeof rawTarget === 'string' && rawTarget.length > 0 && path.isAbsolute(rawTarget)
+        ? path.resolve(rawTarget)
+        : null
+      if (decision.action === 'remove' && !validatedTarget) {
+        return { phase: 'kept', reason: CLEANUP_PLAN_REASONS.directoryUnavailable }
+      }
+      const targetKey = pathKey(validatedTarget ?? worktree.path)
       const capture = {
         missionId: candidate.missionId,
         path: /** @type {string} */ (decision.path),
-        targetPath: path.resolve(/** @type {string} */ (decision.path)),
+        targetPath: validatedTarget ?? path.resolve(/** @type {string} */ (decision.path)),
         branch: worktree.branch,
         targetKey,
         root: evidence.root,
