@@ -155,6 +155,7 @@ docs/architecture/overview.md
 docs/board.md
 docs/examples/first-mission.md
 docs/faq.md
+docs/guide/automatic-cleanup.md
 docs/guide/hot-reload.md
 docs/guide/install-upgrade-migration.md
 docs/guide/quickstart.md
@@ -187,6 +188,7 @@ docs/reference/tower-script.generated.md
 docs/roadmap-2.x.md
 docs/zh/README.md
 docs/zh/faq.md
+docs/zh/guide/automatic-cleanup.md
 docs/zh/guide/hot-reload.md
 docs/zh/guide/install-upgrade-migration.md
 docs/zh/guide/quickstart.md

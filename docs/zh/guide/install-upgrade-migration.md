@@ -25,9 +25,46 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 升级
 
-### 3.0 已合并工作树、遗留壳与显式 opt-in 的 abandoned A/B/D 自动清理（#408、#411、#412，父规格 #403）
+### 3.0.0-rc.4（下一候选）：自动清理默认开启——请在首次 attach 前行动（#408–#412）
 
-包含 #408/#409/#410/#411/#412 的 3.0 构建默认**开启**自动清理。没有迁移标记、宽限期或新字段：既有 state 原样读取，因此升级前已有的 merged 任务线只要仍记录的主工作树还是位于记录合并 tip 的干净 Git 注册活 checkout（或记录的目录已经消失），升级前已结束、仍记录 `sandbox` 且经证明无 live owner 的 survey（`includeSandboxes:true` 时），以及升级前已合并 mission 的非活跃 roster 行仍记录可丢弃 `reviewCheckout` 的 review checkout（`includeReviewCheckouts:true` 时），都按同一谓词纳入处理，无需等待新的 merge。在 `includeLeftovers: true` 下，升级前已有的生效根目录直接子目录若完全为空，或只含 Tower 已登记且解析后的规范目标身份与记录基线目标一致的 `node_modules` 目录链接，也在首次真实触发时符合条件：逐个 unlink 经校验的链接且绝不跟随，只对已变空目录执行非递归 rmdir，不写 mission/roster state，只追加一条 `category:"leftover"` 的 `removed` 活动；被 state 声明、预留、Git 注册（包括只作 advisory 的 E 孤儿）以及混合、真实、未登记、改指、失效或未知内容一律保留。仅为纯读取而打开 Tower 绝不武装清理：`repo.cleanup`、`repo.status`、`tower_inspect cleanup`、dryRun 调用以及被拒绝/未授权的调用武装零个定时器、不删除任何东西。首次真实触发是一次已提交的持久 Tower 状态写入，或首次成功获得授权且确实非读取、非 dryRun 的 Tower 操作（每仓库/运行时至多武装一次初始 250 ms 轮，`armInitial`）；提交始终经被动提交钩子排定。它不依赖 mission 调度器，也不要求 live owner agent。若要在启动并 attach 包含 #408/#409/#410/#411/#412 的构建前保留旧树、已结束 survey 的 sandbox、已合并 mission 的 review checkout 与根目录遗留壳，请在 profile 配置或仓库 `dsh-tower/config.json` 设置 `worktrees.autoCleanup.enabled: false`；若只想停用 C 类（已结束 survey sandbox）而保留默认 A/B 清理，可设置 `worktrees.autoCleanup.includeSandboxes: false`（此时原本合格的 survey sandbox 报告为 `category-disabled`，不执行 C 删除/写入/活动）。若只想停用 D 类（已合并 mission 的 roster review checkout），可设置 `worktrees.autoCleanup.includeReviewCheckouts: false`（此时原本合格的 D 行报告为 `category-disabled`，不执行 D 删除/写入/活动）。若只想停用 F 类（根目录空壳或只含已登记且目标身份匹配的 `node_modules` 链接的遗留壳），可设置 `worktrees.autoCleanup.includeLeftovers: false`（此时原本合格的 F 行报告为 `category-disabled`，不执行 F 删除/写入/活动，而 `leftover-file`、`leftover-link-mismatch`、`registered-worktree`、`state-referenced` 等真实危险理由继续如实显示）。五键位于 `dsh-tower/config.json`（`enabled` 默认 `true`；其余四键 `includeAbandoned`、`includeSandboxes`、`includeReviewCheckouts`、`includeLeftovers` 默认分别为 `false`、`true`、`true`、`true`）。`enabled: false` 只停用自动清理（不自动加锁、不写 state/activity、不删除）；显式 `tower_teardown`、merge、状态提交与调度器保持原行为。dirty、HEAD 已漂移、证据不足（`merge-evidence-missing`）、根外、未注册或所有权不明确的 worktree 原样保留，不写 state 或 activity。abandoned build/artifact 任务线默认不处理：`includeAbandoned: false` 让原本合格的 abandoned A/B/D 行保留 `status-not-merged`，不动作也不写入；`includeAbandoned: true`（仅在 `enabled: true` 时，且 D 还要求 `includeReviewCheckouts: true`）是 #412 的显式 opt-in。开启后，只有既有 liveness 规则证明所有非终态 roster 行均为 `gone`（终态行无关；没有这类行不构成阻碍）时 abandoned A/B/D 才可清理：规范化 `live`/`quiet`/`unknown` 保留 `live-owner`，缺失/不可读/非权威/未知 catalog 保留 `liveness-unavailable`，绝不把未知当 gone。abandoned A 要求记录路径的注册所有权/root 成立且工作树 clean（不要求 HEAD 等于合并 tip 或任何合并证据；dirty 永不强制删除）；abandoned B 要求 `lstat` 证明缺失且所有权/root 成立，绝不重建目录；两者都只尝试安全 `git branch -d`，成功后写入 `worktreeRemovedAt` 并追加一条如实 `removed`/`reconciled` 的 `category:"worktree"` 活动（abandoned 文本写明 abandoned worktree）。abandoned D 要求所属 mission 唯一 abandoned、roster 条目为非 active/非 reserved、规范所有权/root 成立且通过 liveness 门槛；dirty/detached 可丢弃，成功只清除该所属 roster 条目的 `reviewCheckout`（保留 `reviewCommit` 与其他所有字段）并追加一条 `removed`/`reconciled` 的 `category:"review-checkout"` 活动，不删除分支。失败/拒绝只追加一条如实 `failed` 活动、不写 state 成功、绝不自我触发，之后正常触发可重试；删除后、记账前崩溃通过 B/缺失 D 补记且不重复删除。已结束或 abandoned 的 survey sandbox C 仍绝不要求 `includeAbandoned`，只受 `includeSandboxes` 控制；F 遗留壳忽略它。运行时执行经证明的 merged 已记录主工作树 A 类删除、目录缺失 B 类补记（以及安全 `git branch -d`），并自 #409 起在 `enabled` 与 `includeSandboxes` 为 true 时自动回收已结束（`completed`/`abandoned`）survey 的可丢弃 detached sandbox（C 类）。C 不要求 `merged`、干净 checkout、合并 tip 证据或 `includeAbandoned`；它要求有效所有权/规范根目录位置、既有 liveness 规则证明无 live owner（`live`/`quiet` 保留 `live-owner`，不可读/unknown 目录保留 `liveness-unavailable`），活 sandbox 必须是实际 Git 注册 checkout。真实删除写入 `sandboxRemovedAt`、清除 `sandbox` 与旧 `sandboxCleanupError`，并追加一条 `category:"sandbox"` 的 `removed` 活动；经证明缺失的目录以 `reconciled` 收敛且不双重删除；物理失败/拒绝不写任何 state 字段（绝不写 `sandboxCleanupError`），只追加一条带稳定理由与有界错误的如实 `failed` sandbox 行，不自我重试也不阻止其他候选。`enabled:false` 或 `includeSandboxes:false` 不执行 C 动作/写入/活动；总开关优先。运行时绝不强制删除 dirty 主工作树，绝不运行 `git branch -D`，不调用 archive，也不主动重试失败（之后已提交的持久状态写入或成功授权的变更操作可以再次尝试）。D 类（#410）仅在 `enabled` 与 `includeReviewCheckouts` 为 true、仍由特定 roster 行记录的 mission 为 `merged`、该行是已知非活跃状态（绝不是 `active`，否则保留 `review-checkout-active`）且无 `reserved`/provision 活动预留声明其路径（否则保留 `active-reservation`）、规范所有权/根目录清晰、活目录有可读 Git 注册时才可清。D 不因 dirty 残留或 detached HEAD 而保留，也不删除分支。真实删除在调用者持有的 Git 操作权内使用 #405 无锁 `removeDisposableReviewCheckout` 能力与经校验的规范真实 checkout 目标；释放 Git 权后，新鲜状态写锁内通过 `cleanupReviewCheckoutRecordOwnership` 复核并只清除该所属 roster 条目一次 `reviewCheckout`（保留 `reviewCommit` 与其他所有字段），追加一条 `category:"review-checkout"` 的 `removed` 活动；经证明缺失的目录不重复删除并以 `reconciled` 收敛。物理拒绝/失败或 `already-gone` 竞态不写 state，只追加一条带稳定理由与有界错误的如实 `failed` review-checkout 行，不自我重试也不阻止同轮其他候选；之后正常触发可重试。删除前出现的新 owner/预留会保留 checkout，提交前出现的新 owner/预留绝不被清除或覆盖。F 类（#411）只由 `includeLeftovers` 控制（总开关 `enabled` 仍优先）：只考虑生效工作树根目录的直接真实子目录，回收完全空壳或只含 Tower 已登记且目标身份匹配的 `node_modules` 目录链接的壳，在仓库 Git 操作权内于 unlink/rmdir 前立即重新确认根成员关系、引用、预留、Git 注册与每条链接身份；成功或失败都不写 mission/roster state，只追加一条如实的 `removed` 或 `failed` `category:"leftover"` 活动行，绝不自我触发重试，部分 unlink 后已变空的壳由之后正常触发重新分类回收。`includeReviewCheckouts` 控制 merged D，并且对经 opt-in 的 abandoned D 也必须在 `includeAbandoned` 之外同时开启；merged D 忽略 `includeAbandoned` 与 liveness，而 #412 abandoned A/B/D 复用同一单一运行时、Git 权内新鲜复核、状态锁所有权复核（含 alias/规范声明保护与新 owner 拒绝）与安全 `-d` 分支规则，详见配置参考与工具参考。自动清理只为真实结果向既有有界活动日志追加 `type:"cleanup"` 行（`worktree`、`sandbox`、`review-checkout`，以及自 #411 起的 `leftover`），并通过只读 `tower.repo.cleanup({})` 的 `activity` 窗口（带显式截断标记）可见；升级前可先运行该只读报告查看当前库存与预览决定。详见[配置参考](../../reference/config.md)与[工具参考](../../reference/tools.md)。
+> **升级警告——行为默认改变，且不设宽限期。**
+> 下一个支持该功能的 3.0 预发布候选 `3.0.0-rc.4` **默认开启**自动清理。本页描述该候选；不声称 `3.0.0-rc.4` 已发布、已打 tag、CI 全绿，也不声称 `3.0.0` 已稳定。升级后的构建一旦启动且 Host 插件 attach 到仓库，首次真实清理触发就可能立即删除满足与新增合并工作相同证据规则的**升级前已存在** checkout。没有迁移标记、没有宽限期、没有新 state 字段，也不要求已有标记。若要保留旧 checkout，请在**启动并 attach 升级构建之前**在 profile 和/或仓库配置中设置 `worktrees.autoCleanup.enabled: false`。已被清理删除的干净检出无法由 Tower 恢复。
+
+**升级改变了什么。** 既有 state 原样读取。升级构建启动并 attach 后，首次真实触发就评估既有记录，无需等待新 merge：
+
+- `merged` mission 仍记录、仍在该记录合并 tip 处 Git 注册的干净主工作树可被删除（A 类）；已记录但目录经证明已缺失的已合并主工作树可被补记（B 类）；A/B 随后都只尝试安全 `git branch -d`；
+- 已结束（`completed` 或 `abandoned`）且仍记录 `sandbox` 的 survey，在既有 liveness 规则证明无 live owner 时可回收其可丢弃 sandbox（C 类，`includeSandboxes: true`）；
+- `merged` mission 中仍记录可丢弃 `reviewCheckout` 的非活跃、未预留 roster 条目，其 checkout 可被回收（D 类，`includeReviewCheckouts: true`）；
+- 生效 worktree 根目录的直接真实子目录若完全为空，或只含 Tower 已登记且规范目标与记录基线目标一致的 `node_modules` 目录链接，可被回收（F 类，`includeLeftovers: true`）。
+
+dirty 工作树、HEAD 已移动、合并证据缺失或不一致（`merge-evidence-missing`）、未注册、根外或归属不明确项、未知或部分遗留内容以及被禁用类别都会带稳定理由保留，不执行自动动作。**Abandoned mission 默认保持不动：** `includeAbandoned` 为 `false`，所以原本合格的 abandoned A/B/D 行保留 `status-not-merged`。设置 `includeAbandoned: true` 是显式 opt-in（需 `enabled: true`，D 还需 `includeReviewCheckouts: true`），只有既有 liveness 规则证明该 mission 所有非终态 roster 行均为 `gone` 后才允许 abandoned A/B/D：abandoned A 仍要求经证明归属的干净 checkout，不要求合并 tip 证据；abandoned B 要求可证明目录缺失且不重建任何内容；abandoned D 要求非活跃、未预留 roster 条目（dirty/detached 可丢弃），且只清除其记录的 checkout。`completed` 与 `abandoned` survey 的 sandbox 只受 `includeSandboxes` 控制，遗留壳只受 `includeLeftovers` 控制。E 类未记录的已注册 worktree 只作 advisory，绝不自动删除；G/H/I（根目录非 worktree 内容、根外 worktree 与没有合格已记录 worktree 的分支）不在自动作用域内。
+
+**已合并运行时的实际时机。** 在生产中启动 DSH 并 attach Tower 是被动的：Host 为每仓库安装状态提交钩子，但不武装定时器。纯读取（如 `tower.repo.cleanup({})`、`tower.repo.status({})`、doctor、roster 或 gate 视图）、dryRun 预览以及被拒绝或未授权的调用都不做任何事。初始 250 ms 轮由首次**已提交的持久 Tower 状态写入**（任何经钩子的已提交状态写入），或由**首次成功获得授权且确实非读取、非 dryRun 的 Tower 操作**武装（每仓库/运行时至多一次）；获批 takeover 与后台 job 的 Tower 也到达同一钩子。它独立于 mission 调度器暂停或启用，也不需要存活的 mission owner agent。attach 并触发后，轮次在固定 250 ms 去抖后运行，合并通知，单飞且至多一次排队重跑；成功可能再排一次无害的收敛轮。只有显式嵌入方/测试 API `runtime.attach(tower)` 才在 attach 时直接武装；生产 `openTower` 绝不调用它。重启/HMR dispose 取消未来定时器；重启后的下一次正常触发从持久 state 重新推导。Host 未运行时没有后台 daemon。
+
+**若要保留既有工作。** 在首次启动并 attach `3.0.0-rc.4` 之前，在 profile 配置和/或仓库配置（`<git-common-dir>/dsh-tower/config.json`）关闭生效总开关。分层按每个键为代码默认 < profile < 仓库，因此仓库显式的 `enabled: true` 会覆盖 profile 的 `enabled: false`；只读报告中的 `settings` 才是权威。仓库配置写 `enabled: false` 保护该仓库；两层都写是更保守的整套默认。
+
+```yaml
+# dsh-tower 插件行下的 profile 配置
+worktrees:
+  autoCleanup:
+    enabled: false
+```
+
+```json
+{
+  "worktrees": {
+    "autoCleanup": {
+      "enabled": false
+    }
+  }
+}
+```
+
+若只想停用一个类别而保留 A/B 清理，设置 `includeSandboxes: false`（仅 C）、`includeReviewCheckouts: false`（仅 D）或 `includeLeftovers: false`（仅 F）。Abandoned A/B/D 本就需要单独的 `includeAbandoned: true` opt-in。五个键都是严格布尔值；非普通对象的分组或非布尔值以 `config-invalid` 失败，未知嵌套键以 `config-unknown-key` 失败，不做类型转换，也没有环境变量、CLI 或按次调用覆盖。`enabled: false` 时自动运行时不加锁、不写 state/activity、不删除，而显式手动 `tower.repo.teardown({})`、手动 review 清理、merge、状态提交与调度器保持工作。dirty、未知以及默认关闭的 abandoned 项保持不动。清理器从不调用归档、不新增归档规则、不创建备份；清理写入的既有标记可以在归档正常路径上满足其既有资格。
+
+**先做只读检查。** 在 `tower_script` 内，`await tower.repo.cleanup({})` 返回生效 `settings`、只由 state 得出的 `inventory`、E 类 `advisory`、纯预览 `plan`（带稳定理由的逐项决定与聚合计数）以及有界近期真实清理 `activity`。它绝不清理、删除、写 state/activity、加锁、武装定时器或调用运行时；无论清理启用还是禁用都保持惰性。可在任何真实触发之前（或总开关关闭时）用它查看当前规则会保留或删除什么，事后也可查看记录了哪些真实结果。State 仍是权威；`activity.jsonl` 是有界、尽力而为的历史。
+
+完整的五类证据与边界、失败/对账行为与保留清单见[自动清理指南](automatic-cleanup.md)；逐键默认值生成行见[配置参考](../reference/config.md)，只读报告完整契约见[工具参考](../reference/tools.md)。
 
 ### 从 3.0.0-rc.2 升级到 3.0.0-rc.3（预发布）
 

@@ -231,7 +231,7 @@ facade dispatcher、ACL、仓库解析、handler、state 锁与真实读写都�
 | `tower.mission.preflight({ missionId })` | `preflight` / default | 合并门禁读取（带 blockers 的完整门禁结论） |
 | `tower.mission.findings({ missionId })` | `findings` / mission | fixture findings 任务的结构化 review finding |
 | `tower.repo.doctor({})` | `doctor` / default | 有界健康契约 |
-| `tower.repo.cleanup({})` | `cleanup` / default | 只读清理基线：生效清理设置、仅由 state 得出的剩余库存与 E 类未记录工作树 advisory（#406） |
+| `tower.repo.cleanup({})` | `cleanup` / default | 只读清理报告：生效清理设置、仅由 state 得出的剩余库存、E 类未记录工作树 advisory、纯 A/B/C/D/F 预览计划与决定/聚合，以及带显式截断的有界近期真实清理活动窗口（#406–#412） |
 | `tower.finding.list({})` | 无 / `list` | 只读 reported-finding 列表投影 |
 | `tower.lock.status({})` | 无 / `status` | 只读 state/commit/workspace 锁状态 |
 | `tower.job.list({})` | 无 / `tower-jobs` | 只读 durable-job 账本 |
@@ -241,7 +241,7 @@ facade dispatcher、ACL、仓库解析、handler、state 锁与真实读写都�
 
 即每个 fixture **14 条真实 `tower_script` 行**，六个 fixture 共 84 行。报告中的七个关注点标签（`status`、`roster`、
 `diff`、`preflight`、`findings`、`doctor`、`cleanup`）用于按关注点比较的读关注点，不再是直接 Host 工具；前六个保留
-历史标签，`cleanup` 是 #406 通过只读 `repo.cleanup` facade 方法新增的第七个已注册读关注点。
+历史标签，`cleanup` 是 #406 通过只读 `repo.cleanup` facade 方法新增的第七个已注册读关注点；#407–#412 在同一只读回复中继续加入 worktree 计划、sandbox C、review-checkout D、遗留壳 F、经 opt-in 的 abandoned A/B/D 决定以及有界真实清理活动窗口，均未新增工具或实测行。
 `plan` 仍是显式 N/A 关注点，原因是历史 inspect 词汇从未注册它。自 3.0.0 起没有故意阻塞的 live 工具；报告为 schema
 与历史兼容保留的 `blocking` 区段始终为空。
 

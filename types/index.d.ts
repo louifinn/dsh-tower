@@ -1027,10 +1027,13 @@ export interface CleanupPlan {
  * or opted-in abandoned), C survey sandbox, D review checkout (merged or
  * opted-in abandoned) or F leftover shell, `reconciled` a proven-missing record
  * compensated without deletion (`worktreeRemovedAt`, `sandboxRemovedAt` or a
- * cleared roster `reviewCheckout`; never F), and `failed` a physical attempt
- * that removed nothing (no state write). Pure keeps append nothing. Merged and
- * opted-in abandoned A/B/D share the same category/outcome/branch contract;
- * abandoned activity text names the abandoned worktree or mission truthfully.
+ * cleared roster `reviewCheckout`; never F), and `failed` an actual physical
+ * attempt that failed or was refused, including partial F link-unlink/rmdir
+ * failure: it writes no state success stamp or cleared field. Failures before
+ * a destructive attempt, or a state commit that fails after deletion, are not
+ * reported as `failed` events. Pure keeps append nothing. Merged and opted-in
+ * abandoned A/B/D share the same category/outcome/branch contract; abandoned
+ * activity text names the abandoned worktree or mission truthfully.
  * F success/failure never writes mission/roster state and never self-triggers;
  * a partial unlink leaves a shell a later normal trigger can classify again. A
  * retained branch never upgrades a real removal to failed.

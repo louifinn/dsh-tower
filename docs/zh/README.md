@@ -9,6 +9,8 @@
 
 > 当前版本的能力入口是 3.0 的 `tower_script` facade；以下能力都通过 `tower_script` 内严格 camelCase 的生成 `tower.<resource>.<verb>({ ... })` 方法调用，只有 `tower_mode` 与可选的 `tower_reload` 是直接工具。
 
+- **自动清理（下一个支持候选 `3.0.0-rc.4` 默认开启）**：见[自动清理](guide/automatic-cleanup.md)。真实状态提交或首次成功授权的变更操作武装 250 ms 去抖、单飞且有界重跑的每仓库清理，回收有证据的已合并主工作树/缺失记录（A/B）、已结束 survey sandbox（C）、非活跃 review checkout（D）与空/已登记链接遗留壳（F）；默认保留 abandoned A/B/D，E 只作 advisory，G/H/I 不自动删除。五键 `worktrees.autoCleanup.*`、只读 `tower.repo.cleanup({})`、失败恢复与升级保留步骤详见该指南与[配置参考](reference/config.md)。
+
 - **自主 DAG 调度与计划审查（默认启用调度器 / 默认关闭计划自动审查）**：[调度器与计划自动审查](reference/scheduler.md)（`tower_script` 内的 `tower.mission.planDag`、`tower.mission.hotEdit`、`tower.mission.schedulerStatus`、`tower.mission.pauseScheduler`/`resumeScheduler`、`tower.mission.requestPlanReview` 与人类门禁 `tower.mission.revisePlan`；无专用工具、无等待/轮询表面）。
 - **只读健康检查**：[Doctor](reference/doctor.md)（在 `tower_script` 内调用 `tower.repo.doctor({})`）检查 git、state、配置、preset、
   workspace 锁、roster、worktree 归属、测试策略与租约，不写任何状态。
@@ -44,6 +46,7 @@
 - [快速开始](guide/quickstart.md)
 - [什么时候用 Tower，与 Agent Teams / Ralph / Workflow / 并行子代理的区别](guide/scenarios-and-philosophy.md)
 - [安装、升级与迁移](guide/install-upgrade-migration.md)
+- [自动清理：默认开启、五类边界、配置与升级保留步骤](guide/automatic-cleanup.md)
 - [热重载（开发）](guide/hot-reload.md)
 - [工具参考](reference/tools.md)
 - [配置参考](reference/config.md)

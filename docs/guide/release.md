@@ -32,6 +32,15 @@ binding policy for version boundaries and issue delivery:
   least 72 hours after publication with no new unresolved P0/P1 regressions,
   green gates, real mount smoke and verified upgrade/migration paths; any new
   RC restarts that 72-hour window before `3.0.0` is published as stable.
+- Automatic cleanup (#408–#412) is **default-on** in the next supporting
+  candidate, `3.0.0-rc.4`. Any release notes for a candidate that includes it
+  must lead with the upgrade warning from [Automatic cleanup](automatic-cleanup.md):
+  once the upgraded build is attached, the first real trigger can reclaim
+  pre-existing eligible records with no grace period or migration marker, so
+  users who want to keep old checkouts must set effective
+  `worktrees.autoCleanup.enabled: false` before first attach. Preparing these
+  docs or generated references is not a release claim: do not state that
+  `3.0.0-rc.4` is published, tagged, CI-green or that `3.0.0` is stable.
 
 `--mode tag` checks that `refs/tags/<tag>` exists, that `git cat-file -t refs/tags/<tag>` answers
 `tag` (an **annotated tag**, never a lightweight `commit`), that the tag's commit is in HEAD's
@@ -67,6 +76,14 @@ Everything an agent can do belongs in one release PR against protected `main`:
   the `## 未发布（Unreleased）` heading (it may be empty). The tag and prepublish guards require a
   non-empty section for the released version; the PR-mode warning treats a non-empty Unreleased
   section as notes-in-progress;
+- for any candidate containing automatic cleanup (#408–#412), lead its notes
+  with the pre-attach preservation warning above, and keep the hand-written
+  EN/ZH config/tools/upgrade guidance, generated config/tool/facade/types
+  references and the published file manifest in sync before running the
+  prepublish gates (`npm run docs:check`, `npm run docs:check:generated`,
+  `npm run docs:check:generated:config`, `npm run docs:check:generated:types`,
+  `npm run pack:check`); preparing those files does not publish or tag the
+  candidate;
 - add the `COMPATIBILITY.md` row. The file keeps the columns
   `| dsh version | tag / commit | verified on | what was run |`: put the **host build in cell 0**
   and the **tag in cell 1**:
