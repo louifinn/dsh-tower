@@ -34,17 +34,23 @@ test('perf defaults are materialized by resolveTowerConfig and are a fixed point
   assert.deepEqual(resolveTowerConfig({ perf: {} }).perf, DEFAULT_PERF)
   assert.equal(resolved.perf.syncP99TargetMs, 1000, 'sync SLO target default is 1000 ms')
   assert.equal(resolved.perf.asyncAcceptanceP99TargetMs, 200, 'async acceptance SLO target default is 200 ms')
-  // Current committed baseline: real M323 facade recapture at c3ef7d5 on this
-  // Windows host, --reps 15 --warmup 2, 13 tower_script rows x 6 fixtures = 78,
-  // worst p99 389 ms. The 30,000 ms coarse ceiling is about 77x that worst row.
+  // Current committed baseline: #406/R446 facade recapture at 15a23d2 on this
+  // Windows host, --reps 15 --warmup 2, 14 tower_script rows x 6 fixtures = 84,
+  // worst p99 220 ms (injected-slow-disk doctor). The 30,000 ms coarse ceiling
+  // is about 136x that worst row. The earlier M323 78-row c3ef7d5 recapture
+  // (worst 389 ms) is history only.
   const baseline = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'perf-baseline.json'), 'utf8'))
-  assert.equal(baseline.rows.length, 78)
-  assert.match(baseline.provenance.sourceCommit, /^c3ef7d5/)
+  assert.equal(baseline.rows.length, 84)
+  assert.match(baseline.provenance.sourceCommit, /^15a23d2/)
   assert.equal(baseline.provenance.sourceDirty, false)
+  assert.equal(baseline.measurement.repetitions, 15)
+  assert.equal(baseline.measurement.warmup, 2)
   assert.ok(baseline.rows.every((row) => row.tool === 'tower_script'))
+  assert.ok(baseline.rows.some((row) => row.view === 'cleanup' && row.variant === 'default'), 'committed baseline includes the measured cleanup read concern')
+  assert.equal(baseline.rows.filter((row) => row.view === 'cleanup').length, 6, 'one measured repo.cleanup row per fixture')
   const worst = Math.max(...baseline.rows.map((row) => row.stats.p99))
-  assert.equal(worst, 389, 'committed baseline worst p99 is the measured 389 ms')
-  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 50, 'default CI coarse ceiling sits about 77x above the committed baseline worst p99 389 ms')
+  assert.equal(worst, 220, 'committed baseline worst p99 is the measured 220 ms')
+  assert.ok(resolved.perf.ciCoarseCeilingMs > worst * 100, 'default CI coarse ceiling sits about 136x above the committed baseline worst p99 220 ms')
   assert.ok(resolved.perf.ciCoarseCeilingMs <= 600000)
   assert.ok(resolved.perf.baselineRegressionTolerancePct >= 100, 'default regression tolerance leaves shared-runner noise headroom')
 })

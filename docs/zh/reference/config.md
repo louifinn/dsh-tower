@@ -256,13 +256,14 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
   doctor 行会校验该键并如实报告为 `not applicable (no async tool measured)`；没有代码拿实测行与它比较，
   它也不是异步准入开关，异步执行由 [ADR 0013](../../adr/0013-durable-jobs-and-wakeups.md) 管。
 - `perf.ciCoarseCeilingMs`（自然数，`1..600000`，默认 `30000`）：双轨 CI 门禁执行的**粗粒度绝对上限**。已提交基线为
-  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，已针对 3.0 facade 以真实框架默认参数
-  `--reps 15 --warmup 2` 在共享 Windows 主机上从干净提交 `c3ef7d5` 重新采集：共 **78 条调用 SLO 行**，每个
-  fixture 13 条真实 `tower_script` 行，覆盖六个 fixture；最差实测行为 `injected-slow-disk` 行，p99 **389 ms**。
-  默认 30,000 ms 约为该最差行的 **77 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是
-  300 ms 的 Phase-1 热点目标；门禁不强制执行 300 ms。#349 时期 90 行 `dad096a` 基线（最差
-  `injected-slow-disk/tower_script operational read[doctor]` 252 ms，测的是已移除的直接工具）与 #348 时期 72 行 `8d5eed3` 基线
-  （11,150 ms）仅属历史，保留在[#349 性能报告](../../operations/perf-349.md)。
+  [`scripts/perf-baseline.json`](../../../scripts/perf-baseline.json)，已由 #406/R446 针对 3.0 facade 以真实框架默认参数
+  `--reps 15 --warmup 2` 在共享 Windows 主机上从干净提交 `15a23d2fbb27fae64b3738b53c64aa0e3383eada` 重新采集：
+  共 **84 条调用 SLO 行**，每个 fixture 14 条真实 `tower_script` 行（含实测只读 `repo.cleanup` 清理基线），覆盖
+  六个 fixture；最差实测行为 `injected-slow-disk` doctor 行，p99 **220 ms**。默认 30,000 ms 约为该最差行的
+  **136 倍**。它只是粗粒度灾难性回归上限，故意不等于 1000 ms 的 SLO 目标，也不是 300 ms 的 Phase-1 热点目标；
+  门禁不强制执行 300 ms。此前的 M323 重采（`c3ef7d5` 的 78 行，最差 p99 389 ms）、#349 时期 90 行 `dad096a`
+  基线（最差 `injected-slow-disk/tower_script operational read[doctor]` 252 ms，测的是已移除的直接工具）与 #348
+  时期 72 行 `8d5eed3` 基线（11,150 ms）仅属历史，保留在[#349 性能报告](../../operations/perf-349.md)。
 - `perf.baselineRegressionTolerancePct`（自然数，`0..1000`，默认 `200`）：相对已提交基线的**相对回归容差**。容差为正
   时，只有**持续性**变慢才算基线回归：实测 p99 **与**实测中位数 p50 都必须超过按对应基线统计量算出的余量，
 
@@ -286,7 +287,7 @@ checkout 会按路径单独清理。调用方取消自己的 signal 时会得到
    不适用。CI 门禁绝不在共享 runner 上把实测行与这些目标比较；同步路径的准入由 ADR 0013 的独立阈值决定。
 2. **CI 双轨门禁** 描述共享 runner 何时让构建失败：粗粒度绝对上限（`perf.ciCoarseCeilingMs`）加上相对已提交
    基线的比较（`perf.baselineRegressionTolerancePct`，正容差时附带上述 50 ms 噪声底与中位数约束）。已提交基线是在共享 Windows
-   主机上从干净提交 `c3ef7d5` 以框架默认 `--reps 15 --warmup 2` 测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
+   主机上从干净提交 `15a23d2`（#406/R446 重采 84 行，含 `repo.cleanup`）以框架默认 `--reps 15 --warmup 2` 测得，而不是在安静实验室里测得；#347 框架是测量的预言机。精确 SLO
    跟踪属于基准报告以及噪声受控或定时的精度基准，绝不属于单次嘈杂共享 runner 的 p99。`perf:gate` 只检查粗粒度
    上限与基线回归规则，**不**强制执行 300 ms 的 Phase-1 目标或 1000 ms 的同步目标。
 3. **异步准入** 仍由 ADR 0013 的门禁管理，本任务不改动：同步 p95 > 120 秒，或超过 5% 的调用接近其声明截止时间，

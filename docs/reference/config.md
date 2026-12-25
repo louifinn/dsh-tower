@@ -313,15 +313,17 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
   execution is governed by [ADR 0013](../adr/0013-durable-jobs-and-wakeups.md).
 - `perf.ciCoarseCeilingMs` (natural, `1..600000`, default `30000`): the **coarse absolute ceiling**
   the dual CI gate enforces. The committed baseline is
-  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), recaptured for the 3.0 facade with the
-  real harness defaults `--reps 15 --warmup 2` from clean `c3ef7d5` on a shared Windows host: **78
-  call-SLO rows** — 13 real `tower_script` rows per fixture across six fixtures. Its worst measured row
-  is an `injected-slow-disk` row at p99 **389 ms**. The default 30,000 ms is about **77×** that worst
-  row. It is a coarse catastrophic-regression bound only, intentionally not the 1000 ms SLO target and
-  not the 300 ms Phase-1 hot-tool goal; the gate does not enforce 300 ms. The #349-era 90-row
-  `dad096a` baseline (worst `injected-slow-disk/tower_script operational read[doctor]` 252 ms, measured removed direct
-  tools) and the #348-era 72-row `8d5eed3` baseline (11,150 ms) are history only, retained in the
-  [#349 performance report](../operations/perf-349.md).
+  [`scripts/perf-baseline.json`](../../scripts/perf-baseline.json), recaptured by #406/R446 for the 3.0 facade
+  with the real harness defaults `--reps 15 --warmup 2` from clean
+  `15a23d2fbb27fae64b3738b53c64aa0e3383eada` on a shared Windows host: **84 call-SLO rows** — 14 real
+  `tower_script` rows per fixture across six fixtures, including the measured read-only `repo.cleanup`
+  cleanup baseline. Its worst measured row is an `injected-slow-disk` doctor row at p99 **220 ms**. The
+  default 30,000 ms is about **136×** that worst row. It is a coarse catastrophic-regression bound only,
+  intentionally not the 1000 ms SLO target and not the 300 ms Phase-1 hot-tool goal; the gate does not
+  enforce 300 ms. The previous M323 recapture (78 rows from `c3ef7d5`, worst p99 389 ms) and the #349-era
+  90-row `dad096a` baseline (worst `injected-slow-disk/tower_script operational read[doctor]` 252 ms,
+  measured removed direct tools) and #348-era 72-row `8d5eed3` baseline (11,150 ms) are history only,
+  retained in the [#349 performance report](../operations/perf-349.md).
 - `perf.baselineRegressionTolerancePct` (natural, `0..1000`, default `200`): the **relative
   regression tolerance** against the committed baseline. For a positive tolerance a row is a
   baseline regression only on a **sustained** slowdown: its measured p99 **and** its measured
@@ -359,7 +361,8 @@ four keys are classified `optional-config` (tuning, not a capability row; no new
    ceiling (`perf.ciCoarseCeilingMs`) plus the relative comparison (with the 50 ms noise floor
    above) against the committed baseline (`perf.baselineRegressionTolerancePct`). The committed
    baseline was measured on a shared Windows host with the harness defaults `--reps 15 --warmup 2`
-   on clean `c3ef7d5`, not in a quiet lab; the #347 harness is the measurement oracle. Precise SLO
+   on clean `15a23d2` (#406/R446 recapture of 84 rows including `repo.cleanup`), not in a quiet lab;
+   the #347 harness is the measurement oracle. Precise SLO
    tracking belongs to the benchmark report and a noise-controlled or scheduled precision bench,
    never to a single noisy shared-runner p99. `perf:gate` checks only the coarse ceiling and the
    baseline regression rule and does **not** enforce the 300 ms Phase-1 target or the 1000 ms sync
