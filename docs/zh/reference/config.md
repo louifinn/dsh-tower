@@ -148,7 +148,7 @@ Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revi
 
 缺少 `autoCleanup`、缺少 `worktrees` 或空对象 `{}` 都得到这五个默认值。部分对象只让未写出的键继承，显式 `false` 会被保留：代码默认值先被 profile 配置覆盖，再被仓库配置覆盖，五个键之间没有隐式连带。每一原始层在解析前都严格校验：`autoCleanup` 不是普通对象（包括 `null`、数组、字符串、数字或布尔值），或任一已知键给出非布尔值（`null`、`"true"`、`0`、`1`、数组、对象等）都会以 `config-invalid` 失败；未知嵌套键以 `config-unknown-key` 失败。不做类型转换、不静默丢弃；本版本不增加环境变量、CLI 覆盖或数字阈值。既有校验与仅限 profile 的限制保持不变。
 
-#406 这一片只交付配置与只读基线：在 `tower_script` 内，五种角色都可调用只读门面方法 `tower.repo.cleanup({})`（内部 `cleanup` 检查视图）读取五个生效值、仅由 state 得出的剩余库存，以及 E 类 advisory（见[工具参考](../../reference/tools.md)）；它不执行自动清理、删除或调度。五个键的组件轴归类见[表面预算](../../reference/surface-budget.md)与[component-surface.json](../../../scripts/component-surface.json)。
+#406 这一片交付配置与只读基线；#407 在同一个只读门面方法上增加纯合并主工作树 A/B 只读预览计划。在 `tower_script` 内，五种角色都可调用 `tower.repo.cleanup({})`（内部 `cleanup` 检查视图）读取五个生效值、仅由 state 得出的剩余库存、E 类 advisory，以及逐项只读 worktree 决定与聚合（见[工具参考](../../reference/tools.md)）；它不执行自动清理、删除或调度。五个键的组件轴归类见[表面预算](../../reference/surface-budget.md)与[component-surface.json](../../../scripts/component-surface.json)。
 
 ## Forge 与 PR landing（`forge`、`landing`，#266，ADR 0020）
 
