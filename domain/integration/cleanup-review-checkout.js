@@ -1,10 +1,13 @@
-// #410: pure category-D rules for still-recorded disposable review checkouts
-// of merged missions. Kept in its own pure module so the combined plan and the
+// #410/#412: pure category-D rules for still-recorded disposable review
+// checkouts of merged missions and, only with explicit `includeAbandoned:true`
+// plus a proven-gone liveness gate and `includeReviewCheckouts:true`, of
+// abandoned missions. Kept in its own pure module so the combined plan and the
 // state-lock ownership recheck stay maintainable; it reads no filesystem, Git,
 // state file, lock, clock or environment and deletes/writes nothing.
 // @ts-check
 import path from 'node:path'
 import { ROSTER_INACTIVE_STATES, ROSTER_STATE } from '../vocabulary.js'
+import { abandonedLivenessKeepReason, abandonedMissionRosterKeys, isAbandonedStatus } from './cleanup-abandoned.js'
 
 const CASE_INSENSITIVE = process.platform === 'win32'
 
@@ -47,14 +50,14 @@ export function expandReviewCheckoutAliasKeys(value, root, canonicalRoot) {
   return keys
 }
 
-/** Whether `expectedKey` matches `candidateKey` directly or through either root spelling. */
-function claimKeyMatches(candidateKey, expectedKey, root, canonicalRoot) {
+/** Whether `expectedKey` matches `candidateKey` directly or through either root spelling (#342; reused for A/B #412). */
+export function claimKeyMatches(candidateKey, expectedKey, root, canonicalRoot) {
   if (candidateKey === expectedKey) return true
   return expandReviewCheckoutAliasKeys(candidateKey, root, canonicalRoot).has(expectedKey)
 }
 
 /** Whether any reserved key matches `expectedKey` directly or through either root spelling. */
-function reservedKeyMatches(reservedKeys, expectedKey, root, canonicalRoot) {
+export function reservedKeyMatches(reservedKeys, expectedKey, root, canonicalRoot) {
   for (const reserved of reservedKeys) {
     if (claimKeyMatches(reserved, expectedKey, root, canonicalRoot)) return true
   }
@@ -156,7 +159,11 @@ export function reviewCheckoutPlacementReason(entry, rosterIndex, claims, reserv
  * the runtime may also pass optional `extraClaimKeys` computed by
  * nearest-existing-ancestor canonical normalization for unsupported third alias
  * spellings. Reads no filesystem/Git and writes nothing.
- * @param {{ state?: any, missionId?: string | null, rosterName?: string | null, expectedPath?: string | null, targetKey?: string | null, root?: string, canonicalRoot?: string | null, reservedKeys?: string[], extraClaimKeys?: Array<{ owner: string, key: string }> }} input
+ * #412: for an abandoned mission, `allowAbandoned:true` (the effective
+ * `includeAbandoned` opt-in) is also required; optional `allowedRosterKeys`
+ * lists the non-terminal roster rows proven gone under Git authority, and any
+ * fresh row not in that set refuses the write as `live-owner`.
+ * @param {{ state?: any, missionId?: string | null, rosterName?: string | null, expectedPath?: string | null, targetKey?: string | null, root?: string, canonicalRoot?: string | null, reservedKeys?: string[], extraClaimKeys?: Array<{ owner: string, key: string }>, allowAbandoned?: boolean, allowedRosterKeys?: string[] }} input
  * @param {any} reasons stable plan reason codes passed by the combined plan
  * @returns {{ ok: true, index: number, entry: any, mission: any } | { ok: false, reason: string }}
  */
@@ -172,7 +179,17 @@ export function reviewCheckoutRecordOwnership(input = {}, reasons) {
   const missions = Array.isArray(state.missions) ? state.missions : []
   const mission = missions.find((entry) => isObject(entry) && entry.id === missionId)
   if (!mission) return { ok: false, reason: reasons.ownershipUnclear }
-  if (mission.status !== 'merged') return { ok: false, reason: reasons.statusNotMerged }
+  const abandonedMission = isAbandonedStatus(mission.status)
+  if (mission.status !== 'merged' && !abandonedMission) return { ok: false, reason: reasons.statusNotMerged }
+  if (abandonedMission) {
+    if (input.allowAbandoned !== true) return { ok: false, reason: reasons.statusNotMerged }
+    if (Array.isArray(input.allowedRosterKeys)) {
+      const allowed = new Set(input.allowedRosterKeys.map((key) => String(key)))
+      if (abandonedMissionRosterKeys(state, missionId).some((key) => !allowed.has(key))) {
+        return { ok: false, reason: reasons.liveOwner }
+      }
+    }
+  }
   // Local state claim table mirrors the combined plan: live worktrees, every
   // non-empty recorded sandbox and every roster reviewCheckout claim a path.
   /** @type {Array<{ owner: string, kind: string, key: string }>} */
@@ -230,12 +247,15 @@ export function reviewCheckoutRecordOwnership(input = {}, reasons) {
 }
 
 /**
- * Decide every still-recorded roster review checkout (category D, #410). Only
- * a unique owning mission with `status:"merged"`, a known inactive roster row
- * (never `active`/`reserved`), clear state/canonical ownership and root, and a
- * readable Git catalog for the live/missing location can become `remove` or
- * `reconcile`; dirty/detached facts are never consulted and `includeAbandoned`
- * is ignored. Returns the D decision rows in roster order.
+ * Decide every still-recorded roster review checkout (category D, #410/#412).
+ * A unique owning mission with `status:"merged"` keeps the merged rules and
+ * ignores `includeAbandoned`. An abandoned mission is evaluated with the same
+ * safety checks (so disabled switches never mask danger) and becomes eligible
+ * only when `includeAbandoned:true`, `enabled:true`, `includeReviewCheckouts`
+ * is not false and the existing liveness gate proves every non-terminal roster
+ * row gone; otherwise an otherwise-safe abandoned row keeps `status-not-merged`
+ * (or the explicit disabled reason). Dirty/detached facts are never consulted.
+ * Returns the D decision rows in roster order.
  * @param {{ missions: any[], roster: any[], claims: any[], reservedKeys: Set<string>, root: string, canonicalRoot: string | null, settings: any, registered: any, cancelled: boolean, reviewById: Record<string, any>, byId: Record<string, any>, sandboxById: Record<string, any>, liveTargetKeys: Map<number, string>, sandboxTargetKeys: Map<number, string>, reasons: any, category: string }} input
  */
 export function decideReviewCheckoutDecisions(input) {
@@ -299,7 +319,11 @@ export function decideReviewCheckoutDecisions(input) {
       decisions.push(keep(reasons.ownershipUnclear))
       continue
     }
-    if (owner.mission.status !== 'merged') {
+    // #412: abandoned missions enter D rules only with the explicit opt-in,
+    // but safety reasons are evaluated before any switch so a disabled opt-in
+    // never masks an active/reserved target, ownership hazard or live owner.
+    const abandonedMission = isAbandonedStatus(owner.mission.status)
+    if (owner.mission.status !== 'merged' && !abandonedMission) {
       decisions.push(keep(reasons.statusNotMerged))
       continue
     }
@@ -312,6 +336,13 @@ export function decideReviewCheckoutDecisions(input) {
     if (placement) {
       decisions.push(keep(placement))
       continue
+    }
+    if (abandonedMission) {
+      const livenessReason = abandonedLivenessKeepReason(roster, missionId, reviewCheckoutObservation(reviewById, entry, rosterIndex)?.liveness, reasons)
+      if (livenessReason) {
+        decisions.push(keep(livenessReason))
+        continue
+      }
     }
     const observation = reviewCheckoutObservation(reviewById, entry, rosterIndex)
     const location = isObject(observation?.location) ? observation.location : null
@@ -367,6 +398,7 @@ export function decideReviewCheckoutDecisions(input) {
     /** @param {'remove'|'reconcile'} action */
     const eligible = (action) => {
       if (settings.enabled === false) return keep(reasons.autoCleanupDisabled)
+      if (abandonedMission && settings.includeAbandoned !== true) return keep(reasons.statusNotMerged)
       if (settings.includeReviewCheckouts === false) return keep(reasons.categoryDisabled)
       return decide(action, reasons.eligible)
     }

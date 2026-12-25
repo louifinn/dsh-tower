@@ -1,25 +1,26 @@
 // tower_inspect view: cleanup — read-only configuration, residual inventory
-// baseline (#406), the pure merged main-worktree A/B, finished-survey sandbox C,
-// merged-mission review-checkout D and direct-root leftover shell F preview plan
-// (#407/#409/#410/#411, parent spec #403), and the bounded actual cleanup
-// activity window (#408/#409/#410/#411).
+// baseline (#406), the pure main-worktree A/B (merged, or opted-in abandoned
+// under the #412 liveness gate), finished-survey sandbox C, review-checkout D
+// (merged, or opted-in abandoned under includeReviewCheckouts) and direct-root
+// leftover shell F preview plan (#407/#409/#410/#411/#412, parent spec #403),
+// and the bounded actual cleanup activity window (#408/#409/#410/#411/#412).
 //
 // This view is deliberately observation-only. It reports the five effective
 // `worktrees.autoCleanup` booleans, state-derived counts of still-recorded main
-// worktrees, sandboxes and roster review checkouts grouped by mission status,
-// category-E advisory rows for unrecorded Git-registered worktrees inside the
-// effective worktree root, and a per-item read-only plan with aggregates
-// produced by the pure `domain/integration/cleanup-plan.js` rules from fresh
-// normalized facts (including a read-only liveness observation capability for
-// C finished surveys, read-only location observations for D roster rows and a
-// read-only direct-child directory/link observation for F leftovers).
-//
-// It never runs a cleaner, arm a timer, acquire a lock, write state/activity,
-// delete or modify files/Git, or append cleanup activity. Inventory, the E
-// advisory and safety reasons stay independent of the switches; effective
-// `enabled:false`, `includeSandboxes:false`/`includeReviewCheckouts:false` or
-// `includeLeftovers:false` only replaces an otherwise safe action with
-// `auto-cleanup-disabled` or `category-disabled`.
+// worktrees, sandboxes and roster review checkouts grouped by mission status
+// (including abandoned), category-E advisory rows for unrecorded Git-registered
+// worktrees inside the effective worktree root, and a per-item read-only plan
+// with aggregates produced by the pure `domain/integration/cleanup-plan.js`
+// rules from fresh normalized facts (including a read-only liveness observation
+// capability shared by C and abandoned A/B/D, read-only location observations
+// for D roster rows and a read-only direct-child directory/link observation
+// for F leftovers). The view never runs a cleaner, arm a timer, acquire a lock,
+// write state/activity, delete or modify files/Git, or append cleanup activity.
+// Inventory, the E advisory and honest safety reasons stay independent of the
+// switches; effective `enabled:false`, `includeSandboxes:false`,
+// `includeReviewCheckouts:false`, `includeLeftovers:false` or the default
+// `includeAbandoned:false` only replace otherwise-safe actions with
+// `auto-cleanup-disabled`, `category-disabled` or `status-not-merged`.
 //
 // #408 keeps the view read-only while the Host runs the automatic runtime
 // elsewhere: this view reports the bounded tail of actual `cleanup` activity

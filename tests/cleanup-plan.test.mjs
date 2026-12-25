@@ -557,14 +557,13 @@ test('cleanup plan pure decision table: eligible A remove, missing B reconcile, 
   assert.ok(cases.length >= 60, `table must stay exhaustive (${cases.length} cases)`)
 })
 
-test('cleanup plan pure table: non-merged statuses never authorize; landed evidence only adds the advisory', () => {
-  for (const status of ['planned', 'active', 'completed', 'blocked', 'paused', 'abandoned']) {
-    const mission = localMerged('M1', {
-      status,
-      ...(status === 'abandoned' ? { abandonedAt: 1 } : {}),
-    })
-    // Even with abandoned opt-in and every other switch on, abandoned is not
-    // authorized in #407; the advisory is attached only from landed evidence.
+test('cleanup plan pure table: non-merged non-abandoned statuses never authorize; landed evidence only adds the advisory', () => {
+  // #412: abandoned now has its own safety/liveness/opt-in rules covered by
+  // tests/cleanup-abandoned.test.mjs; every other non-merged status is unchanged.
+  for (const status of ['planned', 'active', 'completed', 'blocked', 'paused']) {
+    const mission = localMerged('M1', { status })
+    // Even with abandoned opt-in and every other switch on, these statuses are
+    // not authorized in #407; the advisory is attached only from landed evidence.
     const settings = { ...CODE_DEFAULTS, includeAbandoned: true }
     const plain = planOf({ missions: [mission], settings, observations: { M1: { landed: false } } })
     assertConsistent(plain, status)
@@ -666,9 +665,10 @@ test('cleanup plan pure aggregates: exact counts by category/action/reason with 
     M6: { landed: false },
     M7: cleanObservation('M7', { mergeParents: null, baselineAncestor: null }),
     M8: cleanObservation('M8', { mergeParents: null, baselineAncestor: null }),
-    M9: { landed: true },
+    // #412: abandoned clean registered worktree with the explicit opt-in.
+    M9: cleanObservation('M9'),
   }
-  const registered = registeredFor([{ id: 'M1' }, { id: 'M3' }, { id: 'M4' }, { id: 'M7' }, { id: 'M8' }])
+  const registered = registeredFor([{ id: 'M1' }, { id: 'M3' }, { id: 'M4' }, { id: 'M7' }, { id: 'M8' }, { id: 'M9' }])
   const result = planOf({ missions, observations, registered, settings: enabled })
   assertConsistent(result, 'combined-enabled')
   assert.deepEqual(result.decisions, [
@@ -680,16 +680,17 @@ test('cleanup plan pure aggregates: exact counts by category/action/reason with 
     { category: 'worktree', missionId: 'M6', path: path.resolve(candidatePath('M6')), action: 'keep', reason: 'status-not-merged', advisories: [] },
     { category: 'worktree', missionId: 'M7', path: path.resolve(candidatePath('M7')), action: 'remove', reason: 'eligible', advisories: [] },
     { category: 'worktree', missionId: 'M8', path: path.resolve(candidatePath('M8')), action: 'keep', reason: 'merge-evidence-missing', advisories: [] },
-    { category: 'worktree', missionId: 'M9', path: path.resolve(candidatePath('M9')), action: 'keep', reason: 'status-not-merged', advisories: ['landed-unrecorded'] },
+    { category: 'worktree', missionId: 'M9', path: path.resolve(candidatePath('M9')), action: 'remove', reason: 'eligible', advisories: [] },
   ])
+  // #412: M9 abandoned clean A becomes executable only under includeAbandoned:true.
   const expectedReasonCounts = Object.fromEntries(CLEANUP_PLAN_REASON_VALUES.map((reason) => [reason, 0]))
-  Object.assign(expectedReasonCounts, { eligible: 3, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 3 })
+  Object.assign(expectedReasonCounts, { eligible: 4, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 2 })
   assert.deepEqual(result.aggregates, {
     total: 9,
     byCategory: { worktree: 9, sandbox: 0, 'review-checkout': 0, leftover: 0 },
-    byAction: { remove: 2, reconcile: 1, keep: 6 },
+    byAction: { remove: 3, reconcile: 1, keep: 5 },
     byReason: expectedReasonCounts,
-    byAdvisory: { 'landed-unrecorded': 2 },
+    byAdvisory: { 'landed-unrecorded': 1 },
   })
 
   // Same safety facts with effective master switch off: only otherwise
@@ -706,16 +707,16 @@ test('cleanup plan pure aggregates: exact counts by category/action/reason with 
     ['M6', 'keep', 'status-not-merged', []],
     ['M7', 'keep', 'auto-cleanup-disabled', []],
     ['M8', 'keep', 'merge-evidence-missing', []],
-    ['M9', 'keep', 'status-not-merged', ['landed-unrecorded']],
+    ['M9', 'keep', 'auto-cleanup-disabled', []],
   ])
   const disabledReasonCounts = Object.fromEntries(CLEANUP_PLAN_REASON_VALUES.map((reason) => [reason, 0]))
-  Object.assign(disabledReasonCounts, { 'auto-cleanup-disabled': 3, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 3 })
+  Object.assign(disabledReasonCounts, { 'auto-cleanup-disabled': 4, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 2 })
   assert.deepEqual(disabled.aggregates, {
     total: 9,
     byCategory: { worktree: 9, sandbox: 0, 'review-checkout': 0, leftover: 0 },
     byAction: { remove: 0, reconcile: 0, keep: 9 },
     byReason: disabledReasonCounts,
-    byAdvisory: { 'landed-unrecorded': 2 },
+    byAdvisory: { 'landed-unrecorded': 1 },
   })
 })
 
@@ -755,18 +756,21 @@ test('cleanup plan pure: empty state zeros, input immutability, pure imports and
   assert.deepEqual(buildWorktreeCleanupPlan(input).decisions[0].advisories, [], 'no shared mutable decision state')
 
   // The pure plan imports only node:path, the pure forge model, the pure shape
-  // registry plus the pure #410 D and #411 F rules modules, and has no
-  // filesystem/process/timer/deletion/write surface in executable code.
+  // registry plus the #412 abandoned, #410 D and #411 F pure rules modules, and
+  // has no filesystem/process/timer/deletion/write surface in executable code.
   const source = fs.readFileSync(new URL('../domain/integration/cleanup-plan.js', import.meta.url), 'utf8')
   const imports = [...source.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
-  assert.deepEqual(imports.sort(), ['../forge/model.js', '../shapes/index.js', './cleanup-leftovers.js', './cleanup-review-checkout.js', 'node:path'])
+  assert.deepEqual(imports.sort(), ['../forge/model.js', '../shapes/index.js', './cleanup-abandoned.js', './cleanup-leftovers.js', './cleanup-review-checkout.js', 'node:path'])
   const dSource = fs.readFileSync(new URL('../domain/integration/cleanup-review-checkout.js', import.meta.url), 'utf8')
   const dImports = [...dSource.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
-  assert.deepEqual(dImports.sort(), ['../vocabulary.js', 'node:path'])
+  assert.deepEqual(dImports.sort(), ['../vocabulary.js', './cleanup-abandoned.js', 'node:path'])
   const fSource = fs.readFileSync(new URL('../domain/integration/cleanup-leftovers.js', import.meta.url), 'utf8')
   const fImports = [...fSource.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
   assert.deepEqual(fImports.sort(), ['./cleanup-review-checkout.js', 'node:path'])
-  for (const pureSource of [source, dSource, fSource]) {
+  const aSource = fs.readFileSync(new URL('../domain/integration/cleanup-abandoned.js', import.meta.url), 'utf8')
+  const aImports = [...aSource.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
+  assert.deepEqual(aImports.sort(), ['../roster.js'])
+  for (const pureSource of [source, dSource, fSource, aSource]) {
     for (const forbidden of ['node:fs', 'node:child_process', 'node:worker_threads', 'setTimeout', 'setInterval', 'writeState', 'appendActivity', 'rmSync', 'unlinkSync', 'worktree remove']) {
       assert.equal(pureSource.includes(forbidden), false, `pure module must not contain ${forbidden}`)
     }
@@ -1272,15 +1276,16 @@ test('real Git view: repo.cleanup returns eligible A/B, hazards, forge/local pro
       decision('forge', 'keep', 'auto-cleanup-disabled'),
       decision('completedLanded', 'keep', 'status-not-merged', ['landed-unrecorded']),
       decision('completedPending', 'keep', 'status-not-merged'),
-      decision('abandoned', 'keep', 'status-not-merged'),
+      // #412: master enabled:false downgrades the otherwise-eligible abandoned A.
+      decision('abandoned', 'keep', 'auto-cleanup-disabled'),
       decision('noProof', 'keep', 'merge-evidence-missing'),
     ]
     assert.deepEqual(nonLeftover(disabled.plan), expectedDisabledDecisions)
     assert.deepEqual(leftoverRows(disabled.plan), firstLeftover, 'master disabled never masks F state-reference/registration danger reasons')
     assert.deepEqual(disabled.plan.aggregates, planAggregates(disabled.plan.decisions))
     assert.deepEqual(disabled.plan.aggregates.byAction, { remove: 0, reconcile: 0, keep: 18 })
-    assert.equal(disabled.plan.aggregates.byReason['auto-cleanup-disabled'], 3)
-    assert.equal(disabled.plan.aggregates.byReason['status-not-merged'], 3)
+    assert.equal(disabled.plan.aggregates.byReason['auto-cleanup-disabled'], 4)
+    assert.equal(disabled.plan.aggregates.byReason['status-not-merged'], 2)
     assert.equal(disabled.plan.aggregates.byReason['state-referenced'], 8)
     assert.equal(disabled.plan.aggregates.byAdvisory['landed-unrecorded'], 1)
     assert.equal(disabled.plan.aggregates.byReason['category-disabled'], 0)
@@ -1367,12 +1372,18 @@ test('real Git view: unavailable Git/catalog evidence keeps merged candidates an
           assert.equal(row.action, 'keep', `${scenario.label}: ${key} kept`)
           assert.equal(row.reason, scenario.reason, `${scenario.label}: ${key} reports the explicit unavailable catalog reason`)
         }
-        for (const key of ['completedPending', 'abandoned']) {
+        for (const key of ['completedPending']) {
           const row = parsed.plan.decisions.find((d) => d.missionId === m[key].id)
           assert.equal(row.action, 'keep')
           assert.equal(row.reason, 'status-not-merged')
           assert.deepEqual(row.advisories, [], `${scenario.label}: no landed advisory for unlanded records`)
         }
+        // #412: disabled opt-in never masks unavailable evidence on an abandoned
+        // A row; it reports the honest probe/catalog failure instead.
+        const abandonedRow = parsed.plan.decisions.find((d) => d.missionId === m.abandoned.id)
+        assert.equal(abandonedRow.action, 'keep', `${scenario.label}: abandoned kept`)
+        assert.equal(abandonedRow.reason, scenario.reason, `${scenario.label}: abandoned reports unavailable evidence honestly`)
+        assert.deepEqual(abandonedRow.advisories, [], `${scenario.label}: unavailable evidence never gains a landed advisory`)
         // The landed advisory needs its own Git reads; when only the catalog
         // read fails those reads still succeed, while a fully missing Git
         // binary cannot establish it and the advisory is omitted.

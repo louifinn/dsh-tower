@@ -1,21 +1,28 @@
-// #408/#409/#410: automatic cleanup executor for merged recorded main worktrees
-// (A/B), finished surveys' disposable detached sandboxes (C) and merged
-// missions' still-recorded disposable review checkouts (D).
+// #408/#409/#410/#411/#412: automatic cleanup executor for merged recorded main
+// worktrees (A/B), finished surveys' disposable detached sandboxes (C), merged
+// missions' still-recorded disposable review checkouts (D), direct-root
+// leftover shells (F) and, only with the explicit includeAbandoned opt-in plus
+// the existing liveness gate, abandoned A/B/D.
 //
 // One round is a sequence of independent candidates chosen by the SAME pure
 // plan as the read-only `cleanup` view (`domain/integration/cleanup-plan.js`).
 // Only a proven live merged A worktree (`remove`), proven missing merged B
 // record (`reconcile`), a finished survey sandbox with no live owner and
 // valid ownership/root (`remove` live registered checkout, `reconcile` proven
-// absent directory), or a merged mission's inactive/unreserved review checkout
+// absent directory), a merged mission's inactive/unreserved review checkout
 // (`remove` live registered directory or empty shell, `reconcile` proven absent
-// directory) is executed; every keep, disabled, non-terminal or unavailable row
-// is untouched. Category C uses the same caller-held-lock physical helper
-// (`removeDisposableWorktree`, #405) and category D uses the #405 lock-free
-// `removeDisposableReviewCheckout` helper (bounded retry/force plus proven
-// empty residual shell); neither writes a legacy cleanup-error field on
-// automatic failure and neither self-triggers a retry. D never requires a clean
-// tree, attached HEAD or branch.
+// directory) or an opted-in abandoned A/B/D row that passed the same safety
+// checks and a proven-gone liveness gate is executed; every keep, disabled,
+// non-terminal or unavailable row is untouched. Category C uses the same
+// caller-held-lock physical helper (`removeDisposableWorktree`, #405) and
+// category D uses the #405 lock-free `removeDisposableReviewCheckout` helper
+// (bounded retry/force plus proven empty residual shell); neither writes a
+// legacy cleanup-error field on automatic failure and neither self-triggers a
+// retry. D merged never requires clean/attached HEAD/branch or liveness;
+// abandoned D requires opt-in, liveness gone and includeReviewCheckouts.
+// Abandoned A is proven owned/registered/root/clean with no HEAD or merged-tip
+// evidence requirement and dirty never forced; abandoned B is truly missing.
+// Both only attempt safe `git branch -d` and stamp worktreeRemovedAt on success.
 //
 // Lock order and authority:
 //  1. A cheap read-only plan shortlist runs outside every lock. No candidate ->
@@ -58,7 +65,8 @@ import {
 } from '../domain/integration/cleanup-activity.js'
 import { removeDisposableWorktree } from './disposableCleanup.js'
 import { executeLeftoverCandidate } from './leftoverCleanup.js'
-import { executeReviewCheckoutCandidate } from './reviewCleanup.js'
+import { canonicalFreshClaimKeys, executeReviewCheckoutCandidate } from './reviewCleanup.js'
+import { abandonedMissionRosterKeys } from '../domain/integration/cleanup-abandoned.js'
 import {
   canonicalStateClaimKey,
   cleanupAdvisoryFailureReason,
@@ -196,7 +204,7 @@ async function appendCleanupActivityBestEffort(tower, row, log) {
  * a new reservation/claim took the target, or when the state write itself fails.
  * Success activity is appended best-effort only after the state write landed.
  * @param {any} tower
- * @param {{ missionId: string, path: string, branch: string, targetKey: string, root: string, canonicalRoot: string | null }} capture
+ * @param {{ missionId: string, path: string, branch: string, targetKey: string, root: string, canonicalRoot: string | null, abandoned?: boolean, allowedRosterKeys?: string[] }} capture
  * @param {'removed' | 'reconciled'} outcome
  * @param {number} at
  * @param {{ name: string, outcome: 'deleted' | 'retained', error?: string }} branch
@@ -211,6 +219,8 @@ async function commitCleanupSuccess(tower, capture, outcome, at, branch, context
       const fresh = await loadFreshState(tower)
       if (aborted()) return { committed: false, reason: 'disposed' }
       const reservedKeys = reservedCleanupKeys(fresh, capture.root, capture.canonicalRoot)
+      const extraClaimKeys = await canonicalFreshClaimKeys({ canonicalClaimKey: canonicalStateClaimKey }, tower, fresh)
+      if (aborted()) return { committed: false, reason: 'disposed' }
       const ownership = cleanupWorktreeRecordOwnership({
         state: fresh,
         missionId: capture.missionId,
@@ -220,6 +230,11 @@ async function commitCleanupSuccess(tower, capture, outcome, at, branch, context
         root: capture.root,
         canonicalRoot: capture.canonicalRoot,
         reservedKeys,
+        extraClaimKeys,
+        // #412: an abandoned record is stampable only while the opt-in held and
+        // no new non-terminal roster row appeared beyond the proven-gone set.
+        allowAbandoned: capture.abandoned === true,
+        allowedRosterKeys: capture.allowedRosterKeys,
       })
       if (!ownership.ok) {
         logDebug(context.log, `auto-cleanup left ${capture.missionId} unstamped: ${ownership.reason}`)
@@ -246,9 +261,10 @@ async function commitCleanupSuccess(tower, capture, outcome, at, branch, context
         return { committed: false, reason: 'state-write-failed', error: errorText(error) }
       }
       const branchLabel = branch.outcome === 'retained' ? `${branch.name} retained` : `${branch.name} deleted`
+      const missionKind = capture.abandoned === true ? 'abandoned' : 'merged'
       const text = outcome === 'removed'
-        ? `auto-cleanup removed merged worktree ${capture.missionId} at ${capture.path} (branch ${branchLabel})`
-        : `auto-cleanup reconciled merged worktree ${capture.missionId} (directory already gone) at ${capture.path} (branch ${branchLabel})`
+        ? `auto-cleanup removed ${missionKind} worktree ${capture.missionId} at ${capture.path} (branch ${branchLabel})`
+        : `auto-cleanup reconciled ${missionKind} worktree ${capture.missionId} (directory already gone) at ${capture.path} (branch ${branchLabel})`
       const row = buildCleanupActivity({
         at,
         text,
@@ -532,6 +548,9 @@ async function executeCandidate(tower, candidate, context) {
       if (!worktree || typeof worktree.branch !== 'string' || worktree.branch.trim().length === 0) {
         return { phase: 'kept', reason: CLEANUP_PLAN_REASONS.ownershipUnclear }
       }
+      // #412: abandoned A/B is authorized only under the explicit opt-in; the
+      // rows proven gone under this Git right are captured for the state lock.
+      const abandoned = mission?.status === 'abandoned'
       const observation = evidence.observations?.[candidate.missionId]
       const rawTarget = decision.action === 'remove'
         ? observation?.location?.canonicalPath
@@ -554,6 +573,8 @@ async function executeCandidate(tower, candidate, context) {
         targetKey,
         root: evidence.root,
         canonicalRoot: evidence.canonicalRoot,
+        abandoned,
+        ...(abandoned ? { allowedRosterKeys: abandonedMissionRosterKeys(fresh, candidate.missionId) } : {}),
       }
       if (decision.action === 'reconcile') {
         // Category B: proven absent directory, valid record/root/ownership and
@@ -562,8 +583,9 @@ async function executeCandidate(tower, candidate, context) {
         const branch = await deleteBranchSafely(tower, capture.branch)
         return { phase: 'reconciled', capture, branch }
       }
-      // Category A: the verified clean registered live worktree at the merge
-      // tip. Invoke the #405 lock-free physical helper under this Git right.
+      // Category A: the verified clean registered live worktree (merged at the
+      // merge tip; abandoned without any HEAD proof). Invoke the #405 lock-free
+      // physical helper under this Git right. Only safe `git branch -d` follows.
       const removal = await removeDisposableWorktree(tower, capture.targetPath, removalOptions)
       if (!(removal.ok && removal.removed && removal.outcome === 'removed')) {
         return { phase: 'removal-failed', capture, removal }
@@ -600,7 +622,7 @@ async function executeCandidate(tower, candidate, context) {
     const at = now()
     const row = buildCleanupActivity({
       at,
-      text: `auto-cleanup failed to remove merged worktree ${capture.missionId} at ${capture.path}: ${reason}`,
+      text: `auto-cleanup failed to remove ${capture.abandoned === true ? 'abandoned' : 'merged'} worktree ${capture.missionId} at ${capture.path}: ${reason}`,
       category: 'worktree',
       missionId: capture.missionId,
       path: capture.path,
@@ -659,8 +681,9 @@ async function executeCandidate(tower, candidate, context) {
  * parentStatus, parentAuthoritative } | null> }`. `removal` is an internal test
  * seam forwarded to the #405 helper; production leaves it unset (its bounded
  * 3-attempt/50 ms default). `observeLiveness` is the read-only catalog
- * observation capability used by category C; when absent, any non-inactive
- * roster row is kept `liveness-unavailable` rather than assumed gone.
+ * observation capability shared by category C and #412 abandoned A/B/D; when
+ * absent, any non-inactive roster row is kept `liveness-unavailable` rather
+ * than assumed gone.
  * @param {any} tower
  * @param {{ now?: () => number, disposed?: () => boolean, signal?: any, log?: any, removal?: { attempts?: number, delayMs?: number }, observeLiveness?: any }} [context]
  */

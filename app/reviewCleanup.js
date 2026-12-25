@@ -1,12 +1,15 @@
-// #410: category-D automatic cleanup executor for still-recorded disposable
-// review checkouts of merged missions. Extracted from app/autoCleanup.js so
-// each runtime module stays within the single-file architecture budget; the
-// single debounced runtime owns scheduling and calls this executor for each
-// shortlisted review-checkout candidate.
+// #410/#412: category-D automatic cleanup executor for still-recorded disposable
+// review checkouts of merged missions and, only under the explicit
+// `includeAbandoned` opt-in with the liveness gate and `includeReviewCheckouts`,
+// of abandoned missions. Extracted from app/autoCleanup.js so each runtime
+// module stays within the single-file architecture budget; the single debounced
+// runtime owns scheduling and calls this executor for each shortlisted
+// review-checkout candidate.
 // @ts-check
 import path from 'node:path'
 import { validateState } from '../domain/state.js'
 import { CLEANUP_PLAN_REASONS, cleanupReviewCheckoutRecordOwnership } from '../domain/integration/cleanup-plan.js'
+import { abandonedMissionRosterKeys } from '../domain/integration/cleanup-abandoned.js'
 import { CLEANUP_FAILURE_REASONS, buildCleanupActivity } from '../domain/integration/cleanup-activity.js'
 import { removeDisposableReviewCheckout } from './disposableCleanup.js'
 import { reservedCleanupKeys } from './cleanupFacts.js'
@@ -24,7 +27,7 @@ import { pathKey } from './reviewCheckout.js'
  * @param {any} deps @param {any} tower @param {any} state
  * @returns {Promise<Array<{ owner: string, key: string }>>}
  */
-async function canonicalFreshClaimKeys(deps, tower, state) {
+export async function canonicalFreshClaimKeys(deps, tower, state) {
   /** @type {Array<{ owner: string, key: string }>} */
   const extra = []
   if (typeof deps?.canonicalClaimKey !== 'function') return extra
@@ -81,7 +84,7 @@ async function canonicalFreshClaimKeys(deps, tower, state) {
  * deleting again.
  * @param {any} deps round helpers supplied by autoCleanup (state/fresh plan/activity/logging/phase labels)
  * @param {any} tower
- * @param {{ missionId: string, rosterName: string, path: string, targetKey: string, root: string, canonicalRoot: string | null }} capture
+ * @param {{ missionId: string, rosterName: string, path: string, targetKey: string, root: string, canonicalRoot: string | null, abandoned?: boolean, allowedRosterKeys?: string[] }} capture
  * @param {'removed' | 'reconciled'} outcome
  * @param {number} at
  * @param {{ disposed: () => boolean, signal?: any, log?: any }} context
@@ -111,6 +114,11 @@ async function commitReviewCheckoutCleanupSuccess(deps, tower, capture, outcome,
         canonicalRoot: capture.canonicalRoot,
         reservedKeys,
         extraClaimKeys,
+        // #412: an abandoned mission row is clearable only while the opt-in
+        // that authorized it still applies and no fresh non-terminal roster
+        // row appeared beyond those proven gone under Git authority.
+        allowAbandoned: capture.abandoned === true,
+        allowedRosterKeys: capture.allowedRosterKeys,
       })
       if (!ownership.ok) {
         logDebug(context.log, `auto-cleanup left review checkout of ${capture.missionId} uncleared: ${ownership.reason}`)
@@ -133,9 +141,10 @@ async function commitReviewCheckoutCleanupSuccess(deps, tower, capture, outcome,
         logWarn(context.log, `auto-cleanup state commit failed for review checkout of ${capture.missionId}`, error)
         return { committed: false, reason: 'state-write-failed', error: errorText(error) }
       }
+      const missionKind = capture.abandoned === true ? 'abandoned' : 'merged'
       const text = outcome === 'removed'
-        ? `auto-cleanup removed review checkout for merged mission ${capture.missionId} at ${capture.path}`
-        : `auto-cleanup reconciled review checkout for merged mission ${capture.missionId} (directory already gone) at ${capture.path}`
+        ? `auto-cleanup removed review checkout for ${missionKind} mission ${capture.missionId} at ${capture.path}`
+        : `auto-cleanup reconciled review checkout for ${missionKind} mission ${capture.missionId} (directory already gone) at ${capture.path}`
       const row = buildCleanupActivity({
         at,
         text,
@@ -224,6 +233,13 @@ export async function executeReviewCheckoutCandidate(engine, tower, candidate, c
         return { phase: 'kept', reason: CLEANUP_PLAN_REASONS.directoryUnavailable }
       }
       const targetKey = pathKey(validatedTarget ?? entry.reviewCheckout)
+      // #412: an abandoned mission's review checkout is cleared only while the
+      // mission stays abandoned and no fresh non-terminal roster row appears;
+      // capture the rows proven gone under Git authority for the state-lock recheck.
+      const mission = Array.isArray(fresh.missions)
+        ? fresh.missions.find((candidateMission) => candidateMission?.id === candidate.missionId)
+        : null
+      const abandoned = mission?.status === 'abandoned'
       const capture = {
         missionId: candidate.missionId,
         rosterName: entry.name,
@@ -232,6 +248,8 @@ export async function executeReviewCheckoutCandidate(engine, tower, candidate, c
         targetKey,
         root: evidence.root,
         canonicalRoot: evidence.canonicalRoot,
+        abandoned,
+        ...(abandoned ? { allowedRosterKeys: abandonedMissionRosterKeys(fresh, candidate.missionId) } : {}),
       }
       if (decision.action === 'reconcile') return { phase: 'review-checkout-reconciled', capture }
       // Category D live registered checkout (or residual empty shell): the same
@@ -269,7 +287,7 @@ export async function executeReviewCheckoutCandidate(engine, tower, candidate, c
     const at = now()
     const row = buildCleanupActivity({
       at,
-      text: `auto-cleanup failed to remove review checkout for merged mission ${capture.missionId} at ${capture.path}: ${reason}`,
+      text: `auto-cleanup failed to remove review checkout for ${capture.abandoned === true ? 'abandoned' : 'merged'} mission ${capture.missionId} at ${capture.path}: ${reason}`,
       category: 'review-checkout',
       missionId: capture.missionId,
       path: capture.path,

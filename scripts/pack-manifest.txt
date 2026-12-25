@@ -252,6 +252,7 @@ domain/forge/model.js
 domain/forge/state.js
 domain/gate.js
 domain/generated/deny-surface.js
+domain/integration/cleanup-abandoned.js
 domain/integration/cleanup-activity.js
 domain/integration/cleanup-leftovers.js
 domain/integration/cleanup-plan.js

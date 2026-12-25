@@ -36,7 +36,7 @@ export function autoCleanupSchema() {
       .description('Master switch for automatic cleanup policy (default true). false disables automatic cleanup only; explicit manual teardown, state commits, merges and the scheduler keep their existing behaviour.'),
     includeAbandoned: Schema.boolean()
       .default(DEFAULT_AUTO_CLEANUP.includeAbandoned)
-      .description('Opt-in extension for abandoned missions (default false): include an abandoned mission\'s main worktree and review checkout in automatic cleanup policy when its existing liveness rules prove no live owner. Never required for survey sandboxes.'),
+      .description('Opt-in extension for abandoned missions (default false). With enabled true it also allows abandoned A/B main worktrees (clean proven-owned A removed, truly-missing B reconciled, safe git branch -d only) and abandoned D review checkouts (which also require includeReviewCheckouts) only when the existing liveness rules prove every non-terminal roster row gone; otherwise abandoned rows stay status-not-merged or their honest safety/disabled reason. Never required for survey sandboxes or leftovers.'),
     includeSandboxes: Schema.boolean()
       .default(DEFAULT_AUTO_CLEANUP.includeSandboxes)
       .description('Include finished surveys\' disposable detached sandboxes in automatic cleanup policy (default true).'),
