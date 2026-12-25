@@ -138,6 +138,18 @@ Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revi
 与 `plan.autoReview` 已在 `docs/reference/surface-budget.md` 与 `scripts/component-surface.json` 分类。
 完整行为、可编辑矩阵、准入策略与人类循环见 [scheduler.md](scheduler.md)。
 
+## 自动清理策略（`worktrees.autoCleanup`，#406）
+
+`worktrees.autoCleanup` 是现有 `worktrees` 分组下的嵌套 `optional-config` 对象（不是新的分组或组件行，见[组件表面](../../reference/component-surface.md)）。它包含五个彼此独立的布尔键，全部计入配置键：
+
+- `enabled` 默认 `true`：自动清理总开关。`false` 只停用自动清理；显式 teardown、状态提交、merge 与调度器保持原行为。
+- `includeAbandoned` 默认 `false`：opt-in 扩展；开启后在现有 liveness 规则证明没有 live owner 时，abandoned 任务线的主工作树与 review checkout 也纳入自动清理策略。survey sandbox 从不要求它。
+- `includeSandboxes`、`includeReviewCheckouts` 与 `includeLeftovers` 各自默认 `true`：彼此独立的类别开关，分别对应已结束 survey 的可丢弃 sandbox、roster 仍记录的 review checkout，以及工作树根目录下空目录或仅含 Tower 已登记 node_modules 链接的遗留目录。Git 已注册但状态未记录的工作树只作 advisory，绝不当成遗留目录。
+
+缺少 `autoCleanup`、缺少 `worktrees` 或空对象 `{}` 都得到这五个默认值。部分对象只让未写出的键继承，显式 `false` 会被保留：代码默认值先被 profile 配置覆盖，再被仓库配置覆盖，五个键之间没有隐式连带。每一原始层在解析前都严格校验：`autoCleanup` 不是普通对象（包括 `null`、数组、字符串、数字或布尔值），或任一已知键给出非布尔值（`null`、`"true"`、`0`、`1`、数组、对象等）都会以 `config-invalid` 失败；未知嵌套键以 `config-unknown-key` 失败。不做类型转换、不静默丢弃；本版本不增加环境变量、CLI 覆盖或数字阈值。既有校验与仅限 profile 的限制保持不变。
+
+#406 这一片只交付配置与只读基线：现有只读检查工具的 `cleanup` 视图报告五个生效值、仅由 state 得出的剩余库存，以及 E 类 advisory（见[工具参考](../../reference/tools.md)）；它不执行自动清理、删除或调度。五个键的组件轴归类见[表面预算](../../reference/surface-budget.md)与[component-surface.json](../../../scripts/component-surface.json)。
+
 ## Forge 与 PR landing（`forge`、`landing`，#266，ADR 0020）
 
 M327 在两个 section 中新增四个键，默认全部保持原有 branch-only 行为；在 `scripts/component-surface.json` 中分类为 `optional-config`，不是组件行。**schema 中不存在 token、凭据或密钥键**：`forge.token`、`landing.tokens` 等未知键以 `config-unknown-key` 拒绝。

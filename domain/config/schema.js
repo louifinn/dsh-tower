@@ -20,8 +20,10 @@ import { materializeVolatile, resolveReviewPolicy } from '../integration/review.
 import { DEFAULT_DENY_TOOLS } from '../deny-owners.js'
 import { RULE_TEXT_MAX_CHARS, legacySpawnModelNote, validateSpawnRoutingRaw } from '../routing/model-pool.js'
 import { assertForgeValues } from './forge.js'
+import { assertAutoCleanupValues, assertNoUnknownNestedSwitchKeys, autoCleanupSchema, configKeyEntries as collectConfigKeyEntries } from './auto-cleanup.js'
 
 export { assertForgeValues }
+export { AUTO_CLEANUP_KEYS, DEFAULT_AUTO_CLEANUP, assertAutoCleanupValues, isBooleanSwitchGroup } from './auto-cleanup.js'
 
 // #161: `mode.denyTools` has no hand-written default here. The default is the
 // union of every tool the foreign-orchestration owners register — see
@@ -275,9 +277,11 @@ export const Config = Schema.object({
     .description('Git subprocess policy.'),
   worktrees: Schema.object({
     root: Schema.string().description('Default parent directory for mission worktrees; empty derives <main-checkout-parent>/.dsh-tower-worktrees/<hash>.'),
+    // #406: nested optional-config boolean policy; leaves are counted individually.
+    autoCleanup: autoCleanupSchema(),
   })
     .default({})
-    .description('Worktree placement.'),
+    .description('Worktree placement and automatic cleanup policy.'),
   spawn: Schema.object({
     workerPreset: Schema.string().default('tower-worker').description('Agent preset for build workers.'),
     reviewerPreset: Schema.string().default('tower-reviewer').description('Agent preset for reviewers.'),
@@ -531,27 +535,15 @@ function configGroupKeys() {
   )
 }
 
-/**
- * The user-facing config surface (#84): every leaf key one level deep plus the
- * names of the object sections. The generated config reference, `tower_doctor`
- * and the surface baseline all count this same shape, so "how many concepts"
- * is one number rather than three near-identical ones.
- *
- * @param {any} [config] the Schemastery root (defaults to the live `Config`)
- * @returns {{ keys: string[], sections: string[], count: number }}
- */
+/** #406: one entry per counted config key, including boolean-switch group leaves. @param {any} [config] @returns {Array<{ key: string, schema: any, parent: any }>} */
+export function configKeyEntries(config = Config) {
+  return collectConfigKeyEntries(config)
+}
+
+/** The user-facing config surface (#84): counted leaf keys plus object section names. @param {any} [config] @returns {{ keys: string[], sections: string[], count: number }} */
 export function configSurface(config = Config) {
-  const keys = []
-  const sections = []
-  for (const [key, schema] of Object.entries(config?.dict ?? {})) {
-    const dict = schema?.dict
-    if (dict && typeof dict === 'object') {
-      sections.push(key)
-      for (const child of Object.keys(dict)) keys.push(`${key}.${child}`)
-    } else {
-      keys.push(key)
-    }
-  }
+  const keys = configKeyEntries(config).map((entry) => entry.key)
+  const sections = Object.entries(config?.dict ?? {}).filter(([, schema]) => schema?.dict && typeof schema.dict === 'object').map(([key]) => key)
   return { keys, sections, count: keys.length }
 }
 
@@ -614,6 +606,7 @@ export function assertKnownKeys(raw, label) {
       `${label} has unknown key(s) ${unknown.join(', ')} — config is { ${known.map((key) => `${key}?`).join(', ')} }`,
     )
   }
+  const schemas = Config.dict ?? {}
   for (const [group, allowed] of Object.entries(groups)) {
     const value = raw[group]
     if (value === undefined) continue
@@ -627,6 +620,8 @@ export function assertKnownKeys(raw, label) {
       )
     }
   }
+  // #406: nested boolean-switch groups reject unknown keys at every layer.
+  assertNoUnknownNestedSwitchKeys(raw, label, schemas)
 }
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -717,6 +712,9 @@ export function resolveTowerConfig(rawConfig) {
   assertPerfValues(raw, 'Tower config')
   assertUiValues(raw, 'Tower config')
   assertForgeValues(raw, 'Tower config')
+  // #406: strict nested boolean policy values, before Schemastery can absorb
+  // null/strings/numbers into defaults or coerce them.
+  assertAutoCleanupValues(raw, 'Tower config')
   // ADR 0027: strict profile validation of spawn.models/defaults/followMain/rule
   // (unknown route keys, required provider/model, reserved inherit, fallback
   // membership/dedupe/max 4, default alias references and rule shape).

@@ -699,6 +699,14 @@ test('authorization: unknown is denied everywhere except public rows, the two se
       (error) => assertCode(error, 'not-authorized', /does not participate in mission M2/),
     )
     assert.equal((await authorize('tower_inspect', survey, { args: { view: 'diff', missionId: 'M3' } })).access, ACTOR_ACCESS.survey)
+
+    // #406: cleanup is a public read-only view like status/preflight/doctor:
+    // the same tower_inspect row authorizes it for every access class without
+    // mission participation or any write capability, and it is not narrowed.
+    for (const actor of [unknown, worker, reviewer, survey]) {
+      const grant = await authorize('tower_inspect', actor, { args: { view: 'cleanup' } })
+      assert.equal(grant.access, actor.access, `cleanup view keeps ${actor.access} access without a write capability`)
+    }
   } finally {
     removeTemp(root)
   }

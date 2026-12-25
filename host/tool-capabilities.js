@@ -528,9 +528,11 @@ export function registerCoreTowerTools(ctx, options = {}) {
 
   registerMissionTool(ctx, { openTower, define, actorFor, requireKnownActor, requestHumanAcceptance })
 
-  // #163 Phase 3: the six read-only views (status, roster, diff, preflight,
+  // #163 Phase 3: the read-only views (status, roster, diff, preflight,
   // findings, doctor) share one state and three arguments; one tool with a view
-  // enum replaces their separate descriptions and schemas.
+  // enum replaces their separate descriptions and schemas. #406 adds the
+  // seventh read-only view cleanup (autoCleanup settings + state inventory +
+  // advisory), routed by the same tool without any write capability.
   registerInspectTool(ctx, {
     define,
     openTower,

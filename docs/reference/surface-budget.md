@@ -482,6 +482,11 @@ record. Recorded as growth decisions in
 | `merge.maxBufferBytes` | tuning | Captured merge output buffer. |
 | `git.timeoutMs` | tuning | Default Git command timeout outside merge. |
 | `worktrees.root` | tuning | Default worktree placement. |
+| `worktrees.autoCleanup.enabled` | tuning | Nested `worktrees.autoCleanup` master switch for automatic cleanup policy (boolean, default true; #406/#403). False disables automatic cleanup only; explicit teardown, state commits, merges and the scheduler keep their existing behaviour. Not a component row. |
+| `worktrees.autoCleanup.includeAbandoned` | tuning | Nested opt-in extension for abandoned missions' main worktrees and review checkouts (boolean, default false; #406/#403). Independent of the other four booleans and never required for survey sandboxes. Not a component row. |
+| `worktrees.autoCleanup.includeSandboxes` | tuning | Nested category preference for finished surveys' disposable detached sandboxes (boolean, default true; #406/#403), independent of the other four booleans. Not a component row. |
+| `worktrees.autoCleanup.includeReviewCheckouts` | tuning | Nested category preference for review checkouts still recorded on roster entries (boolean, default true; #406/#403), independent of the other four booleans. Not a component row. |
+| `worktrees.autoCleanup.includeLeftovers` | tuning | Nested category preference for empty or Tower-link-only leftover directories under the worktree root (boolean, default true; #406/#403), independent of the other four booleans; unrecorded registered worktrees stay advisory only. Not a component row. |
 | `spawn.workerPreset` | core | Chooses the tool surface a worker receives. |
 | `spawn.models` | tuning | Profile-owned named model pool alias → `{provider, model, description?, reasoningEffort?, maxTokens?, fallback?}`; direct fallback is deduplicated, bounded to four candidates including the primary and never recursive. Governance stays elsewhere: a repository config cannot define models, and every alias must fit the live Host allowed routes (ADR 0027). |
 | `spawn.defaults` | tuning | Profile-owned default selections `{worker, reviewer, survey}`, each a defined `spawn.models` alias or `inherit`; omitted inherits the parent/tower model. It is the only routing selection a repository config may set (ADR 0027). |

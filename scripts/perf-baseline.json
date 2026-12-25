@@ -3539,7 +3539,7 @@
       "na": [
         {
           "view": "plan",
-          "reason": "not a registered tower_inspect view at this commit; INSPECT_VIEWS in domain/vocabulary.js registers only status, roster, diff, preflight, findings and doctor"
+          "reason": "not a registered tower_inspect view at this commit; INSPECT_VIEWS in domain/vocabulary.js registers only status, roster, diff, preflight, findings, doctor and cleanup"
         }
       ]
     },

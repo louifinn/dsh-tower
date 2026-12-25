@@ -1,11 +1,12 @@
-// tower_inspect (#163 Phase 3): one read-only tool with six views.
-// Each view keeps its own module and pure projection; this module only routes.
+// tower_inspect (#163 Phase 3): one read-only tool whose views each keep their
+// own module and pure projection; this module only routes. #406 adds cleanup.
 import { SCHEMAS, output } from '../domain/contracts/outputs.js'
 import { TowerToolError } from '../domain/errors.js'
 import { InspectInput } from '../domain/contracts/tool-inputs/index.js'
 import { INSPECT_REVIEW_PROJECTIONS } from '../domain/contracts/tool-inputs/inspect.js'
 import { legacyReviewFindings, reviewFindings } from '../domain/missions/review.js'
 import { INSPECT_VIEW, INSPECT_VIEWS } from '../domain/vocabulary.js'
+import { runCleanupView } from './views/cleanup.js'
 import { runDiffView } from './views/diff.js'
 import { runDoctorView } from './views/doctor.js'
 import { runPreflightView } from './views/preflight.js'
@@ -20,8 +21,11 @@ import { resolvedRepoRoot } from '../host/tool-repo.js'
 // #301: preflight answers partial at its own budget, so the line says so.
 // #250: a missionId status detail returns review verdicts by default; the
 // advertised line names the reviews projection inside the 300-char budget.
+// #406: cleanup is the seventh view. The line stays exactly at the 300-character
+// budget while naming all seven and keeping the reviews/detail wording pinned
+// by the contract tests.
 export const INSPECT_DESCRIPTION =
-  'Read-only Tower views: status (dashboard, one mission [reviews: none|verdicts|full, default verdicts], or one agent), roster (live activity/history), diff (mission patch), preflight (merge gate; 60s budget, may be partial), findings (ids, open and closed), doctor (health); never writes state or git.'
+  'Read-only Tower views: status (dashboard, one mission [reviews: none|verdicts|full, default verdicts] or one agent), roster (activity), diff (patch), preflight (merge gate; 60s partial), findings (open/closed ids), doctor (health), cleanup (settings, inventory, orphan advisory); no state/git writes.'
 
 const AGENT_VIEWS = /** @type {Set<string>} */ (new Set([INSPECT_VIEW.status, INSPECT_VIEW.roster]))
 const MISSION_VIEWS = /** @type {Set<string>} */ (
@@ -154,6 +158,7 @@ export function registerInspectTool(ctx, deps) {
       else if (view === INSPECT_VIEW.diff) value = await runDiffView(args, exec, actor, deps)
       else if (view === INSPECT_VIEW.preflight) value = await runPreflightView(ctx, args, exec, deps)
       else if (view === INSPECT_VIEW.findings) value = await runFindingsView(args, deps)
+      else if (view === INSPECT_VIEW.cleanup) value = await runCleanupView(args, exec, deps)
       else value = await runDoctorView(ctx, args, exec, deps)
       return { ...(value && typeof value === 'object' ? value : {}), view }
     },

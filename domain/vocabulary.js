@@ -144,7 +144,7 @@ export const REVIEW_FINDING_STATUS = Object.freeze({ open: 'open', fixed: 'fixed
 /** @type {readonly string[]} */
 export const REVIEW_FINDING_STATUSES = Object.freeze(Object.values(REVIEW_FINDING_STATUS))
 
-/** #163 Phase 3: the read-only views served by `tower_inspect`. */
+/** #163 Phase 3: the read-only views served by `tower_inspect`; #406 adds cleanup. */
 export const INSPECT_VIEW = Object.freeze({
   status: 'status',
   roster: 'roster',
@@ -152,6 +152,7 @@ export const INSPECT_VIEW = Object.freeze({
   preflight: 'preflight',
   findings: 'findings',
   doctor: 'doctor',
+  cleanup: 'cleanup',
 })
 /** @type {readonly string[]} */
 export const INSPECT_VIEWS = Object.freeze(Object.values(INSPECT_VIEW))

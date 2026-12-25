@@ -159,6 +159,18 @@ These keys are tuning/settings, not component rows: `scheduler.enabled`, `schedu
 editability matrix, admission policy and human loop are documented in
 [scheduler.md](scheduler.md).
 
+## Automatic cleanup policy (`worktrees.autoCleanup`, #406)
+
+`worktrees.autoCleanup` is a nested `optional-config` object under the existing `worktrees` section (not a new section or component row; see [Component surface](component-surface.md)). It carries five independent booleans, all counted config keys:
+
+- `enabled` defaults `true`: the automatic-cleanup master switch. `false` disables automatic cleanup only; explicit teardown, state commits, merges and the scheduler are unchanged.
+- `includeAbandoned` defaults `false`: opt-in extension that also considers abandoned missions' main worktrees and review checkouts when the existing liveness rules prove no live owner. It is never required for survey sandboxes.
+- `includeSandboxes`, `includeReviewCheckouts` and `includeLeftovers` each default `true`: independent category switches for finished surveys' disposable sandboxes, roster-recorded review checkouts, and empty or Tower-registered-link-only leftover directories under the worktree root. Unrecorded registered worktrees stay advisory only and are never leftovers.
+
+A missing `autoCleanup` section, a missing `worktrees` section or `{}` yields all five defaults. A partial object inherits only the keys it omits, and an explicit `false` is preserved: code defaults are overlaid by profile config, then repository config, with no implicit coupling between the five keys. Each raw layer is validated strictly before resolution: a non-plain-object `autoCleanup` (including `null`, array, string, number or boolean) or any non-boolean value for a known key (`null`, `"true"`, `0`, `1`, arrays or objects) fails with `config-invalid`; an unknown nested key fails with `config-unknown-key`. There is no type coercion or silent drop, and this release adds no environment or CLI override and no numeric threshold. Existing validation and profile-only restrictions are unchanged.
+
+The #406 slice is configuration plus a read-only baseline: the existing read-only inspect tool's `cleanup` view reports the five effective values, state-derived residual inventory and the category-E advisory (see [Tools reference](tools.md)); it performs no automatic cleanup, deletion or scheduling. All five keys are classified in [surface-budget.md](surface-budget.md) and [component-surface.json](../../scripts/component-surface.json).
+
 ## Forge and PR landing (`forge`, `landing`, #266, ADR 0020)
 
 Four keys in two sections were added by M327; both default to the pre-existing branch-only behaviour. They are classified `optional-config` in `scripts/component-surface.json` and are not component rows. **No token, credential or secret key exists in the schema**: unknown keys such as `forge.token` or `landing.tokens` are refused with `config-unknown-key`.

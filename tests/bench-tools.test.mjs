@@ -46,7 +46,7 @@ import {
   removeFixture,
   shapeForFixture,
 } from '../scripts/bench/fixtures.mjs'
-import { BENCH_CASES, BLOCKING_CASES, NA_INSPECT_VIEWS, NA_TOOLS, runBenchmark } from '../scripts/bench/runner.mjs'
+import { BENCH_CASES, BENCH_INSPECT_VIEWS, BLOCKING_CASES, NA_INSPECT_VIEWS, NA_TOOLS, runBenchmark } from '../scripts/bench/runner.mjs'
 import { benchDeps, createBenchHarness, resetBenchTiming } from '../scripts/bench/harness.mjs'
 import { observationSummary } from '../host/tool-observers.js'
 import { INSPECT_VIEWS } from '../domain/vocabulary.js'
@@ -418,7 +418,7 @@ test('coverage: every live facade tool and every tower_script read concern is ac
     rows,
     blockingRows,
     naTools: NA_TOOLS,
-    registeredViews: INSPECT_VIEWS,
+    registeredViews: BENCH_INSPECT_VIEWS,
     viewNa: NA_INSPECT_VIEWS,
   }
   assert.deepEqual(coverageProblems(input), [])
@@ -433,10 +433,16 @@ test('coverage: every live facade tool and every tower_script read concern is ac
   assert.deepEqual(coverage.blockingTools, [], 'ADR 0025 removed the only blocking wait tool; no blocking rows remain')
   assert.equal(REGISTERED_TOOLS.includes('tower_wait'), false, 'the removed wait tool is not a registered tool')
   assert.ok(BENCH_CASES.some((benchCase) => benchCase.method === 'inbox.list'), 'the pure inbox read is measured through the facade in the ordinary call SLO')
-  assert.deepEqual(coverage.inspectViews.registered, [...INSPECT_VIEWS].sort())
-  assert.deepEqual(coverage.inspectViews.measured, [...INSPECT_VIEWS].sort())
+  assert.deepEqual(coverage.inspectViews.registered, [...BENCH_INSPECT_VIEWS].sort())
+  assert.deepEqual(coverage.inspectViews.measured, [...BENCH_INSPECT_VIEWS].sort())
   assert.equal(coverage.inspectViews.registered.length, 6)
   assert.deepEqual(coverage.inspectViews.na.map((entry) => entry.view), ['plan'])
+  // #406 adds a seventh registered tower_inspect view, cleanup, which is
+  // direct-inspect-only: it has no tower_script facade method and therefore is
+  // not a facade call-SLO concern measured by this benchmark.
+  assert.ok(INSPECT_VIEWS.includes('cleanup'))
+  assert.equal(BENCH_INSPECT_VIEWS.includes('cleanup'), false)
+  assert.deepEqual([...BENCH_INSPECT_VIEWS].sort(), ['diff', 'doctor', 'findings', 'preflight', 'roster', 'status'])
   assert.equal(coverage.na.length, 2)
   assert.ok(coverage.na.every((entry) => entry.reason.trim().length > 0))
   assert.ok(BENCH_CASES.every((benchCase) => benchCase.tool !== 'tower_wait'))
@@ -642,7 +648,7 @@ function syntheticReport() {
     rows,
     blockingRows: blocking,
     naTools: NA_TOOLS,
-    registeredViews: INSPECT_VIEWS,
+    registeredViews: BENCH_INSPECT_VIEWS,
     viewNa: NA_INSPECT_VIEWS,
   })
   assert.deepEqual(coverage.problems, [])
@@ -753,7 +759,7 @@ test('report: JSON structure, Markdown rendering and flags stay consistent', () 
   assert.ok(markdown.includes('### tower_script read concerns'))
   for (const entry of report.coverage.na) assert.ok(markdown.includes(`| ${entry.tool} | ${entry.reason} |`))
   for (const entry of report.coverage.inspectViews.na) assert.ok(markdown.includes(`| ${entry.view} | ${entry.reason} |`))
-  for (const view of INSPECT_VIEWS) assert.ok(afterBlocking.includes(`\`${view}\``))
+  for (const view of BENCH_INSPECT_VIEWS) assert.ok(afterBlocking.includes(`\`${view}\``))
 })
 
 test('baseline: committed format strips volatile metadata and round-trips through parseBaseline', () => {

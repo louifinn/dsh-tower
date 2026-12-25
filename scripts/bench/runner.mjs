@@ -7,7 +7,7 @@
 // removed the 2.x polling wait tool, so the separate blocking list is empty and
 // every registered tool measured here belongs to the ordinary call SLO.
 import { createStorePort } from '../../adapters/store-fs.js'
-import { INSPECT_VIEWS } from '../../domain/vocabulary.js'
+import { INSPECT_VIEW, INSPECT_VIEWS } from '../../domain/vocabulary.js'
 import {
   FIXTURE_IDS,
   FIXTURE_VERSION,
@@ -96,11 +96,19 @@ export const NA_TOOLS = Object.freeze([
   },
 ])
 
+/**
+ * The read-concern buckets the facade call-SLO matrix measures. #406 adds the
+ * seventh tower_inspect view `cleanup`, but it is a direct inspect-only read
+ * with no tower_script facade method, so it is outside this facade benchmark
+ * matrix rather than an unmeasured facade concern or a registered N/A entry.
+ */
+export const BENCH_INSPECT_VIEWS = Object.freeze(INSPECT_VIEWS.filter((view) => view !== INSPECT_VIEW.cleanup))
+
 /** Views named by #347 that are not registered at this commit, with a reason. */
 export const NA_INSPECT_VIEWS = Object.freeze([
   {
     view: 'plan',
-    reason: 'not a registered tower_inspect view at this commit; INSPECT_VIEWS in domain/vocabulary.js registers only status, roster, diff, preflight, findings and doctor',
+    reason: 'not a registered tower_inspect view at this commit; INSPECT_VIEWS in domain/vocabulary.js registers only status, roster, diff, preflight, findings, doctor and cleanup',
   },
 ])
 
@@ -285,7 +293,7 @@ export async function runBenchmark(options = {}) {
     rows,
     blockingRows,
     naTools: NA_TOOLS,
-    registeredViews: INSPECT_VIEWS,
+    registeredViews: BENCH_INSPECT_VIEWS,
     viewNa: NA_INSPECT_VIEWS,
   })
   failures.push(...coverage.problems)

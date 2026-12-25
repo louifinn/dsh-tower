@@ -13,9 +13,9 @@
 // is not a tool input at all, #277).
 //
 // #163 Phases 3-4 already folded the read-only views into `tower_inspect`
-// (six today: status, roster, diff, preflight, findings, doctor) and the
-// same-resource pairs into their canonical tools; Phase 5 completes the role
-// contract.
+// (seven today: status, roster, diff, preflight, findings, doctor, cleanup)
+// and the same-resource pairs into their canonical tools; Phase 5 completes the
+// role contract.
 import { PRESET_ALLOWS, presetAllowsFor, planPresetMask } from '../domain/exposure.js'
 
 /** The tower-worker preset's tool list (the table the preset applies, #164). */

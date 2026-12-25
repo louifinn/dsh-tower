@@ -60,11 +60,12 @@ export const AUTHORIZATION_MATRIX = Object.freeze({
   }),
   // Read-only operator surfaces are deliberately public so a broken repository
   // (no state, no owner) can still be diagnosed by an unidentified operator.
-  // #163 Phase 3: the six read-only views (status, roster, diff, preflight,
-  // findings, doctor) share one row. Public by default so status/preflight/doctor
-  // can diagnose a broken repository; the check narrows the participant-bound
-  // views and the doctor config-diagnostic contract applies to the tool that now
-  // serves it.
+  // #163 Phase 3: the read-only views (status, roster, diff, preflight,
+  // findings, doctor) share one row; #406 adds cleanup to the same public row.
+  // Public by default so status/preflight/doctor/cleanup can diagnose a broken
+  // repository or report configuration without any write capability; the check
+  // narrows only the participant-bound views and the doctor config-diagnostic
+  // contract applies to the tool that now serves it.
   tower_inspect: Object.freeze({ allow: EVERYONE, configDiagnostic: true, check: inspectViewAccess }),
   tower_spawn: towerOnly('spawn tower agents'),
   tower_interrupt: towerOnly('interrupt tower agents'),

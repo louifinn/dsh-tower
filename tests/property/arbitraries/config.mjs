@@ -77,7 +77,23 @@ const mergeArb = fc.record(
 
 const gitArb = fc.record({ timeoutMs: fc.integer({ min: 1000, max: 1_800_000 }) }, { requiredKeys: [] })
 
-const worktreesArb = fc.record({ root: fc.string({ maxLength: 100 }) }, { requiredKeys: [] })
+// #406: nested optional-config policy. The generator emits missing/partial
+// objects with real boolean values, so the totality and fixed-point properties
+// exercise per-key default inheritance without ever emitting an invalid type.
+const autoCleanupArb = fc.record(
+  {
+    enabled: fc.boolean(),
+    includeAbandoned: fc.boolean(),
+    includeSandboxes: fc.boolean(),
+    includeReviewCheckouts: fc.boolean(),
+    includeLeftovers: fc.boolean(),
+  },
+  { requiredKeys: [] },
+)
+const worktreesArb = fc.record(
+  { root: fc.string({ maxLength: 100 }), autoCleanup: autoCleanupArb },
+  { requiredKeys: [] },
+)
 
 const spawnArb = fc.record(
   {
