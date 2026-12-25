@@ -647,6 +647,7 @@ test('real repo automatic cleanup: merged A removed + branch -d, missing B recon
 /** Build a small real repository with one or more merged, clean local A worktrees. */
 async function buildSimpleFixture(prefix, options = {}) {
   const count = options.count ?? 1
+  const plannedCount = count + (options.extraPlanned ? 1 : 0)
   const { tempRoot, repo, head: seedHead } = seedRepo(prefix)
   const checkoutRoot = path.join(tempRoot, 'checkouts')
   fs.mkdirSync(checkoutRoot)
@@ -658,10 +659,10 @@ async function buildSimpleFixture(prefix, options = {}) {
   })
   const tower = await Tower.open(repo)
   await tower.init({})
-  const planned = await tower.plan({ missions: Array.from({ length: count }, (_, index) => ({ title: `Auto simple ${index + 1}`, kind: 'build', scope: ['src/**'] })) })
+  const planned = await tower.plan({ missions: Array.from({ length: plannedCount }, (_, index) => ({ title: `Auto simple ${index + 1}`, kind: 'build', scope: ['src/**'] })) })
   const missions = planned.missions
   const records = []
-  for (let index = 0; index < missions.length; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const mission = missions[index]
     const branch = `tower/${mission.id.toLowerCase()}-auto`
     const target = worktreePath(checkoutRoot, mission.id)
@@ -687,6 +688,19 @@ async function buildSimpleFixture(prefix, options = {}) {
         updatedAt: now,
         worktree: { path: record.target, branch: record.branch, baseCommit: record.start, createdAt: now },
       })
+    }
+    if (options.withWorker && records.length > 0) {
+      state.roster = [
+        ...(Array.isArray(state.roster) ? state.roster : []),
+        {
+          name: 'worker-auto',
+          role: 'worker',
+          agentId: 'agent-worker-auto',
+          missionId: records[0].mission.id,
+          parentSessionId: 'tower-agent',
+          state: 'inactive',
+        },
+      ]
     }
   })
   await tower.load()
@@ -1273,41 +1287,148 @@ test('real merge path: state commit only schedules; the 250 ms round removes the
   }
 })
 
-test('production plugin composition: openTower attaches the independent cleanup runtime with scheduler disabled and no live owner; effect disposal clears timers', async () => {
-  const fixture = await buildSimpleFixture('dsh-tower-auto-plugin-')
-  const { tower, repo, records, tempRoot } = fixture
+test('R450/F340-1 production wiring: pure reads, dryRun plans and refused/unauthorized calls arm zero cleanup timers; a later authorized mutating state commit arms and converges; explicit attach and effect disposal preserved', async () => {
+  const fixture = await buildSimpleFixture('dsh-tower-auto-plugin-', { extraPlanned: true, withWorker: true })
+  const { tower, repo, records, missions, tempRoot } = fixture
   const [record] = records
+  const planned = missions.find((entry) => entry.id !== record.mission.id)
+  assert.ok(planned, 'fixture carries an extra planned mission for an authorized/refused mutating call')
   const clock = fakeTimers()
   const { tools, disposers } = makeCtxWithClock(clock)
   try {
-    // Scheduler disabled + no agents service in ctx: cleanup must still run.
+    // Scheduler disabled + no agents service in ctx: cleanup stays independent.
     configureRuntime({ scheduler: { enabled: false } })
-    const opened = await runFacade(tools, repo, 'return JSON.stringify(await tower.repo.status({}))')
-    assert.equal(opened.ok, true, JSON.stringify(opened.error ?? opened.output))
     const runtime = runtimeState.cleanupRuntime
-    assert.ok(runtime && typeof runtime.attach === 'function', 'plugin composition created and published the cleanup runtime')
-    const repos = runtime.status().repos
-    assert.equal(repos.length, 1, 'openTower attached the cleanup runtime for the observed repository')
-    assert.equal(repos[0].pending, true, 'attach armed the initial 250 ms round without owner/scheduler gating')
-    assert.equal(repos[0].running, false)
-    assert.equal(runtime.status().disposed, false)
-    assert.equal(fs.existsSync(record.target), true, 'read call + attach alone only scheduled; nothing deleted synchronously')
-    assert.equal(clock.pendingCount(), 1)
+    assert.ok(runtime && typeof runtime.armInitial === 'function' && typeof runtime.attachPassive === 'function', 'plugin composition created the passive/armInitial capable cleanup runtime')
 
-    await clock.advance(250)
+    // Snapshot external truth before ANY production read call.
+    const stateBytes = fs.readFileSync(tower.paths.state, 'utf8')
+    const activityBytes = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity, 'utf8') : null
+    const worktreeListBefore = git(repo, ['worktree', 'list', '--porcelain'])
+    const headBefore = git(repo, ['rev-parse', 'HEAD'])
+    const assertNoCleanupSideEffect = (label) => {
+      const status = runtime.status()
+      assert.equal(status.pending, false, `${label}: no cleanup timer armed`)
+      assert.equal(status.running, false, `${label}: no cleanup round running`)
+      assert.equal(status.again, false, `${label}: no queued rerun`)
+      assert.equal(status.repos.every((row) => row.pending === false && row.scheduled === false && row.rounds === 0), true, `${label}: every observed repo is passive/unarmed`)
+      assert.equal(clock.pendingCount(), 0, `${label}: injected timer bag has zero timers`)
+      assert.equal(runtime.status(tower).rounds, 0, `${label}: no round executed`)
+      assert.equal(fs.existsSync(record.target), true, `${label}: live worktree still present`)
+      assert.equal(branchExists(repo, record.branch), true, `${label}: branch still present`)
+      assert.equal(git(repo, ['worktree', 'list', '--porcelain']), worktreeListBefore, `${label}: Git worktree registry unchanged`)
+      assert.equal(git(repo, ['rev-parse', 'HEAD']), headBefore, `${label}: main HEAD unchanged`)
+      assert.equal(fs.readFileSync(tower.paths.state, 'utf8'), stateBytes, `${label}: state bytes unchanged`)
+      const nowActivity = fs.existsSync(tower.paths.activity) ? fs.readFileSync(tower.paths.activity, 'utf8') : null
+      assert.equal(nowActivity, activityBytes, `${label}: activity bytes unchanged`)
+    }
+
+    // 1. Pure read facade calls with real production tower_script/openTower.
+    for (const [label, code] of [
+      ['repo.status', 'return JSON.stringify(await tower.repo.status({}))'],
+      ['repo.cleanup', 'return JSON.stringify(await tower.repo.cleanup({}))'],
+    ]) {
+      const read = await runFacade(tools, repo, code)
+      assert.equal(read.ok, true, `${label}: ${JSON.stringify(read.error ?? read.output)}`)
+      assertNoCleanupSideEffect(label)
+    }
+    // Internal tower_inspect handler (the same projection repo.cleanup routes
+    // to) also attaches only passively when opened by the Host.
+    const inspect = await runFacade(tools, repo, "return JSON.stringify(await tower.repo.gate({}))")
+    assert.equal(inspect.ok, true, JSON.stringify(inspect.error ?? inspect.output))
+    assertNoCleanupSideEffect('repo.gate')
+
+    // 2. Authorized dryRun plans are reads by declared predicate: never arm.
+    for (const [label, code] of [
+      ['repo.teardown dryRun', 'return JSON.stringify(await tower.repo.teardown({ dryRun: true }))'],
+    ]) {
+      const dry = await runFacade(tools, repo, code)
+      assert.equal(dry.ok, true, `${label}: ${JSON.stringify(dry.error ?? dry.output)}`)
+      assertNoCleanupSideEffect(label)
+    }
+
+    // 3. Failed validation, role-denied/unknown worker method and ownership
+    // refusal never arm cleanup, even though tower_script/openTower were
+    // entered before the ACL check.
+    let invalid
+    try {
+      invalid = await runFacade(tools, repo, 'return await tower.repo.cleanup({ enabled: false })')
+    } catch (error) {
+      invalid = { ok: false, error: String(error?.message ?? error) }
+    }
+    assert.equal(invalid.ok, false, 'invalid cleanup argument is refused before handler')
+    assertNoCleanupSideEffect('invalid repo.cleanup argument')
+    let deniedUnknown
+    try {
+      deniedUnknown = await runFacade(tools, repo, 'return await tower.repo.teardown({})', 'agent-worker-auto')
+    } catch (error) {
+      deniedUnknown = { ok: false, error: String(error?.message ?? error) }
+    }
+    assert.equal(deniedUnknown.ok, false, 'worker binding does not expose repo.teardown; the refused call returns not-ok, never arms cleanup')
+    assertNoCleanupSideEffect('worker unauthorized repo.teardown')
+    let ownershipRefusal
+    try {
+      ownershipRefusal = await runFacade(tools, repo, `return await tower.verify.record({ missionId: ${JSON.stringify(planned.id)}, name: 'unauthorized worker receipt', ok: true })`, 'agent-worker-auto')
+    } catch (error) {
+      ownershipRefusal = { ok: false, error: String(error?.message ?? error) }
+    }
+    assert.equal(ownershipRefusal.ok, false, 'worker ownership refusal for a mission it does not own is not-ok')
+    assertNoCleanupSideEffect('worker ownership-refused verify.record')
+    let businessRefusal
+    try {
+      businessRefusal = await runFacade(tools, repo, `return JSON.stringify(await tower.mission.update({ missionId: ${JSON.stringify(planned.id)}, status: 'merged' }))`)
+    } catch (error) {
+      businessRefusal = { ok: false, error: String(error?.message ?? error) }
+    }
+    const businessOutcome = businessRefusal.ok === true && typeof businessRefusal.output === 'string' ? JSON.parse(businessRefusal.output) : { ok: false, error: businessRefusal.error }
+    assert.equal(businessOutcome.ok, false, 'an authorized tower mutating call refused by handler preconditions is a business refusal, not ok')
+    assertNoCleanupSideEffect('tower business-refused mission.update status')
+    const deniedMessage = `${deniedUnknown.output ?? ''} ${deniedUnknown.error?.message ?? ''} ${deniedUnknown.error ?? ''}`
+    const refusalMessage = `${ownershipRefusal.output ?? ''} ${ownershipRefusal.error?.message ?? ''} ${ownershipRefusal.error ?? ''}`
+    assert.match(deniedMessage, /not a function|not-authorized|denied/i)
+    assert.match(refusalMessage, /not-authorized|only the tower|owning worker|assigned reviewer|does not participate/i)
+
+    // 4. Advancing the virtual clock, firing tick/drain, does nothing: zero
+    // timers were ever armed so there is no round to run and no self-work.
+    await clock.advance(5000)
     await runtime.drain()
-    assert.equal(fs.existsSync(record.target), false, 'default-on auto cleanup ran even with scheduler disabled and no live owner')
+    await runtime.tick()
+    assertNoCleanupSideEffect('after clock advance/tick')
+
+    // 5. The first genuinely authorized, successful mutating facade call on a
+    // passive tower commits ordinary state; the commit hook and/or armInitial
+    // arms the single initial 250 ms round. Scheduler remains disabled and no
+    // owner agent is live; cleanup still converges.
+    const armedAt = clock.now()
+    const updated = await runFacade(tools, repo, `return JSON.stringify(await tower.mission.update({ missionId: ${JSON.stringify(planned.id)}, note: 'authorized mutation after pure reads' }))`)
+    assert.equal(updated.ok, true, JSON.stringify(updated.error ?? updated.output))
+    const afterMutation = readState(tower)
+    assert.equal(afterMutation.missions.find((entry) => entry.id === planned.id).notes.includes('authorized mutation after pure reads'), true)
+    assert.equal(afterMutation.revision, JSON.parse(stateBytes).revision + 1, 'the authorized mutating facade call committed one ordinary state revision')
+    assert.equal(afterMutation.missions.find((entry) => entry.id === record.mission.id).worktreeRemovedAt, undefined, 'nothing is removed synchronously inside the mutating call/state lock')
+    assert.equal(fs.existsSync(record.target), true)
+    assert.equal(runtime.status(tower).pending, true, 'the authorized mutation/commit armed the fixed 250 ms window')
+    assert.equal(runtime.status(tower).scheduled, true)
+    assert.equal(runtime.status(tower).rounds, 0)
+    assert.equal(clock.pendingCount(), 1)
+    await clock.advance(249)
+    assert.equal(fs.existsSync(record.target), true, 'still inside the fixed window')
+    await clock.advance(1)
+    await runtime.drain()
+    assert.equal(fs.existsSync(record.target), false, 'default-on auto cleanup converged after the authorized mutation with scheduler disabled and no live owner')
     assert.equal(branchExists(repo, record.branch), false)
     const state = readState(tower)
     const mission = state.missions.find((entry) => entry.id === record.mission.id)
-    assert.equal(mission.worktreeRemovedAt, T0 + 250)
+    assert.equal(mission.worktreeRemovedAt, armedAt + 250)
+    assert.equal(state.missions.find((entry) => entry.id === planned.id).notes.includes('authorized mutation after pure reads'), true, 'authorized mutation state persists alongside cleanup stamp')
     const cleanupRows = readActivity(tower).filter((row) => row.type === 'cleanup')
     assert.equal(cleanupRows.length, 1)
     assert.equal(cleanupRows[0].outcome, 'removed')
+    assert.equal(cleanupRows[0].at, armedAt + 250)
     assert.equal(clock.pendingCount(), 0)
+    assert.equal(runtime.status(tower).rounds, 2, 'the initial round plus one queued empty rerun from its own success state commit')
 
-    // HMR/plugin effect disposal is idempotent and clears the published
-    // runtime plus all future timers.
+    // 6. HMR/plugin effect disposal is idempotent and clears published runtime/timers.
     for (const dispose of [...disposers].reverse()) {
       try { dispose() } catch { /* best effort */ }
     }
@@ -1323,6 +1444,55 @@ test('production plugin composition: openTower attaches the independent cleanup 
       try { dispose() } catch { /* best effort */ }
     }
     removeTemp(tempRoot)
+  }
+})
+
+test('explicit runtime.attach(tower) API still arms the initial round for explicit callers/tests, while passive attach never does', async () => {
+  const clock = fakeTimers()
+  const calls = []
+  const runtime = createCleanupRuntime(null, { now: clock.now, timers: clock.bag, runRound: async (tower) => { calls.push(tower); return {} } })
+  const tower = fakeTower('explicit-attach')
+  try {
+    const passive = fakeTower('passive-attach')
+    runtime.attachPassive(passive)
+    assert.equal(passive.cleanupRuntime, runtime.adapter, 'passive attach installs the commit-hook adapter')
+    assert.equal(runtime.status(passive).pending, false, 'passive attach arms nothing')
+    assert.equal(runtime.status(passive).scheduled, false)
+    assert.equal(clock.pendingCount(), 0)
+    await clock.advance(1000)
+    await runtime.tick(passive)
+    assert.equal(calls.length, 0, 'even explicit tick on a passively attached repo is a no-op until a real trigger')
+    assert.equal(runtime.armInitial(passive), true, 'the authorized-mutation seam arms the one initial round on a passively attached repo')
+    assert.equal(runtime.status(passive).pending, true)
+    assert.equal(runtime.status(passive).scheduled, true)
+    assert.equal(runtime.armInitial(passive), false, 'the initial arm is idempotent/at most once per repo/runtime')
+    await clock.advance(250)
+    await runtime.drain(passive)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0], passive)
+    assert.equal(clock.pendingCount(), 0)
+    runtime.onStateCommitted(passive, {})
+    assert.equal(runtime.status(passive).pending, true, 'a later durable commit on the passively attached tower still schedules a normal round')
+    await clock.advance(250)
+    await runtime.drain(passive)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1], passive)
+    assert.equal(clock.pendingCount(), 0)
+
+    // Public explicit attach remains arm-on-attach for tests/embedders.
+    runtime.attach(tower)
+    assert.equal(runtime.status(tower).pending, true)
+    assert.equal(runtime.status(tower).scheduled, true)
+    runtime.attach(tower)
+    assert.equal(clock.pendingCount(), 1, 'repeat explicit attach of same Tower is idempotent')
+    await clock.advance(250)
+    await runtime.drain(tower)
+    assert.equal(calls.length, 3)
+    assert.equal(calls[2], tower)
+    assert.equal(clock.pendingCount(), 0)
+    assert.equal(runtime.armInitial(tower), false, 'a repo that already scheduled its initial round does not get another initial arm')
+  } finally {
+    runtime.dispose()
   }
 })
 

@@ -842,18 +842,11 @@ function makeCtx() {
       callback(ctx)
     },
   }
-  // #408: this #407 read-only preview fixture must not start background
-  // automatic cleanup while it asserts zero mutation. Inject never-firing
-  // timers into the real plugin-instance cleanup runtime; the runtime itself
-  // is covered by tests/cleanup-runtime.test.mjs with a fake clock.
-  registerTowerTools(ctx, {
-    cleanupRuntime: {
-      timers: {
-        setTimeout: () => 1,
-        clearTimeout: () => {},
-      },
-    },
-  })
+  // R450/F340-1: real default production registration, no never-firing timer
+  // masking. Pure reads (repo.cleanup/repo.status) must never arm cleanup on
+  // their own; the zero-mutation assertions below are the proof. A separate
+  // committed-state/mutating-call trigger is covered in cleanup-runtime.test.mjs.
+  registerTowerTools(ctx)
   return { ctx, tools, disposers }
 }
 

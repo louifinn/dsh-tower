@@ -267,7 +267,16 @@ async function executeFacadeCall(ctx, { row, method, input, exec, signal }) {
             // board output is best effort
           }
         }
-        return actionOutcome(method, raw)
+        const outcome = actionOutcome(method, raw)
+        // R450/F340-1 (#408): arm the one initial cleanup round only after this
+        // genuinely mutating call passed access/auth/validation, completed its
+        // handler successfully (not a business refusal) and is not a read or
+        // dry-run. Reads returned at `readsOnly` above; protocol/authorization
+        // refusals threw or returned refusalOutcome before reaching here.
+        if (outcome.ok === true) {
+          try { runtimeState.cleanupRuntime?.armInitial?.(tower) } catch { /* scheduling is advisory */ }
+        }
+        return outcome
       })
     })
   } catch (error) {

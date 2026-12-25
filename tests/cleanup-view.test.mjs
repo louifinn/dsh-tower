@@ -130,18 +130,10 @@ function makeCtx() {
   }
   // Real production registration: the map contains tower_script (and optional
   // tower_reload), never the internal tower_inspect handler as a direct tool.
-  // #408: this read-only view fixture injects never-firing timers into the
-  // plugin cleanup runtime so no background cleanup round races the zero-
-  // mutation snapshots; the runtime's own debounce/attach/round behavior is
-  // covered deterministically in tests/cleanup-runtime.test.mjs.
-  registerTowerTools(ctx, {
-    cleanupRuntime: {
-      timers: {
-        setTimeout: () => 1,
-        clearTimeout: () => {},
-      },
-    },
-  })
+  // R450/F340-1: default production wiring with no never-firing timer masking.
+  // Pure cleanup/status/facade reads must not arm the cleanup runtime at all,
+  // which is what keeps these zero-mutation snapshots stable over real timers.
+  registerTowerTools(ctx)
   return { ctx, tools, disposers }
 }
 

@@ -10,12 +10,15 @@
 //  1. A cheap read-only plan shortlist runs outside every lock. No candidate ->
 //     no lock, no write, no activity.
 //  2. Per candidate, the repository Git operation right (`withGitLock`) is
-//     taken alone. While held, persisted state, effective config facts, Git
-//     worktree registration/HEAD/cleanliness and filesystem location are
-//     re-read fresh, then the pure plan must STILL choose `remove`/`reconcile`
-//     with `eligible`. Only then is the #405 lock-free physical helper called
-//     (`removeDisposableWorktree`); it never acquires a lock itself. Safe
-//     `git branch -d` is the only branch command (never `-D`).
+//     taken alone. While held, persisted state, Git worktree
+//     registration/HEAD/cleanliness and filesystem location are re-read fresh
+//     (the effective `worktrees.autoCleanup` settings are snapshotted ONCE at
+//     round start and reused under the lock), then the pure plan must STILL
+//     choose `remove`/`reconcile` with `eligible`. Only then is the #405
+//     lock-free physical helper called (`removeDisposableWorktree`); it never
+//     acquires a lock itself. Safe `git branch -d` is the only branch command
+//     (never `-D`). A config change during the debounce window or an in-flight
+//     round applies to the next normal round, never mid-round.
 //  3. The Git lock is released before a short state lock is taken. Under it the
 //     original record's ownership is rechecked against fresh persisted state
 //     (`cleanupWorktreeRecordOwnership`) so a new reservation/owner is never
@@ -395,8 +398,10 @@ export async function runCleanupRound(tower, context = {}) {
   /** @type {{ skipped: string | null, results: any[], error: any }} */
   const summary = { skipped: null, results: [], error: null }
   if (!tower) return { ...summary, skipped: 'no-tower' }
+  // Effective worktrees.autoCleanup settings are snapshotted once at round
+  // start (value semantics: a later config change affects the next normal
+  // trigger). Master switch off: no locks, no state read/write, no activity.
   const settings = cleanupSettings(tower.config)
-  // Master switch off: no locks, no state read/write, no activity.
   if (settings.enabled !== true) return { ...summary, skipped: 'auto-cleanup-disabled' }
   if (disposed() || signal?.aborted === true) return { ...summary, skipped: 'disposed' }
   /** @type {{ signal?: any, timeoutMs?: number }} */

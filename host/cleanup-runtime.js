@@ -14,12 +14,21 @@
 //  - one round per repository at a time (keyed by resolved Git common dir);
 //    notifications while a round runs only set `again`, and after the round
 //    finishes the bounded queued rerun drains against fresh persisted state;
-//  - attach arms the same initial round for a newly attached Tower/repository;
-//    repeating attach for the same Tower instance is idempotent;
+//  - production `openTower` only calls passive `attachPassive`: it installs the
+//    commit-hook adapter on the Tower without arming any timer, so pure reads
+//    (repo.cleanup/repo.status, tower_inspect cleanup), dryRun plans and
+//    refused/unauthorized calls never arm cleanup or trigger a round;
+//  - the initial round is armed at most once per repository/runtime after the
+//    first successful authorized non-read/non-dryRun operation (`armInitial`),
+//    or by an actual durable state commit through the hook below; a pure read
+//    alone never reaches either. Explicit public `attach(tower)` keeps its
+//    documented arm-on-attach semantics for explicit callers/tests only;
 //  - a state commit hook only schedules (try/catch in app/merge-write.js), so
 //    timer or attach failure can never fail the merge/state write;
-//  - dispose cancels every future timer, aborts in-flight signals and drops
-//    future notifications; idempotent;
+//  - dispose cancels every future timer, aborts the in-flight signal and drops
+//    future notifications; idempotent. It is cooperative: a round that already
+//    passed its last disposal checkpoint may still finish a committed success
+//    state write and best-effort activity append;
 //  - clock (`now`), timers, log and the round runner are injectable; explicit
 //    `tick`/`drain` run pending work deterministically without sleeping.
 //
@@ -76,15 +85,19 @@ function errorText(error) {
  * @property {any} timer
  * @property {boolean} running
  * @property {boolean} again
+ * @property {boolean} initialScheduled whether any automatic (non-passive) round was ever scheduled
  * @property {Promise<any> | null} promise
  * @property {number} rounds
  * @property {any} last
  */
 
 /**
- * Create the plugin-instance cleanup runtime. No repository work starts until
- * `attach` (from `openTower`) or `onStateCommitted` (from the committed state
- * write hook) reaches a Tower instance.
+ * Create the plugin-instance cleanup runtime. No repository work is ever armed
+ * by merely opening a Tower for a read: production `openTower` only uses the
+ * passive `attachPassive` mode, which installs the state-commit hook without a
+ * timer. Rounds are armed by `onStateCommitted` after a durable commit, by
+ * `armInitial` after the first successful authorized non-read/non-dryRun
+ * operation, or by the explicit public `attach` API used by tests/embedders.
  *
  * @param {any} ctx Cordis context (optional; only the default logger reads it)
  * @param {CleanupRuntimeOptions} [options]
@@ -149,6 +162,7 @@ export function createCleanupRuntime(ctx, options = {}) {
         timer: null,
         running: false,
         again: false,
+        initialScheduled: false,
         promise: null,
         rounds: 0,
         last: null,
@@ -175,15 +189,20 @@ export function createCleanupRuntime(ctx, options = {}) {
    * never reset or extended by later notifications.
    * @param {CleanupRepoState} repo
    * @param {any} tower
+   * @returns {boolean} whether work is now pending/running/queued for this repo
    */
   function arm(repo, tower) {
-    if (disposed || !tower) return
+    if (disposed || !tower) return false
     repo.tower = tower
     if (repo.running) {
       repo.again = true
-      return
+      repo.initialScheduled = true
+      return true
     }
-    if (repo.timer !== null) return
+    if (repo.timer !== null) {
+      repo.initialScheduled = true
+      return true
+    }
     try {
       const id = timers.setTimeout(() => {
         repo.timer = null
@@ -192,9 +211,12 @@ export function createCleanupRuntime(ctx, options = {}) {
       }, CLEANUP_DEBOUNCE_MS)
       repo.timer = id === undefined ? null : id
       unrefTimer(repo.timer)
+      repo.initialScheduled = true
+      return true
     } catch (error) {
       repo.timer = null
       warn(log, 'cleanup runtime could not arm its timer', error)
+      return false
     }
   }
 
@@ -262,10 +284,12 @@ export function createCleanupRuntime(ctx, options = {}) {
   }
 
   /**
-   * Explicitly fire the pending debounce window (or run one round when idle) for
-   * a Tower/repo key, or all repos with pending work when omitted. Never sleeps;
-   * awaits the single-flight drain including a queued rerun. Returns the last
-   * round summary (or array for a multi-repo implicit target).
+   * Explicitly fire an armed pending debounce window (or await a running drain)
+   * for a Tower/repo key, or all repos with pending work when omitted. An idle
+   * repo with no armed window is a no-op, never a new round: this lets tests
+   * prove pure reads/tick leave everything untouched until a real trigger.
+   * Never sleeps; awaits the single-flight drain including a queued rerun.
+   * Returns the last round summary (or array for a multi-repo implicit target).
    * @param {any} [target] Tower instance, common-dir key, or omitted for all pending repos
    */
   async function tick(target) {
@@ -276,12 +300,18 @@ export function createCleanupRuntime(ctx, options = {}) {
     const results = []
     for (const repo of chosen) {
       if (disposed) break
+      const hadTimer = repo.timer !== null
       clearTimer(repo)
       if (repo.promise) {
         repo.again = true
         results.push(await repo.promise)
-      } else {
+      } else if (hadTimer) {
         results.push(await startDrain(repo))
+      } else {
+        // No armed debounce window and no in-flight drain: like drain, an
+        // explicit tick never starts work for an unarmed repository. This is
+        // what proves read-only calls stay inert after clock advance/tick.
+        results.push(repo.last ?? null)
       }
     }
     return target === undefined && chosen.length !== 1 ? results : (results[0] ?? null)
@@ -325,11 +355,6 @@ export function createCleanupRuntime(ctx, options = {}) {
       if (disposed || !tower) return
       try {
         const repo = entryFor(tower)
-        repo.tower = tower
-        if (repo.running) {
-          repo.again = true
-          return
-        }
         arm(repo, tower)
       } catch (error) {
         // Scheduling is advisory; a committed state write must never fail here.
@@ -344,10 +369,12 @@ export function createCleanupRuntime(ctx, options = {}) {
     debounceMs: CLEANUP_DEBOUNCE_MS,
     adapter,
     /**
-     * Attach this runtime to a Tower instance (from `openTower`). The first
-     * attach for a Tower/repository arms the initial 250 ms round. Repeating
-     * attach for the same Tower instance is idempotent; a newly opened Tower
-     * for the same repo coalesces with or queues behind existing work.
+     * Explicit public attach for tests/embedders that want the #408 initial
+     * round semantics: the first attach for a Tower/repository arms the fixed
+     * 250 ms window. Repeating attach for the same Tower instance is
+     * idempotent; a newly opened Tower for the same repo coalesces with or
+     * queues behind existing work. Production `openTower` does NOT call this;
+     * it calls `attachPassive` so reads never arm.
      * @param {any} tower
      */
     attach(tower) {
@@ -365,6 +392,45 @@ export function createCleanupRuntime(ctx, options = {}) {
         warn(log, 'cleanup runtime attach failed', error)
       }
       return tower
+    },
+    /**
+     * Passive production attach used by `openTower`: installs the committed
+     * state-write hook on this Tower and records the observed repo, but arms no
+     * timer and never marks the initial round as scheduled. Pure reads, dryRun
+     * plans and refused/unauthorized calls can therefore open a Tower safely;
+     * a later durable commit (`onStateCommitted`) or first successful
+     * authorized mutating call (`armInitial`) still arms normal work.
+     * @param {any} tower
+     */
+    attachPassive(tower) {
+      if (disposed || !tower) return tower
+      try {
+        const repo = entryFor(tower)
+        tower.cleanupRuntime = adapter
+        repo.tower = tower
+      } catch (error) {
+        warn(log, 'cleanup runtime passive attach failed', error)
+      }
+      return tower
+    },
+    /**
+     * Arm at most one initial round per repository/runtime after a genuinely
+     * authorized, successful, non-read/non-dryRun operation. Idempotent after
+     * any automatic round was already scheduled by attach/commit: later normal
+     * triggers are durable commit hooks and ordinary debounce notifications.
+     * Returns true only when this call armed the initial round.
+     * @param {any} tower
+     */
+    armInitial(tower) {
+      if (disposed || !tower) return false
+      try {
+        const repo = entryFor(tower)
+        if (repo.initialScheduled) return false
+        return arm(repo, tower)
+      } catch (error) {
+        warn(log, 'cleanup runtime initial arm failed', error)
+        return false
+      }
     },
     onStateCommitted: adapter.onStateCommitted,
     tick,
@@ -399,13 +465,14 @@ export function createCleanupRuntime(ctx, options = {}) {
     status(target) {
       if (target !== undefined && target !== null) {
         const chosen = targets(target)
-        if (chosen.length === 0) return { key: null, running: false, again: false, pending: false, rounds: 0, attached: false, disposed }
+        if (chosen.length === 0) return { key: null, running: false, again: false, pending: false, scheduled: false, rounds: 0, attached: false, disposed }
         const repo = chosen[0]
         return {
           key: repo.key,
           running: repo.running,
           again: repo.again,
           pending: repo.timer !== null,
+          scheduled: repo.initialScheduled,
           rounds: repo.rounds,
           attached: repo.attachedTower !== null,
           disposed,
@@ -416,16 +483,29 @@ export function createCleanupRuntime(ctx, options = {}) {
         running: repo.running,
         again: repo.again,
         pending: repo.timer !== null,
+        scheduled: repo.initialScheduled,
         rounds: repo.rounds,
         attached: repo.attachedTower !== null,
       }))
-      return { running: rows.some((row) => row.running), again: rows.some((row) => row.again), disposed, repos: rows }
+      return {
+        running: rows.some((row) => row.running),
+        again: rows.some((row) => row.again),
+        pending: rows.some((row) => row.pending),
+        scheduled: rows.some((row) => row.scheduled),
+        disposed,
+        repos: rows,
+      }
     },
     /**
-     * Cancel every future timer and abort in-flight work signals. Idempotent.
-     * The app round checks `disposed` before every state/activity write, so a
-     * physical deletion that raced disposal is reconciled as B by the next
-     * normal attach/commit instead of being stamped after teardown.
+     * Cancel every future timer, drop notifications and abort the in-flight
+     * work signal. Idempotent. This is cooperative, not transactional: the app
+     * round checks `disposed`/the aborted signal before starting Git work and
+     * again before stamping state, but a round that already passed those
+     * checkpoints may still finish its committed success state write and its
+     * best-effort success activity append before returning. A physical deletion
+     * that raced disposal before recording is reconciled as B by the next
+     * normal trigger (durable commit or authorized mutating operation) instead
+     * of being stamped after teardown.
      */
     dispose() {
       if (disposed) return

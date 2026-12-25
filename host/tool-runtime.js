@@ -102,9 +102,9 @@ export function towerDeps() {
 }
 /** Compose the app Tower with the injected ports; #240 shares one Tower and parsed state per tool call. Pure: no reconciliation hook. */
 export function openTower(repoRoot) {
-  // M326/#408: attach Host runtimes (scheduler, then independent advisory cleanup); cleanup attach never throws.
+  // M326/#408/R450: attach scheduler, then cleanup PASSIVELY (hook only, never arms a timer for reads/refusals).
   return openTowerInCall((root) => Tower.open(root, towerDeps()), repoRoot).then((tower) => {
-    runtimeState.schedulerRuntime?.attach?.(tower); runtimeState.cleanupRuntime?.attach?.(tower)
+    runtimeState.schedulerRuntime?.attach?.(tower); runtimeState.cleanupRuntime?.attachPassive?.(tower)
     return tower
   })
 }
