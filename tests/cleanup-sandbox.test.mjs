@@ -11,6 +11,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { removeTemp } from './helpers/cleanup.mjs'
 import { createCleanupRuntime } from '../host/cleanup-runtime.js'
+import { removeDisposableWorktree } from '../app/disposableCleanup.js'
+import { removeSandbox } from '../app/sandbox.js'
 import { Tower } from '../host/tower.js'
 import { repoConfigPath } from '../host/config.js'
 import { validateState } from '../domain/state.js'
@@ -958,6 +960,64 @@ test('real repo A/B aliased root: the validated canonical worktree target is rem
     } finally {
       runtime.dispose()
     }
+  } finally {
+    removeTemp(tempRoot)
+  }
+})
+
+test('real repo F341-2: a junction redirect at the removal target never canonicalizes into authorization to force-remove a foreign registered worktree', async () => {
+  const { tempRoot, repo, head } = seedRepo('dsh-tower-sandbox-redirect-')
+  try {
+    const checkoutRoot = path.join(tempRoot, 'checkouts')
+    fs.mkdirSync(checkoutRoot)
+    writeRepoConfig(repo, { worktrees: { root: checkoutRoot } })
+    const tower = await Tower.open(repo)
+    await tower.init({})
+    const foreign = path.join(checkoutRoot, 'foreign-registered')
+    const normal = path.join(checkoutRoot, 'normal-registered')
+    git(repo, ['worktree', 'add', '--detach', foreign, head])
+    git(repo, ['worktree', 'add', '--detach', normal, head])
+    fs.writeFileSync(path.join(foreign, 'foreign-sentinel.txt'), 'must survive\n')
+    assert.equal(registeredWorktreePaths(repo).includes(path.resolve(foreign)), true)
+    assert.equal(registeredWorktreePaths(repo).includes(path.resolve(normal)), true)
+    const realGit = tower.git.bind(tower)
+    const removeCommands = []
+    tower.git = async (cwd, args, opts) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') removeCommands.push([cwd, ...args])
+      return realGit(cwd, args, opts)
+    }
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    // Recorded/raw target P is a junction/symlink to the foreign registered checkout.
+    const recordedLink = path.join(checkoutRoot, 'recorded-sandbox-link')
+    fs.symlinkSync(foreign, recordedLink, linkType)
+    const direct = await removeDisposableWorktree(tower, recordedLink, { attempts: 1, delayMs: 0 })
+    assert.equal(direct.removed, false, 'redirect target must never be reported as physically removed')
+    assert.equal(direct.outcome, 'already-gone', 'raw target link differs from the foreign canonical registration entry')
+    assert.equal(fs.existsSync(foreign), true, 'foreign registered worktree directory survives')
+    assert.equal(fs.readFileSync(path.join(foreign, 'foreign-sentinel.txt'), 'utf8'), 'must survive\n')
+    assert.equal(registeredWorktreePaths(repo).includes(path.resolve(foreign)), true, 'foreign worktree remains registered')
+    assert.equal(removeCommands.length, 0, 'no force remove command ran for the redirect target')
+
+    // Manual lock-owning wrapper path follows the same safe already-gone answer.
+    const manual = await removeSandbox(tower, recordedLink, { attempts: 1, delayMs: 0 })
+    assert.equal(manual.removed, false)
+    assert.equal(manual.outcome, 'already-gone')
+    assert.equal(fs.existsSync(foreign), true, 'manual wrapper also leaves foreign worktree intact')
+    assert.equal(registeredWorktreePaths(repo).includes(path.resolve(foreign)), true)
+    assert.equal(removeCommands.length, 0, 'manual wrapper never forces removal through the redirect')
+
+    // Post-validation redirect: the target path a caller would pass (here the
+    // normal registered checkout) is swapped to a junction to the foreign
+    // checkout before the probe/removal step. The raw target still differs from
+    // the foreign canonical registration entry, so nothing is force-removed.
+    fs.rmSync(normal, { recursive: true, force: true })
+    fs.symlinkSync(foreign, normal, linkType)
+    const swapped = await removeDisposableWorktree(tower, normal, { attempts: 1, delayMs: 0 })
+    assert.equal(swapped.removed, false, 'swapped-in redirect target must not authorize removal of foreign R')
+    assert.equal(swapped.outcome, 'already-gone')
+    assert.equal(fs.existsSync(foreign), true, 'foreign registered worktree survives target swap')
+    assert.equal(registeredWorktreePaths(repo).includes(path.resolve(foreign)), true)
+    assert.equal(removeCommands.length, 0, 'no force remove ran after the target was swapped to a redirect')
   } finally {
     removeTemp(tempRoot)
   }

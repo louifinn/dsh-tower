@@ -63,25 +63,28 @@ function delay(ms) {
 }
 
 /**
- * Compare a checkout target with a Git registration by real location when the
- * ownership port can canonicalize it (F341-1). A recorded path reached through
- * a symlink/junction alias and Git's canonical checkout path are the same
- * checkout; raw lexical prefix equality would misread it as already-gone and
- * leave the directory behind. When canonicalization is unavailable (missing
- * path or degraded host) the normalized lexical path is the honest fallback.
+ * Canonicalize one Git registration entry path only (F341-1/F341-2). The
+ * removal target itself is deliberately never canonicalized here: a symlink or
+ * junction at the target is a redirect, not ownership, and must never turn a
+ * raw target P into authorization to force-remove a different registered
+ * worktree R. Auto callers pass the already validated canonical real target,
+ * which equals this canonical entry spelling on aliased roots; a raw redirect
+ * or foreign alias stays different and is treated as unregistered. When the
+ * entry path is missing/unreadable or the ownership port is unavailable, the
+ * normalized lexical entry path is the honest fallback.
  * @param {any} tower
- * @param {string} target
+ * @param {string} entryPath
  * @returns {Promise<string>}
  */
-async function registrationLocationKey(tower, target) {
-  const resolved = path.resolve(target)
+async function entryRegistrationLocationKey(tower, entryPath) {
+  const resolved = path.resolve(entryPath)
   const canonicalPath = tower?.deps?.ownership?.canonicalPath
   if (typeof canonicalPath === 'function') {
     try {
       const real = await canonicalPath(resolved)
       if (typeof real === 'string' && real.length > 0 && path.isAbsolute(real)) return path.resolve(real)
     } catch {
-      // A vanished or unreadable checkout falls back to its normalized spelling.
+      // A vanished or unreadable entry falls back to its normalized spelling.
     }
   }
   return resolved
@@ -90,7 +93,9 @@ async function registrationLocationKey(tower, target) {
 /**
  * A registration read is tri-state: a failed `git worktree list` is not proof
  * that the path is unregistered. Keeping the error lets the caller report a
- * truthful failure instead of an idempotent `already-gone` success.
+ * truthful failure instead of an idempotent `already-gone` success. The raw
+ * normalized `target` is compared with canonicalized entry locations only
+ * (F341-2); targets are never canonicalized through a link redirect.
  * @param {any} tower
  * @param {string} target
  * @returns {Promise<{ known: boolean, registered: boolean, error?: unknown }>}
@@ -98,11 +103,11 @@ async function registrationLocationKey(tower, target) {
 async function probeRegistration(tower, target) {
   try {
     const entries = await tower.deps.vcs.listWorktrees(tower.root)
-    const targetKey = await registrationLocationKey(tower, target)
+    const targetKey = path.resolve(target)
     let registered = false
     for (const entry of entries) {
       if (!entry || !entry.path) continue
-      if ((await registrationLocationKey(tower, entry.path)) === targetKey) {
+      if ((await entryRegistrationLocationKey(tower, entry.path)) === targetKey) {
         registered = true
         break
       }
