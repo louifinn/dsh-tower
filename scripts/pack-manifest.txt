@@ -247,6 +247,7 @@ domain/forge/model.js
 domain/forge/state.js
 domain/gate.js
 domain/generated/deny-surface.js
+domain/integration/cleanup-plan.js
 domain/integration/gate.js
 domain/integration/init.js
 domain/integration/liveness.js

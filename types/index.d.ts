@@ -891,12 +891,78 @@ export interface CleanupAdvisoryEvidence {
   items: CleanupAdvisoryWorktree[]
 }
 
-/** #406: read-only `tower_inspect` cleanup view result (never writes state, Git, files or activity). */
+/** #407: preview action vocabulary for the read-only worktree plan. `remove` is a proven live A worktree, `reconcile` a proven vanished B record, `keep` any refusal. Nothing is executed. */
+export type CleanupPlanAction = 'remove' | 'reconcile' | 'keep'
+/**
+ * #407: stable machine reasons for the worktree plan. `eligible` accompanies
+ * an otherwise safe `remove`/`reconcile` when effective `enabled` is true;
+ * `auto-cleanup-disabled` replaces only such an eligible action when effective
+ * `enabled` is false. Every other value is a safety rejection or explicit
+ * unavailable evidence. `landed-unrecorded` is an advisory, never a reason.
+ */
+export type CleanupPlanReason =
+  | 'eligible'
+  | 'dirty'
+  | 'head-moved'
+  | 'merge-evidence-missing'
+  | 'status-not-merged'
+  | 'not-registered'
+  | 'path-outside-root'
+  | 'ownership-unclear'
+  | 'auto-cleanup-disabled'
+  | 'root-unavailable'
+  | 'directory-unavailable'
+  | 'cleanliness-unavailable'
+  | 'git-unavailable'
+  | 'git-timeout'
+  | 'cancelled'
+  | 'worktree-list-failed'
+/** #407: advisory vocabulary attached to a kept non-merged row when read-only Git evidence proves its work landed. Never executable. */
+export type CleanupPlanAdvisory = 'landed-unrecorded'
+/**
+ * #407: one read-only per-item worktree decision. `category` is always the
+ * #407 worktree slice (`worktree`); A (live `remove`) and B (missing
+ * `reconcile`) are distinguished by action/existence evidence, not by C-F
+ * categories. `path` is the normalized recorded path, or null for a malformed
+ * record. `advisories` stays separate from action/reason.
+ */
+export interface CleanupPlanDecision {
+  category: 'worktree'
+  missionId: string
+  path: string | null
+  action: CleanupPlanAction
+  reason: CleanupPlanReason
+  advisories: CleanupPlanAdvisory[]
+}
+/** #407: decision aggregates. `total` equals `byCategory.worktree` and the sums of `byAction`/`byReason`; `byAdvisory` counts advisories separately and never contributes to action/reason totals. */
+export interface CleanupPlanAggregates {
+  total: number
+  byCategory: Record<string, number>
+  byAction: Record<CleanupPlanAction, number>
+  byReason: Record<CleanupPlanReason, number>
+  byAdvisory: Record<CleanupPlanAdvisory, number>
+}
+/**
+ * #407: pure read-only preview plan for recorded live main worktrees. One
+ * `decisions` row per mission with a truthy `worktree` and no
+ * `worktreeRemovedAt`, in state order. `readOnly: true` and the absence of any
+ * executable flag make clear that no deletion, reconcile stamp, Git write,
+ * state/activity write, lock or timer happens in this slice.
+ */
+export interface CleanupPlan {
+  category: 'worktree'
+  readOnly: true
+  decisions: CleanupPlanDecision[]
+  aggregates: CleanupPlanAggregates
+}
+
+/** #406/#407: read-only `tower_inspect` cleanup view result (never writes state, Git, files or activity). */
 export interface CleanupView {
   view: 'cleanup'
   settings: CleanupSettings
   inventory: CleanupInventory
   advisory: CleanupAdvisoryEvidence
+  plan: CleanupPlan
 }
 export interface Finding {
   id: string
