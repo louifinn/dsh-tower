@@ -623,3 +623,59 @@ test('R443 F337-1: a successful removal is not reported as removed when registra
     removeTemp(root)
   }
 })
+
+test('R444 F337-2: an earlier refusal does not contaminate a later successful removal with an unconfirmed read', async () => {
+  const { root, tower } = await setup('dsh-tower-disposable-retry-read-fail-')
+  try {
+    const target = addDetachedCheckout(tower, 'sandbox-retry-read-fail')
+    const originalDeps = tower.deps
+    const originalVcs = originalDeps.vcs
+    const originalList = originalVcs.listWorktrees
+    const originalGit = tower.git
+    let probes = 0
+    let failReads = false
+    let removeCalls = 0
+    tower.deps = {
+      ...originalDeps,
+      vcs: {
+        ...originalVcs,
+        listWorktrees: async (rootPath) => {
+          probes += 1
+          if (failReads) throw new Error('post-removal registration list unavailable after a later success')
+          return originalList.call(originalVcs, rootPath)
+        },
+      },
+    }
+    const firstRefusal = Object.assign(new Error('fatal: locked working tree on the first attempt'), {
+      name: 'GitError',
+      code: 128,
+    })
+    const removeStep = async () => {
+      removeCalls += 1
+      if (removeCalls === 1) throw firstRefusal
+      await originalGit.call(tower, tower.root, ['worktree', 'remove', '--force', target])
+      failReads = true
+    }
+    let result
+    try {
+      result = await underHeldGitLock(tower, () =>
+        removeDisposableWorktree(tower, target, { attempts: 2, delayMs: 0, removeStep }),
+      )
+    } finally {
+      tower.git = originalGit
+      tower.deps = originalDeps
+    }
+    assert.equal(result.ok, false)
+    assert.equal(result.removed, false)
+    assert.equal(result.attempts, 2)
+    assert.equal(result.outcome, 'failed', 'the final diagnostic is a read failure after the later removal succeeded')
+    assert.match(result.error, /cannot read the Git worktree registration.*post-removal registration list unavailable after a later success/)
+    assert.doesNotMatch(result.error, /locked working tree on the first attempt/, 'the stale attempt-1 refusal is discarded')
+    assert.equal(removeCalls, 2, 'attempt 1 refused, attempt 2 removed')
+    assert.equal(probes, 4, 'before/after attempt 1, before attempt 2 and the failed post-removal probe')
+    assert.equal(fs.existsSync(target), false)
+    assert.equal(await isRegistered(tower, target), false)
+  } finally {
+    removeTemp(root)
+  }
+})

@@ -146,6 +146,9 @@ export async function removeDisposableWorktree(tower, target, options = {}) {
       let stepError = null
       try {
         await removeStep()
+        // This attempt's removal succeeded. An earlier attempt's refusal must
+        // not keep classifying a later, unconfirmed failure as that refusal.
+        removalError = null
       } catch (error) {
         stepError = error
         removalError = error
