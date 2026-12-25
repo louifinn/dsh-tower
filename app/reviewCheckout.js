@@ -18,9 +18,29 @@ import { TowerToolError } from '../domain/errors.js'
 import { validateState } from '../domain/state.js'
 import { sandboxPath, worktreePath } from '../domain/integration/provision.js'
 import { shapeFor } from '../domain/shapes/index.js'
+import {
+  DIRECTORY_REMOVAL_UNSUPPORTED,
+  DIRECTORY_SCAN_UNSUPPORTED,
+  directoryCapabilities,
+  directChildDirectories,
+  removeDisposableReviewCheckout,
+  removeEmptyDirectory,
+} from './disposableCleanup.js'
 import { removeSandbox } from './sandbox.js'
 import { resolveCheckoutRoot } from './provision.js'
 import { linkTargetIdentity, linkTargetKeepReason } from './spawn.js'
+
+// The directory-capability helpers moved to `./disposableCleanup.js` with the
+// low-level physical review-checkout cleanup (#405); re-export them so the
+// existing review-checkout/orphan-sweep API stays where callers import it.
+export {
+  DIRECTORY_REMOVAL_UNSUPPORTED,
+  DIRECTORY_SCAN_UNSUPPORTED,
+  directoryCapabilities,
+  directChildDirectories,
+  isEmptyDirectory,
+  removeEmptyDirectory,
+} from './disposableCleanup.js'
 
 /**
  * @param {string} message
@@ -91,38 +111,30 @@ export async function provisionReviewCheckout(tower, input = {}) {
 }
 
 /**
- * Remove one review checkout. Advisory and bounded: a failed cleanup never
- * blocks the verdict, and `tower_teardown`/`tower_recover` retry it later.
+ * Remove one review checkout through the manual, lock-owning path. The physical
+ * cleanup (including the #214 empty shell) lives in the low-level
+ * `removeDisposableReviewCheckout` capability; this wrapper keeps its original
+ * behavior by taking the Git lock for each bounded removal attempt. Advisory
+ * and bounded: a failed cleanup never blocks the verdict, and
+ * `tower_teardown`/`tower_recover` retry it later.
  * @param {any} tower
  * @param {string} checkout
- * @returns {Promise<{ ok: boolean, removed: boolean, attempts: number, error?: string, emptyDirectoryCheck?: { available: boolean, reason: string } }>}
+ * @param {import('./disposableCleanup.js').DisposableRemovalOptions} [options]
+ * @returns {Promise<import('./disposableCleanup.js').DisposableReviewCheckoutRemoval>}
  */
-export async function removeReviewCheckout(tower, checkout) {
-  const removal = await removeSandbox(tower, checkout)
-  // #214: git can unregister the checkout and delete its contents while the
-  // directory itself survives (a handle, or a cleanup that stopped at the
-  // `git worktree remove` step). The registration is already gone, so no
-  // `git worktree list` row makes this shell visible; remove it here while the
-  // roster row still names it. A non-empty directory is left to the operator.
-  if (!removal.ok) return removal
-  let inspection
-  try {
-    inspection = await isEmptyDirectory(tower.deps.store, checkout)
-  } catch {
-    return removal
-  }
-  // A store without directory enumeration cannot tell whether the shell is
-  // empty. Report the limitation rather than claim the cleanup finished.
-  if (!inspection.available) {
-    return { ...removal, emptyDirectoryCheck: { available: false, reason: String(inspection.reason) } }
-  }
-  if (!inspection.empty) return removal
-  const cleaned = await removeEmptyDirectory(tower.deps.store, checkout)
-  if (!cleaned.available) {
-    return { ...removal, emptyDirectoryCheck: { available: false, reason: String(cleaned.reason) } }
-  }
-  if (!cleaned.ok) return { ...removal, error: cleaned.error }
-  return { ...removal, removed: removal.removed || cleaned.removed }
+export async function removeReviewCheckout(tower, checkout, options = {}) {
+  return removeDisposableReviewCheckout(tower, checkout, {
+    ...options,
+    removeStep: async () => {
+      await tower.deps.store.withGitLock(
+        tower.paths,
+        async () => {
+          await tower.git(tower.root, ['worktree', 'remove', '--force', checkout])
+        },
+        tower.gitMutexOptions({ phase: 'sandbox-cleanup' }),
+      )
+    },
+  })
 }
 
 /**
@@ -130,7 +142,7 @@ export async function removeReviewCheckout(tower, checkout) {
  * The recorded commit stays: it is the evidence the review was based on.
  * @param {any} tower
  * @param {{ name: string, missionId?: string | null }} input
- * @returns {Promise<{ entry: any, removal: { ok: boolean, removed: boolean, attempts: number, error?: string, emptyDirectoryCheck?: { available: boolean, reason: string } } } | null>}
+ * @returns {Promise<{ entry: any, removal: import('./disposableCleanup.js').DisposableReviewCheckoutRemoval } | null>}
  */
 export async function cleanupReviewCheckout(tower, input) {
   const removal = await tower.withStateLock(async (_paths, held) => {
@@ -262,93 +274,6 @@ export function reservedCheckoutPaths(state, root) {
     }
   }
   return reserved
-}
-
-// #214: directory enumeration and removal are optional StorePort filesystem
-// capabilities (ports/store.js). The app layer feature-detects them and reports
-// the limitation; a store exposing neither must never be read as "no shells".
-export const DIRECTORY_SCAN_UNSUPPORTED = 'the store does not expose directory enumeration'
-export const DIRECTORY_REMOVAL_UNSUPPORTED = 'the store does not expose empty-directory removal'
-
-/**
- * Feature-detect the optional directory capabilities. A store may expose
- * neither, only enumeration, or both; each caller names the one it needs.
- * @param {any} store
- * @returns {{ readdir: ((dir: string) => Promise<string[]>) | null, rmdir: ((dir: string) => Promise<void>) | null }}
- */
-export function directoryCapabilities(store) {
-  return {
-    readdir: typeof store?.readdir === 'function' ? (dir) => store.readdir(dir) : null,
-    rmdir: typeof store?.rmdir === 'function' ? (dir) => store.rmdir(dir) : null,
-  }
-}
-
-/**
- * Direct child directory names of `root`, sorted. A missing root has no
- * children; files are skipped so only directories are ever considered. A store
- * without `readdir` returns `available: false` with the reason; callers must
- * report that instead of reading the empty `directories` as "no shells".
- * @param {any} store
- * @param {string} root
- * @returns {Promise<{ available: boolean, reason: string | null, directories: string[] }>}
- */
-export async function directChildDirectories(store, root) {
-  const { readdir } = directoryCapabilities(store)
-  if (!readdir) return { available: false, reason: DIRECTORY_SCAN_UNSUPPORTED, directories: [] }
-  const names = await readdir(root)
-  const directories = []
-  for (const name of names) {
-    try {
-      const info = await store.stat(path.join(root, name))
-      if (info?.isDirectory()) directories.push(name)
-    } catch {
-      // A child that vanished between the listing and the stat is not a shell.
-    }
-  }
-  return { available: true, reason: null, directories: directories.sort() }
-}
-
-/**
- * Whether `dir` holds no entries. `readdir` rather than a cached stat keeps a
- * concurrent checkout from being mistaken for an empty shell. Without the
- * capability the answer is `available: false`, never "empty".
- * @param {any} store
- * @param {string} dir
- * @returns {Promise<{ available: boolean, reason: string | null, empty: boolean }>}
- */
-export async function isEmptyDirectory(store, dir) {
-  const { readdir } = directoryCapabilities(store)
-  if (!readdir) return { available: false, reason: DIRECTORY_SCAN_UNSUPPORTED, empty: false }
-  return { available: true, reason: null, empty: (await readdir(dir)).length === 0 }
-}
-
-/**
- * Remove one empty directory. A vanished or now-non-empty directory is a benign
- * keep (`ENOENT`/`ENOTEMPTY`/`EEXIST`): the caller re-checks both, and a busy
- * Windows handle is a retryable removal failure. Without the capability nothing
- * is attempted and the result says why.
- * @param {any} store
- * @param {string} dir
- * @returns {Promise<{ ok: boolean, removed: boolean, available: boolean, reason?: string, error?: string }>}
- */
-export async function removeEmptyDirectory(store, dir) {
-  const { rmdir } = directoryCapabilities(store)
-  if (!rmdir) return { ok: false, removed: false, available: false, reason: DIRECTORY_REMOVAL_UNSUPPORTED }
-  try {
-    await rmdir(dir)
-    return { ok: true, removed: true, available: true }
-  } catch (error) {
-    const code = String(/** @type {any} */ (error)?.code ?? '')
-    if (code === 'ENOENT' || code === 'ENOTEMPTY' || code === 'EEXIST') {
-      return { ok: true, removed: false, available: true }
-    }
-    return {
-      ok: false,
-      removed: false,
-      available: true,
-      error: String(/** @type {any} */ (error)?.message ?? error).slice(0, 240),
-    }
-  }
 }
 
 // #227: a leftover shell can hold a `spawn.nodeModules:"link"` junction. Such a

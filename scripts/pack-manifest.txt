@@ -45,6 +45,7 @@ app/briefing.js
 app/checkCompletion.js
 app/checkpoints.js
 app/dependency-links.js
+app/disposableCleanup.js
 app/enrichedMissions.js
 app/findings.js
 app/forge-merge.js
