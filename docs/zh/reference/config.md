@@ -163,8 +163,8 @@ Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revi
 
 | 类别 | 对象 | 自动动作及其门槛 |
 |---|---|---|
-| **A** | 仍存在的已记录 merged 主工作树 | 在 `enabled: true` 时，仅删除经证明归属明确、干净、位于根目录内、Git 已注册且可读完整 HEAD 等于记录的合并 tip 的 checkout；写入 `worktreeRemovedAt`，之后只尝试安全 `git branch -d`。可读但不同的 HEAD 为 `head-moved`；合并 tip/HEAD 证据缺失、过期、不一致或不可读为 `merge-evidence-missing`；dirty 永不强制。 |
-| **B** | 记录仍在、目录已消失的 merged 主工作树 | 在 `enabled: true` 且 Git catalog 可读时，对经 `lstat` 证明缺失、记录合法、归属明确且位于根目录内的记录执行 `reconcile`；写入 `worktreeRemovedAt`，只尝试安全 `git branch -d`，绝不重建目录。不要求逐记录注册、清洁度或 HEAD 证明。 |
+| **A** | 仍存在的已记录 merged 主工作树 | 在 `enabled: true` 时，仅删除经证明归属明确、干净、位于根目录内、Git 已注册且可读完整 HEAD 等于记录的合并 tip 的 checkout；随后只尝试安全 `git branch -d`，两次操作结束后再在 state 提交中写入 `worktreeRemovedAt`（分支被拒绝或删除失败记为 `branchDeleteError`）。可读但不同的 HEAD 为 `head-moved`；合并 tip/HEAD 证据缺失、过期、不一致或不可读为 `merge-evidence-missing`；dirty 永不强制。 |
+| **B** | 记录仍在、目录已消失的 merged 主工作树 | 在 `enabled: true` 且 Git catalog 可读时，对经 `lstat` 证明缺失、记录合法、归属明确且位于根目录内的记录执行 `reconcile`；只尝试安全 `git branch -d`，再在 state 提交中写入 `worktreeRemovedAt`（分支被拒绝或删除失败记为 `branchDeleteError`），绝不重建目录。不要求逐记录注册、清洁度或 HEAD 证明。 |
 | **C** | 已结束 survey 的 sandbox | 在 `enabled` 与 `includeSandboxes` 为 true 时：对 `completed` 或 `abandoned`、仍记录绝对 `sandbox` 且无 `sandboxRemovedAt`、经证明归属/根目录位置正确且既有 liveness 规则证明无 live owner 的 survey，回收活 Git 注册 sandbox（`remove`）或对经证明缺失目录补记（`reconcile`）。dirty/HEAD 无关；不要求 `merged` 或 `includeAbandoned`。成功写入 `sandboxRemovedAt`，清除 `sandbox` 与陈旧 `sandboxCleanupError`。 |
 | **D** | roster 记录的 review checkout | 在 `enabled` 与 `includeReviewCheckouts` 为 true 时：对唯一 `merged` mission 中已知非活跃、未预留且规范归属/根目录成立、Git catalog 可读的 roster 条目（活注册与缺失目录 reconcile 都需要），`remove` 活 checkout（允许 dirty/detached）或对经证明缺失的目录 `reconcile`。成功只清除该条目的 `reviewCheckout`；`reviewCommit` 与其他字段保留，不删除分支。abandoned D 还要求 `includeAbandoned: true` 与 liveness 证明。 |
 | **E** | 根目录内 Git 已注册、但 state 既未记录也未预留的 worktree | 只作 `unrecorded-worktree` advisory；绝不是可执行候选，也没有 opt-in 键。F 会把包括 E 孤儿在内的已注册 worktree 保留为 `registered-worktree`。 |
@@ -220,8 +220,7 @@ dispose 取消未来定时器、丢弃后续通知并协作式中止在飞工作
 merge。没有迁移标记、宽限期、新 state 字段，也不要求既有标记。若要保留旧树、sandbox、review checkout 或
 遗留壳，请在启动并 attach `3.0.0-rc.4` 之前把生效的 `worktrees.autoCleanup.enabled` 设为 `false`；按类别
 还可设 `includeSandboxes: false`（仅 C）、`includeReviewCheckouts: false`（仅 D）、`includeLeftovers: false`
-（仅 F），而 abandoned A/B/D 在默认 `includeAbandoned: false` 下本就不处理。dirty、HEAD 已移动、证据缺失、
-归属不明确、未注册、根外、未知与已禁用项保持原样并带真实稳定理由。已被删除的干净检出无法由清理器恢复。
+（仅 F）。对 A/B 主工作树，dirty 或 HEAD 已移动会保留该工作树，合并证据缺失或不一致会阻止移除；其余安全保留（如归属不明确、未注册、根外、未知与已禁用）在适用处保持原样并带真实稳定理由。默认 `includeAbandoned: false` 只排除 abandoned A/B/D；已结束 survey 的 sandbox 仍在 `includeSandboxes: true` 作用域内，dirty 或 detached 的 D review checkout 仍可丢弃。已被删除的干净检出无法由清理器恢复。
 
 ### 失败、恢复、state 与手动/归档分离
 

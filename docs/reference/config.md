@@ -187,8 +187,8 @@ The generated per-key rows, types and defaults are in the
 
 | Class | Item | Automatic action and its gates |
 |---|---|---|
-| **A** | Recorded merged live main worktree | With `enabled: true`, `remove` only a proven-owned, clean, root-contained, Git-registered checkout whose readable full HEAD equals the recorded merge tip; stamp `worktreeRemovedAt`, then attempt safe `git branch -d` only. A readable different HEAD is `head-moved`; absent, stale, inconsistent or unreadable merge-tip/HEAD evidence is `merge-evidence-missing`; dirty is never forced. |
-| **B** | Recorded merged main worktree whose directory is gone | With `enabled: true` and a readable Git catalog, `reconcile` a valid, owned, root-contained record proven absent by `lstat`; stamp `worktreeRemovedAt`, attempt safe `git branch -d` only, never reconstruct the directory. No per-record registration, cleanliness or HEAD proof is required. |
+| **A** | Recorded merged live main worktree | With `enabled: true`, `remove` only a proven-owned, clean, root-contained, Git-registered checkout whose readable full HEAD equals the recorded merge tip; then attempt safe `git branch -d` only and stamp `worktreeRemovedAt` in the state commit after both (a branch refusal or failure is retained as `branchDeleteError`). A readable different HEAD is `head-moved`; absent, stale, inconsistent or unreadable merge-tip/HEAD evidence is `merge-evidence-missing`; dirty is never forced. |
+| **B** | Recorded merged main worktree whose directory is gone | With `enabled: true` and a readable Git catalog, `reconcile` a valid, owned, root-contained record proven absent by `lstat`; attempt safe `git branch -d` only, then stamp `worktreeRemovedAt` in the state commit (a branch refusal or failure is retained as `branchDeleteError`); never reconstruct the directory. No per-record registration, cleanliness or HEAD proof is required. |
 | **C** | Finished survey sandbox | With `enabled` and `includeSandboxes` true: for `completed` or `abandoned` surveys still recording an absolute `sandbox` and no `sandboxRemovedAt`, proven ownership/root placement and no live owner under the existing liveness rules, discard a live Git-registered sandbox (`remove`) or compensate a proven-missing directory (`reconcile`). Dirty/HEAD are irrelevant; `merged` and `includeAbandoned` are not required. Success sets `sandboxRemovedAt`, clears `sandbox` and stale `sandboxCleanupError`. |
 | **D** | Roster-recorded review checkout | With `enabled` and `includeReviewCheckouts` true: for a unique `merged` mission's known inactive, unreserved roster entry with proven canonical ownership/root and a readable Git catalog (for both live registration and missing-directory reconciliation), `remove` a live checkout (dirty/detached allowed) or `reconcile` a proven-missing one. Success clears only that entry's `reviewCheckout`; `reviewCommit` and other fields stay, no branch is deleted. Abandoned D additionally requires `includeAbandoned: true` and the liveness proof. |
 | **E** | Git-registered worktree inside the root that state neither records nor reserves | Advisory only as `unrecorded-worktree`; never an executable candidate and has no opt-in key. F keeps registered worktrees as `registered-worktree`, including E orphans. |
@@ -266,9 +266,12 @@ field or requirement for an existing stamp. To preserve old trees, sandboxes, re
 leftover shells, set effective `worktrees.autoCleanup.enabled: false` before starting and attaching
 `3.0.0-rc.4`; category alternatives are `includeSandboxes: false` (C only),
 `includeReviewCheckouts: false` (D only) and `includeLeftovers: false` (F only), while abandoned
-A/B/D are already excluded by default `includeAbandoned: false`. Dirty, HEAD-moved, evidence-missing,
-ownership-unclear, unregistered, outside-root, unknown and disabled items stay untouched with their
-honest stable reasons. Deleted clean checkouts cannot be recovered by the cleaner.
+A/B/D are already excluded by default `includeAbandoned: false`. For A/B main worktrees, dirtiness or a
+moved HEAD keeps the worktree, and missing or inconsistent merge evidence blocks removal; other
+safety keeps such as ownership-unclear, unregistered, outside-root, unknown and disabled apply where
+relevant with their honest stable reasons. Finished survey sandboxes remain in scope under
+`includeSandboxes: true`, dirty or detached D review checkouts remain disposable, and
+`includeAbandoned: false` excludes only abandoned A/B/D. Deleted clean checkouts cannot be recovered by the cleaner.
 
 ### Failures, recovery, state and manual/archive separation
 

@@ -1,7 +1,7 @@
 # 自动清理（`worktrees.autoCleanup`）
 
 > **升级警告——自动清理默认开启，且不设宽限期。**
-> 下一个支持该功能的 3.0 预发布候选 `3.0.0-rc.4` 包含 #408–#412。启动该构建并将其 Host 插件 attach 到仓库后，首次真实清理触发（一次已提交的持久 Tower 状态写入，或首次成功获得授权且确实非读取、非 dryRun 的变更操作——纯读取不算）就可能立即回收**升级前已存在**的已合并工作树与其他满足下述同一证据规则的记录。没有迁移标记、没有宽限期，也不要求已有任何标记。若要保留旧检出，请在**启动并 attach 该构建之前**在 profile 配置和/或仓库配置中设置 `worktrees.autoCleanup.enabled: false`。已被清理删除的干净检出无法由 Tower 恢复。dirty、HEAD 已移动、证据不足与未知项，以及默认 `includeAbandoned: false` 下的 abandoned mission 项都会保留。可用只读的 `tower.repo.cleanup({})` 报告查看生效设置、库存、决定与近期事件；该报告绝不清理、写入或武装清理。
+> 下一个支持该功能的 3.0 预发布候选 `3.0.0-rc.4` 包含 #408–#412。启动该构建并将其 Host 插件 attach 到仓库后，首次真实清理触发（一次已提交的持久 Tower 状态写入，或首次成功获得授权且确实非读取、非 dryRun 的变更操作——纯读取不算）就可能立即回收**升级前已存在**的已合并工作树与其他满足下述同一证据规则的记录。没有迁移标记、没有宽限期，也不要求已有任何标记。若要保留旧检出，请在**启动并 attach 该构建之前**在 profile 配置和/或仓库配置中设置 `worktrees.autoCleanup.enabled: false`。已被清理删除的干净检出无法由 Tower 恢复。对 A/B 主工作树，dirty、HEAD 已移动、证据不足与未知项会保留；`includeAbandoned: false` 只排除 abandoned A/B/D，已结束 survey 的 sandbox 在 `includeSandboxes: true` 下仍在清理作用域内，dirty 或 detached 的 review checkout 仍可丢弃。可用只读的 `tower.repo.cleanup({})` 报告查看生效设置、库存、决定与近期事件；该报告绝不清理、写入或武装清理。
 >
 > `3.0.0-rc.4` 是本页描述的下一候选。本页不声称它已发布、已打 tag、CI 全绿，也不声称 3.0.0 已稳定发布。
 
@@ -246,7 +246,7 @@ inspect({
 2. **在生效层关闭。** 在仓库配置中为该仓库设置 `worktrees.autoCleanup.enabled: false`，或在 profile 配置中为所有未自行覆盖的仓库设置；若仓库可能含有相反的覆盖，两层都设置。若只想停用一个类别而保留 A/B 清理，分别设置 `includeSandboxes: false`、`includeReviewCheckouts: false` 或 `includeLeftovers: false`；默认 `includeAbandoned: false` 下 abandoned A/B/D 本就不处理。
 3. **更新后重启 DSH。** 配置只从 profile/仓库层读取；没有环境变量或 CLI 安全覆盖。
 4. **需要时只读检查。** `await tower.repo.cleanup({})` 报告生效 `settings`、`inventory`、`advisory`、`plan` 与 `activity`，不清理、不武装。总开关关闭时仍显示库存与真实安全保留，把原本合格的动作标为 `auto-cleanup-disabled`。首次真实触发之后，报告中的近期事件显示真实结果；触发之前尚未清理任何东西。
-5. **若希望自动回收**，移除禁用覆盖并执行一次普通 Tower 变更或状态提交。首轮无需等待新 merge 即可回收既有合格记录；dirty、HEAD 移动、证据不足、归属不明确项以及默认关闭的 abandoned 项会保留。
+5. **若希望自动回收**，移除禁用覆盖并执行一次普通 Tower 变更或状态提交。首轮无需等待新 merge 即可回收既有合格记录；对 A/B 主工作树，dirty、HEAD 移动、证据不足与归属不明确项会保留；`includeAbandoned: false` 只排除 abandoned A/B/D，已结束 survey 的 sandbox 仍在 `includeSandboxes: true` 作用域内，dirty 或 detached 的 review checkout 仍可丢弃。
 6. **不要把清理当备份。** 已被删除的干净 worktree 无法由清理器恢复。
 
 完整升级说明见[安装、升级与迁移](install-upgrade-migration.md)；逐键默认值见[配置参考](../reference/config.md)；精确机器契约见[工具参考](../reference/tools.md)。
