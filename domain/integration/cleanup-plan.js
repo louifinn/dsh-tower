@@ -1,21 +1,24 @@
-// #407/#409/#410: pure read-only safety plan for recorded A/B merged main
-// worktrees, finished-survey sandboxes (C) and merged-mission review checkouts
-// (D). Facts are gathered by the read-only view/runtime; nothing here reads
-// files/Git/state/locks/clocks, deletes, writes, schedules or reserves.
+// #407/#409/#410/#411: pure read-only safety plan for recorded A/B merged main
+// worktrees, finished-survey sandboxes (C), merged-mission review checkouts (D)
+// and direct-root leftover shells (F). Facts are gathered by the read-only
+// view/runtime; nothing here reads files/Git/state/locks/clocks, deletes,
+// writes, schedules or reserves.
 // @ts-check
 import path from 'node:path'
 import { LANDING_ORIGINS, isFullSha } from '../forge/model.js'
 import { shapeFor } from '../shapes/index.js'
 import { decideReviewCheckoutDecisions, reviewCheckoutRecordOwnership } from './cleanup-review-checkout.js'
-
+import { decideLeftoverDecisions } from './cleanup-leftovers.js'
 /** Machine category for an A/B merged worktree decision. */
 export const CLEANUP_PLAN_CATEGORY = 'worktree'
 /** Machine category for a C finished-survey sandbox decision (#409). */
 export const CLEANUP_PLAN_SANDBOX_CATEGORY = 'sandbox'
 /** Machine category for a D merged-mission review-checkout decision (#410). */
 export const CLEANUP_PLAN_REVIEW_CHECKOUT_CATEGORY = 'review-checkout'
+/** Machine category for an F direct-root leftover shell decision (#411). */
+export const CLEANUP_PLAN_LEFTOVER_CATEGORY = 'leftover'
 /** Every decision category produced by the combined read-only plan. */
-export const CLEANUP_PLAN_CATEGORIES = Object.freeze([CLEANUP_PLAN_CATEGORY, CLEANUP_PLAN_SANDBOX_CATEGORY, CLEANUP_PLAN_REVIEW_CHECKOUT_CATEGORY])
+export const CLEANUP_PLAN_CATEGORIES = Object.freeze([CLEANUP_PLAN_CATEGORY, CLEANUP_PLAN_SANDBOX_CATEGORY, CLEANUP_PLAN_REVIEW_CHECKOUT_CATEGORY, CLEANUP_PLAN_LEFTOVER_CATEGORY])
 /** Top-level scope marker for the combined read-only plan (#407/#409/#410). */
 export const CLEANUP_PLAN_SCOPE = 'cleanup'
 /** Decision action domain: remove a proven live worktree/sandbox/review checkout, reconcile a proven vanished record, or keep. */
@@ -47,6 +50,16 @@ export const CLEANUP_PLAN_REASONS = Object.freeze({
   gitTimeout: 'git-timeout',
   cancelled: 'cancelled',
   worktreeListFailed: 'worktree-list-failed',
+  stateReferenced: 'state-referenced',
+  registeredWorktree: 'registered-worktree',
+  leftoverFile: 'leftover-file',
+  leftoverDirectory: 'leftover-directory',
+  leftoverUnregisteredLink: 'leftover-unregistered-link',
+  leftoverLinkUnresolvable: 'leftover-link-unresolvable',
+  leftoverLinkNotDirectory: 'leftover-link-not-directory',
+  leftoverLinkMismatch: 'leftover-link-mismatch',
+  leftoverLinkUnverifiable: 'leftover-link-unverifiable',
+  leftoverUnknownEntry: 'leftover-unknown-entry',
 })
 /** @type {readonly string[]} */
 export const CLEANUP_PLAN_REASON_VALUES = Object.freeze(Object.values(CLEANUP_PLAN_REASONS))
@@ -55,18 +68,15 @@ const KEEP = 'keep'
 const REMOVE = 'remove'
 const RECONCILE = 'reconcile'
 const CASE_INSENSITIVE = process.platform === 'win32'
-
 /** @param {unknown} value @returns {value is Record<string, any>} */
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
-
 /** @param {string} value @returns {string} */
 function pathKey(value) {
   const resolved = path.resolve(value)
   return CASE_INSENSITIVE ? resolved.toLowerCase() : resolved
 }
-
 /** Strictly inside `root` by normalized path relationship; root itself, siblings and prefixes are outside. */
 function isStrictlyInside(/** @type {string} */ root, /** @type {string} */ candidate) {
   const rootKey = pathKey(root)
@@ -74,19 +84,16 @@ function isStrictlyInside(/** @type {string} */ root, /** @type {string} */ cand
   const rel = path.relative(rootKey, candidateKey)
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
 }
-
 /** @param {unknown} value @returns {string | null} */
 function fullShaOrNull(value) {
   return isFullSha(value) ? String(value) : null
 }
-
 /** @param {any} worktree @returns {string | null} */
 function decisionPath(worktree) {
   const recorded = isObject(worktree) ? worktree.path : null
   if (typeof recorded !== 'string' || recorded.length === 0) return null
   return path.isAbsolute(recorded) ? path.resolve(recorded) : recorded
 }
-
 /**
  * State-derived ownership claims. Mirrors the existing read-only checkout
  * accounting: a live recorded worktree (not stamped removed), every non-empty
@@ -120,7 +127,6 @@ function stateClaims(state) {
   }
   return claims
 }
-
 /**
  * State-derived placement/ownership checks shared by the pure plan and the
  * executor's post-removal commit recheck. Returns a stable keep reason, or null
@@ -158,7 +164,6 @@ function worktreePlacementReason(mission, index, claims, reservedKeys, root, can
   if (!canonicalRoot || root.length === 0) return CLEANUP_PLAN_REASONS.rootUnavailable
   return null
 }
-
 /**
  * #409: state-derived ownership/placement check for one recorded survey sandbox
  * (absolute non-empty path, no other claim or reservation, canonical root).
@@ -179,7 +184,6 @@ function sandboxPlacementReason(mission, index, claims, reservedKeys, root, cano
   if (!canonicalRoot || root.length === 0) return CLEANUP_PLAN_REASONS.rootUnavailable
   return null
 }
-
 /** @param {any} mission @returns {boolean} */
 function isSurveyShape(mission) {
   if (!isObject(mission)) return false
@@ -189,13 +193,11 @@ function isSurveyShape(mission) {
     return false
   }
 }
-
 /** Still-recorded survey sandbox candidate (malformed non-string still yields a kept row). @param {any} mission @returns {boolean} */
 function isRecordedSandbox(mission) {
   if (!isSurveyShape(mission) || mission.sandboxRemovedAt) return false
   return mission.sandbox !== undefined && mission.sandbox !== null && mission.sandbox !== ''
 }
-
 /**
  * #409: pure state-side ownership recheck inside the runtime's state-write lock
  * after a survey sandbox was removed or found absent. The fresh mission must
@@ -235,12 +237,10 @@ export function cleanupSandboxRecordOwnership(input = {}) {
   }
   return { ok: true, index, mission }
 }
-
 /** #410: state-lock ownership recheck for one D roster review checkout; pure rules live in ./cleanup-review-checkout.js. */
 export function cleanupReviewCheckoutRecordOwnership(input = {}) {
   return reviewCheckoutRecordOwnership(input, CLEANUP_PLAN_REASONS)
 }
-
 /**
  * #408: pure state-side record ownership recheck used inside the cleanup
  * runtime's state-write lock after a physical mutation already ran. The
@@ -290,7 +290,6 @@ export function cleanupWorktreeRecordOwnership(input = {}) {
   }
   return { ok: true, index, mission }
 }
-
 /** @param {unknown} registration @returns {'git-unavailable'|'git-timeout'|'cancelled'|'worktree-list-failed'} */
 function registrationUnavailableReason(registration) {
   const reason = isObject(registration) ? registration.reason : null
@@ -302,7 +301,6 @@ function registrationUnavailableReason(registration) {
   ) return reason
   return CLEANUP_PLAN_REASONS.worktreeListFailed
 }
-
 /** @param {unknown} reason */
 function cleanlinessUnavailableReason(reason) {
   if (
@@ -312,7 +310,6 @@ function cleanlinessUnavailableReason(reason) {
   ) return reason
   return CLEANUP_PLAN_REASONS.cleanlinessUnavailable
 }
-
 /**
  * Registration entry location key: canonical realpath when the view resolved
  * it, else the normalized recorded path (missing/stale registrations).
@@ -325,7 +322,6 @@ function entryLocationKey(entry) {
   if (typeof entry.path === 'string' && entry.path.length > 0 && path.isAbsolute(entry.path)) return pathKey(entry.path)
   return null
 }
-
 /**
  * Trustworthy expected merge tip for a merged record, or null when evidence is
  * missing/malformed/inconsistent. This never guesses from current remote heads,
@@ -383,7 +379,6 @@ export function expectedCleanupMergeTip(mission, observation) {
   if (observation.baselineAncestor !== true) return null
   return branchParent
 }
-
 /**
  * Build the pure #407 read-only worktree cleanup plan.
  *
@@ -409,19 +404,12 @@ export function expectedCleanupMergeTip(mission, observation) {
  *     A/B `clean` is `{ state:'clean'|'dirty'|'unavailable', reason? }`; `head`
  *     is a full 40-hex sha or null; `mergeParents`/`baselineAncestor` prove a
  *     local merge; `landed` is the read-only landing advisory fact.
- *   - `reviewCheckouts: { [rosterName]: { location } }` holds fresh D location
- *     facts for still-recorded roster review checkouts (the same location
- *     shape; keyed by the unique roster entry name).
+ *   - `reviewCheckouts: { [rosterName]: { location } }` holds fresh D location facts for still-recorded roster review checkouts (keyed by unique roster name).
+ *   - `leftovers: { entries: [{ name, path, state, canonicalPath, childrenAvailable, children }], registeredTargets }` holds fresh F read-only observations; omitted observations produce no F rows.
  *
- * Returns `{ category:'cleanup', readOnly:true, decisions, aggregates }` where
- * each decision is `{ category, missionId, path, action, reason, advisories }`,
- * ordered like state: one `worktree` row per live worktree record and one
- * `sandbox` row per recorded survey sandbox in mission order, then one
- * `review-checkout` row per roster entry still recording `reviewCheckout` in
- * roster order. `aggregates` carries `total`, `byCategory` (zero-initialized
- * for all three categories), `byAction`, `byReason` (all stable reasons
- * zero-initialized) and `byAdvisory`; advisories never affect action/reason. No
- * input is mutated and nothing is deleted or written.
+ * Returns `{ category:'cleanup', readOnly:true, decisions, aggregates }` where each decision is `{ category, missionId, path, action, reason, advisories }`,
+ * ordered like state (A/B by mission, C, D by roster), then F direct-child leftover rows in observation order (`missionId:null`). `aggregates` carries `total`,
+ * `byCategory` (zero-initialized for all four categories), `byAction`, `byReason` (all stable reasons zero-initialized) and `byAdvisory`. No input is mutated and nothing is deleted or written.
  * @param {any} input
  */
 export function buildCleanupPlan(input = {}) {
@@ -439,7 +427,6 @@ export function buildCleanupPlan(input = {}) {
   const missions = Array.isArray(state.missions) ? state.missions : []
   const roster = Array.isArray(state.roster) ? state.roster : []
   const claims = stateClaims(state)
-
   // Canonical target key for every recorded live worktree whose fresh location
   // fact is known; duplicate real ownership marks both records unclear.
   /** @type {Map<number, string>} */
@@ -475,7 +462,6 @@ export function buildCleanupPlan(input = {}) {
       sandboxTargetKeys.set(index, pathKey(location.expectedCanonicalPath))
     }
   }
-
   const decisions = []
   for (let index = 0; index < missions.length; index += 1) {
     const mission = missions[index]
@@ -577,7 +563,6 @@ export function buildCleanupPlan(input = {}) {
       decisions.push(decide(KEEP, CLEANUP_PLAN_REASONS.statusNotMerged, advisories))
       continue
     }
-
     /** @type {(reason: string) => any} */
     const keep = (reason) => decide(KEEP, reason)
     /** @param {'remove'|'reconcile'} action @returns {any} */
@@ -585,7 +570,6 @@ export function buildCleanupPlan(input = {}) {
       if (settings.enabled === false) return keep(CLEANUP_PLAN_REASONS.autoCleanupDisabled)
       return decide(action, ELIGIBLE)
     }
-
     // 1. Record identity and ownership placement (state-derived claims).
     const placement = worktreePlacementReason(mission, index, claims, reservedKeys, root, canonicalRoot)
     if (placement) {
@@ -613,7 +597,6 @@ export function buildCleanupPlan(input = {}) {
       decisions.push(keep(CLEANUP_PLAN_REASONS.notRegistered))
       continue
     }
-
     /** @param {string} targetKey */
     const conflictingLiveTarget = (targetKey) => {
       for (const [otherIndex, otherKey] of liveTargetKeys) {
@@ -628,7 +611,6 @@ export function buildCleanupPlan(input = {}) {
       for (const [, otherKey] of sandboxTargetKeys) if (otherKey === targetKey) return true
       return false
     }
-
     if (location.state === 'missing') {
       // Category B: the directory is provably absent (lstat ENOENT) and the
       // record/root/ownership are valid. No per-record registration match,
@@ -665,7 +647,6 @@ export function buildCleanupPlan(input = {}) {
       decisions.push(eligible(RECONCILE))
       continue
     }
-
     if (location.state === 'directory') {
       const canonicalTarget = typeof location.canonicalPath === 'string' && path.isAbsolute(location.canonicalPath)
         ? location.canonicalPath
@@ -687,7 +668,6 @@ export function buildCleanupPlan(input = {}) {
         decisions.push(keep(CLEANUP_PLAN_REASONS.ownershipUnclear))
         continue
       }
-
       // 2. Category A registration: the existing directory must be the Git
       // worktree registered for this record (same real location, same branch).
       if (!isObject(registered) || registered.available !== true) {
@@ -711,7 +691,6 @@ export function buildCleanupPlan(input = {}) {
         decisions.push(keep(CLEANUP_PLAN_REASONS.notRegistered))
         continue
       }
-
       // 3. Cleanliness: only a confirmed clean live worktree can be removed.
       const clean = observation.clean
       if (!isObject(clean) || clean.state === 'unavailable') {
@@ -726,14 +705,12 @@ export function buildCleanupPlan(input = {}) {
         decisions.push(keep(CLEANUP_PLAN_REASONS.cleanlinessUnavailable))
         continue
       }
-
       // 4. Expected merge tip from trustworthy durable evidence only.
       const expectedTip = expectedCleanupMergeTip(mission, observation)
       if (!expectedTip) {
         decisions.push(keep(CLEANUP_PLAN_REASONS.mergeEvidenceMissing))
         continue
       }
-
       // 5. Actual worktree HEAD: unreadable/malformed keeps as missing evidence.
       const actualHead = fullShaOrNull(observation.head)
       if (!actualHead) {
@@ -747,10 +724,8 @@ export function buildCleanupPlan(input = {}) {
       decisions.push(eligible(REMOVE))
       continue
     }
-
     decisions.push(keep(CLEANUP_PLAN_REASONS.directoryUnavailable))
   }
-
   // #410 category D rows come from the pure D rules module.
   const reviewDecisions = decideReviewCheckoutDecisions({
     missions, roster, claims, reservedKeys, root, canonicalRoot, settings, registered, cancelled,
@@ -758,7 +733,12 @@ export function buildCleanupPlan(input = {}) {
     reasons: CLEANUP_PLAN_REASONS, category: CLEANUP_PLAN_REVIEW_CHECKOUT_CATEGORY,
   })
   for (const decision of reviewDecisions) decisions.push(decision)
-
+  // #411 category F rows come from the pure F rules module when observed.
+  const leftoverDecisions = decideLeftoverDecisions({
+    state, claims, reservedKeys, root, canonicalRoot, settings, registered, cancelled,
+    leftovers: observations.leftovers, reasons: CLEANUP_PLAN_REASONS, category: CLEANUP_PLAN_LEFTOVER_CATEGORY,
+  })
+  for (const decision of leftoverDecisions) decisions.push(decision)
   /** @type {Record<string, number>} */
   const byAction = {}
   for (const action of CLEANUP_PLAN_ACTIONS) byAction[action] = 0
@@ -791,7 +771,6 @@ export function buildCleanupPlan(input = {}) {
     aggregates,
   }
 }
-
 /**
  * Historical export name retained for callers of #407's worktree slice. It is
  * the same combined pure builder now also producing #409 category C rows.

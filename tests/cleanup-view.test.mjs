@@ -529,6 +529,31 @@ function expectedRichPlan(fixture) {
       reason: CLEANUP_PLAN_REASONS.ownershipUnclear,
       advisories: [],
     },
+    // #411 category F: every observed direct child directory of the effective
+    // root is a kept row with its honest reason, except the truly empty shell
+    // which previews remove/eligible. Root regular files/links stay out of F and
+    // the E orphan registrations stay advisory-only keeps.
+    ...[
+      ['M1', fixture.paths.p1, CLEANUP_PLAN_REASONS.stateReferenced],
+      ['M2', fixture.paths.p2, CLEANUP_PLAN_REASONS.stateReferenced],
+      ['M3', fixture.paths.p3, CLEANUP_PLAN_REASONS.stateReferenced],
+      ['M5-sandbox', fixture.paths.p5, CLEANUP_PLAN_REASONS.stateReferenced],
+      ['M6-sandbox', fixture.paths.p6, CLEANUP_PLAN_REASONS.stateReferenced],
+      ['M8', fixture.paths.p8, CLEANUP_PLAN_REASONS.activeReservation],
+      ['empty-leftover', fixture.paths.emptyLeftover, CLEANUP_PLAN_REASONS.eligible],
+      ['orphan-attached', fixture.paths.orphanAttached, CLEANUP_PLAN_REASONS.registeredWorktree],
+      ['orphan-detached', fixture.paths.orphanDetached, CLEANUP_PLAN_REASONS.registeredWorktree],
+      ['review-m1', fixture.paths.reviewM1, CLEANUP_PLAN_REASONS.stateReferenced],
+      ['review-m5', fixture.paths.reviewM5, CLEANUP_PLAN_REASONS.stateReferenced],
+      ['review-unlinked', fixture.paths.reviewUnlinked, CLEANUP_PLAN_REASONS.stateReferenced],
+    ].map(([, target, reason]) => ({
+      category: 'leftover',
+      missionId: null,
+      path: path.resolve(target),
+      action: reason === CLEANUP_PLAN_REASONS.eligible ? 'remove' : 'keep',
+      reason,
+      advisories: [],
+    })),
   ]
   return { category: 'cleanup', readOnly: true, decisions, aggregates: planAggregates(decisions) }
 }
@@ -636,7 +661,8 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
       assert.equal(pathsReported.has(path.resolve(excluded)), false, `not E: ${excluded}`)
     }
     assert.equal(pathsReported.has(path.resolve(paths.emptyLeftover)), false, 'unregistered directory is not E')
-    assert.equal(JSON.stringify(first).includes('empty-leftover'), false)
+    assert.equal(JSON.stringify(first.advisory).includes('empty-leftover'), false, 'unregistered directory is never E advisory')
+    assert.equal(first.plan.decisions.some((decision) => decision.category === 'leftover' && decision.action === 'remove' && path.resolve(decision.path) === path.resolve(paths.emptyLeftover)), true, '#411 reports the empty leftover as a read-only F remove preview')
     assert.equal(JSON.stringify(first).includes('loose.txt'), false)
 
     // Call twice: identical and still no mutation.
@@ -658,10 +684,12 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
     })
     assert.deepEqual(profileCall.inventory, first.inventory, 'inventory ignores profile switches')
     assert.deepEqual(profileCall.advisory, first.advisory, 'advisory ignores profile switches')
-    // #410: includeReviewCheckouts:false only turns the otherwise eligible D row
-    // into category-disabled; A/B/C and the honest D safety keeps are unchanged.
+    // #410/#411: includeReviewCheckouts:false turns the otherwise eligible D row
+    // into category-disabled, and includeLeftovers:false does the same for the
+    // otherwise eligible F empty shell; A/B/C and all honest safety keeps remain.
     const expectedProfileDecisions = first.plan.decisions.map((decision) =>
-      decision.category === 'review-checkout' && decision.action === 'remove'
+      ((decision.category === 'review-checkout' && decision.action === 'remove') ||
+        (decision.category === 'leftover' && decision.action === 'remove'))
         ? { ...decision, action: 'keep', reason: CLEANUP_PLAN_REASONS.categoryDisabled }
         : decision,
     )
@@ -671,8 +699,8 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
       decisions: expectedProfileDecisions,
       aggregates: planAggregates(expectedProfileDecisions),
     })
-    assert.equal(profileCall.plan.aggregates.byReason['category-disabled'], 1)
-    assert.equal(profileCall.plan.aggregates.byReason.eligible, 2, 'A/B/C eligibility is independent of includeReviewCheckouts')
+    assert.equal(profileCall.plan.aggregates.byReason['category-disabled'], 2, 'D and F category switches disable only their otherwise eligible row')
+    assert.equal(profileCall.plan.aggregates.byReason.eligible, 2, 'A/B/C eligibility is independent of includeReviewCheckouts/includeLeftovers')
     assert.equal(profileCall.plan.readOnly, true)
     assert.equal(profileCall.plan.category, 'cleanup')
 
@@ -702,7 +730,7 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
     // merge-evidence-missing, while the otherwise eligible C sandbox decisions
     // become auto-cleanup-disabled (master takes precedence over includeSandboxes).
     const expectedRepoDisabledDecisions = first.plan.decisions.map((decision) =>
-      (decision.category === 'sandbox' || decision.category === 'review-checkout') && decision.action === 'remove'
+      (decision.category === 'sandbox' || decision.category === 'review-checkout' || decision.category === 'leftover') && decision.action === 'remove'
         ? { ...decision, action: 'keep', reason: CLEANUP_PLAN_REASONS.autoCleanupDisabled }
         : decision,
     )
@@ -712,7 +740,7 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
       decisions: expectedRepoDisabledDecisions,
       aggregates: planAggregates(expectedRepoDisabledDecisions),
     })
-    assert.equal(repoCall.plan.aggregates.byReason['auto-cleanup-disabled'], 3)
+    assert.equal(repoCall.plan.aggregates.byReason['auto-cleanup-disabled'], 4)
     assert.equal(repoCall.plan.aggregates.byReason['merge-evidence-missing'], 1)
     assert.equal(repoCall.plan.decisions.some((decision) => decision.reason === 'category-disabled'), false, 'master disabled precedence outranks the category switch')
     // State, activity bytes/mtime, worktrees, checkout tree and main status are

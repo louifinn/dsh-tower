@@ -339,7 +339,7 @@ test('category C pure aggregates with mixed A/B/C rows preserve state mission or
   ])
   assert.deepEqual(result.aggregates, planAggregates(result.decisions))
   assert.equal(result.aggregates.total, 5)
-  assert.deepEqual(result.aggregates.byCategory, { worktree: 1, sandbox: 4, 'review-checkout': 0 }, '#410 adds the zero-initialized D category')
+  assert.deepEqual(result.aggregates.byCategory, { worktree: 1, sandbox: 4, 'review-checkout': 0, leftover: 0 }, '#410 adds the zero-initialized D category; #411 adds the zero-initialized F category')
   assert.deepEqual(result.aggregates.byAction, { remove: 2, reconcile: 1, keep: 2 })
   assert.equal(result.aggregates.byReason.eligible, 3)
   assert.equal(result.aggregates.byReason['survey-not-finished'], 1)
@@ -817,18 +817,22 @@ test('real repo category C success: completed/abandoned/observed-gone sandboxes 
     assert.equal(view.advisory.count, 0)
     assert.equal(view.plan.category, 'cleanup')
     assert.equal(view.plan.readOnly, true)
-    assert.deepEqual(view.plan.decisions, [
+    assert.deepEqual(view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'sandbox'), [
       { category: 'sandbox', missionId: records.active.id, path: path.resolve(records.active.target), action: 'keep', reason: CLEANUP_PLAN_REASONS.surveyNotFinished, advisories: [] },
       { category: 'sandbox', missionId: records.live.id, path: path.resolve(records.live.target), action: 'keep', reason: CLEANUP_PLAN_REASONS.liveOwner, advisories: [] },
       { category: 'sandbox', missionId: records.quiet.id, path: path.resolve(records.quiet.target), action: 'keep', reason: CLEANUP_PLAN_REASONS.liveOwner, advisories: [] },
       { category: 'sandbox', missionId: records.unavailable.id, path: path.resolve(records.unavailable.target), action: 'keep', reason: CLEANUP_PLAN_REASONS.livenessUnavailable, advisories: [] },
     ])
+    const cLeftover = view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'leftover')
+    assert.equal(cLeftover.length, 4, '#411 adds kept F rows for the four remaining root-resident sandbox directories')
+    assert.equal(cLeftover.every((/** @type {any} */ decision) => decision.action === 'keep' && decision.reason === 'state-referenced' && decision.missionId === null), true)
     assert.deepEqual(view.plan.aggregates, planAggregates(view.plan.decisions))
-    assert.deepEqual(view.plan.aggregates.byCategory, { worktree: 0, sandbox: 4, 'review-checkout': 0 })
-    assert.deepEqual(view.plan.aggregates.byAction, { remove: 0, reconcile: 0, keep: 4 })
+    assert.deepEqual(view.plan.aggregates.byCategory, { worktree: 0, sandbox: 4, 'review-checkout': 0, leftover: 4 })
+    assert.deepEqual(view.plan.aggregates.byAction, { remove: 0, reconcile: 0, keep: 8 })
     assert.equal(view.plan.aggregates.byReason['survey-not-finished'], 1)
     assert.equal(view.plan.aggregates.byReason['live-owner'], 2)
     assert.equal(view.plan.aggregates.byReason['liveness-unavailable'], 1)
+    assert.equal(view.plan.aggregates.byReason['state-referenced'], 4)
     assert.equal(view.activity.available, true)
     assert.equal(view.activity.truncated, false)
     assert.equal(view.activity.events.length, 3)
@@ -1079,12 +1083,16 @@ test('real repo category C disabled: includeSandboxes false is a runtime no-op w
       assert.deepEqual(snapshot(tower, repo, checkoutRoot), before, 'category-disabled report is read-only')
       assert.equal(view.settings.includeSandboxes, false)
       assert.equal(view.inventory.sandboxes.count, 2, 'inventory remains visible independent of category switch')
-      assert.deepEqual(view.plan.decisions, [
+      assert.deepEqual(view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'sandbox'), [
         { category: 'sandbox', missionId: records.completed.id, path: path.resolve(records.completed.target), action: 'keep', reason: CLEANUP_PLAN_REASONS.categoryDisabled, advisories: [] },
         { category: 'sandbox', missionId: records.active.id, path: path.resolve(records.active.target), action: 'keep', reason: CLEANUP_PLAN_REASONS.surveyNotFinished, advisories: [] },
       ], 'category-disabled replaces only otherwise eligible C; an unfinished survey keeps its honest reason')
+      const cDisabledLeftover = view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'leftover')
+      assert.equal(cDisabledLeftover.length, 2)
+      assert.equal(cDisabledLeftover.every((/** @type {any} */ decision) => decision.action === 'keep' && decision.reason === 'state-referenced'), true, 'C category switch never masks F state-reference danger reasons')
       assert.equal(view.plan.aggregates.byReason['category-disabled'], 1)
       assert.equal(view.plan.aggregates.byReason['survey-not-finished'], 1)
+      assert.equal(view.plan.aggregates.byReason['state-referenced'], 2)
       assert.equal(view.activity.events.length, 0)
       assert.equal(warnings.length, 0, warnings.join('\n'))
     } finally {
@@ -1138,12 +1146,16 @@ test('real repo category C disabled: includeSandboxes false is a runtime no-op w
       assert.equal(view.settings.enabled, false)
       assert.equal(view.settings.includeSandboxes, false)
       assert.equal(view.inventory.sandboxes.count, 2)
-      assert.deepEqual(view.plan.decisions, [
+      assert.deepEqual(view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'sandbox'), [
         { category: 'sandbox', missionId: records.completed.id, path: path.resolve(records.completed.target), action: 'keep', reason: CLEANUP_PLAN_REASONS.autoCleanupDisabled, advisories: [] },
         { category: 'sandbox', missionId: records.active.id, path: path.resolve(records.active.target), action: 'keep', reason: CLEANUP_PLAN_REASONS.surveyNotFinished, advisories: [] },
       ], 'master-disabled precedence outranks category-disabled; safety status reason stays honest')
+      const cMasterLeftover = view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'leftover')
+      assert.equal(cMasterLeftover.length, 2)
+      assert.equal(cMasterLeftover.every((/** @type {any} */ decision) => decision.action === 'keep' && decision.reason === 'state-referenced'), true, 'master off never masks F state-reference danger reasons')
       assert.equal(view.plan.aggregates.byReason['auto-cleanup-disabled'], 1)
       assert.equal(view.plan.aggregates.byReason['category-disabled'], 0)
+      assert.equal(view.plan.aggregates.byReason['state-referenced'], 2)
       assert.equal(view.activity.events.length, 0)
 
       // Explicit manual teardown keeps its own semantics when auto cleanup is off.

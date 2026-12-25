@@ -234,7 +234,9 @@ test('cleanup plan vocabulary is exported, stable and frozen', () => {
   assert.equal(CLEANUP_PLAN_REASONS.activeReservation, 'active-reservation')
   assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('review-checkout-active'), true, '#410 adds the D active reason')
   assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('active-reservation'), true, '#410 adds the D reservation reason')
-  assert.deepEqual([...CLEANUP_PLAN_CATEGORIES], ['worktree', 'sandbox', 'review-checkout'])
+  assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('leftover-link-mismatch'), true, '#411 adds the F link identity reason')
+  assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('state-referenced'), true, '#411 adds the F reference reason')
+  assert.deepEqual([...CLEANUP_PLAN_CATEGORIES], ['worktree', 'sandbox', 'review-checkout', 'leftover'])
   assert.equal(CLEANUP_PLAN_REASON_VALUES.includes('landed-unrecorded'), false, 'advisories are separate from reasons')
   assert.equal(Object.isFrozen(CLEANUP_PLAN_ACTIONS), true)
   assert.equal(Object.isFrozen(CLEANUP_PLAN_REASONS), true)
@@ -639,7 +641,7 @@ test('cleanup plan pure table: cancelled observation, malformed truthy records a
     { missionId: 'M3', path: path.resolve(candidatePath('M3')), action: 'keep', reason: 'directory-unavailable', advisories: [] },
   ], 'stamped-removed and worktree-less build records are excluded; a recorded survey sandbox is a kept C row without observations')
   assert.deepEqual(excluded.decisions.map((decision) => decision.category), ['worktree', 'sandbox'])
-  assert.deepEqual(excluded.aggregates.byCategory, { worktree: 1, sandbox: 1, 'review-checkout': 0 })
+  assert.deepEqual(excluded.aggregates.byCategory, { worktree: 1, sandbox: 1, 'review-checkout': 0, leftover: 0 })
 })
 
 test('cleanup plan pure aggregates: exact counts by category/action/reason with advisories counted separately', () => {
@@ -684,7 +686,7 @@ test('cleanup plan pure aggregates: exact counts by category/action/reason with 
   Object.assign(expectedReasonCounts, { eligible: 3, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 3 })
   assert.deepEqual(result.aggregates, {
     total: 9,
-    byCategory: { worktree: 9, sandbox: 0, 'review-checkout': 0 },
+    byCategory: { worktree: 9, sandbox: 0, 'review-checkout': 0, leftover: 0 },
     byAction: { remove: 2, reconcile: 1, keep: 6 },
     byReason: expectedReasonCounts,
     byAdvisory: { 'landed-unrecorded': 2 },
@@ -710,7 +712,7 @@ test('cleanup plan pure aggregates: exact counts by category/action/reason with 
   Object.assign(disabledReasonCounts, { 'auto-cleanup-disabled': 3, dirty: 1, 'head-moved': 1, 'merge-evidence-missing': 1, 'status-not-merged': 3 })
   assert.deepEqual(disabled.aggregates, {
     total: 9,
-    byCategory: { worktree: 9, sandbox: 0, 'review-checkout': 0 },
+    byCategory: { worktree: 9, sandbox: 0, 'review-checkout': 0, leftover: 0 },
     byAction: { remove: 0, reconcile: 0, keep: 9 },
     byReason: disabledReasonCounts,
     byAdvisory: { 'landed-unrecorded': 2 },
@@ -726,7 +728,7 @@ test('cleanup plan pure: empty state zeros, input immutability, pure imports and
     decisions: [],
     aggregates: {
       total: 0,
-      byCategory: { worktree: 0, sandbox: 0, 'review-checkout': 0 },
+      byCategory: { worktree: 0, sandbox: 0, 'review-checkout': 0, leftover: 0 },
       byAction: { remove: 0, reconcile: 0, keep: 0 },
       byReason: Object.fromEntries(CLEANUP_PLAN_REASON_VALUES.map((reason) => [reason, 0])),
       byAdvisory: { 'landed-unrecorded': 0 },
@@ -753,15 +755,18 @@ test('cleanup plan pure: empty state zeros, input immutability, pure imports and
   assert.deepEqual(buildWorktreeCleanupPlan(input).decisions[0].advisories, [], 'no shared mutable decision state')
 
   // The pure plan imports only node:path, the pure forge model, the pure shape
-  // registry and the pure #410 D-rules module, and has no filesystem/process/
-  // timer/deletion/write surface in executable code.
+  // registry plus the pure #410 D and #411 F rules modules, and has no
+  // filesystem/process/timer/deletion/write surface in executable code.
   const source = fs.readFileSync(new URL('../domain/integration/cleanup-plan.js', import.meta.url), 'utf8')
   const imports = [...source.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
-  assert.deepEqual(imports.sort(), ['../forge/model.js', '../shapes/index.js', './cleanup-review-checkout.js', 'node:path'])
+  assert.deepEqual(imports.sort(), ['../forge/model.js', '../shapes/index.js', './cleanup-leftovers.js', './cleanup-review-checkout.js', 'node:path'])
   const dSource = fs.readFileSync(new URL('../domain/integration/cleanup-review-checkout.js', import.meta.url), 'utf8')
   const dImports = [...dSource.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
   assert.deepEqual(dImports.sort(), ['../vocabulary.js', 'node:path'])
-  for (const pureSource of [source, dSource]) {
+  const fSource = fs.readFileSync(new URL('../domain/integration/cleanup-leftovers.js', import.meta.url), 'utf8')
+  const fImports = [...fSource.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1])
+  assert.deepEqual(fImports.sort(), ['./cleanup-review-checkout.js', 'node:path'])
+  for (const pureSource of [source, dSource, fSource]) {
     for (const forbidden of ['node:fs', 'node:child_process', 'node:worker_threads', 'setTimeout', 'setInterval', 'writeState', 'appendActivity', 'rmSync', 'unlinkSync', 'worktree remove']) {
       assert.equal(pureSource.includes(forbidden), false, `pure module must not contain ${forbidden}`)
     }
@@ -1168,6 +1173,8 @@ test('real Git view: repo.cleanup returns eligible A/B, hazards, forge/local pro
       decision('abandoned', 'keep', 'status-not-merged'),
       decision('noProof', 'keep', 'merge-evidence-missing'),
     ]
+    const nonLeftover = (plan) => plan.decisions.filter((item) => item.category !== 'leftover')
+    const leftoverRows = (plan) => plan.decisions.filter((item) => item.category === 'leftover')
     const expectedEnabledPlan = {
       category: 'cleanup',
       readOnly: true,
@@ -1218,7 +1225,22 @@ test('real Git view: repo.cleanup returns eligible A/B, hazards, forge/local pro
       count: 1,
       items: [{ name: 'orphan-registered', path: orphanPath, branch: null, head: fixture.seedHead, reason: 'unrecorded-worktree' }],
     })
-    assert.deepEqual(first.plan, expectedEnabledPlan, 'real Git decisions: clean local merge remove, missing reconcile, dirty/head-moved/no-proof kept, squash PR observed tip remove, completed landed advisory only')
+    // #411 adds F rows after A/B for every observed direct-root child; the A/B
+    // slice remains exactly as #407 specified, and aggregate consistency covers
+    // all categories including zero/keep leftover rows.
+    assert.deepEqual(nonLeftover(first.plan), expectedEnabledDecisions, 'real Git decisions: clean local merge remove, missing reconcile, dirty/head-moved/no-proof kept, squash PR observed tip remove, completed landed advisory only')
+    const firstLeftover = leftoverRows(first.plan)
+    assert.equal(firstLeftover.length, 9, '#411 reports F rows for direct-root child directories observed under the root')
+    assert.equal(firstLeftover.every((item) => item.missionId === null && item.action === 'keep' && item.advisories.length === 0), true, 'live state-claimed worktrees and E orphan are kept F rows only')
+    assert.equal(firstLeftover.filter((item) => item.reason === 'state-referenced').length, 8, 'every live A/B worktree child is kept state-referenced by F')
+    assert.deepEqual(firstLeftover.filter((item) => item.reason === 'registered-worktree').map((item) => item.path), [orphanPath], 'E registered orphan is advisory and kept registered-worktree, never executable')
+    assert.deepEqual(first.plan.aggregates, planAggregates(first.plan.decisions))
+    assert.deepEqual(first.plan.aggregates.byCategory, { worktree: 9, sandbox: 0, 'review-checkout': 0, leftover: 9 })
+    assert.deepEqual(first.plan.aggregates.byAction, { remove: 2, reconcile: 1, keep: 15 })
+    assert.equal(first.plan.aggregates.byReason.eligible, 3)
+    assert.equal(first.plan.aggregates.byReason['registered-worktree'], 1)
+    assert.equal(first.plan.aggregates.byReason['state-referenced'], 8)
+    assert.equal(first.plan.aggregates.total, 18)
     for (const item of first.plan.decisions) {
       assert.equal(Object.hasOwn(item, 'executable'), false)
       assert.equal(Object.hasOwn(item, 'removable'), false)
@@ -1253,11 +1275,13 @@ test('real Git view: repo.cleanup returns eligible A/B, hazards, forge/local pro
       decision('abandoned', 'keep', 'status-not-merged'),
       decision('noProof', 'keep', 'merge-evidence-missing'),
     ]
-    assert.deepEqual(disabled.plan.decisions, expectedDisabledDecisions)
-    assert.deepEqual(disabled.plan.aggregates, planAggregates(expectedDisabledDecisions))
-    assert.deepEqual(disabled.plan.aggregates.byAction, { remove: 0, reconcile: 0, keep: 9 })
+    assert.deepEqual(nonLeftover(disabled.plan), expectedDisabledDecisions)
+    assert.deepEqual(leftoverRows(disabled.plan), firstLeftover, 'master disabled never masks F state-reference/registration danger reasons')
+    assert.deepEqual(disabled.plan.aggregates, planAggregates(disabled.plan.decisions))
+    assert.deepEqual(disabled.plan.aggregates.byAction, { remove: 0, reconcile: 0, keep: 18 })
     assert.equal(disabled.plan.aggregates.byReason['auto-cleanup-disabled'], 3)
     assert.equal(disabled.plan.aggregates.byReason['status-not-merged'], 3)
+    assert.equal(disabled.plan.aggregates.byReason['state-referenced'], 8)
     assert.equal(disabled.plan.aggregates.byAdvisory['landed-unrecorded'], 1)
     assert.equal(disabled.plan.aggregates.byReason['category-disabled'], 0)
     assert.equal(disabled.plan.decisions.some((decision) => decision.reason === 'category-disabled'), false)

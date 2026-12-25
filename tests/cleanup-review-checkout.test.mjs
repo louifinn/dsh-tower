@@ -413,7 +413,7 @@ test('category D pure aggregates mix independently with A/B/C rows and count by 
     },
   })
   assert.deepEqual(result.decisions.map((/** @type {any} */ decision) => decision.category), ['worktree', 'sandbox', 'review-checkout'])
-  assert.deepEqual(result.aggregates.byCategory, { worktree: 1, sandbox: 1, 'review-checkout': 1 })
+  assert.deepEqual(result.aggregates.byCategory, { worktree: 1, sandbox: 1, 'review-checkout': 1, leftover: 0 })
   assert.deepEqual(result.aggregates.byAction, { remove: 1, reconcile: 0, keep: 2 })
   assert.equal(result.aggregates.byReason['not-registered'], 2, 'A/B and C rows keep their existing registration reasons')
   assert.equal(result.aggregates.byReason.eligible, 1)
@@ -444,7 +444,7 @@ test('category D pure aggregates mix independently with A/B/C rows and count by 
       entries: [{ path: targetA, canonicalPath: targetA, branch: null, head: READ }],
     },
   })
-  assert.deepEqual(dOnly.aggregates.byCategory, { worktree: 0, sandbox: 0, 'review-checkout': 3 })
+  assert.deepEqual(dOnly.aggregates.byCategory, { worktree: 0, sandbox: 0, 'review-checkout': 3, leftover: 0 })
   assert.deepEqual(dOnly.aggregates.byAction, { remove: 1, reconcile: 1, keep: 1 })
   assert.equal(dOnly.aggregates.total, 3)
   assert.equal(dOnly.aggregates.byReason.eligible, 2)
@@ -986,7 +986,7 @@ test('real repo category D success: merged inactive dirty/retired review checkou
     assert.equal(view.inventory.reviewCheckouts.count, 8, 'inventory keeps every recorded roster checkout independent of switches')
     assert.equal(view.inventory.reviewCheckouts.byStatus.merged, 7)
     assert.equal(view.inventory.reviewCheckouts.byStatus.unlinked, 1)
-    assert.deepEqual(view.plan.decisions.map((/** @type {any} */ decision) => [decision.category, decision.missionId, decision.action, decision.reason]), [
+    assert.deepEqual(view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'review-checkout').map((/** @type {any} */ decision) => [decision.category, decision.missionId, decision.action, decision.reason]), [
       ['review-checkout', records.dirty.id, 'remove', 'eligible'],
       ['review-checkout', records.retired.id, 'remove', 'eligible'],
       ['review-checkout', records.active.id, 'keep', 'review-checkout-active'],
@@ -996,16 +996,19 @@ test('real repo category D success: merged inactive dirty/retired review checkou
       ['review-checkout', records.claimed.id, 'keep', 'ownership-unclear'],
       ['review-checkout', 'M-unlinked-foreign', 'keep', 'ownership-unclear'],
     ])
-    assert.equal(view.plan.decisions.every((/** @type {any} */ decision) => decision.category === 'review-checkout'), true)
+    const dLeftover = view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'leftover')
+    assert.equal(dLeftover.length, 6, '#411 adds kept F rows for the six observed direct-root review-checkout directories')
+    assert.equal(dLeftover.every((/** @type {any} */ decision) => decision.action === 'keep' && decision.reason === 'state-referenced' && decision.missionId === null), true)
     assert.deepEqual(view.plan.aggregates, planAggregates(view.plan.decisions))
-    assert.deepEqual(view.plan.aggregates.byCategory, { worktree: 0, sandbox: 0, 'review-checkout': 8 })
-    assert.deepEqual(view.plan.aggregates.byAction, { remove: 2, reconcile: 0, keep: 6 })
+    assert.deepEqual(view.plan.aggregates.byCategory, { worktree: 0, sandbox: 0, 'review-checkout': 8, leftover: 6 })
+    assert.deepEqual(view.plan.aggregates.byAction, { remove: 2, reconcile: 0, keep: 12 })
     assert.equal(view.plan.aggregates.byReason.eligible, 2)
     assert.equal(view.plan.aggregates.byReason['review-checkout-active'], 1)
     assert.equal(view.plan.aggregates.byReason['active-reservation'], 1)
     assert.equal(view.plan.aggregates.byReason['not-registered'], 1)
     assert.equal(view.plan.aggregates.byReason['path-outside-root'], 1)
     assert.equal(view.plan.aggregates.byReason['ownership-unclear'], 2)
+    assert.equal(view.plan.aggregates.byReason['state-referenced'], 6)
     assert.equal(JSON.stringify(view).includes('"executable"'), false)
     assert.equal(JSON.stringify(view).includes('"removable"'), false)
     assert.equal(view.activity.available, true)
@@ -1078,7 +1081,7 @@ test('real repo category D success: merged inactive dirty/retired review checkou
     assert.equal(afterView.inventory.reviewCheckouts.count, 6)
     assert.equal(afterView.inventory.reviewCheckouts.byStatus.merged, 5)
     assert.equal(afterView.inventory.reviewCheckouts.byStatus.unlinked, 1)
-    assert.deepEqual(afterView.plan.decisions.map((/** @type {any} */ decision) => [decision.action, decision.reason]), [
+    assert.deepEqual(afterView.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'review-checkout').map((/** @type {any} */ decision) => [decision.action, decision.reason]), [
       ['keep', 'review-checkout-active'],
       ['keep', 'active-reservation'],
       ['keep', 'not-registered'],
@@ -1086,7 +1089,12 @@ test('real repo category D success: merged inactive dirty/retired review checkou
       ['keep', 'ownership-unclear'],
       ['keep', 'ownership-unclear'],
     ])
-    assert.deepEqual(afterView.plan.aggregates.byCategory, { worktree: 0, sandbox: 0, 'review-checkout': 6 })
+    const afterLeftover = afterView.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'leftover')
+    assert.equal(afterLeftover.length, 4, '#411 remaining observed child dirs stay as kept F rows')
+    assert.equal(afterLeftover.every((/** @type {any} */ decision) => decision.action === 'keep' && decision.reason === 'state-referenced'), true)
+    assert.deepEqual(afterView.plan.aggregates.byCategory, { worktree: 0, sandbox: 0, 'review-checkout': 6, leftover: 4 })
+    assert.deepEqual(afterView.plan.aggregates.byAction, { remove: 0, reconcile: 0, keep: 10 })
+    assert.equal(afterView.plan.aggregates.byReason['state-referenced'], 4)
     assert.equal(afterView.plan.aggregates.byReason.eligible, 0)
     assert.equal(afterView.activity.available, true)
     assert.equal(afterView.activity.truncated, false)
@@ -1207,7 +1215,7 @@ test('real repo category D disabled precedence: includeReviewCheckouts:false is 
       assert.equal(view.settings.enabled, scenario.label !== 'master')
       assert.equal(view.inventory.reviewCheckouts.count, 1, 'inventory remains visible when switches are off')
       assert.equal(view.inventory.reviewCheckouts.byStatus.merged, 1)
-      assert.deepEqual(view.plan.decisions, [{
+      assert.deepEqual(view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'review-checkout'), [{
         category: 'review-checkout',
         missionId: record.id,
         path: path.resolve(record.recorded),
@@ -1215,9 +1223,13 @@ test('real repo category D disabled precedence: includeReviewCheckouts:false is 
         reason: scenario.reportReason,
         advisories: [],
       }])
-      assert.deepEqual(view.plan.aggregates.byCategory, { worktree: 0, sandbox: 0, 'review-checkout': 1 })
-      assert.deepEqual(view.plan.aggregates.byAction, { remove: 0, reconcile: 0, keep: 1 })
+      assert.deepEqual(view.plan.decisions.filter((/** @type {any} */ decision) => decision.category === 'leftover').map((/** @type {any} */ decision) => [decision.missionId, decision.action, decision.reason]), [
+        [null, 'keep', 'state-referenced'],
+      ], '#411 keeps the observed review-checkout child as a state-referenced F row independent of D switches')
+      assert.deepEqual(view.plan.aggregates.byCategory, { worktree: 0, sandbox: 0, 'review-checkout': 1, leftover: 1 })
+      assert.deepEqual(view.plan.aggregates.byAction, { remove: 0, reconcile: 0, keep: 2 })
       assert.equal(view.plan.aggregates.byReason[scenario.reportReason], 1)
+      assert.equal(view.plan.aggregates.byReason['state-referenced'], 1)
       assert.equal(view.plan.aggregates.byReason['category-disabled'], scenario.label === 'category' ? 1 : 0)
       assert.equal(view.plan.aggregates.byReason['auto-cleanup-disabled'], scenario.label === 'master' ? 1 : 0)
       assert.equal(view.plan.aggregates.byReason['review-checkout-active'], 0)
