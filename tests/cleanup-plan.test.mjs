@@ -842,7 +842,18 @@ function makeCtx() {
       callback(ctx)
     },
   }
-  registerTowerTools(ctx)
+  // #408: this #407 read-only preview fixture must not start background
+  // automatic cleanup while it asserts zero mutation. Inject never-firing
+  // timers into the real plugin-instance cleanup runtime; the runtime itself
+  // is covered by tests/cleanup-runtime.test.mjs with a fake clock.
+  registerTowerTools(ctx, {
+    cleanupRuntime: {
+      timers: {
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+      },
+    },
+  })
   return { ctx, tools, disposers }
 }
 
@@ -1165,7 +1176,15 @@ test('real Git view: repo.cleanup returns eligible A/B, hazards, forge/local pro
     const first = JSON.parse(firstResult.output)
     assert.deepEqual(snapshotNoMutation(tower, repo, checkoutRoot, tempRoot), before, 'first repo.cleanup call changes no state/activity/Git/filesystem bytes')
     assert.equal(first.view, 'cleanup')
-    assert.deepEqual(Object.keys(first).sort(), ['advisory', 'inventory', 'plan', 'settings', 'view'])
+    // #408 adds the bounded actual-cleanup activity window; the preview is
+    // still read-only and reports no actual cleanup event for this fixture.
+    assert.deepEqual(Object.keys(first).sort(), ['activity', 'advisory', 'inventory', 'plan', 'settings', 'view'])
+    assert.equal(first.activity.available, true)
+    assert.equal(first.activity.truncated, false)
+    assert.deepEqual(first.activity.events, [])
+    assert.deepEqual(first.activity.totals, { removed: 0, reconciled: 0, failed: 0 })
+    assert.deepEqual(first.activity.branches, { deleted: 0, retained: 0 })
+    assert.equal(first.activity.tailLimit, 200)
     assert.deepEqual(first.settings, CODE_DEFAULTS)
     assert.deepEqual(first.inventory, expectedInventory)
     assert.deepEqual(first.advisory, {

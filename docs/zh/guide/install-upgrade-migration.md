@@ -25,6 +25,10 @@ Host 插件在 DSH 启动时加载：**安装或更新后需要重启 DSH**。
 
 ## 升级
 
+### 3.0 已合并工作树自动清理（#408，父规格 #403）
+
+包含 #408 的 3.0 构建默认**开启**自动清理。没有迁移标记、宽限期或新字段：既有 state 原样读取，因此升级前已有的 merged 任务线只要仍记录的主工作树还是位于记录合并 tip 的干净 Git 注册活 checkout（或记录的目录已经消失），就会在**升级后的首次 Tower attach** 时符合条件——无需等待新的 merge。该插件实例内的普通 Tower 工具调用同样会触发 attach，且不依赖 mission 调度器，也不要求 live owner agent。若要在启动并 attach 包含 #408 的构建前保留旧树，请在 profile 配置或仓库 `dsh-tower/config.json` 设置 `worktrees.autoCleanup.enabled: false`（`enabled` 默认 `true`；其余四键 `includeAbandoned`、`includeSandboxes`、`includeReviewCheckouts`、`includeLeftovers` 默认分别为 `false`、`true`、`true`、`true`）。`enabled: false` 只停用自动清理（不自动加锁、不写 state/activity、不删除）；显式 `tower_teardown`、merge、状态提交与调度器保持原行为。dirty、HEAD 已漂移、证据不足（`merge-evidence-missing`）、根外、未注册或所有权不明确的 worktree 原样保留，不写 state 或 activity。abandoned 任务线默认不处理；`includeAbandoned: true` 是显式 opt-in。首个运行时片只执行经证明的 merged 已记录主工作树 A 类删除与目录缺失 B 类补记（以及安全 `git branch -d`）；绝不强制删除 dirty 树，绝不运行 `git branch -D`，不调用 archive，也不主动重试失败（之后普通的 attach/状态提交可以再次尝试）。C–F 类别、review checkout、sandbox 与遗留目录在后续票之前仍只是只读库存/策略；它们默认开启的开关在本构建不会删除这些对象。自动清理只为真实结果向既有有界活动日志追加 `type:"cleanup"` 行，并通过只读 `tower.repo.cleanup({})` 的 `activity` 窗口（带显式截断标记）可见；升级前可先运行该只读报告查看当前库存与预览决定。详见[配置参考](../../reference/config.md)与[工具参考](../../reference/tools.md)。
+
 ### 从 3.0.0-rc.2 升级到 3.0.0-rc.3（预发布）
 
 `3.0.0-rc.3` 是针对 `3.0.0-rc.2` 候选的定向预发布修正，只包含三项修复、没有其他产品行为变更：感知记录的链接的完成干净检查（#395，M332）、worker briefing 默认要求绑定当前 tip 的验证回执（#396，M333）、stress 测试清单在运行前校验（#398，M334）。它不是稳定版 3.0.0：与更早候选一样只发布到 npm `next`，绝不发布到 `latest`；在稳定版 3.0.0 发布前 `latest` 保持 2.16.0。按 [ADR 0024](../../adr/0024-release-channels-and-issue-delivery.md)，切出 rc.3 会重置 72 小时 soak，计时从 rc.3 发布起重新开始。rc.1 的全部 3.0 破坏性变更与迁移步骤，以及 rc.2 的平台 shell 行为仍然适用。

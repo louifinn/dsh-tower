@@ -138,7 +138,7 @@ Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revi
 与 `plan.autoReview` 已在 `docs/reference/surface-budget.md` 与 `scripts/component-surface.json` 分类。
 完整行为、可编辑矩阵、准入策略与人类循环见 [scheduler.md](scheduler.md)。
 
-## 自动清理策略（`worktrees.autoCleanup`，#406）
+## 自动清理策略与运行时（`worktrees.autoCleanup`，#406/#407/#408）
 
 `worktrees.autoCleanup` 是现有 `worktrees` 分组下的嵌套 `optional-config` 对象（不是新的分组或组件行，见[组件表面](../../reference/component-surface.md)）。它包含五个彼此独立的布尔键，全部计入配置键：
 
@@ -148,7 +148,11 @@ Host 运行时会自行打开一个后台 `tower-plan-review` 问题（pass/revi
 
 缺少 `autoCleanup`、缺少 `worktrees` 或空对象 `{}` 都得到这五个默认值。部分对象只让未写出的键继承，显式 `false` 会被保留：代码默认值先被 profile 配置覆盖，再被仓库配置覆盖，五个键之间没有隐式连带。每一原始层在解析前都严格校验：`autoCleanup` 不是普通对象（包括 `null`、数组、字符串、数字或布尔值），或任一已知键给出非布尔值（`null`、`"true"`、`0`、`1`、数组、对象等）都会以 `config-invalid` 失败；未知嵌套键以 `config-unknown-key` 失败。不做类型转换、不静默丢弃；本版本不增加环境变量、CLI 覆盖或数字阈值。既有校验与仅限 profile 的限制保持不变。
 
-#406 这一片交付配置与只读基线；#407 在同一个只读门面方法上增加纯合并主工作树 A/B 只读预览计划。在 `tower_script` 内，五种角色都可调用 `tower.repo.cleanup({})`（内部 `cleanup` 检查视图）读取五个生效值、仅由 state 得出的剩余库存、E 类 advisory，以及逐项只读 worktree 决定与聚合（见[工具参考](../../reference/tools.md)）；它不执行自动清理、删除或调度。五个键的组件轴归类见[表面预算](../../reference/surface-budget.md)与[component-surface.json](../../../scripts/component-surface.json)。
+#406 这一片交付配置与只读基线；#407 在同一个只读门面方法上增加纯合并主工作树 A/B 只读预览计划；#408 为同一 merged A/B 片增加默认开启的 Host 自动清理运行时（父规格 #403）。在 `tower_script` 内，五种角色都可调用 `tower.repo.cleanup({})`（内部 `cleanup` 检查视图）读取五个生效值、仅由 state 得出的剩余库存、E 类 advisory、逐项只读 worktree 决定与聚合，以及带显式截断标记的有界近期真实清理活动窗口（见[工具参考](../../reference/tools.md)）；视图自身不执行自动清理、删除、调度、加锁或写入。
+
+#408 运行时按插件实例持有，随 HMR/effect 卸载释放。每次已提交的 Tower 状态写入只按解析后的 Git common dir 为键武装固定 250 ms 的每仓库去抖窗口；attach 触发同一初始轮，完全独立于 mission 调度器与任何 live owner agent。窗口内通知合为一轮，每仓库同时至多一轮；运行中到达的提交只置位并在结束后针对新鲜持久态执行一次有界排队重跑。运行时只处理已合并且有记录的主工作树：经证明仍存在、干净且 HEAD 等于记录合并 tip 的 A 项才会被真实删除并写入 `worktreeRemovedAt`，分支只尝试安全 `git branch -d`；经证明目录缺失的 merged B 记录补记 `worktreeRemovedAt` 并记为 `reconciled`，同样只尝试安全分支删除。dirty、HEAD 漂移、证据缺失、根外、未注册或所有权不明确的记录一律保留，不写 state 或 activity；真实物理尝试失败只追加 `failed` cleanup 活动，绝不写 state 或自我重试。真正变更前在仓库 Git 操作权内重读 state 与 Git/文件系统事实，删除后在状态写锁内按新鲜 state 复核原记录所有权，保护并发 provision、teardown 或新 owner。C–F 类别与 abandoned opt-in 仍属后续票（#409–#412）；`includeSandboxes`、`includeReviewCheckouts` 与 `includeLeftovers` 在本片仍只是已声明的生效策略开关，没有对应的运行时动作。
+
+默认 `enabled: true` 下，升级并 attach Tower 即对既有 merged 记录立即应用同一谓词：升级前已有的干净已合并工作树可能在首次 attach 时就被回收，无需等待新 merge。若要保留旧树，请在启动并 attach 支持自动清理的版本**之前**设置 `worktrees.autoCleanup.enabled: false`（profile 或仓库配置）；没有迁移标记或宽限期。`enabled: false` 停止全部自动清理工作（不加锁、不写 state/activity），但绝不改变显式手动 `tower_teardown` 或调度器行为。五个键的组件轴归类见[表面预算](../../reference/surface-budget.md)与[component-surface.json](../../../scripts/component-surface.json)。
 
 ## Forge 与 PR landing（`forge`、`landing`，#266，ADR 0020）
 

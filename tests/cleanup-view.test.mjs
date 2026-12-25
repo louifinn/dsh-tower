@@ -130,7 +130,18 @@ function makeCtx() {
   }
   // Real production registration: the map contains tower_script (and optional
   // tower_reload), never the internal tower_inspect handler as a direct tool.
-  registerTowerTools(ctx)
+  // #408: this read-only view fixture injects never-firing timers into the
+  // plugin cleanup runtime so no background cleanup round races the zero-
+  // mutation snapshots; the runtime's own debounce/attach/round behavior is
+  // covered deterministically in tests/cleanup-runtime.test.mjs.
+  registerTowerTools(ctx, {
+    cleanupRuntime: {
+      timers: {
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+      },
+    },
+  })
   return { ctx, tools, disposers }
 }
 
@@ -519,7 +530,14 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
     assert.deepEqual(afterFirst, before, 'one cleanup read changes no state/activity/Git/files')
 
     assert.equal(first.view, 'cleanup')
-    assert.deepEqual(Object.keys(first).sort(), ['advisory', 'inventory', 'plan', 'settings', 'view'], '#407 adds the read-only worktree plan only')
+    // #408 adds the bounded actual-cleanup activity window to the read-only reply.
+    assert.deepEqual(Object.keys(first).sort(), ['activity', 'advisory', 'inventory', 'plan', 'settings', 'view'], '#408 adds the bounded actual cleanup activity window')
+    assert.equal(first.activity.available, true)
+    assert.equal(first.activity.truncated, false)
+    assert.deepEqual(first.activity.events, [])
+    assert.deepEqual(first.activity.totals, { removed: 0, reconciled: 0, failed: 0 })
+    assert.deepEqual(first.activity.branches, { deleted: 0, retained: 0 })
+    assert.equal(first.activity.tailLimit, 200)
     assert.deepEqual(first.settings, CODE_DEFAULTS)
     assert.deepEqual(first.inventory, expectedInventory())
     assert.deepEqual(first.plan, expectedRichPlan(fixture), 'legacy merged records without merge-parent proof keep merge-evidence-missing; non-merged stay status-not-merged')
@@ -616,7 +634,7 @@ test('cleanup view end-to-end: effective settings, state inventory, E advisory, 
       includeReviewCheckouts: false,
       includeLeftovers: false,
     })
-    assert.deepEqual(Object.keys(repoCall).sort(), ['advisory', 'inventory', 'plan', 'settings', 'view'])
+    assert.deepEqual(Object.keys(repoCall).sort(), ['activity', 'advisory', 'inventory', 'plan', 'settings', 'view'])
     assert.deepEqual(repoCall.inventory, first.inventory, 'state inventory remains visible when enabled is false')
     assert.deepEqual(repoCall.advisory, first.advisory, 'E advisory remains visible when enabled and categories are false')
     assert.deepEqual(repoCall.plan, first.plan, 'a disabled switch never masks a real safety reason (merge-evidence-missing here)')
@@ -709,7 +727,7 @@ test('production facade: tower_script exposes read-only repo.cleanup to every ro
       assert.equal(value.advisory.count, 2, role)
       assert.equal(value.advisory.items.length, 2, role)
       assert.deepEqual(value.advisory.items.map((item) => item.name), ['tower/orphan-e', 'orphan-detached'], role)
-      assert.deepEqual(Object.keys(value).sort(), ['advisory', 'inventory', 'plan', 'settings', 'view'], `${role}: production reply carries the read-only plan only`)
+      assert.deepEqual(Object.keys(value).sort(), ['activity', 'advisory', 'inventory', 'plan', 'settings', 'view'], `${role}: production reply carries the read-only plan and bounded activity window only`)
       assert.deepEqual(value.plan, expectedRichPlan(fixture), `${role}: every role sees the same read-only plan`)
       assert.equal(/category-disabled|"executable"\s*:\s*true|"removable"\s*:\s*true/.test(result.output), false, `${role}: advisory and plan are never executable`)
       assert.equal(value.plan.decisions.every((decision) => decision.reason !== 'auto-cleanup-disabled'), true, `${role}: default enabled never reports disabled`)
