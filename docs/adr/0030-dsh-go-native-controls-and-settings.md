@@ -37,8 +37,7 @@ Live-verified read-only surfaces:
 - native `tower_mode` and `tower_script` cards render their bounded read-only details,
   while other tools keep the generic native row.
 
-Runtime and protocol constraints observed on the same build, or taken from the published
-protocol docs/schemas and still awaiting the follow-up probes:
+The first read-only pass also established constraints that shaped the design:
 
 - A panel `actions` button, an `options` selection and a `confirm` payload invoke the
   registered handler; `toast`, `insert` and the manifest-static `open` work. A panel
@@ -50,25 +49,84 @@ protocol docs/schemas and still awaiting the follow-up probes:
   supported there; a disposable probe declaring `settings.items` showed no controls and
   the App never requested its settings-data feed. The generic plugin settings path is a
   dead end for now and the existing read-only `towerUi` service stays read-only.
-- View-v2 controls (`toggle`, `select`, `number`/`stepper`, `form`) are negotiated in the
-  App caps, but were **not rendered or submitted** in the probes. The published protocol
-  gives a v2 root 26 additional components (24 input/structure components plus the
-  empty state and gallery), says a form submit carries
+- The published protocol gives a v2 root 26 additional components (24 input/structure
+  components plus the empty state and gallery), says a form submit carries
   `{ values: { 'data.path': value } }`, caps `options` at 24 entries, and treats client
-  validation as convenience only. Capability negotiation is not rendering proof.
+  validation as convenience only. Capability negotiation alone is not rendering proof,
+  so the first pass left view-v2 controls for the follow-up probes below.
 - The published protocol expects a handler shaped `(scope, event)`; the invoke request
   carries `scope.sessionId` (1–256 characters) and optional `locale`/`userGesture`.
   Effects are whitelisted and limited to a three-second window from the tap; deferred
-  `pending` is allowed for limited effects for up to 60 seconds. The phone probe has not
-  yet confirmed that `scope.sessionId` actually arrives at the handler.
-- `userQuestions` rendering in the App and the unavailable/declined fail-closed path are
-  unverified. The overview panel's two-second refresh under changing state, rotation,
-  background and leave, and the handler-returned `refresh`/`open` effects, are also
-  partly unmeasured or untested. `confirm` cancellation was not tapped.
+  `pending` is allowed for limited effects for up to 60 seconds. The first pass had not
+  yet confirmed that `scope.sessionId` actually arrived at the handler.
+- `userQuestions` rendering and the unavailable/declined fail-closed path were not
+  reachable in the read-only pass. The overview's two-second refresh under changing
+  state, rotation, background and leave were also not measured, and `confirm`
+  cancellation had not been tapped.
+
+### Follow-up real-device probes for ADR 0030 (2026-12-25)
+
+The phone-side agent ran the follow-up probes on the same App 2.3.3 / build 12231739 /
+bridge 0.5.0 / engine DSH 0.3.0-rc.2 device (`dsh-tower@3.0.0-rc.1`, locale zh-CN), using
+disposable local plugins only; all probe plugins and profile entries were removed and no
+Tower, repository or real config state was modified. The results close the protocol
+uncertainties they exercised and leave the gaps listed at the end:
+
+- **G1 callback shape and session binding — PASS.** Owner taps delivered
+  `(scope, event)`. `scope` had only `["sessionId"]`, present and equal to the session
+  the panel was opened from. `event` keys were
+  `["surface","id","locale","signal","action","value"]`; `locale` was `zh-CN` and
+  `userGesture` was absent. Observed values: an `actions` button `{}`, a single `options`
+  choice `{"value":"b"}` (the chosen value, not an index), confirm accepted
+  `{"confirmed":true}`, and confirm cancelled `{"confirmed":false}`. Cancellation is
+  reachable and distinguishable; authority must not depend on gesture metadata.
+- **G2 view-v2 controls — PASS for bound controls nested inside a form.** A v2 root with
+  `toggle`, `select` and `number` rendered editable on 2.3.3, and form submit delivered
+  `{"values":{"data.enabled":false,"data.mode":"required","data.maxWorkers":9}}`: keys
+  were the verbatim `bind` paths under `data.*`, `false` survived, and the number stayed
+  a number. Inputs outside `<form>` contributed nothing (`{"values":{}}`), so the form's
+  submit and its inputs must be one component subtree. The first probe used literal
+  `value` and was stateless; the owner observed a reopened form showing the pre-save
+  values, so a follow-up stateful pair compared literal and bound controls. Literal
+  `value` behaved as a frozen initial value: after a save and after close/reopen the
+  Host returned new data, yet the panel kept showing the initial values. With
+  `value: {}` data bindings (`bind: "data.<field>"`) and the Host pushing stored state
+  through the panel `data` feed after each save and on subscribe, the panel updated
+  immediately and still showed the new values after close/reopen. The first P2 verdict
+  is therefore transport-only; persistence and re-render are proven only with data
+  binding. The report did not separately exercise a failed handler or show a rendered
+  base-revision form value; those remain explicit test and, if needed, follow-up items.
+- **G3 entry points — PASS.** One plugin declaring two `composer.actions` with static
+  `open: "panel:<id>"` effects rendered two capsules, each opened its own panel, and both
+  panels requested their data. A handler on an overview-panel `actions` button returning
+  `{"open":"panel:entry-b"}` fired and the App then requested `entry-b` data. The
+  handler-returned `open` navigation works. The `refresh` effect was still not exercised,
+  and how an open panel's visible `actions` change as mode changes, plus periodic
+  refresh under rotation/background/leave, were not measured in this pass.
+- **G4 Host settings — read path and single-field write PASS; multi-field atomicity and
+  CAS-rejection shape not measured.** In the DSH Go engine `ctx.get('settings')` exists
+  and exposes `describe()` and `mutate()`. `describe()` listed about 40 namespaces,
+  including `tower-host` at revision 0 with the normal schema/revision/applies/base/user
+  shape. A disposable namespace with one `volatile()` boolean was mutated from a panel
+  `actions` callback: `set probeFlag=true` produced revision 1 and value
+  `{"probeFlag":true}`, then `set probeFlag=false` produced revision 2 and
+  `{"probeFlag":false}`; the change persisted in the profile's `cordis.patch.yml`
+  `config:` block. `tower-host` is writable through the same mechanism. Two constraints
+  were recorded: `mutate()` must run in a request/panel-handler context (calling it from
+  the plugin's own `apply()` threw `HMR transactions cannot be nested`), and only fields
+  declared `volatile()` are settings fields. The probe used a single `set` operation on
+  one field; it did not submit multiple operations in one mutate or provoke a rejected
+  revision CAS, so those outcomes are not claimed.
+- **G5 Host approval dialog — still BLOCKED.** A disposable probe could not reach a Host
+  `userQuestions` prompt: the paths that raise one need a session cwd change or real
+  Tower repository/mission state, which this pass must not touch. App-level permission
+  chips and tool cards are not a Host approval question. No evidence yet shows the
+  dialog rendering or fail-closed handling of unavailable/declined/cancelled/unanswered
+  channels, so every approval-gated action remains disabled.
 
 ### Owner decisions (grilling answers and acceptance, 2026-12-25)
 
-The Tower owner accepted this ADR on 2026-12-25 after the grilling answers below. Acceptance settles the design authority and staging in this record; it does not implement or enable any native write. Implementation of the first slice remains gated on the real-device checks recorded in this ADR. These decisions are settled:
+The Tower owner accepted this ADR on 2026-12-25 after the grilling answers below. Acceptance settles the design authority and staging in this record; it does not implement or enable any native write. Implementation of the first slice remains subject to the remaining real-device checks recorded in this ADR. These decisions are settled:
 
 1. Plan the complete write-control surface in this ADR and implement in slices. The first
    slice is only **mode enter/leave** plus a **dedicated native settings panel**. No write
@@ -333,17 +391,25 @@ this mission.
     writable controls do not ship. Manifest text is bilingual and mirrored in the English
     and Chinese bundle strings; the manifest stays within the 16 KiB manifest bound.
 14. **View v2 form only after the phone probe; otherwise read-only fallback.** The
-    settings view is a pure capability-driven builder. It emits a v2 root using only the
-    v2 `toggle`, `select`, `number`/`stepper` and `form` controls (plus ordinary read-only
-    layout/text) when the App caps advertise the required components. Because the caps
-    advertised those controls on App 2.3.3 without rendering or submitting them, the
-    writable v2 form is released only after phone gate G2 confirms rendering, submission
-    with typed values (including `false` and numeric values surviving), and the form
-    payload shape. Until then, and for any caps without the required components, the
-    builder renders a localized v1 read-only unavailable view that presents no inputs,
-    toggles, selects, Save button or other writable controls; when settings are readable
-    it may show the values as plain read-only facts. No `minApp` bump is made without
-    evidence; selection is capability-driven. `settings.items` is not a fallback.
+   settings view is a pure capability-driven builder. It emits a v2 root using only the
+   v2 `toggle`, `select`, `number`/`stepper` and `form` controls (plus ordinary read-only
+   layout/text) when the App caps advertise the required components. The 2026-12-25
+   follow-up probes confirmed that those controls render and edit inside a form and that
+   a bound form submits typed values, including `false` and numbers. They also fixed an
+   implementation rule for this App build: every editable input must sit inside the one
+   `<form>`, use a data binding (`bind: 'data.<field>'`, `value: {}`) rather than a
+   literal value, and the Host must push fresh stored settings through the panel `data`
+   feed on subscribe and after each write. A literal `value` is only a frozen initial
+   value and showed stale values after writes and reopen; client values are never
+   authority. The base-revision form field is carried as another bound `data.*` value and
+   validated by the Host; its carriage and failed-handler diagnostics were not separately
+   reported by the probe and remain items for implementation tests or a follow-up probe.
+   For any caps without the required components, or where a required mechanism cannot be
+   shown available, the builder renders a localized v1 read-only unavailable view that
+   presents no inputs, toggles, selects, Save button or other writable controls; when
+   settings are readable it may show the values as plain read-only facts. No `minApp`
+   bump is made without evidence; selection is capability-driven. `settings.items` is
+   not a fallback.
 15. **Read authority: Host settings plus the existing resolvers.** The panel data feed
     reads the Host settings service (`ctx.get('settings')` / `ctx.settings`) lazily per
     read, calls `describe()`, finds the `tower-host` descriptor with the same
@@ -460,20 +526,22 @@ this mission.
        and calls `settings.mutate('tower-host', ops, descriptor.revision)` once. The
        revision CAS is the descriptor revision the handler just read and compared with
        the displayed base; no direct config-file, repository-file or state write occurs.
-21. **Atomicity and partial-failure truth.** The save is one Host `mutate` call and is
-    expected to apply all `set` operations atomically under one revision CAS. Because the
-    existing `rule.set` precedent only exercises a single operation, multi-operation
-    atomicity and the shape of a CAS rejection are phone gate G4 and must be covered by
-    the fake-settings tests. If `mutate` rejects, the handler never claims the save
-    succeeded. It immediately reads back fresh descriptor values and actual runtime
-    config: if nothing took effect it reports the save failed (conflict copy when the
-    rejection is a revision/CAS conflict, generic failure copy otherwise) and rerenders
-    current values; if the read-back shows some fields did take effect despite the
-    rejection, it reports truthfully which submitted fields are present in stored truth
-    and which are not, never hiding a half-applied result and never attempting a
-    file-level rollback. If the Host cannot guarantee all-or-nothing for multiple ops,
-    the writable implementation is restricted to single-field saves with the same honest
-    read-back (or stays read-only), never presenting a multi-field save as atomic.
+21. **Atomicity and partial-failure truth.** The save is one Host `mutate` call. The
+   follow-up probe confirmed a single `set` operation on one volatile boolean: the value
+   persisted, revisions advanced, and read-back showed the stored result. It did not
+   exercise multiple `set` operations in one call or a rejected revision CAS. Until
+   both outcomes are observed, the writable implementation is restricted to
+   **single-field saves** (one `set` operation per `mutate`) with the same honest
+   read-back, and it must never present a multi-field save as atomic or claim a
+   multi-operation capability. If a later probe establishes all-or-nothing multi-op
+   mutation and the CAS rejection shape, multi-field saves may be admitted through the
+   same validation and read-back rules. If `mutate` rejects, the handler never claims the
+   save succeeded. It immediately reads back fresh descriptor values and actual runtime
+   config: if nothing took effect it reports the save failed (conflict copy when the
+   rejection is a revision/CAS conflict, generic failure copy otherwise) and rerenders
+   current values; if the read-back shows the field did take effect despite the
+   rejection, it reports truthfully what stored truth shows and never attempts a
+   file-level rollback.
 22. **Read-back, no fabricated success, recovery.** After every `mutate` that resolves,
     the handler re-reads `settings.describe()` and the resolved profile/runtime config
     (and the repository-effective truth for display) before declaring success. A
@@ -646,51 +714,62 @@ this mission.
   dispatch `(scope, event)`, effects limited to declared `toast`/verified `refresh`, no
   `command`/`insert`/`pending` for writes, response-is-hint re-read behavior, handler
   throw containment, disposal, reload and late-callback safety.
-- **Real-device gates (follow-up probes from the #371 intake comment) — all must pass
-  before the dependent capability is enabled**:
-  - **G1 callback/scope**: handler is called as `(scope, event)`; `scope.sessionId` is
-    present and equals the current session; invoke `locale`/`value`/`userGesture`
-    presence recorded; confirm confirmed and cancelled where reachable. No native write
-    ships before G1.
-  - **G2 view-v2 controls**: a disposable v2 probe renders `toggle`, `select`,
-    `number`/`stepper` and `form`; owner submit delivers `event.value.values` with
-    `data.<path>` typed values and preserves `false`/numbers; a failed handler is
-    observed; the form carries the rendered revision value; fallback/diagnostic text is
-    recorded. Otherwise the settings surface stays read-only/unavailable.
-  - **G3 entry, visibility and refresh**: two composer actions render two capsules and
-    open two distinct panels, or else handler-returned `open:'panel:tower-settings'` from
-    an overview action is verified; the `refresh` effect is exercised; how overview
-    `actions` reflect current mode while open, and how panel data refresh actually
-    re-renders under changing state, rotation, background and leave, are measured. If
-    neither entry works the settings panel is unreachable and no writable controls ship;
-    if action visibility cannot be state-appropriate mode buttons do not ship.
-  - **G4 Host settings under DSH Go**: in a disposable Host plugin, `ctx.settings` /
-    `ctx.get('settings')` exists and exposes `describe()`/`mutate()`; `describe()` lists
-    `tower-host` (or a probe namespace) with readable values and revision; mutation and
-    read-back behavior, multi-operation atomicity and CAS/conflict rejection shape are
-    observed using a throwaway namespace or reverted probe — never real Tower config.
-    Until then settings writes stay unavailable/read-only.
-  - **G5 Host approval dialog**: prove `userQuestions` rendering, unavailable and
-    declined/cancelled/unanswered fail-closed behavior for the later approval-gated
-    controls. Until then all of them remain disabled; never auto-approve.
-- **Not claimed by this record**: no runtime tests are required or added for this ADR
-  mission; no implementation, manifest, handler, view or settings write exists yet, and
-  no later-slice promise is made before the gates pass.
+- **Real-device gates (follow-up probes from the #371 intake comment) — status after the
+  2026-12-25 device pass**:
+  - **G1 callback/scope — PASS.** Two-argument `(scope, event)` delivery, only
+    `scope.sessionId` present and equal to the opening session, `locale` and value
+    presence, and both confirm outcomes were observed. Gesture metadata is absent and
+    is not used for authority.
+  - **G2 view-v2 controls — PASS for transport, typed submit and bound re-render.**
+    `toggle`/`select`/`number` rendered and edited inside a `<form>`; submit preserved
+    `false` and numbers under verbatim `data.*` paths; `value: {}` bindings plus Host
+    `data` emission kept values fresh immediately and after reopen. The builder must emit
+    those bindings inside the form; literal `value` is frozen and must not be used for
+    editable values. Failed-handler diagnostics and explicit report of the rendered
+    revision field were not separately observed; they remain test obligations, and
+    where a required mechanism cannot be shown available the view degrades to read-only.
+  - **G3 entry, visibility and refresh — entry PASS; visibility/refresh open.** Two
+    static composer actions rendered two capsules and opened two distinct panels; an
+    overview action handler returning `open: 'panel:entry-b'` switched panels. This
+    admits the settings panel's second-composer-action entry (or the verified
+    handler-open fallback). The `refresh` effect was not exercised, and live
+    state-appropriate overview `actions`, periodic refresh under rotation/background/
+    leave remain unmeasured. Mode buttons still must not ship in a form whose visible
+    actions cannot be state-appropriate; correctness never depends on `refresh` or a
+    handler `open` except for navigation.
+  - **G4 Host settings under DSH Go — read path and single-field write PASS; atomicity/
+    CAS rejection open.** `ctx.get('settings').describe()` listed `tower-host` at
+    revision 0; a single volatile-field `mutate` from a panel handler advanced revisions
+    and persisted in `cordis.patch.yml`; writes outside a request context fail. Until
+    multi-`set` atomicity and a rejected-CAS shape are observed, only single-field saves
+    are admitted under decision 21 with honest read-back; multi-field saves stay
+    unavailable, and any unavailable service/descriptor still renders read-only.
+  - **G5 Host approval dialog — OPEN.** A disposable probe could not reach
+    `userQuestions`; rendering, unavailable and declined/cancelled/unanswered
+    fail-closed behavior remain unproven. Every approval-gated later control stays
+    disabled; never auto-approve.
+- **Not claimed by this record**: this ADR remains design-only. The device probes above
+  added no runtime tests to this repository, and no implementation, manifest entry,
+  handler, view or Tower settings write exists yet.
 
 ## Problems and open gates
 
-- The design rests on expected protocol behavior that App 2.3.3 has not yet
-  demonstrated at runtime: handler argument shape and `scope.sessionId` delivery,
-  view-v2 rendering/submission (including typed values and a carried revision),
-  handler-returned `open`/`refresh`, `userQuestions` rendering/fail-closed behavior, and
-  the Host settings service inside DSH Go (including multi-op atomicity). Each is an
-  explicit gate above; none is recorded as a fact.
+- The 2026-12-25 pass demonstrated `(scope, event)` binding, typed and bound view-v2
+  controls inside a form, two composer-action entry points plus handler-returned panel
+  `open`, and Host settings read/single-field write. Still open are how an already-open
+  overview's visible `actions` reflect mode changes, `refresh`, periodic refresh under
+  rotation/background/leave, multi-`set` atomicity, rejected-CAS shape, and the
+  `userQuestions` render/fail-closed path. The admitted first-slice limits follow those
+  gaps: single-field settings saves, verified bound controls and the verified settings
+  entry; mode buttons only if their action visibility is state-appropriate; all
+  approval-gated actions stay disabled.
 - `settings.items` is advertised but unusable as an editable settings UI on this App
   build. It may change in a later App release, but this decision deliberately does not
   depend on it and uses a dedicated panel.
 - The overview's periodic refresh under an open panel, rotation/background/leave
-  behavior, and action-list re-render while open are partly unmeasured. The record does
-  not promise live repainting until G3 proves it; reopen/reconnect re-reads truth.
+  behavior, and action-list re-render while open remain unmeasured. The record does not
+  promise live repainting until G3 proves it; reopen/reconnect re-reads truth, and a
+  panel must not rely on a literal input value or client copy for displayed settings.
 - The desktop rc.3 release does not change the observed App 2.3.3 facts and was not
   phone-tested. Market rollout is out of scope here: the App market still showed
   `dsh-tower 2.12.0` without an adapted marker during the report while the device ran an
